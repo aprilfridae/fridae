@@ -19,7 +19,8 @@ STATUS = {"ok": True, "version": "1.2.3", "studio": True, "blender": True, "swar
                  "models": {"gemini": [["gemini-4-carbon-low", "Gemini 4 Carbon (Low)"], ["gemini-4-carbon-medium", "Gemini 4 Carbon (Medium)"], ["gemini-4-carbon-high", "Gemini 4 Carbon (High)"], ["gemini-4-neon-high", "Gemini 4 Neon (High)"], ["gemini-4-neon-xhigh", "Gemini 4 Neon (XHigh)"], ["gemini-pro-orchestrator", "Gemini Pro Orchestrator"]], "opencode": [["opencode-go/beam-free", "OpenCode Go · beam-free"], ["opencode-go/claude-haiku-5-5", "OpenCode Go · claude-haiku-5-5"], ["opencode-go/deepseek-v4-pro", "OpenCode Go · deepseek-v4-pro"], ["opencode-go/deepseek-v4.1-flash", "OpenCode Go · deepseek-v4.1-flash"], ["opencode-go/gemini-4-argon", "OpenCode Go · gemini-4-argon"], ["opencode-go/glm-5.3", "OpenCode Go · glm-5.3"], ["opencode-go/glm-5.3-flash", "OpenCode Go · glm-5.3-flash"], ["opencode-go/gpt-5.6-luna", "OpenCode Go · gpt-5.6-luna"], ["opencode-go/gpt-6-luna", "OpenCode Go · gpt-6-luna"], ["opencode-go/grok-4.7", "OpenCode Go · grok-4.7"], ["opencode-go/hy4", "OpenCode Go · hy4"], ["opencode-go/hy4-flash-free", "OpenCode Go · hy4-flash-free"], ["opencode-go/kimi-k2.7-code", "OpenCode Go · kimi-k2.7-code"], ["opencode-go/kimi-k3", "OpenCode Go · kimi-k3"], ["opencode-go/kimi-k3.1-pro", "OpenCode Go · kimi-k3.1-pro"], ["opencode-go/minimax-m3", "OpenCode Go · minimax-m3"], ["opencode-go/qwen3.8-max", "OpenCode Go · qwen3.8-max"], ["opencode-go/qwen4-max", "OpenCode Go · qwen4-max"], ["opencode/beam-free", "OpenCode Zen · beam-free"], ["opencode/big-pickle", "OpenCode Zen · big-pickle"], ["opencode/claude-opus-5-5", "OpenCode Zen · claude-opus-5-5"], ["opencode/glm-5.3", "OpenCode Zen · glm-5.3"]],
                             "cursor": [["auto", "Auto"], ["composer-2.5", "Composer 2.5"], ["composer-2.5-fast", "Composer 2.5 Fast"], ["gpt-5.3-codex-low", "Codex 5.3 Low"], ["gpt-5.3-codex-low-fast", "Codex 5.3 Low Fast"], ["gpt-5.3-codex", "Codex 5.3"], ["gpt-5.3-codex-fast", "Codex 5.3 Fast"], ["gpt-5.3-codex-high", "Codex 5.3 High"], ["gpt-5.3-codex-high-fast", "Codex 5.3 High Fast"], ["gpt-5.3-codex-xhigh", "Codex 5.3 Extra High"], ["gpt-5.3-codex-xhigh-fast", "Codex 5.3 Extra High Fast"], ["claude-opus-5-5", "Claude Opus 5.5"], ["claude-opus-5-5-thinking", "Claude Opus 5.5 Thinking"], ["claude-opus-5-5-thinking-fast", "Claude Opus 5.5 Thinking Fast"], ["claude-opus-5-5-max-fast", "Claude Opus 5.5 Max Fast"], ["grok-5", "Grok 5"]]},
                  "default_models": {"gemini": "gemini-4-carbon-medium", "opencode": "opencode-go/glm-5.3", "cursor": "auto"},
-                 "sign_in": {"claude": {"offered": True, "state": "in"}}}}
+                 "sign_in": {"claude": {"offered": True, "state": "in"}}},
+          "compact_idle": "on_return", "compact_after": None}
 # the other computer offers fewer AIs and starts new chats on OpenCode: the message box's AI chip must read its status
 RSTATUS = {"ok": True, "version": "1.2.3", "studio": False, "blender": False, "max_agents": 8, "plugin": {"connected": False}, "update": {},
            "ai": {"offered": ["claude", "opencode"], "installed": {"claude": True, "opencode": True}, "default": "opencode",
@@ -29,7 +30,13 @@ def local0():
     return {"projects": [{"path": A, "name": "Obby Rush", "type": "game", "bible": True}],
             "events": [{"id": 1, "kind": "agent_new", "agent": "a1", "name": "Lava stage", "ai": "claude"},
                        {"id": 2, "kind": "project", "agent": "a1", "path": A, "name": "Obby Rush", "type": "game", "bible": True},
-                       {"id": 3, "kind": "user", "agent": "a1", "text": "Build the lava stage"}],
+                       {"id": 3, "kind": "user", "agent": "a1", "text": "Build the lava stage"},
+                       # chat compaction (docs/superpowers/specs/2026-11-28-chat-compaction-design.md): a reply, a finished
+                       # compaction row, and how full the context is now; two hours old, so "Compact and send" shows
+                       {"id": 4, "kind": "text", "agent": "a1", "text": "The lava stage is in: six jumps over rising lava."},
+                       {"id": 5, "kind": "done", "agent": "a1"},
+                       {"id": 6, "kind": "compact", "agent": "a1", "cid": "seed1", "state": "done", "why": "manual", "before": 905000, "after": 118000, "error": None},
+                       {"id": 7, "kind": "context", "agent": "a1", "used": 640000, "max": 1000000, "threshold": 967000, "cache_until": None, "at": NOW - 7200}],
             "history": {"chats": [], "deleted": []}, "next": 1}
 
 def remote0(mid):
@@ -72,6 +79,16 @@ def wait_events(events, after, alive=lambda: True):
             COND.wait(end - time.time()); ev = [e for e in events if e["id"] > after]
     return ev
 
+def compacted(st, aid, why, cid=None):
+    """A finished compaction of chat `aid` (COND held): its row, then the smaller context it left."""
+    if not cid:
+        cid = "c" + str(st["next"]); st["next"] += 1
+    ctx = [e for e in st["events"] if e.get("agent") == aid and e["kind"] == "context"]
+    before = ctx[-1]["used"] if ctx else None
+    after = int(before * 0.15) if before else None
+    push(st["events"], {"kind": "compact", "agent": aid, "cid": cid, "state": "done", "why": why, "before": before, "after": after, "error": None})
+    if ctx: push(st["events"], dict(ctx[-1], used=after, at=time.time()))
+
 def chat_api(st, p, q, body, prefix):
     """What both this computer and a fake remote answer for a chat: new, send, ai, project, history, review."""
     if p == "/api/new":
@@ -81,7 +98,21 @@ def chat_api(st, p, q, body, prefix):
         return {"ok": True, "agent": aid}
     if p == "/api/send":
         with COND:
-            push(st["events"], {"kind": "user", "agent": body.get("agent"), "text": body.get("text")}); COND.notify_all()
+            push(st["events"], {"kind": "user", "agent": body.get("agent"), "text": body.get("text")})
+            if body.get("compact_first"):   # When you return: compacted before the message goes
+                compacted(st, body.get("agent"), "before_send")
+            COND.notify_all()
+        return {"ok": True}
+    if p == "/api/compact":
+        aid = body.get("agent")
+        with COND:
+            ev = [e for e in st["events"] if e.get("agent") == aid]
+            if not any(e["kind"] == "user" for e in ev): return {"error": "Start a conversation before compacting this chat."}
+            cid = "c" + str(st["next"]); st["next"] += 1
+            push(st["events"], {"kind": "compact", "agent": aid, "cid": cid, "state": "running", "why": "manual", "before": None, "after": None, "error": None}); COND.notify_all()
+        def finish():
+            with COND: compacted(st, aid, "manual", cid); COND.notify_all()
+        threading.Timer(2.5, finish).start()
         return {"ok": True}
     if p == "/api/project" and body and body.get("action") == "use":
         pr = next((x for x in st["projects"] if x["path"] == body.get("path")), None)
@@ -242,6 +273,15 @@ class H(BaseHTTPRequestHandler):
                 with COND: return self.send({"events": [e for e in S["local"]["events"] if e["id"] > after]})
             return self.send({"events": wait_events(S["local"]["events"], after)})
         if p == "/api/status": return self.send(STATUS)
+        if p == "/api/compact-settings":   # config compact_idle and compact_after
+            if "idle" in body:
+                if body["idle"] not in ("on_return", "before_cache_expires", "off"): return self.send({"error": "Pick one of the choices."})
+                STATUS["compact_idle"] = body["idle"]
+            if "after" in body:
+                a = body["after"]
+                if a is not None and not (isinstance(a, int) and 100000 <= a <= 1000000): return self.send({"error": "Use a number from 100,000 to 1,000,000, or leave it empty."})
+                STATUS["compact_after"] = a
+            return self.send({"ok": True})
         r = chat_api(S["local"], p, q, body, "a")
         if r is not None: return self.send(r)
         return self.send({"ok": True, "events": [], "projects": [], "cards": [], "records": [], "chats": [], "items": [], "skills": [], "accounts": []})

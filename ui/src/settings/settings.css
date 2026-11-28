@@ -286,3 +286,5 @@
 .rm-left { font-variant-numeric: tabular-nums; }
 .rm-pair .act { margin: 8px 0 0; }
 .sr-status.rm-error { color: var(--warn); }
+/* Chats, Compact after: a short box for a number of tokens */
+.field.ca-in { flex: none; width: 160px; font-variant-numeric: tabular-nums; }

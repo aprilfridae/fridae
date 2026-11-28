@@ -1,5 +1,6 @@
-/* Settings, Chats: saved chats. Deleting is behind a typed word, and it can be undone. */
-import { useState } from "preact/hooks";
+/* Settings, Chats: long chats (when they are compacted: ui/src/chat/compact.ts), and saved chats. Deleting is behind a
+   typed word, and it can be undone. */
+import { useEffect, useState } from "preact/hooks";
 import { api } from "../api";
 import { useStore } from "../store";
 import { host } from "../host";
@@ -9,6 +10,61 @@ import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
 import { Field } from "../ui/Field";
 import { ListRow } from "../ui/Row";
+import { post } from "../util";
+
+/* T3 Code's two compaction settings (MIT; see THIRD_PARTY.md), for every AI: when an idle chat over 200,000 tokens is
+   compacted, and how full a chat gets before it compacts by itself. Saved in the app's config (compact_idle,
+   compact_after) with /api/compact-settings, read back from the app's status. */
+const IDLE: [string, string][] = [["on_return", "When you return"], ["before_cache_expires", "Before the cache expires (beta)"], ["off", "Never"]];
+const AFTER_MIN = 100000, AFTER_MAX = 1000000;
+const commas = (n: number) => n.toLocaleString("en-US");
+/* what was typed, as a number of tokens: "300000", "300,000" and "300k" are the same; "" is the AI's default */
+function readAfter(v: string): number | null | undefined {
+  const t = v.trim().toLowerCase().replace(/[\s,_]/g, "");
+  if (!t) return null;
+  const m = /^(\d+(?:\.\d+)?)(k|m)?$/.exec(t);
+  if (!m) return undefined;
+  const n = Math.round(parseFloat(m[1]) * (m[2] === "m" ? 1e6 : m[2] === "k" ? 1e3 : 1));
+  return n >= AFTER_MIN && n <= AFTER_MAX ? n : undefined;
+}
+function LongChats() {
+  const status = useStore((s) => s.status), known = "compact_idle" in status || "compact_after" in status;
+  const idle = IDLE.some(([id]) => id === status.compact_idle) ? status.compact_idle : "on_return";
+  const after: number | null = typeof status.compact_after === "number" ? status.compact_after : null;
+  const [text, setText] = useState(after ? commas(after) : ""), [note, setNote] = useState(""), [busy, setBusy] = useState(false);
+  useEffect(() => { setText(after ? commas(after) : ""); }, [after]);
+  const save = async (body: { idle?: string; after?: number | null }) => {
+    setBusy(true);
+    const r = await post("/api/compact-settings", body);
+    setBusy(false);
+    if (r && r.error) { setNote(r.error); return false; }
+    setNote(""); await host.refresh(); return true;
+  };
+  const saveAfter = async () => {
+    const n = readAfter(text);
+    if (n === undefined) { setNote("Use a number from 100,000 to 1,000,000, or leave it empty for the AI's default."); return; }
+    if (n === after) { setText(n ? commas(n) : ""); setNote(""); return; }
+    if (await save({ after: n })) setText(n ? commas(n) : "");
+  };
+  return (
+    <Group id="set-compact" find="compact compaction context tokens summary idle cache long" title="Long chats">
+      <SettingsRow id="set-compact-idle" title="Compact idle chats" labelFor="compact-idle"
+        desc="When to compact an idle chat over 200,000 tokens: after you return, just before its cache expires, or never."
+        ctl={<select class="r-sel" id="compact-idle" disabled={!known || busy} value={idle} onChange={(e) => save({ idle: (e.target as HTMLSelectElement).value })}>
+          {IDLE.map(([id, name]) => <option value={id}>{name}</option>)}
+        </select>} />
+      <SettingsRow id="set-compact-after" title="Compact after" labelFor="compact-after"
+        desc="Compact sooner to use fewer tokens on long chats. The AI keeps a summary of what came before, so it may forget small details."
+        ctl={<input class="field ca-in" id="compact-after" type="text" inputMode="numeric" autocomplete="off" spellcheck={false} placeholder="AI's default" disabled={!known}
+          title="Empty: the AI's default. Or 100,000 to 1,000,000 tokens." value={text}
+          onInput={(e) => { setText((e.target as HTMLInputElement).value); if (note) setNote(""); }}
+          onKeyDown={(e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); saveAfter(); } }}
+          onBlur={saveAfter} />}>
+        <p class="sr-status" id="compact-after-note" role="status">{note || "Empty: the AI's default. Or 100,000 to 1,000,000 tokens."}</p>
+      </SettingsRow>
+    </Group>
+  );
+}
 
 export function Chats() {
   const saved = useStore((s) => s.saved), [open, setOpen] = useState(false), [word, setWord] = useState("");
@@ -20,6 +76,8 @@ export function Chats() {
     </ListRow>
   );
   return (
+    <>
+    <LongChats />
     <Group id="set-saved" find="delete history restore" title="Saved chats">
       <SettingsRow id="set-saved-manage" title="Saved chats" descId="saved-state"
         desc={all.length + (all.length === 1 ? " saved chat" : " saved chats") + (gone.length ? " · " + gone.length + " deleted" : "") + ". Open chats are not counted."}
@@ -35,5 +93,6 @@ export function Chats() {
           <div id="saved-gone">{gone.map((c) => row(c, "Put back", async () => { await api("/api/restore-chat", { id: c.id }); await host.reloadSaved(); }))}</div>
         </div>} />
     </Group>
+    </>
   );
 }

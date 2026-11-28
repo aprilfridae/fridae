@@ -236,6 +236,18 @@ export function event(p: any, e: any): string | void {
     put(tl, mk("tag", { cls: "tag ai-tag", text: e.text || "" })); p.turn = null;
   } else if (e.kind === "queued") {
     paintQueue(p, e.items || [], !!e.paused, !!e.kept);
+  } else if (e.kind === "context") {
+    /* how full the AI's context is, as it last said (the meter under the message box: compact.ts); the newest wins */
+    if (typeof e.used === "number") { p.ctx = { used: e.used, max: e.max ?? null, threshold: e.threshold ?? null, cache_until: e.cache_until ?? null, at: e.at || Date.now() / 1000 }; p.keepHistory = false; }
+  } else if (e.kind === "compact") {
+    /* One centred line per compaction (T3 Code's divider), changed in place as it goes on. The AI's own compaction in
+       the middle of a reply is a line inside that reply; any other is a line of its own between messages. */
+    p.compacts = p.compacts || {};
+    const was = p.compacts[e.cid], more = { state: e.state || "running", why: e.why || "manual", before: e.before ?? null, after: e.after ?? null, error: e.error || null };
+    p.compacting = more.state === "running" && !p.replay;
+    if (was && was.row) { Object.assign(was, more); if (was.row === was) touch(was); else partChanged(was.row, was); }
+    else if (more.why === "auto" && p.turn) { const pt = add(p, part("compact", more)); pt.row = p.turn; p.compacts[e.cid] = pt; }
+    else { const r = put(tl, mk("compact", { p, ...more })); r.row = r; p.compacts[e.cid] = r; p.turn = null; }
   } else if (e.kind === "user" && e.steered) {
     /* written to a Lead while it works: given to it at its next step, so the turn it is on carries on */
     put(tl, mk("you", { text: e.text })); put(tl, mk("tag", { text: "Given to it at its next step" }));
@@ -341,7 +353,7 @@ export function event(p: any, e: any): string | void {
       t.undo = { text: "Undo this turn in Studio", said: false }; p.undoRow = t;
     }
     if (t) { const folded = foldAppTools(t.parts, part); if (folded.length !== t.parts.length) { t.parts = folded; t.steps = null; } }
-    settle(p); p.busy = false; p.now = ""; p.turn = null; p.appCalls = {};
+    settle(p); p.busy = false; p.now = ""; p.turn = null; p.appCalls = {}; p.compacting = false;
   }
   if (p.q && p.q.items.length && tl.rows[tl.rows.length - 1] !== p.q) toEnd(tl, p.q);   /* waiting messages stay last */
   /* an expert: the dot on its line in the chat that started it */

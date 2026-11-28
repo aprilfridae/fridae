@@ -426,6 +426,13 @@ pub enum Out {
     Failed(String),
     /// What the turn used.
     Usage(crate::usage::Turn),
+    /// How full the AI says its context is: tokens in use, and its size when it says (the chat's meter).
+    Context { used: u64, max: Option<u64> },
+    /// The AI's own compaction of its context, as it reports it: "running", "done", "failed" or "stopped", with
+    /// its reason when it failed.
+    Compaction { state: &'static str, error: Option<String> },
+    /// The slash commands the AI offers for this conversation (an ACP agent's `available_commands_update`).
+    Commands(Vec<String>),
     Finished,
 }
 

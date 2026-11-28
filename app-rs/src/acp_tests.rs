@@ -58,7 +58,9 @@ while IFS= read -r line; do
   id=$(printf '%s\n' "$line" | sed -n 's/^{"id":\([0-9][0-9]*\),.*/\1/p')
   case "$line" in
     *'"method":"initialize"'*) [ -f "$0.old" ] && ok '{"protocolVersion":2}' || ok '{"protocolVersion":1}';;
-    *'"method":"session/new"'*) [ -f "$0.signed-out" ] && echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32000,\"message\":\"Authentication required\"}}" || ok '{"sessionId":"S1"}';;
+    *'"method":"session/new"'*) [ -f "$0.signed-out" ] && echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32000,\"message\":\"Authentication required\"}}" || ok '{"sessionId":"S1"}'
+      [ -f "$0.compacts" ] && echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"S1","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"memory","description":"Memory"},{"name":"compact","description":"Compact the conversation"}]}}}'
+      [ -f "$0.no-compact" ] && echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"S1","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"memory","description":"Memory"}]}}}';;
     *'"method":"session/resume"'*)
       echo resume >> "$0.resumes"
       case "$line" in
@@ -93,6 +95,14 @@ while IFS= read -r line; do
         *think*) ;;
         *deaf*) say "working"; trap '' TERM; while IFS= read -r l; do :; done; sleep 300;;
         *limit*) ok '{"stopReason":"refusal"}';;
+        *'"text":"/compact"'*) turns=$((turns+1))
+          echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"S1","update":{"sessionUpdate":"compaction_update","compactionId":"k1","status":"in_progress"}}}'
+          echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"S1","update":{"sessionUpdate":"compaction_update","compactionId":"k1","status":"completed","summary":[{"type":"text","text":"Kept the decisions."}]}}}'
+          echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"S1","update":{"sessionUpdate":"usage_update","used":12000,"size":1048576}}}'
+          ok "$done_";;
+        *meter*) turns=$((turns+1))
+          echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"S1","update":{"sessionUpdate":"usage_update","used":300000,"size":1048576}}}'
+          say "reply $turns"; ok "$done_";;
         *) turns=$((turns+1)); say "reply $turns"; ok "$done_";;
       esac;;
   esac
@@ -453,6 +463,58 @@ mod stand_in {
             s.home_env = Some(home);
         });
         assert_eq!(second.key(), again.key());
+    }
+
+    /// What `send` sets up for a compaction turn (`Ask::compact`): its row, open.
+    fn as_compaction(c: &Chat) {
+        let mut st = c.a.st.lock().unwrap();
+        let row = CompactRow { cid: "row-g".into(), why: "manual".into(), before: st.ctx.used, state: "running" };
+        st.compacting = Some(row.clone());
+        st.compact_turn = Some(row);
+    }
+
+    fn rows(c: &Chat) -> Vec<Value> {
+        c.events().into_iter().filter(|e| e["kind"] == "compact").collect()
+    }
+
+    #[test]
+    fn geminis_meter_and_its_own_compaction_when_it_offers_compact() {
+        let c = Chat::new("compacts");
+        c.mark("compacts");
+        c.send("meter");
+        let ctx: Vec<Value> = c.events().into_iter().filter(|e| e["kind"] == "context").collect();
+        assert_eq!(ctx.len(), 1);
+        assert_eq!((ctx[0]["used"].as_u64(), ctx[0]["max"].as_u64()), (Some(300_000), Some(1_048_576)));
+        assert_eq!(c.a.st.lock().unwrap().commands.as_deref(), Some(&["memory".to_string(), "compact".to_string()][..]), "what it offers, from the session's opening");
+        as_compaction(&c);
+        c.send("/compact");
+        let rows = rows(&c);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!((rows[0]["cid"].as_str(), rows[0]["state"].as_str(), rows[0]["before"].as_u64()), (Some("row-g"), Some("done"), Some(300_000)));
+        assert_eq!(c.a.st.lock().unwrap().ctx.used, Some(12_000), "the context after it");
+        assert_eq!(c.said("text"), ["reply 1"], "no reply of its own");
+        assert!(c.a.st.lock().unwrap().last_compacted);
+    }
+
+    #[test]
+    fn an_agent_that_does_not_offer_compact_is_sent_nothing_and_the_row_says_why() {
+        let c = Chat::new("no-compact");
+        c.mark("no-compact");
+        c.send("one");
+        as_compaction(&c);
+        c.send("/compact");
+        let row = rows(&c);
+        assert_eq!((row[0]["state"].as_str(), row[0]["error"].as_str()), (Some("failed"), Some(crate::acp::NO_COMPACT)));
+        assert!(c.said("error").is_empty(), "said once, on the row: {:?}", c.said("error"));
+        assert_eq!(c.said("text"), ["reply 1"]);
+        // known now: the button is refused before anything is sent
+        assert_eq!(c.a.compact_ask("manual").err(), Some(crate::acp::NO_COMPACT));
+        // and an agent that never says which commands it offers is not sent it either
+        let quiet = Chat::new("compact-unknown");
+        quiet.send("one");
+        as_compaction(&quiet);
+        quiet.send("/compact");
+        assert_eq!(rows(&quiet)[0]["error"].as_str(), Some(crate::acp::NO_COMPACT));
     }
 
     #[test]

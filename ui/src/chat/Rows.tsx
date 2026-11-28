@@ -12,6 +12,7 @@ import { keep } from "./keep";
 import { StartCard } from "./StartCard";
 import { AppCard } from "./AppCard";
 import { counted, known, openLink, wireChips, type Link } from "./appTools";
+import { compactWords } from "./compact";
 
 const en = (x: { born: number }) => (fresh(x.born) ? " enter" : "");
 const FOLD = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 1.5l3 3-3 3" /></svg>;
@@ -175,6 +176,19 @@ function Refused({ pt, row, p }: { pt: Part; row: Row; p: any }) {
   );
 }
 
+/* A compaction: one centred line across the chat with its words between two rules, as T3 Code draws it
+   (ContextCompactionTimelineRow): a gentle shimmer while it runs, the error colour when it failed. */
+const SHRINK = <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7" /></svg>;
+const ALERT = <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10" /><path d="M12 8v4M12 16h.01" /></svg>;
+function CompactLine({ c }: { c: any }) {
+  const w = compactWords(c);
+  return (
+    <div class={"compact-line" + (w.failed ? " failed" : "") + (w.running ? " running" : "") + en(c)} role="separator" aria-label={w.text}>
+      <span class="cl-in">{w.failed ? ALERT : SHRINK}<span class="cl-t">{w.text}</span></span>
+    </div>
+  );
+}
+
 /* one thing in a turn; drawn again only when it changed (pt.v) */
 const PartView = keep(function PartView({ pt, row }: { pt: Part; row: Row; v: number }) {
   const p = row.p;
@@ -198,6 +212,7 @@ const PartView = keep(function PartView({ pt, row }: { pt: Part; row: Row; v: nu
       if (stop && !pt.signIn) return <div class={"sys-line" + en(pt)} role="note"><span>{t.replace(/\.$/, "").replace(/^./, (c) => c.toUpperCase())}</span></div>;
       return <div class={"err" + en(pt)}>{pt.text}{pt.signIn && <SignIn ai={pt.signIn} />}</div>;
     }
+    case "compact": return <CompactLine c={pt} />;
     case "line": return <div class={"promo-line" + en(pt)}><span>{pt.text}</span><button class="linkish" onClick={pt.press}>{pt.go}</button></div>;
   }
   return null;
@@ -289,6 +304,7 @@ export function RowBody({ row }: { row: Row }) {
     case "xp": return <XpLink x={row.x} />;
     case "night": return <span class={"tag" + en(row)}><span>{row.text}</span>{!row.old && <button class="linkish" hidden={!row.btn} title="Put Studio back as it was before the overnight run began" onClick={() => askNight(p)}>Undo the night</button>}</span>;
     case "nightask": return <NightAsk row={row} />;
+    case "compact": return <CompactLine c={row} />;
     case "card": return <div class={"ask" + en(row)}><h4>{row.title}</h4><p style="white-space: pre-line">{row.text}</p></div>;
     case "wait": return <div class={"studio-wait" + en(row)}><span>Waiting for you in Review</span><button class="linkish" onClick={() => H.openInReview(p.project && p.project.path)}>Open Review</button></div>;
     case "queue": return (

@@ -15,6 +15,7 @@ import { MachineChip } from "../remote/Machines";
 import { AccountSection, accountChoice } from "./AccountChip";
 import { boxMachine } from "../remote/remote";
 import { HERE } from "../remote/route";
+import { CompactToggle, compactSend } from "./Context";
 
 const DOWN = <svg class="down" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg>;
 /* the chosen row of a menu */
@@ -35,7 +36,10 @@ const COMMANDS = [
   ["/texture", "A surface material that tiles: stone, wood, metal"],
   ["/particle", "A white shape on clear, for particle effects"],
   ["/decal", "A coloured picture on clear: a crack, a stain, a sign"],
+  ["/compact", "Summarize the conversation and reduce context usage"],
 ];
+/* a command that is done as it is typed, with nothing after it (the others ask what the picture shows) */
+const WHOLE = new Set(["/compact"]);
 const slash = { on: false, sel: 0 };
 const slashHits = () => { const v = text(); return /^\/[a-z]*$/i.test(v) ? COMMANDS.filter((c) => c[0].startsWith(v.toLowerCase())) : []; };
 
@@ -181,7 +185,8 @@ export function Dock() {
     }
   }
   const hits = slash.on ? slashHits() : [];
-  const pickSlash = (cmd: string) => { setText(cmd + " "); box.current!.focus(); slash.on = false; };
+  const cs = compactSend(p);   /* When you return: the next message compacts the chat first */
+  const pickSlash = (cmd: string) => { setText(WHOLE.has(cmd) ? cmd : cmd + " "); box.current!.focus(); slash.on = false; };
   const onKey = (e: KeyboardEvent) => {
     /* while the commands are offered these keys never reach "Enter sends the message" */
     if (slash.on && hits.length && !e.isComposing) {
@@ -243,13 +248,15 @@ export function Dock() {
             </div>
           </span>
           <span id="now" title={busy ? p.now || "" : ""}>{now}</span>
-          <button class={"send" + (stop ? " stop" : "")} id="send" aria-label={stop ? "Stop" : busy ? "Send when it finishes" : "Send"} title={stop ? "Stop" : busy ? "Send. It waits until the agent finishes, then goes straight to it." : ""} disabled={!busy && !something} onClick={() => send()}>
+          {/* When you return: whether the next message compacts first (Context.tsx) */}
+          <CompactToggle p={p} />
+          <button class={"send" + (stop ? " stop" : "")} id="send" aria-label={stop ? "Stop" : busy ? "Send when it finishes" : cs ? cs.label : "Send"} title={stop ? "Stop" : busy ? "Send. It waits until the agent finishes, then goes straight to it." : cs ? cs.tip : ""} disabled={!busy && !something} onClick={() => send()}>
             <svg class="i-send" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" /></svg>
             <svg class="i-stop" width="12" height="12" viewBox="0 0 12 12"><rect width="12" height="12" rx="2.5" fill="currentColor" /></svg>
           </button>
         </div>
         <div class={"slash" + (hits.length ? " on" : "")}>
-          {hits.map(([cmd, what], i) => <button class={i === slash.sel ? "sel" : ""} onMouseDown={(ev) => { ev.preventDefault(); pickSlash(cmd); }} onMouseMove={() => { if (slash.sel !== i) { slash.sel = i; poke(); } }}><code>{cmd}</code><span>{what + ". Then say what it shows."}</span></button>)}
+          {hits.map(([cmd, what], i) => <button class={i === slash.sel ? "sel" : ""} onMouseDown={(ev) => { ev.preventDefault(); pickSlash(cmd); }} onMouseMove={() => { if (slash.sel !== i) { slash.sel = i; poke(); } }}><code>{cmd}</code><span>{WHOLE.has(cmd) ? what : what + ". Then say what it shows."}</span></button>)}
           {hits.length > 0 && <div class="how">Up and Down to choose · Enter to pick · Esc to close</div>}
         </div>
       </div>

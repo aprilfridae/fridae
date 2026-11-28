@@ -25,7 +25,7 @@
 use std::{
     collections::{HashMap, HashSet},
     path::{Component, Path, PathBuf},
-    sync::{Arc, Weak},
+    sync::{Arc, Mutex, Weak},
 };
 
 use serde_json::{Value, json};
@@ -679,8 +679,26 @@ impl Turn {
                 }
             }
             // agy says what the conversation has used after each of the model's steps (recorded: also right after
-            // its image helper reported back): a moment to look for the picture
-            "usage_update" => self.generated(false, &mut out),
+            // its image helper reported back): a moment to look for the picture, and the chat's context meter
+            // (`{used, size}`: tokens in use, and the context's size)
+            "usage_update" => {
+                if let Some(used) = u["used"].as_u64() {
+                    out.push(Out::Context { used, max: u["size"].as_u64().filter(|n| *n > 0) });
+                }
+                self.generated(false, &mut out)
+            }
+            // the agent compacting its own context (ACP's `compaction_update`, as t3code's ACP adapter reads it):
+            // in progress, completed, or failed / cancelled with its reason
+            "compaction_update" => {
+                let (state, error) = match u["status"].as_str().unwrap_or("") {
+                    "completed" => ("done", None),
+                    "failed" | "cancelled" => ("failed", compaction_error(&u["error"])),
+                    _ => ("running", None),
+                };
+                out.push(Out::Compaction { state, error });
+            }
+            "compaction_summary_chunk" => out.push(Out::Compaction { state: "running", error: None }),
+            "available_commands_update" => out.push(Out::Commands(command_names(u))),
             "config_option_update" => {
                 if mode_in(&u["configOptions"]).is_some_and(|m| m != "default") {
                     self.mode_lost = true;
@@ -865,6 +883,27 @@ impl Turn {
     }
 }
 
+/// A failed compaction's reason: text, or an error object's `message`.
+fn compaction_error(e: &Value) -> Option<String> {
+    e.as_str().or(e["message"].as_str()).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+}
+
+/// The names of the slash commands an `available_commands_update` lists (`availableCommands: [{name, ...}]`).
+fn command_names(u: &Value) -> Vec<String> {
+    u["availableCommands"].as_array().into_iter().flatten().filter_map(|c| c["name"].as_str()).map(|n| n.trim_start_matches('/').to_string()).collect()
+}
+
+/// The text of a compaction turn: the agent's own command, alone (t3code's ACP adapter sends exactly this, and
+/// only to an agent that offers a `compact` command).
+pub const COMPACT: &str = "/compact";
+
+/// What the chat says when the agent does not offer to compact its conversation.
+pub const NO_COMPACT: &str = "This AI can't compact its chat.";
+
+/// How long a compaction turn waits for the agent to say which commands its conversation offers, when it has not
+/// said yet (t3code waits for a loaded session's commands the same way).
+const COMMANDS_WAIT: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 300 } else { 3000 });
+
 /// agy's answer when nobody is signed in: `{code: -32000, message: "Authentication required"}` (measured).
 fn signed_out(error: &Value) -> bool {
     let m = format!("{} {}", error["message"].as_str().unwrap_or(""), error["data"]["message"].as_str().unwrap_or("")).to_lowercase();
@@ -994,6 +1033,8 @@ pub struct End {
 /// A process's session, kept on it between turns.
 struct Session {
     id: String,
+    /// the slash commands the agent offers for it, once it has said (`available_commands_update`)
+    commands: Mutex<Option<Vec<String>>>,
 }
 
 enum CallError {
@@ -1007,6 +1048,9 @@ struct Client<'a> {
     live: &'a Arc<Live>,
     host: &'a mut dyn Host,
     agent: Agent,
+    /// the slash commands the agent said it offers while the session was being opened (it says so in a
+    /// notification of its own, which may come before the answer to `session/new` or `session/resume`)
+    commands: Option<Vec<String>>,
 }
 
 impl Client<'_> {
@@ -1028,6 +1072,8 @@ impl Client<'_> {
             if m["method"].is_string() {
                 if !m["id"].is_null() {
                     self.refuse_request(&m);
+                } else if m["params"]["update"]["sessionUpdate"] == "available_commands_update" {
+                    self.commands = Some(command_names(&m["params"]["update"]));
                 } else if self.agent == Agent::Agy && mode_in(&m["params"]["update"]["configOptions"]).is_some_and(|mode| mode != "default") && method == "session/set_config_option" {
                     return Err(CallError::Closed);
                 }
@@ -1085,7 +1131,7 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
     let mut text = text;
     let rx = live.lines();
     let cursor = spec.agent == Agent::Cursor;
-    let mut c = Client { live, host, agent: spec.agent };
+    let mut c = Client { live, host, agent: spec.agent, commands: None };
     let gone = |c: &mut Client, unfit: bool| {
         c.host.end();
         End { ended: true, unfit, background: false }
@@ -1197,7 +1243,7 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
             if !cursor && mode_in(&settled["configOptions"]).is_some_and(|m| m != "default") {
                 return gone(&mut c, false);
             }
-            let s = Arc::new(Session { id });
+            let s = Arc::new(Session { id, commands: Mutex::new(c.commands.take()) });
             live.set_state(s.clone());
             // Stop: `session/cancel`, a notification; the prompt is then answered `cancelled`
             let (weak, sid): (Weak<Live>, String) = (Arc::downgrade(live), s.id.clone());
@@ -1206,8 +1252,39 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
         }
     };
     c.host.out(Out::Conversation(session.id.clone()));
+    // the commands it offers for the conversation, once it has said (whether it can compact: `agents::compact_ask`)
+    if let Some(list) = session.commands.lock().unwrap().clone() {
+        c.host.out(Out::Commands(list));
+    }
     if let Some(m) = &spec.model {
         c.host.out(Out::Model(if cursor { crate::cursor::kept_model_name(m) } else { antigravity::model_name(m) }));
+    }
+    // a compaction goes only to an agent that offers `compact` for this conversation (as t3code decides it): when it
+    // has not said yet, it is given a moment to; one that does not offer it gets no message, and the chat says why
+    if text.trim() == COMPACT && !cursor {
+        let known_before = session.commands.lock().unwrap().clone();
+        if known_before.is_none() {
+            let until = std::time::Instant::now() + COMMANDS_WAIT;
+            while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
+                let Ok(line) = rx.recv_timeout(left) else { break };
+                let Some(m) = line.and_then(|l| serde_json::from_slice::<Value>(&l).ok()) else { continue };
+                if m["method"].is_string() && !m["id"].is_null() {
+                    c.refuse_request(&m);
+                } else if m["params"]["update"]["sessionUpdate"] == "available_commands_update" {
+                    *session.commands.lock().unwrap() = Some(command_names(&m["params"]["update"]));
+                    break;
+                }
+            }
+        }
+        let offered = session.commands.lock().unwrap().clone();
+        if let Some(list) = offered.as_ref().filter(|_| known_before.is_none()) {
+            c.host.out(Out::Commands(list.clone()));
+        }
+        if !offered.is_some_and(|l| l.iter().any(|n| n == "compact")) {
+            c.host.out(Out::Failed(NO_COMPACT.into()));
+            c.host.out(Out::Finished);
+            return End::default();
+        }
     }
     let prompt = live.next_request();
     let text = first_prompt(text, spec.toolbox.as_ref(), new_session);
@@ -1264,6 +1341,9 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
             let u = &m["params"]["update"];
             if m["params"]["sessionId"] != session.id.as_str() {
                 continue;
+            }
+            if u["sessionUpdate"] == "available_commands_update" {
+                *session.commands.lock().unwrap() = Some(command_names(u));
             }
             // the agent's own work on the message, not what a prompt's arrival alone sets off
             let work = matches!(u["sessionUpdate"].as_str().unwrap_or(""), "agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update") || u["used"].as_u64().is_some_and(|n| n > 0);

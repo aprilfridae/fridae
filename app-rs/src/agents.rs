@@ -137,6 +137,9 @@ pub struct Ask {
     /// The message is in the chat already: what the user wrote to a busy Lead for its next step (`swarm::steer`),
     /// which its turn ended before it was given, and goes now as a message of its own. It is not shown again.
     pub shown: bool,
+    /// The turn is a compaction of the AI's context, and why ("manual", "auto", "before_send", "idle"): the AI's own
+    /// command alone (`compact_command`), with nothing added to it, shown as one compaction row, not as a message.
+    pub compact: Option<String>,
 }
 
 /// Messages that go out as one turn: when typed ones and the app's own are mixed, the typed part (see `Ask::typed`).
@@ -223,6 +226,17 @@ fn begin_send(st: &mut State, ask: &Ask, auto: bool, now: f64) -> Option<bool> {
     }
     st.halted = false;
     let waiting = st.studio_waiting;
+    st.ctx_fresh = false;
+    st.compact_echo = None;
+    // a compaction is no message: the chat's allowance, clocks and last settings stay as they were
+    if ask.compact.is_some() {
+        st.turn_auto = false;
+        st.turn_tools = 0;
+        st.job_polls = None;
+        st.turn_progress = false;
+        st.sending = true;
+        return Some(waiting);
+    }
     // (a message sent again after a rollover is the same message: its allowance and its clock are not started anew)
     if !auto && ask.resend.is_none() {
         st.pause_told = false;
@@ -244,6 +258,12 @@ fn begin_send(st: &mut State, ask: &Ask, auto: bool, now: f64) -> Option<bool> {
 
 /// Whether the chat is working: a turn being sent (from `begin_send` until the AI is running, or the send gives up),
 /// a turn running, or a texture being made.
+/// The queue as the page shows it, and whether the chat is idle (messages kept while it is are held for later).
+fn queue_shown(st: &State) -> (Vec<Value>, bool) {
+    // (a "Compact and send" message waits for a compaction that may not be running yet: not kept for later)
+    (st.queue.iter().map(|(id, text, _)| json!({"qid": id, "text": text})).collect(), !(st.running || st.making || st.compact_then.is_some()))
+}
+
 fn working(st: &State) -> bool {
     st.sending || st.running || st.making
 }
@@ -945,6 +965,46 @@ struct State {
     /// Whether this turn made a progress call (see `progress_call`), and how many Studio carry-ons in a row made none.
     turn_progress: bool,
     stuck_turns: u32,
+    /// How full the AI's context is, as it last said (the chat's meter, the `context` event).
+    ctx: Context,
+    /// The context was reported during the turn under way (the check after a reply looks at a fresh number only).
+    ctx_fresh: bool,
+    /// The compaction row open in this chat (`compact` events): the AI's own compaction, or one the app asked for.
+    compacting: Option<CompactRow>,
+    /// The turn under way is a compaction the app asked for (`Ask::compact`): its row.
+    compact_turn: Option<CompactRow>,
+    /// Claude's echo of a compaction it did not do ("Not enough messages to compact."): the row's reason, not a reply.
+    compact_echo: Option<String>,
+    /// The message the user sent with "Compact and send" (its id in `queue`): it goes once the compaction under way
+    /// has finished.
+    compact_then: Option<String>,
+    /// The last turn that ended was a compaction (idle compaction never follows one).
+    last_compacted: bool,
+    /// Replies finished in this run of the app, and the reply idle compaction last acted on (once per reply).
+    replies: u64,
+    idle_seen: u64,
+    /// The slash commands the AI offers for this chat's conversation, when it has said (a kept ACP process).
+    commands: Option<Vec<String>>,
+}
+
+/// How full an AI's context is, as it reported it. Nothing here is ever guessed: what the AI did not say is None.
+#[derive(Default, Clone, Debug, PartialEq)]
+struct Context {
+    used: Option<u64>,
+    max: Option<u64>,
+    /// when its prompt cache runs out (Claude: by the cache time its last request wrote with), seconds since 1970
+    cache_until: Option<f64>,
+    /// when it was said
+    at: f64,
+}
+
+/// One compaction row in the chat: its id, why it ran, the context before it, and how it stands.
+#[derive(Clone, Debug)]
+struct CompactRow {
+    cid: String,
+    why: String,
+    before: Option<u64>,
+    state: &'static str,
 }
 
 /// An expert, a helper or the researcher: a chat the app started for another chat, not one of the user's own.
@@ -1726,6 +1786,143 @@ fn same_ai_handover(text: &str) -> String {
     }
 }
 
+// ------------------------------------------------------------------- context and compaction
+// The context meter, the Compact button, compaction rows and idle compaction are ported from t3code (MIT, see
+// THIRD_PARTY.md): every AI compacts with its own command, as t3code's adapters send it, and every number shown is
+// one the AI reported.
+
+/// Used tokens over which an idle chat is compacted (t3code's threshold).
+pub const IDLE_COMPACT_TOKENS: u64 = 200_000;
+/// How long before its cache runs out an idle chat is compacted ("Before the cache expires").
+const IDLE_COMPACT_LEAD: f64 = 120.0;
+/// Claude compacts this many tokens short of the window it is given (t3code: Claude Code reports a 150,000 window
+/// as a 117,000 threshold).
+const CLAUDE_COMPACT_RESERVE: u64 = 33_000;
+
+pub const COMPACT_BUSY: &str = "Wait for the reply to finish, then compact.";
+pub const COMPACT_EMPTY: &str = "Start a conversation before compacting this chat.";
+pub const COMPACT_NOT_HERE: &str = "This AI can't compact its chat here.";
+/// Gemini's or Cursor's kept process closed before it took the command (a process per message has no such command).
+const COMPACT_LOST: &str = "The AI closed before it could compact this chat. Try again in a moment.";
+
+/// The command an AI compacts its own context with, as t3code's adapters send it (`compactThread`): Claude Code's
+/// `/compact`, Cursor's `/compress`, an ACP agent's advertised `/compact`, OpenCode's `/compact`. None for Codex:
+/// t3code compacts it through Codex's app server (`thread/compact/start`), and Fridae runs it as `codex exec`, which
+/// has no such thing.
+fn compact_command(ai: &str) -> Option<&'static str> {
+    match ai {
+        "claude" => Some("/compact"),
+        "cursor" => Some("/compress"),
+        "gemini" => Some(crate::acp::COMPACT),
+        "opencode" => Some(crate::opencode::COMPACT),
+        _ => None,
+    }
+}
+
+/// The context one of Claude's API messages left (its `usage`), as t3code reads it: input, cache written and cache
+/// read, plus output, of the last `iterations` entry of type "message" when there is one (after an advisor call
+/// the totals count the context twice). With the prompt cache's time from what the request wrote: one hour, five
+/// minutes, or not known. None when the message reports no input.
+fn claude_context(usage: &Value) -> Option<(u64, Option<f64>)> {
+    if !usage.is_object() {
+        return None;
+    }
+    let sample = usage["iterations"].as_array().and_then(|it| it.iter().rev().find(|i| i["type"] == "message")).unwrap_or(usage);
+    let n = |v: &Value| v.as_f64().filter(|n| n.is_finite() && *n >= 0.0).map(|n| n.round() as u64).unwrap_or(0);
+    let input = n(&sample["input_tokens"]) + n(&sample["cache_creation_input_tokens"]) + n(&sample["cache_read_input_tokens"]);
+    if input == 0 {
+        return None;
+    }
+    let cc = &usage["cache_creation"];
+    let ttl = if n(&cc["ephemeral_1h_input_tokens"]) > 0 {
+        Some(3600.0)
+    } else if n(&cc["ephemeral_5m_input_tokens"]) > 0 {
+        Some(300.0)
+    } else {
+        None
+    };
+    Some((input + n(&sample["output_tokens"]), ttl))
+}
+
+/// The context's size from a Claude result's `modelUsage` (`{<model>: {contextWindow}}`): the turn's own model's,
+/// else the largest listed (a helper model such as Haiku may be listed beside it).
+fn claude_window(model_usage: &Value, model: Option<&str>) -> Option<u64> {
+    let all = model_usage.as_object()?;
+    let of = |v: &Value| v["contextWindow"].as_u64().filter(|n| *n > 0);
+    model.and_then(|m| all.get(m)).and_then(of).or_else(|| all.values().filter_map(of).max())
+}
+
+/// Where the meter's tick goes, with "Compact after" set: Claude compacts 33,000 short of the window it is given,
+/// and only a window under the model's own counts (t3code); any other AI that can compact is compacted by the app
+/// once a reply leaves it at the setting. None: the AI decides by itself.
+fn compact_threshold(ai: &str, after: Option<u64>, max: Option<u64>) -> Option<u64> {
+    let after = after?;
+    match ai {
+        "claude" => max.is_none_or(|m| after < m).then(|| after.saturating_sub(CLAUDE_COMPACT_RESERVE)),
+        _ if compact_command(ai).is_some() => Some(after),
+        _ => None,
+    }
+}
+
+/// Whether an idle Claude chat is due for its compaction before the cache expires (t3code's "beforeCacheExpires"):
+/// the mode is chosen, the chat is idle with nothing queued or waiting on the user, it has a conversation, it is
+/// over the threshold, its cache time is known and runs out within two minutes (and has not yet), its last turn was
+/// not itself a compaction, and this reply has not been acted on.
+fn idle_due(st: &State, mode: &str, now: f64) -> bool {
+    mode == "before_cache_expires"
+        && st.ai.as_deref() == Some("claude")
+        && !working(st)
+        && st.queue.is_empty()
+        && !st.studio_waiting
+        && st.session.is_some()
+        && !st.last_compacted
+        && st.replies > st.idle_seen
+        && st.ctx.used.is_some_and(|u| u >= IDLE_COMPACT_TOKENS)
+        && st.ctx.cache_until.is_some_and(|until| now < until && now >= until - IDLE_COMPACT_LEAD)
+}
+
+/// The meter as a saved chat last showed it (its newest `context` event).
+fn context_from_log(log: &[Value]) -> Context {
+    let Some(e) = log.iter().rev().find(|e| e["kind"] == "context") else { return Context::default() };
+    Context { used: e["used"].as_u64(), max: e["max"].as_u64(), cache_until: e["cache_until"].as_f64(), at: e["at"].as_f64().unwrap_or(0.0) }
+}
+
+/// A reopened chat's compaction rows still "running": the app was closed or ended during them, so they ended
+/// there, as stopped. Returns how many were.
+fn stop_open_rows(log: &mut [Value]) -> usize {
+    let mut n = 0;
+    for e in log.iter_mut().filter(|e| e["kind"] == "compact" && e["state"] == "running") {
+        e["state"] = json!("stopped");
+        n += 1;
+    }
+    n
+}
+
+/// A compaction row's id.
+fn new_cid() -> String {
+    paths::random_hex(1)[..12].to_string()
+}
+
+/// One round of idle compaction, beside the sweep of kept processes: each chat that is due (`idle_due`) is
+/// compacted once for its last reply (`start`: `Agent::compact`). Returns how many were started.
+fn idle_compactions(chats: Vec<Arc<Agent>>, mode: &str, now: f64, start: impl Fn(&Arc<Agent>) -> bool) -> usize {
+    let mut started = 0;
+    for a in chats {
+        let due = {
+            let mut st = a.st.lock().unwrap();
+            let due = idle_due(&st, mode, now);
+            if due {
+                st.idle_seen = st.replies;
+            }
+            due
+        };
+        if due && start(&a) {
+            started += 1;
+        }
+    }
+    started
+}
+
 /// Notes a kept process the chat gives up, before it is closed: it counts as there until it has been reaped.
 fn retire(st: &mut State, live: &Arc<Live>) {
     st.retiring.retain(|l| !l.reaped());
@@ -1760,6 +1957,9 @@ struct ClaudeLaunch {
     /// the chat's toolbox key (`app_mcp`), given to the process as `FRIDAE_MCP_KEY` (the `--mcp-config` file names
     /// only `${FRIDAE_MCP_KEY}`). Not part of `key`: a key that rotates never replaces a kept process.
     mcp_key: Option<String>,
+    /// "Compact after" (Settings), given to Claude Code as `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, as t3code gives it:
+    /// Claude compacts by itself 33,000 tokens short of it. None: Claude's own default.
+    auto_compact: Option<u64>,
 }
 
 /// Everything a Claude Code turn's start depends on, as `send` has it for a message.
@@ -1821,7 +2021,7 @@ impl ClaudeLaunch {
         }
         // the conversation lives in the project folder when there is one, so the agent works among the game's files
         let cwd = s.project.map(std::path::PathBuf::from).unwrap_or_else(|| s.work.to_path_buf());
-        ClaudeLaunch { exe: s.exe.to_path_buf(), first: Vec::new(), args, cwd, servers: s.servers.to_string(), keys_on: s.keys_on, config_dir: s.config_dir.map(std::path::Path::to_path_buf), mcp_key: None }
+        ClaudeLaunch { exe: s.exe.to_path_buf(), first: Vec::new(), args, cwd, servers: s.servers.to_string(), keys_on: s.keys_on, config_dir: s.config_dir.map(std::path::Path::to_path_buf), mcp_key: None, auto_compact: None }
     }
 
     /// Fridae's toolbox for this launch: its tools pre-allowed (`mcp__fridae`, as `mcp__rbxkit`), its key for the
@@ -1870,13 +2070,16 @@ impl ClaudeLaunch {
         if let Some(k) = &self.mcp_key {
             cmd.env("FRIDAE_MCP_KEY", k);
         }
+        if let Some(n) = self.auto_compact {
+            cmd.env("CLAUDE_CODE_AUTO_COMPACT_WINDOW", n.to_string());
+        }
         cmd
     }
 
     /// Everything a kept process was started with that a later message could need otherwise. The account is part of
     /// it: a process started under one account is never sent a message meant for the other.
     fn key(&self) -> String {
-        json!([self.exe, self.first.iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>(), self.args.iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>(), self.cwd, self.servers, self.keys_on, self.config_dir]).to_string()
+        json!([self.exe, self.first.iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>(), self.args.iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>(), self.cwd, self.servers, self.keys_on, self.config_dir, self.auto_compact]).to_string()
     }
 }
 
@@ -2612,7 +2815,9 @@ pub(crate) fn claude_home() -> Option<std::path::PathBuf> {
 }
 
 /// Starts, once, the thread that closes kept Claude Code processes nobody is using: one whose chat has been idle for
-/// `claude_live::IDLE`, one that has died, and the longest idle beyond `claude_live::KEEP`.
+/// `claude_live::IDLE`, one that has died, and the longest idle beyond `claude_live::KEEP`. It also compacts idle
+/// chats just before their cache expires, when the user chose that (`idle_compactions`): a chat whose kept process
+/// was closed meanwhile is compacted on a new one that resumes its conversation, as any message is.
 fn keep_lives() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     if cfg!(test) {
@@ -2626,6 +2831,7 @@ fn keep_lives() {
                     return;
                 }
                 close_idle_lives(agents(), claude_live::IDLE, claude_live::KEEP);
+                idle_compactions(agents(), &paths::compact_idle(), paths::now_secs(), |a| a.compact("idle").is_ok());
             }
         });
     });
@@ -3145,13 +3351,24 @@ impl Agent {
             let mut st = self.st.lock().unwrap();
             st.last_event = paths::now_secs();
             if !matches!(kind, "agent_new" | "agent_removed" | "busy" | "model" | "queued") {
+                // the meter keeps its newest reading only, and a compaction row its newest state, in the place it
+                // began: one of each in the log, which is what a reopened chat shows
+                let cid = ev.get("cid").cloned();
+                let older = match kind {
+                    "context" => st.log.iter().rposition(|e| e["kind"] == "context"),
+                    "compact" => st.log.iter().rposition(|e| e["kind"] == "compact" && Some(&e["cid"]) == cid.as_ref()),
+                    _ => None,
+                };
                 ev.insert("kind".into(), json!(kind));
-                st.log.push(Value::Object(ev));
+                match older {
+                    Some(at) => st.log[at] = Value::Object(ev),
+                    None => st.log.push(Value::Object(ev)),
+                }
             }
             paths::now_secs() - st.saved_at > 3.0
         };
         // saved as the chat goes, so nothing is lost if the window is closed or the app is killed
-        if matches!(kind, "user" | "text" | "images" | "error" | "done" | "renamed" | "texdone" | "night" | "night_undone" | "studio_waiting" | "helper_steps" | "run_undone" | "rollover" | "moved" | "plain") || (kind == "tool" && stale) {
+        if matches!(kind, "user" | "text" | "images" | "error" | "done" | "renamed" | "texdone" | "night" | "night_undone" | "studio_waiting" | "helper_steps" | "run_undone" | "rollover" | "moved" | "plain" | "compact") || (matches!(kind, "tool" | "context") && stale) {
             self.save();
         }
     }
@@ -3338,11 +3555,182 @@ impl Agent {
         self.put("usage", turn.json());
     }
 
-    fn show_queue(&self) {
-        let (items, idle): (Vec<Value>, bool) = {
-            let st = self.st.lock().unwrap();
-            (st.queue.iter().map(|(id, text, _)| json!({"qid": id, "text": text})).collect(), !(st.running || st.making))
+    /// The meter, as the AI last reported it (the `context` event): only when there is a number.
+    fn put_context(&self) {
+        let ctx = self.st.lock().unwrap().ctx.clone();
+        let Some(used) = ctx.used else { return };
+        let threshold = compact_threshold(&self.ai(), paths::compact_after(), ctx.max);
+        self.put("context", json!({"used": used, "max": ctx.max, "threshold": threshold, "cache_until": ctx.cache_until.map(|t| t.round() as u64), "at": ctx.at.round() as u64}));
+    }
+
+    /// A new reading of the context from the AI: kept, and shown when it says something new (the cache time moves
+    /// with every request, so only by more than half a minute).
+    fn set_context(&self, change: impl FnOnce(&mut Context)) {
+        let changed = {
+            let mut st = self.st.lock().unwrap();
+            let was = st.ctx.clone();
+            change(&mut st.ctx);
+            st.ctx_fresh = st.ctx.used.is_some();
+            let moved = match (was.cache_until, st.ctx.cache_until) {
+                (Some(a), Some(b)) => (a - b).abs() > 30.0,
+                (a, b) => a.is_some() != b.is_some(),
+            };
+            let changed = st.ctx.used != was.used || st.ctx.max != was.max || moved;
+            if changed {
+                st.ctx.at = paths::now_secs();
+            }
+            changed
         };
+        if changed {
+            self.put_context();
+        }
+    }
+
+    /// A compaction row as it now stands (the `compact` event; later events with its id update it).
+    fn show_row(&self, row: &CompactRow, after: Option<u64>, error: Option<&str>) {
+        self.put("compact", json!({"cid": row.cid, "state": row.state, "why": row.why, "before": row.before, "after": after, "error": error}));
+    }
+
+    /// The AI reports its own compaction (Claude's stream, an ACP agent's `compaction_update`, OpenCode's events),
+    /// as t3code turns each into its compaction item: a row opens when one starts (the row of the app's compaction
+    /// turn goes on, else it is the AI's own, "auto") and is updated as it ends. A row already finished takes the
+    /// numbers that come after (Claude's boundary after its "success"); a new start after it is a new row.
+    fn ai_compaction(&self, state: &'static str, before: Option<u64>, after: Option<u64>, error: Option<String>) {
+        let row = {
+            let mut st = self.st.lock().unwrap();
+            let open = st.compacting.clone();
+            if state == "running" && open.as_ref().is_some_and(|r| r.state == "running") {
+                return; // shown already
+            }
+            let mut row = match open {
+                Some(r) if state != "running" => r,
+                _ => {
+                    let why = st.compact_turn.as_ref().filter(|_| st.compacting.is_none()).map(|r| r.why.clone()).unwrap_or_else(|| "auto".into());
+                    CompactRow { cid: new_cid(), why, before: st.ctx.used, state: "running" }
+                }
+            };
+            row.state = state;
+            row.before = before.or(row.before);
+            st.compacting = Some(row.clone());
+            row
+        };
+        self.show_row(&row, after, error.as_deref());
+    }
+
+    /// Whether this chat can be compacted now, and the turn that does it: the AI's own command, and the message's
+    /// settings (the chat's last, so a kept process is not replaced for it), marked as a compaction for `why`.
+    fn compact_ask(&self, why: &str) -> Result<(&'static str, Ask), &'static str> {
+        let ai = self.ai();
+        let Some(command) = compact_command(&ai) else { return Err(COMPACT_NOT_HERE) };
+        // Gemini and Cursor compact over their kept process only, as t3code sends it over ACP: a process per message
+        // has no commands (Gemini), or takes `/compress` as words to answer (`cursor-agent -p`)
+        if ai == "gemini" && !self.live_allowed() {
+            return Err(COMPACT_NOT_HERE);
+        }
+        if ai == "cursor" && !self.live_allowed() {
+            return Err(crate::acp::NO_COMPACT);
+        }
+        let mut st = self.st.lock().unwrap();
+        // what the AI cannot do is said first: waiting or talking more would not change it
+        if ai == "gemini" && st.commands.as_ref().is_some_and(|c| !c.iter().any(|n| n == "compact")) {
+            return Err(crate::acp::NO_COMPACT);
+        }
+        // (what Cursor's kept process is not used for, as `CursorLaunch::fits` has it; the rest of that is looked at
+        // as the turn goes, `kept_turn`)
+        if ai == "cursor" && (is_helper(&st) || st.role.is_some() || st.last_ask.full) {
+            return Err(crate::acp::NO_COMPACT);
+        }
+        if working(&st) {
+            return Err(COMPACT_BUSY);
+        }
+        // a chat whose conversation has not begun (or that waits to hand the chat over to a new one) has
+        // nothing to compact
+        if st.session.is_none() || st.handover.is_some() || !st.log.iter().any(is_user) {
+            return Err(COMPACT_EMPTY);
+        }
+        let ask = Ask { compact: Some(why.to_string()), shown: true, attachments: Vec::new(), kickoff: None, resend: None, wake: false, app: false, typed: None, ..st.last_ask.clone() };
+        // the chat is claimed for the compaction under the lock it was found free under, so nothing else (the
+        // automatic compaction after a reply, the idle sweep, a message, a second click) starts a turn beside it.
+        // `send` lets go of it, whichever way the turn goes
+        st.sending = true;
+        Ok((command, ask))
+    }
+
+    /// Compact: the AI compacts its context with its own command, as a turn of its own, shown as one compaction row
+    /// (`compact` events). Refused while the chat works, before it has a conversation, and for an AI that cannot
+    /// compact here. Returns at once: the turn runs on its own thread.
+    pub fn compact(self: &Arc<Self>, why: &str) -> Result<(), &'static str> {
+        let (command, ask) = self.compact_ask(why)?;
+        let me = self.clone();
+        thread::spawn(move || me.send(command, &ask));
+        Ok(())
+    }
+
+    /// "Compact and send": the chat is compacted first, and the message goes once that has finished (also when it
+    /// failed, which its row says). A chat that cannot be compacted now gets the message as it is.
+    pub fn compact_then_ask(self: &Arc<Self>, text: &str, ask: &Ask) {
+        match self.compact_ask("before_send") {
+            Ok((command, cask)) => {
+                // the message waits in the queue, shown as any message sent while the chat works is (and Stop drops it)
+                {
+                    let mut st = self.st.lock().unwrap();
+                    let qid = paths::random_hex(1)[..8].to_string();
+                    st.queue.insert(0, (qid.clone(), text.to_string(), ask.clone()));
+                    st.compact_then = Some(qid);
+                }
+                self.show_queue();
+                self.send(command, &cask);
+            }
+            Err(_) => self.ask(text, ask),
+        }
+    }
+
+    /// The end of a compaction turn: its row finished as the turn ended (unless the AI's own report finished it),
+    /// "done", and then the message sent with "Compact and send" and what the user typed meanwhile. Nothing carries
+    /// on by itself after a compaction, and nobody waiting on this chat is handed a result for it.
+    fn end_compact_turn(self: &Arc<Self>, stopped: bool, failure: Option<String>) {
+        let (row, echo, then) = {
+            let mut st = self.st.lock().unwrap();
+            st.compact_turn = None;
+            st.last_compacted = true;
+            st.ctx_fresh = false;
+            // the message sent with "Compact and send", unless Stop dropped it from the queue
+            let then = st.compact_then.take().is_some_and(|qid| st.queue.iter().any(|(id, _, _)| *id == qid));
+            (st.compacting.take().filter(|r| r.state == "running"), st.compact_echo.take(), then)
+        };
+        if let Some(mut row) = row {
+            // (Claude's "Not enough messages to compact." is the reason it did not, not a reply)
+            let failure = if stopped { None } else { failure.or(echo) };
+            row.state = if stopped {
+                "stopped"
+            } else if failure.is_some() {
+                "failed"
+            } else {
+                "done"
+            };
+            let error = match (&failure, then && row.state != "done") {
+                (Some(f), true) => Some(format!("{} Your message was sent anyway.", f.trim_end())),
+                (None, true) => Some("Your message was sent anyway.".to_string()),
+                (f, false) => f.clone(),
+            };
+            self.show_row(&row, None, error.as_deref());
+        }
+        self.put("done", json!({}));
+        let held = std::mem::take(&mut self.st.lock().unwrap().queue);
+        if held.is_empty() {
+            return;
+        }
+        if self.st.lock().unwrap().moving || (self.studio_lead() && self.paused_run()) {
+            // it moves to another computer, or a paused run keeps them for Resume
+            self.st.lock().unwrap().queue = held;
+            self.show_queue();
+        } else {
+            self.send_held(held);
+        }
+    }
+
+    fn show_queue(&self) {
+        let (items, idle) = queue_shown(&self.st.lock().unwrap());
         // messages kept while the chat is idle are held for a paused studio run's Resume, or (the run was ended
         // meanwhile) go with the user's next message
         let kept = idle && !items.is_empty();
@@ -3434,7 +3822,13 @@ impl Agent {
     pub fn send(self: &Arc<Self>, text: &str, ask: &Ask) {
         #[cfg(test)]
         self.accounts_here();
+        // a compaction: the AI's own command alone, with the chat's settings as they were. `compact_ask` claimed the
+        // chat for it (`sending`), so the chat being busy is this turn itself
+        let compacting = ask.compact.clone();
         if shutting() {
+            if compacting.is_some() {
+                self.st.lock().unwrap().sending = false;
+            }
             return;
         }
         // a message sent again after a rollover is the turn the chat is already busy with (`roll_over` holds the chat
@@ -3445,7 +3839,7 @@ impl Agent {
             if st.running || !st.resend_due {
                 return;
             }
-        } else if self.busy() {
+        } else if compacting.is_none() && self.busy() {
             return;
         }
         // before anything of the turn reads a setting: one changed behind the app's back is put back first
@@ -3458,18 +3852,23 @@ impl Agent {
         };
         let lead = {
             let st = self.st.lock().unwrap();
-            lead_ask(ask, run, st.studio_waiting, &st.last_ask)
+            // (a compaction keeps the settings of the chat's last message, which went through all of this)
+            if compacting.is_some() { Some(ask.clone()) } else { lead_ask(ask, run, st.studio_waiting, &st.last_ask) }
         };
         // a wake or carry-on for a run that was ended in Review goes nowhere
         let Some(ask) = lead else { return };
-        let ask = &helper_ask(&ask, is_helper(&self.st.lock().unwrap()));
-        let (mut ask, fallback) = studio_fallback(ask, has_project);
-        // a mode this chat's AI cannot keep to by its own rules is not run: the message goes as Ask me (`caps`)
-        let (full, studio, mode_note) = crate::caps::mode_for(&self.ai(), ask.full, ask.studio);
-        if mode_note.is_some() {
-            ask = Ask { full, studio, overnight: false, autopilot: false, ..ask };
-        }
-        let fallback = fallback.or(mode_note);
+        let (ask, fallback) = if compacting.is_some() {
+            (ask, None)
+        } else {
+            let ask = &helper_ask(&ask, is_helper(&self.st.lock().unwrap()));
+            let (mut ask, fallback) = studio_fallback(ask, has_project);
+            // a mode this chat's AI cannot keep to by its own rules is not run: the message goes as Ask me (`caps`)
+            let (full, studio, mode_note) = crate::caps::mode_for(&self.ai(), ask.full, ask.studio);
+            if mode_note.is_some() {
+                ask = Ask { full, studio, overnight: false, autopilot: false, ..ask };
+            }
+            (ask, fallback.or(mode_note))
+        };
         let ask = &ask;
         let (selftest, gemini, autopilot) = (ask.selftest, ask.gemini, ask.autopilot || ask.full);
         // an expert keeps the model it was started on (the user's Setup > Experts row, the Lead's pick or the Lead's own),
@@ -3499,6 +3898,18 @@ impl Agent {
             return;
         };
         let _sending = Sending(self);
+        // (a compaction that some way of ending a turn left open is over by now: it never takes this turn as its own)
+        if compacting.is_none() {
+            let left = {
+                let mut st = self.st.lock().unwrap();
+                st.compact_then = None;
+                st.compact_turn.take().and_then(|_| st.compacting.take()).filter(|r| r.state == "running")
+            };
+            if let Some(mut row) = left {
+                row.state = "stopped";
+                self.show_row(&row, None, None);
+            }
+        }
         // a message sent again on the AI's other account (`roll_over`): the same words, as they went out the first time
         let resent: Option<(String, String)> = ask.resend.clone();
         // from here the turn starts or says why it did not, as for any message
@@ -3511,8 +3922,9 @@ impl Agent {
         if !resend && let Some(c) = TEXTURE_COMMAND.captures(text.trim()) {
             return self.make_texture(&c[1].to_lowercase(), c[2].trim());
         }
-        // a turn starts here, so a Studio run waiting at a gate goes on (put back below if no AI can be found)
-        let was_left = resume_from_wait(&mut self.st.lock().unwrap(), paths::now_secs());
+        // a turn starts here, so a Studio run waiting at a gate goes on (put back below if no AI can be found); a
+        // compaction is not the run going on
+        let was_left = if compacting.is_some() { None } else { resume_from_wait(&mut self.st.lock().unwrap(), paths::now_secs()) };
         if was_left.is_some() {
             self.put("studio_waiting", json!({"value": false, "left": 0}));
         }
@@ -3521,10 +3933,10 @@ impl Agent {
             gemini = true;
             BUS.put("mode", json!({"gemini": true})); // flip the switch in the window too
         }
-        if !resend {
+        if !resend && compacting.is_none() {
             self.name_from(text.split_whitespace().collect::<Vec<_>>().join(" "));
         }
-        if let Some(p) = self.project().filter(|_| !resend) {
+        if let Some(p) = self.project().filter(|_| !resend && compacting.is_none()) {
             let task = if auto { None } else { Some(board::gist(text, 90)) };
             board::track(&p, &self.id, &self.name(), "doing", task.as_deref(), if auto { None } else { Some("") });
         }
@@ -3570,7 +3982,9 @@ impl Agent {
         // never in silence: a turn that runs on another model than the one set for it says so under the message (once),
         // and a helper's Lead is told with its result. OpenCode has more to say: a model billed per use, a free model
         // for want of a sign-in or a plan, a remembered pick that was replaced (`opencode::Caveat`, `replaced_pick`)
-        let model_note: Option<ModelLine> = {
+        let model_note: Option<ModelLine> = if compacting.is_some() {
+            None
+        } else {
             let ai = self.ai();
             // nothing is claimed about an AI whose list has not arrived: it takes the model as set, or falls back to
             // its default without the app knowing that the model is not one of its own
@@ -3633,20 +4047,21 @@ impl Agent {
             let seen = self.st.lock().unwrap().log_seq;
             // only for a Roblox project: no other chat has anything to do with Studio
             let roblox = roblox_for(&self.id, self.project().as_deref());
-            let (note, newest) = if resend || !roblox { (String::new(), seen) } else { plugin::context_note(seen) };
+            let (note, newest) = if resend || !roblox || compacting.is_some() { (String::new(), seen) } else { plugin::context_note(seen) };
             text += &note;
             let mut st = self.st.lock().unwrap();
             st.log_seq = newest;
             // a message sent again is the same message: it keeps the time it began, so the Studio steps from before
-            // the limit still count as this turn's (an expert's reach its Lead, and Undo covers the whole message)
-            if !resend {
+            // the limit still count as this turn's (an expert's reach its Lead, and Undo covers the whole message).
+            // A compaction is no step of the work
+            if !resend && compacting.is_none() {
                 st.turn_started = paths::now_secs();
                 plugin::begin(st.turn_started);
             }
         }
         // an overnight run starts with a checkpoint, so the whole night can be undone in the morning
         // (a Studio run going on after a gate is the same run, so it keeps its first checkpoint)
-        if !resend && takes_night_checkpoint(ask, auto, resumed, run.started) {
+        if !resend && compacting.is_none() && takes_night_checkpoint(ask, auto, resumed, run.started) {
             let start = self.turn_started();
             plugin::pin(start);
             let project = self.project().filter(|p| std::path::Path::new(p).is_dir());
@@ -3664,18 +4079,30 @@ impl Agent {
                 studio_undo::record_start(p, &self.id, &saved);
             }
         }
-        let notes = if resend { Vec::new() } else { std::mem::take(&mut self.st.lock().unwrap().notes) };
+        // (the app's notes wait for the next message: nothing goes with a compaction's command)
+        let notes = if resend || compacting.is_some() { Vec::new() } else { std::mem::take(&mut self.st.lock().unwrap().notes) };
         if !notes.is_empty() {
             text += &format!("\n\n[{}]", notes.join("\n"));
         }
         // the chat shows it is working before the suggestion is looked for (at most the index service's 300 ms; the
         // skill index is never made on the turn: `skills::index_for`)
         self.put("busy", json!({"value": true}));
+        // a compaction is shown as its row from now, not as a message
+        if let Some(why) = &compacting {
+            let row = {
+                let mut st = self.st.lock().unwrap();
+                let row = CompactRow { cid: new_cid(), why: why.clone(), before: st.ctx.used, state: "running" };
+                st.compacting = Some(row.clone());
+                st.compact_turn = Some(row.clone());
+                row
+            };
+            self.show_row(&row, None, None);
+        }
         // up to three skills that may fit the user's words (`skills::suggest`), after them on the text the AI gets:
         // never on the stored message (put above), and not on the app's own carry-on or wake messages. (A message sent
         // again after a rollover has it in its text already.) For Claude on a second account, what Claude Code lists
         // itself is read for the user's own account: the turn's account is settled further down
-        if !resend && !auto && !ask.wake {
+        if !resend && !auto && !ask.wake && compacting.is_none() {
             let project = self.project().filter(|p| std::path::Path::new(p).is_dir());
             let sort = sort_for(&self.id, project.as_deref());
             let loaded = self.st.lock().unwrap().loaded_skills.clone();
@@ -3683,8 +4110,11 @@ impl Agent {
                 text += &format!("\n\n[{line}]");
             }
         }
-        // kept for the turn: should the account's usage limit end it, this goes out again on the other account
-        if !resend {
+        // kept for the turn: should the account's usage limit end it, this goes out again on the other account (a
+        // compaction does not: nothing moves for it, and no earlier message goes again in its place)
+        if compacting.is_some() {
+            self.st.lock().unwrap().sent = None;
+        } else if !resend {
             self.st.lock().unwrap().sent = Some((raw, text.clone(), ask.clone()));
         }
         let kind = self.ai();
@@ -3717,6 +4147,9 @@ impl Agent {
                 "chatgpt" => "This chat is set to ChatGPT, but OpenAI's command-line tool (codex) was not found. Install it (npm install -g @openai/codex), run `codex login` once, then reopen Fridae.",
                 _ => "This chat is set to Claude, but Claude Code is not installed. Install it from https://claude.com/claude-code, sign in once, then reopen Fridae. Or pick another AI in the message box.",
             };
+            if compacting.is_some() {
+                return self.end_compact_turn(false, Some(missing.to_string()));
+            }
             self.put("error", json!({"text": missing}));
             self.put("done", json!({}));
             team::release(self);
@@ -3769,6 +4202,14 @@ impl Agent {
                 }
             }
             self.put("account", json!({"account": 1}));
+        }
+        // a compaction of a conversation that is no longer there (the chat moved to another account just now, and
+        // waits to hand the chat over to a new one): nothing to compact
+        if compacting.is_some() && {
+            let st = self.st.lock().unwrap();
+            st.session.is_none() || st.handover.is_some()
+        } {
+            return self.end_compact_turn(false, Some(COMPACT_EMPTY.to_string()));
         }
         // the message without the chat so far or the standing instructions, for an AI whose fallback starts a new
         // conversation and hands the chat over itself (`CursorLaunch::fall_back`)
@@ -3836,9 +4277,10 @@ impl Agent {
             } else {
                 prompt += &running_text(&kind, ask.full, self.live_allowed(), paths::gemini_images_on());
             }
-            // OpenCode takes the standing instructions on the session itself, afresh every turn (see `opencode::run`)
+            // OpenCode takes the standing instructions on the session itself, afresh every turn (see `opencode::run`);
+            // a compaction's command goes alone
             text = match &session {
-                _ if kind == "opencode" => text,
+                _ if kind == "opencode" || compacting.is_some() => text,
                 None => antigravity::with_instructions(&prompt, &text),
                 Some(_) if !switches.is_empty() => antigravity::with_instructions(&switches, &text),
                 Some(_) => text,
@@ -3995,6 +4437,7 @@ impl Agent {
                     settings: crate::swarm::live::claude_settings(&self.id).as_deref(),
                 });
                 launch.toolbox(toolbox.as_ref());
+                launch.auto_compact = paths::compact_after();
                 return self.claude_turn(&launch, &text);
             }
         };
@@ -4019,8 +4462,16 @@ impl Agent {
             self.put("done", json!({}));
             return;
         }
+        let kept_only = self.compacts_kept_only();
+        if kept_only && !(self.live_allowed() && launch.fits(self)) {
+            // (a process per message would take the command as words to answer: nothing is sent)
+            return self.ended_early(crate::acp::NO_COMPACT, false);
+        }
         if self.live_allowed() && launch.fits(self) && self.live_turn(launch, text) {
             return;
+        }
+        if kept_only {
+            return self.ended_early(COMPACT_LOST, false);
         }
         // a kept process the chat still holds is not left open beside a process per message
         let held = {
@@ -4062,6 +4513,25 @@ impl Agent {
         }
     }
 
+    /// The turn under way is a compaction that only the AI's kept process can take (Gemini, Cursor: over ACP).
+    fn compacts_kept_only(&self) -> bool {
+        let compacting = self.st.lock().unwrap().compact_turn.is_some();
+        compacting && matches!(self.ai().as_str(), "gemini" | "cursor")
+    }
+
+    /// A turn that ended before its AI took it (Stop as the message was about to be written, or the AI's program
+    /// would not start): the reason in the chat, and "done". A compaction's ends as a compaction turn does
+    /// (`end_compact_turn`), with the reason on its row alone, so it never stays open into the next turn.
+    fn ended_early(self: &Arc<Self>, reason: &str, stopped: bool) {
+        if self.st.lock().unwrap().compact_turn.is_some() {
+            team::release(self);
+            return self.end_compact_turn(stopped, (!stopped).then(|| reason.to_string()));
+        }
+        self.put("error", json!({"text": reason}));
+        self.put("done", json!({}));
+        team::release(self);
+    }
+
     /// Starts a command-line AI's process for one turn, hands it the message and reads it to its end on a thread of
     /// its own. False when it could not be started (said in the chat, and the turn is over).
     fn spawn_turn(self: &Arc<Self>, mut cmd: Command, kind: &str, text: &str) -> bool {
@@ -4081,9 +4551,7 @@ impl Agent {
             Ok(c) => c,
             Err(e) => {
                 self.st.lock().unwrap().turned = true;
-                self.put("error", json!({"text": format!("Could not start the agent: {e}")}));
-                self.put("done", json!({}));
-                team::release(self);
+                self.ended_early(&format!("Could not start the agent: {e}"), false);
                 return false;
             }
         };
@@ -4179,9 +4647,7 @@ impl Agent {
                     st.live = Some(live); // nothing was written to it: it stays for the next message
                 }
                 drop(st);
-                self.put("error", json!({"text": "Stopped."}));
-                self.put("done", json!({}));
-                team::release(self);
+                self.ended_early("Stopped.", true);
                 return true;
             }
             // from here Stop finds the turn; the message is written by the turn's own thread
@@ -4294,6 +4760,11 @@ impl Agent {
             // a message the kept process could not serve at all is no failure of keeping one
             if !silent && !t.unfit {
                 self.st.lock().unwrap().live_fails += 1;
+            }
+            if !t.began && self.compacts_kept_only() {
+                // a compaction is not sent again to a process per message, which has no such command
+                self.turn_over();
+                return self.ended_early(COMPACT_LOST, false);
             }
             if !t.began {
                 match launch.fall_back(self, text) {
@@ -4434,6 +4905,8 @@ impl Agent {
         {
             let mut cut_said = false;
             let mut claude_open: std::collections::HashSet<String> = Default::default();
+            // the turn's model as Claude Code names it, for its context size in the result (`claude_window`)
+            let mut claude_model: Option<String> = None;
             for raw in lines {
                 if std::mem::take(&mut first) {
                     on_first();
@@ -4510,6 +4983,7 @@ impl Agent {
                     "system" if e["subtype"] == "init" => {
                         if let Some(m) = e["model"].as_str().filter(|m| !m.is_empty()) {
                             self.put("model", json!({"name": pretty_model(m)}));
+                            claude_model = Some(m.to_string());
                         }
                         let bad: Vec<&str> = e["mcp_servers"]
                             .as_array()
@@ -4522,8 +4996,58 @@ impl Agent {
                             self.put("error", json!({"text": format!("Could not connect to: {}. Open Setup to see what is missing.", bad.join(", "))}));
                         }
                     }
+                    // Claude compacting its context (t3code's reading): `status: "compacting"` starts it, a status with
+                    // `compact_result` (or one that clears the status) ends a running one, and the boundary gives its
+                    // numbers
+                    "system" if e["subtype"] == "status" => {
+                        if e["status"] == "compacting" {
+                            self.ai_compaction("running", None, None, None);
+                        } else if e.get("compact_result").is_some() || (e.get("status").is_some_and(Value::is_null) && e.get("permissionMode").is_none()) {
+                            let (running, stopped) = {
+                                let st = self.st.lock().unwrap();
+                                (st.compacting.as_ref().is_some_and(|r| r.state == "running"), st.stopped)
+                            };
+                            if running {
+                                // (one it gave up because Stop was pressed reports "failed": it was stopped)
+                                match e["compact_result"].as_str() {
+                                    Some("success") => self.ai_compaction("done", None, None, None),
+                                    Some("failed") if !stopped => self.ai_compaction("failed", None, None, e["compact_error"].as_str().map(str::to_string)),
+                                    _ => self.ai_compaction("stopped", None, None, None),
+                                }
+                            }
+                        }
+                    }
+                    "system" if e["subtype"] == "compact_boundary" => {
+                        let m = &e["compact_metadata"];
+                        let post = m["post_tokens"].as_f64().filter(|n| n.is_finite() && *n > 0.0).map(|n| n.round() as u64);
+                        self.ai_compaction("done", m["pre_tokens"].as_u64(), post, None);
+                        if let Some(p) = post {
+                            self.set_context(|c| c.used = Some(p));
+                        }
+                    }
+                    // the conversation was emptied: nothing in the context
+                    "conversation_reset" => self.set_context(|c| c.used = Some(0)),
+                    // what Claude Code says of a compaction it did not do ("Not enough messages to compact.") comes as
+                    // a message of its own: the compaction's row says it, it is no reply (t3code)
+                    "assistant" if e.get("local_command_source").is_some() && self.st.lock().unwrap().compact_turn.is_some() => {
+                        let said: String = e["message"]["content"].as_array().into_iter().flatten().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join(" ");
+                        let said = said.trim();
+                        if !said.is_empty() {
+                            self.st.lock().unwrap().compact_echo = Some(said.to_string());
+                        }
+                    }
                     "assistant" => {
                         t.began = true;
+                        // the context the conversation's own request left (a helper's, inside a tool call, is its own)
+                        if e["parent_tool_use_id"].is_null() {
+                            if let Some((used, ttl)) = claude_context(&e["message"]["usage"]) {
+                                let now = paths::now_secs();
+                                self.set_context(|c| {
+                                    c.used = Some(used);
+                                    c.cache_until = ttl.map(|t| now + t);
+                                });
+                            }
+                        }
                         for b in e["message"]["content"].as_array().into_iter().flatten() {
                             match b["type"].as_str().unwrap_or("") {
                                 "text" => {
@@ -4589,6 +5113,10 @@ impl Agent {
                     "result" => {
                         t.got_result = true;
                         self.used_in(&usage::Turn::from_claude_session(&e), e["session_id"].as_str());
+                        // the context's size, kept for the chat from the last result that gave it
+                        if let Some(w) = claude_window(&e["modelUsage"], claude_model.as_deref()) {
+                            self.set_context(|c| c.max = Some(w));
+                        }
                         // commands the agent was not allowed to run: the page offers to allow each program
                         let allowed = paths::allowed_commands();
                         let (blocked, note) = blocked_or_note(claude_blocked(&e["permission_denials"], &allowed), &allowed);
@@ -4781,6 +5309,14 @@ impl Agent {
                 }
             }
             Out::Usage(turn) => self.used(&turn),
+            Out::Context { used, max } => self.set_context(|c| {
+                c.used = Some(used);
+                if max.is_some() {
+                    c.max = max;
+                }
+            }),
+            Out::Compaction { state, error } => self.ai_compaction(state, None, None, error),
+            Out::Commands(list) => self.st.lock().unwrap().commands = Some(list),
             Out::Finished => t.got_result = true,
         }
     }
@@ -4956,6 +5492,9 @@ impl Agent {
     /// any other turn.
     fn stopped_before_start(self: &Arc<Self>) {
         self.st.lock().unwrap().resend_due = false;
+        if self.st.lock().unwrap().compact_turn.is_some() {
+            return self.end_compact_turn(true, None);
+        }
         self.put("error", json!({"text": "Stopped."}));
         team::finished(self, true);
         self.st.lock().unwrap().jobs_lost = None;
@@ -5128,7 +5667,8 @@ impl Agent {
         if f.sign_in {
             self.put("error", json!({"text": f.text, "sign_in": id}));
             crate::signin::turn_failed(&id);
-        } else {
+        } else if self.st.lock().unwrap().compact_turn.is_none() {
+            // (a compaction's failure is said on its row, once)
             self.put("error", json!({"text": f.text}));
         }
     }
@@ -5197,7 +5737,12 @@ impl Agent {
         if held_back {
             self.put_failure(kind, &result_text);
         }
-        if err == STALLED && !stopped {
+        // a compaction's end is said on its row alone (`end_compact_turn`): not again as a line in the chat
+        // (but for a lost conversation, which the chat must hear of, and a sign-in, which `put_failure` says)
+        let compaction = self.st.lock().unwrap().compact_turn.is_some();
+        let generic = (!got_result && !exit.map(|(ok, _)| ok).unwrap_or(true)) || (result_error && !result_said);
+        if compaction && (stopped || err == STALLED || err == POLLED) {
+        } else if err == STALLED && !stopped {
             self.put("error", json!({"text": paths::stall_message()}));
         } else if err == POLLED && !stopped {
             self.put("error", json!({"text": paths::polled_message()}));
@@ -5216,7 +5761,7 @@ impl Agent {
             self.put_failure(kind, &why);
         } else if held_back {
             // (the limit's line has just been said: the error output it came from is not said again)
-        } else if (!got_result && !exit.map(|(ok, _)| ok).unwrap_or(true)) || (result_error && !result_said) {
+        } else if generic && !compaction {
             let tail: String = err.chars().rev().take(600).collect::<Vec<_>>().into_iter().rev().collect();
             let code = exit.map(|(_, c)| c).unwrap_or(-1);
             let plain = if result_error { format!("The agent stopped with an error ({result_text}).") } else { format!("The agent exited unexpectedly (code {code}).") };
@@ -5227,6 +5772,41 @@ impl Agent {
             if let Some(note) = key_note(kind, &format!("{err}\n{result_text}"), &paths::env_keys_present(kind), paths::env_keys_on()) {
                 self.put("error", json!({"text": note}));
             }
+        }
+        // the sweep that compacts idle chats before their cache expires runs from the first turn on
+        keep_lives();
+        // why the turn failed, for a compaction row that is still open
+        let failure = if err == STALLED {
+            Some(paths::stall_message())
+        } else if err == POLLED {
+            Some(paths::polled_message())
+        } else if result_error {
+            Some(if result_text.trim().is_empty() { "The AI stopped with an error.".to_string() } else { result_text.trim().to_string() })
+        } else if !got_result && !exit.map(|(ok, _)| ok).unwrap_or(true) {
+            let tail: String = err.trim().chars().rev().take(300).collect::<Vec<_>>().into_iter().rev().collect();
+            Some(if tail.is_empty() { "The AI stopped before it finished.".to_string() } else { tail })
+        } else {
+            None
+        };
+        if self.st.lock().unwrap().compact_turn.is_some() {
+            return self.end_compact_turn(stopped, failure);
+        }
+        // the AI's own compaction that never said how it ended: it ended with the turn
+        let open = {
+            let mut st = self.st.lock().unwrap();
+            st.replies += 1;
+            st.last_compacted = false;
+            st.compacting.take().filter(|r| r.state == "running")
+        };
+        if let Some(mut row) = open {
+            row.state = if stopped {
+                "stopped"
+            } else if failure.is_some() {
+                "failed"
+            } else {
+                "done"
+            };
+            self.show_row(&row, None, failure.as_deref().filter(|_| row.state == "failed"));
         }
         team::finished(self, stopped);
         self.st.lock().unwrap().jobs_lost = None; // (a chat that is nobody's helper: said in the chat only)
@@ -5334,6 +5914,9 @@ impl Agent {
             };
             board::track(&p, &self.id, &self.name(), column, None, note.as_deref());
         }
+        // "Compact after", for an AI that does not compact by itself at a size it is given (Claude does): a reply
+        // that left the context at or over it, with nothing to follow, is followed by the AI's own compaction
+        let quiet = held.is_empty() && (carry_on.is_none() || moving) && !stopped;
         if !held.is_empty() {
             self.send_held(held);
         } else if let Some((ask, say)) = carry_on.filter(|_| !moving) {
@@ -5344,6 +5927,20 @@ impl Agent {
                 me.send(&say, &ask);
             });
         }
+        if quiet && !moving && self.auto_compact_due(kind, paths::compact_after()) {
+            let me = self.clone();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(400));
+                let _ = me.compact("auto");
+            });
+        }
+    }
+
+    /// Whether a reply just left this chat's context at or over "Compact after" (`after`), as its AI reported it in
+    /// that reply, for an AI the app compacts by that setting (all that can compact, but Claude, which is given it).
+    fn auto_compact_due(&self, kind: &str, after: Option<u64>) -> bool {
+        let st = self.st.lock().unwrap();
+        kind != "claude" && compact_command(kind).is_some() && st.ctx_fresh && after.is_some_and(|a| st.ctx.used.is_some_and(|u| u >= a))
     }
 
     /// Stop this chat's turn: the agent's process and everything it started end (see `paths::end_trees`).
@@ -5368,8 +5965,17 @@ impl Agent {
     /// Everything `stop` does but ending the process, which it returns (None when no turn is running).
     fn stop_turn(&self) -> Option<Arc<TurnProc>> {
         team::release(self); // a stopped expert no longer holds the game
-        // the app's own queued wakes go with the turn; what the user typed stays queued
-        if drop_wakes(&mut self.st.lock().unwrap().queue, false) {
+        // the app's own queued wakes go with the turn; what the user typed stays queued, but for a message sent with
+        // "Compact and send", which was to follow the compaction being stopped
+        let dropped = {
+            let mut st = self.st.lock().unwrap();
+            let then = st.compact_then.take();
+            let before = st.queue.len();
+            st.queue.retain(|(id, _, _)| Some(id) != then.as_ref());
+            let woke = drop_wakes(&mut st.queue, false);
+            woke || st.queue.len() != before
+        };
+        if dropped {
             self.show_queue();
         }
         let (pid, making) = {
@@ -5807,6 +6413,9 @@ pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
         st.account_pick = d["account_pick"].as_str().map(str::to_string);
         st.log = events.into_iter().filter(|e| e["kind"].is_string()).collect();
         (st.swap_told, st.told) = told_from_log(&st.log);
+        st.ctx = context_from_log(&st.log);
+        // a compaction the app was closed (or ended) in the middle of did not go on without it
+        stop_open_rows(&mut st.log);
     }
     if !settled {
         BUS.put("done", json!({"agent": agent.id})); // it was closed mid-reply: settle the view
@@ -10178,5 +10787,336 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         eprintln!("probe: {seen:?}");
         assert!(seen.iter().any(|(m, s)| m == "initialize" && *s == 200), "{seen:?}");
         assert!(seen.iter().any(|(m, s)| m == "tools/list" && *s == 200), "{seen:?}");
+    }
+
+
+    // ------------------------------------------------------------ the context meter and compaction (from t3code)
+
+    #[test]
+    fn claudes_context_is_its_last_requests_input_cache_and_output_with_the_cache_time_it_wrote() {
+        let u = json!({"input_tokens": 3, "cache_creation_input_tokens": 500, "cache_read_input_tokens": 200_000, "output_tokens": 40, "cache_creation": {"ephemeral_1h_input_tokens": 0, "ephemeral_5m_input_tokens": 500}});
+        assert_eq!(claude_context(&u), Some((200_543, Some(300.0))));
+        // after an advisor call the totals count the context twice: the last "message" iteration is the one
+        let it = json!({"input_tokens": 9, "cache_read_input_tokens": 400_000, "output_tokens": 10, "iterations": [{"type": "message", "input_tokens": 1, "cache_read_input_tokens": 100, "output_tokens": 2}, {"type": "advisor_message", "input_tokens": 50}], "cache_creation": {"ephemeral_1h_input_tokens": 7}});
+        assert_eq!(claude_context(&it), Some((103, Some(3600.0))));
+        assert_eq!(claude_context(&json!({"input_tokens": 0, "output_tokens": 5})), None, "no input: no reading");
+        assert_eq!(claude_context(&json!({"input_tokens": 10})), Some((10, None)), "no cache written: its time is not known");
+        assert_eq!(claude_context(&Value::Null), None);
+    }
+
+    #[test]
+    fn the_context_size_is_the_turns_own_models_and_the_tick_follows_compact_after() {
+        let mu = json!({"claude-opus-5": {"contextWindow": 1_000_000}, "claude-haiku": {"contextWindow": 200_000}});
+        assert_eq!(claude_window(&mu, Some("claude-haiku")), Some(200_000));
+        assert_eq!(claude_window(&mu, Some("unknown")), Some(1_000_000), "else the largest");
+        assert_eq!(claude_window(&json!({}), None), None);
+        // Claude compacts 33,000 short of the window it is given, and only below the model's own size
+        assert_eq!(compact_threshold("claude", Some(300_000), Some(1_000_000)), Some(267_000));
+        assert_eq!(compact_threshold("claude", Some(300_000), None), Some(267_000));
+        assert_eq!(compact_threshold("claude", Some(1_000_000), Some(1_000_000)), None);
+        // an AI the app compacts by the setting: at the setting itself; Codex cannot compact here; unset: the AI's own
+        assert_eq!(compact_threshold("gemini", Some(400_000), Some(1_048_576)), Some(400_000));
+        assert_eq!(compact_threshold("chatgpt", Some(400_000), None), None);
+        assert_eq!(compact_threshold("claude", None, Some(1_000_000)), None);
+    }
+
+    #[test]
+    fn each_ai_compacts_with_its_own_command_as_t3code_sends_it() {
+        assert_eq!(compact_command("claude"), Some("/compact"));
+        assert_eq!(compact_command("cursor"), Some("/compress"));
+        assert_eq!(compact_command("gemini"), Some("/compact"));
+        assert_eq!(compact_command("opencode"), Some("/compact"));
+        assert_eq!(compact_command("chatgpt"), None);
+    }
+
+    fn big_idle_claude(id: &str, now: f64) -> Arc<Agent> {
+        let a = chat_on_first(id);
+        let mut st = a.st.lock().unwrap();
+        st.ai = Some("claude".into());
+        st.replies = 1;
+        st.ctx = Context { used: Some(250_000), max: Some(1_000_000), cache_until: Some(now + 60.0), at: now - 3540.0 };
+        drop(st);
+        a
+    }
+
+    #[test]
+    fn an_idle_chat_is_compacted_once_two_minutes_before_its_cache_expires() {
+        let now = 1_900_000_000.0;
+        let a = big_idle_claude("c-idle-due", now);
+        let due = |a: &Arc<Agent>, mode: &str, at: f64| idle_due(&a.st.lock().unwrap(), mode, at);
+        assert!(due(&a, "before_cache_expires", now));
+        assert!(!due(&a, "on_return", now) && !due(&a, "off", now), "only in that mode");
+        assert!(!due(&a, "before_cache_expires", now - 120.0), "not yet: more than two minutes left");
+        assert!(!due(&a, "before_cache_expires", now + 61.0), "the cache has run out");
+        let not = |change: &dyn Fn(&mut State)| {
+            let b = big_idle_claude("c-idle-not", now);
+            change(&mut b.st.lock().unwrap());
+            !due(&b, "before_cache_expires", now)
+        };
+        assert!(not(&|st| st.ctx.used = Some(199_999)), "under the threshold");
+        assert!(not(&|st| st.ctx.cache_until = None), "its cache time is not known");
+        assert!(not(&|st| st.running = true), "working");
+        assert!(not(&|st| st.queue.push(("q".into(), "next".into(), Ask::default()))), "a message waits");
+        assert!(not(&|st| st.studio_waiting = true), "waiting on the user");
+        assert!(not(&|st| st.last_compacted = true), "its last turn was a compaction");
+        assert!(not(&|st| st.ai = Some("gemini".into())), "Claude only");
+        assert!(not(&|st| st.session = None), "no conversation");
+        // once per reply: the sweep acts, and the next round does not act again for the same reply
+        let started = std::cell::Cell::new(0);
+        let start = |_: &Arc<Agent>| {
+            started.set(started.get() + 1);
+            true
+        };
+        assert_eq!(idle_compactions(vec![a.clone()], "before_cache_expires", now, start), 1);
+        assert_eq!(idle_compactions(vec![a.clone()], "before_cache_expires", now + 5.0, start), 0);
+        a.st.lock().unwrap().replies += 1;
+        assert_eq!(idle_compactions(vec![a.clone()], "before_cache_expires", now + 10.0, start), 1, "a new reply");
+        assert_eq!(started.get(), 2);
+    }
+
+    #[test]
+    fn compact_is_refused_while_working_before_a_conversation_and_where_the_ai_cannot() {
+        let a = chat_on_first("c-compact-refused");
+        a.st.lock().unwrap().ai = Some("claude".into());
+        a.st.lock().unwrap().running = true;
+        assert_eq!(a.compact_ask("manual").err(), Some(COMPACT_BUSY));
+        a.st.lock().unwrap().running = false;
+        a.st.lock().unwrap().session = None;
+        assert_eq!(a.compact_ask("manual").err(), Some(COMPACT_EMPTY));
+        let fresh = Agent::detached_for_test("c-compact-empty", None);
+        fresh.st.lock().unwrap().ai = Some("claude".into());
+        assert_eq!(fresh.compact_ask("manual").err(), Some(COMPACT_EMPTY));
+        let codex = chat_on_first("c-compact-codex");
+        codex.st.lock().unwrap().ai = Some("chatgpt".into());
+        assert_eq!(codex.compact_ask("manual").err(), Some(COMPACT_NOT_HERE));
+        // Gemini: only over its kept process, and only when the agent offers `compact`
+        let g = chat_on_first("c-compact-gemini");
+        g.st.lock().unwrap().ai = Some("gemini".into());
+        if !kept_wanted("gemini") && !per_turn_forced("gemini") {
+            assert_eq!(g.compact_ask("manual").err(), Some(COMPACT_NOT_HERE), "a process per message has no commands");
+        }
+        g.st.lock().unwrap().kept_asked = true;
+        g.st.lock().unwrap().commands = Some(vec!["memory".into()]);
+        if g.live_allowed() {
+            assert_eq!(g.compact_ask("manual").err(), Some(crate::acp::NO_COMPACT));
+            g.st.lock().unwrap().commands = Some(vec!["compact".into()]);
+            assert!(g.compact_ask("manual").is_ok());
+        }
+        // Cursor: its `/compress` goes over its kept process alone; `cursor-agent -p` would take it as words
+        let cur = chat_on_first("c-compact-cursor-print");
+        cur.st.lock().unwrap().ai = Some("cursor".into());
+        if !kept_wanted("cursor") && !per_turn_forced("cursor") {
+            assert_eq!(cur.compact_ask("manual").err(), Some(crate::acp::NO_COMPACT), "a process per message");
+        }
+        cur.st.lock().unwrap().kept_asked = true;
+        cur.st.lock().unwrap().last_ask = Ask { full: true, ..Ask::default() };
+        if cur.live_allowed() {
+            assert_eq!(cur.compact_ask("manual").err(), Some(crate::acp::NO_COMPACT), "Full auto runs a process per message");
+            cur.st.lock().unwrap().last_ask = Ask::default();
+            assert_eq!(cur.compact_ask("manual").map(|(c, _)| c), Ok("/compress"));
+        }
+        // a chat that can: the chat's last settings, marked as the compaction it is, shown as nothing but its row
+        a.st.lock().unwrap().session = Some("s1".into());
+        a.st.lock().unwrap().last_ask = Ask { model: Some("sonnet".into()), full: true, ..Ask::default() };
+        let (command, ask) = a.compact_ask("idle").unwrap();
+        assert_eq!(command, "/compact");
+        assert_eq!((ask.compact.as_deref(), ask.shown, ask.model.as_deref(), ask.full), (Some("idle"), true, Some("sonnet"), true));
+        // and the chat is claimed for it there and then: a second compaction (a double click, the idle sweep, the
+        // one after a reply) or a message finds it busy until the turn has begun and ended
+        assert_eq!(a.compact_ask("manual").err(), Some(COMPACT_BUSY));
+        assert!(a.busy());
+        // (no turn was sent for these, so nothing lets go of them: they must not hold agent slots other tests need)
+        for c in [&a, &g, &cur] {
+            c.st.lock().unwrap().sending = false;
+        }
+    }
+
+    /// A compaction sent as `compact` sends it, with each launch noted instead of started.
+    fn compaction_launches(a: &Arc<Agent>, why: &str) -> Vec<LaunchForTest> {
+        let (command, ask) = a.compact_ask(why).unwrap();
+        LAUNCHES_FOR_TEST.with(|l| *l.borrow_mut() = Some(Vec::new()));
+        a.send(command, &ask);
+        LAUNCHES_FOR_TEST.with(|l| l.borrow_mut().take()).unwrap()
+    }
+
+    #[test]
+    fn a_compaction_is_the_ais_command_alone_with_no_message_shown_and_its_row_open() {
+        let a = chat_on_first("c-compact-claude");
+        {
+            let mut st = a.st.lock().unwrap();
+            st.ai = Some("claude".into());
+            st.notes.push("The user generated a texture themselves".into());
+            st.ctx.used = Some(240_000);
+            st.last_ask = Ask { autopilot: true, ..Ask::default() };
+            st.autopilot_left = 3;
+        }
+        let before = a.st.lock().unwrap().log.len();
+        let l = with_toolbox("http://127.0.0.1:4567/mcp", || compaction_launches(&a, "manual"));
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].4, "/compact", "nothing before or after it");
+        assert_eq!(a.st.lock().unwrap().went_for_test.last().map(String::as_str), Some("/compact"));
+        let st = a.st.lock().unwrap();
+        let new = &st.log[before..];
+        assert!(!new.iter().any(|e| e["kind"] == "user"), "no message bubble: {new:?}");
+        let row = new.iter().find(|e| e["kind"] == "compact").expect("its row");
+        assert_eq!((row["state"].as_str(), row["why"].as_str(), row["before"].as_u64()), (Some("running"), Some("manual"), Some(240_000)));
+        assert!(row["after"].is_null() && row["error"].is_null() && row["cid"].as_str().is_some_and(|c| !c.is_empty()));
+        assert_eq!(st.notes.len(), 1, "the app's notes wait for the next message");
+        assert!(st.sent.is_none(), "nothing to send again on another account");
+        assert!(st.last_ask.autopilot && st.autopilot_left == 3, "the chat's settings and allowance are as they were");
+        assert!(st.compact_turn.is_some());
+        drop(st);
+        // Cursor: its own `/compress`
+        let c = chat_on_first("c-compact-cursor");
+        c.st.lock().unwrap().ai = Some("cursor".into());
+        c.st.lock().unwrap().kept_asked = true; // (over its kept process only)
+        let l = compaction_launches(&c, "manual");
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].4, "/compress");
+    }
+
+    #[test]
+    fn compact_after_is_given_to_claude_code_and_starts_another_kept_process() {
+        let l = toolbox_claude_launch();
+        let set = ClaudeLaunch { auto_compact: Some(300_000), ..l.clone() };
+        let env = |c: &ClaudeLaunch| c.command(true, None).get_envs().find(|(k, _)| *k == "CLAUDE_CODE_AUTO_COMPACT_WINDOW").and_then(|(_, v)| v.map(|v| v.to_string_lossy().to_string()));
+        assert_eq!(env(&set).as_deref(), Some("300000"));
+        assert_eq!(env(&l), None, "unset: Claude's own default");
+        assert_ne!(set.key(), l.key());
+    }
+
+    #[test]
+    fn the_meter_and_a_row_are_each_one_entry_in_the_log_updated_where_they_began() {
+        let a = Agent::detached_for_test("c-meter-log", None);
+        a.st.lock().unwrap().ai = Some("gemini".into());
+        a.set_context(|c| c.used = Some(1_000));
+        a.put("text", json!({"text": "hi"}));
+        a.set_context(|c| {
+            c.used = Some(2_000);
+            c.max = Some(1_048_576);
+        });
+        a.set_context(|c| c.used = Some(2_000)); // nothing new: not shown again
+        let log = a.st.lock().unwrap().log.clone();
+        assert_eq!(log.iter().map(|e| e["kind"].as_str().unwrap()).collect::<Vec<_>>(), ["context", "text"]);
+        assert_eq!((log[0]["used"].as_u64(), log[0]["max"].as_u64()), (Some(2_000), Some(1_048_576)));
+        assert_eq!(context_from_log(&log), Context { used: Some(2_000), max: Some(1_048_576), cache_until: None, at: log[0]["at"].as_f64().unwrap() });
+        // the AI's own compaction: a row that opens, then ends, one entry
+        a.ai_compaction("running", None, None, None);
+        a.ai_compaction("running", None, None, None);
+        a.ai_compaction("failed", None, None, Some("cancelled".into()));
+        let rows: Vec<Value> = a.st.lock().unwrap().log.iter().filter(|e| e["kind"] == "compact").cloned().collect();
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0]["state"].as_str(), rows[0]["why"].as_str(), rows[0]["before"].as_u64(), rows[0]["error"].as_str()), (Some("failed"), Some("auto"), Some(2_000), Some("cancelled")));
+        // a new start after it is a new row
+        a.ai_compaction("running", None, None, None);
+        assert_eq!(a.st.lock().unwrap().log.iter().filter(|e| e["kind"] == "compact").count(), 2);
+        // no number: no meter
+        let b = Agent::detached_for_test("c-meter-none", None);
+        b.set_context(|c| c.max = Some(200_000));
+        assert!(!b.st.lock().unwrap().log.iter().any(|e| e["kind"] == "context"));
+    }
+
+    #[test]
+    fn compact_and_send_sends_the_message_once_the_compaction_ended_and_says_so_when_it_failed() {
+        let a = chat_on_first("c-compact-then");
+        {
+            let mut st = a.st.lock().unwrap();
+            st.ai = Some("claude".into());
+            let row = CompactRow { cid: "r1".into(), why: "before_send".into(), before: Some(250_000), state: "running" };
+            st.compacting = Some(row.clone());
+            st.compact_turn = Some(row);
+            st.queue.push(("q1".into(), "Add a door".into(), Ask::default()));
+            st.compact_then = Some("q1".into());
+        }
+        a.end_compact_turn(false, Some("Claude usage limit reached.".into()));
+        let row = a.st.lock().unwrap().log.iter().rev().find(|e| e["kind"] == "compact").cloned().unwrap();
+        assert_eq!((row["state"].as_str(), row["error"].as_str()), (Some("failed"), Some("Claude usage limit reached. Your message was sent anyway.")));
+        assert_eq!(a.st.lock().unwrap().log.last().unwrap()["kind"], "done");
+        assert!(a.st.lock().unwrap().last_compacted);
+        // the message goes a moment later, as held messages do
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while !a.st.lock().unwrap().went_for_test.iter().any(|t| t.contains("Add a door")) {
+            assert!(std::time::Instant::now() < until, "the message never went");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn compact_after_follows_a_reply_only_for_an_ai_the_app_compacts_with_a_fresh_reading() {
+        let a = Agent::detached_for_test("c-auto-due", None);
+        {
+            let mut st = a.st.lock().unwrap();
+            st.ctx.used = Some(450_000);
+            st.ctx_fresh = true;
+        }
+        assert!(a.auto_compact_due("gemini", Some(400_000)));
+        assert!(a.auto_compact_due("opencode", Some(450_000)));
+        assert!(!a.auto_compact_due("gemini", Some(500_000)), "under it");
+        assert!(!a.auto_compact_due("gemini", None), "unset");
+        assert!(!a.auto_compact_due("claude", Some(400_000)), "Claude is given it and compacts by itself");
+        assert!(!a.auto_compact_due("chatgpt", Some(400_000)), "Codex cannot compact here");
+        a.st.lock().unwrap().ctx_fresh = false;
+        assert!(!a.auto_compact_due("gemini", Some(400_000)), "the reply reported nothing new");
+    }
+
+    /// A chat with a compaction under way, as `send` opens it.
+    fn mid_compaction(a: &Agent, cid: &str) {
+        let mut st = a.st.lock().unwrap();
+        let row = CompactRow { cid: cid.into(), why: "manual".into(), before: Some(250_000), state: "running" };
+        st.compacting = Some(row.clone());
+        st.compact_turn = Some(row);
+    }
+
+    #[test]
+    fn an_ai_that_would_not_start_ends_the_compaction_on_its_row_alone() {
+        let a = Agent::detached_for_test("c-compact-nostart", None);
+        a.st.lock().unwrap().ai = Some("claude".into());
+        mid_compaction(&a, "r-start");
+        assert!(!a.spawn_turn(Command::new("/nonexistent/fridae-no-such-ai"), "claude", "/compact"));
+        let st = a.st.lock().unwrap();
+        let row = st.log.iter().rev().find(|e| e["kind"] == "compact").cloned().unwrap();
+        assert_eq!(row["state"], "failed");
+        assert!(row["error"].as_str().is_some_and(|e| e.starts_with("Could not start the agent")), "{row}");
+        assert!(!st.log.iter().any(|e| e["kind"] == "error"), "said once, on the row");
+        assert!(st.compact_turn.is_none() && st.compacting.is_none());
+        assert_eq!(st.log.last().unwrap()["kind"], "done");
+    }
+
+    #[test]
+    fn compact_and_send_shows_its_message_waiting_and_stop_drops_it() {
+        let a = chat_on_first("c-compact-queue");
+        a.st.lock().unwrap().ai = Some("claude".into());
+        // tests start no AI: the compaction's turn is noted, and its row stays open, as it would while it runs
+        LAUNCHES_FOR_TEST.with(|l| *l.borrow_mut() = Some(Vec::new()));
+        with_toolbox("http://127.0.0.1:4567/mcp", || a.compact_then_ask("Add a door", &Ask::default()));
+        let went = LAUNCHES_FOR_TEST.with(|l| l.borrow_mut().take()).unwrap();
+        assert_eq!(went.iter().map(|l| l.4.as_str()).collect::<Vec<_>>(), ["/compact"], "the compaction first, alone");
+        // shown in the queue, as waiting for the turn under way (not kept for later)
+        let (items, idle) = queue_shown(&a.st.lock().unwrap());
+        assert_eq!(items.iter().map(|i| i["text"].as_str().unwrap()).collect::<Vec<_>>(), ["Add a door"]);
+        assert!(!idle, "waiting for the compaction");
+        // Stop: it goes with the compaction, and nothing is sent once that has ended
+        a.stop();
+        assert_eq!(a.queued(), 0);
+        a.end_compact_turn(true, None);
+        let row = a.st.lock().unwrap().log.iter().rev().find(|e| e["kind"] == "compact").cloned().unwrap();
+        assert_eq!((row["state"].as_str(), row["error"].as_str()), (Some("stopped"), None));
+        thread::sleep(Duration::from_millis(600));
+        assert!(!a.st.lock().unwrap().went_for_test.iter().any(|t| t.contains("Add a door")), "not sent after Stop");
+    }
+
+    #[test]
+    fn a_compaction_the_app_was_closed_in_is_stopped_when_the_chat_reopens() {
+        let a = new_background_chat("Compacting at quit", None).unwrap();
+        a.put("user", json!({"text": "Build the shop"}));
+        a.show_row(&CompactRow { cid: "r-quit".into(), why: "idle".into(), before: Some(250_000), state: "running" }, None, None);
+        a.show_row(&CompactRow { cid: "r-old".into(), why: "manual".into(), before: Some(90_000), state: "done" }, Some(20_000), None);
+        a.save();
+        let id = a.id.clone();
+        remove_agent(&id);
+        let b = open_chat(&id).unwrap();
+        let rows: Vec<(String, String)> = b.st.lock().unwrap().log.iter().filter(|e| e["kind"] == "compact").map(|e| (e["cid"].as_str().unwrap().to_string(), e["state"].as_str().unwrap().to_string())).collect();
+        assert_eq!(rows, [("r-quit".to_string(), "stopped".to_string()), ("r-old".to_string(), "done".to_string())]);
+        remove_agent(&id);
     }
 }

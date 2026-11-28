@@ -143,6 +143,9 @@ fn replay_with(case: &str, resume: bool, twist: impl FnOnce(&str) -> Twist) -> (
             Out::Error(e) => format!("error {e}"),
             Out::Failed(e) => format!("failed {e}"),
             Out::Usage(u) => format!("usage {}", u.output),
+            Out::Context { used, .. } => format!("context {used}"),
+            Out::Compaction { state, .. } => format!("compaction {state}"),
+            Out::Commands(c) => format!("commands {}", c.join(",")),
             Out::Finished => "finished".into(),
         })
     });

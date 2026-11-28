@@ -11,7 +11,7 @@ use std::{
     sync::LazyLock,
 };
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 /// The system's file and folder dialogs (rfd, or zenity/kdialog on Linux).
 pub mod dialog;
@@ -2299,6 +2299,63 @@ pub fn strong_lead_on() -> bool {
     setting(crate::swarm::STRONG_LEAD_KEY).as_bool().unwrap_or(true)
 }
 
+/// "Compact idle chats" (Settings): when an idle chat over 200,000 tokens is compacted.
+pub const COMPACT_IDLE_MODES: &[&str] = &["on_return", "before_cache_expires", "off"];
+/// The range "Compact after" takes, in tokens.
+pub const COMPACT_AFTER_RANGE: std::ops::RangeInclusive<u64> = 100_000..=1_000_000;
+
+/// "Compact idle chats": "on_return" (the default: the send button offers to compact first), "before_cache_expires"
+/// or "off". Not a guarded setting: it never widens what an AI may do, and compacting uses fewer tokens, not more.
+pub fn compact_idle() -> String {
+    compact_idle_of(load_config().get("compact_idle")).to_string()
+}
+
+fn compact_idle_of(v: Option<&Value>) -> &'static str {
+    let saved = v.and_then(Value::as_str).unwrap_or("");
+    COMPACT_IDLE_MODES.iter().find(|m| **m == saved).copied().unwrap_or("on_return")
+}
+
+/// "Compact after": the context size, in tokens, at which a chat is compacted; None leaves it to the AI.
+pub fn compact_after() -> Option<u64> {
+    compact_after_of(load_config().get("compact_after"))
+}
+
+fn compact_after_of(v: Option<&Value>) -> Option<u64> {
+    v.and_then(Value::as_u64).filter(|n| COMPACT_AFTER_RANGE.contains(n))
+}
+
+/// Settings, "Compact idle chats" and "Compact after" (`POST /api/compact-settings {idle?, after?}`): each only when
+/// given, "after" null to go back to the AI's default. A value out of range changes nothing and says why.
+pub fn set_compact_settings(body: &Value) -> Value {
+    let idle = body.get("idle").filter(|v| !v.is_null());
+    if let Some(v) = idle {
+        if !v.as_str().is_some_and(|m| COMPACT_IDLE_MODES.contains(&m)) {
+            return json!({"ok": false, "error": "Pick when to compact idle chats: when you return, before the cache expires, or never."});
+        }
+    }
+    let after = body.get("after");
+    if let Some(v) = after.filter(|v| !v.is_null()) {
+        if compact_after_of(Some(v)).is_none() {
+            return json!({"ok": false, "error": "Compact after takes a number from 100,000 to 1,000,000 tokens, or leave it empty for the AI's default."});
+        }
+    }
+    update_config(|cfg| {
+        if let Some(v) = idle {
+            cfg.insert("compact_idle".into(), v.clone());
+        }
+        match after {
+            Some(Value::Null) => {
+                cfg.remove("compact_after");
+            }
+            Some(v) => {
+                cfg.insert("compact_after".into(), v.clone());
+            }
+            None => {}
+        }
+    });
+    json!({"ok": true, "compact_idle": compact_idle(), "compact_after": compact_after()})
+}
+
 /// The knowledge index's mode, "off" | "light" | "heavy": off unless the user chose another in Setup (`rag`).
 pub fn rag_mode() -> String {
     crate::rag::mode_of(&setting("rag_mode")).to_string()
@@ -3533,5 +3590,22 @@ mod tests {
         assert_eq!(awake_command(42, false, |p| p == "/bin/systemd-inhibit").unwrap().0, "/bin/systemd-inhibit");
         assert_eq!(awake_command(42, false, |_| false), None, "no systemd: nothing to start");
         assert_eq!(awake_command(42, true, |_| false), None);
+    }
+
+    #[test]
+    fn the_compaction_settings_read_back_only_as_offered() {
+        let v = |j: Value| compact_idle_of(Some(&j));
+        assert_eq!(v(json!("before_cache_expires")), "before_cache_expires");
+        assert_eq!(v(json!("off")), "off");
+        assert_eq!(v(json!("sometimes")), "on_return", "anything else is the default");
+        assert_eq!(compact_idle_of(None), "on_return");
+        let n = |j: Value| compact_after_of(Some(&j));
+        assert_eq!(n(json!(300_000)), Some(300_000));
+        assert_eq!((n(json!(100_000)), n(json!(1_000_000))), (Some(100_000), Some(1_000_000)));
+        assert_eq!((n(json!(99_999)), n(json!(1_000_001)), n(json!("300000")), n(Value::Null)), (None, None, None, None));
+        // a value out of range changes nothing and says why (nothing is written for it)
+        assert_eq!(set_compact_settings(&json!({"idle": "sometimes"}))["ok"], false);
+        assert_eq!(set_compact_settings(&json!({"after": 5}))["ok"], false);
+        assert_eq!(set_compact_settings(&json!({"idle": "off", "after": "lots"}))["ok"], false);
     }
 }

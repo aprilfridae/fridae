@@ -71,7 +71,9 @@ fn recorded_plain_reply_ends_at_its_result_and_keeps_the_limits() {
     let marks = AtomicBool::new(false);
     let mut lines = recorded("live-plain");
     let r = turn(&a, &mut lines, M1, true, &marks, false);
-    assert_eq!(kinds(&r.events), ["text", "usage", "done"]);
+    // the meter first, from the answer's own `usage`, its size from the result
+    assert_eq!(kinds(&r.events), ["context", "text", "usage", "done"]);
+    assert!(r.events[0]["used"].as_u64().is_some_and(|n| n > 0) && r.events[0]["max"].as_u64().is_some_and(|n| n >= 200_000), "{:?}", r.events[0]);
     assert_eq!(said(&r.events, "text"), ["ok"]);
     assert!(!r.ended && r.began && r.taken);
     assert!(marks.load(Ordering::SeqCst), "this Claude Code marks its turns");
@@ -89,9 +91,11 @@ fn recorded_two_messages_in_one_process_are_two_turns_of_one_conversation() {
     let marks = AtomicBool::new(false);
     let mut lines = recorded("live-two");
     let one = turn(&a, &mut lines, M1, true, &marks, false);
-    assert_eq!((kinds(&one.events), said(&one.events, "text")), (vec!["text", "usage", "done"], vec!["one".to_string()]));
+    assert_eq!((kinds(&one.events), said(&one.events, "text")), (vec!["context", "text", "usage", "done"], vec!["one".to_string()]));
     let two = turn(&a, &mut lines, M2, false, &marks, false);
+    // (the meter's reading is one in the log, updated where it was)
     assert_eq!((kinds(&two.events), said(&two.events, "text")), (vec!["text", "usage", "done"], vec!["two".to_string()]));
+    assert_eq!(a.st.lock().unwrap().log.iter().filter(|e| e["kind"] == "context").count(), 1);
     assert!(!two.ended && two.taken);
     assert_eq!(session(&a).as_deref(), Some(S1), "one conversation");
     // usage: a turn's own tokens each time, and the session's running total in each result, which `usage` logs as
@@ -110,14 +114,14 @@ fn what_an_earlier_turn_left_behind_is_not_taken_for_this_turns_answer() {
     let marks = AtomicBool::new(true);
     let r = turn(&a, &mut recorded("live-two"), M2, false, &marks, false);
     assert_eq!(said(&r.events, "text"), ["two"]);
-    assert_eq!(kinds(&r.events), ["text", "usage", "done"]);
+    assert_eq!(kinds(&r.events), ["context", "text", "usage", "done"]);
 }
 
 #[test]
 fn recorded_tool_call() {
     let a = Agent::detached_for_test("live-tool", None);
     let r = turn(&a, &mut recorded("live-tool"), M1, true, &AtomicBool::new(false), false);
-    assert_eq!(kinds(&r.events), ["tool", "text", "usage", "done"]);
+    assert_eq!(kinds(&r.events), ["context", "tool", "text", "usage", "done"]);
     assert_eq!(said(&r.events, "tool"), ["Running a command"]);
     assert_eq!(said(&r.events, "text"), ["done"]);
 }
@@ -296,6 +300,19 @@ while read -r line; do
        echo '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":4102444800,"rateLimitType":"five_hour"}}'
        echo '{"type":"result","is_error":true,"result":"You have hit your 5-hour limit, resets 12:50am","session_id":"S1"}';;
     *background*) echo "$init"; echo '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1"}]}'; say "started"; echo "$ok";;
+    *meter*) echo "$init"
+       echo '{"type":"assistant","message":{"content":[{"type":"text","text":"big"}],"usage":{"input_tokens":5,"cache_creation_input_tokens":1000,"cache_read_input_tokens":240000,"output_tokens":100,"cache_creation":{"ephemeral_1h_input_tokens":1000,"ephemeral_5m_input_tokens":0}}}}'
+       echo '{"type":"assistant","parent_tool_use_id":"t9","message":{"content":[],"usage":{"input_tokens":7,"output_tokens":1}}}'
+       echo '{"type":"result","is_error":false,"session_id":"S1","usage":{},"modelUsage":{"claude-haiku-5-5":{"contextWindow":1000000},"claude-other":{"contextWindow":200000}}}';;
+    *echo-compact*) echo "$init"
+       echo '{"type":"assistant","local_command_source":"stdout","message":{"content":[{"type":"text","text":"Not enough messages to compact."}]}}'; echo "$ok";;
+    */compact*) echo "$init"; echo '{"type":"system","subtype":"status","status":"compacting","session_id":"S1"}'
+       echo '{"type":"system","subtype":"status","status":"compacting","session_id":"S1"}'
+       echo '{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"manual","pre_tokens":250000,"post_tokens":30000},"session_id":"S1"}'
+       echo '{"type":"system","subtype":"status","status":null,"session_id":"S1"}'; echo "$ok";;
+    *auto-compacts*) echo "$init"; echo '{"type":"system","subtype":"status","status":"compacting","session_id":"S1"}'
+       echo '{"type":"system","subtype":"status","status":null,"compact_result":"failed","compact_error":"Too long to summarise","session_id":"S1"}'
+       say "carried on"; echo "$ok";;
     *in-a-tool*) echo "$init"
        echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"mcp__rbxkit__rbx_blender","input":{}}]}}'
        sleep 300 >/dev/null 2>&1 & echo $! > "$0.tool";;
@@ -325,7 +342,7 @@ done
         }
 
         fn launch(&self, extra: &[&str]) -> ClaudeLaunch {
-            ClaudeLaunch { exe: "/bin/sh".into(), first: vec![self.script.clone().into()], args: extra.iter().map(Into::into).collect(), cwd: self.script.parent().unwrap().into(), servers: String::new(), keys_on: false, config_dir: None, mcp_key: None }
+            ClaudeLaunch { exe: "/bin/sh".into(), first: vec![self.script.clone().into()], args: extra.iter().map(Into::into).collect(), cwd: self.script.parent().unwrap().into(), servers: String::new(), keys_on: false, config_dir: None, mcp_key: None, auto_compact: None }
         }
 
         /// Sends a message the kept way and waits for the turn to end. False: it went to no kept process.
@@ -392,6 +409,103 @@ done
     /// Within a few seconds (a process given up is closed beside the next turn, not before it).
     fn goes(pid: u32) -> bool {
         paths::leader_exited(pid, Duration::from_secs(10))
+    }
+
+    /// What `send` sets up for a compaction turn the app asked for (`Ask::compact`): its row, open.
+    fn as_compaction(c: &Chat, why: &str) {
+        let mut st = c.a.st.lock().unwrap();
+        let row = CompactRow { cid: "row-1".into(), why: why.into(), before: st.ctx.used, state: "running" };
+        st.compacting = Some(row.clone());
+        st.compact_turn = Some(row);
+    }
+
+    fn rows(c: &Chat) -> Vec<Value> {
+        c.a.st.lock().unwrap().log.iter().filter(|e| e["kind"] == "compact").cloned().collect()
+    }
+
+    #[test]
+    fn the_meter_reads_the_conversations_own_request_and_the_size_from_the_result() {
+        let c = Chat::new("meter");
+        let before = paths::now_secs();
+        assert!(c.send("meter"));
+        let log = c.a.st.lock().unwrap().log.clone();
+        let ctx: Vec<&Value> = log.iter().filter(|e| e["kind"] == "context").collect();
+        assert_eq!(ctx.len(), 1, "the newest reading only: {log:?}");
+        // input + cache written + cache read + output, of the conversation's request (not the helper's inside a tool)
+        assert_eq!(ctx[0]["used"], 241_105);
+        assert_eq!(ctx[0]["max"], 1_000_000, "the turn's own model's size, not the largest or another's");
+        let until = ctx[0]["cache_until"].as_f64().unwrap();
+        assert!(until >= before + 3599.0 && until <= paths::now_secs() + 3601.0, "an hour's cache: {until}");
+        assert!(ctx[0]["threshold"].is_null() || ctx[0]["threshold"].is_u64());
+        assert_eq!(c.said("text"), ["big"]);
+    }
+
+    #[test]
+    fn a_compaction_turn_is_one_row_with_its_numbers_and_no_reply() {
+        let c = Chat::new("compact");
+        assert!(c.send("meter"));
+        as_compaction(&c, "manual");
+        assert!(c.send("/compact"));
+        let rows = rows(&c);
+        assert_eq!(rows.len(), 1, "one row, updated: {rows:?}");
+        assert_eq!((rows[0]["cid"].as_str(), rows[0]["state"].as_str(), rows[0]["why"].as_str()), (Some("row-1"), Some("done"), Some("manual")));
+        assert_eq!((rows[0]["before"].as_u64(), rows[0]["after"].as_u64()), (Some(250_000), Some(30_000)));
+        let st = c.a.st.lock().unwrap();
+        assert_eq!(st.ctx.used, Some(30_000), "the context after it");
+        assert!(st.last_compacted && st.compact_turn.is_none() && st.compacting.is_none());
+        assert_eq!(st.log.last().unwrap()["kind"], "done");
+        assert_eq!(said(&st.log, "text"), ["big"], "no reply of its own");
+    }
+
+    #[test]
+    fn claudes_echo_of_a_compaction_it_did_not_do_is_the_rows_reason_not_a_reply() {
+        let c = Chat::new("compact-echo");
+        assert!(c.send("one"));
+        as_compaction(&c, "manual");
+        assert!(c.send("echo-compact"));
+        let rows = rows(&c);
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0]["state"].as_str(), rows[0]["error"].as_str()), (Some("failed"), Some("Not enough messages to compact.")));
+        assert_eq!(c.said("text"), ["reply 1"], "not shown as a reply");
+        assert!(c.said("error").is_empty());
+    }
+
+    #[test]
+    fn stop_as_a_compaction_starts_ends_it_and_the_next_message_is_an_ordinary_turn() {
+        let c = Chat::new("compact-stopped");
+        assert!(c.send("one"));
+        as_compaction(&c, "manual");
+        // Stop pressed after the compaction began to be sent, before the command was written (`halted`)
+        c.a.st.lock().unwrap().halted = true;
+        assert!(c.send("/compact"));
+        let row = rows(&c);
+        assert_eq!((row.len(), row[0]["state"].as_str(), row[0]["error"].as_str()), (1, Some("stopped"), None));
+        assert!(c.said("error").is_empty(), "said on the row alone: {:?}", c.said("error"));
+        {
+            let st = c.a.st.lock().unwrap();
+            assert!(st.compact_turn.is_none() && st.compacting.is_none(), "nothing of it is left open");
+            assert_eq!(st.log.last().unwrap()["kind"], "done");
+        }
+        // the next message is a reply like any other: counted, and its row is not touched
+        c.a.st.lock().unwrap().halted = false;
+        let replies = c.a.st.lock().unwrap().replies;
+        assert!(c.send("two"));
+        assert_eq!(c.said("text"), ["reply 1", "reply 2"]);
+        let st = c.a.st.lock().unwrap();
+        assert_eq!(st.replies, replies + 1, "it went through the end of an ordinary turn");
+        assert!(!st.last_compacted);
+        assert_eq!(st.log.iter().filter(|e| e["kind"] == "compact").map(|e| e["state"].clone()).collect::<Vec<_>>(), [json!("stopped")]);
+    }
+
+    #[test]
+    fn claudes_own_compaction_mid_reply_is_a_row_inside_that_reply() {
+        let c = Chat::new("auto-compact");
+        assert!(c.send("auto-compacts"));
+        let rows = rows(&c);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!((rows[0]["state"].as_str(), rows[0]["why"].as_str(), rows[0]["error"].as_str()), (Some("failed"), Some("auto"), Some("Too long to summarise")));
+        assert_eq!(c.said("text"), ["carried on"]);
+        assert!(!c.a.st.lock().unwrap().last_compacted, "the reply was not itself a compaction");
     }
 
     #[test]

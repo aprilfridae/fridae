@@ -171,7 +171,7 @@ fn status() -> Value {
                "default_models": {"claude": "opus", "gemini": antigravity::default_model(), "chatgpt": codex::default_model(), "cursor": cursor::default_model(), "opencode": opencode::default_model()}},
         "studio": paths::studio_mcp().is_some(), "blender": blender_found(),
         "busy": agents::agents().iter().any(|a| a.busy()), "max_agents": MAX_AGENTS, "slots_used": agents::slots_used(), "models": MODELS,
-        "limits": crate::limits::state(), "plugin": plugin::status(), "git": projects::git_installed(), "gemini": !paths::gemini_key().is_empty(), "gemini_api": paths::gemini_api_on(), "gemini_images": paths::gemini_images_on(), "expert_summaries": paths::expert_summaries_on(), "strong_lead": paths::strong_lead_on(), "swarm_ceiling": crate::swarm::ceiling(), "env_keys": paths::env_keys_on(), "settings_put_back": paths::put_back_at_start(), "version": VERSION, "update": update::state(), "commands": paths::allowed_commands(),
+        "limits": crate::limits::state(), "plugin": plugin::status(), "git": projects::git_installed(), "gemini": !paths::gemini_key().is_empty(), "gemini_api": paths::gemini_api_on(), "gemini_images": paths::gemini_images_on(), "expert_summaries": paths::expert_summaries_on(), "strong_lead": paths::strong_lead_on(), "compact_idle": paths::compact_idle(), "compact_after": paths::compact_after(), "swarm_ceiling": crate::swarm::ceiling(), "env_keys": paths::env_keys_on(), "settings_put_back": paths::put_back_at_start(), "version": VERSION, "update": update::state(), "commands": paths::allowed_commands(),
     })
 }
 
@@ -270,11 +270,26 @@ fn post(path: &str, body: Value) -> Reply {
                 // Studio mode implies full auto and overnight's loop
                 let studio = body["studio"].as_bool().unwrap_or(false);
                 let overnight = studio || body["overnight"].as_bool().unwrap_or(false);
-                let ask = agents::Ask { selftest, gemini, autopilot: body["autopilot"].as_bool().unwrap_or(false), overnight, full: overnight || body["full"].as_bool().unwrap_or(false), model, effort, attachments, kickoff, studio, wake: false, app: body["app"].as_bool().unwrap_or(false), typed: None, resend: None, shown: false };
-                thread::spawn(move || agent.ask(&text, &ask));
+                let ask = agents::Ask { selftest, gemini, autopilot: body["autopilot"].as_bool().unwrap_or(false), overnight, full: overnight || body["full"].as_bool().unwrap_or(false), model, effort, attachments, kickoff, studio, wake: false, app: body["app"].as_bool().unwrap_or(false), typed: None, resend: None, shown: false, compact: None };
+                // "Compact and send": the chat is compacted first, then the message goes
+                if body["compact_first"].as_bool().unwrap_or(false) {
+                    thread::spawn(move || agent.compact_then_ask(&text, &ask));
+                } else {
+                    thread::spawn(move || agent.ask(&text, &ask));
+                }
             }
             send_json(json!({"ok": target.is_some()}))
         }
+        // Compact (the button beside the meter, or `/compact` typed alone): the chat's AI compacts its context
+        "/api/compact" => match target {
+            Some(a) => match a.compact("manual") {
+                Ok(()) => send_json(json!({"ok": true})),
+                Err(why) => send_json(json!({"ok": false, "error": why})),
+            },
+            None => send_json(json!({"ok": false, "error": "That chat is gone."})),
+        },
+        // Settings: "Compact idle chats" and "Compact after"
+        "/api/compact-settings" => send_json(paths::set_compact_settings(&body)),
         "/api/notes-open" => send_json(json!({"ok": crate::notes::open(&text_of("scope"), &text_of("path"))})),
         "/api/undo-night" => match target {
             Some(a) => send_json(a.undo_night(body["files_only"].as_bool().unwrap_or(false))),

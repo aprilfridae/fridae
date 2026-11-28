@@ -2136,13 +2136,20 @@ fn turn_steps(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(Out), 
         Ok(e) => e,
         Err(e) => return fail(e),
     };
-    match call(&conn, "POST", &format!("/api/session/{}/prompt", quote(&session)), Some(&json!({"text": spec.text}))) {
+    // a compaction is OpenCode's own (`POST /api/session/<id>/compact`, the route its `/compact` command takes), not
+    // a message
+    let compact_only = spec.text.trim() == COMPACT;
+    let (route, body) = if compact_only { ("compact", json!({})) } else { ("prompt", json!({"text": spec.text})) };
+    match call(&conn, "POST", &format!("/api/session/{}/{route}", quote(&session)), Some(&body)) {
+        Ok((s, _)) if compact_only && s < 300 => {}
         Ok((200, _)) => {}
         Ok((409, _)) => return fail("OpenCode is still busy with this chat's last message. Wait a moment, or press Stop, then send again."),
+        Ok((s, v)) if compact_only => return fail(format!("OpenCode could not compact this chat ({s}): {}", said(&v))),
         Ok((s, v)) => return fail(format!("OpenCode did not take the message ({s}): {}", said(&v))),
         Err(e) => return fail(e),
     }
     let mut turn = Turn::new(&spec.agent_id, &spec.servers, spec.model.clone());
+    turn.compact_only = compact_only;
     let mut asked: std::collections::HashSet<String> = Default::default();
     let mut progress = Instant::now();
     let mut queued: std::collections::VecDeque<Value> = Default::default();
@@ -2960,14 +2967,23 @@ pub struct Turn {
     /// The folder each grep and glob call named (`path`, empty when none), by the call's id: OpenCode's request for
     /// it lists only the pattern (`decide_search`).
     searches: HashMap<String, String>,
+    /// The context the newest step ended with (its input, cache and output tokens), for the chat's meter as t3code
+    /// reads it; none after a compaction, whose step it was.
+    last_step: Option<u64>,
+    /// The turn is a compaction (`COMPACT`): OpenCode's compaction ending ends it.
+    pub compact_only: bool,
 }
+
+/// The text of a compaction turn: OpenCode's own command, alone. It goes to the session's compact route, as
+/// t3code's OpenCode adapter sends it, not as a message.
+pub const COMPACT: &str = "/compact";
 
 impl Turn {
     /// `servers` are the chat's tool servers, whose tools come as `<chat prefix><server>_<tool>`.
     pub fn new(agent_id: &str, servers: &Value, model: Option<String>) -> Turn {
         let mut prefixes: Vec<(String, String)> = servers.as_object().map(|o| o.keys().map(|n| (server_name(agent_id, n) + "_", n.clone())).collect()).unwrap_or_default();
         prefixes.sort_by_key(|(p, _)| std::cmp::Reverse(p.len())); // the longest name first
-        Turn { model, prefixes, tools: HashMap::new(), usage: Default::default(), cost: 0.0, answered: false, open: Default::default(), commands: HashMap::new(), searches: HashMap::new() }
+        Turn { model, prefixes, tools: HashMap::new(), usage: Default::default(), cost: 0.0, answered: false, open: Default::default(), commands: HashMap::new(), searches: HashMap::new(), last_step: None, compact_only: false }
     }
 
     /// Whether one of the app's tools that waits long on purpose is running (no stall then).
@@ -3062,6 +3078,27 @@ impl Turn {
                 self.usage.cache_read += n(&t["cache"]["read"]);
                 self.usage.cache_write += n(&t["cache"]["write"]);
                 self.cost += d["cost"].as_f64().unwrap_or(0.0);
+                if t.is_object() {
+                    self.last_step = Some(n(&t["input"]) + n(&t["cache"]["read"]) + n(&t["cache"]["write"]) + n(&t["output"]));
+                }
+            }
+            // OpenCode compacting the session's context: by itself on an overflow, or asked (`COMPACT`)
+            "session.compaction.started" => step.outs.push(Out::Compaction { state: "running", error: None }),
+            "session.compaction.ended" => {
+                self.last_step = None;
+                step.outs.push(Out::Compaction { state: "done", error: None });
+                if self.compact_only {
+                    self.answered = true;
+                    step.ended = true;
+                }
+            }
+            "session.compaction.failed" => {
+                let why = d["error"]["message"].as_str().or(d["error"].as_str()).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+                step.outs.push(Out::Compaction { state: "failed", error: why });
+                if self.compact_only {
+                    self.answered = true;
+                    step.ended = true;
+                }
             }
             "permission.asked" => {
                 let mut resources: Vec<String> = d["resources"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
@@ -3098,6 +3135,10 @@ impl Turn {
         }
         self.cost = 0.0;
         let mut out = vec![Out::Usage(usage)];
+        // the meter: the newest step's context (the model list gives no size, so none is claimed)
+        if let Some(used) = self.last_step.take().filter(|n| *n > 0) {
+            out.push(Out::Context { used, max: None });
+        }
         if std::mem::take(&mut self.answered) {
             out.push(Out::Finished);
         }
@@ -4082,6 +4123,34 @@ mod tests {
         let no_route = json!({"type": "provider.no-route", "message": "Model unavailable: opencode-go/glm-5.3"});
         let said = failure_text(&no_route, Some("opencode-go/glm-5.3"));
         assert!(said.contains("Fridae's OpenCode cannot use OpenCode Go · glm-5.3 now") && said.contains("Sign in under Setup, Connections, or pick another model in the model picker."), "{said}");
+    }
+
+    #[test]
+    fn the_meter_is_the_newest_steps_context_and_a_compaction_is_reported_as_opencode_says() {
+        let mut t = Turn::new("c1", &ours(), None);
+        feed(&mut t, STEP);
+        let fin = t.finish();
+        // input + cache read + cache written + output of the newest step, as t3code reads it; no size is claimed
+        assert!(fin.iter().any(|o| matches!(o, Out::Context { used: 1052, max: None })), "the newest step's context");
+        let event = |kind: &str, data: Value| -> String {
+            let mut d = data;
+            d["sessionID"] = json!(SID);
+            json!({"type": kind, "data": d}).to_string()
+        };
+        // OpenCode's own compaction, mid-reply: a row's start and end; the turn goes on
+        let mut t = Turn::new("c1", &ours(), None);
+        feed(&mut t, STEP);
+        let s = feed(&mut t, &event("session.compaction.started", json!({})));
+        assert!(matches!(s.outs[..], [Out::Compaction { state: "running", error: None }]));
+        let s = feed(&mut t, &event("session.compaction.ended", json!({"text": "summary"})));
+        assert!(matches!(s.outs[..], [Out::Compaction { state: "done", error: None }]) && !s.ended);
+        assert!(!t.finish().iter().any(|o| matches!(o, Out::Context { .. })), "the step before it is not the context after it");
+        // a compaction turn ends with its compaction, which may fail with a reason
+        let mut t = Turn::new("c1", &ours(), None);
+        t.compact_only = true;
+        let s = feed(&mut t, &event("session.compaction.failed", json!({"error": {"message": "Nothing to compact"}})));
+        assert!(s.ended && matches!(&s.outs[..], [Out::Compaction { state: "failed", error: Some(e) }] if e == "Nothing to compact"));
+        assert!(matches!(t.finish().last(), Some(Out::Finished)));
     }
 
     #[test]

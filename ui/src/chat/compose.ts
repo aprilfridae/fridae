@@ -7,6 +7,7 @@ import { HERE, at, troubleOf, troubleSaid } from "../remote/route";
 import { openPair } from "../remote/Pair";
 import { store } from "../store";
 import { boxMachine } from "../remote/remote";
+import { compactNow, idleDue, keeps, setKeep } from "./compact";
 
 /* Claude's models by name alone: people know them */
 export const MODELS: [string, string, string][] = [["fable", "Fable", ""], ["opus", "Opus", ""], ["sonnet", "Sonnet", ""], ["haiku", "Haiku", ""]];
@@ -308,15 +309,21 @@ export function send() {
   if (!said && !ready.length) return;
   if (C.pending.some((a) => !a.name && !a.failed)) return;  /* an upload is still in flight */
   const names = ready.map((a) => a.name);
+  /* "/compact" alone compacts the chat, as the button beside the meter does (compact.ts); the words stay if it can't */
+  if (said === "/compact" && !ready.length) { compactNow(p).then((ok) => { if (ok && text().trim() === "/compact") { C.box!.value = ""; fit(); } }); return; }
   if (C.runMode === "studio" || H.leadsRun(p)) { studioSend(p, said, ready, C.runMode === "studio"); return; }
+  /* When you return: a long chat whose cache has run out is compacted first, unless Keep was pressed */
+  const first = idleDue(p) && !keeps(p);
   C.box!.value = ""; C.pending = []; fit();
-  plainSend(p, said, names);
+  setKeep(p, false);
+  plainSend(p, said, names, first);
 }
 /* the first message on an empty page makes the chat (tied to the project in front), then goes as usual */
 async function sendFromDraft() {
   if (H.curProj === null || !H.draftOn) return;
   if (!text().trim() && !C.pending.some((a) => a.name)) return;
   if (C.pending.some((a) => !a.name && !a.failed)) return;
+  if (text().trim() === "/compact") { note("Start a conversation before compacting this chat."); return; }
   const id = await H.ensureChat(H.curProj);
   if (!id) return;
   /* an account picked on the empty page goes to the new chat before its first message (AccountChip) */
@@ -325,10 +332,10 @@ async function sendFromDraft() {
   if (H.current === id && H.agents.get(id)) send();
 }
 /* a message in the chosen ordinary mode (Full auto) */
-function plainSend(p: any, said: string, names: (string | null)[]) {
+function plainSend(p: any, said: string, names: (string | null)[], compactFirst?: boolean) {
   /* a chat started from a researched idea carries the idea's details with its first message */
   const full = p.seed ? said + "\n\n" + p.seed : said; p.seed = null;
-  api("/api/send", { agent: p.id, text: full, selftest: C.selfTest, gemini: C.geminiMode, autopilot: C.autoPilot, overnight: C.overNight, full: C.fullAuto, model: modelOf(p) || null, effort: effortOf(p), attachments: names });
+  api("/api/send", Object.assign({ agent: p.id, text: full, selftest: C.selfTest, gemini: C.geminiMode, autopilot: C.autoPilot, overnight: C.overNight, full: C.fullAuto, model: modelOf(p) || null, effort: effortOf(p), attachments: names }, compactFirst ? { compact_first: true } : {}));
 }
 /* Studio: in the Lead's own chat a message goes to it in Studio mode; in another chat of a project with no run going,
    it starts one with this chat as the Lead and the message as the idea; while another chat leads, nothing is sent.

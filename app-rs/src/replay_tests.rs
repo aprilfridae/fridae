@@ -45,7 +45,7 @@ const C1: &str = "00000000-0000-4000-8000-000000000001";
 #[test]
 fn claude_plain_reply_with_its_rate_limit_event() {
     let (ev, session) = replay("claude", "plain-with-rate-limit", None, (true, 0));
-    assert_eq!(kinds(&ev), ["text", "usage", "done"]);
+    assert_eq!(kinds(&ev), ["context", "text", "usage", "done"]);
     assert_eq!(said(&ev, "text"), ["ok"]);
     assert_eq!(session.as_deref(), Some(C1));
     let lim = crate::limits::state();
@@ -57,7 +57,7 @@ fn claude_plain_reply_with_its_rate_limit_event() {
 #[test]
 fn claude_resumed_session_with_two_commands() {
     let (ev, session) = replay("claude", "resumed-with-tools", Some(C1), (true, 0));
-    assert_eq!(kinds(&ev), ["tool", "tool", "text", "usage", "done"], "same conversation: no note");
+    assert_eq!(kinds(&ev), ["context", "tool", "tool", "text", "usage", "done"], "same conversation: no note");
     assert_eq!(said(&ev, "tool"), ["Running a command", "Running a command"]);
     assert_eq!(session.as_deref(), Some(C1));
 }
