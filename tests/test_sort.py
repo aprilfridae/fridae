@@ -439,6 +439,55 @@ class RobustTests(SortCase):
         self.assertFalse([p for p in tree(self.game) | tree(self.know) if rbxsort.OURS in p], "nothing half-made left")
         self.assertEqual(len(self.backups()), 2, "the cut-short move's backup is kept too")
 
+    def test_what_a_writer_made_at_the_old_place_meanwhile_is_never_deleted(self):
+        # killed after the notes moved; before the move is made writers still use the old folders, so one writes a
+        # new Grocery list.md (and the same Figma tips again) where the moved ones were. The next start's put-back
+        # must keep both copies of what differs, and drop only the moved copy that is the same.
+        import subprocess
+        import sys
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        script = (
+            "import os, sys, rbxpaths, rbxsort\n"
+            "home, kit, appdata = sys.argv[1:4]\n"
+            "rbxpaths.HOME_DIR = home; rbxpaths.CONFIG = os.path.join(home, 'config.json'); rbxpaths.KIT = kit\n"
+            "def stop(*a, **k): os._exit(9)\n"
+            "rbxsort._move_game = stop\n"
+            "rbxsort.migrate(appdata, kit=kit)\n")
+        env = dict(os.environ, PYTHONPATH=repo, RBXKIT_PROJECT="", RBXKIT_ROBLOX="")
+        done = subprocess.run([sys.executable, "-c", script, self.home, self.kit, self.appdata],
+                              cwd=repo, env=env, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 9, done.stderr)
+        notes = os.path.join(self.home, "notes")
+        self.assertFalse(os.path.lexists(os.path.join(notes, "Grocery list.md")), "it had moved")
+        write(os.path.join(notes, "Grocery list.md"), "milk")  # a writer, meanwhile
+        write(os.path.join(notes, "Figma layout tips.md"), "Typography and layout in Figma.")  # the same text
+        out = self.sort()  # the next start
+        self.assertTrue(out["ran"])
+        texts = {}
+        for rel in tree(self.know):
+            if rel.endswith(".md") and "/." not in "/" + rel:
+                texts.setdefault(read(os.path.join(self.know, rel)), []).append(rel)
+        self.assertIn("eggs", texts, "the moved copy is kept")
+        self.assertIn("milk", texts, "and what the writer made")
+        self.assertEqual(len(texts["Typography and layout in Figma."]), 1, "the same note is not kept twice")
+        kept = [c for c in out["clashes"] if c["kind"] == "put back"]
+        self.assertEqual([(c["name"], c["kept_as"]) for c in kept], [("Grocery list.md", "Grocery list 2.md")])
+        self.assertFalse(os.path.isfile(os.path.join(self.appdata, rbxsort.JOURNAL)))
+
+    def test_a_put_back_skill_beside_a_new_one_keeps_both(self):
+        src = os.path.join(self.tmp, "old", "myskill")
+        dst = os.path.join(self.tmp, "new", "myskill")
+        skill(dst, "myskill", "The moved one.")
+        skill(src, "myskill", "Imported again since.")
+        kept = rbxsort._undo_move(src, dst)
+        self.assertEqual(kept, os.path.join(self.tmp, "old", "myskill-2"))
+        self.assertIn("The moved one.", read(os.path.join(kept, "SKILL.md")))
+        self.assertIn("Imported again since.", read(os.path.join(src, "SKILL.md")))
+        self.assertFalse(os.path.lexists(dst))
+        skill(dst, "myskill", "Imported again since.")  # the same as src: the copy goes
+        self.assertIsNone(rbxsort._undo_move(src, dst))
+        self.assertFalse(os.path.lexists(dst))
+
     def test_a_linked_skill_is_put_back_as_a_link(self):
         ext = os.path.join(self.tmp, "elsewhere", "myskill")
         skill(ext, "myskill", "Roblox remotes.")
@@ -476,12 +525,48 @@ class RobustTests(SortCase):
             self.assertTrue(self.sort()["ran"])
 
     def test_a_running_writers_lock_is_never_taken_however_old(self):
-        lock = write(os.path.join(self.home, "notes", ".lock"), "%d sometoken\n" % os.getppid())
-        os.utime(lock, (1, 1))  # the computer slept: old, but its process still runs
+        text = rbxpaths._lock_text(os.getppid(), "sometoken") + "\n"  # with its boot and its start time
+        lock = write(os.path.join(self.home, "notes", ".lock"), text)
+        os.utime(lock, (1, 1))  # the computer slept: old, but its own process still runs
         with mock.patch.object(rbxsort, "LOCK_WAIT", 0.1):
             out = self.sort()
         self.assertEqual((out["ran"], out["busy"]), (False, True))
-        self.assertEqual(read(lock), "%d sometoken\n" % os.getppid(), "theirs, untouched")
+        self.assertEqual(read(lock), text, "theirs, untouched")
+
+    def test_a_lock_whose_pid_was_reused_is_taken(self):
+        # the reviewer's p10: the computer stopped while a lock was held; its pid now belongs to an unrelated process
+        import subprocess
+        live = subprocess.Popen(["sleep", "30"])
+        self.addCleanup(live.wait)
+        self.addCleanup(live.kill)
+        path = os.path.join(self.tmp, "p10.lock")
+        write(path, "%d deadbeef\n" % live.pid)  # an older lock: no boot or start time in it
+        os.utime(path, (0, 0))  # never touched since
+        self.assertTrue(rbxpaths.lock_is_stale(path, 10), "not refreshed for 5 minutes")
+        mine = rbxpaths.wait_lock(path, 1, 10, RuntimeError("busy"))
+        self.assertEqual(read(path).strip(), mine)
+        write(path, "%d deadbeef\n" % live.pid)  # the same, freshly touched: its holder may still be there
+        self.assertFalse(rbxpaths.lock_is_stale(path, 10))
+
+    def test_a_lock_from_before_a_restart_or_another_process_is_taken_at_once(self):
+        import subprocess
+        live = subprocess.Popen(["sleep", "30"])
+        self.addCleanup(live.wait)
+        self.addCleanup(live.kill)
+        path = os.path.join(self.tmp, "reused.lock")
+        boot = rbxpaths.boot_time()
+        start = rbxpaths.proc_start(live.pid)
+        self.assertIsNotNone(boot)
+        self.assertIsNotNone(start)
+        write(path, "%d tok boot=%d start=%s\n" % (live.pid, boot - 86400, start))  # fresh, but from the last boot
+        self.assertTrue(rbxpaths.lock_is_stale(path, 10))
+        write(path, "%d tok boot=%d start=1.000001\n" % (live.pid, boot))  # this boot, another process's start
+        self.assertTrue(rbxpaths.lock_is_stale(path, 10))
+        write(path, "%d tok boot=%d start=%s\n" % (live.pid, boot, start))  # its very own process
+        os.utime(path, (1, 1))
+        self.assertFalse(rbxpaths.lock_is_stale(path, 10), "however old")
+        info = rbxpaths.lock_info(path)
+        self.assertEqual((info["pid"], info["boot"], info["start"]), (live.pid, boot, start))
 
     def test_the_moves_locks_name_it_and_are_freed_only_while_ours(self):
         seen = {}
@@ -494,9 +579,11 @@ class RobustTests(SortCase):
             return real(*a, **k)
         with mock.patch.object(rbxsort, "_move_notes", look):
             self.sort()
-        pid, token = seen["text"].split()
+        pid, token = seen["text"].split()[:2]
         self.assertEqual(int(pid), os.getpid())
         self.assertTrue(token)
+        self.assertEqual(rbxpaths.lock_info(os.path.join(self.know, ".lock"))["pid"], 999999)
+        self.assertIn("start=%s" % rbxpaths.proc_start(os.getpid()), seen["text"])
         self.assertEqual(read(os.path.join(self.know, ".lock")), "999999 someone-else\n", "not ours: left alone")
 
     def test_a_games_notes_stay_in_the_project_until_the_move(self):

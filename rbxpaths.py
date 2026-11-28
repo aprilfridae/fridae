@@ -3,7 +3,7 @@
 KIT   read-only program files (blender/, studio/, vault/, rigs/)
 WORK  everything the tools produce; always user-writable
 """
-import json, os, sys
+import json, os, sys, time
 
 VERSION = "2.8.0"
 UPDATE_REPO = "aprilfridae/fridae-studios"  # where published releases live
@@ -163,21 +163,127 @@ def pid_alive(pid):
     return True
 
 
-def lock_owner(path):
-    """The pid written in a lock file ("<pid> <token>"), or None (an empty lock from an older Fridae, or unreadable)."""
+LOCK_UNREFRESHED = 300.0  # a held lock is touched every few seconds; one untouched this long has no live holder
+
+
+def boot_time():
+    """When this computer last started, in whole seconds (None when it cannot be told). A lock written before it is
+    from a process that is gone, whatever runs under its pid now."""
+    global _BOOT
+    if _BOOT is not False:
+        return _BOOT
+    _BOOT = None
     try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            first = f.read(200).split()
-        return int(first[0]) if first else None
-    except (OSError, ValueError):
+        if sys.platform == "darwin":
+            import ctypes
+            import ctypes.util
+            libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+            tv = (ctypes.c_int64 * 2)()
+            size = ctypes.c_size_t(ctypes.sizeof(tv))
+            if libc.sysctlbyname(b"kern.boottime", ctypes.byref(tv), ctypes.byref(size), None, 0) == 0:
+                _BOOT = int(tv[0])
+        elif os.name == "nt":
+            import ctypes
+            ctypes.windll.kernel32.GetTickCount64.restype = ctypes.c_uint64
+            _BOOT = int(time.time() - ctypes.windll.kernel32.GetTickCount64() / 1000.0)
+        else:
+            with open("/proc/stat", encoding="ascii") as f:
+                for line in f:
+                    if line.startswith("btime "):
+                        _BOOT = int(line.split()[1])
+    except (OSError, ValueError, AttributeError):
+        _BOOT = None
+    return _BOOT
+
+
+_BOOT = False
+_START = {}
+
+
+def proc_start(pid):
+    """When process `pid` started, as a text that is the same only for the same process (None when it cannot be
+    told, or there is no such process): told apart from a later process given the same pid."""
+    try:
+        if sys.platform == "darwin":
+            import ctypes
+            import ctypes.util
+            libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+            buf = ctypes.create_string_buffer(1024)  # struct kinfo_proc (648 bytes); kp_proc.p_starttime first
+            size = ctypes.c_size_t(ctypes.sizeof(buf))
+            mib = (ctypes.c_int * 4)(1, 14, 1, pid)  # CTL_KERN, KERN_PROC, KERN_PROC_PID
+            if libc.sysctl(mib, 4, buf, ctypes.byref(size), None, 0) != 0 or size.value < 16:
+                return None
+            sec, usec = int.from_bytes(buf.raw[0:8], sys.byteorder), int.from_bytes(buf.raw[8:12], sys.byteorder)
+            return "%d.%06d" % (sec, usec) if sec else None
+        if os.name == "nt":
+            import ctypes
+            k = ctypes.windll.kernel32
+            h = k.OpenProcess(0x1000, False, pid)
+            if not h:
+                return None
+            try:
+                times = (ctypes.c_uint64 * 4)()
+                if not k.GetProcessTimes(h, ctypes.byref(times, 0), ctypes.byref(times, 8),
+                                         ctypes.byref(times, 16), ctypes.byref(times, 24)):
+                    return None
+                return str(times[0])
+            finally:
+                k.CloseHandle(h)
+        with open("/proc/%d/stat" % pid, encoding="ascii", errors="replace") as f:
+            return f.read().rsplit(")", 1)[1].split()[19]  # field 22, starttime (since boot)
+    except (OSError, ValueError, IndexError, AttributeError):
         return None
 
 
+def _lock_text(pid, token):
+    """What a lock file holds: "<pid> <token> boot=<seconds> start=<process start>" (unknown parts left out)."""
+    if pid not in _START:
+        _START[pid] = proc_start(pid)
+    parts = ["%d" % pid, token]
+    if boot_time() is not None:
+        parts.append("boot=%d" % boot_time())
+    if _START[pid]:
+        parts.append("start=%s" % _START[pid])
+    return " ".join(parts)
+
+
+def lock_info(path):
+    """{pid, boot, start} from a lock file (each None when it is not there: an empty lock from an older Fridae, or
+    unreadable)."""
+    out = {"pid": None, "boot": None, "start": None}
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            words = f.read(400).split()
+    except OSError:
+        return out
+    if words:
+        try:
+            out["pid"] = int(words[0])
+        except ValueError:
+            return out
+    for w in words[2:]:
+        key, _, value = w.partition("=")
+        if key == "boot":
+            try:
+                out["boot"] = int(value)
+            except ValueError:
+                pass
+        elif key == "start" and value:
+            out["start"] = value
+    return out
+
+
+def lock_owner(path):
+    """The pid written in a lock file, or None."""
+    return lock_info(path)["pid"]
+
+
 def take_lock(path):
-    """Create the lock file `path` exclusively with "<pid> <random token>" in it; returns that text (the proof it is
-    ours, for free_lock), None when it is there already."""
+    """Create the lock file `path` exclusively with this process's pid, a random token, the computer's boot time and
+    this process's start time in it; returns that text (the proof it is ours, for free_lock), None when it is there
+    already."""
     import secrets
-    mine = "%d %s" % (os.getpid(), secrets.token_hex(8))
+    mine = _lock_text(os.getpid(), secrets.token_hex(8))
     try:
         fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     except (FileExistsError, PermissionError):
@@ -190,17 +296,32 @@ def take_lock(path):
 
 
 def lock_is_stale(path, stale):
-    """Whether a lock file someone else holds may be taken over: its writer's process has stopped (at once), or it
-    names no process and is older than `stale` seconds. A lock whose process still runs is never taken over, however
-    old (the computer slept; a long move keeps touching it)."""
-    import time
-    pid = lock_owner(path)
-    if pid is not None:
-        return not pid_alive(pid)
+    """Whether a lock file someone else holds may be taken over:
+    - it names no process and is older than `stale` seconds;
+    - its process has stopped, or the computer has restarted since it was written (at once);
+    - its pid now belongs to another process (a different start time: at once);
+    - its process cannot be told apart from a new one with that pid and it has not been touched for
+      LOCK_UNREFRESHED seconds (a holder touches it every few seconds).
+    A lock whose own process still runs (same pid, same start) is never taken over, however old it looks (the
+    computer slept)."""
+    info = lock_info(path)
     try:
-        return time.time() - os.stat(path).st_mtime > stale
+        age = time.time() - os.stat(path).st_mtime
     except OSError:
         return False
+    pid = info["pid"]
+    if pid is None:
+        return age > stale
+    if not pid_alive(pid):
+        return True
+    now_boot = boot_time()
+    if info["boot"] is not None and now_boot is not None and abs(info["boot"] - now_boot) > 5:
+        return True
+    if info["start"]:
+        now_start = proc_start(pid)
+        if now_start is not None:
+            return now_start != info["start"]
+    return age > LOCK_UNREFRESHED
 
 
 def free_lock(path, mine):

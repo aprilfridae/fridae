@@ -16,14 +16,17 @@ Safety, since the user's own files go through this:
   move (a skill, a note, a game's file) is put back and left where it was, reported (Settings lists it), and the rest
   goes on; it is tried again at every start, and only it is backed up again. A move cut short (the app closed, the
   computer off) is put back from the journal at the next start, then made again; a copy that was whole and checked is
-  always what is kept, never an original half deleted.
+  always what is kept, never an original half deleted. Something a writer made at an old place meanwhile (the old
+  folders stay in use until the move is made) is never deleted for it: the moved copy is kept beside it under a free
+  name ("House rules 2.md") and reported.
 - Backups are never removed after a failure or a put-back move; of the finished moves' backups, the 3 newest and any
   younger than 30 days are kept.
 - Copies are made under a hidden temporary name and renamed into place, so a half-copied file is never taken for a
   note or for one of the app's.
 - One move at a time: an exclusive lock in the app's data folder (a second copy of the app leaves it alone), and the
   library's and the notes' own lock files held throughout (with this process's pid and a token in them: removed only
-  while ours, taken over at once when their process has stopped, never while it runs).
+  while ours, taken over at once when their process has stopped or the computer has restarted since, never while
+  the same process runs; one not refreshed for 5 minutes whose process cannot be told apart from a new one goes).
 - A linked skill (a link whose target has a SKILL.md) moves as a link, never followed. What the move leaves on
   purpose (other links, dot-folders such as .obsidian/, folders without a skill) is never counted as waiting, so the
   move does not run again for it; an old folder is removed only when nothing of the user's is in it.
@@ -171,6 +174,7 @@ class _Journal:
         self.aside = os.path.join(root, ASIDE)
         self.backup = backup
         self.ops = ops or []
+        self.kept = []  # [{name, kept_as, path}]: a moved copy kept beside something made at its old place since
         self._f = None
 
     @classmethod
@@ -298,7 +302,7 @@ class _Journal:
                 if e.errno not in (errno.ENOENT, errno.ENOTEMPTY, errno.EEXIST):
                     raise
         elif kind == "move":
-            _undo_move(op["src"], op["dst"])
+            return _undo_move(op["src"], op["dst"])
         elif kind == "link":
             src, dst = op["src"], op["dst"]
             if not os.path.lexists(src):  # the link where it was first, then the new one goes
@@ -329,7 +333,10 @@ class _Journal:
         failed = []
         for op in reversed(self.ops[mark:]):
             try:
-                self._undo_one(op)
+                kept = self._undo_one(op)
+                if kept:
+                    self.kept.append({"name": os.path.basename(op["src"]), "kept_as": os.path.basename(kept),
+                                      "path": kept})
             except OSError as e:
                 failed.append("%s (%s)" % (op.get("dst") or op.get("path") or "", e.strerror or e))
         if failed:
@@ -353,13 +360,21 @@ def _undo_move(src, dst):
     """A move put back, whatever point it reached. A copy is renamed into place only once it is whole and checked, and
     only then is the original renamed aside (_gone) to be deleted; so where dst is, it is complete, and it is what is
     kept (moved back to src); an original renamed aside may be half deleted and is never brought back while dst is
-    there. Half-made copies (_part) and what is left of an original or a copy being deleted (_gone) go."""
+    there. Half-made copies (_part) and what is left of an original or a copy being deleted (_gone) go.
+    Something at src again beside dst is the same thing (a copy not yet taken away: dst goes) or something a writer
+    made there since (the old folders are still in use until the move is made): then dst is kept too, beside it
+    under a free name, which is returned (None otherwise)."""
+    kept = None
     for leftover in (_part(dst), _part(src)):
         if os.path.lexists(leftover):
             _rm(leftover)
     if os.path.lexists(dst):
         if os.path.lexists(src):
-            _rm(dst)  # src is whole: untouched, or the copy brought back and checked
+            if _listing(src) == _listing(dst):
+                _rm(dst)  # src is whole and the same: untouched, or the copy brought back and checked
+            else:
+                kept = _free_beside(src)
+                _relocate(dst, kept)
         else:
             os.makedirs(os.path.dirname(src), exist_ok=True)
             _relocate(dst, src)
@@ -368,6 +383,18 @@ def _undo_move(src, dst):
     for leftover in (_gone(src), _gone(dst)):
         if os.path.lexists(leftover) and os.path.lexists(src):
             _rm(leftover)
+    return kept
+
+
+def _free_beside(path):
+    """A free name beside `path`: 'House rules 2.md' for a file, 'skill-2' for a folder (as a clash is named)."""
+    folder, name = os.path.split(path)
+    if not _is_dir(path):
+        return _free_file(folder, name)
+    n = 2
+    while os.path.lexists(os.path.join(folder, "%s-%d" % (name, n))):
+        n += 1
+    return os.path.join(folder, "%s-%d" % (name, n))
 
 
 def _restore(aside, path):
@@ -377,13 +404,18 @@ def _restore(aside, path):
     rbxpaths.replace(part, path)
 
 
-def recover(backup_root):
+def recover(backup_root, kept=None):
     """A move cut short (its journal is still there) put back. Its backup is kept. SortError when something could
-    not be put back (the journal stays for next time)."""
+    not be put back (the journal stays for next time). A moved copy kept beside something made at its old place
+    since is added to `kept` ({name, kept_as, path})."""
     if not os.path.lexists(os.path.join(backup_root, JOURNAL)):
         return False
     j = _Journal.load(backup_root)
-    j.undo_to(0)
+    try:
+        j.undo_to(0)
+    finally:
+        if kept is not None:
+            kept.extend(j.kept)
     j.done()
     return True
 
@@ -620,9 +652,12 @@ def migrate(backup_root, home=None, projects=None, kit=None):
     with _app_lock(backup_root) as mine:
         if not mine:
             return {"ran": False, "busy": True}
-        recover(backup_root)
+        kept = []
+        recover(backup_root, kept)
+        kept = [{"kind": "put back", "name": k["name"], "kept_as": k["kept_as"], "category": "",
+                 "path": k["path"]} for k in kept]
         if not _plan_needed(home, projects, know):
-            return {"ran": False}
+            return {"ran": False, "clashes": kept} if kept else {"ran": False}
         os.makedirs(know, exist_ok=True)
         try:
             with _Held([know] + [d for d in old_dirs(home) if _is_dir(d)]):
@@ -632,7 +667,8 @@ def migrate(backup_root, home=None, projects=None, kit=None):
                 return {"ran": False, "busy": True, "error": str(e)}
             raise
     if not out["ran"]:
-        return out
+        return dict(out, clashes=kept) if kept else out
+    out["clashes"] = kept + out["clashes"]
     for d in old_dirs(home):
         _remove_if_empty(d)
     try:

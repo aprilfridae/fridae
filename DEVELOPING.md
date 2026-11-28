@@ -2471,9 +2471,12 @@ adding every line Knowledge's lacks under "## From the old notes folder" (`rbxso
 
 Robustness: one move at a time (an exclusive `flock` on `<app data>/knowledge-move.lock`; a second app copy gets
 `{ran: false, busy: true}`), with the library's and the notes' own `.lock` files held throughout (touched every 2 s).
-Those lock files hold `<pid> <random token>` (`rbxpaths.take_lock` / `wait_lock`); a lock is removed only by the holder
-whose token is in it (`free_lock`), one whose process has stopped is stale at once, and one whose process still runs is
-never taken over however old it looks (a laptop that slept), only a lock without a pid ages out. Every change is
+Those lock files hold `<pid> <random token> boot=<seconds> start=<process start>` (`rbxpaths.take_lock` / `wait_lock`;
+`boot_time`, `proc_start`); a lock is removed only by the holder whose token is in it (`free_lock`). One is stale at
+once when its process has stopped, the computer has restarted since (another `boot`) or its pid now belongs to another
+process (another `start`); one whose own process still runs is never taken over however old it looks (a laptop that
+slept); one whose process cannot be told apart (an older lock without `start`) goes once it has not been touched for 5
+minutes (`LOCK_UNREFRESHED`), and one without a pid ages out. Every change is
 written to `<app data>/knowledge-move.journal` before it is made (old contents of rewritten or removed files in
 `knowledge-move.aside/`, put back by copy-then-rename); a move cut short is put back from it at the next start
 (`rbxsort.recover`), then made again. Backups are never deleted by `recover` or after a failure: a successful move
@@ -2484,7 +2487,10 @@ a backup of just the items being retried. `GET /api/skills` returns them as `lef
 Skills area lists them with their paths. Copies go to a hidden `.fridae-move-part-<name>` and are renamed into place; a
 move to another volume is copy, check file by file, rename into place, then the source renamed aside to
 `.fridae-move-gone-<name>` and deleted. Once the copy is checked and journaled it is the truth: putting a move back
-returns the copy to the source, and a "gone" original is used only when the copy is not there. A linked skill (a link
+returns the copy to the source, and a "gone" original is used only when the copy is not there. Something at the source
+again when a move is put back (writers use the old folders until the move is made) is compared with the copy
+(`_listing`): the copy goes only when they are the same, otherwise it is kept beside it under a free name ("House rules
+2.md", "skill-2") and reported in `clashes` as `kind: "put back"`. A linked skill (a link
 whose target has a `SKILL.md`) is moved as the link itself (`_Journal.relink`: the same target linked at the new
 place, then the old link removed, never followed; the journal's `link` op puts it back as a link), though the library's index still skips links as before. What the move leaves on
 purpose (dot-folders such as `.obsidian/`, folders and links without a skill) is never counted as waiting, and an old
