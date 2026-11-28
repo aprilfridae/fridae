@@ -36,12 +36,18 @@ pub fn path_key(project: &str) -> String {
     project.replace('/', "\\").trim_end_matches('\\').to_lowercase()
 }
 
-/// A game's name made safe for a folder on every system, as rbxcategories.safe_name (without its NFC step: a name
-/// the Python side made is read from the games file, never made again here).
+/// The invisible characters a folder name never keeps (they hide or reverse what is shown); the joiners stay, so an
+/// emoji made of several keeps its shape. rbxcategories.FORMAT_DROP is the same list.
+const FORMAT_DROP: &str = "\u{ad}\u{200b}\u{200e}\u{200f}\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2066}\u{2067}\u{2068}\u{2069}\u{feff}";
+
+/// A game's name made safe for a folder on every system, as rbxcategories.safe_name: no separators, controls,
+/// hidden characters of `FORMAT_DROP` or characters Windows refuses, no leading dot, _ or space (hidden everywhere),
+/// no trailing dot or space, at most `NAME_MAX` characters (without its NFC step: a name the Python side made is read
+/// from the games file, never made again here).
 pub fn safe_name(name: &str) -> String {
-    let t: String = name.chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { ' ' } else { c }).collect();
+    let t: String = name.chars().map(|c| if c.is_control() || FORMAT_DROP.contains(c) || "/\\:*?\"<>|".contains(c) { ' ' } else { c }).collect();
     let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut t = t.trim_matches(|c| c == ' ' || c == '.').trim_start_matches('.').trim().to_string();
+    let mut t = t.trim_start_matches(|c: char| c.is_whitespace() || c == '.' || c == '_').trim_end_matches(|c: char| c.is_whitespace() || c == '.').to_string();
     if t.chars().count() > NAME_MAX {
         let cut: String = t.chars().take(NAME_MAX).collect();
         let word = cut.rsplit_once(' ').map(|(a, _)| a).unwrap_or("").trim_matches(|c| c == ' ' || c == '.').to_string();
@@ -112,10 +118,10 @@ pub fn project_notes(home: &Path, project: &str, roblox: bool, name: &str) -> Pa
 }
 
 /// The folder notes for everything live in: Knowledge, or the old `<home>/notes` while the move has not happened
-/// and that folder is there.
+/// and that folder is there (rbxnotes.home_notes answers the same).
 pub fn all_notes(home: &Path) -> PathBuf {
     let old = home.join("notes");
-    if !made(home) && !knowledge(home).join(RULES_FILE).exists() && old.is_dir() {
+    if !made(home) && old.is_dir() {
         return old;
     }
     knowledge(home)
@@ -196,6 +202,24 @@ mod tests {
         assert_eq!(safe_name(&"word ".repeat(30)).chars().count() <= NAME_MAX, true);
     }
 
+    /// The same cases as tests/test_categories.py SafeNameParityTests: both sides name a game's folder alike.
+    #[test]
+    fn safe_names_match_the_python_side() {
+        for (given, want) in [
+            ("_tools", "tools"),
+            ("__._Hidden", "Hidden"),
+            ("._ x _", "x _"),
+            ("\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} Obby", "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} Obby"),
+            ("Ob\u{200B}by", "Ob by"),
+            ("\u{202E}Evil", "Evil"),
+            ("Tab\there", "Tab here"),
+            ("Obby. . ", "Obby"),
+            ("\u{3000}_Wide", "Wide"),
+        ] {
+            assert_eq!(safe_name(given), want, "{given:?}");
+        }
+    }
+
     #[test]
     fn a_game_keeps_its_folder_and_two_games_of_one_name_get_two() {
         let k = tmp("cat-games");
@@ -243,6 +267,9 @@ mod tests {
         assert_eq!(all_notes(&home), home.join("Knowledge"), "nothing there: Knowledge");
         std::fs::create_dir_all(home.join("notes")).unwrap();
         assert_eq!(all_notes(&home), home.join("notes"));
+        std::fs::create_dir_all(home.join("Knowledge")).unwrap();
+        std::fs::write(home.join("Knowledge").join(RULES_FILE), "- x\n").unwrap();
+        assert_eq!(all_notes(&home), home.join("notes"), "Knowledge's own House rules do not count as the move");
         std::fs::create_dir_all(home.join("Knowledge").join(STATE)).unwrap();
         std::fs::write(home.join("Knowledge").join(STATE).join("sorted.json"), "{}").unwrap();
         assert_eq!(all_notes(&home), home.join("Knowledge"));

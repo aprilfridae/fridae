@@ -41,6 +41,11 @@ export class KnowledgeMap {
   }
   /* where each category's and section's cluster is now (x, y, z) and how far out it reaches, kept up as the layout moves */
   catAt = new Float64Array(0); catR = new Float64Array(0); secAt = new Float64Array(0); secR = new Float64Array(0); private placed = false;
+  /* how far most of a category's notes lie from its middle (its name sits just over that), and how much bigger a small
+     category's points are drawn while the camera is not in it (`grow` the most, `grown` now): a category of 8 notes
+     beside one of 1,400 still reads as a small cluster in its own colour from afar, and its points come back to
+     their own size as the camera goes in */
+  catTight = new Float64Array(0); grow = new Float64Array(0); grown = new Float64Array(0);
   get groups() { return this.cats; }
   hover = -1; picked = -1; still = false;
   private planned: number[] = [];   /* each section's cluster's planned size (for checks) */
@@ -119,7 +124,9 @@ export class KnowledgeMap {
       at[0] = anchor[i * 3] + rnd() * r; at[1] = anchor[i * 3 + 1] + rnd() * r; at[2] = anchor[i * 3 + 2] + rnd() * r;
     }, flat, (e) => [260, 110, 34][same(e)], this.secOf, mass, (e) => [0.02, 0.1, 1][same(e)]);
     this.layout.setAnchors(anchor, ANCHOR_K);
-    this.catAt = new Float64Array(this.cats.length * 3); this.catR = new Float64Array(this.cats.length);
+    this.catAt = new Float64Array(this.cats.length * 3); this.catR = new Float64Array(this.cats.length); this.catTight = new Float64Array(this.cats.length);
+    this.grow = Float64Array.from(this.catSecs, (list) => { const k = list.reduce((t, s) => t + this.secs[s].notes.length, 0); return Math.min(4, Math.max(1, Math.sqrt(200 / Math.max(1, k)))); });
+    this.grown = Float64Array.from(this.grow);
     this.secAt = new Float64Array(this.secs.length * 3); this.secR = new Float64Array(this.secs.length);
     try {
       this.space = new m.Space(this.host, {
@@ -170,7 +177,7 @@ export class KnowledgeMap {
     }
     for (let k = 0; k < S; k++) this.secR[k] = Math.max(16, 1.35 * Math.sqrt(s2[k] / this.secs[k].notes.length));
     /* a category reaches as far as its furthest section does */
-    for (let c = 0; c < C; c++) this.catR[c] = Math.max(24, 1.3 * Math.sqrt(c2[c] / (cn[c] || 1)));
+    for (let c = 0; c < C; c++) { this.catTight[c] = Math.max(8, 1.15 * Math.sqrt(c2[c] / (cn[c] || 1))); this.catR[c] = Math.max(24, 1.3 * Math.sqrt(c2[c] / (cn[c] || 1))); }
     for (let k = 0; k < S; k++) { const c = this.secs[k].cat; this.catR[c] = Math.max(this.catR[c], Math.hypot(sa[k * 3] - ca[c * 3], sa[k * 3 + 1] - ca[c * 3 + 1], sa[k * 3 + 2] - ca[c * 3 + 2]) + this.secR[k]); }
     this.placed = true;
   }
@@ -198,9 +205,11 @@ export class KnowledgeMap {
     const sp = this.space; if (!sp) return [];
     if (!this.placed) this.clusters();
     const { inCat, inSec } = this.nearness(), out: Label[] = [];
+    this.regrow(inCat);
     this.cats.forEach((name, c) => {
       const n = this.catSecs[c].reduce((t, s) => t + this.secs[s].notes.length, 0);
-      out.push({ i: -1, p: this.catAt.subarray(c * 3, c * 3 + 3), pr: this.catR[c] * 0.8, text: name, cls: "cat", rank: 2, o: 1 - inCat[c], key: "c" + c, title: "Show " + name + " (" + n + (n === 1 ? " note" : " notes") + ")" });
+      /* just over the cluster's own points (its notes' spread, and its points as big as they are drawn now) */
+      out.push({ i: -1, p: this.catAt.subarray(c * 3, c * 3 + 3), pr: this.catTight[c] + 6 * this.grown[c], text: name, cls: "cat", rank: 2, o: 1 - inCat[c], key: "c" + c, title: "Show " + name + " (" + n + (n === 1 ? " note" : " notes") + ")" });
     });
     const pt = sp.pointer, close: { i: number; d: number }[] = [];
     this.secs.forEach((s, k) => {
@@ -216,6 +225,22 @@ export class KnowledgeMap {
     });
     close.sort((a, b) => a.d - b.d).slice(0, 8).forEach(({ i, d }) => { if (i !== this.hover) out.push({ i, text: short(this.g.notes[i].title), cls: "ptr", rank: 4 + d / 1000, o: 0.95 }); });
     return out;
+  }
+  /* a small category's points as big as the camera's distance says (`grow` from afar, their own size inside it) */
+  private regrow(inCat: number[]) {
+    const sp = this.space; if (!sp) return;
+    let changed = false;
+    this.cats.forEach((_, c) => {
+      const want = 1 + (this.grow[c] - 1) * (1 - inCat[c]);
+      if (Math.abs(want - this.grown[c]) < 0.03) return;
+      this.grown[c] = want; changed = true;
+      for (const s of this.catSecs[c]) for (const i of this.secs[s].notes) sp.size[i] = this.sizeOf(i);
+    });
+    if (changed) sp.looked();
+  }
+  /* note i's size: bigger the more it links, a skill a little bigger, the open note twice, a small category's grown */
+  private sizeOf(i: number) {
+    return Math.min(56, 9 + 3.4 * Math.sqrt(this.degree[i])) * (i === this.picked ? 1.9 : 1) * (this.g.notes[i].kind === "skill" ? 1.2 : 1) * this.grown[this.catOf[i]];
   }
   /* a press on a category's name ("c<n>") or a section's ("s<n>"): fly there and frame it */
   private press(key: string) {
@@ -249,7 +274,7 @@ export class KnowledgeMap {
       sp.col[i * 3] = c[0]; sp.col[i * 3 + 1] = c[1]; sp.col[i * 3 + 2] = c[2];
       /* the open note is bigger, fully bright and ringed, whatever the pointer is over */
       const on = i === this.picked, skill = this.g.notes[i].kind === "skill";
-      sp.size[i] = Math.min(56, 9 + 3.4 * Math.sqrt(this.degree[i])) * (on ? 1.9 : 1) * (skill ? 1.2 : 1);
+      sp.size[i] = this.sizeOf(i);
       sp.shape[i] = skill ? 1 : 0;
       sp.alpha[i] = on ? 1 : (h < 0 || near.has(i) ? 1 : 0.2) * (lit ? 0.95 : 0.85);
       sp.fx[i * 2] = 0; sp.fx[i * 2 + 1] = on ? 1 : 0;

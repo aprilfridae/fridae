@@ -17,6 +17,7 @@
 /* a name that can be pressed (a category's or a section's on the Knowledge map) */
 .g3-hit { pointer-events: auto; cursor: pointer; border-radius: 999px; }
 .g3-hit:hover { color: var(--text); }
+.g3-hit:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; color: var(--text); }
 .g3-l.l-proj { font-size: 13px; font-weight: 500; color: var(--text); }
 .g3-l.l-hover { color: var(--text); font-weight: 600; }
 .g3-l.l-near { color: color-mix(in srgb, var(--text) 82%, transparent); }
@@ -25,7 +26,7 @@
 /* the Knowledge map's names by level: a category's, soft and large; a section's (a game's in italics), smaller; the
    big notes' and those near the pointer, small */
 .g3-l.l-cat { font-size: 16px; line-height: 22px; font-weight: 600; letter-spacing: 0.01em; padding: 2px 10px; color: color-mix(in srgb, var(--text) 90%, transparent);
-  text-shadow: 0 0 4px var(--bg), 0 0 10px var(--bg), 0 0 18px var(--bg), 0 0 28px var(--bg); }
+  text-shadow: 0 0 4px var(--bg), 0 0 9px var(--bg); }
 .g3-l.l-sec { font-size: 12.5px; line-height: 18px; font-weight: 500; padding: 1px 8px; color: color-mix(in srgb, var(--text) 80%, transparent);
   text-shadow: 0 0 3px var(--bg), 0 0 8px var(--bg), 0 0 14px var(--bg); }
 .g3-l.l-sec.l-game { font-style: italic; }

@@ -2,10 +2,12 @@
 notes go into Knowledge's category folders, backed up first in the app's own data folder, never over a file that is
 there, all put back when a step fails; the app's shipped notes and skills are copied in once. Built on temporary
 folders (a made-up home, kit and app data folder): the real home folder is never touched."""
+import errno
 import json
 import os
 import shutil
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -62,7 +64,8 @@ class SortCase(unittest.TestCase):
         skill(os.path.join(lib, "roblox-netcode"), "roblox-netcode", "Luau remotes and replication.")
         skill(os.path.join(lib, "runpod-pods"), "runpod-pods", "Rent GPU pods.")
         skill(os.path.join(lib, "vfx"), "vfx", "My own VFX skill.")  # supersedes the app's shipped vfx
-        write(os.path.join(lib, ".lock"), "")
+        write(os.path.join(lib, ".lock"), "")  # left over by an import that stopped long ago
+        os.utime(os.path.join(lib, ".lock"), (1, 1))
         write(os.path.join(lib, ".decisions.json"), json.dumps([{"id": "d1", "a_dir": os.path.join(lib, "runpod-pods"),
                                                                  "b_dir": os.path.join(lib, ".incoming", "pods"), "state": "open"}]))
         skill(os.path.join(lib, ".incoming", "pods"), "pods", "Pods.")
@@ -180,12 +183,14 @@ class MoveTests(SortCase):
         self.assertIn("2 names clashed: both copies were kept.", out["message"])
 
     def test_a_failure_part_way_puts_everything_back(self):
-        before_home, before_game = tree(self.home), tree(self.game)
+        before_home = {p for p in tree(self.home) if not p.endswith("/.lock")}  # a stale lock is taken over and freed
+        before_game = tree(self.game)
         with mock.patch.object(rbxsort, "_copy_shipped", side_effect=OSError("disk full")):
-            with self.assertRaises(OSError):
+            with self.assertRaises(rbxsort.SortError) as said:
                 self.sort()
+        self.assertIn("Nothing was moved", str(said.exception))
         self.assertEqual(tree(self.game), before_game)
-        after = {p for p in tree(self.home) if not p.startswith("Knowledge/.fridae-vault/")}
+        after = {p for p in tree(self.home) if not p.startswith("Knowledge/.fridae-vault/") and not p.endswith("/.lock")}
         self.assertEqual(after, before_home, "every file back where it was, Knowledge empty again")
         self.assertEqual(read(os.path.join(self.home, "skills", ".decisions.json")).count("runpod-pods"), 1)
         self.assertFalse(rbxsort.state(self.know), "not recorded as done: it runs again next start")
@@ -208,6 +213,204 @@ class MoveTests(SortCase):
             out = a.fn(a)
         text = out if isinstance(out, str) else said.call_args[0][0]
         self.assertEqual(json.loads(text), {"ran": False, "error": "Nothing was moved: disk full"})
+
+
+class RobustTests(SortCase):
+    """The user's real folders go through the move: what goes wrong for one item, a second copy of the app, the app
+    closing part way or another volume never loses or doubles anything, and the move does not run again for what it
+    leaves on purpose."""
+
+    def backups(self):
+        return sorted(os.listdir(os.path.join(self.appdata, "backups")))
+
+    def test_two_games_of_one_name_both_move_once(self):
+        # the reviewer's p2: ~/a/Obby and ~/b/Obby made the backup fail on every start
+        a, b = os.path.join(self.tmp, "a", "Obby"), os.path.join(self.tmp, "b", "Obby")
+        write(os.path.join(self.home, "config.json"), json.dumps({"projects": [
+            {"path": a, "kind": "game"}, {"path": b, "kind": "game"}]}))
+        write(os.path.join(a, ".fridae", "notes", "L1.md"), "one")
+        write(os.path.join(b, ".fridae", "notes", "L2.md"), "two")
+        out = self.sort()
+        self.assertEqual(out["games"], 2, out)
+        games = os.path.join(self.know, "Roblox", "Games")
+        self.assertEqual(sorted(os.listdir(games)), ["Obby", "Obby (Obby)"])
+        self.assertEqual({tuple(os.listdir(os.path.join(games, g))) for g in os.listdir(games)}, {("L1.md",), ("L2.md",)})
+        self.assertEqual(sorted(os.listdir(os.path.join(out["backup"], "games"))), ["Obby", "Obby 2"])
+        self.assertFalse(os.path.exists(os.path.join(self.home, "skills")), "the rest moved too")
+        self.assertEqual(self.sort(), {"ran": False})
+        self.assertEqual(len(self.backups()), 1)
+
+    def test_what_is_left_on_purpose_never_runs_it_again(self):
+        # the reviewer's p1: .obsidian/ and a linked skill made the move run (and back up) on every start, and the
+        # linked skill was deleted with the "empty" old folder
+        notes, lib = os.path.join(self.home, "notes"), os.path.join(self.home, "skills")
+        write(os.path.join(notes, ".obsidian", "workspace.json"), "{}")
+        ext = os.path.join(self.tmp, "elsewhere", "myskill")
+        skill(ext, "myskill", "d")
+        os.symlink(ext, os.path.join(lib, "myskill"))
+        write(os.path.join(lib, "drafts", "idea.txt"), "not a skill yet")
+        write(os.path.join(self.tmp, "elsewhere", "Shared.md"), "linked")
+        os.symlink(os.path.join(self.tmp, "elsewhere", "Shared.md"), os.path.join(self.game, ".fridae", "notes", "Shared.md"))
+        out = self.sort()
+        self.assertTrue(out["ran"])
+        for _ in range(2):
+            self.assertEqual(rbxsort.loose(), {"skills": [], "notes": [], "games": []})
+            self.assertEqual(self.sort(), {"ran": False})
+        self.assertEqual(len(self.backups()), 1, "one backup, not one per start")
+        self.assertTrue(os.path.islink(os.path.join(lib, "myskill")), "the link stays where it was")
+        self.assertTrue(os.path.isfile(os.path.join(ext, "SKILL.md")))
+        self.assertTrue(os.path.isfile(os.path.join(lib, "drafts", "idea.txt")))
+        self.assertTrue(os.path.isfile(os.path.join(notes, ".obsidian", "workspace.json")))
+        self.assertTrue(os.path.islink(os.path.join(self.game, ".fridae", "notes", "Shared.md")))
+
+    def test_a_game_counts_only_when_a_file_moved(self):
+        os.remove(os.path.join(self.game, ".fridae", "notes", "Lava stage.md"))
+        os.remove(os.path.join(self.game, ".fridae", "notes", "House rules.md"))
+        os.symlink(os.path.join(self.tmp, "kit"), os.path.join(self.game, ".fridae", "notes", "linked"))
+        out = self.sort()
+        self.assertEqual(out["games"], 0)
+        self.assertNotIn("game", out["message"])
+        self.assertFalse(os.path.exists(os.path.join(self.game, ".fridae", "notes", "README.txt")))
+
+    def test_one_item_that_cannot_move_is_left_and_the_rest_goes_on(self):
+        bad = os.path.join(self.home, "notes", "Grocery list.md")
+        real = rbxsort._rename
+
+        def rename(src, dst):
+            if src == bad:
+                raise PermissionError(13, "Permission denied", src)
+            return real(src, dst)
+        with mock.patch.object(rbxsort, "_rename", rename):
+            out = self.sort()
+        self.assertTrue(os.path.isfile(bad), "left where it was")
+        self.assertEqual([x["path"] for x in out["left"]], [bad])
+        self.assertIn("1 item could not be moved and stayed where it was.", out["message"])
+        self.assertTrue(os.path.isfile(os.path.join(self.know, "UI and UX", "Figma layout tips.md")), "the rest moved")
+        self.assertEqual(out["notes"], 2)
+        self.assertFalse(os.path.exists(os.path.join(self.know, "Other", "Grocery list.md")))
+        self.assertEqual(self.sort(), {"ran": False}, "not tried again on every start")
+        os.utime(bad, (time.time() + 5, time.time() + 5))  # the user changed it: tried again
+        out = self.sort()
+        self.assertEqual((out["ran"], out["notes"], out["left"]), (True, 1, []))
+        self.assertTrue(os.path.isfile(os.path.join(self.know, "Other", "Grocery list.md")))
+
+    def test_a_move_cut_short_is_put_back_at_the_next_start(self):
+        # the app closed part way: a note moved, a shipped copy half made, a file rewritten; nothing marked done
+        src = os.path.join(self.home, "notes", "Figma layout tips.md")
+        dst = os.path.join(self.know, "UI and UX", "Figma layout tips.md")
+        rules = os.path.join(self.home, "notes", "House rules.md")
+        j = rbxsort._Journal.begin(self.appdata, "")
+        j.move(src, dst)
+        j.write(rules, "half")
+        half = os.path.join(self.know, "Roblox", "Glossary.md")
+        j.makedirs(os.path.dirname(half))
+        j._log({"op": "copy", "dst": half})
+        write(rbxsort._part(half), "half a cop")
+        j._f.close()
+        self.assertFalse(os.path.exists(src))
+        out = self.sort()
+        self.assertTrue(out["ran"])
+        self.assertFalse(os.path.exists(os.path.join(self.appdata, rbxsort.JOURNAL)), "the journal is gone when done")
+        self.assertTrue(os.path.isfile(dst))
+        self.assertEqual(read(os.path.join(self.know, "House rules.md")), "# House rules\n\n- Be plain.\n- No gradients.\n",
+                         "the old file put back first, then moved whole")
+        hidden = [p for p in tree(self.know) if os.path.basename(p).startswith(rbxsort.OURS)]
+        self.assertEqual(hidden, [], "no half-made copy is left")
+        self.assertNotIn("Roblox/Glossary.md", cats.shipped(self.know)["files"])
+
+    def test_moves_to_another_volume_are_copied_checked_then_deleted(self):
+        def other_volume(src, dst):
+            raise OSError(errno.EXDEV, "Cross-device link", src)
+        with mock.patch.object(rbxsort, "_rename", other_volume):
+            out = self.sort()
+        self.assertEqual((out["skills"], out["notes"], out["games"], out["left"]), (3, 3, 1, []))
+        self.assertTrue(os.path.isfile(os.path.join(self.know, "Roblox", "Skills", "roblox-netcode", "SKILL.md")))
+        self.assertFalse(os.path.exists(os.path.join(self.home, "skills")))
+        self.assertEqual(sorted(os.listdir(os.path.join(self.game, ".fridae", "notes"))), ["README.txt"])
+        hidden = [p for p in tree(self.know) | tree(self.home) if rbxsort.OURS in p]
+        self.assertEqual(hidden, [])
+
+    def test_a_source_that_cannot_be_taken_away_keeps_it_and_drops_the_copy(self):
+        src = os.path.join(self.game, ".fridae", "notes", "Lava stage.md")
+        real = os.rename
+
+        def rename(a, b):
+            if a == src and os.path.basename(b).startswith(rbxsort.OURS + "gone-"):
+                raise PermissionError(13, "Permission denied", a)
+            return real(a, b)
+
+        def other_volume(a, b):
+            raise OSError(errno.EXDEV, "Cross-device link", a)
+        with mock.patch.object(rbxsort, "_rename", other_volume), mock.patch.object(rbxsort.os, "rename", rename):
+            out = self.sort()
+        self.assertTrue(os.path.isfile(src))
+        self.assertFalse(os.path.exists(os.path.join(self.know, "Roblox", "Games", "Obby Rush", "Lava stage.md")))
+        self.assertEqual([x["path"] for x in out["left"]], [src])
+        self.assertEqual(out["games"], 1, "its House rules moved")
+
+    def test_what_cannot_be_put_back_is_said_and_kept_for_next_time(self):
+        with mock.patch.object(rbxsort, "_rewrite_decisions", side_effect=OSError("disk full")), \
+                mock.patch.object(rbxsort._Journal, "_undo_one", side_effect=OSError(5, "I/O error")):
+            with self.assertRaises(rbxsort.SortError) as said:
+                self.sort()
+        text = str(said.exception)
+        self.assertNotIn("Nothing was moved", text)
+        self.assertIn("could not be put back", text)
+        self.assertTrue(os.path.isfile(os.path.join(self.appdata, rbxsort.JOURNAL)), "kept: the next start tries again")
+        out = self.sort()  # the next start puts it back, then moves
+        self.assertTrue(out["ran"])
+        self.assertTrue(os.path.isfile(os.path.join(self.know, "UI and UX", "Figma layout tips.md")))
+        self.assertFalse(os.path.exists(os.path.join(self.appdata, rbxsort.JOURNAL)))
+
+    def test_a_second_copy_of_the_app_leaves_the_move_alone(self):
+        import fcntl
+        os.makedirs(self.appdata, exist_ok=True)
+        with open(os.path.join(self.appdata, rbxsort.APP_LOCK), "a+") as f:
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertEqual(self.sort(), {"ran": False, "busy": True})
+        self.assertTrue(os.path.isfile(os.path.join(self.home, "notes", "Grocery list.md")), "nothing moved")
+        self.assertTrue(self.sort()["ran"])
+
+    def test_the_library_and_notes_locks_are_held_while_moving(self):
+        seen = {}
+        real = rbxsort._move_skills
+
+        def look(*a, **k):
+            seen["know"] = os.path.isfile(os.path.join(self.know, ".lock"))
+            seen["skills"] = os.path.isfile(os.path.join(self.home, "skills", ".lock"))
+            seen["notes"] = os.path.isfile(os.path.join(self.home, "notes", ".lock"))
+            return real(*a, **k)
+        with mock.patch.object(rbxsort, "_move_skills", look):
+            self.sort()
+        self.assertEqual(seen, {"know": True, "skills": True, "notes": True})
+        self.assertFalse(os.path.exists(os.path.join(self.know, ".lock")), "freed after")
+
+    def test_a_writers_fresh_lock_makes_the_move_wait_for_the_next_start(self):
+        write(os.path.join(self.home, "notes", ".lock"), "")
+        with mock.patch.object(rbxsort, "LOCK_WAIT", 0.1):
+            out = self.sort()
+        self.assertEqual((out["ran"], out["busy"]), (False, True))
+        self.assertFalse(os.path.exists(os.path.join(self.appdata, "backups")), "no backup made")
+
+    def test_house_rules_keep_all_their_text(self):
+        write(os.path.join(self.know, "House rules.md"), "# House rules\n\n- Be plain.\n")
+        write(os.path.join(self.home, "notes", "House rules.md"),
+              "# House rules\n\nWe build for kids.\n\n## Colour\n\n- Be plain.\n- No gradients.\n  Keep it calm.\n")
+        self.sort()
+        self.assertEqual(read(os.path.join(self.know, "House rules.md")),
+                         "# House rules\n\n- Be plain.\n\n## From the old notes folder\n\nWe build for kids.\n\n"
+                         "## Colour\n\n- No gradients.\n  Keep it calm.\n")
+
+    def test_the_old_folders_are_read_until_the_move(self):
+        import rbxnotes
+        import rbxskills
+        self.assertEqual(rbxskills.user_dir(), os.path.join(self.home, "skills"))
+        self.assertEqual(rbxnotes.home_notes(), os.path.join(self.home, "notes"))
+        self.assertIn("roblox-netcode", {os.path.basename(d) for d in rbxskills.user_skill_dirs()})
+        self.sort()
+        self.assertEqual(rbxskills.user_dir(), self.know)
+        self.assertEqual(rbxnotes.home_notes(), self.know)
+        self.assertIn("roblox-netcode", {os.path.basename(d) for d in rbxskills.user_skill_dirs()})
 
 
 if __name__ == "__main__":

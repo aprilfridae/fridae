@@ -231,5 +231,31 @@ class GameNotesTests(CategoryCase):
         self.assertIn("Roblox › 04 Data and Persistence", out)
 
 
+class SafeNameParityTests(unittest.TestCase):
+    """The same cases as categories.rs safe_names_match_the_python_side: both sides name a game's folder alike, and a
+    name starting with _ (hidden everywhere: the walkers skip _tools/ and _data/) is never made."""
+
+    def test_both_sides_agree(self):
+        for given, want in [("_tools", "tools"), ("__._Hidden", "Hidden"), ("._ x _", "x _"),
+                            ("\U0001F468‍\U0001F469‍\U0001F467 Obby", "\U0001F468‍\U0001F469‍\U0001F467 Obby"),
+                            ("Ob​by", "Ob by"), ("‮Evil", "Evil"), ("Tab\there", "Tab here"),
+                            ("Obby. . ", "Obby"), ("　_Wide", "Wide")]:
+            self.assertEqual(cats.safe_name(given), want, repr(given))
+
+    def test_an_underscore_category_is_never_hidden(self):
+        root = tempfile.mkdtemp(prefix="cats _ ")
+        self.addCleanup(shutil.rmtree, root, True)
+        self.assertEqual(cats.resolve("_tools", root=root), ("Tools", True))
+        with self.assertRaises(cats.CategoryError):
+            cats.resolve("__", root=root)
+
+    def test_a_game_with_a_joined_emoji_keeps_its_folder(self):
+        root = tempfile.mkdtemp(prefix="cats emoji ")
+        self.addCleanup(shutil.rmtree, root, True)
+        name = "\U0001F468‍\U0001F469‍\U0001F467 Obby"
+        self.assertEqual(cats.game_folder("/p/family", name, root=root), name)
+        self.assertEqual(cats.game_folder("/p/family", "renamed", root=root), name, "the linked folder is kept")
+
+
 if __name__ == "__main__":
     unittest.main()

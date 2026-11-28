@@ -201,7 +201,13 @@ def _copies(project=None):
 
 
 def user_dir():
-    """The user's own skill library: the Knowledge folder, its skills in <Category>/Skills/<skill>."""
+    """The user's own skill library: the Knowledge folder, its skills in <Category>/Skills/<skill>; until the one-time
+    move into Knowledge has happened (rbxsort), the old <home>/skills while it is there, so the library is never
+    missing (rbxnotes.home_notes answers the same for the notes)."""
+    import rbxcategories
+    old = old_user_dir()
+    if not rbxcategories.made() and os.path.isdir(old):
+        return old
     return rbxpaths.knowledge_dir()
 
 
@@ -1887,7 +1893,9 @@ def cmd_skills(a):
                 raise SystemExit(2)
             try:
                 out = json.dumps(rbxsort.migrate(a.backup), ensure_ascii=False)
-            except (OSError, ValueError, rbxpaths.KitError) as e:
+            except rbxsort.SortError as e:  # its text says what is where
+                out = json.dumps({"ran": False, "error": str(e)}, ensure_ascii=False)
+            except (OSError, ValueError, rbxpaths.KitError) as e:  # before anything moved (the lock, the plan)
                 out = json.dumps({"ran": False, "error": "Nothing was moved: %s" % e}, ensure_ascii=False)
         elif a.action == "vault-clash":
             import rbxvaultsync

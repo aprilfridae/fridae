@@ -1,5 +1,5 @@
-"""What the build bundles from vault/: every category's skills, never the Roblox notes (they come from the Fridae vault
-into Knowledge)."""
+"""What the build bundles from vault/: every category's notes and skills, the Roblox guides whole (the one-time move
+copies them into Knowledge), never vault/Roblox's _tools/ or dot-files."""
 import os
 import shutil
 import tempfile
@@ -9,7 +9,7 @@ import build_datas
 
 
 class BuildDatasTests(unittest.TestCase):
-    def test_guides_are_never_bundled(self):
+    def test_the_roblox_guides_ship_without_their_tools(self):
         here = tempfile.mkdtemp(prefix="build datas ")
         self.addCleanup(shutil.rmtree, here, True)
         made = {}
@@ -24,6 +24,9 @@ class BuildDatasTests(unittest.TestCase):
             made[rel] = path
         got = sorted(build_datas.vault_datas(here))
         self.assertEqual(got, sorted([
+            (made["vault/Roblox/a.md"], os.path.join("vault", "Roblox")),
+            (made["vault/Roblox/LICENSE.md"], os.path.join("vault", "Roblox")),
+            (made["vault/Roblox/02 Luau/b.md"], os.path.join("vault", "Roblox", "02 Luau")),
             (made["vault/Fridae/Data/roblox_api.json"], os.path.join("vault", "Fridae", "Data")),
             (made["vault/Fridae/Skills/s/SKILL.md"], os.path.join("vault", "Fridae", "Skills", "s")),
             (made["vault/Roblox/Skills/vfx/SKILL.md"], os.path.join("vault", "Roblox", "Skills", "vfx")),

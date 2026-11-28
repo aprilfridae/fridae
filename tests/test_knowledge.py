@@ -83,15 +83,20 @@ Les menus du café.
 class GuidesHomeTests(unittest.TestCase):
     """The vault shelf reads the Roblox guides the user downloaded into Knowledge; the API snapshot is the app's."""
 
-    def test_vault_shelf_is_knowledge_roblox(self):
-        # at import (this module points KB at the real guides for its other tests, so ask a fresh interpreter)
-        import subprocess
-        import sys
-        code = "import os, rbxpaths, rbxvault; print(rbxvault.KB == os.path.join(rbxpaths.KNOWLEDGE_DIR, 'Roblox'))"
-        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        out = subprocess.run([sys.executable, "-c", code], cwd=repo, capture_output=True, text=True,
-                             env=dict(os.environ, PYTHONPATH=repo))
-        self.assertEqual(out.stdout.strip(), "True", out.stderr)
+    def test_vault_shelf_is_knowledge_roblox_once_moved_else_the_apps(self):
+        import tempfile
+        tmp = tempfile.mkdtemp(prefix="guides home ")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        home, kit = os.path.join(tmp, "home"), os.path.join(tmp, "kit")
+        know = os.path.join(home, "Knowledge")
+        with mock.patch.object(rbxpaths, "HOME_DIR", home), mock.patch.object(rbxpaths, "KIT", kit):
+            self.assertEqual(rbxvault.guides_dir(), os.path.join(know, "Roblox"), "no app copy: Knowledge's")
+            os.makedirs(os.path.join(kit, "vault", "Roblox"))
+            self.assertEqual(rbxvault.guides_dir(), os.path.join(kit, "vault", "Roblox"), "before the move: the app's")
+            os.makedirs(os.path.join(know, ".fridae-vault"))
+            with open(os.path.join(know, ".fridae-vault", "sorted.json"), "w") as f:
+                f.write("{}")
+            self.assertEqual(rbxvault.guides_dir(), os.path.join(know, "Roblox"), "after it: Knowledge's")
 
     def test_search_without_guides_says_how_to_get_them(self):
         missing = os.path.join(_WORK, "no guides here")

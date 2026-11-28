@@ -14,8 +14,8 @@ datas = [(os.path.join(HERE, d), d) for d in ("blender", "studio", "agents", "ri
 for folder, dirs, files in os.walk(os.path.join(HERE, "ui")):
     dirs[:] = [d for d in dirs if not (folder == os.path.join(HERE, "ui") and d in ("src", "vendor", "__pycache__"))]
     datas += [(os.path.join(folder, f), os.path.relpath(folder, HERE)) for f in files if f not in ("build.py", ".DS_Store")]
-# the vault file by file, leaving out dot-folders, dot-files and the Roblox notes (they come from the Fridae vault);
-# every category's skills (vault/<Category>/Skills) go in
+# the vault file by file, leaving out dot-folders, dot-files and vault/Roblox/_tools; every category's notes and skills
+# go in, the Roblox guides whole (the one-time move copies them into Knowledge)
 datas += build_datas.vault_datas(HERE)
 datas.append((os.path.join(HERE, "README.md"), "."))
 datas.append((os.path.join(HERE, "routing.txt"), "."))

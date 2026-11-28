@@ -19,7 +19,21 @@ from collections import Counter, defaultdict
 import rbxpaths
 from rbxpaths import KIT, KitError
 
-KB = os.path.join(rbxpaths.KNOWLEDGE_DIR, "Roblox")  # the Roblox guides, downloaded from the Fridae vault
+
+
+def guides_dir():
+    """Where the Roblox guides are read from: Knowledge/Roblox once the one-time move into Knowledge has happened (it
+    copies the app's guides there; the Fridae vault's download updates them), and until then the app's own
+    vault/Roblox when the app has it, so the vault shelf is never empty before the move."""
+    know = rbxpaths.knowledge_dir()
+    mine = os.path.join(know, "Roblox")
+    if os.path.isfile(os.path.join(know, ".fridae-vault", "sorted.json")):
+        return mine
+    shipped = os.path.join(rbxpaths.KIT, "vault", "Roblox")
+    return shipped if os.path.isdir(shipped) else mine
+
+
+KB = guides_dir()  # the Roblox guides (read when this module is loaded; tests point it elsewhere)
 API_DIR = os.path.join(KIT, "vault", "Fridae", "Data")  # the code's own data (the API snapshot), kept in the app
 NOT_DOWNLOADED = "The Roblox guides are not downloaded yet: ask the user to press Download in Setup, Skills, Knowledge vault."
 
@@ -104,7 +118,7 @@ def note_files():
     import rbxcategories
     files = []
     know = os.path.dirname(os.path.abspath(KB))
-    mine = os.path.normcase(os.path.abspath(KB)) == os.path.normcase(os.path.abspath(os.path.join(rbxpaths.KNOWLEDGE_DIR, "Roblox")))
+    mine = os.path.normcase(os.path.abspath(KB)) == os.path.normcase(os.path.abspath(os.path.join(rbxpaths.knowledge_dir(), "Roblox")))
     for root, dirs, fs in os.walk(KB):
         rel = os.path.relpath(root, KB)
         dirs[:] = sorted(d for d in dirs if not d.startswith((".", "_"))

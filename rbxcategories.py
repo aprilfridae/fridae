@@ -61,6 +61,12 @@ def state_dir(root=None):
     return os.path.join(root or knowledge(), STATE)
 
 
+def made(root=None):
+    """Whether the one-time move into Knowledge has happened (rbxsort writes its record then): until it has, the old
+    <home>/skills and <home>/notes are read and written while they are there (categories.rs made says the same)."""
+    return os.path.isfile(os.path.join(state_dir(root), SORTED_FILE))
+
+
 def table():
     """The chooser's table (vault/Fridae/Data/categories.json), read once per file change; the built-in list when it
     cannot be read."""
@@ -121,13 +127,21 @@ def choose(name="", text="", default=OTHER):
 
 
 # ------------------------------------------------------------------ names of categories
+# the invisible characters a folder name never keeps (they hide or reverse what is shown); the joiners stay, so an
+# emoji made of several (a family, a flag) keeps its shape. categories.rs FORMAT_DROP is the same list.
+FORMAT_DROP = frozenset("­​‎‏‪‫‬‭‮⁦⁧⁨⁩﻿")
+
+
 def safe_name(name):
-    """A category or game name made safe for a folder on every system: no separators, controls or the characters
-    Windows refuses, no leading dot or trailing dot or space, at most NAME_MAX characters."""
+    """A category or game name made safe for a folder on every system: no separators, controls (Cc), hidden
+    characters of FORMAT_DROP or the characters Windows refuses, no leading dot, _ or space (a folder starting with
+    one is hidden everywhere), no trailing dot or space, at most NAME_MAX characters. categories.rs safe_name keeps
+    the same rule (without the NFC step: a name the app links is read from the games file, never made again)."""
     t = unicodedata.normalize("NFC", str(name or ""))
-    t = "".join(" " if (unicodedata.category(c)[0] == "C" or c in '/\\:*?"<>|') else c for c in t)
-    t = " ".join(t.split()).strip(" .")
-    t = t.lstrip(".").strip()
+    t = "".join(" " if (unicodedata.category(c) in ("Cc", "Cs") or c in FORMAT_DROP or c in '/\\:*?"<>|') else c
+                for c in t)
+    t = " ".join(t.split())
+    t = re.sub(r"[\s.]+$", "", re.sub(r"^[\s._]+", "", t))
     if len(t) > NAME_MAX:
         t = t[:NAME_MAX].rsplit(" ", 1)[0].strip(" .") or t[:NAME_MAX].strip(" .")
     stem = t.split(".")[0].strip().casefold()

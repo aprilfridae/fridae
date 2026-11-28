@@ -52,27 +52,30 @@ void main() {
   col = mix(col, uLight > 0.5 ? vColor * 0.55 : vec3(1.0), ring * 0.7);   /* a ring: white on the dark theme, deep on the light */
   gl_FragColor = vec4(col, min(1.0, (a + ring) * vAlpha));
 }`;
-/* the points: a soft dot in its own colour (a diamond for a skill), with a ring when asked */
+/* the points: a soft dot in its own colour (a diamond for a skill), with a ring when asked. A point drawn small (far
+   off) is drawn solid, so a far cluster keeps its colour instead of fading to a few dim specks; none is drawn under
+   3.5 px. */
 const VERT = `
 attribute float size; attribute vec3 color; attribute float alpha; attribute vec2 fx; attribute float shape;
 uniform float uTime; uniform float uScale; uniform float uStill; uniform float uPr;
-varying vec3 vColor; varying float vAlpha; varying float vRing; varying float vShape;
+varying vec3 vColor; varying float vAlpha; varying float vRing; varying float vShape; varying float vPx;
 void main() {
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
   float p = fx.x * (uStill > 0.5 ? 0.6 : 0.5 + 0.5 * sin(uTime * 2.4));
-  gl_PointSize = clamp(size * (1.0 + 0.55 * p) * uScale / max(-mv.z, 0.001), 2.6 * uPr, 160.0 * uPr);
-  vColor = color; vAlpha = alpha * (1.0 + 0.6 * p); vRing = fx.y; vShape = shape;
+  gl_PointSize = clamp(size * (1.0 + 0.55 * p) * uScale / max(-mv.z, 0.001), 3.5 * uPr, 160.0 * uPr);
+  vColor = color; vAlpha = alpha * (1.0 + 0.6 * p); vRing = fx.y; vShape = shape; vPx = gl_PointSize / uPr;
   gl_Position = projectionMatrix * mv;
 }`;
 const FRAG = `
 uniform sampler2D uMap; uniform float uLight;
-varying vec3 vColor; varying float vAlpha; varying float vRing; varying float vShape;
+varying vec3 vColor; varying float vAlpha; varying float vRing; varying float vShape; varying float vPx;
 void main() {
   vec2 q = gl_PointCoord - 0.5;
-  float r = vShape > 0.5 ? (abs(q.x) + abs(q.y)) * 2.2 : length(q) * 2.0;
+  float r = vShape > 0.5 ? (abs(q.x) + abs(q.y)) * 1.7 : length(q) * 2.0;
   if (r > 1.0) discard;
   float soft = texture2D(uMap, vec2(0.5 + 0.5 * r, 0.5)).a;
-  float core = smoothstep(0.5, 0.36, r);
+  float small = clamp((12.0 - vPx) / 8.0, 0.0, 1.0);
+  float core = smoothstep(0.5 + 0.45 * small, 0.36 + 0.4 * small, r);
   float ring = vRing * smoothstep(0.09, 0.0, abs(r - 0.72));
   float a = max(core * (uLight > 0.5 ? 1.0 : 0.92), soft * 0.12);
   vec3 col = mix(vColor, uLight > 0.5 ? vColor * 0.55 : vec3(1.0), ring * 0.7);   /* a ring: white on the dark theme, deep on the light */
@@ -120,7 +123,8 @@ export class Space {
   constructor(host: HTMLElement, hooks: Hooks) {
     this.host = host; this.hooks = hooks;
     this.canvas = document.createElement("canvas"); this.canvas.className = "g3-canvas";
-    this.overlay = document.createElement("div"); this.overlay.className = "g3-labels"; this.overlay.setAttribute("aria-hidden", "true");
+    this.overlay = document.createElement("div"); this.overlay.className = "g3-labels";
+    this.canvas.tabIndex = -1;   /* focus goes here when a focused name leaves the view */
     host.prepend(this.overlay); host.prepend(this.canvas);
     try { this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: true, alpha: true, powerPreference: "low-power" }); }
     catch (e) { this.canvas.remove(); this.overlay.remove(); throw e; }   /* this window cannot draw in 3D */
@@ -380,24 +384,35 @@ export class Space {
       const a = l.p ? this.project(l.p[0], l.p[1], l.p[2]) : this.at(l.i);
       if (!a || a.x < -200 || a.x > W + 200 || a.y < -100 || a.y > H + 100) continue;
       let tag = this.tags.get(key);
-      if (!tag) { tag = document.createElement("div"); tag.style.opacity = "0"; this.overlay.appendChild(tag); this.tags.set(key, tag); }
+      if (!tag) { tag = document.createElement("div"); tag.style.opacity = "0"; tag.setAttribute("aria-hidden", "true"); this.overlay.appendChild(tag); this.tags.set(key, tag); }
       /* its kinds (proj, hover, near, sel, hub, cat, sec) as l-proj and so on, clear of the page's own classes; one
          that can be pressed is g3-hit */
       const cls = "g3-l " + l.cls.split(" ").map((c) => "l-" + c).join(" ") + (l.key && this.hooks.label ? " g3-hit" : "");
-      if (tag.textContent !== l.text || tag.className !== cls) { tag.textContent = l.text; tag.className = cls; tag.dataset.w = ""; if (l.key) tag.dataset.key = l.key; if (l.title) tag.title = l.title; }
+      if (tag.textContent !== l.text || tag.className !== cls) {
+        tag.textContent = l.text; tag.className = cls; tag.dataset.w = ""; if (l.key) tag.dataset.key = l.key; if (l.title) tag.title = l.title;
+        /* a name that can be pressed is a button the keyboard reaches: Tab to it, Enter (or Space) flies there */
+        if (l.key && this.hooks.label) { tag.tabIndex = 0; tag.setAttribute("role", "button"); tag.removeAttribute("aria-hidden"); tag.setAttribute("aria-label", l.title || l.text); }
+      }
       if (!tag.dataset.w) { tag.dataset.w = String(tag.offsetWidth); tag.dataset.h = String(tag.offsetHeight); }
       const w = +tag.dataset.w!, h = +tag.dataset.h!, x0 = a.x - w / 2;
       const up = l.p && l.pr ? l.pr * f / a.depth : 0;
       const y0 = l.p ? (up && up < H * 0.28 ? a.y - up - h - 2 : a.y - h / 2) : a.y + Math.min(40, Math.max(3, (a as any).r)) + 4;
+      /* a name that would lie across one already placed (a more important one: the bigger section wins) is left out;
+         every name shown keeps its room, however faint, so none is ever drawn across another */
       if (l.rank > 0 && taken.some((t) => x0 < t[2] && x0 + w > t[0] && y0 < t[3] && y0 + h > t[1])) continue;
-      /* a name only just showing keeps no room from the others */
-      if (o > 0.3) taken.push([x0 - 4, y0 - 2, x0 + w + 4, y0 + h + 2]);
+      taken.push([x0 - 8, y0 - 5, x0 + w + 8, y0 + h + 5]);
       tag.style.transform = "translate(" + Math.round(x0) + "px," + Math.round(y0) + "px)";
       const op = String(Math.round(o * 100) / 100);
       if (tag.style.opacity !== op) tag.style.opacity = op;
       seen.add(key); if (!l.p) named.add(l.i);
     }
-    for (const [key, tag] of this.tags) if (!seen.has(key)) { tag.remove(); this.tags.delete(key); }
+    /* a name with the keyboard's focus that is no longer shown stays, unseen and taking no room, until the focus moves
+       on, so Tab goes on from where it was */
+    for (const [key, tag] of this.tags) {
+      if (seen.has(key)) continue;
+      if (tag === document.activeElement) { if (tag.style.opacity !== "0") tag.style.opacity = "0"; continue; }
+      tag.remove(); this.tags.delete(key);
+    }
   }
 
   private resize() {
@@ -434,6 +449,13 @@ export class Space {
       const t = (ev.target as HTMLElement).closest?.(".g3-hit") as HTMLElement | null;
       if (t && t.dataset.key && this.hooks.label) { ev.preventDefault(); this.hooks.label(t.dataset.key); }
     });
+    on(this.overlay, "keydown", (ev: KeyboardEvent) => {
+      if (ev.key !== "Enter" && ev.key !== " ") return;
+      const t = (ev.target as HTMLElement).closest?.(".g3-hit") as HTMLElement | null;
+      if (t && t.dataset.key && this.hooks.label) { ev.preventDefault(); this.hooks.label(t.dataset.key); }
+    });
+    /* the focus left a name: one no longer in view can go now */
+    on(this.overlay, "focusout", () => this.needLabels());
     on(this.overlay, "dblclick", (ev: MouseEvent) => { if ((ev.target as HTMLElement).closest?.(".g3-hit")) ev.stopPropagation(); });
     on(this.overlay, "wheel", (ev: WheelEvent) => { ev.preventDefault(); this.canvas.dispatchEvent(new WheelEvent("wheel", ev)); }, { passive: false });
     on(this.canvas, "pointerleave", () => { this.pointer = null; if (this.hooks.labels) this.needLabels(); });

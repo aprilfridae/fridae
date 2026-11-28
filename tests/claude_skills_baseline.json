@@ -76,6 +76,19 @@
   },
   "frontmatter": "name: producer\ndescription: \"Splitting a large request between parallel agents with rbx_team. Break a large Roblox request into parallel work with rbx_team - when to split, how to cut tasks so workers do not collide in one Studio place, how to write a complete brief, and how to checkpoint, verify, review and integrate the results. Use for big requests that can be split between several agents.\"\nexamples:\n  - \"Split this big request between several agents\"\n  - \"Write briefs for parallel workers\"\n  - \"Integrate and review the workers' results\"\napplies: game\nowner: app"
  },
+ "rea-games": {
+  "files": {
+   "LICENSE": "a725c20cfb47a52bb1bd8ea00b72f211adafdf6d",
+   "SKILL.md": "01b728c83cfbab188a5f1ec3eae9422c59226f4f",
+   "tool/bin/rea-games.mjs": "93c4aeba758860db281893676bf82c1ce31a9781",
+   "tool/lib/compare.mjs": "aebbe83ba5a7f1a4f818668925f29bd4d754ee32",
+   "tool/lib/rng.mjs": "f68a0d0e20b6408f7d3fc3ab08a38c744fae60e2",
+   "tool/lib/scaffold.mjs": "037ce74c3b6f6b925a37cc91a3b8b07f4dc2efe0",
+   "tool/lib/verify.mjs": "37f28dbcdb3c6abe6fe71f584617342bd65cce1f",
+   "tool/package.json": "a5c29db8c0f68a2365807512d11dc7fde1dc8285"
+  },
+  "frontmatter": "name: rea-games\ndescription: Reverse-engineer a game's behavior and rebuild it in another engine (web, Godot, Bevy, Unity) with proof it matches, frame by frame. Use when the user wants to port, remake or understand how an openly licensed game works, or says \"rea this game\".\nexamples:\n  - \"Port this open-source web game to Godot and prove it plays the same\"\n  - \"Work out exactly how this game's physics behaves\"\n  - \"rea this game\"\napplies: both\nsource: https://github.com/erkamyaman/rea-games\nlicence: MIT\ncredit: rea-games by Erkam Yaman and contributors (MIT, see LICENSE)"
+ },
  "redesign-skill": {
   "files": {
    "LICENSE": "2c9421836b1e3a905e28f499e38437e86ae3ca6b",

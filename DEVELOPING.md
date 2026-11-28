@@ -2466,8 +2466,23 @@ hidden folders, the library's decisions rewritten to the new paths, a README.txt
 Nothing is ever written over: a clash keeps both (`<name>-2`, `<title> 2`) and is reported. Once, the app's shipped
 notes of every category but Fridae (not `_tools`, `_data`; Roblox's `LICENSE.md` as `CREDITS.md`) and its skills that
 are not `owner: app` are copied in where nothing is yet (a user's skill of the same name supersedes it) and recorded
-in `shipped.json`, so the folders match the map; those copies are never overwritten. A failure part way puts every
-file back. It runs again only when something new turns up in the old places. Its answer's `message` ("Sorted 56
+in `shipped.json`, so the folders match the map; those copies are never overwritten. House rules are merged by
+adding every line Knowledge's lacks under "## From the old notes folder" (`rbxsort.merged_rules`).
+
+Robustness: one move at a time (an exclusive `flock` on `<app data>/knowledge-move.lock`; a second app copy gets
+`{ran: false, busy: true}`), with the library's and the notes' own `.lock` files held throughout (touched every 2 s so
+their writers never take them over as stale). Every change is written to `<app data>/knowledge-move.journal` before it
+is made (old contents of rewritten or removed files in `knowledge-move.aside/`); a move cut short is put back from it
+at the next start (`rbxsort.recover`) and its backup removed, then made again. One item that fails (a skill, a note, a
+game's file, a shipped file) is put back on the spot and left where it was, reported in `left` and recorded in
+`sorted.json` with its time, so it is not retried until it changes. Copies go to a hidden `.fridae-move-part-<name>` and are
+renamed into place; a move to another volume is copy, check file by file, rename into place, then the source renamed
+aside and deleted (a source that cannot be taken away keeps it and drops the copy). What the move leaves on purpose
+(links, dot-folders such as `.obsidian/`, folders without a skill) is never counted as waiting, and an old folder is
+removed only when nothing of the user's is in it (a link counts). `sort_at_start` gives it up to 6 hours, not the
+usual CLI limit. Until `sorted.json` exists, `rbxskills.user_dir`, `rbxnotes.home_notes` and `categories::all_notes`
+read the old `<home>/skills` and `<home>/notes` while they are there. It runs again only when something new turns up
+in the old places. Its answer's `message` ("Sorted 56
 skills and 15 notes into 9 categories.") is logged and kept in the setting `knowledge_sorted` until Setup's Skills
 area has shown it once (`GET /api/skills` `sorted`, `POST {action: "sorted_seen"}`).
 
@@ -2958,9 +2973,9 @@ broadcasts, listens beyond 127.0.0.1 or touches the user's own remote folder.
   numbered sections, and `Roblox/Skills/`: Fridae's game guides, the roblox-skills subjects and LihFolk's guides),
   `UI and UX/Skills/`, `Coding workflow/Skills/`, `Fridae/Skills/` (the app's own guides), `Fridae/Team/` (the
   Studio roster and expert notes) and `Fridae/Data/` (the code's own data: the Roblox API snapshot and
-  `categories.json`). The build bundles every category's `Skills/` and Fridae's folders (`build_datas.vault_datas`)
-  and never the Roblox notes: they come from the Fridae vault into `<home>/Knowledge/Roblox`. `/Knowledge/` is
-  git-ignored when running from source (where the home folder is the checkout).
+  `categories.json`). The build bundles all of it (`build_datas.vault_datas`), the Roblox notes included, but not
+  `Roblox/_tools/`: the one-time move copies them into `<home>/Knowledge/Roblox`, and until it has run the vault
+  shelf reads the app's own copy (`rbxvault.guides_dir`). `/Knowledge/` is git-ignored when running from source (where the home folder is the checkout).
 - `agents/` - the Claude Code tester agent (also the `tester` guide).
 - `rbxpromo/`, `promo/` - the promo maker: the Python side, and the Remotion project the engine renders with.
 - `engine/` - the promo engine when running from source (not in git).

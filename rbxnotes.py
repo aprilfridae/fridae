@@ -39,7 +39,13 @@ _KEPT_NAMES = {RULES_NAME[:-3].casefold(), LESSONS_NAME[:-3].casefold()}
 
 
 def home_notes():
-    """The notes for everything: the Knowledge folder (its House rules at the top, the notes in category folders)."""
+    """The notes for everything: the Knowledge folder (its House rules at the top, the notes in category folders);
+    until the one-time move into Knowledge has happened (rbxsort), the old <home>/notes while it is there, as
+    categories.rs all_notes answers."""
+    import rbxcategories
+    old = old_home_notes()
+    if not rbxcategories.made() and os.path.isdir(old):
+        return old
     return rbxpaths.knowledge_dir()
 
 

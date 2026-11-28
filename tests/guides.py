@@ -1,5 +1,5 @@
-"""Where tests find real Roblox guide notes. The app no longer carries them (they come from the Fridae vault into
-<home>/Knowledge/Roblox), so a test that reads real notes asks for them here: the checkout's vault/Roblox while it
+"""Where tests find real Roblox guide notes (the app carries them in vault/Roblox and copies them into
+<home>/Knowledge/Roblox once), so a test that reads real notes asks for them here: the checkout's vault/Roblox while it
 is still there, then the checkout's Knowledge/Roblox (developer mode after Download), then FRIDAE_TEST_GUIDES."""
 import os
 import unittest

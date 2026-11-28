@@ -680,6 +680,10 @@ pub fn skill_loads(tool: &str, input: &Value) -> Vec<String> {
 /// How long one `rbx skills` call for the page may take (an import's first run copies every skill it finds).
 #[cfg_attr(test, allow(dead_code))]
 const CLI_LIMIT: Duration = Duration::from_secs(120);
+/// The one-time move into Knowledge copies about 1,300 notes and may move a large library: it is never cut short
+/// (rbxsort puts back a move that is, but only at the next start).
+#[cfg_attr(test, allow(dead_code))]
+const SORT_LIMIT: Duration = Duration::from_secs(6 * 60 * 60);
 /// The user's choices on a decision; a recommendation is one of the first three.
 const CHOICES: [&str; 4] = ["keep", "replace", "merge", "keep_both"];
 const ADVICE: [&str; 3] = ["keep", "replace", "merge"];
@@ -742,8 +746,13 @@ pub const SORTED_KEY: &str = "knowledge_sorted";
 /// app's shipped notes and skills in once; it does nothing when nothing waits. Then the skill index is made.
 #[cfg_attr(test, allow(dead_code))]
 pub fn sort_at_start() {
-    let backup = paths::private_dir();
-    match cli_json(&["sort", "--backup", &backup.display().to_string()]) {
+    let backup = paths::private_dir().display().to_string();
+    let args = ["sort", "--backup", backup.as_str()];
+    #[cfg(test)]
+    let said = cli(&args);
+    #[cfg(not(test))]
+    let said = run(command(&args), SORT_LIMIT);
+    match said.and_then(|s| serde_json::from_str::<Value>(s.trim()).ok()) {
         Some(out) => remember_sort(&out),
         None => eprintln!("Knowledge: the sort into categories could not run; the old folders stay as they are"),
     }
