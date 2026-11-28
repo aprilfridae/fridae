@@ -9,6 +9,7 @@ import { closePops } from "./compose";
 import { isHome } from "../remote/route";
 import { PullBar } from "./PullBar";
 import { ContextTop } from "./Context";
+import { ModeSwitch } from "../overview/mode";
 
 const DOWN = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3.5l2.5 2.5L7 3.5" /></svg>;
 const CLOSE = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M1.5 1.5l6 6M7.5 1.5l-6 6" /></svg>;
@@ -25,6 +26,7 @@ export function TopBar() {
   return <>
     <button class="pname" id="b-proj" title={curProj && !page ? "The project's folder, notes and git history" : ""} disabled={!curProj || isHome(curProj) || page} onClick={() => H.openProject()}>{name}</button>
     <span class="grow" />
+    {view === "all" && <ModeSwitch />}
     <nav class="nav" id="tabs" ref={nav} hidden={page}>
       <button class={"tab" + (view === "chat" ? " on" : "")} id="v-chat" onClick={() => H.setView("chat")}>Chat</button>
       <button class={"tab" + (view === "promos" ? " on" : "")} id="v-promos" title="Promo videos made from your gameplay clips" hidden={!game} onClick={() => H.setView("promos")}>Promos</button>

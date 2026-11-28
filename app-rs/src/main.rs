@@ -22,6 +22,7 @@ mod expert_ai;
 mod github;
 mod fridae_lock;
 mod jobs;
+mod knowledge_graph;
 mod limits;
 mod live;
 mod media;

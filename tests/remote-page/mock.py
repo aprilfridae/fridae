@@ -59,6 +59,59 @@ FOUND = [{"id": "m2", "name": "Studio laptop", "addr": "192.168.1.31", "port": 4
          {"id": "m1", "name": "Desktop", "addr": "192.168.1.20", "port": 47530, "fp": FP1}]
 GOOD = "ABCDEFGHJK"
 
+# Overview's Knowledge map (knowledge_graph.rs): a few dozen notes in their groups, joined by [[links]]. With
+# MOCK_KNOWLEDGE=<n>, n made-up notes instead, to see how the map copes with a big vault.
+KN_GROUPS = {
+    "UI and UX": ["Menu Motion", "Accessibility", "ScreenGui Fundamentals", "Shop Screens", "HUD Layout", "Text Size", "Buttons That Feel Good"],
+    "Luau Scripting": ["Tweening Basics", "Parallel Luau and Actors", "Buffers and Binary Data", "Instances Attributes and Tags", "CollectionService Patterns", "Signals"],
+    "Data and Persistence": ["DataStore Fundamentals", "Saving Correctly - Autosave and BindToClose", "Session Locking", "Schema Versions"],
+    "Gameplay Systems": ["Core Loops and Session Design", "Retention and Return Hooks", "Checkpoints", "Lava and Hazards", "Leaderboards"],
+    "Lighting VFX and Audio": ["The Audio API", "AudioEmitter", "Glow and Bloom", "Particles"],
+    "Fridae guides": ["Start Here", "Working With Agents", "Reviewing a Run"],
+    "Fridae team": ["Designer", "Builder", "Scripter", "Tester"],
+    "Your notes": ["Shop ideas", "House rules", "Colour palette"],
+    "Obby Rush": ["Lava stage", "Stage list", "Playtest notes"],
+}
+KN_LINKS = [("Menu Motion", "Tweening Basics"), ("Menu Motion", "Accessibility"), ("Accessibility", "Text Size"), ("ScreenGui Fundamentals", "HUD Layout"),
+            ("Shop Screens", "ScreenGui Fundamentals"), ("Shop Screens", "Buttons That Feel Good"), ("Buttons That Feel Good", "Tweening Basics"), ("HUD Layout", "Text Size"),
+            ("Parallel Luau and Actors", "Buffers and Binary Data"), ("CollectionService Patterns", "Instances Attributes and Tags"), ("Signals", "CollectionService Patterns"),
+            ("DataStore Fundamentals", "Saving Correctly - Autosave and BindToClose"), ("DataStore Fundamentals", "Session Locking"), ("Session Locking", "Schema Versions"),
+            ("Core Loops and Session Design", "Retention and Return Hooks"), ("Checkpoints", "Saving Correctly - Autosave and BindToClose"), ("Lava and Hazards", "Particles"),
+            ("Leaderboards", "DataStore Fundamentals"), ("The Audio API", "AudioEmitter"), ("Glow and Bloom", "Particles"), ("Start Here", "Working With Agents"),
+            ("Working With Agents", "Reviewing a Run"), ("Start Here", "Designer"), ("Designer", "Builder"), ("Builder", "Scripter"), ("Scripter", "Tester"),
+            ("Shop ideas", "Shop Screens"), ("Colour palette", "Accessibility"), ("Lava stage", "Lava and Hazards"), ("Lava stage", "Checkpoints"), ("Stage list", "Lava stage"),
+            ("Playtest notes", "Stage list"), ("Retention and Return Hooks", "Leaderboards"), ("Menu Motion", "Shop Screens"), ("Tweening Basics", "Signals")]
+def knowledge0():
+    big = int(os.environ.get("MOCK_KNOWLEDGE") or 0)
+    if big:
+        import random
+        rnd = random.Random(7); groups = ["Section %02d" % k for k in range(30)] + ["Your notes", "Fridae guides", "Obby Rush"]
+        notes = [{"id": i, "title": "Note %d" % i, "group": groups[min(len(groups) - 1, int(rnd.random() ** 1.3 * len(groups)))], "shelf": "vault", "path": "/mock/Knowledge/Note %d.md" % i} for i in range(big)]
+        links = set()
+        for i in range(big):
+            for _ in range(rnd.choice([0, 1, 1, 2, 2, 3])):
+                same = [j for j in range(max(0, i - 60), min(big, i + 60)) if notes[j]["group"] == notes[i]["group"] and j != i]
+                j = rnd.choice(same) if same and rnd.random() < 0.8 else rnd.randrange(big)
+                if j != i: links.add((min(i, j), max(i, j)))
+        texts = {n["path"]: "# %s\n\nA made-up note." % n["title"] for n in notes}
+        return {"notes": notes, "links": sorted(links)}, texts
+    notes, by, texts = [], {}, {}
+    for g, titles in KN_GROUPS.items():
+        shelf = "yours" if g == "Your notes" else "game" if g == "Obby Rush" else "team" if g == "Fridae team" else "guides" if g == "Fridae guides" else "vault"
+        for t in titles:
+            path = (A + "/.fridae/notes/" if shelf == "game" else "H:/Fridae Studios/notes/" if shelf == "yours" else "H:/Fridae/vault/" + g + "/") + t + ".md"
+            by[t] = len(notes); notes.append({"id": len(notes), "title": t, "group": g, "shelf": shelf, "path": path})
+    out = {t: [] for t in by}
+    for a, b in KN_LINKS: out[a].append(b)
+    for t, i in by.items():
+        links = out[t]
+        body = "---\ntags: [mock]\n---\n# " + t + "\n\n<!-- tldr:start -->\n> [!tldr] TL;DR\n> - A short note for the stand-in page.\n<!-- tldr:end -->\n\n"
+        body += "This is **" + t + "**, a note in " + notes[i]["group"] + ". It links on to " + (", ".join("[[" + l + "]]" for l in links) or "nothing yet") + ".\n\n"
+        body += "## Related\n\n" + "\n".join("- [[" + l + "|" + l.lower() + "]]" for l in links) + "\n- [[A note that is not there]]\n\n```lua\nlocal x = 1 -- [[not a link]]\n```\n"
+        texts[notes[i]["path"]] = body
+    return {"notes": notes, "links": sorted({(min(by[a], by[b]), max(by[a], by[b])) for a, b in KN_LINKS})}, texts
+KN, KN_TEXT = knowledge0()
+
 COND = threading.Condition()
 S = {}
 POSTS = []
@@ -264,6 +317,13 @@ class H(BaseHTTPRequestHandler):
         if p == "/api/remote/host":
             return self.send({"on": True, "port": 47530, "id": "me", "name": "Laptop", "fp": "c3" * 32, "devices": [], "code": None, "error": None})
         if p == "/api/notes": return self.send({"all": {"notes": 0, "rules": 0}})
+        if p == "/api/knowledge-graph": return self.send({"notes": KN["notes"], "links": [list(l) for l in KN["links"]]})
+        if p == "/api/knowledge-note":
+            path = q.get("path", [""])[0]
+            if ".." in path or not path.lower().endswith(".md") or path not in KN_TEXT: return self.send({"ok": False, "error": "That is not one of your notes."})
+            return self.send({"ok": True, "text": KN_TEXT[path], "path": path})
+        if p == "/api/knowledge-open":
+            return self.send({"ok": True} if body.get("path") in KN_TEXT else {"ok": False, "error": "That is not one of your notes."})
         if p == "/api/remote/forget":
             S["machines"].pop(body.get("id"), None); return self.send({"ok": True})
         # ---- this computer ----

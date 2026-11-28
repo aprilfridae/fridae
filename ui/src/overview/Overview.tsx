@@ -1,5 +1,6 @@
-/* Overview: the live graph of every project, its chats and its experts, over the whole page. Behind a tab at its top
-   (the same pull-down bar as a chat's) is how much is going, each project in a few words, and the way to stop it all. */
+/* Overview: the live graph of every project, its chats and its experts, in 3D over the whole page. Behind a tab at
+   its top (the same pull-down bar as a chat's) is how much is going, each project in a few words, and the way to stop
+   it all. A switch in the top bar (mode.tsx) turns the page to the Knowledge map instead (Knowledge.tsx). */
 import { useEffect, useRef } from "preact/hooks";
 import { api } from "../api";
 import { store, useStore, type State } from "../store";
@@ -8,6 +9,8 @@ import { skillsWaiting } from "../settings/skills-data";
 import { projState } from "../sidebar/model";
 import { openSetup } from "../windows";
 import { attach, tick, watch } from "./graph";
+import { ovMode } from "./mode";
+import { Knowledge } from "./Knowledge";
 import { PullBar } from "../chat/PullBar";
 import { H } from "../chat/host";
 import { host } from "../host";
@@ -59,7 +62,7 @@ function OvBar() {
 }
 /* what the graph shows, behind one small "?" in its corner. It closes like a menu: on Escape (the keyboard goes back
    to the "?") and on a press anywhere else. */
-function Key() {
+function Key({ mode }: { mode: string }) {
   const ref = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
     const esc = (ev: KeyboardEvent) => { const key = ref.current; if (key && ev.key === "Escape" && key.open) { const inside = key.contains(document.activeElement); key.open = false; if (inside) key.querySelector("summary")!.focus(); } };
@@ -67,17 +70,20 @@ function Key() {
     document.addEventListener("keydown", esc); document.addEventListener("mousedown", away);
     return () => { document.removeEventListener("keydown", esc); document.removeEventListener("mousedown", away); };
   }, []);
+  const what = mode === "knowledge" ? "What the map shows" : "What the graph shows";
   return (
-    <details class="o-key" id="o-key" ref={ref}><summary aria-label="What the graph shows" title="What the graph shows">?</summary>
-      <p id="o-key-text">Square: a project. Dot: a chat. Small dot: an expert, tied to its Lead.<br />Bright and pulsing: working. Grey: open. Dim: saved.<br />A faint expert is parked; a ring means its work is being checked.<br />Click a project for its Review, a chat to open it.<br />Drag to arrange, scroll to zoom, double-click to fit.</p>
+    <details class="o-key" id="o-key" ref={ref}><summary aria-label={what} title={what}>?</summary>
+      {mode === "knowledge"
+        ? <p id="o-key-text">Each point is a note: a guide, one of your notes or a game's. A line joins two notes that link to each other.<br />The colour is the note's group; the more links a note has, the bigger it is.<br />Point at a note to see its name and its neighbours. Click it to read it.<br />Drag to turn, scroll to zoom, double-click to fit.</p>
+        : <p id="o-key-text">The logo: a project. Dot: a chat, in its project's colour. Small pale dot: an expert, tied to its Lead.<br />Bright and pulsing: working. Dim: saved.<br />A faint expert is parked; a ring means its work is being checked.<br />Click a project for its Review, a chat to open it.<br />Drag to turn, scroll to zoom, double-click to fit.</p>}
     </details>
   );
 }
-/* the canvas: the graph draws on it (graph.ts) while Overview is in front and the window can be seen */
+/* the graph's place: the 3D view draws in it (graph.ts) while Overview is in front and the window can be seen */
 function Graph() {
-  const cv = useRef<HTMLCanvasElement>(null);
+  const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const let_go = attach(cv.current!);
+    const let_go = attach(box.current!);
     /* the store changed: Overview came or went, or there is something else to show. Nothing is drawn again by
        Preact for it: the graph looks for itself, and only while it can be seen. */
     const pick = () => { const s = store.get(); return [s.chats, s.steps, s.saved, s.projects, s.review, s.teams, s.nav.chat, s.scale]; };
@@ -89,12 +95,17 @@ function Graph() {
     });
     return () => { off(); let_go(); };
   }, []);
-  return <canvas id="o-canvas" ref={cv} role="img" aria-label="Graph of every project, its chats and the experts at work" aria-describedby="o-key-text"></canvas>;
+  return <div class="g3" id="o-canvas" ref={box} role="img" aria-label="Graph of every project, its chats and the experts at work" aria-describedby="o-key-text"></div>;
 }
 export function Overview() {
+  const mode = ovMode.use();
   return (
     <div class="ov">
-      <div class="o-graph"><Graph /><Key /><OvBar /></div>
+      <div class="o-graph">
+        {mode === "knowledge" ? <Knowledge key="k" /> : <Graph key="g" />}
+        <Key mode={mode} />
+        {mode === "chats" && <OvBar />}
+      </div>
     </div>
   );
 }

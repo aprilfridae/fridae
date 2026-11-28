@@ -116,8 +116,16 @@ Where things live:
     and `ease.ts` (a list easing open and shut), `ProjectMenu.tsx`, `Rename.tsx`, `DeleteProject.tsx`, `Foot.tsx` (the
     update button, the usage pop-up, the dot, the gear), `Grip.tsx` and `width.ts` (the width: the handle, and
     Settings' three widths), `team.ts` (a team's words) and `sidebar.css`.
-  - `overview/`: `Overview.tsx` (the top line, the "?" key, the canvas), `graph.ts` (the graph: what to show, the
-    layout, the drawing, the pointer) and `overview.css`.
+  - `overview/`: `Overview.tsx` (the top line, the "?" key, the graph's place), `graph.ts` (the chats' graph in 3D:
+    what to show, its colours and names, what a press opens), `mode.tsx` (the Chats / Knowledge switch in the top
+    bar, kept in localStorage), `Knowledge.tsx` (the Knowledge map: the search box and the note beside it) and
+    `kmap.ts` (its drawing), `load3d.ts` (fetches `ui/graph3d.js` the first time a 3D view is in front) and
+    `overview.css`.
+  - `graph3d/`: Overview's 3D views, bundled apart into `ui/graph3d.js` with Three.js (`ui/vendor/three`).
+    `space.ts` (one view: the points and lines, each one geometry, the camera and its controls, the names over it,
+    drawn only while something changes), `layout.ts` (the 3D force layout, an octree for the pushes, cooling to
+    rest) and `look.ts` (the groups' colours and the glow). It keeps no state of the app's: `overview/` hands it
+    what to draw.
   - `remote/`: the user's other computers. `route.ts` (a chat there is `<machine>~<id>`, a project `<machine>~<path>`,
     its chats of no project `<machine>~`; `api()` sends a call naming one to `/m/<machine>/...` with the bare id and
     puts the prefix back on the answer and on that computer's events), `remote.ts` (the paired computers, one
@@ -129,8 +137,9 @@ Where things live:
   seen and something moves or pulses (`fridae.overview.stats()` counts them); with less motion asked for, none.
   The old page keeps what must run before anything is drawn: the themes and `applyTheme` in the page's head, text
   size and the sidebar's width.
-- `ui/app.js`, `ui/app.css` - the bundle `index.html` loads (`server.rs` serves both). Built files, but committed:
-  the Mac build bundles nothing and ships them as they are.
+- `ui/app.js`, `ui/app.css` - the bundle `index.html` loads (`server.rs` serves both), and `ui/graph3d.js`, the 3D
+  views and Three.js, which app.js imports the first time Overview's graph or Knowledge map is in front. Built
+  files, but committed: the Mac build bundles nothing and ships them as they are.
 - `ui/vendor/preact/` - Preact (its built modules are in `dist/` folders, which `.gitignore` lets through here
   only), and `tools/esbuild.exe` - the bundler. No Node, no npm, nothing downloaded.
 
@@ -139,7 +148,8 @@ which makes byte-for-byte the same bundle): put it first on PATH and `ui/build.p
 `PATH="$PWD/engine/renderer/node_modules/@esbuild/darwin-arm64/bin:$PATH" .venv/bin/python ui/build.py`.
 
 To change a screen: edit its files under `ui/src`, run `python ui/build.py` (or `python ui/build.py --watch` while
-working), reload the window, and commit `ui/app.js` and `ui/app.css` with the change. `build_app.py` bundles again
+working), reload the window, and commit `ui/app.js` and `ui/app.css` (and `ui/graph3d.js`, for a change to `ui/src/graph3d`) with
+the change. `build_app.py` bundles again
 before its page check and stops if the bundling fails; that check loads the page with `app.js` in a headless browser
 and refuses a page whose script, or whose `app.js`, does not start. Types are stripped, not checked (that needs Node).
 
@@ -2397,6 +2407,16 @@ design or build work, and to save a note at once when the user corrects them, re
 the Lead's texts say to save one for every Change in Review. Setup, General, Your notes shows the counts and opens the
 folder (`GET /api/notes`, `POST /api/notes-open`, token-protected, known folders only). `docs/house-rules-example.md`
 is an example the user can paste into their own House rules.
+
+**The Knowledge map** (Overview's Knowledge switch; `knowledge_graph.rs`). `GET /api/knowledge-graph` is every note
+on the shelves the Librarian reads, `{notes: [{id, title, group, shelf, path}], links: [[a, b], ...]}`: the app's
+`vault/` (a Roblox note's group is its section without the number, else Fridae guides, team or data),
+`<home>/Knowledge` when it is there (its `Skills/` left out, a note at the same place as one in `vault/` counted
+once), `<home>/notes` ("Your notes") and each known project's `.fridae/notes` (the game's name). Links resolve by
+file name whatever the case, without `|alias` or `#heading`; a link to no note is dropped and each pair kept once.
+The answer is kept until a note's path, size or time of change differs. `GET /api/knowledge-note?path=` and
+`POST /api/knowledge-open {path}` (open it in the program that opens Markdown) take only a `.md` file whose real
+path is inside one of those folders: never a path with `..`, never through a link that leads out.
 
 ## Skills for every AI
 

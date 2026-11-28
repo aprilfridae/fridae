@@ -1,0 +1,369 @@
+/* One 3D view: a cloud of glowing points and the faint lines between them, under a camera the pointer moves. Drag
+   turns the camera round the middle (the right button, or two fingers, slides it), the wheel brings it nearer or
+   further, and a double-click fits everything in view again. Names are sharp HTML text laid over the picture.
+   It draws only while something changes: the layout settling, the camera moving or easing somewhere, or a point
+   pulsing. Nothing turns by itself. With nothing to do no frame is asked for at all (`raf` 0), and with the view out
+   of sight (`seen()` false) none is asked for even then.
+   Every point is in one geometry and every line in another, so 1,500 notes and their links are two draws. */
+import * as THREE from "three";
+import { OrbitControls } from "../../vendor/three/addons/OrbitControls.js";
+import { glowTexture, light } from "./look";
+
+export type Hooks = {
+  seen(): boolean;                  /* the view is in front and the window can be seen */
+  still(): boolean;                 /* less motion is asked for: nothing drifts, pulses or flies */
+  density(): number;                /* canvas pixels per page pixel */
+  step(now: number): number;        /* move the layout on: 1 while it moves, 0 at rest, 2 still moving but not to be drawn yet */
+  pulsing(): boolean;               /* something pulses (only asked when motion is allowed) */
+  pick(i: number): void;            /* a press on point i, without dragging */
+  hover(i: number): void;           /* the pointer is over point i now (-1: over nothing) */
+};
+export type Label = { i: number; text: string; cls: string; rank: number };
+
+const VERT = `
+attribute float size; attribute vec3 color; attribute float alpha; attribute vec2 fx;
+uniform float uTime; uniform float uScale; uniform float uStill; uniform float uPr;
+varying vec3 vColor; varying float vAlpha; varying float vRing;
+void main() {
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  float p = fx.x * (uStill > 0.5 ? 0.6 : 0.5 + 0.5 * sin(uTime * 2.4));
+  gl_PointSize = clamp(size * (1.0 + 0.55 * p) * uScale / max(-mv.z, 0.001), 1.5 * uPr, 160.0 * uPr);
+  vColor = color; vAlpha = alpha * (1.0 + 0.6 * p); vRing = fx.y;
+  gl_Position = projectionMatrix * mv;
+}`;
+const FRAG = `
+uniform sampler2D uMap; uniform float uLight;
+varying vec3 vColor; varying float vAlpha; varying float vRing;
+void main() {
+  float r = length(gl_PointCoord - 0.5) * 2.0;
+  if (r > 1.0) discard;
+  float glow = texture2D(uMap, gl_PointCoord).a;
+  float core = smoothstep(0.36, 0.24, r);
+  float ring = vRing * smoothstep(0.07, 0.0, abs(r - 0.7));
+  vec3 col = mix(vColor, vec3(1.0), core * 0.22 * (1.0 - uLight));
+  float a = uLight > 0.5 ? max(core, glow * 0.35) : max(core * 0.9, glow * 0.6);
+  gl_FragColor = vec4(col, min(1.0, (a + ring * 0.8) * vAlpha));
+}`;
+const LVERT = `attribute vec4 color; varying vec4 vColor; void main() { vColor = color; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+const LFRAG = `varying vec4 vColor; void main() { gl_FragColor = vColor; }`;
+
+/* The view's space in the page: its width and height in the page's own px (which the text-size setting scales),
+   where it starts in the window, and that scale. Engines disagree on whether an element's rectangle is already
+   scaled when the text size is not 100% (its offsetWidth never is), so the rectangle is compared with the offset
+   width and brought to window px either way. */
+export function box(el: HTMLElement) {
+  const r = el.getBoundingClientRect(), z = parseFloat(document.documentElement.style.zoom) || 1;
+  const ratio = el.offsetWidth ? r.width / el.offsetWidth : 1, scaled = Math.abs(ratio - z) <= Math.abs(ratio - 1), up = scaled ? 1 : z;
+  return { z, left: r.left * up, top: r.top * up, width: r.width * up / z, height: r.height * up / z };
+}
+
+const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+
+export class Space {
+  host: HTMLElement; canvas: HTMLCanvasElement; hooks: Hooks;
+  renderer: THREE.WebGLRenderer; scene = new THREE.Scene(); camera: THREE.PerspectiveCamera; controls: any;
+  /* the points: their places (the layout's own array), colours, sizes, brightness and effects (pulse, ring) */
+  n = 0; pos = new Float32Array(0); col = new Float32Array(0); size = new Float32Array(0); alpha = new Float32Array(0); fx = new Float32Array(0);
+  pairs = new Uint32Array(0); lcol = new Float32Array(0); private lpos = new Float32Array(0);
+  private pgeo = new THREE.BufferGeometry(); private lgeo = new THREE.BufferGeometry(); private sgeo = new THREE.BufferGeometry();
+  private glow = glowTexture(); private pmat: THREE.ShaderMaterial; private lmat: THREE.ShaderMaterial; private smat: THREE.ShaderMaterial;
+  private points: THREE.Points; private lines: THREE.LineSegments; private stars: THREE.Points;
+  private icons: { i: number; sprite: THREE.Sprite; spin: boolean; scale: number }[] = [];
+  private iconTex: THREE.Texture | null = null;
+  private overlay: HTMLDivElement; private labels: Label[] = []; private tags = new Map<string, HTMLDivElement>();
+  /* the camera easing somewhere (a fit, or a flight to a point), and whether the user has moved it themselves */
+  private anim: null | { t0: number; dur: number; t: [THREE.Vector3, THREE.Vector3]; p: [THREE.Vector3, THREE.Vector3] } = null;
+  mine = false;
+  raf = 0; frames = 0; drawn = 0; private last = 0; private down: null | { x: number; y: number; moved: boolean } = null; hovered = -1;
+  private off: (() => void)[] = [];
+  private v = new THREE.Vector3();
+
+  constructor(host: HTMLElement, hooks: Hooks) {
+    this.host = host; this.hooks = hooks;
+    this.canvas = document.createElement("canvas"); this.canvas.className = "g3-canvas";
+    this.overlay = document.createElement("div"); this.overlay.className = "g3-labels"; this.overlay.setAttribute("aria-hidden", "true");
+    host.prepend(this.overlay); host.prepend(this.canvas);
+    try { this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: true, alpha: true, powerPreference: "low-power" }); }
+    catch (e) { this.canvas.remove(); this.overlay.remove(); throw e; }   /* this window cannot draw in 3D */
+    this.renderer.setClearColor(0x000000, 0);
+    this.camera = new THREE.PerspectiveCamera(50, 1, 1, 40000);
+    this.camera.position.set(0, 0, 600);
+    const lit = light();
+    this.pmat = new THREE.ShaderMaterial({ vertexShader: VERT, fragmentShader: FRAG, transparent: true, depthWrite: false, depthTest: false,
+      uniforms: { uMap: { value: this.glow }, uTime: { value: 0 }, uScale: { value: 300 }, uStill: { value: 0 }, uPr: { value: 1 }, uLight: { value: lit ? 1 : 0 } } });
+    this.lmat = new THREE.ShaderMaterial({ vertexShader: LVERT, fragmentShader: LFRAG, transparent: true, depthWrite: false, depthTest: false });
+    this.smat = new THREE.ShaderMaterial({ vertexShader: VERT, fragmentShader: FRAG, transparent: true, depthWrite: false, depthTest: false,
+      uniforms: { uMap: { value: this.glow }, uTime: { value: 0 }, uScale: { value: 300 }, uStill: { value: 1 }, uPr: { value: 1 }, uLight: { value: lit ? 1 : 0 } } });
+    this.points = new THREE.Points(this.pgeo, this.pmat); this.lines = new THREE.LineSegments(this.lgeo, this.lmat); this.stars = new THREE.Points(this.sgeo, this.smat);
+    for (const o of [this.points, this.lines, this.stars]) o.frustumCulled = false;
+    this.lines.renderOrder = 0; this.stars.renderOrder = -1; this.points.renderOrder = 1;
+    this.scene.add(this.stars, this.lines, this.points);
+    this.makeStars(); this.theme();
+    /* the camera: drag turns it round the middle, the right button slides it, the wheel brings it nearer */
+    const c = this.controls = new OrbitControls(this.camera, this.canvas);
+    c.enableDamping = !hooks.still(); c.dampingFactor = 0.12; c.rotateSpeed = 0.7; c.zoomSpeed = 0.9; c.minDistance = 4; c.maxDistance = 30000;
+    c.addEventListener("change", () => this.need());
+    c.addEventListener("start", () => { this.mine = true; this.anim = null; });
+    this.events();
+    this.resize();
+  }
+
+  /* far, faint specks behind everything, so the cloud has a sky; they move only with the camera */
+  private makeStars() {
+    const n = 700, p = new Float32Array(n * 3), col = new Float32Array(n * 3), size = new Float32Array(n), alpha = new Float32Array(n), fx = new Float32Array(n * 2);
+    let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    for (let i = 0; i < n; i++) {
+      const u = rnd() * 2 - 1, a = rnd() * 6.2832, r = 9000 + rnd() * 9000, s = Math.sqrt(1 - u * u);
+      p[i * 3] = Math.cos(a) * s * r; p[i * 3 + 1] = u * r; p[i * 3 + 2] = Math.sin(a) * s * r;
+      size[i] = 20 + rnd() * 50; alpha[i] = 0.15 + rnd() * 0.35;
+    }
+    this.sgeo.setAttribute("position", new THREE.BufferAttribute(p, 3)); this.sgeo.setAttribute("color", new THREE.BufferAttribute(col, 3));
+    this.sgeo.setAttribute("size", new THREE.BufferAttribute(size, 1)); this.sgeo.setAttribute("alpha", new THREE.BufferAttribute(alpha, 1)); this.sgeo.setAttribute("fx", new THREE.BufferAttribute(fx, 2));
+  }
+  /* the colours changed (the theme): the glow adds light on the dark theme and is laid on like paint on the light one */
+  theme() {
+    const lit = light(), blend = lit ? THREE.NormalBlending : THREE.AdditiveBlending;
+    for (const m of [this.pmat, this.smat, this.lmat]) { m.blending = blend; m.needsUpdate = true; }
+    this.pmat.uniforms.uLight.value = this.smat.uniforms.uLight.value = lit ? 1 : 0;
+    const sc = this.sgeo.getAttribute("color") as THREE.BufferAttribute, star = lit ? [0.35, 0.38, 0.5] : [0.85, 0.88, 1];
+    for (let i = 0; i < sc.count; i++) sc.setXYZ(i, star[0], star[1], star[2]);
+    sc.needsUpdate = true;
+    this.stars.visible = true;
+    this.need();
+  }
+
+  /* The points from now on: `pos` is the layout's array (x, y, z each), the rest are made here to fill in. */
+  setNodes(pos: Float32Array, n: number) {
+    this.n = n; this.pos = pos;
+    if (this.col.length !== n * 3) { this.col = new Float32Array(n * 3); this.size = new Float32Array(n).fill(4); this.alpha = new Float32Array(n).fill(1); this.fx = new Float32Array(n * 2); }
+    const g = this.pgeo;
+    g.setAttribute("position", new THREE.BufferAttribute(pos, 3)); g.setAttribute("color", new THREE.BufferAttribute(this.col, 3));
+    g.setAttribute("size", new THREE.BufferAttribute(this.size, 1)); g.setAttribute("alpha", new THREE.BufferAttribute(this.alpha, 1)); g.setAttribute("fx", new THREE.BufferAttribute(this.fx, 2));
+    g.setDrawRange(0, n);
+    this.hovered = -1;
+  }
+  /* the lines from now on: two point numbers each. Their colours (`lcol`, r g b a at each end) are filled in by the view. */
+  setLinks(pairs: ArrayLike<number>) {
+    this.pairs = Uint32Array.from(pairs as ArrayLike<number>);
+    const m = this.pairs.length / 2;
+    this.lpos = new Float32Array(m * 6); this.lcol = new Float32Array(m * 8);
+    this.lgeo.setAttribute("position", new THREE.BufferAttribute(this.lpos, 3)); this.lgeo.setAttribute("color", new THREE.BufferAttribute(this.lcol, 4));
+    this.lgeo.setDrawRange(0, m * 2);
+    this.moved();
+  }
+  /* the points moved: the lines follow, and so do the pictures on them */
+  moved() {
+    const p = this.pos, L = this.pairs, lp = this.lpos;
+    for (let e = 0, m = L.length / 2; e < m; e++) {
+      const a = L[e * 2] * 3, b = L[e * 2 + 1] * 3;
+      lp[e * 6] = p[a]; lp[e * 6 + 1] = p[a + 1]; lp[e * 6 + 2] = p[a + 2]; lp[e * 6 + 3] = p[b]; lp[e * 6 + 4] = p[b + 1]; lp[e * 6 + 5] = p[b + 2];
+    }
+    const pa = this.pgeo.getAttribute("position"), la = this.lgeo.getAttribute("position");
+    if (pa) pa.needsUpdate = true; if (la) la.needsUpdate = true;
+    for (const ic of this.icons) ic.sprite.position.set(p[ic.i * 3], p[ic.i * 3 + 1], p[ic.i * 3 + 2]);
+  }
+  /* the colours, sizes or brightness changed */
+  looked() {
+    for (const k of ["color", "size", "alpha", "fx"]) { const a = this.pgeo.getAttribute(k); if (a) a.needsUpdate = true; }
+    const lc = this.lgeo.getAttribute("color"); if (lc) lc.needsUpdate = true;
+    this.need();
+  }
+  /* pictures drawn on some points (Overview's projects wear the logo); `spin`: it turns slowly */
+  setIcons(list: { i: number; spin: boolean; scale: number; alpha: number }[], src: string) {
+    if (!this.iconTex) { this.iconTex = new THREE.TextureLoader().load(src, () => this.need()); this.iconTex.colorSpace = THREE.SRGBColorSpace; }
+    while (this.icons.length > list.length) { const ic = this.icons.pop()!; this.scene.remove(ic.sprite); ic.sprite.material.dispose(); }
+    while (this.icons.length < list.length) {
+      const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.iconTex, transparent: true, depthWrite: false, depthTest: false }));
+      sprite.renderOrder = 2; this.scene.add(sprite); this.icons.push({ i: 0, sprite, spin: false, scale: 1 });
+    }
+    list.forEach((x, k) => { const ic = this.icons[k]; ic.i = x.i; ic.spin = x.spin; ic.scale = x.scale; ic.sprite.scale.set(x.scale, x.scale, 1); ic.sprite.material.opacity = x.alpha; if (!x.spin) ic.sprite.material.rotation = 0; });
+    this.moved(); this.need();
+  }
+  /* the names to show now, the most important first (a name that would lie across one already shown is left out) */
+  setLabels(list: Label[]) { this.labels = list.slice().sort((a, b) => a.rank - b.rank); this.need(); }
+
+  /* where point i is in the view, in page px from its corner, and how big its round middle is there (px); null when
+     it is behind the camera */
+  at(i: number) {
+    const v = this.v.set(this.pos[i * 3], this.pos[i * 3 + 1], this.pos[i * 3 + 2]).applyMatrix4(this.camera.matrixWorldInverse);
+    const depth = -v.z;
+    v.applyMatrix4(this.camera.projectionMatrix);
+    if (depth <= 0 || v.z > 1) return null;
+    const w = this.host.clientWidth, h = this.host.clientHeight, f = h / (2 * Math.tan(this.camera.fov * Math.PI / 360));
+    return { x: (v.x + 1) / 2 * w, y: (1 - v.y) / 2 * h, depth, r: this.size[i] * 0.3 * f / depth };
+  }
+  /* where point i is in the window (for checks), in window px */
+  screen(i: number) { const b = box(this.host), a = this.n > i ? this.at(i) : null; return a ? { x: a.x * b.z + b.left, y: a.y * b.z + b.top } : { x: 0, y: 0 }; }
+  /* the point under page px (x, y) in the view: the nearest within its own size and a few px, the nearer to the
+     camera when two are as near */
+  hit(x: number, y: number) {
+    let best = -1, bd = 1e9;
+    this.camera.updateMatrixWorld();
+    for (let i = 0; i < this.n; i++) {
+      if (this.alpha[i] <= 0.01) continue;
+      const a = this.at(i); if (!a) continue;
+      const d = Math.hypot(a.x - x, a.y - y), score = d + a.depth * 1e-4;
+      if (d < Math.max(5, a.r) + 4 && score < bd) { bd = score; best = i; }
+    }
+    return best;
+  }
+
+  /* how far the camera must be to see a sphere of radius r whole */
+  private distFor(r: number) {
+    const v = this.camera.fov * Math.PI / 360, hz = Math.atan(Math.tan(v) * this.camera.aspect);
+    return Math.max(30, r / Math.sin(Math.min(v, hz)) * 1.18);
+  }
+  /* the middle of the points and how far out they reach */
+  bounds() {
+    const p = this.pos, n = this.n; let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+    for (let i = 0; i < n; i++) { const x = p[i * 3], y = p[i * 3 + 1], z = p[i * 3 + 2]; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; if (z < z0) z0 = z; if (z > z1) z1 = z; }
+    if (!n) return { c: new THREE.Vector3(), r: 100 };
+    const c = new THREE.Vector3((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
+    let r = 0; for (let i = 0; i < n; i++) r = Math.max(r, Math.hypot(p[i * 3] - c.x, p[i * 3 + 1] - c.y, p[i * 3 + 2] - c.z) + this.size[i] * 0.3);
+    return { c, r: Math.max(r, 20) };
+  }
+  /* ease the camera to look at `t` from `dist` away (straight there with less motion) */
+  private go(t: THREE.Vector3, dist: number, ms: number) {
+    const c = this.controls, dir = this.camera.position.clone().sub(c.target);
+    if (dir.lengthSq() < 1e-6) dir.set(0, 0, 1);
+    dir.normalize();
+    const p = t.clone().addScaledVector(dir, dist);
+    if (this.hooks.still() || ms <= 0) { c.target.copy(t); this.camera.position.copy(p); this.anim = null; c.update(); this.need(); return; }
+    this.anim = { t0: performance.now(), dur: ms, t: [c.target.clone(), t.clone()], p: [this.camera.position.clone(), p] };
+    this.need();
+  }
+  /* everything in view (double-click; and while the user has not moved the camera, as the layout settles) */
+  fit(ms = 700) { const b = this.bounds(); this.mine = false; this.go(b.c, this.distFor(b.r), ms); }
+  /* fly to point i and look at it from near */
+  flyTo(i: number, ms = 900) {
+    if (i < 0 || i >= this.n) return;
+    this.mine = true;
+    const t = new THREE.Vector3(this.pos[i * 3], this.pos[i * 3 + 1], this.pos[i * 3 + 2]);
+    const now = this.camera.position.distanceTo(this.controls.target), near = Math.max(40, Math.min(now, this.distFor(this.bounds().r) * 0.28));
+    this.go(t, near, ms);
+  }
+  /* while the user has not moved the camera, it keeps everything in view as the points settle: true while it eases */
+  private follow() {
+    if (this.mine || this.anim || !this.n) return false;
+    const b = this.bounds(), c = this.controls, want = this.distFor(b.r);
+    const dir = this.camera.position.clone().sub(c.target); const d = dir.length() || 1; dir.divideScalar(d);
+    const near = Math.abs(want - d) < want * 0.004 && c.target.distanceTo(b.c) < want * 0.002;
+    const k = this.hooks.still() || near ? 1 : 0.08;
+    c.target.lerp(b.c, k);
+    this.camera.position.copy(c.target).addScaledVector(dir, d + (want - d) * k);
+    return !near;
+  }
+
+  /* Draw once more soon (something changed). Only while the view can be seen. */
+  need() { if (!this.raf && this.hooks.seen()) this.raf = requestAnimationFrame((t) => this.frame(t)); }
+  /* the view went out of sight: no frame is waiting */
+  sleep() { if (this.raf) cancelAnimationFrame(this.raf); this.raf = 0; }
+
+  private frame(now: number) {
+    this.raf = 0; this.frames++;
+    if (!this.hooks.seen()) return;
+    const still = this.hooks.still();
+    this.controls.enableDamping = !still;
+    const st = this.hooks.step(now), moving = st > 0;
+    if (moving) this.moved();
+    if (st === 2) { this.need(); return; }
+    let flying = false;
+    if (this.anim) {
+      const a = this.anim, t = Math.min(1, (now - a.t0) / a.dur), e = ease(t);
+      this.controls.target.lerpVectors(a.t[0], a.t[1], e); this.camera.position.lerpVectors(a.p[0], a.p[1], e);
+      if (t >= 1) this.anim = null; else flying = true;
+    }
+    const easing = this.follow();
+    const turning = this.controls.update();
+    const pulsing = !still && (this.hooks.pulsing() || this.icons.some((ic) => ic.spin));
+    /* a pulse alone needs no more than thirty frames a second */
+    if (moving || flying || easing || turning || !pulsing || now - this.last >= 30) { this.last = now; this.draw(now); }
+    if (moving || flying || easing || turning || pulsing) this.need();
+  }
+
+  private draw(now: number) {
+    const still = this.hooks.still();
+    this.pmat.uniforms.uTime.value = now / 1000; this.pmat.uniforms.uStill.value = still ? 1 : 0;
+    for (const ic of this.icons) if (ic.spin && !still) ic.sprite.material.rotation = -(now / 1600) % 6.2832;
+    this.renderer.render(this.scene, this.camera);
+    this.place();
+    this.drawn++;
+  }
+  /* the names, where their points are now; one that would lie across a name already placed is left out */
+  private place() {
+    const taken: number[][] = [], seen = new Set<string>();
+    this.camera.updateMatrixWorld();
+    for (const l of this.labels) {
+      if (l.i >= this.n) continue;
+      const key = l.cls + "|" + l.i;
+      let tag = this.tags.get(key);
+      const a = this.at(l.i);
+      if (!a) continue;
+      if (!tag) { tag = document.createElement("div"); this.overlay.appendChild(tag); this.tags.set(key, tag); }
+      /* its kinds (proj, hover, near, sel, hub) as l-proj and so on, clear of the page's own classes */
+      const cls = "g3-l " + l.cls.split(" ").map((c) => "l-" + c).join(" ");
+      if (tag.textContent !== l.text || tag.className !== cls) { tag.textContent = l.text; tag.className = cls; tag.dataset.w = ""; }
+      if (!tag.dataset.w) { tag.dataset.w = String(tag.offsetWidth); tag.dataset.h = String(tag.offsetHeight); }
+      const w = +tag.dataset.w!, h = +tag.dataset.h!, x0 = a.x - w / 2, y0 = a.y + Math.min(40, Math.max(3, a.r)) + 4;
+      if (l.rank > 0 && taken.some((t) => x0 < t[2] && x0 + w > t[0] && y0 < t[3] && y0 + h > t[1])) continue;
+      taken.push([x0, y0, x0 + w, y0 + h]);
+      tag.style.transform = "translate(" + Math.round(x0) + "px," + Math.round(y0) + "px)";
+      seen.add(key);
+    }
+    for (const [key, tag] of this.tags) if (!seen.has(key)) { tag.remove(); this.tags.delete(key); }
+  }
+
+  private resize() {
+    const w = Math.max(1, this.host.clientWidth), h = Math.max(1, this.host.clientHeight), pr = Math.min(3, this.hooks.density());
+    this.renderer.setPixelRatio(pr); this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
+    const scale = h * pr / (2 * Math.tan(this.camera.fov * Math.PI / 360));
+    for (const m of [this.pmat, this.smat]) { m.uniforms.uScale.value = scale; m.uniforms.uPr.value = pr; }
+    this.need();
+  }
+
+  private events() {
+    const on = (t: EventTarget, name: string, f: (ev: any) => void, how?: AddEventListenerOptions) => { t.addEventListener(name, f, how); this.off.push(() => t.removeEventListener(name, f, how)); };
+    const where = (ev: MouseEvent) => { const b = box(this.host); return { x: (ev.clientX - b.left) / b.z, y: (ev.clientY - b.top) / b.z }; };
+    on(this.canvas, "pointerdown", (ev: PointerEvent) => { if (ev.button !== 0) return; const p = where(ev); this.down = { x: p.x, y: p.y, moved: false }; });
+    on(this.canvas, "pointermove", (ev: PointerEvent) => {
+      const p = where(ev);
+      if (this.down) { if (Math.hypot(p.x - this.down.x, p.y - this.down.y) > 4) this.down.moved = true; return; }
+      if (ev.buttons) return;
+      const i = this.hit(p.x, p.y);
+      if (i !== this.hovered) { this.hovered = i; this.canvas.classList.toggle("over", i >= 0); this.hooks.hover(i); this.need(); }
+    });
+    on(window, "pointerup", (ev: PointerEvent) => {
+      const d = this.down; this.down = null;
+      if (!d || d.moved || ev.button !== 0 || ev.target !== this.canvas) return;
+      const p = where(ev), i = this.hit(p.x, p.y);
+      if (i >= 0) this.hooks.pick(i);
+    });
+    on(window, "blur", () => { this.down = null; });
+    on(this.canvas, "pointerleave", () => { if (this.hovered >= 0 && !this.down) { this.hovered = -1; this.canvas.classList.remove("over"); this.hooks.hover(-1); this.need(); } });
+    on(this.canvas, "dblclick", () => this.fit());
+    /* the wheel (and a pinch, the wheel with Ctrl or Command) moves the camera and stops here, so it never also
+       changes the page's text size */
+    on(this.canvas, "wheel", (ev: WheelEvent) => { ev.preventDefault(); ev.stopPropagation(); this.mine = true; this.anim = null; }, { passive: false });
+    const ro = new ResizeObserver(() => this.resize()); ro.observe(this.host); this.off.push(() => ro.disconnect());
+    on(window, "themechange", () => this.theme());
+    /* a sharper or coarser display (the window moved to another screen) */
+    let live = true;
+    const density = () => { const m = window.matchMedia("(resolution: " + (window.devicePixelRatio || 1) + "dppx)"); m.addEventListener("change", () => { if (!live) return; this.resize(); density(); }, { once: true }); };
+    density(); this.off.push(() => { live = false; });
+  }
+
+  /* everything this view made is let go: the GPU's buffers, the textures, the listeners and the canvas */
+  dispose() {
+    this.sleep();
+    this.off.forEach((f) => f()); this.off = [];
+    this.controls.dispose();
+    for (const ic of this.icons) ic.sprite.material.dispose();
+    this.icons = [];
+    this.iconTex?.dispose(); this.glow.dispose();
+    for (const g of [this.pgeo, this.lgeo, this.sgeo]) g.dispose();
+    for (const m of [this.pmat, this.lmat, this.smat]) m.dispose();
+    this.renderer.dispose(); this.renderer.forceContextLoss();
+    this.canvas.remove(); this.overlay.remove(); this.tags.clear();
+  }
+}
