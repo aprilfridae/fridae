@@ -1,7 +1,9 @@
-/* Overview's Knowledge map: every note the librarian can read (the app's guides, the user's notes, each game's notes
-   and the Knowledge vault) as a point in 3D, with a line for each [[link]] (kmap.ts draws it). A box finds a
-   note by its name and flies to it; a press on a note opens it beside the map, where its own [[links]] fly on to the
-   notes they name, and "Open in editor" opens the file in the program that opens Markdown files. */
+/* Overview's Knowledge map: every note and skill the librarian can read (the app's vault and the user's Knowledge,
+   in their categories and sections, and each game's notes) as a point in 3D, with a line for each [[link]] (kmap.ts
+   draws it). A box finds a note by its name and flies to it; a press on a note opens it beside the map (a skill opens
+   its SKILL.md), where its own [[links]] fly on to the notes they name, and "Open in editor" opens the file in the
+   program that opens Markdown files. A press on a category's or section's name flies there; Escape closes the note,
+   or else steps back out one level; a double-click shows everything. */
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { store } from "../store";
@@ -10,8 +12,13 @@ import { KnowledgeMap, linkKey, type Graph } from "./kmap";
 
 let current: KnowledgeMap | null = null;
 /* What a check may look at (fridae.overview.knowledge()): the notes, links and frames of the map, when it is open;
-   knowledge(true) adds where each note is in the window */
-export function kstats(where?: boolean) { return current ? current.stats(!!where) : null; }
+   knowledge(true) adds where each note and cluster is in the window; knowledge(true, "settle") first brings the
+   layout to rest at once (and says how long that took) */
+export function kstats(where?: boolean, how?: string) {
+  if (!current) return null;
+  const ms = how === "settle" ? current.settle() : undefined;
+  return Object.assign(current.stats(!!where), ms === undefined ? {} : { settleMs: ms });
+}
 
 /* The note's words for the panel: its front matter, comments and quote marks left out, then the chat's markdown, then
    each [[link]] made a link that flies to the note it names (or plain words when it names no note). What each link
@@ -57,11 +64,17 @@ function Panel({ map, i, go, close }: { map: KnowledgeMap; i: number; go(i: numb
     ev.preventDefault(); go(+a.dataset.to!);
   };
   const edit = async () => { const r = await api("/api/knowledge-open", { path: note.path }).catch(() => null); setSaid(r && r.ok ? "" : (r && r.error) || "It could not be opened."); };
-  const c = map.colour(i);
+  const c = map.colour(i), at = map.place(i), skill = note.kind === "skill";
+  const where = at.kind === "game" ? "Game: " + at.section : at.section && at.section !== "Skills" ? at.section : "";
   return (
     <aside class="kn-panel" ref={box} aria-label={"The note " + note.title}>
       <header class="kn-head">
-        <div class="kn-title"><h2>{note.title}</h2><span class="kn-group"><i style={{ background: c }} />{note.group}</span></div>
+        <div class="kn-title"><h2>{note.title}</h2>
+          <dl class="kn-where">
+            <div><dt>Category</dt><dd><i class={skill ? "skill" : ""} style={{ background: c }} />{at.category}</dd></div>
+            {where && <div><dt>Section</dt><dd>{where}</dd></div>}
+            {skill && <div><dt>Kind</dt><dd>Skill</dd></div>}
+          </dl></div>
         <button class="icon kn-x" aria-label="Close the note" title="Close the note" onClick={close}><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" /></svg></button>
       </header>
       <div class="kn-acts"><button class="pill sm" onClick={edit} title={note.path}>Open in editor</button></div>
@@ -77,6 +90,9 @@ function Panel({ map, i, go, close }: { map: KnowledgeMap; i: number; go(i: numb
     </aside>
   );
 }
+
+/* "Roblox · UI and UX", "Roblox · Skills", "Fridae" */
+function foundWhere(map: KnowledgeMap, i: number) { const at = map.place(i); return at.section ? at.category + " · " + at.section : at.category; }
 
 function Search({ map, go }: { map: KnowledgeMap; go(i: number): void }) {
   const [q, setQ] = useState(""), [at, setAt] = useState(0);
@@ -101,7 +117,7 @@ function Search({ map, go }: { map: KnowledgeMap; go(i: number): void }) {
       {found.length > 0 && <ul id="kn-found" role="listbox" aria-label="Notes found">
         {found.map((i, k) => (
           <li key={i} role="option" aria-selected={k === at} class={k === at ? "on" : ""} onMouseDown={(ev) => { ev.preventDefault(); pick(i); }} onMouseEnter={() => setAt(k)}>
-            <i style={{ background: map.colour(i) }} /><span>{map.g.notes[i].title}</span><small>{map.g.notes[i].group}</small>
+            <i class={map.g.notes[i].kind === "skill" ? "skill" : ""} style={{ background: map.colour(i) }} /><span>{map.g.notes[i].title}</span><small>{foundWhere(map, i)}</small>
           </li>
         ))}
       </ul>}
@@ -137,15 +153,21 @@ export function Knowledge() {
     return () => { live = false; off(); km?.dispose(); if (current === km) current = null; };
   }, []);
   useEffect(() => { if (map) map.pick(open, open >= 0); }, [open, map]);
-  /* Escape closes the note */
+  /* Escape closes the note; with no note open, it steps back out one level (a section to its category, a category to
+     everything) */
   useEffect(() => {
-    const esc = (ev: KeyboardEvent) => { if (ev.key === "Escape" && open >= 0 && !(ev.target as HTMLElement).closest?.("input")) setOpen(-1); };
+    const esc = (ev: KeyboardEvent) => {
+      if (ev.key !== "Escape" || ev.defaultPrevented || (ev.target as HTMLElement).closest?.("input, textarea, [contenteditable]")) return;
+      if (store.get().settings.open) return;   /* Settings, over the map, closes first */
+      if (open >= 0) { setOpen(-1); return; }
+      if (map && map.seen() && map.back()) ev.preventDefault();
+    };
     document.addEventListener("keydown", esc); return () => document.removeEventListener("keydown", esc);
-  }, [open]);
+  }, [open, map]);
   const words = { loading: "Gathering your notes…", empty: "No notes yet. Notes the agents write, your own notes and the guides show up here.", no3d: "This window cannot draw the map in 3D.", error: "The map could not be made. Try again in a moment.", ready: "" }[state];
   return (
     <div class="kn">
-      <div class="g3 kn-host" ref={host} role="img" aria-label={map ? "Map of " + map.g.notes.length + " notes in " + map.groups.length + " groups, and " + map.g.links.length + " links between them" : "Map of your notes"} />
+      <div class="g3 kn-host" ref={host} role="img" aria-label={map ? "Map of " + map.g.notes.length + " notes in " + map.cats.length + (map.cats.length === 1 ? " category" : " categories") + " (" + map.cats.join(", ") + "), and " + map.g.links.length + " links between them" : "Map of your notes"} />
       {words && <p class="kn-state">{words}</p>}
       {map && <Search map={map} go={(i) => { setOpen(i); if (open === i) map.pick(i, true); }} />}
       {map && open >= 0 && <Panel map={map} i={open} go={(i) => setOpen(i)} close={() => setOpen(-1)} />}

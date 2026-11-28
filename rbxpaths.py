@@ -20,7 +20,16 @@ else:
 
 WORK = os.environ.get("RBXKIT_WORK") or os.path.join(HOME_DIR, "work")
 CONFIG = os.path.join(HOME_DIR, "config.json")
-KNOWLEDGE_DIR = os.path.join(HOME_DIR, "Knowledge")  # the shared Fridae vault's files (Skills/) and its base record
+KNOWLEDGE_DIR = os.path.join(HOME_DIR, "Knowledge")  # the one Knowledge folder: category folders, skills, notes
+_KNOWLEDGE_AT_START = KNOWLEDGE_DIR
+
+
+def knowledge_dir():
+    """<home>/Knowledge. It follows HOME_DIR (tests point HOME_DIR at a temporary folder, and then never write the real
+    one) unless KNOWLEDGE_DIR itself was pointed elsewhere; when the app runs the two never differ."""
+    if KNOWLEDGE_DIR != _KNOWLEDGE_AT_START:
+        return KNOWLEDGE_DIR
+    return os.path.join(HOME_DIR, "Knowledge")
 
 # A project's own notes file (the project bible). Projects from before the rename have GAME.md; the app renames it to
 # PROJECT.md when it opens the project, and until then (or when both exist, PROJECT.md first) it is read as it is.

@@ -23,7 +23,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     github::{self, NOT_CONNECTED},
     paths, share, skills, vault_git,
-    vault_sync::{self, check_path, real_dir, remove, write_atomic},
+    vault_sync::{self, check_path, real_dir, remove, skill_of, write_atomic},
 };
 
 const ONLY_OWNER: &str = "Only the vault's owner can create it.";
@@ -32,7 +32,7 @@ const NOT_MAINTAINER: &str = "Only the vault's maintainer can see submissions.";
 const MADE_NOT_FILLED: &str = "The vault repo was made, but Fridae could not add its first files to it. Add them on GitHub, or delete the repo and try again.";
 const BUSY: &str = "The vault repo is already being made. Wait a moment.";
 const TOO_MANY: &str = "The vault has too many files for Fridae to compare against.";
-const REPO_DESCRIPTION: &str = "The shared Fridae vault: skills and Roblox guides, reviewed by Fridae's maintainer.";
+const REPO_DESCRIPTION: &str = "The shared Fridae vault: skills, Roblox guides and notes by category, reviewed by Fridae's maintainer.";
 pub(crate) const NO_GUIDES: &str = "This copy of Fridae has no Roblox guides to upload. Run Fridae from its source folder to create the vault.";
 
 /// How long the role is kept: 10 minutes; a failed look (offline) only a minute.
@@ -150,21 +150,24 @@ impl Drop for Held {
 
 const LICENSE: &str = "# Licence
 
-This vault has two parts, each under its own terms.
+This vault is organised by category: one folder per kind of know-how (`Roblox/`, `UI and UX/`, `Coding workflow/`
+and any other), each holding notes, in section folders or loose, and a `Skills/` folder of skills. It has two parts,
+each under its own terms.
 
 ## `Roblox/`: the Roblox guides
 
-Everything in `Roblox/` (the notes, renders and scripts) is from LihFolk Vault V2, (c) 2026 LihFolk, licensed under the
-Creative Commons Attribution 4.0 International licence as `Roblox/LICENSE.md`, his own licence, says.
-That licence still applies to everything in `Roblox/`: credit it as \"LihFolk Vault V2\" and link the licence, and
-follow `Roblox/LICENSE.md` for the third-party material it lists. Changes added later through the vault's inbox are shared
-under the same licence and credited to their senders in this repository's history.
+The Roblox guides in `Roblox/` (the notes, renders and scripts outside `Roblox/Skills/`) are from LihFolk Vault V2,
+(c) 2026 LihFolk, licensed under the Creative Commons Attribution 4.0 International licence as `Roblox/LICENSE.md`,
+his own licence, says. That licence still applies to them: credit them as \"LihFolk Vault V2\" and link the licence,
+and follow `Roblox/LICENSE.md` for the third-party material it lists. Changes added later through the vault's inbox
+are shared under the same licence and credited to their senders in this repository's history.
 
-## `Skills/`: the skills
+## `Skills/`: the skills, and the other notes
 
-The text in the skills is licensed under the Creative Commons Attribution 4.0 International licence (SPDX:
-`CC-BY-4.0`): credit each skill to the people its front matter names. The licence's full legal code is at
-https://creativecommons.org/licenses/by/4.0/legalcode
+The skills are in each category's `Skills/` folder (`<Category>/Skills/<skill>/`). The text in the skills, and every
+note outside `Roblox/`, is licensed under the Creative Commons Attribution 4.0 International licence (SPDX:
+`CC-BY-4.0`): credit each skill to the people its front matter names, and each note to its senders in this
+repository's history. The licence's full legal code is at https://creativecommons.org/licenses/by/4.0/legalcode
 
 The scripts in the skills are licensed under the MIT License, whose full text follows.
 
@@ -190,14 +193,17 @@ You do not need to know anything about GitHub. In Fridae, open Setup, then Skill
 Fridae shows you exactly which of your skills and changed guides are ready, and exactly which files would be sent. You press Send (or choose to
 send automatically), and Fridae opens a pull request for you.
 
-You can share skills you made yourself, guides you changed or added, and changes to the vault's own skills. A skill
-you imported from somewhere else, or one that is a copy of a skill Fridae already has, is not sent.
+You can share skills you made yourself, guides and notes you changed or added, and changes to the vault's own skills.
+Each goes to its category's folder, as it is filed in your Knowledge: a skill to `<Category>/Skills/<skill>/`, a note
+to `<Category>/` or one of its section folders. A skill you imported from somewhere else, or one that is a copy of a
+skill Fridae already has, is not sent, and a Roblox game's own notes (`Roblox/Games/`) never leave your computer.
 
 ## The licence
 
 By sharing a skill you agree that the text in it is licensed under CC BY 4.0 and the scripts in it under the MIT License.
 By sharing a change to a guide you agree that your change is licensed under CC BY 4.0, like the rest of `Roblox/` (see
-`Roblox/LICENSE.md`). See LICENSE.md. Your name is kept as the credit CC BY 4.0 asks for.
+`Roblox/LICENSE.md`), and a note you add is shared under CC BY 4.0 too. See LICENSE.md. Your name is kept as the credit
+CC BY 4.0 asks for.
 
 ## What is checked
 
@@ -208,27 +214,24 @@ who downloads the vault without that review.
 
 const README: &str = "# Fridae vault
 
-The Fridae vault: skills and Roblox guides, reviewed by Fridae's maintainer.
+The Fridae vault: skills, Roblox guides and notes, reviewed by Fridae's maintainer.
 
 Fridae downloads this vault for anyone who asks, with no sign-in: Download once, then
 Pull newest, which never overwrites what you changed.
 
-- `Skills/` holds the skills. Each one is a folder with a `SKILL.md` and, sometimes, scripts.
+The vault is organised by category, one folder each (`Roblox/`, `UI and UX/`, `Coding workflow/` and any other a
+contributor's Fridae files a note in):
+
+- `<Category>/` holds that category's notes, loose or in section folders (`Roblox/02 Luau/`).
+- `<Category>/Skills/` holds that category's skills. Each one is a folder with a `SKILL.md` and, sometimes, scripts.
 - `Roblox/` holds the Roblox guides from LihFolk Vault V2 by LihFolk: about 1,300 notes on making games in Roblox
   Studio, with rigs and Blender scripts.
 
-Who made what: everything in `Roblox/` is from LihFolk Vault V2, (c) 2026 LihFolk, under CC BY 4.0 as
-`Roblox/LICENSE.md` says, and that licence still applies to it. The skills are credited to the people who made them,
-their text under CC BY 4.0 and their scripts under MIT. LICENSE.md says how to credit each. To share a skill or a
-change to a guide, use Share your knowledge in Fridae; CONTRIBUTING.md says how it works.
-";
-
-const SKILLS_README: &str = "# Skills
-
-One folder per skill, each with a `SKILL.md` in it, and sometimes a `scripts` folder.
-
-Every skill here was made by someone who uses Fridae and was reviewed by the vault's maintainer before it was
-added. Its front matter says who made it and under which licence: CC BY 4.0 for the text, MIT for the scripts.
+Who made what: the Roblox guides in `Roblox/` are from LihFolk Vault V2, (c) 2026 LihFolk, under CC BY 4.0 as
+`Roblox/LICENSE.md` says, and that licence still applies to them. The skills are credited to the people who made them,
+their text under CC BY 4.0 and their scripts under MIT; the other notes are under CC BY 4.0. LICENSE.md says how to
+credit each. To share a skill or a change to a guide, use Share your knowledge in Fridae; CONTRIBUTING.md says how it
+works.
 ";
 
 /// Where Create finds the Roblox guides it uploads: the app's own `vault/Roblox`, which only a copy of Fridae run from
@@ -241,8 +244,9 @@ pub(crate) fn guides_source() -> PathBuf {
 }
 
 /// Every ordinary file below `root`, as (`Roblox/<path with />`, bytes), sorted by path: dot-entries, links and any
-/// path the vault's rule refuses (`check_path`: so `_tools/` and `_data/`, the code's data, stay out) are left out.
-/// `NO_GUIDES` when `root` is missing or nothing in it travels.
+/// path the vault's rule refuses (`check_path`: so `_tools/` and `_data/`, the code's data, and `Games/` stay out) are
+/// left out, and so is `Roblox/Skills/`: the skills the app ships are not community skills. `NO_GUIDES` when `root` is
+/// missing or nothing in it travels.
 pub(crate) fn guide_files(root: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
     fn walk(dir: &Path, rel: &str, out: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
         let Ok(read) = fs::read_dir(dir) else { return Ok(()) };
@@ -259,7 +263,7 @@ pub(crate) fn guide_files(root: &Path) -> Result<Vec<(String, Vec<u8>)>, String>
             }
             if meta.is_dir() {
                 walk(&path, &rel, out)?;
-            } else if meta.is_file() && check_path(&rel) {
+            } else if meta.is_file() && check_path(&rel) && skill_of(&rel).is_none() {
                 let bytes = fs::read(&path).map_err(|_| format!("Fridae could not read {rel}."))?;
                 out.push((rel, bytes));
             }
@@ -309,7 +313,7 @@ fn create_repo_in() -> Result<Value, String> {
     }
     let body = json!({"name": name, "private": false, "auto_init": true, "description": REPO_DESCRIPTION});
     vault_git::call_as("POST", "/user/repos", Some(body), "make the vault repo", &[(422, "GitHub would not make the vault repo. One with that name may already exist.")])?;
-    let mut files: Vec<(String, Vec<u8>)> = [("LICENSE.md", LICENSE), ("CONTRIBUTING.md", CONTRIBUTING), ("README.md", README), ("Skills/README.md", SKILLS_README)]
+    let mut files: Vec<(String, Vec<u8>)> = [("LICENSE.md", LICENSE), ("CONTRIBUTING.md", CONTRIBUTING), ("README.md", README)]
         .into_iter()
         .map(|(p, t)| (p.to_string(), t.as_bytes().to_vec()))
         .collect();
@@ -452,15 +456,23 @@ fn skill_md(dir: &Path) -> Vec<u8> {
     if fs::symlink_metadata(&p).is_ok_and(|m| m.is_file()) { fs::read(&p).unwrap_or_default() } else { Vec::new() }
 }
 
-/// The vault's own folder (in the mirror) of the same name as a submitted skill, whatever its case.
-fn same_named(name: &str) -> Option<PathBuf> {
-    let root = main_dir().join("Skills");
-    fs::read_dir(&root).ok()?.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).find(|e| e.file_name().to_string_lossy().to_lowercase() == name.to_lowercase()).map(|e| e.path())
+/// The vault's own skill (in the mirror) of the same name as a submitted skill, whatever its case and its category:
+/// (its unit, `<Category>/Skills/<name>` or the old `Skills/<name>`, and its folder). The vault keeps one skill of a
+/// name.
+fn same_named(name: &str) -> Option<(String, PathBuf)> {
+    let want = name.to_lowercase();
+    let mut units: Vec<String> = mirror_paths().iter().filter_map(|p| skill_of(p)).filter(|(_, n)| n.to_lowercase() == want).map(|(u, _)| u).collect();
+    units.sort();
+    units.dedup();
+    let unit = units.into_iter().next()?;
+    let dir = join(&main_dir(), &unit);
+    fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()).then_some((unit, dir))
 }
 
-/// The comparison of one submitted skill's folder with the vault: `rbx skills compare`. None when it could not be run.
+/// The comparison of one submitted skill's folder with the vault (every category's skills): `rbx skills compare`.
+/// None when it could not be run.
 fn compare(new_dir: &Path) -> Option<Value> {
-    let (new, against) = (new_dir.display().to_string(), main_dir().join("Skills").display().to_string());
+    let (new, against) = (new_dir.display().to_string(), main_dir().display().to_string());
     share::kit_json(&["compare", "--new", &new, "--against", &against, "--json"]).ok().filter(Value::is_object)
 }
 
@@ -470,17 +482,22 @@ fn compare_note(new_file: &Path, path: &str) -> Option<Value> {
     share::kit_json(&["compare", "--new", &new, "--against", &against, "--json"]).ok().filter(Value::is_object)
 }
 
-/// A submission's units: its skills' files by the skill's folder name (only paths under `Skills/`), and its other
-/// files, each a unit of its own (a guide or note).
+/// A submission's units: its skills' files by the skill's unit (`<Category>/Skills/<name>`, or the old
+/// `Skills/<name>`), and its other files, each a unit of its own (a guide or note).
 fn units_of(files: &[Fetched]) -> (BTreeMap<String, Vec<&Fetched>>, Vec<&Fetched>) {
     let (mut skills, mut notes): (BTreeMap<String, Vec<&Fetched>>, Vec<&Fetched>) = (BTreeMap::new(), Vec::new());
     for f in files {
-        match f.path.split('/').collect::<Vec<_>>().as_slice() {
-            ["Skills", name, _, ..] => skills.entry(name.to_string()).or_default().push(f),
-            _ => notes.push(f),
+        match skill_of(&f.path) {
+            Some((unit, _)) => skills.entry(unit).or_default().push(f),
+            None => notes.push(f),
         }
     }
     (skills, notes)
+}
+
+/// A skill's name: the last part of its unit.
+fn skill_name(unit: &str) -> String {
+    unit.rsplit('/').next().unwrap_or(unit).to_string()
 }
 
 /// What a note is called: its file name, without `.md`.
@@ -491,10 +508,7 @@ fn note_title(path: &str) -> String {
 
 /// What a unit is called in the thank-you: a skill's name or a note's title.
 fn unit_name(unit: &str) -> String {
-    match unit.strip_prefix("Skills/") {
-        Some(name) if !name.contains('/') => name.to_string(),
-        _ => note_title(unit),
-    }
+    if vault_sync::is_skill_unit(unit) { skill_name(unit) } else { note_title(unit) }
 }
 
 /// A recommendation still to be written: its key (both sides' hashes) and the two folders.
@@ -577,8 +591,9 @@ fn inbox_in() -> Result<Value, String> {
             })
             .collect();
         let mut skills = Vec::new();
-        for (name, fs_) in by_skill {
-            let prefix = format!("Skills/{name}/");
+        for (unit, fs_) in by_skill {
+            let name = skill_name(&unit);
+            let prefix = format!("{unit}/");
             let mut shown_files: Vec<Value> = fs_
                 .iter()
                 .map(|f| {
@@ -593,7 +608,7 @@ fn inbox_in() -> Result<Value, String> {
                 .collect();
             // scripts first (Task 8's rule)
             shown_files.sort_by_key(|f| (f["script"] != true, f["path"].as_str().unwrap_or("").to_string()));
-            let new_dir = join(&dir, &format!("Skills/{name}"));
+            let new_dir = join(&dir, &unit);
             let cmp = compare(&new_dir);
             let same = cmp.as_ref().is_some_and(|c| c["same_name"] == true);
             let closest = cmp.as_ref().map(|c| c["closest"].clone()).filter(Value::is_object);
@@ -601,7 +616,7 @@ fn inbox_in() -> Result<Value, String> {
             let mut recommendation = Value::Null;
             if same || score >= OVERLAP {
                 // the vault's skill is A: the one of the same name, else the closest
-                let a_dir = if same { same_named(&name) } else { closest.as_ref().and_then(|c| c["dir"].as_str()).map(PathBuf::from) };
+                let a_dir = if same { same_named(&name).map(|(_, d)| d) } else { closest.as_ref().and_then(|c| c["dir"].as_str()).map(PathBuf::from) };
                 if let Some(a_dir) = a_dir {
                     let key = format!("{}:{}", sha256(&skill_md(&a_dir)), sha256(&skill_md(&new_dir)));
                     match advice.get(&key).filter(|a| a["choice"].is_string()) {
@@ -610,7 +625,6 @@ fn inbox_in() -> Result<Value, String> {
                     }
                 }
             }
-            let unit = format!("Skills/{name}");
             skills.push(json!({
                 "unit": unit, "name": name, "files": shown_files, "not_skill": other,
                 "same_name": same,
@@ -797,9 +811,10 @@ fn mirror_paths() -> Vec<String> {
     index.keys().filter(|p| check_path(p)).cloned().collect()
 }
 
-/// A unit of a pull request (a skill, `Skills/<name>`, or one guide or note by its path): add it, edit it and add it,
-/// or turn it down. For a skill, `add` and `edit` commit the submission's `Skills/<name>/` files to the vault's `main`
-/// with the front matter set (`add_skill`) and delete the files of that folder the submission lacks; `edit` replaces
+/// A unit of a pull request (a skill, `<Category>/Skills/<name>`, or one guide or note by its path): add it, edit it
+/// and add it, or turn it down. For a skill, `add` and `edit` commit the submission's files of that folder to the
+/// vault's `main` (where the vault already keeps a skill of that name, in any category, there) with the front matter
+/// set (`add_skill`) and delete the files of that folder the submission lacks; `edit` replaces
 /// its `SKILL.md`. For a note, they commit only that file (`add_note`); `edit` replaces its text, and only text can be
 /// edited. `reject` only records the choice. When every unit of the pull request is decided, a thank-you says what was
 /// and was not added and the pull request is closed. Called only by the maintainer's click on one unit
@@ -829,7 +844,7 @@ fn decide_in(pr: u64, unit: &str, choice: &str, text: Option<&str>, why: Option<
     let (files, _) = fetch_pr(&repo, pr, &head)?;
     // the unit must be one this pull request holds (its files all passed `check_path`): a skill's folder or one note
     let (by_skill, notes) = units_of(&files);
-    let units: Vec<String> = by_skill.keys().map(|n| format!("Skills/{n}")).chain(notes.iter().map(|f| f.path.clone())).collect();
+    let units: Vec<String> = by_skill.keys().cloned().chain(notes.iter().map(|f| f.path.clone())).collect();
     if !units.iter().any(|u| u == unit) {
         return Err(NOT_IN_PR.to_string());
     }
@@ -843,8 +858,8 @@ fn decide_in(pr: u64, unit: &str, choice: &str, text: Option<&str>, why: Option<
         if edited.is_some_and(|t| t.len() > FILE_MAX) {
             return Err("The edited text is over 200 KB.".to_string());
         }
-        match (unit.strip_prefix("Skills/"), notes.iter().find(|f| f.path == unit)) {
-            (Some(name), _) if by_skill.contains_key(name) => add_skill(&repo, pr, &head, &author, name, &by_skill[name], edited)?,
+        match (by_skill.get(unit), notes.iter().find(|f| f.path == unit)) {
+            (Some(skill), _) => add_skill(&repo, pr, &head, &author, unit, skill, edited)?,
             (_, Some(f)) => {
                 let bytes = match edited {
                     Some(_) if f.note == NOT_TEXT => return Err("Only text can be edited here.".to_string()),
@@ -884,20 +899,30 @@ fn decide_in(pr: u64, unit: &str, choice: &str, text: Option<&str>, why: Option<
     })
 }
 
-/// Commit one submitted skill to the vault's `main`.
-fn add_skill(repo: &str, pr: u64, head: &str, author: &str, name: &str, files: &[&Fetched], text: Option<&str>) -> Result<(), String> {
+/// Commit one submitted skill (its unit, `<Category>/Skills/<name>`) to the vault's `main`: at the place the vault
+/// already keeps a skill of that name (any category: the vault keeps one skill of a name), else at its own unit.
+fn add_skill(repo: &str, pr: u64, head: &str, author: &str, unit: &str, files: &[&Fetched], text: Option<&str>) -> Result<(), String> {
     if files.iter().any(|f| !f.note.is_empty()) {
         return Err(NOT_READ.to_string());
     }
     if text.is_some_and(|t| t.len() > FILE_MAX) {
         return Err("The edited text is over 200 KB.".to_string());
     }
+    if !vault_sync::is_skill_unit(unit) {
+        return Err(NOT_IN_PR.to_string());
+    }
+    let name = skill_name(unit);
+    let name = name.as_str();
     refresh_main(repo)?;
-    if same_named(name).is_some_and(|p| p.file_name().is_some_and(|n| n.to_string_lossy() != name)) {
+    let theirs = same_named(name);
+    if theirs.as_ref().is_some_and(|(u, _)| skill_name(u) != name) {
         return Err("The vault already has a skill of that name with different capital letters.".to_string());
     }
+    // where it goes: the vault's own place for this name, else where it was sent
+    let target = theirs.as_ref().map(|(u, _)| u.clone()).unwrap_or_else(|| unit.to_string());
     let dir = inbox_dir().join(format!("pr-{pr}")).join(head);
-    let md_path = format!("Skills/{name}/SKILL.md");
+    let sent_md = format!("{unit}/SKILL.md");
+    let md_path = format!("{target}/SKILL.md");
     let read = |path: &str| -> Result<Vec<u8>, String> {
         let p = join(&dir, path);
         if !fs::symlink_metadata(&p).is_ok_and(|m| m.is_file()) {
@@ -907,12 +932,12 @@ fn add_skill(repo: &str, pr: u64, head: &str, author: &str, name: &str, files: &
     };
     let base = match text {
         Some(t) => t.to_string(),
-        None => String::from_utf8(read(&md_path).map_err(|_| NO_SKILL_MD.to_string())?).map_err(|_| NOT_READ.to_string())?,
+        None => String::from_utf8(read(&sent_md).map_err(|_| NO_SKILL_MD.to_string())?).map_err(|_| NOT_READ.to_string())?,
     };
     let (day, _) = today();
     // a skill the vault already has keeps its owner and source, and its credit gains the sender's (once)
     let (mut owner, mut credit, mut source) = ("community".to_string(), clean(author), format!("community, shared by {} in {}#{pr}", clean(author), clean(repo)));
-    if let Some(theirs) = same_named(name).map(|d| String::from_utf8_lossy(&skill_md(&d)).to_string()) {
+    if let Some(theirs) = theirs.as_ref().map(|(_, d)| String::from_utf8_lossy(&skill_md(d)).to_string()) {
         let value = |key: &str| front_value(&theirs, key).map(|v| clean(&v)).filter(|v| !v.is_empty());
         if let Some(o) = value("owner") {
             owner = o;
@@ -935,14 +960,16 @@ fn add_skill(repo: &str, pr: u64, head: &str, author: &str, name: &str, files: &
         ("updated", day),
     ];
     let mut out: Vec<(String, Vec<u8>)> = vec![(md_path.clone(), set_front(&base, &set, &["core", "supersedes"]).into_bytes())];
-    for f in files.iter().filter(|f| f.path != md_path) {
-        out.push((f.path.clone(), read(&f.path)?));
+    let sent_prefix = format!("{unit}/");
+    for f in files.iter().filter(|f| f.path != sent_md) {
+        let rel = f.path.strip_prefix(&sent_prefix).ok_or_else(|| NOT_IN_PR.to_string())?;
+        out.push((format!("{target}/{rel}"), read(&f.path)?));
     }
-    let prefix = format!("Skills/{name}/");
+    let prefix = format!("{target}/");
     // only what the pull request's head no longer has: the head's whole tree, not the changed-files list (a file the
-    // submitter left as the vault has it is in the tree but not in that list)
+    // submitter left as the vault has it is in the tree but not in that list), read at the place it was sent
     let kept = vault_git::tree_paths(repo, head)?;
-    let deletes: Vec<String> = mirror_paths().into_iter().filter(|p| p.starts_with(&prefix) && !kept.contains(p) && !out.iter().any(|(o, _)| o == p)).collect();
+    let deletes: Vec<String> = mirror_paths().into_iter().filter(|p| p.strip_prefix(&prefix).is_some_and(|rel| !kept.contains(&format!("{sent_prefix}{rel}"))) && !out.iter().any(|(o, _)| o == p)).collect();
     let message = format!("Add skill {} from {} (#{pr})", clean(name), clean(author));
     vault_git::commit_files(repo, "main", &out, &deletes, &message).map(|_| ())
 }
@@ -967,7 +994,7 @@ fn note_bytes(pr: u64, head: &str, f: &Fetched) -> Result<Vec<u8>, String> {
 /// Commit one submitted guide or note to the vault's `main`: only that file, with nothing deleted. "Add <title> from
 /// <author> (#<pr>)", or "Change ..." when the vault already has it.
 fn add_note(repo: &str, author: &str, pr: u64, path: &str, bytes: Vec<u8>) -> Result<(), String> {
-    if !check_path(path) || path.starts_with("Skills/") {
+    if !check_path(path) || skill_of(path).is_some() {
         return Err(NOT_IN_PR.to_string());
     }
     refresh_main(repo)?;
@@ -998,38 +1025,39 @@ fn check_limits(files: &BTreeMap<String, Vec<u8>>) -> Vec<String> {
 }
 
 /// Each skill's front matter against what a release needs: an `owner` of `community` or `shipped`, a `licence` and a
-/// `source`, no `core: true`, a `name` that is its folder's, a `SKILL.md`, and a folder name no other has in any
-/// capitals.
+/// `source`, no `core: true`, a `name` that is its folder's, a `SKILL.md`, and a folder name no other skill has in any
+/// capitals and any category (the app keeps one skill of a name). A skill is named by its unit
+/// (`<Category>/Skills/<name>`).
 fn preflight(files: &BTreeMap<String, Vec<u8>>) -> Vec<String> {
-    let mut names: BTreeMap<String, ()> = BTreeMap::new();
+    let mut units: BTreeMap<String, String> = BTreeMap::new();
     // only skills: a guide's folder is no skill's name
     for p in files.keys() {
-        if let ["Skills", n, _, ..] = p.split('/').collect::<Vec<_>>().as_slice() {
-            names.insert(n.to_string(), ());
+        if let Some((unit, n)) = skill_of(p) {
+            units.insert(unit, n);
         }
     }
     let (mut problems, mut seen): (Vec<String>, HashMap<String, String>) = (Vec::new(), HashMap::new());
-    for name in names.keys() {
-        match files.get(&format!("Skills/{name}/SKILL.md")) {
-            None => problems.push(format!("{}: SKILL.md", shown(name))),
+    for (unit, name) in &units {
+        match files.get(&format!("{unit}/SKILL.md")) {
+            None => problems.push(format!("{}: SKILL.md", shown(unit))),
             Some(bytes) => {
                 let text = String::from_utf8_lossy(bytes);
                 let has = |key: &str| front_value(&text, key).is_some_and(|v| !v.is_empty());
                 let owner_ok = front_value(&text, "owner").is_some_and(|o| o == "community" || o == "shipped");
                 let missing: Vec<&str> = [("owner", owner_ok), ("licence", has("licence")), ("source", has("source"))].iter().filter(|(_, ok)| !ok).map(|(k, _)| *k).collect();
                 if !missing.is_empty() {
-                    problems.push(format!("{}: {}", shown(name), missing.join(", ")));
+                    problems.push(format!("{}: {}", shown(unit), missing.join(", ")));
                 }
                 if front_value(&text, "core").is_some_and(|c| ["true", "yes"].contains(&c.to_lowercase().as_str())) {
-                    problems.push(format!("{}: core must not be true", shown(name)));
+                    problems.push(format!("{}: core must not be true", shown(unit)));
                 }
                 if front_value(&text, "name").as_deref() != Some(name.as_str()) {
-                    problems.push(format!("{}: name differs from its folder", shown(name)));
+                    problems.push(format!("{}: name differs from its folder", shown(unit)));
                 }
             }
         }
-        if let Some(first) = seen.insert(name.to_lowercase(), name.clone()) {
-            problems.push(format!("{}: same name as {}", shown(name), shown(&first)));
+        if let Some(first) = seen.insert(name.to_lowercase(), unit.clone()) {
+            problems.push(format!("{}: same name as {}", shown(unit), shown(&first)));
             seen.insert(name.to_lowercase(), first);
         }
     }
@@ -1049,12 +1077,13 @@ fn mirror_files() -> Result<BTreeMap<String, Vec<u8>>, String> {
     Ok(files)
 }
 
-/// The skills of a map of path -> sha256 by name, each with its files (only paths under `Skills/`).
+/// The skills of a map of path -> sha256 by name, each with its files by their path inside the skill (only paths
+/// inside a skill, in any category: a skill the vault moved to another category is the same skill).
 fn by_name(files: &BTreeMap<String, String>) -> BTreeMap<String, BTreeMap<String, String>> {
     let mut out: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     for (path, sha) in files {
-        if let ["Skills", name, _, ..] = path.split('/').collect::<Vec<_>>().as_slice() {
-            out.entry(name.to_string()).or_default().insert(path.clone(), sha.clone());
+        if let Some((unit, name)) = skill_of(path) {
+            out.entry(name).or_default().insert(path[unit.len() + 1..].to_string(), sha.clone());
         }
     }
     out
@@ -1072,7 +1101,7 @@ fn release_notes(now: &BTreeMap<String, String>, before: Option<&BTreeMap<String
     let removed: Vec<String> = before_s.keys().filter(|n| !now_s.contains_key(*n)).cloned().collect();
     let lines: Vec<String> = [list("New", new), list("Changed", changed), list("Removed", removed)].into_iter().flatten().collect();
     let mut notes = if lines.is_empty() { "No skills changed.".to_string() } else { lines.join("\n") };
-    let guide = |p: &&String| !p.starts_with("Skills/");
+    let guide = |p: &&String| skill_of(p).is_none();
     let g_new = now.keys().filter(guide).filter(|p| !before_files.contains_key(*p)).count();
     let g_changed = now.iter().filter(|(p, _)| guide(p)).filter(|(p, h)| before_files.get(*p).is_some_and(|b| b != *h)).count();
     let g_removed = before_files.keys().filter(guide).filter(|p| !now.contains_key(*p)).count();
@@ -1336,6 +1365,9 @@ mod tests {
             ("_tools/roblox_api.json", b"{}".to_vec()),
             ("_data/f.json", b"{}".to_vec()),
             (".obsidian/a.json", b"{}".to_vec()),
+            // the skills the app ships and a game's own notes are no guides
+            ("Skills/roblox-ui/SKILL.md", b"---\nname: roblox-ui\n---\n".to_vec()),
+            ("Games/Tower Run/House rules.md", b"Mine.\n".to_vec()),
         ] {
             let path = rel.split('/').fold(src.clone(), |p, s| p.join(s));
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1373,7 +1405,7 @@ mod tests {
         assert_eq!(out["ok"], true, "{out}");
         assert_eq!(
             committed(&s),
-            vec!["LICENSE.md", "CONTRIBUTING.md", "README.md", "Skills/README.md", "Roblox/02 Luau/Buffers.md", "Roblox/18 Rigs/R.fbx", "Roblox/Glossary.md"]
+            vec!["LICENSE.md", "CONTRIBUTING.md", "README.md", "Roblox/02 Luau/Buffers.md", "Roblox/18 Rigs/R.fbx", "Roblox/Glossary.md"]
         );
         let log = s.log.lock().unwrap().clone();
         assert_eq!(log.iter().filter(|x| x.0 == "POST" && x.1.ends_with("/git/blobs")).count(), 1, "only the rig is a blob");
@@ -1407,8 +1439,10 @@ mod tests {
             }
         }
         for want in [
-            "Everything in `Roblox/` (the notes, renders and scripts) is from LihFolk Vault V2, (c) 2026 LihFolk",
-            "That licence still applies to everything in `Roblox/`",
+            "The Roblox guides in `Roblox/` (the notes, renders and scripts outside `Roblox/Skills/`) are from LihFolk Vault V2,\n(c) 2026 LihFolk",
+            "That licence still applies to them",
+            "one folder per kind of know-how",
+            "each category's `Skills/` folder (`<Category>/Skills/<skill>/`)",
             "`Roblox/LICENSE.md`",
             "\"LihFolk Vault V2\"",
             "CC-BY-4.0",
@@ -1431,8 +1465,12 @@ mod tests {
         assert!(CONTRIBUTING.contains("By sharing a skill") && CONTRIBUTING.contains("By sharing a change to a guide"));
         // guides and changed vault skills can be shared, not only skills the sender made
         assert!(!CONTRIBUTING.contains("Only skills you made yourself can be shared."));
-        assert!(CONTRIBUTING.contains("guides you changed or added") && CONTRIBUTING.contains("changes to the vault's own skills"));
-        assert_eq!(REPO_DESCRIPTION, "The shared Fridae vault: skills and Roblox guides, reviewed by Fridae's maintainer.");
+        assert!(CONTRIBUTING.contains("guides and notes you changed or added") && CONTRIBUTING.contains("changes to the vault's own skills"));
+        // the layout: a Skills folder per category, and a game's own notes never leave the computer
+        assert!(README.contains("`<Category>/Skills/` holds that category's skills"), "{README}");
+        assert!(CONTRIBUTING.contains("`<Category>/Skills/<skill>/`") && CONTRIBUTING.contains("`Roblox/Games/`"));
+        assert!(!README.contains("- `Skills/` holds the skills"));
+        assert_eq!(REPO_DESCRIPTION, "The shared Fridae vault: skills, Roblox guides and notes by category, reviewed by Fridae's maintainer.");
     }
 
     #[test]
@@ -1462,7 +1500,8 @@ mod tests {
         assert_eq!(log.iter().filter(|x| x.1 == "/repos/o/r/git/commits" && x.0 == "POST").count(), 1, "one commit");
         // the text files go inline in the tree (commit_tree), only a binary as a blob
         let blobs: Vec<String> = ["LICENSE.md", "CONTRIBUTING.md"].iter().map(|p| committed_text(&s, p)).collect();
-        assert_eq!(&committed(&s)[..4], ["LICENSE.md", "CONTRIBUTING.md", "README.md", "Skills/README.md"]);
+        assert_eq!(&committed(&s)[..3], ["LICENSE.md", "CONTRIBUTING.md", "README.md"]);
+        assert!(!committed(&s).iter().any(|p| p.contains("Skills/") || p.contains("Games/")), "{:?}", committed(&s));
         assert!(blobs[0].contains("CC-BY-4.0") && blobs[0].contains("https://creativecommons.org/licenses/by/4.0/legalcode") && blobs[0].contains("MIT License"), "{}", blobs[0]);
         assert!(blobs[0].contains("Copyright (c) the contributors to fridae-vault"));
         assert!(blobs[1].contains("Scripts are read before anything is added"));
@@ -2002,6 +2041,66 @@ mod tests {
     }
 
     #[test]
+    fn publish_carries_categories_and_never_a_roblox_game() {
+        let mix = "---\nname: mix\ndescription: M.\nowner: community\ncredit: ada\nlicence: CC-BY-4.0 (text), MIT (scripts)\nsource: s\n---\n\nM.\n";
+        let main = vec![
+            ("Roblox/Glossary.md", GLOSSARY),
+            ("Roblox/Games/Tower Run/House rules.md", "Never shared.\n"),
+            ("Roblox/Skills/a/SKILL.md", GOOD),
+            ("Game audio/Skills/mix/SKILL.md", mix),
+            ("Game audio/Mixing/Levels.md", "# Levels\n"),
+            ("Game audio/Skills/README.md", "# not a skill\n"),
+        ];
+        let (_g, s) = setup("o", maint(vec![], main, vec![], None));
+        let out = publish();
+        assert_eq!(out["ok"], true, "{out}");
+        let man = manifest_sent(&s);
+        let paths: Vec<&str> = man["files"].as_array().unwrap().iter().map(|f| f["path"].as_str().unwrap()).collect();
+        assert_eq!(paths, vec!["Game audio/Mixing/Levels.md", "Game audio/Skills/mix/SKILL.md", "Roblox/Glossary.md", "Roblox/Skills/a/SKILL.md"]);
+        let release: Value = serde_json::from_str(&sent(&s, "POST", "/repos/o/r/releases")[0]).unwrap();
+        let body = release["body"].as_str().unwrap();
+        assert!(body.contains("New: a, mix") && body.contains("Guides: 2 new."), "{body}");
+        // a skill the vault moved to another category, unchanged, is no change
+        let map = |v: &[(&str, &str)]| v.iter().map(|(p, h)| (p.to_string(), h.to_string())).collect::<BTreeMap<String, String>>();
+        assert_eq!(release_notes(&map(&[("Roblox/Skills/s/SKILL.md", "1")]), Some(&map(&[("Skills/s/SKILL.md", "1")]))), "No skills changed.");
+    }
+
+    #[test]
+    fn a_category_skill_is_one_unit_and_added_at_its_category() {
+        let (_g, s) = setup("o", maint(vec![("UI and UX/Skills/tidy/SKILL.md", TIDY), ("UI and UX/Skills/tidy/scripts/go.sh", "echo\n"), ("Game audio/Mixing/Levels.md", "# Levels\n")], vec![], vec![], None));
+        let out = inbox();
+        assert_eq!(out["ok"], true, "{out}");
+        let pr = &out["prs"][0];
+        assert_eq!(pr["skills"].as_array().unwrap().len(), 1, "{out}");
+        assert_eq!((pr["skills"][0]["unit"].as_str(), pr["skills"][0]["name"].as_str()), (Some("UI and UX/Skills/tidy"), Some("tidy")));
+        assert_eq!(pr["notes"][0]["unit"], "Game audio/Mixing/Levels.md");
+        assert_eq!(decide(5, "Skills/tidy", "add", None, None)["ok"], false, "the old layout's unit is not this submission's");
+        assert_eq!(decide(5, "UI and UX/Skills/tidy", "add", None, None)["ok"], true);
+        let paths: Vec<String> = tree_sent(&s).iter().map(|e| e["path"].as_str().unwrap().to_string()).collect();
+        assert_eq!(paths, vec!["UI and UX/Skills/tidy/SKILL.md", "UI and UX/Skills/tidy/scripts/go.sh"]);
+        let out = decide(5, "Game audio/Mixing/Levels.md", "add", None, None);
+        assert_eq!((out["ok"].as_bool(), out["closed"].as_bool()), (Some(true), Some(true)), "{out}");
+        let body = sent(&s, "POST", "/repos/o/r/issues/5/comments")[0].clone();
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["body"], "Thank you! Added: tidy, Levels. Not added: none.");
+    }
+
+    #[test]
+    fn a_skill_the_vault_keeps_in_another_category_is_added_where_it_is() {
+        let old = "---\nname: tidy\ndescription: Put things away.\nowner: community\ncredit: bob\nlicence: L\nsource: s\n---\n\nOld.\n";
+        let (_g, s) = setup("o", maint(vec![("UI and UX/Skills/tidy/SKILL.md", TIDY)], vec![("Roblox/Skills/tidy/SKILL.md", old), ("Roblox/Skills/tidy/stale.md", "stale")], vec![], None));
+        let out = inbox();
+        assert_eq!(out["prs"][0]["skills"][0]["same_name"], true, "{out}");
+        assert_eq!(decide(5, "UI and UX/Skills/tidy", "add", None, None)["ok"], true);
+        let tree = tree_sent(&s);
+        let written: Vec<&str> = tree.iter().filter(|e| !e["sha"].is_null() || e["content"].is_string()).map(|e| e["path"].as_str().unwrap()).collect();
+        assert_eq!(written, vec!["Roblox/Skills/tidy/SKILL.md"], "{tree:?}");
+        let deleted: Vec<&str> = tree.iter().filter(|e| e["sha"].is_null() && !e["content"].is_string()).map(|e| e["path"].as_str().unwrap()).collect();
+        assert_eq!(deleted, vec!["Roblox/Skills/tidy/stale.md"], "{tree:?}");
+        let md = blobs_sent(&s).into_iter().find(|b| b.contains("owner: community")).unwrap();
+        assert!(md.contains("credit: bob, ada"), "{md}");
+    }
+
+    #[test]
     fn publish_never_carries_code_data_or_top_files() {
         let mut main = files_of_main();
         main.extend([("Roblox/_tools/x.json", "{}"), ("Roblox/_data/f.json", "{}"), ("README.md", "# r\n"), ("Roblox/Glossary.md", GLOSSARY)]);
@@ -2048,7 +2147,7 @@ mod tests {
     fn publish_refuses_untidy_front_matter() {
         let (_g, s) = setup("o", maint(vec![], vec![("Skills/x/SKILL.md", "---\nname: x\ndescription: X.\n---\nx\n"), ("Skills/a/SKILL.md", GOOD)], vec![], None));
         let out = publish();
-        assert_eq!(out, json!({"ok": false, "problems": ["x: owner, licence, source"]}), "{out}");
+        assert_eq!(out, json!({"ok": false, "problems": ["Skills/x: owner, licence, source"]}), "{out}");
         assert!(sent(&s, "POST", "/repos/o/r/releases").is_empty() && sent(&s, "POST", "/repos/o/r/git/commits").is_empty());
         drop(_g);
         // a core skill, an unknown owner and two of one name (any case) are refused too
@@ -2057,12 +2156,16 @@ mod tests {
         let (_g, _s) = setup("o", maint(vec![], vec![("Skills/c/SKILL.md", core), ("Skills/a/SKILL.md", GOOD), ("Skills/A/SKILL.md", GOOD), ("Skills/z/SKILL.md", other), ("Skills/n/notes.md", "no skill file")], vec![], None));
         let out = publish();
         let problems: Vec<&str> = out["problems"].as_array().unwrap().iter().map(|p| p.as_str().unwrap()).collect();
-        assert_eq!(problems, vec!["A: name differs from its folder", "a: same name as A", "c: core must not be true", "n: SKILL.md", "z: owner"], "{out}");
+        assert_eq!(problems, vec!["Skills/A: name differs from its folder", "Skills/a: same name as Skills/A", "Skills/c: core must not be true", "Skills/n: SKILL.md", "Skills/z: owner"], "{out}");
+        drop(_g);
+        // one name in two categories is two skills of one name
+        let (_g, _s) = setup("o", maint(vec![], vec![("Roblox/Skills/a/SKILL.md", GOOD), ("UI and UX/Skills/a/SKILL.md", GOOD)], vec![], None));
+        assert_eq!(publish(), json!({"ok": false, "problems": ["UI and UX/Skills/a: same name as Roblox/Skills/a"]}));
         drop(_g);
         // a front-matter name that is not the folder's (it could take one of Fridae's own skills' place)
         let shadow = "---\nname: level-design\nowner: community\nlicence: L\nsource: s\n---\n";
         let (_g, s) = setup("o", maint(vec![], vec![("Skills/tidy/SKILL.md", shadow), ("Skills/a/SKILL.md", GOOD)], vec![], None));
-        assert_eq!(publish(), json!({"ok": false, "problems": ["tidy: name differs from its folder"]}));
+        assert_eq!(publish(), json!({"ok": false, "problems": ["Skills/tidy: name differs from its folder"]}));
         assert!(sent(&s, "POST", "/repos/o/r/releases").is_empty());
     }
 

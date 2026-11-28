@@ -14,6 +14,7 @@ mod antigravity;
 mod attach;
 mod board;
 mod caps;
+mod categories;
 mod claude_live;
 mod codex;
 mod exam;

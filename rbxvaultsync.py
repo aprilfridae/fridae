@@ -1,6 +1,7 @@
 """The shared Fridae vault: what was downloaded from it, as the base record remembers it, and applying an update
 without overriding the user (replace what is untouched, combine what both changed, otherwise keep the user's file and
 open a clash that waits for their choice). A skill is decided as one folder, any other file on its own."""
+import contextlib
 import difflib
 import hashlib
 import json
@@ -15,8 +16,12 @@ import rbxmerge
 import rbxpaths
 
 BASE_NAME = "base.json"
+SKILLS = "Skills"
 # the code's own data under Roblox/: it stays in the app and never travels (vault_sync::CODE_DATA)
 CODE_DATA = ("Roblox/_tools/", "Roblox/_data/")
+# a Roblox game's own lessons and House rules: never shared, published or downloaded (vault_sync::GAMES)
+GAMES = "Roblox/Games/"
+SHARED_UNITS = "shared.json"  # rbxshare's record of what went out, keyed by unit (rewritten by relayout)
 BAD = "This vault update looked wrong, so nothing was changed."
 NOT_WAITING = "That choice is not waiting any more."
 SHOW_MAX = 300  # the most lines of each side a clash card shows
@@ -78,21 +83,53 @@ def _seg_ok(seg):
 
 
 def check_path(p):
-    """True when p travels with the vault: everything in Knowledge but top-level files (House rules.md), dot-folders
-    and the code's data (CODE_DATA); under Skills/, only inside a skill's folder. No leading slash, and every segment
-    a safe name (_seg_ok). The same rule as vault_sync::check_path."""
-    if not isinstance(p, str) or p.startswith("/") or p.startswith(CODE_DATA):
+    """True when p travels with the vault: a file in a category folder of Knowledge (<Category>/[<Section>/]<file>),
+    never a top-level file (House rules.md), a dot-folder, the code's data (CODE_DATA) or a Roblox game's own notes
+    (Roblox/Games/...). Under a category's Skills/, only inside a skill's folder (<Category>/Skills/<skill>/<file>);
+    the old layout's Skills/<skill>/<file> at the top is still read. No leading slash, and every segment a safe name
+    (_seg_ok). The folder names are compared in any case (a Mac or Windows disk would put "roblox/games" in
+    Roblox/Games). The same rule as vault_sync::check_path."""
+    if not isinstance(p, str) or p.startswith("/"):
         return False
     parts = p.split("/")
-    if len(parts) < (3 if parts[0] == "Skills" else 2):  # skills live in folders: Skills/<skill>/<file>
+    if len(parts) < 2 or not all(_seg_ok(seg) for seg in parts):
         return False
-    return all(_seg_ok(seg) for seg in parts)
+    low = p.lower()  # lower(), as Rust's to_lowercase, so both sides agree
+    if any(low.startswith(c.lower()) for c in CODE_DATA):
+        return False
+    top, second = parts[0].lower(), parts[1].lower()
+    if [top, second] == GAMES.lower().split("/")[:2]:
+        return False
+    if top == "skills":  # the old layout: Skills/<skill>/<file>
+        return parts[0] == SKILLS and second != "skills" and len(parts) >= 3
+    if second == "skills":  # skills live in folders: <Category>/Skills/<skill>/<file>
+        return parts[1] == SKILLS and len(parts) >= 4
+    return True
+
+
+def _skill_of(p):
+    """(unit, skill name) when a vault path lies inside a skill: <Category>/Skills/<name>/... gives
+    ("<Category>/Skills/<name>", name), the old layout's Skills/<name>/... ("Skills/<name>", name); None else
+    (vault_sync::skill_of)."""
+    parts = p.split("/") if isinstance(p, str) else []
+    if len(parts) >= 3 and parts[0] == SKILLS:
+        return SKILLS + "/" + parts[1], parts[1]
+    if len(parts) >= 4 and parts[1] == SKILLS:
+        return "/".join(parts[:3]), parts[2]
+    return None
+
+
+def is_skill_unit(u):
+    """Whether u is a skill's unit (<Category>/Skills/<name>, or the old Skills/<name>) whose files travel."""
+    s = _skill_of(u + "/SKILL.md") if isinstance(u, str) else None
+    return bool(s) and s[0] == u and check_path(u + "/SKILL.md")
 
 
 def unit_of(p):
-    """What a clash is decided for: a skill whole ("Skills/<name>"), anything else per file (vault_sync::unit_of)."""
-    parts = p.split("/")
-    return "Skills/" + parts[1] if len(parts) > 2 and parts[0] == "Skills" else p
+    """What a clash is decided for: a skill whole ("<Category>/Skills/<name>", or the old "Skills/<name>"), anything
+    else per file (vault_sync::unit_of)."""
+    s = _skill_of(p)
+    return s[0] if s else p
 
 
 def _sha(data):
@@ -162,17 +199,92 @@ def _merge(local, base, new):
     return rbxmerge.merge3(local, base, new)
 
 
+@contextlib.contextmanager
+def _at(root):
+    """Work on another Knowledge folder for a while (relayout and vault_skill_dirs take a root)."""
+    if not root or os.path.normcase(os.path.abspath(root)) == os.path.normcase(os.path.abspath(rbxpaths.KNOWLEDGE_DIR)):
+        yield
+        return
+    was = rbxpaths.KNOWLEDGE_DIR
+    rbxpaths.KNOWLEDGE_DIR = root
+    try:
+        yield
+    finally:
+        rbxpaths.KNOWLEDGE_DIR = was
+
+
+def _real_dir(d):
+    return os.path.isdir(d) and not os.path.islink(d)
+
+
+def _find_home(local):
+    """The category folder of Knowledge that holds a skill folder named local (<Category>/Skills/<local>, a real
+    folder; the first in name order), or None. The old layout's Knowledge/Skills is no category."""
+    know = rbxpaths.KNOWLEDGE_DIR
+    try:
+        names = sorted(os.listdir(know))
+    except OSError:
+        return None
+    for n in names:
+        if n.startswith(".") or n == SKILLS or not _seg_ok(n):
+            continue
+        cat, sk = os.path.join(know, n), os.path.join(know, n, SKILLS)
+        if _real_dir(cat) and _real_dir(sk) and _real_dir(os.path.join(sk, local)):
+            return n
+    return None
+
+
+def _skill_home(cat, local):
+    """The category a vault skill sits in on this machine: the folders are the truth, so a skill moved to another
+    category in Finder is found there; its upstream category while it is nowhere (vault_sync::skill_home)."""
+    if os.path.lexists(os.path.join(rbxpaths.KNOWLEDGE_DIR, cat, SKILLS, local)):
+        return cat
+    return _find_home(local) or cat
+
+
+def vault_skill_dirs(root=None):
+    """The skill folders in Knowledge that came from the vault: the old layout's Knowledge/Skills/<name>/ (all of it is
+    the vault's), and the folder of every skill the base record holds a file of, where it sits on this machine (its
+    local name, its category folder). Sorted."""
+    import rbxskills
+    with _at(root):
+        know = rbxpaths.KNOWLEDGE_DIR
+        out = set()
+        old = os.path.join(know, SKILLS)
+        if _real_dir(old):
+            out.update(d for d in rbxskills._skill_dirs(old) if not os.path.basename(d).startswith("."))
+        base = read_base()
+        for unit in sorted({s[0] for s in map(_skill_of, base["files"]) if s}):
+            local = _unit_local(unit, base["renamed"])
+            d = os.path.join(know, *local.split("/"))
+            if check_path(local + "/SKILL.md") and _real_dir(d) and os.path.isfile(os.path.join(d, "SKILL.md")):
+                out.add(d)
+        return sorted(out)
+
+
 def _skill(path):
-    """The skill a path belongs to, or "" for anything outside Skills/ (declined and renamed name only skills)."""
-    parts = path.split("/")
-    return parts[1] if len(parts) > 2 and parts[0] == "Skills" else ""
+    """The skill a path belongs to, or "" for anything outside a skill (declined and renamed name only skills)."""
+    s = _skill_of(path)
+    return s[1] if s else ""
 
 
-def _local_path(path, renamed):
-    parts = path.split("/")
-    if len(parts) > 2 and parts[0] == "Skills" and parts[1] in renamed:
-        parts[1] = renamed[parts[1]]
-    return "/".join(parts)
+def _local_path(path, renamed, home=True):
+    """A vault path as this machine keeps it: a skill the user renamed lives in its new folder, and a skill sits in the
+    category folder it is in (_skill_home; home=False: its upstream category). Any other path is kept as it is."""
+    s = _skill_of(path)
+    if not s:
+        return path
+    unit, name = s
+    local = renamed.get(name, name) if isinstance(renamed, dict) else name
+    if not isinstance(local, str):
+        local = name
+    rest = path[len(unit) + 1:]
+    if unit.startswith(SKILLS + "/"):
+        return "%s/%s/%s" % (SKILLS, local, rest)
+    cat = unit.split("/")[0]
+    if home:
+        cat = _skill_home(cat, local)
+    return "%s/%s/%s/%s" % (cat, SKILLS, local, rest)
 
 
 def _top(p):
@@ -180,15 +292,22 @@ def _top(p):
     return os.path.join(rbxpaths.KNOWLEDGE_DIR, p.split("/")[0])
 
 
-def _no_symlinks(tops=("Skills",)):
-    """Knowledge/<top> for each top folder and Knowledge/.fridae-vault are real folders (when they exist)."""
-    for d in [os.path.join(rbxpaths.KNOWLEDGE_DIR, t) for t in tops] + [state_dir()]:
+def _no_symlinks(tops=(SKILLS,)):
+    """Knowledge/<top> for each top folder, its Skills folder, and Knowledge/.fridae-vault are real folders (when they
+    exist)."""
+    for d in [os.path.join(rbxpaths.KNOWLEDGE_DIR, t) for t in tops] + \
+             [os.path.join(rbxpaths.KNOWLEDGE_DIR, t, SKILLS) for t in tops if t != SKILLS] + [state_dir()]:
         if os.path.islink(d):  # Knowledge itself may be a link; what is below it may not
             raise ValueError(BAD)
 
 
-def _validate(staged, manifest, renamed):
-    """Everything that can be checked before the first write; raises ValueError(BAD)."""
+def _validate(staged, manifest, renamed, src=None):
+    """Everything that can be checked before the first write; raises ValueError(BAD). src: {manifest path: where it is
+    staged} for paths that were moved to their category (_normalise); the others are staged at their own path."""
+    smap = src or {}
+
+    def src_of(p):
+        return smap.get(p, p)
     try:
         if not isinstance(manifest, dict) or manifest.get("format") != 1:
             raise ValueError
@@ -206,16 +325,22 @@ def _validate(staged, manifest, renamed):
             total += size
         if total > MAX_TOTAL:
             raise ValueError
-        if not all(isinstance(f, dict) and check_path(f.get("path")) for f in files):
+        if not all(isinstance(f, dict) and check_path(f.get("path")) and check_path(src_of(f["path"]))
+                   for f in files):
             raise ValueError
-        _no_symlinks(sorted({f["path"].split("/")[0] for f in files}))
+        names = {}  # each skill's name (any case) is one skill's: declined and renamed name skills
+        for s in filter(None, (_skill_of(f["path"]) for f in files)):
+            if names.setdefault(unicodedata.normalize("NFC", s[1]).casefold(), s[0]) != s[0]:
+                raise ValueError
+        locals_ = {f["path"]: _local_path(f["path"], renamed) for f in files}
+        _no_symlinks(sorted({p.split("/")[0] for p in list(locals_) + list(locals_.values())}))
         seen, ups = set(), set()
         root = os.path.realpath(staged)
         for f in files:
             p, h, size = f.get("path"), f.get("sha256"), f.get("size")
             if not isinstance(h, str):
                 raise ValueError
-            lp = _local_path(p, renamed)
+            lp = locals_[p]
             up = unicodedata.normalize("NFC", p).casefold()
             if up in ups:
                 raise ValueError
@@ -224,7 +349,7 @@ def _validate(staged, manifest, renamed):
             if not check_path(lp) or key in seen:
                 raise ValueError
             seen.add(key)
-            src = os.path.join(staged, *p.split("/"))
+            src = os.path.join(staged, *src_of(p).split("/"))
             if os.path.islink(src) or not _inside(os.path.dirname(src), root):
                 raise ValueError
             data = _read(src)
@@ -244,9 +369,63 @@ def apply(staged, manifest):
     base = read_base()
     _validate(staged, manifest, base["renamed"])
     with rbxskills._locked(state_dir()):
+        _relayout(read_base())  # an old Knowledge/Skills first, so its skills are where this release expects them
         base = read_base()
-        _validate(staged, manifest, base["renamed"])
-        return _apply(staged, manifest, base)
+        man, src = _normalise(staged, manifest, base)
+        _validate(staged, man, base["renamed"], src)
+        return _apply(staged, man, base, src)
+
+
+def _description(path):
+    """The description in a SKILL.md's front matter ("" when it cannot be read)."""
+    import rbxskills
+    try:
+        d = rbxskills.front(rbxskills._read(path))[0].get("description")
+    except (OSError, ValueError):
+        return ""
+    return d if isinstance(d, str) else ""
+
+
+def _old_home(name, base, staged):
+    """The category an old-layout release's skill Skills/<name> goes to: the one the base record already keeps it in;
+    None (it stays in the old layout) while the base record still has it at Skills/<name> (relayout could not move
+    it); else the folder the user already has a skill of that name in (folders are the truth); else the chooser's
+    pick for its name and the description in its staged SKILL.md."""
+    import rbxcategories
+    units = {s[0] for s in map(_skill_of, list(base["files"]) + list(base["clashes"])) if s and s[1] == name}
+    cats = sorted(u.split("/")[0] for u in units if not u.startswith(SKILLS + "/"))
+    if cats:
+        return cats[0]
+    if SKILLS + "/" + name in units:
+        return None
+    local = base["renamed"].get(name, name)
+    home = _find_home(local) if isinstance(local, str) and _seg_ok(local) else None
+    if home:
+        return home
+    cat = rbxcategories.choose(name, _description(os.path.join(staged, SKILLS, name, "SKILL.md")))
+    return cat if _seg_ok(cat) else rbxcategories.OTHER
+
+
+def _normalise(staged, manifest, base):
+    """(manifest, src): an old-layout release (Skills/<name>/... at the top) with each skill moved to its category
+    (<Category>/Skills/<name>/..., _old_home), and src mapping each moved path to where it is staged. A release in
+    the new layout comes back as it is."""
+    files = manifest.get("files") if isinstance(manifest, dict) else None
+    if not isinstance(files, list):
+        return manifest, {}
+    homes, out, src = {}, [], {}
+    for f in files:
+        p = f.get("path") if isinstance(f, dict) else None
+        s = _skill_of(p) if isinstance(p, str) and check_path(p) else None
+        if s and s[0].startswith(SKILLS + "/"):
+            if s[1] not in homes:
+                homes[s[1]] = _old_home(s[1], base, staged)
+            if homes[s[1]]:
+                key = "%s/%s" % (homes[s[1]], p)
+                src[key] = p
+                f = dict(f, path=key)
+        out.append(f)
+    return (dict(manifest, files=out), src) if src else (manifest, {})
 
 
 def clash_dir():
@@ -332,10 +511,10 @@ def rename_front(data, local):
     return rbxskills.front_with(text, {"name": local}).encode("utf-8", "surrogateescape")
 
 
-def newcomer(name, staged_dir, ctx=None):
+def newcomer(name, staged_dir, ctx=None, category=None):
     """A skill new to this computer: see rbxvaultnew.newcomer. (Here so apply and its callers have one place.)"""
     import rbxvaultnew
-    return rbxvaultnew.newcomer(name, staged_dir, ctx)
+    return rbxvaultnew.newcomer(name, staged_dir, ctx, category=category)
 
 
 def decide_vault(dec, choice, merged_text):
@@ -375,11 +554,45 @@ def _now():
     return time.strftime("%Y-%m-%dT%H:%M:%S")
 
 
-def _apply(staged, manifest, base):
+def _moves(base, new, units):
+    """{base record path: manifest path} for what only changed path upstream, so its record follows it instead of a
+    delete and an add: a skill the vault now keeps in another category (the same name, nothing recorded at the new
+    place, its old place gone from the release), and a note republished at another path with the same bytes (one
+    record and one new path with that hash, nothing at the new path on this machine)."""
+    moves = {}
+    known = {}
+    for b in base["files"]:
+        s = _skill_of(b)
+        if s:
+            known.setdefault(s[1], set()).add(s[0])
+    for unit in units:
+        s = _skill_of(unit + "/x")
+        if not s or s[0] != unit or unit in known.get(s[1], {unit}):
+            continue
+        olds = [u for u in known.get(s[1], ()) if u not in units and not u.startswith(SKILLS + "/")]
+        if len(olds) == 1:
+            for b in base["files"]:
+                if b.startswith(olds[0] + "/") and unit + b[len(olds[0]):] not in base["files"]:
+                    moves[b] = unit + b[len(olds[0]):]
+    gone, fresh = {}, {}
+    for b, h in base["files"].items():
+        if b not in new and not _skill_of(b) and isinstance(h, str):
+            gone.setdefault(h, []).append(b)
+    for p, f in new.items():
+        if p not in base["files"] and not _skill_of(p):
+            fresh.setdefault(f.get("sha256"), []).append(p)
+    for h, ps in fresh.items():
+        bs = gone.get(h, [])
+        if len(ps) == 1 and len(bs) == 1 and not os.path.lexists(os.path.join(rbxpaths.KNOWLEDGE_DIR, *ps[0].split("/"))):
+            moves[bs[0]] = ps[0]
+    return moves
+
+
+def _apply(staged, manifest, base, src=None):
     import rbxmerge
     import rbxskills
     import rbxvaultnew
-    vault = rbxskills.vault_dir()
+    src = src or {}
     release = manifest["release"]
     res = {"release": release, "added": [], "updated": [], "merged": [], "removed": [], "skipped_deleted": [],
            "declined": [], "incoming": [], "settled": [], "clashes": [], "errors": []}
@@ -388,6 +601,9 @@ def _apply(staged, manifest, base):
     units = {}  # each unit's manifest paths, in order: a skill's folder, or one other file
     for p in sorted(new):
         units.setdefault(unit_of(p), []).append(p)
+
+    def staged_path(p):
+        return os.path.join(staged, *src.get(p, p).split("/"))
 
     def failed_on(p, e):
         res["errors"].append("%s: %s" % (p, e))
@@ -399,15 +615,15 @@ def _apply(staged, manifest, base):
             raise OSError("outside the Knowledge folder")
         return target
 
-    def set_aside(src, rel):
-        """Move src to removed/<release>/<rel> (a name already there gets a suffix)."""
+    def set_aside(src_path, rel):
+        """Move src_path to removed/<release>/<rel> (a name already there gets a suffix)."""
         dest = os.path.join(state_dir(), "removed", release, *rel.split("/"))
         if not _target_ok(dest, state_dir()):
             raise OSError("outside the vault record")
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         if os.path.lexists(dest):
             dest += "." + uuid.uuid4().hex[:6]
-        shutil.move(src, dest)
+        shutil.move(src_path, dest)
 
     def drop(p):
         """Upstream no longer has p: the user's file is set aside only if they never changed it."""
@@ -431,7 +647,7 @@ def _apply(staged, manifest, base):
         user's files and the unit's base record are left as they are."""
         remove_copy(unit)
         for q in paths:
-            _write(copy_of(q), _read(os.path.join(staged, *q.split("/"))))
+            _write(copy_of(q), _read(staged_path(q)))
         made = clashes[unit].get("made") if isinstance(clashes.get(unit), dict) else None
         clashes[unit] = {"release": release, "kind": kind, "paths": list(paths), "made": made or _now()}
 
@@ -442,8 +658,8 @@ def _apply(staged, manifest, base):
 
     def staged_bytes(p, name):
         """(the bytes as written locally, upstream's bytes): a renamed skill's SKILL.md carries its local name."""
-        data = _read(os.path.join(staged, *p.split("/")))
-        if name in renamed and p == "Skills/%s/SKILL.md" % name:  # compared and merged as written locally
+        data = _read(staged_path(p))
+        if name in renamed and p == unit_of(p) + "/SKILL.md":  # compared and merged as written locally
             return rename_front(data, renamed[name]), data
         return data, data
 
@@ -478,6 +694,23 @@ def _apply(staged, manifest, base):
             _settle(base, unit, "vault")
         except (OSError, LookupError, ValueError) as e:
             failed_on(unit, e)
+    # what only changed path upstream keeps its record (a note's file moves with it), before anything is dropped
+    moves = _moves(base, new, units)
+    if moves:
+        try:
+            for old, p in sorted(moves.items()):
+                if _skill_of(old):
+                    continue
+                was, to = target_of(old), target_of(p)
+                if os.path.isfile(was) and not os.path.islink(was) and not os.path.lexists(to):
+                    os.makedirs(os.path.dirname(to), exist_ok=True)
+                    os.rename(was, to)
+                    _prune(os.path.dirname(was), _top(_local_path(old, renamed)))
+            _carry(base, moves, [])
+            _carry_shared(moves, [])
+            _save_base(base)
+        except OSError as e:
+            failed_on(", ".join(sorted(moves)), e)
     # what upstream dropped goes first, so a skill it renamed is not compared with its old self below; a dropped file
     # of a skill the vault still has goes with that skill, so a skill that clashes is left whole
     for p in sorted(b for b in base["files"] if unit_of(b) not in units and _skill(b) not in declined):
@@ -495,10 +728,14 @@ def _apply(staged, manifest, base):
     ctx = rbxvaultnew.Ctx(release)  # the library is read once, when the first newcomer needs it
     own, failed = [], set()  # names whose own earlier share comes back (the user's copy is set aside once installed)
 
-    def install(name, first):
-        """Whether the vault's skill `name` goes into Knowledge/Skills: known or already there, or a newcomer the
-        library agrees to (rbxvaultnew)."""
-        staged_dir = os.path.join(staged, "Skills", name)
+    def install(name, unit, first):
+        """Whether the vault's skill `name` (its unit, <Category>/Skills/<name>) goes into Knowledge: known, or this
+        very skill already there (its SKILL.md the same, in any category: the folders are the truth), or a newcomer
+        the library agrees to (rbxvaultnew). The user's own earlier share in that folder is set aside first, so the
+        vault's copy takes its place whole; any other skill of the user's with that name keeps it, and the vault's
+        joins beside it as <name>-community."""
+        s = _skill_of(src.get(first, first))
+        staged_dir = os.path.join(staged, *s[0].split("/"))
         if name in base["waiting"]:  # its decision is still open: the newer copy replaces the waiting one
             try:
                 kept = rbxvaultnew._renew(name, staged_dir)
@@ -510,17 +747,51 @@ def _apply(staged, manifest, base):
                 res["incoming"].append(name)
                 return False
             del base["waiting"][name]  # nobody waits for it any more: it meets the library afresh
-        known = any(_skill(b) == name for b in base["files"])
-        if known or os.path.lexists(os.path.join(vault, renamed.get(name, name))):
+        if any(_skill(b) == name for b in base["files"]):
+            return True
+        folder = os.path.join(rbxpaths.KNOWLEDGE_DIR, *_unit_local(unit, renamed).split("/"))
+        theirs = False  # a skill folder of that name is the user's: the vault's joins beside it, under another name
+        if os.path.lexists(folder):
+            here = _read(os.path.join(folder, "SKILL.md"))
+            if here is not None and here == _read(os.path.join(staged_dir, "SKILL.md")):
+                return True  # this very skill, written by a pull cut off before its record was saved: only recorded
+            try:
+                mine = ctx.own(name)
+            except (OSError, ValueError, rbxpaths.KitError):
+                mine = None
+            if not (mine and os.path.realpath(mine) == os.path.realpath(folder)):
+                theirs = True
+        if not theirs and os.path.lexists(folder):
+            try:
+                with rbxskills._locked(rbxskills.user_dir()):  # the vault's lock is held: vault first, then library
+                    rbxskills._aside(mine, os.path.basename(mine))
+            except (OSError, ValueError, rbxpaths.KitError) as e:
+                failed_on(first, e)
+                return False
+            res["settled"].append(name)
+            ctx.installed.append(os.path.join(rbxpaths.KNOWLEDGE_DIR, *_unit_local(unit, renamed).split("/")))
             return True
         try:
-            answer = newcomer(name, staged_dir, ctx=ctx)
+            answer = newcomer(name, staged_dir, ctx=ctx, category=unit.split("/")[0])
         except (OSError, rbxpaths.KitError) as e:
             failed_on(first, e)
             return False
         what, _, arg = answer.partition(":")
+        if theirs and what in ("install", "settled"):
+            # the user's own skill keeps its folder and its name; the vault's joins as <name>-community (or the next
+            # free name), as Keep both does, so neither is ever written over the other
+            import rbxcategories
+            taken = set(rbxcategories.skill_names(rbxpaths.KNOWLEDGE_DIR)) | {n.casefold() for n in renamed.values()
+                                                                             if isinstance(n, str)}
+            local, i = name + "-community", 1
+            while local.casefold() in taken:
+                i += 1
+                local = "%s-community-%d" % (name, i)
+            renamed[name] = local
+            folder = os.path.join(rbxpaths.KNOWLEDGE_DIR, *_unit_local(unit, renamed).split("/"))
+            what = "install"
         if what in ("install", "settled"):
-            ctx.installed.append(os.path.join(vault, name))
+            ctx.installed.append(folder)
         if what == "settled":
             own.append(name)
         elif what == "declined":
@@ -545,7 +816,7 @@ def _apply(staged, manifest, base):
                 res["skipped_deleted"].append(p)
             else:
                 live.append(p)
-        if not live or not install(name, live[0]):
+        if not live or not install(name, unit, live[0]):
             return
         plans = []
         for p in live:
@@ -575,7 +846,7 @@ def _apply(staged, manifest, base):
             failed_on(unit, e)
 
     def file_unit(p):
-        """Any file outside Skills/ is its own unit."""
+        """Any file outside a skill is its own unit."""
         if p in base["deleted"]:
             res["skipped_deleted"].append(p)
             return
@@ -622,6 +893,205 @@ def _apply(staged, manifest, base):
     return res
 
 
+# ---- moving to the category layout: the base record follows a file that only changed path
+def _move_state(src, dst, undo):
+    """Move one of the vault's own files or folders (under .fridae-vault) from src to dst when src is there and dst is
+    not, noting it in undo."""
+    if not os.path.lexists(src) or os.path.lexists(dst):
+        return
+    if not (_target_ok(src, state_dir()) and _target_ok(dst, state_dir())):
+        raise OSError("outside the vault record")
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    os.rename(src, dst)
+    undo.append((dst, src))
+    _prune(os.path.dirname(src), state_dir())
+
+
+def _carry(base, moves, undo):
+    """Rewrite every record keyed by path for moves ({old path: new path}): the base record's files (and their base
+    copies), the deleted list, the clashes (their units, paths, waiting copies and a cut-off Keep the vault's folder).
+    Returns how many files' records were carried."""
+    n = 0
+    files = base["files"]
+    for old, new in sorted(moves.items()):
+        if old in files and new not in files:
+            files[new] = files.pop(old)
+            _move_state(_base_copy(old), _base_copy(new), undo)
+            n += 1
+    deleted = []
+    for p in base["deleted"]:
+        q = moves.get(p, p) if isinstance(p, str) else p
+        if q not in deleted:
+            deleted.append(q)
+    base["deleted"] = deleted
+    renamed, out = base["renamed"], {}
+    for unit, c in base["clashes"].items():
+        paths = c.get("paths") if isinstance(c, dict) else None
+        if not isinstance(paths, list) or not any(isinstance(p, str) and p in moves for p in paths):
+            out[unit] = c
+            continue
+        now = [moves.get(p, p) for p in paths]
+        new_unit = moves.get(unit) or (unit_of(now[0]) if all(isinstance(p, str) for p in now) else unit)
+        if any(unit_of(p) != new_unit for p in now) or new_unit in out or new_unit in base["clashes"] and new_unit != unit:
+            out[unit] = c
+            continue
+        for old, new in zip(paths, now):
+            if old != new:
+                _move_state(os.path.join(clash_dir(), *old.split("/")), os.path.join(clash_dir(), *new.split("/")), undo)
+        keeping = c.get("keeping")
+        if isinstance(keeping, str) and _KEEPING_NAME.match(keeping):
+            root = os.path.join(replaced_dir(), keeping)
+            for old, new in zip(paths, now):
+                lo, ln = _local_path(old, renamed, home=False), _local_path(new, renamed, home=False)
+                if lo != ln:
+                    _move_state(os.path.join(root, *lo.split("/")), os.path.join(root, *ln.split("/")), undo)
+        out[new_unit] = dict(c, paths=now)
+    base["clashes"] = out
+    return n
+
+
+def _carry_shared(moves, undo_files):
+    """The units rbxshare noted as sent (shared.json) follow their files' moves. undo_files collects (path, old bytes)
+    to put back if what follows fails."""
+    import rbxskills
+    path = os.path.join(state_dir(), SHARED_UNITS)
+    if not os.path.isfile(path) or os.path.islink(path):
+        return
+    units = {}
+    for old, new in moves.items():
+        units[unit_of(old)] = unit_of(new)
+    data = rbxskills._read_json(path, {})
+    if not isinstance(data, dict) or not any(u in data for u in units):
+        return
+    out = {}
+    for u, v in data.items():
+        to = units.get(u, u)
+        if to in out and isinstance(out[to], list) and isinstance(v, list):
+            out[to] = out[to] + v
+        else:
+            out[to] = v
+    undo_files.append((path, _read(path)))
+    rbxskills._write_json(path, out)
+
+
+def relayout(root=None):
+    """Move the old layout's skills into their categories: each folder of Knowledge/Skills/<name>/ goes to
+    Knowledge/<Category>/Skills/<name>/ (the category the base record already keeps it in, else the chooser's pick for
+    its name and description), never over anything: a skill whose name a category's Skills folder has already is
+    left where it is and reported. Every record keyed by path (the base record's files, deleted list and clashes,
+    their copies, shared.json) follows, so a file that only moved is never read as a delete and an add. Safe to run
+    when there is nothing to do; a failure part way puts every move back and changes no record.
+    {"moved": [{"from", "to"}], "carried": number of files' records carried, "left": [{"skill", "why"}]}."""
+    import rbxskills
+    with _at(root):
+        if not os.path.isdir(rbxpaths.KNOWLEDGE_DIR):
+            return {"moved": [], "carried": 0, "left": []}
+        old = os.path.join(rbxpaths.KNOWLEDGE_DIR, SKILLS)
+        if not os.path.lexists(old) and not any(s and s[0].startswith(SKILLS + "/")
+                                                for s in map(_skill_of, _keys(read_base()))):
+            return {"moved": [], "carried": 0, "left": []}
+        with rbxskills._locked(state_dir()):
+            return _relayout(read_base())
+
+
+def _keys(base):
+    """Every path a base record holds: its files, deleted list and clashes' paths."""
+    out = list(base["files"]) + [p for p in base["deleted"] if isinstance(p, str)]
+    for c in base["clashes"].values():
+        if isinstance(c, dict) and isinstance(c.get("paths"), list):
+            out += [p for p in c["paths"] if isinstance(p, str)]
+    return out
+
+
+def _relayout(base):
+    """relayout's work, with the vault's lock held; base is saved when anything changed."""
+    import rbxcategories
+    know = rbxpaths.KNOWLEDGE_DIR
+    old_dir = os.path.join(know, SKILLS)
+    renamed = base["renamed"]
+    upstream_of = {v: k for k, v in renamed.items() if isinstance(v, str)}
+    moved, left, undo, undo_files = [], [], [], []
+    cats, stay = {}, set()
+    names = sorted(os.listdir(old_dir)) if _real_dir(old_dir) else []
+    if os.path.islink(old_dir) or os.path.islink(state_dir()):
+        raise ValueError(BAD)
+    before = _read(base_path())
+
+    def kept_in(name):
+        """The category the base record already keeps a skill of this name in, or None."""
+        cs = sorted(s[0].split("/")[0] for s in map(_skill_of, _keys(base))
+                    if s and s[1] == name and not s[0].startswith(SKILLS + "/"))
+        return cs[0] if cs else None
+
+    try:
+        for local in names:
+            d = os.path.join(old_dir, local)
+            if local.startswith(".") or not _real_dir(d):
+                continue
+            name = upstream_of.get(local, local)
+            home = _find_home(local)
+            if home or not _seg_ok(local):
+                left.append({"skill": "%s/%s" % (SKILLS, local),
+                             "why": ("%s/%s/%s is there already" % (home, SKILLS, local)) if home else "not a safe name"})
+                stay.add(name)
+                continue
+            cat = kept_in(name) or rbxcategories.choose(name, _description(os.path.join(d, "SKILL.md")))
+            if not _seg_ok(cat) or cat == SKILLS:
+                cat = rbxcategories.OTHER
+            dest = os.path.join(know, cat, SKILLS, local)
+            if os.path.lexists(dest) or os.path.islink(os.path.join(know, cat)) \
+                    or os.path.islink(os.path.join(know, cat, SKILLS)):
+                left.append({"skill": "%s/%s" % (SKILLS, local), "why": "%s/%s/%s is there already" % (cat, SKILLS, local)})
+                stay.add(name)
+                continue
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            os.rename(d, dest)
+            undo.append((dest, d))
+            moved.append({"from": "%s/%s" % (SKILLS, local), "to": "%s/%s/%s" % (cat, SKILLS, local)})
+            cats[name] = cat
+        # a skill the record holds in the old layout with no folder here (deleted, or waiting for a choice) moves too
+        for s in map(_skill_of, _keys(base)):
+            if s and s[0].startswith(SKILLS + "/") and s[1] not in cats and s[1] not in stay:
+                desc = _description(_base_copy(s[0] + "/SKILL.md")) or \
+                    _description(os.path.join(clash_dir(), *s[0].split("/"), "SKILL.md"))
+                cat = kept_in(s[1]) or rbxcategories.choose(s[1], desc)
+                cats[s[1]] = cat if _seg_ok(cat) and cat != SKILLS else rbxcategories.OTHER
+        moves = {}
+        for p in _keys(base) + list(base["clashes"]):
+            s = _skill_of(p)
+            if s and s[0].startswith(SKILLS + "/") and s[1] in cats:
+                moves[p] = "%s/%s" % (cats[s[1]], p)
+        carried = _carry(base, moves, undo) if moves else 0
+        if moved or moves:
+            _carry_shared(moves, undo_files)
+            _save_base(base)
+        try:
+            os.rmdir(old_dir)  # only when it is left empty
+        except OSError:
+            pass
+    except BaseException:
+        for dst, src in reversed(undo):
+            try:
+                os.makedirs(os.path.dirname(src), exist_ok=True)
+                os.rename(dst, src)
+                _prune(os.path.dirname(dst), know)
+            except OSError:
+                pass
+        for path, data in undo_files:
+            try:
+                if data is not None:
+                    _write(path, data)
+            except OSError:
+                pass
+        if before is not None and _read(base_path()) != before:
+            try:
+                _write(base_path(), before)
+            except OSError:
+                pass
+        raise
+    return {"moved": moved, "carried": carried, "left": left}
+
+
 # ---- the clashes waiting for the user's choice: Keep the vault's / Keep mine
 def _cut(lines):
     if len(lines) > SHOW_MAX:
@@ -641,11 +1111,13 @@ def _safe_read(path):
         return None
 
 
-def _unit_local(unit, renamed):
-    """A unit's path as this machine keeps it (a renamed skill in its new folder)."""
-    if unit.startswith("Skills/") and unit.count("/") == 1:
-        return _local_path(unit + "/x", renamed).rsplit("/", 1)[0]
-    return _local_path(unit, renamed)
+def _unit_local(unit, renamed, home=True):
+    """A unit's path as this machine keeps it (a renamed skill in its new folder, a skill in the category it sits
+    in)."""
+    s = _skill_of(unit + "/x")
+    if s and s[0] == unit:
+        return _local_path(unit + "/x", renamed, home).rsplit("/", 1)[0]
+    return _local_path(unit, renamed, home)
 
 
 def clashes():
@@ -675,15 +1147,16 @@ def clashes():
             before = _read(_base_copy(p)) if p in base["files"] else None
             mine["size"] += len(local or b"")
             vault["size"] += len(theirs or b"")
+            rel = p[len(unit) + 1:] if skill else p
             if skill and local != theirs:
-                files.append(p.split("/", 2)[2])
+                files.append(rel)
             sides = [d for d in (local, theirs, before) if d is not None]
             if binary or any(rbxmerge.is_binary(p, d) for d in sides):
                 mine["changed"] = vault["changed"] = None
                 continue
             m = (local or b"").decode("utf-8")
             v = (theirs or b"").decode("utf-8")
-            head = ["%s:" % p.split("/", 2)[2]] if skill and len(paths) > 1 else []
+            head = ["%s:" % rel] if skill and len(paths) > 1 else []
             if both_new:
                 show["mine"] += head + m.splitlines()
                 show["vault"] += head + v.splitlines()
@@ -739,14 +1212,14 @@ def _settle(base, unit, choice):
     copies = {p: _read(_copy_of(p)) for p in paths}
     if any(d is None for d in copies.values()):
         raise LookupError(NOT_WAITING)
-    _no_symlinks(sorted({p.split("/")[0] for p in paths}))
     renamed = base["renamed"]
+    _no_symlinks(sorted({q.split("/")[0] for p in paths for q in (p, _local_path(p, renamed))}))
     name = _skill(paths[0])
 
     def bytes_of(p):
         """(as written locally, upstream's): a renamed skill's SKILL.md carries its local name."""
         data = copies[p]
-        if name in renamed and p == "Skills/%s/SKILL.md" % name:
+        if name in renamed and p == unit + "/SKILL.md":
             return rename_front(data, renamed[name]), data
         return data, data
 

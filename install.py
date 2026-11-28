@@ -62,11 +62,36 @@ def copy_filled(src, dst):
                 shutil.copyfile(s, d)
 
 
-# Claude Code gets Fridae's core guides as skills. They live in the vault as skill folders
-# (vault/Fridae/Guides/Core/<guide>/SKILL.md); the folders in ~/.claude/skills are built from them at install time,
-# with the folder and skill names they had when they were skills/<skill>/ (CLAUDE_SKILL_NAMES, CLAUDE_FM_NAMES: in
-# Fridae each skill's name is its folder's) and their placeholders filled.
-CORE_GUIDES = os.path.join(KIT, "vault", "Fridae", "Guides", "Core")
+# Claude Code gets Fridae's core guides as skills. They live in the vault as skill folders in their category
+# (vault/<Category>/Skills/<guide>/SKILL.md, CORE_GUIDE_NAMES); the folders in ~/.claude/skills are built from them at
+# install time, with the folder and skill names they had when they were skills/<skill>/ (CLAUDE_SKILL_NAMES,
+# CLAUDE_FM_NAMES: in Fridae each skill's name is its folder's) and their placeholders filled.
+CORE_GUIDE_NAMES = ("brutalist-skill", "critic", "economy-design", "emil-design-eng", "game-bible", "game-brainstorm",
+                    "game-design", "market-research", "minimalist-skill", "motion-design", "player-testing", "playtest",
+                    "producer", "promo", "rea-games", "redesign-skill", "reference-design-contract", "sim-ui",
+                    "soft-skill", "sound-design", "studio", "ui-design", "unslop", "vfx", "workflow")
+
+
+def core_guides(kit=None):
+    """The core guides' folders, wherever their category puts them: vault/<Category>/Skills/<guide> for each of
+    CORE_GUIDE_NAMES, sorted by name."""
+    vault = os.path.join(kit or KIT, "vault")
+    out = {}
+    try:
+        cats = sorted(os.listdir(vault))
+    except OSError:
+        return []
+    for cat in cats:
+        skills = os.path.join(vault, cat, "Skills")
+        if cat.startswith(".") or not os.path.isdir(skills):
+            continue
+        for name in os.listdir(skills):
+            if name in CORE_GUIDE_NAMES and os.path.isfile(os.path.join(skills, name, "SKILL.md")):
+                out.setdefault(name, os.path.join(skills, name))
+    return [out[n] for n in sorted(out)]
+
+
+CORE_GUIDES = None  # claude_skills' default: core_guides() of this kit
 CLAUDE_SKILL_NAMES = {"workflow": "roblox-studio-workflow", "playtest": "roblox-playtest", "ui-design": "roblox-ui-design",
                       "sim-ui": "roblox-sim-ui", "vfx": "roblox-vfx", "promo": "roblox-promo"}  # else the guide's name
 # the front-matter `name` each built skill keeps for Claude Code (else the guide's name)
@@ -86,10 +111,14 @@ def built_text(src, text):
 
 
 def claude_skills(core=CORE_GUIDES):
-    """{skill folder name: {relative path in the skill folder: source file}} for every core guide."""
+    """{skill folder name: {relative path in the skill folder: source file}} for every core guide. core: a list of
+    guide folders (default: core_guides()), or one folder holding guide folders."""
+    if core is None:
+        core = core_guides()
+    folders = [os.path.join(core, g) for g in sorted(os.listdir(core))] if isinstance(core, str) else list(core)
     out = {}
-    for guide in sorted(os.listdir(core)):
-        folder = os.path.join(core, guide)
+    for folder in folders:
+        guide = os.path.basename(folder)
         main = os.path.join(folder, "SKILL.md")
         if not os.path.isfile(main):
             continue

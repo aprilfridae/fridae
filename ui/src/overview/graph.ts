@@ -142,7 +142,7 @@ const SIZE = { project: 50, chat: 24, expert: 16, saved: 13, step: 9 };
 function look() {
   const sp = og.space; if (!sp || !g3) return;
   const nodes = og.nodes, projs = nodes.map((n, i) => (n.kind === "project" ? i : -1)).filter((i) => i >= 0);
-  /* each project's colour, by its place in the list */
+  /* each project's colour, by its place in the list, from the same few calm colours as the Knowledge map */
   const colourOf = new Map(projs.map((p, k) => [p, g3!.groupColor(k)])), ink = g3.inkColor();
   const up = new Map<number, number>(); for (const [a, b] of og.links) up.set(og.index.get(b)!, og.index.get(a)!);
   const near = new Set<number>();
@@ -158,10 +158,12 @@ function look() {
     sp.alpha[i] = shade * (lit(i) ? 1 : 0.18);
     sp.fx[i * 2] = n.busy && n.kind !== "project" ? 1 : 0; sp.fx[i * 2 + 1] = n.swarm === "verifying" ? 1 : 0;
   });
+  /* the ties in one quiet tone; those of the node under the pointer in its colour */
+  const hc = og.hover >= 0 ? [sp.col[og.hover * 3], sp.col[og.hover * 3 + 1], sp.col[og.hover * 3 + 2]] : ink;
   og.links.forEach(([a, b], e) => {
     const ia = og.index.get(a)!, ib = og.index.get(b)!, on = og.hover >= 0 && near.has(ia) && near.has(ib);
-    const al = on ? 0.6 : og.hover >= 0 ? 0.03 : nodes[ia].busy || nodes[ib].busy ? 0.26 : 0.13;
-    for (const [end, i] of [[0, ia], [1, ib]]) { const o = e * 8 + end * 4; sp.lcol[o] = sp.col[i * 3]; sp.lcol[o + 1] = sp.col[i * 3 + 1]; sp.lcol[o + 2] = sp.col[i * 3 + 2]; sp.lcol[o + 3] = al; }
+    const al = on ? 0.6 : og.hover >= 0 ? 0.03 : nodes[ia].busy || nodes[ib].busy ? 0.22 : 0.1, c = on ? hc : ink;
+    for (let end = 0; end < 2; end++) { const o = e * 8 + end * 4; sp.lcol[o] = c[0]; sp.lcol[o + 1] = c[1]; sp.lcol[o + 2] = c[2]; sp.lcol[o + 3] = al; }
   });
   sp.setIcons(projs.map((i) => ({ i, spin: !!nodes[i].busy, scale: 30 + (nodes[i].weight || 0) * 2.4, alpha: (nodes[i].busy ? 1 : 0.9) * (lit(i) ? 1 : 0.25) })), "/logo.png");
   /* names: always for a project; for the node under the pointer and, around it, its neighbours */

@@ -631,7 +631,7 @@ def sweep(projects=(), now=None):
     found = analyse(notes, sup, now)
     seconds = time.time() - start
     text = report_text(notes, found, now, seconds, games)
-    folder = os.path.join(rbxnotes.home_notes(), "upkeep")
+    folder = os.path.join(rbxnotes.home_notes(), ".upkeep")  # hidden: a report is no note of the Knowledge folder
     path = os.path.join(folder, time.strftime("%Y-%m-%d", time.localtime(now)) + ".md")
     rbxnotes._atomic_write(path, text)
     counts = {"near_duplicates": len(found["duplicates"]), "contradictions": len(found["conflicts"]),
@@ -692,11 +692,11 @@ def decisions_from(res):
     """One note decision per pair the sweep found (res: sweep()'s result), on the user's own notes only: [{kind: "note",
     relation, a, b (titles), a_dir, b_dir (the files), reason, lines, source_key}]. The decision store
     (rbxskills.add_note_decisions) gives each its id, and never adds a pair twice (source_key names the pair)."""
-    home = os.path.realpath(rbxnotes.home_notes())
+    home = {os.path.normcase(os.path.realpath(q)) for _, q in rbxnotes.note_files(rbxnotes.home_notes())}
     out, seen = [], set()
     for p in res.get("pairs") or ():
         a, b = p["a"], p["b"]
-        if any(os.path.dirname(os.path.realpath(x["path"])) != home for x in (a, b)):
+        if any(os.path.normcase(os.path.realpath(x["path"])) not in home for x in (a, b)):
             continue
         key = "note:%s:%s" % (p["relation"], "|".join(sorted(os.path.basename(x["path"]).casefold() for x in (a, b))))
         if key in seen:

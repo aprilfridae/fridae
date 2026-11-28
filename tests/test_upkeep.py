@@ -50,7 +50,7 @@ class UpkeepCase(unittest.TestCase):
                                                "RBXKIT_AGENT_ROLE": "", "FRIDAE_RAG_FILE": ""})):
             p.start()
             self.addCleanup(p.stop)
-        self.notes = os.path.join(self.home, "notes")
+        self.notes = os.path.join(self.home, "Knowledge")  # the user's notes for everything
         self.game_notes = os.path.join(self.project, ".fridae", "notes")
 
     def in_project(self):
@@ -64,6 +64,17 @@ class UpkeepCase(unittest.TestCase):
 
     def front(self, path):
         return rbxvault.split_front(rbxvault.read(path))[0]
+
+    def at(self, name):
+        """A note of the user's for everything by its file name, in whichever category folder it was filed."""
+        for _, p in rbxnotes.note_files(self.notes):
+            if os.path.basename(p) == name:
+                return p
+        return os.path.join(self.notes, name)
+
+    def names(self):
+        """The file names of the user's notes for everything."""
+        return sorted(os.path.basename(p) for _, p in rbxnotes.note_files(self.notes))
 
 
 # ------------------------------------------------------------------ front matter
@@ -141,12 +152,12 @@ class SupersedeFilingTests(UpkeepCase):
                          title="Coin cap raised", scope="all", supersedes="Coin cap")
         self.assertIn("Coin cap raised", out)
         self.assertIn("replaces 'Coin cap'", out)
-        new = os.path.join(self.notes, "Coin cap raised.md")
+        new = self.at("Coin cap raised.md")
         self.assertEqual(rbxvault.front_titles(rbxvault.read(new), "supersedes"), ["Coin cap"])
-        old = self.front(os.path.join(self.notes, "Coin cap.md"))
+        old = self.front(self.at("Coin cap.md"))
         self.assertEqual(old["superseded_by"], "Coin cap raised")
         self.assertRegex(old["superseded_on"], r"^\d{4}-\d{2}-\d{2}$")
-        self.assertIn("500 coins", rbxvault.read(os.path.join(self.notes, "Coin cap.md")), "the old note is kept")
+        self.assertIn("500 coins", rbxvault.read(self.at("Coin cap.md")), "the old note is kept")
 
     def test_game_note_can_replace_a_general_one_and_several_at_once(self):
         self.vault("note", text="Buttons are square.", title="Button shape", scope="all")
@@ -160,7 +171,7 @@ class SupersedeFilingTests(UpkeepCase):
         with open(os.path.join(self.game_notes, rbxnotes.SIDECAR), encoding="utf-8") as f:
             side = json.load(f)
         for t in ("Button shape", "Button colour"):
-            self.assertNotIn("superseded_by", self.front(os.path.join(self.notes, t + ".md")))
+            self.assertNotIn("superseded_by", self.front(self.at(t + ".md")))
             self.assertEqual((side[t]["by"], side[t]["shelf"]), ("Lantern buttons", "yours"))
         self.assertFalse(os.path.exists(os.path.join(self.notes, rbxnotes.SIDECAR)))
         with self.in_project():
@@ -180,7 +191,7 @@ class SupersedeFilingTests(UpkeepCase):
             with self.assertRaises(KitError):
                 self.vault("note", text="Round buttons here.", title="Round", scope="game", supersedes="Button shape")
         self.assertFalse(os.path.exists(os.path.join(self.game_notes, "Round.md")), "nothing is written")
-        self.assertNotIn("superseded_by", self.front(os.path.join(self.notes, "Button shape.md")))
+        self.assertNotIn("superseded_by", self.front(self.at("Button shape.md")))
 
     def test_shipped_notes_get_the_sidecar_and_stay_untouched(self):
         vault_path = rbxvault.note_files()[0]
@@ -205,11 +216,11 @@ class SupersedeFilingTests(UpkeepCase):
                    supersedes=vault_title)
         self.vault("note", title="Keep me", scope="all", text="Kept marks stay.", supersedes="Our way", force=True)
         self.vault("forget", title="Throw meter v2", scope="all")
-        old = self.front(os.path.join(self.notes, "Throw meter position.md"))
+        old = self.front(self.at("Throw meter position.md"))
         self.assertNotIn("superseded_by", old)
         self.assertNotIn("superseded_on", old)
         self.assertEqual(old["title"], "Throw meter position", "the rest of its front matter is kept")
-        self.assertIn("24 px above", rbxvault.read(os.path.join(self.notes, "Throw meter position.md")))
+        self.assertIn("24 px above", rbxvault.read(self.at("Throw meter position.md")))
         out = self.vault("search", query="throw meter position HUD", shelf="yours", k=5)
         self.assertNotIn("replaced by", out)
         self.vault("forget", title="Our way", scope="all")
@@ -241,8 +252,8 @@ class SupersedeFilingTests(UpkeepCase):
         self.vault("note", text="Each server holds a small group.", title="Server notes", scope="all")
         self.vault("note", text="Max 8 players per server since the update.", title="Server notes", scope="all",
                    replace=True, supersedes="Server size")
-        self.assertEqual(sorted(os.listdir(self.notes)), ["Server notes.md", "Server size.md"])
-        self.assertEqual(self.front(os.path.join(self.notes, "Server size.md"))["superseded_by"], "Server notes")
+        self.assertEqual(self.names(), ["Server notes.md", "Server size.md"])
+        self.assertEqual(self.front(self.at("Server size.md"))["superseded_by"], "Server notes")
 
 
 # ------------------------------------------------------------------ search: keyword
@@ -352,7 +363,7 @@ class KeywordSearchTests(UpkeepCase):
         self.vault("note", title=vt, text="My own take on this topic for my game, short.", scope="all", force=True)
         self.vault("note", title="My newer take", text="Totally different newer take on something else entirely.",
                    scope="all", supersedes=vt, force=True)
-        self.assertEqual(self.front(os.path.join(self.notes, vt + ".md"))["superseded_by"], "My newer take")
+        self.assertEqual(self.front(self.at(vt + ".md"))["superseded_by"], "My newer take")
         out = self.vault("search", query=q, shelf="all", k=8)
         vault_line = next(l for l in out.splitlines() if "[vault] %s " % vt in l)
         self.assertNotIn("replaced by", vault_line)
@@ -469,9 +480,9 @@ class FilingCheckTests(UpkeepCase):
         self.assertIn("force: true", out)
         # another text under the same title: overwriting it would lose the existing note, so it is not offered
         self.assertNotIn("replace: true", out)
-        self.assertEqual(os.listdir(self.notes), ["Menu motion.md"])
+        self.assertEqual(self.names(), ["Menu motion.md"])
         self.vault("note", text="Something else about menus entirely.", title="Menu motion", scope="all", force=True)
-        self.assertEqual(sorted(os.listdir(self.notes)), ["Menu motion 2.md", "Menu motion.md"])
+        self.assertEqual(self.names(), ["Menu motion 2.md", "Menu motion.md"])
 
     def test_same_title_near_copy_offers_replace_last_and_says_it_overwrites(self):
         self.vault("note", text="Menus fade in over a quarter second on every screen.", title="Menu motion",
@@ -509,7 +520,7 @@ class FilingCheckTests(UpkeepCase):
                          title="Outline style", scope="all")
         self.assertTrue(out.startswith("Not saved"), out)
         self.assertIn("'Button outlines'", out)
-        self.assertEqual(os.listdir(self.notes), ["Button outlines.md"])
+        self.assertEqual(self.names(), ["Button outlines.md"])
 
     def test_replace_updates_without_a_duplicate_warning(self):
         self.vault("note", text="Menus fade in.", title="Menu motion", scope="all")
@@ -617,7 +628,7 @@ class SweepTests(UpkeepCase):
         before = self.snapshot()
         now = time.mktime(time.strptime("2026-11-24 12:00", "%Y-%m-%d %H:%M"))
         res = rbxupkeep.sweep(projects=[self.project], now=now)
-        self.assertEqual(res["path"], os.path.join(self.notes, "upkeep", "2026-11-24.md"))
+        self.assertEqual(res["path"], os.path.join(self.notes, ".upkeep", "2026-11-24.md"))
         self.assertEqual(self.snapshot(), before, "the sweep never changes a note")
         text = rbxvault.read(res["path"])
         sections = {}
@@ -646,7 +657,7 @@ class SweepTests(UpkeepCase):
 
     def test_tool_action_and_empty_folder(self):
         out = self.vault("upkeep")
-        self.assertIn(os.path.join(self.notes, "upkeep"), out)
+        self.assertIn(os.path.join(self.notes, ".upkeep"), out)
         self.assertIn("0 notes", out)
         self.fill()
         with self.in_project():

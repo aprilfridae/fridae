@@ -5,6 +5,8 @@
    two of the user's notes (kind "note"): a is the one in use, b the newcomer waiting beside it, with their folders,
    why it was asked (reason: "update" when the user's edited copy's source changed, else an overlap), the newcomer's
    source folder, and a cheap AI's recommendation once written ({choice: keep|replace|merge|null, why, merged, by}).
+   It also carries `sorted` ({message, at} | null): the line saying how the skills and notes were sorted into
+   categories, shown once on Skills (POST {action: "sorted_seen"} once it has been shown) until the user closes it.
    A note decision has the two notes' titles and files (a the older), relation ("duplicate" | "conflict") and lines
    ({a, b}: the sentences that differ, or each note's first). Every change is the user's click: POST {action: decide |
    accept_all | import | check_notes}. Replace and Merge are never offered on one of Fridae's own skills (owner app;
@@ -45,6 +47,7 @@ const visible = () => shown("skills", "knowledge");
 export const sk = {
   data: null as any, err: "", busy: false,            /* busy: a decide or Accept all is on its way; every other decision control waits */
   importNote: "", notesNote: "", allErr: "", importing: false, checking: false,
+  sorted: "", sortedTold: false, sortedClosed: false,   /* the one-time "Sorted ..." line, whether the app was told it was shown, and whether it was closed */
   done: new Map<string, { said: string; d: any }>(),   /* what was decided, folded to one line until Skills is opened again */
   cardErr: new Map<string, string>(),
 };
@@ -170,12 +173,17 @@ export async function loadSkills(fresh?: boolean) {
       skAgain = false; skAt = Date.now();
       let r; try { r = await api("/api/skills"); } catch (e) { r = null; }
       if (r && Array.isArray(r.skills) && Array.isArray(r.pending)) sk.data = r;
+      if (r && r.sorted && typeof r.sorted.message === "string" && r.sorted.message && !sk.sortedClosed && !sk.sortedTold) sk.sorted = r.sorted.message;
       sk.err = !r ? "Could not reach the app." : r.error || "";
       skPainted();
     } while (skAgain);
   })();
   try { await skLoading; } finally { skLoading = null; }
 }
+/* the "Sorted ..." line was shown on Skills: the app is told once, so it is not shown again another time */
+export function skSortedShown() { if (sk.sortedTold || !sk.sorted) return; sk.sortedTold = true; post("/api/skills", { action: "sorted_seen" }).catch(() => {}); }
+/* the user closed it */
+export function skSortedClose() { sk.sortedClosed = true; sk.sorted = ""; paint(); }
 /* the Overview and Settings ask for the count now and then (it runs the skills tool, so not on every repaint) */
 export function skCount() { if (!skLoading && Date.now() - skAt > 300000) loadSkills(); }
 whenShown(["skills", "knowledge"], () => loadSkills(true));

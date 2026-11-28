@@ -1,0 +1,250 @@
+//! Knowledge's folders, as rbxcategories.py keeps them: one tree `<home>/Knowledge/` whose top folders are the
+//! categories (Roblox, UI and UX, Coding workflow, ...) and whose second level is the sections (a category's numbered
+//! folders, its `Skills/`, and Roblox's `Games/<Game>/`). The folders are the truth: a note's category is its top
+//! folder, its section the folder below.
+//!
+//! A Roblox game's own notes (its lessons and house rules) live in `Knowledge/Roblox/Games/<Game>/`, seen only by that
+//! game's chats; any other project keeps `<project>/.fridae/notes`. Which folder belongs to which game is kept in one
+//! place, `Knowledge/.fridae-vault/games.json` ({path key: folder}), so a renamed project keeps its folder; the Python
+//! side reads and writes the same file the same way.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Map, Value};
+
+pub const ROBLOX: &str = "Roblox";
+pub const GAMES: &str = "Games";
+pub const SKILLS: &str = "Skills";
+/// Knowledge's hidden record: what came from the app (shipped.json), the vault's base record, the games file.
+pub const STATE: &str = ".fridae-vault";
+pub const RULES_FILE: &str = "House rules.md";
+const NAME_MAX: usize = 60;
+
+/// `<home>/Knowledge`.
+pub fn knowledge(home: &Path) -> PathBuf {
+    home.join("Knowledge")
+}
+
+/// Whether the move into Knowledge has happened (rbxsort writes its record then); before it the old folders are read.
+pub fn made(home: &Path) -> bool {
+    knowledge(home).join(STATE).join("sorted.json").is_file()
+}
+
+/// A project's path as the games file keys it (projects.rs `same`: / and \ alike, no trailing one, any case).
+pub fn path_key(project: &str) -> String {
+    project.replace('/', "\\").trim_end_matches('\\').to_lowercase()
+}
+
+/// A game's name made safe for a folder on every system, as rbxcategories.safe_name (without its NFC step: a name
+/// the Python side made is read from the games file, never made again here).
+pub fn safe_name(name: &str) -> String {
+    let t: String = name.chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { ' ' } else { c }).collect();
+    let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut t = t.trim_matches(|c| c == ' ' || c == '.').trim_start_matches('.').trim().to_string();
+    if t.chars().count() > NAME_MAX {
+        let cut: String = t.chars().take(NAME_MAX).collect();
+        let word = cut.rsplit_once(' ').map(|(a, _)| a).unwrap_or("").trim_matches(|c| c == ' ' || c == '.').to_string();
+        t = if word.is_empty() { cut.trim_matches(|c| c == ' ' || c == '.').to_string() } else { word };
+    }
+    let stem = t.split('.').next().unwrap_or("").trim().to_lowercase();
+    let device = matches!(stem.as_str(), "con" | "prn" | "aux" | "nul" | "conin$" | "conout$")
+        || ((stem.starts_with("com") || stem.starts_with("lpt")) && stem.chars().count() == 4 && stem.chars().last().is_some_and(|c| c.is_ascii_digit() || "¹²³".contains(c)));
+    if device {
+        t = format!("Folder {t}");
+    }
+    t
+}
+
+fn games_file(know: &Path) -> PathBuf {
+    know.join(STATE).join("games.json")
+}
+
+fn games(know: &Path) -> Map<String, Value> {
+    std::fs::read_to_string(games_file(know)).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default()
+}
+
+/// The folder under Knowledge/Roblox/Games a game's notes have: the one linked to its path, else its name made safe
+/// (with the project folder's name added when another game has it, then a number), linked from now on.
+pub fn game_folder(know: &Path, project: &str, name: &str) -> String {
+    let key = path_key(project);
+    let mut have = games(know);
+    if let Some(f) = have.get(&key).and_then(Value::as_str).filter(|f| !f.is_empty() && safe_name(f) == *f) {
+        return f.to_string();
+    }
+    let taken: HashSet<String> = have.iter().filter(|(k, _)| **k != key).filter_map(|(_, v)| v.as_str().map(str::to_lowercase)).collect();
+    let want = Some(safe_name(name)).filter(|n| !n.is_empty()).unwrap_or_else(|| "Game".to_string());
+    let mut folder = want.clone();
+    if taken.contains(&folder.to_lowercase()) {
+        let base = project.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("");
+        folder = Some(safe_name(&format!("{want} ({base})"))).filter(|n| !n.is_empty()).unwrap_or_else(|| want.clone());
+    }
+    let mut n = 2;
+    while taken.contains(&folder.to_lowercase()) {
+        folder = format!("{want} {n}");
+        n += 1;
+    }
+    have.insert(key, Value::String(folder.clone()));
+    let file = games_file(know);
+    if std::fs::create_dir_all(file.parent().unwrap_or(know)).is_ok() {
+        let tmp = file.with_extension("json.tmp");
+        if std::fs::write(&tmp, serde_json::to_string_pretty(&Value::Object(have)).unwrap_or_default()).is_ok() {
+            let _ = std::fs::rename(&tmp, &file);
+        }
+    }
+    folder
+}
+
+/// A Roblox game's notes folder: `Knowledge/Roblox/Games/<Game>`.
+pub fn game_dir(home: &Path, project: &str, name: &str) -> PathBuf {
+    let know = knowledge(home);
+    let folder = game_folder(&know, project, name);
+    know.join(ROBLOX).join(GAMES).join(folder)
+}
+
+/// A project's own notes folder: a Roblox game's in Knowledge (`game_dir`), any other project's `.fridae/notes`.
+pub fn project_notes(home: &Path, project: &str, roblox: bool, name: &str) -> PathBuf {
+    if roblox {
+        game_dir(home, project, name)
+    } else {
+        Path::new(project).join(".fridae").join("notes")
+    }
+}
+
+/// The folder notes for everything live in: Knowledge, or the old `<home>/notes` while the move has not happened
+/// and that folder is there.
+pub fn all_notes(home: &Path) -> PathBuf {
+    let old = home.join("notes");
+    if !made(home) && !knowledge(home).join(RULES_FILE).exists() && old.is_dir() {
+        return old;
+    }
+    knowledge(home)
+}
+
+/// (the Knowledge paths copied from the app, the paths the vault gave), with /: a note in neither is the user's own.
+pub fn provenance(know: &Path) -> (HashSet<String>, HashSet<String>) {
+    let files = |name: &str| -> HashSet<String> {
+        std::fs::read_to_string(know.join(STATE).join(name)).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|v| v.get("files").and_then(Value::as_object).map(|m| m.keys().cloned().collect())).unwrap_or_default()
+    };
+    (files("shipped.json"), files("base.json"))
+}
+
+/// The user's own Markdown notes in a Knowledge-shaped folder, every depth (at most `DEPTH` folders down): not under
+/// a dot- or _-folder, not in a category's Skills or Roblox/Games, not the top House rules.md, never through a link,
+/// and not copied from the app or given by the vault (`provenance`). Paths relative to the folder, with /.
+pub fn yours(know: &Path) -> Vec<String> {
+    const DEPTH: usize = 6;
+    let (ship, vault) = provenance(know);
+    let mut out = Vec::new();
+    let mut stack = vec![(know.to_path_buf(), String::new(), 0usize)];
+    while let Some((dir, rel, depth)) = stack.pop() {
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            let Ok(ft) = e.file_type() else { continue };
+            if name.starts_with('.') || ft.is_symlink() {
+                continue;
+            }
+            let path = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+            if ft.is_dir() {
+                let parts: Vec<&str> = path.split('/').collect();
+                let skip = name.starts_with('_') || (parts.len() == 2 && parts[1] == SKILLS) || (parts.len() == 1 && parts[0] == SKILLS)
+                    || (parts.len() == 2 && parts[0] == ROBLOX && parts[1] == GAMES);
+                if !skip && depth < DEPTH {
+                    stack.push((e.path(), path, depth + 1));
+                }
+            } else if name.to_lowercase().ends_with(".md") && path != RULES_FILE && !ship.contains(&path) && !vault.contains(&path) {
+                out.push(path);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The house rules in a folder: the bullets of its House rules.md.
+pub fn rules_count(dir: &Path) -> usize {
+    std::fs::read_to_string(dir.join(RULES_FILE))
+        .map(|t| t.lines().filter(|l| l.trim_start().starts_with("- ") || l.trim_start().starts_with("* ")).count())
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = crate::paths::test_dir(name);
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn path_keys_match_projects_same() {
+        assert_eq!(path_key("C:/Games/Obby/"), "c:\\games\\obby");
+        assert_eq!(path_key("C:\\Games\\Obby"), path_key("c:/games/obby"));
+        assert_eq!(path_key("/Users/a/My Obby"), "\\users\\a\\my obby");
+    }
+
+    #[test]
+    fn safe_names_drop_what_systems_refuse() {
+        assert_eq!(safe_name("  Obby: Rush / 2 "), "Obby Rush 2");
+        assert_eq!(safe_name("..hidden."), "hidden");
+        assert_eq!(safe_name("con"), "Folder con");
+        assert_eq!(safe_name("COM1.txt"), "Folder COM1.txt");
+        assert_eq!(safe_name(&"word ".repeat(30)).chars().count() <= NAME_MAX, true);
+    }
+
+    #[test]
+    fn a_game_keeps_its_folder_and_two_games_of_one_name_get_two() {
+        let k = tmp("cat-games");
+        assert_eq!(game_folder(&k, "/p/obby-one", "Obby Rush"), "Obby Rush");
+        assert_eq!(game_folder(&k, "/p/obby-two", "Obby Rush"), "Obby Rush (obby-two)");
+        // renamed in the project list: the folder stays the one linked to its path (any slash, any case)
+        assert_eq!(game_folder(&k, "/P/Obby-One/", "Castle Clash"), "Obby Rush");
+        // a Windows path
+        assert_eq!(game_folder(&k, "C:\\Games\\Tower", "Tower: Defense"), "Tower Defense");
+        assert_eq!(game_folder(&k, "c:/games/tower", "x"), "Tower Defense");
+        let file: Value = serde_json::from_str(&std::fs::read_to_string(k.join(STATE).join("games.json")).unwrap()).unwrap();
+        assert_eq!(file["c:\\games\\tower"], "Tower Defense");
+        assert_eq!(game_dir(k.parent().unwrap(), "/x/y", "").file_name().unwrap(), "Game");
+    }
+
+    #[test]
+    fn only_roblox_projects_keep_notes_in_knowledge() {
+        let home = tmp("cat-project-notes");
+        assert_eq!(project_notes(&home, "/p/site", false, "Site"), Path::new("/p/site").join(".fridae").join("notes"));
+        assert_eq!(project_notes(&home, "/p/obby", true, "Obby"), home.join("Knowledge").join("Roblox").join("Games").join("Obby"));
+    }
+
+    #[test]
+    fn the_users_notes_are_counted_at_every_depth_without_shipped_ones() {
+        let k = tmp("cat-yours");
+        let w = |p: &str| {
+            let f = k.join(p);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, "x").unwrap();
+        };
+        for p in ["House rules.md", "Roblox/02 Luau Scripting/Shipped.md", "Roblox/02 Luau Scripting/Mine.md", "Roblox/Skills/a/SKILL.md",
+                  "Roblox/Games/Obby/Lesson.md", "UI and UX/Motion.md", "Writing/Drafts/Deep/Voice.md", ".trash/Old.md", "Roblox/_tools/x.md",
+                  "Skills/old/SKILL.md", "From vault.md"] {
+            w(p);
+        }
+        w(".fridae-vault/shipped.json");
+        std::fs::write(k.join(STATE).join("shipped.json"), r#"{"files": {"Roblox/02 Luau Scripting/Shipped.md": "h"}}"#).unwrap();
+        std::fs::write(k.join(STATE).join("base.json"), r#"{"files": {"From vault.md": "h"}}"#).unwrap();
+        assert_eq!(yours(&k), ["Roblox/02 Luau Scripting/Mine.md", "UI and UX/Motion.md", "Writing/Drafts/Deep/Voice.md"]);
+    }
+
+    #[test]
+    fn the_old_notes_folder_is_read_until_the_move() {
+        let home = tmp("cat-all-notes");
+        assert_eq!(all_notes(&home), home.join("Knowledge"), "nothing there: Knowledge");
+        std::fs::create_dir_all(home.join("notes")).unwrap();
+        assert_eq!(all_notes(&home), home.join("notes"));
+        std::fs::create_dir_all(home.join("Knowledge").join(STATE)).unwrap();
+        std::fs::write(home.join("Knowledge").join(STATE).join("sorted.json"), "{}").unwrap();
+        assert_eq!(all_notes(&home), home.join("Knowledge"));
+    }
+}

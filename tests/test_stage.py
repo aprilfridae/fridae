@@ -36,11 +36,14 @@ class StageTests(unittest.TestCase):
         self.addCleanup(home.stop)
 
     def notes_text(self, folder):
+        """Every note's text in a notes folder and its category folders (not hidden ones)."""
         out = []
-        for f in sorted(os.listdir(folder)):
-            if f.endswith(".md"):
-                with open(os.path.join(folder, f), encoding="utf-8") as fh:
-                    out.append(fh.read())
+        for root, dirs, files in os.walk(folder):
+            dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+            for f in sorted(files):
+                if f.endswith(".md"):
+                    with open(os.path.join(root, f), encoding="utf-8") as fh:
+                        out.append(fh.read())
         return "\n".join(out)
 
     def call(self, action, **kw):
@@ -214,7 +217,7 @@ class StageTests(unittest.TestCase):
         game = self.notes_text(os.path.join(self.project, ".fridae", "notes"))
         self.assertIn("Keep menus small", game)
         self.assertIn("kind: lesson", game)
-        self.assertIn("Test on phones", self.notes_text(os.path.join(self.home, "notes")))
+        self.assertIn("Test on phones", self.notes_text(os.path.join(self.home, "Knowledge")))
         self.assertFalse(os.path.exists(os.path.join(self.work, "studio-lessons.md")))
 
     def test_no_project(self):

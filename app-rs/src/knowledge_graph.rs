@@ -1,19 +1,26 @@
 //! Overview's Knowledge map: every note on the shelves the librarian searches is a point, and two notes joined by a
 //! `[[wikilink]]` get a line between them.
 //!
-//! The shelves' folders (as `rbxvault.SHELVES` reads them):
-//! - the app's own `vault/`: `vault/Roblox/<NN Section>/...` and `vault/Fridae/{Guides,Team,Data}`
-//! - `<home>/Knowledge`, when it is there (the downloaded guides, and the one vault the user's notes move into)
-//! - the user's notes, `<home>/notes`
-//! - each project's game notes, `<project>/.fridae/notes`
+//! The folders (as the librarian's shelves read them), all in one layout: the top folder is a note's category, the
+//! one below its section (categories.rs):
+//! - `<home>/Knowledge`: every category (`Roblox/<NN Section>/`, `Roblox/Games/<Game>/`, `<Category>/Skills/<skill>/`,
+//!   the user's own categories), the app's notes copied in once and the user's own
+//! - the app's own `vault/`: Fridae's notes and skills (all of it before Knowledge is made)
+//! - before the move into Knowledge, the old `<home>/notes` (as Other) and each Roblox game's `.fridae/notes`
+//! - each plain project's notes, `<project>/.fridae/notes` (a category named for the project)
 //!
-//! GET /api/knowledge-graph is `{notes: [{id, title, group, shelf, path}], links: [[a, b], ...]}`. A link is resolved
+//! A skill is one point (its SKILL.md, titled by its folder's name), so a `[[skill-name]]` link reaches it.
+//!
+//! GET /api/knowledge-graph is `{notes: [{id, title, group, category, section, sectionKind, kind, shelf, path}],
+//! links: [[a, b], ...], categories: [...]}` (group is the category; sectionKind is section, skills, game or top;
+//! kind is note or skill; categories in Setup's order). A link is resolved
 //! the way the note apps do it: by file name, whatever the case, without its `|alias` or `#heading`. A link to no note
 //! is left out, and two notes are joined once however many times they name each other. The answer is kept, keyed on
 //! every note's path, size and time of change, so asking again is only a walk over the folders.
 //!
 //! GET /api/knowledge-note?path= reads one note, and POST /api/knowledge-open {path} opens it in the program that
-//! opens Markdown files: only a `.md` file inside one of those folders, never through `..` or a link that leads out.
+//! opens Markdown files: only a `.md` file inside one of those folders (a skill's SKILL.md too), never through `..` or
+//! a link that leads out.
 
 use std::{
     collections::{hash_map::DefaultHasher, HashMap, HashSet},
@@ -31,36 +38,51 @@ use crate::{paths::PATHS, projects};
 /// The longest note that is read for its links or shown (a note far bigger than this is not a note).
 const NOTE_CAP: u64 = 4 * 1024 * 1024;
 
-/// How a folder's notes get their group (the colour on the map).
+/// How a folder's notes get their category and section.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
-    /// The app's own vault: a Roblox note's section, "Fridae guides", "Fridae team" or "Fridae data".
+    /// The app's own `vault/`, before the move into Knowledge: every category's notes and skills.
     Vault,
-    /// `<home>/Knowledge`: grouped like the vault, other folders by their own name. Its skills are not notes.
+    /// The app's own `vault/` once Knowledge is made: only Fridae's own notes and skills (the rest were copied into
+    /// Knowledge, and a note the user deleted there does not come back from the app).
+    App,
+    /// `<home>/Knowledge`: the category folders. The old flat `Skills/` of the vault download is not on the map.
     Knowledge,
-    /// One group for every note in the folder: "Your notes", or a game's name.
+    /// One category for every note in the folder: a plain project's name, or "Other" for the old notes folder.
     Fixed(String),
+    /// A Roblox game's old `.fridae/notes` (before the move): its notes are a section of Roblox, named for the game.
+    Game(String),
 }
 
 /// One folder of notes.
 #[derive(Clone, Debug)]
 pub struct Source {
     pub root: PathBuf,
-    /// The librarian's shelf these notes are on (`vault`, `guides`, `team`, `game`, `yours`).
+    /// The librarian's shelf these notes are on (`vault`, `guides`, `team`, `game`, `yours`, `skills`).
     pub shelf: String,
     pub kind: Kind,
 }
 
-/// Every folder the map is made from, the ones that are not there left out.
+/// Every folder the map is made from, the ones that are not there left out: Knowledge first (the user's copy of a
+/// note wins over the app's), then the app's vault, the old notes folder until the move, and each project's own
+/// `.fridae/notes` (a plain project's notes; a Roblox game's only before the move, after it they are in Knowledge).
 pub fn sources() -> Vec<Source> {
+    let home = &PATHS.home;
+    let know = crate::categories::knowledge(home);
+    let made = crate::categories::made(home);
     let mut out = vec![
-        Source { root: PATHS.kit.join("vault"), shelf: "vault".into(), kind: Kind::Vault },
-        Source { root: PATHS.home.join("Knowledge"), shelf: "vault".into(), kind: Kind::Knowledge },
-        Source { root: crate::notes::all_dir(&PATHS.home), shelf: "yours".into(), kind: Kind::Fixed("Your notes".into()) },
+        Source { root: know.clone(), shelf: "vault".into(), kind: Kind::Knowledge },
+        Source { root: PATHS.kit.join("vault"), shelf: "vault".into(), kind: if made { Kind::App } else { Kind::Vault } },
     ];
+    let all = crate::notes::all_dir(home);
+    if all != know {
+        out.push(Source { root: all, shelf: "yours".into(), kind: Kind::Fixed("Other".into()) });
+    }
     for p in projects::list() {
         let (Some(path), Some(name)) = (p["path"].as_str(), p["name"].as_str()) else { continue };
-        out.push(Source { root: crate::notes::game_dir(Path::new(path)), shelf: "game".into(), kind: Kind::Fixed(name.to_string()) });
+        let old = Path::new(path).join(".fridae").join("notes");
+        let kind = if p["roblox"] == true { Kind::Game(name.to_string()) } else { Kind::Fixed(name.to_string()) };
+        out.push(Source { root: old, shelf: "game".into(), kind });
     }
     out.into_iter().filter(|s| usable(&s.root)).collect()
 }
@@ -82,34 +104,89 @@ fn section_name(folder: &str) -> String {
     if rest.is_empty() { folder.to_string() } else { rest.to_string() }
 }
 
-/// The group and shelf of a note at `rel` (its path below the source's folder, with `/` between the parts).
-/// None: not a note for the map (a skill in the Knowledge vault).
-pub fn group_of(source: &Source, rel: &str) -> Option<(String, String)> {
+/// Where a note sits on the map: its category (the top folder; also its `group`, the colour), its section (the folder
+/// below, without its number; "Skills"; a game's name) and what that section is, whether it is a note or a skill,
+/// its shelf, and its title when that is not its file's name (a skill is named by its folder).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Place {
+    pub category: String,
+    pub section: String,
+    /// `section`, `skills`, `game` or `top` (straight in the category's folder)
+    pub section_kind: &'static str,
+    /// `note` or `skill`
+    pub kind: &'static str,
+    pub shelf: String,
+    pub title: Option<String>,
+}
+
+fn place(category: &str, section: &str, section_kind: &'static str, shelf: &str) -> Place {
+    Place { category: category.into(), section: section.into(), section_kind, kind: "note", shelf: shelf.into(), title: None }
+}
+
+/// The place of a note at `rel` (its path below the source's folder, with `/` between the parts). None: not on the
+/// map (a skill's other files, the old flat vault skills, the rest of the app's vault once Knowledge is made).
+pub fn place_of(source: &Source, rel: &str) -> Option<Place> {
     let parts: Vec<&str> = rel.split('/').collect();
-    let folder = |i: usize| parts.get(i).filter(|_| parts.len() > i + 1).copied();
-    let roblox = |sec: Option<&str>| sec.map(section_name).unwrap_or_else(|| "Roblox".to_string());
+    let n = parts.len();
+    let app = matches!(source.kind, Kind::Vault | Kind::App);
     match &source.kind {
-        Kind::Fixed(name) => Some((name.clone(), source.shelf.clone())),
-        Kind::Vault => Some(match (folder(0), folder(1)) {
-            (Some("Roblox"), sec) => (roblox(sec), "vault".into()),
-            (Some("Fridae"), Some("Team")) => ("Fridae team".into(), "team".into()),
-            (Some("Fridae"), Some("Data")) => ("Fridae data".into(), "vault".into()),
-            _ => ("Fridae guides".into(), "guides".into()),
-        }),
-        Kind::Knowledge => match (folder(0), folder(1)) {
-            (Some("Skills"), _) => None,
-            (Some("Roblox"), sec) => Some((roblox(sec), "vault".into())),
-            (Some(top), _) => Some((top.to_string(), "vault".into())),
-            (None, _) => Some(("Knowledge".into(), "vault".into())),
-        },
+        Kind::Fixed(name) => return Some(place(name, "", "top", &source.shelf)),
+        Kind::Game(name) => return Some(place(crate::categories::ROBLOX, name, "game", "game")),
+        _ => {}
     }
+    if source.kind == Kind::App && n > 1 && parts[0] != "Fridae" {
+        return None;
+    }
+    if n == 1 {
+        // a file straight in the folder: the app's start notes are Fridae's; Knowledge's House rules and the like
+        return Some(if app { place("Fridae", "", "top", "guides") } else { place("Other", "", "top", &source.shelf) });
+    }
+    if parts[0] == crate::categories::SKILLS {
+        return None; // the old flat vault skills (moved into their categories by the vault's relayout)
+    }
+    let shelf = |default: &str| -> String {
+        if app && parts[0] == "Fridae" {
+            match parts.get(1).filter(|_| n > 2).copied() {
+                Some("Team") => "team".into(),
+                Some("Data") => "vault".into(),
+                _ => "guides".into(),
+            }
+        } else {
+            default.into()
+        }
+    };
+    if parts[1] == crate::categories::SKILLS {
+        return match n {
+            3 => Some(place(parts[0], "Skills", "skills", &shelf(&source.shelf))),
+            4 if parts[3].eq_ignore_ascii_case("SKILL.md") => Some(Place { kind: "skill", title: Some(parts[2].to_string()), ..place(parts[0], "Skills", "skills", "skills") }),
+            _ => None,
+        };
+    }
+    if parts[0] == crate::categories::ROBLOX && parts[1] == crate::categories::GAMES {
+        return Some(if n >= 4 { place(parts[0], parts[2], "game", "game") } else { place(parts[0], "Games", "section", "game") });
+    }
+    if n == 2 {
+        return Some(place(parts[0], "", "top", &shelf(&source.shelf)));
+    }
+    Some(place(parts[0], &section_name(parts[1]), "section", &shelf(&source.shelf)))
 }
 
 /// Every Markdown file below `dir`, as (path, path below `root` with `/`), never through a link and leaving out
-/// hidden files and folders (the note apps' settings, a trash folder). At most MAX_DEPTH folders down, and
+/// hidden files and folders (the note apps' settings, a trash folder) and `_` folders (the vault's tools and data).
+/// Of a skill's folder (`<Category>/Skills/<skill>/`) only its SKILL.md is taken. At most MAX_DEPTH folders down, and
 /// MAX_ENTRIES entries looked at in all (`budget` counts them down).
 fn walk(root: &Path, dir: &Path, depth: usize, budget: &mut usize, out: &mut Vec<(PathBuf, String)>) {
     if depth > MAX_DEPTH {
+        return;
+    }
+    let rel_of = |p: &Path| p.strip_prefix(root).unwrap_or(p).iter().map(|s| s.to_string_lossy().to_string()).collect::<Vec<_>>();
+    let here = rel_of(dir);
+    if here.len() == 3 && here[1] == crate::categories::SKILLS {
+        let skill = dir.join("SKILL.md");
+        if *budget > 0 && fs::symlink_metadata(&skill).is_ok_and(|m| m.is_file()) {
+            *budget -= 1;
+            out.push((skill.clone(), rel_of(&skill).join("/")));
+        }
         return;
     }
     let Ok(read) = fs::read_dir(dir) else { return };
@@ -124,10 +201,11 @@ fn walk(root: &Path, dir: &Path, depth: usize, budget: &mut usize, out: &mut Vec
         }
         let path = e.path();
         if ft.is_dir() {
-            walk(root, &path, depth + 1, budget, out);
+            if !name.starts_with('_') {
+                walk(root, &path, depth + 1, budget, out);
+            }
         } else if ft.is_file() && name.to_lowercase().ends_with(".md") {
-            let rel = path.strip_prefix(root).unwrap_or(&path).iter().map(|s| s.to_string_lossy().to_string()).collect::<Vec<_>>().join("/");
-            out.push((path, rel));
+            out.push((path.clone(), rel_of(&path).join("/")));
         }
     }
 }
@@ -140,30 +218,60 @@ struct Found {
     /// which of the folders it is in
     source: usize,
     title: String,
-    group: String,
-    shelf: String,
+    place: Place,
 }
 
-/// Every note in `sources`, in order. A note at the same place below two folders (the vault's Roblox guides and
-/// the downloaded copy of them in Knowledge) is counted once, the first time.
+/// Every note in `sources`, in order. A note at the same place below two folders (a note copied from the app's vault
+/// into Knowledge) is counted once, the first time. In Knowledge a note neither copied from the app nor given by the
+/// vault is on the `yours` shelf.
 fn found(sources: &[Source]) -> Vec<Found> {
     let mut out = Vec::new();
     let mut seen_rel: HashSet<String> = HashSet::new();
     for (k, s) in sources.iter().enumerate() {
         let (mut files, mut budget) = (Vec::new(), MAX_ENTRIES);
         walk(&s.root, &s.root, 0, &mut budget, &mut files);
-        let shared = matches!(s.kind, Kind::Vault | Kind::Knowledge);
+        let shared = matches!(s.kind, Kind::Vault | Kind::App | Kind::Knowledge);
+        let given = (s.kind == Kind::Knowledge).then(|| crate::categories::provenance(&s.root));
         for (path, rel) in files {
             if shared && !seen_rel.insert(rel.to_lowercase()) {
                 continue;
             }
-            let Some((group, shelf)) = group_of(s, &rel) else { continue };
-            let title = path.file_stem().map(|t| t.to_string_lossy().to_string()).unwrap_or_default();
+            let Some(mut place) = place_of(s, &rel) else { continue };
+            if let Some((ship, vault)) = &given {
+                if place.shelf == "vault" && !ship.contains(&rel) && !vault.contains(&rel) {
+                    place.shelf = "yours".into();
+                }
+            }
+            let title = place.title.clone().unwrap_or_else(|| path.file_stem().map(|t| t.to_string_lossy().to_string()).unwrap_or_default());
             let rel = rel.to_lowercase();
             let rel = rel.strip_suffix(".md").unwrap_or(&rel).to_string();
-            out.push(Found { path, rel, source: k, title, group, shelf });
+            out.push(Found { path, rel, source: k, title, place });
         }
     }
+    out
+}
+
+/// Setup's order of the built-in categories, when the kit's categories.json cannot be read.
+const CATEGORY_ORDER: [&str; 10] = ["Roblox", "UI and UX", "Coding workflow", "Product and UX research", "Documents", "Art and assets", "Cloud GPUs", "Writing", "Fridae", "Other"];
+
+/// The categories on the map in Setup's order (the kit's categories.json), then the user's own by name.
+fn category_order(notes: &[Found]) -> Vec<String> {
+    let table: Vec<String> = fs::read_to_string(PATHS.kit.join("vault").join("Fridae").join("Data").join("categories.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v["categories"].as_array().map(|a| a.iter().filter_map(|c| c.as_str().map(str::to_string)).collect::<Vec<_>>()))
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| CATEGORY_ORDER.iter().map(|c| c.to_string()).collect());
+    let mut have: Vec<String> = Vec::new();
+    for n in notes {
+        if !have.contains(&n.place.category) {
+            have.push(n.place.category.clone());
+        }
+    }
+    let mut out: Vec<String> = table.iter().filter(|c| have.contains(c)).cloned().collect();
+    let mut rest: Vec<String> = have.into_iter().filter(|c| !table.contains(c)).collect();
+    rest.sort_by_key(|c| c.to_lowercase());
+    out.extend(rest);
     out
 }
 
@@ -177,7 +285,7 @@ fn signature(sources: &[Source], notes: &[Found]) -> u64 {
     }
     for n in notes {
         n.path.hash(&mut h);
-        n.group.hash(&mut h);
+        format!("{:?}", n.place).hash(&mut h);
         if let Ok(m) = fs::metadata(&n.path) {
             m.len().hash(&mut h);
             m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_nanos()).hash(&mut h);
@@ -277,12 +385,17 @@ fn build(notes: &[Found]) -> (Value, HashMap<String, Value>) {
         }
         targets.insert(n.path.display().to_string(), Value::Object(mine));
     }
+    let categories = category_order(notes);
     let notes: Vec<Value> = notes
         .iter()
         .enumerate()
-        .map(|(i, n)| json!({"id": i, "title": n.title, "group": n.group, "shelf": n.shelf, "path": n.path.display().to_string()}))
+        .map(|(i, n)| {
+            let p = &n.place;
+            json!({"id": i, "title": n.title, "group": p.category, "category": p.category, "section": p.section, "sectionKind": p.section_kind,
+                   "kind": p.kind, "shelf": p.shelf, "path": n.path.display().to_string()})
+        })
         .collect();
-    (json!({"notes": notes, "links": links}), targets)
+    (json!({"notes": notes, "links": links, "categories": categories}), targets)
 }
 
 /// The map kept from the last time, with its signature and how many times it has been made (for the checks).
@@ -472,26 +585,73 @@ mod tests {
     }
 
     #[test]
-    fn groups_come_from_sections_and_folders() {
+    fn places_come_from_category_and_section_folders() {
+        let at = |c: &str, sec: &str, sk: &'static str, shelf: &str| place(c, sec, sk, shelf);
         let vault = Source { root: PathBuf::from("/v"), shelf: "vault".into(), kind: Kind::Vault };
-        let g = |rel: &str| group_of(&vault, rel);
-        assert_eq!(g("Roblox/05 UI and UX/Menus/Menu Motion.md"), Some(("UI and UX".into(), "vault".into())));
-        assert_eq!(g("Roblox/22 Anti-Exploit and Security/X.md"), Some(("Anti-Exploit and Security".into(), "vault".into())));
-        assert_eq!(g("Roblox/00 Start Here.md"), Some(("Roblox".into(), "vault".into())));
-        assert_eq!(g("Fridae/Guides/Saving.md"), Some(("Fridae guides".into(), "guides".into())));
-        assert_eq!(g("Fridae/Team/designer.md"), Some(("Fridae team".into(), "team".into())));
-        assert_eq!(g("Start Here.md"), Some(("Fridae guides".into(), "guides".into())));
+        let g = |rel: &str| place_of(&vault, rel);
+        assert_eq!(g("Roblox/05 UI and UX/Menus/Menu Motion.md"), Some(at("Roblox", "UI and UX", "section", "vault")));
+        assert_eq!(g("Roblox/22 Anti-Exploit and Security/X.md"), Some(at("Roblox", "Anti-Exploit and Security", "section", "vault")));
+        assert_eq!(g("Roblox/00 Start Here.md"), Some(at("Roblox", "", "top", "vault")));
+        assert_eq!(g("Fridae/Team/designer.md"), Some(at("Fridae", "Team", "section", "team")));
+        assert_eq!(g("Fridae/Data/notes.md"), Some(at("Fridae", "Data", "section", "vault")));
+        assert_eq!(g("Start Here.md"), Some(at("Fridae", "", "top", "guides")));
+        let skill = g("Roblox/Skills/game-bible/SKILL.md").unwrap();
+        assert_eq!((skill.kind, skill.title.as_deref(), skill.section_kind, skill.shelf.as_str()), ("skill", Some("game-bible"), "skills", "skills"));
+        assert_eq!(g("Roblox/Skills/vfx/references/vfx-basics.md"), None, "a skill's other files are the skill's");
+        assert_eq!(g("UI and UX/Skills/unslop/SKILL.md").unwrap().category, "UI and UX");
+        // once Knowledge is made, the app's vault gives only Fridae's own
+        let app = Source { kind: Kind::App, ..vault.clone() };
+        assert_eq!(place_of(&app, "Roblox/05 UI and UX/Menu Motion.md"), None);
+        assert_eq!(place_of(&app, "Fridae/Skills/critic/SKILL.md").unwrap().title.as_deref(), Some("critic"));
+        assert_eq!(place_of(&app, "Start Here.md"), Some(at("Fridae", "", "top", "guides")));
         let know = Source { root: PathBuf::from("/k"), shelf: "vault".into(), kind: Kind::Knowledge };
-        assert_eq!(group_of(&know, "Roblox/08 Animation/Rigs.md"), Some(("Animation".into(), "vault".into())));
-        assert_eq!(group_of(&know, "Skills/deploy/SKILL.md"), None, "a skill is not a note");
-        assert_eq!(group_of(&know, "Ideas/Shop.md"), Some(("Ideas".into(), "vault".into())));
-        let mine = Source { root: PathBuf::from("/n"), shelf: "yours".into(), kind: Kind::Fixed("Your notes".into()) };
-        assert_eq!(group_of(&mine, "a/b.md"), Some(("Your notes".into(), "yours".into())));
-        let game = Source { root: PathBuf::from("/g"), shelf: "game".into(), kind: Kind::Fixed("Obby Rush".into()) };
-        assert_eq!(group_of(&game, "Lava.md"), Some(("Obby Rush".into(), "game".into())));
+        assert_eq!(place_of(&know, "Roblox/08 Animation/Rigs.md"), Some(at("Roblox", "Animation", "section", "vault")));
+        assert_eq!(place_of(&know, "Roblox/Games/Obby Rush/Lava.md"), Some(at("Roblox", "Obby Rush", "game", "game")));
+        assert_eq!(place_of(&know, "Skills/deploy/SKILL.md"), None, "the old flat vault skills are not on the map");
+        assert_eq!(place_of(&know, "Writing/Story bible/World.md"), Some(at("Writing", "Story bible", "section", "vault")));
+        assert_eq!(place_of(&know, "Writing/Goals.md"), Some(at("Writing", "", "top", "vault")));
+        assert_eq!(place_of(&know, "House rules.md"), Some(at("Other", "", "top", "vault")));
+        let site = Source { root: PathBuf::from("/s"), shelf: "game".into(), kind: Kind::Fixed("Shop site".into()) };
+        assert_eq!(place_of(&site, "a/b.md"), Some(at("Shop site", "", "top", "game")));
+        let game = Source { root: PathBuf::from("/g"), shelf: "game".into(), kind: Kind::Game("Obby Rush".into()) };
+        assert_eq!(place_of(&game, "Lava.md"), Some(at("Roblox", "Obby Rush", "game", "game")));
         assert_eq!(section_name("05 UI and UX"), "UI and UX");
         assert_eq!(section_name("Ideas"), "Ideas");
         assert_eq!(section_name("2026"), "2026");
+    }
+
+    #[test]
+    fn knowledge_notes_carry_category_section_and_whose_they_are() {
+        let root = dir("knowledge-layout");
+        let (know, vault) = (root.join("Knowledge"), root.join("vault"));
+        write(&know.join("Roblox/02 Luau Scripting/Tweening.md"), "[[game-bible]] [[Lava stage]]");
+        write(&know.join("Roblox/02 Luau Scripting/My trick.md"), "[[Tweening]]");
+        write(&know.join("Roblox/Skills/game-bible/SKILL.md"), "---\nname: game-bible\n---\n[[Tweening]]");
+        write(&know.join("Roblox/Skills/game-bible/references/more.md"), "not a point");
+        write(&know.join("Roblox/Games/Obby Rush/Lava stage.md"), "x");
+        write(&know.join("Writing/Voice.md"), "x");
+        write(&know.join("Roblox/_tools/readme.md"), "the vault's tools");
+        write(&know.join(".fridae-vault/shipped.json"), r#"{"files": {"Roblox/02 Luau Scripting/Tweening.md": "h"}}"#);
+        write(&vault.join("Roblox/02 Luau Scripting/Tweening.md"), "the app's copy");
+        write(&vault.join("Fridae/Skills/critic/SKILL.md"), "x");
+        let sources = vec![
+            Source { root: know.clone(), shelf: "vault".into(), kind: Kind::Knowledge },
+            Source { root: vault, shelf: "vault".into(), kind: Kind::App },
+        ];
+        let v = graph_with(&sources, &mut Cache::default());
+        let by: HashMap<String, Value> = v["notes"].as_array().unwrap().iter().map(|n| (n["title"].as_str().unwrap().to_string(), n.clone())).collect();
+        assert_eq!(by.len(), 6, "{:?}", titles(&v));
+        assert!(by["Tweening"]["path"].as_str().unwrap().contains("Knowledge"), "the user's copy wins");
+        assert_eq!((by["Tweening"]["shelf"].as_str(), by["My trick"]["shelf"].as_str()), (Some("vault"), Some("yours")));
+        assert_eq!((by["game-bible"]["kind"].as_str(), by["game-bible"]["sectionKind"].as_str()), (Some("skill"), Some("skills")));
+        assert_eq!((by["Lava stage"]["section"].as_str(), by["Lava stage"]["sectionKind"].as_str(), by["Lava stage"]["group"].as_str()), (Some("Obby Rush"), Some("game"), Some("Roblox")));
+        assert_eq!(by["critic"]["category"], "Fridae");
+        assert_eq!(by["Voice"]["category"], "Writing");
+        assert_eq!(v["categories"], json!(["Roblox", "Writing", "Fridae"]), "Setup's order");
+        assert_eq!(joined(&v), vec![("Lava stage".to_string(), "Tweening".to_string()), ("My trick".to_string(), "Tweening".to_string()), ("Tweening".to_string(), "game-bible".to_string())]);
+        // a skill's SKILL.md opens like a note
+        let skill = by["game-bible"]["path"].as_str().unwrap().to_string();
+        assert_eq!(read_note(&skill, &sources)["ok"], true);
     }
 
     #[test]
@@ -514,7 +674,9 @@ mod tests {
         let v = graph_with(&sources, &mut Cache::default());
         assert_eq!(titles(&v), vec!["Rigs", "Walk Cycles", "Shop ideas"]);
         let groups: Vec<&str> = v["notes"].as_array().unwrap().iter().map(|n| n["group"].as_str().unwrap()).collect();
-        assert_eq!(groups, vec!["Animation", "Animation", "Your notes"]);
+        assert_eq!(groups, vec!["Roblox", "Roblox", "Your notes"]);
+        let sections: Vec<&str> = v["notes"].as_array().unwrap().iter().map(|n| n["section"].as_str().unwrap()).collect();
+        assert_eq!(sections, vec!["Animation", "Animation", ""]);
         assert_eq!(v["notes"][2]["shelf"], "yours");
         assert_eq!(joined(&v).len(), 2);
     }

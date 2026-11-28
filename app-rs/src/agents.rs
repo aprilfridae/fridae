@@ -7134,11 +7134,13 @@ fn house_rules_block(all: Option<&str>, game: Option<&str>) -> String {
     format!("\n\nHOUSE RULES. Standing preferences; they beat the guides. {HOUSE_RULES_LIMIT}\n{}\nReminder: {HOUSE_RULES_LIMIT}", parts.join("\n\n"))
 }
 
-/// The house rules as they are on disk right now: `<home>/notes/House rules.md` and, with a project, the game's
-/// `.fridae/notes/House rules.md`. Read fresh every turn.
+/// The house rules as they are on disk right now: `Knowledge/House rules.md` (the old `<home>/notes/House rules.md`
+/// before the move into Knowledge) and, with a project, its own notes folder's House rules.md (a Roblox game's
+/// `Knowledge/Roblox/Games/<Game>`, any other project's `.fridae/notes`: `projects::notes_dir`), so one game's rules
+/// never reach another game's chats. Read fresh every turn.
 fn house_rules(home: &std::path::Path, project: Option<&str>) -> String {
-    let all = fs::read_to_string(home.join("notes").join(HOUSE_RULES_FILE)).ok();
-    let game = project.and_then(|p| fs::read_to_string(std::path::Path::new(p).join(".fridae").join("notes").join(HOUSE_RULES_FILE)).ok());
+    let all = fs::read_to_string(crate::notes::all_dir(home).join(HOUSE_RULES_FILE)).ok();
+    let game = project.and_then(|p| fs::read_to_string(crate::projects::notes_dir(home, p).join(HOUSE_RULES_FILE)).ok());
     house_rules_block(all.as_deref(), game.as_deref())
 }
 
@@ -7924,6 +7926,30 @@ mod tests {
         let text = house_rules(&home, Some(game.to_str().unwrap()));
         assert!(text.contains("Restrained palettes.") && text.contains("Amber glow."));
         assert!(!house_rules(&home, None).contains("Amber glow."));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_roblox_games_house_rules_are_its_own_in_knowledge() {
+        let tmp = std::env::temp_dir().join(format!("fridae knowledge rules {}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let (home, obby, castle) = (tmp.join("home"), tmp.join("Obby Rush"), tmp.join("Castle Clash"));
+        for g in [&obby, &castle] {
+            fs::create_dir_all(g).unwrap();
+            fs::write(g.join("default.project.json"), "{}").unwrap(); // Roblox projects (not on the list)
+        }
+        let know = home.join("Knowledge");
+        fs::create_dir_all(know.join(".fridae-vault")).unwrap();
+        fs::write(know.join(".fridae-vault").join("sorted.json"), "{}").unwrap();
+        fs::write(know.join(HOUSE_RULES_FILE), "- Restrained palettes.\n").unwrap();
+        let obby_dir = crate::projects::notes_dir(&home, obby.to_str().unwrap());
+        assert_eq!(obby_dir, know.join("Roblox").join("Games").join("Obby Rush"));
+        fs::create_dir_all(&obby_dir).unwrap();
+        fs::write(obby_dir.join(HOUSE_RULES_FILE), "- Checkpoints glow green.\n").unwrap();
+        let mine = house_rules(&home, Some(obby.to_str().unwrap()));
+        assert!(mine.contains("Restrained palettes.") && mine.contains("Checkpoints glow green."));
+        let other = house_rules(&home, Some(castle.to_str().unwrap()));
+        assert!(other.contains("Restrained palettes.") && !other.contains("Checkpoints glow green."), "another game's chat never sees them");
         let _ = fs::remove_dir_all(&tmp);
     }
 

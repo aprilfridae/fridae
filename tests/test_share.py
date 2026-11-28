@@ -54,7 +54,8 @@ class ShareTests(unittest.TestCase):
         self.root = tempfile.mkdtemp(prefix="share é ")
         self.addCleanup(shutil.rmtree, self.root, True)
         self.home = os.path.join(self.root, "home")
-        self.user = os.path.join(self.home, "skills")
+        # the user's library: their skills sit in a category's Skills folder of Knowledge
+        self.user = os.path.join(self.root, "Knowledge", "UI and UX", "Skills")
         self.claude = os.path.join(self.root, "claude")
         os.makedirs(self.claude)
         for p in (mock.patch.object(rbxpaths, "HOME_DIR", self.home),
@@ -78,6 +79,7 @@ class ShareTests(unittest.TestCase):
     def test_own_skill_is_ready(self):
         self.mine("tidy", extra={"scripts/go.sh": "echo hi\n"})
         e = self.ready()["tidy"]
+        self.assertEqual((e["category"], e["unit"]), ("UI and UX", "UI and UX/Skills/tidy"))
         self.assertIs(e["scripts"], True)
         self.assertEqual(e["files"], 2)
         self.assertIs(e["changed"], False)
@@ -101,7 +103,7 @@ class ShareTests(unittest.TestCase):
         self.assertEqual(self.held()["critic"], "Has the same name as one of Fridae's skills.")
 
     def kit_critic(self):
-        return rbxskills._read(os.path.join(rbxskills.KIT, "vault", "Fridae", "Guides", "Core", "critic", "SKILL.md"))
+        return rbxskills._read(os.path.join(rbxskills.KIT, "vault", "Fridae", "Skills", "critic", "SKILL.md"))
 
     def test_edited_copy_is_held_and_fresh_topic_is_ready(self):
         body = rbxskills.front(self.kit_critic())[1].strip("\n")
@@ -173,7 +175,7 @@ class ShareTests(unittest.TestCase):
         out = os.path.join(self.root, "out")
         hashes = rbxshare.pack(["pinned"], out, "ada")
         self.assertEqual(hashes, {"pinned": rbxskills.folder_hash(d)})
-        base = os.path.join(out, "Skills", "pinned")
+        base = os.path.join(out, "UI and UX", "Skills", "pinned")
         text = rbxskills._read(os.path.join(base, "SKILL.md"))
         fm, body = rbxskills.front(text)
         self.assertEqual(fm["licence"], "CC-BY-4.0 (text), MIT (scripts)")
@@ -189,7 +191,8 @@ class ShareTests(unittest.TestCase):
         listed = sorted(os.path.relpath(os.path.join(r, f), base).replace(os.sep, "/")
                         for r, ds, fs in os.walk(base) for f in fs)
         self.assertEqual(listed, ["SKILL.md", "scripts/go.sh"])
-        self.assertFalse([n for n in os.listdir(os.path.join(out, "Skills")) if n.startswith(".")])
+        self.assertEqual(os.listdir(out), ["UI and UX"])
+        self.assertFalse([n for n in os.listdir(os.path.join(out, "UI and UX", "Skills")) if n.startswith(".")])
         # the user's own folder is unchanged
         self.assertEqual(rbxskills.folder_hash(d), hashes["pinned"])
 
@@ -199,7 +202,7 @@ class ShareTests(unittest.TestCase):
             rbxshare.pack(["critic"], os.path.join(self.root, "out"), "ada")
         with self.assertRaises(ValueError):
             rbxshare.pack(["nothing"], os.path.join(self.root, "out"), "ada")
-        self.assertFalse(os.path.exists(os.path.join(self.root, "out", "Skills", "critic")))
+        self.assertFalse(os.path.exists(os.path.join(self.root, "out")))
 
     def test_mark_shared_is_a_record_beside_the_skill(self):
         d = self.mine("tidy")
@@ -216,9 +219,10 @@ class ShareTests(unittest.TestCase):
         import contextlib
         import io
         import json
-        vault = os.path.join(self.root, "vault copy")
-        skill(os.path.join(vault, "tidy"), "tidy", "Put things back where they live.\nWipe the bench.")
-        skill(os.path.join(vault, "debug-vault"), "debug-vault", FRESH)
+        vault = os.path.join(self.root, "vault copy")  # shaped like the vault: a category's skills, and the old layout's
+        skill(os.path.join(vault, "Coding workflow", "Skills", "tidy"), "tidy", "Put things back where they live.\nWipe the bench.")
+        skill(os.path.join(vault, "Skills", "debug-vault"), "debug-vault", FRESH)
+        os.makedirs(os.path.join(vault, "Roblox", "02 Luau"))  # a guide folder is no skill
         new = os.path.join(self.root, "incoming")
         skill(os.path.join(new, "tidy"), "tidy", "Put things back where they live.\nWipe the bench twice.")
         out = rbxshare.compare(os.path.join(new, "tidy"), vault)
@@ -235,7 +239,7 @@ class ShareTests(unittest.TestCase):
         self.assertIsNone(out["diff"])
         self.assertEqual(out["closest"]["id"], "debug-vault")
         self.assertGreaterEqual(out["closest"]["score"], rbxskills.OVERLAP)
-        self.assertEqual(os.path.realpath(out["closest"]["dir"]), os.path.realpath(os.path.join(vault, "debug-vault")))
+        self.assertEqual(os.path.realpath(out["closest"]["dir"]), os.path.realpath(os.path.join(vault, "Skills", "debug-vault")))
         # something else entirely: nothing near
         skill(os.path.join(new, "gardening"), "gardening", "Water the soil early. Prune roses in late winter.")
         far = rbxshare.compare(os.path.join(new, "gardening"), vault)
@@ -273,7 +277,7 @@ class ShareTests(unittest.TestCase):
 
     def test_compare_closest_is_only_ever_the_vaults(self):
         vault = os.path.join(self.root, "vault copy")
-        skill(os.path.join(vault, "gardening"), "gardening", "Water the soil early. Prune roses in late winter.")
+        skill(os.path.join(vault, "Roblox", "Skills", "gardening"), "gardening", "Water the soil early. Prune roses in late winter.")
         # a near copy that is not in the vault: the maintainer's own, and one downloaded
         skill(os.path.join(self.user, "mine-debug"), "mine-debug", FRESH)
         skill(os.path.join(rbxskills.vault_dir(), "downloaded-debug"), "downloaded-debug", FRESH)
@@ -304,7 +308,7 @@ class ShareTests(unittest.TestCase):
         out = os.path.join(self.root, "cli out")
         hashes = run("pack", "--out", out, "--login", "ada", "tidy", "neat")
         self.assertEqual(hashes["tidy"], rbxskills.folder_hash(d))
-        self.assertTrue(os.path.isfile(os.path.join(out, "Skills", "neat", "SKILL.md")))
+        self.assertTrue(os.path.isfile(os.path.join(out, "UI and UX", "Skills", "neat", "SKILL.md")))
         run("mark-shared", "tidy", "--hash", hashes["tidy"], "--pr", "https://example.test/pr/3")
         self.assertEqual([e["id"] for e in run("shareable", "--json")["sent"]], ["tidy"])
 
@@ -442,6 +446,38 @@ class KnowledgeShareTests(unittest.TestCase):
             md = f.read()
         self.assertEqual(md, upstream.replace("Do x.", "Do x, carefully."), "only the name goes back")
         self.assertEqual(sorted(os.listdir(os.path.join(out, "Skills", "x"))), ["SKILL.md", "more.md", "ref.md"])
+
+    def test_edited_vault_skill_in_a_category_is_sent_at_its_vault_unit(self):
+        """The vault keeps it in Roblox/Skills/x; the user moved it to UI and UX in Finder and edited it there."""
+        upstream = "---\nname: x\ndescription: X.\ncredit: alice\n---\n\nDo x.\n"
+        self.seed("Roblox/Skills/x/SKILL.md", upstream)
+        os.makedirs(self.know("UI and UX/Skills"))
+        os.rename(self.know("Roblox/Skills/x"), self.know("UI and UX/Skills/x"))
+        self.assertEqual(self.ready(), {}, "only moved: nothing to share")
+        self.put("UI and UX/Skills/x/SKILL.md", upstream.replace("Do x.", "Do x, carefully."))
+        r = self.ready()
+        self.assertEqual(list(r), ["Roblox/Skills/x"])
+        self.assertEqual((r["Roblox/Skills/x"]["kind"], r["Roblox/Skills/x"]["title"]), ("skill", "x"))
+        self.assertNotIn("x", {e["id"] for e in rbxshare.shareable()["ready"]}, "never offered as the user's own too")
+        out = os.path.join(self.root, "pack out")
+        rbxshare.pack_knowledge(["Roblox/Skills/x"], out)
+        self.assertEqual(os.listdir(out), ["Roblox"])
+        with open(os.path.join(out, "Roblox", "Skills", "x", "SKILL.md"), encoding="utf-8") as f:
+            self.assertIn("Do x, carefully.", f.read())
+
+    def test_a_roblox_games_notes_are_never_offered_and_a_new_category_is(self):
+        self.put("Roblox/Games/Tower Run/House rules.md", "# House rules\n")
+        self.put("Roblox/Games/Tower Run/studio-lessons.md", "Lessons.\n")
+        self.put("Game audio/Mixing/Levels.md", "# Levels\n")
+        self.put("Game audio/Loudness.md", "# Loudness\n")
+        # the user's own skills are their library's, never a note of Knowledge
+        self.put("Game audio/Skills/mixing/SKILL.md", "---\nname: mixing\ndescription: Mix.\n---\n\nMix.\n")
+        out = self.changes()
+        self.assertEqual(sorted(e["unit"] for e in out["ready"]), ["Game audio/Loudness.md", "Game audio/Mixing/Levels.md"])
+        self.assertEqual((out["held"], out["sent"]), ([], []))
+        with self.assertRaises(ValueError):
+            rbxshare.pack_knowledge(["Roblox/Games/Tower Run/House rules.md"], os.path.join(self.root, "pack out"))
+        self.assertEqual({e["id"]: e["unit"] for e in rbxshare.shareable()["ready"]}, {"mixing": "Game audio/Skills/mixing"})
 
     def test_pack_knowledge_writes_exact_bytes_at_their_paths(self):
         data = b"# Glossary\r\n\r\nCaf\xc3\xa9 \xe2\x80\x94 words.\r\n"

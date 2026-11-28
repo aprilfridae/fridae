@@ -24,6 +24,11 @@ const NO_ROOM: &str = "Fridae could not save the download in its own folder.";
 const NOT_RUN: &str = "Fridae could not run the update.";
 /// The code's own data under `Roblox/`, which stays in the app and never travels (rbxvaultsync.CODE_DATA).
 const CODE_DATA: [&str; 2] = ["Roblox/_tools/", "Roblox/_data/"];
+/// A Roblox game's own lessons and House rules (`Roblox/Games/<Game>/`): never downloaded, shared or published
+/// (rbxvaultsync.GAMES).
+const GAMES: [&str; 2] = ["roblox", "games"];
+/// The folder a category keeps its skills in (`<Category>/Skills/<skill>/`), and the old layout's top folder.
+pub(crate) const SKILLS: &str = "Skills";
 /// At most 20,000 files, 8 MiB each, 256 MiB in all (rbxvaultsync's limits: the guides are 1,352 files and 21 MB,
 /// the largest under 1 MB).
 pub(crate) const MAX_FILES: usize = 20_000;
@@ -70,23 +75,60 @@ fn seg_ok(s: &str) -> bool {
         && !s.starts_with(' ')
 }
 
-/// rbxvaultsync.check_path, what travels with the vault: everything in Knowledge but top-level files (`House
-/// rules.md`), dot-folders and the code's data (`CODE_DATA`); under `Skills/`, only inside a skill's folder. No
-/// leading slash, and every segment a safe name (`seg_ok`). The download, Reveal and the maintainer's inbox all use it.
+/// rbxvaultsync.check_path, what travels with the vault: a file in a category folder of Knowledge
+/// (`<Category>/[<Section>/]<file>`), never a top-level file (`House rules.md`), a dot-folder, the code's data
+/// (`CODE_DATA`) or a Roblox game's own notes (`Roblox/Games/...`). Under a category's `Skills/`, only inside a skill's
+/// folder (`<Category>/Skills/<skill>/<file>`); the old layout's `Skills/<skill>/<file>` at the top is still read. No
+/// leading slash, and every segment a safe name (`seg_ok`). Folder names are compared in any case (a Mac or Windows
+/// disk would put `roblox/games` in `Roblox/Games`). The download, Reveal and the maintainer's inbox all use it.
 pub fn check_path(p: &str) -> bool {
-    if p.starts_with('/') || CODE_DATA.iter().any(|t| p.starts_with(t)) {
+    let parts: Vec<&str> = p.split('/').collect();
+    if p.starts_with('/') || parts.len() < 2 || !parts.iter().all(|s| seg_ok(s)) {
         return false;
     }
-    let parts: Vec<&str> = p.split('/').collect();
-    let least = if parts[0] == "Skills" { 3 } else { 2 };
-    parts.len() >= least && parts.iter().all(|s| seg_ok(s))
+    let low = p.to_lowercase();
+    if CODE_DATA.iter().any(|t| low.starts_with(&t.to_lowercase())) {
+        return false;
+    }
+    let (top, second) = (parts[0].to_lowercase(), parts[1].to_lowercase());
+    if [top.as_str(), second.as_str()] == GAMES {
+        return false;
+    }
+    if top == "skills" {
+        // the old layout: Skills/<skill>/<file>
+        return parts[0] == SKILLS && second != "skills" && parts.len() >= 3;
+    }
+    if second == "skills" {
+        // skills live in folders: <Category>/Skills/<skill>/<file>
+        return parts[1] == SKILLS && parts.len() >= 4;
+    }
+    true
 }
 
-/// rbxvaultsync.unit_of: what a clash is decided for. A skill is decided whole (`Skills/<name>`), anything else per
-/// file.
-pub(crate) fn unit_of(p: &str) -> String {
+/// rbxvaultsync._skill_of: `(unit, skill name)` when a vault path lies inside a skill: `<Category>/Skills/<name>/...`
+/// gives (`<Category>/Skills/<name>`, name), the old layout's `Skills/<name>/...` (`Skills/<name>`, name).
+pub(crate) fn skill_of(p: &str) -> Option<(String, String)> {
     let parts: Vec<&str> = p.split('/').collect();
-    if parts.len() >= 3 && parts[0] == "Skills" { format!("Skills/{}", parts[1]) } else { p.to_string() }
+    if parts.len() >= 3 && parts[0] == SKILLS {
+        return Some((format!("{SKILLS}/{}", parts[1]), parts[1].to_string()));
+    }
+    if parts.len() >= 4 && parts[1] == SKILLS {
+        return Some((parts[..3].join("/"), parts[2].to_string()));
+    }
+    None
+}
+
+/// rbxvaultsync.is_skill_unit: whether `u` is a skill's unit (`<Category>/Skills/<name>`, or the old `Skills/<name>`)
+/// whose files travel, which clash cards, Reveal and sharing name instead of one of its files.
+pub(crate) fn is_skill_unit(u: &str) -> bool {
+    let file = format!("{u}/SKILL.md");
+    skill_of(&file).is_some_and(|(unit, _)| unit == u) && check_path(&file)
+}
+
+/// rbxvaultsync.unit_of: what a clash is decided for. A skill is decided whole (`<Category>/Skills/<name>`, or the
+/// old `Skills/<name>`), anything else per file.
+pub(crate) fn unit_of(p: &str) -> String {
+    skill_of(p).map(|(unit, _)| unit).unwrap_or_else(|| p.to_string())
 }
 
 /// A release name that is safe as a folder name (the staging folder is named by it): `vault-`, then letters, digits,
@@ -171,41 +213,81 @@ pub(crate) fn downloaded() -> bool {
     base_file().is_file()
 }
 
-/// A path as this machine keeps it: a skill the user renamed lives in its new folder (rbxvaultsync._local_path).
-/// Only skills are renamed: any other path is kept as it is.
-fn local_path(path: &str, base: &Value) -> String {
-    let mut parts: Vec<&str> = path.split('/').collect();
-    if parts.len() >= 2 && parts[0] == "Skills" {
-        if let Some(to) = base["renamed"][parts[1]].as_str() {
-            parts[1] = to;
-        }
+/// Whether a path is a real folder (made by nobody's link).
+fn real_folder(p: &Path) -> bool {
+    fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
+}
+
+/// rbxvaultsync._find_home: the category folder of `know` that holds a skill folder named `local`
+/// (`<Category>/Skills/<local>`, real folders; the first in name order). The old layout's `Skills/` is no category.
+fn find_home(know: &Path, local: &str) -> Option<String> {
+    let mut names: Vec<String> = fs::read_dir(know).ok()?.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+    names.sort();
+    names.into_iter().filter(|n| !n.starts_with('.') && n != SKILLS && seg_ok(n)).find(|n| {
+        let cat = know.join(n);
+        real_folder(&cat) && real_folder(&cat.join(SKILLS)) && real_folder(&cat.join(SKILLS).join(local))
+    })
+}
+
+/// rbxvaultsync._skill_home: the category a vault skill sits in on this machine. The folders are the truth: a skill
+/// moved to another category in Finder is found there; its upstream category while it is nowhere.
+fn skill_home(know: &Path, cat: &str, local: &str) -> String {
+    if fs::symlink_metadata(know.join(cat).join(SKILLS).join(local)).is_ok() {
+        return cat.to_string();
     }
-    parts.join("/")
+    find_home(know, local).unwrap_or_else(|| cat.to_string())
+}
+
+/// A path as this machine keeps it (rbxvaultsync._local_path): a skill the user renamed lives in its new folder, and
+/// a skill sits in the category folder it is in (`skill_home`). Any other path is kept as it is.
+fn local_path(path: &str, base: &Value) -> String {
+    let Some((unit, name)) = skill_of(path) else { return path.to_string() };
+    let local = base["renamed"][name.as_str()].as_str().unwrap_or(&name).to_string();
+    let rest = &path[unit.len() + 1..];
+    if unit.starts_with("Skills/") {
+        return format!("{SKILLS}/{local}/{rest}");
+    }
+    let cat = skill_home(&knowledge(), unit.split('/').next().unwrap_or(""), &local);
+    format!("{cat}/{SKILLS}/{local}/{rest}")
+}
+
+/// The base record's key for a manifest path (rbxvaultsync._normalise): an old-layout release's `Skills/<name>/...`
+/// is kept at `<Category>/Skills/<name>/...` once the base record holds that skill in a category; any other path is
+/// its own key.
+fn key_of(path: &str, base: &Value) -> String {
+    let Some((unit, name)) = skill_of(path) else { return path.to_string() };
+    if !unit.starts_with("Skills/") || base["files"].get(path).is_some() {
+        return path.to_string();
+    }
+    let cat = base["files"].as_object().into_iter().flatten().filter_map(|(k, _)| skill_of(k)).filter(|(u, n)| *n == name && !u.starts_with("Skills/")).filter_map(|(u, _)| u.split('/').next().map(str::to_string)).min();
+    match cat {
+        Some(c) => format!("{c}/{path}"),
+        None => path.to_string(),
+    }
 }
 
 const NOT_SHOWN: &str = "Fridae can only show files in your Knowledge folder.";
 const GONE: &str = "That file is not there any more.";
 const CHOOSE: &str = "Choose Keep the vault's or Keep mine.";
 
-/// Whether `p` is a skill's unit (`Skills/<name>`), which clash cards and Reveal name instead of one of its files.
-fn skill_unit(p: &str) -> bool {
-    matches!(p.split('/').collect::<Vec<_>>().as_slice(), ["Skills", name] if seg_ok(name))
-}
-
 /// What Reveal shows for a vault path from a report or a clash card (a `check_path` path, or a skill's unit
-/// `Skills/<name>`). `which` "mine": the user's file (a renamed skill in its new folder), else its folder. `which`
+/// `<Category>/Skills/<name>`). `which` "mine": the user's file (a renamed skill in its new folder), else its folder. `which`
 /// "vault": the vault's copy waiting under `.fridae-vault/clash/`. Never through a link, never outside Knowledge.
 pub fn reveal_target(path: &str, which: &str) -> Result<PathBuf, String> {
-    if !check_path(path) && !skill_unit(path) {
+    if !check_path(path) && !is_skill_unit(path) {
         return Err(NOT_SHOWN.to_string());
     }
     let know = knowledge();
     let (root, rel) = match which {
+        "mine" if is_skill_unit(path) => {
+            let local = local_path(&format!("{path}/SKILL.md"), &read_base());
+            (know.clone(), local.strip_suffix("/SKILL.md").unwrap_or(&local).to_string())
+        }
         "mine" => (know.clone(), local_path(path, &read_base())),
         "vault" => (know.join(".fridae-vault").join("clash"), path.to_string()),
         _ => return Err(NOT_SHOWN.to_string()),
     };
-    if !check_path(&rel) && !skill_unit(&rel) {
+    if !check_path(&rel) && !is_skill_unit(&rel) {
         return Err(NOT_SHOWN.to_string());
     }
     // every step from Knowledge down is a real folder, never a link (the clash copy's .fridae-vault/clash included)
@@ -230,9 +312,10 @@ pub fn reveal_target(path: &str, which: &str) -> Result<PathBuf, String> {
         return Ok(target);
     }
     // the vault's copy is shown only when it is there; the user's missing file shows its folder (not a skill gone
-    // whole, and never Knowledge or Skills themselves)
+    // whole, and never Knowledge or a Skills folder itself)
+    let skills_folder = |dir: &Path| dir.file_name().is_some_and(|n| n == SKILLS);
     match target.parent() {
-        Some(dir) if which == "mine" && dir != know && dir != know.join("Skills") && fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) => {
+        Some(dir) if which == "mine" && dir != know && !skills_folder(dir) && fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) => {
             Ok(dir.to_path_buf())
         }
         _ => Err(GONE.to_string()),
@@ -283,15 +366,16 @@ fn read_plain(path: &Path) -> Option<Vec<u8>> {
 }
 
 fn local_bytes(f: &ManFile, base: &Value, knowledge: &Path) -> Option<Vec<u8>> {
-    let local = local_path(&f.path, base);
+    let local = local_path(&key_of(&f.path, base), base);
     if check_path(&local) { read_plain(&join(knowledge, &local)) } else { None }
 }
 
-/// The files to fetch: those whose hash differs from both the base record's and the local file's.
+/// The files to fetch: those whose hash differs from both the base record's and the local file's (an old-layout
+/// release's skill compared at the category the base record keeps it in, `key_of`).
 pub fn needed(m: &Manifest, base: &Value, knowledge: &Path) -> Vec<ManFile> {
     m.files
         .iter()
-        .filter(|f| base["files"][&f.path].as_str() != Some(&f.sha256) && local_bytes(f, base, knowledge).map(|b| sha(&b)).as_deref() != Some(f.sha256.as_str()))
+        .filter(|f| base["files"][&key_of(&f.path, base)].as_str() != Some(&f.sha256) && local_bytes(f, base, knowledge).map(|b| sha(&b)).as_deref() != Some(f.sha256.as_str()))
         .cloned()
         .collect()
 }
@@ -405,14 +489,14 @@ fn run() -> Value {
     let (base, know) = (read_base(), knowledge());
     let mut need = needed(&m, &base, &know);
     // a unit waiting for the user's choice on this same release: its vault copy is already kept for the card
-    need.retain(|f| base["clashes"][unit_of(&f.path)]["release"].as_str() != Some(tag.as_str()));
+    need.retain(|f| base["clashes"][unit_of(&key_of(&f.path, &base))]["release"].as_str() != Some(tag.as_str()));
     if base["release"].as_str() == Some(&tag) {
         // the same release: what the user deleted, declined or has waiting is no reason to download it again
         let listed = |key: &str, name: &str| base[key].as_array().is_some_and(|l| l.iter().any(|v| v.as_str() == Some(name)));
-        // (declined and waiting name skills, so they count only for paths under Skills/)
+        // (declined and waiting name skills, so they count only for paths inside a skill)
         need.retain(|f| {
-            let skill = f.path.strip_prefix("Skills/").and_then(|r| r.split('/').next());
-            !listed("deleted", &f.path) && !skill.is_some_and(|n| listed("declined", n) || base["waiting"].get(n).is_some())
+            let skill = skill_of(&f.path).map(|(_, n)| n);
+            !listed("deleted", &key_of(&f.path, &base)) && !skill.is_some_and(|n| listed("declined", &n) || base["waiting"].get(&n).is_some())
         });
         if need.is_empty() {
             return json!({"ok": true, "current": true, "release": tag});
@@ -482,10 +566,11 @@ fn stage_and_apply(repo: &str, tag: &str, m: &Manifest, man_bytes: &[u8], base: 
         let held = if need.contains(f) {
             None
         } else {
+            let key = key_of(&f.path, base);
             local_bytes(f, base, &know)
                 .filter(|b| right(f, b))
-                .or_else(|| read_plain(&join(&record_copies, &f.path)).filter(|b| right(f, b)))
-                .or_else(|| read_plain(&join(&clash_copies, &f.path)).filter(|b| right(f, b)))
+                .or_else(|| read_plain(&join(&record_copies, &key)).filter(|b| right(f, b)))
+                .or_else(|| read_plain(&join(&clash_copies, &key)).filter(|b| right(f, b)))
         };
         let bytes = match held {
             Some(b) => b,
@@ -563,9 +648,11 @@ mod tests {
 
     const T1: &str = "vault-2026.12.01";
     const T2: &str = "vault-2026.12.02";
-    const ALPHA: &str = "Skills/vault-alpha/SKILL.md";
-    const ALPHA_REF: &str = "Skills/vault-alpha/ref.md";
-    const BETA: &str = "Skills/vault-beta/SKILL.md";
+    /// The category the test skills are in (a space in it, as in "UI and UX").
+    const CAT: &str = "Coding workflow";
+    const ALPHA: &str = "Coding workflow/Skills/vault-alpha/SKILL.md";
+    const ALPHA_REF: &str = "Coding workflow/Skills/vault-alpha/ref.md";
+    const BETA: &str = "Coding workflow/Skills/vault-beta/SKILL.md";
     const GLOSSARY: &str = "Roblox/Glossary.md";
 
     #[derive(Default)]
@@ -580,6 +667,24 @@ mod tests {
     struct Stub {
         served: Arc<Mutex<Served>>,
         log: Arc<Mutex<Vec<String>>>,
+    }
+
+    /// A URL path's %XX escapes undone (a category's name has spaces).
+    fn unescape(p: &str) -> String {
+        let (b, mut out, mut i) = (p.as_bytes(), Vec::new(), 0);
+        while i < b.len() {
+            match (b[i], p.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())) {
+                (b'%', Some(v)) => {
+                    out.push(v);
+                    i += 3;
+                }
+                (c, _) => {
+                    out.push(c);
+                    i += 1;
+                }
+            }
+        }
+        String::from_utf8_lossy(&out).to_string()
     }
 
     /// A tiny HTTP server: the latest release at /repos/o/r/releases/latest, raw files at /o/r/<tag>/<path>.
@@ -599,7 +704,7 @@ mod tests {
                 }
                 let head = String::from_utf8_lossy(&head).to_string();
                 let path = head.split_whitespace().nth(1).unwrap_or("").to_string();
-                l.lock().unwrap().push(path.clone());
+                l.lock().unwrap().push(unescape(&path));
                 let reply = |code: &str, body: &[u8]| {
                     let mut out = format!("HTTP/1.1 {code}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).into_bytes();
                     out.extend_from_slice(body);
@@ -612,7 +717,7 @@ mod tests {
                             None => reply("404 Not Found", br#"{"message":"Not Found"}"#),
                             Some(t) => reply("200 OK", format!(r#"{{"tag_name":"{t}"}}"#).as_bytes()),
                         }
-                    } else if let Some(rest) = g.tag.clone().and_then(|t| path.strip_prefix(&format!("/o/r/{t}/")).map(str::to_string)) {
+                    } else if let Some(rest) = g.tag.clone().and_then(|t| path.strip_prefix(&format!("/o/r/{t}/")).map(unescape)) {
                         if rest != "manifest.json" {
                             g.fetched += 1;
                         }
@@ -746,19 +851,64 @@ Words: {words}. {body}.
             "Roblox/_data/roblox_facts_2026.json",
             "Roblox",
             "Roblox/",
+            // the category layout: a skill's files only inside its folder, never a game's own notes, never a dot
+            "Roblox/Skills/README.md",
+            "UI and UX/Skills/tidy",
+            "Roblox/Skills/../x/y.md",
+            "Roblox/Skills/.hidden/SKILL.md",
+            "Roblox/Skills/a/.git/config",
+            "Roblox/skills/a/SKILL.md",
+            "Roblox/SKILLS/a/SKILL.md",
+            "skills/a/SKILL.md",
+            "Skills/Skills/a/b.md",
+            "Roblox/Games/Tower Run/House rules.md",
+            "Roblox/Games/Tower Run/studio-lessons.md",
+            "Roblox/Games",
+            "roblox/games/Tower Run/x.md",
+            "ROBLOX/Games/x.md",
+            "roblox/_tools/roblox_api.json",
+            ".fridae-vault/clash/Roblox/x.md",
+            "UI and UX/.obsidian/workspace.json",
+            "UI and UX\\Skills\\a\\SKILL.md",
         ] {
             assert!(!check_path(bad), "{bad:?}");
             assert!(parse_manifest(&man(vec![entry(ALPHA), entry(bad)])).is_err(), "{bad:?}");
         }
         assert!(check_path(&format!("Skills/a/{}", "x".repeat(255))));
         assert!(check_path("Skills/a/b/c.md"));
-        // guides and other topic folders travel too
-        for good in ["Roblox/Glossary.md", "Roblox/02 Luau Scripting/Buffers and Binary Data.md", "Roblox/18 Rigs and Skeletons/Spider_8Leg/Spider_8Leg.fbx", "Notes/a.md", "Taste/Softer.md", "Inbox/x.md"] {
+        // guides, notes in any category (a new one an agent made included) and skills in a category travel too
+        for good in [
+            "Roblox/Glossary.md",
+            "Roblox/02 Luau Scripting/Buffers and Binary Data.md",
+            "Roblox/18 Rigs and Skeletons/Spider_8Leg/Spider_8Leg.fbx",
+            "Notes/a.md",
+            "Taste/Softer.md",
+            "Inbox/x.md",
+            "Roblox/Skills/roblox-ui/SKILL.md",
+            "UI and UX/Skills/tidy/scripts/go.sh",
+            "UI and UX/05 Layout/Grids.md",
+            "Game audio/Mixing.md",
+            "Game audio/Skills/mixing/SKILL.md",
+            "UI and UX/Games/Arcade feel.md",
+            "Roblox/Gameplay/Loops.md",
+        ] {
             assert!(check_path(good), "{good:?}");
             assert!(parse_manifest(&man(vec![entry(ALPHA), entry(good)])).is_ok(), "{good:?}");
         }
         assert_eq!(unit_of("Skills/a/ref/x.md"), "Skills/a");
+        assert_eq!(unit_of("Roblox/Skills/a/ref/x.md"), "Roblox/Skills/a");
+        assert_eq!(unit_of("UI and UX/Skills/tidy/SKILL.md"), "UI and UX/Skills/tidy");
         assert_eq!(unit_of("Roblox/Glossary.md"), "Roblox/Glossary.md");
+        assert_eq!(unit_of("Roblox/Skills.md"), "Roblox/Skills.md");
+        assert_eq!(skill_of("Roblox/Skills/a/x.md"), Some(("Roblox/Skills/a".to_string(), "a".to_string())));
+        assert_eq!(skill_of("Skills/a/x.md"), Some(("Skills/a".to_string(), "a".to_string())));
+        assert_eq!(skill_of("Roblox/02 Luau/x.md"), None);
+        for unit in ["Roblox/Skills/a", "UI and UX/Skills/tidy", "Skills/a"] {
+            assert!(is_skill_unit(unit), "{unit}");
+        }
+        for not in ["Roblox/Skills", "Roblox", "Skills", "Roblox/Skills/a/b", "Roblox/Games/Skills/a", ".x/Skills/a", "Roblox/Skills/.a"] {
+            assert!(!is_skill_unit(not), "{not}");
+        }
         // the limits
         assert_eq!((MAX_FILES, MAX_FILE, MAX_TOTAL), (20_000, 8 << 20, 256 << 20));
         let many: Vec<Value> = (0..20_001).map(|i| entry(&format!("Skills/s{i}/SKILL.md"))).collect();
@@ -789,7 +939,10 @@ Words: {words}. {body}.
 
     /// Names Windows would read as a drive, a stream or a device, or would change: the same table as
     /// tests/test_vaultsync.py's WINDOWS_BAD.
-    const WINDOWS_BAD: [&str; 22] = [
+    const WINDOWS_BAD: [&str; 25] = [
+        "Roblox/Skills/CON/x.md",
+        "UI and UX/Skills/a/nul.txt",
+        "UI and UX /x.md",
         "Skills/a/C:x.md",
         "Skills/C:/x.md",
         "Skills/a/SKILL.md:s",
@@ -813,7 +966,7 @@ Words: {words}. {body}.
         "Roblox/CON.md",
         "Roblox/a:b.md",
     ];
-    const WINDOWS_GOOD: [&str; 7] = ["Skills/a/console.md", "Skills/a/com10", "Skills/con-tips/SKILL.md", "Skills/a/nul-thing.md", "Skills/a/x.y.md", "Skills/a/comb", "Roblox/con-tips.md"];
+    const WINDOWS_GOOD: [&str; 9] = ["Skills/a/console.md", "Skills/a/com10", "Skills/con-tips/SKILL.md", "Skills/a/nul-thing.md", "Skills/a/x.y.md", "Skills/a/comb", "Roblox/con-tips.md", "Roblox/Skills/con-tips/SKILL.md", "UI and UX/Skills/a/com10"];
 
     #[test]
     fn path_rule_refuses_what_windows_would_misread() {
@@ -829,8 +982,8 @@ Words: {words}. {body}.
     #[test]
     fn staging_never_writes_outside_its_folder() {
         let dir = Path::new("staging-root").join(T1);
-        assert_eq!(staged_target(&dir, ALPHA), Ok(dir.join("Skills").join("vault-alpha").join("SKILL.md")));
-        for bad in ["Skills/C:/x.md", "Skills/a/C:x.md", "Skills/../../x.md"] {
+        assert_eq!(staged_target(&dir, ALPHA), Ok(dir.join(CAT).join("Skills").join("vault-alpha").join("SKILL.md")));
+        for bad in ["Skills/C:/x.md", "Skills/a/C:x.md", "Skills/../../x.md", "Roblox/Skills/../../x.md", "Roblox/Games/a/b.md"] {
             assert!(staged_target(&dir, bad).is_err(), "{bad:?}");
         }
     }
@@ -918,19 +1071,85 @@ Words: {words}. {body}.
         let (_g, _s) = setup();
         let k = knowledge();
         let (a, b) = ("same as base", "edited by the user");
-        fs::create_dir_all(k.join("Skills").join("x")).unwrap();
-        fs::write(k.join("Skills/x/a.md"), a).unwrap();
-        fs::write(k.join("Skills/x/b.md"), b).unwrap();
-        fs::write(k.join("Skills/x/c.md"), "already new").unwrap();
+        let x = k.join("UI and UX").join("Skills").join("x");
+        fs::create_dir_all(&x).unwrap();
+        fs::write(x.join("a.md"), a).unwrap();
+        fs::write(x.join("b.md"), b).unwrap();
+        fs::write(x.join("c.md"), "already new").unwrap();
         let file = |p: &str, text: &str| ManFile { path: p.into(), sha256: sha(text.as_bytes()), size: text.len() as u64 };
+        let at = |rel: &str| format!("UI and UX/Skills/x/{rel}");
         let m = Manifest {
             release: T1.into(),
-            files: vec![file("Skills/x/a.md", "new a"), file("Skills/x/b.md", b), file("Skills/x/c.md", "already new"), file("Skills/x/d.md", "brand new"), file("Skills/x/e.md", "same as base")],
+            files: vec![file(&at("a.md"), "new a"), file(&at("b.md"), b), file(&at("c.md"), "already new"), file(&at("d.md"), "brand new"), file(&at("e.md"), "same as base")],
         };
-        let base = json!({"files": {"Skills/x/a.md": sha(a.as_bytes()), "Skills/x/b.md": sha(b"older"), "Skills/x/e.md": sha(b"same as base")}});
+        let base = json!({"files": {at("a.md"): sha(a.as_bytes()), at("b.md"): sha(b"older"), at("e.md"): sha(b"same as base")}});
         let paths: Vec<String> = needed(&m, &base, &k).into_iter().map(|f| f.path).collect();
         // b: upstream's equals the user's file, c: already here, e: upstream did not change
+        assert_eq!(paths, vec![at("a.md"), at("d.md")]);
+        // an old-layout release of the same skill (Skills/x/...) is compared where the base record keeps it
+        let old = Manifest { release: T1.into(), files: m.files.iter().map(|f| ManFile { path: f.path.replacen("UI and UX/", "", 1), ..f.clone() }).collect() };
+        let paths: Vec<String> = needed(&old, &base, &k).into_iter().map(|f| f.path).collect();
         assert_eq!(paths, vec!["Skills/x/a.md", "Skills/x/d.md"]);
+        // a vault skill the user moved to another category in Finder is read where it is now
+        fs::create_dir_all(k.join("Roblox").join("Skills")).unwrap();
+        fs::rename(&x, k.join("Roblox").join("Skills").join("x")).unwrap();
+        let paths: Vec<String> = needed(&m, &base, &k).into_iter().map(|f| f.path).collect();
+        assert_eq!(paths, vec![at("a.md"), at("d.md")]);
+    }
+
+    #[test]
+    fn an_old_layout_release_lands_in_categories_and_is_not_fetched_again() {
+        let (_g, s) = setup();
+        let k = knowledge();
+        let old: Vec<(&str, String)> = vec![
+            ("Skills/vault-alpha/SKILL.md", skill("vault-alpha", "zebra crossings")),
+            ("Skills/vault-alpha/ref.md", "Alpha reference about zebra crossings.\n".into()),
+            ("Skills/vault-beta/SKILL.md", skill("vault-beta", "xylophone tuning")),
+            (GLOSSARY, "A glossary.\n".into()),
+        ];
+        // the user already has vault-alpha, as the vault has it, in UI and UX: the folders are the truth
+        let mine = k.join("UI and UX").join("Skills").join("vault-alpha");
+        fs::create_dir_all(&mine).unwrap();
+        fs::write(mine.join("SKILL.md"), &old[0].1).unwrap();
+        release(&s, T1, &old);
+        let r = update(true);
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(r["clashes"], json!([]), "{r}");
+        assert!(!k.join("Skills").exists(), "nothing lands in the old Skills folder");
+        assert_eq!(fs::read_to_string(mine.join("ref.md")).unwrap(), old[1].1);
+        let beta_home = find_home(&k, "vault-beta").expect("vault-beta is in a category");
+        assert_ne!(beta_home, "Skills");
+        let base = read_base();
+        let keys: Vec<&String> = base["files"].as_object().unwrap().keys().collect();
+        assert!(keys.iter().all(|p| !p.starts_with("Skills/")), "{keys:?}");
+        assert!(base["files"].get("UI and UX/Skills/vault-alpha/ref.md").is_some(), "{base}");
+        assert!(base["files"].get(format!("{beta_home}/Skills/vault-beta/SKILL.md").as_str()).is_some(), "{base}");
+        // the daily check: nothing fetched
+        s.log.lock().unwrap().clear();
+        let r = update(false);
+        assert_eq!(r["current"], true, "{r}");
+        assert!(fetched(&s).is_empty(), "{:?}", fetched(&s));
+        // a newer old-layout release changing beta: only beta is fetched, and it lands where beta is
+        let mut next = old.clone();
+        next[2].1 = skill("vault-beta", "xylophone tuning, now with a second step");
+        release(&s, T2, &next);
+        s.log.lock().unwrap().clear();
+        let r = update(false);
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(fetched(&s), vec![format!("/o/r/{T2}/Skills/vault-beta/SKILL.md")]);
+        assert_eq!(fs::read_to_string(k.join(&beta_home).join("Skills").join("vault-beta").join("SKILL.md")).unwrap(), next[2].1);
+        assert_eq!(r["removed"], json!([]), "{r}");
+    }
+
+    #[test]
+    fn a_roblox_game_is_never_downloaded() {
+        let (_g, s) = setup();
+        let mut files = base_set();
+        files.push(("Roblox/Games/Tower Run/House rules.md", "Never shared.\n".to_string()));
+        release(&s, T1, &files);
+        let r = update(true);
+        assert_eq!((r["ok"].clone(), r["error"].clone()), (json!(false), json!(BAD)), "{r}");
+        assert!(!knowledge().join("Roblox").join("Games").exists());
     }
 
     #[test]
@@ -1056,12 +1275,20 @@ Words: {words}. {body}.
     fn reveal_stays_in_the_knowledge_folder() {
         let (_g, _s) = setup();
         let k = knowledge();
-        let skills = k.join("Skills");
+        let skills = k.join(CAT).join("Skills");
         fs::create_dir_all(skills.join("vault-alpha")).unwrap();
         fs::write(skills.join("vault-alpha").join("SKILL.md"), "mine").unwrap();
         assert_eq!(reveal_target(ALPHA, "mine"), Ok(skills.join("vault-alpha").join("SKILL.md")));
         // a skill's unit is its folder
-        assert_eq!(reveal_target("Skills/vault-alpha", "mine"), Ok(skills.join("vault-alpha")));
+        assert_eq!(reveal_target(&format!("{CAT}/Skills/vault-alpha"), "mine"), Ok(skills.join("vault-alpha")));
+        // the old layout's unit still reads
+        fs::create_dir_all(k.join("Skills").join("old-one")).unwrap();
+        assert_eq!(reveal_target("Skills/old-one", "mine"), Ok(k.join("Skills").join("old-one")));
+        // a vault skill the user moved to another category in Finder is shown where it is
+        let ui = k.join("UI and UX").join("Skills").join("vault-gamma");
+        fs::create_dir_all(&ui).unwrap();
+        fs::write(ui.join("SKILL.md"), "moved").unwrap();
+        assert_eq!(reveal_target(&format!("{CAT}/Skills/vault-gamma/SKILL.md"), "mine"), Ok(ui.join("SKILL.md")));
         // a missing file: its folder
         assert_eq!(reveal_target(ALPHA_REF, "mine"), Ok(skills.join("vault-alpha")));
         // a guide anywhere in Knowledge
@@ -1073,11 +1300,16 @@ Words: {words}. {body}.
         fs::write(skills.join("my-beta").join("SKILL.md"), "mine").unwrap();
         write_atomic(&base_file(), br#"{"renamed": {"vault-beta": "my-beta"}}"#).unwrap();
         assert_eq!(reveal_target(BETA, "mine"), Ok(skills.join("my-beta").join("SKILL.md")));
-        assert_eq!(reveal_target("Skills/vault-beta", "mine"), Ok(skills.join("my-beta")));
+        assert_eq!(reveal_target(&format!("{CAT}/Skills/vault-beta"), "mine"), Ok(skills.join("my-beta")));
         fs::write(k.join("House rules.md"), "rules").unwrap();
+        let game = k.join("Roblox").join("Games").join("Tower");
+        fs::create_dir_all(&game).unwrap();
+        fs::write(game.join("House rules.md"), "the game's").unwrap();
         for bad in ["Skills/../x/SKILL.md", "Skills/vault-alpha/../../x.md", "/etc/passwd", "C:/Windows/win.ini", "Skills/C:/x/y.md",
                     "Skills/x:y/SKILL.md", "Skills\\vault-alpha\\SKILL.md", "Skills/vault-gone/SKILL.md", "Skills/vault-gone", "",
-                    "House rules.md", "../x", "Roblox/../../x.md", ".fridae-vault/base.json", "Skills", "Roblox"] {
+                    "House rules.md", "../x", "Roblox/../../x.md", ".fridae-vault/base.json", "Skills", "Roblox",
+                    "Coding workflow/Skills", "Coding workflow/Skills/vault-gone", "Coding workflow/Skills/vault-gone/SKILL.md",
+                    "Coding workflow/Skills/../../x.md", "Roblox/Games/Tower/House rules.md", "Roblox/Games/Tower"] {
             assert!(reveal_target(bad, "mine").is_err(), "{bad}");
         }
         assert_eq!(reveal_target("House rules.md", "mine"), Err(NOT_SHOWN.to_string()));
@@ -1088,8 +1320,8 @@ Words: {words}. {body}.
         fs::create_dir_all(&outside).unwrap();
         fs::write(outside.join("SKILL.md"), "elsewhere").unwrap();
         if link_dir(&outside, &skills.join("linked")) && link_dir(&outside, &k.join("Linked")) {
-            assert!(reveal_target("Skills/linked/SKILL.md", "mine").is_err());
-            assert!(reveal_target("Skills/linked", "mine").is_err());
+            assert!(reveal_target(&format!("{CAT}/Skills/linked/SKILL.md"), "mine").is_err());
+            assert!(reveal_target(&format!("{CAT}/Skills/linked"), "mine").is_err());
             assert!(reveal_target("Linked/SKILL.md", "mine").is_err());
         } else {
             eprintln!("no folder links on this machine: the link case was not run");
@@ -1111,11 +1343,12 @@ Words: {words}. {body}.
         assert_eq!(reveal_target(GLOSSARY, "vault"), Ok(clash.join("Roblox").join("Glossary.md")));
         assert_eq!(reveal_target(GLOSSARY, "mine"), Ok(k.join("Roblox").join("Glossary.md")));
         // a skill's copy is its folder, by the vault's name even when the user renamed it
-        fs::create_dir_all(clash.join("Skills").join("vault-beta")).unwrap();
-        fs::write(clash.join("Skills").join("vault-beta").join("SKILL.md"), "the vault's").unwrap();
+        let copy = clash.join(CAT).join("Skills").join("vault-beta");
+        fs::create_dir_all(&copy).unwrap();
+        fs::write(copy.join("SKILL.md"), "the vault's").unwrap();
         write_atomic(&base_file(), br#"{"renamed": {"vault-beta": "my-beta"}}"#).unwrap();
-        assert_eq!(reveal_target("Skills/vault-beta", "vault"), Ok(clash.join("Skills").join("vault-beta")));
-        assert_eq!(reveal_target(BETA, "vault"), Ok(clash.join("Skills").join("vault-beta").join("SKILL.md")));
+        assert_eq!(reveal_target(&format!("{CAT}/Skills/vault-beta"), "vault"), Ok(copy.clone()));
+        assert_eq!(reveal_target(BETA, "vault"), Ok(copy.join("SKILL.md")));
         for bad in ["../x", "House rules.md", "Roblox/../../x.md", ""] {
             assert!(reveal_target(bad, "vault").is_err(), "{bad}");
         }
@@ -1200,7 +1433,7 @@ Words: {words}. {body}.
         assert_eq!(r["ok"], true, "{r}");
         let mut added: Vec<&str> = r["added"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
         added.sort();
-        assert_eq!(added, vec![GLOSSARY, ALPHA]);
+        assert_eq!(added, vec![ALPHA, GLOSSARY]);
         for (p, text) in &files {
             assert_eq!(&fs::read_to_string(join(&knowledge(), p)).unwrap(), text);
         }

@@ -169,8 +169,9 @@ pub(crate) fn kit_json(args: &[&str]) -> Result<Value, String> {
     serde_json::from_str(&kit(args)?).map_err(|_| NOT_RUN.to_string())
 }
 
-/// One unit a batch may hold: a skill of the user's library (`kind` "skill"), a skill of the vault they edited ("vault
-/// skill", `unit` `Skills/<vault name>`) or a guide they changed or added ("guide", `unit` its path).
+/// One unit a batch may hold: a skill of the user's library (`kind` "skill", `unit` `<Category>/Skills/<folder>`, the
+/// category the folder it sits in), a skill of the vault they edited ("vault skill", `unit` `<Category>/Skills/<vault
+/// name>`) or a guide or note they changed or added ("guide", `unit` its path, `<Category>/[<Section>/]<file>`).
 #[derive(Clone)]
 struct Item {
     kind: &'static str,
@@ -198,27 +199,42 @@ fn knowledge_agreed() -> bool {
     config_num(SCOPE_KEY).is_some_and(|s| s >= SCOPE)
 }
 
+/// The last part of a skill's unit: its folder's name.
+fn folder_of(unit: &str) -> &str {
+    unit.rsplit('/').next().unwrap_or("")
+}
+
+/// Where a library skill goes: the kit's `unit` (`<Category>/Skills/<folder>`, the category being the folder it sits
+/// in) when it is a skill's unit for this name's folder, else the old layout's `Skills/<folder>`.
+fn library_unit(e: &Value, name: &str) -> String {
+    let folder = safe(name);
+    match e["unit"].as_str() {
+        Some(u) if vault_sync::is_skill_unit(u) && folder_of(u) == folder && !u.starts_with('-') => u.to_string(),
+        _ => format!("{}/{folder}", vault_sync::SKILLS),
+    }
+}
+
 /// `rbx skills shareable`'s ready units: the library's skills by name, then what of Knowledge is ready, in the kit's
 /// order (none while `knowledge_open()` is false). A vault skill whose name a library skill of this list has (any
-/// capitals) waits for a later batch, since both would be sent at `Skills/<name>`.
+/// capitals) waits for a later batch, since the vault keeps one skill of a name, whatever its category.
 fn items(v: &Value) -> Vec<Item> {
     let mut out: Vec<Item> = v["ready"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|e| Some((e["id"].as_str()?.to_string(), e["hash"].as_str().unwrap_or("").to_string())))
+        .filter_map(|e| Some((e, e["id"].as_str()?.to_string(), e["hash"].as_str().unwrap_or("").to_string())))
         // a name that begins with "-" would be read as an option by the program
-        .filter(|(n, _)| !n.is_empty() && !n.starts_with('-'))
-        .map(|(name, hash)| Item { kind: "skill", unit: format!("Skills/{}", safe(&name)), name, hash, new: false })
+        .filter(|(_, n, _)| !n.is_empty() && !n.starts_with('-'))
+        .map(|(e, name, hash)| Item { kind: "skill", unit: library_unit(e, &name), name, hash, new: false })
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
-    let taken: Vec<String> = out.iter().map(|i| i.unit.to_lowercase()).collect();
+    let taken: Vec<String> = out.iter().map(|i| folder_of(&i.unit).to_lowercase()).collect();
     let open = knowledge_open() && knowledge_agreed();
     for e in v["knowledge"]["ready"].as_array().into_iter().flatten().filter(|_| open) {
         let (Some(unit), Some(hash)) = (e["unit"].as_str(), e["hash"].as_str()) else { continue };
         let kind = knowledge_kind(&e["kind"]);
-        let path_ok = if kind == "guide" { !unit.starts_with("Skills/") && vault_sync::check_path(unit) } else { unit.matches('/').count() == 1 && vault_sync::check_path(&format!("{unit}/SKILL.md")) };
-        if !path_ok || unit.starts_with('-') || taken.contains(&unit.to_lowercase()) {
+        let path_ok = if kind == "guide" { vault_sync::skill_of(unit).is_none() && vault_sync::check_path(unit) } else { vault_sync::is_skill_unit(unit) };
+        if !path_ok || unit.starts_with('-') || (kind != "guide" && taken.contains(&folder_of(unit).to_lowercase())) {
             continue;
         }
         let name = e["title"].as_str().unwrap_or(unit).to_string();
@@ -418,7 +434,8 @@ fn prepare_in() -> Result<Value, String> {
     let made = (|| {
         vault_sync::real_dir(&outbox()).map_err(|_| NO_ROOM.to_string())?;
         vault_sync::real_dir(&dir).map_err(|_| NO_ROOM.to_string())?;
-        // the library's skills under Skills/, what of Knowledge goes under knowledge/ at its vault path
+        // the library's skills at their unit (<Category>/Skills/<folder>), what of Knowledge goes under knowledge/ at
+        // its vault path
         let (library, known): (Vec<&Item>, Vec<&Item>) = batch.iter().partition(|i| i.kind == "skill");
         let mut hashes = Map::new();
         if !library.is_empty() {
@@ -440,10 +457,10 @@ fn prepare_in() -> Result<Value, String> {
         for item in &batch {
             let key = if item.kind == "skill" { &item.name } else { &item.unit };
             let hash = hashes.get(key).and_then(Value::as_str).unwrap_or("").to_string();
-            let folder = item.unit.strip_prefix("Skills/").unwrap_or("").to_string();
+            let folder = if item.kind == "guide" { String::new() } else { folder_of(&item.unit).to_string() };
             let mut files = Vec::new();
             match item.kind {
-                "skill" => walk(&dir.join("Skills").join(&folder), "", &mut files),
+                "skill" => walk(&under(&dir, &item.unit), "", &mut files),
                 "vault skill" => walk(&under(&dir.join(KNOWN), &item.unit), "", &mut files),
                 _ => files.push((item.unit.clone(), under(&dir.join(KNOWN), &item.unit))),
             }
@@ -553,8 +570,9 @@ fn send_in(batch: &str, drop: &[String]) -> Result<Value, String> {
     let dir = batch_dir(batch).filter(|d| d.join(META).is_file()).ok_or_else(|| GONE.to_string())?;
     let meta: Value = fs::read(dir.join(META)).ok().and_then(|b| serde_json::from_slice(&b).ok()).ok_or_else(|| GONE.to_string())?;
     let login = login().ok_or_else(|| NO_LOGIN.to_string())?;
-    // the units still going, each with its files: library skills at Skills/<folder>/, the vault's skills at
-    // Skills/<vault name>/, guides at their path (a batch made before guides could be sent holds only library skills)
+    // the units still going, each with its files: library skills at <Category>/Skills/<folder>/, the vault's skills at
+    // <Category>/Skills/<vault name>/, guides at their path (a batch made before categories holds library skills at
+    // Skills/<folder>/; one made before guides could be sent holds only library skills)
     let (mut files, mut sent, mut lines) = (Vec::new(), Vec::new(), Vec::new());
     for s in meta["skills"].as_array().into_iter().flatten() {
         let kind = s["kind"].as_str().unwrap_or("skill");
@@ -569,7 +587,7 @@ fn send_in(batch: &str, drop: &[String]) -> Result<Value, String> {
             return Err(AGREE.to_string());
         }
         if kind == "guide" {
-            let path = s["path"].as_str().filter(|p| !p.starts_with("Skills/") && vault_sync::check_path(p)).ok_or_else(|| GONE.to_string())?;
+            let path = s["path"].as_str().filter(|p| vault_sync::skill_of(p).is_none() && vault_sync::check_path(p)).ok_or_else(|| GONE.to_string())?;
             let file = under(&dir.join(KNOWN), path);
             if !fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()) {
                 return Err(GONE.to_string());
@@ -579,10 +597,10 @@ fn send_in(batch: &str, drop: &[String]) -> Result<Value, String> {
             sent.push((kind, name.to_string(), unit, hash.to_string()));
             continue;
         }
-        if folder.is_empty() || !vault_sync::check_path(&format!("Skills/{folder}/SKILL.md")) {
+        if folder.is_empty() || !vault_sync::is_skill_unit(&unit) || folder_of(&unit) != folder {
             return Err(GONE.to_string());
         }
-        let root = if kind == "vault skill" { under(&dir.join(KNOWN), &format!("Skills/{folder}")) } else { dir.join("Skills").join(folder) };
+        let root = if kind == "vault skill" { under(&dir.join(KNOWN), &unit) } else { under(&dir, &unit) };
         let mut found = Vec::new();
         walk(&root, "", &mut found);
         if !found.iter().any(|(r, _)| r == "SKILL.md") {
@@ -595,7 +613,7 @@ fn send_in(batch: &str, drop: &[String]) -> Result<Value, String> {
                 text = String::from_utf8_lossy(&bytes).to_string();
             }
             scripts |= is_script(&rel, &bytes);
-            files.push((format!("Skills/{folder}/{rel}"), bytes));
+            files.push((format!("{unit}/{rel}"), bytes));
         }
         lines.push(if kind == "vault skill" { Line::VaultSkill(name.to_string(), description(&text), scripts) } else { Line::Skill(name.to_string(), description(&text), scripts) });
         sent.push((if kind == "vault skill" { "vault skill" } else { "skill" }, name.to_string(), unit, hash.to_string()));
@@ -733,8 +751,12 @@ mod tests {
         (url, Stub { log, refuse_pr })
     }
 
+    /// The category the user's own skills are filed in (a space in it, as in "UI and UX").
+    const LIB: &str = "Coding workflow";
+
+    /// The user's library: their skills sit in a category's Skills folder of Knowledge.
     fn library() -> PathBuf {
-        paths::test_dir("vault-home").join("skills")
+        knowledge().join(LIB).join("Skills")
     }
 
     /// A clean slate: the stub as GitHub, a signed-in user, an empty scratch library, no outbox, no share settings,
@@ -840,8 +862,8 @@ mod tests {
         let commit: Value = serde_json::from_str(&requests(&s).iter().find(|x| x.1.ends_with("/git/commits")).unwrap().2).unwrap();
         assert_eq!(commit["message"], "Skills from tester: alpha");
         let tree = committed(&s);
-        assert_eq!(tree.keys().collect::<Vec<_>>(), vec!["Skills/alpha/SKILL.md"]);
-        let front = String::from_utf8(tree["Skills/alpha/SKILL.md"].clone()).unwrap();
+        assert_eq!(tree.keys().collect::<Vec<_>>(), vec!["Coding workflow/Skills/alpha/SKILL.md"]);
+        let front = String::from_utf8(tree["Coding workflow/Skills/alpha/SKILL.md"].clone()).unwrap();
         assert!(front.contains("licence: CC-BY-4.0 (text), MIT (scripts)") && front.contains("credit: tester"), "{front}");
         let note: Value = serde_json::from_slice(&fs::read(shared_file("alpha")).unwrap()).unwrap();
         assert_eq!(note["sent"][0]["pr"], "https://example.test/o/r/pull/7");
@@ -860,7 +882,7 @@ mod tests {
         let out = send(made["batch"].as_str().unwrap(), &["b".to_string()]);
         assert_eq!(out["ok"], true, "{out}");
         let tree = committed(&s);
-        assert!(tree.keys().all(|k| k.starts_with("Skills/a/")) && !tree.is_empty(), "{:?}", tree.keys());
+        assert!(tree.keys().all(|k| k.starts_with("Coding workflow/Skills/a/")) && !tree.is_empty(), "{:?}", tree.keys());
         assert!(shared_file("a").is_file() && !shared_file("b").exists());
     }
 
@@ -877,7 +899,7 @@ mod tests {
         assert!(shown.contains(&format!("~{sep}notes")) && shown.contains("[email]") && made["skills"][0]["files"][0]["masked"] == true, "{shown}");
         let out = send(made["batch"].as_str().unwrap(), &[]);
         assert_eq!(out["ok"], true, "{out}");
-        let sent = String::from_utf8(committed(&s)["Skills/alpha/SKILL.md"].clone()).unwrap();
+        let sent = String::from_utf8(committed(&s)["Coding workflow/Skills/alpha/SKILL.md"].clone()).unwrap();
         assert!(sent.contains(&format!("~{sep}notes")) && sent.contains("[email]"), "{sent}");
         assert!(!sent.contains(&home) && !sent.contains("me.person@example.com"));
         let everything: String = requests(&s).iter().map(|x| x.2.clone()).collect::<Vec<_>>().join("\n");
@@ -903,7 +925,7 @@ Made by tester."), &[]);
             None => unsafe { std::env::remove_var("USER") },
         }
         assert_eq!(out["ok"], true, "{out}");
-        let sent = String::from_utf8(committed(&s)["Skills/alpha/SKILL.md"].clone()).unwrap();
+        let sent = String::from_utf8(committed(&s)["Coding workflow/Skills/alpha/SKILL.md"].clone()).unwrap();
         assert!(sent.contains("credit: tester") && sent.contains("source: shared from Fridae by tester"), "{sent}");
         assert!(sent.contains("Made by [user]."), "the name elsewhere is still hidden: {sent}");
         let keep = |orig: &str, masked: &str| restore_credit(orig, masked);
@@ -925,7 +947,7 @@ x [user]");
         mode_is("auto");
         auto_tick();
         let tree = committed(&s);
-        assert!(!tree.is_empty() && tree.keys().all(|k| k.starts_with("Skills/clean/")), "{:?}", tree.keys());
+        assert!(!tree.is_empty() && tree.keys().all(|k| k.starts_with("Coding workflow/Skills/clean/")), "{:?}", tree.keys());
         assert!(!everything(&s).contains("ghp_"));
         let st = status();
         assert_eq!(st["held_masked"][0]["id"], "tokened", "{st}");
@@ -1203,7 +1225,7 @@ x [user]");
         let out = send(made["batch"].as_str().unwrap(), &[]);
         assert_eq!(out["ok"], true, "{out}");
         let tree = committed(&s);
-        assert_eq!(tree.keys().filter(|k| k.starts_with("Skills/")).count(), 15);
+        assert_eq!(tree.keys().filter(|k| k.starts_with("Coding workflow/Skills/")).count(), 15);
         assert_eq!(tree.keys().filter(|k| k.starts_with("Roblox/")).cloned().collect::<Vec<_>>(), (0..5).map(|i| format!("Roblox/G{i:02}.md")).collect::<Vec<_>>());
         let pr: Value = serde_json::from_str(&requests(&s).iter().find(|x| x.1 == "/repos/o/r/pulls").unwrap().2).unwrap();
         assert_eq!(pr["title"], "Skills and guides from tester: s00, s01, s02 +17 more");
@@ -1247,6 +1269,63 @@ x [user]");
     }
 
     #[test]
+    fn a_vault_skill_in_a_category_is_sent_at_its_vault_unit() {
+        let (_g, s) = setup();
+        // the vault gave Roblox/Skills/tidy; the user moved it to UI and UX in Finder and edited it
+        let up = "---\nname: tidy\ndescription: Put things away.\ncredit: alice\n---\n\nPut things away.\n";
+        let record = json!({"format": 1, "release": "vault-2026.11.24", "files": {"Roblox/Skills/tidy/SKILL.md": vault_sync_sha(up.as_bytes())}});
+        fs::write(base_record(), record.to_string()).unwrap();
+        let copy = join(&knowledge(), ".fridae-vault/base/Roblox/Skills/tidy/SKILL.md");
+        fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        fs::write(&copy, up).unwrap();
+        let dir = join(&knowledge(), "UI and UX/Skills/tidy");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("SKILL.md"), up.replace("Put things away.\n", "Put things away, then sweep.\n")).unwrap();
+        mode_is("review");
+        let made = prepare();
+        assert_eq!((made["skills"][0]["unit"].as_str(), made["skills"][0]["kind"].as_str()), (Some("Roblox/Skills/tidy"), Some("vault skill")), "{made}");
+        assert_eq!(send(made["batch"].as_str().unwrap(), &[])["ok"], true);
+        let tree = committed(&s);
+        assert_eq!(tree.keys().collect::<Vec<_>>(), vec!["Roblox/Skills/tidy/SKILL.md"]);
+        assert!(String::from_utf8(tree["Roblox/Skills/tidy/SKILL.md"].clone()).unwrap().contains("then sweep"));
+    }
+
+    #[test]
+    fn a_roblox_games_notes_are_never_sent_and_a_new_category_is() {
+        let (_g, s) = setup();
+        guide("Roblox/Games/Tower Run/House rules.md", "# House rules\n\nNever shared.\n");
+        guide("Roblox/Games/Tower Run/studio-lessons.md", "Lessons.\n");
+        guide("Game audio/Mixing/Levels.md", "# Levels\n\nKeep the music under the voices.\n");
+        mode_is("review");
+        let st = status();
+        let units: Vec<&str> = st["knowledge"]["ready"].as_array().unwrap().iter().map(|e| e["unit"].as_str().unwrap()).collect();
+        assert_eq!(units, vec!["Game audio/Mixing/Levels.md"], "{st}");
+        assert!(st["knowledge"]["held"].as_array().unwrap().is_empty(), "{st}");
+        let made = prepare();
+        assert_eq!(send(made["batch"].as_str().unwrap(), &[])["ok"], true);
+        let tree = committed(&s);
+        assert_eq!(tree.keys().collect::<Vec<_>>(), vec!["Game audio/Mixing/Levels.md"]);
+        assert!(!everything(&s).contains("Never shared."));
+        // a batch hand-edited to name a game's note is refused at Send
+        let made = {
+            guide("Roblox/Ready.md", "# Ready\n");
+            prepare()
+        };
+        let batch = made["batch"].as_str().unwrap().to_string();
+        let meta_path = outbox().join(&batch).join(META);
+        let mut meta: Value = serde_json::from_slice(&fs::read(&meta_path).unwrap()).unwrap();
+        meta["skills"][0]["path"] = json!("Roblox/Games/Tower Run/House rules.md");
+        meta["skills"][0]["unit"] = json!("Roblox/Games/Tower Run/House rules.md");
+        fs::write(&meta_path, meta.to_string()).unwrap();
+        assert_eq!(send(&batch, &[])["error"], GONE);
+    }
+
+    fn vault_sync_sha(bytes: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        paths::hex(&Sha256::digest(bytes))
+    }
+
+    #[test]
     fn nothing_of_knowledge_is_sent_before_the_first_download() {
         // guides copied in by hand before Download: not "new", not listed, never packed, and auto mode sends nothing
         let (_g, s) = setup();
@@ -1262,7 +1341,7 @@ x [user]");
         // the user's own library skills still go
         skill("alpha", ALPHA, &[]);
         let made = prepare();
-        assert_eq!(made["skills"].as_array().unwrap().iter().map(|i| i["unit"].as_str().unwrap()).collect::<Vec<_>>(), vec!["Skills/alpha"], "{made}");
+        assert_eq!(made["skills"].as_array().unwrap().iter().map(|i| i["unit"].as_str().unwrap()).collect::<Vec<_>>(), vec!["Coding workflow/Skills/alpha"], "{made}");
     }
 
     #[test]

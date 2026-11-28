@@ -280,8 +280,9 @@ created with O_EXCL, retried for about 5 s and taken over after 10 s; `rbxstage.
 - `.fridae/review/<id>.json` (status `waiting` | `approved` | `changes` | `superseded`) and its media in
   `.fridae/review/<id>/` (copied in, never decoded). A new run moves old items to `.fridae/review-archive/<started>/`;
   an undo moves later ones to `review-archive/undo-<stamp>/`.
-- lessons: `rbx_stage lesson` writes a note (`rbxnotes.py`) in `.fridae/notes/`, or in `<home>/notes/` for every
-  game. An older `.fridae/lessons.md` is still searched; an older `WORK/studio-lessons.md` moves to `<home>/notes/`.
+- lessons: `rbx_stage lesson` writes a note (`rbxnotes.py`) in the game's notes folder (a Roblox game's
+  `Knowledge/Roblox/Games/<Game>/`, any other project's `.fridae/notes/`), or in Knowledge for every game. An older
+  `.fridae/lessons.md` is still searched; an older `WORK/studio-lessons.md` moves to `Knowledge/`.
 - `.fridae/.gitignore`, written when a run starts: `review/*/`, `review-archive/`, `before-undo/`, `.lock`, so
   checkpoint commits never carry media.
 - `.fridae/team/roster.json` and `.fridae/team/experts/<id>.md`: optional per-game overrides of the kit's team.
@@ -330,7 +331,7 @@ exists, that the user's table wins, and to use it sparingly.
 
 **The Lead's prompt.** `app-rs/src/text/studio.txt` (the mode's rules), then `vault/Fridae/Team/lead.md` (the project's
 `.fridae/team/experts/lead.md` first), and `text/kickoff_studio.txt` on the first message; all `include_str!`'d except the team files, which are read
-from the kit at run time. The `studio` guide is the skill `vault/Fridae/Guides/Core/studio/SKILL.md` (listed in `rbxkit_mcp.KIT_GUIDES`).
+from the kit at run time. The `studio` guide is the skill `vault/Fridae/Skills/studio/SKILL.md` (listed in `rbxkit_mcp.KIT_GUIDES`).
 
 **The app side** (`app-rs/src`):
 - `agents.rs`: `Ask.studio`; the pure loop functions `loop_mode` / `next_step` / `pause_step` / `ended_step` /
@@ -2312,8 +2313,8 @@ everything lives in one Obsidian vault, `vault/` (plain Markdown; `vault/Start H
 | `vault` | the Roblox guides (LihFolk's notes and Fridae's), `<home>/Knowledge/Roblox`, downloaded from the Fridae vault | note (BM25F over title, tags, TL;DR, headings, body, symptoms), as before | `work/cache/lihfolk-vault-index.json` |
 | `guides` | every Markdown guide in `rbxkit_mcp.KIT_GUIDES`, plus each guide folder's `references/*.md` | section | `work/cache/knowledge-sections-index.json` |
 | `team` | `vault/Fridae/Team/*.md`; a game's `.fridae/team/experts/` copies replace them | section | same (the game's copies are read on the fly) |
-| `game` | the game's `PROJECT.md`, an older `.fridae/lessons.md`, and its notes `.fridae/notes/*.md`, only when `RBXKIT_PROJECT` is set | section | never cached |
-| `yours` | the user's notes for everything, `<home>/notes/*.md` (with `House rules.md` and `studio-lessons.md`), with or without a project | section | never cached |
+| `game` | the game's `PROJECT.md`, an older `.fridae/lessons.md`, and its notes (a Roblox game's `Knowledge/Roblox/Games/<Game>/`, any other project's `.fridae/notes/`), only when `RBXKIT_PROJECT` is set | section | never cached |
+| `yours` | the user's notes for everything: their own notes in Knowledge's category folders, at any depth (not `Skills/`, not `Roblox/Games/`, not what the app copied in or the vault gave), with `House rules.md` and `studio-lessons.md` at its top; with or without a project | section | never cached |
 
 A section is a `##` or `###` heading with its own text (`#` lines inside code fences do not count); the text before
 the first heading is the `(opening)` section, and a file with no headings is one `(whole file)` section. A cache is
@@ -2362,12 +2363,13 @@ promo maker); the rest are asked for as outlines in one call, then searched and 
 Everything else in the guides is craft knowledge that is fine to find by search. When you add a rule that must
 always apply, put it in one of those places, never only in a large guide or a vault note.
 
-**Adding a guide so it is found.** Guides are skills: add a folder `<name>/` holding `SKILL.md` to
-`vault/Fridae/Guides/Core/`, `Roblox subjects/` or `LihFolk/`, and it is the guide `<name>` (`rbxkit_mcp.KIT_GUIDES` lists
+**Adding a guide so it is found.** Guides are skills: add a folder `<name>/` holding `SKILL.md` to the `Skills/`
+folder of its category in the vault (`vault/<Category>/Skills/`, found on the disk by `rbxskills.kit_roots` and
+`skills.rs kit_roots`), and it is the guide `<name>` (`rbxkit_mcp.KIT_GUIDES` lists
 the kit's skills and `GUIDE_FILES` the guides that are files; the roster and the guides shelf key on it, while a load
 resolves the name in the library at call time, so a user's or project's skill of the same name is served instead; its
-`name` is its folder's name, and old names are aliases in `GUIDE_ALIASES`). A guide in `vault/Fridae/Guides/Core/`
-is also installed as a Claude Code skill by `install.py`. `rbx_skill load` and `rbx_guide` serve it the same way. Give
+`name` is its folder's name, and old names are aliases in `GUIDE_ALIASES`). A guide named in `install.CORE_GUIDE_NAMES`
+(wherever its category puts it) is also installed as a Claude Code skill by `install.py`. `rbx_skill load` and `rbx_guide` serve it the same way. Give
 it the skill front matter (`name`, `description`, `examples`, `applies`, and `owner`/`core` where they apply; see
 `rbxskills.meta`) with a `description`
 (it is searched with every section of that guide), a `#` title, and `##`/`###` headings that say what each part is
@@ -2382,13 +2384,16 @@ same search and reads. `tests/test_knowledge.py` checks that each task finds an 
 
 **The user's notes** (`rbxnotes.py`). When the user steers an agent, the agent saves a note with `rbx_vault`
 action `note` (`text` at most 1,500 characters, optional `title`, `scope` game|all, default game when the chat has a
-project; `by` is `RBXKIT_AGENT_NAME`). Notes live with the user's data, never in the shipped vault: `<home>/notes/`
-for everything (`rbxpaths.HOME_DIR`: the repo folder from source, `Documents/Fridae Studios` in the app) and
-`<game>/.fridae/notes/` for one game, one Markdown file each with small front matter (title, when, scope, by, kind).
+project; `by` is `RBXKIT_AGENT_NAME`). Notes live with the user's data, never in the shipped vault: `<home>/Knowledge/`
+for everything (`rbxpaths.knowledge_dir()`; `HOME_DIR` is the repo folder from source, `Documents/Fridae Studios` in
+the app), filed in a category folder (the agent's `category`, checked by `rbxcategories.file_into`) and the section
+of it that fits (`choose_section`), and for one game its own folder (a Roblox game's `Knowledge/Roblox/Games/<Game>/`,
+any other project's `<game>/.fridae/notes/`), one Markdown file each with small front matter (title, when, scope, by,
+kind).
 `rule: true` appends one bullet (at most 240 characters) to that folder's `House rules.md` (at most 2,000 characters;
 when full the agent must use `rule_edit`). `notes` lists, newest first; `forget` moves a note to `<notes>/.trash/`;
 `rule_edit` (`old` fragment, `text` new wording or empty) changes one rule. Titles become safe file names (no
-separators or Windows-reserved names, duplicates get " 2"); every write is atomic and stays inside the two folders.
+separators or Windows-reserved names, duplicates get " 2"); every write is atomic and stays inside those folders.
 `rbx_stage lesson` goes through the same code (kind `lesson`). A lesson is what an agent learned, a note what the user
 said: lessons are shown as `[lesson]` in search and never become house rules. Helpers (`RBXKIT_AGENT_ROLE` set) may
 save notes and lessons for the game only; `scope: all`, `rule: true` and `rule_edit` are refused for them. House rules
@@ -2409,14 +2414,62 @@ folder (`GET /api/notes`, `POST /api/notes-open`, token-protected, known folders
 is an example the user can paste into their own House rules.
 
 **The Knowledge map** (Overview's Knowledge switch; `knowledge_graph.rs`). `GET /api/knowledge-graph` is every note
-on the shelves the Librarian reads, `{notes: [{id, title, group, shelf, path}], links: [[a, b], ...]}`: the app's
-`vault/` (a Roblox note's group is its section without the number, else Fridae guides, team or data),
-`<home>/Knowledge` when it is there (its `Skills/` left out, a note at the same place as one in `vault/` counted
-once), `<home>/notes` ("Your notes") and each known project's `.fridae/notes` (the game's name). Links resolve by
+on the shelves the Librarian reads, `{notes: [{id, title, group, category, section, sectionKind, kind, shelf, path}],
+links: [[a, b], ...], categories: [...]}`, read from the folders' layout (the top folder is the category, `group`
+too; the one below the section without its number, `Skills`, or a game's name under `Roblox/Games`; `sectionKind`
+section | skills | game | top; `kind` note | skill, a skill being one point, its SKILL.md titled by its folder):
+`<home>/Knowledge` first (a note at the same place as one in `vault/` counted once, the user's copy winning), the
+app's `vault/` (only Fridae's own once Knowledge is made), the old `<home>/notes` until the move, and each plain
+project's `.fridae/notes` (a category named for it). A skill's SKILL.md opens like a note. Links resolve by
 file name whatever the case, without `|alias` or `#heading`; a link to no note is dropped and each pair kept once.
 The answer is kept until a note's path, size or time of change differs. `GET /api/knowledge-note?path=` and
 `POST /api/knowledge-open {path}` (open it in the program that opens Markdown) take only a `.md` file whose real
 path is inside one of those folders: never a path with `..`, never through a link that leads out.
+
+## Knowledge's categories
+
+Everything the agents know and the user keeps is one tree, `<home>/Knowledge/` (`rbxcategories.py`, `categories.rs`):
+
+```
+Knowledge/
+  Roblox/                 <NN Section>/ (the notes), Skills/<skill>/, Games/<Game>/ (one game's notes), CREDITS.md
+  UI and UX/ ...          each category: its sections, its notes, Skills/<skill>/
+  House rules.md          the house rules for everything
+  .fridae-vault/          hidden record: shipped.json (what the app copied in, with its version), base.json (the
+                          vault's), games.json (which folder is which game's), sorted.json (the move's runs)
+```
+
+The folders are the truth: a note's category is its top folder, its section the folder below (`Skills` and
+`Games/<Game>` count as sections). The built-in categories, the chooser's name table and keywords and the vague names
+that are refused are `vault/Fridae/Data/categories.json`. **Filing** (`rbxcategories.file_into`, used by every writer:
+notes, `rbx_skill save`, the import of other tools' skills, the vault's newcomers): the agent's `category` when it
+passes `resolve` (trimmed and made safe; a near-duplicate of one there is, same words in any case or order, singular
+or plural, `&` or `and`, or a close spelling, becomes that one; "Other", "Misc", "Notes", "Stuff", "General" and the
+like, or more than 4 words, are refused); else the chooser (`choose`: the name table, then the keywords), Other the
+last resort. A new category gets its folder (and `Skills/` for a skill); the answer says where and whether it was
+new. The tools' descriptions and the catalog's line list the categories there are (`categories_line`,
+`rbxkit_mcp._category_hint`), so a new one is offered to the next chat; the map shows it on its next load.
+
+**A Roblox game's notes** are `Knowledge/Roblox/Games/<Game>/` (`rbxcategories.game_dir`, `categories::game_dir`):
+the folder is the game's name made safe, with its project folder's name added when another game has it, and is linked
+to the project's path in `games.json` (keyed as `projects.rs same` compares paths), so a renamed project keeps its
+folder. Only that game's chats see them (shelf `game`, its house rules, Setup's count and Open folder); the `yours`
+shelf and the vault shelf leave `Roblox/Games/` out. Whether a project is a Roblox one is `projects.rs is_game` (the
+kind the user set, else how its folder looks), the same in Python (`is_roblox`). Any other project keeps
+`<project>/.fridae/notes`.
+
+**The move** (`rbxsort.py`, `rbx skills sort --backup <app data folder>`, run by `skills::sort_at_start` on its own
+thread when the app starts, before the skill index is warmed): the old `<home>/skills/<skill>`, `<home>/notes` and
+each Roblox game's `.fridae/notes` are copied to `<app data folder>/backups/knowledge-move-<stamp>/` first (never in
+Documents), then moved into their categories (House rules merged into Knowledge's, the trash and upkeep reports into
+hidden folders, the library's decisions rewritten to the new paths, a README.txt left in each game's old folder).
+Nothing is ever written over: a clash keeps both (`<name>-2`, `<title> 2`) and is reported. Once, the app's shipped
+notes of every category but Fridae (not `_tools`, `_data`; Roblox's `LICENSE.md` as `CREDITS.md`) and its skills that
+are not `owner: app` are copied in where nothing is yet (a user's skill of the same name supersedes it) and recorded
+in `shipped.json`, so the folders match the map; those copies are never overwritten. A failure part way puts every
+file back. It runs again only when something new turns up in the old places. Its answer's `message` ("Sorted 56
+skills and 15 notes into 9 categories.") is logged and kept in the setting `knowledge_sorted` until Setup's Skills
+area has shown it once (`GET /api/skills` `sorted`, `POST {action: "sorted_seen"}`).
 
 ## Skills for every AI
 
@@ -2427,9 +2480,11 @@ Claude Code still loads its own skills by itself; the others load none (Fridae t
 compatibility and denies its own `skill` tool).
 
 **One library** (`rbxskills.library`), one skill per id (its folder name), a later root taking an earlier one's id:
-1. the app's own skills (`owner: app`, the Core guides; nothing can take their names, replace or merge them) and the
-   skills it ships (the other guides): `vault/Fridae/Guides/{Core,Roblox subjects,LihFolk}/<skill>/SKILL.md`;
-2. the user's library: `<HOME_DIR>/skills/<skill>` (`~/Documents/Fridae Studios/skills` in the app);
+1. the app's own skills (`owner: app`; nothing can take their names, replace or merge them) and the skills it ships
+   (the other guides): `vault/<Category>/Skills/<skill>/SKILL.md`, every category's (`rbxskills.kit_roots`);
+2. the user's library: Knowledge's category folders, `<home>/Knowledge/<Category>/Skills/<skill>` (the old flat
+   `<home>/skills/<skill>` is moved there once, `rbxsort`); the vault's skills sit in the same folders, told apart by
+   the vault's base record;
 3. the project's `.agents/skills`, then `.claude/skills` (for that project only).
 
 `rbx_skill` (every AI): `search` (the index service's `skills` shelf, one entry per skill: name, description,
@@ -2899,10 +2954,13 @@ broadcasts, listens beyond 127.0.0.1 or touches the user's own remote folder.
 - `rbx.py`, `rbx*.py`, `blender/` - the tools.
 - `rbxkit_mcp.py` - the MCP server agents connect to.
 - `studio/` - Luau that runs in Roblox Studio.
-- `vault/` - Fridae's own knowledge (Obsidian-readable): `Fridae/Guides/` (the guides, one folder per guide: `Core/`,
-  `Roblox subjects/`, `LihFolk/`), `Fridae/Team/` (the Studio roster and expert notes) and `Fridae/Data/` (the code's
-  own data: the Roblox API snapshot). The build bundles these (`build_datas.vault_datas`) and never `vault/Roblox`: the
-  Roblox guides come from the Fridae vault into `<home>/Knowledge/Roblox` (git-ignored when running from source).
+- `vault/` - Fridae's own knowledge (Obsidian-readable), one folder per category: `Roblox/` (the Roblox notes in
+  numbered sections, and `Roblox/Skills/`: Fridae's game guides, the roblox-skills subjects and LihFolk's guides),
+  `UI and UX/Skills/`, `Coding workflow/Skills/`, `Fridae/Skills/` (the app's own guides), `Fridae/Team/` (the
+  Studio roster and expert notes) and `Fridae/Data/` (the code's own data: the Roblox API snapshot and
+  `categories.json`). The build bundles every category's `Skills/` and Fridae's folders (`build_datas.vault_datas`)
+  and never the Roblox notes: they come from the Fridae vault into `<home>/Knowledge/Roblox`. `/Knowledge/` is
+  git-ignored when running from source (where the home folder is the checkout).
 - `agents/` - the Claude Code tester agent (also the `tester` guide).
 - `rbxpromo/`, `promo/` - the promo maker: the Python side, and the Remotion project the engine renders with.
 - `engine/` - the promo engine when running from source (not in git).
@@ -3013,4 +3071,4 @@ broadcasts, listens beyond 127.0.0.1 or touches the user's own remote folder.
 ## Credits
 
 The simulator UI look follows Check-UI Clean Roblox by diggofun /
-TemporaryLooker22 (MIT, see `vault/Fridae/Guides/Core/sim-ui/LICENSE.md`).
+TemporaryLooker22 (MIT, see `vault/Roblox/Skills/sim-ui/LICENSE.md`).

@@ -3,5 +3,5 @@
    Overview never load it. It holds no state of the app's own: the views in ui/src/overview hand it what to draw. */
 export { Space, box } from "./space";
 export type { Hooks, Label } from "./space";
-export { Layout } from "./layout";
-export { groupColor, inkColor, light } from "./look";
+export { Layout, pack } from "./layout";
+export { groupColor, inkColor, light, paletteOf, step, tone } from "./look";

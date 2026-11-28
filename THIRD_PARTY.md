@@ -2,7 +2,7 @@
 
 ## Design guides from open-design
 
-These folders under `vault/Fridae/Guides/Core/` are copied unchanged (Fridae's skill fields added to
+These folders under `vault/UI and UX/Skills/` are copied unchanged (Fridae's skill fields added to
 each `SKILL.md`'s front matter, its description led by a short label) from https://github.com/nexu-io/open-design (`skills/`), which is licensed
 Apache-2.0 (`licenses/open-design-LICENSE.txt`). Folders that carry their own
 `LICENSE` file are under that licence instead (MIT); each folder's
@@ -18,7 +18,8 @@ Apache-2.0 (`licenses/open-design-LICENSE.txt`). Folders that carry their own
 
 ## Roblox subject guides from roblox-skills
 
-`vault/Fridae/Guides/Roblox subjects/` is copied unchanged (Fridae's skill fields added to each `SKILL.md`'s front matter) from
+The 22 `roblox-*` subject guides in `vault/Roblox/Skills/` are copied unchanged (Fridae's skill fields added to each
+`SKILL.md`'s front matter, with `source` and `licence` naming this origin; `Skills/LICENSE-roblox-skills.txt`) from
 https://github.com/EL4CTEO/roblox-skills (version 1.1.2), MIT licensed
 (`licenses/roblox-skills-LICENSE.txt`). 22 guides (its `roblox-studio-mcp`
 guide is left out because rbxkit's own workflow guide covers the same ground): Luau, architecture,
@@ -27,17 +28,19 @@ NPC AI, monetization, testing, performance and more.
 
 ## Check-UI
 
-The simulator UI look described in `vault/Fridae/Guides/Core/sim-ui` follows Check-UI
+The simulator UI look described in `vault/Roblox/Skills/sim-ui` follows Check-UI
 Clean Roblox by diggofun / TemporaryLooker22 (MIT). See
-`vault/Fridae/Guides/Core/sim-ui/LICENSE.md`.
+`vault/Roblox/Skills/sim-ui/LICENSE.md`.
 
 ## LihFolk Vault V2
 
 The Roblox guides (a trimmed copy: 1,308 notes plus the symptom table, the rigs in `18 Rigs and Skeletons`, the Blender
 build scripts in `45 Procedural Blender Assets/scripts`) are no longer in the app: they arrive with the Fridae vault, in
 its `Roblox/` folder, where they are credited to LihFolk (its `LICENSE.md` and `Roblox/LICENSE.md`), and Fridae puts them
-in `<home>/Knowledge/Roblox`. In the app, `vault/Fridae/Data/roblox_api.json` and `api_overrides.json` (LihFolk's dated
-API snapshot, which the code reads) and `vault/Fridae/Guides/LihFolk/` (12 guides with their Luau modules, examples,
+in `<home>/Knowledge/Roblox` (their licence there as `CREDITS.md`). In the app, `vault/Fridae/Data/roblox_api.json` and `api_overrides.json` (LihFolk's dated
+API snapshot, which the code reads) and 12 guides in `vault/Roblox/Skills/` (`lihfolk-*`, `quality-score`,
+`roblox-asset-import`, `roblox-blender-modeling`, `roblox-debugging`, `roblox-system-builder`, `roblox-trend-game`,
+each `source: LihFolk Vault V2`, `Skills/LICENSE-LihFolk.txt`; with their Luau modules, examples,
 scripts and rubrics) are from LihFolk Vault V2 by LihFolk, https://github.com/lihfolk-cy/v2-vault, licensed CC BY 4.0
 (`licenses/lihfolk-vault-LICENSE.md`).
 Changes: each guide's `SKILL.md` is now `<folder>.md` inside Fridae's one vault; guide text that pointed at the Claude Code plugin's folders now points at the `rbx_vault` tool;
@@ -54,14 +57,14 @@ DataStore safety, performance audit, monetization compliance, UI builder). The L
 
 ## unslop
 
-`vault/Fridae/Guides/Core/unslop/` (its guide, `SKILL.md`, and references) is from unslop by Damir Sokolovsky (@heydamir),
+`vault/UI and UX/Skills/unslop/` (its guide, `SKILL.md`, and references) is from unslop by Damir Sokolovsky (@heydamir),
 https://github.com/heydamir/unslop, licensed CC BY 4.0 (`licenses/unslop-LICENSE.txt`). Changes: an
 "In Roblox" section was added near the top; its Node snapshot and story-video scripts and its HTML examples are
 not included.
 
 ## rea-games
 
-`vault/Fridae/Guides/Core/rea-games/` (its `SKILL.md` and the command-line tool in `tool/`: `bin/`, `lib/`,
+`vault/Coding workflow/Skills/rea-games/` (its `SKILL.md` and the command-line tool in `tool/`: `bin/`, `lib/`,
 `package.json`) is from rea-games by Erkam Yaman and contributors, https://github.com/erkamyaman/rea-games
 (version 1.1.0), MIT licensed (`LICENSE` in that folder). Changes: a "Setting up (Fridae)" section (copy the tool
 into the project, run it with Node) and Fridae's front matter fields; its worked example games, their originals,

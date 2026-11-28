@@ -1,12 +1,13 @@
 /* Settings, Skills: import and tidy up, the decisions waiting for you (two skills or notes that cover the same thing,
    and vault files that clash with yours), and your library. */
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
 import { More } from "../ui/More";
 import { Pin } from "../ui/icons";
 import { ClashCard, DecisionCard } from "./Cards";
-import { SK_APPLIES, SK_OWNER, VT_CLASH_FIRST, changed, sk, skAcceptAll, skCheckNotes, skImport, skOpen, skPinned, vt, vtShowAllClashes } from "./skills-data";
+import { shown } from "./state";
+import { SK_APPLIES, SK_OWNER, VT_CLASH_FIRST, changed, sk, skAcceptAll, skCheckNotes, skImport, skOpen, skPinned, skSortedClose, skSortedShown, vt, vtShowAllClashes } from "./skills-data";
 
 /* Your skills folds away (it is long); the choice is remembered */
 function Library() {
@@ -52,10 +53,18 @@ function Decisions() {
     </section>
   );
 }
+/* the one-time line saying how the skills and notes were sorted into categories, until it is closed */
+function Sorted() {
+  /* told to the app only once the Skills page is really in front (it is drawn, hidden, before that) */
+  useEffect(() => { if (sk.sorted && shown("skills")) skSortedShown(); });
+  if (!sk.sorted) return null;
+  return <div class="notice sk-sorted" id="sk-sorted" role="status"><span style={{ flex: 1 }}>{sk.sorted}</span><button class="pill sm" onClick={skSortedClose}>Got it</button></div>;
+}
 export function Skills() {
   changed.use();
   return (
     <>
+      <Sorted />
       <div class="st-lede"><p>One library of skills that every AI here uses: Fridae's own, the ones it ships, and the ones found in your other AI tools.</p>
         <More><p>Fridae looks in Claude Code, its plugins, and the skill folders of Codex, Cursor, OpenCode and Gemini now and then (Import now does it at once), and brings in what is new. When a newcomer covers much the same as a skill you already have, it waits here for you, and the one in use keeps working meanwhile. A cheap AI reads both and suggests what to do. Nothing is deleted: the one you don't keep is set aside in the library's .replaced folder. Pinned skills are in every AI's instructions; the rest are found by search when a chat needs them.</p><p>Your notes get the same care: once a week, while no chat is working (Check notes now does it at once), Fridae looks for notes that say the same thing twice or disagree, and asks you here which one holds. The note you don't keep goes to your notes folder's .trash.</p></More></div>
       <Group id="set-import" title="Import and tidy up">

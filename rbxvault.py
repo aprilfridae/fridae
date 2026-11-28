@@ -99,13 +99,22 @@ def rel_to(path, start):
 
 
 def note_files():
+    """The Roblox guides' notes (Knowledge/Roblox): not its Skills/ (skills, on the skills shelf), not its Games/ (each
+    game's own notes, on that game's shelf only), not the user's own notes filed among them (the yours shelf)."""
+    import rbxcategories
     files = []
+    know = os.path.dirname(os.path.abspath(KB))
+    mine = os.path.normcase(os.path.abspath(KB)) == os.path.normcase(os.path.abspath(os.path.join(rbxpaths.KNOWLEDGE_DIR, "Roblox")))
     for root, dirs, fs in os.walk(KB):
-        dirs[:] = sorted(d for d in dirs if not d.startswith((".", "_")))
         rel = os.path.relpath(root, KB)
+        dirs[:] = sorted(d for d in dirs if not d.startswith((".", "_"))
+                         and not (rel == "." and d in (rbxcategories.SKILLS, rbxcategories.GAMES)))
         for f in sorted(fs):
             if f.endswith(".md") and not (rel == "." and f in SKIP_ROOT):
-                files.append(os.path.join(root, f))
+                p = os.path.join(root, f)
+                if mine and rbxcategories.is_yours(p, know) and rbxcategories.provenance(know) != (set(), set()):
+                    continue
+                files.append(p)
     return files
 
 
@@ -579,7 +588,8 @@ def _list(folder):
 #   guides  every guide the app ships (rbxkit_mcp.KIT_GUIDES, whatever user copies exist), references/ too
 #   team    the Studio team's expert files (vault/Fridae/Team/*.md, a game's .fridae/team/experts/ overrides them)
 #   game    this project's PROJECT.md (or GAME.md), lessons and notes (only when RBXKIT_PROJECT is set); indexed on the fly, never cached
-#   yours   the user's notes for everything (<home>/notes, rbxnotes.py); indexed on the fly, works with no project
+#   yours   the user's notes for everything (their own in Knowledge's category folders, rbxnotes.py); indexed on the
+#           fly, works with no project
 #   skills  one summary entry per skill of the library (app, shipped, user, project): what it is for and what to ask
 #           it for. Not notes: no sections, never in an ordinary search, found by rbx_skill search (rbxskills.search)
 SHELVES = ("vault", "guides", "team", "game", "yours", "skills")
@@ -618,7 +628,7 @@ def split_front(text):
 
 # ------------------------------------------------------------------ note labels, gists and links (both searches)
 # Every note gets four labels, worked out from its front matter and where it lives (no model involved):
-#   game    the game's name for a game's own notes (PROJECT.md, .fridae/notes, its team overrides), else "all"
+#   game    the game's name for a game's own notes (PROJECT.md, its notes folder, its team overrides), else "all"
 #   kind    rule | lesson | taste | reference | guide
 #   source  lihfolk | user | agent | community | game | fridae (Fridae's own guides and team files)
 #   date    YYYY-MM-DD: the front matter's date (updated, date, when, created, verified), else none ("")

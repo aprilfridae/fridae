@@ -1,10 +1,16 @@
 """The user's notes: what agents learn when the user steers them, kept with the user's own data.
 
-Two folders, same shape (one Markdown file per note, plus `House rules.md`):
-  <home>/notes/                for everything   (home = rbxpaths.HOME_DIR, the folder with config.json and work/)
-  <game>/.fridae/notes/        for one game
+Two places, same shape (Markdown notes, plus `House rules.md`):
+  <home>/Knowledge/                       for everything: each note in its category's folder, in the section that
+                                          fits it (Knowledge/<Category>/[<Section>/]<title>.md, rbxcategories), the
+                                          House rules at the top. Only the user's own notes count: not the notes the
+                                          app copied in or the vault gave (rbxcategories.is_yours), not Skills/ or
+                                          Roblox/Games/.
+  one game's folder (game_notes)          for one game: a Roblox game's is Knowledge/Roblox/Games/<Game>/ (linked to
+                                          the project's path, rbxcategories.game_dir), any other project's
+                                          <project>/.fridae/notes/
 They are searched as rbx_vault shelves `yours` and `game` (indexed fresh each time), and the app appends both House
-rules files to every agent's instructions. Nothing here reads or writes outside those two folders.
+rules files to every agent's instructions. Nothing here reads or writes outside those places.
 """
 import contextlib
 import json
@@ -33,11 +39,26 @@ _KEPT_NAMES = {RULES_NAME[:-3].casefold(), LESSONS_NAME[:-3].casefold()}
 
 
 def home_notes():
+    """The notes for everything: the Knowledge folder (its House rules at the top, the notes in category folders)."""
+    return rbxpaths.knowledge_dir()
+
+
+def old_home_notes():
+    """Where the notes for everything were before Knowledge (<home>/notes): the one-time move empties it (rbxsort)."""
     return os.path.join(rbxpaths.HOME_DIR, "notes")
 
 
-def game_notes(project):
+def old_game_notes(project):
     return os.path.join(project, ".fridae", "notes")
+
+
+def game_notes(project):
+    """One game's notes: a Roblox game's own folder under Knowledge/Roblox/Games (rbxcategories.game_dir, kept by the
+    project's path, so a renamed project keeps it), any other project's <project>/.fridae/notes."""
+    import rbxcategories
+    if rbxcategories.is_roblox(project):
+        return rbxcategories.game_dir(project)
+    return old_game_notes(project)
 
 
 def project_dir():
@@ -49,11 +70,12 @@ def folder(scope, project):
     """The notes folder for a scope ('game' needs a project). Refused when the folder (or the game's .fridae) is a
     link that leads somewhere else: notes are read and written only where they belong."""
     if scope == "all":
-        root, base = home_notes(), rbxpaths.HOME_DIR
+        root, base = home_notes(), home_notes()  # Knowledge itself may be a link; nothing below it may
     elif not project:
         raise KitError("This chat has no project, so there are no notes for one project. Use scope 'all'.")
     else:
-        root, base = game_notes(project), project
+        root = game_notes(project)
+        base = project if root == old_game_notes(project) else home_notes()
     if not _where_expected(root, base):
         raise KitError("The notes folder %s leads somewhere else (a link); notes are not read or written there." % root)
     return root
@@ -116,7 +138,13 @@ def _inside(root, path):
         return False
 
 
-def _note_path(root, name):
+def _note_path(root, name, folder=None):
+    """root/name, or folder/name for a note filed in a folder below root (a category or its section): a plain name, in
+    a folder that really lies inside root."""
+    if folder is not None and os.path.normcase(os.path.abspath(folder)) != os.path.normcase(os.path.abspath(root)):
+        if not _inside(root, folder) or any(c in name for c in '/\\') or name in ("", ".", ".."):
+            raise KitError("That title cannot be used as a note name.")
+        return _note_path(folder, name)
     path = os.path.join(root, name)
     if os.name == "nt":
         # Windows cannot resolve a file for the moment another writer replaces it ("Access is denied"), so the same
@@ -178,13 +206,19 @@ def _locked(root):
             pass
 
 
-def _reserve(root, title):
-    """Claim a free file name for a title ('Title.md', then 'Title 2.md', ...) without racing another writer."""
-    os.makedirs(root, exist_ok=True)
+def _reserve(root, title, folder=None):
+    """Claim a free file name for a title ('Title.md', then 'Title 2.md', ...) without racing another writer; in
+    `folder` (a category's folder below root) when given, never a title another note anywhere in root has."""
+    folder = folder or root
+    os.makedirs(folder, exist_ok=True)
+    taken = {t.casefold() for t, _ in note_files(root)} if folder != root else set()
     n = 1
     while True:
         t = title if n == 1 else "%s %d" % (title, n)
-        path = _note_path(root, t + ".md")
+        if t.casefold() in taken:
+            n += 1
+            continue
+        path = _note_path(root, t + ".md", folder)
         try:
             os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
             return t, path
@@ -204,16 +238,42 @@ def _front(text):
     return fm
 
 
+NOTES_DEPTH = 6  # folders down a notes folder is read (a category, its section, a few more of the user's own)
+
+
 def note_files(root):
-    """[(title, path)] of the notes in a folder (not House rules, not the trash, not hidden or temporary files)."""
+    """[(title, path)] of the notes in a folder and the folders below it (not House rules, not the trash or any hidden
+    folder, not links, not temporary files). In the Knowledge folder only the user's own notes: not Skills/ folders,
+    not Roblox/Games/, not what the app copied in or the vault gave (rbxcategories.is_yours)."""
     if not os.path.isdir(root):
         return []
+    import rbxcategories
+    home = os.path.normcase(os.path.realpath(root)) == os.path.normcase(os.path.realpath(home_notes()))
     out = []
-    for f in sorted(os.listdir(root)):
-        p = os.path.join(root, f)
-        if f.endswith(".md") and not f.startswith(".") and f != RULES_NAME and os.path.isfile(p) and not os.path.islink(p):
+    for folder, dirs, files in os.walk(root):
+        rel = os.path.relpath(folder, root)
+        depth = 0 if rel == "." else rel.count(os.sep) + 1
+        dirs[:] = sorted(d for d in dirs if not d.startswith((".", "_")) and depth < NOTES_DEPTH
+                         and not os.path.islink(os.path.join(folder, d))
+                         and not (home and d == rbxcategories.SKILLS)
+                         and not (home and depth == 1 and os.path.basename(folder) == rbxcategories.ROBLOX
+                                  and d == rbxcategories.GAMES))
+        for f in sorted(files):
+            p = os.path.join(folder, f)
+            if not f.endswith(".md") or f.startswith(".") or os.path.islink(p) or not os.path.isfile(p):
+                continue
+            if depth == 0 and f == RULES_NAME:
+                continue
+            if home and depth and not rbxcategories.is_yours(p, root):
+                continue
             out.append((f[:-3], p))
     return out
+
+
+def is_home_note(path):
+    """Whether a file is one of the user's notes for everything (in the Knowledge folder, the user's own)."""
+    return any(os.path.normcase(os.path.realpath(p)) == os.path.normcase(os.path.realpath(path))
+               for _, p in note_files(home_notes()))
 
 
 def shelf_files(root):
@@ -512,9 +572,16 @@ def target_title(text, title, scope, project=None, replace=False):
     return want, None
 
 
-def write_note(text, title=None, scope="all", project=None, by=None, kind="note", replace=False, supersedes=None):
+LAST_FILED = {}  # where write_note put the last note: {category, section, made, why} (for the tool's answer)
+
+
+def write_note(text, title=None, scope="all", project=None, by=None, kind="note", replace=False, supersedes=None,
+               category=None):
     """Save one note; returns (title, path). `replace`: a note with exactly this title is updated, not duplicated.
-    `supersedes`: titles of older notes this one replaces (checked before anything is written, then marked)."""
+    `supersedes`: titles of older notes this one replaces (checked before anything is written, then marked). A note
+    for everything goes in its category's folder (`category` as the agent named it, checked by
+    rbxcategories.file_into; else the chooser's), in the section of it that fits (choose_section), else the category's
+    own folder; LAST_FILED says where."""
     text = (text or "").strip()
     if not text:
         raise KitError("Give the note in 'text': what you were doing, what the user wants instead and why.")
@@ -525,8 +592,15 @@ def write_note(text, title=None, scope="all", project=None, by=None, kind="note"
     want, path = target_title(text, title, scope, project, replace)
     olds = supersedes_arg(supersedes)
     targets = supersede_targets(olds, want, scope, project) if olds else []
+    LAST_FILED.clear()
     if path:
         title = want
+    elif scope == "all":
+        import rbxcategories
+        filed = rbxcategories.file_into(category, want, text, "note", root=root)
+        section = rbxcategories.choose_section(filed["folder"], want, text)
+        title, path = _reserve(root, want, os.path.join(filed["folder"], section) if section else filed["folder"])
+        LAST_FILED.update(category=filed["category"], section=section, made=filed["made"], why=filed["why"])
     else:
         title, path = _reserve(root, want)
     sup = ""
@@ -692,9 +766,15 @@ def run(action, a):
                                            titled=titled)
             if dup:
                 return rbxupkeep.duplicate_text(dup, scope, want)
-        title, path = write_note(a.get("text"), a.get("title"), scope, project, replace=replace, supersedes=olds)
+        title, path = write_note(a.get("text"), a.get("title"), scope, project, replace=replace, supersedes=olds,
+                                 category=a.get("category"))
         out = ("Note saved as '%s' (%s). Search finds it: rbx_vault action 'search' with shelf '%s'." %
                (title, "this project" if scope == "game" else "everything", "game" if scope == "game" else "yours"))
+        if LAST_FILED.get("category"):
+            out += " Filed in %s%s%s: %s." % (LAST_FILED["category"], " › " + LAST_FILED["section"] if LAST_FILED["section"] else "",
+                                              " (a new category)" if LAST_FILED["made"] else "", path)
+            if LAST_FILED.get("why"):
+                out += " (%s It went where it fits best instead.)" % LAST_FILED["why"]
         if olds:
             out += " It replaces %s: kept, marked superseded, and ranked below it in search." % ", ".join(
                 "'%s'" % t for t in olds)

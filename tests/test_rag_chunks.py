@@ -98,7 +98,7 @@ class ChunkTests(unittest.TestCase):
         game = write(os.path.join(proj, "GAME.md"), "# Lantern Run\n\n## Pitch\n\nCarry a lantern.\n")
         note = write(os.path.join(proj, ".fridae", "notes", "x.md"), "A note about the lantern.\n")
         big = write(os.path.join(proj, "src", "big.lua"), "local x = 1\n" * 100)
-        mine = write(os.path.join(rbxpaths.HOME_DIR, "notes", "Mine.md"), "My own note.\n")
+        mine = write(os.path.join(rbxpaths.HOME_DIR, "Knowledge", "Mine.md"), "My own note.\n")
         files = chunks.corpus_files(proj)
         paths = [p for _, _, p in files]
         self.assertIn(game, paths)

@@ -5,9 +5,13 @@ instructions) and any files it uses. The app's tool server serves them all (`rbx
 instructions carry a short catalog of them (`catalog`) so it knows when one applies.
 
 The library (`library`), one skill per id, a later root taking an earlier one's id:
-  1. the app's own skills (owner app; no other skill can take their names) and the skills it ships: KIT_ROOTS
-  2. the user's library:   user_dir()/<skill>
-  3. the project's:        <project>/.agents/skills, then <project>/.claude/skills (for that project only)
+  1. the app's own skills (owner app; no other skill can take their names) and the skills it ships: kit_roots(),
+     every vault/<Category>/Skills of the app
+  2. what the Fridae vault gave: <Knowledge>/<Category>/Skills/<skill> the vault's base record holds (and the old
+     layout's <Knowledge>/Skills/<skill>)
+  3. the user's library:   user_dir()/<Category>/Skills/<skill>, and the old flat user_dir()/<skill>. user_dir() is
+     the Knowledge folder: a skill's category is the folder it sits in, so moving it in Finder recategorises it
+  4. the project's:        <project>/.agents/skills, then <project>/.claude/skills (for that project only)
 
 Skills in other places are import sources, not a second library (`import_external`, run by `catalog` and `index` at
 most once a minute). Each is copied into the user's library once, with its import link in <skill>/.fridae-source.json:
@@ -39,9 +43,19 @@ DESC_MAX = 170       # characters of a description in the catalog
 READ_MAX = 100_000   # bytes of a file handed out by `read`
 FILES_MAX = 80       # files listed by `load`
 
-# the skills the app ships: (folder under KIT, owner of a skill that does not say)
-KIT_ROOTS = [("vault/Fridae/Guides/Core", "shipped"), ("vault/Fridae/Guides/Roblox subjects", "shipped"),
-             ("vault/Fridae/Guides/LihFolk", "shipped")]
+
+
+def kit_roots(kit=None):
+    """The folders the app's skills ship in: [(folder under KIT with /, owner of a skill that does not say)], one per
+    category, vault/<Category>/Skills, found on the disk (Fridae's own first)."""
+    vault = os.path.join(kit or KIT, "vault")
+    try:
+        names = sorted(os.listdir(vault), key=lambda n: (n != "Fridae", n.casefold()))
+    except OSError:
+        return []
+    return [("vault/%s/Skills" % n, "shipped") for n in names
+            if not n.startswith((".", "_")) and os.path.isdir(os.path.join(vault, n, "Skills"))]
+
 OWNERS = ("app", "shipped", "community", "user")
 APPLIES = ("game", "plain", "both")
 
@@ -187,13 +201,55 @@ def _copies(project=None):
 
 
 def user_dir():
-    """The user's own skill library."""
+    """The user's own skill library: the Knowledge folder, its skills in <Category>/Skills/<skill>."""
+    return rbxpaths.knowledge_dir()
+
+
+def old_user_dir():
+    """Where the library was before Knowledge (<home>/skills): the one-time move empties it (rbxsort)."""
     return os.path.join(rbxpaths.HOME_DIR, "skills")
 
 
 def vault_dir():
-    """Where the skills downloaded from the Fridae vault live."""
-    return os.path.join(rbxpaths.KNOWLEDGE_DIR, "Skills")
+    """Where the old layout kept the skills downloaded from the Fridae vault (Knowledge/Skills); the vault's skills now
+    sit in their category's Skills folder (rbxvaultsync.vault_skill_dirs)."""
+    return os.path.join(rbxpaths.knowledge_dir(), "Skills")
+
+
+def vault_skill_dirs():
+    import rbxvaultsync
+    return rbxvaultsync.vault_skill_dirs(rbxpaths.knowledge_dir())
+
+
+def user_skill_dirs():
+    """The user's own skill folders: every <Category>/Skills/<skill> of user_dir() and its old flat <skill>, leaving
+    out the vault's (vault_skill_dirs) and a source's new version waiting beside an edited copy (<name> (update))."""
+    import rbxcategories
+    vault = {os.path.normcase(os.path.realpath(d)) for d in vault_skill_dirs()}
+    return [d for d in rbxcategories.skill_dirs(user_dir()) if not d.endswith(UPDATE_SUFFIX)
+            and os.path.normcase(os.path.realpath(d)) not in vault]
+
+
+def category_of_skill(d):
+    """The category a library skill is filed in: the folder its Skills folder sits in ("" for an old flat one, and for
+    the old vault layout's Knowledge/Skills/<skill>)."""
+    parent = os.path.dirname(d.rstrip("/\\"))
+    if os.path.basename(parent) != "Skills":
+        return ""
+    cat = os.path.dirname(parent)
+    if os.path.normcase(os.path.realpath(cat)) == os.path.normcase(os.path.realpath(rbxpaths.knowledge_dir())):
+        return ""
+    return os.path.basename(cat)
+
+
+def skill_home(root, name, description="", near=None, category=None):
+    """A free folder for a new skill in the library at root: <root>/<Category>/Skills/<name> (or <name>-2... when the
+    name is taken in any category). The category: `category` when given (checked as rbxcategories.file_into checks
+    it), else the one the skill `near` (a folder) sits in, else the chooser's. Returns (folder, file_into's answer)."""
+    import rbxcategories
+    given = category or (category_of_skill(near) if near else "")
+    filed = rbxcategories.file_into(given, name, description, kind="skill", root=root)
+    return rbxcategories.free_skill_dir(root, filed["category"], _safe(name)), filed
 
 
 def vault_state_dir():
@@ -242,6 +298,10 @@ def _entry(d, origin, default_owner, kit=False, patch=None):
     if m["owner"] == "app" and not kit:
         m["owner"] = default_owner  # only the app's own skills are app-owned
     m.update(id=m["name"], dir=d, origin=origin, plugin="", plugin_root="", bucket="")
+    m["category"] = category_of_skill(d) if origin in ("app", "shipped", "user", "vault") else ""
+    if not m["category"] and origin in ("user", "vault"):
+        import rbxcategories
+        m["category"] = rbxcategories.choose(m["name"], m["description"])
     rec = _record(d) if origin == "user" else None
     if rec is not None:
         # an imported copy: its plugin's folder for ${CLAUDE_PLUGIN_ROOT}; and another tool's front matter never
@@ -270,7 +330,7 @@ def _entry(d, origin, default_owner, kit=False, patch=None):
 def kit_skills():
     """The skills the app ships (origin app or shipped), whatever the user's and the project's libraries hold."""
     kit = []
-    for rel, owner in KIT_ROOTS:
+    for rel, owner in kit_roots():
         for d in _skill_dirs(os.path.join(KIT, *rel.split("/"))):
             e = _entry(d, "shipped", owner, kit=True)
             if e["owner"] == "app":
@@ -289,9 +349,9 @@ def library(project=None):
     patch = rbxvaultsync.read_base()["patch"]
     roots = [(os.path.join(project, sub, "skills"), "project") for sub in (".claude", ".agents")] if project else []
     found = sorted(kit, key=lambda e: e["origin"] != "app") + \
-        [_entry(d, "vault", "community", patch=patch) for d in _skill_dirs(vault_dir())
+        [_entry(d, "vault", "community", patch=patch) for d in vault_skill_dirs()
          if not d.endswith(UPDATE_SUFFIX) and not os.path.basename(d).startswith(".")] + \
-        [_entry(d, "user", "user") for d in _skill_dirs(user_dir()) if not d.endswith(UPDATE_SUFFIX)] + \
+        [_entry(d, "user", "user") for d in user_skill_dirs()] + \
         [_entry(d, o, "user") for r, o in roots[::-1] for d in _skill_dirs(r)]  # .agents, then .claude: .claude wins
     out = {}
     for e in found:
@@ -482,6 +542,10 @@ def catalog(ai="", project=None, config=None, kind="", do_import=True):
     if items:
         lines += ["- %s: %s" % (s["id"], short(s["description"]) or "(no description)") for s in items]
         lines.append("")
+    try:
+        lines.append(categories_line())
+    except Exception:  # never in the way of the instructions
+        pass
     lines.append(OTHER_SKILLS)
     if claude:
         lines.append(CLAUDE_PREFERS)
@@ -816,7 +880,7 @@ def _installed_copies():
     install.py writes there})}. Such a copy is Fridae's own guide, not one of the user's skills (unless edited)."""
     try:
         import install
-        built = install.claude_skills(os.path.join(KIT, "vault", "Fridae", "Guides", "Core"))
+        built = install.claude_skills(install.core_guides(KIT))
     except Exception:
         return {}
     out = {}
@@ -873,7 +937,11 @@ class _FridaeCopies:
 
     def __init__(self):
         self.installed = _installed_copies()
-        self.guides = {os.path.basename(d): d for d in _skill_dirs(os.path.join(KIT, "vault", "Fridae", "Guides", "Core"))}
+        try:
+            import install
+            self.guides = {os.path.basename(d): d for d in install.core_guides(KIT)}
+        except Exception:
+            self.guides = {}
         try:
             import install
             folders, fm_names = install.CLAUDE_SKILL_NAMES, install.CLAUDE_FM_NAMES
@@ -1105,7 +1173,11 @@ class _Importer:
         self.changed = False
         self.open = {d.get("source_key"): d for d in self.decisions if d.get("state") == "open" and d.get("source_key")}
         self.live = {}       # key -> the library copy linked to it
-        for d in _skill_dirs(root):
+        import rbxcategories
+        vault = {os.path.normcase(os.path.realpath(d)) for d in vault_skill_dirs()}
+        for d in rbxcategories.skill_dirs(root):
+            if os.path.normcase(os.path.realpath(d)) in vault:
+                continue
             rec = None if d.endswith(UPDATE_SUFFIX) else _record(d)
             if rec and rec.get("key"):
                 self.live.setdefault(rec["key"], d)
@@ -1184,7 +1256,7 @@ class _Importer:
                 _place(src, d, rec, rec.get("patch"))
                 self.out["refreshed"].append(name)
             else:  # both changed: the new one waits beside the user's
-                ud = _free(self.root, os.path.basename(d) + UPDATE_SUFFIX, " ")
+                ud = _free(os.path.dirname(d), os.path.basename(d) + UPDATE_SUFFIX, " ")
                 _place(src, ud, self.link(c, key, h))
                 self.ask(_entry(d, "user", "user")["id"], name, d, ud, key, src, "update")
             return
@@ -1214,7 +1286,7 @@ class _Importer:
             _place(src, inc, self.link(c, key, h))
             self.ask(best["id"], m["name"], best["dir"], inc, key, src, "overlap")
             return
-        target = _free(self.root, _safe(m["name"]), "-")
+        target, _ = skill_home(self.root, m["name"], m["description"])
         rec = self.link(c, key, h)
         patch = {"name": os.path.basename(target)} if os.path.basename(target) != m["name"] else None
         if patch:
@@ -1244,6 +1316,58 @@ def import_external():
         finally:
             _touch(os.path.join(root, STAMP))
     return out
+
+
+SKILL_TEXT_MAX = 60_000
+
+
+def save_skill(name, description, text, category=None, replace=False):
+    """An agent's new skill (what it learned, written as instructions to follow): <Category>/Skills/<name>/SKILL.md in
+    the user's library. The category is checked as every writer checks it (rbxcategories.file_into: an existing one
+    reused, a near-duplicate mapped onto it, a vague one refused and the chooser used instead). A name another skill
+    has is refused, unless `replace` and that skill is one of the user's own (it is then rewritten where it is).
+    Returns {name, path, category, made, why, replaced}."""
+    import rbxcategories
+    name = re.sub(r"[^a-z0-9-]+", "-", str(name or "").strip().casefold()).strip("-")[:64]
+    description = " ".join(str(description or "").split())
+    text = str(text or "").strip()
+    if not name:
+        raise ValueError("A skill needs a name: a few words joined by hyphens, like 'tween-menus'.")
+    if not description:
+        raise ValueError("A skill needs a description: what it is for and when to use it, in one or two sentences.")
+    if not text:
+        raise ValueError("A skill needs its instructions in 'text'.")
+    if len(text) > SKILL_TEXT_MAX:
+        raise ValueError("A skill holds at most %d characters of instructions." % SKILL_TEXT_MAX)
+    if name in APP_ONLY:
+        raise ValueError("'%s' is a name kept for the desktop app's own skills." % name)
+    root = user_dir()
+    with _locked(root):
+        have = {e["id"].casefold(): e for e in library()}
+        old = have.get(name)
+        if old is not None and not (replace and old["origin"] == "user"):
+            raise ValueError("A skill called '%s' is there already (%s). Pick another name%s." % (
+                name, ORIGIN_LABEL.get(old["origin"], old["origin"]),
+                ", or set replace to rewrite it" if old["origin"] == "user" else ""))
+        if old is not None:
+            folder, filed = old["dir"], {"category": category_of_skill(old["dir"]), "made": False, "why": ""}
+        else:
+            folder, filed = skill_home(root, name, description, category=category)
+        os.makedirs(folder, exist_ok=True)
+        body = "---\nname: %s\ndescription: %s\nowner: user\nupdated: %s\n---\n\n%s\n" % (
+            os.path.basename(folder), json.dumps(description, ensure_ascii=False), time.strftime("%Y-%m-%d"), text)
+        _write_text(os.path.join(folder, "SKILL.md"), body)
+    return {"name": os.path.basename(folder), "path": os.path.join(folder, "SKILL.md"), "category": filed["category"],
+            "made": bool(filed.get("made")), "why": filed.get("why", ""), "replaced": old is not None}
+
+
+def categories_line():
+    """The line an agent's instructions carry about filing what it learns: the categories there are now."""
+    import rbxcategories
+    cats = [c for c in rbxcategories.existing(user_dir()) if c not in (rbxcategories.OTHER, rbxcategories.FRIDAE)]
+    return ("When you save a note or a skill, give it a `category`: one of %s. If none fits, name a new one in 1 to 4 "
+            "plain words, like those. Fridae files it in that folder (a near-duplicate name goes to the existing "
+            "one)." % ", ".join(cats))
 
 
 def _touch(path):
@@ -1317,7 +1441,7 @@ def _mark(d, updates):
 def _note_trash_copy(path):
     """Copy a note into the notes folder's .trash, named as rbxnotes.forget names what it moves there."""
     import rbxnotes
-    trash = os.path.join(os.path.dirname(path), rbxnotes.TRASH)
+    trash = os.path.join(rbxnotes.home_notes(), rbxnotes.TRASH)
     os.makedirs(trash, exist_ok=True)
     base = os.path.basename(path)[:-3]
     dest, n = os.path.join(trash, base + ".md"), 2
@@ -1345,10 +1469,9 @@ def _decide_note(dec, choice, merged_text):
       merge      merged_text becomes a's text (a copy of a's old text goes to the .trash first); b goes to the .trash;
       keep_both  both stay, and the pair is not asked about again."""
     import rbxnotes
-    home = os.path.realpath(rbxnotes.home_notes())
     paths = (dec.get("a_dir") or "", dec.get("b_dir") or "")
     for p in paths:
-        if not p.endswith(".md") or os.path.dirname(os.path.realpath(p)) != home:
+        if not p.endswith(".md") or (os.path.isfile(p) and not rbxnotes.is_home_note(p)):
             raise ValueError("That note is not in your notes folder: %s" % p)
         if not os.path.isfile(p):
             raise LookupError("The note is no longer there: %s" % p)
@@ -1411,14 +1534,15 @@ def _stale_merge(dec, merged_text):
         side_hash(dec.get("a_dir")), side_hash(dec.get("b_dir")))
 
 
-def _merge_skill(root, a, a_dir, a_kit, merged_text, b, differ, update=False, upstream=None):
+def _merge_skill(root, a, a_dir, a_kit, merged_text, b, differ, update=False, upstream=None, category=None):
     """The merge of a decision: merged_text becomes the SKILL.md of the skill in use (a, in a_dir; a copy of one of the
     app's own skills when a_kit, which is then the user's), its old copy saved in .replaced/. Fridae's own fields the
     old SKILL.md had are kept, and the loser b is named in supersedes when the names differ. Returns the folder holding
-    the merged skill. Shared by the user library's decide and the vault's decide_vault."""
+    the merged skill. category: where a copy goes (else the category a_dir is in). Shared by the user library's decide
+    and the vault's decide_vault."""
     a_text = _read(os.path.join(a_dir, "SKILL.md")) if os.path.isfile(os.path.join(a_dir, "SKILL.md")) else ""
     if a_kit:
-        target = _free(root, _safe(a), "-")
+        target, _ = skill_home(root, a, near=a_dir, category=category)
         shutil.copytree(a_dir, target, ignore=_ignore)
     else:
         target = a_dir
@@ -1526,7 +1650,9 @@ def decide(id, choice, merged_text=None):
         elif choice == "replace":
             if not a_kit:
                 _aside(a_dir, a)
-            target = _free(root, _safe(b), "-")
+            target, _ = skill_home(root, b, side_meta(b_dir)["description"] if side_meta(b_dir) else "",
+                                   near=a_dir if (a_mine or a_kit) else None)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
             os.rename(b_dir, target)
             patch = {"name": os.path.basename(target)} if os.path.basename(target) != b else {}
             if differ:
@@ -1537,12 +1663,15 @@ def decide(id, choice, merged_text=None):
             _merge_skill(root, a, a_dir, a_kit, merged_text, b, differ, update, upstream)
             _aside(b_dir, b)
         else:  # keep_both
-            taken = {e["id"].casefold() for e in library()}
+            import rbxcategories
+            taken = {e["id"].casefold() for e in library()} | set(rbxcategories.skill_names(root))
+            home, _ = skill_home(root, b, near=a_dir if (a_mine or a_kit) else None)
             base = n = _safe(b)
             i = 2
-            while n.casefold() in taken or os.path.lexists(os.path.join(root, n)):
+            while n.casefold() in taken or os.path.lexists(os.path.join(os.path.dirname(home), n)):
                 n, i = "%s-%d" % (base, i), i + 1
-            target = os.path.join(root, n)
+            target = os.path.join(os.path.dirname(home), n)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
             os.rename(b_dir, target)
             if n != b:
                 _mark(target, {"name": n})
@@ -1590,7 +1719,7 @@ def advise(id, rec):
 
 # ---- what Claude Code lists itself, and the index the app reads
 INDEX_FIELDS = ("id", "name", "description", "examples", "applies", "core", "owner", "source", "licence",
-                "supersedes", "updated", "credit", "dir", "origin")
+                "supersedes", "updated", "credit", "dir", "origin", "category")
 
 
 def native_ids(project=None, config=None):
@@ -1633,9 +1762,10 @@ def index(project=None, config=None):
 def register(sub):
     p = sub.add_parser("skills", help="the user's skills, for every AI: catalog, list, load, read, import, pending, "
                                       "decide, index, vault-apply, vault-clashes, vault-clash, shareable, pack, "
-                                      "pack-knowledge, mark-shared, compare")
+                                      "pack-knowledge, mark-shared, compare, sort")
     p.add_argument("action", choices=["catalog", "list", "load", "read", "import", "pending", "decide", "index", "vault-apply",
-                                      "vault-clashes", "vault-clash", "shareable", "pack", "pack-knowledge", "mark-shared", "compare"])
+                                      "vault-clashes", "vault-clash", "shareable", "pack", "pack-knowledge", "mark-shared", "compare",
+                                      "sort"])
     p.add_argument("name", nargs="?", default="", help="load, read: the skill; decide: the decision's id; "
                                                        "mark-shared: the skill; pack: the skills")
     p.add_argument("path", nargs="?", default="", help="read: the file; decide: keep, replace, merge or keep_both "
@@ -1664,6 +1794,7 @@ def register(sub):
     p.add_argument("--json", action="store_true", help="pending, decide: answer in JSON (import and index always do)")
     p.add_argument("--merged-file", default="", help="decide merge: the merged SKILL.md")
     p.add_argument("--json-file", default="", help="decide advise: the recommendation {choice, why, merged, by}")
+    p.add_argument("--backup", default="", help="sort: the app's data folder, for the backup of what moves")
     p.set_defaults(fn=cmd_skills)
 
 
@@ -1749,6 +1880,15 @@ def cmd_skills(a):
         elif a.action == "vault-clashes":
             import rbxvaultsync
             out = json.dumps(rbxvaultsync.clashes(), ensure_ascii=False)
+        elif a.action == "sort":
+            import rbxsort
+            if not a.backup:
+                print("sort needs --backup (the app's data folder).", file=sys.stderr)
+                raise SystemExit(2)
+            try:
+                out = json.dumps(rbxsort.migrate(a.backup), ensure_ascii=False)
+            except (OSError, ValueError, rbxpaths.KitError) as e:
+                out = json.dumps({"ran": False, "error": "Nothing was moved: %s" % e}, ensure_ascii=False)
         elif a.action == "vault-clash":
             import rbxvaultsync
             try:

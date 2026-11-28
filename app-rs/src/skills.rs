@@ -65,12 +65,10 @@ fn watched(project: Option<&str>) -> Vec<PathBuf> {
     for rel in [".agents/skills", ".codex/skills", ".cursor/skills", ".config/opencode/skills", ".config/opencode/skill", ".gemini/skills"] {
         out.push(home.join(rel));
     }
-    // the folders the app's skills ship in (rbxskills.KIT_ROOTS); the user's own library is read by its names
-    // (`library_names`), never by its folder's time
-    for rel in KIT_ROOTS {
-        out.push(PATHS.kit.join(rel));
-    }
-    // the skills downloaded from the Fridae vault (rbxskills.vault_dir)
+    // the folders the app's skills ship in (rbxskills.kit_roots: vault/<Category>/Skills); the user's own library, in
+    // Knowledge's category folders, is read by its names (`knowledge_names`), never by its folders' times
+    out.extend(kit_roots(&PATHS.kit));
+    // the skills downloaded from the Fridae vault before it had categories (rbxskills.vault_dir)
     out.push(vault_dir());
     if let Some(p) = project {
         out.push(Path::new(p).join(".claude").join("skills"));
@@ -79,12 +77,46 @@ fn watched(project: Option<&str>) -> Vec<PathBuf> {
     out
 }
 
-/// The folders under the kit the app's skills ship in, as rbxskills.KIT_ROOTS has them.
-const KIT_ROOTS: [&str; 3] = ["vault/Fridae/Guides/Core", "vault/Fridae/Guides/Roblox subjects", "vault/Fridae/Guides/LihFolk"];
+/// The folders under the kit the app's skills ship in, as rbxskills.kit_roots finds them: every category's
+/// `vault/<Category>/Skills`, Fridae's first, the rest by name.
+pub fn kit_roots(kit: &Path) -> Vec<PathBuf> {
+    let vault = kit.join("vault");
+    let mut cats: Vec<String> = std::fs::read_dir(&vault).into_iter().flatten().flatten()
+        .filter(|e| e.path().join("Skills").is_dir())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| !n.starts_with(['.', '_']))
+        .collect();
+    cats.sort_by_key(|c| (c != "Fridae", c.to_lowercase()));
+    cats.into_iter().map(|c| vault.join(c).join("Skills")).collect()
+}
 
-/// Where the skills downloaded from the Fridae vault live: `<home>/Knowledge/Skills`.
+/// Where the skills downloaded from the Fridae vault lived before it had categories: `<home>/Knowledge/Skills`.
 fn vault_dir() -> PathBuf {
     PATHS.home.join("Knowledge").join("Skills")
+}
+
+/// The skills in a Knowledge folder, as one number: each category's `Skills/<name>` (and the old flat `Skills/<name>`),
+/// by name, so a skill that comes, goes, is renamed or moves to another category changes it, and nothing else does.
+fn knowledge_names(know: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut names: Vec<String> = Vec::new();
+    for c in std::fs::read_dir(know).into_iter().flatten().flatten() {
+        let cat = c.file_name().to_string_lossy().to_string();
+        if cat.starts_with('.') || !c.path().is_dir() {
+            continue;
+        }
+        let dir = if cat == "Skills" { c.path() } else { c.path().join("Skills") };
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            if !n.starts_with('.') {
+                names.push(format!("{cat}/{n}"));
+            }
+        }
+    }
+    names.sort();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    names.hash(&mut h);
+    h.finish()
 }
 
 fn fingerprint(paths: &[PathBuf]) -> Vec<Option<SystemTime>> {
@@ -105,8 +137,8 @@ fn library_names(dir: &Path) -> u64 {
 /// The print of the skills for a project: taken after a list or the index was made, so what the making itself wrote
 /// (an import once a minute) is part of the kept print and does not make the next turn make it again.
 fn print_of(project: Option<&str>) -> Print {
-    // the user's library and the vault's, counted by their names the same way
-    (fingerprint(&watched(project)), library_names(&PATHS.home.join("skills")).wrapping_mul(31).wrapping_add(library_names(&vault_dir())))
+    // the user's library (Knowledge's category folders, and the old <home>/skills until it is moved), counted by names
+    (fingerprint(&watched(project)), library_names(&PATHS.home.join("skills")).wrapping_mul(31).wrapping_add(knowledge_names(&PATHS.home.join("Knowledge"))))
 }
 
 /// The command that prints the catalog: the module itself when the kit runs from source, else the bundled program.
@@ -694,19 +726,62 @@ fn refusal(why: &str) -> Value {
 pub fn api_get() -> Value {
     let (skills, pending) = (cli_json(&["index", "--json"]), cli_json(&["pending", "--json"]));
     advise_open();
+    let sorted = paths::load_config().get(SORTED_KEY).cloned().unwrap_or(Value::Null);
     match (skills, pending) {
-        (Some(s), Some(p)) => json!({"skills": s, "pending": p}),
-        (s, p) => json!({"skills": s.unwrap_or(json!([])), "pending": p.unwrap_or(json!([])), "error": "The skills could not be read."}),
+        (Some(s), Some(p)) => json!({"skills": s, "pending": p, "sorted": sorted}),
+        (s, p) => json!({"skills": s.unwrap_or(json!([])), "pending": p.unwrap_or(json!([])), "sorted": sorted, "error": "The skills could not be read."}),
+    }
+}
+
+/// The setting that holds the one-time line saying how the skills and notes were sorted into Knowledge's categories,
+/// `{message, at}`, until Setup's Skills area has shown it (`{action: "sorted_seen"}`).
+pub const SORTED_KEY: &str = "knowledge_sorted";
+
+/// At start, on a thread of its own: `rbx skills sort` moves the old skill library, notes folder and each Roblox game's
+/// notes into Knowledge (backed up first in the app's own data folder, `paths::private_dir`/backups), and copies the
+/// app's shipped notes and skills in once; it does nothing when nothing waits. Then the skill index is made.
+#[cfg_attr(test, allow(dead_code))]
+pub fn sort_at_start() {
+    let backup = paths::private_dir();
+    match cli_json(&["sort", "--backup", &backup.display().to_string()]) {
+        Some(out) => remember_sort(&out),
+        None => eprintln!("Knowledge: the sort into categories could not run; the old folders stay as they are"),
+    }
+    warm(None);
+}
+
+/// The sort's answer: a log line, and its message kept for Setup when it moved or copied something.
+fn remember_sort(out: &Value) {
+    if let Some(e) = out["error"].as_str() {
+        eprintln!("Knowledge: {e}");
+        return;
+    }
+    if out["ran"] != true {
+        return;
+    }
+    let msg = out["message"].as_str().unwrap_or("").to_string();
+    eprintln!("Knowledge: {msg} (backup: {})", out["backup"].as_str().filter(|b| !b.is_empty()).unwrap_or("nothing moved"));
+    if !msg.is_empty() {
+        paths::update_config(|c| {
+            c.insert(SORTED_KEY.to_string(), json!({"message": msg, "at": paths::now_secs()}));
+        });
     }
 }
 
 /// POST /api/skills, only ever on the user's click: `{action: "decide", id, choice, merged?}`, `{action:
-/// "accept_all"}` (every open recommendation that has a choice), `{action: "import"}` or `{action: "check_notes"}`.
+/// "accept_all"}` (every open recommendation that has a choice), `{action: "import"}`, `{action: "check_notes"}` or
+/// `{action: "sorted_seen"}` (the one-time sort line was shown).
 pub fn api_post(body: &Value) -> Value {
     match body["action"].as_str().unwrap_or("") {
         "decide" => decide(body["id"].as_str().unwrap_or(""), body["choice"].as_str().unwrap_or(""), body["merged"].as_str().unwrap_or("")),
         "accept_all" => accept_all(),
         "check_notes" => check_notes(),
+        "sorted_seen" => {
+            paths::update_config(|c| {
+                c.remove(SORTED_KEY);
+            });
+            json!({"ok": true})
+        }
         "import" => match cli_json(&["import"]) {
             Some(found) => {
                 advise_open();
@@ -1118,7 +1193,7 @@ mod tests {
         seen.borrow().iter().filter(|a| a[0] == "decide").cloned().collect()
     }
 
-    const CRITIC: &str = "/kit/vault/Fridae/Guides/Core/critic";
+    const CRITIC: &str = "/kit/vault/Fridae/Skills/critic";
 
     fn pending_on_critic(rec: Value) -> String {
         json!([{"id": "d1", "kind": "skill", "a": "critic", "b": "critic", "a_dir": CRITIC, "b_dir": "/lib/.incoming/critic",
@@ -1659,6 +1734,54 @@ mod tests {
         assert_ne!(library_names(&lib), before, "a skill that comes does");
         assert!(!watched(None).contains(&PATHS.home.join("skills")), "the library folder's own time is not watched");
         let _ = std::fs::remove_dir_all(&lib);
+    }
+
+    #[test]
+    fn kit_roots_are_every_categorys_skills_folder() {
+        let kit = paths::test_dir("skills-kit-roots");
+        let _ = std::fs::remove_dir_all(&kit);
+        for c in ["Roblox", "UI and UX", "Fridae", "_tools"] {
+            std::fs::create_dir_all(kit.join("vault").join(c).join("Skills")).unwrap();
+        }
+        std::fs::create_dir_all(kit.join("vault").join("Writing")).unwrap(); // no Skills folder: not a root
+        let got: Vec<String> = kit_roots(&kit).iter().map(|p| p.strip_prefix(&kit).unwrap().to_string_lossy().replace('\\', "/")).collect();
+        assert_eq!(got, ["vault/Fridae/Skills", "vault/Roblox/Skills", "vault/UI and UX/Skills"]);
+        // the real kit: the Roblox and Fridae skills are found
+        let real = kit_roots(Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap());
+        assert!(real.iter().any(|p| p.ends_with("vault/Roblox/Skills")) && real.first().is_some_and(|p| p.ends_with("vault/Fridae/Skills")), "{real:?}");
+        let _ = std::fs::remove_dir_all(&kit);
+    }
+
+    #[test]
+    fn knowledge_skills_change_the_print_by_name_and_category() {
+        let k = paths::test_dir("skills-knowledge-print");
+        let _ = std::fs::remove_dir_all(&k);
+        std::fs::create_dir_all(k.join("Roblox").join("Skills").join("obby-kit")).unwrap();
+        std::fs::create_dir_all(k.join("Roblox").join("01 Studio")).unwrap();
+        let before = knowledge_names(&k);
+        std::fs::write(k.join("Roblox").join("01 Studio").join("a note.md"), "x").unwrap();
+        std::fs::create_dir_all(k.join(".fridae-vault")).unwrap();
+        assert_eq!(knowledge_names(&k), before, "notes and the hidden record do not count");
+        std::fs::rename(k.join("Roblox").join("Skills").join("obby-kit"), {
+            std::fs::create_dir_all(k.join("Writing").join("Skills")).unwrap();
+            k.join("Writing").join("Skills").join("obby-kit")
+        }).unwrap();
+        assert_ne!(knowledge_names(&k), before, "a skill moved to another category does");
+        let _ = std::fs::remove_dir_all(&k);
+    }
+
+    #[test]
+    fn the_sort_line_is_kept_until_seen() {
+        remember_sort(&json!({"ran": false}));
+        assert!(paths::load_config().get(SORTED_KEY).is_none(), "nothing to do: no line");
+        remember_sort(&json!({"ran": true, "message": "Sorted 3 skills and 2 notes into 2 categories.", "backup": "/b"}));
+        assert_eq!(paths::load_config()[SORTED_KEY]["message"], "Sorted 3 skills and 2 notes into 2 categories.");
+        CLI.with(|c| *c.borrow_mut() = Some(Box::new(|_: &[String]| Some("[]".to_string()))));
+        assert_eq!(api_get()["sorted"]["message"], "Sorted 3 skills and 2 notes into 2 categories.");
+        assert_eq!(api_post(&json!({"action": "sorted_seen"}))["ok"], true);
+        assert!(api_get()["sorted"].is_null());
+        remember_sort(&json!({"error": "Nothing was moved: disk full"}));
+        assert!(paths::load_config().get(SORTED_KEY).is_none());
     }
 
     #[test]

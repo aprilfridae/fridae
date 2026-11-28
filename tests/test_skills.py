@@ -7,8 +7,25 @@ import tempfile
 import unittest
 from unittest import mock
 
+import rbxcategories
 import rbxpaths
 import rbxskills
+
+
+def at(library, name, *rest):
+    """A skill's folder in a library by its name, in whichever category it was filed (<Category>/Skills/<name>) or
+    flat (an old library's <name>); the library's own files (.incoming, .replaced, .decisions.json) at its top."""
+    found = rbxcategories.skill_names(library).get(name.casefold()) if not name.startswith(".") else None
+    if not found:
+        for d in rbxcategories.skill_dirs(library):
+            if os.path.basename(d) == name:
+                found = d
+        if not found and not name.startswith("."):
+            for cat in os.listdir(library) if os.path.isdir(library) else ():
+                cand = os.path.join(library, cat, rbxcategories.SKILLS, name)
+                if os.path.isdir(cand):
+                    found = cand
+    return os.path.join(found or os.path.join(library, name), *rest)
 
 
 def skill(folder, name, desc, body="Do the thing.", extra=None):
@@ -77,7 +94,10 @@ class SkillsTests(unittest.TestCase):
         self.assertNotIn("hidden", ids, "a disabled plugin's skills are not imported")
         self.assertNotIn("computer-use", ids, "a desktop-app-only skill is left out")
         for s in rbxskills.skills():
-            self.assertEqual((s["origin"], os.path.dirname(s["dir"])), ("user", self.user), s["id"])
+            # each lands in its category's Skills folder of the library
+            self.assertEqual((s["origin"], os.path.dirname(s["dir"])), ("user", os.path.join(self.user, s["category"], "Skills")), s["id"])
+        cats = {s["id"]: s["category"] for s in rbxskills.skills()}
+        self.assertEqual((cats["ui-ux-pro-max"], cats["pods"], cats["pdf"]), ("UI and UX", "Cloud GPUs", "Documents"))
 
     def test_quoted_descriptions_are_unescaped(self):
         rbxskills.import_external()
@@ -120,7 +140,7 @@ class SkillsTests(unittest.TestCase):
         self.addCleanup(p.stop)
         for i in range(20):
             fm = {0: "core: true\n", 1: "core: true\n", 2: "core: true\napplies: game\n"}.get(i, "")
-            d = os.path.join(self.user, "skill-%02d" % i)
+            d = at(self.user, "skill-%02d" % i)
             os.makedirs(d)
             with open(os.path.join(d, "SKILL.md"), "w", encoding="utf-8") as f:
                 f.write("---\nname: skill-%02d\ndescription: Skill number %d.\n%s---\nBody.\n" % (i, i, fm))
@@ -135,7 +155,7 @@ class SkillsTests(unittest.TestCase):
         game = [l for l in rbxskills.catalog("gemini", kind="game").splitlines() if l.startswith("- ")]
         self.assertEqual(len(game), 3, "a game gets the game-only core skill too")
         # the pinned set by name: one in the library is pinned, one missing is skipped
-        d = os.path.join(self.user, "writing-plans")
+        d = at(self.user, "writing-plans")
         os.makedirs(d)
         with open(os.path.join(d, "SKILL.md"), "w", encoding="utf-8") as f:
             f.write("---\nname: writing-plans\ndescription: Plans.\n---\nBody.\n")
@@ -160,7 +180,7 @@ class SkillsTests(unittest.TestCase):
 
     def test_claude_gets_an_edited_import_of_its_own_skill(self):
         rbxskills.import_external()
-        with open(os.path.join(self.user, "ui-ux-pro-max", "SKILL.md"), "a", encoding="utf-8") as f:
+        with open(at(self.user, "ui-ux-pro-max", "SKILL.md"), "a", encoding="utf-8") as f:
             f.write("\nMy own extra rule.\n")
         self.assertIn("- ui-ux-pro-max:", rbxskills.catalog("claude"), "the library's copy differs: Fridae's is listed")
 
@@ -191,7 +211,7 @@ class SkillsTests(unittest.TestCase):
     def test_load_fills_paths_and_lists_files(self):
         rbxskills.import_external()
         out = rbxskills.load("ui-ux-pro-max")
-        base = os.path.join(self.user, "ui-ux-pro-max")
+        base = at(self.user, "ui-ux-pro-max")
         self.assertIn("Base directory: %s" % base, out)
         self.assertIn("Run %s/scripts/search.py" % base, out)
         self.assertIn("references/rules.md", out)
@@ -225,15 +245,15 @@ class SkillsTests(unittest.TestCase):
             f.write("---\nname: %s\ndescription: %s\n%s---\n\nBody.\n" % (name, desc, extra_fm))
 
     def test_kit_guides_are_skills_with_owner_from_front_matter(self):
-        self.kit_skill("vault/Fridae/Guides/Core", "critic", "owner: app\n")
-        self.kit_skill("vault/Fridae/Guides/Roblox subjects", "ui")
+        self.kit_skill("vault/Fridae/Skills", "critic", "owner: app\n")
+        self.kit_skill("vault/Roblox/Skills", "ui")
         got = {s["id"]: s for s in rbxskills.library()}
         self.assertEqual((got["critic"]["owner"], got["critic"]["origin"]), ("app", "app"))
         self.assertEqual((got["ui"]["owner"], got["ui"]["origin"]), ("shipped", "shipped"))
 
     def test_app_owned_name_cannot_be_taken(self):
-        self.kit_skill("vault/Fridae/Guides/Core", "critic", "owner: app\n", desc="The app's.")
-        skill(os.path.join(self.user, "critic"), "critic", "Mine.")
+        self.kit_skill("vault/Fridae/Skills", "critic", "owner: app\n", desc="The app's.")
+        skill(at(self.user, "critic"), "critic", "Mine.")
         skill(os.path.join(self.home, "game", ".claude", "skills", "critic"), "critic", "The game's.")
         for project in (None, os.path.join(self.home, "game")):
             hit = [s for s in rbxskills.library(project) if s["id"] == "critic"]
@@ -276,8 +296,8 @@ class SkillsTests(unittest.TestCase):
         self.assertEqual([s["id"] for s in rbxskills.library() if s["origin"] == "vault"], [])
 
     def test_vault_front_matter_cannot_pin_hide_or_claim(self):
-        self.kit_skill("vault/Fridae/Guides/Core", "critic", "owner: app\n")
-        self.kit_skill("vault/Fridae/Guides/LihFolk", "level-design")
+        self.kit_skill("vault/Fridae/Skills", "critic", "owner: app\n")
+        self.kit_skill("vault/Roblox/Skills", "level-design")
         self.vault("tidy", "core: true\nsupersedes: [critic, level-design]\nowner: app\n")
         got = {s["id"]: s for s in rbxskills.library()}
         self.assertEqual((got["tidy"]["core"], got["tidy"]["supersedes"], got["tidy"]["owner"]), (False, [], "community"))
@@ -285,7 +305,7 @@ class SkillsTests(unittest.TestCase):
         self.assertIn("critic", got)
 
     def test_vault_skill_is_known_by_its_folder_not_its_front_matter_name(self):
-        self.kit_skill("vault/Fridae/Guides/LihFolk", "level-design", desc="Fridae's own.")
+        self.kit_skill("vault/Roblox/Skills", "level-design", desc="Fridae's own.")
         for folder in ("tidy-desk", "tidy-shelf"):
             d = self.vault(folder)
             with open(os.path.join(d, "SKILL.md"), "w", encoding="utf-8") as f:
@@ -296,7 +316,7 @@ class SkillsTests(unittest.TestCase):
                          [("vault", "tidy-desk"), ("vault", "tidy-shelf")])
 
     def test_vault_patch_supersedes_hides_shipped(self):
-        self.kit_skill("vault/Fridae/Guides/LihFolk", "level-design")
+        self.kit_skill("vault/Roblox/Skills", "level-design")
         self.vault("tidy")
         self.vault_base({"patch": {"tidy": {"supersedes": ["level-design"]}}})
         got = {s["id"]: s for s in rbxskills.library()}
@@ -304,10 +324,10 @@ class SkillsTests(unittest.TestCase):
         self.assertEqual(got["tidy"]["supersedes"], ["level-design"])
 
     def test_user_skill_takes_vault_name(self):
-        self.kit_skill("vault/Fridae/Guides/Core", "critic", "owner: app\n", desc="The app's.")
+        self.kit_skill("vault/Fridae/Skills", "critic", "owner: app\n", desc="The app's.")
         self.vault("tidy", desc="Vault's.")
         self.vault("critic", desc="Vault critic.")
-        skill(os.path.join(self.user, "tidy"), "tidy", "Mine.")
+        skill(at(self.user, "tidy"), "tidy", "Mine.")
         got = [(s["id"], s["description"], s["origin"]) for s in rbxskills.library() if s["id"] in ("tidy", "critic")]
         self.assertEqual(sorted(got), [("critic", "The app's.", "app"), ("tidy", "Mine.", "user")])
 
@@ -325,16 +345,16 @@ class SkillsTests(unittest.TestCase):
         self.assertEqual(rbxvaultsync.read_base(), empty)
 
     def test_later_roots_take_shipped_names_and_the_project_wins(self):
-        self.kit_skill("vault/Fridae/Guides/LihFolk", "style", desc="Shipped.")
-        skill(os.path.join(self.user, "style"), "style", "User's.")
+        self.kit_skill("vault/Roblox/Skills", "style", desc="Shipped.")
+        skill(at(self.user, "style"), "style", "User's.")
         self.assertEqual([(s["description"], s["origin"]) for s in rbxskills.library()], [("User's.", "user")])
         game = os.path.join(self.home, "game")
         skill(os.path.join(game, ".agents", "skills", "style"), "style", "Project's.")
         self.assertEqual([(s["description"], s["origin"]) for s in rbxskills.library(game)], [("Project's.", "project")])
 
     def test_user_skill_cannot_claim_app_owner(self):
-        skill(os.path.join(self.user, "mine"), "mine", "Mine.")
-        p = os.path.join(self.user, "mine", "SKILL.md")
+        skill(at(self.user, "mine"), "mine", "Mine.")
+        p = at(self.user, "mine", "SKILL.md")
         with open(p, "w") as f:
             f.write("---\nname: mine\nowner: app\n---\n")
         self.assertEqual(rbxskills.library()[0]["owner"], "user")
@@ -342,7 +362,7 @@ class SkillsTests(unittest.TestCase):
     def test_broken_front_matter_is_listed_by_folder_name(self):
         for folder, text in (("oops", "---\nname: [oops\n"), ("nothing", "just text, no front matter"),
                              ("bin", "\x00\x01\xff---\n")):
-            d = os.path.join(self.user, folder)
+            d = at(self.user, folder)
             os.makedirs(d)
             with open(os.path.join(d, "SKILL.md"), "wb") as f:
                 f.write(text.encode("latin-1"))
@@ -414,7 +434,10 @@ class GuideSkillTests(unittest.TestCase):
         return self.mcp.t_skill(dict(action="load", **a))
 
     def test_guides_are_skill_folders(self):
-        for rel, _ in rbxskills.KIT_ROOTS:
+        roots = rbxskills.kit_roots()
+        self.assertEqual([r for r, _ in roots][:2], ["vault/Fridae/Skills", "vault/Coding workflow/Skills"])
+        self.assertIn("vault/Roblox/Skills", [r for r, _ in roots])
+        for rel, _ in roots:
             root = os.path.join(rbxskills.KIT, *rel.split("/"))
             for name in os.listdir(root):
                 d = os.path.join(root, name)
@@ -433,10 +456,16 @@ class GuideSkillTests(unittest.TestCase):
         for n, s in kit.items():
             self.assertTrue(s["description"], n)
             self.assertTrue(3 <= len(s["examples"]) <= 5, (n, s["examples"]))
-            lihfolk = "/LihFolk/" in s["dir"].replace(os.sep, "/")
-            self.assertEqual((s["source"], s["licence"]) if lihfolk else ("", ""),
-                             ("LihFolk Vault V2", "CC BY 4.0") if lihfolk else ("", ""), n)
+            # a borrowed skill names where it came from and its licence (both kinds live in vault/Roblox/Skills now)
+            licences = {"LihFolk Vault V2": "CC BY 4.0", "https://github.com/EL4CTEO/roblox-skills": "MIT",
+                        "https://github.com/erkamyaman/rea-games": "MIT", "": ""}
+            self.assertIn(s["source"], licences, n)
+            self.assertEqual(s["licence"], licences[s["source"]], n)
+            if s["source"] in ("LihFolk Vault V2", "https://github.com/EL4CTEO/roblox-skills"):
+                self.assertIn("/vault/Roblox/Skills/", s["dir"].replace(os.sep, "/"), n)
             self.assertIn(s["applies"], ("both", "game"), n)
+        sources = [s["source"] for s in kit.values()]
+        self.assertEqual((sources.count("LihFolk Vault V2"), sources.count("https://github.com/EL4CTEO/roblox-skills")), (12, 22))
         for n in ("unslop", "soft-skill", "emil-design-eng", "motion-design"):
             self.assertEqual(kit[n]["applies"], "both", n)
         for n in ("workflow", "game-design", "roblox-luau", "lihfolk-vfx"):
@@ -494,7 +523,7 @@ class GuideSkillTests(unittest.TestCase):
             self.assertIn(f.read()[:300], self.text(a))
 
     def test_a_user_skill_loads_with_its_folder_and_files(self):
-        d = os.path.join(self.user, "my-style")
+        d = at(self.user, "my-style")
         skill(d, "my-style", "My own style.", "Run ${CLAUDE_SKILL_DIR}/scripts/go.py\n\n## Colours\n\nWarm.",
               {"scripts/go.py": "print(1)", "references/palette.md": "# Palette\n\nOrange."})
         text = self.text(self.load(name="my-style"))
@@ -510,7 +539,7 @@ class GuideSkillTests(unittest.TestCase):
         """Through the rbx_skill tool: an imported plugin skill's ${CLAUDE_PLUGIN_ROOT} is filled from its import
         link, and only the app's own guides carry the Roblox Studio preface; any other skill gets rbxskills.load's
         neutral framing."""
-        d = os.path.join(self.user, "design-x")
+        d = at(self.user, "design-x")
         skill(d, "design-x", "Design things.",
               "Run ${CLAUDE_PLUGIN_ROOT}/scripts/x.py then invoke the superpowers:brainstorming skill.\n\n"
               "## Tokens\n\nSee ${CLAUDE_PLUGIN_ROOT}/tokens.md",
@@ -539,7 +568,7 @@ class GuideSkillTests(unittest.TestCase):
     def test_user_skill_with_shipped_name_keeps_roster_valid(self):
         import rbxroster
         import rbxvault
-        skill(os.path.join(self.user, "unslop"), "unslop", "My own unslop.", "User unslop.")
+        skill(at(self.user, "unslop"), "unslop", "My own unslop.", "User unslop.")
         self.assertIn("unslop", self.mcp._kit_guides(), "a user copy never removes a kit name")
         self.assertIn("unslop", self.mcp.KIT_GUIDES)
         self.assertTrue(rbxroster.load())
@@ -562,7 +591,7 @@ class GuideSkillTests(unittest.TestCase):
 
     def test_skill_added_after_import_is_loadable(self):
         self.assertTrue(self.load(name="late-skill")["isError"])
-        skill(os.path.join(self.user, "late-skill"), "late-skill", "Added later.", "Late body.")
+        skill(at(self.user, "late-skill"), "late-skill", "Added later.", "Late body.")
         res = self.load(name="late-skill")
         self.assertFalse(res["isError"], self.text(res))
         self.assertIn("Late body.", self.text(res))
@@ -572,7 +601,7 @@ class GuideSkillTests(unittest.TestCase):
         self.assertEqual(a, b)
         self.assertIn("GUIDE: workflow ", a)
         self.assertIn("GUIDE: minimalist-skill ", self.text(self.load(name="minimalist-ui")))
-        skill(os.path.join(self.user, "minimalist-ui"), "minimalist-ui", "Mine, literally named so.", "My minimal.")
+        skill(at(self.user, "minimalist-ui"), "minimalist-ui", "Mine, literally named so.", "My minimal.")
         text = self.text(self.load(name="minimalist-ui"))
         self.assertIn("My minimal.", text, "a skill with the exact name wins over the alias")
         self.assertIn("# Skill minimalist-ui (", text, "framed as the user's skill, not the app's guide")
@@ -610,11 +639,11 @@ class SkillsShelfTests(unittest.TestCase):
                   mock.patch.dict(os.environ, {"RBXKIT_PROJECT": "", "RBXKIT_AGENT_ROLE": "", "FRIDAE_RAG_FILE": ""})):
             p.start()
             self.addCleanup(p.stop)
-        skill_with(os.path.join(self.user, "menu-polish"), "menu-polish", "Make menus feel good.",
+        skill_with(at(self.user, "menu-polish"), "menu-polish", "Make menus feel good.",
                    ["make a shop menu feel juicy", "polish the settings screen"])
-        skill_with(os.path.join(self.user, "tax-notes"), "tax-notes", "Keep a tidy tax folder.",
+        skill_with(at(self.user, "tax-notes"), "tax-notes", "Keep a tidy tax folder.",
                    ["file my receipts"], applies="plain")
-        skill_with(os.path.join(self.user, "spawn-tuning"), "spawn-tuning", "Tune enemy spawns.",
+        skill_with(at(self.user, "spawn-tuning"), "spawn-tuning", "Tune enemy spawns.",
                    ["enemies spawn too fast"], applies="game")
 
     def test_search_finds_skill_by_example(self):
@@ -658,7 +687,7 @@ class SkillsShelfTests(unittest.TestCase):
 
     def test_skill_chunk_is_one_summary(self):
         from rbxrag import chunks
-        folder = os.path.join(self.user, "huge")
+        folder = at(self.user, "huge")
         skill_with(folder, "huge", "A big one.", ["do the huge thing"], body="Paragraph of words.\n\n" * 2000 + "## Part\n\nMore.\n")
         path = os.path.join(folder, "SKILL.md")
         self.assertGreater(os.path.getsize(path), 40000)
@@ -735,7 +764,7 @@ class ImportTests(unittest.TestCase):
         return sorted(s["id"] for s in rbxskills.library())
 
     def kit_skill(self, name, desc, owner="", body="Kit body."):
-        d = os.path.join(self.kit, "vault", "Fridae", "Guides", "Core", name)
+        d = os.path.join(self.kit, "vault", "Fridae", "Skills", name)
         os.makedirs(d, exist_ok=True)
         with open(os.path.join(d, "SKILL.md"), "w", encoding="utf-8") as f:
             f.write("---\nname: %s\ndescription: %s\n%s---\n\n%s\n" % (name, desc, "owner: %s\n" % owner if owner else "", body))
@@ -757,17 +786,17 @@ class ImportTests(unittest.TestCase):
     def test_import_copies_new_and_links_identical(self):
         src = os.path.join(self.claude, "alpha")
         skill(src, "alpha", "Draw maps of caves.", extra={"scripts/map.py": "print('map')"})
-        skill(os.path.join(self.user, "beta"), "beta", "Bake bread at home.")
+        skill(at(self.user, "beta"), "beta", "Bake bread at home.")
         skill(os.path.join(self.agents, "beta"), "beta", "Bake bread at home.")
         got = rbxskills.import_external()
         self.assertEqual((got["added"], got["linked"], got["refreshed"], got["pending"]), (["alpha"], ["beta"], [], []))
-        copy = os.path.join(self.user, "alpha")
+        copy = at(self.user, "alpha")
         self.assertEqual(read(os.path.join(copy, "SKILL.md")), read(os.path.join(src, "SKILL.md")))
         self.assertEqual(read(os.path.join(copy, "scripts", "map.py")), "print('map')")
         link = json.loads(read(os.path.join(copy, ".fridae-source.json")))
         self.assertEqual((link["source"], link["hash"], link["gone"]), (src, rbxskills.folder_hash(src), False))
         self.assertTrue(link["imported"])
-        beta = json.loads(read(os.path.join(self.user, "beta", ".fridae-source.json")))
+        beta = json.loads(read(at(self.user, "beta", ".fridae-source.json")))
         self.assertEqual(beta["source"], os.path.join(self.agents, "beta"))
         self.assertEqual(self.ids(), ["alpha", "beta"])
         self.assertEqual(rbxskills.pending(), [])
@@ -790,7 +819,7 @@ class ImportTests(unittest.TestCase):
             self.assertEqual((d["kind"], d["a"], d["b"], d["state"], d["recommendation"]),
                              ("skill", "brainstorming", "brainstorming", "open", None))
             self.assertEqual(d["a_dir"], hits[0]["dir"])
-            self.assertTrue(d["b_dir"].startswith(os.path.join(self.user, ".incoming") + os.sep))
+            self.assertTrue(d["b_dir"].startswith(at(self.user, ".incoming") + os.sep))
             self.assertIn("Agents' way.", read(os.path.join(d["b_dir"], "SKILL.md")))
             self.assertTrue(d["id"] and d["made"])
         self.assertEqual((read(os.path.join(mine, "SKILL.md")), read(os.path.join(theirs, "SKILL.md"))), before,
@@ -801,21 +830,21 @@ class ImportTests(unittest.TestCase):
         skill(one, "one", "Paint watercolour skies.", "Old one.")
         skill(two, "two", "Tune guitar strings.", "Old two.")
         rbxskills.import_external()
-        mine = os.path.join(self.user, "two", "SKILL.md")
+        mine = at(self.user, "two", "SKILL.md")
         with open(mine, "a", encoding="utf-8") as f:
             f.write("My own tip.\n")
         skill(one, "one", "Paint watercolour skies.", "New one.")
         skill(two, "two", "Tune guitar strings.", "New two.")
         got = rbxskills.import_external()
         self.assertEqual((got["refreshed"], got["pending"], got["added"]), (["one"], ["two"], []))
-        self.assertIn("New one.", read(os.path.join(self.user, "one", "SKILL.md")), "the unedited copy follows its source")
+        self.assertIn("New one.", read(at(self.user, "one", "SKILL.md")), "the unedited copy follows its source")
         self.assertIn("My own tip.", read(mine), "the edited copy is never overwritten")
         self.assertIn("Old two.", read(mine))
-        update = os.path.join(self.user, "two (update)")
+        update = at(self.user, "two (update)")
         self.assertIn("New two.", read(os.path.join(update, "SKILL.md")), "the new one waits beside it")
-        self.assertEqual([s["dir"] for s in rbxskills.library() if s["id"] == "two"], [os.path.join(self.user, "two")])
+        self.assertEqual([s["dir"] for s in rbxskills.library() if s["id"] == "two"], [at(self.user, "two")])
         [d] = rbxskills.pending()
-        self.assertEqual((d["a"], d["b"], d["a_dir"], d["b_dir"]), ("two", "two", os.path.join(self.user, "two"), update))
+        self.assertEqual((d["a"], d["b"], d["a_dir"], d["b_dir"]), ("two", "two", at(self.user, "two"), update))
         self.assertEqual(rbxskills.import_external()["pending"], [], "no second decision for the same update")
         self.assertEqual(len(rbxskills.pending()), 1)
         rbxskills.decide(d["id"], "keep")
@@ -830,7 +859,7 @@ class ImportTests(unittest.TestCase):
         shutil.rmtree(src)
         got = rbxskills.import_external()
         self.assertEqual(got, {"added": [], "linked": [], "refreshed": [], "pending": []})
-        link = json.loads(read(os.path.join(self.user, "solo", ".fridae-source.json")))
+        link = json.loads(read(at(self.user, "solo", ".fridae-source.json")))
         self.assertTrue(link["gone"])
         self.assertIn("Solo body.", rbxskills.load("solo"), "the library copy is still served")
         self.assertEqual(rbxskills.pending(), [])
@@ -838,7 +867,7 @@ class ImportTests(unittest.TestCase):
 
     def overlap(self):
         """The user's own brainstorm-ideas and another tool's brainstorming that does the same: one open decision."""
-        skill(os.path.join(self.user, "brainstorm-ideas"), "brainstorm-ideas",
+        skill(at(self.user, "brainstorm-ideas"), "brainstorm-ideas",
               "Turn rough ideas into designs before building anything.", "Mine.")
         skill(os.path.join(self.agents, "brainstorming"), "brainstorming",
               "Turn rough ideas into designs before building anything.", "Theirs.")
@@ -851,7 +880,7 @@ class ImportTests(unittest.TestCase):
     def test_pending_shows_each_side_from_its_own_folder(self):
         """a_meta and b_meta: read from each side's folder, the waiting newcomer's too; scripts is true for a
         non-empty scripts/ folder or an executable file, false for a skill that is only text."""
-        skill(os.path.join(self.user, "brainstorm-ideas"), "brainstorm-ideas",
+        skill(at(self.user, "brainstorm-ideas"), "brainstorm-ideas",
               "Turn rough ideas into designs before building anything.", "Mine.")
         theirs = os.path.join(self.agents, "brainstorming")
         os.makedirs(theirs)
@@ -863,32 +892,32 @@ class ImportTests(unittest.TestCase):
             f.write("echo hi\n")
         rbxskills.import_external()
         [d] = rbxskills.pending()
-        self.assertTrue(d["b_dir"].startswith(os.path.join(self.user, ".incoming")))
+        self.assertTrue(d["b_dir"].startswith(at(self.user, ".incoming")))
         self.assertEqual(d["a_meta"], {"description": "Turn rough ideas into designs before building anything.",
                                        "owner": "user", "licence": "", "source": "", "scripts": False})
         self.assertEqual(d["b_meta"], {"description": "Turn rough ideas into designs before building anything.",
                                        "owner": "community", "licence": "MIT", "source": "github.com/someone/skills",
                                        "scripts": True})
-        self.assertNotIn("a_meta", json.loads(read(os.path.join(self.user, rbxskills.DECISIONS)))[0], "never stored")
-        tool = os.path.join(self.user, "brainstorm-ideas", "tool.cmd" if os.name == "nt" else "tool")  # Windows: by kind
+        self.assertNotIn("a_meta", json.loads(read(at(self.user, rbxskills.DECISIONS)))[0], "never stored")
+        tool = at(self.user, "brainstorm-ideas", "tool.cmd" if os.name == "nt" else "tool")  # Windows: by kind
         with open(tool, "w") as f:
             f.write("#!/bin/sh\n")
         os.chmod(tool, 0o755)
         self.assertTrue(rbxskills.pending()[0]["a_meta"]["scripts"], "an executable file counts")
-        shutil.rmtree(os.path.join(self.user, "brainstorm-ideas"))
+        shutil.rmtree(at(self.user, "brainstorm-ideas"))
         self.assertIsNone(rbxskills.pending()[0]["a_meta"], "a folder that is gone has no meta")
 
     def test_decide_replace_moves_loser_and_marks_supersedes(self):
         d = self.overlap()
         out = rbxskills.decide(d["id"], "replace")
         self.assertEqual((out["state"], out["choice"]), ("done", "replace"))
-        self.assertFalse(os.path.exists(os.path.join(self.user, "brainstorm-ideas")))
-        self.assertIn("Mine.", read(os.path.join(self.user, ".replaced", "brainstorm-ideas", "SKILL.md")), "never deleted")
+        self.assertFalse(os.path.exists(at(self.user, "brainstorm-ideas")))
+        self.assertIn("Mine.", read(at(self.user, ".replaced", "brainstorm-ideas", "SKILL.md")), "never deleted")
         lib = {s["id"]: s for s in rbxskills.library()}
         self.assertEqual(sorted(lib), ["brainstorming"])
         self.assertEqual(lib["brainstorming"]["supersedes"], ["brainstorm-ideas"])
-        self.assertIn("Theirs.", read(os.path.join(self.user, "brainstorming", "SKILL.md")))
-        self.assertEqual(os.listdir(os.path.join(self.user, ".incoming")), [])
+        self.assertIn("Theirs.", read(at(self.user, "brainstorming", "SKILL.md")))
+        self.assertEqual(os.listdir(at(self.user, ".incoming")), [])
         self.assertEqual(rbxskills.pending(), [])
         self.assertEqual(rbxskills.import_external(), {"added": [], "linked": [], "refreshed": [], "pending": []})
         with self.assertRaises(LookupError):
@@ -899,7 +928,7 @@ class ImportTests(unittest.TestCase):
         rbxskills.decide(d["id"], "keep")
         self.assertEqual(self.ids(), ["brainstorm-ideas"])
         self.assertEqual(rbxskills.library()[0]["supersedes"], ["brainstorming"])
-        self.assertIn("Theirs.", read(os.path.join(self.user, ".replaced", "brainstorming", "SKILL.md")))
+        self.assertIn("Theirs.", read(at(self.user, ".replaced", "brainstorming", "SKILL.md")))
         self.assertEqual(rbxskills.import_external()["pending"], [])
         self.assertEqual(rbxskills.pending(), [])
 
@@ -911,8 +940,8 @@ class ImportTests(unittest.TestCase):
         rbxskills.decide(d["id"], "keep_both")
         lib = {s["id"]: s for s in rbxskills.library()}
         self.assertEqual(sorted(lib), ["notes", "notes-2"])
-        self.assertEqual(lib["notes-2"]["dir"], os.path.join(self.user, "notes-2"))
-        self.assertIn("Agents'.", read(os.path.join(self.user, "notes-2", "SKILL.md")))
+        self.assertEqual(lib["notes-2"]["dir"], at(self.user, "notes-2"))
+        self.assertIn("Agents'.", read(at(self.user, "notes-2", "SKILL.md")))
         self.assertEqual(rbxskills.import_external(), {"added": [], "linked": [], "refreshed": [], "pending": []})
 
     def test_decide_merge_writes_merged_and_keeps_old(self):
@@ -925,9 +954,9 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(sorted(lib), ["brainstorm-ideas"])
         self.assertEqual((lib["brainstorm-ideas"]["description"], lib["brainstorm-ideas"]["supersedes"]),
                          ("Both, merged.", ["brainstorming"]))
-        self.assertIn("Merged body.", read(os.path.join(self.user, "brainstorm-ideas", "SKILL.md")))
-        self.assertIn("Mine.", read(os.path.join(self.user, ".replaced", "brainstorm-ideas", "SKILL.md")))
-        self.assertIn("Theirs.", read(os.path.join(self.user, ".replaced", "brainstorming", "SKILL.md")))
+        self.assertIn("Merged body.", read(at(self.user, "brainstorm-ideas", "SKILL.md")))
+        self.assertIn("Mine.", read(at(self.user, ".replaced", "brainstorm-ideas", "SKILL.md")))
+        self.assertIn("Theirs.", read(at(self.user, ".replaced", "brainstorming", "SKILL.md")))
         self.assertEqual(rbxskills.import_external()["pending"], [])
 
     def test_decide_refuses_app_skill(self):
@@ -955,24 +984,24 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(d["a"], "ui-design")
         rbxskills.decide(d["id"], "replace")
         self.assertEqual(self.ids(), ["menu-maker"], "the shipped one is superseded, its files untouched")
-        self.assertTrue(os.path.isfile(os.path.join(self.kit, "vault", "Fridae", "Guides", "Core", "ui-design", "SKILL.md")))
+        self.assertTrue(os.path.isfile(os.path.join(self.kit, "vault", "Fridae", "Skills", "ui-design", "SKILL.md")))
 
     def test_app_only_never_imported(self):
         skill(os.path.join(self.agents, "computer-use"), "computer-use", "Desktop app only.")
         skill(os.path.join(self.claude, "folder-name"), "morning", "Desktop app only.")
         skill(os.path.join(self.home, ".claude", "skills", "synced", "org_a", "docs"), "docs", "Desktop app only.")
-        skill(os.path.join(self.user, "chrome-browser"), "chrome-browser", "Copied by hand.")
+        skill(at(self.user, "chrome-browser"), "chrome-browser", "Copied by hand.")
         got = rbxskills.import_external()
         self.assertEqual(got, {"added": [], "linked": [], "refreshed": [], "pending": []})
         self.assertEqual([n for n in os.listdir(self.user) if not n.startswith(".")], ["chrome-browser"])
-        incoming = os.path.join(self.user, ".incoming")
+        incoming = at(self.user, ".incoming")
         self.assertEqual(os.listdir(incoming) if os.path.isdir(incoming) else [], [])
         self.assertEqual(rbxskills.pending(), [])
         self.assertEqual(self.ids(), [], "never listed either")
 
     def test_installed_core_copies_are_linked_not_imported(self):
         import install
-        core = os.path.join(self.kit, "vault", "Fridae", "Guides", "Core")
+        core = os.path.join(self.kit, "vault", "Fridae", "Skills")
         self.kit_skill("workflow", "Run the Roblox studio workflow for every game task.", owner="app",
                        body="Scripts live in {{RBXKIT}}/studio.")
         self.kit_skill("unslop", "Remove generic AI looks from designs.")
@@ -1010,11 +1039,11 @@ class ImportTests(unittest.TestCase):
             rbxskills.decide(open_["ideas"]["id"], "keep")
             lib = {s["id"]: s for s in rbxskills.library()}
             self.assertEqual(sorted(lib), ["ideas-list", "notes", "tips"])
-            self.assertIn("Theirs.", read(os.path.join(user, "notes", "SKILL.md")))
             self.assertEqual(lib["tips"]["description"], "Merged tips.")
             self.assertEqual(lib["ideas-list"]["supersedes"], ["ideas"])
             for name in ("notes", "tips", "ideas"):
                 self.assertTrue(os.path.isdir(os.path.join(user, ".replaced", name)), name)
+            self.assertIn("Theirs.", read(at(user, "notes", "SKILL.md")))
 
     def core_guide(self, body):
         """The kit's workflow guide (Core), whose Claude Code copy install.py names roblox-studio-workflow."""
@@ -1036,7 +1065,7 @@ class ImportTests(unittest.TestCase):
     def test_installed_copy_with_marker_is_linked(self):
         import install
         self.core_guide("Changed since: run {{RBXKIT}}/rbx.py first.")
-        install.build_claude_skills(self.claude, core=os.path.join(self.kit, "vault", "Fridae", "Guides", "Core"))
+        install.build_claude_skills(self.claude, core=os.path.join(self.kit, "vault", "Fridae", "Skills"))
         d = os.path.join(self.claude, "roblox-studio-workflow")
         mark = json.loads(read(os.path.join(d, ".fridae-installed.json")))
         self.assertEqual((mark["skill"], mark["hash"]), ("workflow", rbxskills.folder_hash(d)))
@@ -1048,7 +1077,7 @@ class ImportTests(unittest.TestCase):
     def test_installed_copy_with_marker_but_edited_is_the_users(self):
         import install
         self.core_guide("Run {{RBXKIT}}/rbx.py first.")
-        install.build_claude_skills(self.claude, core=os.path.join(self.kit, "vault", "Fridae", "Guides", "Core"))
+        install.build_claude_skills(self.claude, core=os.path.join(self.kit, "vault", "Fridae", "Skills"))
         with open(os.path.join(self.claude, "roblox-studio-workflow", "SKILL.md"), "a", encoding="utf-8") as f:
             f.write("\nMy own house rule.\n")
         got = rbxskills.import_external()
@@ -1069,7 +1098,7 @@ class ImportTests(unittest.TestCase):
         self.assertEqual((got["linked"], got["pending"]), ([], ["roblox-studio-workflow"]))
 
     def test_malformed_name_falls_back_to_folder(self):
-        d = os.path.join(self.user, "folder-name")
+        d = at(self.user, "folder-name")
         os.makedirs(d)
         with open(os.path.join(d, "SKILL.md"), "w") as f:
             f.write("---\nname: [oops\ndescription: x\n---\nBody.\n")
@@ -1093,7 +1122,7 @@ class ImportTests(unittest.TestCase):
         self.assertIn("- first:", rbxskills.catalog("gemini"))
         skill(os.path.join(self.agents, "second"), "second", "Brew green tea.")
         self.assertNotIn("- second:", rbxskills.catalog("gemini"), "not again within a minute")
-        stamp = os.path.join(self.user, ".imported")
+        stamp = at(self.user, ".imported")
         old = os.path.getmtime(stamp) - 61
         os.utime(stamp, (old, old))
         self.assertIn("- second:", rbxskills.catalog("gemini"))
@@ -1107,7 +1136,7 @@ class ImportTests(unittest.TestCase):
         with mock.patch.object(rbxskills, "import_external", side_effect=AssertionError("imported on the turn")):
             self.assertNotIn("- first:", rbxskills.catalog("gemini", do_import=False))
             self.assertNotIn("- first:", self.cli("catalog", "--ai", "gemini", "--no-import"))
-        self.assertFalse(os.path.exists(os.path.join(self.user, ".imported")), "no import ran")
+        self.assertFalse(os.path.exists(at(self.user, ".imported")), "no import ran")
         self.assertIn("- first:", self.cli("catalog", "--ai", "gemini"), "the CLI's default still imports")
 
     def cli(self, *argv):
@@ -1182,7 +1211,7 @@ class ImportTests(unittest.TestCase):
         d = self.overlap()
         merged = "---\nname: brainstorm-ideas\ndescription: Both, merged.\n---\n\nMerged body.\n"
         self.recommend_merge(d, merged)
-        mine = os.path.join(self.user, "brainstorm-ideas", "SKILL.md")
+        mine = at(self.user, "brainstorm-ideas", "SKILL.md")
         with open(mine, "a", encoding="utf-8") as f:
             f.write("\nA step the user added after the suggestion.\n")
         with self.assertRaises(ValueError) as e:
@@ -1191,19 +1220,19 @@ class ImportTests(unittest.TestCase):
         [p] = rbxskills.pending()
         self.assertEqual((p["state"], p["recommendation"]), ("open", None), "open, and the suggestion is written again")
         self.assertIn("A step the user added", read(mine), "nothing was overwritten")
-        self.assertFalse(os.path.isdir(os.path.join(self.user, ".replaced")))
+        self.assertFalse(os.path.isdir(at(self.user, ".replaced")))
 
     def test_an_unchanged_skill_pair_merges_from_the_recommendation(self):
         d = self.overlap()
         merged = "---\nname: brainstorm-ideas\ndescription: Both, merged.\n---\n\nMerged body.\n"
         self.recommend_merge(d, merged)
         self.assertEqual(rbxskills.decide(d["id"], "merge", merged)["state"], "done")
-        self.assertIn("Merged body.", read(os.path.join(self.user, "brainstorm-ideas", "SKILL.md")))
+        self.assertIn("Merged body.", read(at(self.user, "brainstorm-ideas", "SKILL.md")))
 
     def test_the_users_own_merge_text_is_not_held_to_the_suggestion(self):
         d = self.overlap()
         self.recommend_merge(d, "---\nname: brainstorm-ideas\ndescription: Suggested.\n---\nSuggested.\n")
-        with open(os.path.join(self.user, "brainstorm-ideas", "SKILL.md"), "a", encoding="utf-8") as f:
+        with open(at(self.user, "brainstorm-ideas", "SKILL.md"), "a", encoding="utf-8") as f:
             f.write("\nEdited.\n")
         mine = "---\nname: brainstorm-ideas\ndescription: My own merge.\n---\nMine, written now.\n"
         self.assertEqual(rbxskills.decide(d["id"], "merge", mine)["state"], "done")
@@ -1223,7 +1252,7 @@ class ImportTests(unittest.TestCase):
 
     def store(self, edit):
         """Change the stored decisions as another copy of the app might have written them."""
-        path = os.path.join(self.user, rbxskills.DECISIONS)
+        path = at(self.user, rbxskills.DECISIONS)
         decs = json.loads(read(path))
         edit(decs)
         with open(path, "w", encoding="utf-8") as f:
@@ -1245,16 +1274,16 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(read(os.path.join(other, "SKILL.md")), before, "never written")
         self.assertEqual(sorted(os.listdir(other)), ["SKILL.md"])
         self.assertTrue(os.path.isdir(d["b_dir"]), "the newcomer stays waiting")
-        self.assertFalse(os.path.isdir(os.path.join(self.user, ".replaced")))
+        self.assertFalse(os.path.isdir(at(self.user, ".replaced")))
         self.assertEqual(len(rbxskills.pending()), 1, "still open")
         # the newcomer's side outside the library: nothing that would move it
-        self.store(lambda decs: decs[0].update(a_dir=os.path.join(self.user, "brainstorm-ideas"), b_dir=other))
+        self.store(lambda decs: decs[0].update(a_dir=at(self.user, "brainstorm-ideas"), b_dir=other))
         for choice in ("replace", "merge", "keep_both"):
             with self.assertRaises(ValueError) as e:
                 rbxskills.decide(d["id"], choice, merged)
             self.assertIn("check them again", str(e.exception))
         self.assertEqual(read(os.path.join(other, "SKILL.md")), before)
-        self.assertIn("Mine.", read(os.path.join(self.user, "brainstorm-ideas", "SKILL.md")))
+        self.assertIn("Mine.", read(at(self.user, "brainstorm-ideas", "SKILL.md")))
         # keep closes it, still touching neither foreign folder
         self.store(lambda decs: decs[0].update(a_dir=other, b_dir=d["b_dir"]))
         self.assertEqual(rbxskills.decide(d["id"], "keep")["state"], "done")
@@ -1265,7 +1294,7 @@ class ImportTests(unittest.TestCase):
         two = os.path.join(self.agents, "two")
         skill(two, "two", "Tune guitar strings.", "Old two.")
         rbxskills.import_external()
-        with open(os.path.join(self.user, "two", "SKILL.md"), "a", encoding="utf-8") as f:
+        with open(at(self.user, "two", "SKILL.md"), "a", encoding="utf-8") as f:
             f.write("My own tip.\n")
         skill(two, "two", "Tune guitar strings.", "New two.")
         rbxskills.import_external()
@@ -1275,14 +1304,14 @@ class ImportTests(unittest.TestCase):
             with self.assertRaises(LookupError):
                 rbxskills.decide(d["id"], choice, "---\nname: two\n---\nMerged.")
         self.assertEqual(rbxskills.decide(d["id"], "keep")["state"], "done", "keep closes it anyway")
-        self.assertIn("My own tip.", read(os.path.join(self.user, "two", "SKILL.md")))
+        self.assertIn("My own tip.", read(at(self.user, "two", "SKILL.md")))
         # another update, its folder gone before anyone decides: pending closes it
         skill(two, "two", "Tune guitar strings.", "Newer two.")
         rbxskills.import_external()
         [d] = rbxskills.pending()
         shutil.rmtree(d["b_dir"])
         self.assertEqual(rbxskills.pending(), [], "left out, and the count drops")
-        stored = {x["id"]: x for x in json.loads(read(os.path.join(self.user, rbxskills.DECISIONS)))}
+        stored = {x["id"]: x for x in json.loads(read(at(self.user, rbxskills.DECISIONS)))}
         self.assertEqual(stored[d["id"]]["state"], "gone", "closed in the store")
         skill(two, "two", "Tune guitar strings.", "Newest two.")
         rbxskills.import_external()
@@ -1292,7 +1321,7 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(self.ids(), ["two"])
 
     def test_a_merge_keeps_the_fridae_fields_of_the_skill_in_use(self):
-        mine = os.path.join(self.user, "brainstorm-ideas")
+        mine = at(self.user, "brainstorm-ideas")
         os.makedirs(mine)
         with open(os.path.join(mine, "SKILL.md"), "w", encoding="utf-8") as f:
             f.write("---\nname: brainstorm-ideas\ndescription: Turn rough ideas into designs before building anything.\n"
@@ -1325,8 +1354,8 @@ class ImportTests(unittest.TestCase):
         self.assertFalse(rbxskills.pinned(lib["tidy-desk"]))
         self.assertNotIn("- tidy-desk:", rbxskills.catalog("gemini"))
         # the user's own skill (no import link) says what it likes
-        skill(os.path.join(self.user, "mine"), "mine", "My own.")
-        with open(os.path.join(self.user, "mine", "SKILL.md"), "w", encoding="utf-8") as f:
+        skill(at(self.user, "mine"), "mine", "My own.")
+        with open(at(self.user, "mine", "SKILL.md"), "w", encoding="utf-8") as f:
             f.write("---\nname: mine\ndescription: My own.\ncore: true\nsupersedes: [ui-design]\n---\n\nMine.\n")
         lib = {s["id"]: s for s in rbxskills.library()}
         self.assertTrue(lib["mine"]["core"])
@@ -1336,7 +1365,7 @@ class ImportTests(unittest.TestCase):
         src = os.path.join(self.agents, "env-skill")
         skill(src, "env-skill", "Talk to a web service.", "Old.")
         rbxskills.import_external()
-        copy = os.path.join(self.user, "env-skill")
+        copy = at(self.user, "env-skill")
         extra = {".env": "TOKEN=mine\n", ".venv/bin/python": "#!", "node_modules/x/index.js": "1",
                  "scripts/__pycache__/a.pyc": "c"}
         for rel, text in extra.items():
@@ -1389,7 +1418,7 @@ class NoteDecideTests(unittest.TestCase):
                   mock.patch.dict(os.environ, {"RBXKIT_PROJECT": "", "FRIDAE_RAG_FILE": ""})):
             p.start()
             self.addCleanup(p.stop)
-        self.notes = os.path.join(self.home, "notes")
+        self.notes = os.path.join(self.home, "Knowledge")  # the user's notes for everything (rbxnotes.home_notes)
         self.trash = os.path.join(self.notes, ".trash")
         self.a = self.note("Hit freeze", "hit freeze 80-150 ms")
         self.b = self.note("Hit freeze timing", "hit freeze 66 ms")

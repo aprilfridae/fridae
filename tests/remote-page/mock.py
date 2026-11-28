@@ -59,20 +59,35 @@ FOUND = [{"id": "m2", "name": "Studio laptop", "addr": "192.168.1.31", "port": 4
          {"id": "m1", "name": "Desktop", "addr": "192.168.1.20", "port": 47530, "fp": FP1}]
 GOOD = "ABCDEFGHJK"
 
-# Overview's Knowledge map (knowledge_graph.rs): a few dozen notes in their groups, joined by [[links]]. With
-# MOCK_KNOWLEDGE=<n>, n made-up notes instead, to see how the map copes with a big vault; with MOCK_KNOWLEDGE=vault,
-# the app's own vault/ folder read as knowledge_graph.rs reads it (groups, links by name or by a path's ending, the
-# same folder first), and each note's resolved links (`targets`) sent with its text.
-KN_GROUPS = {
-    "UI and UX": ["Menu Motion", "Accessibility", "ScreenGui Fundamentals", "Shop Screens", "HUD Layout", "Text Size", "Buttons That Feel Good"],
-    "Luau Scripting": ["Tweening Basics", "Parallel Luau and Actors", "Buffers and Binary Data", "Instances Attributes and Tags", "CollectionService Patterns", "Signals"],
-    "Data and Persistence": ["DataStore Fundamentals", "Saving Correctly - Autosave and BindToClose", "Session Locking", "Schema Versions"],
-    "Gameplay Systems": ["Core Loops and Session Design", "Retention and Return Hooks", "Checkpoints", "Lava and Hazards", "Leaderboards"],
-    "Lighting VFX and Audio": ["The Audio API", "AudioEmitter", "Glow and Bloom", "Particles"],
-    "Fridae guides": ["Start Here", "Working With Agents", "Reviewing a Run"],
-    "Fridae team": ["Designer", "Builder", "Scripter", "Tester"],
-    "Your notes": ["Shop ideas", "House rules", "Colour palette"],
-    "Obby Rush": ["Lava stage", "Stage list", "Playtest notes"],
+KN_TARGETS = {}
+# Overview's Knowledge map (knowledge_graph.rs): every note in its category (the top folder) and section (the folder
+# below it), skills as <Category>/Skills/<skill>/SKILL.md, a Roblox game's notes in Roblox/Games/<Game>/. Each note:
+# {id, title, group (= category), category, section, sectionKind (section | skills | game | top), kind (note |
+# skill), shelf, path}, and the answer carries `categories` in order. With MOCK_KNOWLEDGE=<n>, n made-up notes
+# instead, to see how the map copes with a big vault; with MOCK_KNOWLEDGE=vault, the app's own vault/ folder read by
+# those rules (links by name or by a path's ending, the same folder first), with two made-up games and two made-up
+# categories beside it, and each note's resolved links (`targets`) sent with its text.
+CATEGORY_ORDER = ["Roblox", "UI and UX", "Coding workflow", "Product and UX research", "Documents", "Art and assets", "Cloud GPUs", "Writing", "Fridae", "Other"]
+def kn_note(i, title, category, section, kind_of_section, path, kind="note", shelf="vault"):
+    return {"id": i, "title": title, "group": category, "category": category, "section": section, "sectionKind": kind_of_section, "kind": kind, "shelf": shelf, "path": path}
+def kn_categories(notes):
+    have = []
+    for n in notes:
+        if n["category"] not in have: have.append(n["category"])
+    return [c for c in CATEGORY_ORDER if c in have] + sorted(c for c in have if c not in CATEGORY_ORDER)
+
+KN_GROUPS = {   # (category, section, sectionKind): titles
+    ("Roblox", "UI and UX", "section"): ["Menu Motion", "Accessibility", "ScreenGui Fundamentals", "Shop Screens", "HUD Layout", "Text Size", "Buttons That Feel Good"],
+    ("Roblox", "Luau Scripting", "section"): ["Tweening Basics", "Parallel Luau and Actors", "Buffers and Binary Data", "Instances Attributes and Tags", "CollectionService Patterns", "Signals"],
+    ("Roblox", "Data and Persistence", "section"): ["DataStore Fundamentals", "Saving Correctly - Autosave and BindToClose", "Session Locking", "Schema Versions"],
+    ("Roblox", "Gameplay Systems", "section"): ["Core Loops and Session Design", "Retention and Return Hooks", "Checkpoints", "Lava and Hazards", "Leaderboards"],
+    ("Roblox", "Lighting VFX and Audio", "section"): ["The Audio API", "AudioEmitter", "Glow and Bloom", "Particles"],
+    ("Roblox", "Skills", "skills"): ["game-bible", "economy-design"],
+    ("Roblox", "Obby Rush", "game"): ["Lava stage", "Stage list", "Playtest notes"],
+    ("UI and UX", "Skills", "skills"): ["ui-ux-pro-max"],
+    ("Fridae", "", "top"): ["Start Here", "Working With Agents", "Reviewing a Run"],
+    ("Fridae", "Team", "section"): ["Designer", "Builder", "Scripter", "Tester"],
+    ("Other", "", "top"): ["Shop ideas", "House rules", "Colour palette"],
 }
 KN_LINKS = [("Menu Motion", "Tweening Basics"), ("Menu Motion", "Accessibility"), ("Accessibility", "Text Size"), ("ScreenGui Fundamentals", "HUD Layout"),
             ("Shop Screens", "ScreenGui Fundamentals"), ("Shop Screens", "Buttons That Feel Good"), ("Buttons That Feel Good", "Tweening Basics"), ("HUD Layout", "Text Size"),
@@ -82,22 +97,46 @@ KN_LINKS = [("Menu Motion", "Tweening Basics"), ("Menu Motion", "Accessibility")
             ("Leaderboards", "DataStore Fundamentals"), ("The Audio API", "AudioEmitter"), ("Glow and Bloom", "Particles"), ("Start Here", "Working With Agents"),
             ("Working With Agents", "Reviewing a Run"), ("Start Here", "Designer"), ("Designer", "Builder"), ("Builder", "Scripter"), ("Scripter", "Tester"),
             ("Shop ideas", "Shop Screens"), ("Colour palette", "Accessibility"), ("Lava stage", "Lava and Hazards"), ("Lava stage", "Checkpoints"), ("Stage list", "Lava stage"),
-            ("Playtest notes", "Stage list"), ("Retention and Return Hooks", "Leaderboards"), ("Menu Motion", "Shop Screens"), ("Tweening Basics", "Signals")]
-KN_TARGETS = {}
+            ("Playtest notes", "Stage list"), ("Retention and Return Hooks", "Leaderboards"), ("Menu Motion", "Shop Screens"), ("Tweening Basics", "Signals"),
+            ("game-bible", "Core Loops and Session Design"), ("economy-design", "Shop Screens"), ("ui-ux-pro-max", "Accessibility"), ("ui-ux-pro-max", "Menu Motion")]
+# made up beside the real vault: two games' notes and two categories of the user's own, each with sections
+KN_EXTRA = {
+    ("Roblox", "Games/Obby Rush"): {"Stage list": ["Lava stage", "Checkpoint ideas"], "Lava stage": ["Playtest notes"], "Playtest notes": ["Stage list"], "Checkpoint ideas": ["Stage list"], "Shop plan": ["Stage list", "Playtest notes"]},
+    ("Roblox", "Games/Castle"): {"Castle layout": ["Drawbridge puzzle", "Throne room"], "Drawbridge puzzle": ["Castle layout"], "Throne room": ["Knight NPCs"], "Knight NPCs": ["Castle layout"], "Quest outline": ["Throne room", "Knight NPCs"]},
+    ("Writing", "Story bible"): {"World overview": ["Characters", "Timeline"], "Characters": ["Timeline"], "Timeline": ["World overview"], "Places": ["World overview"]},
+    ("Writing", "Dialogue"): {"Voice guide": ["Characters"], "Shopkeeper lines": ["Voice guide"], "Tutorial lines": ["Voice guide"]},
+    ("Writing", ""): {"Writing goals": ["World overview", "Voice guide"]},
+    ("Art and assets", "Icons"): {"Icon style": ["Icon list", "Palette notes"], "Icon list": ["Icon style"], "Gemini prompts": ["Icon style"]},
+    ("Art and assets", "Textures"): {"Texture sizes": ["Palette notes"], "Stone and wood": ["Texture sizes"], "Water": ["Texture sizes"]},
+    ("Art and assets", ""): {"Palette notes": ["Icon style"]},
+}
+
 def vault_knowledge():
     import re
-    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "vault")
+    root = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "vault"))
     found = []
+    def add(rel, path, text=None):
+        parts = rel.split("/"); name = parts[-1][:-3]; kind = "note"
+        if len(parts) == 1: cat, sec, sk = "Fridae", "", "top"
+        elif len(parts) == 2: cat, sec, sk = parts[0], "", "top"
+        elif parts[1] == "Skills":
+            if len(parts) == 3: cat, sec, sk = parts[0], "Skills", "skills"
+            elif len(parts) == 4 and parts[3] == "SKILL.md": cat, sec, sk, name, kind = parts[0], "Skills", "skills", parts[2], "skill"
+            else: return   # a skill's other files are the skill's, not notes
+        elif parts[0] == "Roblox" and parts[1] == "Games" and len(parts) >= 4: cat, sec, sk = "Roblox", parts[2], "game"
+        else: cat, sec, sk = parts[0], re.sub(r"^\d+[ ._-]*", "", parts[1]) or parts[1], "section"
+        n = kn_note(len(found), name, cat, sec, sk, path, kind); n["rel"] = rel[:-3].lower(); n["text"] = text
+        found.append(n)
     for folder, dirs, files in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        dirs[:] = sorted(d for d in dirs if not d.startswith((".", "_")))
         for f in sorted(files):
             if f.startswith(".") or not f.lower().endswith(".md"): continue
-            path = os.path.join(folder, f); rel = os.path.relpath(path, root).replace(os.sep, "/"); parts = rel.split("/")
-            if parts[0] == "Roblox": group = re.sub(r"^\d+[ ._-]*", "", parts[1]) or parts[1] if len(parts) > 2 else "Roblox"
-            elif parts[:2] == ["Fridae", "Team"]: group = "Fridae team"
-            elif parts[:2] == ["Fridae", "Data"]: group = "Fridae data"
-            else: group = "Fridae guides"
-            found.append({"id": len(found), "title": f[:-3], "group": group, "shelf": "vault", "path": path, "rel": rel[:-3].lower()})
+            path = os.path.join(folder, f); add(os.path.relpath(path, root).replace(os.sep, "/"), path)
+    for (cat, sec), notes in KN_EXTRA.items():
+        for t, to in notes.items():
+            rel = "/".join(x for x in (cat, sec, t + ".md") if x)
+            body = "# " + t + "\n\nA made-up note for the stand-in page, in " + cat + (" / " + sec.split("/")[-1] if sec else "") + ". It links on to " + ", ".join("[[" + x + "]]" for x in to) + ".\n"
+            add(rel, os.path.join(root, rel), body)
     by = {}
     for n in found: by.setdefault(n["title"].lower(), []).append(n["id"])
     def key(inner):
@@ -114,7 +153,8 @@ def vault_knowledge():
         return min(cands, key=lambda j: 0 if (found[j]["rel"].rsplit("/", 1)[0] if "/" in found[j]["rel"] else "") == here else 1, default=None)
     links, texts = set(), {}
     for n in found:
-        text = open(n["path"], encoding="utf-8", errors="replace").read(); texts[n["path"]] = text; mine = {}
+        text = n["text"] if n["text"] is not None else open(n["path"], encoding="utf-8", errors="replace").read()
+        texts[n["path"]] = text; mine = {}
         fenced = False
         for line in text.splitlines():
             if line.lstrip().startswith(("```", "~~~")): fenced = not fenced; continue
@@ -127,39 +167,54 @@ def vault_knowledge():
                     mine[kk] = j
                     if j != n["id"]: links.add((min(j, n["id"]), max(j, n["id"])))
         KN_TARGETS[n["path"]] = mine
-    return {"notes": [{k: v for k, v in n.items() if k != "rel"} for n in found], "links": sorted(links)}, texts
+    notes = [{k: v for k, v in n.items() if k not in ("rel", "text")} for n in found]
+    return {"notes": notes, "links": sorted(links), "categories": kn_categories(notes)}, texts
 
 def knowledge0():
     if os.environ.get("MOCK_KNOWLEDGE") == "vault": return vault_knowledge()
     big = int(os.environ.get("MOCK_KNOWLEDGE") or 0)
     if big:
         import random
-        rnd = random.Random(7); groups = ["Section %02d" % k for k in range(30)] + ["Your notes", "Fridae guides", "Obby Rush"]
-        notes = [{"id": i, "title": "Note %d" % i, "group": groups[min(len(groups) - 1, int(rnd.random() ** 1.3 * len(groups)))], "shelf": "vault", "path": "/mock/Knowledge/Note %d.md" % i} for i in range(big)]
+        rnd = random.Random(7)
+        places = [("Roblox", "Section %02d" % k, "section") for k in range(24)] + [("Roblox", "Skills", "skills"), ("Roblox", "Obby Rush", "game"), ("Roblox", "Castle", "game"),
+                  ("UI and UX", "Patterns", "section"), ("UI and UX", "Skills", "skills"), ("Coding workflow", "Skills", "skills"), ("Writing", "Story bible", "section"),
+                  ("Writing", "", "top"), ("Fridae", "", "top"), ("Fridae", "Team", "section"), ("Other", "", "top")]
+        notes = []
+        for i in range(big):
+            cat, sec, sk = places[min(len(places) - 1, int(rnd.random() ** 1.3 * len(places)))]
+            skill = sk == "skills"
+            notes.append(kn_note(i, ("skill-%d" % i) if skill else "Note %d" % i, cat, sec, sk, ("/mock/Knowledge/%s/Skills/skill-%d/SKILL.md" % (cat, i)) if skill else "/mock/Knowledge/Note %d.md" % i, "skill" if skill else "note"))
         links = set()
         for i in range(big):
             for _ in range(rnd.choice([0, 1, 1, 2, 2, 3])):
-                same = [j for j in range(max(0, i - 60), min(big, i + 60)) if notes[j]["group"] == notes[i]["group"] and j != i]
+                same = [j for j in range(max(0, i - 60), min(big, i + 60)) if notes[j]["section"] == notes[i]["section"] and notes[j]["category"] == notes[i]["category"] and j != i]
                 j = rnd.choice(same) if same and rnd.random() < 0.8 else rnd.randrange(big)
                 if j != i: links.add((min(i, j), max(i, j)))
         texts = {n["path"]: "# %s\n\nA made-up note." % n["title"] for n in notes}
-        return {"notes": notes, "links": sorted(links)}, texts
+        return {"notes": notes, "links": sorted(links), "categories": kn_categories(notes)}, texts
     notes, by, texts = [], {}, {}
-    for g, titles in KN_GROUPS.items():
-        shelf = "yours" if g == "Your notes" else "game" if g == "Obby Rush" else "team" if g == "Fridae team" else "guides" if g == "Fridae guides" else "vault"
+    for (cat, sec, sk), titles in KN_GROUPS.items():
+        shelf = "game" if sk == "game" else "yours" if cat == "Other" else "team" if sec == "Team" else "guides" if cat == "Fridae" else "vault"
         for t in titles:
-            path = (A + "/.fridae/notes/" if shelf == "game" else "H:/Fridae Studios/notes/" if shelf == "yours" else "H:/Fridae/vault/" + g + "/") + t + ".md"
-            by[t] = len(notes); notes.append({"id": len(notes), "title": t, "group": g, "shelf": shelf, "path": path})
+            if sk == "skills": path = "H:/Fridae/vault/" + cat + "/Skills/" + t + "/SKILL.md"
+            elif sk == "game": path = A + "/.fridae/notes/" + t + ".md"
+            else: path = "H:/Fridae/vault/" + "/".join(x for x in (cat, sec, t + ".md") if x)
+            by[t] = len(notes); notes.append(kn_note(len(notes), t, cat, sec, sk, path, "skill" if sk == "skills" else "note", shelf))
     out = {t: [] for t in by}
     for a, b in KN_LINKS: out[a].append(b)
     for t, i in by.items():
         links = out[t]
-        body = "---\ntags: [mock]\n---\n# " + t + "\n\n<!-- tldr:start -->\n> [!tldr] TL;DR\n> - A short note for the stand-in page.\n<!-- tldr:end -->\n\n"
-        body += "This is **" + t + "**, a note in " + notes[i]["group"] + ". It links on to " + (", ".join("[[" + l + "]]" for l in links) or "nothing yet") + ".\n\n"
-        body += "## Related\n\n" + "\n".join("- [[" + l + "|" + l.lower() + "]]" for l in links) + "\n- [[A note that is not there]]\n\n```lua\nlocal x = 1 -- [[not a link]]\n```\n"
+        if notes[i]["kind"] == "skill":
+            body = "---\nname: " + t + "\ndescription: A made-up skill for the stand-in page.\n---\n# " + t + "\n\nA skill. Use it with " + (", ".join("[[" + l + "]]" for l in links) or "anything") + ".\n"
+        else:
+            body = "---\ntags: [mock]\n---\n# " + t + "\n\n<!-- tldr:start -->\n> [!tldr] TL;DR\n> - A short note for the stand-in page.\n<!-- tldr:end -->\n\n"
+            body += "This is **" + t + "**, a note in " + notes[i]["category"] + ". It links on to " + (", ".join("[[" + l + "]]" for l in links) or "nothing yet") + ".\n\n"
+            body += "## Related\n\n" + "\n".join("- [[" + l + "|" + l.lower() + "]]" for l in links) + "\n- [[A note that is not there]]\n\n```lua\nlocal x = 1 -- [[not a link]]\n```\n"
         texts[notes[i]["path"]] = body
-    return {"notes": notes, "links": sorted({(min(by[a], by[b]), max(by[a], by[b])) for a, b in KN_LINKS})}, texts
+    return {"notes": notes, "links": sorted({(min(by[a], by[b]), max(by[a], by[b])) for a, b in KN_LINKS}), "categories": kn_categories(notes)}, texts
 KN, KN_TEXT = knowledge0()
+_cats = {n["category"] for n in KN["notes"]}
+SORTED = {"line": {"message": "Sorted %d skills and %d notes into %d categories." % (sum(1 for n in KN["notes"] if n["kind"] == "skill"), 15, len(_cats)), "at": NOW}}
 
 COND = threading.Condition()
 S = {}
@@ -366,7 +421,15 @@ class H(BaseHTTPRequestHandler):
         if p == "/api/remote/host":
             return self.send({"on": True, "port": 47530, "id": "me", "name": "Laptop", "fp": "c3" * 32, "devices": [], "code": None, "error": None})
         if p == "/api/notes": return self.send({"all": {"notes": 0, "rules": 0}})
-        if p == "/api/knowledge-graph": return self.send({"notes": KN["notes"], "links": [list(l) for l in KN["links"]]})
+        if p == "/api/knowledge-graph": return self.send({"notes": KN["notes"], "links": [list(l) for l in KN["links"]], "categories": KN["categories"]})
+        # Setup's skills: the library (one entry per skill on the map, with its category) and, once, the line saying
+        # how the skills and notes were sorted into categories; {action: "sorted_seen"} says it was shown
+        if p == "/api/skills":
+            if body is not None:
+                if body.get("action") == "sorted_seen": SORTED["line"] = None
+                return self.send({"ok": True})
+            sk = [{"id": n["title"], "name": n["title"], "description": "A skill in " + n["category"] + ".", "owner": "app", "applies": "both", "category": n["category"], "dir": os.path.dirname(n["path"])} for n in KN["notes"] if n["kind"] == "skill"]
+            return self.send({"skills": sk, "pending": [], "sorted": SORTED["line"]})
         if p == "/api/knowledge-note":
             path = q.get("path", [""])[0]
             if ".." in path or not path.lower().endswith(".md") or path not in KN_TEXT: return self.send({"ok": False, "error": "That is not one of your notes."})

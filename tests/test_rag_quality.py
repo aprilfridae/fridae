@@ -347,7 +347,7 @@ class KeywordFilterTests(unittest.TestCase):
 
     def setUp(self):
         self.home = os.path.join(_TMP, "home")
-        notes = os.path.join(self.home, "notes")
+        notes = os.path.join(self.home, "Knowledge")
         self.addCleanup(shutil.rmtree, notes, True)
         write(os.path.join(notes, "House rules.md"), "- Zorblat lanterns always glow amber.\n")
         write(os.path.join(notes, "Zorblat tip.md"), "---\nkind: lesson\nby: Builder\nwhen: 2026-11-20\n---\n"
@@ -514,7 +514,7 @@ class PlaceLinkedTests(unittest.TestCase):
 
 class KeywordLinkTests(unittest.TestCase):
     def test_keyword_search_follows_links_from_the_first_results(self):
-        notes = os.path.join(_TMP, "home", "notes")
+        notes = os.path.join(_TMP, "home", "Knowledge")
         self.addCleanup(shutil.rmtree, notes, True)
         write(os.path.join(notes, "Quibble frobnicators wobble hub.md"), "# Quibble frobnicators wobble hub\n\n"
               "Quibble frobnicators wobble. See [[Quibble deep]] and [[Unrelated]].\n")

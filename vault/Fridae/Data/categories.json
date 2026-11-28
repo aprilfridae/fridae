@@ -1,0 +1,58 @@
+{
+ "about": "How Fridae files skills and notes into category folders (rbxcategories.py, app-rs categories.rs). A skill's name is looked up in 'names' first, then the words of its name and description are scored against 'keywords' (a word in the name counts three times), and the best category wins; 'Other' when nothing scores. The order of 'categories' breaks ties and is the order Setup lists them in.",
+ "categories": ["Roblox", "UI and UX", "Coding workflow", "Product and UX research", "Documents", "Art and assets", "Cloud GPUs", "Writing", "Fridae", "Other"],
+ "vague": ["other", "others", "misc", "miscellaneous", "notes", "note", "stuff", "general", "things", "thing", "various", "uncategorized", "uncategorised", "unsorted", "random", "skills", "skill", "games", "upkeep", "knowledge", "new", "temp", "tmp", "todo"],
+ "names": {
+  "luau-strict-typing": "Roblox", "new-system": "Roblox", "roblox-architecture": "Roblox", "roblox-datastores": "Roblox",
+  "roblox-performance": "Roblox", "roblox-security": "Roblox", "roblox-testing": "Roblox", "roblox-ui": "Roblox",
+  "roblox-dev": "Roblox", "economy-design": "Roblox", "game-bible": "Roblox", "game-brainstorm": "Roblox", "game-design": "Roblox",
+  "market-research": "Roblox", "player-testing": "Roblox", "playtest": "Roblox", "sim-ui": "Roblox", "sound-design": "Roblox",
+  "ui-design": "Roblox", "vfx": "Roblox",
+
+  "ui-ux-pro-max": "UI and UX", "design": "UI and UX", "design-review": "UI and UX", "ds-consumer": "UI and UX",
+  "ds-make": "UI and UX", "ds-manage": "UI and UX", "ds-producer": "UI and UX", "frontend-design": "UI and UX",
+  "superdesign": "UI and UX", "map-design": "UI and UX", "figma-setup": "UI and UX", "style-gym": "UI and UX",
+  "creative": "UI and UX", "brutalist-skill": "UI and UX", "emil-design-eng": "UI and UX", "minimalist-skill": "UI and UX",
+  "motion-design": "UI and UX", "redesign-skill": "UI and UX", "reference-design-contract": "UI and UX",
+  "soft-skill": "UI and UX", "unslop": "UI and UX", "dataviz": "UI and UX", "canvas-design": "UI and UX",
+  "theme-factory": "UI and UX", "brand-guidelines": "UI and UX", "web-artifacts-builder": "UI and UX",
+
+  "brainstorming": "Coding workflow", "writing-plans": "Coding workflow", "executing-plans": "Coding workflow",
+  "systematic-debugging": "Coding workflow", "test-driven-development": "Coding workflow",
+  "verification-before-completion": "Coding workflow", "subagent-driven-development": "Coding workflow",
+  "dispatching-parallel-agents": "Coding workflow", "finishing-a-development-branch": "Coding workflow",
+  "receiving-code-review": "Coding workflow", "requesting-code-review": "Coding workflow",
+  "using-git-worktrees": "Coding workflow", "using-superpowers": "Coding workflow", "writing-skills": "Coding workflow",
+  "diagnosing-superpowers": "Coding workflow", "skill-creator": "Coding workflow", "claude-api": "Coding workflow",
+  "mcp-builder": "Coding workflow", "webapp-testing": "Coding workflow", "code-review": "Coding workflow",
+  "rea-games": "Coding workflow", "workflow-authoring": "Coding workflow",
+
+  "ux-discover": "Product and UX research", "ux-validate": "Product and UX research",
+  "persona-builder": "Product and UX research", "user-journey": "Product and UX research",
+  "jobs-to-be-done": "Product and UX research", "insight-synthesizer": "Product and UX research",
+  "research-intake": "Product and UX research", "deep-research": "Product and UX research",
+
+  "docx": "Documents", "pdf": "Documents", "pptx": "Documents", "xlsx": "Documents",
+
+  "runpod": "Cloud GPUs", "runpodctl": "Cloud GPUs", "runpod-mcp": "Cloud GPUs", "runpod-serverless": "Cloud GPUs",
+  "runpod-pods": "Cloud GPUs", "runpod-flash": "Cloud GPUs",
+
+  "setup-writing-style": "Writing", "my-writing-style": "Writing", "doc-coauthoring": "Writing",
+  "internal-comms": "Writing",
+
+  "algorithmic-art": "Art and assets", "slack-gif-creator": "Art and assets",
+
+  "critic": "Fridae", "producer": "Fridae", "promo": "Fridae", "studio": "Fridae", "workflow": "Fridae"
+ },
+ "keywords": {
+  "Roblox": ["roblox", "luau", "rojo", "robux", "datastore", "datastores", "screengui", "wally", "obby", "tycoon", "simulator", "lihfolk", "studio mcp", "playtest"],
+  "UI and UX": ["ui", "ux", "interface", "interfaces", "design system", "typography", "palette", "figma", "layout", "css", "frontend", "front-end", "visual design", "accessibility", "wcag", "components", "animation", "motion", "style", "tokens", "dashboard", "website", "web app"],
+  "Coding workflow": ["debugging", "debug", "bug", "tests", "test", "tdd", "git", "code review", "refactor", "implementation plan", "plans", "subagent", "subagents", "worktree", "commit", "api", "sdk", "branch", "code", "coding", "programming", "agents", "mcp"],
+  "Product and UX research": ["persona", "personas", "user research", "interview", "interviews", "journey", "jobs-to-be-done", "jtbd", "insight", "insights", "usability", "survey", "discovery", "research", "validate", "hypothesis", "product"],
+  "Documents": ["docx", "pdf", "pptx", "xlsx", "spreadsheet", "spreadsheets", "word document", "presentation", "presentations", "slides", "slide deck", "excel", "powerpoint"],
+  "Art and assets": ["image", "images", "icon", "icons", "sprite", "sprites", "texture", "textures", "illustration", "3d model", "3d models", "blender", "render", "art", "artwork", "asset", "assets", "gif", "picture", "pictures", "logo"],
+  "Cloud GPUs": ["runpod", "gpu", "gpus", "cuda", "serverless", "pod", "pods", "inference", "cloud gpu"],
+  "Writing": ["writing", "write", "copy", "copywriting", "prose", "essay", "blog", "voice", "tone", "story", "editing", "drafts", "newsletter"],
+  "Fridae": ["fridae"]
+ }
+}

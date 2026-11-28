@@ -89,15 +89,15 @@ WEB_GUIDES = {"emil-design-eng", "motion-design", "redesign-skill", "reference-d
 WEB_NOTE = ("> This guide was written for websites. For Roblox, take its judgement and translate its CSS with the "
             "`web-to-roblox` guide (rbx_guide topic web-to-roblox)." + chr(10) + chr(10))
 
-# Guides are skills: each folder <name>/ holding SKILL.md under the app's skill folders (rbxskills.KIT_ROOTS) is the
+# Guides are skills: each folder <name>/ holding SKILL.md under the app's skill folders (rbxskills.kit_roots) is the
 # guide <name> (KIT_GUIDES below). These guides are files, not skills; like the app's own skills, no user or
 # project skill takes their names.
 GUIDE_FILES = {
-    "ui-helpers": ("vault/Fridae/Guides/Core/ui-design/helpers.lua", "Luau UI builder functions to paste into a builder"),
-    "ui-audit": ("vault/Fridae/Guides/Core/ui-design/audit.lua", "Luau UI defect check to run in Studio"),
-    "vfx-basics": ("vault/Fridae/Guides/Core/vfx/references/vfx-basics.md", "VFX craft notes: layers, timing, brightness, budgets"),
+    "ui-helpers": ("vault/Roblox/Skills/ui-design/helpers.lua", "Luau UI builder functions to paste into a builder"),
+    "ui-audit": ("vault/Roblox/Skills/ui-design/audit.lua", "Luau UI defect check to run in Studio"),
+    "vfx-basics": ("vault/Roblox/Skills/vfx/references/vfx-basics.md", "VFX craft notes: layers, timing, brightness, budgets"),
     "tester": ("agents/roblox-tester.md", "Instructions for a sub-agent that only runs playtests"),
-    "web-to-roblox": ("vault/Fridae/Guides/Core/ui-design/web-to-roblox.md", "How to apply the design guides below in Roblox (CSS to Roblox table)"),
+    "web-to-roblox": ("vault/Roblox/Skills/ui-design/web-to-roblox.md", "How to apply the design guides below in Roblox (CSS to Roblox table)"),
 }
 
 
@@ -165,8 +165,10 @@ def t_doctor(a):
     return result(text, True, False)
 
 
-GUIDE_GROUPS = {"vault/Fridae/Guides/Roblox subjects": "Roblox: ", "vault/Fridae/Guides/LihFolk": "LihFolk: "}
-LIHFOLK_GUIDES = "vault/Fridae/Guides/LihFolk/"
+# the label a guide's description is led by in the guide list, by where it comes from (its front matter's source)
+GUIDE_GROUPS = {"https://github.com/EL4CTEO/roblox-skills": "Roblox: ", "LihFolk Vault V2": "LihFolk: "}
+LIHFOLK_SOURCE = "LihFolk Vault V2"
+LIHFOLK_GUIDES = set()  # the topics of LihFolk's guides (their source says so), filled with KIT_GUIDES
 KIT_ORIGINS = ("app", "shipped")  # library origins of the skills the app ships (its guides)
 
 
@@ -179,7 +181,9 @@ def _kit_guides():
         rel = os.path.relpath(s["dir"], KIT).replace("\\", "/")
         desc = s["description"]
         desc = (desc[:110] + "...") if len(desc) > 110 else desc
-        out.setdefault(s["id"], (rel + "/SKILL.md", GUIDE_GROUPS.get(os.path.dirname(rel), "") + desc))
+        out.setdefault(s["id"], (rel + "/SKILL.md", GUIDE_GROUPS.get(s.get("source") or "", "") + desc))
+        if s.get("source") == LIHFOLK_SOURCE:
+            LIHFOLK_GUIDES.add(s["id"])
     for name, entry in GUIDE_FILES.items():
         out.setdefault(name, entry)
     return out
@@ -306,7 +310,7 @@ def _guide_extras(topic):
             text += "\n\nReference files for this %s (load with %s `%s/<name>`): %s" % (what, how, topic, ", ".join(files))
     if topic == "vfx" and os.path.isdir(refs):
         text += "\n\nReference files present: " + ", ".join(sorted(f for f in os.listdir(refs) if f.endswith(".md")))
-    if kit and KIT_GUIDES[topic][0].startswith(LIHFOLK_GUIDES):
+    if kit and topic in LIHFOLK_GUIDES:
         # its code (Luau modules, examples, Blender scripts, rubrics) is read straight from the folder
         folder = os.path.dirname(path)
         files = sorted(os.path.relpath(os.path.join(r, f), folder).replace("\\", "/")
@@ -453,6 +457,21 @@ def _guide_cap():
     return GUIDE_CAP if (os.environ.get("RBXKIT_AGENT_ROLE") or "").strip() else GUIDE_CAP_CHAT
 
 
+def _category_hint():
+    """What the note and skill tools say about categories: the ones there are now, read from the folders."""
+    try:
+        import rbxcategories
+        cats = [c for c in rbxcategories.existing() if c not in (rbxcategories.OTHER, rbxcategories.FRIDAE)]
+    except Exception:
+        cats = []
+    return ("Categories now: %s. Pick the one it belongs in; if none fits, name a new category in 1 to 4 plain words "
+            "like those (a near-duplicate of one there is goes to that one; vague names like Other or Misc are "
+            "refused)." % ", ".join(cats)) if cats else ""
+
+
+_CATEGORY_HINT = _category_hint()
+
+
 def t_skill(a):
     """Every skill in the library, the same for every AI: list, load (what rbx_guide did, for every skill), read."""
     import rbxskills
@@ -475,9 +494,19 @@ def t_skill(a):
         if action == "read":
             name = _canonical(str(a.get("name") or "").strip())
             return result(rbxskills.read_file(name, str(a.get("path") or ""), project), True, False)
-    except (LookupError, OSError) as e:
+        if action == "save":
+            if (os.environ.get("RBXKIT_AGENT_ROLE") or "").strip():
+                return result("Only a chat the user is talking to saves skills; tell your Lead what you learned.", False)
+            out = rbxskills.save_skill(a.get("name"), a.get("description"), a.get("text"), a.get("category"),
+                                       a.get("replace") is True or str(a.get("replace")).lower() == "true")
+            said = "Skill '%s' saved in %s%s: %s." % (out["name"], out["category"], " (a new category)" if out["made"] else "",
+                                                     out["path"])
+            if out["why"]:
+                said += " (%s It went where it fits best instead.)" % out["why"]
+            return result(said, True, False)
+    except (LookupError, OSError, ValueError, KitError) as e:
         return result(str(e), False)
-    return result("Unknown action '%s': use list, search, load or read." % action, False)
+    return result("Unknown action '%s': use list, search, load, read or save." % action, False)
 
 
 def _search_k(a):
@@ -1461,8 +1490,14 @@ TOOLS = [
      "instructions and its files; a skill over 12 KB comes as its opening, its rules and a list of its sections (except "
      "workflow, studio, critic, producer, game-bible): then ask for a section with `section`. 'name/ref' loads its "
      "references/ref.md. One answer holds about 30 KB at most for a helper agent (120 KB for a chat): skills left out "
-     "are named. 'read' (name, path) returns one of its files; 'list' names every skill; 'search' (query: the task in plain words; kind: game or plain, to leave out skills for the other) finds the ones that fit it.",
-     schema({"action": {"type": "string", "enum": ["list", "search", "load", "read"]},
+     "are named. 'read' (name, path) returns one of its files; 'list' names every skill; 'search' (query: the task in plain words; kind: game or plain, to leave out skills for the other) finds the ones that fit it. "
+     "'save' (name, description, text, category; replace) writes a new skill of the user's when you learned a "
+     "procedure worth following again: the instructions in text, filed in its category's Skills folder. " + _CATEGORY_HINT,
+     schema({"action": {"type": "string", "enum": ["list", "search", "load", "read", "save"]},
+             "description": {"type": "string", "description": "save: what the skill is for and when to use it, one or two sentences"},
+             "text": {"type": "string", "description": "save: the skill's instructions (Markdown)"},
+             "category": {"type": "string", "description": "save: the category it belongs in (see the tool's description); a new one in 1 to 4 plain words when none fits"},
+             "replace": {"type": "boolean", "description": "save: true rewrites the user's own skill of that name"},
              "name": {"type": "string", "description": "load, read: the skill's name as listed, such as ui-ux-pro-max, workflow or superpowers:systematic-debugging; load also takes 'skill/reference'"},
              "names": {"type": "array", "items": {"type": "string"}, "description": "load: several skills in one call"},
              "query": {"type": "string", "description": "search: the task or problem in plain words"},
@@ -1492,7 +1527,9 @@ TOOLS = [
      "A note that makes older ones out of date names them in 'supersedes': they are kept, marked, ranked below it "
      "and shown as '(replaced by ...)'. 'note' refuses a near-duplicate (it shows the existing note) unless force is "
      "true, and lists notes the new one may contradict for you to resolve. 'upkeep' writes a report of duplicates, "
-     "contradictions, stale and broken links in the notes folder.",
+     "contradictions, stale and broken links in the notes folder. A note for every game ('all') is filed in a category "
+     "of the user's Knowledge folder: give 'category'. " + _CATEGORY_HINT + " A note for this game only (scope game) of a "
+     "Roblox project is kept in that game's own folder and seen only in its chats.",
      schema({"action": {"type": "string", "enum": ["search", "read", "sections", "list", "api", "note", "notes",
                                                    "forget", "rule_edit", "upkeep"]},
              "query": {"type": "string", "description": "search: the task or bug in plain words"},
@@ -1508,6 +1545,7 @@ TOOLS = [
              "supersedes": {"type": "string", "description": "note: the exact title of an older note this one "
                             "replaces (several: separate with ' | '); it is kept and marked, and ranks below"},
              "force": {"type": "boolean", "description": "note: true files it even when a near-duplicate exists"},
+             "category": {"type": "string", "description": "note (scope all): the category it belongs in (see the tool's description); a new one in 1 to 4 plain words when none fits"},
              "old": {"type": "string", "description": "rule_edit: a few words of the rule to change"},
              "k": {"type": "integer", "description": "search: results to return, default 5 (3 for shelf vault), at most 8"},
              "game": {"type": "string", "enum": ["this", "general", "all"], "description": "search: 'this' = only "

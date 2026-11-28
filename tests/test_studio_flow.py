@@ -184,9 +184,10 @@ class StudioFlowTests(unittest.TestCase):
         self.stage(action="lesson", text="Give the UI builder the button sizes in its brief.", scope="game")
         self.stage(action="lesson", text="Ask for bigger buttons on phones.", scope="all")
         for folder, words in ((os.path.join(self.project, ".fridae", "notes"), "button sizes"),
-                              (os.path.join(self.home, "notes"), "bigger buttons")):
-            [name] = [f for f in os.listdir(folder) if f.endswith(".md")]
-            with open(os.path.join(folder, name), encoding="utf-8") as f:
+                              (os.path.join(self.home, "Knowledge"), "bigger buttons")):
+            # (the note for every game is filed in a category folder of Knowledge)
+            [path] = [os.path.join(r, f) for r, ds, fs in os.walk(folder) for f in fs if f.endswith(".md") and "." not in r[len(folder):]]
+            with open(path, encoding="utf-8") as f:
                 self.assertIn(words, f.read())
         self.assertIn("button sizes", rbxvault.run("search", {"query": "button sizes brief", "shelf": "game"}))
 

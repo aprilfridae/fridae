@@ -39,10 +39,10 @@ def _corpus(skip):
 
     for e in rbxskills.kit_skills():
         add(e["id"], e["origin"], e["dir"])
-    for d in rbxskills._skill_dirs(rbxskills.vault_dir()):
+    for d in rbxskills.vault_skill_dirs():
         if not d.endswith(rbxskills.UPDATE_SUFFIX):
             add(rbxskills._entry(d, "vault", "community")["id"], "vault", d)
-    for d in rbxskills._skill_dirs(rbxskills.user_dir()):
+    for d in rbxskills.user_skill_dirs():
         if rbxskills._record(d):
             add(rbxskills._entry(d, "user", "user")["id"], "user", d)
     for c in rbxskills._copies():
@@ -95,13 +95,31 @@ def _file_problem(files):
     return None
 
 
+def _category(e):
+    """The category a library skill is sent in: the folder it sits in (<Category>/Skills/<skill>), else (an old flat
+    one) the chooser's pick for its name and description."""
+    import rbxcategories
+    import rbxvaultsync
+    cat = rbxskills.category_of_skill(e["dir"])
+    if not cat or not rbxvaultsync._seg_ok(cat) or cat == rbxvaultsync.SKILLS:
+        cat = rbxcategories.choose(e["id"], e.get("description") or "")
+    return cat if rbxvaultsync._seg_ok(cat) else rbxcategories.OTHER
+
+
+def _send_unit(e):
+    """Where a library skill goes in the vault: <Category>/Skills/<folder name of its id>."""
+    return "%s/Skills/%s" % (_category(e), rbxskills._safe(e["id"]))
+
+
 def shareable():
-    """{"ready": [{id, dir, hash, files, scripts, changed}], "held": [{id, why}], "sent": [{id, pr, at}]}: the
-    user's own skills (origin user) by whether they may be sent. Left out entirely: APP_ONLY names, and skills sent
-    already with their present hash (listed under sent)."""
+    """{"ready": [{id, dir, hash, files, scripts, changed, category, unit}], "held": [{id, why}], "sent": [{id, pr,
+    at}]}: the user's own skills (origin user, in any category of Knowledge) by whether they may be sent; unit is where
+    it goes in the vault, <Category>/Skills/<name>, its category the folder it sits in. Left out entirely: APP_ONLY
+    names, and skills sent already with their present hash (listed under sent)."""
+    import rbxvaultsync
     ready, held, sent = [], [], []
     mine = []
-    for d in rbxskills._skill_dirs(rbxskills.user_dir()):
+    for d in rbxskills.user_skill_dirs():
         if d.endswith(rbxskills.UPDATE_SUFFIX):
             continue
         e = rbxskills._entry(d, "user", "user")
@@ -137,11 +155,15 @@ def shareable():
         idf = rbxskills._idf([_body(t[0]["dir"]) for t in todo] + [c[2] for c in corpus])
         for e, files, h, changed in todo:
             score, sid, label = best_copy(e["dir"], corpus, idf)
+            unit = _send_unit(e)
             if score >= COPY_MIN:
                 held.append({"id": e["id"], "why": "Looks like a copy of %s (%s)." % (sid, label)})
+            elif not rbxvaultsync.is_skill_unit(unit):
+                held.append({"id": e["id"], "why": "Its name or its category's cannot be a folder in the vault."})
             else:
                 ready.append({"id": e["id"], "dir": e["dir"], "hash": h, "files": len(files),
-                              "scripts": _has_scripts(files), "changed": changed})
+                              "scripts": _has_scripts(files), "changed": changed,
+                              "category": unit.split("/")[0], "unit": unit})
     return {"ready": ready, "held": held, "sent": sent}
 
 
@@ -174,22 +196,25 @@ def _copy_file(src, dst):
 
 
 def pack(names, out_dir, login):
-    """Write out_dir/Skills/<name>/ for each named skill, ready to send: text files only, no dot-files or SKIP_DIRS,
-    its SKILL.md front matter set to the shared licence, source, credit and today's date, and owner, core and
-    supersedes taken out. Refuses any name not in shareable()["ready"]. Returns {name: folder_hash of the user's
-    folder}."""
+    """Write out_dir/<Category>/Skills/<name>/ for each named skill (its ready entry's unit: the category is the folder
+    it sits in), ready to send: text files only, no dot-files or SKIP_DIRS, its SKILL.md front matter set to the
+    shared licence, source, credit and today's date, and owner, core and supersedes taken out. Refuses any name not in
+    shareable()["ready"]. Returns {name: folder_hash of the user's folder}."""
     ready = {e["id"]: e for e in shareable()["ready"]}
     bad = [n for n in names if n not in ready]
     if bad:
         raise ValueError("Not ready to share: %s." % ", ".join(bad))
-    skills_dir = os.path.join(out_dir, "Skills")
-    if os.path.islink(out_dir) or os.path.islink(skills_dir):
+    if os.path.islink(out_dir):
         raise OSError("The folder to pack into is a link.")
-    os.makedirs(skills_dir, exist_ok=True)
     out = {}
     for name in names:
         e = ready[name]
-        final = os.path.join(skills_dir, rbxskills._safe(name))
+        cat_dir = os.path.join(out_dir, e["category"])
+        skills_dir = os.path.join(cat_dir, "Skills")
+        if os.path.islink(cat_dir) or os.path.islink(skills_dir):
+            raise OSError("The folder to pack into is a link.")
+        os.makedirs(skills_dir, exist_ok=True)
+        final = os.path.join(out_dir, *e["unit"].split("/"))
         tmp = os.path.join(skills_dir, ".tmp-" + uuid.uuid4().hex[:10])
         try:
             for rel, full in rbxskills._tree(e["dir"]):
@@ -215,7 +240,7 @@ def pack(names, out_dir, login):
 
 def mark_shared(name, hash, pr_url):
     """Record that this skill, as it was at this hash, went out in this pull request."""
-    for d in rbxskills._skill_dirs(rbxskills.user_dir()):
+    for d in rbxskills.user_skill_dirs():
         if d.endswith(rbxskills.UPDATE_SUFFIX) or rbxskills._entry(d, "user", "user")["id"] != name:
             continue
         path = os.path.join(d, SHARED_FILE)
@@ -255,9 +280,12 @@ def _regular(full):
 
 def _knowledge_units():
     """[(unit, kind, title, local path or folder, new, [(vault path, full path)])] of what in Knowledge differs from
-    what the vault gave (by the base record) or is not from the vault at all: notes per file (outside Skills/), and
-    each folder of Knowledge/Skills as one skill under its vault (upstream) name. Nothing before the first Download
-    (no base record, vault_sync::downloaded()): a file there then may be the vault's own, copied in by hand."""
+    what the vault gave (by the base record) or is not from the vault at all: notes per file, in every category folder
+    (its <Section>/ folders too), outside the categories' Skills/ folders and Roblox/Games/ (a game's own notes are
+    never shared); and each of the vault's skill folders (rbxskills.vault_skill_dirs) as one skill under its vault
+    unit (<Category>/Skills/<upstream name>, or the old Skills/<upstream name>). The user's own library skills, in the
+    same Skills folders, are shared as skills (shareable), not here. Nothing before the first Download (no base
+    record, vault_sync::downloaded()): a file there then may be the vault's own, copied in by hand."""
     import rbxpaths
     import rbxvaultsync
     know = rbxpaths.KNOWLEDGE_DIR
@@ -275,28 +303,40 @@ def _knowledge_units():
         if top.startswith(".") or top == "Skills" or os.path.islink(top_dir) or not os.path.isdir(top_dir):
             continue
         for root, dirs, files in os.walk(top_dir):
-            dirs[:] = sorted(d for d in dirs if not d.startswith(".") and not os.path.islink(os.path.join(root, d)))
+            # a category's Skills folder holds skills, not notes; a Roblox game's notes stay on this machine
+            skip = ()
+            if root == top_dir:
+                skip = ("skills", "games") if top.lower() == "roblox" else ("skills",)
+            dirs[:] = sorted(d for d in dirs if not d.startswith(".") and not os.path.islink(os.path.join(root, d))
+                             and d.lower() not in skip)
             for f in sorted(files):
                 full = os.path.join(root, f)
                 p = os.path.relpath(full, know).replace(os.sep, "/")
-                if not rbxvaultsync.check_path(p) or not _regular(full) or not changed(p, full):
+                if not rbxvaultsync.check_path(p) or rbxvaultsync._skill_of(p) or not _regular(full) \
+                        or not changed(p, full):
                     continue
                 out.append((p, "note", _note_title(p), full, p not in base["files"], [(p, full)]))
-    skills_dir = os.path.join(know, "Skills")
-    if os.path.isdir(skills_dir) and not os.path.islink(skills_dir):
-        upstream_of = {v: k for k, v in base["renamed"].items() if isinstance(v, str)}
-        for local in sorted(os.listdir(skills_dir)):
-            d = os.path.join(skills_dir, local)
-            if local.startswith(".") or os.path.islink(d) or not os.path.isdir(d):
-                continue
-            name = upstream_of.get(local, local)
-            files = [("Skills/%s/%s" % (name, rel), full) for rel, full in rbxskills._tree(d)
-                     if _regular(full)]
-            files = [(p, full) for p, full in files if rbxvaultsync.check_path(p)]
-            if not files or not any(changed(p, full) for p, full in files):
-                continue
-            new = not any(p.startswith("Skills/%s/" % name) for p in base["files"])
-            out.append(("Skills/" + name, "skill", name, d, new, files))
+    # the vault's skills: each folder by its upstream unit (the base record's, else where it sits now)
+    renamed = base["renamed"]
+    upstream_of = {v: k for k, v in renamed.items() if isinstance(v, str)}
+    unit_of_dir = {}
+    for unit in sorted({s[0] for s in map(rbxvaultsync._skill_of, base["files"]) if s}):
+        d = os.path.join(know, *rbxvaultsync._unit_local(unit, renamed).split("/"))
+        unit_of_dir.setdefault(os.path.normcase(os.path.realpath(d)), unit)
+    for d in rbxskills.vault_skill_dirs():
+        if os.path.islink(d) or not os.path.isdir(d):
+            continue
+        unit = unit_of_dir.get(os.path.normcase(os.path.realpath(d)))
+        if unit is None:  # a folder of the old layout's Knowledge/Skills the base record does not know
+            local = os.path.basename(d)
+            unit = "Skills/" + upstream_of.get(local, local)
+        name = unit.rsplit("/", 1)[-1]
+        files = [("%s/%s" % (unit, rel), full) for rel, full in rbxskills._tree(d) if _regular(full)]
+        files = [(p, full) for p, full in files if rbxvaultsync.check_path(p)]
+        if not files or not any(changed(p, full) for p, full in files):
+            continue
+        new = not any(p.startswith(unit + "/") for p in base["files"])
+        out.append((unit, "skill", name, d, new, files))
     return out, base
 
 
@@ -326,10 +366,11 @@ def _held_why(unit, kind, files, base):
 
 def knowledge_changes():
     """{"ready": [{unit, kind: "note" | "skill", title, hash, new, files}], "held": [{unit, title, why}],
-    "sent": [{unit, title, pr, at}]}: what of Knowledge may go to the vault. A note is a file outside Skills/ that
-    travels and that the base record does not know or whose bytes differ from what the vault gave; a skill is a folder
-    of Knowledge/Skills with a file changed or new, by its vault name (Skills/<upstream name>). Sent: its present hash
-    went out already (shared.json). Nobody's own Knowledge is left out, the maintainer's included."""
+    "sent": [{unit, title, pr, at}]}: what of Knowledge may go to the vault. A note is a file of a category outside its
+    Skills/ (and outside Roblox/Games/) that travels and that the base record does not know or whose bytes differ from
+    what the vault gave; a skill is one of the vault's skill folders with a file changed or new, by its vault unit
+    (<Category>/Skills/<upstream name>). Sent: its present hash went out already (shared.json). Nobody's own Knowledge
+    is left out, the maintainer's included."""
     ready, held, sent = [], [], []
     units, base = _knowledge_units()
     shared = _shared_units()
@@ -356,7 +397,8 @@ def knowledge_changes():
 
 def pack_knowledge(units, out_dir):
     """Write each ready unit under out_dir as the vault would hold it: a note byte for byte at out_dir/<path>, a skill
-    at out_dir/Skills/<upstream name>/ with its SKILL.md front matter name set to that name and nothing else changed.
+    at out_dir/<unit>/ (<Category>/Skills/<upstream name>) with its SKILL.md front matter name set to that name and
+    nothing else changed.
     Refuses any unit not in knowledge_changes()["ready"]. Returns {unit: hash}."""
     found, _base = _knowledge_units()
     by_unit = {u[0]: u for u in found}
@@ -414,7 +456,8 @@ def _folder_name(d):
 
 def compare(new_dir, against):
     """How a submitted skill stands next to the vault's: {"same_name", "closest": {"id", "score", "dir"} | None,
-    "diff"}. `against` is the folder of the vault's skills (<against>/<name>/SKILL.md). same_name: the vault has a skill
+    "diff"}. `against` is the vault's folder (its skills in <against>/<Category>/Skills/<name>/, the old
+    <against>/Skills/<name>/) or a plain folder of skills (<against>/<name>/SKILL.md). same_name: the vault has a skill
     of the same name; diff is then the unified diff of its SKILL.md against the submission's (vault first), else None.
     closest is the skill of `against` (the vault's, never the user's own or Fridae's) the submission's body is most
     like, by the keyword cosine used for copies; None when there is nothing to compare.
@@ -434,7 +477,7 @@ def compare(new_dir, against):
         return {"same_name": same, "closest": None, "diff": diff}
     name = _folder_name(new_dir)
     key = name.casefold()
-    theirs = rbxskills._skill_dirs(against)
+    theirs = _vault_skills(against)
     corpus = [(_folder_name(d), "vault", _body(d), d) for d in theirs
               if os.path.realpath(d) != os.path.realpath(new_dir)]
     mine = _body(new_dir)
@@ -452,3 +495,14 @@ def compare(new_dir, against):
         diff = "".join(difflib.unified_diff(lines(same), lines(new_dir), "vault/%s/SKILL.md" % name,
                                             "submission/%s/SKILL.md" % name))
     return {"same_name": bool(same), "closest": closest, "diff": diff}
+
+
+def _vault_skills(against):
+    """The skill folders of a vault-shaped folder: every <Category>/Skills/<name>/ and the old Skills/<name>/, or, for
+    a plain folder of skills, its <name>/ (rbxcategories.skill_dirs with its old flat ones)."""
+    import rbxcategories
+    out = rbxcategories.skill_dirs(against, legacy_flat=True)
+    old = os.path.join(against, "Skills")
+    if os.path.isdir(old) and not os.path.islink(old):
+        out += [d for d in rbxskills._skill_dirs(old) if not os.path.islink(d)]
+    return out

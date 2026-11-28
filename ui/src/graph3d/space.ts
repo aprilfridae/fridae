@@ -17,10 +17,17 @@ export type Hooks = {
   pulsing(): boolean;               /* something pulses (only asked when motion is allowed) */
   pick(i: number): void;            /* a press on point i, without dragging */
   hover(i: number): void;           /* the pointer is over point i now (-1: over nothing) */
+  labels?(): Label[];               /* more names, asked for each time the picture is drawn (they follow the camera) */
+  label?(key: string): void;        /* a press on a name that can be pressed (its `key`) */
 };
-export type Label = { i: number; text: string; cls: string; rank: number };
+/* A name over the picture: over point `i`, or at `p` (x, y, z, for a cluster's name: just over the top of a ball of
+   radius `pr` round that place, or on its middle when the ball fills much of the view).
+   `o`: how clearly it shows (0 to 1, fading with the camera's distance); `key`: it can be pressed. The names are
+   placed most important (lowest rank) first, and one that would lie across a name already placed is left out. */
+export type Label = { i: number; text: string; cls: string; rank: number; p?: ArrayLike<number>; pr?: number; o?: number; key?: string; title?: string };
 
-const VERT = `
+/* the far specks of the sky (unchanged from the first 3D views) */
+const SVERT = `
 attribute float size; attribute vec3 color; attribute float alpha; attribute vec2 fx;
 uniform float uTime; uniform float uScale; uniform float uStill; uniform float uPr;
 varying vec3 vColor; varying float vAlpha; varying float vRing;
@@ -31,7 +38,7 @@ void main() {
   vColor = color; vAlpha = alpha * (1.0 + 0.6 * p); vRing = fx.y;
   gl_Position = projectionMatrix * mv;
 }`;
-const FRAG = `
+const SFRAG = `
 uniform sampler2D uMap; uniform float uLight;
 varying vec3 vColor; varying float vAlpha; varying float vRing;
 void main() {
@@ -43,6 +50,32 @@ void main() {
   vec3 col = mix(vColor, vec3(1.0), core * 0.22 * (1.0 - uLight));
   float a = uLight > 0.5 ? max(core, glow * 0.35) : max(core * 0.9, glow * 0.6);
   col = mix(col, uLight > 0.5 ? vColor * 0.55 : vec3(1.0), ring * 0.7);   /* a ring: white on the dark theme, deep on the light */
+  gl_FragColor = vec4(col, min(1.0, (a + ring) * vAlpha));
+}`;
+/* the points: a soft dot in its own colour (a diamond for a skill), with a ring when asked */
+const VERT = `
+attribute float size; attribute vec3 color; attribute float alpha; attribute vec2 fx; attribute float shape;
+uniform float uTime; uniform float uScale; uniform float uStill; uniform float uPr;
+varying vec3 vColor; varying float vAlpha; varying float vRing; varying float vShape;
+void main() {
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  float p = fx.x * (uStill > 0.5 ? 0.6 : 0.5 + 0.5 * sin(uTime * 2.4));
+  gl_PointSize = clamp(size * (1.0 + 0.55 * p) * uScale / max(-mv.z, 0.001), 2.6 * uPr, 160.0 * uPr);
+  vColor = color; vAlpha = alpha * (1.0 + 0.6 * p); vRing = fx.y; vShape = shape;
+  gl_Position = projectionMatrix * mv;
+}`;
+const FRAG = `
+uniform sampler2D uMap; uniform float uLight;
+varying vec3 vColor; varying float vAlpha; varying float vRing; varying float vShape;
+void main() {
+  vec2 q = gl_PointCoord - 0.5;
+  float r = vShape > 0.5 ? (abs(q.x) + abs(q.y)) * 2.2 : length(q) * 2.0;
+  if (r > 1.0) discard;
+  float soft = texture2D(uMap, vec2(0.5 + 0.5 * r, 0.5)).a;
+  float core = smoothstep(0.5, 0.36, r);
+  float ring = vRing * smoothstep(0.09, 0.0, abs(r - 0.72));
+  float a = max(core * (uLight > 0.5 ? 1.0 : 0.92), soft * 0.12);
+  vec3 col = mix(vColor, uLight > 0.5 ? vColor * 0.55 : vec3(1.0), ring * 0.7);   /* a ring: white on the dark theme, deep on the light */
   gl_FragColor = vec4(col, min(1.0, (a + ring) * vAlpha));
 }`;
 const LVERT = `attribute vec4 color; varying vec4 vColor; void main() { vColor = color; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
@@ -64,7 +97,7 @@ export class Space {
   host: HTMLElement; canvas: HTMLCanvasElement; hooks: Hooks;
   renderer: THREE.WebGLRenderer; scene = new THREE.Scene(); camera: THREE.PerspectiveCamera; controls: any;
   /* the points: their places (the layout's own array), colours, sizes, brightness and effects (pulse, ring) */
-  n = 0; pos = new Float32Array(0); col = new Float32Array(0); size = new Float32Array(0); alpha = new Float32Array(0); fx = new Float32Array(0);
+  n = 0; pos = new Float32Array(0); col = new Float32Array(0); size = new Float32Array(0); alpha = new Float32Array(0); fx = new Float32Array(0); shape = new Float32Array(0);
   pairs = new Uint32Array(0); lcol = new Float32Array(0); private lpos = new Float32Array(0);
   private pgeo = new THREE.BufferGeometry(); private lgeo = new THREE.BufferGeometry(); private sgeo = new THREE.BufferGeometry();
   private glow = glowTexture(); private pmat: THREE.ShaderMaterial; private lmat: THREE.ShaderMaterial; private smat: THREE.ShaderMaterial;
@@ -72,6 +105,8 @@ export class Space {
   private icons: { i: number; sprite: THREE.Sprite; spin: boolean; scale: number }[] = [];
   private iconTex: THREE.Texture | null = null;
   private overlay: HTMLDivElement; private labels: Label[] = []; private tags = new Map<string, HTMLDivElement>();
+  /* where the pointer is over the view (page px), or null; and a frame that only moves the names */
+  pointer: { x: number; y: number } | null = null; private lraf = 0;
   /* the camera easing somewhere (a fit, or a flight to a point), and whether the user has moved it themselves */
   private anim: null | { t0: number; dur: number; t: [THREE.Vector3, THREE.Vector3]; p: [THREE.Vector3, THREE.Vector3] } = null;
   mine = false;
@@ -96,7 +131,7 @@ export class Space {
     this.pmat = new THREE.ShaderMaterial({ vertexShader: VERT, fragmentShader: FRAG, transparent: true, depthWrite: false, depthTest: false,
       uniforms: { uMap: { value: this.glow }, uTime: { value: 0 }, uScale: { value: 300 }, uStill: { value: 0 }, uPr: { value: 1 }, uLight: { value: lit ? 1 : 0 } } });
     this.lmat = new THREE.ShaderMaterial({ vertexShader: LVERT, fragmentShader: LFRAG, transparent: true, depthWrite: false, depthTest: false });
-    this.smat = new THREE.ShaderMaterial({ vertexShader: VERT, fragmentShader: FRAG, transparent: true, depthWrite: false, depthTest: false,
+    this.smat = new THREE.ShaderMaterial({ vertexShader: SVERT, fragmentShader: SFRAG, transparent: true, depthWrite: false, depthTest: false,
       uniforms: { uMap: { value: this.glow }, uTime: { value: 0 }, uScale: { value: 300 }, uStill: { value: 1 }, uPr: { value: 1 }, uLight: { value: lit ? 1 : 0 } } });
     this.points = new THREE.Points(this.pgeo, this.pmat); this.lines = new THREE.LineSegments(this.lgeo, this.lmat); this.stars = new THREE.Points(this.sgeo, this.smat);
     for (const o of [this.points, this.lines, this.stars]) o.frustumCulled = false;
@@ -124,10 +159,13 @@ export class Space {
     this.sgeo.setAttribute("position", new THREE.BufferAttribute(p, 3)); this.sgeo.setAttribute("color", new THREE.BufferAttribute(col, 3));
     this.sgeo.setAttribute("size", new THREE.BufferAttribute(size, 1)); this.sgeo.setAttribute("alpha", new THREE.BufferAttribute(alpha, 1)); this.sgeo.setAttribute("fx", new THREE.BufferAttribute(fx, 2));
   }
-  /* the colours changed (the theme): the glow adds light on the dark theme and is laid on like paint on the light one */
+  /* the colours changed (the theme): the sky's specks and the lines add light on the dark theme and are laid on like
+     paint on the light one; the points are laid on like paint on both, so a crowd of them keeps its own colour
+     instead of burning to white */
   theme() {
     const lit = light(), blend = lit ? THREE.NormalBlending : THREE.AdditiveBlending;
-    for (const m of [this.pmat, this.smat, this.lmat]) { m.blending = blend; m.needsUpdate = true; }
+    for (const m of [this.smat, this.lmat]) { m.blending = blend; m.needsUpdate = true; }
+    this.pmat.blending = THREE.NormalBlending; this.pmat.needsUpdate = true;
     this.pmat.uniforms.uLight.value = this.smat.uniforms.uLight.value = lit ? 1 : 0;
     const sc = this.sgeo.getAttribute("color") as THREE.BufferAttribute, star = lit ? [0.35, 0.38, 0.5] : [0.85, 0.88, 1];
     for (let i = 0; i < sc.count; i++) sc.setXYZ(i, star[0], star[1], star[2]);
@@ -139,10 +177,11 @@ export class Space {
   /* The points from now on: `pos` is the layout's array (x, y, z each), the rest are made here to fill in. */
   setNodes(pos: Float32Array, n: number) {
     this.n = n; this.pos = pos;
-    if (this.col.length !== n * 3) { this.col = new Float32Array(n * 3); this.size = new Float32Array(n).fill(4); this.alpha = new Float32Array(n).fill(1); this.fx = new Float32Array(n * 2); }
+    if (this.col.length !== n * 3) { this.col = new Float32Array(n * 3); this.size = new Float32Array(n).fill(4); this.alpha = new Float32Array(n).fill(1); this.fx = new Float32Array(n * 2); this.shape = new Float32Array(n); }
     const g = this.pgeo;
     g.setAttribute("position", new THREE.BufferAttribute(pos, 3)); g.setAttribute("color", new THREE.BufferAttribute(this.col, 3));
     g.setAttribute("size", new THREE.BufferAttribute(this.size, 1)); g.setAttribute("alpha", new THREE.BufferAttribute(this.alpha, 1)); g.setAttribute("fx", new THREE.BufferAttribute(this.fx, 2));
+    g.setAttribute("shape", new THREE.BufferAttribute(this.shape, 1));
     g.setDrawRange(0, n);
     this.hovered = -1;
   }
@@ -168,7 +207,7 @@ export class Space {
   }
   /* the colours, sizes or brightness changed */
   looked() {
-    for (const k of ["color", "size", "alpha", "fx"]) { const a = this.pgeo.getAttribute(k); if (a) a.needsUpdate = true; }
+    for (const k of ["color", "size", "alpha", "fx", "shape"]) { const a = this.pgeo.getAttribute(k); if (a) a.needsUpdate = true; }
     const lc = this.lgeo.getAttribute("color"); if (lc) lc.needsUpdate = true;
     this.need();
   }
@@ -189,12 +228,20 @@ export class Space {
   /* where point i is in the view, in page px from its corner, and how big its round middle is there (px); null when
      it is behind the camera */
   at(i: number) {
-    const v = this.v.set(this.pos[i * 3], this.pos[i * 3 + 1], this.pos[i * 3 + 2]).applyMatrix4(this.camera.matrixWorldInverse);
+    const a = this.project(this.pos[i * 3], this.pos[i * 3 + 1], this.pos[i * 3 + 2]);
+    if (!a) return null;
+    const f = this.host.clientHeight / (2 * Math.tan(this.camera.fov * Math.PI / 360));
+    return { x: a.x, y: a.y, depth: a.depth, r: this.size[i] * 0.3 * f / a.depth };
+  }
+  /* where the place (x, y, z) is in the view, in page px from its corner, and how far from the camera; null when it
+     is behind the camera */
+  project(x: number, y: number, z: number) {
+    const v = this.v.set(x, y, z).applyMatrix4(this.camera.matrixWorldInverse);
     const depth = -v.z;
     v.applyMatrix4(this.camera.projectionMatrix);
     if (depth <= 0 || v.z > 1) return null;
-    const w = this.host.clientWidth, h = this.host.clientHeight, f = h / (2 * Math.tan(this.camera.fov * Math.PI / 360));
-    return { x: (v.x + 1) / 2 * w, y: (1 - v.y) / 2 * h, depth, r: this.size[i] * 0.3 * f / depth };
+    const w = this.host.clientWidth, h = this.host.clientHeight;
+    return { x: (v.x + 1) / 2 * w, y: (1 - v.y) / 2 * h, depth };
   }
   /* where point i is in the window (for checks), in window px */
   screen(i: number) { const b = box(this.host), a = this.n > i ? this.at(i) : null; return a ? { x: a.x * b.z + b.left, y: a.y * b.z + b.top } : { x: 0, y: 0 }; }
@@ -213,7 +260,7 @@ export class Space {
   }
 
   /* how far the camera must be to see a sphere of radius r whole */
-  private distFor(r: number) {
+  distFor(r: number) {
     const v = this.camera.fov * Math.PI / 360, hz = Math.atan(Math.tan(v) * this.camera.aspect);
     return Math.max(30, r / Math.sin(Math.min(v, hz)) * 1.18);
   }
@@ -238,6 +285,10 @@ export class Space {
   }
   /* everything in view (double-click; and while the user has not moved the camera, as the layout settles) */
   fit(ms = 700) { const b = this.bounds(); this.mine = false; this.go(b.c, this.distFor(b.r), ms); }
+  /* look at the place (x, y, z) with a ball of radius r round it in view, easing there */
+  frameAt(c: ArrayLike<number>, r: number, ms = 800) { this.mine = true; this.go(new THREE.Vector3(c[0], c[1], c[2]), this.distFor(r), ms); }
+  /* what the camera looks at, and from how far */
+  orbit() { const t = this.controls.target; return { t: [t.x, t.y, t.z], d: this.camera.position.distanceTo(t), cam: [this.camera.position.x, this.camera.position.y, this.camera.position.z] }; }
   /* fly to point i and look at it from near */
   flyTo(i: number, ms = 900) {
     if (i < 0 || i >= this.n) return;
@@ -276,8 +327,13 @@ export class Space {
 
   /* Draw once more soon (something changed). Only while the view can be seen. */
   need() { if (!this.raf && this.hooks.seen()) this.raf = requestAnimationFrame((t) => this.frame(t)); }
+  /* Move the names once more soon, without drawing the picture again (the pointer moved: names near it come and go) */
+  needLabels() {
+    if (this.raf || this.lraf || !this.hooks.seen()) return;
+    this.lraf = requestAnimationFrame(() => { this.lraf = 0; if (this.raf || !this.hooks.seen()) return; this.camera.updateMatrixWorld(); this.place(); });
+  }
   /* the view went out of sight: no frame is waiting */
-  sleep() { if (this.raf) cancelAnimationFrame(this.raf); this.raf = 0; }
+  sleep() { if (this.raf) cancelAnimationFrame(this.raf); this.raf = 0; if (this.lraf) cancelAnimationFrame(this.lraf); this.lraf = 0; }
 
   private frame(now: number) {
     this.raf = 0; this.frames++;
@@ -311,24 +367,35 @@ export class Space {
   }
   /* the names, where their points are now; one that would lie across a name already placed is left out */
   private place() {
-    const taken: number[][] = [], seen = new Set<string>();
+    const taken: number[][] = [], seen = new Set<string>(), named = new Set<number>(), W = this.host.clientWidth, H = this.host.clientHeight;
+    const f = H / (2 * Math.tan(this.camera.fov * Math.PI / 360));
     this.camera.updateMatrixWorld();
-    for (const l of this.labels) {
-      if (l.i >= this.n) continue;
-      const key = l.cls + "|" + l.i;
+    const more = this.hooks.labels ? this.hooks.labels() : [];
+    const all = more.length ? this.labels.concat(more).sort((a, b) => a.rank - b.rank) : this.labels;
+    for (const l of all) {
+      const o = l.o === undefined ? 1 : l.o;
+      if (o < 0.02 || (!l.p && l.i >= this.n)) continue;
+      const key = l.key || l.cls + "|" + l.i;
+      if (seen.has(key) || (!l.p && named.has(l.i))) continue;
+      const a = l.p ? this.project(l.p[0], l.p[1], l.p[2]) : this.at(l.i);
+      if (!a || a.x < -200 || a.x > W + 200 || a.y < -100 || a.y > H + 100) continue;
       let tag = this.tags.get(key);
-      const a = this.at(l.i);
-      if (!a) continue;
-      if (!tag) { tag = document.createElement("div"); this.overlay.appendChild(tag); this.tags.set(key, tag); }
-      /* its kinds (proj, hover, near, sel, hub) as l-proj and so on, clear of the page's own classes */
-      const cls = "g3-l " + l.cls.split(" ").map((c) => "l-" + c).join(" ");
-      if (tag.textContent !== l.text || tag.className !== cls) { tag.textContent = l.text; tag.className = cls; tag.dataset.w = ""; }
+      if (!tag) { tag = document.createElement("div"); tag.style.opacity = "0"; this.overlay.appendChild(tag); this.tags.set(key, tag); }
+      /* its kinds (proj, hover, near, sel, hub, cat, sec) as l-proj and so on, clear of the page's own classes; one
+         that can be pressed is g3-hit */
+      const cls = "g3-l " + l.cls.split(" ").map((c) => "l-" + c).join(" ") + (l.key && this.hooks.label ? " g3-hit" : "");
+      if (tag.textContent !== l.text || tag.className !== cls) { tag.textContent = l.text; tag.className = cls; tag.dataset.w = ""; if (l.key) tag.dataset.key = l.key; if (l.title) tag.title = l.title; }
       if (!tag.dataset.w) { tag.dataset.w = String(tag.offsetWidth); tag.dataset.h = String(tag.offsetHeight); }
-      const w = +tag.dataset.w!, h = +tag.dataset.h!, x0 = a.x - w / 2, y0 = a.y + Math.min(40, Math.max(3, a.r)) + 4;
+      const w = +tag.dataset.w!, h = +tag.dataset.h!, x0 = a.x - w / 2;
+      const up = l.p && l.pr ? l.pr * f / a.depth : 0;
+      const y0 = l.p ? (up && up < H * 0.28 ? a.y - up - h - 2 : a.y - h / 2) : a.y + Math.min(40, Math.max(3, (a as any).r)) + 4;
       if (l.rank > 0 && taken.some((t) => x0 < t[2] && x0 + w > t[0] && y0 < t[3] && y0 + h > t[1])) continue;
-      taken.push([x0, y0, x0 + w, y0 + h]);
+      /* a name only just showing keeps no room from the others */
+      if (o > 0.3) taken.push([x0 - 4, y0 - 2, x0 + w + 4, y0 + h + 2]);
       tag.style.transform = "translate(" + Math.round(x0) + "px," + Math.round(y0) + "px)";
-      seen.add(key);
+      const op = String(Math.round(o * 100) / 100);
+      if (tag.style.opacity !== op) tag.style.opacity = op;
+      seen.add(key); if (!l.p) named.add(l.i);
     }
     for (const [key, tag] of this.tags) if (!seen.has(key)) { tag.remove(); this.tags.delete(key); }
   }
@@ -348,8 +415,10 @@ export class Space {
     on(this.canvas, "pointerdown", (ev: PointerEvent) => { if (ev.button !== 0) return; const p = where(ev); this.down = { x: p.x, y: p.y, moved: false }; });
     on(this.canvas, "pointermove", (ev: PointerEvent) => {
       const p = where(ev);
+      this.pointer = p;
       if (this.down) { if (Math.hypot(p.x - this.down.x, p.y - this.down.y) > 4) this.down.moved = true; return; }
       if (ev.buttons) return;
+      if (this.hooks.labels) this.needLabels();
       const i = this.hit(p.x, p.y);
       if (i !== this.hovered) { this.hovered = i; this.canvas.classList.toggle("over", i >= 0); this.hooks.hover(i); this.need(); }
     });
@@ -360,6 +429,14 @@ export class Space {
       if (i >= 0) this.hooks.pick(i);
     });
     on(window, "blur", () => { this.down = null; });
+    /* a press on a name that can be pressed; the wheel over a name still moves the camera */
+    on(this.overlay, "click", (ev: MouseEvent) => {
+      const t = (ev.target as HTMLElement).closest?.(".g3-hit") as HTMLElement | null;
+      if (t && t.dataset.key && this.hooks.label) { ev.preventDefault(); this.hooks.label(t.dataset.key); }
+    });
+    on(this.overlay, "dblclick", (ev: MouseEvent) => { if ((ev.target as HTMLElement).closest?.(".g3-hit")) ev.stopPropagation(); });
+    on(this.overlay, "wheel", (ev: WheelEvent) => { ev.preventDefault(); this.canvas.dispatchEvent(new WheelEvent("wheel", ev)); }, { passive: false });
+    on(this.canvas, "pointerleave", () => { this.pointer = null; if (this.hooks.labels) this.needLabels(); });
     on(this.canvas, "pointerleave", () => { if (this.hovered >= 0 && !this.down) { this.hovered = -1; this.canvas.classList.remove("over"); this.hooks.hover(-1); this.need(); } });
     on(this.canvas, "dblclick", () => this.fit());
     /* the wheel (and a pinch, the wheel with Ctrl or Command) moves the camera and stops here, so it never also

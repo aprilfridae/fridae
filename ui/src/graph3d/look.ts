@@ -1,31 +1,65 @@
-/* How the 3D views look: each group's colour, the soft round glow every point is drawn with, and whether the window
-   is in its light or dark theme. */
+/* How the 3D views look: the colours, the soft dot every point is drawn with, and whether the window is in its light
+   or dark theme.
+   One small palette of calm colours that sit together, not a rainbow: dusk blue, clay, teal, ochre, heather, sage,
+   rose and moss, plus a warm grey for Fridae's own. Each category of the Knowledge map (and each project of the Chats
+   graph) takes one; a section inside a category only steps its colour a little lighter or darker, never to another
+   hue. The dark theme's colours are lighter so they glow on the night sky; the light theme's are deeper so they read
+   on a pale one. Past the eighth, a colour comes round again a step lighter or darker. */
 import * as THREE from "three";
 
 /* the window shows the light theme (index.html's applyTheme marks the page) */
 export const light = () => document.documentElement.dataset.appearance === "light";
 
-/* Colours with some life in them, natural rather than neon: mint, apricot, sky, rose, sun, lavender, lagoon, lime,
-   coral, periwinkle, sage and peach. On the dark theme they glow; on the light one the same colours, deeper, so they
-   read on a pale sky. Past these, more are made by turning round the colour wheel. */
-const DARK = ["#7fdcae", "#f7ae72", "#8fbaff", "#f492b6", "#ffd56e", "#b9a1ff", "#6fd7e2", "#c8e67b", "#ff9480", "#a3a8ff", "#a9d4a0", "#ffc29a"];
-const LIGHT = ["#1f9a64", "#d16f22", "#2f6fd6", "#c94477", "#b88a05", "#7152d1", "#14909e", "#6c9a17", "#d24b34", "#4a54d6", "#4f8a45", "#c46a2e"];
+/* dusk blue, clay, teal, ochre, heather, sage, rose, moss */
+export const PALETTE_DARK = ["#6f9de2", "#dc8a68", "#4fb5a6", "#d2a648", "#9c8ae2", "#7cba68", "#dc82a9", "#b2b257"];
+export const PALETTE_LIGHT = ["#3d6fb6", "#b45a3c", "#1f8a7e", "#a87a1c", "#6c5ab0", "#4b8a3c", "#a84f7b", "#7a7f22"];
+/* the warm grey of Fridae's own notes (and of what belongs to no category) */
+const NEUTRAL_DARK = "#b9b4aa", NEUTRAL_LIGHT = "#77736b";
+/* where a category of the vault goes in the palette when its colour is free; any other takes the next free one */
+export const PREFER: Record<string, number> = { "Roblox": 0, "Art and assets": 1, "Coding workflow": 2, "Documents": 3, "Product and UX research": 4,
+  "Writing": 5, "UI and UX": 6, "Cloud GPUs": 7 };
+/* the categories drawn in the warm grey */
+export const NEUTRAL = new Set(["Fridae", "Other"]);
+/* how much a section, or a colour come round again, is stepped lighter (+) or darker (-) */
+const STEPS = [0, 0.14, -0.14, 0.26, -0.26, 0.07, -0.07, 0.2, -0.2];
 
-function hex(h: string): [number, number, number] { const n = parseInt(h.slice(1), 16); return [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255]; }
-/* the i-th group's colour as r, g, b from 0 to 1 */
-export function groupColor(i: number, lit = light()): [number, number, number] {
-  const list = lit ? LIGHT : DARK;
-  if (i < list.length) return hex(list[i]);
-  const c = new THREE.Color().setHSL(((i * 137.508) % 360) / 360, lit ? 0.62 : 0.72, lit ? 0.4 : 0.72);
-  return [c.r, c.g, c.b];
+export type RGB = [number, number, number];
+function hex(h: string): RGB { const n = parseInt(h.slice(1), 16); return [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255]; }
+/* `c` a step lighter (t > 0, towards white) or darker (t < 0, towards black), keeping its hue */
+export function tone(c: RGB, t: number): RGB {
+  if (!t) return [c[0], c[1], c[2]];
+  return t > 0 ? [c[0] + (1 - c[0]) * t, c[1] + (1 - c[1]) * t, c[2] + (1 - c[2]) * t] : [c[0] * (1 + t), c[1] * (1 + t), c[2] * (1 + t)];
 }
-/* the text colour as r, g, b from 0 to 1, for what is not a group's (the chats on Overview's graph) */
-export function inkColor(): [number, number, number] {
+/* the k-th lightness step (0: the colour itself) */
+export const step = (k: number) => STEPS[k % STEPS.length] * (k >= STEPS.length ? 0.6 : 1);
+/* the i-th colour of the palette as r, g, b from 0 to 1 (-1: the warm grey, -2: the warm grey a step apart); past
+   the eighth, the same colours a step lighter or darker each time round */
+export function groupColor(i: number, lit = light()): RGB {
+  if (i < 0) return tone(hex(lit ? NEUTRAL_LIGHT : NEUTRAL_DARK), i === -1 ? 0 : lit ? 0.3 : -0.3);
+  const list = lit ? PALETTE_LIGHT : PALETTE_DARK, round = Math.floor(i / list.length);
+  return tone(hex(list[i % list.length]), round ? (round % 2 ? -0.22 : 0.18) * (lit ? 1 : 0.8) : 0);
+}
+/* Each category's place in the palette, in the order given: a known one where it prefers when that is free, Fridae's
+   and Other in the warm grey (Other a step apart), any other the next colour no category here has taken. */
+export function paletteOf(categories: string[]) {
+  const out = new Map<string, number>(), taken = new Set<number>();
+  for (const c of categories) if (c in PREFER && !NEUTRAL.has(c) && !taken.has(PREFER[c])) { out.set(c, PREFER[c]); taken.add(PREFER[c]); }
+  const n = PALETTE_DARK.length; let next = 0, extra = 0;
+  for (const c of categories) {
+    if (out.has(c)) continue;
+    if (NEUTRAL.has(c)) { out.set(c, c === "Fridae" ? -1 : -2); continue; }
+    while (next < n && taken.has(next)) next++;
+    if (next < n) { out.set(c, next); taken.add(next); next++; } else out.set(c, n + extra++);
+  }
+  return out;
+}
+/* the text colour as r, g, b from 0 to 1 */
+export function inkColor(): RGB {
   const c = new THREE.Color(getComputedStyle(document.documentElement).getPropertyValue("--text").trim() || "#ececed");
   return [c.r, c.g, c.b];
 }
 
-/* the soft round glow: bright in the middle, fading to nothing at its edge */
+/* the soft round dot: full in the middle, fading to nothing at its edge, with no ring or fringe */
 export function glowTexture() {
   const s = 128, cv = document.createElement("canvas"); cv.width = cv.height = s;
   const c = cv.getContext("2d")!, g = c.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2);

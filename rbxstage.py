@@ -1,7 +1,8 @@
 """Studio mode, the agents' side: the run, review items for the user to sign off, decisions and lessons.
 
 Everything is small JSON in <project>/.fridae/ (studio.json, review/<id>.json, review/<id>/ media), so it travels
-with the game; lessons are the user's notes (rbxnotes.py, .fridae/notes/). The Fridae app shows the review
+with the game; lessons are the user's notes (rbxnotes.py: a Roblox game's Knowledge/Roblox/Games/<Game>/, any other project's
+.fridae/notes/). The Fridae app shows the review
 items; agents use rbx_stage. Nothing here prints: functions return text, because the MCP server speaks JSON-RPC over
 stdout.
 
@@ -399,7 +400,7 @@ def _decisions_locked(project):
 
 
 def _lesson(project, a):
-    """A lesson is one of the user's notes (rbxnotes): this game's .fridae/notes/, or the notes for everything."""
+    """A lesson is one of the user's notes (rbxnotes): this game's own notes folder, or the notes for everything."""
     import rbxnotes
     scope = (a.get("scope") or "game").strip().lower()
     if scope not in ("game", "all"):

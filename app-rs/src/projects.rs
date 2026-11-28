@@ -150,6 +150,17 @@ fn save(list: Vec<Value>) {
     paths::update_config(|cfg| cfg.insert("projects".into(), json!(list)));
 }
 
+/// A project's name as the list shows it: the one the user gave, else its folder's name.
+pub fn name_of(path: &str) -> String {
+    saved().into_iter().find(|p| same(p["path"].as_str().unwrap_or(""), path)).and_then(|p| p["name"].as_str().filter(|n| !n.trim().is_empty()).map(str::to_string)).unwrap_or_else(|| paths::base_name(path.trim_end_matches(['/', '\\'])))
+}
+
+/// A project's own notes folder (categories::project_notes): a Roblox game's in Knowledge/Roblox/Games, any other
+/// project's `.fridae/notes`.
+pub fn notes_dir(home: &Path, path: &str) -> PathBuf {
+    crate::categories::project_notes(home, path, is_game(path), &name_of(path))
+}
+
 pub fn known(path: &str) -> bool {
     saved().iter().any(|p| same(p["path"].as_str().unwrap_or(""), path))
 }

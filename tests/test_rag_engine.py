@@ -204,7 +204,7 @@ class EngineCases:
         # Light's RRF scores times 0.3 put the old note below every candidate (review finding 4)
         self.fillers()
         home = os.path.join(self.tmp, "home")
-        write(os.path.join(home, "notes", "superseded.json"),
+        write(os.path.join(home, "Knowledge", "superseded.json"),
               json.dumps({"Bravo": {"by": "Charlie", "date": "x", "shelf": "vault"}}))
         eng = self.engine(plan=PLANS["light"])
         eng.sync()
@@ -253,7 +253,7 @@ class EngineCases:
     def test_superseded_through_the_sidecar(self):
         # the sidecar marks shipped notes (Bravo is the vault's); an entry names no note of the user's of that title
         home = os.path.join(self.tmp, "home")
-        write(os.path.join(home, "notes", "superseded.json"), json.dumps({
+        write(os.path.join(home, "Knowledge", "superseded.json"), json.dumps({
             "Bravo": {"by": "Alpha", "date": "x", "shelf": "vault"}, "Charlie": {"by": "Alpha", "date": "x"}}))
         eng = self.engine()
         eng.sync()

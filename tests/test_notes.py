@@ -1,6 +1,8 @@
 """The user's notes (rbxnotes.py, rbx_vault actions note/notes/forget/rule_edit, shelves yours and game).
 
-Every test points HOME_DIR and WORK at temporary folders: the real home folder is never touched.
+Notes for everything live in <home>/Knowledge, each in its category's folder (and the section that fits it); the
+House rules at Knowledge's top. Every test points HOME_DIR and WORK at temporary folders: the real home folder is
+never touched.
 """
 import os
 import shutil
@@ -28,6 +30,11 @@ class NotesTestCase(unittest.TestCase):
                   mock.patch.dict(os.environ, {"RBXKIT_PROJECT": "", "RBXKIT_AGENT_NAME": "UI expert"})):
             p.start()
             self.addCleanup(p.stop)
+        self.notes = os.path.join(self.home, "Knowledge")
+
+    def mine(self):
+        """The file names of the user's notes for everything, in whatever category folder each was filed."""
+        return sorted(os.path.basename(p) for _, p in rbxnotes.note_files(self.notes))
 
     def in_project(self):
         return mock.patch.dict(os.environ, {"RBXKIT_PROJECT": self.project})
@@ -47,10 +54,10 @@ class WriteTests(NotesTestCase):
     def test_note_scope_defaults_and_front_matter(self):
         out = self.vault("note", text="User wants thin outlines on every button, not thick black strokes.")
         self.assertIn("everything", out)
-        notes = os.path.join(self.home, "notes")
-        [name] = self.files(notes)
+        [(_, path)] = rbxnotes.note_files(self.notes)
+        name = os.path.basename(path)
         self.assertEqual(name, "User wants thin outlines on every button, not….md")
-        with open(os.path.join(notes, name), encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             text = f.read()
         for line in ("scope: all", "by: UI expert", "when: ", "thick black strokes"):
             self.assertIn(line, text)
@@ -60,7 +67,7 @@ class WriteTests(NotesTestCase):
         self.assertEqual(self.files(os.path.join(self.project, ".fridae", "notes")), ["Shop palette.md"])
         with self.in_project():
             self.vault("note", text="Menus fade, never slide.", scope="all", title="Menu motion")
-        self.assertIn("Menu motion.md", self.files(notes))
+        self.assertIn("Menu motion.md", self.mine())
 
     def test_caps(self):
         with self.assertRaises(KitError):
@@ -80,15 +87,14 @@ class WriteTests(NotesTestCase):
                 break
         else:
             self.fail("the House rules file was never full")
-        with open(os.path.join(self.home, "notes", rbxnotes.RULES_NAME), encoding="utf-8") as f:
+        with open(os.path.join(self.notes, rbxnotes.RULES_NAME), encoding="utf-8") as f:
             self.assertLessEqual(len(f.read()), rbxnotes.RULES_FILE_CAP)
 
     def test_rule_goes_to_house_rules_not_a_note(self):
         isError, out = self.tool(action="note", text="Always ask for my Illustrator exports first.", rule="true")
         self.assertFalse(isError, out)
-        notes = os.path.join(self.home, "notes")
-        self.assertEqual(self.files(notes), [rbxnotes.RULES_NAME])
-        with open(os.path.join(notes, rbxnotes.RULES_NAME), encoding="utf-8") as f:
+        self.assertEqual((self.files(self.notes), self.mine()), ([rbxnotes.RULES_NAME], []))
+        with open(os.path.join(self.notes, rbxnotes.RULES_NAME), encoding="utf-8") as f:
             self.assertEqual(f.read(), "# House rules\n\n- Always ask for my Illustrator exports first.\n")
 
     def test_titles_are_sanitised(self):
@@ -101,8 +107,7 @@ class WriteTests(NotesTestCase):
         self.assertLessEqual(len(rbxnotes.safe_title("word " * 60)), rbxnotes.TITLE_MAX)
         self.vault("note", text="one", title="../../escape")
         self.vault("note", text="two", title="/abs/escape")
-        notes = os.path.join(self.home, "notes")
-        self.assertEqual(self.files(notes), ["abs escape.md", "escape.md"])
+        self.assertEqual(self.mine(), ["abs escape.md", "escape.md"])
         self.assertEqual(sorted(os.listdir(self.tmp)), ["My Gäme é", "home é"], "nothing written outside the notes folder")
 
     def test_duplicates_get_a_number(self):
@@ -111,7 +116,9 @@ class WriteTests(NotesTestCase):
         self.assertTrue(self.vault("note", text="same", title="Palette").startswith("Not saved"))
         for _ in range(2):
             self.vault("note", text="same", title="Palette", force=True)
-        self.assertEqual(self.files(os.path.join(self.home, "notes")), ["Palette 2.md", "Palette 3.md", "Palette.md"])
+        self.assertEqual(self.mine(), ["Palette 2.md", "Palette 3.md", "Palette.md"])
+        # all three in one folder: the category the chooser gave "Palette" (UI and UX)
+        self.assertEqual({os.path.dirname(p) for _, p in rbxnotes.note_files(self.notes)}, {os.path.join(self.notes, "UI and UX")})
 
     def test_concurrent_writers_lose_nothing(self):
         threads = [threading.Thread(target=self.vault, args=("note",), kwargs={"text": "n%d" % n, "title": "Same", "force": True})
@@ -120,8 +127,8 @@ class WriteTests(NotesTestCase):
             t.start()
         for t in threads:
             t.join()
-        self.assertEqual(len(self.files(os.path.join(self.home, "notes"))), 15)
-        self.assertFalse([f for f in os.listdir(os.path.join(self.home, "notes")) if f.startswith(".tmp-")])
+        self.assertEqual(len(self.mine()), 15)
+        self.assertFalse([f for _, _, fs in os.walk(self.notes) for f in fs if f.startswith(".tmp-")])
 
 
 class ManageTests(NotesTestCase):
@@ -145,11 +152,11 @@ class ManageTests(NotesTestCase):
         with self.assertRaises(KitError) as cm:
             self.vault("forget", title="wrong", scope="all")
         self.assertIn("Wrong idea 2", str(cm.exception))
-        self.assertEqual(len(self.files(os.path.join(self.home, "notes"))), 2)
+        self.assertEqual(len(self.mine()), 2)
         out = self.vault("forget", title="wrong idea", scope="all")
         self.assertIn(".trash", out)
-        notes = os.path.join(self.home, "notes")
-        self.assertEqual(self.files(notes), ["Wrong idea 2.md"])
+        notes = self.notes
+        self.assertEqual(self.mine(), ["Wrong idea 2.md"])
         self.assertEqual(self.files(os.path.join(notes, ".trash")), ["Wrong idea.md"])
         self.vault("note", text="third", title="Wrong idea")
         self.vault("forget", title="Wrong idea", scope="all")
@@ -165,7 +172,7 @@ class ManageTests(NotesTestCase):
         self.assertEqual(self.vault("rule_edit", old="gradients", text="Never use gradients anywhere.", scope="all"),
                          "House rule changed.")
         self.assertEqual(self.vault("rule_edit", old="robux", text="", scope="all"), "House rule removed.")
-        with open(os.path.join(self.home, "notes", rbxnotes.RULES_NAME), encoding="utf-8") as f:
+        with open(os.path.join(self.notes, rbxnotes.RULES_NAME), encoding="utf-8") as f:
             self.assertEqual(f.read(), "# House rules\n\n- Never use gradients anywhere.\n")
         with self.assertRaises(KitError):
             self.vault("rule_edit", old="zebra", text="x", scope="all")
@@ -209,11 +216,11 @@ class SearchTests(NotesTestCase):
         text = self.vault("search", query="phone emulator menu", shelf="yours")
         self.assertRegex(text, r"\[yours\] studio-lessons .*\[lesson · agent\]")
         self.assertFalse(os.path.exists(old))
-        self.assertTrue(os.path.isfile(os.path.join(self.home, "notes", rbxnotes.LESSONS_NAME)))
+        self.assertTrue(os.path.isfile(os.path.join(self.notes, rbxnotes.LESSONS_NAME)))
         # if it could not be moved, the old place is still read
         with open(old, "w", encoding="utf-8") as f:
             f.write("- 2026-10-02: Old place still read.\n")
-        os.remove(os.path.join(self.home, "notes", rbxnotes.LESSONS_NAME))
+        os.remove(os.path.join(self.notes, rbxnotes.LESSONS_NAME))
         with mock.patch("os.replace", side_effect=OSError("locked")):
             self.assertIn(("studio-lessons", old), rbxnotes.yours_files())
 
@@ -228,7 +235,7 @@ class SearchTests(NotesTestCase):
 
 class Round3Tests(NotesTestCase):
     def rules(self, folder=None):
-        with open(os.path.join(folder or os.path.join(self.home, "notes"), rbxnotes.RULES_NAME), encoding="utf-8") as f:
+        with open(os.path.join(folder or self.notes, rbxnotes.RULES_NAME), encoding="utf-8") as f:
             return f.read()
 
     def test_parallel_rule_writers_lose_nothing(self):
@@ -248,10 +255,10 @@ class Round3Tests(NotesTestCase):
         text = self.rules()
         for n in range(25):
             self.assertIn("- Rule %d.\n" % n, text)
-        self.assertFalse(os.path.exists(os.path.join(self.home, "notes", ".lock")))
+        self.assertFalse(os.path.exists(os.path.join(self.notes, ".lock")))
 
     def test_an_overfull_rules_file_can_shrink(self):
-        notes = os.path.join(self.home, "notes")
+        notes = self.notes
         os.makedirs(notes)
         with open(os.path.join(notes, rbxnotes.RULES_NAME), "w", encoding="utf-8") as f:
             f.write("# House rules\n\n" + "".join("- Hand-written rule %d %s\n" % (n, "x" * 60) for n in range(40)))
@@ -274,7 +281,7 @@ class Round3Tests(NotesTestCase):
         os.makedirs(outside)
         with open(os.path.join(outside, "Secret.md"), "w", encoding="utf-8") as f:
             f.write("secret zebra")
-        notes = os.path.join(self.home, "notes")
+        notes = self.notes
         os.makedirs(notes)
         os.symlink(os.path.join(outside, "Secret.md"), os.path.join(notes, "Linked.md"))
         self.assertEqual(rbxnotes.note_files(notes), [])
@@ -316,7 +323,7 @@ class Round3Tests(NotesTestCase):
             rbxstage.run("lesson", {"project": self.project, "text": "Gaps for JumpPower 50 need 12 studs.", "scope": "game"})
             text = self.vault("search", query="JumpPower gaps", shelf="game")
         self.assertRegex(text, r"\[game\] .*\[lesson · this game ")
-        self.assertFalse(os.path.exists(os.path.join(self.home, "notes")))
+        self.assertFalse(os.path.exists(self.notes))
         with self.in_project():  # the Lead or an ordinary chat may save for every game
             rbxstage.run("lesson", {"project": self.project, "text": "Brief experts with PROJECT.md's remotes.", "scope": "all"})
         self.assertRegex(self.vault("search", query="brief experts remotes", shelf="yours"), r"\[yours\] .*\[lesson · ")
