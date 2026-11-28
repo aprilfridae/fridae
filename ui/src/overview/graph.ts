@@ -21,7 +21,7 @@ import type { Layout, Space } from "../graph3d/index";
 type Node = { id: string; kind: "project" | "chat" | "expert" | "saved" | "step"; label: string;
   path?: string; lead?: string | null; busy?: boolean; weight?: number; pane?: string; swarm?: string; chat?: string; born?: number; of?: string; newest?: boolean };
 const og = { nodes: [] as Node[], index: new Map<string, number>(), links: [] as [string, string][], hover: -1, timer: 0, still: false, sig: "", shape: "",
-  space: null as Space | null, layout: null as Layout | null, failed: false };
+  space: null as Space | null, layout: null as Layout | null };
 let el: HTMLElement | null = null;
 
 /* What a check may look at: how many frames were asked for and drawn, whether one is waiting, and each node with
@@ -187,23 +187,29 @@ function step(): number {
   if (og.still) { const t0 = performance.now(); while (L.step() && performance.now() - t0 < 12); return L.asleep ? 1 : 2; }
   return L.step() ? 1 : 0;
 }
-/* the 3D view, once its code is here (and the graph still wants it); its code is fetched the first time the graph
-   is in front */
+/* the 3D view, once its code is here, in the graph's place as it is then (Overview may have switched away and back
+   while the code came); its code is fetched the first time the graph is in front. A load that failed, or a window
+   that could not draw in 3D, is tried again the next time the graph comes to the front. */
 let starting = false;
-function start(host: HTMLElement) {
-  if (starting || og.space || og.failed) return;
+function start() {
+  if (starting || og.space || !el) return;
   starting = true;
+  const failed = () => { starting = false; og.space = null; og.layout = null; el?.classList.add("g3-failed"); };
   load3d().then((m) => {
     starting = false;
-    if (el !== host || og.space) return;
-    og.layout = new m.Layout({ charge: 2600, center: 0.0009, linkK: 0.012, groupK: 0, damping: 0.86, hot: 120, cool: 0.985 });
-    og.space = new m.Space(host, {
-      seen, still: () => og.still, density: sharp, step, pulsing: () => og.nodes.some((n) => n.busy),
-      pick: open, hover: (i) => { og.hover = i; look(); },
-    });
+    const host = el;
+    if (!host || og.space) return;
+    try {
+      og.layout = new m.Layout({ charge: 2600, center: 0.0009, linkK: 0.012, groupK: 0, damping: 0.86, hot: 120, cool: 0.985 });
+      og.space = new m.Space(host, {
+        seen, still: () => og.still, density: sharp, step, pulsing: () => og.nodes.some((n) => n.busy),
+        pick: open, hover: (i) => { og.hover = i; look(); },
+      });
+    } catch (e) { failed(); return; }
+    host.classList.remove("g3-failed");
     place(og.nodes, og.links); og.layout.restart();
     watch();
-  }).catch(() => { starting = false; og.failed = true; og.space = null; og.layout = null; host.classList.add("g3-failed"); });
+  }, failed);
 }
 /* a press on a node: a project opens its Lead's chat, or its Review when it has no Lead; a chat opens in Chat, an
    expert too, and a saved chat is opened first */
@@ -224,7 +230,7 @@ export function tick() {
    strength; coming back to it, only what changed stirs it. Out of sight, nothing runs at all. */
 export function watch() {
   if (!seen()) { og.space?.sleep(); clearInterval(og.timer); og.timer = 0; return; }
-  if (!og.space) start(el!);
+  if (!og.space) start();
   const first = !og.nodes.length, changed = sync();
   if (changed === "layout") { if (first) og.layout?.restart(); else og.layout?.wake(); } else if (changed) look();
   og.space?.need();

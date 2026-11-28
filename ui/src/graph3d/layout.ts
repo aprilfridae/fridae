@@ -16,6 +16,7 @@ export type LayoutOpts = {
   cool: number;        /* how much heat is kept each step after that */
   theta: number;       /* how far off a crowd must be to push as one (larger: rougher and quicker) */
 };
+const MAX_SPEED = 40;
 const DEFAULTS: LayoutOpts = { charge: 900, center: 0.0012, linkK: 0.02, groupK: 0.004, damping: 0.86, hot: 120, cool: 0.985, theta: 0.9 };
 
 export class Layout {
@@ -26,6 +27,9 @@ export class Layout {
   mass = new Float32Array(0);      /* how hard each node pushes (a hub pushes harder) */
   links = new Uint32Array(0);      /* two node numbers per link */
   rest = new Float32Array(0);      /* each link's length */
+  /* each link's pull, weakened by how many links its ends have (a note with 300 links would otherwise be pulled 300
+     ways at full strength, and fly apart), and how much of it the end with fewer links takes */
+  private pull = new Float32Array(0); private bias = new Float32Array(0);
   pinned = -1;                     /* a node held in place (dragged), or -1 */
   heat = 1; age = 0; calm = 0; asleep = false;
   o: LayoutOpts;
@@ -53,6 +57,12 @@ export class Layout {
     this.links = Uint32Array.from(links as ArrayLike<number>);
     this.rest = new Float32Array(this.links.length / 2);
     for (let k = 0; k < this.rest.length; k++) this.rest[k] = rest(k);
+    const deg = new Uint32Array(n); for (const x of this.links) deg[x]++;
+    this.pull = new Float32Array(this.rest.length); this.bias = new Float32Array(this.rest.length);
+    for (let k = 0; k < this.rest.length; k++) {
+      const da = deg[this.links[k * 2]], db = deg[this.links[k * 2 + 1]];
+      this.pull[k] = 2 / Math.min(da, db); this.bias[k] = da / (da + db);
+    }
     let groups = 0; for (let i = 0; i < n; i++) groups = Math.max(groups, this.group[i] + 1);
     this.gsum = new Float64Array(groups * 4);
     const cap = n * 8 + 64;
@@ -165,14 +175,17 @@ export class Layout {
     for (let e = 0; e < this.rest.length; e++) {
       const a = L[e * 2], b = L[e * 2 + 1];
       const dx = p[b * 3] - p[a * 3], dy = p[b * 3 + 1] - p[a * 3 + 1], dz = p[b * 3 + 2] - p[a * 3 + 2];
-      const d = Math.sqrt(dx * dx + dy * dy + dz * dz) || 0.01, f = (d - this.rest[e]) * o.linkK * k / d;
-      v[a * 3] += dx * f; v[a * 3 + 1] += dy * f; v[a * 3 + 2] += dz * f;
-      v[b * 3] -= dx * f; v[b * 3 + 1] -= dy * f; v[b * 3 + 2] -= dz * f;
+      const d = Math.sqrt(dx * dx + dy * dy + dz * dz) || 0.01, f = (d - this.rest[e]) * o.linkK * k * this.pull[e] / d;
+      const fb = f * this.bias[e], fa = f - fb;   /* the end with more links moves less */
+      v[a * 3] += dx * fa; v[a * 3 + 1] += dy * fa; v[a * 3 + 2] += dz * fa;
+      v[b * 3] -= dx * fb; v[b * 3 + 1] -= dy * fb; v[b * 3 + 2] -= dz * fb;
     }
     let fastest = 0;
     for (let i = 0; i < n * 3; i++) {
       if (this.pinned >= 0 && (i / 3 | 0) === this.pinned) { v[i] = 0; continue; }
-      v[i] *= o.damping; p[i] += v[i];
+      /* never faster than MAX_SPEED a step, and a bad number is stopped where it is */
+      v[i] = v[i] * o.damping; if (!(Math.abs(v[i]) < MAX_SPEED)) v[i] = v[i] > 0 ? MAX_SPEED : v[i] < 0 ? -MAX_SPEED : 0;
+      p[i] += v[i];
       const a = Math.abs(v[i]); if (a > fastest) fastest = a;
     }
     /* cooling: full strength for the first steps after it starts, then easing off */

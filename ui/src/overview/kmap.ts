@@ -19,8 +19,14 @@ export class KnowledgeMap {
   g: Graph; space: Space | null = null; layout: Layout | null = null; m: Mod | null = null;
   degree: Int32Array; groups: string[] = []; groupOf: Int32Array; colourIdx = new Map<string, number>();
   hover = -1; picked = -1; still = false; host: HTMLElement;
+  private disposed = false;   /* let go of (the view closed), perhaps while the 3D code was still coming */
   onPick: (i: number) => void; onHover: (i: number) => void;
-  private near: number[][] = [];
+  near: number[][] = [];   /* each note's linked notes */
+  /* the lines shown while nothing is pointed at: each note's two strongest links (a link between two notes with few
+     links says more than one to a note linked from everywhere, and one inside a group more than one across). A big
+     vault has some 24,000 links; all of them at once are a solid web. The rest show for the note under the pointer
+     and the note that is open. */
+  strong: Uint8Array;
   private off: (() => void)[] = [];
 
   constructor(host: HTMLElement, g: Graph, onPick: (i: number) => void, onHover: (i: number) => void) {
@@ -39,6 +45,11 @@ export class KnowledgeMap {
       while (taken.has(next)) next++;
       this.colourIdx.set(name, next++);
     }
+    this.strong = new Uint8Array(g.links.length);
+    const by: number[][] = g.notes.map(() => []);
+    g.links.forEach(([a, b], e) => { by[a].push(e); by[b].push(e); });
+    const score = (e: number) => { const [a, b] = g.links[e]; return (this.groupOf[a] === this.groupOf[b] ? 2 : 1) / Math.sqrt(this.degree[a] * this.degree[b]); };
+    for (const es of by) es.sort((x, y) => score(y) - score(x)).slice(0, 2).forEach((e) => (this.strong[e] = 1));
     const m = window.matchMedia("(prefers-reduced-motion: reduce)"); this.still = m.matches;
     const motion = () => { this.still = m.matches; this.space?.need(); };
     m.addEventListener("change", motion); this.off.push(() => m.removeEventListener("change", motion));
@@ -50,6 +61,7 @@ export class KnowledgeMap {
   /* the 3D view, once its code is here; false when this window cannot draw in 3D */
   async start() {
     const m = this.m = await load3d();
+    if (this.disposed) return false;
     const g = this.g, n = g.notes.length;
     this.layout = new m.Layout({ charge: 420, center: 0.0035, linkK: 0.018, groupK: 0.03, damping: 0.84, hot: 140, cool: 0.984, theta: 1 });
     /* each group starts round its own place on a sphere, so the clouds form at once instead of untangling */
@@ -99,13 +111,16 @@ export class KnowledgeMap {
     for (let i = 0; i < n; i++) {
       const c = cols[this.groupOf[i]];
       sp.col[i * 3] = c[0]; sp.col[i * 3 + 1] = c[1]; sp.col[i * 3 + 2] = c[2];
-      sp.size[i] = 13 + 6 * Math.sqrt(this.degree[i]);
-      sp.alpha[i] = (h < 0 || near.has(i) ? 1 : 0.2) * (lit ? 0.95 : 0.85);
-      sp.fx[i * 2] = 0; sp.fx[i * 2 + 1] = i === this.picked ? 1 : 0;
+      /* the open note is bigger, fully bright and ringed, whatever the pointer is over */
+      const on = i === this.picked;
+      sp.size[i] = (13 + 6 * Math.sqrt(this.degree[i])) * (on ? 1.9 : 1);
+      sp.alpha[i] = on ? 1 : (h < 0 || near.has(i) ? 1 : 0.2) * (lit ? 0.95 : 0.85);
+      sp.fx[i * 2] = 0; sp.fx[i * 2 + 1] = on ? 1 : 0;
     }
-    const base = lit ? 0.16 : 0.1;
+    const base = lit ? 0.16 : 0.1, p = this.picked;
     this.g.links.forEach(([a, b], e) => {
-      const on = h >= 0 && (a === h || b === h), al = on ? 0.8 : h >= 0 ? 0.025 : base;
+      /* the note under the pointer: all its lines bright; the open note: all its lines clear; else the strongest, faint */
+      const al = h >= 0 && (a === h || b === h) ? 0.8 : p >= 0 && (a === p || b === p) ? 0.45 : !this.strong[e] ? 0 : h >= 0 ? 0.02 : base;
       for (const [end, i] of [[0, a], [1, b]]) { const o = e * 8 + end * 4; sp.lcol[o] = sp.col[i * 3]; sp.lcol[o + 1] = sp.col[i * 3 + 1]; sp.lcol[o + 2] = sp.col[i * 3 + 2]; sp.lcol[o + 3] = al; }
     });
     /* names: the note under the pointer, its best-linked neighbours, the note that is open, and a few of the
@@ -142,7 +157,7 @@ export class KnowledgeMap {
     return { where: where && sp ? this.g.notes.map((x, i) => ({ title: x.title, ...sp.screen(i) })) : undefined, notes: this.g.notes.length, links: this.g.links.length, groups: this.groups.length, ready: !!sp, frames: sp ? sp.frames : 0, drawn: sp ? sp.drawn : 0, waiting: !!(sp && sp.raf), asleep: L ? L.asleep : true, picked: this.picked };
   }
   /* everything let go: the 3D view and its listeners */
-  dispose() { this.off.forEach((f) => f()); this.off = []; this.space?.dispose(); this.space = null; this.layout = null; }
+  dispose() { this.disposed = true; this.off.forEach((f) => f()); this.off = []; this.space?.dispose(); this.space = null; this.layout = null; }
 }
 
 /* canvas px per page px (graph.ts' `sharp`) */
@@ -151,11 +166,13 @@ function sharp() {
   return cssZoom() !== 1 ? density * cssZoom() : Math.min(3, Math.max(density, density * z));
 }
 
-/* The note a [[link]] names, as the map's server works it out (knowledge_graph.rs `link_key`): the part before `|`
-   and `#`, the last part of a path, without `.md`, in lower case. */
+/* What a [[link]] names, as the map's server works it out (knowledge_graph.rs `link_key`), to look it up in the
+   note's own `targets`: the part before `|` (written `\|` in a table) and `#`, with `/` between a path's parts,
+   without `.md`, in lower case. */
 export function linkKey(inner: string) {
-  let t = inner.split("|")[0].split("#")[0].trim();
-  t = t.split(/[\\/]/).pop()!.trim();
-  if (t.toLowerCase().endsWith(".md")) t = t.slice(0, -3);
-  return t.trim().toLowerCase();
+  let t = inner.split("|")[0];
+  if (t.endsWith("\\")) t = t.slice(0, -1);
+  t = t.split("#")[0].trim().replace(/\\/g, "/").replace(/^(\.\/)+/, "").replace(/^\/+/, "").trim().toLowerCase();
+  if (t.endsWith(".md")) t = t.slice(0, -3);
+  return t.trim();
 }

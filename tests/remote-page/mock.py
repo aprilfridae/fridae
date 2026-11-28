@@ -60,7 +60,9 @@ FOUND = [{"id": "m2", "name": "Studio laptop", "addr": "192.168.1.31", "port": 4
 GOOD = "ABCDEFGHJK"
 
 # Overview's Knowledge map (knowledge_graph.rs): a few dozen notes in their groups, joined by [[links]]. With
-# MOCK_KNOWLEDGE=<n>, n made-up notes instead, to see how the map copes with a big vault.
+# MOCK_KNOWLEDGE=<n>, n made-up notes instead, to see how the map copes with a big vault; with MOCK_KNOWLEDGE=vault,
+# the app's own vault/ folder read as knowledge_graph.rs reads it (groups, links by name or by a path's ending, the
+# same folder first), and each note's resolved links (`targets`) sent with its text.
 KN_GROUPS = {
     "UI and UX": ["Menu Motion", "Accessibility", "ScreenGui Fundamentals", "Shop Screens", "HUD Layout", "Text Size", "Buttons That Feel Good"],
     "Luau Scripting": ["Tweening Basics", "Parallel Luau and Actors", "Buffers and Binary Data", "Instances Attributes and Tags", "CollectionService Patterns", "Signals"],
@@ -81,7 +83,54 @@ KN_LINKS = [("Menu Motion", "Tweening Basics"), ("Menu Motion", "Accessibility")
             ("Working With Agents", "Reviewing a Run"), ("Start Here", "Designer"), ("Designer", "Builder"), ("Builder", "Scripter"), ("Scripter", "Tester"),
             ("Shop ideas", "Shop Screens"), ("Colour palette", "Accessibility"), ("Lava stage", "Lava and Hazards"), ("Lava stage", "Checkpoints"), ("Stage list", "Lava stage"),
             ("Playtest notes", "Stage list"), ("Retention and Return Hooks", "Leaderboards"), ("Menu Motion", "Shop Screens"), ("Tweening Basics", "Signals")]
+KN_TARGETS = {}
+def vault_knowledge():
+    import re
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "vault")
+    found = []
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        for f in sorted(files):
+            if f.startswith(".") or not f.lower().endswith(".md"): continue
+            path = os.path.join(folder, f); rel = os.path.relpath(path, root).replace(os.sep, "/"); parts = rel.split("/")
+            if parts[0] == "Roblox": group = re.sub(r"^\d+[ ._-]*", "", parts[1]) or parts[1] if len(parts) > 2 else "Roblox"
+            elif parts[:2] == ["Fridae", "Team"]: group = "Fridae team"
+            elif parts[:2] == ["Fridae", "Data"]: group = "Fridae data"
+            else: group = "Fridae guides"
+            found.append({"id": len(found), "title": f[:-3], "group": group, "shelf": "vault", "path": path, "rel": rel[:-3].lower()})
+    by = {}
+    for n in found: by.setdefault(n["title"].lower(), []).append(n["id"])
+    def key(inner):
+        t = inner.split("|")[0]
+        t = t[:-1] if t.endswith("\\") else t
+        t = t.split("#")[0].strip().replace("\\", "/")
+        while t.startswith("./"): t = t[2:]
+        t = t.lstrip("/").strip().lower()
+        return t[:-3] if t.endswith(".md") else t
+    def resolve(k, i):
+        cands = by.get(k.rsplit("/", 1)[-1], [])
+        if "/" in k: return next((j for j in cands if found[j]["rel"] == k or found[j]["rel"].endswith("/" + k)), None)
+        here = found[i]["rel"].rsplit("/", 1)[0] if "/" in found[i]["rel"] else ""
+        return min(cands, key=lambda j: 0 if (found[j]["rel"].rsplit("/", 1)[0] if "/" in found[j]["rel"] else "") == here else 1, default=None)
+    links, texts = set(), {}
+    for n in found:
+        text = open(n["path"], encoding="utf-8", errors="replace").read(); texts[n["path"]] = text; mine = {}
+        fenced = False
+        for line in text.splitlines():
+            if line.lstrip().startswith(("```", "~~~")): fenced = not fenced; continue
+            if fenced: continue
+            for k, part in enumerate(line.split("`")):
+                if k % 2: continue
+                for inner in re.findall(r"\[\[(.*?)\]\]", part):
+                    kk = key(inner); j = resolve(kk, n["id"]) if kk else None
+                    if j is None: continue
+                    mine[kk] = j
+                    if j != n["id"]: links.add((min(j, n["id"]), max(j, n["id"])))
+        KN_TARGETS[n["path"]] = mine
+    return {"notes": [{k: v for k, v in n.items() if k != "rel"} for n in found], "links": sorted(links)}, texts
+
 def knowledge0():
+    if os.environ.get("MOCK_KNOWLEDGE") == "vault": return vault_knowledge()
     big = int(os.environ.get("MOCK_KNOWLEDGE") or 0)
     if big:
         import random
@@ -321,7 +370,7 @@ class H(BaseHTTPRequestHandler):
         if p == "/api/knowledge-note":
             path = q.get("path", [""])[0]
             if ".." in path or not path.lower().endswith(".md") or path not in KN_TEXT: return self.send({"ok": False, "error": "That is not one of your notes."})
-            return self.send({"ok": True, "text": KN_TEXT[path], "path": path})
+            return self.send({"ok": True, "text": KN_TEXT[path], "path": path, "targets": KN_TARGETS.get(path, {})})
         if p == "/api/knowledge-open":
             return self.send({"ok": True} if body.get("path") in KN_TEXT else {"ok": False, "error": "That is not one of your notes."})
         if p == "/api/remote/forget":

@@ -14,31 +14,43 @@ let current: KnowledgeMap | null = null;
 export function kstats(where?: boolean) { return current ? current.stats(!!where) : null; }
 
 /* The note's words for the panel: its front matter, comments and quote marks left out, then the chat's markdown, then
-   each [[link]] made a link that flies to the note it names (or plain words when it names no note). */
-function render(text: string, title: string, known: Map<string, number>) {
+   each [[link]] made a link that flies to the note it names (or plain words when it names no note). What each link
+   names comes from the server (`targets`: {link key: note id}), which tells apart notes with the same name. */
+function render(text: string, title: string, targets: Record<string, number>) {
   let t = text.replace(/\r/g, "").replace(/^---\n[\s\S]*?\n---\n/, "").replace(/<!--[\s\S]*?-->/g, "");
   /* a quote's marks go; a callout's "[!tip] Title" line is its title in bold (its kind when it has none) */
   t = t.split("\n").map((l) => l.replace(/^\s*>\s?/, "").replace(/^\[!(\w+)\][+-]?\s*(.*)$/, (_m, w: string, title: string) => "**" + (title.trim() || w.charAt(0).toUpperCase() + w.slice(1)) + "**")).join("\n");
   /* the note's own first heading says what the panel's title already says */
   t = t.replace(/^\s*#\s+(.+)\n/, (all, h: string) => (h.trim().toLowerCase() === title.trim().toLowerCase() ? "" : all));
+  /* a table's "[[Note\|words]]": its "\|" is kept from the table's own "|" until the link is made */
+  t = t.replace(/\[\[[^\]\n]*\]\]/g, (l) => l.replace(/\\\|/g, "\u0001"));
   const unesc = (s: string) => s.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
   return md(t).split(/(<pre>[\s\S]*?<\/pre>|<code>[\s\S]*?<\/code>)/).map((part, i) => (i % 2 ? part : part.replace(/!?\[\[([^\]]+)\]\]/g, (_m, inner: string) => {
-    const raw = unesc(inner), shown = raw.includes("|") ? raw.split("|").slice(1).join("|") : raw.split("#")[0] || raw, key = linkKey(raw);
+    const raw = unesc(inner).replace(/\u0001/g, "|"), shown = raw.includes("|") ? raw.split("|").slice(1).join("|") : raw.split("#")[0] || raw, key = linkKey(raw);
     const words = shown.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-    return known.has(key) ? '<a href="#" class="kn-link" data-to="' + known.get(key) + '" title="Go to this note">' + words + "</a>" : '<span class="kn-miss" title="No note by this name">' + words + "</span>";
+    const to = Object.prototype.hasOwnProperty.call(targets, key) ? Number(targets[key]) : -1;
+    return to >= 0 ? '<a href="#" class="kn-link" data-to="' + to + '" title="Go to this note">' + words + "</a>" : '<span class="kn-miss" title="No note by this name">' + words + "</span>";
   }))).join("");
 }
 
 function Panel({ map, i, go, close }: { map: KnowledgeMap; i: number; go(i: number): void; close(): void }) {
-  const note = map.g.notes[i], [text, setText] = useState<string | null>(null), [err, setErr] = useState(""), [said, setSaid] = useState("");
-  const body = useRef<HTMLDivElement>(null);
-  const known = useMemo(() => { const k = new Map<string, number>(); map.g.notes.forEach((x, j) => { const t = x.title.toLowerCase(); if (!k.has(t)) k.set(t, j); }); return k; }, [map]);
+  const note = map.g.notes[i], [text, setText] = useState<string | null>(null), targets = useRef<Record<string, number>>({}), [err, setErr] = useState(""), [said, setSaid] = useState("");
+  const body = useRef<HTMLDivElement>(null), box = useRef<HTMLElement>(null);
+  /* the map's middle moves to the part the panel leaves uncovered, so a note flown to is not behind it (none when
+     the panel lies across the whole width, on a narrow window) */
+  useEffect(() => {
+    const el = box.current!, host = el.parentElement!;
+    const put = () => { const left = el.offsetLeft, w = host.clientWidth; map.space?.setInset(left > w * 0.3 ? w - left : 0); };
+    const ro = new ResizeObserver(put); ro.observe(el); ro.observe(host); put();
+    return () => { ro.disconnect(); map.space?.setInset(0); };
+  }, [map]);
+  const linked = useMemo(() => map.near[i].slice().sort((a, b) => map.g.notes[a].title.localeCompare(map.g.notes[b].title)), [map, i]);
   useEffect(() => {
     let live = true; setText(null); setErr(""); setSaid("");
-    api("/api/knowledge-note?path=" + encodeURIComponent(note.path)).then((r) => { if (!live) return; if (r && r.ok) setText(r.text || ""); else setErr((r && r.error) || "That note could not be read."); }, () => live && setErr("That note could not be read."));
+    api("/api/knowledge-note?path=" + encodeURIComponent(note.path)).then((r) => { if (!live) return; if (r && r.ok) { targets.current = (r.targets && typeof r.targets === "object") ? r.targets : {}; setText(r.text || ""); } else setErr((r && r.error) || "That note could not be read."); }, () => live && setErr("That note could not be read."));
     return () => { live = false; };
   }, [note.path]);
-  useEffect(() => { if (body.current) { body.current.innerHTML = text === null ? "" : render(text, note.title, known); body.current.scrollTop = 0; } }, [text]);
+  useEffect(() => { if (body.current) { body.current.innerHTML = text === null ? "" : render(text, note.title, targets.current); (body.current.parentElement as HTMLElement).scrollTop = 0; } }, [text]);
   const click = (ev: MouseEvent) => {
     const a = (ev.target as HTMLElement).closest("a.kn-link") as HTMLElement | null;
     if (!a) return;
@@ -47,15 +59,21 @@ function Panel({ map, i, go, close }: { map: KnowledgeMap; i: number; go(i: numb
   const edit = async () => { const r = await api("/api/knowledge-open", { path: note.path }).catch(() => null); setSaid(r && r.ok ? "" : (r && r.error) || "It could not be opened."); };
   const c = map.colour(i);
   return (
-    <aside class="kn-panel" aria-label={"The note " + note.title}>
+    <aside class="kn-panel" ref={box} aria-label={"The note " + note.title}>
       <header class="kn-head">
         <div class="kn-title"><h2>{note.title}</h2><span class="kn-group"><i style={{ background: c }} />{note.group}</span></div>
         <button class="icon kn-x" aria-label="Close the note" title="Close the note" onClick={close}><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" /></svg></button>
       </header>
-      <div class="kn-acts"><button class="pill sm" onClick={edit} title={note.path}>Open in editor</button><span class="kn-n">{map.degree[i] === 1 ? "1 linked note" : map.degree[i] + " linked notes"}</span></div>
+      <div class="kn-acts"><button class="pill sm" onClick={edit} title={note.path}>Open in editor</button></div>
       {said && <p class="kn-said" role="status">{said}</p>}
       {err ? <p class="kn-said" role="status">{err}</p> : text === null ? <p class="kn-wait">Opening…</p> : null}
-      <div class="prose kn-body" ref={body} onClick={click} />
+      <div class="kn-scroll">
+        {linked.length > 0 && <details class="kn-linked" open>
+          <summary>{linked.length === 1 ? "1 linked note" : linked.length + " linked notes"}</summary>
+          <ul>{linked.map((j) => <li key={j}><button title={"Go to " + map.g.notes[j].title} onClick={() => go(j)}><i style={{ background: map.colour(j) }} />{map.g.notes[j].title}</button></li>)}</ul>
+        </details>}
+        <div class="prose kn-body" ref={body} onClick={click} />
+      </div>
     </aside>
   );
 }

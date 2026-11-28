@@ -39,10 +39,11 @@ void main() {
   if (r > 1.0) discard;
   float glow = texture2D(uMap, gl_PointCoord).a;
   float core = smoothstep(0.36, 0.24, r);
-  float ring = vRing * smoothstep(0.07, 0.0, abs(r - 0.7));
+  float ring = vRing * smoothstep(0.09, 0.0, abs(r - 0.7));
   vec3 col = mix(vColor, vec3(1.0), core * 0.22 * (1.0 - uLight));
   float a = uLight > 0.5 ? max(core, glow * 0.35) : max(core * 0.9, glow * 0.6);
-  gl_FragColor = vec4(col, min(1.0, (a + ring * 0.8) * vAlpha));
+  col = mix(col, uLight > 0.5 ? vColor * 0.55 : vec3(1.0), ring * 0.7);   /* a ring: white on the dark theme, deep on the light */
+  gl_FragColor = vec4(col, min(1.0, (a + ring) * vAlpha));
 }`;
 const LVERT = `attribute vec4 color; varying vec4 vColor; void main() { vColor = color; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
 const LFRAG = `varying vec4 vColor; void main() { gl_FragColor = vColor; }`;
@@ -74,6 +75,9 @@ export class Space {
   /* the camera easing somewhere (a fit, or a flight to a point), and whether the user has moved it themselves */
   private anim: null | { t0: number; dur: number; t: [THREE.Vector3, THREE.Vector3]; p: [THREE.Vector3, THREE.Vector3] } = null;
   mine = false;
+  /* px on the right covered by a panel: the view's middle (what the camera looks at) moves to the middle of the
+     part left uncovered, easing there (`inset` now, `insetTo` where it goes) */
+  private inset = 0; private insetTo = 0;
   raf = 0; frames = 0; drawn = 0; private last = 0; private down: null | { x: number; y: number; moved: boolean } = null; hovered = -1;
   private off: (() => void)[] = [];
   private v = new THREE.Vector3();
@@ -254,6 +258,22 @@ export class Space {
     return !near;
   }
 
+  /* a panel now covers `px` on the right of the view (0: none) */
+  setInset(px: number) { px = Math.max(0, Math.round(px)); if (px === this.insetTo) return; this.insetTo = px; this.need(); }
+  /* the camera's picture slid so its middle is the uncovered part's middle; true while it is still sliding */
+  private slide() {
+    if (this.inset === this.insetTo) return false;
+    const d = this.insetTo - this.inset;
+    this.inset = this.hooks.still() || Math.abs(d) < 0.5 ? this.insetTo : this.inset + d * 0.15;
+    this.view();
+    return this.inset !== this.insetTo;
+  }
+  private view() {
+    const w = Math.max(1, this.host.clientWidth), h = Math.max(1, this.host.clientHeight);
+    if (this.inset) this.camera.setViewOffset(w, h, this.inset / 2, 0, w, h); else this.camera.clearViewOffset();
+    this.camera.updateProjectionMatrix();
+  }
+
   /* Draw once more soon (something changed). Only while the view can be seen. */
   need() { if (!this.raf && this.hooks.seen()) this.raf = requestAnimationFrame((t) => this.frame(t)); }
   /* the view went out of sight: no frame is waiting */
@@ -273,7 +293,7 @@ export class Space {
       this.controls.target.lerpVectors(a.t[0], a.t[1], e); this.camera.position.lerpVectors(a.p[0], a.p[1], e);
       if (t >= 1) this.anim = null; else flying = true;
     }
-    const easing = this.follow();
+    const easing = this.follow() || this.slide();
     const turning = this.controls.update();
     const pulsing = !still && (this.hooks.pulsing() || this.icons.some((ic) => ic.spin));
     /* a pulse alone needs no more than thirty frames a second */
@@ -316,7 +336,7 @@ export class Space {
   private resize() {
     const w = Math.max(1, this.host.clientWidth), h = Math.max(1, this.host.clientHeight), pr = Math.min(3, this.hooks.density());
     this.renderer.setPixelRatio(pr); this.renderer.setSize(w, h, false);
-    this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
+    this.camera.aspect = w / h; this.view();
     const scale = h * pr / (2 * Math.tan(this.camera.fov * Math.PI / 360));
     for (const m of [this.pmat, this.smat]) { m.uniforms.uScale.value = scale; m.uniforms.uPr.value = pr; }
     this.need();
@@ -348,9 +368,11 @@ export class Space {
     const ro = new ResizeObserver(() => this.resize()); ro.observe(this.host); this.off.push(() => ro.disconnect());
     on(window, "themechange", () => this.theme());
     /* a sharper or coarser display (the window moved to another screen) */
-    let live = true;
-    const density = () => { const m = window.matchMedia("(resolution: " + (window.devicePixelRatio || 1) + "dppx)"); m.addEventListener("change", () => { if (!live) return; this.resize(); density(); }, { once: true }); };
-    density(); this.off.push(() => { live = false; });
+    /* (one listener at a time, for the density now; taken off when the view closes, so it holds nothing after) */
+    let mq: MediaQueryList | null = null;
+    const moved = () => { this.resize(); density(); };
+    const density = () => { mq?.removeEventListener("change", moved); mq = window.matchMedia("(resolution: " + (window.devicePixelRatio || 1) + "dppx)"); mq.addEventListener("change", moved); };
+    density(); this.off.push(() => { mq?.removeEventListener("change", moved); mq = null; });
   }
 
   /* everything this view made is let go: the GPU's buffers, the textures, the listeners and the canvas */
