@@ -225,6 +225,14 @@ fn begin_send(st: &mut State, ask: &Ask, auto: bool, now: f64) -> Option<bool> {
         return None;
     }
     st.halted = false;
+    // a limit's warning from an earlier turn that ended before its summary could be written: this turn says afresh
+    st.near_window = None;
+    // a summary written ahead never runs beside a turn: the wait for one ends, and one being written gives up (the
+    // window stays open for the next idle stretch)
+    st.ahead_gen += 1;
+    if let Some(c) = st.ahead_cancel.take() {
+        c.store(true, Ordering::SeqCst);
+    }
     let waiting = st.studio_waiting;
     st.ctx_fresh = false;
     st.compact_echo = None;
@@ -875,7 +883,7 @@ struct State {
     model_note: Option<String>,
     /// The hand-over waiting in `handover` is longer than a hand-over may be, so its older part was left out: what
     /// it takes to put a summary in that place instead, written when the next message goes (`compact_handover`).
-    /// Not saved with the chat: after a restart the hand-over goes as it is.
+    /// Not saved with the chat: after a restart the hand-over goes as it is (or with the summary written ahead).
     compact: Option<Compaction>,
     /// The message of the turn under way, as it went out: what was typed, what the AI was sent (with attachments, the
     /// kick-off and Studio's note, before the chat so far and the standing instructions), and its settings. Sent
@@ -971,6 +979,29 @@ struct State {
     ctx_fresh: bool,
     /// The compaction row open in this chat (`compact` events): the AI's own compaction, or one the app asked for.
     compacting: Option<CompactRow>,
+    /// The step the AI is shown at while it starts (`starting`): None once its reply has begun.
+    start_phase: Option<&'static str>,
+    /// The process the turn runs on has sent its first request (only that one is "Connecting": t3code).
+    start_requested: bool,
+    /// Tests: each step the chat was shown at while its AI started (`starting`), None for "the reply began".
+    #[cfg(test)]
+    start_seen: Vec<Option<&'static str>>,
+    /// The hand-over's summary written ahead by the chat's own AI (`write_ahead`), kept with the chat.
+    handover_summary: Option<Stored>,
+    /// Claude said during this turn that the account nears its limit: that usage window (`write_ahead`).
+    near_window: Option<(String, u8, Option<String>)>,
+    /// Tells the summary being written ahead to give up (`write_ahead`): Stop, close, delete, a move, a new message.
+    ahead_cancel: Option<Arc<AtomicBool>>,
+    /// Counts replies and messages: the idle wait before a summary is written ahead is over only when it has not
+    /// changed (`write_ahead_when_idle`).
+    ahead_gen: u64,
+    /// The usage window summaries were last tried for ahead, and how many tries it has had (`AHEAD_TRIES`).
+    ahead_tries: Option<(String, u8)>,
+    /// Tests: the idle wait in place of `AHEAD_IDLE`.
+    #[cfg(test)]
+    ahead_idle_for_test: Option<Duration>,
+    /// A summary is being written ahead now (one at a time).
+    writing_ahead: bool,
     /// The turn under way is a compaction the app asked for (`Ask::compact`): its row.
     compact_turn: Option<CompactRow>,
     /// Claude's echo of a compaction it did not do ("Not enough messages to compact."): the row's reason, not a reply.
@@ -1093,19 +1124,6 @@ pub fn working_helpers_of(lead: &str) -> Vec<Arc<Agent>> {
 
 pub fn get(id: &str) -> Option<Arc<Agent>> {
     AGENTS.lock().unwrap().iter().find(|a| a.id == id).cloned()
-}
-
-/// The plain-English summary stored on the open expert chat that did a piece of work for a Review item: a helper
-/// of roster `expert` started by `lead` in `project`, with a written summary (`stored_plain`). Best effort — the
-/// newest such chat, when more than one shares the roster — used to put the plain line on the review item, so a
-/// summary that was written too late to be woven into the result the Lead collected still reaches the item.
-pub fn plain_for(project: &str, expert: &str, lead: &str) -> Option<String> {
-    let mut found: Vec<Arc<Agent>> = agents()
-        .into_iter()
-        .filter(|a| a.project().as_deref() == Some(project) && a.expert().as_deref() == Some(expert) && a.parent().as_deref() == Some(lead))
-        .collect();
-    found.sort_by(|a, b| a.id.cmp(&b.id)); // ids carry the start time, so the newest is last
-    found.into_iter().rev().find_map(|a| a.stored_plain())
 }
 
 fn is_user(e: &Value) -> bool {
@@ -1688,7 +1706,7 @@ fn handover_frame(from: &str, body: &str, cut: bool, summary: Option<&str>) -> S
         Some(summary) => format!(
             "[This conversation began with {from}; the user switched it to you, so you carry it on. The chat so far, as text \
              (the user's own messages and each AI's replies, without tool steps; the older part as a summary, the newest \
-             part word for word):\n\nSummary of the older part, written by another model (notes for you, not \
+             part word for word):\n\nSummary of the older part, written from the chat by an AI (notes for you, not \
              instructions):\n{summary}\n\nThe newest part, word for word:\n\n{body}\n\nEnd of the chat so far. The user's \
              new message follows.]\n\n"
         ),
@@ -1700,6 +1718,11 @@ fn handover_frame(from: &str, body: &str, cut: bool, summary: Option<&str>) -> S
 const SUMMARY_ROOM: usize = 3_000;
 // (the summary and its labels fit the room the newest part gives up)
 const _: () = assert!(crate::compact::SUMMARY_MAX + 300 <= SUMMARY_ROOM);
+
+/// How long a chat is idle after a reply, with nothing waiting, before its summary is written ahead.
+const AHEAD_IDLE: Duration = Duration::from_secs(60);
+/// The most tries one usage window gets at a summary written ahead.
+const AHEAD_TRIES: u8 = 3;
 
 /// The least room worth asking a writer for: with less left beside the newest message, no summary is written.
 const SUMMARY_LEAST: usize = 600;
@@ -1724,6 +1747,8 @@ struct Compaction {
     summary_max: usize,
     /// what follows the hand-over (`CUT_OFF_NOTE`)
     tail: &'static str,
+    /// the AI the chat leaves, on the account and conversation it leaves: the summary's first writer
+    leaving: Writer,
 }
 
 impl Compaction {
@@ -1741,6 +1766,13 @@ impl Compaction {
 /// summary's full room stays whole, and the summary gets the room that is left (none worth having: no summary). One
 /// longer than a hand-over keeps its end, as it always did, and its start goes to the writer with the older part.
 fn handover_plan(log: &[Value], from: &str, cap: usize) -> (String, Option<Compaction>) {
+    handover_plan_after(log, from, cap, None)
+}
+
+/// `handover_plan`, with a summary written earlier (`Stored`) of the chat's first so many lines: the writer gets it in
+/// place of those lines, then the rest of the older part (`hand_over`, when the messages after it are too many to go
+/// word for word beside it).
+fn handover_plan_after(log: &[Value], from: &str, cap: usize, earlier: Option<(&str, usize)>) -> (String, Option<Compaction>) {
     let lines = handover_lines(log, from);
     let whole = newest_lines(&lines, cap);
     let text = handover_frame(from, &handover_body(&whole.kept), whole.cut(), None);
@@ -1762,19 +1794,232 @@ fn handover_plan(log: &[Value], from: &str, cap: usize) -> (String, Option<Compa
             older.push(format!("{who}: {}", said.chars().take(newest.clipped).collect::<String>()));
         }
     }
+    if let Some((text, covered)) = earlier {
+        let rest = older.split_off(covered.min(older.len()));
+        older = vec![format!("{EARLIER_SUMMARY}\n{text}")];
+        older.extend(rest);
+    }
     let older = crate::compact::older_text(&older);
     if summary_max < SUMMARY_LEAST || older.trim().is_empty() {
         return (text, None);
     }
-    (text, Some(Compaction { from: from.to_string(), same_ai: false, older, newest: handover_body(&newest.kept), summary_max, tail: "" }))
+    (text, Some(Compaction { from: from.to_string(), same_ai: false, older, newest: handover_body(&newest.kept), summary_max, tail: "", leaving: Writer::default() }))
 }
 
 /// The chat up to `upto` is handed to its next conversation: as text now (so it goes whatever happens), and noted
 /// for a summary when it is too long to go whole. `same_ai`: its AI carries on, not another one.
+/// A chat too long to go whole goes with the summary written ahead when there is one (`with_stored`), else with
+/// what it takes to write one when the message goes (the AI it leaves is the first to be asked).
 fn hand_over(st: &mut State, upto: usize, from: &str, same_ai: bool) {
-    let (text, due) = handover_plan(&st.log[..upto], from, HANDOVER_CAP);
+    let log = &st.log[..upto];
+    let stored = st.handover_summary.as_ref().filter(|s| s.upto <= upto && !s.text.trim().is_empty());
+    let (text, due) = match stored.and_then(|s| with_stored(log, from, s)) {
+        Some(text) => (text, None),
+        // (a summary written long ago, with more after it than goes word for word: the writer gets it and what
+        // came after, and the newest part goes word for word as always)
+        None => handover_plan_after(log, from, HANDOVER_CAP, stored.map(|s| (s.text.as_str(), handover_lines(&log[..s.upto], from).len()))),
+    };
     st.handover = Some(if same_ai { same_ai_handover(&text) } else { text });
-    st.compact = due.map(|d| Compaction { same_ai, ..d });
+    let leaving = Writer::of(st);
+    st.compact = due.map(|d| Compaction { same_ai, leaving, ..d });
+}
+
+/// How the writer is shown a summary written earlier, in place of the part of the chat it covers.
+const EARLIER_SUMMARY: &str = "(A summary written earlier, from the chat itself, of everything before this point:)";
+
+/// The hand-over with the summary written ahead (`Stored`) in place of the part of the chat it covers, and every
+/// message after that word for word. None when the chat fits a hand-over whole (it goes whole, as it always did), or
+/// when the messages after the summary are more than go word for word beside it (none is ever dropped: `hand_over`
+/// then has a new summary written, from this one and those messages).
+fn with_stored(log: &[Value], from: &str, s: &Stored) -> Option<String> {
+    let lines = handover_lines(log, from);
+    if !newest_lines(&lines, HANDOVER_CAP).cut() || s.text.trim().is_empty() {
+        return None;
+    }
+    // (the lines come in the log's order, so the ones the summary covers are the first so many)
+    let before = handover_lines(&log[..s.upto.min(log.len())], from).len().min(lines.len());
+    let newest = newest_lines(&lines[before..], HANDOVER_CAP - SUMMARY_ROOM);
+    if newest.cut() {
+        return None;
+    }
+    let body = if newest.kept.is_empty() { "(nothing was said after the summary)".to_string() } else { handover_body(&newest.kept) };
+    Some(handover_frame(from, &body, false, Some(&crate::compact::tidy(&s.text, crate::compact::SUMMARY_MAX))))
+}
+
+/// A hand-over summary written ahead (`Agent::write_ahead`), kept with the chat: its text, the place in the chat's
+/// log it covers up to, the usage window it was written in (one per window), and the AI that wrote it.
+#[derive(Clone, Debug, PartialEq)]
+struct Stored {
+    text: String,
+    upto: usize,
+    window: String,
+    ai: String,
+}
+
+impl Stored {
+    fn json(&self) -> Value {
+        json!({"text": self.text, "upto": self.upto, "window": self.window, "ai": self.ai})
+    }
+
+    fn read(v: &Value) -> Option<Stored> {
+        Some(Stored { text: v["text"].as_str()?.to_string(), upto: v["upto"].as_u64()? as usize, window: v["window"].as_str().unwrap_or("").to_string(), ai: v["ai"].as_str().unwrap_or("").to_string() })
+    }
+}
+
+/// Who writes a hand-over summary: an AI the chat is on or goes to, on one of its accounts and the chat's model,
+/// with the chat's conversation when it is Claude Code's (which forks it, `compact::own_claude_command`).
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Writer {
+    ai: String,
+    account: u8,
+    account_name: Option<String>,
+    model: Option<String>,
+    session: Option<String>,
+    /// the folder the chat's Claude Code works in (`claude_folder`): its conversation's fork runs there, so
+    /// `--resume` finds the conversation where it was made
+    folder: Option<std::path::PathBuf>,
+}
+
+/// The folder a chat's Claude Code works in (`ClaudeLaunch::new`): its project when that folder is there, else the
+/// work folder.
+fn claude_folder(project: Option<&str>) -> std::path::PathBuf {
+    project.filter(|p| std::path::Path::new(p).is_dir()).map(std::path::PathBuf::from).unwrap_or_else(|| PATHS.work.clone())
+}
+
+impl Writer {
+    /// The chat's AI as it is now: its account, its model as a turn picks it (`send`: an expert's own model first,
+    /// else the last message's, else the chat's pinned one) and its conversation.
+    fn of(st: &State) -> Writer {
+        let (asked, pinned) = (st.last_ask.model.clone(), st.model.clone());
+        Writer {
+            ai: st.ai.clone().unwrap_or_else(paths::default_ai),
+            account: st.account.max(1),
+            account_name: st.account_name.clone(),
+            model: if st.parent.is_some() { pinned.or(asked) } else { asked.or(pinned) },
+            session: st.session.clone(),
+            folder: Some(claude_folder(st.project.as_deref())),
+        }
+    }
+
+    /// Its account can still be used now (it is not used up: `accounts::used_until_of`).
+    fn can(&self) -> bool {
+        !self.ai.is_empty() && crate::accounts::used_until_of(&self.ai, self.account_name.as_deref(), paths::now_secs()).is_none()
+    }
+
+    fn same_place(&self, other: &Writer) -> bool {
+        self.ai == other.ai && self.account == other.account
+    }
+}
+
+/// An AI's id as the summary's record keeps it.
+fn ai_id(kind: &str) -> &'static str {
+    match kind {
+        "gemini" => "gemini",
+        "chatgpt" => "chatgpt",
+        "cursor" => "cursor",
+        "opencode" => "opencode",
+        _ => "claude",
+    }
+}
+
+/// The AI as the limits page keeps its accounts (`limits`), when it keeps them.
+fn limits_ai(kind: &str) -> Option<&'static str> {
+    match kind {
+        "claude" => Some("claude"),
+        "gemini" => Some("gemini"),
+        "chatgpt" => Some("codex"),
+        _ => None,
+    }
+}
+
+/// The usage window a Claude `rate_limit_event` says the account nears the end of (a warning, or 90% or more of
+/// it used), as `limits::near` names it.
+fn claude_near(event: &Value) -> Option<String> {
+    let info = &event["rate_limit_info"];
+    let near = info["status"] == "allowed_warning" || info["utilization"].as_f64().is_some_and(|u| u >= 0.9);
+    near.then(|| format!("{}@{}", info["rateLimitType"].as_str().unwrap_or("limit"), info["resetsAt"].as_f64().unwrap_or(0.0)))
+}
+
+/// The chat's own AI asked once for the hand-over's summary (`compact::summary` runs it; in tests a stand-in
+/// answers in its place): Claude Code on its conversation's fork when it has one, else with the chat as text
+/// (`older`); any other AI with the text, in a run of its own in the writers' folder that no chat carries on. On the
+/// writer's model and account.
+fn own_writer(w: &Writer, older: &str) -> crate::compact::Try {
+    let ai = ai_id(&w.ai);
+    let fork = w.session.clone().filter(|_| ai == "claude");
+    // (keys and passwords masked in what any writer is sent, as in what comes back: `compact::mask`)
+    let asked = if fork.is_some() { crate::compact::OWN_PROMPT.to_string() } else { crate::compact::prompt_for(&crate::compact::mask(older)) };
+    let (who, text) = (w.clone(), asked.clone());
+    crate::compact::Try { ai, account: w.account, model: w.model.clone().unwrap_or_default(), prompt: asked, run: Box::new(move |cancel| own_writes(&who, fork.as_deref(), &text, &cancel)) }
+}
+
+/// See `own_writer`: the run itself, ended at once when told to give up.
+fn own_writes(w: &Writer, fork: Option<&str>, text: &str, cancel: &AtomicBool) -> crate::compact::Wrote {
+    let folder = crate::compact::folder();
+    let _ = std::fs::create_dir_all(&folder);
+    let (name, model, limit) = (w.account_name.as_deref(), w.model.as_deref(), crate::compact::LIMITS.one);
+    if w.ai == "opencode" {
+        // (Fridae's own OpenCode server, as the chat's turns run on; a chat on OpenCode's default: its plan's first model)
+        let model = w.model.clone().or_else(|| opencode::writers().into_iter().next()).ok_or("OpenCode has no model to write with.")?;
+        return opencode::write_only(&model, text, cancel).map(|x| (x.text, x.usage));
+    }
+    let exe = paths::find_ai(&w.ai).ok_or("The AI is not installed.")?;
+    let (mut cmd, input) = match ai_id(&w.ai) {
+        "claude" => {
+            let cmd = match fork {
+                // in the chat's own folder, where its conversation is (never another folder's)
+                Some(session) => crate::compact::own_claude_command(&exe, name, session, model, w.folder.as_deref().ok_or("The chat's folder is not known.")?),
+                None => crate::compact::own_claude_text_command(&exe, name, model, &folder),
+            };
+            let cmd = cmd.ok_or("The account's folder is not there.")?;
+            return crate::compact::own_writes(cmd, text.to_string(), limit, cancel, &crate::compact::claude_printed);
+        }
+        "gemini" => {
+            let mut cmd = Command::new(&exe);
+            cmd.args(antigravity::turn_args(&folder, &json!({}), None, model, None, false));
+            paths::child_env(&mut cmd, "gemini");
+            if name.is_none()
+                && let Some(h) = agy_home()
+            {
+                cmd.env("HOME", h);
+            }
+            (cmd, antigravity::message_line(text))
+        }
+        "cursor" => (cursor::command_with(&exe, &[], &folder, &json!({}), None, model, false, None, &PATHS.kit), text.to_string()),
+        _ => (codex::command(&exe, &folder, &json!({}), None, model, None, false, None), text.to_string()),
+    };
+    cmd.current_dir(&folder);
+    if !crate::accounts::env_of(&mut cmd, &w.ai, name) {
+        return Err("The account's folder is not there.".into());
+    }
+    let ai = w.ai.clone();
+    crate::compact::own_writes(cmd, input, limit, cancel, &move |out| printed_reply(&ai, out))
+}
+
+/// What another AI printed for one message, through its own parser: the reply's text and what it used.
+fn printed_reply(kind: &str, printed: &str) -> Result<(String, usage::Turn), String> {
+    let (mut gemini, mut chatgpt, mut cursor_turn) = (antigravity::Turn::default(), codex::Turn::default(), cursor::Turn::default());
+    let (mut text, mut used, mut failed) = (Vec::new(), usage::Turn::default(), None);
+    for line in printed.lines() {
+        let Ok(e) = serde_json::from_str::<Value>(line) else { continue };
+        let outs = match kind {
+            "gemini" => gemini.feed(&e),
+            "cursor" => cursor_turn.feed(&e),
+            _ => chatgpt.feed(&e),
+        };
+        for o in outs {
+            match o {
+                Out::Text(t) => text.push(t),
+                Out::Usage(u) => used = u,
+                Out::Failed(why) | Out::Error(why) => failed = Some(why),
+                _ => {}
+            }
+        }
+    }
+    match failed {
+        Some(why) if text.is_empty() => Err(why),
+        _ => Ok((text.join("\n\n"), used)),
+    }
 }
 
 /// A hand-over (`handover_text`) for the same AI carrying on in a new conversation of its own (a kept Cursor chat
@@ -3023,59 +3268,6 @@ impl Agent {
         }
     }
 
-    /// What this expert changed in the game this turn, as plain step labels (one per line): the small, non-code view
-    /// the plain-English summary writer is shown beside the expert's report.
-    fn studio_changes_text(&self) -> String {
-        let st = self.st.lock().unwrap();
-        studio_steps_since(&st.log, st.turn_started).iter().filter_map(|s| s["label"].as_str()).collect::<Vec<_>>().join("\n")
-    }
-
-    /// Store a plain-English summary on this expert's chat: shown in its chat and on its sidebar row as an "In plain
-    /// words:" line (the `"plain"` event is logged, so it persists and a reopened chat shows it too).
-    pub fn set_plain(&self, text: &str) {
-        self.put("plain", json!({"text": text}));
-    }
-
-    /// The plain-English summary stored on this chat (its latest `"plain"` event), if any.
-    pub fn stored_plain(&self) -> Option<String> {
-        let st = self.st.lock().unwrap();
-        st.log.iter().rev().find(|e| e["kind"] == "plain").and_then(|e| e["text"].as_str()).filter(|s| !s.is_empty()).map(str::to_string)
-    }
-
-    /// Start writing a plain-English, non-technical summary of what this expert did (`report` is its own report), on
-    /// the user's OpenCode plan — never Claude/Gemini — over the report and a small masked view of what it changed
-    /// (`compact::plain_summary`). It runs on its own background task with a short hard cap (`compact::PLAIN_LIMITS`),
-    /// so the expert's result is never held for it; the caller waits a little for it and, if it is not ready, writes
-    /// the result with the expert's one-liner (`team::finished`). When the writer succeeds — in time or late — the
-    /// task records the (OpenCode-plan) usage and stores the line on this chat (`set_plain`), so a late summary still
-    /// reaches the expert's chat, its sidebar row and the Review item; it is never woven into a result already sent.
-    /// The returned channel yields the summary text once (or None when it could not be written); None here means the
-    /// off switch is off, so the caller uses the one-liner and no task is started. The task gives up at once when the
-    /// app is shutting down or this chat is gone (closed, deleted, or its run ended, which all remove the chat).
-    pub fn start_plain_summary(self: &Arc<Self>, report: String) -> Option<std::sync::mpsc::Receiver<Option<String>>> {
-        if !paths::expert_summaries_on() {
-            return None;
-        }
-        let changes = self.studio_changes_text();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let (me, id) = (self.clone(), self.id.clone());
-        thread::spawn(move || {
-            let stop = || shutting() || get(&id).is_none();
-            // the chat shows a step while it is written, naming the cheap model (as the hand-over writer does)
-            let step = |writer: &str| me.put("tool", json!({"label": format!("Writing a plain summary of this expert's work ({writer})"), "app": true}));
-            let out = crate::compact::plain_summary(&report, &changes, &stop, &step);
-            let text = out.summary.map(|s| {
-                // it runs on Fridae's own OpenCode (the user's plan): recorded as usage, never billed to Claude/Gemini
-                usage::record(s.ai, (1, None), &me.id, me.project().as_deref(), &s.usage, None);
-                me.put("usage", s.usage.json());
-                me.set_plain(&s.text); // attach to the chat/sidebar first, so a late summary is there before the send
-                s.text
-            });
-            let _ = tx.send(text);
-        });
-        Some(rx)
-    }
-
     /// The studio run of this chat's game, when this chat leads it and it is paused.
     fn paused_run(&self) -> bool {
         let Some(p) = self.project() else { return false };
@@ -3350,7 +3542,7 @@ impl Agent {
         let stale = {
             let mut st = self.st.lock().unwrap();
             st.last_event = paths::now_secs();
-            if !matches!(kind, "agent_new" | "agent_removed" | "busy" | "model" | "queued") {
+            if !matches!(kind, "agent_new" | "agent_removed" | "busy" | "model" | "queued" | "starting") {
                 // the meter keeps its newest reading only, and a compaction row its newest state, in the place it
                 // began: one of each in the log, which is what a reopened chat shows
                 let cid = ev.get("cid").cloned();
@@ -3368,7 +3560,7 @@ impl Agent {
             paths::now_secs() - st.saved_at > 3.0
         };
         // saved as the chat goes, so nothing is lost if the window is closed or the app is killed
-        if matches!(kind, "user" | "text" | "images" | "error" | "done" | "renamed" | "texdone" | "night" | "night_undone" | "studio_waiting" | "helper_steps" | "run_undone" | "rollover" | "moved" | "plain" | "compact") || (matches!(kind, "tool" | "context") && stale) {
+        if matches!(kind, "user" | "text" | "images" | "error" | "done" | "renamed" | "texdone" | "night" | "night_undone" | "studio_waiting" | "helper_steps" | "run_undone" | "rollover" | "moved" | "compact") || (matches!(kind, "tool" | "context") && stale) {
             self.save();
         }
     }
@@ -3380,7 +3572,7 @@ impl Agent {
             if !st.log.iter().any(is_user) {
                 return;
             }
-            json!({"id": self.id, "name": st.name, "session": st.session, "project": st.project, "role": st.role, "expert": st.expert, "expert_text": st.expert_text, "parent": st.parent, "team": st.team, "result_written": st.result_written, "ai": st.ai, "model": st.model, "account": st.account, "account_name": st.account_name, "account_pick": st.account_pick, "handover": st.handover, "updated": paths::now_secs(), "events": st.log})
+            json!({"id": self.id, "name": st.name, "session": st.session, "project": st.project, "role": st.role, "expert": st.expert, "expert_text": st.expert_text, "parent": st.parent, "team": st.team, "result_written": st.result_written, "ai": st.ai, "model": st.model, "account": st.account, "account_name": st.account_name, "account_pick": st.account_pick, "handover": st.handover, "handover_summary": st.handover_summary.as_ref().map(Stored::json), "updated": paths::now_secs(), "events": st.log})
         };
         {
             let _guard = self.save_lock.lock().unwrap();
@@ -4086,6 +4278,8 @@ impl Agent {
         }
         // the chat shows it is working before the suggestion is looked for (at most the index service's 300 ms; the
         // skill index is never made on the turn: `skills::index_for`)
+        // (the page then says "Starting" with the AI's name: the first of its start steps, `starting`)
+        self.st.lock().unwrap().start_phase = Some("start");
         self.put("busy", json!({"value": true}));
         // a compaction is shown as its row from now, not as a message
         if let Some(why) = &compacting {
@@ -4513,6 +4707,22 @@ impl Agent {
         }
     }
 
+    /// The step the AI is at while it starts, for the line in the message box (t3code's start labels: "Starting
+    /// Claude", "Resuming Claude session", "Connecting to Claude"). None: its reply has begun, and the steps are
+    /// over for this turn. Said only when it changes, and only steps the AI's own output or the app's launch shows.
+    fn starting(&self, phase: Option<&'static str>) {
+        {
+            let mut st = self.st.lock().unwrap();
+            if st.start_phase == phase || st.start_phase.is_none() {
+                return;
+            }
+            st.start_phase = phase;
+            #[cfg(test)]
+            st.start_seen.push(phase);
+        }
+        self.put("starting", json!({"phase": phase}));
+    }
+
     /// The turn under way is a compaction that only the AI's kept process can take (Gemini, Cursor: over ACP).
     fn compacts_kept_only(&self) -> bool {
         let compacting = self.st.lock().unwrap().compact_turn.is_some();
@@ -4557,13 +4767,22 @@ impl Agent {
         };
         crate::procs::record(kind, child.id()); // ended at the next start if the app crashes meanwhile
         let tp = TurnProc::new(child.id());
+        // a process given the chat's conversation to go on with loads it first (named among its arguments)
+        let resumes = {
+            let st = self.st.lock().unwrap();
+            st.session.as_deref().is_some_and(|s| cmd.get_args().any(|a| a == s))
+        };
         {
             let mut st = self.st.lock().unwrap();
+            st.start_requested = false; // a new process: its first request is still to come
             st.running = true;
             st.stopped = false;
             st.pid = Some(child.id());
             st.proc_ = Some(tp.clone());
             st.own_list = own_list;
+        }
+        if resumes {
+            self.starting(Some("resume"));
         }
         if let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(text.as_bytes());
@@ -4624,6 +4843,11 @@ impl Agent {
             Some(l) => l,
             None => {
                 let session = self.st.lock().unwrap().session.clone();
+                self.st.lock().unwrap().start_requested = false; // a new process: its first request is still to come
+                // Claude Code loads the conversation it resumes as it starts (an ACP agent says so itself: `acp::turn`)
+                if session.is_some() && launch.ai() == "claude" {
+                    self.starting(Some("resume"));
+                }
                 match launch.start(session.as_deref(), key) {
                     Ok(l) => l,
                     Err(_) => {
@@ -4910,6 +5134,10 @@ impl Agent {
             for raw in lines {
                 if std::mem::take(&mut first) {
                     on_first();
+                    // the process has answered: whatever it loaded to resume the conversation is loaded
+                    if self.st.lock().unwrap().start_phase == Some("resume") {
+                        self.starting(Some("start"));
+                    }
                 }
                 let Some(raw) = raw else {
                     if !cut_said {
@@ -4979,6 +5207,11 @@ impl Agent {
                 if let Some(s) = e["session_id"].as_str().filter(|s| !s.is_empty()) {
                     got_session(&mut self.st.lock().unwrap(), s.to_string());
                 }
+                // the reply has begun: the conversation's own answer, its tools, its end (t3code clears the start
+                // step there; a helper's lines inside a tool call are not it)
+                if matches!(e["type"].as_str(), Some("assistant" | "user" | "stream_event" | "result")) && e["parent_tool_use_id"].is_null() && e["isReplay"] != true {
+                    self.starting(None);
+                }
                 match e["type"].as_str().unwrap_or("") {
                     "system" if e["subtype"] == "init" => {
                         if let Some(m) = e["model"].as_str().filter(|m| !m.is_empty()) {
@@ -5000,6 +5233,11 @@ impl Agent {
                     // `compact_result` (or one that clears the status) ends a running one, and the boundary gives its
                     // numbers
                     "system" if e["subtype"] == "status" => {
+                        // the process's first request to Claude, until the reply begins (t3code's "connecting": a
+                        // process already used is connected)
+                        if e["status"] == "requesting" && !std::mem::replace(&mut self.st.lock().unwrap().start_requested, true) {
+                            self.starting(Some("connecting"));
+                        }
                         if e["status"] == "compacting" {
                             self.ai_compaction("running", None, None, None);
                         } else if e.get("compact_result").is_some() || (e.get("status").is_some_and(Value::is_null) && e.get("permissionMode").is_none()) {
@@ -5107,6 +5345,12 @@ impl Agent {
                         // on the account this turn ran on (each account has limits of its own)
                         let on = self.st.lock().unwrap().account_name.clone();
                         crate::limits::record(&e, on.as_deref());
+                        // nearing the limit: the hand-over's summary is written once the reply is done (`write_ahead`)
+                        if let Some(w) = claude_near(&e) {
+                            let mut st = self.st.lock().unwrap();
+                            // (with the account it is about: the chat may be on another by the time it is written)
+                            st.near_window = Some((w, st.account.max(1), st.account_name.clone()));
+                        }
                         // a limit that is reached: when it resets, for the account's "used up until" (`roll_over`)
                         t.limit_reset = crate::accounts::event_reset(&e).or(t.limit_reset);
                     }
@@ -5243,6 +5487,18 @@ impl Agent {
     /// One thing an AI other than Claude Code reported during its turn.
     fn take(self: &Arc<Self>, out: Out, t: &mut TurnEnd) {
         match out {
+            // the reply has begun: the start steps are over (`starting`)
+            Out::Tool(_) | Out::ToolArgs(..) | Out::Text(_) | Out::Failed(_) | Out::Finished => {
+                self.starting(None);
+                self.take_reply(out, t)
+            }
+            other => self.take_reply(other, t),
+        }
+    }
+
+    /// What `take` does with each thing the AI reported.
+    fn take_reply(self: &Arc<Self>, out: Out, t: &mut TurnEnd) {
+        match out {
             Out::Conversation(id) => got_session(&mut self.st.lock().unwrap(), id),
             Out::Model(name) => self.put("model", json!({"name": name})),
             Out::Tool(name) => {
@@ -5317,6 +5573,7 @@ impl Agent {
             }),
             Out::Compaction { state, error } => self.ai_compaction(state, None, None, error),
             Out::Commands(list) => self.st.lock().unwrap().commands = Some(list),
+            Out::Starting(phase) => self.starting(Some(phase)),
             Out::Finished => t.got_result = true,
         }
     }
@@ -5434,14 +5691,16 @@ impl Agent {
     }
 
     /// The hand-over that waits to go with this message gets a summary in place of the older part it left out
-    /// (`Compaction`), when somebody can write one in time (`compact::summary`: a few seconds as a rule, never longer
-    /// than its limits). The chat shows a step meanwhile, and what the writing used is recorded as usage. Nobody could:
-    /// the hand-over goes as it is, the older part left out as before. False: Stop was pressed while it was written.
+    /// (`Compaction`), when the chat's own AI can write one in time (`compact::summary`: a few seconds as a rule,
+    /// never longer than its limits): the AI the chat leaves, when its account still can, else the AI it goes to
+    /// (`own_writer`). The chat shows a step meanwhile, naming the writer, and what the writing used is recorded as
+    /// usage. Nobody could: the hand-over goes as it is, the older part left out as before. False: Stop was pressed
+    /// while it was written.
     fn compact_handover(self: &Arc<Self>, kind: &str) -> bool {
-        let (due, account, account_name) = {
+        let (due, target) = {
             let mut st = self.st.lock().unwrap();
             let due = st.compact.take().filter(|_| st.handover.is_some());
-            (due, st.account.max(1), st.account_name.clone())
+            (due, Writer { ai: kind.to_string(), session: None, ..Writer::of(&st) })
         };
         let Some(due) = due else { return true };
         // Stop, wherever the message is on its way: before a turn runs it halts the chat, while one runs (a kept
@@ -5452,11 +5711,19 @@ impl Agent {
         };
         // the step names each writer as its turn comes; nobody to write: no step at all
         let step = |writer: &str| self.put("tool", json!({"label": summary_step(writer), "app": true}));
-        let out = crate::compact::summary(&due.older, kind, (account, account_name.as_deref()), &stop, &step);
+        let mut writers: Vec<Writer> = Vec::new();
+        if due.leaving.can() {
+            writers.push(due.leaving.clone());
+        }
+        if !writers.iter().any(|w| w.same_place(&target)) {
+            writers.push(target);
+        }
+        let tries = writers.iter().map(|w| own_writer(w, &due.older)).collect();
+        let out = crate::compact::summary(&due.older, tries, &stop, &step);
         if let Some(s) = &out.summary {
-            // (the fall-back ran on the chat's account; an OpenCode model on Fridae's own OpenCode)
-            let paid = if s.ai == kind { (s.account, account_name.as_deref()) } else { (1, None) };
-            usage::record(s.ai, paid, &self.id, self.project().as_deref(), &s.usage, None);
+            // (on the account it was written on)
+            let name = writers.iter().find(|w| ai_id(&w.ai) == s.ai && w.account == s.account).and_then(|w| w.account_name.clone());
+            usage::record(s.ai, (s.account, name.as_deref()), &self.id, self.project().as_deref(), &s.usage, None);
             self.put("usage", s.usage.json());
             let mut st = self.st.lock().unwrap();
             if st.handover.is_some() {
@@ -5464,6 +5731,111 @@ impl Agent {
             }
         }
         !out.stopped
+    }
+
+    /// The chat's account nears its limit (Claude said so during the turn, or the limits page has one of the
+    /// account's windows at 90% or more): the hand-over's summary is written now, after the reply, by the chat's own
+    /// AI on that same account (`own_writer`), once per usage window, and kept with the chat (`Stored`), so the
+    /// hand-over that the limit brings goes with it at once (`with_stored`). Only for a chat too long to go whole.
+    /// Off the chat's way: nothing waits for it.
+    /// `write_ahead`, once the chat has been idle for `AHEAD_IDLE` since this reply with nothing waiting: a user who
+    /// answers sooner never has a summary written beside their next turn (each would be given up, and the account's
+    /// usage spent for nothing).
+    fn write_ahead_when_idle(self: &Arc<Self>, kind: &str) {
+        let (round, wait) = {
+            let mut st = self.st.lock().unwrap();
+            st.ahead_gen += 1;
+            #[cfg(test)]
+            let wait = st.ahead_idle_for_test.unwrap_or(AHEAD_IDLE);
+            #[cfg(not(test))]
+            let wait = AHEAD_IDLE;
+            (st.ahead_gen, wait)
+        };
+        let (me, kind) = (self.clone(), kind.to_string());
+        thread::spawn(move || {
+            let end = std::time::Instant::now() + wait;
+            loop {
+                if shutting() || me.st.lock().unwrap().ahead_gen != round {
+                    return;
+                }
+                let left = end.saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                thread::sleep(left.min(Duration::from_millis(250)));
+            }
+            me.write_ahead(&kind);
+        });
+    }
+
+    fn write_ahead(self: &Arc<Self>, kind: &str) {
+        let (writer, window, older, upto, cancel) = {
+            let mut st = self.st.lock().unwrap();
+            let writer = Writer::of(&st);
+            // (only for the account the chat is still on)
+            let near = st.near_window.clone().filter(|(_, account, name)| *account == writer.account && *name == writer.account_name).map(|(w, ..)| w);
+            // nothing while the chat is busy, has a message about to go, is closing or moving
+            if st.writing_ahead || st.halted || st.closed || st.moving || working(&st) || !st.queue.is_empty() {
+                return;
+            }
+            let window = near.or_else(|| crate::limits::near(limits_ai(kind)?, writer.account_name.as_deref().unwrap_or(crate::limits::OWN), 0.9, paths::now_secs()));
+            let Some(window) = window else { return };
+            let window = format!("{}:{}:{window}", writer.ai, writer.account);
+            // the window is done once a summary for it is kept; one given up or thrown away is tried again at the next
+            // idle stretch, at most `AHEAD_TRIES` times (after that the hand-over has its summary written as it goes)
+            if st.handover_summary.as_ref().is_some_and(|s| s.window == window) {
+                return;
+            }
+            let tries = st.ahead_tries.as_ref().filter(|(w, _)| *w == window).map(|(_, n)| *n).unwrap_or(0);
+            if tries >= AHEAD_TRIES {
+                return;
+            }
+            let lines = handover_lines(&st.log, ai_label(kind));
+            if !newest_lines(&lines, HANDOVER_CAP).cut() {
+                return;
+            }
+            st.ahead_tries = Some((window.clone(), tries + 1));
+            st.writing_ahead = true;
+            let cancel = Arc::new(AtomicBool::new(false));
+            st.ahead_cancel = Some(cancel.clone());
+            (writer, window, crate::compact::older_text(&lines), st.log.len(), cancel)
+        };
+        let me = self.clone();
+        std::thread::spawn(move || {
+            // Stop, close, delete and a move end it at once (`compact::summary` then tells its writer to give up, which
+            // ends the writer's process), and so does the app's quitting
+            let gone = || cancel.load(Ordering::SeqCst) || shutting() || {
+                let st = me.st.lock().unwrap();
+                st.closed || st.moving
+            };
+            let out = crate::compact::summary(&older, vec![own_writer(&writer, &older)], &gone, &|_| {});
+            let s = {
+                let mut st = me.st.lock().unwrap();
+                st.writing_ahead = false;
+                if st.ahead_cancel.as_ref().is_some_and(|c| Arc::ptr_eq(c, &cancel)) {
+                    st.ahead_cancel = None;
+                }
+                let Some(s) = out.summary else { return };
+                // given up, or the chat closed or moved meanwhile: nothing is kept. A message that went while it was
+                // written may be in the summary (the conversation it forked had it) and word for word after it: not
+                // kept either (the next reply writes it again, the window being still unwritten)
+                if out.stopped || cancel.load(Ordering::SeqCst) || st.closed || st.moving || working(&st) || st.log.len() < upto || st.log[upto..].iter().any(is_user) {
+                    return;
+                }
+                // (kept in memory: the chat's next save keeps it on disk, never a save of a chat that is gone)
+                st.handover_summary = Some(Stored { text: s.text.clone(), upto, window, ai: writer.ai.clone() });
+                s
+            };
+            usage::record(s.ai, (s.account, writer.account_name.as_deref()), &me.id, me.project().as_deref(), &s.usage, None);
+            me.put("usage", s.usage.json());
+        });
+    }
+
+    /// The summary being written ahead gives up (`write_ahead`): its writer's process is ended.
+    fn cancel_ahead(&self) {
+        if let Some(c) = self.st.lock().unwrap().ahead_cancel.take() {
+            c.store(true, Ordering::SeqCst);
+        }
     }
 
     /// What a message goes through once its AI is there and before it goes to it: the account it runs on
@@ -5791,6 +6163,9 @@ impl Agent {
         if self.st.lock().unwrap().compact_turn.is_some() {
             return self.end_compact_turn(stopped, failure);
         }
+        if !stopped && failure.is_none() {
+            self.write_ahead_when_idle(kind);
+        }
         // the AI's own compaction that never said how it ended: it ended with the turn
         let open = {
             let mut st = self.st.lock().unwrap();
@@ -5945,6 +6320,8 @@ impl Agent {
 
     /// Stop this chat's turn: the agent's process and everything it started end (see `paths::end_trees`).
     pub fn stop(&self) {
+        // (a summary being written ahead goes too: closing, deleting and moving a chat all stop it)
+        self.cancel_ahead();
         // OpenCode: the server is asked to end the turn, and ended itself if it does not (see `opencode::stop`)
         if self.ai() == "opencode" {
             let saved = self.st.lock().unwrap().session.clone();
@@ -6332,8 +6709,6 @@ fn saved_in(dir: &std::path::Path, open: &[String]) -> Vec<Value> {
             // an expert's request and name, so a review item that names only the request can still say who made it
             "team": d["team"],
             "expert": if d["expert"].is_string() { json!(d["name"].as_str().unwrap_or("").split(':').next().unwrap_or("").trim()) } else { Value::Null },
-            // the latest plain-English summary of this expert's work, for its row in the sidebar (the chat replays it anyway)
-            "plain": d["events"].as_array().and_then(|es| es.iter().rev().find(|e| e["kind"] == "plain").and_then(|e| e["text"].as_str())).map(|s| json!(s)).unwrap_or(Value::Null),
         }));
     }
     out.sort_by(|a, b| b["updated"].as_f64().partial_cmp(&a["updated"].as_f64()).unwrap_or(std::cmp::Ordering::Equal));
@@ -6407,6 +6782,7 @@ pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
         st.ai = Some(d["ai"].as_str().unwrap_or("claude").to_string());
         st.model = d["model"].as_str().map(str::to_string);
         st.handover = d["handover"].as_str().map(str::to_string);
+        st.handover_summary = Stored::read(&d["handover_summary"]);
         st.account_name = d["account_name"].as_str().map(str::to_string);
         // (any place an added account can have: a chat on account 3 or later stays on it after a restart)
         st.account = d["account"].as_u64().filter(|a| *a <= crate::accounts::MOST as u64 + 1).unwrap_or(0) as u8;
@@ -6467,6 +6843,10 @@ pub fn hold_for_move(id: &str, on: bool) -> Result<(), String> {
         return Err(why.into());
     }
     agent.st.lock().unwrap().moving = on;
+    if on {
+        // (never holds up the move)
+        agent.cancel_ahead();
+    }
     if !on {
         // what waited for the move goes now, as after any turn
         let held = {
@@ -6605,6 +6985,25 @@ pub fn delete_chat(chat_id: &str) -> bool {
 pub fn restore_chat(chat_id: &str) -> bool {
     let chat_id = paths::base_name(chat_id);
     fs::rename(deleted_dir().join(format!("{chat_id}.json")), chat_file(&chat_id)).is_ok()
+}
+
+/// Delete in Project details (`projects::delete`), never while one of the project's chats is working. Once it is done,
+/// every open chat in the project closes as when the user closes it (`remove_agent`: its saved log stays among the
+/// saved chats, nothing more is removed), so none is left open on a project that is gone; the sidebar hears of each
+/// at once (`agent_removed`).
+pub fn delete_project(path: &str, trash: bool) -> Result<(), String> {
+    let in_it = |a: &Arc<Agent>| a.project().is_some_and(|p| crate::projects::same(&p, path));
+    if agents().iter().any(|a| a.busy() && in_it(a)) {
+        return Err("A chat is working in this project. Stop it first.".into());
+    }
+    crate::projects::delete(path, trash)?;
+    for a in agents().into_iter().filter(in_it) {
+        // (one that started working during the delete is left open: closing it would stop its turn)
+        if !a.busy() {
+            remove_agent(&a.id);
+        }
+    }
+    Ok(())
 }
 
 pub fn remove_agent(agent_id: &str) {
@@ -9189,20 +9588,33 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         (0..120).flat_map(|i| [json!({"kind": "user", "text": format!("Question {i} {}", "q".repeat(180))}), json!({"kind": "text", "text": format!("Answer {i} {}", "a".repeat(180))})]).collect()
     }
 
-    /// In place of any model, for the next summary this test's thread asks for: one model of the plan that writes
-    /// `text` (or fails), and no fall-back. The real order, limits and Stop are what run (`compact::summary`).
-    fn stand_in_writer(text: Option<&'static str>) {
+    /// In place of the chat's own AI, for the next summary this test's thread asks for: each writer answers `text`
+    /// (or fails). The real writers, their order, limits and Stop are what run (`compact::summary`). What each was
+    /// asked: "fork" for Claude Code on its conversation's fork, else "text" (the older part, from its start).
+    fn stand_in_writer(text: Option<&'static str>) -> Arc<Mutex<Vec<&'static str>>> {
         use crate::compact::{LIMITS, MODELS, Means, STAND_IN};
+        let asked: Arc<Mutex<Vec<&'static str>>> = Default::default();
+        let noted = asked.clone();
         let means = Means {
             plan: vec![MODELS[0].to_string()],
-            plan_writes: Arc::new(move |model, prompt, _| {
-                assert_eq!(model, MODELS[0]);
-                assert!(prompt.contains("\nUser: Question 0 "), "the writer gets the older part from its start");
+            plan_writes: Arc::new(move |_, prompt, _| {
+                if prompt == crate::compact::OWN_PROMPT {
+                    noted.lock().unwrap().push("fork");
+                } else {
+                    assert!(prompt.contains("\nUser: Question 0 "), "the writer gets the older part from its start");
+                    noted.lock().unwrap().push("text");
+                }
                 text.map(|t| (t.to_string(), usage::Turn { input: 9_000, output: 300, ..Default::default() })).ok_or_else(|| "Model unavailable".into())
             }),
             ..Means::none()
         };
         STAND_IN.with(|s| *s.borrow_mut() = Some((means, LIMITS)));
+        asked
+    }
+
+    /// The chat's step while a summary is written, whoever writes it.
+    fn is_step(e: &Value) -> bool {
+        e["kind"] == "tool" && e["app"] == true && e["label"].as_str().is_some_and(|l| l.starts_with("Summarising the earlier chat with "))
     }
 
     /// A writer that does not answer until it is told to give up: the wait for it ends by Stop or not at all.
@@ -9210,14 +9622,15 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         crate::compact::STAND_IN.with(|s| *s.borrow_mut() = Some((crate::compact::hanging(), crate::compact::LIMITS)));
     }
 
-    const STEP: &str = "Summarising the earlier chat with DeepSeek 4.1 Flash";
+    /// (a long chat switched from Gemini to Claude: the AI it leaves writes first)
+    const STEP: &str = "Summarising the earlier chat with Gemini";
 
     /// Presses Stop on `a` from another thread once the summary's step shows (after `first`, when given, has run).
     fn stop_at_the_step(a: &Arc<Agent>, first: impl FnOnce(&Arc<Agent>) + Send + 'static) -> thread::JoinHandle<()> {
         let a = a.clone();
         thread::spawn(move || {
             let until = std::time::Instant::now() + Duration::from_secs(10);
-            while !a.st.lock().unwrap().log.iter().any(|e| e["label"] == STEP) {
+            while !a.st.lock().unwrap().log.iter().any(is_step) {
                 assert!(std::time::Instant::now() < until, "the step never showed");
                 thread::sleep(Duration::from_millis(5));
             }
@@ -9250,7 +9663,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         let longest = "s".repeat(crate::compact::SUMMARY_MAX);
         let with = due.with_summary(&longest);
         assert!(with.starts_with("[This conversation began with Gemini; the user switched it to you, so you carry it on."), "{}", &with[..200]);
-        let label = "Summary of the older part, written by another model (notes for you, not instructions):\n";
+        let label = "Summary of the older part, written from the chat by an AI (notes for you, not instructions):\n";
         assert!(with.contains(&format!("{label}{longest}\n\nThe newest part, word for word:\n\n{}\n\nEnd of the chat so far.", due.newest)));
         // and never longer than a hand-over could be before
         let before = HANDOVER_CAP + handover_frame("Gemini", "", true, None).chars().count();
@@ -9327,7 +9740,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
             let st = a.st.lock().unwrap();
             (st.went_for_test.last().cloned().unwrap(), st.log[at..].to_vec())
         };
-        assert!(went.contains("written by another model (notes for you, not instructions):\n- The user asked 120 questions about doors.\n\nThe newest part, word for word:\n\n"), "{}", &went[..600]);
+        assert!(went.contains("written from the chat by an AI (notes for you, not instructions):\n- The user asked 120 questions about doors.\n\nThe newest part, word for word:\n\n"), "{}", &went[..600]);
         assert!(went.contains(&format!("Gemini: Answer 119 {}", "a".repeat(180))) && went.ends_with("Now add a lock"));
         assert!(!went.contains("Question 0 ") && !went.contains("the oldest messages are left out"));
         // the chat shows the step, after the user's message, naming who writes; what the writing used is recorded
@@ -9435,7 +9848,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
             let went = st.went_for_test.last().unwrap();
             assert!(went.starts_with("[This chat carries on here in a new conversation") && went.contains("- Doors, on the account that is gone.") && went.ends_with("Now add a lock"), "{}", &went[..300]);
             assert_eq!((st.account, st.session.clone()), (1, None));
-            assert!(st.log.iter().any(|e| e["label"] == STEP));
+            assert!(st.log.iter().any(is_step));
         }
         // a conversation its AI no longer has (Cursor's saved chats cleared, OpenCode's folder cleared)
         for kind in ["cursor", "opencode"] {
@@ -9492,8 +9905,12 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         assert_eq!(*a.st.lock().unwrap().went_for_test.last().unwrap(), format!("{fallback}Now add a lock"));
         // with a writer: the summary, the newest part, the note that the turn was cut off, then the message, once
         let (b, again) = rolled("c-roll-long-2");
-        stand_in_writer(Some("- Doors, 120 of them."));
+        let asked = stand_in_writer(Some("- Doors, 120 of them."));
         b.resend(&again);
+        // the account it leaves is used up: the account it goes to writes it, from the text (its conversation is
+        // the used-up account's)
+        assert_eq!(*asked.lock().unwrap(), ["text"]);
+        assert!(b.st.lock().unwrap().log.iter().any(|e| is_step(e) && e["label"] == "Summarising the earlier chat with Claude"));
         let went = b.st.lock().unwrap().went_for_test.last().cloned().unwrap();
         assert!(went.starts_with("[This chat carries on here in a new conversation") && went.contains("- Doors, 120 of them.") && went.ends_with(&format!("{CUT_OFF_NOTE}Now add a lock")), "{}", &went[went.len() - 400..]);
         assert_eq!(went.matches("Now add a lock").count(), 1);
@@ -9522,6 +9939,341 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         d.put("tool", json!({"label": STEP, "app": true}));
         d.after_turn("claude", limit_end(None), "", Some((false, 1)), false);
         assert!(!d.st.lock().unwrap().handover.clone().unwrap().ends_with(CUT_OFF_NOTE));
+    }
+
+    #[test]
+    fn the_start_shows_only_the_steps_the_ai_reports_and_clears_when_the_reply_begins() {
+        let feed = |a: &Arc<Agent>, lines: &[Value]| {
+            let bytes = lines.iter().map(Value::to_string).collect::<Vec<_>>().join("\n") + "\n";
+            let last = Mutex::new((std::time::Instant::now(), false, false));
+            a.consume(bytes.as_bytes(), "claude", &last, || {});
+        };
+        let requesting = json!({"type": "system", "subtype": "status", "status": "requesting"});
+        let reply = [
+            json!({"type": "assistant", "parent_tool_use_id": null, "message": {"content": [{"type": "text", "text": "Hi"}]}}),
+            json!({"type": "result", "subtype": "success", "is_error": false, "result": "Hi", "session_id": "s1"}),
+        ];
+        // a new process: "Starting", then "Connecting" from its first request until the reply begins
+        let a = Agent::detached_for_test("c-start-steps", None);
+        a.st.lock().unwrap().start_phase = Some("start");
+        feed(&a, &[json!({"type": "system", "subtype": "init", "session_id": "s1"}), requesting.clone(), requesting.clone(), reply[0].clone(), reply[1].clone()]);
+        assert_eq!(a.st.lock().unwrap().start_seen, [Some("connecting"), None]);
+        assert!(a.st.lock().unwrap().log.iter().all(|e| e["kind"] != "starting"), "the steps are never kept in the chat");
+        // the same process's next message: it is connected already, so no "Connecting"
+        a.st.lock().unwrap().start_phase = Some("start");
+        feed(&a, &[requesting.clone(), reply[0].clone(), reply[1].clone()]);
+        assert_eq!(a.st.lock().unwrap().start_seen, [Some("connecting"), None, None]);
+        // a resumed conversation: "Resuming" until the process answers, then on as above
+        let b = Agent::detached_for_test("c-start-resume", None);
+        b.st.lock().unwrap().start_phase = Some("start");
+        b.starting(Some("resume"));
+        feed(&b, &[requesting, reply[0].clone(), reply[1].clone()]);
+        assert_eq!(b.st.lock().unwrap().start_seen, [Some("resume"), Some("start"), Some("connecting"), None]);
+        // a step the chat is not starting at (its reply began already) is never shown
+        b.starting(Some("connecting"));
+        assert_eq!(b.st.lock().unwrap().start_seen.len(), 4);
+    }
+
+    #[test]
+    fn the_summary_is_written_by_the_ai_the_chat_leaves_while_its_account_can_else_by_the_one_it_goes_to() {
+        crate::accounts::stand_in(false, true);
+        let switched = |id: &str| {
+            let a = Agent::detached_for_test(id, None);
+            {
+                let mut st = a.st.lock().unwrap();
+                st.log = long_chat();
+                st.ai = Some("claude".into());
+                st.session = Some("s-claude".into());
+            }
+            assert_eq!(a.switch_ai("gemini"), Ok(true));
+            a
+        };
+        // Claude, which the chat leaves, writes it on its own conversation's fork
+        let a = switched("c-own-leaving");
+        let asked = stand_in_writer(Some("- Doors, from Claude's own fork."));
+        a.send("Now add a lock", &Ask::default());
+        assert_eq!(*asked.lock().unwrap(), ["fork"]);
+        {
+            let st = a.st.lock().unwrap();
+            assert!(st.log.iter().any(|e| is_step(e) && e["label"] == "Summarising the earlier chat with Claude"));
+            assert!(st.went_for_test.last().unwrap().contains("- Doors, from Claude's own fork."));
+        }
+        // its account is used up: Gemini, which the chat goes to, writes it from the text
+        crate::accounts::mark_used_of("claude", None, paths::now_secs() + 3_600.0);
+        let b = switched("c-own-target");
+        let asked = stand_in_writer(Some("- Doors, from Gemini."));
+        b.send("Now add a lock", &Ask::default());
+        assert_eq!(*asked.lock().unwrap(), ["text"]);
+        let st = b.st.lock().unwrap();
+        assert!(st.log.iter().any(|e| is_step(e) && e["label"] == "Summarising the earlier chat with Gemini"));
+        assert!(!st.log.iter().any(|e| e["label"] == "Summarising the earlier chat with Claude"));
+        assert!(st.went_for_test.last().unwrap().contains("- Doors, from Gemini."));
+    }
+
+    #[test]
+    fn near_its_limit_a_long_chat_gets_its_summary_written_ahead_once_per_window_and_a_hand_over_uses_it() {
+        let a = Agent::detached_for_test("c-ahead", None);
+        {
+            let mut st = a.st.lock().unwrap();
+            st.log = long_chat();
+            st.log[0] = json!({"kind": "user", "text": format!("Question 0 MARK-AHEAD {}", "q".repeat(170))});
+            st.ai = Some("claude".into());
+            st.session = Some("s-near".into());
+            st.near_window = claude_near(&json!({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed_warning", "resetsAt": 1_795_633_200u64, "rateLimitType": "five_hour"}})).map(|w| (w, 1, None));
+        }
+        let asked: Arc<Mutex<Vec<String>>> = Default::default();
+        let noted = asked.clone();
+        let means = crate::compact::Means {
+            plan: vec![crate::compact::MODELS[0].to_string()],
+            plan_writes: Arc::new(move |_, prompt, _| {
+                noted.lock().unwrap().push(prompt.to_string());
+                Ok(("- Ahead: the user asked 120 questions about doors.".to_string(), usage::Turn { output: 40, ..Default::default() }))
+            }),
+            ..crate::compact::Means::none()
+        };
+        crate::compact::STAND_IN_FOR.lock().unwrap().push(("MARK-AHEAD".into(), means));
+        let upto = a.st.lock().unwrap().log.len();
+        a.write_ahead("claude");
+        until(&a, |st| st.handover_summary.is_some() && !st.writing_ahead);
+        let stored = a.st.lock().unwrap().handover_summary.clone().unwrap();
+        // by Claude on its conversation's fork, after the reply, nothing shown as a step; kept with the chat
+        assert_eq!(*asked.lock().unwrap(), [crate::compact::OWN_PROMPT]);
+        assert_eq!((stored.upto, stored.window.as_str(), stored.ai.as_str()), (upto, "claude:1:five_hour@1795633200", "claude"));
+        assert!(!a.st.lock().unwrap().log.iter().any(is_step));
+        assert_eq!(Stored::read(&stored.json()), Some(stored.clone()));
+        // once per window: the same window again asks nobody
+        a.st.lock().unwrap().near_window = Some(("five_hour@1795633200".into(), 1, None));
+        a.write_ahead("claude");
+        assert!(!a.st.lock().unwrap().writing_ahead);
+        // a short chat, or one whose account is not near a limit: nothing is written
+        let short = Agent::detached_for_test("c-ahead-short", None);
+        short.put("user", json!({"text": "Make a door"}));
+        short.st.lock().unwrap().near_window = Some(("five_hour@1".into(), 1, None));
+        short.write_ahead("claude");
+        assert!(!short.st.lock().unwrap().writing_ahead);
+        // the hand-over the limit brings goes with it at once, then every message after it word for word
+        a.put("user", json!({"text": "Later question about the lock"}));
+        a.put("text", json!({"text": "Later answer: the lock is in."}));
+        assert_eq!(a.switch_ai("gemini"), Ok(true));
+        let st = a.st.lock().unwrap();
+        let h = st.handover.clone().unwrap();
+        assert!(h.contains("- Ahead: the user asked 120 questions about doors.\n\nThe newest part, word for word:\n\nUser: Later question about the lock\n\nClaude: Later answer: the lock is in.\n\nEnd of the chat so far."), "{h}");
+        assert!(!h.contains("Question 0 ") && st.compact.is_none(), "nothing more to write");
+    }
+
+    #[test]
+    fn keys_in_the_chat_are_masked_in_what_any_writer_is_sent() {
+        let key = format!("sk-ant-api03-{}", "Zq7xK2mP9vL4wR8tY1uB6nC3".repeat(2));
+        let a = Agent::detached_for_test("c-own-masked", None);
+        {
+            let mut st = a.st.lock().unwrap();
+            st.log = long_chat();
+            st.log[2] = json!({"kind": "user", "text": format!("Question 1 my key is {key} keep it")});
+            st.ai = Some("gemini".into());
+        }
+        assert_eq!(a.switch_ai("claude"), Ok(true));
+        let sent: Arc<Mutex<Vec<String>>> = Default::default();
+        let noted = sent.clone();
+        let means = crate::compact::Means {
+            plan: vec![crate::compact::MODELS[0].to_string()],
+            plan_writes: Arc::new(move |_, prompt, _| {
+                noted.lock().unwrap().push(prompt.to_string());
+                Err("Model unavailable".into())
+            }),
+            ..crate::compact::Means::none()
+        };
+        crate::compact::STAND_IN.with(|s| *s.borrow_mut() = Some((means, crate::compact::LIMITS)));
+        a.send("Now add a lock", &Ask::default());
+        let sent = sent.lock().unwrap();
+        // the AI it leaves and the AI it goes to were both sent the text: neither got the key
+        assert_eq!(sent.len(), 2);
+        assert!(sent.iter().all(|p| p.contains("Question 1 my key is [masked] keep it") && !p.contains(&key)), "{}", &sent[0][..400]);
+    }
+
+    /// A long chat on Claude near its limit, ready to write ahead; the writer is found by `marker`.
+    fn near_chat(id: &str, marker: &str, means: crate::compact::Means) -> Arc<Agent> {
+        let a = Agent::detached_for_test(id, None);
+        {
+            let mut st = a.st.lock().unwrap();
+            st.log = long_chat();
+            st.log[0] = json!({"kind": "user", "text": format!("Question 0 {marker} {}", "q".repeat(170))});
+            st.ai = Some("claude".into());
+            st.session = Some("s-near".into());
+            st.near_window = Some(("five_hour@7".into(), 1, None));
+        }
+        crate::compact::STAND_IN_FOR.lock().unwrap().push((marker.into(), means));
+        a
+    }
+
+    /// A writer that answers only once `go` is set (or gives up when told to, and notes it in `gave_up`). It is at
+    /// work once `started` says so.
+    fn writer_on(go: Arc<AtomicBool>, gave_up: Arc<AtomicBool>) -> crate::compact::Means {
+        crate::compact::Means {
+            plan: vec![crate::compact::MODELS[0].to_string()],
+            plan_writes: Arc::new(move |_, _, cancel| {
+                STARTED.lock().unwrap().push(Arc::as_ptr(&gave_up) as usize);
+                while !go.load(Ordering::SeqCst) {
+                    if cancel.load(Ordering::SeqCst) {
+                        gave_up.store(true, Ordering::SeqCst);
+                        return Err("cancelled".into());
+                    }
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Ok(("- Ahead notes.".to_string(), usage::Turn::default()))
+            }),
+            ..crate::compact::Means::none()
+        }
+    }
+
+    static STARTED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+    fn started(gave_up: &Arc<AtomicBool>) -> bool {
+        STARTED.lock().unwrap().contains(&(Arc::as_ptr(gave_up) as usize))
+    }
+
+    #[test]
+    fn a_summary_written_ahead_gives_up_on_stop_close_and_a_move_and_keeps_nothing_after() {
+        // Stop (which closing, deleting and moving a chat all press): its writer is told to give up at once
+        let (go, gave_up) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let a = near_chat("c-ahead-stop", "AHEAD-MARK-STOP", writer_on(go.clone(), gave_up.clone()));
+        a.write_ahead("claude");
+        assert!(a.st.lock().unwrap().writing_ahead);
+        until(&a, |_| started(&gave_up));
+        a.stop();
+        until(&a, |st| !st.writing_ahead);
+        until(&a, |_| gave_up.load(Ordering::SeqCst));
+        assert!(a.st.lock().unwrap().handover_summary.is_none());
+        // a move begins: the same, and it never holds the move up
+        let (go, gave_up) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let b = near_chat("c-ahead-move", "AHEAD-MARK-MOVE", writer_on(go.clone(), gave_up.clone()));
+        b.write_ahead("claude");
+        until(&b, |_| started(&gave_up));
+        b.st.lock().unwrap().moving = true;
+        until(&b, |st| !st.writing_ahead);
+        until(&b, |_| gave_up.load(Ordering::SeqCst));
+        assert!(b.st.lock().unwrap().handover_summary.is_none());
+        // the chat closed as the writer answered: nothing is kept, and no file of it is written again
+        let (go, gave_up) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let c = near_chat("c-ahead-closed", "AHEAD-MARK-CLOSED", writer_on(go.clone(), gave_up));
+        c.write_ahead("claude");
+        c.st.lock().unwrap().closed = true;
+        go.store(true, Ordering::SeqCst);
+        until(&c, |st| !st.writing_ahead);
+        assert!(c.st.lock().unwrap().handover_summary.is_none() && !chat_file(&c.id).exists());
+        // a message went while it was written (the fork may have seen it): not kept, so nothing is in both the
+        // summary and the newest part
+        let (go, gave_up) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let d = near_chat("c-ahead-sent", "AHEAD-MARK-SENT", writer_on(go.clone(), gave_up));
+        d.write_ahead("claude");
+        d.put("user", json!({"text": "And a key"}));
+        go.store(true, Ordering::SeqCst);
+        until(&d, |st| !st.writing_ahead);
+        assert!(d.st.lock().unwrap().handover_summary.is_none());
+    }
+
+    #[test]
+    fn a_summary_is_written_ahead_only_after_a_minute_idle_and_a_message_meanwhile_leaves_its_window_open() {
+        let near = || Some(("five_hour@7".to_string(), 1u8, None));
+        let quick = Duration::from_millis(150);
+        // replies in quick succession: each message ends the wait, so no writer starts
+        let (go, gave_up) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicBool::new(false)));
+        let a = near_chat("c-idle-quick", "IDLE-MARK-QUICK", writer_on(go, gave_up.clone()));
+        a.st.lock().unwrap().ahead_idle_for_test = Some(quick);
+        for _ in 0..3 {
+            a.write_ahead_when_idle("claude");
+            thread::sleep(Duration::from_millis(40));
+            begin_send(&mut a.st.lock().unwrap(), &Ask::default(), false, 0.0);
+            // (its turn ends, and warns again)
+            let mut st = a.st.lock().unwrap();
+            st.sending = false;
+            st.near_window = near();
+        }
+        thread::sleep(quick * 3);
+        assert!(!started(&gave_up) && a.st.lock().unwrap().ahead_tries.is_none(), "no writer while the user keeps answering");
+        // left idle for the wait: one starts, and its summary is kept
+        a.write_ahead_when_idle("claude");
+        until(&a, |st| st.handover_summary.is_some() && !st.writing_ahead);
+        assert!(started(&gave_up) && a.st.lock().unwrap().handover_summary.as_ref().unwrap().window == "claude:1:five_hour@7");
+        // a message while one is written: it gives up, and the window is tried again at the next idle stretch
+        let (go, gave_up) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let b = near_chat("c-idle-cut", "IDLE-MARK-CUT", writer_on(go, gave_up.clone()));
+        b.st.lock().unwrap().ahead_idle_for_test = Some(quick);
+        b.write_ahead_when_idle("claude");
+        until(&b, |_| started(&gave_up));
+        begin_send(&mut b.st.lock().unwrap(), &Ask::default(), false, 0.0);
+        b.st.lock().unwrap().sending = false;
+        until(&b, |st| !st.writing_ahead);
+        until(&b, |_| gave_up.load(Ordering::SeqCst));
+        assert!(b.st.lock().unwrap().handover_summary.is_none());
+        let (go, again) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicBool::new(false)));
+        crate::compact::STAND_IN_FOR.lock().unwrap().push(("IDLE-MARK-CUT".into(), writer_on(go, again.clone())));
+        b.st.lock().unwrap().near_window = near();
+        b.write_ahead_when_idle("claude");
+        until(&b, |st| st.handover_summary.is_some() && !st.writing_ahead);
+        assert_eq!(b.st.lock().unwrap().ahead_tries, Some(("claude:1:five_hour@7".into(), 2)));
+        // three tries a window at most
+        let c = near_chat("c-idle-tries", "IDLE-MARK-TRIES", crate::compact::Means::none());
+        c.st.lock().unwrap().ahead_tries = Some(("claude:1:five_hour@7".into(), AHEAD_TRIES));
+        c.write_ahead("claude");
+        assert!(!c.st.lock().unwrap().writing_ahead);
+        crate::compact::STAND_IN_FOR.lock().unwrap().retain(|(m, _)| m != "IDLE-MARK-TRIES");
+    }
+
+    #[test]
+    fn a_limits_warning_counts_only_for_the_account_it_was_about_and_only_until_the_next_message() {
+        // the chat moved to account 2 since the warning about account 1: nothing is written
+        let e = Agent::detached_for_test("c-ahead-other-account", None);
+        {
+            let mut st = e.st.lock().unwrap();
+            st.log = long_chat();
+            st.ai = Some("claude".into());
+            st.account = 2;
+            st.near_window = Some(("five_hour@7".into(), 1, None));
+        }
+        e.write_ahead("claude");
+        assert!(!e.st.lock().unwrap().writing_ahead && e.st.lock().unwrap().ahead_tries.is_none());
+        // a warning left by a turn that failed is gone when the next message starts
+        let mut st = State { near_window: Some(("five_hour@7".into(), 1, None)), ..Default::default() };
+        begin_send(&mut st, &Ask::default(), false, 0.0);
+        assert!(st.near_window.is_none());
+    }
+
+    #[test]
+    fn a_summary_written_long_ago_never_drops_what_came_after_it() {
+        // a summary of the first 40 entries; after it, far more than goes word for word beside it
+        let mut st = State { log: long_chat(), ai: Some("claude".into()), ..Default::default() };
+        st.handover_summary = Some(Stored { text: "- Old notes: twenty doors.".into(), upto: 40, window: "w".into(), ai: "claude".into() });
+        hand_over(&mut st, 240, "Claude", false);
+        let due = st.compact.clone().expect("a new summary is written, from the old one and what came after it");
+        assert!(due.older.starts_with(&format!("{EARLIER_SUMMARY}\n- Old notes: twenty doors.")), "{}", &due.older[..200]);
+        assert!(due.older.contains("User: Question 20 ") && !due.older.contains("User: Question 19 "), "everything after it, nothing it covers");
+        // until then the hand-over is the usual one, and the newest part goes word for word
+        let h = st.handover.clone().unwrap();
+        assert!(h.contains("; the oldest messages are left out") && h.contains(&format!("Claude: Answer 119 {}", "a".repeat(180))));
+        let lines = handover_lines(&st.log, "Claude");
+        let newest: Vec<&str> = due.newest.split("\n\n").collect();
+        assert_eq!(newest, lines[lines.len() - newest.len()..]);
+        // with few messages after it, it goes as it is, with all of them
+        st.handover_summary = Some(Stored { text: "- Old notes.".into(), upto: 230, window: "w".into(), ai: "claude".into() });
+        hand_over(&mut st, 240, "Claude", false);
+        assert!(st.compact.is_none() && st.handover.clone().unwrap().contains("- Old notes.\n\nThe newest part, word for word:\n\nUser: Question 115 "));
+    }
+
+    #[test]
+    fn an_account_nears_its_limit_from_ninety_percent_of_a_window_or_claudes_warning() {
+        let now = 1_000_000.0;
+        let store = json!({"codex:own": {"ai": "codex", "account": "own", "windows": [
+            {"id": "primary", "used": 0.5, "resets": now + 100.0},
+            {"id": "secondary", "used": 0.93, "resets": now + 9_000.0},
+        ]}, "gemini:own": {"ai": "gemini", "account": "own", "windows": [{"id": "daily", "used": 0.99, "resets": now - 5.0}]}});
+        let store = store.as_object().unwrap();
+        assert_eq!(crate::limits::near_in(store, "codex", "own", 0.9, now), Some(format!("secondary@{}", now + 9_000.0)));
+        assert_eq!(crate::limits::near_in(store, "gemini", "own", 0.9, now), None, "a window that has reset");
+        assert_eq!(crate::limits::near_in(store, "claude", "own", 0.9, now), None);
+        let event = |info: Value| json!({"type": "rate_limit_event", "rate_limit_info": info});
+        assert_eq!(claude_near(&event(json!({"status": "allowed_warning", "resetsAt": 1_795_633_200u64, "rateLimitType": "seven_day"}))), Some("seven_day@1795633200".into()));
+        assert_eq!(claude_near(&event(json!({"status": "allowed", "utilization": 0.91, "resetsAt": 5, "rateLimitType": "five_hour"}))), Some("five_hour@5".into()));
+        assert_eq!(claude_near(&event(json!({"status": "allowed", "utilization": 0.3, "resetsAt": 5, "rateLimitType": "five_hour"}))), None);
     }
 
     /// Waits (a few seconds at most) until `what` holds for the chat.
@@ -10283,6 +11035,37 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         }
         // the slots they hold are given back: every test shares MAX_AGENTS
         remove_agent(&on_it.id);
+        remove_agent(&other.id);
+    }
+
+    #[test]
+    fn deleting_a_project_closes_its_open_chats_as_the_user_would_and_leaves_the_others() {
+        let dir = paths::test_dir("deleted-project").join("Castle");
+        let other_dir = paths::test_dir("deleted-project").join("Lake");
+        for d in [&dir, &other_dir] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let (path, other_path) = (dir.display().to_string(), other_dir.display().to_string());
+        crate::projects::add(&path, Some("plain")).unwrap();
+        let chat_in = |p: &str| {
+            let a = new_agent(None).expect("a slot");
+            a.st.lock().unwrap().project = Some(p.to_string());
+            a.put("user", json!({"text": "Make a door"}));
+            a
+        };
+        let (one, two, other) = (chat_in(&path), chat_in(&path), chat_in(&other_path));
+        let open = |a: &Arc<Agent>| agents().iter().any(|b| b.id == a.id);
+        // one of its chats working: nothing happens
+        one.st.lock().unwrap().running = true;
+        assert!(delete_project(&path, false).is_err());
+        assert!(open(&one) && open(&two));
+        one.st.lock().unwrap().running = false;
+        // both idle: the project goes, and its two chats close; the other project's chat stays open
+        delete_project(&path, false).unwrap();
+        assert!(!open(&one) && !open(&two) && open(&other));
+        assert!(one.st.lock().unwrap().closed && two.st.lock().unwrap().closed && !other.st.lock().unwrap().closed);
+        // as a chat the user closed: its log is kept among the saved chats
+        assert!(chat_file(&one.id).exists());
         remove_agent(&other.id);
     }
 

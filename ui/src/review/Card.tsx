@@ -49,7 +49,7 @@ export function Decide({ thing, kept, keep, onAnswered }: Part) {
   };
   return (
     <>
-      <h4 title={it.plain || it.summary || ""}>{title}</h4>
+      <h4 title={it.summary || ""}>{title}</h4>
       <div class="act">
         <button class="pill main" disabled={kept.busy} onClick={() => decide({ action: "approve" }, "Approved: " + title)}>Approve</button>
         <button class="pill rv-ask" aria-expanded={kept.open ? "true" : "false"} ref={ask} onClick={toggle}>Ask for changes</button>

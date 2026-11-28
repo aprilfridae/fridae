@@ -148,7 +148,7 @@ input[type=checkbox]:focus-visible { outline: 2px solid var(--focus); outline-of
 .tag { display: block; text-align: right; font-family: var(--mono); font-size: 12px; letter-spacing: 0.01em; color: var(--faint); margin: 4px 4px 0 0; }
 .tag .linkish { font: inherit; letter-spacing: inherit; margin-left: 8px; color: var(--dim); border-radius: 4px; }
 .tag .linkish:hover { color: var(--text); }
-/* "In plain words": the app's plain-English line of what an expert did, for a non-technical reader */
+/* a plain-words box: an AI's suggestion in plain English (Settings, the skill vault) */
 .plain-words { max-width: 70ch; margin: 8px 0 4px; padding: 12px 16px; border-radius: 0 var(--r-s) var(--r-s) 0; background: var(--hover); border-left: 2px solid var(--line-strong); }
 .plain-words b { display: block; font: 400 12px/1.4 var(--mono); letter-spacing: 0.01em; color: var(--faint); margin-bottom: 4px; }
 .plain-words p { margin: 0; color: var(--text); line-height: 1.5; }
@@ -395,6 +395,9 @@ textarea::placeholder, input::placeholder { color: var(--placeholder); opacity: 
 .chip .m-eff { flex: none; font-size: 12px; font-weight: 400; color: var(--dim); }
 #now { flex: 1; min-width: 0; padding: 0 8px; text-align: right; font-size: 13px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #now .now, #now .sel { color: var(--dim); }
+/* the AI's start step after its logo (T3 Code's starting line) */
+#now .now.starting { display: inline-flex; align-items: center; gap: 6px; }
+#now .now.starting > :first-child { flex: none; }
 /* Send: T3 Code's round button, a touch bigger under the pointer, sunk while pressed, a quiet grey while there is
    nothing to send */
 .send { flex: none; width: var(--h-m); height: var(--h-m); border-radius: 50%; display: grid; place-items: center; background: var(--main); color: var(--main-ink); box-shadow: 0 1px 2px 0 color-mix(in srgb, var(--main) 24%, transparent); transition: transform 150ms var(--ease), background-color 160ms ease, box-shadow 150ms ease, filter 150ms ease; }
@@ -1266,7 +1269,7 @@ function sideToStore() {
     const was = f.store.get(), chats = [], keep = new Map();
     for (const p of agents.values()) {
       const c = { id: p.id, name: p.name || "", project: projKey(p), own: !!p.project, want: !!wantProj[p.id], parent: p.parent || "", helper: isHelper(p), research: p.role === "research",
-        started: !!p.started, busy: !!p.busy, now: p.now || "", last: p.last || "", ai: p.ai || "", runsOn: p.runsOn || "", expert: p.expert || "", plain: p.plain || "", replay: !!p.replay,
+        started: !!p.started, busy: !!p.busy, now: p.now || "", last: p.last || "", ai: p.ai || "", runsOn: p.runsOn || "", expert: p.expert || "", replay: !!p.replay,
         when: xpWhen.get(p.id) || 0, xps: Object.values(p.xps || {}).map((x) => ({ id: x.id, name: x.name, expert: x.expert, runsOn: x.runsOn, at: x.at })) };
       const text = JSON.stringify(c), had = sideKept.get(p.id), use = had && had[0] === text ? had[1] : c;
       keep.set(p.id, [text, use]); chats.push(use);

@@ -33,7 +33,7 @@ export function projectChats(s: Pick<State, "chats" | "nav">, key: string) {
 }
 
 /* an expert, from wherever it is known: its Lead's team, the Lead's conversation, the saved chats, the open ones */
-type Expert = { id: string; name?: string; expert?: string; runsOn?: string; at?: number; ai?: string; plain?: string; member?: Member; pane?: Chat; when: number };
+type Expert = { id: string; name?: string; expert?: string; runsOn?: string; at?: number; ai?: string; member?: Member; pane?: Chat; when: number };
 /* The experts a chat started, newest first. */
 export function expertsOf(s: Slice, p: Chat): Expert[] {
   const all = new Map<string, any>();
@@ -42,7 +42,7 @@ export function expertsOf(s: Slice, p: Chat): Expert[] {
   const team = s.teams[p.id];
   if (team && team.run) for (const m of team.members || []) if (m && m.id) put(m.id, { name: m.name, expert: m.role, member: m });
   for (const x of p.xps) put(x.id, { name: x.name, expert: x.expert, runsOn: x.runsOn, at: x.at });
-  for (const c of s.saved.chats || []) if (c.parent === p.id) put(c.id, { name: c.name, expert: c.expert, ai: c.ai, plain: c.plain });
+  for (const c of s.saved.chats || []) if (c.parent === p.id) put(c.id, { name: c.name, expert: c.expert, ai: c.ai });
   for (const h of s.chats) if (h.parent === p.id) put(h.id, { name: h.name, expert: h.expert, runsOn: h.runsOn, pane: h });
   /* an open expert nothing is known of was open when the page loaded: it counts from then; one put back from a
      saved chat that the list of saved chats never named counts as old */
@@ -96,15 +96,13 @@ export function rowsOf(s: Slice, now: number): Row[] {
     const m = x.member || memberOf(s.teams, x.id), sw = m && SW[m.status || ""], doing = !!(h && h.busy && (!m || m.status === "working"));
     const state: [string, string] = sw && !doing ? [sw.word, sw.dot] : h ? xpState(h) : [x.when ? ago(x.when / 1000) : "closed", ""];
     const ai = x.runsOn || (m && m.ai ? aiName(m.ai) + (m.model ? " · " + m.model : "") : aiName(h ? chatAi(h) : x.ai || (lead ? chatAi(lead) : undefined)));
-    const plain = (h && h.plain) || x.plain || "", still = !!(m && (m.status === "working" || m.status === "parked" || m.status === "verifying"));
     const turn = !!(m && m.studio_turn), thing = thingOf(projects, lead ? lead.project : nav.proj);
     return {
       t: "expert", key, id: x.id, of: lead ? lead.id : "", on, dot: state[1],
       cls: (on ? " on" : "") + (doing ? " busy" : "") + (turn ? " st-turn" : ""), who, job,
-      /* once the expert has finished, its row shows the plain-English line of what it did; while it works, its state */
-      small: plain && !(h && h.busy) && !still ? "In plain words: " + plain : state[0] + " · " + ai,
+      small: state[0] + " · " + ai,
       turnTip: turn ? "It has the Studio turn: the only one changing the live place right now. The others carry on with their own copies." : "",
-      tip: [[who, job, state[0], ai].filter(Boolean).join(" · ") + ".", sw ? swTip(m!.status, thing, m!.role) : "", turn ? "It has the Studio turn." : "", plain ? "In plain words: " + plain : "", lead ? "" : "The chat that started it is closed."].filter(Boolean).join(" "),
+      tip: [[who, job, state[0], ai].filter(Boolean).join(" · ") + ".", sw ? swTip(m!.status, thing, m!.role) : "", turn ? "It has the Studio turn." : "", lead ? "" : "The chat that started it is closed."].filter(Boolean).join(" "),
       tab: !lead || tab === key ? 0 : -1,
     };
   };

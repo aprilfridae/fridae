@@ -10,7 +10,7 @@ export type Project = { path: string; name: string; type?: string; kind?: string
 export type Machine = { id: string; name: string; addr: string; port: number; fp: string; online: boolean; last_seen?: number; paired?: boolean; trouble?: string };
 /* GET /api/projects as a whole: where new projects go and whether git is there, beside the list */
 export type ProjReply = { projects: Project[]; default_parent?: string; default_parent_plain?: string; git?: boolean };
-export type ReviewItem = { id: string; title?: string; summary?: string; plain?: string; status: string; blocking?: boolean; created?: number; media?: string[] };
+export type ReviewItem = { id: string; title?: string; summary?: string; status: string; blocking?: boolean; created?: number; media?: string[] };
 export type NeedCard = { id: string; title?: string; note?: string };
 /* a project's GET /api/review reply, as far as Review uses it */
 export type ReviewReply = { project: string; key: string; items?: ReviewItem[]; needs?: NeedCard[]; via?: string };
@@ -62,7 +62,7 @@ export type Chat = {
   parent: string; helper: boolean; research: boolean;
   started: boolean; busy: boolean; now: string; last: string;
   ai: string;                                /* the AI it was put on ("" for the default) */
-  runsOn: string; expert: string; plain: string;
+  runsOn: string; expert: string;
   replay: boolean;                           /* put back from a saved chat */
   when: number;                              /* an expert's last start or end of a turn seen here (ms; 0 for none) */
   xps: XpLink[];

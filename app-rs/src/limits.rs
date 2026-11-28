@@ -358,6 +358,22 @@ pub fn record(event: &Value, account: Option<&str>) {
     note("claude", account.unwrap_or(OWN), Said::Event(event.clone()));
 }
 
+/// A window of (ai, account) that is at least `share` used and has not reset yet, if any: "<id>@<reset time>"
+/// (a chat's hand-over summary is written ahead once per such window: `agents::Agent::write_ahead`).
+pub fn near(ai: &str, account: &str, share: f64, now: f64) -> Option<String> {
+    near_in(&read(), ai, account, share, now)
+}
+
+/// See `near`: in `store` (the file's `accounts`).
+pub fn near_in(store: &Map<String, Value>, ai: &str, account: &str, share: f64, now: f64) -> Option<String> {
+    let windows = store.get(&key(ai, account))?["windows"].as_array()?.clone();
+    windows
+        .iter()
+        .filter(|w| w["used"].as_f64().is_some_and(|u| u >= share) && w["resets"].as_f64().is_none_or(|r| r <= 0.0 || r > now))
+        .map(|w| format!("{}@{}", w["id"].as_str().unwrap_or("limit"), w["resets"].as_f64().unwrap_or(0.0)))
+        .next()
+}
+
 /// An account as the page names it, and where it sorts; None for an added account that is no longer there.
 fn place(ai: &str, account: &str) -> Option<(String, u8)> {
     let name = match ai {

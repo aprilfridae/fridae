@@ -17,6 +17,20 @@ import { replyOver } from "../remote/move";
 import { accountWord } from "./AccountChip";
 import { foldAppTools } from "./appTools";
 
+/* The step an AI is at while it starts, in T3 Code's words (MIT; see THIRD_PARTY.md: client-runtime threadExecution.ts):
+   the app says only the steps the AI's own output or its launch shows ("resume", "connecting"; "start" is the plain one) */
+export function startLabel(phase: string, ai: string) {
+  switch (phase) {
+    case "plugins": return "Loading " + ai + " plugins";
+    case "mcp": return "Starting " + ai + " MCP servers";
+    case "hooks": return "Loading " + ai + " hooks";
+    case "skills": return "Loading " + ai + " rules and skills";
+    case "resume": return "Resuming " + ai + " session";
+    case "connecting": return "Connecting to " + ai;
+    default: return "Starting " + ai;
+  }
+}
+
 export type Part = { id: number; k: string; v: number; born: number; [more: string]: any };
 export type Row = { id: number; k: string; v: number; born: number; on?: () => void; h?: number; [more: string]: any };
 export type Timeline = {
@@ -294,7 +308,7 @@ export function event(p: any, e: any): string | void {
   } else if (e.kind === "tool") {
     const s = steps(p), t = p.turn as Row;
     s.list.push({ t: e.label, born: performance.now() }); s.live = true; s.v++; touch(t);
-    p.now = e.label;
+    p.now = e.label; p.appNow = e.app === true ? e.label : "";   /* the app's own step: a start step that follows replaces it */
   } else if (e.kind === "text") {
     /* The agent's last line "STATUS: <WORD>" is for the app, not the reader: it is never shown as written (the saved
        chat keeps it). CONTINUE, DONE and NEEDS YOU are said in plain words; WAITING alone shows as the "Waiting for
@@ -318,10 +332,6 @@ export function event(p: any, e: any): string | void {
     }
     if (p.turn) { calmSteps(p.turn); touch(p.turn); }
     p.now = "Writing";
-  } else if (e.kind === "plain") {
-    /* the app's plain-English line of what this expert did, for the user: shown in the expert's chat and on its row */
-    p.plain = e.text || "";
-    if (e.text) add(p, part("plain", { text: e.text }));
   } else if (e.kind === "images") {
     add(p, part("shots", { urls: e.urls || [] }));
   } else if (e.kind === "blocked" || e.kind === "refused") {
@@ -341,8 +351,15 @@ export function event(p: any, e: any): string | void {
     /* a helper's result went back to the chat that started it: it is finished, whatever it last asked for */
     p.last = p.last === "Stopped" ? "Stopped" : "Done";
     p.handedBack = true; pastApprovals(p);
+  } else if (e.kind === "starting") {
+    /* a start step (the line in the message box, with the AI's logo); none: the reply has begun */
+    const was = p.now === p.startLabel;
+    const app = !!p.appNow && p.now === p.appNow;   /* the app's own step ("Summarising the earlier chat ..."): over now */
+    if (e.phase) { p.startLabel = startLabel(e.phase, H.aiName(H.chatAi(p))); if (was || app || !p.now) { p.now = p.startLabel; p.appNow = ""; } }
+    else { if (was) p.now = "Working"; p.startLabel = ""; }
   } else if (e.kind === "busy") {
-    p.busy = !!e.value; p.now = "Starting"; if (p.busy) { p.last = "Done"; p.since = Date.now(); }
+    p.busy = !!e.value; p.startLabel = p.busy ? startLabel("start", H.aiName(H.chatAi(p))) : ""; p.now = p.startLabel || "Starting";
+    if (p.busy) { p.last = "Done"; p.since = Date.now(); }
     if (p.busy) { p.replay = false; p.handedBack = false; pastApprovals(p); }   /* it has gone on: what it asked before is history */
   } else if (e.kind === "done") {
     if (live) replyOver(p.id);   /* a move to another computer that waited for this reply goes now */

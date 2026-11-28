@@ -8,10 +8,9 @@ use crate::app_mcp::{Call, Hints, Labels, Outcome, Summary, ToolDef, access, car
 use crate::paths;
 
 /// The settings an agent may change: (argument, config key, Setup's words, guarded so always a card).
-const SETTABLE: [(&str, &str, &str, bool); 7] = [
+const SETTABLE: [(&str, &str, &str, bool); 6] = [
     ("newChatAi", "chat_ai", "The AI new chats start on", false),
     ("autoUpdate", "auto_update", "Install updates by itself", false),
-    ("expertSummaries", "expert_summaries", "Plain-English summary of each expert's work", true),
     ("strongLead", crate::swarm::STRONG_LEAD_KEY, "Keep the Lead on a strong model", true),
     ("leadPicksAi", crate::expert_ai::LEAD_PICKS, "Lead may pick the AI", true),
     ("geminiImages", "gemini_images", "Agents may generate images with Gemini", true),
@@ -92,7 +91,6 @@ fn preferences() -> Value {
     json!({
         "newChatAi": paths::default_ai(),
         "autoUpdate": crate::update::state()["auto"].as_bool().unwrap_or(true),
-        "expertSummaries": paths::expert_summaries_on(),
         "strongLead": paths::strong_lead_on(),
         "leadPicksAi": paths::setting(crate::expert_ai::LEAD_PICKS).as_bool().unwrap_or(true),
         "geminiImages": paths::gemini_images_on(),
@@ -257,7 +255,7 @@ mod tests {
         let got = ok(&r);
         assert_eq!(got["app"], "Fridae");
         assert_eq!(got["version"], paths::VERSION);
-        for k in ["newChatAi", "autoUpdate", "expertSummaries", "strongLead", "leadPicksAi", "geminiImages", "geminiPaidTextures"] {
+        for k in ["newChatAi", "autoUpdate", "strongLead", "leadPicksAi", "geminiImages", "geminiPaidTextures"] {
             assert!(got["preferences"].get(k).is_some(), "{k}");
             assert!(got["labels"][k].is_string(), "{k}");
         }

@@ -433,6 +433,9 @@ pub enum Out {
     Compaction { state: &'static str, error: Option<String> },
     /// The slash commands the AI offers for this conversation (an ACP agent's `available_commands_update`).
     Commands(Vec<String>),
+    /// The step the AI is at while it starts, as t3code names them (`threadExecution.ts`): "resume" while it loads
+    /// the chat's conversation, "start" when that is done (the plain "Starting"). Only steps the AI really reports.
+    Starting(&'static str),
     Finished,
 }
 

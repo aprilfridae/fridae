@@ -175,7 +175,8 @@ export function Dock() {
   const gaps = (((st.ai || {}).gaps || {})[ai]) || {}, gapMode = C.runMode === "studio" || lead ? "studio" : C.fullAuto ? "full" : "", gap = (gapMode && gaps[gapMode]) || "";
   /* the quiet line inside the box: what it is doing now, else what is selected in Studio */
   let now = null;
-  if (busy) now = <span class="now">{p.now || "Starting"}</span>;
+  /* while the AI starts: the step it is at, after its logo (T3 Code's starting line) */
+  if (busy) now = p.now && p.now === p.startLabel ? <span class="now starting"><AiLogo ai={ai} size={14} />{p.now}</span> : <span class="now">{p.now || "Starting"}</span>;
   else if (C.startingRun && p && C.startingRun === p.id) now = <span class="now">Starting the studio run…</span>;
   else {
     const pl = st.plugin;

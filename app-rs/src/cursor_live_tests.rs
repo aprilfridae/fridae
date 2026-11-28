@@ -564,7 +564,7 @@ mod stand_in {
         let a = a.clone();
         std::thread::spawn(move || {
             let until = std::time::Instant::now() + Duration::from_secs(20);
-            while !a.st.lock().unwrap().log.iter().any(|e| e["label"] == "Summarising the earlier chat with DeepSeek 4.1 Flash") {
+            while !a.st.lock().unwrap().log.iter().any(|e| e["label"] == "Summarising the earlier chat with Cursor") {
                 assert!(std::time::Instant::now() < until, "the summary's step never showed");
                 std::thread::sleep(Duration::from_millis(5));
             }

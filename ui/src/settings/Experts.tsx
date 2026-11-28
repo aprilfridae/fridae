@@ -74,9 +74,6 @@ export function Experts() {
         <SettingsRow id="set-lead-picks" title="The Lead may pick an AI for a job" labelFor="xp-lead-picks" desc="Now and then the Lead may start an expert on another AI or model; your rows here always win."
           more="Now and then the Lead may start an expert on another AI or model; your rows here always win. An expert on Same as the Lead uses the Lead's model, so a Lead on a big model uses up that plan faster. Once you pick an AI, the expert uses that AI's default model unless you pick one. Only AIs installed on this computer are offered."
           ctl={<Switch id="xp-lead-picks" on={!!list && list.lead_may_pick !== false} onChange={(on) => loadExperts({ lead_may_pick: on })} />} />
-        <SettingsRow id="set-summaries" title="Plain-English summary of each expert's work" labelFor="xp-summaries" desc="When an expert finishes, Fridae writes a short line of what it changed in your project."
-          more="When an expert finishes, Fridae writes a short, plain-English line of what it changed in your project, so you can follow along without reading reports or code. It is a small job on your OpenCode plan (Settings, Connections). Off: you see the expert's own one-line note instead."
-          ctl={<Switch id="xp-summaries" on={known && status.expert_summaries !== false} onChange={flip("/api/expert-summaries")} />} />
         <SettingsRow id="set-strong-lead" title="Keep the Lead on a strong model" labelFor="xp-strong-lead" desc="A run's Lead plans and splits the work, so it never runs on DeepSeek or GLM. Turn off to let it."
           ctl={<Switch id="xp-strong-lead" on={known && status.strong_lead !== false} onChange={flip("/api/strong-lead")} />} />
         <Ceiling />

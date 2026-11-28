@@ -201,7 +201,6 @@ const PartView = keep(function PartView({ pt, row }: { pt: Part; row: Row; v: nu
     case "tag": return <span class={"tag" + en(pt)}>{pt.text}</span>;
     case "xp": return <XpLink x={pt.x} />;
     case "tex": return <Texture pt={pt} row={row} />;
-    case "plain": return <div class={"plain-words" + en(pt)}><b>In plain words</b><p>{pt.text}</p></div>;
     case "shots": return <div class={"shots" + en(pt)}>{pt.urls.map((u: string) => <button class="shot" onClick={(ev) => zoom((ev.currentTarget.firstChild as HTMLImageElement).src)}><img src={u + "?t=" + TOKEN} alt="Result image" /></button>)}</div>;
     case "blocked": return <Blocked pt={pt} row={row} p={p} />;
     case "refused": return <Refused pt={pt} row={row} p={p} />;

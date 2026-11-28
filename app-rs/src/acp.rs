@@ -1158,6 +1158,10 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
                 }
                 p
             };
+            // loading the chat's conversation into this new process is a step of its start (t3code's "resume")
+            if resume.is_some() {
+                c.host.out(Out::Starting("resume"));
+            }
             let mut opened = match resume {
                 // Cursor: `session/load`, which plays the chat's history back (passed over: it comes before the
                 // answer) and has no `session/resume`. A session Cursor no longer has is said, and a new one made
@@ -1197,6 +1201,9 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
                 }
                 None => c.call(&rx, "session/new", place(json!({}))),
             };
+            if resume.is_some() {
+                c.host.out(Out::Starting("start"));
+            }
             // a resumed session's answer names no id of its own when the agent leaves it out: it is the one asked for
             if let (Ok(r), Some(id)) = (&mut opened, resume) {
                 if r["sessionId"].is_null() && r.is_object() {
