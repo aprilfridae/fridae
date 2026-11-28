@@ -184,8 +184,9 @@ fn get(path: &str, url: &str) -> Reply {
         send_file(ui.join("fonts").join(name))
     } else if path == "/logo.png" {
         send_file(ui.join("logo.png"))
-    } else if path == "/app.js" || path == "/app.css" {
-        // the screens that have moved to ui/src, bundled by ui/build.py
+    } else if path == "/app.js" || path == "/app.css" || path == "/graph3d.js" {
+        // the screens that have moved to ui/src, bundled by ui/build.py (graph3d.js: Overview's 3D views and
+        // Three.js, loaded the first time one opens)
         send_file(ui.join(name))
     } else if path.starts_with("/img/") {
         send_file(paths::work("chat-images").join(name))
@@ -208,6 +209,11 @@ fn get(path: &str, url: &str) -> Reply {
         send_json(status())
     } else if path == "/api/promos" {
         send_json(promo_tab::list())
+    } else if path == "/api/knowledge-graph" {
+        // Overview's Knowledge map: every note on the librarian's shelves and the [[links]] between them
+        send_json(crate::knowledge_graph::graph())
+    } else if path == "/api/knowledge-note" {
+        send_json(crate::knowledge_graph::note(&unescape(&query(url, "path").unwrap_or_default())))
     } else if path == "/api/notes" {
         send_json(crate::notes::info(&unescape(&query(url, "path").unwrap_or_default())))
     } else if path == "/api/github/status" {
@@ -291,6 +297,7 @@ fn post(path: &str, body: Value) -> Reply {
         // Settings: "Compact idle chats" and "Compact after"
         "/api/compact-settings" => send_json(paths::set_compact_settings(&body)),
         "/api/notes-open" => send_json(json!({"ok": crate::notes::open(&text_of("scope"), &text_of("path"))})),
+        "/api/knowledge-open" => send_json(crate::knowledge_graph::open(&text_of("path"))),
         "/api/undo-night" => match target {
             Some(a) => send_json(a.undo_night(body["files_only"].as_bool().unwrap_or(false))),
             None => send_json(json!({"ok": false, "text": "That chat is gone."})),
@@ -740,7 +747,7 @@ fn handle(mut req: Request, token: &str) {
     // only this app's own page may talk to the server
     let local = is_local(&req);
     // the page's own files hold no secrets, and a <script> or <link> cannot carry the token
-    let open_file = path.starts_with("/fonts/") || path == "/logo.png" || path == "/app.js" || path == "/app.css";
+    let open_file = path.starts_with("/fonts/") || path == "/logo.png" || path == "/app.js" || path == "/app.css" || path == "/graph3d.js";
     let given = Some(head(&req, "X-Token")).filter(|t| !t.is_empty()).or_else(|| query(&url, "t")).unwrap_or_default();
     let allowed = local && (open_file || same(&given, token));
     if allowed && path.starts_with("/m/") {

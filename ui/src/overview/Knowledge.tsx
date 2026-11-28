@@ -1,0 +1,136 @@
+/* Overview's Knowledge map: every note the librarian can read (the app's guides, the user's notes, each game's notes
+   and the Knowledge vault) as a point in 3D, with a line for each [[link]] (kmap.ts draws it). A box finds a
+   note by its name and flies to it; a press on a note opens it beside the map, where its own [[links]] fly on to the
+   notes they name, and "Open in editor" opens the file in the program that opens Markdown files. */
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { api } from "../api";
+import { store } from "../store";
+import { md } from "../chat/md";
+import { KnowledgeMap, linkKey, type Graph } from "./kmap";
+
+let current: KnowledgeMap | null = null;
+/* What a check may look at (fridae.overview.knowledge()): the notes, links and frames of the map, when it is open;
+   knowledge(true) adds where each note is in the window */
+export function kstats(where?: boolean) { return current ? current.stats(!!where) : null; }
+
+/* The note's words for the panel: its front matter, comments and quote marks left out, then the chat's markdown, then
+   each [[link]] made a link that flies to the note it names (or plain words when it names no note). */
+function render(text: string, title: string, known: Map<string, number>) {
+  let t = text.replace(/\r/g, "").replace(/^---\n[\s\S]*?\n---\n/, "").replace(/<!--[\s\S]*?-->/g, "");
+  /* a quote's marks go; a callout's "[!tip] Title" line is its title in bold (its kind when it has none) */
+  t = t.split("\n").map((l) => l.replace(/^\s*>\s?/, "").replace(/^\[!(\w+)\][+-]?\s*(.*)$/, (_m, w: string, title: string) => "**" + (title.trim() || w.charAt(0).toUpperCase() + w.slice(1)) + "**")).join("\n");
+  /* the note's own first heading says what the panel's title already says */
+  t = t.replace(/^\s*#\s+(.+)\n/, (all, h: string) => (h.trim().toLowerCase() === title.trim().toLowerCase() ? "" : all));
+  const unesc = (s: string) => s.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+  return md(t).split(/(<pre>[\s\S]*?<\/pre>|<code>[\s\S]*?<\/code>)/).map((part, i) => (i % 2 ? part : part.replace(/!?\[\[([^\]]+)\]\]/g, (_m, inner: string) => {
+    const raw = unesc(inner), shown = raw.includes("|") ? raw.split("|").slice(1).join("|") : raw.split("#")[0] || raw, key = linkKey(raw);
+    const words = shown.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    return known.has(key) ? '<a href="#" class="kn-link" data-to="' + known.get(key) + '" title="Go to this note">' + words + "</a>" : '<span class="kn-miss" title="No note by this name">' + words + "</span>";
+  }))).join("");
+}
+
+function Panel({ map, i, go, close }: { map: KnowledgeMap; i: number; go(i: number): void; close(): void }) {
+  const note = map.g.notes[i], [text, setText] = useState<string | null>(null), [err, setErr] = useState(""), [said, setSaid] = useState("");
+  const body = useRef<HTMLDivElement>(null);
+  const known = useMemo(() => { const k = new Map<string, number>(); map.g.notes.forEach((x, j) => { const t = x.title.toLowerCase(); if (!k.has(t)) k.set(t, j); }); return k; }, [map]);
+  useEffect(() => {
+    let live = true; setText(null); setErr(""); setSaid("");
+    api("/api/knowledge-note?path=" + encodeURIComponent(note.path)).then((r) => { if (!live) return; if (r && r.ok) setText(r.text || ""); else setErr((r && r.error) || "That note could not be read."); }, () => live && setErr("That note could not be read."));
+    return () => { live = false; };
+  }, [note.path]);
+  useEffect(() => { if (body.current) { body.current.innerHTML = text === null ? "" : render(text, note.title, known); body.current.scrollTop = 0; } }, [text]);
+  const click = (ev: MouseEvent) => {
+    const a = (ev.target as HTMLElement).closest("a.kn-link") as HTMLElement | null;
+    if (!a) return;
+    ev.preventDefault(); go(+a.dataset.to!);
+  };
+  const edit = async () => { const r = await api("/api/knowledge-open", { path: note.path }).catch(() => null); setSaid(r && r.ok ? "" : (r && r.error) || "It could not be opened."); };
+  const c = map.colour(i);
+  return (
+    <aside class="kn-panel" aria-label={"The note " + note.title}>
+      <header class="kn-head">
+        <div class="kn-title"><h2>{note.title}</h2><span class="kn-group"><i style={{ background: c }} />{note.group}</span></div>
+        <button class="icon kn-x" aria-label="Close the note" title="Close the note" onClick={close}><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" /></svg></button>
+      </header>
+      <div class="kn-acts"><button class="pill sm" onClick={edit} title={note.path}>Open in editor</button><span class="kn-n">{map.degree[i] === 1 ? "1 linked note" : map.degree[i] + " linked notes"}</span></div>
+      {said && <p class="kn-said" role="status">{said}</p>}
+      {err ? <p class="kn-said" role="status">{err}</p> : text === null ? <p class="kn-wait">Opening…</p> : null}
+      <div class="prose kn-body" ref={body} onClick={click} />
+    </aside>
+  );
+}
+
+function Search({ map, go }: { map: KnowledgeMap; go(i: number): void }) {
+  const [q, setQ] = useState(""), [at, setAt] = useState(0);
+  const found = useMemo(() => {
+    const w = q.trim().toLowerCase(); if (!w) return [] as number[];
+    const starts: number[] = [], has: number[] = [];
+    map.g.notes.forEach((x, i) => { const t = x.title.toLowerCase(); if (t.startsWith(w)) starts.push(i); else if (t.includes(w)) has.push(i); });
+    const by = (a: number, b: number) => map.degree[b] - map.degree[a];
+    return starts.sort(by).concat(has.sort(by)).slice(0, 8);
+  }, [q, map]);
+  const pick = (i: number) => { go(i); setQ(""); setAt(0); };
+  const key = (ev: KeyboardEvent) => {
+    if (ev.key === "ArrowDown") { ev.preventDefault(); setAt((a) => Math.min(found.length - 1, a + 1)); }
+    else if (ev.key === "ArrowUp") { ev.preventDefault(); setAt((a) => Math.max(0, a - 1)); }
+    else if (ev.key === "Enter" && found.length) { ev.preventDefault(); pick(found[Math.min(at, found.length - 1)]); }
+    else if (ev.key === "Escape") { setQ(""); setAt(0); }
+  };
+  return (
+    <div class="kn-find">
+      <input type="search" placeholder="Find a note" aria-label="Find a note by its name" value={q} spellcheck={false} autocomplete="off"
+        role="combobox" aria-expanded={found.length > 0} aria-controls="kn-found" onInput={(ev) => { setQ((ev.target as HTMLInputElement).value); setAt(0); }} onKeyDown={key} />
+      {found.length > 0 && <ul id="kn-found" role="listbox" aria-label="Notes found">
+        {found.map((i, k) => (
+          <li key={i} role="option" aria-selected={k === at} class={k === at ? "on" : ""} onMouseDown={(ev) => { ev.preventDefault(); pick(i); }} onMouseEnter={() => setAt(k)}>
+            <i style={{ background: map.colour(i) }} /><span>{map.g.notes[i].title}</span><small>{map.g.notes[i].group}</small>
+          </li>
+        ))}
+      </ul>}
+    </div>
+  );
+}
+
+export function Knowledge() {
+  const host = useRef<HTMLDivElement>(null);
+  const [map, setMap] = useState<KnowledgeMap | null>(null), [state, setState] = useState<"loading" | "ready" | "empty" | "no3d" | "error">("loading");
+  const [open, setOpen] = useState(-1);
+  useEffect(() => {
+    let live = true, km: KnowledgeMap | null = null, begun = false;
+    /* the notes are fetched, and the 3D code loaded, the first time the map is in front */
+    const begin = () => {
+      if (begun || store.get().nav.view !== "all") return;
+      begun = true;
+      api("/api/knowledge-graph").then(async (g: Graph) => {
+        if (!live) return;
+        if (!g || !Array.isArray(g.notes)) { setState("error"); return; }
+        if (!g.notes.length) { setState("empty"); return; }
+        km = current = new KnowledgeMap(host.current!, g, (i) => setOpen(i), () => {});
+        const ok = await km.start().catch(() => false);
+        if (!live) return;
+        if (!ok) { km.dispose(); km = current = null; setState("no3d"); return; }
+        setMap(km); setState("ready");
+      }, () => live && setState("error"));
+    };
+    begin();
+    /* Overview came back to the front, or went: the map looks whether it can be seen */
+    let view = store.get().nav.view;
+    const off = store.subscribe(() => { const v = store.get().nav.view; if (v !== view) { view = v; begin(); km?.wake(); } });
+    return () => { live = false; off(); km?.dispose(); if (current === km) current = null; };
+  }, []);
+  useEffect(() => { if (map) map.pick(open, open >= 0); }, [open, map]);
+  /* Escape closes the note */
+  useEffect(() => {
+    const esc = (ev: KeyboardEvent) => { if (ev.key === "Escape" && open >= 0 && !(ev.target as HTMLElement).closest?.("input")) setOpen(-1); };
+    document.addEventListener("keydown", esc); return () => document.removeEventListener("keydown", esc);
+  }, [open]);
+  const words = { loading: "Gathering your notes…", empty: "No notes yet. Notes the agents write, your own notes and the guides show up here.", no3d: "This window cannot draw the map in 3D.", error: "The map could not be made. Try again in a moment.", ready: "" }[state];
+  return (
+    <div class="kn">
+      <div class="g3 kn-host" ref={host} role="img" aria-label={map ? "Map of " + map.g.notes.length + " notes in " + map.groups.length + " groups, and " + map.g.links.length + " links between them" : "Map of your notes"} />
+      {words && <p class="kn-state">{words}</p>}
+      {map && <Search map={map} go={(i) => { setOpen(i); if (open === i) map.pick(i, true); }} />}
+      {map && open >= 0 && <Panel map={map} i={open} go={(i) => setOpen(i)} close={() => setOpen(-1)} />}
+    </div>
+  );
+}

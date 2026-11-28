@@ -1,10 +1,64 @@
-/* overview: the live graph of every game, its chats and its experts, over the whole page. One quiet line over its
-   top edge says how much is going, with the way to stop it all. */
+/* overview: the live graph of every game, its chats and its experts, in 3D over the whole page (or, by the switch in
+   the top bar, the map of the user's notes). One quiet line over its top edge says how much is going, with the way
+   to stop it all. */
 #allproj { padding: 0; overflow: hidden; container: overview / size; }
 .ov { position: relative; height: 100%; display: grid; grid-template-columns: minmax(0, 1fr); overflow: hidden; }
 .o-graph { position: relative; min-width: 0; min-height: 0; }
-.o-graph canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; }
-.o-graph canvas.over { cursor: pointer; }
+/* the 3D views (ui/src/graph3d): a deep sky made from the theme's own background, a glow of colour low in one corner
+   and high in the other, the canvas on it and the names laid over it */
+.g3 { position: absolute; inset: 0; overflow: hidden;
+  --sky-a: color-mix(in oklab, var(--bg) 78%, #4b4fb8); --sky-b: color-mix(in oklab, var(--bg) 84%, #2f8f8a); --sky-c: color-mix(in oklab, var(--bg) 88%, #b0508a);
+  background: radial-gradient(ellipse 70% 60% at 30% 75%, var(--sky-b), transparent 70%), radial-gradient(ellipse 60% 55% at 78% 22%, var(--sky-a), transparent 70%),
+    radial-gradient(ellipse 45% 40% at 60% 60%, var(--sky-c), transparent 70%), var(--bg); }
+:root[data-appearance="light"] .g3 { --sky-a: color-mix(in oklab, var(--bg) 86%, #9fb6ff); --sky-b: color-mix(in oklab, var(--bg) 86%, #ffd2a1); --sky-c: color-mix(in oklab, var(--bg) 90%, #b9ecd6); }
+.g3-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+.g3-canvas:active { cursor: grabbing; }
+.g3-canvas.over { cursor: pointer; }
+.g3-labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.g3-l { position: absolute; left: 0; top: 0; width: max-content; white-space: nowrap; font-size: 12px; line-height: 16px; color: color-mix(in srgb, var(--text) 72%, transparent);
+  text-shadow: 0 0 3px var(--bg), 0 0 6px var(--bg), 0 0 10px var(--bg); will-change: transform; }
+.g3-l.l-proj { font-size: 13px; font-weight: 500; color: var(--text); }
+.g3-l.l-hover { color: var(--text); font-weight: 600; }
+.g3-l.l-near { color: color-mix(in srgb, var(--text) 82%, transparent); }
+.g3-l.l-sel { color: var(--text); font-weight: 500; }
+.g3-l.l-hub { font-size: 11px; color: color-mix(in srgb, var(--text) 48%, transparent); }
+.g3-failed::after { content: "This window cannot draw the graph in 3D."; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); color: var(--dim); font-size: 13px; }
+/* the two-way switch in the top bar: the chats, or the map of the user's knowledge */
+.ov-mode { margin-right: 4px; }
+
+/* ---- the Knowledge map ---- */
+.kn { position: absolute; inset: 0; }
+.kn-state { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); margin: 0; max-width: 360px; text-align: center; color: var(--dim); font-size: 13px; line-height: 1.6; }
+/* the box that finds a note by its name, under the top bar on the left */
+.kn-find { position: absolute; left: 16px; top: 60px; z-index: 2; width: min(300px, calc(100% - 32px)); }
+.kn-find input { width: 100%; height: var(--h-m); padding: 0 12px; border-radius: 999px; border: 1px solid var(--line-strong); color: var(--text); font: inherit; font-size: 13px;
+  background: color-mix(in srgb, var(--bg) var(--glass-opacity), transparent); -webkit-backdrop-filter: blur(var(--glass-blur)); backdrop-filter: blur(var(--glass-blur)); }
+.kn-find input::placeholder { color: var(--placeholder); }
+.kn-find input:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.kn-find ul { list-style: none; margin: 6px 0 0; padding: 4px; border-radius: var(--r-m); border: 1px solid var(--line-strong); background: var(--raised); box-shadow: var(--shadow-pop); }
+.kn-find li { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 8px; align-items: center; padding: 6px 8px; border-radius: var(--r-s); cursor: pointer; }
+.kn-find li.on { background: var(--press); }
+.kn-find li i, .kn-group i { width: 8px; height: 8px; border-radius: 50%; }
+.kn-find li span { font-size: 13px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kn-find li small { grid-column: 2; font-size: 11px; color: var(--faint); }
+/* the note that is open, beside the map on the right */
+.kn-panel { position: absolute; z-index: 2; top: 60px; right: 12px; bottom: 12px; width: min(440px, calc(100% - 340px)); min-width: 280px; display: flex; flex-direction: column;
+  border-radius: var(--r-l); border: 1px solid var(--line-strong); box-shadow: var(--shadow-pop);
+  background: color-mix(in srgb, var(--bg) 88%, transparent); -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation)); backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  animation: arrive var(--t-mid) var(--ease) backwards; }
+@container overview (max-width: 640px) { .kn-panel { left: 12px; width: auto; min-width: 0; top: 104px; } }
+.kn-head { display: flex; align-items: flex-start; gap: 8px; padding: 16px 12px 0 20px; }
+.kn-title { flex: 1; min-width: 0; }
+.kn-title h2 { margin: 0; font-size: 18px; font-weight: 600; line-height: 1.3; word-break: break-word; }
+.kn-group { display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 12px; color: var(--dim); }
+.kn-acts { display: flex; align-items: center; gap: 12px; padding: 12px 20px 0; }
+.kn-n { font-size: 12px; color: var(--faint); }
+.kn-said, .kn-wait { margin: 12px 20px 0; font-size: 13px; color: var(--dim); }
+.kn-body { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 20px 20px; margin-top: 8px; border-top: 1px solid var(--line); font-size: 14px; line-height: 1.6; }
+.kn-body table { display: block; overflow-x: auto; }
+.kn-link { color: var(--text); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--text) 35%, transparent); text-underline-offset: 2px; cursor: pointer; }
+.kn-link:hover { text-decoration-color: var(--text); }
+.kn-miss { color: var(--dim); }
 /* what the graph shows, behind one small "?" in its corner */
 .o-key { position: absolute; left: 16px; bottom: 16px; z-index: 1; }
 .o-key summary { width: var(--h-s); height: var(--h-s); display: grid; place-items: center; border-radius: 50%; border: 1px solid var(--line); background: var(--bg); color: var(--dim); font-size: 13px; cursor: pointer; list-style: none; transition: background-color 140ms ease, color 140ms ease; }

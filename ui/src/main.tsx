@@ -15,6 +15,7 @@ import { UsageWindow } from "./usage/UsageWindow";
 import { Sidebar, SideOver } from "./sidebar/Sidebar";
 import { Overview } from "./overview/Overview";
 import { stats } from "./overview/graph";
+import { kstats } from "./overview/Knowledge";
 import * as windows from "./windows";
 import { loadUsage, loadUsageSoon } from "./usage/usage";
 import { installCopyClean } from "./copyClean";
@@ -44,7 +45,7 @@ function mount(name: string, el: Element, props?: Record<string, unknown>) {
 const w = window as any;
 w.fridae = {
   mount, store, zoom, setHost, ai, windows,
-  overview: { stats },
+  overview: { stats, knowledge: kstats },
   settings: { open: openSettings, close: closeSettings, show: showPage, rag: loadRag },
   usage: { load: loadUsage, soon: loadUsageSoon },
   skills: { open: skOpen, count: skCount },
