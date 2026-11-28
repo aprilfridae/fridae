@@ -23,6 +23,23 @@ type Sec = { name: string; kind: string; cat: number; notes: number[]; tone: num
 
 /* the layout's forces (see layout.ts); a section's cluster comes to about cbrt(CHARGE x its notes' mass / ANCHOR_K) */
 const CHARGE = 420, ANCHOR_K = 0.08, SPREAD = 0.95;
+
+/* The categories' places: the biggest in the middle, the rest evenly round it in a ring tilted towards the camera,
+   every other one a little nearer and the next a little further, so each can be seen (and its name read) from the
+   start, and turning the map shows them at their depths. The ring is wide enough that no two touch. */
+function ring(radii: number[], gap: number) {
+  const N = radii.length, at = new Float64Array(N * 3);
+  if (N <= 1) return { at };
+  const order = radii.map((_, i) => i).sort((a, b) => radii[b] - radii[a]), rest = order.slice(1), n = rest.length;
+  let D = radii[order[0]] + gap + Math.max(...rest.map((i) => radii[i]));
+  /* neighbours on the ring at least their sizes and the gap apart */
+  if (n > 1) for (let j = 0; j < n; j++) { const a = rest[j], b = rest[(j + 1) % n]; D = Math.max(D, (radii[a] + radii[b] + gap) / (2 * Math.sin(Math.PI / n))); }
+  rest.forEach((i, j) => {
+    const a = (j / n) * 2 * Math.PI + 0.5;
+    at[i * 3] = Math.cos(a) * D; at[i * 3 + 1] = Math.sin(a) * D * 0.75; at[i * 3 + 2] = (j % 2 ? 0.4 : -0.4) * D;
+  });
+  return { at };
+}
 const smooth = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
 export class KnowledgeMap {
@@ -106,10 +123,10 @@ export class KnowledgeMap {
     this.layout = new m.Layout({ charge: CHARGE, center: 0, linkK: 0.018, groupK: 0.006, damping: 0.84, hot: 140, cool: 0.984, theta: 1 });
     const mass = Array.from(this.degree, (d) => 1 + Math.sqrt(d) * 0.35);
     /* Each section's place: its cluster's size worked out from how many notes it has (and how hard they push), the
-       sections of a category packed close round the category's middle, and the categories packed further apart. */
+       sections of a category packed in a ball round the category's middle, and the categories round the biggest. */
     const secR = this.planned = this.secs.map((s) => { let w = 0; for (const i of s.notes) w += mass[i]; return Math.max(14, SPREAD * Math.cbrt(CHARGE * w / ANCHOR_K)); });
     const catPack = this.catSecs.map((list) => m.pack(list.map((s) => secR[s]), 50 + 0.7 * Math.max(...list.map((s) => secR[s]))));
-    const cats = m.pack(catPack.map((p) => p.r), 90 + 0.05 * Math.max(...catPack.map((p) => p.r)));
+    const cats = ring(catPack.map((p) => p.r), 120);
     const anchorOf = new Float64Array(this.secs.length * 3);
     this.catSecs.forEach((list, k) => list.forEach((s, j) => { for (let d = 0; d < 3; d++) anchorOf[s * 3 + d] = cats.at[k * 3 + d] + catPack[k].at[j * 3 + d]; }));
     const anchor = new Float32Array(n * 3);
@@ -199,8 +216,9 @@ export class KnowledgeMap {
     let r = 0; for (let c = 0; c < C; c++) r = Math.max(r, Math.hypot(this.catAt[c * 3] - mid[0], this.catAt[c * 3 + 1] - mid[1], this.catAt[c * 3 + 2] - mid[2]) + this.catR[c]);
     return Math.max(r, 40);
   }
-  /* the names that follow the camera (Space asks each time it draws): the categories', the sections', the big notes'
-     and those near the pointer, each as clear as the camera's distance says */
+  /* the names that follow the camera (Space asks each time it draws). Few words: the categories' names always (a
+     category the camera is inside a little fainter), and only under the pointer the section it is over and, close in,
+     the titles of the few notes right there. */
   private names(): Label[] {
     const sp = this.space; if (!sp) return [];
     if (!this.placed) this.clusters();
@@ -209,21 +227,20 @@ export class KnowledgeMap {
     this.cats.forEach((name, c) => {
       const n = this.catSecs[c].reduce((t, s) => t + this.secs[s].notes.length, 0);
       /* just over the cluster's own points (its notes' spread, and its points as big as they are drawn now) */
-      out.push({ i: -1, p: this.catAt.subarray(c * 3, c * 3 + 3), pr: this.catTight[c] + 6 * this.grown[c], text: name, cls: "cat", rank: 2, o: 1 - inCat[c], key: "c" + c, title: "Show " + name + " (" + n + (n === 1 ? " note" : " notes") + ")" });
+      out.push({ i: -1, p: this.catAt.subarray(c * 3, c * 3 + 3), pr: this.catTight[c] + 6 * this.grown[c], text: name, cls: "cat", rank: 2, o: 1 - 0.55 * inCat[c], key: "c" + c, title: "Show " + name + " (" + n + (n === 1 ? " note" : " notes") + ")" });
     });
-    const pt = sp.pointer, close: { i: number; d: number }[] = [];
-    this.secs.forEach((s, k) => {
-      const shown = inCat[s.cat];
-      if (shown < 0.02) return;
-      const name = s.name || this.cats[s.cat];
-      /* the bigger sections' names win where two would overlap */
-      if (s.name) out.push({ i: -1, p: this.secAt.subarray(k * 3, k * 3 + 3), pr: this.secR[k] * 0.75, text: name, cls: "sec" + (s.kind === "game" ? " game" : s.kind === "skills" ? " skills" : ""), rank: 3 + 1 / (1 + s.notes.length), o: shown * (1 - 0.75 * inSec[k]), key: "s" + k, title: "Show " + name + " (" + s.notes.length + (s.notes.length === 1 ? " note" : " notes") + ")" });
-      const titles = smooth(0.1, 0.6, inSec[k]);
-      if (titles < 0.02) return;
-      for (const i of s.big) if (i !== this.hover) out.push({ i, text: short(this.g.notes[i].title), cls: "big", rank: 6, o: titles * 0.9 });
-      if (pt) for (const i of s.notes) { const a = sp.at(i); if (a) { const d = Math.hypot(a.x - pt.x, a.y - pt.y); if (d < 110) close.push({ i, d }); } }
-    });
-    close.sort((a, b) => a.d - b.d).slice(0, 8).forEach(({ i, d }) => { if (i !== this.hover) out.push({ i, text: short(this.g.notes[i].title), cls: "ptr", rank: 4 + d / 1000, o: 0.95 }); });
+    const pt = sp.pointer; if (!pt) return out;
+    /* the notes right under the pointer, nearest first */
+    const close: { i: number; d: number }[] = [];
+    for (let i = 0; i < this.g.notes.length; i++) { const a = sp.at(i); if (a) { const d = Math.hypot(a.x - pt.x, a.y - pt.y); if (d < 48) close.push({ i, d }); } }
+    if (!close.length) return out;
+    close.sort((a, b) => a.d - b.d);
+    /* the section the pointer is over: the nearest note's */
+    const k = this.secOf[close[0].i], s = this.secs[k];
+    if (s.name && this.catSecs[s.cat].length > 1) out.push({ i: -1, p: this.secAt.subarray(k * 3, k * 3 + 3), pr: this.secR[k] * 0.75, text: s.name, cls: "sec" + (s.kind === "game" ? " game" : s.kind === "skills" ? " skills" : ""), rank: 3, o: 0.95 * (1 - 0.6 * inSec[k]), key: "s" + k, title: "Show " + s.name + " (" + s.notes.length + (s.notes.length === 1 ? " note" : " notes") + ")" });
+    /* close in on a section, the titles of the three notes nearest the pointer */
+    close.filter(({ i }) => i !== this.hover && smooth(0.1, 0.6, inSec[this.secOf[i]]) > 0.5).slice(0, 3)
+      .forEach(({ i, d }) => out.push({ i, text: short(this.g.notes[i].title), cls: "ptr", rank: 4 + d / 1000, o: 0.95 }));
     return out;
   }
   /* a small category's points as big as the camera's distance says (`grow` from afar, their own size inside it) */
