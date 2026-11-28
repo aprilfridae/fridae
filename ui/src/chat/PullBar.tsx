@@ -12,8 +12,9 @@ export const TAB_W = 148, TAB_H = 16;
 const TOP = 48, TAB_X = 24;
 const DOWN = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3.5l2.5 2.5L7 3.5" /></svg>;
 
-export function PullBar({ keep, what, bar, cls, onTuck, children }: { keep: string; what: string; bar: string; cls?: string; onTuck?(): void; children: any }) {
-  const [out, setOut] = useState(() => { try { return localStorage.getItem(keep) === "1"; } catch (e) { return false; } });
+export function PullBar({ keep, what, bar, cls, start, onTuck, children }: { keep: string; what: string; bar: string; cls?: string; start?: boolean; onTuck?(): void; children: any }) {
+  /* out or tucked as it was left; `start` says which until it has been pressed once */
+  const [out, setOut] = useState(() => { try { const v = localStorage.getItem(keep); return v === null ? !!start : v === "1"; } catch (e) { return !!start; } });
   const [moving, setMoving] = useState(false);
   const me = useRef<HTMLDivElement>(null), glass = useRef<HTMLDivElement>(null), edge = useRef<SVGPathElement>(null);
   /* the glass is cut to the top bar, the bar and the tab as one shape, drawn again as the bar slides (over the page,

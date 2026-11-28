@@ -9,6 +9,7 @@ import { api } from "../api";
 import { store } from "../store";
 import { md } from "../chat/md";
 import { KnowledgeMap, linkKey, type Graph } from "./kmap";
+import { PullBar } from "../chat/PullBar";
 
 let current: KnowledgeMap | null = null;
 /* What a check may look at (fridae.overview.knowledge()): the notes, links and frames of the map, when it is open;
@@ -169,7 +170,9 @@ export function Knowledge() {
     <div class="kn">
       <div class="g3 kn-host" ref={host} role="img" aria-label={map ? "Map of " + map.g.notes.length + " notes in " + map.cats.length + (map.cats.length === 1 ? " category" : " categories") + " (" + map.cats.join(", ") + "), and " + map.g.links.length + " links between them" : "Map of your notes"} />
       {words && <p class="kn-state">{words}</p>}
-      {map && <Search map={map} go={(i) => { setOpen(i); if (open === i) map.pick(i, true); }} />}
+      {map && <PullBar keep="knout" what="the note search" bar="ovbar knbar" cls="ov-fold" start>
+        <Search map={map} go={(i) => { setOpen(i); if (open === i) map.pick(i, true); }} />
+      </PullBar>}
       {map && open >= 0 && <Panel map={map} i={open} go={(i) => setOpen(i)} close={() => setOpen(-1)} />}
     </div>
   );
