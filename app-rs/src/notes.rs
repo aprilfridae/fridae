@@ -113,6 +113,10 @@ mod tests {
         fs::create_dir_all(&game).unwrap();
         let p = game.to_str().unwrap();
         let own = |q: &str| categories::project_notes(&home, q, true, "Obby Rush");
+        // Until the one-time move is made the game's notes stay in its project.
+        assert_eq!(folder_for("game", p, &home, |_| true, own), Some(game.join(".fridae").join("notes")));
+        fs::create_dir_all(home.join("Knowledge").join(".fridae-vault")).unwrap();
+        fs::write(home.join("Knowledge").join(".fridae-vault").join("sorted.json"), "{}").unwrap();
         assert_eq!(folder_for("game", p, &home, |_| true, own), Some(home.join("Knowledge").join("Roblox").join("Games").join("Obby Rush")));
         let _ = fs::remove_dir_all(&home);
     }

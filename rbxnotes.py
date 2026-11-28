@@ -60,9 +60,11 @@ def old_game_notes(project):
 
 def game_notes(project):
     """One game's notes: a Roblox game's own folder under Knowledge/Roblox/Games (rbxcategories.game_dir, kept by the
-    project's path, so a renamed project keeps it), any other project's <project>/.fridae/notes."""
+    project's path, so a renamed project keeps it) once the one-time move into Knowledge has happened; before it (or
+    while it is under way, or after it failed), and for any other project, <project>/.fridae/notes, as
+    categories.rs project_notes answers."""
     import rbxcategories
-    if rbxcategories.is_roblox(project):
+    if rbxcategories.is_roblox(project) and rbxcategories.made():
         return rbxcategories.game_dir(project)
     return old_game_notes(project)
 
@@ -184,32 +186,15 @@ def _atomic_write(path, text):
 @contextlib.contextmanager
 def _locked(root):
     """One writer at a time for a notes folder's House rules: <root>/.lock created exclusively, retried for about
-    5 seconds, taken over when older than 10 seconds."""
+    5 seconds, taken over when its writer has stopped (or, naming none, is older than 10 seconds), never from a
+    writer still running (rbxpaths.wait_lock)."""
     os.makedirs(root, exist_ok=True)
     path = os.path.join(root, ".lock")
-    deadline = time.time() + LOCK_WAIT
-    while True:
-        try:
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            break
-        except (FileExistsError, PermissionError):
-            try:
-                if time.time() - os.stat(path).st_mtime > LOCK_STALE:
-                    os.remove(path)
-                    continue
-            except OSError:
-                pass
-            if time.time() > deadline:
-                raise KitError("Another agent is changing the house rules. Try again in a moment.")
-            time.sleep(0.02)
-    os.close(fd)
+    mine = rbxpaths.wait_lock(path, LOCK_WAIT, LOCK_STALE, KitError("Another agent is changing the house rules. Try again in a moment."))
     try:
         yield
     finally:
-        try:
-            os.remove(path)
-        except OSError:
-            pass
+        rbxpaths.free_lock(path, mine)
 
 
 def _reserve(root, title, folder=None):

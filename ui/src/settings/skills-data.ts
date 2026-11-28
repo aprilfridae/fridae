@@ -6,7 +6,8 @@
    why it was asked (reason: "update" when the user's edited copy's source changed, else an overlap), the newcomer's
    source folder, and a cheap AI's recommendation once written ({choice: keep|replace|merge|null, why, merged, by}).
    It also carries `sorted` ({message, at} | null): the line saying how the skills and notes were sorted into
-   categories, shown once on Skills (POST {action: "sorted_seen"} once it has been shown) until the user closes it.
+   categories, shown once on Skills (POST {action: "sorted_seen"} once it has been shown) until the user closes it,
+   and `left` ([{path, reason}]): what that move could not move, listed on Skills for as long as it stays.
    A note decision has the two notes' titles and files (a the older), relation ("duplicate" | "conflict") and lines
    ({a, b}: the sentences that differ, or each note's first). Every change is the user's click: POST {action: decide |
    accept_all | import | check_notes}. Replace and Merge are never offered on one of Fridae's own skills (owner app;
@@ -48,6 +49,7 @@ export const sk = {
   data: null as any, err: "", busy: false,            /* busy: a decide or Accept all is on its way; every other decision control waits */
   importNote: "", notesNote: "", allErr: "", importing: false, checking: false,
   sorted: "", sortedTold: false, sortedClosed: false,   /* the one-time "Sorted ..." line, whether the app was told it was shown, and whether it was closed */
+  left: [] as { path: string; reason: string }[],      /* what the move into Knowledge could not move: tried again at every start */
   done: new Map<string, { said: string; d: any }>(),   /* what was decided, folded to one line until Skills is opened again */
   cardErr: new Map<string, string>(),
 };
@@ -174,6 +176,7 @@ export async function loadSkills(fresh?: boolean) {
       let r; try { r = await api("/api/skills"); } catch (e) { r = null; }
       if (r && Array.isArray(r.skills) && Array.isArray(r.pending)) sk.data = r;
       if (r && r.sorted && typeof r.sorted.message === "string" && r.sorted.message && !sk.sortedClosed && !sk.sortedTold) sk.sorted = r.sorted.message;
+      if (r) sk.left = Array.isArray(r.left) ? r.left.filter((x: any) => x && typeof x.path === "string").map((x: any) => ({ path: x.path, reason: String(x.reason || "") })) : [];
       sk.err = !r ? "Could not reach the app." : r.error || "";
       skPainted();
     } while (skAgain);

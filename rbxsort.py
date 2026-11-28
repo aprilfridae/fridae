@@ -13,14 +13,20 @@ Safety, since the user's own files go through this:
 - Everything that moves is copied to a dated backup in the app's own data folder first (never in Documents).
 - Nothing is ever overwritten: a clash keeps both and is reported.
 - Every change is written to a journal on disk (in the app's data folder) before it is made. One item that cannot
-  move (a skill, a note, a game's file) is put back and left where it was, reported, and the rest goes on; a move cut
-  short (the app closed, the computer off) is put back from the journal at the next start, then made again.
+  move (a skill, a note, a game's file) is put back and left where it was, reported (Settings lists it), and the rest
+  goes on; it is tried again at every start, and only it is backed up again. A move cut short (the app closed, the
+  computer off) is put back from the journal at the next start, then made again; a copy that was whole and checked is
+  always what is kept, never an original half deleted.
+- Backups are never removed after a failure or a put-back move; of the finished moves' backups, the 3 newest and any
+  younger than 30 days are kept.
 - Copies are made under a hidden temporary name and renamed into place, so a half-copied file is never taken for a
   note or for one of the app's.
 - One move at a time: an exclusive lock in the app's data folder (a second copy of the app leaves it alone), and the
-  library's and the notes' own lock files held throughout.
-- What the move leaves on purpose (links, dot-folders such as .obsidian/, folders without a skill) is never counted as
-  waiting, so the move does not run again for it; an old folder is removed only when nothing of the user's is in it.
+  library's and the notes' own lock files held throughout (with this process's pid and a token in them: removed only
+  while ours, taken over at once when their process has stopped, never while it runs).
+- A linked skill (a link whose target has a SKILL.md) moves as a link, never followed. What the move leaves on
+  purpose (other links, dot-folders such as .obsidian/, folders without a skill) is never counted as waiting, so the
+  move does not run again for it; an old folder is removed only when nothing of the user's is in it.
 
 It runs when the app starts (`rbx skills sort --backup <folder>`): the shipped copy once, the moves again only when
 something new turned up in the old folders. Its answer's `message` is the line Setup shows once.
@@ -87,13 +93,6 @@ def _part(dst):
 
 def _gone(src):
     return os.path.join(os.path.dirname(src), OURS + "gone-" + os.path.basename(src))
-
-
-def _sig(path):
-    try:
-        return os.lstat(path).st_mtime_ns
-    except OSError:
-        return None
 
 
 def _sha(path):
@@ -244,6 +243,18 @@ class _Journal:
         self._log({"op": "move", "src": src, "dst": dst})
         _relocate(src, dst)
 
+    def relink(self, src, dst):
+        """A link moved as a link (never followed): made again at dst, pointing where it pointed (a relative one made
+        absolute, so it still leads there), then the old one removed."""
+        if os.path.lexists(dst):
+            raise OSError(errno.EEXIST, "There is something there already", dst)
+        self.makedirs(os.path.dirname(dst))
+        text = os.readlink(src)
+        target = text if os.path.isabs(text) else os.path.normpath(os.path.join(os.path.dirname(src), text))
+        self._log({"op": "link", "src": src, "dst": dst, "text": text})
+        os.symlink(target, dst, target_is_directory=True)
+        os.remove(src)
+
     def copy(self, src, dst):
         if os.path.lexists(dst):
             raise OSError(errno.EEXIST, "There is something there already", dst)
@@ -287,20 +298,14 @@ class _Journal:
                 if e.errno not in (errno.ENOENT, errno.ENOTEMPTY, errno.EEXIST):
                     raise
         elif kind == "move":
+            _undo_move(op["src"], op["dst"])
+        elif kind == "link":
             src, dst = op["src"], op["dst"]
-            for leftover in (_part(dst), _part(src)):
-                if os.path.lexists(leftover):
-                    _rm(leftover)
-            gone = _gone(src)
-            if os.path.lexists(dst) and not os.path.lexists(src):
+            if not os.path.lexists(src):  # the link where it was first, then the new one goes
                 os.makedirs(os.path.dirname(src), exist_ok=True)
-                if os.path.lexists(gone):
-                    os.rename(gone, src)
-                    _rm(dst)
-                else:
-                    _relocate(dst, src)
-            elif os.path.lexists(dst) and os.path.lexists(src):
-                _rm(dst)  # copied to another volume, the original not yet taken away: the copy goes
+                os.symlink(op["text"], src, target_is_directory=True)
+            if os.path.islink(dst):
+                os.remove(dst)
         elif kind == "copy":
             for p in (_part(op["dst"]), op["dst"]):
                 if os.path.lexists(p):
@@ -311,12 +316,12 @@ class _Journal:
                 os.remove(_part(path))
             if op.get("aside"):
                 if os.path.isfile(op["aside"]):
-                    shutil.copy2(op["aside"], path)
+                    _restore(op["aside"], path)
             elif os.path.lexists(path):
                 os.remove(path)
         elif kind == "remove":
             if not os.path.lexists(op["path"]) and op.get("aside") and os.path.isfile(op["aside"]):
-                shutil.copy2(op["aside"], op["path"])
+                _restore(op["aside"], op["path"])
 
     def undo_to(self, mark):
         """Put back every change after `mark`, newest first. SortError (the journal kept, to try again at the next
@@ -344,21 +349,64 @@ class _Journal:
         shutil.rmtree(self.aside, ignore_errors=True)
 
 
+def _undo_move(src, dst):
+    """A move put back, whatever point it reached. A copy is renamed into place only once it is whole and checked, and
+    only then is the original renamed aside (_gone) to be deleted; so where dst is, it is complete, and it is what is
+    kept (moved back to src); an original renamed aside may be half deleted and is never brought back while dst is
+    there. Half-made copies (_part) and what is left of an original or a copy being deleted (_gone) go."""
+    for leftover in (_part(dst), _part(src)):
+        if os.path.lexists(leftover):
+            _rm(leftover)
+    if os.path.lexists(dst):
+        if os.path.lexists(src):
+            _rm(dst)  # src is whole: untouched, or the copy brought back and checked
+        else:
+            os.makedirs(os.path.dirname(src), exist_ok=True)
+            _relocate(dst, src)
+    elif not os.path.lexists(src) and os.path.lexists(_gone(src)):
+        os.rename(_gone(src), src)  # nothing else is left of it (never so while the move's own steps ran)
+    for leftover in (_gone(src), _gone(dst)):
+        if os.path.lexists(leftover) and os.path.lexists(src):
+            _rm(leftover)
+
+
+def _restore(aside, path):
+    """A kept-aside file back in its place, whole or not at all."""
+    part = _part(path)
+    shutil.copy2(aside, part)
+    rbxpaths.replace(part, path)
+
+
 def recover(backup_root):
-    """A move cut short (its journal is still there) put back, and the backup made for it removed (everything is where
-    the backup came from again). SortError when something could not be put back (the journal stays for next time)."""
+    """A move cut short (its journal is still there) put back. Its backup is kept. SortError when something could
+    not be put back (the journal stays for next time)."""
     if not os.path.lexists(os.path.join(backup_root, JOURNAL)):
         return False
     j = _Journal.load(backup_root)
     j.undo_to(0)
     j.done()
-    _drop_backup(backup_root, j.backup)
     return True
 
 
-def _drop_backup(backup_root, backup):
-    if backup and os.path.dirname(os.path.dirname(os.path.abspath(backup))) == os.path.abspath(backup_root):
-        shutil.rmtree(backup, ignore_errors=True)
+DONE_MARK = "done.json"   # in a backup whose move finished
+KEEP_BACKUPS, KEEP_DAYS = 3, 30
+
+
+def prune_backups(backup_root, now=None):
+    """Old backups of moves that finished go: one is removed only when it is neither among the KEEP_BACKUPS newest
+    finished ones nor younger than KEEP_DAYS days. A backup of a move that failed or was put back is never removed."""
+    folder = os.path.join(backup_root, "backups")
+    done = []
+    for n in _listdir(folder):
+        p = os.path.join(folder, n)
+        mark = os.path.join(p, DONE_MARK)
+        if n.startswith("knowledge-move-") and _is_dir(p) and os.path.isfile(mark):
+            done.append((os.stat(mark).st_mtime, p))
+    done.sort(reverse=True)
+    now = time.time() if now is None else now
+    for at, p in done[KEEP_BACKUPS:]:
+        if now - at > KEEP_DAYS * 86400:
+            shutil.rmtree(p, ignore_errors=True)
 
 
 # ------------------------------------------------------------------ locks
@@ -392,7 +440,7 @@ class _Held:
 
     def __init__(self, folders):
         self.folders = folders
-        self.held = []
+        self.held = []   # (path, what we wrote in it)
         self.stop = threading.Event()
         self.beat = None
 
@@ -408,26 +456,14 @@ class _Held:
         return self
 
     def _take(self, path):
-        deadline = time.time() + LOCK_WAIT
-        while True:
-            try:
-                os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
-                self.held.append(path)
-                return
-            except (FileExistsError, PermissionError):
-                try:
-                    if time.time() - os.stat(path).st_mtime > LOCK_STALE:
-                        os.remove(path)
-                        continue
-                except OSError:
-                    pass
-                if time.time() > deadline:
-                    raise SortError("Another task is changing the skills or notes; the move waits for the next start.")
-                time.sleep(0.05)
+        """The lock, with this process's pid and a random token in it: one whose process has stopped is taken over at
+        once, one naming no process once it is LOCK_STALE old, one whose process runs never (rbxpaths.wait_lock)."""
+        busy = SortError("Another task is changing the skills or notes; the move waits for the next start.")
+        self.held.append((path, rbxpaths.wait_lock(path, LOCK_WAIT, LOCK_STALE, busy)))
 
     def _touch(self):
         while not self.stop.wait(LOCK_BEAT):
-            for p in self.held:
+            for p, _ in self.held:
                 try:
                     os.utime(p)
                 except OSError:
@@ -437,11 +473,8 @@ class _Held:
         self.stop.set()
         if self.beat:
             self.beat.join()
-        for p in self.held:
-            try:
-                os.remove(p)
-            except OSError:
-                pass
+        for p, mine in self.held:
+            rbxpaths.free_lock(p, mine)  # only while it is still ours
         self.held = []
 
     def __exit__(self, *exc):
@@ -469,11 +502,8 @@ def state(root=None):
     return data if isinstance(data, dict) else {}
 
 
-def _left_out(left):
-    """A test for paths the move left before (an item that failed, recorded with its time): left out again until
-    that entry changes."""
-    left = left if isinstance(left, dict) else {}
-    return lambda p: p in left and isinstance(left[p], dict) and left[p].get("sig") == _sig(p)
+def _never(path):
+    return False
 
 
 def _ours(name):
@@ -500,8 +530,10 @@ def _skill_entry(src, skip):
     <Category>/ folder with skills in its Skills/); None: it is left where it is (a link, a dot-folder, a folder
     without a skill, a file that is not a dot-file)."""
     name = os.path.basename(src)
-    if _ours(name) or os.path.islink(src) or skip(src):
+    if _ours(name) or skip(src):
         return None
+    if os.path.islink(src):  # a linked skill moves as a link; any other link stays
+        return "link" if not name.startswith(".") and os.path.isfile(os.path.join(src, "SKILL.md")) else None
     if name == ".decisions.json" and os.path.isfile(src):
         return "decisions"
     if name in (".incoming", ".replaced"):
@@ -544,9 +576,11 @@ def _game_entries(project, skip):
     return [p for p in _movable_children(src, skip) if os.path.basename(p) != README]
 
 
-def _plan(home, projects, know, left=None):
+def _plan(home, projects, know):
+    """What the move does now. An item it could not move before is in it again: it is tried at every start (and only
+    it is backed up again)."""
     skills_dir, notes_dir = old_dirs(home)
-    skip = _left_out(state(know).get("left") if left is None else left)
+    skip = _never
     skills, notes, games = [], [], []
     for n in _listdir(skills_dir):
         p = os.path.join(skills_dir, n)
@@ -626,11 +660,7 @@ def _migrate(backup_root, home, projects, know, kit):
     out = {"ran": True, "skills": 0, "notes": 0, "games": 0, "categories": 0, "clashes": [], "left": [],
            "backup": backup, "shipped": {"notes": 0, "skills": 0}, "message": "", "relayout": None}
     used, moved = set(), []
-    try:
-        j = _Journal.begin(backup_root, backup)
-    except BaseException:
-        _drop_backup(backup_root, backup)
-        raise
+    j = _Journal.begin(backup_root, backup)
     try:
         j.makedirs(know)
         manifest = cats.shipped(know)
@@ -641,9 +671,7 @@ def _migrate(backup_root, home, projects, know, kit):
         for project, name, kids in plan["games"]:
             _move_game(j, know, project, name, kids, out, moved)
         _rewrite_decisions(j, know, moved)
-        left = {p: v for p, v in (st.get("left") if isinstance(st.get("left"), dict) else {}).items()
-                if os.path.lexists(p)}
-        left.update({x["path"]: {"reason": x["reason"], "sig": _sig(x["path"]), "at": _now()} for x in out["left"]})
+        left = {x["path"]: {"reason": x["reason"], "at": _now()} for x in out["left"]}
         rec = dict(st, shipped=bool(st.get("shipped") or copy_shipped), version=rbxpaths.VERSION, left=left,
                    runs=(st.get("runs") if isinstance(st.get("runs"), list) else [])[-9:] + [
                        {"at": _now(), "skills": out["skills"], "notes": out["notes"], "games": out["games"],
@@ -657,12 +685,18 @@ def _migrate(backup_root, home, projects, know, kit):
             j.undo_to(0)
         except SortError as u:
             raise SortError("The move into Knowledge stopped (%s). %s" % (e, u)) from e
-        j.done()
-        _drop_backup(backup_root, backup)
+        j.done()  # (its backup is kept)
         if isinstance(e, Exception):
             raise SortError("Nothing was moved: %s" % e) from e
         raise
     j.done()
+    if backup:
+        try:
+            with open(os.path.join(backup, DONE_MARK), "w", encoding="utf-8") as f:
+                json.dump({"at": _now(), "skills": out["skills"], "notes": out["notes"], "games": out["games"]}, f)
+            prune_backups(backup_root)
+        except OSError:
+            pass  # an unmarked backup is only ever kept
     out["categories"] = len(used)
     return out
 
@@ -738,22 +772,24 @@ def _owner_app(skill_dir):
 
 
 def _backup(backup_root, stamp, home, plan):
-    """Copy what will move to <backup_root>/backups/knowledge-move-<stamp>/ (links copied as links): the old library,
-    the old notes folder, and each game's notes in games/<game>/ (a number added when two games share a name).
+    """Copy what will move to <backup_root>/backups/knowledge-move-<stamp>/ (links copied as links): each item of the
+    old library and notes folder that moves now, and each game's notes that move in games/<game>/ (a number added when
+    two games share a name).
     SortError when it cannot: then nothing has moved, and the half-made backup is removed."""
     dest, n = os.path.join(backup_root, "backups", "knowledge-move-" + stamp), 2
     while os.path.lexists(dest):
         dest, n = os.path.join(backup_root, "backups", "knowledge-move-%s-%d" % (stamp, n)), n + 1
-    skills_dir, notes_dir = old_dirs(home)
     try:
         os.makedirs(dest)
-        if plan["skills"]:
-            shutil.copytree(skills_dir, os.path.join(dest, "skills"), symlinks=True)
-        if plan["notes"]:
-            shutil.copytree(notes_dir, os.path.join(dest, "notes"), symlinks=True)
-        for project, name, _ in plan["games"]:
+        for key in ("skills", "notes"):
+            for src, _ in plan[key]:
+                os.makedirs(os.path.join(dest, key), exist_ok=True)
+                _copy_any(src, os.path.join(dest, key, os.path.basename(src)))
+        for project, name, kids in plan["games"]:
             game = _free_file(os.path.join(dest, "games"), cats.safe_name(name) or "game")
-            shutil.copytree(os.path.join(project, ".fridae", "notes"), os.path.join(game, "notes"), symlinks=True)
+            os.makedirs(os.path.join(game, "notes"))
+            for kid in kids:
+                _copy_any(kid, os.path.join(game, "notes", os.path.basename(kid)))
             with open(os.path.join(game, "project.txt"), "w", encoding="utf-8") as f:
                 f.write(project + "\n")
     except (OSError, shutil.Error) as e:
@@ -781,19 +817,25 @@ def _move_skills(j, know, entries, skip, out, used, moved):
             _item(j, out, src, lambda: j.remove(src))
         elif kind == "skill":
             _item(j, out, src, lambda: _one_skill(j, know, src, cats.choose(name, _front_desc(src)), out, used, moved))
+        elif kind == "link":
+            _item(j, out, src, lambda: _one_skill(j, know, src, cats.choose(name, _front_desc(src)), out, used, moved,
+                                                  link=True))
         elif kind == "category":
             for d in _category_skills(src, skip):
                 _item(j, out, d, lambda d=d: _one_skill(j, know, d, name, out, used, moved))
             _prune_empty(src)
 
 
-def _one_skill(j, know, src, category, out, used, moved):
+def _one_skill(j, know, src, category, out, used, moved, link=False):
     name = os.path.basename(src)
     dst = os.path.join(know, category, cats.SKILLS, name)
     clash = name.casefold() in cats.skill_names(know) or os.path.lexists(dst)
     if clash:
         dst = cats.free_skill_dir(know, category, name)
-    j.move(src, dst)
+    if link:
+        j.relink(src, dst)
+    else:
+        j.move(src, dst)
     moved.append((src, dst))
     if clash:
         out["clashes"].append({"kind": "skill", "name": name, "kept_as": os.path.basename(dst), "category": category})
@@ -931,7 +973,7 @@ def _waiting_skill_names(entries, skip):
     """{casefolded name} of the skills waiting in the old library (flat, or in an earlier category folder)."""
     out = set()
     for src, kind in entries:
-        if kind == "skill":
+        if kind in ("skill", "link"):
             out.add(os.path.basename(src).casefold())
         elif kind == "category":
             out.update(os.path.basename(d).casefold() for d in _category_skills(src, skip))

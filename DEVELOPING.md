@@ -2470,19 +2470,28 @@ in `shipped.json`, so the folders match the map; those copies are never overwrit
 adding every line Knowledge's lacks under "## From the old notes folder" (`rbxsort.merged_rules`).
 
 Robustness: one move at a time (an exclusive `flock` on `<app data>/knowledge-move.lock`; a second app copy gets
-`{ran: false, busy: true}`), with the library's and the notes' own `.lock` files held throughout (touched every 2 s so
-their writers never take them over as stale). Every change is written to `<app data>/knowledge-move.journal` before it
-is made (old contents of rewritten or removed files in `knowledge-move.aside/`); a move cut short is put back from it
-at the next start (`rbxsort.recover`) and its backup removed, then made again. One item that fails (a skill, a note, a
-game's file, a shipped file) is put back on the spot and left where it was, reported in `left` and recorded in
-`sorted.json` with its time, so it is not retried until it changes. Copies go to a hidden `.fridae-move-part-<name>` and are
-renamed into place; a move to another volume is copy, check file by file, rename into place, then the source renamed
-aside and deleted (a source that cannot be taken away keeps it and drops the copy). What the move leaves on purpose
-(links, dot-folders such as `.obsidian/`, folders without a skill) is never counted as waiting, and an old folder is
-removed only when nothing of the user's is in it (a link counts). `sort_at_start` gives it up to 6 hours, not the
-usual CLI limit. Until `sorted.json` exists, `rbxskills.user_dir`, `rbxnotes.home_notes` and `categories::all_notes`
-read the old `<home>/skills` and `<home>/notes` while they are there. It runs again only when something new turns up
-in the old places. Its answer's `message` ("Sorted 56
+`{ran: false, busy: true}`), with the library's and the notes' own `.lock` files held throughout (touched every 2 s).
+Those lock files hold `<pid> <random token>` (`rbxpaths.take_lock` / `wait_lock`); a lock is removed only by the holder
+whose token is in it (`free_lock`), one whose process has stopped is stale at once, and one whose process still runs is
+never taken over however old it looks (a laptop that slept), only a lock without a pid ages out. Every change is
+written to `<app data>/knowledge-move.journal` before it is made (old contents of rewritten or removed files in
+`knowledge-move.aside/`, put back by copy-then-rename); a move cut short is put back from it at the next start
+(`rbxsort.recover`), then made again. Backups are never deleted by `recover` or after a failure: a successful move
+writes `done.json` into its backup, and only those are pruned (`prune_backups`: beyond the newest 3 and older than 30
+days). One item that fails (a skill, a note, a game's file, a shipped file) is put back on the spot and left where it
+was, reported in `left` and recorded in `sorted.json` (`{path: {reason, at}}`); it is tried again at every start, with
+a backup of just the items being retried. `GET /api/skills` returns them as `left` (`categories::left`) and Setup's
+Skills area lists them with their paths. Copies go to a hidden `.fridae-move-part-<name>` and are renamed into place; a
+move to another volume is copy, check file by file, rename into place, then the source renamed aside to
+`.fridae-move-gone-<name>` and deleted. Once the copy is checked and journaled it is the truth: putting a move back
+returns the copy to the source, and a "gone" original is used only when the copy is not there. A linked skill (a link
+whose target has a `SKILL.md`) is moved as the link itself (`_Journal.relink`: the same target linked at the new
+place, then the old link removed, never followed; the journal's `link` op puts it back as a link), though the library's index still skips links as before. What the move leaves on
+purpose (dot-folders such as `.obsidian/`, folders and links without a skill) is never counted as waiting, and an old
+folder is removed only when nothing of the user's is in it (a link counts). `sort_at_start` gives it up to 6 hours,
+not the usual CLI limit. Until `sorted.json` exists, `rbxskills.user_dir`, `rbxnotes.home_notes`,
+`categories::all_notes`, `rbxnotes.game_notes` and `categories::project_notes` read the old `<home>/skills`,
+`<home>/notes` and each game's `.fridae/notes` while they are there. Its answer's `message` ("Sorted 56
 skills and 15 notes into 9 categories.") is logged and kept in the setting `knowledge_sorted` until Setup's Skills
 area has shown it once (`GET /api/skills` `sorted`, `POST {action: "sorted_seen"}`).
 

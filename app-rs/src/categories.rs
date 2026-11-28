@@ -108,9 +108,10 @@ pub fn game_dir(home: &Path, project: &str, name: &str) -> PathBuf {
     know.join(ROBLOX).join(GAMES).join(folder)
 }
 
-/// A project's own notes folder: a Roblox game's in Knowledge (`game_dir`), any other project's `.fridae/notes`.
+/// A project's own notes folder: a Roblox game's in Knowledge (`game_dir`) once the move into Knowledge has happened
+/// (`made`); before it, and for any other project, `.fridae/notes` (rbxnotes.game_notes answers the same).
 pub fn project_notes(home: &Path, project: &str, roblox: bool, name: &str) -> PathBuf {
-    if roblox {
+    if roblox && made(home) {
         game_dir(home, project, name)
     } else {
         Path::new(project).join(".fridae").join("notes")
@@ -165,6 +166,16 @@ pub fn yours(know: &Path) -> Vec<String> {
         }
     }
     out.sort();
+    out
+}
+
+/// What the move into Knowledge could not move and left where it was (`sorted.json` `left`): `[{path, reason, at}]`,
+/// for Settings to list until a later start moves it.
+pub fn left(home: &Path) -> Vec<Value> {
+    let rec = std::fs::read_to_string(knowledge(home).join(STATE).join("sorted.json")).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok());
+    let Some(map) = rec.as_ref().and_then(|v| v.get("left")).and_then(Value::as_object) else { return Vec::new() };
+    let mut out: Vec<Value> = map.iter().map(|(p, v)| serde_json::json!({"path": p, "reason": v.get("reason").cloned().unwrap_or(Value::Null), "at": v.get("at").cloned().unwrap_or(Value::Null)})).collect();
+    out.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
     out
 }
 
@@ -236,8 +247,12 @@ mod tests {
     }
 
     #[test]
-    fn only_roblox_projects_keep_notes_in_knowledge() {
+    fn only_roblox_projects_keep_notes_in_knowledge_once_moved() {
         let home = tmp("cat-project-notes");
+        assert_eq!(project_notes(&home, "/p/site", false, "Site"), Path::new("/p/site").join(".fridae").join("notes"));
+        assert_eq!(project_notes(&home, "/p/obby", true, "Obby"), Path::new("/p/obby").join(".fridae").join("notes"), "before the move");
+        std::fs::create_dir_all(home.join("Knowledge").join(STATE)).unwrap();
+        std::fs::write(home.join("Knowledge").join(STATE).join("sorted.json"), "{}").unwrap();
         assert_eq!(project_notes(&home, "/p/site", false, "Site"), Path::new("/p/site").join(".fridae").join("notes"));
         assert_eq!(project_notes(&home, "/p/obby", true, "Obby"), home.join("Knowledge").join("Roblox").join("Games").join("Obby"));
     }
@@ -259,6 +274,20 @@ mod tests {
         std::fs::write(k.join(STATE).join("shipped.json"), r#"{"files": {"Roblox/02 Luau Scripting/Shipped.md": "h"}}"#).unwrap();
         std::fs::write(k.join(STATE).join("base.json"), r#"{"files": {"From vault.md": "h"}}"#).unwrap();
         assert_eq!(yours(&k), ["Roblox/02 Luau Scripting/Mine.md", "UI and UX/Motion.md", "Writing/Drafts/Deep/Voice.md"]);
+    }
+
+    #[test]
+    fn what_the_move_left_is_listed() {
+        let home = tmp("cat-left");
+        assert!(left(&home).is_empty());
+        std::fs::create_dir_all(home.join("Knowledge").join(STATE)).unwrap();
+        std::fs::write(home.join("Knowledge").join(STATE).join("sorted.json"),
+            r#"{"left": {"/h/notes/b.md": {"reason": "Permission denied", "at": "t"}, "/h/skills/a": {"reason": "x"}}}"#).unwrap();
+        let l = left(&home);
+        assert_eq!(l.len(), 2);
+        assert_eq!(l[0]["path"], "/h/notes/b.md");
+        assert_eq!(l[0]["reason"], "Permission denied");
+        assert_eq!(l[1]["path"], "/h/skills/a");
     }
 
     #[test]

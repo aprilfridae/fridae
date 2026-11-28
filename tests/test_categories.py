@@ -178,6 +178,10 @@ class GameNotesTests(CategoryCase):
         import rbxnotes
         import rbxvault
         self.notes, self.vault = rbxnotes, rbxvault
+        # The one-time move has been made (before it, a game's notes stay in its project).
+        os.makedirs(os.path.join(self.know, ".fridae-vault"))
+        with open(os.path.join(self.know, ".fridae-vault", "sorted.json"), "w", encoding="utf-8") as f:
+            f.write("{}")
         self.obby, self.castle, self.site = (os.path.join(self.tmp, n) for n in ("Obby Rush", "Castle", "Shop site"))
         for d in (self.obby, self.castle, self.site):
             os.makedirs(os.path.join(d, ".fridae"))

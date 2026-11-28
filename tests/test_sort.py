@@ -194,6 +194,7 @@ class MoveTests(SortCase):
         self.assertEqual(after, before_home, "every file back where it was, Knowledge empty again")
         self.assertEqual(read(os.path.join(self.home, "skills", ".decisions.json")).count("runpod-pods"), 1)
         self.assertFalse(rbxsort.state(self.know), "not recorded as done: it runs again next start")
+        self.assertEqual(len(os.listdir(os.path.join(self.appdata, "backups"))), 1, "the failed move's backup is kept")
         out = self.sort()
         self.assertTrue(out["ran"])
 
@@ -242,7 +243,7 @@ class RobustTests(SortCase):
 
     def test_what_is_left_on_purpose_never_runs_it_again(self):
         # the reviewer's p1: .obsidian/ and a linked skill made the move run (and back up) on every start, and the
-        # linked skill was deleted with the "empty" old folder
+        # linked skill was deleted with the "empty" old folder; p7/p8: the linked skill now moves, as a link
         notes, lib = os.path.join(self.home, "notes"), os.path.join(self.home, "skills")
         write(os.path.join(notes, ".obsidian", "workspace.json"), "{}")
         ext = os.path.join(self.tmp, "elsewhere", "myskill")
@@ -257,8 +258,12 @@ class RobustTests(SortCase):
             self.assertEqual(rbxsort.loose(), {"skills": [], "notes": [], "games": []})
             self.assertEqual(self.sort(), {"ran": False})
         self.assertEqual(len(self.backups()), 1, "one backup, not one per start")
-        self.assertTrue(os.path.islink(os.path.join(lib, "myskill")), "the link stays where it was")
-        self.assertTrue(os.path.isfile(os.path.join(ext, "SKILL.md")))
+        self.assertFalse(os.path.lexists(os.path.join(lib, "myskill")))
+        moved = [d for d in (os.path.join(self.know, c, "Skills", "myskill") for c in os.listdir(self.know)) if os.path.lexists(d)]
+        self.assertEqual(len(moved), 1)
+        self.assertTrue(os.path.islink(moved[0]), "moved as a link, never followed")
+        self.assertEqual(os.readlink(moved[0]), ext)
+        self.assertTrue(os.path.isfile(os.path.join(ext, "SKILL.md")), "its target untouched")
         self.assertTrue(os.path.isfile(os.path.join(lib, "drafts", "idea.txt")))
         self.assertTrue(os.path.isfile(os.path.join(notes, ".obsidian", "workspace.json")))
         self.assertTrue(os.path.islink(os.path.join(self.game, ".fridae", "notes", "Shared.md")))
@@ -288,11 +293,16 @@ class RobustTests(SortCase):
         self.assertTrue(os.path.isfile(os.path.join(self.know, "UI and UX", "Figma layout tips.md")), "the rest moved")
         self.assertEqual(out["notes"], 2)
         self.assertFalse(os.path.exists(os.path.join(self.know, "Other", "Grocery list.md")))
-        self.assertEqual(self.sort(), {"ran": False}, "not tried again on every start")
-        os.utime(bad, (time.time() + 5, time.time() + 5))  # the user changed it: tried again
-        out = self.sort()
+        self.assertEqual(list(rbxsort.state(self.know)["left"]), [bad], "recorded for Settings to list")
+        with mock.patch.object(rbxsort, "_rename", rename):
+            again = self.sort()  # tried again at the next start; only it is backed up again
+        self.assertEqual((again["ran"], again["notes"], [x["path"] for x in again["left"]]), (True, 0, [bad]))
+        self.assertEqual(tree(again["backup"]) - {rbxsort.DONE_MARK}, {"notes/Grocery list.md"})
+        out = self.sort()  # it can move now
         self.assertEqual((out["ran"], out["notes"], out["left"]), (True, 1, []))
         self.assertTrue(os.path.isfile(os.path.join(self.know, "Other", "Grocery list.md")))
+        self.assertEqual(rbxsort.state(self.know)["left"], {})
+        self.assertEqual(self.sort(), {"ran": False})
 
     def test_a_move_cut_short_is_put_back_at_the_next_start(self):
         # the app closed part way: a note moved, a shipped copy half made, a file rewritten; nothing marked done
@@ -391,6 +401,110 @@ class RobustTests(SortCase):
             out = self.sort()
         self.assertEqual((out["ran"], out["busy"]), (False, True))
         self.assertFalse(os.path.exists(os.path.join(self.appdata, "backups")), "no backup made")
+
+    def test_a_kill_while_the_original_is_deleted_keeps_every_file(self):
+        # the reviewer's p9: after a move to another volume, the app is killed while the original (renamed aside) is
+        # half deleted; the next start must keep the whole, checked copy, never the half-deleted original
+        import subprocess
+        import sys
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        folder = os.path.join(self.game, ".fridae", "notes", "Old lessons")
+        for i in range(5):
+            write(os.path.join(folder, "L%d.md" % i), "lesson %d" % i)
+        script = (
+            "import errno, os, sys, rbxpaths, rbxsort\n"
+            "home, kit, appdata, game = sys.argv[1:5]\n"
+            "rbxpaths.HOME_DIR = home; rbxpaths.CONFIG = os.path.join(home, 'config.json'); rbxpaths.KIT = kit\n"
+            "real_rename, real_rm = rbxsort._rename, rbxsort._rm\n"
+            "def rename(s, d):\n"
+            "    if s.startswith(game): raise OSError(errno.EXDEV, 'cross-device')\n"
+            "    real_rename(s, d)\n"
+            "def rm(p):\n"
+            "    if rbxsort.OURS + 'gone-' in p and os.path.isdir(p):\n"
+            "        fs = sorted(os.listdir(p)); os.remove(os.path.join(p, fs[0])); os.remove(os.path.join(p, fs[1]))\n"
+            "        os._exit(9)\n"
+            "    real_rm(p)\n"
+            "rbxsort._rename, rbxsort._rm = rename, rm\n"
+            "rbxsort.migrate(appdata, kit=kit)\n")
+        env = dict(os.environ, PYTHONPATH=repo, RBXKIT_PROJECT="", RBXKIT_ROBLOX="")
+        done = subprocess.run([sys.executable, "-c", script, self.home, self.kit, self.appdata, self.game],
+                              cwd=repo, env=env, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 9, done.stderr)
+        self.assertTrue(os.path.isfile(os.path.join(self.appdata, rbxsort.JOURNAL)), "killed part way")
+        out = self.sort()  # the next start
+        self.assertTrue(out["ran"])
+        lessons = os.path.join(self.know, "Roblox", "Games", "Obby Rush", "Old lessons")
+        self.assertEqual(sorted(os.listdir(lessons)), ["L%d.md" % i for i in range(5)], "every file kept")
+        self.assertEqual(read(os.path.join(lessons, "L0.md")), "lesson 0")
+        self.assertFalse([p for p in tree(self.game) | tree(self.know) if rbxsort.OURS in p], "nothing half-made left")
+        self.assertEqual(len(self.backups()), 2, "the cut-short move's backup is kept too")
+
+    def test_a_linked_skill_is_put_back_as_a_link(self):
+        ext = os.path.join(self.tmp, "elsewhere", "myskill")
+        skill(ext, "myskill", "Roblox remotes.")
+        link = os.path.join(self.home, "skills", "myskill")
+        os.symlink(os.path.join("..", "..", "..", "elsewhere", "myskill"), link)  # a relative link
+        with mock.patch.object(rbxsort, "_rewrite_decisions", side_effect=OSError("disk full")):
+            with self.assertRaises(rbxsort.SortError):
+                self.sort()
+        self.assertTrue(os.path.islink(link))
+        self.assertEqual(os.readlink(link), os.path.join("..", "..", "..", "elsewhere", "myskill"), "as it was")
+        self.sort()
+        moved = os.path.join(self.know, "Roblox", "Skills", "myskill")
+        self.assertTrue(os.path.islink(moved))
+        self.assertTrue(os.path.isfile(os.path.join(moved, "SKILL.md")), "still leads to the skill")
+
+    def test_finished_moves_old_backups_are_pruned_never_others(self):
+        folder = os.path.join(self.appdata, "backups")
+        now = time.time()
+        for k in range(6):
+            p = write(os.path.join(folder, "knowledge-move-2026-01-0%d-000000" % (k + 1), rbxsort.DONE_MARK), "{}")
+            os.utime(p, (now - (60 - k) * 86400, now - (60 - k) * 86400))  # all older than 30 days
+        write(os.path.join(folder, "knowledge-move-2026-01-01-999999", "notes", "a.md"))  # a failed move's: no mark
+        os.utime(os.path.join(folder, "knowledge-move-2026-01-06-000000", rbxsort.DONE_MARK), (now, now))  # recent
+        rbxsort.prune_backups(self.appdata, now)
+        self.assertEqual(sorted(os.listdir(folder)), ["knowledge-move-2026-01-01-999999", "knowledge-move-2026-01-04-000000",
+                                                      "knowledge-move-2026-01-05-000000", "knowledge-move-2026-01-06-000000"])
+
+    def test_a_lock_whose_process_stopped_is_taken_at_once(self):
+        import subprocess
+        import sys
+        p = subprocess.Popen([sys.executable, "-c", "pass"])
+        p.wait()
+        write(os.path.join(self.home, "notes", ".lock"), "%d deadbeef\n" % p.pid)  # fresh, but its process is gone
+        with mock.patch.object(rbxsort, "LOCK_WAIT", 0.1):
+            self.assertTrue(self.sort()["ran"])
+
+    def test_a_running_writers_lock_is_never_taken_however_old(self):
+        lock = write(os.path.join(self.home, "notes", ".lock"), "%d sometoken\n" % os.getppid())
+        os.utime(lock, (1, 1))  # the computer slept: old, but its process still runs
+        with mock.patch.object(rbxsort, "LOCK_WAIT", 0.1):
+            out = self.sort()
+        self.assertEqual((out["ran"], out["busy"]), (False, True))
+        self.assertEqual(read(lock), "%d sometoken\n" % os.getppid(), "theirs, untouched")
+
+    def test_the_moves_locks_name_it_and_are_freed_only_while_ours(self):
+        seen = {}
+        real = rbxsort._move_notes
+
+        def look(*a, **k):
+            path = os.path.join(self.know, ".lock")
+            seen["text"] = read(path)
+            write(path, "999999 someone-else\n")  # taken over meanwhile (it should never be)
+            return real(*a, **k)
+        with mock.patch.object(rbxsort, "_move_notes", look):
+            self.sort()
+        pid, token = seen["text"].split()
+        self.assertEqual(int(pid), os.getpid())
+        self.assertTrue(token)
+        self.assertEqual(read(os.path.join(self.know, ".lock")), "999999 someone-else\n", "not ours: left alone")
+
+    def test_a_games_notes_stay_in_the_project_until_the_move(self):
+        import rbxnotes
+        self.assertEqual(rbxnotes.game_notes(self.game), os.path.join(self.game, ".fridae", "notes"))
+        self.sort()
+        self.assertEqual(rbxnotes.game_notes(self.game), os.path.join(self.know, "Roblox", "Games", "Obby Rush"))
+        self.assertEqual(rbxnotes.game_notes(self.site), os.path.join(self.site, ".fridae", "notes"))
 
     def test_house_rules_keep_all_their_text(self):
         write(os.path.join(self.know, "House rules.md"), "# House rules\n\n- Be plain.\n")

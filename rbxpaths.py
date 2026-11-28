@@ -136,3 +136,99 @@ def write_json(path, data, **options):
     with open(path + ".tmp", "w", encoding="utf-8") as f:
         json.dump(data, f, **options)
     replace(path + ".tmp", path)
+
+
+# ------------------------------------------------------------------ lock files
+def pid_alive(pid):
+    """Whether process `pid` is running on this computer (a pid of 0 or less never is)."""
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if os.name == "nt":  # os.kill(pid, 0) would send Ctrl+C there
+        import ctypes
+        k = ctypes.windll.kernel32
+        h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            return bool(k.GetExitCodeProcess(h, ctypes.byref(code))) and code.value == 259  # STILL_ACTIVE
+        finally:
+            k.CloseHandle(h)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True  # there, but someone else's
+    return True
+
+
+def lock_owner(path):
+    """The pid written in a lock file ("<pid> <token>"), or None (an empty lock from an older Fridae, or unreadable)."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            first = f.read(200).split()
+        return int(first[0]) if first else None
+    except (OSError, ValueError):
+        return None
+
+
+def take_lock(path):
+    """Create the lock file `path` exclusively with "<pid> <random token>" in it; returns that text (the proof it is
+    ours, for free_lock), None when it is there already."""
+    import secrets
+    mine = "%d %s" % (os.getpid(), secrets.token_hex(8))
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except (FileExistsError, PermissionError):
+        return None
+    try:
+        os.write(fd, (mine + "\n").encode("utf-8"))
+    finally:
+        os.close(fd)
+    return mine
+
+
+def lock_is_stale(path, stale):
+    """Whether a lock file someone else holds may be taken over: its writer's process has stopped (at once), or it
+    names no process and is older than `stale` seconds. A lock whose process still runs is never taken over, however
+    old (the computer slept; a long move keeps touching it)."""
+    import time
+    pid = lock_owner(path)
+    if pid is not None:
+        return not pid_alive(pid)
+    try:
+        return time.time() - os.stat(path).st_mtime > stale
+    except OSError:
+        return False
+
+
+def free_lock(path, mine):
+    """Remove the lock file only while it is still ours (`mine`: what take_lock wrote)."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            if f.read(200).strip() != mine:
+                return
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def wait_lock(path, wait, stale, busy):
+    """take_lock, retried for `wait` seconds, taking over a stale lock (lock_is_stale); raises `busy` (an exception)
+    when the time is up. Returns what take_lock wrote."""
+    import time
+    deadline = time.time() + wait
+    while True:
+        mine = take_lock(path)
+        if mine:
+            return mine
+        if lock_is_stale(path, stale):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            continue
+        if time.time() > deadline:
+            raise busy
+        time.sleep(0.02)

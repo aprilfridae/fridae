@@ -288,3 +288,8 @@
 .sr-status.rm-error { color: var(--warn); }
 /* Chats, Compact after: a short box for a number of tokens */
 .field.ca-in { flex: none; width: 160px; font-variant-numeric: tabular-nums; }
+/* what the move into Knowledge could not move: each path on a line of its own, long ones wrapping */
+.sk-left p { margin: 0 0 4px; }
+.sk-left-list { margin: 0; padding-left: 18px; }
+.sk-left-list li { overflow-wrap: anywhere; }
+.sk-left-list code { font-size: 12px; color: var(--text); }

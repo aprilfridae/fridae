@@ -725,15 +725,16 @@ fn refusal(why: &str) -> Value {
     json!({"ok": false, "error": why})
 }
 
-/// GET /api/skills: `{skills: <the index>, pending: [<open decisions>]}` (with `error` when the CLI could not
-/// answer). Starts writing the recommendations still missing.
+/// GET /api/skills: `{skills: <the index>, pending: [<open decisions>], sorted, left}` (with `error` when the CLI
+/// could not answer); `left`: what the move into Knowledge could not move (`categories::left`). Starts writing the recommendations still missing.
 pub fn api_get() -> Value {
     let (skills, pending) = (cli_json(&["index", "--json"]), cli_json(&["pending", "--json"]));
     advise_open();
     let sorted = paths::load_config().get(SORTED_KEY).cloned().unwrap_or(Value::Null);
+    let left = crate::categories::left(&PATHS.home);
     match (skills, pending) {
-        (Some(s), Some(p)) => json!({"skills": s, "pending": p, "sorted": sorted}),
-        (s, p) => json!({"skills": s.unwrap_or(json!([])), "pending": p.unwrap_or(json!([])), "sorted": sorted, "error": "The skills could not be read."}),
+        (Some(s), Some(p)) => json!({"skills": s, "pending": p, "sorted": sorted, "left": left}),
+        (s, p) => json!({"skills": s.unwrap_or(json!([])), "pending": p.unwrap_or(json!([])), "sorted": sorted, "left": left, "error": "The skills could not be read."}),
     }
 }
 

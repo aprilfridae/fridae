@@ -746,32 +746,15 @@ def _record(d):
 @contextlib.contextmanager
 def _locked(root):
     """One writer at a time for the library: <root>/.lock created exclusively, retried for about 5 seconds, taken
-    over when older than LOCK_STALE (as rbxnotes._locked does for the house rules)."""
+    over when its writer has stopped (or, naming none, is older than LOCK_STALE), never from a writer still
+    running (rbxpaths.wait_lock, as rbxnotes._locked)."""
     os.makedirs(root, exist_ok=True)
     path = os.path.join(root, ".lock")
-    deadline = time.time() + LOCK_WAIT
-    while True:
-        try:
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            break
-        except (FileExistsError, PermissionError):
-            try:
-                if time.time() - os.stat(path).st_mtime > LOCK_STALE:
-                    os.remove(path)
-                    continue
-            except OSError:
-                pass
-            if time.time() > deadline:
-                raise rbxpaths.KitError("Another task is changing the skills library. Try again in a moment.")
-            time.sleep(0.02)
-    os.close(fd)
+    mine = rbxpaths.wait_lock(path, LOCK_WAIT, LOCK_STALE, rbxpaths.KitError("Another task is changing the skills library. Try again in a moment."))
     try:
         yield
     finally:
-        try:
-            os.remove(path)
-        except OSError:
-            pass
+        rbxpaths.free_lock(path, mine)
 
 
 def _safe(name):
