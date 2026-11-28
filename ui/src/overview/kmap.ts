@@ -22,7 +22,7 @@ export type Graph = { notes: Note[]; links: [number, number][]; categories?: str
 type Sec = { name: string; kind: string; cat: number; notes: number[]; tone: number; big: number[] };
 
 /* the layout's forces (see layout.ts); a section's cluster comes to about cbrt(CHARGE x its notes' mass / ANCHOR_K) */
-const CHARGE = 420, ANCHOR_K = 0.045, SPREAD = 0.95;
+const CHARGE = 420, ANCHOR_K = 0.08, SPREAD = 0.95;
 const smooth = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
 export class KnowledgeMap {
@@ -108,8 +108,8 @@ export class KnowledgeMap {
     /* Each section's place: its cluster's size worked out from how many notes it has (and how hard they push), the
        sections of a category packed close round the category's middle, and the categories packed further apart. */
     const secR = this.planned = this.secs.map((s) => { let w = 0; for (const i of s.notes) w += mass[i]; return Math.max(14, SPREAD * Math.cbrt(CHARGE * w / ANCHOR_K)); });
-    const catPack = this.catSecs.map((list) => m.pack(list.map((s) => secR[s]), 30 + 0.2 * Math.max(...list.map((s) => secR[s])), true));
-    const cats = m.pack(catPack.map((p) => p.r), 90 + 0.05 * Math.max(...catPack.map((p) => p.r)), true);
+    const catPack = this.catSecs.map((list) => m.pack(list.map((s) => secR[s]), 50 + 0.7 * Math.max(...list.map((s) => secR[s]))));
+    const cats = m.pack(catPack.map((p) => p.r), 90 + 0.05 * Math.max(...catPack.map((p) => p.r)));
     const anchorOf = new Float64Array(this.secs.length * 3);
     this.catSecs.forEach((list, k) => list.forEach((s, j) => { for (let d = 0; d < 3; d++) anchorOf[s * 3 + d] = cats.at[k * 3 + d] + catPack[k].at[j * 3 + d]; }));
     const anchor = new Float32Array(n * 3);
