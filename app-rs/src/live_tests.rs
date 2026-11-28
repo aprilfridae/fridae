@@ -325,7 +325,7 @@ done
         }
 
         fn launch(&self, extra: &[&str]) -> ClaudeLaunch {
-            ClaudeLaunch { exe: "/bin/sh".into(), first: vec![self.script.clone().into()], args: extra.iter().map(Into::into).collect(), cwd: self.script.parent().unwrap().into(), servers: String::new(), keys_on: false, config_dir: None }
+            ClaudeLaunch { exe: "/bin/sh".into(), first: vec![self.script.clone().into()], args: extra.iter().map(Into::into).collect(), cwd: self.script.parent().unwrap().into(), servers: String::new(), keys_on: false, config_dir: None, mcp_key: None }
         }
 
         /// Sends a message the kept way and waits for the turn to end. False: it went to no kept process.

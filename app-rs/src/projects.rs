@@ -303,7 +303,9 @@ fn trash_commands(dir: &Path, mac: bool) -> Vec<(&'static str, Vec<std::ffi::OsS
         let finder = ["-e", "on run argv", "-e", "tell application \"Finder\" to delete (POSIX file (item 1 of argv) as alias)", "-e", "end run"];
         let mut osa: Vec<std::ffi::OsString> = finder.iter().map(|a| a.into()).collect();
         osa.push(d.clone());
-        vec![("/usr/bin/trash", vec!["--".into(), d]), ("/usr/bin/osascript", osa)]
+        // no "--" for macOS's trash: it takes it for a file, fails, and moves the folder anyway. The folder is a full
+        // path (canonicalized), so it never reads as an option.
+        vec![("/usr/bin/trash", vec![d]), ("/usr/bin/osascript", osa)]
     } else {
         vec![
             ("gio", vec!["trash".into(), "--".into(), d.clone()]),
@@ -322,8 +324,13 @@ fn to_trash(dir: &Path) -> Result<(), String> {
         let Some(found) = found else { continue };
         let mut cmd = Command::new(found);
         cmd.args(&args).stdin(Stdio::null());
-        match cmd.run_output() {
-            Ok(o) if o.status.success() && !dir.exists() => return Ok(()),
+        let out = cmd.run_output();
+        // the folder gone is what counts: a program that moved it but still complained must not send the next one
+        // after a folder that is already in the Trash
+        if !dir.exists() {
+            return Ok(());
+        }
+        match out {
             Ok(o) => last = String::from_utf8_lossy(&o.stderr).trim().to_string(),
             Err(e) => last = e.to_string(),
         }
@@ -748,7 +755,8 @@ mod tests {
         assert_eq!(linux[0].1, ["trash", "--", dir.to_str().unwrap()].map(std::ffi::OsString::from));
         assert_eq!(linux[1].1, ["move", dir.to_str().unwrap(), "trash:/"].map(std::ffi::OsString::from));
         let mac = trash_commands(dir, true);
-        assert_eq!(mac[0], ("/usr/bin/trash", ["--", dir.to_str().unwrap()].map(std::ffi::OsString::from).to_vec()));
+        // macOS's own trash takes no "--": it would look for a file called "--", fail, and still move the folder
+        assert_eq!(mac[0], ("/usr/bin/trash", [dir.to_str().unwrap()].map(std::ffi::OsString::from).to_vec()));
         assert_eq!(mac[1].0, "/usr/bin/osascript", "older macOS: Finder");
         assert_eq!(mac[1].1.last().unwrap(), dir.as_os_str(), "the folder is the script's argument");
         assert!(mac[1].1.iter().all(|a| a == dir.as_os_str() || !a.to_string_lossy().contains("Shop")), "never in the script's text");
