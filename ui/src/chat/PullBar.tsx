@@ -46,6 +46,11 @@ function fitOf(kid: HTMLElement): number {
   return h;
 }
 
+/* each kind of thing a drawer holds, by one name: what keeps it the same while it fades out under another */
+const bodyKeys = new WeakMap<object, string>();
+let bodyN = 0;
+const bodyKey = (t: any) => { if (!t || (typeof t !== "object" && typeof t !== "function")) return "b:" + String(t); let k = bodyKeys.get(t); if (!k) { k = "b" + ++bodyN; bodyKeys.set(t, k); } return k; };
+
 /* the spring the drawer grows and shrinks on: a little past, then back (stiffness, damping, unit mass) */
 const STIFF = 380, DAMP = 30;
 const still = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -70,6 +75,14 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
   const hov = useRef(false), keys = useRef(false), leaveT = useRef(0);
   const [shown, setShown] = useState<Drawer>(null);
   const live = useRef<Drawer>(null); live.current = drawer || null;
+  /* one drawer taking another's place (the palette closing onto Jump to latest, say): what the old one held stays as it
+     was drawn, fading out over the new, rather than vanishing in one frame; `op` and `dim` are where it was fading
+     from. `drawn`: the drawer drawn last; `op`: how much of what the drawer holds is seen now */
+  const leavingRef = useRef<{ d: NonNullable<Drawer>; at: number; op: number; dim: number } | null>(null), [, redraw] = useState(0);
+  const drawn = useRef<Drawer>(null), opNow = useRef(0), dimNow = useRef(0), leaveBox = useRef<HTMLDivElement>(null);
+  /* what the drawer holds, once fully seen, stays so while the outline settles (its bounce dipping a little short of
+     its size would otherwise dim it a moment): the kind of thing that has arrived */
+  const arrived = useRef<any>(null);
   /* the room under the bar, above the message box (the chat's dock), with a little air */
   const room = () => {
     const el = me.current, main = el && el.parentElement;
@@ -114,15 +127,28 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
     const full = peak.current;
     const k = Math.max(0, Math.min(1, (dh - TAB_H) / Math.max(1, full - TAB_H)));
     if (box.current) {
-      const st = box.current.style; st.left = x + "px"; st.width = dw + "px"; st.height = oh + "px"; st.opacity = String(Math.max(0, (k - 0.55) / 0.45));
+      /* (shrinking onto a smaller drawer, what it holds comes only as the outline nears its size) */
+      const kind = live.current ? live.current.body.type : null;
+      if (arrived.current !== kind) arrived.current = null;
+      let op = Math.max(0, Math.min((k - 0.55) / 0.45, live.current ? 1 - Math.max(0, dh - t.h) / 40 : 1));
+      if (kind && arrived.current === kind) op = 1;
+      else if (kind && op > 0.999) arrived.current = kind;
+      const st = box.current.style; st.left = x + "px"; st.width = dw + "px"; st.height = oh + "px"; st.opacity = String(op); opNow.current = op;
       const kid = box.current.firstElementChild as HTMLElement | null;
       if (kid && live.current) kid.style.maxHeight = live.current.h === "fit" && !live.current.fill ? room() + "px" : "";
     }
+    /* what the drawer it took the place of held, fading out in the same shape */
+    const lv = leavingRef.current, gone = lv ? Math.max(0, 1 - (performance.now() - lv.at) / 140) : 0;
+    if (lv && leaveBox.current) { const st = leaveBox.current.style; st.left = x + "px"; st.width = dw + "px"; st.height = oh + "px"; st.opacity = String(lv.op * gone); }
+    if (lv && !gone) { leavingRef.current = null; redraw((n) => n + 1); }
     if (tab.current) {
       tab.current.style.opacity = String(Math.max(0, 1 - k * 2.5) * Math.min(1, Math.max(0, out - 0.3) / 0.6)); tab.current.style.pointerEvents = k > 0.05 || out < 0.5 ? "none" : "";
       tab.current.classList.toggle("saying", !!sayRef.current && !live.current && dh < TAB_H + 6);
     }
-    if (dimEl.current) { dimEl.current.style.opacity = String(k); dimEl.current.classList.toggle("on", !!(live.current && live.current.dim)); }
+    /* the page dimmed under a drawer that asks for it; one going away for another that does not lightens with it */
+    const dimOp = live.current && live.current.dim ? k : lv && lv.d.dim ? lv.dim * gone : k;
+    if (dimEl.current) { dimEl.current.style.opacity = String(dimOp); dimEl.current.classList.toggle("on", !!(live.current && live.current.dim)); }
+    dimNow.current = dimOp;
     reach = live.current ? b.bottom - 1 + t.h : 0;
   };
   const drawRef = useRef(draw); drawRef.current = draw;
@@ -148,8 +174,9 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
       }
       const done = Math.abs(t.w - s.w) < 0.3 && Math.abs(t.h - s.h) < 0.3 && Math.abs(s.vw) < 2 && Math.abs(s.vh) < 2 && Math.abs(t.p - s.p) < 0.01 && Math.abs(s.vp) < 0.1;
       if (done) { s.w = t.w; s.h = t.h; s.p = t.p; s.vw = s.vh = s.vp = 0; }
+      const fading = !!leavingRef.current;
       drawRef.current();
-      if (!done) raf.current = requestAnimationFrame(step);
+      if (!done || fading) raf.current = requestAnimationFrame(step);
       else {
         running.current = false;
         if (!live.current) setShown(null);
@@ -198,6 +225,8 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
      tab again. One that fits what it holds grows again as that changes (its files arrive, a fold opens). */
   const open = !!drawer, dW = drawer ? drawer.w : 0, dH = drawer ? drawer.h : 0, body0 = drawer ? drawer.body.type : null;
   useLayoutEffect(() => { if (open) setShown(drawer!); runRef.current(); }, [open, dW, dH, body0, say && say.n]);
+  /* (a drawer fading out keeps the spring's frames coming until it has gone) */
+  useLayoutEffect(() => { if (leavingRef.current) { running.current = false; cancelAnimationFrame(raf.current); runRef.current(); } }, [body0]);
   useLayoutEffect(() => {
     const kid = box.current && (box.current.firstElementChild as HTMLElement | null);
     if (!kid || !live.current || live.current.h !== "fit") return;
@@ -214,14 +243,20 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
   };
   const now = drawer || shown;
   const body = now ? now.body : null;
+  /* another drawer in the place of the one drawn (seen at all): the old one goes on being drawn, as it was, fading out */
+  const was = drawn.current;
+  if (was && now && was.body.type !== now.body.type && opNow.current > 0.02 && !still()) leavingRef.current = { d: was, at: performance.now(), op: opNow.current, dim: dimNow.current };
+  drawn.current = now;
+  const lv = leavingRef.current;
   return (
     <div ref={me} data-keep={keep} class={"headfold" + (cls ? " " + cls : "") + (out ? " out" : "") + (moving || !out ? " clip" : "")}>
-      {now && now.dim && <div class="hf-dim" ref={dimEl} onMouseDown={() => { const d = live.current; if (d && d.dismiss) d.dismiss(); }} />}
+      {((now && now.dim) || (lv && lv.d.dim)) && <div class="hf-dim" ref={dimEl} onMouseDown={() => { const d = live.current; if (d && d.dismiss) d.dismiss(); }} />}
       <div class="hf-glass" ref={glass} />
       <svg class="hf-edge" aria-hidden="true"><path ref={edge} /></svg>
       <div class="hf-in" inert={!out}><div class={bar}>{children}</div></div>
       <button class="hf-tab" ref={tab} aria-expanded={out ? "true" : "false"} aria-label={(out ? "Tuck away " : "Show ") + what} title={(out ? "Tuck away " : "Show ") + what} onClick={fold} onFocus={() => onKeys(true)} onBlur={() => onKeys(false)}><TabShape w={TAB_W} h={TAB_H} />{DOWN}<span class="hf-say" ref={sayEl} aria-live="polite">{say ? say.text : ""}</span></button>
-      {body && <div class={"hf-drawer" + (now && now.fill ? " fill" : "")} ref={box}>{body}</div>}
+      {lv && <div key={bodyKey(lv.d.body.type)} class={"hf-drawer" + (lv.d.fill ? " fill" : "")} ref={leaveBox} inert>{lv.d.body}</div>}
+      {body && <div key={bodyKey(body.type)} class={"hf-drawer" + (now && now.fill ? " fill" : "")} ref={box}>{body}</div>}
     </div>
   );
 }
