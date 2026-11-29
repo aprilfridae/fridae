@@ -20,8 +20,8 @@
 .top { display: flex; align-items: center; gap: 12px; padding: 0 16px 0 24px; border-bottom: 1px solid var(--line); min-width: 0; }
 .pname { min-width: 0; max-width: 50%; font-size: 16px; font-weight: 600; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 4px 8px; margin-left: -8px; border-radius: var(--r-s); text-align: left; }
 button.pname:hover { background: var(--hover); }
-.nav { display: flex; gap: 2px; }
-.nav .tab { height: var(--h-m); padding: 0 12px; font-size: 14px; }
+/* a project's Chat/Promos switch: the same pill, size and words as Overview's Chats/Knowledge switch (.seg) */
+.nav { display: inline-flex; gap: 2px; }
 .nav .tab .n { margin-left: 8px; font-family: var(--mono); font-size: 12px; color: var(--dim); font-weight: 400; }
 /* ---------- Usage: each account's plan limits, and what was used today ----------
    A limit is one line: its name and how much is left, a bar filled to what is left, and when it starts again. A thin
