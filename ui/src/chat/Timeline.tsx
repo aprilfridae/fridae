@@ -35,23 +35,40 @@ function setAway(on: boolean) { if (away.on !== on) { away.on = on; away.subs.fo
 /* what is seen is put right again: after the message box changed height, or the page came back into view */
 export let relayout = () => {};
 
-/* Jump to latest: the chat runs down to its end fast and settles, blurred while it moves fast and sharp again as it
-   slows, as a quick scroll looks. Only the rows near what is seen are drawn, so the end is drawn first, in the same
-   moment as the press (before anything is shown), and then the end comes in from below, at most SHORT away, and
-   slows to a stop. The run is one animation the browser plays by itself on the graphics card (a move and a plain
-   blur, both of which it draws there): nothing is worked out or drawn again frame by frame, so it keeps up. With
-   reduced motion it just jumps. */
-const SHORT = 900, MAXB = 7;
-const EASE = "cubic-bezier(0.16, 1, 0.3, 1)";
+/* Motion blur: the chat smeared up and down only (the way it moves), never sideways, as a fast-moving page looks. A few
+   strengths are made once (a blur of 0 by N px, in plain sRGB, which is the quick way to work it out) and the chat is
+   switched between them as its speed changes: nothing is made again while it moves. Measured in Safari's engine on a
+   chat-sized view, it keeps 60 frames a second at every strength, and while switching between them. */
+const MB = [2, 4, 6, 8, 11, 14];
+function mbFilters() {
+  if (document.getElementById("tl-mb2")) return;
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("aria-hidden", "true"); svg.setAttribute("width", "0"); svg.setAttribute("height", "0"); svg.style.position = "absolute";
+  svg.innerHTML = MB.map((n) => `<filter id="tl-mb${n}" x="0" y="0" width="1" height="1" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="0 ${n}" edgeMode="duplicate" /></filter>`).join("");
+  document.body.appendChild(svg);
+}
+/* the strongest made strength no more than `px` (0: none) */
+function mbFor(px: number) { let n = 0; for (const m of MB) if (m <= px) n = m; return n; }
+function mbShow(sc: HTMLElement, n: number) { const f = n ? `url(#tl-mb${n})` : ""; if (sc.style.filter !== f) sc.style.filter = f; }
+
+/* Jump to latest: the chat runs down to its end fast and settles, smeared while it moves fast and sharp again as it
+   slows. Only the rows near what is seen are drawn, so the end is drawn first, in the same moment as the press
+   (before anything is shown), and then the end comes in from below, at most SHORT away, and slows to a stop. The move
+   is one animation the browser plays by itself; each frame only looks how fast it is going now and picks the smear
+   for that speed (most at the start, none by the time it creeps). With reduced motion it just jumps. */
+const SHORT = 900, GLIDE_B = 2.4;
+/* ease-out (cubic): where it is at `p` of the way through is 1 - (1 - p)^3, so its speed is 3 (1 - p)^2 */
+const EASE = "cubic-bezier(0.33, 1, 0.68, 1)";
 /* while it runs, the moved column makes the chat seem taller than it is, so the chat does not keep itself at the end
    then (it would go past it); it catches up once the run is over */
 let unglide = () => {}, gliding = false;
 function glide(sc: HTMLElement, col: HTMLElement, land: () => void) {
   unglide();
   if (!sc.clientHeight || typeof col.animate !== "function" || matchMedia("(prefers-reduced-motion: reduce)").matches) { land(); return; }
+  mbFilters();
   const from = sc.scrollTop;
   let live = true, runs: Animation[] = [];
-  unglide = () => { live = false; runs.forEach((a) => a.cancel()); runs = []; unglide = () => {}; if (gliding) { gliding = false; relayout(); } };
+  unglide = () => { live = false; runs.forEach((a) => a.cancel()); runs = []; mbShow(sc, 0); unglide = () => {}; if (gliding) { gliding = false; relayout(); } };
   land();
   /* once the chat has been drawn at its end (that may take a few rounds, each queued after the last): still before the
      screen is drawn, so the jump itself is never seen */
@@ -60,39 +77,43 @@ function glide(sc: HTMLElement, col: HTMLElement, land: () => void) {
     if (!live) return;
     const d = Math.min(SHORT, sc.scrollTop - from);
     if (d < 2) { unglide(); return; }
-    /* longer ways take a little longer; the blur goes with the speed: most at the start, gone by the time it creeps */
-    const ms = Math.round(320 + 220 * (d / SHORT)), b = +(MAXB * Math.min(1, d / 500)).toFixed(1);
+    /* longer ways take a little longer */
+    const ms = Math.round(340 + 220 * (d / SHORT));
     gliding = true;
-    runs = [
-      col.animate([{ transform: `translate3d(0, ${d}px, 0)` }, { transform: "translate3d(0, 0, 0)" }], { duration: ms, easing: EASE }),
-      sc.animate([{ filter: `blur(${b}px)` }, { filter: `blur(${+(b * 0.35).toFixed(1)}px)`, offset: 0.2 }, { filter: "blur(0px)", offset: 0.5 }, { filter: "blur(0px)" }], { duration: ms }),
-    ];
+    const run = col.animate([{ transform: `translate3d(0, ${d}px, 0)` }, { transform: "translate3d(0, 0, 0)" }], { duration: ms, easing: EASE });
+    runs = [run];
+    /* the smear for how fast it is going now (px a millisecond, from the ease-out above) */
+    const smear = () => {
+      if (!live) return;
+      const p = Math.min(1, Number(run.currentTime || 0) / ms), speed = 3 * (1 - p) * (1 - p) * d / ms;
+      mbShow(sc, mbFor(speed * GLIDE_B));
+      if (p < 1) requestAnimationFrame(smear);
+    };
+    mbShow(sc, mbFor(3 * d / ms * GLIDE_B)); requestAnimationFrame(smear);
     /* over when it finishes, or by the clock if the window is hidden (it is not played then, so never finishes) */
     const over = () => { if (live) unglide(); };
-    runs[0].onfinish = over; setTimeout(over, ms + 80);
+    run.onfinish = over; setTimeout(over, ms + 80);
   });
 }
 
-/* The reader's own fast scroll blurs the chat as a run to the end does: none at a reading pace, more the faster it
-   goes (past FAST px a millisecond, up to SPEED_B px of blur at a hard flick), fading out as it slows and gone the
-   moment it stops. The speed is smoothed over a few frames so one big step does not flash it; the list's own moves
-   (keeping to the end, keeping a row still) do not count. The blur only changes in half-pixel steps, and eases
-   between them on the graphics card. */
-const FAST = 2.2, SPEED_B = 5;
+/* The reader's own fast scroll smears the chat as a run to the end does: none at a reading pace, more the faster it
+   goes (past FAST px a millisecond), less as it slows and none the moment it stops. The speed is smoothed over a few
+   frames so one big step does not flash it; the list's own moves (keeping to the end, keeping a row still) do not
+   count. */
+const FAST = 2, SCROLL_B = 1.6;
 const still = matchMedia("(prefers-reduced-motion: reduce)");
 function speedBlur(sc: HTMLElement, ours: () => boolean) {
-  let y0 = sc.scrollTop, t0 = performance.now(), v = 0, now = 0, idle = 0;
-  sc.style.transition = "filter 140ms ease-out";
-  const show = (b: number) => { if (b !== now) { now = b; sc.style.filter = b ? `blur(${b}px)` : ""; } };
+  let y0 = sc.scrollTop, t0 = performance.now(), v = 0, idle = 0;
   const onScroll = () => {
     const t = performance.now(), y = sc.scrollTop, fast = ours() ? 0 : Math.abs(y - y0) / Math.max(4, t - t0);
     y0 = y; t0 = t; v = v * 0.55 + fast * 0.45;
-    clearTimeout(idle); idle = window.setTimeout(() => { v = 0; show(0); }, 80);
-    if (gliding || still.matches) { show(0); return; }
-    show(Math.round(Math.min(SPEED_B, Math.max(0, (v - FAST) * 0.9)) * 2) / 2);
+    clearTimeout(idle); idle = window.setTimeout(() => { v = 0; if (!gliding) mbShow(sc, 0); }, 80);
+    if (gliding) return;
+    if (still.matches) { mbShow(sc, 0); return; }
+    mbFilters(); mbShow(sc, mbFor((v - FAST) * SCROLL_B));
   };
   sc.addEventListener("scroll", onScroll, { passive: true });
-  return () => { sc.removeEventListener("scroll", onScroll); clearTimeout(idle); sc.style.filter = ""; sc.style.transition = ""; };
+  return () => { sc.removeEventListener("scroll", onScroll); clearTimeout(idle); sc.style.filter = ""; };
 }
 
 function List({ tl }: { tl: Tl }) {
