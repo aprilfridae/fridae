@@ -43,8 +43,13 @@
 .kn-state { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); margin: 0; max-width: 360px; text-align: center; color: var(--dim); font-size: 13px; line-height: 1.6; }
 /* the box that finds a note by its name: in the top bar, left of the Chats/Knowledge switch and the same pill as it
    (.seg: its height, line and fill), a magnifier inside; what it finds hangs below, lined up with its right edge */
-.kn-find { position: relative; flex: 0 1 200px; min-width: 120px; display: flex; align-items: center; height: calc(var(--h-s) + 6px); border-radius: 999px;
-  border: 1px solid var(--line); background: var(--panel); color: var(--dim); transition: border-color var(--t-fast) ease; }
+/* at rest it is snug round its magnifier and words, as the switch's pill is round its own (the same space either side);
+   it widens while it is being typed in, or holds words */
+.kn-find { position: relative; flex: none; width: 112px; display: flex; align-items: center; height: calc(var(--h-s) + 6px); border-radius: 999px;
+  border: 1px solid var(--line); background: var(--panel); color: var(--dim); cursor: text;
+  transition: border-color var(--t-fast) ease, width var(--t-mid) var(--ease); }
+.kn-find:focus-within, .kn-find:has(input:not(:placeholder-shown)) { width: 220px; }
+@media (prefers-reduced-motion: reduce) { .kn-find { transition: border-color var(--t-fast) ease; } }
 .kn-find:hover { border-color: var(--line-strong); }
 .kn-find:focus-within { border-color: var(--line-strong); color: var(--text); }
 .kn-find-i { position: absolute; left: 12px; pointer-events: none; }
