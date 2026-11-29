@@ -125,7 +125,11 @@ Where things live:
     `space.ts` (one view: the points and lines, each one geometry, the camera and its controls, the names over it,
     drawn only while something changes), `layout.ts` (the 3D force layout, an octree for the pushes, cooling to
     rest) and `look.ts` (the groups' colours and the glow). It keeps no state of the app's: `overview/` hands it
-    what to draw.
+    what to draw. Kept fast for a vault of 1,400 notes and 24,000 links: only the lines with any light are drawn
+    (packed on `looked()`), each nebula wisp's size is worked out at most three times a second and once at rest
+    (a quick select, not a sort), the dark sky's twinkle is 25 frames a second on a timer (not every screen
+    refresh), and a sharp screen draws without MSAA. The Knowledge map keeps where its notes came to rest
+    (`localStorage` `fridae.kmap.rest`, by path), so it opens already settled; only new notes find their place.
   - `remote/`: the user's other computers. `route.ts` (a chat there is `<machine>~<id>`, a project `<machine>~<path>`,
     its chats of no project `<machine>~`; `api()` sends a call naming one to `/m/<machine>/...` with the bare id and
     puts the prefix back on the answer and on that computer's events), `remote.ts` (the paired computers, one

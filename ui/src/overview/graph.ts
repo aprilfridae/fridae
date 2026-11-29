@@ -28,7 +28,7 @@ let el: HTMLElement | null = null;
    where it is in the window. */
 export function stats() {
   const sp = og.space, L = og.layout;
-  return { frames: sp ? sp.frames : 0, drawn: sp ? sp.drawn : 0, waiting: !!(sp && sp.raf), timer: !!og.timer, asleep: L ? L.asleep : true, mine: sp ? sp.mine : false,
+  return { frames: sp ? sp.frames : 0, drawn: sp ? sp.drawn : 0, waiting: !!(sp && sp.waiting), timer: !!og.timer, asleep: L ? L.asleep : true, mine: sp ? sp.mine : false,
     ready: !!sp, mode: ovMode.get(),
     zoom: sp ? +(1000 / Math.max(1, sp.camera.position.distanceTo(sp.controls.target))).toFixed(3) : 1,
     nodes: og.nodes.map((n, i) => { const at = sp ? sp.screen(i) : { x: 0, y: 0 }; return { id: n.id, kind: n.kind, label: n.label, busy: !!n.busy, swarm: n.swarm || "", x: at.x, y: at.y }; }) };

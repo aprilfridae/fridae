@@ -24,6 +24,28 @@ type Sec = { name: string; kind: string; cat: number; notes: number[]; tone: num
 /* the layout's forces (see layout.ts); a section's cluster comes to about cbrt(CHARGE x its notes' mass / ANCHOR_K) */
 const CHARGE = 420, ANCHOR_K = 0.08, SPREAD = 0.95;
 
+/* Where each note came to rest last time (by its file), kept in this window and between runs, so the map opens
+   already settled instead of every note flying into place again each time it is shown. A note not seen before
+   starts by its section as usual and finds its place while the rest barely move. (`REST_V` changes when the layout's
+   rules do, so places worked out by old rules are not used.) */
+const REST_KEY = "fridae.kmap.rest", REST_V = 1;
+let rest: Map<string, [number, number, number]> | null = null;
+function restAt() {
+  if (rest) return rest;
+  rest = new Map();
+  try {
+    const j = JSON.parse(localStorage.getItem(REST_KEY) || "null");
+    if (j && j.v === REST_V && j.at && typeof j.at === "object")
+      for (const k in j.at) { const a = j.at[k]; if (Array.isArray(a) && a.length === 3 && a.every((x: unknown) => typeof x === "number" && isFinite(x))) rest.set(k, a as [number, number, number]); }
+  } catch { /* none kept, or this window keeps nothing */ }
+  return rest;
+}
+function keepRest(notes: Note[], pos: Float32Array) {
+  const r = restAt(), at: Record<string, number[]> = {};
+  notes.forEach((x, i) => { const v: [number, number, number] = [Math.round(pos[i * 3]), Math.round(pos[i * 3 + 1]), Math.round(pos[i * 3 + 2])]; r.set(x.path, v); at[x.path] = v; });
+  try { localStorage.setItem(REST_KEY, JSON.stringify({ v: REST_V, at })); } catch { /* too big, or this window keeps nothing: kept for this run only */ }
+}
+
 /* The categories' places: the biggest in the middle, the rest evenly round it in a ring tilted towards the camera,
    every other one a little nearer and the next a little further, so each can be seen (and its name read) from the
    start, and turning the map shows them at their depths. The ring is wide enough that no two touch. */
@@ -64,7 +86,8 @@ export class KnowledgeMap {
   catTight = new Float64Array(0); grow = new Float64Array(0); grown = new Float64Array(0);
   get groups() { return this.cats; }
   hover = -1; picked = -1; still = false;
-  private planned: number[] = [];   /* each section's cluster's planned size (for checks) */
+  private planned: number[] = [];
+  private kept = false;   /* where the notes came to rest is kept (see keepRest) */   /* each section's cluster's planned size (for checks) */
   private disposed = false;   /* let go of (the view closed), perhaps while the 3D code was still coming */
   onPick: (i: number) => void; onHover: (i: number) => void;
   near: number[][] = [];   /* each note's linked notes */
@@ -139,6 +162,15 @@ export class KnowledgeMap {
       at[0] = anchor[i * 3] + rnd() * r; at[1] = anchor[i * 3 + 1] + rnd() * r; at[2] = anchor[i * 3 + 2] + rnd() * r;
     }, flat, (e) => [260, 110, 34][same(e)], this.secOf, mass, (e) => [0.02, 0.1, 1][same(e)]);
     this.layout.setAnchors(anchor, ANCHOR_K);
+    /* (where the notes came to rest last time: all known, it opens at rest; most known, it only settles the new ones
+       in, gently; else it lays them out afresh) */
+    const known = restAt(); let hits = 0;
+    for (let i = 0; i < n; i++) {
+      const at = known.get(g.notes[i].path); if (!at) continue;
+      hits++; this.layout.pos[i * 3] = at[0]; this.layout.pos[i * 3 + 1] = at[1]; this.layout.pos[i * 3 + 2] = at[2];
+    }
+    if (hits === n) { this.layout.asleep = true; this.kept = true; }
+    else if (hits >= n * 0.8) { this.layout.age = 1e9; this.layout.heat = 0.12; }
     this.catAt = new Float64Array(this.cats.length * 3); this.catR = new Float64Array(this.cats.length); this.catTight = new Float64Array(this.cats.length);
     this.grow = Float64Array.from(this.catSecs, (list) => { const k = list.reduce((t, s) => t + this.secs[s].notes.length, 0); return Math.min(4, Math.max(1, Math.sqrt(200 / Math.max(1, k)))); });
     this.grown = Float64Array.from(this.grow);
@@ -163,8 +195,8 @@ export class KnowledgeMap {
 
   /* one frame's worth of layout (see graph.ts' `step`) */
   private step(): number {
-    const L = this.layout; if (!L || L.asleep) { if (!this.placed) this.clusters(); return 0; }
-    let r: number;
+    const L = this.layout; if (!L || L.asleep) { if (L && !this.kept) { this.kept = true; keepRest(this.g.notes, L.pos); } if (!this.placed) this.clusters(); return 0; }
+    let r: number; this.kept = false;
     if (this.still) { const t0 = performance.now(); while (L.step() && performance.now() - t0 < 12); r = L.asleep ? 1 : 2; }
     else r = L.step() ? 1 : 0;
     this.placed = false;
@@ -312,7 +344,7 @@ export class KnowledgeMap {
     this.g.links.forEach(([a, b], e) => {
       const mine = h >= 0 && (a === h || b === h);
       /* the note under the pointer: all its lines bright; the open note: all its lines clear; else faint */
-      const al = mine ? 0.75 : p >= 0 && (a === p || b === p) ? 0.4 : h >= 0 ? (lit && !this.strong[e] ? 0 : 0.02)
+      const al = mine ? 0.75 : p >= 0 && (a === p || b === p) ? 0.4 : h >= 0 ? (!this.strong[e] ? 0 : 0.02)
         : !this.strong[e] ? 0 : !lit ? (this.catOf[a] === this.catOf[b] ? 0.2 * Math.max(0.45, dens[this.catOf[a]]) : 0.32) :this.secOf[a] === this.secOf[b] ? line : this.catOf[a] === this.catOf[b] ? line * 0.3 : 0;
       for (let end = 0; end < 2; end++) {
         const c = mine ? hc : lit ? ink : cols[this.secOf[end ? b : a]], o = e * 8 + end * 4;
@@ -352,7 +384,7 @@ export class KnowledgeMap {
     return { where: where && sp ? this.g.notes.map((x, i) => ({ title: x.title, ...sp.screen(i) })) : undefined,
       clusters: where ? { cats: this.cats.map((c, k) => ({ name: c, r: Math.round(this.catR[k]), at: scr(this.catAt, k) })), secs: this.secs.map((s, k) => ({ cat: this.cats[s.cat], name: s.name, n: s.notes.length, r: Math.round(this.secR[k]), plan: Math.round(this.planned[k] || 0), at: scr(this.secAt, k), w: Array.from(this.secAt.subarray(k * 3, k * 3 + 3), Math.round) })) } : undefined,
       zoom: sp && where ? (() => { const z = this.nearness(); return { d: Math.round(z.o.d), all: Math.round(sp.distFor(this.allR())), inCat: z.inCat.map((v) => +v.toFixed(2)) }; })() : undefined,
-      labels: lab, notes: this.g.notes.length, links: this.g.links.length, groups: this.cats.length, sections: this.secs.length, ready: !!sp, frames: sp ? sp.frames : 0, drawn: sp ? sp.drawn : 0, waiting: !!(sp && sp.raf), asleep: L ? L.asleep : true, picked: this.picked };
+      labels: lab, notes: this.g.notes.length, links: this.g.links.length, groups: this.cats.length, sections: this.secs.length, ready: !!sp, frames: sp ? sp.frames : 0, drawn: sp ? sp.drawn : 0, waiting: !!(sp && sp.waiting), asleep: L ? L.asleep : true, picked: this.picked };
   }
   /* everything let go: the 3D view and its listeners */
   dispose() { this.disposed = true; this.off.forEach((f) => f()); this.off = []; this.space?.dispose(); this.space = null; this.layout = null; }

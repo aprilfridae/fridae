@@ -3,7 +3,7 @@
    further, and a double-click fits everything in view again. Names are sharp HTML text laid over the picture.
    It draws only while something changes: the layout settling, the camera moving or easing somewhere, or a point
    pulsing; and on the dark theme, where its sky is space with nebulas round each group of points, while its stars
-   twinkle (thirty times a second, and not at all with less motion asked for). Nothing turns by itself. With nothing to do no frame is asked for at all (`raf` 0), and with the view out
+   twinkle (25 times a second, on a timer between, and not at all with less motion asked for). Nothing turns by itself. With nothing to do no frame is asked for at all (`raf` 0), and with the view out
    of sight (`seen()` false) none is asked for even then.
    Every point is in one geometry and every line in another, so 1,500 notes and their links are two draws. */
 import * as THREE from "three";
@@ -111,6 +111,17 @@ export function box(el: HTMLElement) {
   return { z, left: r.left * up, top: r.top * up, width: r.width * up / z, height: r.height * up / z };
 }
 
+/* the k-th smallest of the first n numbers of `a` (0: the smallest), reordering them; in about n steps, not a sort */
+function kth(a: Float64Array, n: number, k: number) {
+  let lo = 0, hi = n - 1;
+  while (lo < hi) {
+    const x = a[(lo + hi) >> 1]; let i = lo, j = hi;
+    while (i <= j) { while (a[i] < x) i++; while (a[j] > x) j--; if (i <= j) { const t = a[i]; a[i] = a[j]; a[j] = t; i++; j--; } }
+    if (k <= j) hi = j; else if (k >= i) lo = i; else return a[k];
+  }
+  return a[k];
+}
+
 const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 
 export class Space {
@@ -119,6 +130,9 @@ export class Space {
   /* the points: their places (the layout's own array), colours, sizes, brightness and effects (pulse, ring) */
   n = 0; pos = new Float32Array(0); col = new Float32Array(0); size = new Float32Array(0); alpha = new Float32Array(0); fx = new Float32Array(0); shape = new Float32Array(0);
   pairs = new Uint32Array(0); lcol = new Float32Array(0); private lpos = new Float32Array(0);
+  /* only the lines that can be seen are drawn (most of a big vault's links are left out at rest): which ones (`vis`,
+     `nvis` of them), and their colours as drawn */
+  private vis = new Uint32Array(0); private nvis = 0; private dcol = new Float32Array(0);
   private pgeo = new THREE.BufferGeometry(); private lgeo = new THREE.BufferGeometry(); private sgeo = new THREE.BufferGeometry();
   private glow = glowTexture(); private pmat: THREE.ShaderMaterial; private lmat: THREE.ShaderMaterial; private smat: THREE.ShaderMaterial;
   private points: THREE.Points; private lines: THREE.LineSegments; private stars: THREE.Points;
@@ -126,7 +140,8 @@ export class Space {
   /* the nebulas (dark theme): a few soft wisps of coloured gas round each group of points, a category of the Knowledge
      map or a project of the Chats graph, following its points as they settle. `cloudOf`: each point's group (-1:
      none); each wisp's place and size are in units of how far its group's points reach round their middle. */
-  private clouds: { g: number; core: THREE.Sprite; wisps: { s: THREE.Sprite; i: number; at: [number, number, number]; k: number; op: number }[] }[] = [];
+  private clouds: { g: number; core: THREE.Sprite; wisps: { s: THREE.Sprite; i: number; at: [number, number, number]; k: number; op: number; r: number }[] }[] = [];
+  private cloudMine: Int32Array[] = []; private cloudSized = 0; private cloudD = new Float64Array(0); private wasMoving = false;
   private cloudOf = new Int32Array(0); private cloudSig = ""; private cloudTex: THREE.Texture[] = [];
   /* the sky's stars as drawn on the dark theme: their colours and brightness (the light theme draws fewer, in one ink) */
   private starCol = new Float32Array(0); private starA = new Float32Array(0);
@@ -140,7 +155,7 @@ export class Space {
   /* px on the right covered by a panel: the view's middle (what the camera looks at) moves to the middle of the
      part left uncovered, easing there (`inset` now, `insetTo` where it goes) */
   private inset = 0; private insetTo = 0;
-  raf = 0; frames = 0; drawn = 0; private last = 0; private down: null | { x: number; y: number; moved: boolean } = null; hovered = -1;
+  raf = 0; private tm = 0; frames = 0; drawn = 0; private last = 0; private down: null | { x: number; y: number; moved: boolean } = null; hovered = -1;
   private off: (() => void)[] = [];
   private v = new THREE.Vector3();
 
@@ -150,7 +165,9 @@ export class Space {
     this.overlay = document.createElement("div"); this.overlay.className = "g3-labels";
     this.canvas.tabIndex = -1;   /* focus goes here when a focused name leaves the view */
     host.prepend(this.overlay); host.prepend(this.canvas);
-    try { this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: true, alpha: true, powerPreference: "low-power" }); }
+    /* (smoothed edges only on a coarse screen: a sharp one's pixels are already too small to see steps, and smoothing
+       there costs four times the drawing) */
+    try { this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: (window.devicePixelRatio || 1) < 2, alpha: true, powerPreference: "low-power" }); }
     catch (e) { this.canvas.remove(); this.overlay.remove(); throw e; }   /* this window cannot draw in 3D */
     this.renderer.setClearColor(0x000000, 0);
     this.camera = new THREE.PerspectiveCamera(50, 1, 1, 40000);
@@ -242,32 +259,38 @@ export class Space {
   setLinks(pairs: ArrayLike<number>) {
     this.pairs = Uint32Array.from(pairs as ArrayLike<number>);
     const m = this.pairs.length / 2;
-    this.lpos = new Float32Array(m * 6); this.lcol = new Float32Array(m * 8);
-    this.lgeo.setAttribute("position", new THREE.BufferAttribute(this.lpos, 3)); this.lgeo.setAttribute("color", new THREE.BufferAttribute(this.lcol, 4));
-    this.lgeo.setDrawRange(0, m * 2);
+    this.lpos = new Float32Array(m * 6); this.lcol = new Float32Array(m * 8); this.dcol = new Float32Array(m * 8); this.vis = new Uint32Array(m); this.nvis = 0;
+    this.lgeo.setAttribute("position", new THREE.BufferAttribute(this.lpos, 3).setUsage(THREE.DynamicDrawUsage));
+    this.lgeo.setAttribute("color", new THREE.BufferAttribute(this.dcol, 4).setUsage(THREE.DynamicDrawUsage));
+    this.lgeo.setDrawRange(0, 0);
     this.moved();
   }
   /* the points moved: the lines follow, and so do the pictures on them */
   moved() {
-    const p = this.pos, L = this.pairs, lp = this.lpos;
-    for (let e = 0, m = L.length / 2; e < m; e++) {
-      const a = L[e * 2] * 3, b = L[e * 2 + 1] * 3;
-      lp[e * 6] = p[a]; lp[e * 6 + 1] = p[a + 1]; lp[e * 6 + 2] = p[a + 2]; lp[e * 6 + 3] = p[b]; lp[e * 6 + 4] = p[b + 1]; lp[e * 6 + 5] = p[b + 2];
+    const p = this.pos, L = this.pairs, lp = this.lpos, V = this.vis;
+    for (let k = 0; k < this.nvis; k++) {
+      const e = V[k], a = L[e * 2] * 3, b = L[e * 2 + 1] * 3, o = k * 6;
+      lp[o] = p[a]; lp[o + 1] = p[a + 1]; lp[o + 2] = p[a + 2]; lp[o + 3] = p[b]; lp[o + 4] = p[b + 1]; lp[o + 5] = p[b + 2];
     }
-    const pa = this.pgeo.getAttribute("position"), la = this.lgeo.getAttribute("position");
-    if (pa) pa.needsUpdate = true; if (la) la.needsUpdate = true;
+    const pa = this.pgeo.getAttribute("position"), la = this.lgeo.getAttribute("position") as THREE.BufferAttribute;
+    if (pa) pa.needsUpdate = true;
+    if (la && this.nvis) { la.clearUpdateRanges(); la.addUpdateRange(0, this.nvis * 6); la.needsUpdate = true; }
     for (const ic of this.icons) ic.sprite.position.set(p[ic.i * 3], p[ic.i * 3 + 1], p[ic.i * 3 + 2]);
     this.placeClouds();
   }
   /* The nebulas from now on: `of` is each point's group (-1: none), `colors` each group's colour. The wisps are made
      again only when the groups themselves change (how many points each has); otherwise only coloured again. */
   setClouds(of: ArrayLike<number>, colors: RGB[]) {
-    this.cloudOf = Int32Array.from(of as ArrayLike<number>);
+    /* (the same groups as before, as when only the pointer moved: only coloured again, nothing worked out anew) */
+    let same = of.length === this.cloudOf.length;
+    for (let i = 0; same && i < of.length; i++) if (of[i] !== this.cloudOf[i]) same = false;
+    if (!same) { this.cloudOf = Int32Array.from(of as ArrayLike<number>); this.cloudMine = []; }
     const count = new Array(colors.length).fill(0);
     for (let i = 0; i < Math.min(this.n, this.cloudOf.length); i++) { const g = this.cloudOf[i]; if (g >= 0 && g < colors.length) count[g]++; }
     const sig = count.join(",");
-    if (sig !== this.cloudSig) {
-      this.cloudSig = sig;
+    const fresh = sig !== this.cloudSig;
+    if (fresh) {
+      this.cloudSig = sig; this.cloudMine = [];
       for (const c of this.clouds) { this.scene.remove(c.core); c.core.material.dispose(); for (const w of c.wisps) { this.scene.remove(w.s); w.s.material.dispose(); } }
       this.clouds = [];
       if (!this.cloudTex.length) this.cloudTex = [0, 1, 2, 3].map((k) => cloudTexture(k + 1));
@@ -288,7 +311,7 @@ export class Space {
         for (let j = 0; j < k; j++) {
           const op = (0.05 + rnd() * 0.05) * fade, s = sprite(this.cloudTex[j % 4], op);
           s.material.rotation = rnd() * 6.2832;
-          wisps.push({ s, i: members[g][Math.floor(rnd() * m)], at: [gauss() * 0.35, gauss() * 0.25, gauss() * 0.35] as [number, number, number], k: (2.4 + rnd() * 1.8) * 1.5, op });
+          wisps.push({ s, i: members[g][Math.floor(rnd() * m)], at: [gauss() * 0.35, gauss() * 0.25, gauss() * 0.35] as [number, number, number], k: (2.4 + rnd() * 1.8) * 1.5, op, r: 40 });
         }
         this.clouds.push({ g, core: sprite(this.glow, 0.07), wisps });
       });
@@ -299,7 +322,8 @@ export class Space {
       const col = new THREE.Color(rich(g[0]), rich(g[1]), rich(g[2]));
       c.core.material.color.copy(col); for (const w of c.wisps) w.s.material.color.copy(col);
     }
-    this.placeClouds(); this.need();
+    if (!same || fresh) this.placeClouds(true);
+    this.need();
   }
   /* A wisp the camera comes near (or into) fades away, so going close to a group of points never fills the view with
      fog: it is fully there only from about its own size away. */
@@ -313,7 +337,7 @@ export class Space {
   }
   /* each group's wisps by their points, as big as the group's points are spread (`s`: how far they lie from its middle
      along one direction, on the average); its glow in its middle */
-  private placeClouds() {
+  private placeClouds(force = false) {
     if (!this.clouds.length) return;
     const G = this.clouds.reduce((m, c) => Math.max(m, c.g + 1), 0), sum = new Float64Array(G * 4), p = this.pos, of = this.cloudOf;
     const n = Math.min(this.n, of.length);
@@ -323,20 +347,30 @@ export class Space {
       const g = of[i]; if (g < 0 || g >= G || !sum[g * 4 + 3]) continue;
       const m = sum[g * 4 + 3]; spread[g] += (p[i * 3] - sum[g * 4] / m) ** 2 + (p[i * 3 + 1] - sum[g * 4 + 1] / m) ** 2 + (p[i * 3 + 2] - sum[g * 4 + 2] / m) ** 2;
     }
-    const mine: number[][] = Array.from({ length: G }, () => []);
-    for (let i = 0; i < n; i++) { const g = of[i]; if (g >= 0 && g < G) mine[g].push(i); }
+    /* (the clumps' sizes take a while to work out for a big group, and change slowly as the points settle: worked out
+       again at most three times a second, and once more when the points come to rest; in between each wisp keeps its
+       size and only follows its point) */
+    const now = performance.now(), size = force || !this.cloudMine.length || now - this.cloudSized > 330;
+    if (size) {
+      this.cloudSized = now;
+      if (this.cloudMine.length !== G) { const mine: number[][] = Array.from({ length: G }, () => []); for (let i = 0; i < n; i++) { const g = of[i]; if (g >= 0 && g < G) mine[g].push(i); } this.cloudMine = mine.map((l) => Int32Array.from(l)); }
+    }
     for (const c of this.clouds) {
       const m = sum[c.g * 4 + 3]; if (!m) continue;
       const cx = sum[c.g * 4] / m, cy = sum[c.g * 4 + 1] / m, cz = sum[c.g * 4 + 2] / m, s = Math.max(22, Math.sqrt(spread[c.g] / (3 * m)));
       /* A big group lies in many clumps, so each wisp is only as big as the clump round its own point (how far its
          nearest few of the group lie), not the whole group: the cloud follows the clumps instead of one wide haze. */
-      const q = Math.min(m - 1, Math.max(6, Math.round(m / Math.max(1, c.wisps.length)))), d: number[] = [];
+      const q = Math.min(m - 1, Math.max(6, Math.round(m / Math.max(1, c.wisps.length)))), list = this.cloudMine[c.g];
       let local = 0;
+      if (this.cloudD.length < list.length) this.cloudD = new Float64Array(list.length);
       for (const w of c.wisps) {
-        const a = w.i * 3; d.length = 0;
-        for (const j of mine[c.g]) d.push((p[j * 3] - p[a]) ** 2 + (p[j * 3 + 1] - p[a + 1]) ** 2 + (p[j * 3 + 2] - p[a + 2]) ** 2);
-        d.sort((x, y) => x - y);
-        const r = Math.max(40, Math.min(Math.max(40, s), Math.sqrt(d[q] || 0) * 0.7)); local += r;
+        const a = w.i * 3;
+        if (size) {
+          const d = this.cloudD;
+          for (let k = 0; k < list.length; k++) { const j = list[k] * 3, dx = p[j] - p[a], dy = p[j + 1] - p[a + 1], dz = p[j + 2] - p[a + 2]; d[k] = dx * dx + dy * dy + dz * dz; }
+          w.r = Math.max(40, Math.min(Math.max(40, s), Math.sqrt(kth(d, list.length, q)) * 0.7));
+        }
+        const r = w.r; local += r;
         w.s.position.set(p[a] + w.at[0] * r, p[a + 1] + w.at[1] * r, p[a + 2] + w.at[2] * r); w.s.scale.set(w.k * r, w.k * r, 1);
       }
       /* (the glow in the middle only as wide as the clumps, so a big group is not one pale disc) */
@@ -347,7 +381,16 @@ export class Space {
   /* the colours, sizes or brightness changed */
   looked() {
     for (const k of ["color", "size", "alpha", "fx", "shape"]) { const a = this.pgeo.getAttribute(k); if (a) a.needsUpdate = true; }
-    const lc = this.lgeo.getAttribute("color"); if (lc) lc.needsUpdate = true;
+    /* the lines to draw now: those with any light at either end, packed together with their colours */
+    const C = this.lcol, D = this.dcol, V = this.vis, m = this.pairs.length / 2; let k = 0;
+    for (let e = 0; e < m; e++) {
+      if (C[e * 8 + 3] <= 0.001 && C[e * 8 + 7] <= 0.001) continue;
+      V[k] = e; for (let j = 0; j < 8; j++) D[k * 8 + j] = C[e * 8 + j]; k++;
+    }
+    this.nvis = k; this.lgeo.setDrawRange(0, k * 2);
+    const lc = this.lgeo.getAttribute("color") as THREE.BufferAttribute;
+    if (lc && k) { lc.clearUpdateRanges(); lc.addUpdateRange(0, k * 8); lc.needsUpdate = true; }
+    this.moved();
     this.need();
   }
   /* pictures drawn on some points (Overview's projects wear the logo); `spin`: it turns slowly */
@@ -465,14 +508,25 @@ export class Space {
   }
 
   /* Draw once more soon (something changed). Only while the view can be seen. */
-  need() { if (!this.raf && this.hooks.seen()) this.raf = requestAnimationFrame((t) => this.frame(t)); }
+  need() {
+    if (this.tm) { clearTimeout(this.tm); this.tm = 0; }
+    if (!this.raf && this.hooks.seen()) this.raf = requestAnimationFrame((t) => this.frame(t));
+  }
+  /* the next twinkle: only the sky and the stars' own light changing, so it waits for its turn instead of waking the
+     window every time the screen is refreshed */
+  private twinkle(wait: number) {
+    if (this.tm || this.raf) return;
+    this.tm = window.setTimeout(() => { this.tm = 0; this.need(); }, Math.max(0, wait));
+  }
   /* Move the names once more soon, without drawing the picture again (the pointer moved: names near it come and go) */
   needLabels() {
     if (this.raf || this.lraf || !this.hooks.seen()) return;
     this.lraf = requestAnimationFrame(() => { this.lraf = 0; if (this.raf || !this.hooks.seen()) return; this.camera.updateMatrixWorld(); this.place(); });
   }
+  /* a frame (or the next twinkle) is waiting to be drawn */
+  get waiting() { return !!(this.raf || this.tm); }
   /* the view went out of sight: no frame is waiting */
-  sleep() { if (this.raf) cancelAnimationFrame(this.raf); this.raf = 0; if (this.lraf) cancelAnimationFrame(this.lraf); this.lraf = 0; }
+  sleep() { if (this.tm) clearTimeout(this.tm); this.tm = 0; if (this.raf) cancelAnimationFrame(this.raf); this.raf = 0; if (this.lraf) cancelAnimationFrame(this.lraf); this.lraf = 0; }
 
   private frame(now: number) {
     this.raf = 0; this.frames++;
@@ -481,6 +535,9 @@ export class Space {
     this.controls.enableDamping = !still;
     const st = this.hooks.step(now), moving = st > 0;
     if (moving) this.moved();
+    /* (come to rest: the nebulas sized once more for where the points ended up) */
+    if (!moving && this.wasMoving) this.placeClouds(true);
+    this.wasMoving = moving;
     if (st === 2) { this.need(); return; }
     let flying = false;
     if (this.anim) {
@@ -490,11 +547,12 @@ export class Space {
     }
     const easing = this.follow() || this.slide();
     const turning = this.controls.update();
-    /* (the dark sky's stars twinkle: drawn on, thirty times a second, while the view is seen) */
+    /* (the dark sky's stars twinkle: drawn on, 25 times a second, while the view is seen) */
     const pulsing = !still && (!light() || this.hooks.pulsing() || this.icons.some((ic) => ic.spin));
-    /* a pulse alone needs no more than thirty frames a second */
-    if (moving || flying || easing || turning || !pulsing || now - this.last >= 30) { this.last = now; this.draw(now); }
-    if (moving || flying || easing || turning || pulsing) this.need();
+    /* a pulse or a twinkle alone needs no more than 25 frames a second */
+    const busy = moving || flying || easing || turning;
+    if (busy || !pulsing || now - this.last >= 36) { this.last = now; this.draw(now); }
+    if (busy) this.need(); else if (pulsing) this.twinkle(40 - (performance.now() - this.last));
   }
 
   private draw(now: number) {
