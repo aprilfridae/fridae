@@ -252,6 +252,7 @@ export function Dock() {
           {/* When you return: whether the next message compacts first (Context.tsx) */}
           <CompactToggle p={p} />
           <button class={"send" + (stop ? " stop" : "")} id="send" aria-label={stop ? "Stop" : busy ? "Send when it finishes" : cs ? cs.label : "Send"} title={stop ? "Stop" : busy ? "Send. It waits until the agent finishes, then goes straight to it." : cs ? cs.tip : ""} disabled={!busy && !something} onClick={() => send()}>
+            <span class="stars" aria-hidden="true"></span>
             <svg class="i-send" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" /></svg>
             <svg class="i-stop" width="12" height="12" viewBox="0 0 12 12"><rect width="12" height="12" rx="2.5" fill="currentColor" /></svg>
           </button>

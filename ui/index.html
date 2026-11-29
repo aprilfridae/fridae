@@ -398,24 +398,19 @@ textarea::placeholder, input::placeholder { color: var(--placeholder); opacity: 
 /* the AI's start step after its logo (T3 Code's starting line) */
 #now .now.starting { display: inline-flex; align-items: center; gap: 6px; }
 #now .now.starting > :first-child { flex: none; }
-/* Send: T3 Code's round button, a touch bigger under the pointer, sunk while pressed, a quiet grey while there is
-   nothing to send */
-/* the send button: a lit drop of the theme's main colour, a sheen across it under the pointer; the arrow hops up as it
-   is pointed at, and the button squashes when pressed */
-.send { flex: none; position: relative; overflow: hidden; isolation: isolate; width: var(--h-m); height: var(--h-m); border-radius: 50%; display: grid; place-items: center; color: var(--main-ink);
-  background: radial-gradient(120% 120% at 30% 20%, color-mix(in srgb, var(--main) 70%, #fff) 0%, var(--main) 45%, color-mix(in srgb, var(--main) 78%, #000) 100%);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.35), inset 0 -2px 3px rgb(0 0 0 / 0.16), 0 6px 16px -6px color-mix(in srgb, var(--main) 95%, transparent);
-  transition: transform 240ms cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 200ms ease, background-color 160ms ease, filter 160ms ease; }
-.send::after { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; border-radius: inherit;
-  background: linear-gradient(110deg, transparent 30%, rgb(255 255 255 / 0.4) 50%, transparent 70%); transform: translateX(-130%); }
-.send .i-send { transition: transform 260ms cubic-bezier(0.34, 1.56, 0.64, 1); }
-.send:hover:not([disabled]) { transform: scale(1.08); filter: brightness(1.05);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.4), inset 0 -2px 3px rgb(0 0 0 / 0.16), 0 10px 24px -6px color-mix(in srgb, var(--main) 100%, transparent); }
-.send:hover:not([disabled])::after { transform: translateX(130%); transition: transform 650ms ease; }
-.send:hover:not([disabled]) .i-send { transform: translateY(-2px); }
-.send:active:not([disabled]) { transform: scale(0.9); transition-duration: 90ms; }
-.send:active:not([disabled]) .i-send { transform: translateY(-4px); }
-@media (prefers-reduced-motion: reduce) { .send, .send::after, .send .i-send { transition: none !important; } .send:hover, .send:active, .send .i-send { transform: none !important; } }
+/* the send button: a flat disc in the theme's main colour with a few faint stars on it; under the pointer the stars
+   brighten and turn. No shine. Pressed, it squashes a little; a quiet grey while there is nothing to send */
+.send { flex: none; position: relative; overflow: hidden; width: var(--h-m); height: var(--h-m); border-radius: 50%; display: grid; place-items: center; color: var(--main-ink); background: var(--main); box-shadow: none;
+  transition: transform 80ms ease, background-color 150ms ease; }
+.send > svg { position: relative; }
+.send .stars { position: absolute; inset: 0; pointer-events: none; opacity: 0.35; transition: opacity 200ms ease, transform 900ms ease;
+  background: radial-gradient(1px 1px at 25% 30%, currentColor 50%, transparent 51%), radial-gradient(1px 1px at 72% 22%, currentColor 50%, transparent 51%),
+    radial-gradient(1px 1px at 65% 75%, currentColor 50%, transparent 51%), radial-gradient(1px 1px at 30% 70%, currentColor 50%, transparent 51%); }
+.send:hover:not([disabled]) { background: color-mix(in srgb, var(--main) 90%, #fff); }
+.send:hover:not([disabled]) .stars { opacity: 0.9; transform: rotate(60deg); }
+.send[disabled] .stars, .send.stop .stars { display: none; }
+.send:active:not([disabled]) { transform: translateY(1px) scale(0.94); }
+@media (prefers-reduced-motion: reduce) { .send, .send .stars { transition: none; } .send:hover .stars { transform: none; } }
 .send[disabled] { background: color-mix(in srgb, var(--text) 12%, transparent); color: var(--dim); box-shadow: none; }
 .send.stop { background: color-mix(in srgb, var(--text) 12%, transparent); color: var(--text); box-shadow: none; }
 .send .i-stop, .send.stop .i-send { display: none; }

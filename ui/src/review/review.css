@@ -5,7 +5,9 @@
 .waiting { margin: 8px 0 16px; container-type: inline-size; }
 .waiting h3 { margin: 0 0 8px; font-size: 14px; line-height: 20px; font-weight: 600; color: var(--text); }
 .waiting * { font-family: inherit; letter-spacing: 0; }
-.waiting-more { display: inline-block; margin: 8px 0 0; font-size: 14px; }
+/* Show more / Show fewer: a quiet line under the box */
+.waiting .waiting-more { display: inline-block; margin: 10px 0 0; padding: 2px 0; font-size: 14px; text-decoration: none; color: var(--dim); }
+.waiting .waiting-more:hover { color: var(--text); }
 /* the things sit in one box, a hairline between them */
 .rv-items { display: grid; grid-template-columns: minmax(0, 1fr); border: 1px solid var(--line); border-radius: var(--r-m); background: var(--card); font-size: 14px; }
 .rv-items[hidden], .rv-col[hidden] { display: none; }
@@ -28,44 +30,32 @@
 /* a clip is the same size as a picture, whole (a tall phone clip stands in the middle of its tile) */
 .waiting .rv-items .rv-media > video { display: block; width: 168px; height: 105px; max-width: none; max-height: none; object-fit: contain; background: #000; }
 .rv-card .act { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; }
-/* Approve, Done and Ask for changes: a lit button in the theme's main colour, and a glass one beside it. They lift a
-   little under the pointer, squash when pressed; the tick draws itself in, the pencil wiggles. */
-.waiting .pill { display: inline-flex; align-items: center; gap: 8px; height: 38px; padding: 0 18px 0 14px; font-size: 14px; font-weight: 500; border-radius: 999px;
-  transition: transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 200ms ease, background-color 160ms ease, border-color 160ms ease, filter 160ms ease; }
+/* Approve, Done and Ask for changes: flat, in the theme's main colour, no shine. Under the pointer each lifts a pixel,
+   the tick draws itself in and the pencil wiggles; pressed, they squash a little. */
+.waiting .pill { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 16px 0 13px; font-size: 14px; font-weight: 500; border-radius: 999px; box-shadow: none;
+  transition: transform 120ms ease, background-color 150ms ease, border-color 150ms ease; }
 .waiting .b-ico { flex: none; display: block; }
-.waiting .pill.rv-yes { position: relative; overflow: hidden; isolation: isolate; border: 0; color: var(--main-ink);
-  background: linear-gradient(165deg, color-mix(in srgb, var(--main) 78%, #fff) 0%, var(--main) 48%, color-mix(in srgb, var(--main) 82%, #000) 100%);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.32), inset 0 -1px 0 rgb(0 0 0 / 0.18), 0 6px 18px -8px color-mix(in srgb, var(--main) 90%, transparent); }
-/* a sheen sweeps across it under the pointer */
-.waiting .pill.rv-yes::after { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
-  background: linear-gradient(105deg, transparent 30%, rgb(255 255 255 / 0.34) 48%, transparent 66%); transform: translateX(-120%); }
-.waiting .pill.rv-yes:hover:not(:disabled) { transform: translateY(-1px); filter: brightness(1.06);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.38), inset 0 -1px 0 rgb(0 0 0 / 0.18), 0 10px 26px -8px color-mix(in srgb, var(--main) 100%, transparent); }
-.waiting .pill.rv-yes:hover:not(:disabled)::after { transform: translateX(120%); transition: transform 700ms ease; }
+.waiting .pill.rv-yes { border: 1px solid transparent; color: var(--main-ink); background: var(--main); }
+.waiting .pill.rv-yes:hover:not(:disabled) { background: color-mix(in srgb, var(--main) 88%, #fff); transform: translateY(-1px); }
 .waiting .pill.rv-yes .tick path { stroke-dasharray: 1; stroke-dashoffset: 0; }
-.waiting .pill.rv-yes:hover:not(:disabled) .tick path { animation: b-tick 420ms cubic-bezier(0.65, 0, 0.35, 1) both; }
+.waiting .pill.rv-yes:hover:not(:disabled) .tick path { animation: b-tick 380ms cubic-bezier(0.65, 0, 0.35, 1) both; }
 @keyframes b-tick { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
-.waiting .pill.rv-ask { color: var(--text); border: 1px solid color-mix(in srgb, var(--text) 16%, transparent);
-  background: linear-gradient(180deg, color-mix(in srgb, var(--text) 9%, transparent), color-mix(in srgb, var(--text) 4%, transparent));
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text) 10%, transparent);
-  -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
-.waiting .pill.rv-ask:hover { transform: translateY(-1px); border-color: color-mix(in srgb, var(--text) 30%, transparent);
-  background: linear-gradient(180deg, color-mix(in srgb, var(--text) 14%, transparent), color-mix(in srgb, var(--text) 7%, transparent)); }
-.waiting .pill.rv-ask[aria-expanded="true"] { border-color: color-mix(in srgb, var(--main) 70%, transparent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--main) 22%, transparent); }
-.waiting .pill.rv-ask:hover .pen { animation: b-wiggle 460ms ease-in-out; transform-origin: 30% 80%; }
-@keyframes b-wiggle { 0%, 100% { transform: rotate(0); } 25% { transform: rotate(-14deg); } 60% { transform: rotate(9deg); } }
-.waiting .pill:active:not(:disabled) { transform: translateY(0) scale(0.94); transition-duration: 90ms; }
+.waiting .pill.rv-ask { color: var(--text); background: color-mix(in srgb, var(--text) 8%, var(--card)); border: 1px solid color-mix(in srgb, var(--text) 12%, transparent); }
+.waiting .pill.rv-ask:hover { background: color-mix(in srgb, var(--text) 12%, var(--card)); transform: translateY(-1px); }
+.waiting .pill.rv-ask[aria-expanded="true"] { border-color: color-mix(in srgb, var(--main) 70%, transparent); }
+.waiting .pill.rv-ask:hover .pen { animation: b-wiggle 420ms ease-in-out; transform-origin: 30% 80%; }
+@keyframes b-wiggle { 0%, 100% { transform: rotate(0); } 30% { transform: rotate(-14deg); } 65% { transform: rotate(9deg); } }
+.waiting .pill:active:not(:disabled) { transform: translateY(1px) scale(0.97); transition-duration: 80ms; }
 .waiting .pill:disabled { opacity: 0.5; }
-/* answered: one line, a tick popping in before it */
-.waiting .rv-item.done .rv-said { display: flex; align-items: center; gap: 8px; color: var(--text); animation: b-said 360ms cubic-bezier(0.34, 1.56, 0.64, 1) both; }
-.waiting .rv-item.done .rv-said::before { content: ""; flex: none; width: 18px; height: 18px; border-radius: 50%;
-  background: var(--main) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 7.4 6 9.8 10.5 4.6'/%3E%3C/svg%3E") center / 12px no-repeat;
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--main) 20%, transparent); }
-@keyframes b-said { from { opacity: 0; transform: scale(0.9); } to { opacity: 1; transform: none; } }
+/* answered: one line, a small tick before it */
+.waiting .rv-item.done .rv-said { display: flex; align-items: center; gap: 8px; color: var(--text); animation: b-said 220ms ease-out both; }
+.waiting .rv-item.done .rv-said::before { content: ""; flex: none; width: 16px; height: 16px; border-radius: 50%;
+  background: var(--main) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 7.4 6 9.8 10.5 4.6'/%3E%3C/svg%3E") center / 11px no-repeat; }
+@keyframes b-said { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) {
-  .waiting .pill, .waiting .pill::after { transition: none !important; }
-  .waiting .pill .b-ico, .waiting .pill .b-ico path, .waiting .rv-said { animation: none !important; }
+  .waiting .pill { transition: none; }
   .waiting .pill:hover, .waiting .pill:active { transform: none !important; }
+  .waiting .b-ico, .waiting .b-ico path, .waiting .rv-said { animation: none !important; }
 }
 .rv-item.rv-card.done { padding: 0 0 16px; }
 .rv-item.rv-card:last-child { padding-bottom: 0; }
