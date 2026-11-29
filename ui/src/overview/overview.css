@@ -42,9 +42,7 @@
 .kn { position: absolute; inset: 0; }
 .kn-state { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); margin: 0; max-width: 360px; text-align: center; color: var(--dim); font-size: 13px; line-height: 1.6; }
 /* Find a note, in the drawer that grows out of the Overview's tab (Knowledge.tsx NoteFind): Command+K's own list
-   (palette.css); each note's mark is its colour on the map, a skill's a small diamond */
-.kn-find .pal-ico i { width: 9px; height: 9px; border-radius: 50%; background: var(--ico); }
-.kn-find .pal-ico i.skill { border-radius: 1px; transform: rotate(45deg) scale(0.85); }
+   (palette.css), each note just its name and where it is */
 .kn-where i { width: 8px; height: 8px; border-radius: 50%; }
 .kn-where i.skill { border-radius: 1px; transform: rotate(45deg) scale(0.85); }
 /* the note that is open, beside the map on the right */

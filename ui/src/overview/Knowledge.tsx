@@ -148,7 +148,6 @@ export function NoteFind() {
             {found.map((i, k) => (
               <button key={i} class={"pal-row" + (k === sel ? " on" : "")} role="option" aria-selected={k === sel} tabIndex={-1}
                 onMouseDown={(ev) => ev.preventDefault()} onMouseMove={() => { if (k !== sel) setAt(k); }} onClick={() => pick(i)}>
-                <span class="pal-ico" style={{ "--ico": map.colour(i) }}><i class={map.g.notes[i].kind === "skill" ? "skill" : ""} /></span>
                 <span class="pal-txt"><b>{map.g.notes[i].title}</b><small>{foundWhere(map, i)}</small></span>
               </button>
             ))}

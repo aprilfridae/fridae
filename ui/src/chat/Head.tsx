@@ -7,7 +7,7 @@ import { H } from "./host";
 import { poke, useTick } from "./chatStore";
 import { closePops } from "./compose";
 import { isHome } from "../remote/route";
-import { PullBar, folds } from "./PullBar";
+import { PullBar } from "./PullBar";
 import { jumpToLatest, useLatest } from "./Timeline";
 import { FindBar, finder } from "./Find";
 import { ChangesSheet, changesShown, sheet } from "../changes/Changes";
@@ -141,14 +141,12 @@ function RunPlay({ path }: { path: string }) {
   </>;
 }
 
-/* Jump to latest, grown out of the chat bar's tab while the reader is scrolled up; beside it the tab's own arrow, so the
-   bar can still be brought down */
+/* Jump to latest, grown out of the chat bar's tab while the reader is scrolled up */
 const ARROW = <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 1.5v7M1.5 5.5 5 9l3.5-3.5" /></svg>;
 function Latest() {
   return (
     <div class="hf-latest">
       <button class="jl" title="Go to the newest message" onClick={jumpToLatest}>{ARROW}<span>Jump to latest</span></button>
-      <button class="fold" title="Show or tuck away the chat's bar" aria-label="Show or tuck away the chat's bar" onClick={() => folds.headout && folds.headout()}>{DOWN}</button>
     </div>
   );
 }
@@ -180,7 +178,7 @@ export function ChatHead() {
   const fo = finder.use().open, cs = changesShown(sheet.use()), latest = useLatest();
   return (
     <PullBar keep="headout" what="the chat's bar" bar="chathead" onTuck={() => { close(); closePops(); }}
-      drawer={cs ? { w: 1240, h: "fit", body: <ChangesSheet /> } : fo && H.current ? { w: 540, h: 46, body: <FindBar /> } : latest && H.current ? { w: 188, h: 30, body: <Latest /> } : null}>
+      drawer={cs ? { w: 1240, h: "fit", body: <ChangesSheet /> } : fo && H.current ? { w: 540, h: 46, body: <FindBar /> } : latest && H.current ? { w: 164, h: 30, body: <Latest /> } : null}>
       <span class="conv">
         <button class="title" id="chat-title" aria-haspopup="menu" aria-expanded={open ? "true" : "false"} title="This project's chats" hidden={renaming}
           onClick={(ev) => { ev.stopPropagation(); if (!open) { setEver(true); H.loadHistory(); } setOpen(!open); }}><span id="chat-name">{p ? p.name : "New chat"}</span>{DOWN}</button>

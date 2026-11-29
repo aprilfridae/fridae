@@ -27,8 +27,6 @@ export type Drawer = { w: number; h: number | "fit"; body: any; most?: number; f
 /* how far down the window an open drawer reaches once grown (0: none), so what it would cover is brought below it */
 let reach = 0;
 export const drawerReach = () => reach;
-/* each bar's fold (out or tucked), by `keep`: for a drawer that stands in for the tab and keeps its way to the bar */
-export const folds: Record<string, () => void> = {};
 /* a name held a moment by the tab of the bar kept under `keep` */
 const said = cell<{ keep: string; text: string; n: number } | null>(null);
 let sayN = 0;
@@ -172,7 +170,6 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
     if (!v && onTuck) onTuck();
     try { localStorage.setItem(keep, v ? "1" : "0"); } catch (e) {}
   };
-  folds[keep] = fold;
   const now = drawer || shown;
   const body = now ? now.body : null;
   return (

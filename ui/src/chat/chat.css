@@ -3,14 +3,11 @@
    measured from the scrolling box */
 .scroll-frame > .scroll { position: relative; overflow-anchor: none; }
 .main > .dock { position: relative; }
-/* Jump to latest, in the drawer grown out of the chat bar's tab (Head.tsx Latest), the bar's arrow beside it */
-.hf-latest { display: flex; align-items: center; height: 100%; padding: 1px 4px 0 10px; }
+/* Jump to latest, in the drawer grown out of the chat bar's tab (Head.tsx Latest) */
+.hf-latest { display: flex; align-items: center; height: 100%; padding: 1px 6px 0; }
 .hf-latest button { display: inline-flex; align-items: center; justify-content: center; height: 24px; border-radius: 999px; color: var(--dim); background: none; transition: color var(--t-fast) ease, background-color var(--t-fast) ease; }
 .hf-latest button:hover { color: var(--text); background: var(--hover); }
 .hf-latest .jl { flex: 1; gap: 7px; font: 500 12px/1 var(--sans); white-space: nowrap; }
-.hf-latest .fold { width: 24px; flex: none; }
-.hf-latest .fold svg { transition: transform 280ms var(--ease); }
-.headfold.out .hf-latest .fold svg { transform: rotate(180deg); }
 /* the box's glass covers its (see-through) outline row too; its outline is drawn over it */
 .composer { border-color: transparent; }
 .composer::before { inset: -1px; border-radius: inherit; }
