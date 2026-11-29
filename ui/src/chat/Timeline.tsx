@@ -73,6 +73,28 @@ function glide(sc: HTMLElement, col: HTMLElement, land: () => void) {
   });
 }
 
+/* The reader's own fast scroll blurs the chat as a run to the end does: none at a reading pace, more the faster it
+   goes (past FAST px a millisecond, up to SPEED_B px of blur at a hard flick), fading out as it slows and gone the
+   moment it stops. The speed is smoothed over a few frames so one big step does not flash it; the list's own moves
+   (keeping to the end, keeping a row still) do not count. The blur only changes in half-pixel steps, and eases
+   between them on the graphics card. */
+const FAST = 2.2, SPEED_B = 5;
+const still = matchMedia("(prefers-reduced-motion: reduce)");
+function speedBlur(sc: HTMLElement, ours: () => boolean) {
+  let y0 = sc.scrollTop, t0 = performance.now(), v = 0, now = 0, idle = 0;
+  sc.style.transition = "filter 140ms ease-out";
+  const show = (b: number) => { if (b !== now) { now = b; sc.style.filter = b ? `blur(${b}px)` : ""; } };
+  const onScroll = () => {
+    const t = performance.now(), y = sc.scrollTop, fast = ours() ? 0 : Math.abs(y - y0) / Math.max(4, t - t0);
+    y0 = y; t0 = t; v = v * 0.55 + fast * 0.45;
+    clearTimeout(idle); idle = window.setTimeout(() => { v = 0; show(0); }, 80);
+    if (gliding || still.matches) { show(0); return; }
+    show(Math.round(Math.min(SPEED_B, Math.max(0, (v - FAST) * 0.9)) * 2) / 2);
+  };
+  sc.addEventListener("scroll", onScroll, { passive: true });
+  return () => { sc.removeEventListener("scroll", onScroll); clearTimeout(idle); sc.style.filter = ""; sc.style.transition = ""; };
+}
+
 function List({ tl }: { tl: Tl }) {
   const again = useAgain(), col = useRef<HTMLDivElement>(null);
   const rows = tl.rows, n = rows.length;
@@ -186,6 +208,7 @@ function List({ tl }: { tl: Tl }) {
     /* a press on the scrollbar (the column's own edge, not a row) */
     const onDown = (e: PointerEvent) => { if (e.target === sc && e.offsetX > sc.clientWidth) leave(); };
     sc.addEventListener("scroll", onScroll, { passive: true });
+    const offBlur = speedBlur(sc, () => Math.abs(sc.scrollTop - ours.current) < 1);
     sc.addEventListener("wheel", onWheel, { passive: true });
     sc.addEventListener("keydown", onKey);
     sc.addEventListener("pointerdown", onDown);
@@ -193,7 +216,7 @@ function List({ tl }: { tl: Tl }) {
     ro.observe(c); ro.observe(sc);
     relayout = () => fixRef.current();
     away.go = () => glide(sc, c, () => { tl.follow = true; tl.anchor = null; again(); });
-    return () => { unglide(); tl.subs.delete(onChange); sc.removeEventListener("scroll", onScroll); sc.removeEventListener("wheel", onWheel); sc.removeEventListener("keydown", onKey); sc.removeEventListener("pointerdown", onDown); ro.disconnect(); for (let i = 0; i < tl.rows.length; i++) (tl.rows[i] as any).el = undefined; relayout = () => {}; setAway(false); };
+    return () => { unglide(); offBlur(); tl.subs.delete(onChange); sc.removeEventListener("scroll", onScroll); sc.removeEventListener("wheel", onWheel); sc.removeEventListener("keydown", onKey); sc.removeEventListener("pointerdown", onDown); ro.disconnect(); for (let i = 0; i < tl.rows.length; i++) (tl.rows[i] as any).el = undefined; relayout = () => {}; setAway(false); };
   }, [tl]);
   const out = [];
   for (let i = cur.a; i <= cur.b; i++) out.push(<RowView key={rows[i].id} row={rows[i]} />);
