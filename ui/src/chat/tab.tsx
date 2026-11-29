@@ -11,7 +11,8 @@ export function drawerPaths(w: number, h: number, at: { dx?: number; dy?: number
   const dx = at.dx || 0, dy = at.dy || 0, up = !!at.up, k = at.k === undefined ? 1 : at.k, K = 0.5523;
   const r = Math.max(2, Math.min(7 + (h - 16) * 0.2, 12, h / 2 - 0.5, w / 4));
   const X = (v: number) => +(dx + v).toFixed(2), R = (v: number) => +(dx + w - v).toFixed(2);
-  const Y = (v: number) => +(dy + (up ? h - v * k : v * k)).toFixed(2);
+  /* grown k of the way, about the middle of the line it joins (half a pixel in), so its feet stay on that line */
+  const Y = (v: number) => +(dy + (up ? h - 0.5 - (v - 0.5) * k : 0.5 + (v - 0.5) * k)).toFixed(2);
   /* the outline from its left end on the line (t) round its foot (b) to its right end, without the first point */
   const round = (t: number, b: number) =>
     `C${X(r * K)} ${Y(t)} ${X(r)} ${Y(t + r - r * K)} ${X(r)} ${Y(t + r)}V${Y(b - r)}C${X(r)} ${Y(b - r + r * K)} ${X(2 * r - r * K)} ${Y(b)} ${X(2 * r)} ${Y(b)}` +

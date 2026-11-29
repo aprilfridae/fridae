@@ -18,10 +18,9 @@
    it can open there and meets the tab's outline exactly */
 .composer { border-color: transparent; }
 /* the box's glass covers its (see-through) outline row too, and reaches up over Jump to latest's tab: it is cut to the
-   box and the tab as one shape (Timeline.tsx boxAndTab, kept as --cm-clip), so one blur runs behind both. While the
-   tab grows or sinks (.tl-morph) the shape morphs with it */
+   box and the tab as one shape (Timeline.tsx boxAndTab, kept as --cm-clip), so one blur runs behind both. As the tab
+   grows or sinks (on a spring, Timeline.tsx ToLatest) the shape is drawn again each frame */
 .composer::before { inset: -17px -1px -1px; border-radius: 0; clip-path: var(--cm-clip, inset(16px 0 0 0 round var(--r-l))); }
-.composer.tl-morph::before { transition: clip-path 240ms var(--ease); }
 .composer::after { content: ""; position: absolute; inset: -1px; border-radius: inherit; border: 1px solid var(--cm-line); pointer-events: none; transition: border-color 160ms ease; }
 /* with Jump to latest's tab, the outline is drawn instead (.cm-edge, Timeline.tsx), as one line with the tab's */
 .composer:has(> .cm-edge)::after { display: none; }
@@ -33,21 +32,16 @@
 /* out of view once it has sunk flat (Timeline.tsx, in the same moment the box's line closes under it) */
 .to-latest.tl-tab.gone { visibility: hidden; }
 .to-latest.tl-tab.on { transform: none; transition: color var(--t-fast) ease; }
-/* it fades up out of the box's line: the box's line under it opens at once (.cm-edge, Timeline.tsx) but a flat piece of
-   line (.b) stands in for it and fades out as the tab's outline (.s) rises from flat and fades in, in step with the glass
-   growing (--cm-clip); its words fade in with it, at the same pace. Going, the same backwards, and the line closes again once it is flat */
-.tl-tab .tab-shape .s { transform-box: view-box; transform-origin: 50% calc(100% - 0.5px); transform: scaleY(0.02); opacity: 0;
-  transition: transform 240ms var(--ease), opacity 200ms ease, stroke 160ms ease; }
-.tl-tab.on .tab-shape .s { transform: none; opacity: 1; }
-.tl-tab .tab-shape .b { fill: none; stroke: var(--cm-line); stroke-width: 1; opacity: 1; transition: opacity 200ms ease, stroke 160ms ease; }
-.tl-tab.on .tab-shape .b { opacity: 0; }
-.tl-tab > svg:not(.tab-shape), .tl-tab .tl-t { opacity: 0; transition: opacity 200ms ease; }
-.tl-tab.on > svg:not(.tab-shape), .tl-tab.on .tl-t { opacity: 1; }
+/* it grows up out of the box's line and sinks back into it: its outline (.s), the glass (--cm-clip) and the box's line
+   are drawn for the same height each frame (Timeline.tsx), so they always meet; its words and arrow show as it stands
+   (--tl-k) */
+.tl-tab .tab-shape .s { fill: none; stroke-width: 1; transition: stroke 160ms ease; }
+.tl-tab > svg:not(.tab-shape), .tl-tab .tl-t { opacity: var(--tl-k, 0); }
 .tl-tab .tab-shape { z-index: -1; }
 .tl-tab .tab-shape .f { fill: none; }
 .tl-tab .tab-shape .s { stroke: var(--cm-line); }
 .tl-tab > svg:not(.tab-shape), .tl-tab .tl-t { position: relative; }
-@media (prefers-reduced-motion: reduce) { .to-latest.tl-tab, .to-latest.tl-tab.on, .tl-tab .tab-shape .s, .tl-tab .tab-shape .b, .tl-tab > svg, .tl-tab .tl-t { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .to-latest.tl-tab, .to-latest.tl-tab.on, .tl-tab .tab-shape .s { transition: none; } }
 @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) { .to-latest.tl-tab { background: none; } }
 /* the AI's logo on the model chip, so it is known at a glance (the picker's rail is in ui/index.html) */
 #model .ai-logo { margin-left: -2px; }
