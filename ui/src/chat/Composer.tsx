@@ -11,7 +11,7 @@ import { C, EFFORT_NAMES, addClips, addFile, closePops, effortChoice, effortOf, 
   removeAtt, send, setGeminiMode, setRunMode, setSelfTest, setText, switchAi, tellPick, text, togglePop } from "./compose";
 import { FileTile } from "./Rows";
 import { relayout } from "./Timeline";
-import { useSlideOn } from "../ui/slide";
+import { pointerMoved, useSlideOn } from "../ui/slide";
 import { MachineChip } from "../remote/Machines";
 import { AccountSection, accountChoice } from "./AccountChip";
 import { boxMachine } from "../remote/remote";
@@ -261,7 +261,7 @@ export function Dock() {
         </div>
         <div class={"slash" + (hits.length ? " on" : "")} ref={slashList}>
           <div class="slide-hi" ref={slashPill} aria-hidden="true" />
-          {hits.map(([cmd, what], i) => <button class={i === slash.sel ? "sel" : ""} onMouseDown={(ev) => { ev.preventDefault(); pickSlash(cmd); }} onMouseMove={() => { if (slash.sel !== i) { slash.sel = i; poke(); } }}><code>{cmd}</code><span>{WHOLE.has(cmd) ? what : what + ". Then say what it shows."}</span></button>)}
+          {hits.map(([cmd, what], i) => <button class={i === slash.sel ? "sel" : ""} onMouseDown={(ev) => { ev.preventDefault(); pickSlash(cmd); }} onMouseMove={(ev) => { if (pointerMoved(ev) && slash.sel !== i) { slash.sel = i; poke(); } }}><code>{cmd}</code><span>{WHOLE.has(cmd) ? what : what + ". Then say what it shows."}</span></button>)}
           {hits.length > 0 && <div class="how">Up and Down to choose · Enter to pick · Esc to close</div>}
         </div>
       </div>

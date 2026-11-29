@@ -19,6 +19,15 @@ function placeIn(row: HTMLElement, base: Element | null) {
   return el ? { t, l } : { t: row.offsetTop, l: row.offsetLeft };
 }
 
+/* whether the pointer really moved: the browser also reports a move when the list scrolls or a row grows under a
+   pointer held still, and taking that as the pointer choosing a row would pull the selection away from the keyboard */
+let lx = NaN, ly = NaN;
+export function pointerMoved(ev: MouseEvent) {
+  if (ev.screenX === lx && ev.screenY === ly) return false;
+  lx = ev.screenX; ly = ev.screenY;
+  return true;
+}
+
 export function useSlide(list: Ref<HTMLElement>, pill: Ref<HTMLElement>, row: string) {
   const s = useRef({ t: 0, b: 0, vt: 0, vb: 0, on: false, dir: 1, until: 0, raf: 0, then: 0 });
   useEffect(() => () => cancelAnimationFrame(s.current.raf), []);
@@ -28,7 +37,8 @@ export function useSlide(list: Ref<HTMLElement>, pill: Ref<HTMLElement>, row: st
     if (!el) return;
     if (!r) { el.style.opacity = "0"; h.on = false; return; }
     const at = placeIn(r, el.offsetParent), T = at.t, B = T + r.offsetHeight;
-    let left = Math.min(0.25, Math.max(0, (now - h.then) / 1000)); h.then = now;
+    /* (a frame held up moves it a 30th of a second at most, so it slides rather than jumps) */
+    let left = Math.min(1 / 30, Math.max(0, (now - h.then) / 1000)); h.then = now;
     if (!h.on || still()) { h.t = T; h.b = B; h.vt = h.vb = 0; h.on = true; }
     else while (left > 0) {
       const dt = Math.min(0.004, left); left -= dt;

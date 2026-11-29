@@ -9,7 +9,7 @@ import { api } from "../api";
 import { cell, store } from "../store";
 import { md } from "../chat/md";
 import { KnowledgeMap, linkKey, type Graph } from "./kmap";
-import { useSlideOn } from "../ui/slide";
+import { pointerMoved, useSlideOn } from "../ui/slide";
 import "../palette/palette.css";
 
 let current: KnowledgeMap | null = null;
@@ -147,7 +147,7 @@ export function NoteFind() {
             <h6>{q.trim() ? "Notes" : "Most linked"}</h6>
             {found.map((i, k) => (
               <button key={i} class={"pal-row" + (k === sel ? " on" : "")} role="option" aria-selected={k === sel} tabIndex={-1}
-                onMouseDown={(ev) => ev.preventDefault()} onMouseMove={() => { if (k !== sel) setAt(k); }} onClick={() => pick(i)}>
+                onMouseDown={(ev) => ev.preventDefault()} onMouseMove={(ev) => { if (pointerMoved(ev) && k !== sel) setAt(k); }} onClick={() => pick(i)}>
                 <span class="pal-txt"><b>{map.g.notes[i].title}</b><small>{foundWhere(map, i)}</small></span>
               </button>
             ))}

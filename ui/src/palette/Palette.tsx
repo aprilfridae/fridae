@@ -5,7 +5,7 @@
    from the top, never in from the side: it grows out of the tab at the top of the page (PullBar.tsx's drawer), its
    highlight slides from row to row, a word found in a message opens in place to show more of it, and what is picked
    goes back into the tab, which holds its name a moment. With no tab in view it is a box of its own, as before. */
-import { useSlide } from "../ui/slide";
+import { pointerMoved, useSlide } from "../ui/slide";
 import type { JSX } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { store, useStore } from "../store";
@@ -215,7 +215,7 @@ export function PaletteBody({ drawer }: { drawer?: boolean }) {
                 const me = ++i, s = it.said;
                 return (
                   <button type="button" class={"pal-row" + (me === sel ? " on" : "") + (picked === it.key ? " chosen" : "") + (s && s.more ? " opens" : "")} id={"pal-" + me} role="option" aria-selected={me === sel ? "true" : "false"} tabIndex={-1} key={it.key}
-                    onMouseMove={() => { if (me !== sel) move(me); }} onClick={() => go(it)}>
+                    onMouseMove={(ev) => { if (pointerMoved(ev) && me !== sel) move(me); }} onClick={() => go(it)}>
                     <span class={"pal-ico g-" + g.group.split(" ")[0].toLowerCase()}>{it.icon}</span>
                     <span class="pal-txt">
                       <b><Marked text={it.title} q={q} /></b>

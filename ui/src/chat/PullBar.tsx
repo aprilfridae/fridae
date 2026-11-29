@@ -122,8 +122,10 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
     running.current = true;
     let then = performance.now();
     const step = (now: number) => {
-      /* in small steps of real time, so it takes as long on a slow frame rate as on a fast one */
-      let left = Math.min(0.25, Math.max(0, (now - then) / 1000)); then = now;
+      /* in small steps of real time, so it takes as long on a slow frame rate as on a fast one; but a frame held up
+         (the page busy, as when Jump to latest draws the end of a long chat) moves it a 30th of a second at most, so
+         it is seen slowing for a moment rather than jumping to its end */
+      let left = Math.min(1 / 30, Math.max(0, (now - then) / 1000)); then = now;
       const t = want();
       while (left > 0) {
         const dt = Math.min(0.004, left); left -= dt;

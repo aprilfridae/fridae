@@ -9,7 +9,7 @@ import { useStore } from "../store";
 import { host } from "../host";
 import { closeSetup } from "../windows";
 import { Chevron, Lens, X } from "../ui/icons";
-import { useSlideOn } from "../ui/slide";
+import { pointerMoved, useSlideOn } from "../ui/slide";
 import { NAV, PAGES } from "./nav";
 import { showPage, whenPageChanges } from "./state";
 import { skillsWaiting } from "./skills-data";
@@ -147,7 +147,7 @@ export function Settings() {
           <ul class="st-menu" id="st-results" ref={results} role="listbox" aria-label="Settings search results" hidden={!found.length}>
             <li class="slide-hi" ref={pill} role="presentation" aria-hidden="true" />
             {found.map((item, i) => (
-              <li role="presentation"><button id={"st-r-" + i} role="option" tabindex={-1} aria-selected={i === sel ? "true" : "false"} onMouseMove={() => { if (sel !== i) setAt(i); }} onClick={() => go(item)}>
+              <li role="presentation"><button id={"st-r-" + i} role="option" tabindex={-1} aria-selected={i === sel ? "true" : "false"} onMouseMove={(ev) => { if (pointerMoved(ev) && sel !== i) setAt(i); }} onClick={() => go(item)}>
                 {(PAGES.find((p) => p.id === item.to) || PAGES[0]).icon}<span><b>{item.title}</b><small>{item.where}</small></span></button></li>
             ))}
           </ul>
