@@ -12,7 +12,7 @@ export type Shortcut = { cmd: Cmd; keys: string; what: string };
 export const SHORTCUTS: Shortcut[] = [
   { cmd: "palette", keys: "mod+k", what: "Go to anything: chats, projects, settings and actions" },
   { cmd: "searchAll", keys: "mod+shift+f", what: "Search every chat" },
-  { cmd: "find", keys: "mod+f", what: "Find in this chat" },
+  { cmd: "find", keys: "mod+f", what: "Find in this chat, or a note on Overview" },
   { cmd: "changes", keys: "mod+d", what: "Show what this chat changed" },
   { cmd: "newChat", keys: "mod+n", what: "New chat" },
   { cmd: "newProject", keys: "mod+shift+n", what: "New project" },

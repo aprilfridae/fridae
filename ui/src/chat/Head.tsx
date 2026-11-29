@@ -7,12 +7,12 @@ import { H } from "./host";
 import { poke, useTick } from "./chatStore";
 import { closePops } from "./compose";
 import { isHome } from "../remote/route";
-import { PullBar } from "./PullBar";
+import { PullBar, folds } from "./PullBar";
+import { jumpToLatest, useLatest } from "./Timeline";
 import { FindBar, finder } from "./Find";
 import { ChangesSheet, changesShown, sheet } from "../changes/Changes";
 import { ContextTop } from "./Context";
-import { ModeSwitch, ovMode } from "../overview/mode";
-import { TopFind } from "../overview/Knowledge";
+import { ModeSwitch } from "../overview/mode";
 
 const DOWN = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3.5l2.5 2.5L7 3.5" /></svg>;
 const CLOSE = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M1.5 1.5l6 6M7.5 1.5l-6 6" /></svg>;
@@ -20,7 +20,7 @@ const CLOSE = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="cu
 /* ---------- the bar over the tabs: the project's name and its tabs (a game also has Promos) ---------- */
 export function TopBar() {
   useTick();
-  const view = H.view, curProj = H.curProj, page = H.isPage(view), game = H.isGameProj(curProj), nav = useRef<HTMLElement>(null), mode = ovMode.use();
+  const view = H.view, curProj = H.curProj, page = H.isPage(view), game = H.isGameProj(curProj), nav = useRef<HTMLElement>(null);
   const pr = (H.projects.projects || []).find((x: any) => x.path === curProj);
   /* another computer's chats with no project ("<machine>~") are that computer's No project */
   const name = view === "newproj" ? "New project" : view === "all" ? "Overview" : curProj && !isHome(curProj) ? (pr ? pr.name : H.prName(curProj)) : "No project";
@@ -29,7 +29,6 @@ export function TopBar() {
   return <>
     <button class="pname" id="b-proj" title={curProj && !page ? "The project's folder, notes and git history" : ""} disabled={!curProj || isHome(curProj) || page} onClick={() => H.openProject()}>{name}</button>
     <span class="grow" />
-    {view === "all" && mode === "knowledge" && <TopFind />}
     {view === "all" && <ModeSwitch />}
     {/* the same pill as Overview's Chats/Knowledge switch (overview/mode.tsx) */}
     <nav class="nav seg" id="tabs" ref={nav} hidden={page}>
@@ -142,6 +141,18 @@ function RunPlay({ path }: { path: string }) {
   </>;
 }
 
+/* Jump to latest, grown out of the chat bar's tab while the reader is scrolled up; beside it the tab's own arrow, so the
+   bar can still be brought down */
+const ARROW = <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 1.5v7M1.5 5.5 5 9l3.5-3.5" /></svg>;
+function Latest() {
+  return (
+    <div class="hf-latest">
+      <button class="jl" title="Go to the newest message" onClick={jumpToLatest}>{ARROW}<span>Jump to latest</span></button>
+      <button class="fold" title="Show or tuck away the chat's bar" aria-label="Show or tuck away the chat's bar" onClick={() => folds.headout && folds.headout()}>{DOWN}</button>
+    </div>
+  );
+}
+
 /* what the conversation's own menus do when another opens, or Escape is pressed */
 export const head = { closeConv: () => {}, closeRun: (_refocus?: boolean) => {} };
 
@@ -165,11 +176,11 @@ export function ChatHead() {
     if (save && p && name && name !== p.name) { p.name = name; poke(); await api("/api/rename", { agent: p.id, name }); }
   };
   const [text, review, path] = metaOf(p);
-  /* Find in this chat, and what the chat changed, grow out of the bar's tab (PullBar's drawer); one at a time */
-  const fo = finder.use().open, cs = changesShown(sheet.use());
+  /* Find in this chat, what the chat changed, and Jump to latest, grow out of the bar's tab (PullBar's drawer); one at a time */
+  const fo = finder.use().open, cs = changesShown(sheet.use()), latest = useLatest();
   return (
     <PullBar keep="headout" what="the chat's bar" bar="chathead" onTuck={() => { close(); closePops(); }}
-      drawer={cs ? { w: 1240, h: "fit", body: <ChangesSheet /> } : fo && H.current ? { w: 540, h: 46, body: <FindBar /> } : null}>
+      drawer={cs ? { w: 1240, h: "fit", body: <ChangesSheet /> } : fo && H.current ? { w: 540, h: 46, body: <FindBar /> } : latest && H.current ? { w: 188, h: 30, body: <Latest /> } : null}>
       <span class="conv">
         <button class="title" id="chat-title" aria-haspopup="menu" aria-expanded={open ? "true" : "false"} title="This project's chats" hidden={renaming}
           onClick={(ev) => { ev.stopPropagation(); if (!open) { setEver(true); H.loadHistory(); } setOpen(!open); }}><span id="chat-name">{p ? p.name : "New chat"}</span>{DOWN}</button>

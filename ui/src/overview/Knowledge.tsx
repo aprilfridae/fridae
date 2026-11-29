@@ -94,27 +94,46 @@ function Panel({ map, i, go, close }: { map: KnowledgeMap; i: number; go(i: numb
 /* "Roblox · UI and UX", "Roblox · Skills", "Fridae" */
 function foundWhere(map: KnowledgeMap, i: number) { const at = map.place(i); return at.section ? at.category + " · " + at.section : at.category; }
 
-function Search({ map, go }: { map: KnowledgeMap; go(i: number): void }) {
-  const [q, setQ] = useState(""), [at, setAt] = useState(0);
+/* Find a note: Command+F on the map grows it out of the Overview's tab (Overview.tsx), as Find in a chat grows out of
+   the chat's; Escape, or a note picked, puts it back. It finds notes by their name, the best linked first. */
+export const noteFind = cell({ open: false, n: 0 });
+export function noteFindOpen() { const f = noteFind.get(); noteFind.set({ open: true, n: f.n + 1 }); }
+export function noteFindClose() { const f = noteFind.get(); if (f.open) noteFind.set({ ...f, open: false }); }
+/* the map in front, handed over once it is made */
+const finder = cell<{ map: KnowledgeMap; go(i: number): void } | null>(null);
+export const useNoteMap = () => !!finder.use();
+
+export function NoteFind() {
+  const f = finder.use(), nf = noteFind.use();
+  const [q, setQ] = useState(""), [at, setAt] = useState(0), input = useRef<HTMLInputElement>(null);
+  const map = f && f.map;
+  /* opened (again): the keyboard in the box, what was typed chosen */
+  useEffect(() => { if (!nf.open) return; setAt(0); requestAnimationFrame(() => { if (input.current) { input.current.focus(); input.current.select(); } }); }, [nf.n]);
   const found = useMemo(() => {
-    const w = q.trim().toLowerCase(); if (!w) return [] as number[];
+    const w = q.trim().toLowerCase(); if (!w || !map) return [] as number[];
     const starts: number[] = [], has: number[] = [];
     map.g.notes.forEach((x, i) => { const t = x.title.toLowerCase(); if (t.startsWith(w)) starts.push(i); else if (t.includes(w)) has.push(i); });
     const by = (a: number, b: number) => map.degree[b] - map.degree[a];
     return starts.sort(by).concat(has.sort(by)).slice(0, 8);
   }, [q, map]);
-  const pick = (i: number) => { go(i); setQ(""); setAt(0); };
+  if (!f || !map) return null;
+  const pick = (i: number) => { f.go(i); setQ(""); setAt(0); noteFindClose(); };
   const key = (ev: KeyboardEvent) => {
+    if (ev.isComposing) return;
     if (ev.key === "ArrowDown") { ev.preventDefault(); setAt((a) => Math.min(found.length - 1, a + 1)); }
     else if (ev.key === "ArrowUp") { ev.preventDefault(); setAt((a) => Math.max(0, a - 1)); }
     else if (ev.key === "Enter" && found.length) { ev.preventDefault(); pick(found[Math.min(at, found.length - 1)]); }
-    else if (ev.key === "Escape") { setQ(""); setAt(0); }
+    else if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); noteFindClose(); }
   };
+  const none = q.trim() && !found.length;
   return (
     <div class="kn-find">
-      <svg class="kn-find-i" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.75" /><path d="m10.6 10.6 3.4 3.4" /></svg>
-      <input type="search" placeholder="Find a note" aria-label="Find a note by its name" value={q} spellcheck={false} autocomplete="off"
-        role="combobox" aria-expanded={found.length > 0} aria-controls="kn-found" onInput={(ev) => { setQ((ev.target as HTMLInputElement).value); setAt(0); }} onKeyDown={key} />
+      <div class="find-bar" role="search" aria-label="Find a note">
+        <svg class="find-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.5 14 14" /></svg>
+        <input ref={input} type="search" placeholder="Find a note" aria-label="Find a note by its name" value={q} spellcheck={false} autocomplete="off" maxLength={200}
+          role="combobox" aria-expanded={found.length > 0} aria-controls="kn-found" onInput={(ev) => { setQ((ev.target as HTMLInputElement).value); setAt(0); }} onKeyDown={key} />
+        <span class={"find-n" + (none ? " none" : "")} aria-live="polite">{none ? "None" : ""}</span>
+      </div>
       {found.length > 0 && <ul id="kn-found" role="listbox" aria-label="Notes found">
         {found.map((i, k) => (
           <li key={i} role="option" aria-selected={k === at} class={k === at ? "on" : ""} onMouseDown={(ev) => { ev.preventDefault(); pick(i); }} onMouseEnter={() => setAt(k)}>
@@ -126,14 +145,6 @@ function Search({ map, go }: { map: KnowledgeMap; go(i: number): void }) {
   );
 }
 
-/* Find a note sits in the top bar (chat/Head.tsx), beside the Chats/Knowledge switch, while the map is in front: the
-   map hands it what it needs here once it is made */
-const finder = cell<{ map: KnowledgeMap; go(i: number): void } | null>(null);
-export function TopFind() {
-  const f = finder.use();
-  return f ? <Search map={f.map} go={f.go} /> : null;
-}
-
 export function Knowledge() {
   const host = useRef<HTMLDivElement>(null);
   const [map, setMap] = useState<KnowledgeMap | null>(null), [state, setState] = useState<"loading" | "ready" | "empty" | "no3d" | "error">("loading");
@@ -142,7 +153,7 @@ export function Knowledge() {
   useEffect(() => {
     if (!map) return;
     finder.set({ map, go: (i) => { if (opened.current === i) map.pick(i, true); setOpen(i); } });
-    return () => finder.set(null);
+    return () => { finder.set(null); noteFindClose(); };
   }, [map]);
   useEffect(() => {
     let live = true, km: KnowledgeMap | null = null, begun = false;

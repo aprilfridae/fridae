@@ -11,7 +11,6 @@ import { useAgain } from "../store";
 import { frontTl, useTick, type Row, type Timeline as Tl } from "./chatStore";
 import { RowBody } from "./Rows";
 import { keep } from "./keep";
-import { drawerPaths } from "./tab";
 
 /* OVER: how far past the view, each way, rows are drawn ready. A fast flick scrolls on ahead of the page's own drawing
    (the window moves what is already drawn by itself), so this must be more than a flick covers before the next rows
@@ -290,101 +289,19 @@ export function Timeline() {
   return <div class="scroll-frame"><div class="scroll" id="scroll">{tl && <List key={tl.id} tl={tl} />}</div></div>;
 }
 
-/* the way back to the end of a chat the reader has scrolled up in */
-/* `tab`: a tab standing on the message box's top edge (tab.tsx), the box's line running round it; without the box (an
-   expert's chat, read only) it floats over the dock as a pill. The tab has no glass of its own: the box's glass
-   (.composer::before) reaches up over it, cut to the box and the tab as one shape (boxAndTab), so the blur behind them
-   is one and the same. The shape is kept on the box as --cm-clip, follows the box's size, and morphs as the tab grows */
-/* the tab's size (the chat bar's tab's); it stands in the middle of the box, under the chat bar's tab */
-const TL_W = 148, TL_H = 16;
-/* where it stands from the left of the box's glass and outline, both measured from the box's outer edge (w wide,
-   border and all), as the tab itself is placed (the middle of the box) */
-const tabX = (w: number) => n((w - TL_W) / 2);
-const n = (v: number) => +v.toFixed(2);
-/* the glass's shape: the box (w by h, corners r) and the tab on it, k grown (0 to 1), as one outline. The glass starts
-   TL_H above the box's outer edge, so the box starts at TL_H and the tab (standing on the box's inner edge, 1px lower)
-   at 1, its foot overlapping the box's top row. Each part runs the same way round, so where they overlap they add up */
-function boxAndTab(w: number, h: number, r: number, k: number) {
-  const B = TL_H, E = B + h;
-  const box = `M0 ${n(B + r)}V${n(E - r)}A${r} ${r} 0 0 0 ${n(r)} ${E}H${n(w - r)}A${r} ${r} 0 0 0 ${w} ${n(E - r)}V${n(B + r)}A${r} ${r} 0 0 0 ${n(w - r)} ${B}H${n(r)}A${r} ${r} 0 0 0 0 ${n(B + r)}Z`;
-  return "path('" + box + drawerPaths(TL_W, TL_H, { dx: tabX(w), dy: 1, up: true, k }).fill + "')";
+/* the way back to the end of a chat the reader has scrolled up in: it grows out of the chat bar's tab (Head.tsx), the
+   one place things come out of. `useLatest`: whether it shows now; pressed, it goes at once while the chat runs down to
+   its end (and comes back should that be stopped, the reader scrolling up again) */
+let pressed = false, pressT = 0;
+const tell = () => away.subs.forEach((f) => f());
+export function useLatest() {
+  const again = useAgain();
+  useEffect(() => { away.subs.add(again); return () => { away.subs.delete(again); }; }, []);
+  if (!away.on) pressed = false;
+  return away.on && !pressed;
 }
-/* the spring it grows and sinks on: growing, a little past and back (as the chat bar's tab does); sinking, settling
-   flat into the box's line without dipping below it */
-const TL_STIFF = 420, TL_DAMP_UP = 28, TL_DAMP_DOWN = 42;
-const stillMotion = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
-export function ToLatest({ tab }: { tab?: boolean }) {
-  const again = useAgain(), me = useRef<HTMLButtonElement>(null), edge = useRef<SVGPathElement>(null), line = useRef<SVGPathElement>(null);
-  /* k: how far the tab stands out of the box's line now (0 flat, 1 grown) and how fast it is moving; `pressed`: it was
-     pressed, so it sinks back into the box at once, while the chat runs down to its end */
-  const spring = useRef({ k: 0, v: 0 }), raf = useRef(0), pressed = useRef(false), pressTimer = useRef(0);
-  useEffect(() => { away.subs.add(again); return () => { away.subs.delete(again); cancelAnimationFrame(raf.current); clearTimeout(pressTimer.current); }; }, []);
-  if (!away.on) pressed.current = false;
-  const up = away.on && !pressed.current;
-  /* the tab, the box's glass and its line, drawn for k: one shape, so the tab is seen growing out of the box and sinking
-     back into it */
-  const put = () => {
-    const box = tab && me.current && (me.current.parentElement as HTMLElement | null);
-    if (!box) return;
-    const k = Math.max(0, spring.current.k), r = parseFloat(getComputedStyle(box).borderTopLeftRadius) || 0;
-    const w = box.offsetWidth, h = box.offsetHeight, x0 = tabX(w), x1 = n(x0 + TL_W);
-    box.style.setProperty("--cm-clip", boxAndTab(w, h, r, Math.max(0.001, k)));
-    /* the box's outline is one drawn line (not a border, which the screen rounds to whole pixels differently from the
-       tab's drawn outline, so the two never quite met): round the box, open where the tab stands while it stands out
-       at all, closed again once it is flat. The tab's own outline is drawn for the same k, so the two always meet. */
-    const q = 0.5, R = n(Math.max(0, r - q)), open = k > 0.004;
-    if (edge.current) edge.current.setAttribute("d", `M${open ? x0 : x1} ${q}H${n(q + R)}A${R} ${R} 0 0 0 ${q} ${n(q + R)}V${n(h - q - R)}A${R} ${R} 0 0 0 ${n(q + R)} ${n(h - q)}`
-      + `H${n(w - q - R)}A${R} ${R} 0 0 0 ${n(w - q)} ${n(h - q - R)}V${n(q + R)}A${R} ${R} 0 0 0 ${n(w - q - R)} ${q}H${x1}${open ? "" : "Z"}`);
-    if (line.current) line.current.setAttribute("d", drawerPaths(TL_W, TL_H, { up: true, k: Math.max(0.001, k) }).line);
-    if (me.current) {
-      me.current.classList.toggle("gone", !open);
-      /* its words and arrow come once it has mostly grown, and go first as it sinks */
-      me.current.style.setProperty("--tl-k", String(Math.max(0, Math.min(1, (k - 0.45) / 0.55))));
-    }
-  };
-  const putRef = useRef(put); putRef.current = put;
-  /* sprung toward standing out (away from the end, not pressed) or flat */
-  useLayoutEffect(() => {
-    if (!tab) return;
-    const s = spring.current, to = up ? 1 : 0;
-    cancelAnimationFrame(raf.current);
-    if (stillMotion()) { s.k = to; s.v = 0; putRef.current(); return; }
-    let then = performance.now();
-    const step = (now: number) => {
-      let left = Math.min(0.25, Math.max(0, (now - then) / 1000)); then = now;
-      while (left > 0) { const dt = Math.min(0.004, left); left -= dt; s.v += (TL_STIFF * (to - s.k) - (to ? TL_DAMP_UP : TL_DAMP_DOWN) * s.v) * dt; s.k += s.v * dt; }
-      if (!to && s.k < 0) { s.k = 0; s.v = 0; }
-      const done = Math.abs(to - s.k) < 0.002 && Math.abs(s.v) < 0.02;
-      if (done) { s.k = to; s.v = 0; }
-      putRef.current();
-      if (!done) raf.current = requestAnimationFrame(step);
-    };
-    raf.current = requestAnimationFrame(step);
-  }, [up, tab]);
-  /* kept to the box's size */
-  useLayoutEffect(() => {
-    const box = tab && me.current && (me.current.parentElement as HTMLElement | null);
-    if (!box) return;
-    putRef.current();
-    const ro = new ResizeObserver(() => putRef.current()); ro.observe(box);
-    return () => ro.disconnect();
-  }, [tab]);
-  const press = () => {
-    if (tab) {
-      /* it sinks back into the box now; should the run to the end be stopped (the reader scrolls), it comes back */
-      pressed.current = true; again(); clearTimeout(pressTimer.current);
-      pressTimer.current = window.setTimeout(() => { if (pressed.current && away.on) { pressed.current = false; again(); } }, 1600);
-    }
-    away.go();
-  };
-  const flat = drawerPaths(TL_W, TL_H, { up: true, k: 0.001 });
-  return (
-    <>
-    {tab && <svg class="cm-edge" aria-hidden="true"><path ref={edge} /></svg>}
-    <button ref={me} class={"to-latest" + (tab ? " tl-tab" : "") + (away.on ? " on" : "")} tabIndex={up || (!tab && away.on) ? 0 : -1} aria-hidden={up || (!tab && away.on) ? undefined : "true"} title="Go to the newest message" onClick={press}>
-      {tab && <svg class="tab-shape" width={TL_W} height={TL_H} viewBox={`0 0 ${TL_W} ${TL_H}`} aria-hidden="true"><path class="s" ref={line} d={flat.line} /></svg>}
-      <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 1.5v7M1.5 5.5 5 9l3.5-3.5" /></svg><span class="tl-t">Jump to latest</span>
-    </button>
-    </>
-  );
+export function jumpToLatest() {
+  pressed = true; tell(); clearTimeout(pressT);
+  pressT = window.setTimeout(() => { if (pressed && away.on) { pressed = false; tell(); } }, 1600);
+  away.go();
 }

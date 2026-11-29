@@ -8,6 +8,8 @@ import { match, type Cmd } from "./keys";
 import { openPalette, pal, closePalette } from "./state";
 import { findOpen } from "../chat/Find";
 import { changesToggle } from "../changes/Changes";
+import { ovMode, setMode } from "../overview/mode";
+import { noteFindOpen } from "../overview/Knowledge";
 
 /* the chats of the project in front, as its list has them: where previous, next and Command+1 to 9 go */
 export function projectChats(): { id: string; name: string }[] {
@@ -22,7 +24,11 @@ export function run(cmd: Cmd, n?: number) {
     case "palette": if (pal.get().open && pal.get().mode === "all") closePalette(); else openPalette("all"); return;
     case "searchAll": openPalette("messages"); return;
     case "keys": openPalette("keys"); return;
-    case "find": if (inChat() && H.current) findOpen(); return;
+    /* in a chat, Find in it; on Overview, Find a note (on the Knowledge map, shown first if need be) */
+    case "find":
+      if (inChat() && H.current) findOpen();
+      else if (store.get().nav.view === "all" && !document.body.classList.contains("setup") && !document.body.classList.contains("usage")) { if (ovMode.get() !== "knowledge") setMode("knowledge"); noteFindOpen(); }
+      return;
     case "changes": if (inChat()) changesToggle(); return;
     case "newChat": host.newChat(H.curProj || ""); return;
     case "newProject": host.showNewProject(); return;

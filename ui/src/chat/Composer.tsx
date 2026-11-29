@@ -10,7 +10,7 @@ import { keep } from "./keep";
 import { C, EFFORT_NAMES, addClips, addFile, closePops, effortChoice, effortOf, fit, wayName, modeRows, modelOf, modelParts, modelRows, pickRow, rowOf,
   removeAtt, send, setGeminiMode, setRunMode, setSelfTest, setText, switchAi, tellPick, text, togglePop } from "./compose";
 import { FileTile } from "./Rows";
-import { ToLatest, relayout } from "./Timeline";
+import { relayout } from "./Timeline";
 import { MachineChip } from "../remote/Machines";
 import { AccountSection, accountChoice } from "./AccountChip";
 import { boxMachine } from "../remote/remote";
@@ -202,10 +202,8 @@ export function Dock() {
   const chose = (btn: string) => { closePops(); byId(btn)!.focus(); };
   return (
     <div class="dock" ref={dock}>
-      {helper && <ToLatest />}
       <ExpertBar h={p} />
       <div class="composer" hidden={helper}>
-        {!helper && <ToLatest tab />}
         <div class={"atts" + (C.pending.length ? " has" : "")} id="atts">
           {C.pending.map((a) => (
             <div class={"att" + (a.image ? "" : " doc") + (a.name ? "" : " wait")} title={a.label}>

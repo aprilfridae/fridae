@@ -10,7 +10,7 @@ import { projState } from "../sidebar/model";
 import { openSetup } from "../windows";
 import { attach, tick, watch } from "./graph";
 import { ovMode } from "./mode";
-import { Knowledge } from "./Knowledge";
+import { Knowledge, NoteFind, noteFind, useNoteMap } from "./Knowledge";
 import { PullBar } from "../chat/PullBar";
 import { H } from "../chat/host";
 import { host } from "../host";
@@ -39,13 +39,15 @@ function projects(s: State) {
 }
 /* the bar behind the Overview's tab: how much is going and the way to stop it all, then each project in one row */
 function OvBar() {
+  /* Find a note grows out of the tab while the Knowledge map is in front (once its notes are in) */
+  const nfOpen = noteFind.use().open, mode = ovMode.use(), ready = useNoteMap(), nf = nfOpen && mode === "knowledge" && ready;
   const text = useStore(totals), working = useStore((s) => s.nav.view === "all" && s.chats.some((p) => p.busy)), n = skillsWaiting.use(), last = useRef("");
   /* read as one string, so the bar is painted again only when what it says changes */
   const list: ReturnType<typeof projects> = JSON.parse(useStore((st) => JSON.stringify(projects(st))));
   if (text) last.current = text;
   const stop = () => { for (const p of store.get().chats) if (p.busy) api("/api/stop", { agent: p.id }); };
   return (
-    <PullBar keep="ovout" what="what is going" bar="ovbar" cls="ov-fold">
+    <PullBar keep="ovout" what="what is going" bar="ovbar" cls="ov-fold" drawer={nf ? { w: 520, h: "fit", most: 420, body: <NoteFind /> } : null}>
       <div class="ob-head">
         <p class="sub"><span id="ap-totals">{text || last.current}</span><span id="ap-sk" hidden={!n}> · <button class="linkish" id="ap-sk-go" title="Open Settings, Skills" onClick={() => openSetup("skills")}>{plural(n, " decision waits", " decisions wait")}</button></span></p>
         <button class="pill sm" id="ap-stop-all" hidden={!working} onClick={stop}>Stop everything</button>

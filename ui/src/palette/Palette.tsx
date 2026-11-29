@@ -49,7 +49,7 @@ function actions(): Item[] {
   const list = [
     a("newChat", "New chat", I.plus, "start conversation", here ? "In " + here : undefined),
     a("newProject", "New project", I.folder, "create game folder"),
-    chat ? a("find", "Find in this chat", I.find, "search look") : null,
+    chat ? a("find", "Find in this chat", I.find, "search look") : H.view === "all" ? a("find", "Find a note", I.find, "search look knowledge map") : null,
     chat && chatHasChanges(H.current) ? a("changes", "Show what this chat changed", I.changes, "diff files edits code") : null,
     a("searchAll", "Search every chat", I.quote, "messages words find"),
     a("overview", "Overview", I.overview, "graph all projects"),
