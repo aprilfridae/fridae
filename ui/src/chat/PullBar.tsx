@@ -18,17 +18,25 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, children }: { kee
   const [moving, setMoving] = useState(false);
   const me = useRef<HTMLDivElement>(null), glass = useRef<HTMLDivElement>(null), edge = useRef<SVGPathElement>(null), tab = useRef<HTMLButtonElement>(null);
   /* the glass is cut to the top bar, the bar and the tab as one shape, drawn again as the bar slides (over the page,
-     which stays still under it). The tab hangs right under the page's name in the top bar (the project's, or
-     "Overview"), its middle under the words' middle, even if that takes part of it past the left edge; else TAB_X in. */
+     which stays still under it). The tab hangs in one place on every page: under the middle of the word "Overview"
+     where the top bar's name starts (where Overview's own name is), even if that takes part of it past the left edge;
+     TAB_X in when there is no top bar name to go by. */
   useLayoutEffect(() => {
     const el = me.current!, g = glass.current!;
     const title = () => document.querySelector<HTMLElement>("#top .pname");
-    /* where the name's own words are (not its button's padding) */
-    const words = (t: HTMLElement) => { const r = document.createRange(); r.selectNodeContents(t); return r.getBoundingClientRect(); };
     const draw = () => {
       const box = el.getBoundingClientRect(), w = box.width, h = box.height, t = title();
-      const tb = t && t.offsetParent ? words(t) : null;
-      const x = tb && tb.width > 0 ? Math.round(tb.left - box.left + tb.width / 2 - TAB_W / 2) : TAB_X;
+      let x = TAB_X;
+      if (t && t.offsetParent) {
+        /* where the name's words start (not its button's padding), and how wide "Overview" is in its font */
+        const r = document.createRange(); r.selectNodeContents(t); const start = r.getBoundingClientRect().left;
+        const cx = document.createElement("canvas").getContext("2d");
+        if (cx) {
+          const cs = getComputedStyle(t), ls = parseFloat(cs.letterSpacing) || 0;
+          cx.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+          x = Math.round(start - box.left + (cx.measureText("Overview").width + ls * 8) / 2 - TAB_W / 2);
+        }
+      }
       if (tab.current) tab.current.style.left = x + "px";
       /* the line under the bar and round the tab, drawn as one line so its pieces meet exactly */
       if (edge.current) edge.current.setAttribute("d", `M${Math.min(0, x)} 0.5H${x}L` + tabPaths(TAB_W, TAB_H, false, { dx: x }).line.slice(1) + `H${w.toFixed(2)}`);
