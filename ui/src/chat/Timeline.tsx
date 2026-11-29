@@ -35,46 +35,41 @@ function setAway(on: boolean) { if (away.on !== on) { away.on = on; away.subs.fo
 /* what is seen is put right again: after the message box changed height, or the page came back into view */
 export let relayout = () => {};
 
-/* Jump to latest: the chat runs down to its end fast and settles, smeared along the way it moves (a blur up and down
-   only, stronger the faster it goes), as a quick scroll looks. Only the rows near what is seen are drawn, so a long
-   way is shown as its two ends: the view pulls away downward, then the end comes in from below and slows to a stop;
-   the cut between them happens inside the blur. A short way is one smooth run. With reduced motion it just jumps. */
-const DEPART = 150, ARRIVE = 460, SHORT = 800, PULL = 420, BLUR = 2.6, MAXB = 18;
-let blurOf: SVGFEGaussianBlurElement | null = null, glideId = 0, unglide = () => {};
-function vblur() {
-  if (blurOf && blurOf.isConnected) return blurOf;
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("aria-hidden", "true"); svg.setAttribute("width", "0"); svg.setAttribute("height", "0"); svg.style.position = "absolute";
-  svg.innerHTML = '<filter id="tl-vblur" x="0" y="0" width="1" height="1"><feGaussianBlur stdDeviation="0 0" edgeMode="duplicate" /></filter>';
-  document.body.appendChild(svg);
-  return (blurOf = svg.querySelector("feGaussianBlur")!);
-}
+/* Jump to latest: the chat runs down to its end fast and settles, blurred while it moves fast and sharp again as it
+   slows, as a quick scroll looks. Only the rows near what is seen are drawn, so the end is drawn first, in the same
+   moment as the press (before anything is shown), and then the end comes in from below, at most SHORT away, and
+   slows to a stop. The run is one animation the browser plays by itself on the graphics card (a move and a plain
+   blur, both of which it draws there): nothing is worked out or drawn again frame by frame, so it keeps up. With
+   reduced motion it just jumps. */
+const SHORT = 900, MAXB = 7;
+const EASE = "cubic-bezier(0.16, 1, 0.3, 1)";
+/* while it runs, the moved column makes the chat seem taller than it is, so the chat does not keep itself at the end
+   then (it would go past it); it catches up once the run is over */
+let unglide = () => {}, gliding = false;
 function glide(sc: HTMLElement, col: HTMLElement, land: () => void) {
   unglide();
-  if (!sc.clientHeight || matchMedia("(prefers-reduced-motion: reduce)").matches) { land(); return; }
-  const id = ++glideId, f = vblur(), from = sc.scrollTop, left = sc.scrollHeight - sc.clientHeight - from;
-  const set = (y: number, b: number) => {
-    col.style.transform = Math.abs(y) > 0.2 ? `translateY(${y.toFixed(1)}px)` : "";
-    f.setAttribute("stdDeviation", "0 " + b.toFixed(2));
-    sc.style.filter = b > 0.1 ? "url(#tl-vblur)" : "";
-  };
-  unglide = () => { glideId++; set(0, 0); unglide = () => {}; };
-  const run = (ms: number, step: (p: number) => void, then: () => void) => {
-    const t0 = performance.now();
-    const tick = (now: number) => { if (id !== glideId) return; const p = Math.min(1, (now - t0) / ms); step(p); if (p < 1) requestAnimationFrame(tick); else then(); };
-    requestAnimationFrame(tick);
-  };
-  /* after the chat has been drawn at its end (that drawing may take a few rounds, each queued after the last) */
+  if (!sc.clientHeight || typeof col.animate !== "function" || matchMedia("(prefers-reduced-motion: reduce)").matches) { land(); return; }
+  const from = sc.scrollTop;
+  let live = true, runs: Animation[] = [];
+  unglide = () => { live = false; runs.forEach((a) => a.cancel()); runs = []; unglide = () => {}; if (gliding) { gliding = false; relayout(); } };
+  land();
+  /* once the chat has been drawn at its end (that may take a few rounds, each queued after the last): still before the
+     screen is drawn, so the jump itself is never seen */
   const drawn = (fn: () => void, k = 8) => { if (k) Promise.resolve().then(() => drawn(fn, k - 1)); else fn(); };
-  /* the end comes in from `d` below and slows to a stop (ease-out; its speed, so its blur, falls to nothing) */
-  const arrive = (d: number) => {
-    set(d, Math.min(MAXB, BLUR * 3 * d / ARRIVE));
-    run(ARRIVE, (p) => { const q = 1 - p; set(d * q * q * q, Math.min(MAXB, BLUR * 3 * d * q * q / ARRIVE)); }, () => { if (id === glideId) unglide(); });
-  };
-  if (left <= SHORT) { land(); drawn(() => { if (id === glideId) arrive(sc.scrollTop - from); }); return; }
-  /* a long way: pull away downward, speeding up, then land at the end in the blur and come in from below */
-  run(DEPART, (p) => set(-PULL * p * p, Math.min(MAXB, BLUR * 2 * PULL * p / DEPART)), () => {
-    land(); drawn(() => { if (id === glideId) arrive(SHORT); });
+  drawn(() => {
+    if (!live) return;
+    const d = Math.min(SHORT, sc.scrollTop - from);
+    if (d < 2) { unglide(); return; }
+    /* longer ways take a little longer; the blur goes with the speed: most at the start, gone by the time it creeps */
+    const ms = Math.round(320 + 220 * (d / SHORT)), b = +(MAXB * Math.min(1, d / 500)).toFixed(1);
+    gliding = true;
+    runs = [
+      col.animate([{ transform: `translate3d(0, ${d}px, 0)` }, { transform: "translate3d(0, 0, 0)" }], { duration: ms, easing: EASE }),
+      sc.animate([{ filter: `blur(${b}px)` }, { filter: `blur(${+(b * 0.35).toFixed(1)}px)`, offset: 0.2 }, { filter: "blur(0px)", offset: 0.5 }, { filter: "blur(0px)" }], { duration: ms }),
+    ];
+    /* over when it finishes, or by the clock if the window is hidden (it is not played then, so never finishes) */
+    const over = () => { if (live) unglide(); };
+    runs[0].onfinish = over; setTimeout(over, ms + 80);
   });
 }
 
@@ -154,7 +149,7 @@ function List({ tl }: { tl: Tl }) {
     const now = pick();
     if ((now.a !== cur.a || now.b !== cur.b || Math.abs(now.top - cur.top) > 0.5 || Math.abs(now.bot - cur.bot) > 0.5) && tries.current++ < 8) { again(); return; }
     tries.current = 0;
-    if (tl.follow) { if (sc.scrollHeight - sc.scrollTop - sc.clientHeight > 0.5) { sc.scrollTop = sc.scrollHeight; ours.current = sc.scrollTop; } }
+    if (tl.follow) { if (!gliding && sc.scrollHeight - sc.scrollTop - sc.clientHeight > 0.5) { sc.scrollTop = sc.scrollHeight; ours.current = sc.scrollTop; } }
     else if (tl.anchor) {
       const el = (tl.anchor.row as any).el as HTMLElement | undefined;
       if (el && el.parentElement === c) { const d = el.offsetTop - sc.scrollTop - tl.anchor.dy; if (Math.abs(d) >= 1) { sc.scrollTop += d; ours.current = sc.scrollTop; } }
