@@ -71,14 +71,24 @@ uniform sampler2D uMap; uniform float uLight;
 varying vec3 vColor; varying float vAlpha; varying float vRing; varying float vShape; varying float vPx;
 void main() {
   vec2 q = gl_PointCoord - 0.5;
-  float r = vShape > 0.5 ? (abs(q.x) + abs(q.y)) * 1.7 : length(q) * 2.0;
+  bool ball = vShape > 1.5;
+  float r = (vShape > 0.5 && !ball) ? (abs(q.x) + abs(q.y)) * 1.7 : length(q) * 2.0;
   if (r > 1.0) discard;
   float soft = texture2D(uMap, vec2(0.5 + 0.5 * r, 0.5)).a;
   float small = clamp((12.0 - vPx) / 8.0, 0.0, 1.0);
   float core = smoothstep(0.5 + 0.45 * small, 0.36 + 0.4 * small, r);
   float ring = vRing * smoothstep(0.09, 0.0, abs(r - 0.72));
   float a = max(core * (uLight > 0.5 ? 1.0 : 0.92), soft * 0.12);
-  vec3 col = mix(vColor, uLight > 0.5 ? vColor * 0.55 : vec3(1.0), ring * 0.7);   /* a ring: white on the dark theme, deep on the light */
+  vec3 col = vColor;
+  if (ball) {
+    /* a sphere: the whole round lit from the upper left, with a small soft highlight */
+    vec3 n = vec3(q.x * 2.0, -q.y * 2.0, sqrt(max(0.0, 1.0 - r * r)));
+    vec3 l = normalize(vec3(-0.45, 0.55, 0.7));
+    float lit = max(dot(n, l), 0.0), spec = pow(max(dot(reflect(-l, n), vec3(0.0, 0.0, 1.0)), 0.0), 24.0);
+    col = vColor * (0.3 + 0.8 * lit) + vec3(spec * 0.3);
+    a = smoothstep(1.0, 1.0 - 3.0 / max(vPx, 3.0), r);
+  }
+  col = mix(col, uLight > 0.5 ? vColor * 0.55 : vec3(1.0), ring * 0.7);   /* a ring: white on the dark theme, deep on the light */
   gl_FragColor = vec4(col, min(1.0, (a + ring) * vAlpha));
 }`;
 const LVERT = `attribute vec4 color; varying vec4 vColor; void main() { vColor = color; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
@@ -235,7 +245,7 @@ export class Space {
     const a = this.project(this.pos[i * 3], this.pos[i * 3 + 1], this.pos[i * 3 + 2]);
     if (!a) return null;
     const f = this.host.clientHeight / (2 * Math.tan(this.camera.fov * Math.PI / 360));
-    return { x: a.x, y: a.y, depth: a.depth, r: this.size[i] * 0.3 * f / a.depth };
+    return { x: a.x, y: a.y, depth: a.depth, r: this.size[i] * (this.shape[i] > 1.5 ? 0.5 : 0.3) * f / a.depth };   /* a sphere is drawn to its edge */
   }
   /* where the place (x, y, z) is in the view, in page px from its corner, and how far from the camera; null when it
      is behind the camera */

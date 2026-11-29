@@ -75,7 +75,7 @@ function Key({ mode }: { mode: string }) {
     <details class="o-key" id="o-key" ref={ref}><summary aria-label={what} title={what}>?</summary>
       {mode === "knowledge"
         ? <p id="o-key-text">Each point is a note: a guide, one of your notes or a game's. A line joins two notes that link to each other.<br />The colour is the note's group; the more links a note has, the bigger it is.<br />Point at a note to see its name and its neighbours. Click it to read it.<br />Drag to turn, scroll to zoom, double-click to fit.</p>
-        : <p id="o-key-text">The logo: a project. Dot: a chat, in its project's colour. Small pale dot: an expert, tied to its Lead.<br />Bright and pulsing: working. Dim: saved.<br />A faint expert is parked; a ring means its work is being checked.<br />Click a project for its Review, a chat to open it.<br />Drag to turn, scroll to zoom, double-click to fit.</p>}
+        : <p id="o-key-text">Big sphere: a project. Dot: a chat, in its project's colour. Small pale dot: an expert, tied to its Lead.<br />Bright and pulsing: working. Dim: saved.<br />A faint expert is parked; a ring means its work is being checked.<br />Click a project for its Review, a chat to open it.<br />Drag to turn, scroll to zoom, double-click to fit.</p>}
     </details>
   );
 }
