@@ -48,4 +48,7 @@ libc = "0.2.191"
 # desktop alerts (alerts.rs): the Notification Centre, spoken to through the Objective-C runtime; `exception` so an
 # Objective-C exception from it is caught rather than ending the app
 objc2 = { version = "0.6.5", features = ["exception"] }
+# the window's own close, minimise and full screen buttons, moved into the page's top bar (main.rs, place_mac_buttons)
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWindow", "NSView", "NSResponder", "NSButton", "NSControl"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSGeometry"] }
 block2 = "0.6.2"

@@ -1,8 +1,6 @@
-/* On the Mac the page runs up under a see-through title bar (window.__fridaeFrame is "mac") and draws the close,
-   minimise and full screen buttons itself, a little larger than the system's, at the left of the sidebar's head. Their
-   marks show while the pointer is over them, and they go grey while another app is in front, as the system's do.
-   The empty parts of the top bar move the window and a double press zooms it. Full screen hides the buttons
-   (window.fridaeFull).
+/* On the Mac the page runs up under a see-through title bar (window.__fridaeFrame is "mac"); the close, minimise and
+   full screen buttons are the system's own, moved down into the top bar (app-rs/src/main.rs), and the sidebar's head
+   leaves room for them. The empty parts of the top bar move the window and a double press zooms it.
    The window's own controls, on Windows, where the system's title bar was: minimise, maximise (restore while the
    window fills the screen) and close at the top right of the page's top bar. The empty parts of the top bar and the
    sidebar's head move the window (a double press maximises), and a thin strip along the top edge resizes it. The app
@@ -37,7 +35,7 @@ export function WindowBar() {
   const [max, setMax] = useState(maxed);
   useEffect(() => { subs.add(setMax); return () => { subs.delete(setMax); }; }, []);
   if (!framed()) return null;
-  if (mac()) return <MacButtons />;
+  if (mac()) return null;   /* the system's own buttons */
   return (
     <>
       <div class="win-edge" aria-hidden="true" onMouseDown={(e) => { if (e.button === 0 && !max) { e.preventDefault(); send("resize-top"); } }}></div>
@@ -58,24 +56,3 @@ export function WindowBar() {
   );
 }
 
-function MacButtons() {
-  const [on, setOn] = useState(document.hasFocus());
-  useEffect(() => {
-    const f = () => setOn(true), b = () => setOn(false);
-    addEventListener("focus", f); addEventListener("blur", b);
-    return () => { removeEventListener("focus", f); removeEventListener("blur", b); };
-  }, []);
-  return (
-    <div class={"mac-ctl" + (on ? "" : " off")} role="group" aria-label="Window">
-      <button class="mac-b close" aria-label="Close" onClick={() => send("close")}>
-        <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1.5 1.5l5 5M6.5 1.5l-5 5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" /></svg>
-      </button>
-      <button class="mac-b min" aria-label="Minimise" onClick={() => send("min")}>
-        <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1 4h6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" /></svg>
-      </button>
-      <button class="mac-b full" aria-label="Full screen" onClick={() => send("full")}>
-        <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1.2 3.6V1.2h2.4zM6.8 4.4v2.4H4.4z" fill="currentColor" /></svg>
-      </button>
-    </div>
-  );
-}

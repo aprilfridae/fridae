@@ -263,9 +263,9 @@ fn main() {
         use tao::platform::windows::WindowBuilderExtWindows;
         builder.with_decorations(false).with_undecorated_shadow(true)
     };
-    // On the Mac the page runs up under a see-through title bar, so the window is one piece. The page draws the close,
-    // minimise and full screen buttons itself (a little larger than the system's, in the middle of its 48 px top bar)
-    // and moves the window.
+    // On the Mac the page runs up under a see-through title bar, so the window is one piece, and the page moves the
+    // window. The close, minimise and full screen buttons are the system's own, moved down into the middle of the
+    // page's 48 px top bar (the close button's middle 24 px from the top, as the page leaves room for).
     #[cfg(target_os = "macos")]
     let builder = {
         use tao::platform::macos::WindowBuilderExtMacOS;
@@ -273,7 +273,7 @@ fn main() {
             .with_titlebar_transparent(true)
             .with_title_hidden(true)
             .with_fullsize_content_view(true)
-            .with_titlebar_buttons_hidden(true)
+            .with_traffic_light_inset(tao::dpi::LogicalPosition::new(16.0, 24.0))
     };
     let window = builder.build(&event_loop).expect("could not create the window");
     #[cfg(windows)]
@@ -385,6 +385,11 @@ fn main() {
     }
     let mut was_max = false;
     let mut was_full = false;
+    // the page's text size, which the Mac's window buttons follow
+    #[cfg_attr(not(target_os = "macos"), allow(unused_assignments, unused_variables))]
+    let mut zoom = 1.0f64;
+    #[cfg(target_os = "macos")]
+    place_mac_buttons(&window, zoom);
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
@@ -401,6 +406,9 @@ fn main() {
             }
             Event::UserEvent(Ui::Zoom(z)) => {
                 let _ = _webview.zoom(z);
+                zoom = z;
+                #[cfg(target_os = "macos")]
+                place_mac_buttons(&window, zoom);
             }
             Event::UserEvent(Ui::Attention) => window.request_user_attention(Some(tao::window::UserAttentionType::Informational)),
             Event::UserEvent(Ui::Front) => {
@@ -408,7 +416,11 @@ fn main() {
                 window.set_minimized(false);
                 window.set_focus();
             }
-            Event::WindowEvent { event: WindowEvent::Focused(on), .. } => alerts::FOCUSED.store(on, std::sync::atomic::Ordering::Relaxed),
+            Event::WindowEvent { event: WindowEvent::Focused(on), .. } => {
+                alerts::FOCUSED.store(on, std::sync::atomic::Ordering::Relaxed);
+                #[cfg(target_os = "macos")]
+                place_mac_buttons(&window, zoom);
+            }
             Event::UserEvent(Ui::Minimize) => window.set_minimized(true),
             Event::UserEvent(Ui::Maximize) => window.set_maximized(!window.is_maximized()),
             Event::UserEvent(Ui::ResizeTop) => {
@@ -418,6 +430,8 @@ fn main() {
             }
             // the page's maximise button shows restore while the window fills the screen
             Event::WindowEvent { event: WindowEvent::Resized(_), .. } => {
+                #[cfg(target_os = "macos")]
+                place_mac_buttons(&window, zoom);
                 let max = window.is_maximized();
                 if max != was_max {
                     was_max = max;
@@ -433,4 +447,55 @@ fn main() {
             _ => {}
         }
     });
+}
+
+/// The Mac's own close, minimise and full screen buttons, in the page's 48 px top bar: the close button 16 px from the
+/// left, their middles 24 px down, all at the page's text size `z` (the setting's zoom, so they grow and shrink with
+/// the page round them). Each is drawn larger by giving it a larger frame over its own size (its bounds), which also
+/// makes its clickable area larger. tao's own inset is applied only when its view draws, which the page covers, so it
+/// is done here; the system puts them back on some changes (a resize, the window coming to the front, leaving full
+/// screen), so it is done again on those.
+#[cfg(target_os = "macos")]
+fn place_mac_buttons(window: &tao::window::Window, z: f64) {
+    use objc2_app_kit::{NSWindow, NSWindowButton};
+    use objc2_foundation::NSSize;
+    use tao::platform::macos::WindowExtMacOS;
+    const X: f64 = 16.0;
+    const Y: f64 = 24.0;
+    let ns = window.ns_window() as *const NSWindow;
+    if ns.is_null() {
+        return;
+    }
+    // SAFETY: tao's own window, alive while `window` is, and this runs on the main thread (the event loop's)
+    #[allow(unused_unsafe)]
+    unsafe {
+        let ns = &*ns;
+        let (Some(close), Some(mini), Some(zoom)) = (
+            ns.standardWindowButton(NSWindowButton::CloseButton),
+            ns.standardWindowButton(NSWindowButton::MiniaturizeButton),
+            ns.standardWindowButton(NSWindowButton::ZoomButton),
+        ) else {
+            return;
+        };
+        let Some(bar) = close.superview().and_then(|v| v.superview()) else { return };
+        // the button's own size (its bounds, kept as it was however large it is drawn), and the gap between two at 1x
+        let own = close.bounds().size;
+        let was = if own.width > 0.0 { close.frame().size.width / own.width } else { 1.0 };
+        let gap = (mini.frame().origin.x - close.frame().origin.x) / was.max(0.01);
+        // the title bar as tall as the page's top bar, so the buttons can sit in its middle
+        let h = 2.0 * Y * z;
+        let mut r = bar.frame();
+        r.size.height = h;
+        r.origin.y = ns.frame().size.height - h;
+        bar.setFrame(r);
+        let big = NSSize::new(own.width * z, own.height * z);
+        for (i, b) in [close, mini, zoom].iter().enumerate() {
+            b.setFrameSize(big);
+            b.setBoundsSize(own);
+            let mut o = b.frame().origin;
+            o.x = (X + i as f64 * gap) * z;
+            o.y = (h - big.height) / 2.0;
+            b.setFrameOrigin(o);
+        }
+    }
 }
