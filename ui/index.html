@@ -520,8 +520,8 @@ textarea::placeholder, input::placeholder { color: var(--placeholder); opacity: 
 .pk-er[aria-checked="true"] .tick { visibility: visible; }
 .slash { position: absolute; left: 8px; bottom: calc(100% + 8px); z-index: 5; min-width: 320px; padding: 4px; border-radius: var(--r-l); background: var(--raised); border: 1px solid var(--line-strong); display: none; }
 .slash.on { display: block; }
-.slash button { display: grid; grid-template-columns: 84px 1fr; gap: 12px; width: 100%; text-align: left; padding: 8px 12px; border-radius: var(--r-s); font-size: 13px; transition: background-color var(--t-fast) ease; }
-.slash button:hover, .slash button.sel { background: var(--hover); }
+.slash button { position: relative; display: grid; grid-template-columns: 84px 1fr; gap: 12px; width: 100%; text-align: left; padding: 8px 12px; border-radius: var(--r-s); font-size: 13px; }
+/* the command the keyboard (or the pointer) is on has the sliding highlight (ui/slide.ts) */
 .slash code { font-family: var(--mono); font-size: 12px; }
 .slash span { color: var(--dim); }
 .slash .how { padding: 8px 12px 4px; font-size: 12px; color: var(--faint); }

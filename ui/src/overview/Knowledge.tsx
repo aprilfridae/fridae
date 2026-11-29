@@ -9,6 +9,8 @@ import { api } from "../api";
 import { cell, store } from "../store";
 import { md } from "../chat/md";
 import { KnowledgeMap, linkKey, type Graph } from "./kmap";
+import { useSlideOn } from "../ui/slide";
+import "../palette/palette.css";
 
 let current: KnowledgeMap | null = null;
 /* What a check may look at (fridae.overview.knowledge()): the notes, links and frames of the map, when it is open;
@@ -105,42 +107,56 @@ export const useNoteMap = () => !!finder.use();
 
 export function NoteFind() {
   const f = finder.use(), nf = noteFind.use();
-  const [q, setQ] = useState(""), [at, setAt] = useState(0), input = useRef<HTMLInputElement>(null);
+  const [q, setQ] = useState(""), [at, setAt] = useState(0);
+  const input = useRef<HTMLInputElement>(null), list = useRef<HTMLDivElement>(null), pill = useRef<HTMLDivElement>(null);
   const map = f && f.map;
   /* opened (again): the keyboard in the box, what was typed chosen */
   useEffect(() => { if (!nf.open) return; setAt(0); requestAnimationFrame(() => { if (input.current) { input.current.focus(); input.current.select(); } }); }, [nf.n]);
+  /* the notes whose name holds the words (those it starts with first), the best linked first; with nothing typed,
+     the best linked of all */
   const found = useMemo(() => {
-    const w = q.trim().toLowerCase(); if (!w || !map) return [] as number[];
+    if (!map) return [] as number[];
+    const w = q.trim().toLowerCase(), by = (a: number, b: number) => map.degree[b] - map.degree[a];
+    if (!w) return map.g.notes.map((_, i) => i).sort(by).slice(0, 8);
     const starts: number[] = [], has: number[] = [];
     map.g.notes.forEach((x, i) => { const t = x.title.toLowerCase(); if (t.startsWith(w)) starts.push(i); else if (t.includes(w)) has.push(i); });
-    const by = (a: number, b: number) => map.degree[b] - map.degree[a];
-    return starts.sort(by).concat(has.sort(by)).slice(0, 8);
+    return starts.sort(by).concat(has.sort(by)).slice(0, 40);
   }, [q, map]);
+  const sel = Math.min(at, Math.max(0, found.length - 1));
+  useSlideOn(list, pill, ".pal-row.on", sel, found);
   if (!f || !map) return null;
   const pick = (i: number) => { f.go(i); setQ(""); setAt(0); noteFindClose(); };
   const key = (ev: KeyboardEvent) => {
     if (ev.isComposing) return;
-    if (ev.key === "ArrowDown") { ev.preventDefault(); setAt((a) => Math.min(found.length - 1, a + 1)); }
-    else if (ev.key === "ArrowUp") { ev.preventDefault(); setAt((a) => Math.max(0, a - 1)); }
-    else if (ev.key === "Enter" && found.length) { ev.preventDefault(); pick(found[Math.min(at, found.length - 1)]); }
+    if (ev.key === "ArrowDown" && found.length) { ev.preventDefault(); setAt((sel + 1) % found.length); }
+    else if (ev.key === "ArrowUp" && found.length) { ev.preventDefault(); setAt((sel - 1 + found.length) % found.length); }
+    else if (ev.key === "Enter" && found.length) { ev.preventDefault(); pick(found[sel]); }
     else if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); noteFindClose(); }
   };
-  const none = q.trim() && !found.length;
   return (
-    <div class="kn-find">
-      <div class="find-bar" role="search" aria-label="Find a note">
-        <svg class="find-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.5 14 14" /></svg>
-        <input ref={input} type="search" placeholder="Find a note" aria-label="Find a note by its name" value={q} spellcheck={false} autocomplete="off" maxLength={200}
-          role="combobox" aria-expanded={found.length > 0} aria-controls="kn-found" onInput={(ev) => { setQ((ev.target as HTMLInputElement).value); setAt(0); }} onKeyDown={key} />
-        <span class={"find-n" + (none ? " none" : "")} aria-live="polite">{none ? "None" : ""}</span>
+    <div class="pal in-drawer kn-find" role="dialog" aria-label="Find a note">
+      <div class="pal-in">
+        <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.75" /><path d="m10.6 10.6 3.4 3.4" /></svg>
+        <input ref={input} placeholder="Find a note" aria-label="Find a note by its name" value={q} spellcheck={false} autocomplete="off" maxLength={200}
+          role="combobox" aria-expanded="true" aria-controls="kn-found" onInput={(ev) => { setQ((ev.target as HTMLInputElement).value); setAt(0); }} onKeyDown={key} />
       </div>
-      {found.length > 0 && <ul id="kn-found" role="listbox" aria-label="Notes found">
-        {found.map((i, k) => (
-          <li key={i} role="option" aria-selected={k === at} class={k === at ? "on" : ""} onMouseDown={(ev) => { ev.preventDefault(); pick(i); }} onMouseEnter={() => setAt(k)}>
-            <i class={map.g.notes[i].kind === "skill" ? "skill" : ""} style={{ background: map.colour(i) }} /><span>{map.g.notes[i].title}</span><small>{foundWhere(map, i)}</small>
-          </li>
-        ))}
-      </ul>}
+      <div class="pal-list" id="kn-found" role="listbox" aria-label="Notes found" ref={list} data-fit>
+        <div class="pal-inner">
+          <div class="slide-hi" ref={pill} aria-hidden="true" />
+          {found.length > 0 && <div class="pal-group" role="group" aria-label={q.trim() ? "Notes" : "Most linked"}>
+            <h6>{q.trim() ? "Notes" : "Most linked"}</h6>
+            {found.map((i, k) => (
+              <button key={i} class={"pal-row" + (k === sel ? " on" : "")} role="option" aria-selected={k === sel} tabIndex={-1}
+                onMouseDown={(ev) => ev.preventDefault()} onMouseMove={() => { if (k !== sel) setAt(k); }} onClick={() => pick(i)}>
+                <span class="pal-ico" style={{ "--ico": map.colour(i) }}><i class={map.g.notes[i].kind === "skill" ? "skill" : ""} /></span>
+                <span class="pal-txt"><b>{map.g.notes[i].title}</b><small>{foundWhere(map, i)}</small></span>
+              </button>
+            ))}
+          </div>}
+          {!found.length && <p class="pal-none">No note by that name</p>}
+        </div>
+      </div>
+      <div class="pal-foot"><span><kbd>↑</kbd><kbd>↓</kbd> to move</span><span><kbd>↵</kbd> to open</span><span class="grow" /><span><kbd>esc</kbd> to close</span></div>
     </div>
   );
 }

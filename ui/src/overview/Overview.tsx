@@ -10,7 +10,7 @@ import { projState } from "../sidebar/model";
 import { openSetup } from "../windows";
 import { attach, tick, watch } from "./graph";
 import { ovMode } from "./mode";
-import { Knowledge, NoteFind, noteFind, useNoteMap } from "./Knowledge";
+import { Knowledge, NoteFind, noteFind, noteFindClose, useNoteMap } from "./Knowledge";
 import { PullBar } from "../chat/PullBar";
 import { H } from "../chat/host";
 import { host } from "../host";
@@ -47,7 +47,7 @@ function OvBar() {
   if (text) last.current = text;
   const stop = () => { for (const p of store.get().chats) if (p.busy) api("/api/stop", { agent: p.id }); };
   return (
-    <PullBar keep="ovout" what="what is going" bar="ovbar" cls="ov-fold" drawer={nf ? { w: 520, h: "fit", most: 420, body: <NoteFind /> } : null}>
+    <PullBar keep="ovout" what="what is going" bar="ovbar" cls="ov-fold" drawer={nf ? { w: 660, h: "fit", most: 560, fill: true, dim: true, dismiss: noteFindClose, body: <NoteFind /> } : null}>
       <div class="ob-head">
         <p class="sub"><span id="ap-totals">{text || last.current}</span><span id="ap-sk" hidden={!n}> · <button class="linkish" id="ap-sk-go" title="Open Settings, Skills" onClick={() => openSetup("skills")}>{plural(n, " decision waits", " decisions wait")}</button></span></p>
         <button class="pill sm" id="ap-stop-all" hidden={!working} onClick={stop}>Stop everything</button>

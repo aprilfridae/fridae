@@ -41,19 +41,12 @@
 /* ---- the Knowledge map ---- */
 .kn { position: absolute; inset: 0; }
 .kn-state { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); margin: 0; max-width: 360px; text-align: center; color: var(--dim); font-size: 13px; line-height: 1.6; }
-/* Find a note, in the drawer that grows out of the Overview's tab (Knowledge.tsx NoteFind): the find row of a chat's
-   Find (chat/find.css), and what it finds below it */
-.kn-find { display: flex; flex-direction: column; }
-.kn-find .find-bar { height: 46px; flex: none; }
-.kn-find input::-webkit-search-cancel-button { display: none; }
-.kn-find ul { list-style: none; margin: 0; padding: 0 8px 8px; }
-.kn-find li { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 8px; align-items: center; padding: 6px 8px; border-radius: var(--r-s); cursor: pointer; }
-.kn-find li.on { background: var(--press); }
-.kn-find li i, .kn-where i { width: 8px; height: 8px; border-radius: 50%; }
-/* a skill's mark is a small diamond, as on the map */
-.kn-find li i.skill, .kn-where i.skill { border-radius: 1px; transform: rotate(45deg) scale(0.85); }
-.kn-find li span { font-size: 13px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.kn-find li small { grid-column: 2; font-size: 11px; color: var(--faint); }
+/* Find a note, in the drawer that grows out of the Overview's tab (Knowledge.tsx NoteFind): Command+K's own list
+   (palette.css); each note's mark is its colour on the map, a skill's a small diamond */
+.kn-find .pal-ico i { width: 9px; height: 9px; border-radius: 50%; background: var(--ico); }
+.kn-find .pal-ico i.skill { border-radius: 1px; transform: rotate(45deg) scale(0.85); }
+.kn-where i { width: 8px; height: 8px; border-radius: 50%; }
+.kn-where i.skill { border-radius: 1px; transform: rotate(45deg) scale(0.85); }
 /* the note that is open, beside the map on the right */
 .kn-panel { position: absolute; z-index: 2; top: 60px; right: 12px; bottom: 12px; width: min(440px, calc(100% - 340px)); min-width: 280px; display: flex; flex-direction: column;
   border-radius: var(--r-l); border: 1px solid var(--line-strong); box-shadow: var(--shadow-pop);

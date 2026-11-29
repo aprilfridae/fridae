@@ -5,6 +5,7 @@
    from the top, never in from the side: it grows out of the tab at the top of the page (PullBar.tsx's drawer), its
    highlight slides from row to row, a word found in a message opens in place to show more of it, and what is picked
    goes back into the tab, which holds its name a moment. With no tab in view it is a box of its own, as before. */
+import { useSlide } from "../ui/slide";
 import type { JSX } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { store, useStore } from "../store";
@@ -127,48 +128,13 @@ const PLACE: Record<Mode, string> = { all: "Go to a chat, project, setting or ac
 
 const still = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-/* the highlight under the row the keyboard is on, sliding to the next one: its leading edge is quick and its trailing
-   edge lags, so it stretches toward the row it goes to, then gathers there (springs, in small steps of real time) */
-function useSlide(list: { current: HTMLDivElement | null }, pill: { current: HTMLDivElement | null }) {
-  const s = useRef({ t: 0, b: 0, vt: 0, vb: 0, on: false, dir: 1, until: 0, raf: 0, then: 0 });
-  useEffect(() => () => cancelAnimationFrame(s.current.raf), []);
-  const step = (now: number) => {
-    const h = s.current; h.raf = 0;
-    const el = pill.current, row = list.current && (list.current.querySelector(".pal-row.on") as HTMLElement | null);
-    if (!el) return;
-    if (!row) { el.style.opacity = "0"; h.on = false; return; }
-    const T = row.offsetTop, B = T + row.offsetHeight;
-    let left = Math.min(0.25, Math.max(0, (now - h.then) / 1000)); h.then = now;
-    if (!h.on || still()) { h.t = T; h.b = B; h.vt = h.vb = 0; h.on = true; }
-    else while (left > 0) {
-      const dt = Math.min(0.004, left); left -= dt;
-      const kt = h.dir < 0 ? 900 : 260, kb = h.dir > 0 ? 900 : 260;
-      h.vt += (kt * (T - h.t) - 2 * Math.sqrt(kt) * 0.78 * h.vt) * dt; h.t += h.vt * dt;
-      h.vb += (kb * (B - h.b) - 2 * Math.sqrt(kb) * 0.78 * h.vb) * dt; h.b += h.vb * dt;
-    }
-    const moving = Math.abs(T - h.t) > 0.3 || Math.abs(B - h.b) > 0.3 || Math.abs(h.vt) > 2 || Math.abs(h.vb) > 2;
-    if (!moving) { h.t = T; h.b = B; h.vt = h.vb = 0; }
-    el.style.opacity = "1"; el.style.left = row.offsetLeft + "px"; el.style.width = row.offsetWidth + "px";
-    el.style.transform = `translateY(${h.t.toFixed(2)}px)`; el.style.height = Math.max(10, h.b - h.t).toFixed(2) + "px";
-    /* (kept going a moment after a change: a message opening in place grows its row) */
-    if (moving || now < h.until) h.raf = requestAnimationFrame(step);
-  };
-  return (fresh: boolean, dir?: number) => {
-    const h = s.current;
-    if (fresh) h.on = false;
-    if (dir) h.dir = dir;
-    h.until = performance.now() + 450;
-    if (!h.raf) { h.then = performance.now(); h.raf = requestAnimationFrame(step); }
-  };
-}
-
 /* the palette: the box to type in, the rows found, and the keys at its foot. `drawer`: held by the tab's drawer, where
    it stays drawn (as it was) while the drawer shrinks back into the tab */
 export function PaletteBody({ drawer }: { drawer?: boolean }) {
   const st = pal.use(), projects = useStore((s) => s.projects), saved = useStore((s) => s.saved), open = useStore((s) => s.chats);
   const [q, setQ] = useState(""), [at, setAt] = useState(0), [hits, setHits] = useState<Hit[]>([]), [looking, setLooking] = useState(false), [picked, setPicked] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null), list = useRef<HTMLDivElement>(null), pill = useRef<HTMLDivElement>(null), chip = useRef<HTMLButtonElement>(null), asked = useRef(0);
-  const slide = useSlide(list, pill);
+  const slide = useSlide(list, pill, ".pal-row.on");
 
   /* each opening starts empty, with the keyboard in the box */
   useEffect(() => { if (!st.open) return; setQ(""); setAt(0); setHits([]); setLooking(false); setPicked(null); requestAnimationFrame(() => input.current && input.current.focus()); }, [st.n]);
@@ -241,7 +207,7 @@ export function PaletteBody({ drawer }: { drawer?: boolean }) {
       </div>
       <div class="pal-list" id="pal-list" role="listbox" ref={list} data-fit>
         <div class={"pal-inner" + (picked ? " picking" : "")}>
-          <div class="pal-hi" ref={pill} aria-hidden="true" />
+          <div class="pal-hi slide-hi" ref={pill} aria-hidden="true" />
           {groups.map((g) => g.items.length > 0 && (
             <div class="pal-group" role="group" aria-label={g.group} key={g.group}>
               <h6>{g.group}</h6>

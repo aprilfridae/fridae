@@ -9,6 +9,7 @@ import { useStore } from "../store";
 import { host } from "../host";
 import { closeSetup } from "../windows";
 import { Chevron, Lens, X } from "../ui/icons";
+import { useSlideOn } from "../ui/slide";
 import { NAV, PAGES } from "./nav";
 import { showPage, whenPageChanges } from "./state";
 import { skillsWaiting } from "./skills-data";
@@ -77,6 +78,9 @@ export function Settings() {
   const searching = query.trim().length > 0;
   const root = document.getElementById("sd"), found = searching && root ? search(root, query) : [];
   const sel = Math.min(at, Math.max(found.length - 1, 0));
+  /* the result the keyboard is on: the same sliding highlight as Command+K's (ui/slide.ts) */
+  const results = useRef<HTMLUListElement>(null), pill = useRef<HTMLLIElement>(null);
+  useSlideOn(results, pill, '[aria-selected="true"]', sel, query + "|" + found.length);
   const clear = () => { setQuery(""); setAt(0); };
   const here = PAGES.find((p) => p.id === page) || PAGES[0];
 
@@ -140,7 +144,8 @@ export function Settings() {
             <kbd id="st-kbd" hidden={searching}>/</kbd>
           </div>
           <p class="st-none" id="st-none" role="status" hidden={!searching || found.length > 0}>No settings found</p>
-          <ul class="st-menu" id="st-results" role="listbox" aria-label="Settings search results" hidden={!found.length}>
+          <ul class="st-menu" id="st-results" ref={results} role="listbox" aria-label="Settings search results" hidden={!found.length}>
+            <li class="slide-hi" ref={pill} role="presentation" aria-hidden="true" />
             {found.map((item, i) => (
               <li role="presentation"><button id={"st-r-" + i} role="option" tabindex={-1} aria-selected={i === sel ? "true" : "false"} onMouseMove={() => { if (sel !== i) setAt(i); }} onClick={() => go(item)}>
                 {(PAGES.find((p) => p.id === item.to) || PAGES[0]).icon}<span><b>{item.title}</b><small>{item.where}</small></span></button></li>

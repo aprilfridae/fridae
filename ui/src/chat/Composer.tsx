@@ -11,6 +11,7 @@ import { C, EFFORT_NAMES, addClips, addFile, closePops, effortChoice, effortOf, 
   removeAtt, send, setGeminiMode, setRunMode, setSelfTest, setText, switchAi, tellPick, text, togglePop } from "./compose";
 import { FileTile } from "./Rows";
 import { relayout } from "./Timeline";
+import { useSlideOn } from "../ui/slide";
 import { MachineChip } from "../remote/Machines";
 import { AccountSection, accountChoice } from "./AccountChip";
 import { boxMachine } from "../remote/remote";
@@ -186,6 +187,9 @@ export function Dock() {
     }
   }
   const hits = slash.on ? slashHits() : [];
+  /* the "/" command the keyboard is on: the same sliding highlight as Command+K's (ui/slide.ts) */
+  const slashList = useRef<HTMLDivElement>(null), slashPill = useRef<HTMLDivElement>(null);
+  useSlideOn(slashList, slashPill, "button.sel", slash.sel, hits.map((h) => h[0]).join(" "));
   const cs = compactSend(p);   /* When you return: the next message compacts the chat first */
   const pickSlash = (cmd: string) => { setText(WHOLE.has(cmd) ? cmd : cmd + " "); box.current!.focus(); slash.on = false; };
   const onKey = (e: KeyboardEvent) => {
@@ -255,7 +259,8 @@ export function Dock() {
             <svg class="i-stop" width="12" height="12" viewBox="0 0 12 12"><rect width="12" height="12" rx="2.5" fill="currentColor" /></svg>
           </button>
         </div>
-        <div class={"slash" + (hits.length ? " on" : "")}>
+        <div class={"slash" + (hits.length ? " on" : "")} ref={slashList}>
+          <div class="slide-hi" ref={slashPill} aria-hidden="true" />
           {hits.map(([cmd, what], i) => <button class={i === slash.sel ? "sel" : ""} onMouseDown={(ev) => { ev.preventDefault(); pickSlash(cmd); }} onMouseMove={() => { if (slash.sel !== i) { slash.sel = i; poke(); } }}><code>{cmd}</code><span>{WHOLE.has(cmd) ? what : what + ". Then say what it shows."}</span></button>)}
           {hits.length > 0 && <div class="how">Up and Down to choose · Enter to pick · Esc to close</div>}
         </div>

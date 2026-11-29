@@ -23,7 +23,12 @@
 .st-menu button:hover { background: var(--hover); color: var(--text); }
 .st-menu button:active { background: var(--press); color: var(--text); }
 .st-menu button:focus-visible { box-shadow: inset 0 0 0 2px var(--focus); }
-.st-menu button.on, .st-menu button[aria-selected="true"] { background: color-mix(in srgb, var(--text) 6%, transparent); color: var(--text); }
+.st-menu button.on { background: color-mix(in srgb, var(--text) 6%, transparent); color: var(--text); }
+/* the search's results: the result the keyboard (or the pointer) is on has the sliding highlight (ui/slide.ts) */
+#st-results { position: relative; }
+#st-results > .slide-hi { position: absolute; }
+#st-results button:hover, #st-results button:active { background: none; }
+#st-results button[aria-selected="true"] { color: var(--text); }
 .st-menu button > svg { flex: none; color: color-mix(in srgb, var(--dim) 85%, transparent); }
 .st-menu button:hover > svg, .st-menu button.on > svg, .st-menu button[aria-selected="true"] > svg { color: var(--text); }
 .st-menu button > span:not(.su-n) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
