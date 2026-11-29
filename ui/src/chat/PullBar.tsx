@@ -18,14 +18,16 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, children }: { kee
   const [moving, setMoving] = useState(false);
   const me = useRef<HTMLDivElement>(null), glass = useRef<HTMLDivElement>(null), edge = useRef<SVGPathElement>(null), tab = useRef<HTMLButtonElement>(null);
   /* the glass is cut to the top bar, the bar and the tab as one shape, drawn again as the bar slides (over the page,
-     which stays still under it). The tab hangs right under the bar's title (a chat's name) when it has one, its
-     middle under the title's middle, even if that takes part of it past the left edge; else TAB_X in. */
+     which stays still under it). The tab hangs right under the page's name in the top bar (the project's, or
+     "Overview"), its middle under the words' middle, even if that takes part of it past the left edge; else TAB_X in. */
   useLayoutEffect(() => {
     const el = me.current!, g = glass.current!;
-    const title = () => el.querySelector<HTMLElement>(".hf-in .title");
+    const title = () => document.querySelector<HTMLElement>("#top .pname");
+    /* where the name's own words are (not its button's padding) */
+    const words = (t: HTMLElement) => { const r = document.createRange(); r.selectNodeContents(t); return r.getBoundingClientRect(); };
     const draw = () => {
       const box = el.getBoundingClientRect(), w = box.width, h = box.height, t = title();
-      const tb = t ? t.getBoundingClientRect() : null;
+      const tb = t && t.offsetParent ? words(t) : null;
       const x = tb && tb.width > 0 ? Math.round(tb.left - box.left + tb.width / 2 - TAB_W / 2) : TAB_X;
       if (tab.current) tab.current.style.left = x + "px";
       /* the line under the bar and round the tab, drawn as one line so its pieces meet exactly */
