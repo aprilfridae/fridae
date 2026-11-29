@@ -5,8 +5,8 @@
 .main > .dock { position: relative; }
 /* Jump to latest, in the drawer grown out of the chat bar's tab (Head.tsx Latest) */
 .hf-latest { display: flex; align-items: center; height: 100%; padding: 1px 6px 0; }
-.hf-latest button { display: inline-flex; align-items: center; justify-content: center; height: 24px; border-radius: 999px; color: var(--dim); background: none; transition: color var(--t-fast) ease, background-color var(--t-fast) ease; }
-.hf-latest button:hover { color: var(--text); background: var(--hover); }
+.hf-latest button { display: inline-flex; align-items: center; justify-content: center; height: 24px; color: var(--dim); background: none; transition: color var(--t-fast) ease; }
+.hf-latest button:hover, .hf-latest button:active { color: var(--text); background: none; }
 .hf-latest .jl { flex: 1; gap: 7px; font: 500 12px/1 var(--sans); white-space: nowrap; }
 /* the box's glass covers its (see-through) outline row too; its outline is drawn over it */
 .composer { border-color: transparent; }
