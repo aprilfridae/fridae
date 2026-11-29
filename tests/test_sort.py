@@ -16,6 +16,22 @@ import rbxpaths
 import rbxsort
 
 
+def _links_work():
+    """Whether this account may make links (Windows needs Developer Mode or admin for them)."""
+    d = tempfile.mkdtemp()
+    try:
+        os.symlink(d, os.path.join(d, "l"), target_is_directory=True)
+        return True
+    except OSError:
+        return False
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+LINKS = _links_work()
+NO_LINKS = "this account cannot make links (Windows without Developer Mode)"
+
+
 def write(path, text="x"):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
@@ -241,6 +257,7 @@ class RobustTests(SortCase):
         self.assertEqual(self.sort(), {"ran": False})
         self.assertEqual(len(self.backups()), 1)
 
+    @unittest.skipUnless(LINKS, NO_LINKS)
     def test_what_is_left_on_purpose_never_runs_it_again(self):
         # the reviewer's p1: .obsidian/ and a linked skill made the move run (and back up) on every start, and the
         # linked skill was deleted with the "empty" old folder; p7/p8: the linked skill now moves, as a link
@@ -268,6 +285,7 @@ class RobustTests(SortCase):
         self.assertTrue(os.path.isfile(os.path.join(notes, ".obsidian", "workspace.json")))
         self.assertTrue(os.path.islink(os.path.join(self.game, ".fridae", "notes", "Shared.md")))
 
+    @unittest.skipUnless(LINKS, NO_LINKS)
     def test_a_game_counts_only_when_a_file_moved(self):
         os.remove(os.path.join(self.game, ".fridae", "notes", "Lava stage.md"))
         os.remove(os.path.join(self.game, ".fridae", "notes", "House rules.md"))
@@ -373,10 +391,15 @@ class RobustTests(SortCase):
         self.assertFalse(os.path.exists(os.path.join(self.appdata, rbxsort.JOURNAL)))
 
     def test_a_second_copy_of_the_app_leaves_the_move_alone(self):
-        import fcntl
         os.makedirs(self.appdata, exist_ok=True)
         with open(os.path.join(self.appdata, rbxsort.APP_LOCK), "a+") as f:
-            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                import fcntl
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except ImportError:  # Windows: the lock the app takes there
+                import msvcrt
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
             self.assertEqual(self.sort(), {"ran": False, "busy": True})
         self.assertTrue(os.path.isfile(os.path.join(self.home, "notes", "Grocery list.md")), "nothing moved")
         self.assertTrue(self.sort()["ran"])
@@ -488,6 +511,7 @@ class RobustTests(SortCase):
         self.assertIsNone(rbxsort._undo_move(src, dst))
         self.assertFalse(os.path.lexists(dst))
 
+    @unittest.skipUnless(LINKS, NO_LINKS)
     def test_a_linked_skill_is_put_back_as_a_link(self):
         ext = os.path.join(self.tmp, "elsewhere", "myskill")
         skill(ext, "myskill", "Roblox remotes.")
