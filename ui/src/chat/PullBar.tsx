@@ -89,8 +89,9 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
     if (!el || !g) return;
     const b = el.getBoundingClientRect(), w = b.width, h = b.height, s = size.current;
     const dw = Math.max(TAB_W * 0.6, s.w), dh = Math.max(TAB_H * 0.6, s.h), x = +((w - dw) / 2).toFixed(2);
-    /* the tab follows the outline: wider when it holds a name */
-    if (tab.current) { tab.current.style.left = x + "px"; tab.current.style.width = dw + "px"; }
+    /* the tab follows the outline: wider when it holds a name, and as tall as it is now, so its arrow rides the
+       spring with it (dipping and coming back up as a drawer goes back into it) */
+    if (tab.current) { tab.current.style.left = x + "px"; tab.current.style.width = dw + "px"; tab.current.style.height = dh.toFixed(2) + "px"; }
     const p = drawerPaths(dw, dh, { dx: x });
     if (edge.current) edge.current.setAttribute("d", `M0 0.5H${x}L` + p.line.slice(1) + `H${w.toFixed(2)}`);
     g.style.bottom = -(dh - 1) + "px";
