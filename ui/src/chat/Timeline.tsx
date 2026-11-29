@@ -11,7 +11,7 @@ import { useAgain } from "../store";
 import { frontTl, useTick, type Row, type Timeline as Tl } from "./chatStore";
 import { RowBody } from "./Rows";
 import { keep } from "./keep";
-import { TabShape, tabPaths } from "./tab";
+import { TabShape, drawerPaths } from "./tab";
 
 /* OVER: how far past the view, each way, rows are drawn ready. A fast flick scrolls on ahead of the page's own drawing
    (the window moves what is already drawn by itself), so this must be more than a flick covers before the next rows
@@ -295,8 +295,10 @@ export function Timeline() {
    expert's chat, read only) it floats over the dock as a pill. The tab has no glass of its own: the box's glass
    (.composer::before) reaches up over it, cut to the box and the tab as one shape (boxAndTab), so the blur behind them
    is one and the same. The shape is kept on the box as --cm-clip, follows the box's size, and morphs as the tab grows */
-/* the tab's size, and how far in from the box's right edge it stands (as the chat bar's tab is from the left) */
-const TL_W = 148, TL_H = 16, TL_IN = 24;
+/* the tab's size (the chat bar's tab's); it stands in the middle of the box, under the chat bar's tab */
+const TL_W = 148, TL_H = 16;
+/* where it stands from the left of the box's glass and outline, which start 1px out from the box (w wide) */
+const tabX = (w: number) => n((w - TL_W) / 2 + 1);
 const n = (v: number) => +v.toFixed(2);
 /* the glass's shape: the box (w by h, corners r) and the tab on it, k grown (0 to 1), as one outline. The glass starts
    TL_H above the box's outer edge, so the box starts at TL_H and the tab (standing on the box's inner edge, 1px lower)
@@ -304,7 +306,7 @@ const n = (v: number) => +v.toFixed(2);
 function boxAndTab(w: number, h: number, r: number, k: number) {
   const B = TL_H, E = B + h;
   const box = `M0 ${n(B + r)}V${n(E - r)}A${r} ${r} 0 0 0 ${n(r)} ${E}H${n(w - r)}A${r} ${r} 0 0 0 ${w} ${n(E - r)}V${n(B + r)}A${r} ${r} 0 0 0 ${n(w - r)} ${B}H${n(r)}A${r} ${r} 0 0 0 0 ${n(B + r)}Z`;
-  return "path('" + box + tabPaths(TL_W, TL_H, true, { dx: n(w - 1 - TL_IN - TL_W), dy: 1, k }).fill + "')";
+  return "path('" + box + drawerPaths(TL_W, TL_H, { dx: tabX(w), dy: 1, up: true, k }).fill + "')";
 }
 export function ToLatest({ tab }: { tab?: boolean }) {
   const again = useAgain(), me = useRef<HTMLButtonElement>(null), was = useRef(away.on), sinking = useRef(false), timer = useRef(0), edge = useRef<SVGPathElement>(null);
@@ -315,7 +317,7 @@ export function ToLatest({ tab }: { tab?: boolean }) {
     if (!box) return;
     const put = () => {
       const r = parseFloat(getComputedStyle(box).borderTopLeftRadius) || 0;
-      const w = box.offsetWidth, h = box.offsetHeight, x1 = n(w - 1 - TL_IN), x0 = n(x1 - TL_W);
+      const w = box.offsetWidth, h = box.offsetHeight, x0 = tabX(w), x1 = n(x0 + TL_W);
       box.style.setProperty("--cm-clip", boxAndTab(w, h, r, away.on ? 1 : 0.001));
       /* the box's outline is one drawn line (not a border, which the screen rounds to whole pixels differently from the
          tab's drawn outline, so the two never quite met): round the box, open where the tab stands at once as it comes,
