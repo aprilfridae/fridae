@@ -21,6 +21,7 @@ import { marks, score } from "./score";
 import { findClose, findOpen } from "../chat/Find";
 import { chatHasChanges, changesClose } from "../changes/Changes";
 import { sayInTab } from "../chat/PullBar";
+import { ProjectIcon, isGame } from "../ui/projectIcon";
 import "./palette.css";
 
 /* `say`: the name the tab holds a moment once it is picked (a chat, a project: what the page then shows) */
@@ -97,7 +98,7 @@ function build(mode: Mode, q: string, hits: Hit[]): { group: string; items: Item
   }
   const acts = actions().map((x: any) => ({ ...x, score: score(x.title, typed, x.also) })).filter((x) => x.score > 0);
   const named = chats().map((c) => chatItem(c, score(c.name, typed, projName(c.project)))).filter((x) => x.score > 0);
-  const projs: Item[] = store.get().projects.map((p) => ({ key: "p:" + p.path, group: "Projects", title: p.name, icon: I.folder, sub: p.machine ? "On another computer" : "Project", score: score(p.name, typed), say: p.name, go: () => host.showProject(p.path, "chat") })).filter((x) => x.score > 0);
+  const projs: Item[] = store.get().projects.map((p) => ({ key: "p:" + p.path, group: "Projects", title: p.name, icon: <ProjectIcon game={isGame(p)} w={1.5} />, sub: p.machine ? "On another computer" : "Project", score: score(p.name, typed), say: p.name, go: () => host.showProject(p.path, "chat") })).filter((x) => x.score > 0);
   const pages: Item[] = PAGES.map((p) => ({ key: "s:" + p.id, group: "Settings", title: p.name, icon: p.icon, sub: "Settings", score: score(p.name, typed, "settings"), go: () => openSetup(p.id) })).filter((x) => x.score > 0);
   const best = (xs: Item[]) => xs.sort((a, b) => b.score - a.score);
   /* while chats match, the other kinds show only their best few (T3 Code's rule): the chat is usually what is wanted */

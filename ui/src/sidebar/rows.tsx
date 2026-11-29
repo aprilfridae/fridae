@@ -8,12 +8,12 @@ import { openMenu } from "./ProjectMenu";
 import type { ExpertRow, MoreRow } from "./model";
 import { AiLogo, AI_NAME } from "../ui/AiLogo";
 import { bare } from "../remote/route";
+import { ProjectIcon } from "../ui/projectIcon";
 
 const CHEVRON = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 1.5l3 3-3 3" /></svg>;
 /* The project rows are laid out after T3 Code's project folders (MIT; see THIRD_PARTY.md): a plain header row (icon,
    name, and an arrow that turns when it folds) with its chats under it, each lined up with the project's name */
 const FOLD = <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5l3 3 3-3" /></svg>;
-const FOLDER = <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.6l1.5 1.6h4.9A1.5 1.5 0 0 1 14 6.1v5.4a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z" /></svg>;
 const LOOSE = <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><path d="M2.5 4A1.5 1.5 0 0 1 4 2.5h8A1.5 1.5 0 0 1 13.5 4v5.5A1.5 1.5 0 0 1 12 11H6.5l-3 2.5V11h0A1 1 0 0 1 2.5 10z" /></svg>;
 const things = (n: number, one: string, many: string) => n + (n === 1 ? one : many);
 
@@ -34,12 +34,12 @@ const NewChat = ({ path, name }: { path: string; name: string }) => (
 );
 /* the computer a project or chat of another of the user's computers is on, after its name */
 const Where = ({ where }: { where: string }) => where ? <small class="p-where">{where}</small> : null;
-type ProjProps = { path: string; name: string; cls: string; n: number; strong: boolean; working: boolean; menu: boolean; ais: string; where: string };
-export const ProjectRow = memo(function ProjectRow({ path, name, cls, n, strong, working, menu, ais, where }: ProjProps) {
+type ProjProps = { path: string; name: string; game: boolean; cls: string; n: number; strong: boolean; working: boolean; menu: boolean; ais: string; where: string };
+export const ProjectRow = memo(function ProjectRow({ path, name, game, cls, n, strong, working, menu, ais, where }: ProjProps) {
   const waiting = (ev: Event) => { ev.stopPropagation(); host.openWaiting(path); };
   return (
     <button class={"proj" + cls} title={where ? bare(path) + " on " + where : path} data-k={"p:" + path} onClick={() => host.showProject(path)}>
-      <span class="p-ico">{FOLDER}</span>
+      <span class="p-ico"><ProjectIcon game={game} /></span>
       <span class="p-name"><b>{name}</b><Where where={where} /></span>
       <span class="state" key={!n && working ? "busy" : "idle"} title={!n && working ? "Agents are working on it" : undefined}>
         <NewChat path={path} name={name} />

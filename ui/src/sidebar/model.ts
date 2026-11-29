@@ -57,7 +57,7 @@ export type BoxRow = { t: "box"; key: string; id: string; domId: string; cls: st
 export type Row =
   | { t: "all"; key: string; on: boolean; busy: boolean }
   /* `where`: the paired computer it is on ("" here), with "offline" while it cannot be reached (`off`) */
-  | { t: "proj"; key: string; path: string; name: string; cls: string; n: number; strong: boolean; working: boolean; ais: string; where: string; off: boolean }
+  | { t: "proj"; key: string; path: string; name: string; game: boolean; cls: string; n: number; strong: boolean; working: boolean; ais: string; where: string; off: boolean }
   /* `where`: in a project on more than one computer, the other computer a chat runs on ("" on this one) */
   | { t: "chat"; key: string; id: string; name: string; on: boolean; live: boolean; count: number; open: boolean; tip: string; ai: string; where: string }
   | { t: "none"; key: string; path: string; cls: string; busy: boolean; ais: string; where: string; off: boolean }
@@ -150,7 +150,7 @@ export function rowsOf(s: Slice, now: number): Row[] {
     const state = { n: st.reduce((a, b) => a + b.n, 0), strong: st.some((y) => y.strong), working: st.some((y) => y.working) };
     /* only on other computers: their names; also here: nothing (it is here) */
     const whereTo = elsewhere.map((y) => where(y.machine)).filter(Boolean).join(" · "), allOff = elsewhere.length > 0 && elsewhere.every((y) => off(y.machine));
-    boxed(keys, { t: "proj", key: "p:" + x.path, path: x.path, name: x.name, cls: marked(keys), ...state, ais: aisOf(keys), where: whereTo, off: allOff }, allOff);
+    boxed(keys, { t: "proj", key: "p:" + x.path, path: x.path, name: x.name, game: (x.kind || x.type) === "game", cls: marked(keys), ...state, ais: aisOf(keys), where: whereTo, off: allOff }, allOff);
   }
   /* the chats of no project, of every computer together ("" here, "<machine>~" on another) */
   const homes = ["", ...s.machines.map((m) => m.id + "~")].filter((key) => nav.proj === key || chats.some((p) => isChat(p) && p.project === key && !p.own && !p.want && (p.started || p.busy)));
