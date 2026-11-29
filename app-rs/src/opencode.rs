@@ -3806,7 +3806,9 @@ mod tests {
         assert_eq!(asked(&mut t, "shell", "call_g").search, None, "only searches");
     }
 
-    #[cfg(windows)]
+    // (debug builds only: the stand-in model reaches OpenCode through FRIDAE_OPENCODE_TEST_CONFIG, which a release
+    // build, `cargo test --release` included, never reads)
+    #[cfg(all(windows, debug_assertions))]
     #[test]
     fn searches_never_reach_a_sign_in_in_the_real_opencode() {
         // End to end with the real OpenCode and a scripted model (a local stand-in, no real model): a game inside a

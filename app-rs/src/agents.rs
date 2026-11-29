@@ -11801,9 +11801,14 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         let c = chat_on_first("c-compact-cursor");
         c.st.lock().unwrap().ai = Some("cursor".into());
         c.st.lock().unwrap().kept_asked = true; // (over its kept process only)
-        let l = compaction_launches(&c, "manual");
-        assert_eq!(l.len(), 1);
-        assert_eq!(l[0].4, "/compress");
+        if c.live_allowed() {
+            let l = compaction_launches(&c, "manual");
+            assert_eq!(l.len(), 1);
+            assert_eq!(l[0].4, "/compress");
+        } else {
+            // (no kept Cursor process here, e.g. on Windows: it says it cannot)
+            assert_eq!(c.compact_ask("manual").err(), Some(crate::acp::NO_COMPACT));
+        }
     }
 
     #[test]
