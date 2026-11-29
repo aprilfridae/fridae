@@ -8,24 +8,25 @@ import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { TabShape, tabPaths } from "./tab";
 
 export const TAB_W = 148, TAB_H = 16;
-/* the top bar's height (its glass is the bar's, reaching up behind it) and how far in the tab sits */
-const TOP = 48, TAB_X = 24;
+/* the top bar's height (its glass is the bar's, reaching up behind it); the tab hangs in the middle of the page */
+const TOP = 48;
 const DOWN = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3.5l2.5 2.5L7 3.5" /></svg>;
 
 export function PullBar({ keep, what, bar, cls, start, onTuck, children }: { keep: string; what: string; bar: string; cls?: string; start?: boolean; onTuck?(): void; children: any }) {
   /* out or tucked as it was left; `start` says which until it has been pressed once */
   const [out, setOut] = useState(() => { try { const v = localStorage.getItem(keep); return v === null ? !!start : v === "1"; } catch (e) { return !!start; } });
   const [moving, setMoving] = useState(false);
-  const me = useRef<HTMLDivElement>(null), glass = useRef<HTMLDivElement>(null), edge = useRef<SVGPathElement>(null);
+  const me = useRef<HTMLDivElement>(null), glass = useRef<HTMLDivElement>(null), edge = useRef<SVGPathElement>(null), tab = useRef<HTMLButtonElement>(null);
   /* the glass is cut to the top bar, the bar and the tab as one shape, drawn again as the bar slides (over the page,
      which stays still under it) */
   useLayoutEffect(() => {
     const el = me.current!, g = glass.current!;
     const draw = () => {
-      const box = el.getBoundingClientRect(), w = box.width, h = box.height;
+      const box = el.getBoundingClientRect(), w = box.width, h = box.height, x = Math.round((w - TAB_W) / 2);
+      if (tab.current) tab.current.style.left = x + "px";
       /* the line under the bar and round the tab, drawn as one line so its pieces meet exactly */
-      if (edge.current) edge.current.setAttribute("d", `M0 0.5H${TAB_X}L` + tabPaths(TAB_W, TAB_H, false, { dx: TAB_X }).line.slice(1) + `H${w.toFixed(2)}`);
-      g.style.clipPath = `path('M0 0H${w}V${(TOP + h).toFixed(2)}H0Z${tabPaths(TAB_W, TAB_H, false, { dx: TAB_X, dy: TOP + h - 1 }).fill}')`;
+      if (edge.current) edge.current.setAttribute("d", `M0 0.5H${x}L` + tabPaths(TAB_W, TAB_H, false, { dx: x }).line.slice(1) + `H${w.toFixed(2)}`);
+      g.style.clipPath = `path('M0 0H${w}V${(TOP + h).toFixed(2)}H0Z${tabPaths(TAB_W, TAB_H, false, { dx: x, dy: TOP + h - 1 }).fill}')`;
     };
     draw();
     const ro = new ResizeObserver(draw); ro.observe(el);
@@ -41,7 +42,7 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, children }: { kee
       <div class="hf-glass" ref={glass} />
       <svg class="hf-edge" aria-hidden="true"><path ref={edge} /></svg>
       <div class="hf-in" inert={!out}><div class={bar}>{children}</div></div>
-      <button class="hf-tab" aria-expanded={out ? "true" : "false"} aria-label={(out ? "Tuck away " : "Show ") + what} title={(out ? "Tuck away " : "Show ") + what} onClick={fold}><TabShape w={TAB_W} h={TAB_H} />{DOWN}</button>
+      <button class="hf-tab" ref={tab} aria-expanded={out ? "true" : "false"} aria-label={(out ? "Tuck away " : "Show ") + what} title={(out ? "Tuck away " : "Show ") + what} onClick={fold}><TabShape w={TAB_W} h={TAB_H} />{DOWN}</button>
     </div>
   );
 }
