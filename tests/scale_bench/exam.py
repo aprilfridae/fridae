@@ -35,7 +35,10 @@ import json
 import os
 import platform
 import random
-import resource
+try:
+    import resource  # Unix only
+except ImportError:
+    resource = None
 import secrets
 import shutil
 import signal
@@ -87,6 +90,21 @@ def say(*a):
 
 
 def peak_rss_mb():
+    if resource is None:  # Windows: the process's peak working set
+        import ctypes
+        from ctypes import wintypes
+
+        class Counters(ctypes.Structure):
+            _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD)] + [
+                (n, ctypes.c_size_t) for n in ("PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage",
+                                               "QuotaPagedPoolUsage", "QuotaPeakNonPagedPoolUsage",
+                                               "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage")]
+        c = Counters()
+        c.cb = ctypes.sizeof(c)
+        k32 = ctypes.windll.kernel32
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        ok = ctypes.windll.psapi.GetProcessMemoryInfo(wintypes.HANDLE(k32.GetCurrentProcess()), ctypes.byref(c), c.cb)
+        return c.PeakWorkingSetSize / (1024 * 1024) if ok else 0.0
     r = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return r / (1024 * 1024) if sys.platform == "darwin" else r / 1024
 
