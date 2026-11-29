@@ -9,7 +9,7 @@ import { TabShape, tabPaths } from "./tab";
 
 export const TAB_W = 148, TAB_H = 16;
 /* the top bar's height (its glass is the bar's, reaching up behind it) and how far in the tab sits */
-const TOP = 48, TAB_X = 24;
+const TOP = 48, TAB_X = 24, ARROW = 9;
 const DOWN = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3.5l2.5 2.5L7 3.5" /></svg>;
 
 export function PullBar({ keep, what, bar, cls, start, onTuck, children }: { keep: string; what: string; bar: string; cls?: string; start?: boolean; onTuck?(): void; children: any }) {
@@ -18,9 +18,9 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, children }: { kee
   const [moving, setMoving] = useState(false);
   const me = useRef<HTMLDivElement>(null), glass = useRef<HTMLDivElement>(null), edge = useRef<SVGPathElement>(null), tab = useRef<HTMLButtonElement>(null);
   /* the glass is cut to the top bar, the bar and the tab as one shape, drawn again as the bar slides (over the page,
-     which stays still under it). The tab hangs in one place on every page: under the middle of the word "Overview"
-     where the top bar's name starts (where Overview's own name is), even if that takes part of it past the left edge;
-     TAB_X in when there is no top bar name to go by. */
+     which stays still under it). The tab hangs in one place on every page: its arrow right under where the top bar's
+     name starts (the same on every page), so part of the tab lies past the page's left edge, where it is cut off
+     (ui/index.html, .headfold); TAB_X in when there is no top bar name to go by. */
   useLayoutEffect(() => {
     const el = me.current!, g = glass.current!;
     const title = () => document.querySelector<HTMLElement>("#top .pname");
@@ -28,14 +28,10 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, children }: { kee
       const box = el.getBoundingClientRect(), w = box.width, h = box.height, t = title();
       let x = TAB_X;
       if (t && t.offsetParent) {
-        /* where the name's words start (not its button's padding), and how wide "Overview" is in its font */
-        const r = document.createRange(); r.selectNodeContents(t); const start = r.getBoundingClientRect().left;
-        const cx = document.createElement("canvas").getContext("2d");
-        if (cx) {
-          const cs = getComputedStyle(t), ls = parseFloat(cs.letterSpacing) || 0;
-          cx.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
-          x = Math.round(start - box.left + (cx.measureText("Overview").width + ls * 8) / 2 - TAB_W / 2);
-        }
+        /* where the name's words start (not its button's padding); the arrow (ARROW px wide, in the tab's middle)
+           starts there */
+        const r = document.createRange(); r.selectNodeContents(t);
+        x = Math.round(r.getBoundingClientRect().left - box.left + ARROW / 2 - TAB_W / 2);
       }
       if (tab.current) tab.current.style.left = x + "px";
       /* the line under the bar and round the tab, drawn as one line so its pieces meet exactly */

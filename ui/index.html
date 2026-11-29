@@ -868,7 +868,8 @@ body:not(.promos):not(.newproj):not(.review):not(.all) .stage:has(.main > .headf
 #review, #promos, #newproj, #allproj { margin-top: -48px; }
 #review, #promos, #newproj { padding-top: 72px; }
 .headfold { --fold-bg: transparent; --fold-line: color-mix(in oklab, var(--text) 22%, var(--bg));
-  position: relative; z-index: 3; display: grid; grid-template-rows: 0fr; transition: grid-template-rows 280ms var(--ease); }
+  position: relative; z-index: 3; display: grid; grid-template-rows: 0fr; transition: grid-template-rows 280ms var(--ease);
+  overflow-x: clip; overflow-y: visible; }   /* the tab's part past the page's left edge is cut off there, not drawn over the sidebar */
 /* the bar's glass: from the window's top to the foot of its tab, cut to the bar and the tab (PullBar.tsx draws the cut) */
 .hf-glass { position: absolute; z-index: -1; left: 0; right: 0; top: -48px; bottom: -15px; pointer-events: none;
   background: color-mix(in srgb, var(--bg) var(--glass-opacity), transparent);
