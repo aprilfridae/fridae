@@ -1188,7 +1188,7 @@ pub fn member_prompt(agent_id: &str) -> String {
         let list: Vec<String> = run.members.iter().map(|m| format!("@{} ({}, {})", m.name, m.role, shown_status(m))).collect();
         return format!(
             "\n\nYOUR SWARM (the experts you started work at once): {}. Every writer has its own copy and branch; the app merges \
-             each verified part into {} and files a Review item for the user's yes. Post with rbx_team action 'post' (to \
+             each verified part into {} and files an item for the user's yes. Post with rbx_team action 'post' (to \
              [\"@name\"], [\"@role\"] or [\"@all\"]). The board is a live thread: what is new on it, and anything the user writes \
              to you while you work, is shown to you at your next step, so never wait or poll for it ('wait_board' returns \
              within a minute for you). Parked members cost nothing and wake when mentioned. Ask @librarian knowledge questions \

@@ -48,7 +48,7 @@ const OLD_PLUGIN: &str = "Studio's Fridae plugin is an older copy that cannot ha
 /// Asked after a refusal that leaves the files-only undo open.
 const OR_FILES_ONLY: &str = " \u{2014} undo the files only?";
 /// Added to a refusal that comes after the run was paused for the undo.
-const STILL_PAUSED: &str = " The run is paused; press Resume in Review.";
+const STILL_PAUSED: &str = " The run is paused; press Resume at the top of the Lead's chat.";
 /// The chosen checkpoint has no copy of Studio's scripts, but the run used Studio after it.
 const NO_PIN_AT_CHECKPOINT: &str = "Roblox Studio was not connected when that checkpoint was taken, so there is no copy of its scripts from then, and the run used Studio after it";
 /// What `.fridae/.gitignore` keeps out of the checkpoint commits: review pictures and clips (the item files stay
@@ -602,7 +602,7 @@ fn undo_with(project: &str, stage: Option<&str>, files_only: bool, link: &dyn St
             }
         }
     }
-    lines.push("The run is paused. Press Resume in Review when it should carry on.".to_string());
+    lines.push("The run is paused. Press Resume at the top of the Lead's chat when it should carry on.".to_string());
     lines.push("The run's task cards were kept.".to_string());
     let text = lines.join("\n");
     if let Some(l) = &live {

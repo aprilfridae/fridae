@@ -17,7 +17,7 @@ export const EFFORT_NAMES: Record<string, string> = { low: "low effort", medium:
 /* [id, name, the one line its row in the menu says, the whole of it (the row's tooltip)] */
 export const RUN_MODES: [string, string, string, string][] = [
   ["full", "Full auto", "Never asks, and keeps going until done.", "Never asks permission: every tool and command just runs, and it keeps going until the job is done. It still won't spend money, publish or delete your work unless you ask."],
-  ["studio", "Studio", "A Lead and its experts build the project, stage by stage.", "A Lead takes this project through its stages and hands each part to an expert. Finished work and decisions wait for you in Review."],
+  ["studio", "Studio", "A Lead and its experts build the project, stage by stage.", "A Lead takes this project through its stages and hands each part to an expert. Finished work and decisions wait for you at the end of its chat."],
 ];
 export type Att = { image: boolean; label: string; preview: string; name: string | null; failed: boolean };
 const get = (k: string) => { try { return localStorage.getItem(k); } catch (e) { return null; } };
@@ -244,7 +244,7 @@ export function studioWhy() {
 export function studioLine(p: any) {
   const g = gameInFront(); if (!g) return "";
   const r = H.rvAll[g.path], run = r && r.run;
-  if (H.runActive(run)) return p && run.lead === p.id ? "This chat leads " + g.name + "'s run. Answer it in Review." : "Another chat leads " + g.name + "'s run.";
+  if (H.runActive(run)) return p && run.lead === p.id ? "This chat leads " + g.name + "'s run. What waits for you is at the end of it." : "Another chat leads " + g.name + "'s run.";
   return C.runMode === "studio" ? "Your next message starts a studio run for " + g.name + "." : "";
 }
 /* the mode button and its menu: the four ways it works, one line each */
@@ -348,7 +348,7 @@ async function studioSend(p: any, said: string, ready: Att[], chosen: boolean) {
     if (!text().trim()) C.box!.value = said;
     if (!C.pending.length) C.pending = ready;
     fit();
-    if (link) noteReview(why, link); else note(why);
+    if (link) noteLead(why, link); else note(why);
   };
   const pr = p.project;
   /* no project folder: this message goes in Full auto */
@@ -374,10 +374,10 @@ async function studioSend(p: any, said: string, ready: Att[], chosen: boolean) {
   if (res.warning) note(res.warning);
   H.loadReview(pr.path);
 }
-/* a passing word over the message box, with a way to Review */
-function noteReview(said: string, path: string) {
-  const b = document.createElement("button"); b.className = "linkish"; b.textContent = "Open Review";
-  b.onclick = () => { if (b.parentElement) b.parentElement.classList.remove("on"); H.openInReview(path); };
+/* a passing word over the message box, with a way to the chat that leads the project's run */
+function noteLead(said: string, path: string) {
+  const b = document.createElement("button"); b.className = "linkish"; b.textContent = "Open its chat";
+  b.onclick = () => { if (b.parentElement) b.parentElement.classList.remove("on"); H.openWaiting(path); };
   H.say(said, b);
 }
 

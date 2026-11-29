@@ -1,44 +1,39 @@
-/* Review's own look (ui/src/review). The page's shell, colours, buttons and fields are ui/index.html's: this is
-   only what belongs to this screen. */
-/* Review: what waits for the user, and nothing else. A tab per project that has something; in it, each thing is its
-   pictures (press one to see it large), its title, and Approve or Ask for changes. Three sizes of type on the page:
-   14px for what is read or pressed, 12px for a tab's count, and no more. */
-.rv-page { max-width: 960px; margin: 0 auto; container-type: inline-size; }
-#review * { font-family: inherit; font-size: 14px; letter-spacing: 0; }
-/* the bar the projects pull down in (chat/PullBar.tsx): at the top of the scrolling page, its whole width, and kept there,
-   just under the top bar, as the page scrolls under it (a sticky top is measured inside the page's padding, hence -24px).
-   Inside, one row of project pills, as in Overview's bar */
-.rv-fold { position: sticky; top: -24px; z-index: 3; margin: -24px -24px 24px; }
-.rvbar { padding: 10px 0; }
-/* the projects are the shared pills (ui/index.html .fold-pills); the page's own 14px is not theirs */
-#review .fp { font-size: 13px; }
-/* the chosen project's things sit in one box, a hairline between them */
-#rv-items { display: grid; grid-template-columns: minmax(0, 1fr); outline: 0; border: 1px solid var(--line); border-radius: var(--r-m); background: var(--card); }
-#rv-items[hidden], .rv-col[hidden] { display: none; }
+/* What waits for the user, at the end of a Lead's chat (ui/src/review/Waiting.tsx). The page's colours, buttons and
+   fields are ui/index.html's (.rv-item, .rv-media, .rv-change there are shared with Settings' Skills cards): this is
+   only the box's own look. Each thing is its pictures (press one to see it large), its title, and Approve or Ask for
+   changes; a to-do only the user can do has Done. */
+.waiting { margin: 8px 0 16px; container-type: inline-size; }
+.waiting h3 { margin: 0 0 8px; font-size: 14px; line-height: 20px; font-weight: 600; color: var(--text); }
+.waiting * { font-family: inherit; letter-spacing: 0; }
+.waiting-more { display: inline-block; margin: 8px 0 0; font-size: 14px; }
+/* the things sit in one box, a hairline between them */
+.rv-items { display: grid; grid-template-columns: minmax(0, 1fr); border: 1px solid var(--line); border-radius: var(--r-m); background: var(--card); font-size: 14px; }
+.rv-items[hidden], .rv-col[hidden] { display: none; }
 /* things with pictures on one side, the rest on the other; with only one kind, that side is the whole box */
-#rv-items.two { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
-.rv-col { min-width: 0; padding: 24px; }
-#rv-items.two .rv-col + .rv-col { border-left: 1px solid var(--line); }
-@container (max-width: 700px) {
-  #rv-items.two { grid-template-columns: minmax(0, 1fr); }
-  #rv-items.two .rv-col + .rv-col { border-left: 0; border-top: 1px solid var(--line); }
+.rv-items.two { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+.rv-col { min-width: 0; padding: 20px; }
+.rv-items.two .rv-col + .rv-col { border-left: 1px solid var(--line); }
+@container (max-width: 640px) {
+  .rv-items.two { grid-template-columns: minmax(0, 1fr); }
+  .rv-items.two .rv-col + .rv-col { border-left: 0; border-top: 1px solid var(--line); }
 }
-.rv-card { padding: 0 0 24px; }
-.rv-card + .rv-card { padding-top: 24px; border-top: 1px solid var(--line); }
+.rv-card { padding: 0 0 20px; }
+.rv-card + .rv-card { padding-top: 20px; border-top: 1px solid var(--line); }
 .rv-card:last-child { padding-bottom: 0; }
-.rv-card h4 { margin: 0 0 12px; line-height: 20px; font-weight: 600; overflow-wrap: anywhere; }
+.rv-card h4 { margin: 0 0 12px; font-size: 14px; line-height: 20px; font-weight: 600; overflow-wrap: anywhere; }
 /* every picture and clip is one size, in rows that wrap; a picture opens large when pressed */
-#rv-items .rv-media { display: grid; grid-template-columns: repeat(auto-fill, 184px); gap: 12px; overflow: visible; margin: 0 0 16px; }
-#rv-items .rv-media > * { width: 184px; height: 115px; max-width: none; border-radius: var(--r-s); }
-#rv-items .rv-media img, #rv-items .rv-media video { display: block; width: 100%; height: 100%; max-width: none; max-height: none; object-fit: cover; }
+.rv-items .rv-media { display: grid; grid-template-columns: repeat(auto-fill, 168px); gap: 12px; overflow: visible; margin: 0 0 16px; }
+.rv-items .rv-media > * { width: 168px; height: 105px; max-width: none; border-radius: var(--r-s); }
+.rv-items .rv-media img { display: block; width: 100%; height: 100%; max-width: none; max-height: none; object-fit: cover; }
+/* a clip is the same size as a picture, whole (a tall phone clip stands in the middle of its tile) */
+.waiting .rv-items .rv-media > video { display: block; width: 168px; height: 105px; max-width: none; max-height: none; object-fit: contain; background: #000; }
 .rv-card .act { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; }
-#review .pill { height: var(--h-m); padding: 0 16px; font-weight: 400; }
+.waiting .pill { height: var(--h-m); padding: 0 16px; font-size: 14px; font-weight: 400; }
 .rv-item.rv-card.done { padding: 0 0 16px; }
 .rv-item.rv-card:last-child { padding-bottom: 0; }
 .rv-item.rv-card.done + .rv-card { padding-top: 16px; }
 /* a thing someone was sent to is marked for a moment (the outline itself is .rv-item.flash, in index.html) */
 .rv-card.flash { border-radius: 2px; }
-.rv-nothing { margin: 96px 0 0; text-align: center; color: var(--dim); }
 
 /* a picture, large, over the page */
 .light { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; background: rgba(0, 0, 0, 0.86); opacity: 0; pointer-events: none; transition: opacity 180ms ease; padding: 32px; }

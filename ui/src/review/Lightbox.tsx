@@ -1,4 +1,4 @@
-/* A picture, large, over the page: from Review and from the chat's pictures. With several, the arrow keys go
+/* A picture, large, over the page: from what waits for the user and from the chat's pictures. With several, the arrow keys go
    through them; Escape or a press anywhere closes it and the keyboard goes back to where it was. */
 import { useEffect, useRef } from "preact/hooks";
 import { store, useStore, type Light } from "../store";

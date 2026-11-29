@@ -3,6 +3,7 @@
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api, TOKEN } from "../api";
 import { zoom } from "../review/Lightbox";
+import { Waiting } from "../review/Waiting";
 import { pressOpenCode, pressSignIn } from "../ai";
 import { H } from "./host";
 import { askNight, drop, fresh, nightOpen, paintNightTag, partChanged, tlOf, touch, useTick, type Part, type Row } from "./chatStore";
@@ -305,7 +306,7 @@ export function RowBody({ row }: { row: Row }) {
     case "nightask": return <NightAsk row={row} />;
     case "compact": return <CompactLine c={row} />;
     case "card": return <div class={"ask" + en(row)}><h4>{row.title}</h4><p style="white-space: pre-line">{row.text}</p></div>;
-    case "wait": return <div class={"studio-wait" + en(row)}><span>Waiting for you in Review</span><button class="linkish" onClick={() => H.openInReview(p.project && p.project.path)}>Open Review</button></div>;
+    case "wait": return <div class={"wait-row" + en(row)}><Waiting path={row.path} /></div>;
     case "queue": return (
       <div class="qbox">
         {row.items.map((q: any) => (

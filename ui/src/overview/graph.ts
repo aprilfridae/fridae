@@ -212,11 +212,11 @@ function start() {
     watch();
   }, failed);
 }
-/* a press on a node: a project opens its Lead's chat, or its Review when it has no Lead; a chat opens in Chat, an
+/* a press on a node: a project opens its Lead's chat, or with no Lead the chat holding what waits for the user; a chat opens in Chat, an
    expert too, and a saved chat is opened first */
 function open(i: number) {
   const n = og.nodes[i]; if (!n) return;
-  if (n.kind === "project") { if (n.lead) host.openChatById(n.lead); else if (n.path) host.openInReview(n.path); else host.showProject(n.path || "", "chat"); }
+  if (n.kind === "project") { if (n.lead) host.openChatById(n.lead); else if (n.path) host.openWaiting(n.path); else host.showProject(n.path || "", "chat"); }
   else if (n.kind === "chat" || n.kind === "expert") host.openChatById(n.pane!);
   else if (n.kind === "saved") host.openChatById(n.chat!);
 }

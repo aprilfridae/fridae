@@ -1,24 +1,27 @@
-/* What Review shows, worked out from what the store holds. */
+/* What waits for the user on each project (shown at the end of its Lead's chat: Waiting.tsx), worked out from what
+   the store holds. */
 import { useReducer } from "preact/hooks";
 import { TOKEN } from "../api";
 import type { Answered, NeedCard, ReviewItem, ReviewReply } from "../store";
 
-/* the Lead's own board cards point at Review, so Review leaves them out */
-const LEAD_CARD = "Waiting for your answer in Review";
-const LEAD_PAUSED_CARD = "The studio run is paused. Resume it in Review";
+/* the Lead's own board cards say the run waits for the user; the box leaves them out (the app writes these words) */
+const LEAD_CARDS = ["Waiting for your answer in the Lead's chat", "The studio run is paused. Resume it in the Lead's chat",
+  "Waiting for your answer in Review", "The studio run is paused. Resume it in Review"];
 
 type Done = Record<string, Answered>;
+/* told to the page when something is answered, so the counts follow */
+export type Answer = (id: string, said: string) => void;
 /* one thing on the page: finished work to approve (`item`) or a to-do only the user can do (`need`) */
 export type Thing = { key: string; id: string; path: string; item?: ReviewItem; need?: NeedCard; media: string[]; pics: string[]; said: string | null };
 
-const needCards = (r?: ReviewReply) => ((r && r.needs) || []).filter((c) => (c.note || "") !== LEAD_CARD && (c.note || "") !== LEAD_PAUSED_CARD);
+const needCards = (r?: ReviewReply) => ((r && r.needs) || []).filter((c) => !LEAD_CARDS.includes(c.note || ""));
 const shown = (done: Done, id: string) => !done[id] || !done[id].gone;
 export const isClip = (file: string) => /\.(mp4|mov)$/i.test(file);
 /* a project on another of the user's computers has its pictures there too (`via`: ui/src/remote/route.ts) */
 export const mediaUrl = (r: ReviewReply, id: string, file: string) =>
   (r.via || "") + "/media/review/" + encodeURIComponent(r.key) + "/" + encodeURIComponent(id) + "/" + encodeURIComponent(file) + "?t=" + TOKEN;
 
-/* how many things need the user on a project: what its run waits for, and its to-dos. The number on its tab. */
+/* how many things need the user on a project: what its run waits for, and its to-dos. The number on its sidebar row. */
 export function needsCount(r: ReviewReply | undefined, done: Done) {
   const waiting = ((r && r.items) || []).filter((i) => i.status === "waiting" && !done[i.id] && i.blocking);
   return waiting.length + needCards(r).filter((c) => !done[c.id]).length;
@@ -47,7 +50,7 @@ export function things(path: string, r: ReviewReply | undefined, done: Done): Th
   return items.filter((i) => i.blocking).map(item).concat(needCards(r).filter((c) => shown(done, c.id)).map(need), items.filter((i) => !i.blocking).map(item));
 }
 
-/* What a thing's box remembers while it is on the page, whichever tab is in front: whether it has been shown (its
+/* What a thing's box remembers while it is shown, whichever chat is in front: whether it has been shown (its
    entrance plays once), and a change note being written. */
 export type Kept = { entered: boolean; open: boolean; note: string; err: string; busy: boolean };
 const kept = new Map<string, Kept>();

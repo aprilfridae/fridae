@@ -227,7 +227,7 @@ def _stage(project, a):
 def _stage_locked(project, sid, status):
     run = load_run(project)
     if run.get("ended") and not run.get("on"):
-        raise KitError("This studio run was ended in the app's Review tab, so its stages no longer change. Stop here; a "
+        raise KitError("This studio run was ended in the app, so its stages no longer change. Stop here; a "
                        "new run starts from the app.")
     entry = [s for s in run["stages"] if s["id"] == sid][0]
     now = time.time()

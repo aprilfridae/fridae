@@ -3,7 +3,7 @@
 The Lead's calls go through rbxkit_mcp.handle (the same JSON-RPC entry point the AI uses). A small thread stands in for
 the desktop app: it picks up rbx_team requests from the work folder and answers each with a finished report that names
 a picture, as a real expert would. The user's decisions are written straight into the review item files, as the app's
-Review tab does.
+Approve and Ask for changes buttons do.
 """
 import json
 import os
@@ -104,7 +104,7 @@ class StudioFlowTests(unittest.TestCase):
         return text.split("[", 1)[1].split("]", 1)[0]
 
     def decide(self, item_id, status, note=""):
-        """What the app's Review tab writes when the user presses Approve or sends a Change."""
+        """What the app writes when the user presses Approve or sends a Change."""
         path = os.path.join(self.project, ".fridae", "review", item_id + ".json")
         with open(path, encoding="utf-8") as f:
             item = json.load(f)

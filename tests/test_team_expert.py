@@ -277,7 +277,7 @@ class LeadWaitTests(unittest.TestCase):
         threading.Timer(0.6, lambda: self.run_file(on=False, ended=time.time())).start()
         out, took = self.wait()
         self.assertLess(took, 2)
-        self.assertIn("ended in Review", out)
+        self.assertIn("run was ended", out)
 
     def test_run_ended_before_the_wait_is_no_run(self):
         import time

@@ -1,10 +1,9 @@
-/* What every thing in Review has: its box (answered, it is one line), and under its title either Approve and Ask
+/* What every thing waiting for the user has: its box (answered, it is one line), and under its title either Approve and Ask
    for changes (finished work) or Done (a to-do only the user can do). */
 import type { ComponentChildren } from "preact";
 import { useRef } from "preact/hooks";
 import { api } from "../api";
-import { useKept, type Kept, type Thing } from "./model";
-import type { Answer } from "./Review";
+import { useKept, type Answer, type Kept, type Thing } from "./model";
 
 export type ItemProps = { thing: Thing; flash: boolean; onAnswered: Answer };
 /* what a thing's box remembers, and how its parts change it */

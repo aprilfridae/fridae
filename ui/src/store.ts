@@ -12,7 +12,7 @@ export type Machine = { id: string; name: string; addr: string; port: number; fp
 export type ProjReply = { projects: Project[]; default_parent?: string; default_parent_plain?: string; git?: boolean };
 export type ReviewItem = { id: string; title?: string; summary?: string; status: string; blocking?: boolean; created?: number; media?: string[] };
 export type NeedCard = { id: string; title?: string; note?: string };
-/* a project's GET /api/review reply, as far as Review uses it */
+/* a project's GET /api/review reply: what waits for the user there, and its run */
 export type ReviewReply = { project: string; key: string; items?: ReviewItem[]; needs?: NeedCard[]; via?: string };
 /* something answered on the page: it stays as one line (`said`) until `gone` */
 export type Answered = { at: number; gone?: boolean; said?: string };
@@ -23,9 +23,7 @@ export type State = {
   projReply: ProjReply;                      /* the same list with the rest of its reply (New project reads where and git) */
   review: Record<string, ReviewReply>;       /* project path -> its review reply */
   reviewDone: Record<string, Answered>;      /* item or card id -> the answer made here */
-  reviewOrder: string[];                     /* the tabs' order, set when the page opens */
-  reviewTab: string;                         /* the project whose things are shown */
-  reviewJump: { path: string; id?: string; n: number } | null;   /* "go to this project (and this thing)" */
+  reviewJump: { path: string; id?: string; n: number } | null;   /* "go to what waits on this project (and this thing)" */
   light: Light | null;                       /* the picture shown large */
   /* what the old page already fetches or holds, for Settings and Usage */
   status: any;                               /* GET /api/status, as the page's poll last had it */
@@ -77,7 +75,7 @@ export type UsageToday = { all: Sum; first: boolean; rows: [string, Sum, string,
 /* `text` is Settings' longer words, `short` the Promos tab's */
 export type EngineRow = { text: string; short: string; button: string; error: string; bar: number; ready: boolean; running: boolean; title: string };
 
-let state: State = { projects: [], projReply: { projects: [] }, review: {}, reviewDone: {}, reviewOrder: [], reviewTab: "", reviewJump: null, light: null,
+let state: State = { projects: [], projReply: { projects: [] }, review: {}, reviewDone: {}, reviewJump: null, light: null,
   status: {}, polls: 0, ais: [], curProj: "", settings: { open: false, page: "general", n: 0 }, usageOpen: false, usage: null, gh: null, ghNote: "", ghBusy: false,
   engine: null, saved: { chats: [], deleted: [] }, setupOut: "", scale: 100, sideW: 232, theme: { id: "fridae", mode: "dark" },
   nav: { view: "chat", proj: null, chat: null }, chats: [], steps: {}, teams: {}, notConnected: null, machines: [] };

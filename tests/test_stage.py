@@ -246,7 +246,7 @@ class StageTests(unittest.TestCase):
         def copy_then_approve(project, item_id, paths):
             out = real(project, item_id, paths)
             item = self.item(old)
-            item["status"] = "approved"  # the user approved it in Review just now
+            item["status"] = "approved"  # the user approved it in the Lead's chat just now
             self.write_item(item)
             return out
 

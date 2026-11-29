@@ -5,7 +5,6 @@ import { render, type ComponentType } from "preact";
 import { store } from "./store";
 import { setHost } from "./host";
 import * as ai from "./ai";
-import { Review } from "./review/Review";
 import { Lightbox, zoom } from "./review/Lightbox";
 import { Settings } from "./settings/Settings";
 import { closeSettings, openSettings, showPage } from "./settings/state";
@@ -33,7 +32,7 @@ import { api } from "./api";
 import * as remoteRoute from "./remote/route";
 import { boxStatus, start as startRemote, withHistory, withProjects } from "./remote/remote";
 
-const screens: Record<string, ComponentType<any>> = { review: Review, lightbox: Lightbox, settings: Settings, usage: UsageWindow, sidebar: Sidebar, "side-over": SideOver, overview: Overview,
+const screens: Record<string, ComponentType<any>> = { lightbox: Lightbox, settings: Settings, usage: UsageWindow, sidebar: Sidebar, "side-over": SideOver, overview: Overview,
   chat: ChatMain, "chat-top": TopBar, promos: Promos, newproj: NewProject, project: ProjectPanel, "win-bar": WindowBar };
 
 function mount(name: string, el: Element, props?: Record<string, unknown>) {

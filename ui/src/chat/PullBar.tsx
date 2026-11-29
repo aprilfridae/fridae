@@ -1,5 +1,5 @@
 /* A bar tucked away behind a tab at the top of a page, which slides out when the tab is pressed: a chat's (its name,
-   the run's controls), the Overview's (what is going in every project) and Review's (which project to look at). One look
+   the run's controls), and the Overview's (what is going in every project). One look
    for every page: the bar, the tab and the top bar above them are one sheet of frosted glass the page runs under, one
    lighter line runs under the bar and round the tab, and the tab is the same size everywhere (TAB_W by TAB_H). Whether
    it is out is remembered under `keep`. While it moves (and while tucked) it is clipped; once out, its menus may hang

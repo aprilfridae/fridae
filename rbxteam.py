@@ -422,8 +422,8 @@ def wait(ids, timeout=600):
 
 
 EARLY = {
-    "ended": "the studio run was ended in Review. Start nothing new: finish up and report",
-    "paused": "the studio run was paused in Review. Hand out nothing new; finish what you are doing and report",
+    "ended": "the studio run was ended. Start nothing new: finish up and report",
+    "paused": "the studio run was paused. Hand out nothing new; finish what you are doing and report",
     "message": "the user sent you a message. It reaches you when this turn ends, so end the turn with a short note "
                "(your experts keep working; wait for them again next turn)",
     "decision": "a decision or other news is waiting for you. Call rbx_stage action 'decisions', act on it, then wait again",

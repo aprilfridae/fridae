@@ -21,7 +21,7 @@ export function TopBar() {
   const view = H.view, curProj = H.curProj, page = H.isPage(view), game = H.isGameProj(curProj), nav = useRef<HTMLElement>(null), mode = ovMode.use();
   const pr = (H.projects.projects || []).find((x: any) => x.path === curProj);
   /* another computer's chats with no project ("<machine>~") are that computer's No project */
-  const name = view === "newproj" ? "New project" : view === "all" ? "Overview" : view === "review" ? "Review" : curProj && !isHome(curProj) ? (pr ? pr.name : H.prName(curProj)) : "No project";
+  const name = view === "newproj" ? "New project" : view === "all" ? "Overview" : curProj && !isHome(curProj) ? (pr ? pr.name : H.prName(curProj)) : "No project";
   /* the chosen tab's background slides from the last one to it */
   useEffect(() => { requestAnimationFrame(() => H.slideMark(nav.current)); }, [view, curProj, game, page]);
   return <>
@@ -95,7 +95,7 @@ function ConvMenu({ close, rename }: { close(): void; rename(): void }) {
   </>;
 }
 
-/* the chat's state in a few words, which is the way to Review when that is where to go */
+/* the chat's state in a few words, which is the way to what waits for the user when that is where to go */
 function metaOf(p: any): [string, boolean, string] {
   const path = p && p.project && p.project.path, r = path && H.rvAll[path], run = r && r.run;
   const live = p && p.overnight && p.overnight > Date.now() / 1000;
@@ -130,9 +130,9 @@ function RunPlay({ path }: { path: string }) {
     H.loadReview(path);
   };
   const tip = state + ". " + (more || why) + (going ? " Press to pause the run." : " Press to resume the run.") + (err ? " " + err : "");
-  /* while the run waits on the user, the way to Review stays beside the button */
+  /* while the run waits on the user, the way to what it waits for stays beside the button */
   return <>
-    {state === "Waiting for you" && <button class="linkish" title="Open Review" onClick={() => H.openInReview(path)}>{state}</button>}
+    {state === "Waiting for you" && <button class="linkish" title="Show what waits for you" onClick={() => H.openWaiting(path)}>{state}</button>}
     <button class={"run-play" + (shown ? " going" : "") + (err ? " err" : "")} type="button" onClick={press} title={tip}
       aria-label={(going ? "The run is going (" + state + "). Pause it" : "The run is paused. Resume it")} aria-pressed={shown ? "false" : "true"}>
       <span class="rp-ico" aria-hidden="true"><i /><i /></span>
@@ -174,7 +174,7 @@ export function ChatHead() {
       </span>
       {/* how full the chat's context is, and Compact (Context.tsx): in the bar the tab brings down */}
       <ContextTop p={p} />
-      <span class="meta" id="chat-meta">{p && H.leadsRun(p) && path ? <RunPlay path={path} /> : !text ? null : review ? <button class="linkish" title="Open Review" onClick={() => H.openInReview(path)}>{text}</button> : text}</span>
+      <span class="meta" id="chat-meta">{p && H.leadsRun(p) && path ? <RunPlay path={path} /> : !text ? null : review ? <button class="linkish" title="Show what waits for you" onClick={() => H.openWaiting(path)}>{text}</button> : text}</span>
       <RunBar />
     </PullBar>
   );
@@ -284,7 +284,7 @@ function RunBar() {
         <div class="seg" data-r="rv-max" ref={max} onClick={(e) => { const b = (e.target as Element).closest("button"); if (!b) return; max.current!.querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b)); settings({ max_experts: +b.dataset.n! }); }}>
           {[1, 2, 3, 4].map((k) => <button data-n={k}>{k}</button>)}
         </div>
-        <div class="act"><button class="pill sm" data-r="rv-undo" title="Put the project back as it was at one of the run's checkpoints" onClick={() => setBox({ ...mine, undo: ++n.current })}>Undo this run</button><button class="pill sm" data-r="rv-end" title="Stop this run so a new one can start. The project's files, review items and checkpoints stay." onClick={() => setBox({ ...mine, end: ++n.current })}>End this run</button></div>
+        <div class="act"><button class="pill sm" data-r="rv-undo" title="Put the project back as it was at one of the run's checkpoints" onClick={() => setBox({ ...mine, undo: ++n.current })}>Undo this run</button><button class="pill sm" data-r="rv-end" title="Stop this run so a new one can start. The project's files, finished work and checkpoints stay." onClick={() => setBox({ ...mine, end: ++n.current })}>End this run</button></div>
         <div data-r="rv-undo-box">{mine.undo > 0 && <UndoRun key={mine.undo} path={path} shut={() => setBox((b) => ({ ...b, undo: 0 }))} />}</div>
         <div data-r="rv-end-box">{mine.end > 0 && <EndRun key={mine.end} path={path} shut={() => setBox((b) => ({ ...b, end: 0 }))} />}</div>
         <p class="rv-err" data-r="rv-err">{mine.err}</p>

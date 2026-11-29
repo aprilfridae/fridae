@@ -343,7 +343,7 @@ fn account_limit(msg: &str) -> bool {
         || low.contains("out of extra usage")
 }
 
-const LIMIT_END: &str = "Studio run paused: the AI's usage limit was reached. Press Resume in Review once it is back.";
+const LIMIT_END: &str = "Studio run paused: the AI's usage limit was reached. Press Resume at the top of the Lead's chat once it is back.";
 const FAILED_END: &str = "Studio run stopped: three turns in a row failed.";
 
 /// Whether Claude Code's closing "result" event reports a finished turn. "Not logged in" arrives as a result with
@@ -374,7 +374,7 @@ fn next_step(mode: Mode, got_result: bool, said: &str, state: &mut LoopState) ->
                     Step::CarryOn(TURN_FAILED)
                 }
             } else if studio && said.starts_with("STATUS: WAITING") {
-                // everything left depends on the user's answer in Review: stop the clock until they give it
+                // everything left depends on the user's answer: stop the clock until they give it
                 state.fails = 0;
                 state.done = 0;
                 state.night = false;
@@ -385,13 +385,13 @@ fn next_step(mode: Mode, got_result: bool, said: &str, state: &mut LoopState) ->
                 if state.done >= 2 {
                     state.night = false;
                     Step::End(if studio {
-                        "Studio run finished: twice in a row there was nothing more it could do without you. See Review for what needs you."
+                        "Studio run finished: twice in a row there was nothing more it could do without you. What needs you is at the end of this chat."
                     } else {
-                        "Overnight mode finished: twice in a row there was nothing more it could do without you. See Review for what needs you."
+                        "Overnight mode finished: twice in a row there was nothing more it could do without you. What needs you is at the end of this chat."
                     })
                 } else {
                     Step::CarryOn(if studio {
-                        "Studio run: call rbx_stage decisions and act on every answer, then, within any limits I set in this chat, hand the next job the stages need to the right expert. If everything left waits on my answer in Review, end with STATUS: WAITING. If the run is truly finished, say so and end with STATUS: DONE."
+                        "Studio run: call rbx_stage decisions and act on every answer, then, within any limits I set in this chat, hand the next job the stages need to the right expert. If everything left waits on my answer, end with STATUS: WAITING. If the run is truly finished, say so and end with STATUS: DONE."
                     } else {
                         "Overnight mode: within any limits I set in this chat, pick the next most valuable thing you can do without me (the board's todo cards first, then what PROJECT.md says is missing, then bugs, polish and playtesting) and do it. If nothing inside my limits is left, say so and end with STATUS: DONE."
                     })
@@ -506,10 +506,10 @@ fn helper_ask(ask: &Ask, helper: bool) -> Ask {
     Ask { full: ask.full || helper, ..ask.clone() }
 }
 
-/// What a Lead is told when its run was ended in Review while it worked or waited.
-const RUN_ENDED: &str = "Studio run ended in Review. Its files and review items are kept.";
+/// What a Lead is told when its run was ended (the run's menu in its chat) while it worked or waited.
+const RUN_ENDED: &str = "Studio run ended. Its files and the work it filed for you are kept.";
 
-/// A Lead whose run was ended (Review's "End this run"): nothing carries on and nothing waits any more.
+/// A Lead whose run was ended ("End this run", in the run's menu): nothing carries on and nothing waits any more.
 fn ended_step(step: Step, ended: bool, state: &mut LoopState) -> Step {
     match step {
         Step::CarryOn(_) | Step::Wait if ended => {
@@ -1635,7 +1635,7 @@ fn handover_lines(log: &[Value], from: &str) -> Vec<String> {
                 }
                 if app || typed.is_some() {
                     for (title, note) in text.lines().filter_map(change_note) {
-                        lines.push(("User".to_string(), format!("(asked for changes in Review, on \"{title}\") {note}")));
+                        lines.push(("User".to_string(), format!("(asked for changes on \"{title}\") {note}")));
                     }
                 }
             }
@@ -3723,7 +3723,7 @@ impl Agent {
         self.st.lock().unwrap().overnight_until > paths::now_secs()
     }
 
-    /// Whether a Studio run in this chat is stopped at a gate, waiting for the user's answer in Review.
+    /// Whether a Studio run in this chat is stopped at a gate, waiting for the user's answer.
     pub fn studio_waiting(&self) -> bool {
         self.st.lock().unwrap().studio_waiting
     }
@@ -6277,9 +6277,9 @@ impl Agent {
             } else if stopped {
                 ("todo", Some("Stopped before it finished.".to_string()))
             } else if waiting.is_some() && paused {
-                ("needs", Some("The studio run is paused. Resume it in Review".to_string()))
+                ("needs", Some("The studio run is paused. Resume it in the Lead's chat".to_string()))
             } else if waiting.is_some() {
-                ("needs", Some("Waiting for your answer in Review".to_string()))
+                ("needs", Some("Waiting for your answer in the Lead's chat".to_string()))
             } else if said.starts_with("STATUS: NEEDS YOU") {
                 ("needs", Some(last_line.splitn(2, ':').nth(1).and_then(|r| r.splitn(2, ':').nth(1)).unwrap_or("").trim().to_string()))
             } else if !got_result || result_error {
@@ -7514,7 +7514,7 @@ mod tests {
         ];
         let h = handover_text(&log, "Claude", HANDOVER_CAP);
         assert!(h.contains("User: Make it blue") && !h.contains("approved") && !h.contains("Resume"), "{h}");
-        assert!(h.contains("User: (asked for changes in Review, on \"Map\") more trees near spawn"), "{h}");
+        assert!(h.contains("User: (asked for changes on \"Map\") more trees near spawn"), "{h}");
     }
 
     #[test]
@@ -8485,7 +8485,7 @@ mod tests {
         assert_eq!((s.done, s.night), (1, true));
         assert_eq!(
             next_step(Mode::Overnight, true, "STATUS: DONE", &mut s),
-            Step::End("Overnight mode finished: twice in a row there was nothing more it could do without you. See Review for what needs you.")
+            Step::End("Overnight mode finished: twice in a row there was nothing more it could do without you. What needs you is at the end of this chat.")
         );
         assert!(!s.night);
     }

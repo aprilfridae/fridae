@@ -16,6 +16,8 @@ const ocName = (name: string) => { const [g, r] = name.split(" · "); return r &
 import { replyOver } from "../remote/move";
 import { accountWord } from "./AccountChip";
 import { foldAppTools } from "./appTools";
+import { store } from "../store";
+import { forget, things } from "../review/model";
 
 /* The step an AI is at while it starts, in T3 Code's words (MIT; see THIRD_PARTY.md: client-runtime threadExecution.ts):
    the app says only the steps the AI's own output or its launch shows ("resume", "connecting"; "start" is the plain one) */
@@ -171,12 +173,52 @@ export function askNight(p: any) {
   if (p.id === H.current) toLatest(tl);
 }
 
-/* "Waiting for you in Review": one line at the end of a Lead's chat while its run waits at a gate */
+/* a Lead's run waits for the user at a gate: what it waits for is asked for now, so its box comes at once */
 function studioWaitLine(p: any, on: boolean) {
+  const was = p.studioWaiting;
   p.studioWaiting = on;
-  if (!on) { if (p.waitRow) drop(tlOf(p), p.waitRow); return; }
-  if (!p.waitRow) p.waitRow = mk("wait", { p });
-  toEnd(tlOf(p), p.waitRow); p.last = "Waiting for you";
+  if (on) p.last = "Waiting for you";
+  if (on && !was && p.project && p.project.path) H.loadReview(p.project.path);
+}
+
+/* ---------- what waits for the user on a project: one box (ui/src/review/Waiting.tsx) at the end of one chat ---------- */
+/* the chat that holds it: the project's Lead, else the chat that filed the first thing, else its latest chat */
+function waitingChat(path: string): any {
+  const r = store.get().review[path], lead = r && r.run && (r.run as any).lead;
+  if (lead && H.agents.has(lead)) return H.agents.get(lead);
+  for (const it of (r && r.items) || []) { const by = (it as any).by_chat; if (it.status === "waiting" && by && H.agents.has(by)) return H.agents.get(by); }
+  const chats = H.projectChats(path) as any[];
+  return chats.length ? chats[chats.length - 1] : null;
+}
+/* after each look at what waits (ui/index.html loadReview): each project's box is put at the end of its chat, and
+   goes from a chat that no longer holds one */
+export function placeWaiting() {
+  const s = store.get(), want = new Map<any, string>(), keep = new Set<string>();
+  for (const path of Object.keys(s.review)) {
+    const list = things(path, s.review[path], s.reviewDone);
+    if (!list.length) continue;
+    for (const t of list) keep.add(t.key);
+    const p = waitingChat(path);
+    if (p && !want.has(p)) want.set(p, path);
+  }
+  forget(keep);
+  for (const p of H.agents.values()) {
+    const path = want.get(p);
+    if (!path) { if (p.waitRow) { drop(tlOf(p), p.waitRow); p.waitRow = null; } continue; }
+    if (!p.waitRow) p.waitRow = mk("wait", { p, path });
+    else if (p.waitRow.path !== path) { p.waitRow.path = path; touch(p.waitRow); }
+    toEnd(tlOf(p), p.waitRow);
+  }
+}
+/* to what waits on a project (and, with `id`, to one thing in it): its chat opens at the end, and the thing is marked */
+let jumps = 0;
+export function goWaiting(path: string, id?: string) {
+  placeWaiting();
+  const p = path ? waitingChat(path) : null;
+  if (!p) { if (path) H.showProject(path, "chat"); return; }
+  H.openChatById(p.id);
+  toLatest(tlOf(p));
+  store.set({ reviewJump: { path, id, n: ++jumps } });
 }
 /* Messages sent while the chat was working: shown under the conversation until they go. */
 function paintQueue(p: any, items: any[], paused: boolean, kept: boolean) {

@@ -11,8 +11,8 @@ import { XP_IDLE, noteWhen, pageStart, shrink, xpOld, xpOpen, xpTab, xpWhen } fr
 /* the part of the store the sidebar reads */
 export type Slice = Pick<State, "nav" | "chats" | "projects" | "review" | "reviewDone" | "saved" | "teams" | "ais" | "machines"> & { defaultAi: string };
 
-/* the page in front is a project's tab, or one of the pages of no one project: Overview, Review and New project */
-export const isPage = (v: string) => v === "newproj" || v === "all" || v === "review";
+/* the page in front is a project's tab, or one of the pages of no one project: Overview and New project */
+export const isPage = (v: string) => v === "newproj" || v === "all";
 /* the user's own chats (not experts or helpers, not the researcher) */
 export const isChat = (p: Chat) => !p.helper && !p.research;
 
@@ -20,12 +20,6 @@ export const isChat = (p: Chat) => !p.helper && !p.research;
 export function projState(s: Pick<State, "review" | "reviewDone" | "chats">, path: string) {
   const r = s.review[path];
   return { n: needsCount(r, s.reviewDone), strong: needsStrong(r, s.reviewDone), working: s.chats.some((p) => p.busy && p.project === path) };
-}
-/* everything that waits for the user, over every project: Review's count */
-export function totals(s: Pick<State, "projects" | "review" | "reviewDone" | "chats">) {
-  let n = 0, k = 0, strong = false;
-  for (const x of s.projects) { const st = projState(s, x.path); if (st.n) { n += st.n; k++; } strong = strong || st.strong; }
-  return { n, k, strong };
 }
 /* the chats listed for a project: started ones, plus the one in front */
 export function projectChats(s: Pick<State, "chats" | "nav">, key: string) {
@@ -62,7 +56,6 @@ export type MoreRow = { t: "more"; key: string; id: string; text: string; open: 
 export type BoxRow = { t: "box"; key: string; id: string; domId: string; cls: string; label: string; inert: boolean; rows: Row[] };
 export type Row =
   | { t: "all"; key: string; on: boolean; busy: boolean }
-  | { t: "review"; key: string; on: boolean; n: number; k: number; strong: boolean }
   /* `where`: the paired computer it is on ("" here), with "offline" while it cannot be reached (`off`) */
   | { t: "proj"; key: string; path: string; name: string; cls: string; n: number; strong: boolean; working: boolean; ais: string; where: string; off: boolean }
   /* `where`: in a project on more than one computer, the other computer a chat runs on ("" on this one) */
@@ -137,7 +130,6 @@ export function rowsOf(s: Slice, now: number): Row[] {
   };
 
   top.push({ t: "all", key: "all", on: view === "all", busy: chats.some((p) => p.busy) });
-  top.push({ t: "review", key: "review", on: view === "review", ...totals(s) });
   /* the AIs a project's open chats run on, in the order first used ("claude gemini") */
   const aisOf = (keys: string[]) => [...new Set(keys.flatMap((k) => projectChats(s, k)).filter((p) => p.started || p.busy).map(chatAi))].join(" ");
   const boxed = (keys: string[], head: Row, off: boolean) => {

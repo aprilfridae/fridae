@@ -1,4 +1,4 @@
-/* What is copied from the window never carries its token. Pictures (a result, an attachment, a promo or Review
+/* What is copied from the window never carries its token. Pictures (a result, an attachment, a promo or what waits for the user
    picture) load with "?t=<token>" after their address, and a copy of a message with one in it would put that address
    on the clipboard as HTML. On any copy of the page's own content, the HTML put on the clipboard has every `t` taken
    out of its addresses; the plain text is left as the browser makes it. A copy inside a text box is the browser's. */

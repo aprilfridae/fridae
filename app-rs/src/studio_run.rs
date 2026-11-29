@@ -34,7 +34,7 @@ pub const STAGES: [&str; 6] = ["idea", "design", "build", "test", "launch", "pro
 const DEFAULT_GATES: [&str; 2] = ["design", "launch"];
 const NOTE_MAX: usize = 600;
 const IDEA_MAX: usize = 4000;
-const ALREADY: &str = "This project already has a studio run. Resume it from Review.";
+const ALREADY: &str = "This project already has a studio run. Resume it from its Lead's chat.";
 
 /// Review item files the app wrote itself, and their times, shared with the watcher so it does not report them.
 pub(crate) static SEEN: LazyLock<Mutex<HashMap<PathBuf, SystemTime>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -959,7 +959,7 @@ mod tests {
         let mut stages: Vec<Value> = STAGES.iter().map(|s| json!({"id": s, "status": "done"})).collect();
         stages[3]["status"] = json!("doing");
         put_run(&d, json!({"on": true, "stages": stages}));
-        assert_eq!(can_start(&d).unwrap_err(), "This project already has a studio run. Resume it from Review.");
+        assert_eq!(can_start(&d).unwrap_err(), "This project already has a studio run. Resume it from its Lead's chat.");
         stages[3]["status"] = json!("done");
         put_run(&d, json!({"on": true, "stages": stages}));
         assert!(can_start(&d).is_ok(), "a finished run may be followed by a new one");

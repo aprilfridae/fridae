@@ -1,4 +1,4 @@
-/* The sidebar's list: Overview, Review, each project, the chats and experts of the one in front, No project and New
+/* The sidebar's list: Overview, each project, the chats and experts of the one in front, No project and New
    project. It is one list that scrolls as a whole. Rows keep their elements from one draw to the next (keys), so the
    keyboard stays on the row it was on, and only the rows whose values changed are drawn again (rows.tsx). */
 import { useEffect, useLayoutEffect, useReducer, useRef } from "preact/hooks";
@@ -7,12 +7,11 @@ import { drawn, endEase, sideCalm } from "./ease";
 import { grow, redraw, setXpOpen, xpTab } from "./fold";
 import { rowsOf, type Row } from "./model";
 import { closeMenu, menu, openMenu } from "./ProjectMenu";
-import { AddRow, AllRow, ChatRow, ExpertRowView, MoreRowView, NoneRow, ProjectRow, ReviewRow } from "./rows";
+import { AddRow, AllRow, ChatRow, ExpertRowView, MoreRowView, NoneRow, ProjectRow } from "./rows";
 
 function draw(r: Row, menuAt: string): any {
   switch (r.t) {
     case "all": return <AllRow key={r.key} on={r.on} busy={r.busy} />;
-    case "review": return <ReviewRow key={r.key} on={r.on} n={r.n} k={r.k} strong={r.strong} />;
     case "proj": return <ProjectRow key={r.key} path={r.path} name={r.name} cls={r.cls} n={r.n} strong={r.strong} working={r.working} menu={menuAt === r.path} ais={r.ais} where={r.where} />;
     case "chat": return <ChatRow key={r.key} id={r.id} name={r.name} on={r.on} live={r.live} count={r.count} open={r.open} tip={r.tip} ai={r.ai} where={r.where} />;
     case "none": return <NoneRow key={r.key} path={r.path} cls={r.cls} busy={r.busy} ais={r.ais} where={r.where} />;

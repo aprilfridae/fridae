@@ -26,17 +26,6 @@ export const AllRow = memo(function AllRow({ on, busy }: { on: boolean; busy: bo
   );
 });
 
-/* Review, for every project: the count is everything that waits for the user */
-export const ReviewRow = memo(function ReviewRow({ on, n, k, strong }: { on: boolean; n: number; k: number; strong: boolean }) {
-  const tip = (n ? things(n, " thing waits", " things wait") + " for you" + (k === 1 ? " in one project" : " across " + k + " projects") + (strong ? ", and a run is stopped until you answer" : "") + ". " : "") + "What is happening on every project, and what needs you";
-  return (
-    <button class={"proj all rev" + (on ? " on" : "")} title={tip} data-k="review" aria-label={n ? "Review, " + things(n, " thing needs you", " things need you") : undefined} aria-current={on ? "page" : undefined} onClick={() => host.setView("review")}>
-      <span class="p-ico"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 3l1.2 1.2L4.4 2M1 8.4l1.2 1.2 2.2-2.2M6.6 3.2H11M6.6 8.6H11" /></svg></span>
-      <b>Review</b><span class="state">{n > 0 && <span class="need" aria-hidden="true">{n}</span>}</span>
-    </button>
-  );
-});
-
 /* a new chat in this project: the empty page and the message box (nothing is made until the first message) */
 const NewChat = ({ path, name }: { path: string; name: string }) => (
   <span class="p-new" role="button" aria-label={"New chat in " + name} title="New chat" onClick={(ev) => { ev.stopPropagation(); host.newChat(path); }}>
@@ -47,7 +36,7 @@ const NewChat = ({ path, name }: { path: string; name: string }) => (
 const Where = ({ where }: { where: string }) => where ? <small class="p-where">{where}</small> : null;
 type ProjProps = { path: string; name: string; cls: string; n: number; strong: boolean; working: boolean; menu: boolean; ais: string; where: string };
 export const ProjectRow = memo(function ProjectRow({ path, name, cls, n, strong, working, menu, ais, where }: ProjProps) {
-  const review = (ev: Event) => { ev.stopPropagation(); host.openInReview(path); };
+  const waiting = (ev: Event) => { ev.stopPropagation(); host.openWaiting(path); };
   return (
     <button class={"proj" + cls} title={where ? bare(path) + " on " + where : path} data-k={"p:" + path} onClick={() => host.showProject(path)}>
       <span class="p-ico">{FOLDER}</span>
@@ -58,8 +47,8 @@ export const ProjectRow = memo(function ProjectRow({ path, name, cls, n, strong,
         <span class="p-more" role="button" aria-label={"Menu for " + name} aria-haspopup="menu" aria-expanded={menu ? "true" : "false"} title="Rename, open folder, delete" onClick={(ev) => { ev.stopPropagation(); openMenu(path, ev.currentTarget as Element); }}>
           <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="currentColor"><circle cx="2" cy="6" r="1.1" /><circle cx="6" cy="6" r="1.1" /><circle cx="10" cy="6" r="1.1" /></svg>
         </span>
-        {n > 0 ? <span class="need" role="button" tabIndex={0} title={things(n, " thing waits", " things wait") + " for you in Review" + (strong ? ", and the run is stopped until you answer" : "") + ". Press to see them in Review."}
-          onClick={review} onKeyDown={(ev) => { if (ev.key === "Enter") review(ev); }}>{n}</span>
+        {n > 0 ? <span class="need" role="button" tabIndex={0} title={things(n, " thing waits", " things wait") + " for you" + (strong ? ", and the run is stopped until you answer" : "") + ". Press to see them at the end of the project's chat."}
+          onClick={waiting} onKeyDown={(ev) => { if (ev.key === "Enter") waiting(ev); }}>{n}</span>
           : working ? <span class="dot live"></span> : null}
       </span>
       <span class="p-fold">{FOLD}</span>
