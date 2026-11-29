@@ -9,6 +9,7 @@
 
 mod acp;
 mod agents;
+mod alerts;
 mod app_mcp;
 mod antigravity;
 mod attach;
@@ -47,6 +48,7 @@ mod remote_host;
 #[cfg(all(test, any(windows, unix)))]
 mod remote_e2e_tests;
 mod research;
+mod search;
 mod server;
 mod share;
 mod splash;
@@ -56,6 +58,7 @@ mod studio_watch;
 mod swarm;
 mod team;
 mod textures;
+mod turns;
 mod update;
 mod vault_git;
 mod vault_inbox;
@@ -89,6 +92,10 @@ enum Ui {
     /// the text-size setting (1.0 is 100%): the web view's own zoom, so the page lays out for the narrower window it
     /// now has (its width rules apply) and lines stay sharp, where scaling the page itself did neither
     Zoom(f64),
+    /// a desktop alert for a chat that needs the user: the Dock icon bounces once, the taskbar button flashes
+    Attention,
+    /// a desktop alert was clicked: the window comes to the front
+    Front,
 }
 
 /// "win:zoom|1.3" -> 1.3, kept to the setting's own range (70% to 200%)
@@ -365,6 +372,17 @@ fn main() {
             let _ = proxy.send_event(Ui::Quit);
         });
     }
+    // desktop alerts (alerts.rs): whether the window is in front, and what they ask of it
+    alerts::FOCUSED.store(window.is_focused(), std::sync::atomic::Ordering::Relaxed);
+    {
+        let proxy = event_loop.create_proxy();
+        alerts::set_window(move |ask| {
+            let _ = proxy.send_event(match ask {
+                alerts::WindowAsk::Attention => Ui::Attention,
+                alerts::WindowAsk::Front => Ui::Front,
+            });
+        });
+    }
     let mut was_max = false;
     let mut was_full = false;
     event_loop.run(move |event, _, control_flow| {
@@ -384,6 +402,13 @@ fn main() {
             Event::UserEvent(Ui::Zoom(z)) => {
                 let _ = _webview.zoom(z);
             }
+            Event::UserEvent(Ui::Attention) => window.request_user_attention(Some(tao::window::UserAttentionType::Informational)),
+            Event::UserEvent(Ui::Front) => {
+                window.set_visible(true);
+                window.set_minimized(false);
+                window.set_focus();
+            }
+            Event::WindowEvent { event: WindowEvent::Focused(on), .. } => alerts::FOCUSED.store(on, std::sync::atomic::Ordering::Relaxed),
             Event::UserEvent(Ui::Minimize) => window.set_minimized(true),
             Event::UserEvent(Ui::Maximize) => window.set_maximized(!window.is_maximized()),
             Event::UserEvent(Ui::ResizeTop) => {

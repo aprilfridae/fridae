@@ -1,4 +1,4 @@
-/* Settings, General: the AI new chats start on, the output folder, and your notes. */
+/* Settings, General: the AI new chats start on, desktop alerts, the output folder, and your notes. */
 import { api } from "../api";
 import { cell, store, useStore } from "../store";
 import { host } from "../host";
@@ -6,6 +6,7 @@ import { defaultAi } from "../ai";
 import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
 import { Press } from "../ui/Press";
+import { Switch } from "../ui/Switch";
 import { whenOpened } from "./state";
 
 /* Your notes: counts for everything and for the project in front */
@@ -21,13 +22,20 @@ whenOpened(loadNotes);
 
 export function General() {
   const ais = useStore((s) => s.ais), n = notes.use();
-  useStore((s) => s.status);
+  const st = useStore((s) => s.status) || {};
   const start = defaultAi();
   return (
     <>
       <Group id="set-chats-start" title="New chats">
         <SettingsRow id="set-default-ai" title="New chats start on" desc="A chat's AI can be changed at any time from its message box."
           ctl={<div class="r-pills" id="ai-default">{ais.map(([id, name]) => <Press cls={"pill" + (start === id ? " on" : "")} pressed={start === id} onPress={async () => { await api("/api/ai", { choice: id }); await host.refresh(); }}>{name}</Press>)}</div>} />
+      </Group>
+      <Group id="set-alerts" title="Alerts">
+        <SettingsRow id="set-alert" find="notifications notify finished needs you badge" title="Tell me when a chat finishes or needs me"
+          desc="While Fridae is in the background, your computer shows an alert. Press it to go to that chat."
+          more="Only for a chat's last turn: a run that carries on by itself doesn't alert after every step. The first time, your Mac asks whether Fridae may send alerts; if you said no, turn them on for Fridae in System Settings, Notifications. When a chat needs you, Fridae's icon also bounces in the Dock (the taskbar button flashes on Windows)."
+          ctl={<><button class="pill" id="alert-try" title="Sends one alert now, even with Fridae in front" onClick={() => api("/api/alert-test", {})}>Show an example alert</button>
+            <Switch id="alerts-on" on={st.alerts !== false} onChange={async (on) => { await api("/api/alerts", { on }); await host.refresh(); }} /></>} />
       </Group>
       <Group id="set-files" title="Files and notes">
         <SettingsRow id="set-output" title="Output folder" desc="Models, textures, icons and renders are saved in one folder."

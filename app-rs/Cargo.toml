@@ -43,3 +43,9 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Secur
 # (getifaddrs); its TLS is native-tls (Secure Transport), its certificate made by the system's /usr/bin/openssl
 libc = "0.2.191"
 
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# desktop alerts (alerts.rs): the Notification Centre, spoken to through the Objective-C runtime; `exception` so an
+# Objective-C exception from it is caught rather than ending the app
+objc2 = { version = "0.6.5", features = ["exception"] }
+block2 = "0.6.2"

@@ -1463,6 +1463,8 @@ function onEvent(e) {
   if (e.kind === "review") { onReviewItem(e); return; }
   if (e.kind === "studio_run") { onStudioRun(e); return; }
   if (e.kind === "swarm") { swarmSoon(e.lead); return; }   /* a Lead's team board changed: its newer lines are asked for */
+  /* a desktop alert was pressed (app-rs: the window came to the front): its chat comes to the front too */
+  if (e.kind === "alert_open") { if (e.id > bootMark && e.chat) { closeSetup(); closeUsage(); openChatById(e.chat); } return; }
   /* an AI changed something of the app's with the app toolbox: the page reads it again, as after a click of its own
      (only for what happens now: the events read back at load are history) */
   if (e.kind === "projects_changed") { if (e.id > bootMark) loadProjects(); return; }

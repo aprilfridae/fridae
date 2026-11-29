@@ -1,0 +1,56 @@
+/* What each shortcut does (keys.ts names them), shared by the keyboard and the palette's rows. The keyboard's one
+   listener is put on the page by main.tsx (installKeys). */
+import { store } from "../store";
+import { host } from "../host";
+import { H } from "../chat/host";
+import { openSetup, openUsage } from "../windows";
+import { match, type Cmd } from "./keys";
+import { openPalette, pal, closePalette } from "./state";
+import { findOpen } from "../chat/Find";
+import { changesToggle } from "../changes/Changes";
+
+/* the chats of the project in front, as its list has them: where previous, next and Command+1 to 9 go */
+export function projectChats(): { id: string; name: string }[] {
+  const key = H.curProj || "";
+  return (H.projectChats ? H.projectChats(key) : []).map((p: any) => ({ id: p.id, name: p.name }));
+}
+const inChat = () => H.view === "chat" && !document.body.classList.contains("setup") && !document.body.classList.contains("usage");
+
+export function run(cmd: Cmd, n?: number) {
+  if (cmd !== "palette" && cmd !== "searchAll" && cmd !== "keys") closePalette();
+  switch (cmd) {
+    case "palette": if (pal.get().open && pal.get().mode === "all") closePalette(); else openPalette("all"); return;
+    case "searchAll": openPalette("messages"); return;
+    case "keys": openPalette("keys"); return;
+    case "find": if (inChat() && H.current) findOpen(); return;
+    case "changes": if (inChat()) changesToggle(); return;
+    case "newChat": host.newChat(H.curProj || ""); return;
+    case "newProject": host.showNewProject(); return;
+    case "overview": host.showAll(); return;
+    case "usage": openUsage(); return;
+    case "settings": openSetup(); return;
+    case "prevChat": case "nextChat": case "jump": {
+      const list = projectChats();
+      if (!list.length) return;
+      const i = list.findIndex((c) => c.id === H.current);
+      const to = cmd === "jump" ? list[(n || 1) - 1] : list[(i + (cmd === "nextChat" ? 1 : list.length - 1) + (i < 0 ? 1 : 0)) % list.length];
+      if (to) host.openChatById(to.id);
+      return;
+    }
+  }
+}
+
+/* Settings and Usage are windows over the page: there only the palette, Settings, Usage and the list of shortcuts
+   work (Settings' own Command+F is its search) */
+const OVER_OK: Cmd[] = ["palette", "searchAll", "keys", "settings", "usage", "overview", "newProject"];
+export function installKeys() {
+  document.addEventListener("keydown", (e) => {
+    if (e.defaultPrevented) return;
+    const m = match(e);
+    if (!m) return;
+    const over = document.body.classList.contains("setup") || document.body.classList.contains("usage") || store.get().settings.open;
+    if (over && !OVER_OK.includes(m.cmd)) return;
+    e.preventDefault(); e.stopPropagation();
+    run(m.cmd, m.n);
+  });
+}

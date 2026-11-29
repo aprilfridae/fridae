@@ -6,10 +6,13 @@ import { C, addClips, addFile, attachedHere, closePops, focusBox, moveOpenCodePi
 import { ChatHead, TopBar, head } from "./Head";
 import { Timeline } from "./Timeline";
 import { Dock } from "./Composer";
+import { FindBar } from "./Find";
+import { ChangesSheet } from "../changes/Changes";
 import "./chat.css";
 
 export { TopBar };
-export function ChatMain() { return <><ChatHead /><Timeline /><Dock /></>; }
+/* Find in this chat and what the chat changed both come down from under the chat's bar, over the conversation */
+export function ChatMain() { return <><ChatHead /><Timeline /><ChangesSheet /><FindBar /><Dock /></>; }
 
 export const chat = {
   init: setChatHost,

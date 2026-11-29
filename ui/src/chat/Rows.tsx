@@ -14,6 +14,7 @@ import { StartCard } from "./StartCard";
 import { AppCard } from "./AppCard";
 import { counted, known, openLink, wireChips, type Link } from "./appTools";
 import { compactWords } from "./compact";
+import { ChangedLine } from "../changes/Changes";
 
 const en = (x: { born: number }) => (fresh(x.born) ? " enter" : "");
 const FOLD = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 1.5l3 3-3 3" /></svg>;
@@ -195,6 +196,7 @@ const PartView = keep(function PartView({ pt, row }: { pt: Part; row: Row; v: nu
   const p = row.p;
   switch (pt.k) {
     case "steps": return <Steps pt={pt} row={row} />;
+    case "changes": return <ChangedLine p={p} t={pt.t} />;
     case "prose": return <Prose pt={pt} from={p.id || ""} />;
     case "appcard": return <AppCard pt={pt} row={row} p={p} />;
     case "apptool": return <AppTool pt={pt} from={p.id || ""} />;

@@ -171,7 +171,7 @@ fn status() -> Value {
                "default_models": {"claude": "opus", "gemini": antigravity::default_model(), "chatgpt": codex::default_model(), "cursor": cursor::default_model(), "opencode": opencode::default_model()}},
         "studio": paths::studio_mcp().is_some(), "blender": blender_found(),
         "busy": agents::agents().iter().any(|a| a.busy()), "max_agents": MAX_AGENTS, "slots_used": agents::slots_used(), "models": MODELS,
-        "limits": crate::limits::state(), "plugin": plugin::status(), "git": projects::git_installed(), "gemini": !paths::gemini_key().is_empty(), "gemini_api": paths::gemini_api_on(), "gemini_images": paths::gemini_images_on(), "strong_lead": paths::strong_lead_on(), "compact_idle": paths::compact_idle(), "compact_after": paths::compact_after(), "swarm_ceiling": crate::swarm::ceiling(), "env_keys": paths::env_keys_on(), "settings_put_back": paths::put_back_at_start(), "version": VERSION, "update": update::state(), "commands": paths::allowed_commands(),
+        "limits": crate::limits::state(), "plugin": plugin::status(), "git": projects::git_installed(), "gemini": !paths::gemini_key().is_empty(), "gemini_api": paths::gemini_api_on(), "gemini_images": paths::gemini_images_on(), "strong_lead": paths::strong_lead_on(), "compact_idle": paths::compact_idle(), "compact_after": paths::compact_after(), "swarm_ceiling": crate::swarm::ceiling(), "env_keys": paths::env_keys_on(), "settings_put_back": paths::put_back_at_start(), "alerts": crate::alerts::on(), "version": VERSION, "update": update::state(), "commands": paths::allowed_commands(),
     })
 }
 
@@ -201,6 +201,14 @@ fn get(path: &str, url: &str) -> Reply {
         send_json(json!({"events": BUS.after(after, wait), "boot": *BOOT}))
     } else if path == "/api/history" {
         send_json(json!({"chats": agents::history(), "deleted": agents::deleted()}))
+    } else if path == "/api/search" {
+        // search across chats: their names and what the user and the AI wrote (search.rs)
+        send_json(crate::search::search(&unescape(&query(url, "q").unwrap_or_default().replace('+', " "))))
+    } else if path == "/api/changes" {
+        // what one turn (or several) changed in a chat's project, file by file with each diff (turns.rs)
+        let chat = unescape(&query(url, "chat").unwrap_or_default());
+        let project = agents::get(&chat).and_then(|a| a.project()).or_else(|| crate::turns::saved_project(&chat));
+        send_json(crate::turns::api(project.as_deref(), &query(url, "before").unwrap_or_default(), &query(url, "after").unwrap_or_default()))
     } else if path == "/api/research" {
         send_json(research::state())
     } else if path == "/api/projects" {
@@ -658,6 +666,12 @@ fn post(path: &str, body: Value) -> Reply {
                 }
             });
             send_json(json!({"ok": true, "gemini": !paths::gemini_key().is_empty()}))
+        }
+        // Settings: desktop alerts when a chat finishes or needs the user (alerts.rs), and one to see what they look like
+        "/api/alerts" => send_json(crate::alerts::set(&body)),
+        "/api/alert-test" => {
+            let chat = target.as_ref().map(|a| a.id.clone()).or_else(|| agents::agents().first().map(|a| a.id.clone())).unwrap_or_default();
+            send_json(crate::alerts::test(&chat))
         }
         "/api/strong-lead" => {
             // "Keep the Lead on a strong model": on unless switched off

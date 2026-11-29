@@ -29,6 +29,8 @@ import { ProjectPanel, project } from "./project/Project";
 import { WindowBar, setUpFrame } from "./ui/WindowBar";
 import "./ui/window.css";
 import { api } from "./api";
+import { Palette } from "./palette/Palette";
+import { installKeys, run as runCommand } from "./palette/commands";
 import * as remoteRoute from "./remote/route";
 import { boxStatus, start as startRemote, withHistory, withProjects } from "./remote/remote";
 
@@ -49,13 +51,17 @@ w.fridae = {
   usage: { load: loadUsage, soon: loadUsageSoon },
   skills: { open: skOpen, count: skCount },
   chat,
+  /* a shortcut's command by name (palette/keys.ts), for the page and the harness */
+  command: runCommand,
   promos: { ...promos, onEngine }, project, newProject,
   /* the old page's api() comes here, so a call about another computer's chat or project goes there (remote/route.ts) */
   api,
   remote: { start: startRemote, withProjects, withHistory, boxStatus, machineOf: remoteRoute.machineOf, bare: remoteRoute.bare, homeOf: remoteRoute.homeOf, isHome: remoteRoute.isHome, at: remoteRoute.at },
 };
 setUpFrame();
-installCopyClean();   /* what is copied from the window never carries its token (copyClean.ts) */
+/* the palette (Command+K) lives over everything, in a box of its own; the keyboard's shortcuts are one listener */
+{ const box = document.createElement("div"); box.id = "pal-host"; document.body.appendChild(box); render(<Palette />, box); installKeys(); }
+installCopyClean();  /* what is copied from the window never carries its token (copyClean.ts) */
 /* the old page ran first: whatever it kept for the new screens is handed over now */
 if (typeof w.fridaeReady === "function") w.fridaeReady();
 loadUsage(); setInterval(loadUsage, 60000);

@@ -3560,7 +3560,7 @@ impl Agent {
             paths::now_secs() - st.saved_at > 3.0
         };
         // saved as the chat goes, so nothing is lost if the window is closed or the app is killed
-        if matches!(kind, "user" | "text" | "images" | "error" | "done" | "renamed" | "texdone" | "night" | "night_undone" | "studio_waiting" | "helper_steps" | "run_undone" | "rollover" | "moved" | "compact") || (matches!(kind, "tool" | "context") && stale) {
+        if matches!(kind, "user" | "text" | "images" | "error" | "done" | "renamed" | "texdone" | "night" | "night_undone" | "studio_waiting" | "helper_steps" | "run_undone" | "rollover" | "moved" | "compact" | "changes") || (matches!(kind, "tool" | "context") && stale) {
             self.save();
         }
     }
@@ -4281,6 +4281,12 @@ impl Agent {
         // (the page then says "Starting" with the AI's name: the first of its start steps, `starting`)
         self.st.lock().unwrap().start_phase = Some("start");
         self.put("busy", json!({"value": true}));
+        // the project's files as the turn begins, so its end can show what the turn changed (`turns`). A message sent
+        // again is the same turn, and a compaction changes no files
+        if !resend && compacting.is_none() {
+            let n = crate::turns::next_turn(&self.st.lock().unwrap().log);
+            crate::turns::begin(&self.id, self.project().as_deref(), n);
+        }
         // a compaction is shown as its row from now, not as a message
         if let Some(why) = &compacting {
             let row = {
@@ -4344,6 +4350,7 @@ impl Agent {
             if compacting.is_some() {
                 return self.end_compact_turn(false, Some(missing.to_string()));
             }
+            crate::turns::forget(&self.id);
             self.put("error", json!({"text": missing}));
             self.put("done", json!({}));
             team::release(self);
@@ -4737,6 +4744,7 @@ impl Agent {
             team::release(self);
             return self.end_compact_turn(stopped, (!stopped).then(|| reason.to_string()));
         }
+        crate::turns::forget(&self.id);
         self.put("error", json!({"text": reason}));
         self.put("done", json!({}));
         team::release(self);
@@ -5867,6 +5875,7 @@ impl Agent {
         if self.st.lock().unwrap().compact_turn.is_some() {
             return self.end_compact_turn(true, None);
         }
+        crate::turns::forget(&self.id);
         self.put("error", json!({"text": "Stopped."}));
         team::finished(self, true);
         self.st.lock().unwrap().jobs_lost = None;
@@ -6186,6 +6195,10 @@ impl Agent {
         team::finished(self, stopped);
         self.st.lock().unwrap().jobs_lost = None; // (a chat that is nobody's helper: said in the chat only)
         research::finished(self);
+        // what the turn changed in the project's files, before its "done" (`turns`)
+        if let Some(changes) = crate::turns::end(&self.id) {
+            self.put("changes", changes);
+        }
         self.put("done", json!({}));
         // autopilot: the agent ends each reply by saying whether there is more it can do alone; if so, it is told to carry on
         let reply = self.last_reply();
@@ -6269,25 +6282,34 @@ impl Agent {
                 studio_undo::pause_with_note(self, "failed");
             }
         }
-        // the board follows the chat: still working, waiting on the user, or finished
-        if let Some(p) = self.project() {
+        // how the turn ended: still working, waiting on the user, or finished. The board follows the chat, and a
+        // desktop alert says so when the window is not in front (`alerts`)
+        {
+            use crate::alerts::Outcome;
             let first = board::gist(reply.trim_start(), 200);
-            let (column, note) = if !held.is_empty() || carry_on.is_some() {
-                ("doing", None)
+            let (column, note, outcome) = if !held.is_empty() || carry_on.is_some() {
+                ("doing", None, Outcome::Going)
             } else if stopped {
-                ("todo", Some("Stopped before it finished.".to_string()))
+                ("todo", Some("Stopped before it finished.".to_string()), Outcome::Stopped)
             } else if waiting.is_some() && paused {
-                ("needs", Some("The studio run is paused. Resume it in the Lead's chat".to_string()))
+                ("needs", Some("The studio run is paused. Resume it in the Lead's chat".to_string()), Outcome::Needs("the studio run is paused".into()))
             } else if waiting.is_some() {
-                ("needs", Some("Waiting for your answer in the Lead's chat".to_string()))
+                ("needs", Some("Waiting for your answer in the Lead's chat".to_string()), Outcome::Needs("waiting for your answer".into()))
             } else if said.starts_with("STATUS: NEEDS YOU") {
-                ("needs", Some(last_line.splitn(2, ':').nth(1).and_then(|r| r.splitn(2, ':').nth(1)).unwrap_or("").trim().to_string()))
+                let why = last_line.splitn(2, ':').nth(1).and_then(|r| r.splitn(2, ':').nth(1)).unwrap_or("").trim().to_string();
+                ("needs", Some(why.clone()), Outcome::Needs(why))
             } else if !got_result || result_error {
-                ("needs", Some(format!("It stopped with an error: {first}")))
+                ("needs", Some(format!("It stopped with an error: {first}")), Outcome::Failed)
             } else {
-                ("done", Some(first))
+                ("done", Some(first), Outcome::Done)
             };
-            board::track(&p, &self.id, &self.name(), column, None, note.as_deref());
+            if let Some(p) = self.project() {
+                board::track(&p, &self.id, &self.name(), column, None, note.as_deref());
+            }
+            // a helper's end goes to its Lead, not to the user; a chat moving to another computer alerts there
+            if self.role().is_none() && !moving {
+                crate::alerts::turn_ended(&self.id, &self.name(), &outcome);
+            }
         }
         // "Compact after", for an AI that does not compact by itself at a size it is given (Claude does): a reply
         // that left the context at or over it, with nothing to follow, is followed by the AI's own compaction

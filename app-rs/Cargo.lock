@@ -750,10 +750,12 @@ version = "0.1.0"
 dependencies = [
  "arboard",
  "base64",
+ "block2",
  "getrandom",
  "image",
  "libc",
  "native-tls",
+ "objc2",
  "open",
  "regex",
  "rfd",

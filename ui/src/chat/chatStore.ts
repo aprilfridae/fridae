@@ -272,6 +272,11 @@ export function event(p: any, e: any): string | void {
     put(tl, mk("card", { title: "The run was undone", text: e.text || "" }));
   } else if (e.kind === "studio_waiting") {
     studioWaitLine(p, !!e.value);
+  } else if (e.kind === "changes") {
+    /* the files this turn changed (the app's copies of the project before and after it): kept on the chat for the
+       Changes sheet, and one line at the end of the turn (changes/Changes.tsx) */
+    const t = { turn: e.turn, before: e.before, after: e.after, files: Array.isArray(e.files) ? e.files : [], more: e.more || 0, ask: p.lastAsk || "" };
+    if (t.files.length && /^[0-9a-f]{40}$/.test(t.before || "") && /^[0-9a-f]{40}$/.test(t.after || "")) { (p.changes = p.changes || []).push(t); add(p, part("changes", { t })); }
   } else if (e.kind === "renamed") {
     p.name = e.name;
   } else if (e.kind === "account") {
@@ -319,6 +324,7 @@ export function event(p: any, e: any): string | void {
       if (e.agent === H.current) poke();
       return "auto";
     }
+    p.lastAsk = e.text || "";   /* what the next turn's changes are named by */
     put(tl, mk("you", { text: e.text, images: e.images && e.images.length ? e.images : null, files: e.files && e.files.length ? e.files : null }));
     /* an OpenCode model by its name, as the picker shows it ("GLM 5.3 Flash", "OpenCode Zen · big-pickle") */
     const ran = e.model && H.chatAi(p) === "opencode" ? ocName((modelsFor("opencode").find((m) => m[0] === e.model) || [])[1] || e.model) : e.model;

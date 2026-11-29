@@ -37,6 +37,10 @@ const away = { on: false, subs: new Set<() => void>(), go: () => {} };
 function setAway(on: boolean) { if (away.on !== on) { away.on = on; away.subs.forEach((f) => f()); } }
 /* what is seen is put right again: after the message box changed height, or the page came back into view */
 export let relayout = () => {};
+/* a row is brought into view, a little below the top (find in this chat goes to its matches this way): far rows are
+   not drawn, so the column first scrolls to where their guessed heights put it, then, once drawn, to the row itself */
+export let revealRow = (_row: Row, _inner?: (el: HTMLElement) => number) => {};
+const REVEAL_DY = 96;
 
 /* Motion blur: the chat smeared up and down only (the way it moves), never sideways, as a fast-moving page looks. A few
    strengths are made once (a blur of 0 by N px, in plain sRGB, which is the quick way to work it out) and the chat is
@@ -166,7 +170,7 @@ function List({ tl }: { tl: Tl }) {
     return range();
   };
   const cur = pick(); w.current = cur;
-  const first = useRef(true), tries = useRef(0);
+  const first = useRef(true), tries = useRef(0), want = useRef<{ row: Row; left: number; inner?: (el: HTMLElement) => number } | null>(null);
   /* where this list last put the scroll itself (its own moves are not the reader's), and where the reader last was */
   const ours = useRef(-1), last = useRef(0);
   /* the row at the top of what is seen, and how far down it sits: what is kept still while the chat changes around it */
@@ -198,6 +202,16 @@ function List({ tl }: { tl: Tl }) {
     const now = pick();
     if ((now.a !== cur.a || now.b !== cur.b || Math.abs(now.top - cur.top) > 0.5 || Math.abs(now.bot - cur.bot) > 0.5) && tries.current++ < 8) { again(); return; }
     tries.current = 0;
+    /* a row asked for (revealRow): put it in place once it is drawn, for the next few rounds while heights settle */
+    const wanted = want.current, wel = wanted && ((wanted.row as any).el as HTMLElement | undefined);
+    if (wanted && wel && wel.parentElement === c) {
+      /* a place inside a tall row (a match far down an agent's turn) is brought a third of the way down the view */
+      const inner = wanted.inner ? wanted.inner(wel) : 0;
+      sc.scrollTop = Math.max(0, wel.offsetTop - REVEAL_DY, wel.offsetTop + inner - sc.clientHeight / 3); ours.current = sc.scrollTop;
+      tl.follow = false; tl.anchor = { row: wanted.row, dy: wel.offsetTop - sc.scrollTop };
+      if (--wanted.left <= 0) want.current = null;
+      setAway(true); return;
+    }
     if (tl.follow) { if (!gliding && sc.scrollHeight - sc.scrollTop - sc.clientHeight > 0.5) { sc.scrollTop = sc.scrollHeight; ours.current = sc.scrollTop; } }
     else if (tl.anchor) {
       const el = (tl.anchor.row as any).el as HTMLElement | undefined;
@@ -242,8 +256,18 @@ function List({ tl }: { tl: Tl }) {
     const ro = new ResizeObserver(() => fixRef.current());
     ro.observe(c); ro.observe(sc);
     relayout = () => fixRef.current();
-    away.go = () => glide(sc, c, () => { tl.follow = true; tl.anchor = null; again(); });
-    return () => { unglide(); offBlur(); tl.subs.delete(onChange); sc.removeEventListener("scroll", onScroll); sc.removeEventListener("wheel", onWheel); sc.removeEventListener("keydown", onKey); sc.removeEventListener("pointerdown", onDown); ro.disconnect(); for (let i = 0; i < tl.rows.length; i++) (tl.rows[i] as any).el = undefined; relayout = () => {}; setAway(false); };
+    revealRow = (row: Row, inner?: (el: HTMLElement) => number) => {
+      const i = tl.rows.indexOf(row);
+      if (i < 0) return;
+      unglide(); tl.follow = false;
+      let y = 0; for (let k = 0; k < i; k++) y += tall(tl.rows[k]);
+      const el = (row as any).el as HTMLElement | undefined;
+      sc.scrollTop = Math.max(0, (el && el.parentElement === c ? el.offsetTop : c.offsetTop + y) - REVEAL_DY); ours.current = sc.scrollTop; last.current = sc.scrollTop;
+      want.current = { row, left: 3, inner };
+      again();
+    };
+    away.go =() => glide(sc, c, () => { tl.follow = true; tl.anchor = null; again(); });
+    return () => { unglide(); offBlur(); tl.subs.delete(onChange); sc.removeEventListener("scroll", onScroll); sc.removeEventListener("wheel", onWheel); sc.removeEventListener("keydown", onKey); sc.removeEventListener("pointerdown", onDown); ro.disconnect(); for (let i = 0; i < tl.rows.length; i++) (tl.rows[i] as any).el = undefined; relayout = () => {}; revealRow = () => {}; setAway(false); };
   }, [tl]);
   const out = [];
   for (let i = cur.a; i <= cur.b; i++) out.push(<RowView key={rows[i].id} row={rows[i]} />);

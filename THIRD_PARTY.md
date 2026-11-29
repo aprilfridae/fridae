@@ -194,6 +194,14 @@ Rewritten from its React and Tailwind source as plain HTML, CSS and JavaScript:
   tools (`McpToolExposure.ts`), stdio bridge (`AcpMcpStdioBridge.ts`), tool names and descriptions (the toolkits),
   agent instructions (`orchestrationInstructions.ts`) and tool-row labels (`t3McpToolPresentation.ts`), with "thread"
   read as "chat". The Allow/Don't card is Fridae's own, its waiting modelled on T3 Code's `request_secret`.
+- **Palette, shortcuts, search, find and changes** (`ui/src/palette/`, `ui/src/chat/Find.tsx`, `ui/src/changes/`):
+  the keyboard shortcuts follow T3 Code's defaults (`packages/shared/src/keybindings.ts`, how "mod" is read and keys
+  are written in `keybindingMatching.ts` and `apps/web/src/keybindings.ts`); the Command+K palette's groups, their
+  order and how many of each show (`CommandPalette.logic.ts`), and its match scoring's tiers
+  (`packages/shared/src/paletteSearch.ts`); find in a chat (`ThreadFindBar.tsx`, `threadFind.ts`,
+  `threadFindHighlights.ts`); and the changes view's turn snapshots and per-file folds (`CheckpointService.ts`,
+  `GitVcsDriver.ts`, `CheckpointDiffQuery.ts`, `DiffPanel.tsx`), which in Fridae come down from the top of the chat
+  instead of in from the side.
 
 Not taken: T3 Code's name, wordmark, logos, icons, artwork and its own branded theme, which its `TRADEMARK.md` keeps
 out of the MIT licence. Fridae is not affiliated with or endorsed by T3 Tools Inc. The icons in these windows
