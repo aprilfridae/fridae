@@ -345,11 +345,15 @@ class _Journal:
         self.ops = self.ops[:mark]
         self._rewrite()
 
-    def done(self):
-        """The move is finished (or wholly put back): the journal and the kept-aside contents go."""
+    def close(self):
+        """The journal's open file let go (kept on disk). Windows will not replace or remove a file still open."""
         if self._f:
             self._f.close()
             self._f = None
+
+    def done(self):
+        """The move is finished (or wholly put back): the journal and the kept-aside contents go."""
+        self.close()
         for p in (self.path, self.path + ".tmp"):
             if os.path.lexists(p):
                 os.remove(p)
@@ -414,6 +418,7 @@ def recover(backup_root, kept=None):
     try:
         j.undo_to(0)
     finally:
+        j.close()
         if kept is not None:
             kept.extend(j.kept)
     j.done()
@@ -720,6 +725,7 @@ def _migrate(backup_root, home, projects, know, kit):
         try:
             j.undo_to(0)
         except SortError as u:
+            j.close()  # kept for the next start, which must be able to rewrite it
             raise SortError("The move into Knowledge stopped (%s). %s" % (e, u)) from e
         j.done()  # (its backup is kept)
         if isinstance(e, Exception):
