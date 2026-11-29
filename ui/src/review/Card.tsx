@@ -5,6 +5,10 @@ import { useRef } from "preact/hooks";
 import { api } from "../api";
 import { useKept, type Answer, type Kept, type Thing } from "./model";
 
+/* the buttons' small pictures: a tick that draws itself in under the pointer, a pencil that wiggles */
+const Tick = () => <svg class="b-ico tick" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 7.4 5.6 10.4 11.5 3.8" pathLength="1" /></svg>;
+const Pencil = () => <svg class="b-ico pen" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.6 2.2a1.4 1.4 0 0 1 2 2L5 10.8l-2.8.8.8-2.8z" /><path d="M8.4 3.4l2 2" /></svg>;
+
 export type ItemProps = { thing: Thing; flash: boolean; onAnswered: Answer };
 /* what a thing's box remembers, and how its parts change it */
 type Part = { thing: Thing; kept: Kept; keep: (patch: Partial<Kept>) => void; onAnswered: Answer };
@@ -50,8 +54,8 @@ export function Decide({ thing, kept, keep, onAnswered }: Part) {
     <>
       <h4 title={it.summary || ""}>{title}</h4>
       <div class="act">
-        <button class="pill main" disabled={kept.busy} onClick={() => decide({ action: "approve" }, "Approved: " + title)}>Approve</button>
-        <button class="pill rv-ask" aria-expanded={kept.open ? "true" : "false"} ref={ask} onClick={toggle}>Ask for changes</button>
+        <button class="pill main rv-yes" disabled={kept.busy} onClick={() => decide({ action: "approve" }, "Approved: " + title)}><Tick /><span>Approve</span></button>
+        <button class="pill rv-ask" aria-expanded={kept.open ? "true" : "false"} ref={ask} onClick={toggle}><Pencil /><span>Ask for changes</span></button>
       </div>
       <div class="rv-change" hidden={!kept.open}>
         <input class="field" type="text" maxLength={600} placeholder="What should change?" aria-label="What should change" ref={input}
@@ -76,7 +80,7 @@ export function DoneButton({ thing, kept, keep, onAnswered }: Part) {
   return (
     <>
       <h4 title={c.note || ""}>{c.title || ""}</h4>
-      <div class="act"><button class="pill main" disabled={kept.busy} onClick={done}>Done</button></div>
+      <div class="act"><button class="pill main rv-yes" disabled={kept.busy} onClick={done}><Tick /><span>Done</span></button></div>
     </>
   );
 }
