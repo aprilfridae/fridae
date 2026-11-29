@@ -297,8 +297,9 @@ export function Timeline() {
    is one and the same. The shape is kept on the box as --cm-clip, follows the box's size, and morphs as the tab grows */
 /* the tab's size (the chat bar's tab's); it stands in the middle of the box, under the chat bar's tab */
 const TL_W = 148, TL_H = 16;
-/* where it stands from the left of the box's glass and outline, which start 1px out from the box (w wide) */
-const tabX = (w: number) => n((w - TL_W) / 2 + 1);
+/* where it stands from the left of the box's glass and outline, both measured from the box's outer edge (w wide,
+   border and all), as the tab itself is placed (the middle of the box) */
+const tabX = (w: number) => n((w - TL_W) / 2);
 const n = (v: number) => +v.toFixed(2);
 /* the glass's shape: the box (w by h, corners r) and the tab on it, k grown (0 to 1), as one outline. The glass starts
    TL_H above the box's outer edge, so the box starts at TL_H and the tab (standing on the box's inner edge, 1px lower)
