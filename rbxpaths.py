@@ -325,14 +325,26 @@ def lock_is_stale(path, stale):
 
 
 def free_lock(path, mine):
-    """Remove the lock file only while it is still ours (`mine`: what take_lock wrote)."""
+    """Remove the lock file only while it is still ours (`mine`: what take_lock wrote). On Windows a file another
+    writer is reading at that moment (lock_is_stale) cannot be removed: retried for up to 2 seconds there, or the lock
+    would outlive us and, our process still running, never be taken over."""
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             if f.read(200).strip() != mine:
                 return
-        os.remove(path)
     except OSError:
-        pass
+        return
+    deadline = time.monotonic() + 2.0
+    while True:
+        try:
+            os.remove(path)
+            return
+        except PermissionError:
+            if os.name != "nt" or time.monotonic() > deadline:
+                return
+            time.sleep(0.005)
+        except OSError:
+            return
 
 
 def wait_lock(path, wait, stale, busy):
