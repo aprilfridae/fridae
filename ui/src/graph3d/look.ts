@@ -53,6 +53,14 @@ export function paletteOf(categories: string[]) {
   }
   return out;
 }
+/* The gas of a nebula round a group of points in colour `c`: that colour turned a little round the colour wheel (`k`,
+   the group's place among its neighbours, picks how far and which way, up to 35 degrees), as real nebulas run from
+   blue to violet to teal, so the many sections of one big category are not one flat colour. */
+export function gasColor(c: RGB, k: number): RGB {
+  const col = new THREE.Color(c[0], c[1], c[2]), turn = (((k * 0.618034) % 1) - 0.5) * (70 / 360);
+  col.offsetHSL(turn, 0.08, 0);
+  return [col.r, col.g, col.b];
+}
 /* the text colour as r, g, b from 0 to 1 */
 export function inkColor(): RGB {
   const c = new THREE.Color(getComputedStyle(document.documentElement).getPropertyValue("--text").trim() || "#ececed");

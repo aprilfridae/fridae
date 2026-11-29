@@ -286,8 +286,8 @@ export class KnowledgeMap {
     const n = this.g.notes.length, lit = m.light(), h = this.hover, near = new Set<number>(h >= 0 ? [h, ...this.near[h]] : []);
     const base = this.cats.map((name) => m.groupColor(this.colourIdx.has(name) ? this.colourIdx.get(name)! : -1, lit));
     const cols = this.secs.map((s) => m.tone(base[s.cat], m.step(s.tone) * (lit ? 0.9 : 0.85)));
-    /* a nebula round each category, in its colour (dark theme) */
-    sp.setClouds(this.catOf, base);
+    /* a nebula round each section, in its shade of its category's colour (dark theme) */
+    sp.setClouds(this.secOf, cols.map((c, k) => m.gasColor(c, k)));
     for (let i = 0; i < n; i++) {
       const c = cols[this.secOf[i]];
       sp.col[i * 3] = c[0]; sp.col[i * 3 + 1] = c[1]; sp.col[i * 3 + 2] = c[2];

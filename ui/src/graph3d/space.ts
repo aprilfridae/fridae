@@ -81,8 +81,10 @@ void main() {
   float core = smoothstep(0.5 + 0.45 * small, 0.36 + 0.4 * small, r);
   float ring = vRing * smoothstep(0.09, 0.0, abs(r - 0.72));
   float a = max(core * (uLight > 0.5 ? 1.0 : 0.92), soft * 0.12);
-  /* (on the night sky a note is a star: its middle burns a little whiter) */
-  vec3 hue = uLight > 0.5 ? vColor : mix(vColor, vec3(1.0), 0.38 * smoothstep(0.55, 0.0, r));
+  /* (on the night sky a note is a star: a small bright middle, whiter at its heart, in a glow of its colour; drawn
+     small it stays solid, as above) */
+  if (uLight < 0.5 && vShape < 0.5) a = mix(min(1.0, exp(-r * r * 9.0) + exp(-r * 3.2) * 0.42), a, small);
+  vec3 hue = uLight > 0.5 ? vColor : mix(vColor, vec3(1.0), 0.5 * exp(-r * r * 22.0) * (1.0 - small));
   vec3 col = mix(hue, uLight > 0.5 ? vColor * 0.55 : vec3(1.0), ring * 0.7);   /* a ring: white on the dark theme, deep on the light */
   gl_FragColor = vec4(col, min(1.0, (a + ring) * vAlpha));
 }`;
@@ -114,7 +116,7 @@ export class Space {
   /* the nebulas (dark theme): a few soft wisps of coloured gas round each group of points, a category of the Knowledge
      map or a project of the Chats graph, following its points as they settle. `cloudOf`: each point's group (-1:
      none); each wisp's place and size are in units of how far its group's points reach round their middle. */
-  private clouds: { g: number; core: THREE.Sprite; wisps: { s: THREE.Sprite; at: [number, number, number]; k: number }[] }[] = [];
+  private clouds: { g: number; core: THREE.Sprite; wisps: { s: THREE.Sprite; at: [number, number, number]; k: number; op: number }[] }[] = [];
   private cloudOf = new Int32Array(0); private cloudSig = ""; private cloudTex: THREE.Texture[] = [];
   /* the sky's stars as drawn on the dark theme: their colours and brightness (the light theme draws fewer, in one ink) */
   private starCol = new Float32Array(0); private starA = new Float32Array(0);
@@ -266,20 +268,32 @@ export class Space {
         /* (each group's wisps are the same every time: a seed of its own) */
         let x = g * 7919 + 13; const rnd = () => ((x = (x * 16807) % 2147483647) / 2147483647);
         const gauss = () => { let u = 0; while (!u) u = rnd(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(6.2832 * rnd()); };
-        const k = Math.min(12, 4 + Math.round(m / 10)), fade = 40 / (k * 4 + 20) + 0.6, wisps = [];
+        const k = Math.min(9, 3 + Math.round(m / 8)), fade = 40 / (k * 4 + 20) + 0.6, wisps = [];
         for (let j = 0; j < k; j++) {
-          const s = sprite(this.cloudTex[j % 4], (0.05 + rnd() * 0.05) * fade);
+          const op = (0.1 + rnd() * 0.07) * fade, s = sprite(this.cloudTex[j % 4], op);
           s.material.rotation = rnd() * 6.2832;
-          wisps.push({ s, at: [gauss() * 0.62, gauss() * 0.42, gauss() * 0.62] as [number, number, number], k: 2.1 + rnd() * 1.9 });
+          wisps.push({ s, at: [gauss() * 0.7, gauss() * 0.5, gauss() * 0.7] as [number, number, number], k: 2.8 + rnd() * 2.4, op });
         }
-        this.clouds.push({ g, core: sprite(this.glow, 0.04), wisps });
+        this.clouds.push({ g, core: sprite(this.glow, 0.06), wisps });
       });
     }
+    /* (the gas a little more saturated than its colour: overlapping wisps of a pale colour add up to white) */
     for (const c of this.clouds) {
-      const col = new THREE.Color(...(colors[c.g] || [1, 1, 1]));
+      const [r, g, b] = colors[c.g] || [1, 1, 1], y = (r + g + b) / 3, sat = (v: number) => Math.max(0, Math.min(1, y + (v - y) * 1.6));
+      const col = new THREE.Color(sat(r), sat(g), sat(b));
       c.core.material.color.copy(col); for (const w of c.wisps) w.s.material.color.copy(col);
     }
     this.placeClouds(); this.need();
+  }
+  /* A wisp the camera comes near (or into) fades away, so going close to a group of points never fills the view with
+     fog: it is fully there only from about its own size away. */
+  private thin() {
+    if (!this.clouds.length || light()) return;
+    const cam = this.camera.position, fade = (s: THREE.Sprite) => Math.max(0, Math.min(1, (cam.distanceTo(s.position) - s.scale.x * 0.35) / (s.scale.x * 0.9)));
+    for (const c of this.clouds) {
+      c.core.material.opacity = 0.06 * fade(c.core);
+      for (const w of c.wisps) w.s.material.opacity = w.op * fade(w.s);
+    }
   }
   /* each group's wisps round the middle of its points, as big as they reach (their mean distance from it) */
   private placeClouds() {
@@ -294,7 +308,7 @@ export class Space {
     }
     for (const c of this.clouds) {
       const m = sum[c.g * 4 + 3]; if (!m) continue;
-      const cx = sum[c.g * 4] / m, cy = sum[c.g * 4 + 1] / m, cz = sum[c.g * 4 + 2] / m, R = Math.max(38, Math.sqrt(spread[c.g] / m));
+      const cx = sum[c.g * 4] / m, cy = sum[c.g * 4 + 1] / m, cz = sum[c.g * 4 + 2] / m, R = Math.max(40, Math.sqrt(spread[c.g] / m));
       c.core.position.set(cx, cy, cz); c.core.scale.set(R * 2.2, R * 2.2, 1);
       for (const w of c.wisps) { w.s.position.set(cx + w.at[0] * R, cy + w.at[1] * R, cz + w.at[2] * R); w.s.scale.set(w.k * R, w.k * R, 1); }
     }
@@ -454,6 +468,7 @@ export class Space {
 
   private draw(now: number) {
     const still = this.hooks.still();
+    this.thin();
     this.pmat.uniforms.uTime.value = this.smat.uniforms.uTime.value = now / 1000; this.pmat.uniforms.uStill.value = this.smat.uniforms.uStill.value = still ? 1 : 0;
     for (const ic of this.icons) if (ic.spin && !still) ic.sprite.material.rotation = -(now / 1600) % 6.2832;
     this.renderer.render(this.scene, this.camera);
