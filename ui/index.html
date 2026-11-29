@@ -245,10 +245,11 @@ body.working .mark img, body.working .sigil { animation: logo-turn 10s linear in
 .run-play.err { color: var(--bad-ink); }
 .rp-ico { position: relative; display: block; width: 14px; height: 14px; }
 .rp-ico i { position: absolute; inset: 0; background: currentColor; transition: clip-path 260ms var(--ease), -webkit-clip-path 260ms var(--ease); }
-.rp-ico i:first-child { -webkit-clip-path: polygon(16% 8%, 40% 8%, 40% 92%, 16% 92%); clip-path: polygon(16% 8%, 40% 8%, 40% 92%, 16% 92%); }
-.rp-ico i:last-child { -webkit-clip-path: polygon(60% 8%, 84% 8%, 84% 92%, 60% 92%); clip-path: polygon(60% 8%, 84% 8%, 84% 92%, 60% 92%); }
-.run-play.going .rp-ico i:first-child { -webkit-clip-path: polygon(20% 6%, 56% 28%, 56% 72%, 20% 94%); clip-path: polygon(20% 6%, 56% 28%, 56% 72%, 20% 94%); }
-.run-play.going .rp-ico i:last-child { -webkit-clip-path: polygon(55.5% 27.7%, 92% 50%, 92% 50%, 55.5% 72.3%); clip-path: polygon(55.5% 27.7%, 92% 50%, 92% 50%, 55.5% 72.3%); }
+/* paused: play (what a press does); going: the two pause bars */
+.rp-ico i:first-child { -webkit-clip-path: polygon(20% 6%, 56% 28%, 56% 72%, 20% 94%); clip-path: polygon(20% 6%, 56% 28%, 56% 72%, 20% 94%); }
+.rp-ico i:last-child { -webkit-clip-path: polygon(55.5% 27.7%, 92% 50%, 92% 50%, 55.5% 72.3%); clip-path: polygon(55.5% 27.7%, 92% 50%, 92% 50%, 55.5% 72.3%); }
+.run-play.going .rp-ico i:first-child { -webkit-clip-path: polygon(16% 8%, 40% 8%, 40% 92%, 16% 92%); clip-path: polygon(16% 8%, 40% 8%, 40% 92%, 16% 92%); }
+.run-play.going .rp-ico i:last-child { -webkit-clip-path: polygon(60% 8%, 84% 8%, 84% 92%, 60% 92%); clip-path: polygon(60% 8%, 84% 8%, 84% 92%, 60% 92%); }
 .scroll { overflow-y: auto; padding: 24px 24px 12px; min-height: 0; }
 /* a long word (a path, an address, a command) breaks rather than making the conversation scroll sideways */
 .col { max-width: 800px; margin: 0 auto; overflow-wrap: anywhere; }

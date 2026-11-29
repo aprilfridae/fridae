@@ -112,8 +112,8 @@ function metaOf(p: any): [string, boolean, string] {
   return [text, review, path || ""];
 }
 
-/* The run's state as one button at the top right of the Lead's chat: a pause icon while the run is paused, a play icon
-   while it goes. A press flips it, and the icon morphs at once: the two pause bars reshape into the two halves of the
+/* The run's state as one button at the top right of the Lead's chat, showing what a press does: a play icon while the
+   run is paused, a pause icon while it goes. A press flips it, and the icon morphs at once: the two pause bars reshape into the two halves of the
    play triangle, and back. A run with nothing to flip (finished) shows its state in words instead. */
 function RunPlay({ path }: { path: string }) {
   const r = H.rvAll[path], run = r && r.run;
