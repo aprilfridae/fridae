@@ -35,7 +35,8 @@
 .g3-l.l-ptr { font-size: 11.5px; color: color-mix(in srgb, var(--text) 78%, transparent); }
 .g3-failed::after { content: "This window cannot draw the graph in 3D."; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); color: var(--dim); font-size: 13px; }
 /* the two-way switch in the top bar: the chats, or the map of the user's knowledge */
-.ov-mode { margin-right: 4px; }
+/* (in the same place as a project's Chat/Promos switch, which is the same pill) */
+.ov-mode { margin-right: 0; }
 
 /* ---- the Knowledge map ---- */
 .kn { position: absolute; inset: 0; }
