@@ -80,9 +80,11 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
      from. `drawn`: the drawer drawn last; `op`: how much of what the drawer holds is seen now */
   const leavingRef = useRef<{ d: NonNullable<Drawer>; at: number; op: number; dim: number } | null>(null), [, redraw] = useState(0);
   const drawn = useRef<Drawer>(null), opNow = useRef(0), dimNow = useRef(0), leaveBox = useRef<HTMLDivElement>(null);
-  /* what the drawer holds, once fully seen, stays so while the outline settles (its bounce dipping a little short of
-     its size would otherwise dim it a moment): the kind of thing that has arrived */
-  const arrived = useRef<any>(null);
+  /* the drawer, once its outline has reached its size (crossed it, coming from a bigger one or from the tab), stays seen
+     while the outline settles: its bounce dipping short of its size would otherwise read as going back into the tab, and
+     what it holds would vanish a moment and come back. `watch`: the kind of thing it holds now; `arrived`: whether that
+     has; `side`: which side of its size the outline was on last */
+  const watch = useRef<any>(null), arrived = useRef(false), side = useRef(0);
   /* the room under the bar, above the message box (the chat's dock), with a little air */
   const room = () => {
     const el = me.current, main = el && el.parentElement;
@@ -125,14 +127,17 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
     /* (shrinking away, it fades against the height it had grown to) */
     const t = want(); if (live.current) peak.current = t.h;
     const full = peak.current;
-    const k = Math.max(0, Math.min(1, (dh - TAB_H) / Math.max(1, full - TAB_H)));
+    const kind = live.current ? live.current.body.type : null;
+    if (watch.current !== kind) { watch.current = kind; arrived.current = false; side.current = 0; }
+    if (kind && !arrived.current) {
+      const sd = Math.abs(dh - t.h) < 0.5 ? 0 : Math.sign(dh - t.h);
+      if (sd === 0 || (side.current && sd !== side.current)) arrived.current = true; else side.current = sd;
+    }
+    const there = !!kind && arrived.current;
+    const k = there ? 1 : Math.max(0, Math.min(1, (dh - TAB_H) / Math.max(1, full - TAB_H)));
     if (box.current) {
       /* (shrinking onto a smaller drawer, what it holds comes only as the outline nears its size) */
-      const kind = live.current ? live.current.body.type : null;
-      if (arrived.current !== kind) arrived.current = null;
-      let op = Math.max(0, Math.min((k - 0.55) / 0.45, live.current ? 1 - Math.max(0, dh - t.h) / 40 : 1));
-      if (kind && arrived.current === kind) op = 1;
-      else if (kind && op > 0.999) arrived.current = kind;
+      const op = there ? 1 : Math.max(0, Math.min((k - 0.55) / 0.45, live.current ? 1 - Math.max(0, dh - t.h) / 40 : 1));
       const st = box.current.style; st.left = x + "px"; st.width = dw + "px"; st.height = oh + "px"; st.opacity = String(op); opNow.current = op;
       const kid = box.current.firstElementChild as HTMLElement | null;
       if (kid && live.current) kid.style.maxHeight = live.current.h === "fit" && !live.current.fill ? room() + "px" : "";
