@@ -59,6 +59,27 @@ export function inkColor(): RGB {
   return [c.r, c.g, c.b];
 }
 
+/* a wisp of gas for the nebulas: many faint soft blobs heaped round the middle (lumpy, not a disc), fading to nothing
+   well inside its edge. `seed` makes each of the few kinds its own shape. */
+export function cloudTexture(seed: number) {
+  const s = 256, cv = document.createElement("canvas"); cv.width = cv.height = s;
+  const c = cv.getContext("2d")!;
+  let x = seed * 7919 + 17; const rnd = () => ((x = (x * 16807) % 2147483647) / 2147483647);
+  const gauss = () => { let u = 0; while (!u) u = rnd(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(6.2832 * rnd()); };
+  for (let i = 0; i < 70; i++) {
+    const cx = s / 2 + gauss() * s * 0.13, cy = s / 2 + gauss() * s * 0.13, r = s * (0.06 + rnd() * 0.2);
+    const g = c.createRadialGradient(cx, cy, 0, cx, cy, r);
+    g.addColorStop(0, "rgba(255,255,255,0.13)"); g.addColorStop(1, "rgba(255,255,255,0)");
+    c.fillStyle = g; c.fillRect(0, 0, s, s);
+  }
+  c.globalCompositeOperation = "destination-in";
+  const m = c.createRadialGradient(s / 2, s / 2, s * 0.15, s / 2, s / 2, s / 2);
+  m.addColorStop(0, "rgba(0,0,0,1)"); m.addColorStop(1, "rgba(0,0,0,0)");
+  c.fillStyle = m; c.fillRect(0, 0, s, s);
+  const t = new THREE.CanvasTexture(cv); t.needsUpdate = true;
+  return t;
+}
+
 /* the soft round dot: full in the middle, fading to nothing at its edge, with no ring or fringe */
 export function glowTexture() {
   const s = 128, cv = document.createElement("canvas"); cv.width = cv.height = s;

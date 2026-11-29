@@ -148,8 +148,11 @@ function look() {
   const near = new Set<number>();
   if (og.hover >= 0) { near.add(og.hover); for (const [a, b] of og.links) { const ia = og.index.get(a)!, ib = og.index.get(b)!; if (ia === og.hover) near.add(ib); if (ib === og.hover) near.add(ia); } }
   const lit = (i: number) => og.hover < 0 || near.has(i);
+  /* a nebula round each project and what hangs from it, in its colour (dark theme) */
+  const place = new Map(projs.map((p, k) => [p, k])), group = new Int32Array(nodes.length).fill(-1);
   nodes.forEach((n, i) => {
     const p = n.kind === "step" ? -1 : projectOf(i, up), c = (p >= 0 && colourOf.get(p)) || ink;
+    if (p >= 0) group[i] = place.get(p)!;
     const pale = n.kind === "expert" ? 0.3 : 0;   /* an expert is a paler shade of its project's colour */
     sp.col[i * 3] = c[0] + (1 - c[0]) * pale; sp.col[i * 3 + 1] = c[1] + (1 - c[1]) * pale; sp.col[i * 3 + 2] = c[2] + (1 - c[2]) * pale;
     sp.size[i] = SIZE[n.kind] + (n.weight || 0) * (n.kind === "project" ? 2 : 1.4);
@@ -158,6 +161,7 @@ function look() {
     sp.alpha[i] = shade * (lit(i) ? 1 : 0.18);
     sp.fx[i * 2] = n.busy ? 1 : 0; sp.fx[i * 2 + 1] = n.swarm === "verifying" ? 1 : 0;
   });
+  sp.setClouds(group, projs.map((p) => colourOf.get(p)!));
   /* the ties in one quiet tone; those of the node under the pointer in its colour */
   const hc = og.hover >= 0 ? [sp.col[og.hover * 3], sp.col[og.hover * 3 + 1], sp.col[og.hover * 3 + 2]] : ink;
   og.links.forEach(([a, b], e) => {

@@ -7,6 +7,8 @@
 /* the 3D views (ui/src/graph3d): the theme's own plain background (the far specks of the sky are drawn on the
    canvas), the canvas on it and the names laid over it */
 .g3 { position: absolute; inset: 0; overflow: hidden; background: var(--bg); }
+/* the dark theme's sky: the black of space, a touch lighter in the middle, never blue */
+.g3.g3-space { background: radial-gradient(ellipse 120% 90% at 50% 45%, #0b0b0c 0%, #060606 55%, #020202 100%); }
 .g3-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
 .g3-canvas:active { cursor: grabbing; }
 .g3-canvas.over { cursor: pointer; }
