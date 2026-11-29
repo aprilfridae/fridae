@@ -47,7 +47,6 @@ export class KnowledgeMap {
   degree: Int32Array; host: HTMLElement;
   /* the categories in order, each note's category and section, the sections, and each category's sections */
   cats: string[] = []; catOf: Int32Array; secOf: Int32Array; secs: Sec[] = []; catSecs: number[][] = [];
-  colourIdx = new Map<string, number>();
   /* for checks: the layout brought to rest at once; how long that took (ms) and how many steps */
   settle() {
     const L = this.layout; if (!L) return 0;
@@ -119,7 +118,6 @@ export class KnowledgeMap {
     const m = this.m = await load3d();
     if (this.disposed) return false;
     const g = this.g, n = g.notes.length;
-    this.colourIdx = m.paletteOf(this.cats);
     this.layout = new m.Layout({ charge: CHARGE, center: 0, linkK: 0.018, groupK: 0.006, damping: 0.84, hot: 140, cool: 0.984, theta: 1 });
     const mass = Array.from(this.degree, (d) => 1 + Math.sqrt(d) * 0.35);
     /* Each section's place: its cluster's size worked out from how many notes it has (and how hard they push), the
@@ -227,7 +225,10 @@ export class KnowledgeMap {
     this.cats.forEach((name, c) => {
       const n = this.catSecs[c].reduce((t, s) => t + this.secs[s].notes.length, 0);
       /* just over the cluster's own points (its notes' spread, and its points as big as they are drawn now) */
-      out.push({ i: -1, p: this.catAt.subarray(c * 3, c * 3 + 3), pr: this.catTight[c] + 6 * this.grown[c], text: name, cls: "cat", rank: 2, o: 1 - 0.55 * inCat[c], key: "c" + c, title: "Show " + name + " (" + n + (n === 1 ? " note" : " notes") + ")" });
+      /* (on the night sky, with how many notes it holds under it) */
+      const dark = !this.m!.light();
+      out.push({ i: -1, p: this.catAt.subarray(c * 3, c * 3 + 3), pr: this.catTight[c] + 6 * this.grown[c], text: name, cls: "cat", rank: 2, o: 1 - 0.55 * inCat[c], key: "c" + c, title: "Show " + name + " (" + n + (n === 1 ? " note" : " notes") + ")",
+        sub: dark ? n + (n === 1 ? " note" : " notes") : undefined });
     });
     const pt = sp.pointer; if (!pt) return out;
     /* the notes right under the pointer, nearest first */
@@ -284,10 +285,15 @@ export class KnowledgeMap {
   look() {
     const sp = this.space, m = this.m; if (!sp || !m) return;
     const n = this.g.notes.length, lit = m.light(), h = this.hover, near = new Set<number>(h >= 0 ? [h, ...this.near[h]] : []);
-    const base = this.cats.map((name) => m.groupColor(this.colourIdx.has(name) ? this.colourIdx.get(name)! : -1, lit));
-    const cols = this.secs.map((s) => m.tone(base[s.cat], m.step(s.tone) * (lit ? 0.9 : 0.85)));
-    /* a nebula round each section, in its shade of its category's colour (dark theme) */
-    sp.setClouds(this.secOf, cols.map((c, k) => m.gasColor(c, k)));
+    /* every category, section and note in the theme's one accent colour (the map is one sky, not a rainbow) */
+    const accent = m.accentColor(), base = this.cats.map(() => accent);
+    const cols = this.secs.map(() => accent);
+    /* a nebula round each category, in its colour (dark theme) */
+    sp.setClouds(this.catOf, base);
+    /* On the night sky light adds up: a category of a thousand notes, its stars and threads drawn as bright as a small
+       one's, would burn to one white blob. So the more notes a category holds, the fainter each is drawn (a category
+       of 160 or fewer as it is, one of 1,400 about a third), and it looks as sparse and clear as a small one. */
+    const dens = this.catSecs.map((list) => { const k = list.reduce((t, s) => t + this.secs[s].notes.length, 0); return lit ? 1 : Math.min(1, Math.max(0.3, Math.sqrt(160 / Math.max(1, k)))); });
     for (let i = 0; i < n; i++) {
       const c = cols[this.secOf[i]];
       sp.col[i * 3] = c[0]; sp.col[i * 3 + 1] = c[1]; sp.col[i * 3 + 2] = c[2];
@@ -295,19 +301,23 @@ export class KnowledgeMap {
       const on = i === this.picked, skill = this.g.notes[i].kind === "skill";
       sp.size[i] = this.sizeOf(i);
       sp.shape[i] = skill ? 1 : 0;
-      sp.alpha[i] = on ? 1 : (h < 0 || near.has(i) ? 1 : 0.2) * (lit ? 0.95 : 0.85);
+      sp.alpha[i] = on ? 1 : (h < 0 || near.has(i) ? 1 : 0.2) * (lit ? 0.95 : 0.85 * (h >= 0 && near.has(i) ? 1 : dens[this.catOf[i]]));
       sp.fx[i * 2] = 0; sp.fx[i * 2 + 1] = on ? 1 : 0;
     }
-    /* the lines in one quiet tone, those inside a section the clearest and none across categories at rest; the note
-       under the pointer's in its own colour */
+    /* Light theme: the lines in one quiet tone, those inside a section the clearest and none across categories at
+       rest. Dark theme (the night sky): each note's strongest links, across categories too, each end in its own note's
+       colour, as threads of light between the stars (fainter in a crowded category). The note under the pointer's in
+       its own colour either way. */
     const ink = m.inkColor(), line = lit ? 0.13 : 0.09, p = this.picked, hc = h >= 0 ? cols[this.secOf[h]] : ink;
     this.g.links.forEach(([a, b], e) => {
       const mine = h >= 0 && (a === h || b === h);
-      /* the note under the pointer: all its lines bright; the open note: all its lines clear; else the strongest, faint */
-      const al = mine ? 0.75 : p >= 0 && (a === p || b === p) ? 0.4 : !this.strong[e] ? 0 : h >= 0 ? 0.02
-        : this.secOf[a] === this.secOf[b] ? line : this.catOf[a] === this.catOf[b] ? line * 0.3 : 0;
-      const c = mine ? hc : ink;
-      for (let end = 0; end < 2; end++) { const o = e * 8 + end * 4; sp.lcol[o] = c[0]; sp.lcol[o + 1] = c[1]; sp.lcol[o + 2] = c[2]; sp.lcol[o + 3] = al; }
+      /* the note under the pointer: all its lines bright; the open note: all its lines clear; else faint */
+      const al = mine ? 0.75 : p >= 0 && (a === p || b === p) ? 0.4 : h >= 0 ? (lit && !this.strong[e] ? 0 : 0.02)
+        : !this.strong[e] ? 0 : !lit ? (this.catOf[a] === this.catOf[b] ? 0.2 * Math.max(0.45, dens[this.catOf[a]]) : 0.32) :this.secOf[a] === this.secOf[b] ? line : this.catOf[a] === this.catOf[b] ? line * 0.3 : 0;
+      for (let end = 0; end < 2; end++) {
+        const c = mine ? hc : lit ? ink : cols[this.secOf[end ? b : a]], o = e * 8 + end * 4;
+        sp.lcol[o] = c[0]; sp.lcol[o + 1] = c[1]; sp.lcol[o + 2] = c[2]; sp.lcol[o + 3] = al;
+      }
     });
     /* names: the note under the pointer, its best-linked neighbours, the note that is open */
     const labels: Label[] = [];
@@ -325,11 +335,10 @@ export class KnowledgeMap {
     if (fly && i >= 0) this.space?.flyTo(i);
   }
   fit() { this.space?.fit(); }
-  /* note i's colour (its section's step of its category's colour), for the page around the map */
-  colour(i: number) {
+  /* note i's colour (the theme's accent, like every note), for the page around the map */
+  colour(_i: number) {
     const m = this.m; if (!m) return "transparent";
-    const s = this.secs[this.secOf[i]], name = this.cats[s.cat];
-    const c = m.tone(m.groupColor(this.colourIdx.has(name) ? this.colourIdx.get(name)! : -1), m.step(s.tone) * (m.light() ? 0.9 : 0.85));
+    const c = m.accentColor();
     return "rgb(" + c.map((v) => Math.round(v * 255)).join(",") + ")";
   }
   /* note i's category and section, in words */

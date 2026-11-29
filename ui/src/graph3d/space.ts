@@ -25,7 +25,7 @@ export type Hooks = {
    radius `pr` round that place, or on its middle when the ball fills much of the view).
    `o`: how clearly it shows (0 to 1, fading with the camera's distance); `key`: it can be pressed. The names are
    placed most important (lowest rank) first, and one that would lie across a name already placed is left out. */
-export type Label = { i: number; text: string; cls: string; rank: number; p?: ArrayLike<number>; pr?: number; o?: number; key?: string; title?: string };
+export type Label = { i: number; text: string; cls: string; rank: number; p?: ArrayLike<number>; pr?: number; o?: number; key?: string; title?: string; color?: string; sub?: string };
 
 /* the far stars of the sky; on the dark theme each twinkles a little at its own pace (`ph`), unless less motion is asked
    for (`uTw` 0) */
@@ -60,13 +60,16 @@ void main() {
    3.5 px. */
 const VERT = `
 attribute float size; attribute vec3 color; attribute float alpha; attribute vec2 fx; attribute float shape;
-uniform float uTime; uniform float uScale; uniform float uStill; uniform float uPr;
+uniform float uTime; uniform float uScale; uniform float uStill; uniform float uPr; uniform float uTw;
 varying vec3 vColor; varying float vAlpha; varying float vRing; varying float vShape; varying float vPx;
 void main() {
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
   float p = fx.x * (uStill > 0.5 ? 0.6 : 0.5 + 0.5 * sin(uTime * 2.4));
-  gl_PointSize = clamp(size * (1.0 + 0.55 * p) * uScale / max(-mv.z, 0.001), 3.5 * uPr, 160.0 * uPr);
-  vColor = color; vAlpha = alpha * (1.0 + 0.6 * p); vRing = fx.y; vShape = shape; vPx = gl_PointSize / uPr;
+  /* (a star twinkles at its own pace, from where it is) */
+  float ph = fract(sin(dot(position, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+  float tw = uTw * (1.0 - uStill) * 0.32 * sin(uTime * (0.9 + fract(ph * 7.31) * 2.2) + ph * 6.2832);
+  gl_PointSize = clamp(size * (1.0 + 0.55 * p + tw) * uScale / max(-mv.z, 0.001), 3.5 * uPr, 160.0 * uPr);
+  vColor = color; vAlpha = alpha * (1.0 + 0.6 * p) * (1.0 + 0.8 * tw); vRing = fx.y; vShape = shape; vPx = gl_PointSize / uPr;
   gl_Position = projectionMatrix * mv;
 }`;
 const FRAG = `
@@ -81,11 +84,18 @@ void main() {
   float core = smoothstep(0.5 + 0.45 * small, 0.36 + 0.4 * small, r);
   float ring = vRing * smoothstep(0.09, 0.0, abs(r - 0.72));
   float a = max(core * (uLight > 0.5 ? 1.0 : 0.92), soft * 0.12);
-  /* (on the night sky a note is a star: a small bright middle, whiter at its heart, in a glow of its colour; drawn
-     small it stays solid, as above) */
-  if (uLight < 0.5 && vShape < 0.5) a = mix(min(1.0, exp(-r * r * 9.0) + exp(-r * 3.2) * 0.42), a, small);
-  vec3 hue = uLight > 0.5 ? vColor : mix(vColor, vec3(1.0), 0.5 * exp(-r * r * 22.0) * (1.0 - small));
-  vec3 col = mix(hue, uLight > 0.5 ? vColor * 0.55 : vec3(1.0), ring * 0.7);   /* a ring: white on the dark theme, deep on the light */
+  /* On the night sky a note is a star: light added, a white-hot middle in a soft glow of its colour, with faint glints
+     across it, whatever its size. */
+  /* (a skill is a star too, with longer, brighter glints) */
+  if (uLight < 0.5) {
+    r = length(q) * 2.0;
+    float c2 = exp(-r * r * 16.0), halo = exp(-r * 4.0) * 0.4;
+    float sp = (vShape > 0.5 ? 0.6 : 0.25) * (exp(-abs(q.x) * 70.0) * exp(-abs(q.y) * 5.5) + exp(-abs(q.y) * 70.0) * exp(-abs(q.x) * 5.5));
+    vec3 star = mix(mix(vColor, vec3(1.0), 0.45), vec3(1.0), clamp(c2 * 0.7 + sp * 0.5, 0.0, 1.0));
+    gl_FragColor = vec4(mix(star, vec3(1.0), ring * 0.7), min(1.0, (c2 + halo + sp) * (1.0 - smoothstep(0.7, 1.0, r)) + ring) * vAlpha);
+    return;
+  }
+  vec3 col = mix(vColor, uLight > 0.5 ? vColor * 0.55 : vec3(1.0), ring * 0.7);   /* a ring: white on the dark theme, deep on the light */
   gl_FragColor = vec4(col, min(1.0, (a + ring) * vAlpha));
 }`;
 const LVERT = `attribute vec4 color; varying vec4 vColor; void main() { vColor = color; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
@@ -116,7 +126,7 @@ export class Space {
   /* the nebulas (dark theme): a few soft wisps of coloured gas round each group of points, a category of the Knowledge
      map or a project of the Chats graph, following its points as they settle. `cloudOf`: each point's group (-1:
      none); each wisp's place and size are in units of how far its group's points reach round their middle. */
-  private clouds: { g: number; core: THREE.Sprite; wisps: { s: THREE.Sprite; at: [number, number, number]; k: number; op: number }[] }[] = [];
+  private clouds: { g: number; core: THREE.Sprite; wisps: { s: THREE.Sprite; i: number; at: [number, number, number]; k: number; op: number }[] }[] = [];
   private cloudOf = new Int32Array(0); private cloudSig = ""; private cloudTex: THREE.Texture[] = [];
   /* the sky's stars as drawn on the dark theme: their colours and brightness (the light theme draws fewer, in one ink) */
   private starCol = new Float32Array(0); private starA = new Float32Array(0);
@@ -147,7 +157,7 @@ export class Space {
     this.camera.position.set(0, 0, 600);
     const lit = light();
     this.pmat = new THREE.ShaderMaterial({ vertexShader: VERT, fragmentShader: FRAG, transparent: true, depthWrite: false, depthTest: false,
-      uniforms: { uMap: { value: this.glow }, uTime: { value: 0 }, uScale: { value: 300 }, uStill: { value: 0 }, uPr: { value: 1 }, uLight: { value: lit ? 1 : 0 } } });
+      uniforms: { uMap: { value: this.glow }, uTime: { value: 0 }, uScale: { value: 300 }, uStill: { value: 0 }, uPr: { value: 1 }, uLight: { value: lit ? 1 : 0 }, uTw: { value: 0 } } });
     this.lmat = new THREE.ShaderMaterial({ vertexShader: LVERT, fragmentShader: LFRAG, transparent: true, depthWrite: false, depthTest: false });
     this.smat = new THREE.ShaderMaterial({ vertexShader: SVERT, fragmentShader: SFRAG, transparent: true, depthWrite: false, depthTest: false,
       uniforms: { uMap: { value: this.glow }, uTime: { value: 0 }, uScale: { value: 300 }, uStill: { value: 1 }, uPr: { value: 1 }, uLight: { value: lit ? 1 : 0 }, uTw: { value: 0 } } });
@@ -207,7 +217,9 @@ export class Space {
       sa.setX(i, lit && i >= Space.FEW ? 0 : this.starA[i]);
     }
     sc.needsUpdate = true; sa.needsUpdate = true;
-    this.smat.uniforms.uTw.value = lit ? 0 : 1;
+    this.smat.uniforms.uTw.value = this.pmat.uniforms.uTw.value = lit ? 0 : 1;
+    /* (the notes are stars there too: their light added, as the sky's) */
+    this.pmat.blending = lit ? THREE.NormalBlending : THREE.AdditiveBlending; this.pmat.needsUpdate = true;
     this.stars.visible = true;
     /* the dark theme's black of space behind it all; the nebulas only there */
     this.host.classList.toggle("g3-space", !lit);
@@ -263,24 +275,28 @@ export class Space {
         const s = new THREE.Sprite(new THREE.SpriteMaterial({ map, transparent: true, opacity: op, blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false }));
         s.renderOrder = -0.5; s.visible = !lit; this.scene.add(s); return s;
       };
+      const members: number[][] = count.map(() => []);
+      for (let i = 0; i < Math.min(this.n, this.cloudOf.length); i++) { const g = this.cloudOf[i]; if (g >= 0 && g < colors.length) members[g].push(i); }
       count.forEach((m, g) => {
         if (!m) return;
         /* (each group's wisps are the same every time: a seed of its own) */
         let x = g * 7919 + 13; const rnd = () => ((x = (x * 16807) % 2147483647) / 2147483647);
         const gauss = () => { let u = 0; while (!u) u = rnd(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(6.2832 * rnd()); };
-        const k = Math.min(9, 3 + Math.round(m / 8)), fade = 40 / (k * 4 + 20) + 0.6, wisps = [];
+        /* (more wisps for more points, each fainter, so a big group's cloud is fuller, not brighter; each wisp hangs
+           near one of the group's own points, so the cloud takes the group's shape) */
+        const k = Math.min(48, 5 + Math.round(m / 9)), fade = 40 / (k * 4 + 20) + 0.6, wisps = [];
         for (let j = 0; j < k; j++) {
-          const op = (0.1 + rnd() * 0.07) * fade, s = sprite(this.cloudTex[j % 4], op);
+          const op = (0.05 + rnd() * 0.05) * fade, s = sprite(this.cloudTex[j % 4], op);
           s.material.rotation = rnd() * 6.2832;
-          wisps.push({ s, at: [gauss() * 0.7, gauss() * 0.5, gauss() * 0.7] as [number, number, number], k: 2.8 + rnd() * 2.4, op });
+          wisps.push({ s, i: members[g][Math.floor(rnd() * m)], at: [gauss() * 0.35, gauss() * 0.25, gauss() * 0.35] as [number, number, number], k: (2.4 + rnd() * 1.8) * 1.5, op });
         }
-        this.clouds.push({ g, core: sprite(this.glow, 0.06), wisps });
+        this.clouds.push({ g, core: sprite(this.glow, 0.07), wisps });
       });
     }
-    /* (the gas a little more saturated than its colour: overlapping wisps of a pale colour add up to white) */
     for (const c of this.clouds) {
-      const [r, g, b] = colors[c.g] || [1, 1, 1], y = (r + g + b) / 3, sat = (v: number) => Math.max(0, Math.min(1, y + (v - y) * 1.6));
-      const col = new THREE.Color(sat(r), sat(g), sat(b));
+      /* (the gas a little richer in colour than the stars, so light heaped up keeps its hue instead of going grey) */
+      const g = colors[c.g] || [1, 1, 1], l = (g[0] + g[1] + g[2]) / 3, rich = (v: number) => Math.max(0, Math.min(1, l + (v - l) * 1.6));
+      const col = new THREE.Color(rich(g[0]), rich(g[1]), rich(g[2]));
       c.core.material.color.copy(col); for (const w of c.wisps) w.s.material.color.copy(col);
     }
     this.placeClouds(); this.need();
@@ -289,13 +305,14 @@ export class Space {
      fog: it is fully there only from about its own size away. */
   private thin() {
     if (!this.clouds.length || light()) return;
-    const cam = this.camera.position, fade = (s: THREE.Sprite) => Math.max(0, Math.min(1, (cam.distanceTo(s.position) - s.scale.x * 0.35) / (s.scale.x * 0.9)));
+    const cam = this.camera.position, fade = (s: THREE.Sprite) => Math.max(0, Math.min(1, (cam.distanceTo(s.position) - s.scale.x * 0.12) / (s.scale.x * 0.5)));
     for (const c of this.clouds) {
-      c.core.material.opacity = 0.06 * fade(c.core);
+      c.core.material.opacity = 0.07 * fade(c.core);
       for (const w of c.wisps) w.s.material.opacity = w.op * fade(w.s);
     }
   }
-  /* each group's wisps round the middle of its points, as big as they reach (their mean distance from it) */
+  /* each group's wisps by their points, as big as the group's points are spread (`s`: how far they lie from its middle
+     along one direction, on the average); its glow in its middle */
   private placeClouds() {
     if (!this.clouds.length) return;
     const G = this.clouds.reduce((m, c) => Math.max(m, c.g + 1), 0), sum = new Float64Array(G * 4), p = this.pos, of = this.cloudOf;
@@ -306,11 +323,25 @@ export class Space {
       const g = of[i]; if (g < 0 || g >= G || !sum[g * 4 + 3]) continue;
       const m = sum[g * 4 + 3]; spread[g] += (p[i * 3] - sum[g * 4] / m) ** 2 + (p[i * 3 + 1] - sum[g * 4 + 1] / m) ** 2 + (p[i * 3 + 2] - sum[g * 4 + 2] / m) ** 2;
     }
+    const mine: number[][] = Array.from({ length: G }, () => []);
+    for (let i = 0; i < n; i++) { const g = of[i]; if (g >= 0 && g < G) mine[g].push(i); }
     for (const c of this.clouds) {
       const m = sum[c.g * 4 + 3]; if (!m) continue;
-      const cx = sum[c.g * 4] / m, cy = sum[c.g * 4 + 1] / m, cz = sum[c.g * 4 + 2] / m, R = Math.max(40, Math.sqrt(spread[c.g] / m));
-      c.core.position.set(cx, cy, cz); c.core.scale.set(R * 2.2, R * 2.2, 1);
-      for (const w of c.wisps) { w.s.position.set(cx + w.at[0] * R, cy + w.at[1] * R, cz + w.at[2] * R); w.s.scale.set(w.k * R, w.k * R, 1); }
+      const cx = sum[c.g * 4] / m, cy = sum[c.g * 4 + 1] / m, cz = sum[c.g * 4 + 2] / m, s = Math.max(22, Math.sqrt(spread[c.g] / (3 * m)));
+      /* A big group lies in many clumps, so each wisp is only as big as the clump round its own point (how far its
+         nearest few of the group lie), not the whole group: the cloud follows the clumps instead of one wide haze. */
+      const q = Math.min(m - 1, Math.max(6, Math.round(m / Math.max(1, c.wisps.length)))), d: number[] = [];
+      let local = 0;
+      for (const w of c.wisps) {
+        const a = w.i * 3; d.length = 0;
+        for (const j of mine[c.g]) d.push((p[j * 3] - p[a]) ** 2 + (p[j * 3 + 1] - p[a + 1]) ** 2 + (p[j * 3 + 2] - p[a + 2]) ** 2);
+        d.sort((x, y) => x - y);
+        const r = Math.max(40, Math.min(Math.max(40, s), Math.sqrt(d[q] || 0) * 0.7)); local += r;
+        w.s.position.set(p[a] + w.at[0] * r, p[a + 1] + w.at[1] * r, p[a + 2] + w.at[2] * r); w.s.scale.set(w.k * r, w.k * r, 1);
+      }
+      /* (the glow in the middle only as wide as the clumps, so a big group is not one pale disc) */
+      const r = c.wisps.length ? local / c.wisps.length : s;
+      c.core.position.set(cx, cy, cz); c.core.scale.set(r * 2.6, r * 2.6, 1);
     }
   }
   /* the colours, sizes or brightness changed */
@@ -494,8 +525,11 @@ export class Space {
       /* its kinds (proj, hover, near, sel, hub, cat, sec) as l-proj and so on, clear of the page's own classes; one
          that can be pressed is g3-hit */
       const cls = "g3-l " + l.cls.split(" ").map((c) => "l-" + c).join(" ") + (l.key && this.hooks.label ? " g3-hit" : "");
-      if (tag.textContent !== l.text || tag.className !== cls) {
-        tag.textContent = l.text; tag.className = cls; tag.dataset.w = ""; if (l.key) tag.dataset.key = l.key; if (l.title) tag.title = l.title;
+      const said = l.text + (l.sub ? "\n" + l.sub : "");
+      if (tag.dataset.said !== said || tag.className !== cls) {
+        tag.textContent = l.text; tag.dataset.said = said; tag.className = cls; tag.dataset.w = ""; if (l.key) tag.dataset.key = l.key; if (l.title) tag.title = l.title;
+        /* (a second, smaller line under it: how many notes a category holds) */
+        if (l.sub) { const sm = document.createElement("small"); sm.textContent = l.sub; tag.appendChild(sm); }
         /* a name that can be pressed is a button the keyboard reaches: Tab to it, Enter (or Space) flies there */
         if (l.key && this.hooks.label) { tag.tabIndex = 0; tag.setAttribute("role", "button"); tag.removeAttribute("aria-hidden"); tag.setAttribute("aria-label", l.title || l.text); }
       }
@@ -508,6 +542,7 @@ export class Space {
       if (l.rank > 0 && taken.some((t) => x0 < t[2] && x0 + w > t[0] && y0 < t[3] && y0 + h > t[1])) continue;
       taken.push([x0 - 8, y0 - 5, x0 + w + 8, y0 + h + 5]);
       tag.style.transform = "translate(" + Math.round(x0) + "px," + Math.round(y0) + "px)";
+      if ((tag.style.color || "") !== (l.color || "")) tag.style.color = l.color || "";
       const op = String(Math.round(o * 100) / 100);
       if (tag.style.opacity !== op) tag.style.opacity = op;
       seen.add(key); if (!l.p) named.add(l.i);

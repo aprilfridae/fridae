@@ -4,4 +4,4 @@
 export { Space, box } from "./space";
 export type { Hooks, Label } from "./space";
 export { Layout, pack } from "./layout";
-export { gasColor, groupColor, inkColor, light, paletteOf, step, tone } from "./look";
+export { accentColor, groupColor, inkColor, light, paletteOf, step, tone } from "./look";

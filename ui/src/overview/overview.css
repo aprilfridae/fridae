@@ -9,6 +9,9 @@
 .g3 { position: absolute; inset: 0; overflow: hidden; background: var(--bg); }
 /* the dark theme's sky: the black of space, a touch lighter in the middle, never blue */
 .g3.g3-space { background: radial-gradient(ellipse 120% 90% at 50% 45%, #0b0b0c 0%, #060606 55%, #020202 100%); }
+/* a name's second line (how many notes a category holds); on the night sky the names glow out of the dark */
+.g3-l small { display: block; font-size: 11px; line-height: 14px; font-weight: 400; opacity: 0.62; text-align: center; letter-spacing: 0; }
+.g3.g3-space .g3-l.l-cat { text-shadow: 0 1px 10px #000, 0 0 2px #000; }
 .g3-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
 .g3-canvas:active { cursor: grabbing; }
 .g3-canvas.over { cursor: pointer; }

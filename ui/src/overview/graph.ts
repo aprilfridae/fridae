@@ -142,8 +142,8 @@ const SIZE = { project: 70, chat: 24, expert: 16, saved: 13, step: 9 };
 function look() {
   const sp = og.space; if (!sp || !g3) return;
   const nodes = og.nodes, projs = nodes.map((n, i) => (n.kind === "project" ? i : -1)).filter((i) => i >= 0);
-  /* each project's colour, by its place in the list, from the same few calm colours as the Knowledge map */
-  const colourOf = new Map(projs.map((p, k) => [p, g3!.groupColor(k)])), ink = g3.inkColor();
+  /* every project in the theme's one accent colour, like the Knowledge map */
+  const accent = g3.accentColor(), colourOf = new Map(projs.map((p) => [p, accent])), ink = g3.inkColor();
   const up = new Map<number, number>(); for (const [a, b] of og.links) up.set(og.index.get(b)!, og.index.get(a)!);
   const near = new Set<number>();
   if (og.hover >= 0) { near.add(og.hover); for (const [a, b] of og.links) { const ia = og.index.get(a)!, ib = og.index.get(b)!; if (ia === og.hover) near.add(ib); if (ib === og.hover) near.add(ia); } }

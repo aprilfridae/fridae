@@ -53,18 +53,24 @@ export function paletteOf(categories: string[]) {
   }
   return out;
 }
-/* The gas of a nebula round a group of points in colour `c`: that colour turned a little round the colour wheel (`k`,
-   the group's place among its neighbours, picks how far and which way, up to 35 degrees), as real nebulas run from
-   blue to violet to teal, so the many sections of one big category are not one flat colour. */
-export function gasColor(c: RGB, k: number): RGB {
-  const col = new THREE.Color(c[0], c[1], c[2]), turn = (((k * 0.618034) % 1) - 0.5) * (70 / 360);
-  col.offsetHSL(turn, 0.08, 0);
-  return [col.r, col.g, col.b];
-}
 /* the text colour as r, g, b from 0 to 1 */
 export function inkColor(): RGB {
   const c = new THREE.Color(getComputedStyle(document.documentElement).getPropertyValue("--text").trim() || "#ececed");
   return [c.r, c.g, c.b];
+}
+
+/* the theme's accent colour as r, g, b from 0 to 1: the one colour the maps' notes, threads and nebulas are drawn
+   in. (A theme may give it in any CSS form, oklch too, so the page itself turns it into r, g, b.) */
+let accentSaid = "", accentRgb: RGB = [0.93, 0.93, 0.93];
+export function accentColor(): RGB {
+  const said = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#ececed";
+  if (said === accentSaid) return [accentRgb[0], accentRgb[1], accentRgb[2]];
+  const cv = document.createElement("canvas"); cv.width = cv.height = 1;
+  const c = cv.getContext("2d", { willReadFrequently: true })!;
+  c.fillStyle = "#ececed"; c.fillStyle = said; c.fillRect(0, 0, 1, 1);
+  const d = c.getImageData(0, 0, 1, 1).data;
+  accentSaid = said; accentRgb = [d[0] / 255, d[1] / 255, d[2] / 255];
+  return [accentRgb[0], accentRgb[1], accentRgb[2]];
 }
 
 /* a wisp of gas for the nebulas: many faint soft blobs heaped round the middle (lumpy, not a disc), fading to nothing
