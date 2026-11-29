@@ -27,7 +27,8 @@ export function TopBar() {
     <button class="pname" id="b-proj" title={curProj && !page ? "The project's folder, notes and git history" : ""} disabled={!curProj || isHome(curProj) || page} onClick={() => H.openProject()}>{name}</button>
     <span class="grow" />
     {view === "all" && <ModeSwitch />}
-    <nav class="nav" id="tabs" ref={nav} hidden={page}>
+    {/* the same pill as Overview's Chats/Knowledge switch (overview/mode.tsx) */}
+    <nav class="nav seg" id="tabs" ref={nav} hidden={page}>
       <button class={"tab" + (view === "chat" ? " on" : "")} id="v-chat" onClick={() => H.setView("chat")}>Chat</button>
       <button class={"tab" + (view === "promos" ? " on" : "")} id="v-promos" title="Promo videos made from your gameplay clips" hidden={!game} onClick={() => H.setView("promos")}>Promos</button>
     </nav>
