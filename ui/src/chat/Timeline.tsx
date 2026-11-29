@@ -12,7 +12,10 @@ import { RowBody } from "./Rows";
 import { keep } from "./keep";
 import { TabShape, tabPaths } from "./tab";
 
-const ALL = 40, OVER = 700;
+/* OVER: how far past the view, each way, rows are drawn ready. A fast flick scrolls on ahead of the page's own drawing
+   (the window moves what is already drawn by itself), so this must be more than a flick covers before the next rows
+   are drawn: they are drawn again once the reader is within half of it of either edge (`covered`) */
+const ALL = 40, OVER = 2000;
 
 /* one row: drawn again when touch(row) says so, and not when the list around it moves */
 const RowView = keep(function RowView({ row }: { row: Row }) {
@@ -152,7 +155,7 @@ function List({ tl }: { tl: Tl }) {
     if (!c || !sc || !sc.clientHeight || at.b >= n || (tl.follow && at.b !== n - 1)) return false;
     const off = at.a > 0 ? 1 : 0, f = c.children[off] as HTMLElement | undefined, l = c.children[off + at.b - at.a] as HTMLElement | undefined;
     if (!f || !l) return false;
-    return (at.a === 0 || f.offsetTop <= sc.scrollTop - OVER / 3) && (at.b === n - 1 || l.offsetTop + l.offsetHeight >= sc.scrollTop + sc.clientHeight + OVER / 3);
+    return (at.a === 0 || f.offsetTop <= sc.scrollTop - OVER / 2) && (at.b === n - 1 || l.offsetTop + l.offsetHeight >= sc.scrollTop + sc.clientHeight + OVER / 2);
   };
   const pick = () => {
     const was = w.current;
