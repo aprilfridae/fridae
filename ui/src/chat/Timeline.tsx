@@ -52,7 +52,10 @@ function mbFilters() {
 }
 /* the strongest made strength no more than `px` (0: none) */
 function mbFor(px: number) { let n = 0; for (const m of MB) if (m <= px) n = m; return n; }
-function mbShow(sc: HTMLElement, n: number) { const f = n ? `url(#tl-mb${n})` : ""; if (sc.style.filter !== f) sc.style.filter = f; }
+/* The smear goes on the still frame round the scrolling box (Timeline), never on the scrolling box itself: on that,
+   Safari's engine (the Mac app's) works out where to draw the smear from where the chat has scrolled to, not from
+   where the box is on the screen, so once scrolled it drew nothing at all, and the chat went blank while it moved. */
+function mbShow(sc: HTMLElement, n: number) { const el = sc.parentElement || sc, f = n ? `url(#tl-mb${n})` : ""; if (el.style.filter !== f) el.style.filter = f; }
 
 /* Jump to latest: the chat runs down to its end fast and settles, smeared while it moves fast and sharp again as it
    slows. Only the rows near what is seen are drawn, so the end is drawn first, in the same moment as the press
@@ -116,7 +119,7 @@ function speedBlur(sc: HTMLElement, ours: () => boolean) {
     mbFilters(); mbShow(sc, mbFor((v - FAST) * SCROLL_B));
   };
   sc.addEventListener("scroll", onScroll, { passive: true });
-  return () => { sc.removeEventListener("scroll", onScroll); clearTimeout(idle); sc.style.filter = ""; };
+  return () => { sc.removeEventListener("scroll", onScroll); clearTimeout(idle); mbShow(sc, 0); };
 }
 
 function List({ tl }: { tl: Tl }) {
@@ -256,7 +259,8 @@ function List({ tl }: { tl: Tl }) {
 export function Timeline() {
   useTick();
   const tl = frontTl();
-  return <div class="scroll" id="scroll">{tl && <List key={tl.id} tl={tl} />}</div>;
+  /* the frame stays still round the scrolling box: the motion blur is put on it (mbShow) */
+  return <div class="scroll-frame"><div class="scroll" id="scroll">{tl && <List key={tl.id} tl={tl} />}</div></div>;
 }
 
 /* the way back to the end of a chat the reader has scrolled up in */

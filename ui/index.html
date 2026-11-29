@@ -864,7 +864,8 @@ body:not(.promos):not(.newproj):not(.review):not(.all) .stage:has(.main > .headf
 .main:has(> .headfold) { margin-top: -48px; }
 .main > .headfold { margin-top: 48px; }
 /* the chat stays still as the bar slides out over it */
-.main:has(> .headfold) > .scroll { grid-row: 1 / 4; padding-top: 72px; scroll-padding-top: 72px; }
+.main:has(> .headfold) > .scroll-frame { grid-row: 1 / 4; }
+.main:has(> .headfold) > .scroll-frame > .scroll { padding-top: 72px; scroll-padding-top: 72px; }
 #review, #promos, #newproj, #allproj { margin-top: -48px; }
 #review, #promos, #newproj { padding-top: 72px; }
 .headfold { --fold-bg: transparent; --fold-line: color-mix(in oklab, var(--text) 22%, var(--bg));
@@ -905,7 +906,9 @@ body:not(.promos):not(.newproj):not(.review):not(.all) .stage:has(.main > .headf
 .fp:hover { color: var(--text); background: none; }
 .fp.live, .fp[aria-selected="true"] { color: var(--text); }
 .fp[aria-selected="true"] { font-weight: 500; }
-.main > .scroll { grid-row: 2 / 4; grid-column: 1; padding-bottom: calc(var(--dock-h, 112px) + 12px); scroll-padding-bottom: calc(var(--dock-h, 112px) + 12px); }
+/* the chat's scrolling box, in a still frame of the same size (the motion blur goes on the frame: Timeline.tsx) */
+.main > .scroll-frame { grid-row: 2 / 4; grid-column: 1; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); min-width: 0; min-height: 0; }
+.scroll-frame > .scroll { padding-bottom: calc(var(--dock-h, 112px) + 12px); scroll-padding-bottom: calc(var(--dock-h, 112px) + 12px); }
 .main > .dock { grid-row: 3; grid-column: 1; z-index: 2; align-self: end; pointer-events: none; }
 .main > .dock > * { pointer-events: auto; }
 @media (max-width: 980px) {
