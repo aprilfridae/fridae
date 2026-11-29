@@ -104,7 +104,8 @@ export function Overview() {
       <div class="o-graph">
         {mode === "knowledge" ? <Knowledge key="k" /> : <Graph key="g" />}
         <Key mode={mode} />
-        {mode === "chats" && <OvBar />}
+        {/* the tab stays on the Knowledge map too: one top for both (and the palette grows out of it) */}
+        <OvBar />
       </div>
     </div>
   );
