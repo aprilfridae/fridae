@@ -1,4 +1,4 @@
-/* Overview's graph, in 3D: each project a big sphere in its colour, its chats around it, each expert tied to
+/* Overview's graph, in 3D: each project a big dot in its colour, its chats around it, each expert tied to
    the Lead that started it, saved chats dim, and the last few steps of anything that is working. Drag turns the
    camera round it, the wheel brings it nearer, a double-click fits it all in view; a press on a point opens it.
    The 3D code (Three.js, ui/src/graph3d) is fetched the first time the graph opens (load3d.ts).
@@ -42,7 +42,7 @@ const seen = () => !!el && store.get().nav.view === "all" && ovMode.get() === "c
 function wanted() {
   const s = store.get(), chats = s.chats, current = s.nav.chat, saved = s.saved.chats || [], byId = new Map(chats.map((p) => [p.id, p]));
   const want = new Map<string, any>(), links: [string, string][] = [];
-  /* A project's Lead is the project itself in the graph: one node, drawn as a sphere, that opens the Lead's chat. The
+  /* A project's Lead is the project itself in the graph: one node, drawn as a big dot, that opens the Lead's chat. The
      Lead is the chat leading the project's run, else its newest chat named "Lead: ...". `alias` sends the Lead's own
      node, and every tie to it, to the project's. */
   const alias = new Map<string, string>(), leadOf = new Map<string, string>();
@@ -157,7 +157,6 @@ function look() {
     const shade = (n.kind === "saved" ? 0.32 : n.kind === "step" ? 0.6 : n.busy ? 1 : n.kind === "project" ? 0.8 : 0.72) * (parked ? 0.45 : 1);
     sp.alpha[i] = shade * (lit(i) ? 1 : 0.18);
     sp.fx[i * 2] = n.busy ? 1 : 0; sp.fx[i * 2 + 1] = n.swarm === "verifying" ? 1 : 0;
-    sp.shape[i] = n.kind === "project" ? 2 : 0;   /* a project is a sphere */
   });
   /* the ties in one quiet tone; those of the node under the pointer in its colour */
   const hc = og.hover >= 0 ? [sp.col[og.hover * 3], sp.col[og.hover * 3 + 1], sp.col[og.hover * 3 + 2]] : ink;
