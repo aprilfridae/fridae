@@ -900,6 +900,9 @@ body:not(.promos):not(.newproj):not(.all) .stage:has(.main > .headfold) > .top::
 .tab-shape .s { fill: none; stroke: var(--fold-line, var(--line-strong)); stroke-width: 1; }
 .hf-tab > svg:not(.tab-shape) { position: relative; transition: transform 280ms var(--ease); }
 .headfold.out .hf-tab > svg:not(.tab-shape) { transform: rotate(180deg); }
+/* the drawer the tab grows into (PullBar.tsx sizes it, on a spring, and shows what it holds once it has mostly grown) */
+.hf-drawer { position: absolute; z-index: 2; top: calc(100% - 1px); overflow: hidden; opacity: 0; display: flex; }
+.hf-drawer > * { flex: 1; min-width: 0; }
 @media (prefers-reduced-motion: reduce) { .headfold, .hf-in > *, .hf-tab, .hf-tab > svg { transition: none; } }
 /* projects in a pull-down bar (Overview's): names side by side in one row that scrolls sideways when they do
    not fit (no scroll bar shown), so the bar is one row high however many there are. Plain names, no boxes, brighter while

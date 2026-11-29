@@ -143,13 +143,12 @@ export function FindBar() {
   return (
     <div class="find-bar" role="search" aria-label="Find in this chat">
       <svg class="find-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.5 14 14" /></svg>
-      <input ref={input} value={q} maxLength={200} placeholder="Find in this chat" spellcheck={false} aria-label="Find in this chat"
+      <input ref={input} value={q} maxLength={200} placeholder={"Find in this chat  ·  " + labelOf("searchAll") + " for every chat"} spellcheck={false} aria-label="Find in this chat"
         onInput={(e) => { setQ((e.target as HTMLInputElement).value); setAt(-1); }} onKeyDown={key} />
       <span class={"find-n" + (none ? " none" : "")} aria-live="polite">{!q.trim() ? "" : none ? "None" : (at >= 0 ? at + 1 : 0) + " of " + hits.length}</span>
       <button class="find-b" title={"Previous (" + (MAC ? "⇧↵" : "Shift+Enter") + ")"} aria-label="Previous match" disabled={!hits.length} onClick={() => step(-1)}>{UP}</button>
       <button class="find-b" title="Next (↵)" aria-label="Next match" disabled={!hits.length} onClick={() => step(1)}>{DN}</button>
       <button class="find-b" title={"Close (" + label("esc") + ")"} aria-label="Close find" onClick={findClose}>{X}</button>
-      <span class="find-tip">{labelOf("searchAll")} searches every chat</span>
-    </div>
+          </div>
   );
 }

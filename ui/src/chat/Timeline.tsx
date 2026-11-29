@@ -5,6 +5,7 @@
    What is seen never moves under the reader: at the end it stays at the end as the chat grows (`follow`), anywhere
    else the row at the top of the view stays where it is (`anchor`) whatever is measured or drawn above it.
    A short chat (up to ALL rows) is drawn whole, exactly as the old page drew it. */
+import { drawerReach } from "./PullBar";
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { useAgain } from "../store";
 import { frontTl, useTick, type Row, type Timeline as Tl } from "./chatStore";
@@ -207,7 +208,9 @@ function List({ tl }: { tl: Tl }) {
     if (wanted && wel && wel.parentElement === c) {
       /* a place inside a tall row (a match far down an agent's turn) is brought a third of the way down the view */
       const inner = wanted.inner ? wanted.inner(wel) : 0;
-      sc.scrollTop = Math.max(0, wel.offsetTop - REVEAL_DY, wel.offsetTop + inner - sc.clientHeight / 3); ours.current = sc.scrollTop;
+      /* clear of an open drawer over the chat's top (Find, grown out of the bar's tab) */
+      const pad = Math.max(REVEAL_DY, drawerReach() - sc.getBoundingClientRect().top + 16);
+      sc.scrollTop = Math.max(0, wel.offsetTop - pad, wel.offsetTop + inner - Math.max(pad, sc.clientHeight / 3)); ours.current = sc.scrollTop;
       tl.follow = false; tl.anchor = { row: wanted.row, dy: wel.offsetTop - sc.scrollTop };
       if (--wanted.left <= 0) want.current = null;
       setAway(true); return;

@@ -14,6 +14,22 @@ export function tabPaths(w: number, h: number, up = false, at: { dx?: number; dy
   const base = `M${x(0)} ${y(0.5)}H${r(0)}`;
   return { fill, line, base };
 }
+/* A tab that can grow into a drawer (the pull tab of PullBar.tsx, which becomes Find in this chat and back): each side
+   a hollow curve out of the line it hangs from, straight down, then round into the foot. At the tab's own size (148 by
+   16) it is the tab above; taller, its corners grow rounder (7 to 12 pixels), so one outline morphs between the two. */
+export function drawerPaths(w: number, h: number, at: { dx?: number; dy?: number } = {}) {
+  const dx = at.dx || 0, dy = at.dy || 0, K = 0.5523;
+  const r = Math.max(2, Math.min(7 + (h - 16) * 0.2, 12, h / 2 - 0.5, w / 4));
+  const X = (v: number) => +(dx + v).toFixed(2), Y = (v: number) => +(dy + v).toFixed(2), R = (v: number) => +(dx + w - v).toFixed(2);
+  /* the outline from its left end on the line (t) round its foot (b) to its right end, without the first point */
+  const round = (t: number, b: number) =>
+    `C${X(r * K)} ${Y(t)} ${X(r)} ${Y(t + r - r * K)} ${X(r)} ${Y(t + r)}V${Y(b - r)}C${X(r)} ${Y(b - r + r * K)} ${X(2 * r - r * K)} ${Y(b)} ${X(2 * r)} ${Y(b)}` +
+    `H${R(2 * r)}C${R(2 * r - r * K)} ${Y(b)} ${R(r)} ${Y(b - r + r * K)} ${R(r)} ${Y(b - r)}V${Y(t + r)}C${R(r)} ${Y(t + r - r * K)} ${R(r * K)} ${Y(t)} ${R(0)} ${Y(t)}`;
+  /* fill: the strip of line it hangs from and the drawer; line: its outline, open along that line, left to right */
+  const fill = `M${X(0)} ${Y(0)}V${Y(1)}${round(1, h)}V${Y(0)}Z`;
+  const line = `M${X(0)} ${Y(0.5)}${round(0.5, h - 0.5)}`;
+  return { fill, line };
+}
 /* the outline drawn: the fill in the tab's colour (.f), the line (.s), and standing up, the flat line under it (.b) */
 export function TabShape({ w, h, up }: { w: number; h: number; up?: boolean }) {
   const t = tabPaths(w, h, up);
