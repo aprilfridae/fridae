@@ -25,8 +25,13 @@ export function drawerPaths(w: number, h: number, at: { dx?: number; dy?: number
   const round = (t: number, b: number) =>
     `C${X(r * K)} ${Y(t)} ${X(r)} ${Y(t + r - r * K)} ${X(r)} ${Y(t + r)}V${Y(b - r)}C${X(r)} ${Y(b - r + r * K)} ${X(2 * r - r * K)} ${Y(b)} ${X(2 * r)} ${Y(b)}` +
     `H${R(2 * r)}C${R(2 * r - r * K)} ${Y(b)} ${R(r)} ${Y(b - r + r * K)} ${R(r)} ${Y(b - r)}V${Y(t + r)}C${R(r)} ${Y(t + r - r * K)} ${R(r * K)} ${Y(t)} ${R(0)} ${Y(t)}`;
+  /* the same outline from its right end round to its left end: the fill goes round the way the glass's own outline
+     does (clockwise), or where the two overlap they cancel out and the page shows through as a thin gap */
+  const back = (t: number, b: number) =>
+    `C${R(r * K)} ${Y(t)} ${R(r)} ${Y(t + r - r * K)} ${R(r)} ${Y(t + r)}V${Y(b - r)}C${R(r)} ${Y(b - r + r * K)} ${R(2 * r - r * K)} ${Y(b)} ${R(2 * r)} ${Y(b)}` +
+    `H${X(2 * r)}C${X(2 * r - r * K)} ${Y(b)} ${X(r)} ${Y(b - r + r * K)} ${X(r)} ${Y(b - r)}V${Y(t + r)}C${X(r)} ${Y(t + r - r * K)} ${X(r * K)} ${Y(t)} ${X(0)} ${Y(t)}`;
   /* fill: the strip of line it hangs from and the drawer; line: its outline, open along that line, left to right */
-  const fill = `M${X(0)} ${Y(0)}V${Y(1)}${round(1, h)}V${Y(0)}Z`;
+  const fill = `M${X(0)} ${Y(0)}H${R(0)}V${Y(1)}${back(1, h)}Z`;
   const line = `M${X(0)} ${Y(0.5)}${round(0.5, h - 0.5)}`;
   return { fill, line };
 }

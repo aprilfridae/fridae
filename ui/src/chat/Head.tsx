@@ -9,6 +9,7 @@ import { closePops } from "./compose";
 import { isHome } from "../remote/route";
 import { PullBar } from "./PullBar";
 import { FindBar, finder } from "./Find";
+import { ChangesSheet, changesShown, sheet } from "../changes/Changes";
 import { ContextTop } from "./Context";
 import { ModeSwitch, ovMode } from "../overview/mode";
 import { TopFind } from "../overview/Knowledge";
@@ -164,11 +165,11 @@ export function ChatHead() {
     if (save && p && name && name !== p.name) { p.name = name; poke(); await api("/api/rename", { agent: p.id, name }); }
   };
   const [text, review, path] = metaOf(p);
-  /* Find in this chat grows out of the bar's tab (PullBar's drawer) */
-  const fo = finder.use().open;
+  /* Find in this chat, and what the chat changed, grow out of the bar's tab (PullBar's drawer); one at a time */
+  const fo = finder.use().open, cs = changesShown(sheet.use());
   return (
     <PullBar keep="headout" what="the chat's bar" bar="chathead" onTuck={() => { close(); closePops(); }}
-      drawer={fo && H.current ? { w: 540, h: 46, body: <FindBar /> } : null}>
+      drawer={cs ? { w: 1240, h: "fit", body: <ChangesSheet /> } : fo && H.current ? { w: 540, h: 46, body: <FindBar /> } : null}>
       <span class="conv">
         <button class="title" id="chat-title" aria-haspopup="menu" aria-expanded={open ? "true" : "false"} title="This project's chats" hidden={renaming}
           onClick={(ev) => { ev.stopPropagation(); if (!open) { setEver(true); H.loadHistory(); } setOpen(!open); }}><span id="chat-name">{p ? p.name : "New chat"}</span>{DOWN}</button>

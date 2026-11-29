@@ -1,15 +1,8 @@
-/* What a chat changed (ui/src/changes/Changes.tsx): a sheet that comes down from under the chat's bar over the top of
-   the conversation, with a tab at its foot to put it away again (the same tab as the chat's own bar). Added lines are
-   green, taken-out lines red, both soft enough to read code on. */
-/* it stops above the message box (row 3 is the dock's) */
-.main > .cd-sheet { grid-row: 2; grid-column: 1; align-self: start; z-index: 3; position: relative;
-  display: flex; flex-direction: column; max-height: calc(100% - 24px); min-height: 180px; margin: 0 12px; outline: none;
-  background: var(--raised); border: 1px solid var(--line-strong); border-top: 0; border-radius: 0 0 14px 14px; box-shadow: var(--shadow-dialog);
-  animation: cd-down 260ms var(--ease, cubic-bezier(0.2, 0.8, 0.2, 1)) both; transform-origin: top center; }
-.main:has(> .headfold) > .cd-sheet { margin-top: 0; }
-@keyframes cd-down { from { transform: translateY(-24px); opacity: 0; clip-path: inset(0 0 100% 0 round 0 0 14px 14px); } to { clip-path: inset(0 0 0 0 round 0 0 14px 14px); } }
-
-.cd-head { flex: none; display: flex; align-items: center; gap: 12px; padding: 10px 14px 10px 18px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+/* What a chat changed (ui/src/changes/Changes.tsx): grown out of the chat bar's tab (chat/PullBar.tsx's drawer), as
+   tall as it needs up to the message box. It has no box of its own: the drawer's glass and line are its edge, and it
+   keeps clear of the drawer's round sides. Added lines are green, taken-out lines red, both soft enough to read code on. */
+.cd-sheet { display: flex; flex-direction: column; min-height: 0; padding: 1px 12px 10px; outline: none; }
+.cd-head { flex: none; display: flex; align-items: center; gap: 12px; padding: 10px 4px 10px 10px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 .cd-head h3 { margin: 0; font-size: 14px; font-weight: 600; }
 .cd-head .grow { flex: 1; }
 .cd-pick { position: relative; display: inline-flex; align-items: center; min-width: 0; max-width: 100%; }
@@ -33,7 +26,7 @@
 .cd-files i { font: 500 11.5px/1 var(--mono); }
 .cd-files i:empty { display: none; }
 
-.cd-scroll { flex: 1; min-height: 0; overflow: auto; padding: 8px 10px 26px; overscroll-behavior: contain; }
+.cd-scroll { flex: 1; min-height: 0; overflow: auto; padding: 8px 0 4px; overscroll-behavior: contain; }
 .cd-file { border: 1px solid var(--line); border-radius: 10px; margin: 0 0 8px; overflow: clip; background: var(--card, var(--bg)); }
 .cd-fh { position: sticky; top: 0; z-index: 1; width: 100%; display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border: 0; border-radius: 0;
   background: color-mix(in srgb, var(--raised) 92%, var(--text)); color: var(--text); font: 400 13px/1 var(--sans); text-align: left; cursor: pointer; }
@@ -72,15 +65,10 @@
 .cd-hunk { padding: 2px 12px; font: 12px/20px var(--mono); color: var(--dim); background: color-mix(in srgb, var(--main) 8%, transparent); white-space: pre; }
 .cd-all { display: block; margin: 8px 12px; font-size: 12.5px; }
 
-/* the tab at the foot that puts it away, the chat bar's tab turned round */
-.cd-tab { position: absolute; left: calc(50% - 32px); bottom: -14px; width: 64px; height: 15px; display: grid; place-items: center; padding: 0;
-  border: 1px solid var(--line-strong); border-top: 0; border-radius: 0 0 10px 10px; background: var(--raised); color: var(--dim); cursor: pointer; }
-.cd-tab:hover { color: var(--text); }
-
 /* a turn's line: what it changed */
 .cd-line { display: flex; align-items: center; gap: 8px; margin: 10px 0 2px; padding: 7px 12px; width: fit-content; max-width: 100%;
   border: 1px solid var(--line); border-radius: 10px; font-size: 13px; color: var(--dim); background: color-mix(in srgb, var(--text) 3%, transparent); }
 .cd-line > span:first-of-type { color: var(--text); }
 .cd-line .cd-sum { font-size: 12px; }
 .cd-line .linkish { font-size: 13px; }
-@media (prefers-reduced-motion: reduce) { .main > .cd-sheet { animation: none; } .cd-chev { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .cd-chev { transition: none; } }

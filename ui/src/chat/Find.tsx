@@ -9,6 +9,7 @@ import { cell } from "../store";
 import { H } from "./host";
 import { frontTl, useTick, type Row } from "./chatStore";
 import { revealRow } from "./Timeline";
+import { changesClose } from "../changes/Changes";
 import { MAC, label, labelOf } from "../palette/keys";
 import "./find.css";
 
@@ -19,6 +20,7 @@ export const finder = cell({ open: false, q: "", n: 0, want: null as Want });
 
 export function findOpen(q?: string, want?: { chat: string; near: string }) {
   const f = finder.get();
+  changesClose();   /* the tab's drawer holds one at a time */
   finder.set({ open: true, q: q !== undefined ? q : f.q, n: f.n + 1, want: want || null });
   /* a chat that could not be opened (or came back under another name) is not waited for long */
   if (want) setTimeout(() => { const g = finder.get(); if (g.want === want) finder.set({ ...g, want: null }); }, 5000);

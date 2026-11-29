@@ -1,4 +1,4 @@
-/* What a chat changed in its project's files: a sheet that comes down from the top of the conversation (never in from
+/* What a chat changed in its project's files: grown out of the chat bar's tab over the conversation (never in from
    the side), opened by Command+D, by a turn's "Changed 3 files" line, or from the palette. Each turn that changed
    something is one choice (named by the message that asked for it), and so is the whole chat. Each file is a fold:
    its name with how many lines were added and taken out, and under it the changes, in one column or side by side.
@@ -10,6 +10,7 @@ import { api } from "../api";
 import { H } from "../chat/host";
 import { useTick } from "../chat/chatStore";
 import { labelOf } from "../palette/keys";
+import { findClose } from "../chat/Find";
 import { parse, pairs, type Line } from "./diff";
 import "./changes.css";
 
@@ -25,8 +26,11 @@ export const chatHasChanges = (id: string) => listOf(id).length > 0;
 
 export function changesOpen(chat: string, pick?: number) {
   const list = listOf(chat), s = sheet.get();
+  findClose();   /* the tab's drawer holds one at a time */
   sheet.set({ open: true, chat, pick: pick !== undefined ? pick : list.length - 1, n: s.n + 1 });
 }
+/* whether the sheet is out over the chat in front (Head.tsx gives it the chat bar's tab to grow out of) */
+export const changesShown = (s: { open: boolean; chat: string }) => s.open && s.chat === H.current && listOf(s.chat).length > 0;
 export function changesClose() { const s = sheet.get(); if (s.open) sheet.set({ ...s, open: false }); }
 export function changesToggle() {
   const s = sheet.get(), id = H.current;
@@ -78,7 +82,7 @@ function FileFold({ f, split, open, toggle, id }: { f: FileDiff; split: boolean;
 
 export function ChangesSheet() {
   useTick();
-  const s = sheet.use(), list = listOf(s.chat), on = s.open && s.chat === H.current && list.length > 0;
+  const s = sheet.use(), list = listOf(s.chat), on = changesShown(s);
   const [split, setSplit] = useState(() => { try { return localStorage.getItem("cd-split") === "1"; } catch (e) { return false; } });
   const [files, setFiles] = useState<FileDiff[] | null>(null), [err, setErr] = useState(""), [shut, setShut] = useState<Record<string, boolean>>({});
   const body = useRef<HTMLDivElement>(null), me = useRef<HTMLDivElement>(null);
@@ -137,9 +141,6 @@ export function ChangesSheet() {
           : files.map((f, i) => <FileFold key={f.path} id={"cd-f" + i} f={f} split={split} open={isOpen(f, i)} toggle={() => setShut((x) => ({ ...x, [f.path]: isOpen(f, i) }))} />)}
         {pick >= 0 && list[pick].more ? <p class="cd-note">And {list[pick].more} more files.</p> : null}
       </div>
-      <button class="cd-tab" title="Put the changes away" aria-label="Put the changes away" onClick={changesClose}>
-        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7.5 6 4.5l3 3" /></svg>
-      </button>
     </div>
   );
 }
