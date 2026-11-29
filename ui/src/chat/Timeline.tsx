@@ -35,6 +35,49 @@ function setAway(on: boolean) { if (away.on !== on) { away.on = on; away.subs.fo
 /* what is seen is put right again: after the message box changed height, or the page came back into view */
 export let relayout = () => {};
 
+/* Jump to latest: the chat runs down to its end fast and settles, smeared along the way it moves (a blur up and down
+   only, stronger the faster it goes), as a quick scroll looks. Only the rows near what is seen are drawn, so a long
+   way is shown as its two ends: the view pulls away downward, then the end comes in from below and slows to a stop;
+   the cut between them happens inside the blur. A short way is one smooth run. With reduced motion it just jumps. */
+const DEPART = 150, ARRIVE = 460, SHORT = 800, PULL = 420, BLUR = 2.6, MAXB = 18;
+let blurOf: SVGFEGaussianBlurElement | null = null, glideId = 0, unglide = () => {};
+function vblur() {
+  if (blurOf && blurOf.isConnected) return blurOf;
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("aria-hidden", "true"); svg.setAttribute("width", "0"); svg.setAttribute("height", "0"); svg.style.position = "absolute";
+  svg.innerHTML = '<filter id="tl-vblur" x="0" y="0" width="1" height="1"><feGaussianBlur stdDeviation="0 0" edgeMode="duplicate" /></filter>';
+  document.body.appendChild(svg);
+  return (blurOf = svg.querySelector("feGaussianBlur")!);
+}
+function glide(sc: HTMLElement, col: HTMLElement, land: () => void) {
+  unglide();
+  if (!sc.clientHeight || matchMedia("(prefers-reduced-motion: reduce)").matches) { land(); return; }
+  const id = ++glideId, f = vblur(), from = sc.scrollTop, left = sc.scrollHeight - sc.clientHeight - from;
+  const set = (y: number, b: number) => {
+    col.style.transform = Math.abs(y) > 0.2 ? `translateY(${y.toFixed(1)}px)` : "";
+    f.setAttribute("stdDeviation", "0 " + b.toFixed(2));
+    sc.style.filter = b > 0.1 ? "url(#tl-vblur)" : "";
+  };
+  unglide = () => { glideId++; set(0, 0); unglide = () => {}; };
+  const run = (ms: number, step: (p: number) => void, then: () => void) => {
+    const t0 = performance.now();
+    const tick = (now: number) => { if (id !== glideId) return; const p = Math.min(1, (now - t0) / ms); step(p); if (p < 1) requestAnimationFrame(tick); else then(); };
+    requestAnimationFrame(tick);
+  };
+  /* after the chat has been drawn at its end (that drawing may take a few rounds, each queued after the last) */
+  const drawn = (fn: () => void, k = 8) => { if (k) Promise.resolve().then(() => drawn(fn, k - 1)); else fn(); };
+  /* the end comes in from `d` below and slows to a stop (ease-out; its speed, so its blur, falls to nothing) */
+  const arrive = (d: number) => {
+    set(d, Math.min(MAXB, BLUR * 3 * d / ARRIVE));
+    run(ARRIVE, (p) => { const q = 1 - p; set(d * q * q * q, Math.min(MAXB, BLUR * 3 * d * q * q / ARRIVE)); }, () => { if (id === glideId) unglide(); });
+  };
+  if (left <= SHORT) { land(); drawn(() => { if (id === glideId) arrive(sc.scrollTop - from); }); return; }
+  /* a long way: pull away downward, speeding up, then land at the end in the blur and come in from below */
+  run(DEPART, (p) => set(-PULL * p * p, Math.min(MAXB, BLUR * 2 * PULL * p / DEPART)), () => {
+    land(); drawn(() => { if (id === glideId) arrive(SHORT); });
+  });
+}
+
 function List({ tl }: { tl: Tl }) {
   const again = useAgain(), col = useRef<HTMLDivElement>(null);
   const rows = tl.rows, n = rows.length;
@@ -142,7 +185,8 @@ function List({ tl }: { tl: Tl }) {
       const was = w.current!, now = pick();
       if (now.a !== was.a || now.b !== was.b) again();
     };
-    const onWheel = (e: WheelEvent) => { if (e.deltaY < 0) leave(); };
+    /* the reader's own scroll stops a run to the end at once */
+    const onWheel = (e: WheelEvent) => { unglide(); if (e.deltaY < 0) leave(); };
     const onKey = (e: KeyboardEvent) => { if (["PageUp", "ArrowUp", "Home"].includes(e.key) && !(e.target as HTMLElement).closest("textarea,input")) leave(); };
     /* a press on the scrollbar (the column's own edge, not a row) */
     const onDown = (e: PointerEvent) => { if (e.target === sc && e.offsetX > sc.clientWidth) leave(); };
@@ -153,8 +197,8 @@ function List({ tl }: { tl: Tl }) {
     const ro = new ResizeObserver(() => fixRef.current());
     ro.observe(c); ro.observe(sc);
     relayout = () => fixRef.current();
-    away.go = () => { tl.follow = true; tl.anchor = null; again(); };
-    return () => { tl.subs.delete(onChange); sc.removeEventListener("scroll", onScroll); sc.removeEventListener("wheel", onWheel); sc.removeEventListener("keydown", onKey); sc.removeEventListener("pointerdown", onDown); ro.disconnect(); for (let i = 0; i < tl.rows.length; i++) (tl.rows[i] as any).el = undefined; relayout = () => {}; setAway(false); };
+    away.go = () => glide(sc, c, () => { tl.follow = true; tl.anchor = null; again(); });
+    return () => { unglide(); tl.subs.delete(onChange); sc.removeEventListener("scroll", onScroll); sc.removeEventListener("wheel", onWheel); sc.removeEventListener("keydown", onKey); sc.removeEventListener("pointerdown", onDown); ro.disconnect(); for (let i = 0; i < tl.rows.length; i++) (tl.rows[i] as any).el = undefined; relayout = () => {}; setAway(false); };
   }, [tl]);
   const out = [];
   for (let i = cur.a; i <= cur.b; i++) out.push(<RowView key={rows[i].id} row={rows[i]} />);

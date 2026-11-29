@@ -43,11 +43,11 @@
 .kn-state { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); margin: 0; max-width: 360px; text-align: center; color: var(--dim); font-size: 13px; line-height: 1.6; }
 /* the box that finds a note by its name, in the bar behind the tab under the top bar (as the Chats map's bar); what it
    finds hangs below the bar */
-.kn-find { position: relative; margin: 0 24px; width: min(360px, calc(100% - 48px)); }
-.kn-find ul { position: absolute; left: 0; right: 0; top: 100%; z-index: 3; }
+.kn-find { position: relative; margin: 0 24px; width: min(220px, calc(100% - 48px)); }
+.kn-find ul { position: absolute; left: 0; width: min(320px, calc(100cqw - 48px)); top: 100%; z-index: 3; }
 /* with that bar out, an open note starts below it */
 .kn:has(.headfold.out) .kn-panel { top: 116px; }
-.kn-find input { width: 100%; height: var(--h-m); padding: 0 12px; border-radius: 999px; border: 1px solid var(--line-strong); color: var(--text); font: inherit; font-size: 13px;
+.kn-find input { width: 100%; height: var(--h-s); padding: 0 12px; border-radius: 999px; border: 1px solid var(--line-strong); color: var(--text); font: inherit; font-size: 13px;
   background: color-mix(in srgb, var(--bg) var(--glass-opacity), transparent); -webkit-backdrop-filter: blur(var(--glass-blur)); backdrop-filter: blur(var(--glass-blur)); }
 .kn-find input::placeholder { color: var(--placeholder); }
 .kn-find input:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
