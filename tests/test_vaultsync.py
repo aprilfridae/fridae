@@ -13,6 +13,22 @@ import rbxvaultnew
 import rbxvaultsync
 
 
+def _links_work():
+    """Whether this account may make links (Windows needs Developer Mode or admin for them)."""
+    d = tempfile.mkdtemp()
+    try:
+        os.symlink(d, os.path.join(d, "l"), target_is_directory=True)
+        return True
+    except OSError:
+        return False
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+LINKS = _links_work()
+NO_LINKS = "this account cannot make links (Windows without Developer Mode)"
+
+
 def sha(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -502,6 +518,7 @@ class VaultSyncTests(unittest.TestCase):
             rbxvaultsync.apply(staged, man)
         self.assertFalse(os.path.exists(self.local(self.P)))
 
+    @unittest.skipUnless(LINKS, NO_LINKS)
     def test_symlinked_skill_folder_is_refused(self):
         outside = tempfile.mkdtemp(prefix="outside ")
         self.addCleanup(shutil.rmtree, outside, True)
@@ -576,6 +593,7 @@ class VaultSyncTests(unittest.TestCase):
         self.assertIn("disk full", err)
         self.assertNotIn("Traceback", err)
 
+    @unittest.skipIf(os.name == "nt", "Windows cannot make a file unreadable with chmod")
     def test_unreadable_or_non_file_target_is_never_overwritten(self):
         self.put(self.G, "MY WORK")
         os.chmod(self.local(self.G), 0)
@@ -656,6 +674,7 @@ class VaultSyncTests(unittest.TestCase):
         self.assertFalse(rbxvaultsync.check_path(too_long))
         self.refused(mutate=lambda m: m["files"].append({"path": too_long, "sha256": sha("v"), "size": 1}))
 
+    @unittest.skipUnless(LINKS, NO_LINKS)
     def test_removing_through_a_symlinked_base_copy_is_refused(self):
         outside = tempfile.mkdtemp(prefix="outside ")
         self.addCleanup(shutil.rmtree, outside, True)
@@ -678,6 +697,7 @@ class VaultSyncTests(unittest.TestCase):
         # same bytes: they are one staged file on a case-insensitive disk
         self.refused({"Coding workflow/Skills/X/a.md": "same", "Coding workflow/Skills/x/a.md": "same"})
 
+    @unittest.skipUnless(LINKS, NO_LINKS)
     def test_knowledge_itself_may_be_a_symlink(self):
         real = tempfile.mkdtemp(prefix="portable ")
         self.addCleanup(shutil.rmtree, real, True)
@@ -700,6 +720,7 @@ class VaultSyncTests(unittest.TestCase):
         self.refused({self.P: "a", "Coding workflow/Skills/x-community/SKILL.md": "b"})
         self.refused({"Coding workflow/Skills/y/SKILL.md": "a", "Coding workflow/Skills/y/skill.md": "b"})
 
+    @unittest.skipUnless(LINKS, NO_LINKS)
     def test_symlinked_vault_folders_are_refused(self):
         outside = tempfile.mkdtemp(prefix="outside ")
         self.addCleanup(shutil.rmtree, outside, True)
@@ -711,6 +732,23 @@ class VaultSyncTests(unittest.TestCase):
         os.symlink(outside, os.path.join(self.know, ".fridae-vault"))
         with self.assertRaises(ValueError):
             self.apply({self.P: "v"})
+        self.assertEqual(os.listdir(outside), [])
+
+    @unittest.skipUnless(os.name == "nt", "Windows junctions")
+    def test_junction_vault_folders_are_refused(self):
+        # a junction: the link any Windows account can make (no Developer Mode), which os.path.islink does not see
+        import _winapi
+        outside = tempfile.mkdtemp(prefix="outside ")
+        self.addCleanup(shutil.rmtree, outside, True)
+        os.makedirs(os.path.join(self.know, "Coding workflow"))
+        _winapi.CreateJunction(outside, os.path.join(self.know, "Coding workflow", "Skills"))
+        with self.assertRaises(ValueError):
+            self.apply({self.P: "v"})
+        os.rmdir(os.path.join(self.know, "Coding workflow", "Skills"))
+        os.makedirs(os.path.join(self.know, "Coding workflow", "Skills"))
+        _winapi.CreateJunction(outside, os.path.join(self.know, "Coding workflow", "Skills", "x"))
+        with self.assertRaises(ValueError):
+            self.apply({self.P: "v", "Coding workflow/Skills/z/SKILL.md": "z"})
         self.assertEqual(os.listdir(outside), [])
 
     def test_base_is_saved_after_each_skill_folder(self):
@@ -1111,6 +1149,7 @@ class VaultSyncTests(unittest.TestCase):
         rbxskills.decide(dec["id"], "keep_both")
         self.assertEqual(rbxvaultsync.read_base()["renamed"], {"debug-helper": "debug-helper-community-2"})
 
+    @unittest.skipUnless(LINKS, NO_LINKS)
     def test_symlinked_vault_folder_on_decide_gives_a_plain_message(self):
         dec = self.waiting_one()
         outside = tempfile.mkdtemp(prefix="outside ")
@@ -1151,6 +1190,7 @@ class VaultSyncTests(unittest.TestCase):
         for bad in ("Roblox/Games/Tower Run/House rules.md", "Coding workflow/Skills/README.md", ".fridae-vault/x.md"):
             self.refused(mutate=lambda m, bad=bad: m["files"].append({"path": bad, "sha256": sha("z"), "size": 1}))
 
+    @unittest.skipUnless(LINKS, NO_LINKS)
     def test_a_link_in_a_category_skills_folder_is_refused(self):
         outside = tempfile.mkdtemp(prefix="outside ")
         self.addCleanup(shutil.rmtree, outside, True)
@@ -1257,7 +1297,7 @@ class VaultSyncTests(unittest.TestCase):
         os.rename(self.local("Skills/kb"), self.local("Skills/kb-community"))
         clash = os.path.join(rbxvaultsync.clash_dir(), "Skills", "x", "SKILL.md")
         os.makedirs(os.path.dirname(clash))
-        with open(clash, "w") as f:
+        with open(clash, "w", encoding="utf-8", newline="") as f:
             f.write("a\ntheirs\nc\n")
         rbxskills._write_json(os.path.join(rbxvaultsync.state_dir(), rbxvaultsync.SHARED_UNITS),
                               {"Skills/tidy": [{"hash": "h"}]})
