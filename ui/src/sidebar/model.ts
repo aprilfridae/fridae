@@ -1,5 +1,5 @@
 /* What the sidebar shows, worked out from the store: each project with one state mark, No project when such chats
-   exist, and New project. The project in front shows its chats under it, and under a chat the experts it started,
+   exist, and New project (at the top, under Overview). The project in front shows its chats under it, and under a chat the experts it started,
    each a chat of its own. Every row is plain values, so a row whose values did not change is not drawn again. */
 import type { Chat, Member, State } from "../store";
 import { needsCount, needsStrong } from "../review/model";
@@ -130,6 +130,8 @@ export function rowsOf(s: Slice, now: number): Row[] {
   };
 
   top.push({ t: "all", key: "all", on: view === "all", busy: chats.some((p) => p.busy) });
+  /* New project right under Overview, above every project: never a long scroll away */
+  top.push({ t: "add", key: "add", on: view === "newproj" });
   /* the AIs a project's open chats run on, in the order first used ("claude gemini") */
   const aisOf = (keys: string[]) => [...new Set(keys.flatMap((k) => projectChats(s, k)).filter((p) => p.started || p.busy).map(chatAi))].join(" ");
   const boxed = (keys: string[], head: Row, off: boolean) => {
@@ -159,6 +161,5 @@ export function rowsOf(s: Slice, now: number): Row[] {
     const lone = homes.length === 1 && !!m;
     boxed(homes, { t: "none", key: homes[0] ? "none:" + m : "none", path: homes[0], cls: marked(homes), busy: loose.some((p) => p.busy), ais: aisOf(homes), where: lone ? where(m) : "", off: lone && off(m) }, lone && off(m));
   }
-  top.push({ t: "add", key: "add", on: view === "newproj" });
   return top;
 }

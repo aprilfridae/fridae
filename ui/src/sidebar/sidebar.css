@@ -64,10 +64,6 @@ body.side-drag, body.side-drag * { cursor: col-resize !important; -webkit-user-s
 .proj.add { grid-template-columns: 16px minmax(0, 1fr); color: var(--dim); }
 .proj.all { grid-template-columns: 16px minmax(0, 1fr) auto; color: var(--dim); }
 .proj.add:hover { color: var(--text); }
-/* New project stays in reach under a long list of chats */
-.proj.add { position: sticky; bottom: 0; background: var(--panel); box-shadow: 0 12px 0 var(--panel); }
-.proj.add:hover { background: linear-gradient(var(--hover), var(--hover)) var(--panel); }
-.proj.add.on { background: linear-gradient(var(--press), var(--press)) var(--panel); }
 /* The game in front shows its chats under it, and under a chat the experts it started, each a chat of its own (an
    arrow beside the chat shows or hides them). With a chat in front, its row carries the mark and the game's only
    brightens. */
@@ -146,8 +142,7 @@ body.side-drag, body.side-drag * { cursor: col-resize !important; -webkit-user-s
 .pbox + .pbox { margin-top: 8px; }
 .side-list .pbox > .proj { grid-template-columns: 16px minmax(0, 1fr) auto 12px; }
 .side-list .pbox > .proj > .p-fold { margin-left: -4px; }
-.side-list > .proj.all + .pbox { margin-top: 8px; }
-.side-list > .pbox + .proj.add { margin-top: 6px; }
+.side-list > .proj.all + .pbox, .side-list > .proj.add + .pbox { margin-top: 8px; }
 .pbox > .proj { border-radius: var(--r-s); }
 /* the project's name and, after it, the logos of the AIs its chats run on */
 .proj .p-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
