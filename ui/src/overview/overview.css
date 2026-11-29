@@ -41,16 +41,18 @@
 /* ---- the Knowledge map ---- */
 .kn { position: absolute; inset: 0; }
 .kn-state { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); margin: 0; max-width: 360px; text-align: center; color: var(--dim); font-size: 13px; line-height: 1.6; }
-/* the box that finds a note by its name, in the bar behind the tab under the top bar (as the Chats map's bar); what it
-   finds hangs below the bar */
-.kn-find { position: relative; margin: 0 24px; width: min(220px, calc(100% - 48px)); }
-.kn-find ul { position: absolute; left: 0; width: min(320px, calc(100cqw - 48px)); top: 100%; z-index: 3; }
-/* with that bar out, an open note starts below it */
-.kn:has(.headfold.out) .kn-panel { top: 116px; }
-.kn-find input { width: 100%; height: var(--h-s); padding: 0 12px; border-radius: 999px; border: 1px solid var(--line-strong); color: var(--text); font: inherit; font-size: 13px;
-  background: color-mix(in srgb, var(--bg) var(--glass-opacity), transparent); -webkit-backdrop-filter: blur(var(--glass-blur)); backdrop-filter: blur(var(--glass-blur)); }
-.kn-find input::placeholder { color: var(--placeholder); }
-.kn-find input:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+/* the box that finds a note by its name: in the top bar, left of the Chats/Knowledge switch and the same pill as it
+   (.seg: its height, line and fill), a magnifier inside; what it finds hangs below, lined up with its right edge */
+.kn-find { position: relative; flex: 0 1 200px; min-width: 120px; display: flex; align-items: center; height: calc(var(--h-s) + 6px); border-radius: 999px;
+  border: 1px solid var(--line); background: var(--panel); color: var(--dim); transition: border-color var(--t-fast) ease; }
+.kn-find:hover { border-color: var(--line-strong); }
+.kn-find:focus-within { border-color: var(--line-strong); color: var(--text); }
+.kn-find-i { position: absolute; left: 12px; pointer-events: none; }
+.kn-find input { width: 100%; height: 100%; padding: 0 12px 0 32px; border: 0; border-radius: 999px; background: none; color: var(--text); font: inherit; font-size: 13px; }
+.kn-find input::placeholder { color: var(--dim); }
+.kn-find input:focus-visible { outline: 0; }
+.kn-find input::-webkit-search-cancel-button { display: none; }
+.kn-find ul { position: absolute; right: 0; top: calc(100% + 2px); width: 320px; max-width: calc(100vw - 32px); z-index: 30; }
 .kn-find ul { list-style: none; margin: 6px 0 0; padding: 4px; border-radius: var(--r-m); border: 1px solid var(--line-strong); background: var(--raised); box-shadow: var(--shadow-pop); }
 .kn-find li { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 8px; align-items: center; padding: 6px 8px; border-radius: var(--r-s); cursor: pointer; }
 .kn-find li.on { background: var(--press); }

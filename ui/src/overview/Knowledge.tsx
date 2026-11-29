@@ -6,10 +6,9 @@
    or else steps back out one level; a double-click shows everything. */
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api } from "../api";
-import { store } from "../store";
+import { cell, store } from "../store";
 import { md } from "../chat/md";
 import { KnowledgeMap, linkKey, type Graph } from "./kmap";
-import { PullBar } from "../chat/PullBar";
 
 let current: KnowledgeMap | null = null;
 /* What a check may look at (fridae.overview.knowledge()): the notes, links and frames of the map, when it is open;
@@ -113,6 +112,7 @@ function Search({ map, go }: { map: KnowledgeMap; go(i: number): void }) {
   };
   return (
     <div class="kn-find">
+      <svg class="kn-find-i" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.75" /><path d="m10.6 10.6 3.4 3.4" /></svg>
       <input type="search" placeholder="Find a note" aria-label="Find a note by its name" value={q} spellcheck={false} autocomplete="off"
         role="combobox" aria-expanded={found.length > 0} aria-controls="kn-found" onInput={(ev) => { setQ((ev.target as HTMLInputElement).value); setAt(0); }} onKeyDown={key} />
       {found.length > 0 && <ul id="kn-found" role="listbox" aria-label="Notes found">
@@ -126,10 +126,24 @@ function Search({ map, go }: { map: KnowledgeMap; go(i: number): void }) {
   );
 }
 
+/* Find a note sits in the top bar (chat/Head.tsx), beside the Chats/Knowledge switch, while the map is in front: the
+   map hands it what it needs here once it is made */
+const finder = cell<{ map: KnowledgeMap; go(i: number): void } | null>(null);
+export function TopFind() {
+  const f = finder.use();
+  return f ? <Search map={f.map} go={f.go} /> : null;
+}
+
 export function Knowledge() {
   const host = useRef<HTMLDivElement>(null);
   const [map, setMap] = useState<KnowledgeMap | null>(null), [state, setState] = useState<"loading" | "ready" | "empty" | "no3d" | "error">("loading");
-  const [open, setOpen] = useState(-1);
+  const [open, setOpen] = useState(-1), opened = useRef(open); opened.current = open;
+  /* a note found again that is already open flies to it again */
+  useEffect(() => {
+    if (!map) return;
+    finder.set({ map, go: (i) => { if (opened.current === i) map.pick(i, true); setOpen(i); } });
+    return () => finder.set(null);
+  }, [map]);
   useEffect(() => {
     let live = true, km: KnowledgeMap | null = null, begun = false;
     /* the notes are fetched, and the 3D code loaded, the first time the map is in front */
@@ -170,9 +184,6 @@ export function Knowledge() {
     <div class="kn">
       <div class="g3 kn-host" ref={host} role="img" aria-label={map ? "Map of " + map.g.notes.length + " notes in " + map.cats.length + (map.cats.length === 1 ? " category" : " categories") + " (" + map.cats.join(", ") + "), and " + map.g.links.length + " links between them" : "Map of your notes"} />
       {words && <p class="kn-state">{words}</p>}
-      {map && <PullBar keep="knout" what="the note search" bar="ovbar knbar" cls="ov-fold" start>
-        <Search map={map} go={(i) => { setOpen(i); if (open === i) map.pick(i, true); }} />
-      </PullBar>}
       {map && open >= 0 && <Panel map={map} i={open} go={(i) => setOpen(i)} close={() => setOpen(-1)} />}
     </div>
   );
