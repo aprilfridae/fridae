@@ -231,3 +231,11 @@ Both were checked against the npm registry's sha512 when they were added (2026-1
 `ui/fonts/JetBrainsMono-Variable.woff2` is JetBrains Mono (https://github.com/JetBrains/JetBrainsMono), the app's
 monospace font, under the SIL Open Font License 1.1 (`licenses/JetBrainsMono-OFL.txt`). It is the Latin variable
 cut (weights 100 to 800) published by Fontsource as `@fontsource-variable/jetbrains-mono` 5.1.1, unchanged.
+
+## Icons from the Noun Project
+
+Two icons in the sidebar's foot (`ui/src/sidebar/Foot.tsx`) are from the Noun Project (https://thenounproject.com),
+used under Creative Commons Attribution (CC BY 3.0), their makers' credit lines taken off the drawings and kept here:
+
+- Usage: "graph chart" by Saeful Muslim, from the Noun Project (icon 1258526)
+- Settings: "Settings" by Win Ningsih, from the Noun Project (icon 8502052)
