@@ -12,12 +12,13 @@ export const palView: { Body: any } = { Body: null };
 
 /* the tab in view: the one whose middle is not covered by anything else */
 function tabInView(): string | null {
+  /* (the tab may lie flat in its line, out of sight until the top bar is pointed at: so what is looked at is the page
+     just under where it hangs, which must be the bar's own page and not something over it) */
   for (const fold of Array.from(document.querySelectorAll<HTMLElement>(".headfold[data-keep]"))) {
-    const tab = fold.querySelector<HTMLElement>(".hf-tab");
-    const r = tab && tab.getBoundingClientRect();
-    if (!r || !r.width || !r.height) continue;
-    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-    if (hit && fold.contains(hit)) return fold.dataset.keep || null;
+    const r = fold.getBoundingClientRect(), page = fold.parentElement;
+    if (!fold.offsetParent || !r.width || !page) continue;
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.bottom + 6);
+    if (hit && page.contains(hit)) return fold.dataset.keep || null;
   }
   return null;
 }

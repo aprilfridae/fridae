@@ -7,9 +7,12 @@
    `drawer`: the tab itself grows into a small drawer holding `body` (Find in this chat), and shrinks back into the tab
    when it goes: one outline, glass and line, stretched on a spring, so the drawer is seen coming out of the tab. The
    palette (Command+K) grows out of the tab in view the same way, over whatever drawer is asked for (palette/state.ts).
+   The tab itself is out only while the pointer is on the top bar (or the tab, or the bar it brings down), or the
+   keyboard is on it: otherwise its outline lies flat in the line, tidy. It grows out of the line on the same spring as
+   everything else, and a drawer asked for while it is flat grows straight out of the line, and goes back into it.
    `say`: the tab widens a moment round a name (what was just picked in the palette), then is a tab again.
    Jump to latest grows out of a chat's tab too, while the reader is scrolled up (Head.tsx). */
-import { useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { cell } from "../store";
 import { pal, palView, closePalette } from "../palette/state";
 import { TabShape, drawerPaths } from "./tab";
@@ -46,6 +49,8 @@ function fitOf(kid: HTMLElement): number {
 /* the spring the drawer grows and shrinks on: a little past, then back (stiffness, damping, unit mass) */
 const STIFF = 380, DAMP = 30;
 const still = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+/* a screen with no pointer to hover with (a phone): the tab stays out, or there would be no way to it */
+const noHover = () => typeof matchMedia === "function" && matchMedia("(hover: none)").matches;
 
 export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children }: { keep: string; what: string; bar: string; cls?: string; start?: boolean; onTuck?(): void; drawer?: Drawer; children: any }) {
   /* out or tucked as it was left; `start` says which until it has been pressed once */
@@ -59,7 +64,10 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
   const sy = said.use(), say = sy && sy.keep === keep ? sy : null;
   const sayRef = useRef(say); sayRef.current = say;
   /* the drawer's size now and how fast it is changing; the body kept while it shrinks away */
-  const size = useRef({ w: TAB_W, h: TAB_H, vw: 0, vh: 0 }), raf = useRef(0), running = useRef(false), peak = useRef(TAB_H + 1);
+  /* p: how far out of the line the tab (or the drawer it grew into) stands, 0 flat to 1 out */
+  const size = useRef({ w: TAB_W, h: TAB_H, vw: 0, vh: 0, p: noHover() ? 1 : 0, vp: 0 }), raf = useRef(0), running = useRef(false), peak = useRef(TAB_H + 1);
+  /* whether the pointer is on the top bar (hov), and the keyboard on the tab (keys) */
+  const hov = useRef(false), keys = useRef(false), leaveT = useRef(0);
   const [shown, setShown] = useState<Drawer>(null);
   const live = useRef<Drawer>(null); live.current = drawer || null;
   /* the room under the bar, above the message box (the chat's dock), with a little air */
@@ -70,16 +78,18 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
     const top = el.getBoundingClientRect().bottom - 1, bottom = dock ? dock.getBoundingClientRect().top : main.getBoundingClientRect().bottom;
     return Math.max(120, bottom - top - 14);
   };
-  /* the size wanted now: the drawer asked for (what it holds measured, for "fit"), or the tab */
+  /* the size wanted now: the drawer asked for (what it holds measured, for "fit"), or the tab; and whether it stands
+     out of the line (a drawer or a name held always do; the tab while pointed at or on the keyboard) */
   const want = () => {
     const d = live.current, W = me.current ? me.current.getBoundingClientRect().width : 800;
-    if (!d) return sayRef.current && sayEl.current ? { w: Math.max(TAB_W, Math.min(W - 32, sayEl.current.offsetWidth + 44)), h: TAB_H } : { w: TAB_W, h: TAB_H };
+    const p = d || sayRef.current || hov.current || keys.current || noHover() ? 1 : 0;
+    if (!d) return sayRef.current && sayEl.current ? { w: Math.max(TAB_W, Math.min(W - 32, sayEl.current.offsetWidth + 44)), h: TAB_H, p } : { w: TAB_W, h: TAB_H, p };
     let h = d.h as number;
     if (d.h === "fit") {
       const kid = box.current && (box.current.firstElementChild as HTMLElement | null);
       h = Math.min(room(), d.most || Infinity, Math.max(60, kid ? (d.fill ? fitOf(kid) : kid.offsetHeight) + 1 : 200));
     }
-    return { w: Math.max(TAB_W, Math.min(d.w, W - 32)), h };
+    return { w: Math.max(TAB_W, Math.min(d.w, W - 32)), h, p };
   };
 
   /* the glass is cut to the top bar, the bar and the tab (or the drawer it grew into) as one shape, drawn again as the
@@ -89,25 +99,27 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
     if (!el || !g) return;
     const b = el.getBoundingClientRect(), w = b.width, h = b.height, s = size.current;
     const dw = Math.max(TAB_W * 0.6, s.w), dh = Math.max(TAB_H * 0.6, s.h), x = +((w - dw) / 2).toFixed(2);
+    /* how far out of the line it stands (flat while the top bar is not pointed at), and so how tall it is now */
+    const out = Math.max(0, s.p), oh = dh * out;
     /* the tab follows the outline: wider when it holds a name, and as tall as it is now, so its arrow rides the
-       spring with it (dipping and coming back up as a drawer goes back into it) */
-    if (tab.current) { tab.current.style.left = x + "px"; tab.current.style.width = dw + "px"; tab.current.style.height = dh.toFixed(2) + "px"; }
-    const p = drawerPaths(dw, dh, { dx: x });
+       spring with it (dipping and coming back up as a drawer goes back into it, rising out of the line) */
+    if (tab.current) { tab.current.style.left = x + "px"; tab.current.style.width = dw + "px"; tab.current.style.height = oh.toFixed(2) + "px"; }
+    const p = drawerPaths(dw, dh, { dx: x, k: out });
     if (edge.current) edge.current.setAttribute("d", `M0 0.5H${x}L` + p.line.slice(1) + `H${w.toFixed(2)}`);
-    g.style.bottom = -(dh - 1) + "px";
-    g.style.clipPath = `path('M0 0H${w}V${(TOP + h).toFixed(2)}H0Z${drawerPaths(dw, dh, { dx: x, dy: TOP + h - 1 }).fill}')`;
+    g.style.bottom = -(oh - 1) + "px";
+    g.style.clipPath = `path('M0 0H${w}V${(TOP + h).toFixed(2)}H0Z${drawerPaths(dw, dh, { dx: x, dy: TOP + h - 1, k: out }).fill}')`;
     /* what the drawer holds: in its shape, seen once it has mostly grown; the tab's arrow goes as it grows */
     /* (shrinking away, it fades against the height it had grown to) */
     const t = want(); if (live.current) peak.current = t.h;
     const full = peak.current;
     const k = Math.max(0, Math.min(1, (dh - TAB_H) / Math.max(1, full - TAB_H)));
     if (box.current) {
-      const st = box.current.style; st.left = x + "px"; st.width = dw + "px"; st.height = dh + "px"; st.opacity = String(Math.max(0, (k - 0.55) / 0.45));
+      const st = box.current.style; st.left = x + "px"; st.width = dw + "px"; st.height = oh + "px"; st.opacity = String(Math.max(0, (k - 0.55) / 0.45));
       const kid = box.current.firstElementChild as HTMLElement | null;
       if (kid && live.current) kid.style.maxHeight = live.current.h === "fit" && !live.current.fill ? room() + "px" : "";
     }
     if (tab.current) {
-      tab.current.style.opacity = String(Math.max(0, 1 - k * 2.5)); tab.current.style.pointerEvents = k > 0.05 ? "none" : "";
+      tab.current.style.opacity = String(Math.max(0, 1 - k * 2.5) * Math.min(1, Math.max(0, out - 0.3) / 0.6)); tab.current.style.pointerEvents = k > 0.05 || out < 0.5 ? "none" : "";
       tab.current.classList.toggle("saying", !!sayRef.current && !live.current && dh < TAB_H + 6);
     }
     if (dimEl.current) { dimEl.current.style.opacity = String(k); dimEl.current.classList.toggle("on", !!(live.current && live.current.dim)); }
@@ -118,7 +130,7 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
   /* the spring, run until the drawer is the size wanted (started again whenever that changes) */
   const run = () => {
     const s = size.current;
-    if (still()) { const t = want(); s.w = t.w; s.h = t.h; s.vw = s.vh = 0; drawRef.current(); if (!live.current) setShown(null); return; }
+    if (still()) { const t = want(); s.w = t.w; s.h = t.h; s.p = t.p; s.vw = s.vh = s.vp = 0; drawRef.current(); if (!live.current) setShown(null); return; }
     if (running.current) return;
     running.current = true;
     let then = performance.now();
@@ -132,9 +144,10 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
         const dt = Math.min(0.004, left); left -= dt;
         s.vw += (STIFF * (t.w - s.w) - DAMP * s.vw) * dt; s.w += s.vw * dt;
         s.vh += (STIFF * (t.h - s.h) - DAMP * s.vh) * dt; s.h += s.vh * dt;
+        s.vp += (STIFF * (t.p - s.p) - DAMP * s.vp) * dt; s.p += s.vp * dt;
       }
-      const done = Math.abs(t.w - s.w) < 0.3 && Math.abs(t.h - s.h) < 0.3 && Math.abs(s.vw) < 2 && Math.abs(s.vh) < 2;
-      if (done) { s.w = t.w; s.h = t.h; s.vw = s.vh = 0; }
+      const done = Math.abs(t.w - s.w) < 0.3 && Math.abs(t.h - s.h) < 0.3 && Math.abs(s.vw) < 2 && Math.abs(s.vh) < 2 && Math.abs(t.p - s.p) < 0.01 && Math.abs(s.vp) < 0.1;
+      if (done) { s.w = t.w; s.h = t.h; s.p = t.p; s.vw = s.vh = s.vp = 0; }
       drawRef.current();
       if (!done) raf.current = requestAnimationFrame(step);
       else {
@@ -154,6 +167,32 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
     const ro = new ResizeObserver(() => { drawRef.current(); if (live.current) runRef.current(); }); ro.observe(me.current!);
     return () => { ro.disconnect(); cancelAnimationFrame(raf.current); running.current = false; reach = 0; };
   }, []);
+
+  /* the tab comes out while the pointer is on the top bar, the bar it brings down, or the tab itself, and goes back
+     into the line a moment after it leaves (so passing over the edge does not make it flicker) */
+  useEffect(() => {
+    if (noHover()) return;
+    const set = (on: boolean) => {
+      clearTimeout(leaveT.current);
+      if (on) { if (!hov.current) { hov.current = true; runRef.current(); } }
+      else if (hov.current) leaveT.current = window.setTimeout(() => { hov.current = false; runRef.current(); }, 260);
+    };
+    const move = (ev: PointerEvent) => {
+      const el = me.current;
+      if (!el || !el.offsetParent) { set(false); return; }
+      const b = el.getBoundingClientRect(), s = size.current;
+      /* the tab hanging under the bar counts while it is out */
+      const foot = b.bottom + (s.p > 0.3 ? Math.max(TAB_H, s.h) * s.p + 4 : 0);
+      set(ev.clientX >= b.left && ev.clientX <= b.right && ev.clientY >= b.top - TOP && ev.clientY <= foot);
+    };
+    const away = () => set(false);
+    document.addEventListener("pointermove", move, { passive: true });
+    document.documentElement.addEventListener("mouseleave", away);
+    window.addEventListener("blur", away);
+    return () => { clearTimeout(leaveT.current); document.removeEventListener("pointermove", move); document.documentElement.removeEventListener("mouseleave", away); window.removeEventListener("blur", away); };
+  }, []);
+  /* the keyboard on the tab (Tab key, not a press) brings it out too */
+  const onKeys = (on: boolean) => { const t = tab.current, v = on && !!t && t.matches(":focus-visible"); if (v !== keys.current) { keys.current = v; runRef.current(); } };
 
   /* the drawer asked for (or let go, or another in its place): sprung to its size, then the body is let go once it is a
      tab again. One that fits what it holds grows again as that changes (its files arrive, a fold opens). */
@@ -181,7 +220,7 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
       <div class="hf-glass" ref={glass} />
       <svg class="hf-edge" aria-hidden="true"><path ref={edge} /></svg>
       <div class="hf-in" inert={!out}><div class={bar}>{children}</div></div>
-      <button class="hf-tab" ref={tab} aria-expanded={out ? "true" : "false"} aria-label={(out ? "Tuck away " : "Show ") + what} title={(out ? "Tuck away " : "Show ") + what} onClick={fold}><TabShape w={TAB_W} h={TAB_H} />{DOWN}<span class="hf-say" ref={sayEl} aria-live="polite">{say ? say.text : ""}</span></button>
+      <button class="hf-tab" ref={tab} aria-expanded={out ? "true" : "false"} aria-label={(out ? "Tuck away " : "Show ") + what} title={(out ? "Tuck away " : "Show ") + what} onClick={fold} onFocus={() => onKeys(true)} onBlur={() => onKeys(false)}><TabShape w={TAB_W} h={TAB_H} />{DOWN}<span class="hf-say" ref={sayEl} aria-live="polite">{say ? say.text : ""}</span></button>
       {body && <div class={"hf-drawer" + (now && now.fill ? " fill" : "")} ref={box}>{body}</div>}
     </div>
   );
