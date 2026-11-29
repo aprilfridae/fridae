@@ -17,8 +17,10 @@ use crate::paths;
 /// The most results one search gives, and the most message results from one chat.
 const MOST: usize = 60;
 const MOST_PER_CHAT: usize = 3;
-/// About how long a result's snippet is, in characters.
+/// About how long a result's snippet is, in characters; and the longer passage round it, shown when the result is
+/// chosen in the palette (it opens in place to show more of what was said).
 const SNIPPET: usize = 160;
+const PASSAGE: usize = 420;
 
 /// One saved chat as search reads it: what it is, and each message's text with its whitespace made single spaces
 /// (and in lower case, to search in).
@@ -87,11 +89,16 @@ impl Query {
 
 /// About `SNIPPET` characters of `text` around byte `at` of its lower-case copy, on one line, with … where cut.
 pub fn snippet(text: &str, lower_text: &str, at: usize) -> String {
+    around(text, lower_text, at, SNIPPET)
+}
+
+/// About `len` characters of `text` around byte `at` of its lower-case copy, with … where cut.
+fn around(text: &str, lower_text: &str, at: usize, len: usize) -> String {
     let chars: Vec<char> = text.chars().collect();
     let pos = lower_text.get(..at).map(|s| s.chars().count()).unwrap_or(0).min(chars.len());
-    let start = pos.saturating_sub(SNIPPET / 3);
-    let end = (start + SNIPPET).min(chars.len());
-    let start = end.saturating_sub(SNIPPET).min(start);
+    let start = pos.saturating_sub(len / 3);
+    let end = (start + len).min(chars.len());
+    let start = end.saturating_sub(len).min(start);
     let mut s: String = chars[start..end].iter().collect();
     if start > 0 {
         s = format!("…{}", s.trim_start());
@@ -188,13 +195,15 @@ pub fn search_in(dir: &Path, q: &str) -> Value {
             r["snippet"] = json!(d.name);
             results.push(r);
         }
-        let hits = d.msgs.iter().filter_map(|(n, role, t, l)| query.first_match(l).map(|at| (*n, *role, snippet(t, l, at))));
-        for (n, role, text) in hits.take(MOST_PER_CHAT) {
+        let hits = d.msgs.iter().filter_map(|(n, role, t, l)| query.first_match(l).map(|at| (*n, *role, snippet(t, l, at), around(t, l, at, PASSAGE))));
+        for (n, role, text, more) in hits.take(MOST_PER_CHAT) {
             let mut r = base();
             r["where"] = json!("message");
             r["role"] = json!(role);
             r["n"] = json!(n);
             r["snippet"] = json!(text);
+            // more of the message only when there is more than the snippet shows
+            r["more"] = if more.chars().count() > text.chars().count() { json!(more) } else { Value::Null };
             results.push(r);
         }
         if results.len() >= MOST {
@@ -233,6 +242,23 @@ mod tests {
         assert!(s.contains("needle") && s.starts_with('…') && s.ends_with('…'));
         assert!(s.chars().count() <= SNIPPET + 2);
         assert_eq!(snippet("short one", "short one", 6), "short one");
+        let long = around(&text, &l, l.find("needle").unwrap(), PASSAGE);
+        assert!(long.contains("needle") && long.chars().count() > s.chars().count() && long.chars().count() <= PASSAGE + 2);
+    }
+
+    #[test]
+    fn a_message_result_has_more_of_the_message_only_when_there_is_more() {
+        let dir = paths::test_dir("search-more");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let long = format!("{} the ripples fade {}", "a ".repeat(150), "b ".repeat(150));
+        let events = json!([{"kind": "user", "text": "short ripples"}, {"kind": "text", "text": long}]);
+        fs::write(dir.join("c.json"), json!({"id": "c", "name": "Lake", "updated": 1.0, "events": events}).to_string()).unwrap();
+        let got = search_in(&dir, "ripples");
+        let r = got["results"].as_array().unwrap();
+        assert!(r[0]["more"].is_null(), "a short message has nothing more");
+        let more = r[1]["more"].as_str().unwrap();
+        assert!(more.contains("ripples fade") && more.chars().count() > r[1]["snippet"].as_str().unwrap().chars().count());
     }
 
     #[test]

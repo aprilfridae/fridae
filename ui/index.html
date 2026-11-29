@@ -903,6 +903,18 @@ body:not(.promos):not(.newproj):not(.all) .stage:has(.main > .headfold) > .top::
 /* the drawer the tab grows into (PullBar.tsx sizes it, on a spring, and shows what it holds once it has mostly grown) */
 .hf-drawer { position: absolute; z-index: 2; top: calc(100% - 1px); overflow: hidden; opacity: 0; display: flex; align-items: flex-start; }
 .hf-drawer > * { flex: 1; min-width: 0; }
+/* one that what it holds fills (the palette): its foot rides the drawer's edge as it springs */
+.hf-drawer.fill { align-items: stretch; }
+.hf-drawer.fill > * { height: 100%; }
+/* the page under a drawer that asks for it (the palette) dimmed, as far as it is out; pressing there puts it away */
+.hf-dim { position: absolute; z-index: -2; left: 0; right: 0; top: 0; height: 100vh; opacity: 0; pointer-events: none;
+  background: color-mix(in srgb, var(--bg) 52%, transparent); }
+.hf-dim.on { pointer-events: auto; }
+/* a name the tab holds a moment (what was just picked in the palette), in place of its arrow */
+.hf-tab > svg:not(.tab-shape), .hf-say { grid-area: 1 / 1; }
+.hf-say { font: 500 11px/1 var(--sans); color: var(--text); white-space: nowrap; opacity: 0; transition: opacity 160ms ease; pointer-events: none; }
+.hf-tab.saying .hf-say { opacity: 1; }
+.hf-tab.saying > svg:not(.tab-shape) { opacity: 0; }
 @media (prefers-reduced-motion: reduce) { .headfold, .hf-in > *, .hf-tab, .hf-tab > svg { transition: none; } }
 /* projects in a pull-down bar (Overview's): names side by side in one row that scrolls sideways when they do
    not fit (no scroll bar shown), so the bar is one row high however many there are. Plain names, no boxes, brighter while

@@ -2,9 +2,11 @@
    done and the chats last worked in; typed into, it finds actions, chats, projects, Settings' pages and, from the app,
    the words said in every chat (/api/search). Up and Down move, Enter goes, Escape closes. Its groups, their order and
    how many of each show follow T3 Code's palette (MIT; see THIRD_PARTY.md: CommandPalette.logic.ts). It comes down
-   from the top, never in from the side. */
+   from the top, never in from the side: it grows out of the tab at the top of the page (PullBar.tsx's drawer), its
+   highlight slides from row to row, a word found in a message opens in place to show more of it, and what is picked
+   goes back into the tab, which holds its name a moment. With no tab in view it is a box of its own, as before. */
 import type { JSX } from "preact";
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { store, useStore } from "../store";
 import { host } from "../host";
 import { H } from "../chat/host";
@@ -13,15 +15,17 @@ import { ago } from "../util";
 import { openSetup } from "../windows";
 import { PAGES } from "../settings/nav";
 import { OLDER, SHORTCUTS, label, labelOf, type Cmd } from "./keys";
-import { pal, closePalette, openPalette, type Mode } from "./state";
+import { pal, palView, closePalette, openPalette, type Mode } from "./state";
 import { run } from "./commands";
 import { marks, score } from "./score";
-import { findOpen } from "../chat/Find";
-import { chatHasChanges } from "../changes/Changes";
+import { findClose, findOpen } from "../chat/Find";
+import { chatHasChanges, changesClose } from "../changes/Changes";
+import { sayInTab } from "../chat/PullBar";
 import "./palette.css";
 
-type Item = { key: string; group: string; title: string; sub?: string; icon: JSX.Element; keys?: string; score: number; go(): void; said?: { who: string; text: string } };
-type Hit = { id: string; name: string; project: string; where: string; role: string; snippet: string; updated: number };
+/* `say`: the name the tab holds a moment once it is picked (a chat, a project: what the page then shows) */
+type Item = { key: string; group: string; title: string; sub?: string; icon: JSX.Element; keys?: string; score: number; go(): void; said?: { who: string; text: string; more?: string }; say?: string };
+type Hit = { id: string; name: string; project: string; where: string; role: string; snippet: string; more?: string | null; updated: number };
 
 const svg = (d: JSX.Element) => <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{d}</svg>;
 const I = {
@@ -65,7 +69,7 @@ function chats(): { id: string; name: string; project: string; busy: boolean; up
 const projName = (path: string) => { if (!path) return "No project"; const pr = store.get().projects.find((x) => x.path === path); return pr ? pr.name : H.prName(path); };
 
 function chatItem(c: ReturnType<typeof chats>[number], sc: number): Item {
-  return { key: "c:" + c.id, group: "Chats", title: c.name || "Chat", icon: I.chat, score: sc,
+  return { key: "c:" + c.id, group: "Chats", title: c.name || "Chat", icon: I.chat, score: sc, say: c.name || "Chat",
     sub: [projName(c.project), c.busy ? "Working" : c.updated ? ago(c.updated) : "Open"].join(" · "), go: () => host.openChatById(c.id) };
 }
 
@@ -78,8 +82,8 @@ function build(mode: Mode, q: string, hits: Hit[]): { group: string; items: Item
     return [{ group: "Keyboard shortcuts", items: rows.filter((r) => r.score > 0) }];
   }
   const said: Item[] = hits.slice(0, 10).map((h, i) => ({
-    key: "m:" + h.id + ":" + i, group: "In messages", title: h.where === "name" ? h.name : h.name || "Chat", icon: I.quote, score: 0,
-    sub: projName(h.project) + (h.updated ? " · " + ago(h.updated) : ""), said: h.where === "name" ? undefined : { who: h.role === "user" ? "You" : "Reply", text: h.snippet },
+    key: "m:" + h.id + ":" + i, group: "In messages", title: h.where === "name" ? h.name : h.name || "Chat", icon: I.quote, score: 0, say: h.where === "name" ? h.name || "Chat" : undefined,   /* (a message: the drawer becomes Find at it) */
+    sub: projName(h.project) + (h.updated ? " · " + ago(h.updated) : ""), said: h.where === "name" ? undefined : { who: h.role === "user" ? "You" : "Reply", text: h.snippet, more: h.more || undefined },
     go: () => { host.openChatById(h.id); if (h.where !== "name") findOpen(typed, { chat: h.id, near: h.snippet }); },
   }));
   if (mode === "messages") {
@@ -93,7 +97,7 @@ function build(mode: Mode, q: string, hits: Hit[]): { group: string; items: Item
   }
   const acts = actions().map((x: any) => ({ ...x, score: score(x.title, typed, x.also) })).filter((x) => x.score > 0);
   const named = chats().map((c) => chatItem(c, score(c.name, typed, projName(c.project)))).filter((x) => x.score > 0);
-  const projs: Item[] = store.get().projects.map((p) => ({ key: "p:" + p.path, group: "Projects", title: p.name, icon: I.folder, sub: p.machine ? "On another computer" : "Project", score: score(p.name, typed), go: () => host.showProject(p.path, "chat") })).filter((x) => x.score > 0);
+  const projs: Item[] = store.get().projects.map((p) => ({ key: "p:" + p.path, group: "Projects", title: p.name, icon: I.folder, sub: p.machine ? "On another computer" : "Project", score: score(p.name, typed), say: p.name, go: () => host.showProject(p.path, "chat") })).filter((x) => x.score > 0);
   const pages: Item[] = PAGES.map((p) => ({ key: "s:" + p.id, group: "Settings", title: p.name, icon: p.icon, sub: "Settings", score: score(p.name, typed, "settings"), go: () => openSetup(p.id) })).filter((x) => x.score > 0);
   const best = (xs: Item[]) => xs.sort((a, b) => b.score - a.score);
   /* while chats match, the other kinds show only their best few (T3 Code's rule): the chat is usually what is wanted */
@@ -120,13 +124,53 @@ function Marked({ text, q }: { text: string; q: string }) {
 
 const PLACE: Record<Mode, string> = { all: "Go to a chat, project, setting or action", messages: "Search every chat", keys: "Find a shortcut" };
 
-export function Palette() {
+const still = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/* the highlight under the row the keyboard is on, sliding to the next one: its leading edge is quick and its trailing
+   edge lags, so it stretches toward the row it goes to, then gathers there (springs, in small steps of real time) */
+function useSlide(list: { current: HTMLDivElement | null }, pill: { current: HTMLDivElement | null }) {
+  const s = useRef({ t: 0, b: 0, vt: 0, vb: 0, on: false, dir: 1, until: 0, raf: 0, then: 0 });
+  useEffect(() => () => cancelAnimationFrame(s.current.raf), []);
+  const step = (now: number) => {
+    const h = s.current; h.raf = 0;
+    const el = pill.current, row = list.current && (list.current.querySelector(".pal-row.on") as HTMLElement | null);
+    if (!el) return;
+    if (!row) { el.style.opacity = "0"; h.on = false; return; }
+    const T = row.offsetTop, B = T + row.offsetHeight;
+    let left = Math.min(0.25, Math.max(0, (now - h.then) / 1000)); h.then = now;
+    if (!h.on || still()) { h.t = T; h.b = B; h.vt = h.vb = 0; h.on = true; }
+    else while (left > 0) {
+      const dt = Math.min(0.004, left); left -= dt;
+      const kt = h.dir < 0 ? 900 : 260, kb = h.dir > 0 ? 900 : 260;
+      h.vt += (kt * (T - h.t) - 2 * Math.sqrt(kt) * 0.78 * h.vt) * dt; h.t += h.vt * dt;
+      h.vb += (kb * (B - h.b) - 2 * Math.sqrt(kb) * 0.78 * h.vb) * dt; h.b += h.vb * dt;
+    }
+    const moving = Math.abs(T - h.t) > 0.3 || Math.abs(B - h.b) > 0.3 || Math.abs(h.vt) > 2 || Math.abs(h.vb) > 2;
+    if (!moving) { h.t = T; h.b = B; h.vt = h.vb = 0; }
+    el.style.opacity = "1"; el.style.left = row.offsetLeft + "px"; el.style.width = row.offsetWidth + "px";
+    el.style.transform = `translateY(${h.t.toFixed(2)}px)`; el.style.height = Math.max(10, h.b - h.t).toFixed(2) + "px";
+    /* (kept going a moment after a change: a message opening in place grows its row) */
+    if (moving || now < h.until) h.raf = requestAnimationFrame(step);
+  };
+  return (fresh: boolean, dir?: number) => {
+    const h = s.current;
+    if (fresh) h.on = false;
+    if (dir) h.dir = dir;
+    h.until = performance.now() + 450;
+    if (!h.raf) { h.then = performance.now(); h.raf = requestAnimationFrame(step); }
+  };
+}
+
+/* the palette: the box to type in, the rows found, and the keys at its foot. `drawer`: held by the tab's drawer, where
+   it stays drawn (as it was) while the drawer shrinks back into the tab */
+export function PaletteBody({ drawer }: { drawer?: boolean }) {
   const st = pal.use(), projects = useStore((s) => s.projects), saved = useStore((s) => s.saved), open = useStore((s) => s.chats);
-  const [q, setQ] = useState(""), [at, setAt] = useState(0), [hits, setHits] = useState<Hit[]>([]), [looking, setLooking] = useState(false);
-  const input = useRef<HTMLInputElement>(null), list = useRef<HTMLDivElement>(null), asked = useRef(0);
+  const [q, setQ] = useState(""), [at, setAt] = useState(0), [hits, setHits] = useState<Hit[]>([]), [looking, setLooking] = useState(false), [picked, setPicked] = useState<string | null>(null);
+  const input = useRef<HTMLInputElement>(null), list = useRef<HTMLDivElement>(null), pill = useRef<HTMLDivElement>(null), chip = useRef<HTMLButtonElement>(null), asked = useRef(0);
+  const slide = useSlide(list, pill);
 
   /* each opening starts empty, with the keyboard in the box */
-  useEffect(() => { if (!st.open) return; setQ(""); setAt(0); setHits([]); setLooking(false); requestAnimationFrame(() => input.current && input.current.focus()); }, [st.n]);
+  useEffect(() => { if (!st.open) return; setQ(""); setAt(0); setHits([]); setLooking(false); setPicked(null); requestAnimationFrame(() => input.current && input.current.focus()); }, [st.n]);
   /* the words in every chat, from the app: asked a moment after typing stops; an older answer never replaces a newer one */
   useEffect(() => {
     const typed = q.trim();
@@ -141,17 +185,41 @@ export function Palette() {
     return () => clearTimeout(t);
   }, [q, st.mode, st.open]);
 
-  const groups = useMemo(() => (st.open ? build(st.mode, q, hits) : []), [st.open, st.mode, q, hits, projects, saved, open]);
+  /* (closed, the rows stay as they were while the drawer shrinks away) */
+  const last = useRef<{ group: string; items: Item[] }[]>([]);
+  const groups = useMemo(() => (st.open ? build(st.mode, q, hits) : last.current), [st.open, st.mode, q, hits, projects, saved, open]);
+  last.current = groups;
   const flat = groups.flatMap((g) => g.items);
   const sel = Math.min(at, Math.max(0, flat.length - 1));
   useEffect(() => { const el = list.current && list.current.querySelector(".pal-row.on"); if (el) (el as HTMLElement).scrollIntoView({ block: "nearest" }); }, [sel, groups]);
-  if (!st.open) return null;
+  useLayoutEffect(() => slide(true), [groups, st.n]);
+  useLayoutEffect(() => slide(false), [sel]);
+  /* the chip naming where it looks grows out of the box's left edge, and goes back into it */
+  const chipText = useRef("Every chat");
+  if (st.mode !== "all") chipText.current = st.mode === "messages" ? "Every chat" : "Shortcuts";
+  useLayoutEffect(() => {
+    const c = chip.current, t = c && (c.firstElementChild as HTMLElement | null);
+    if (c && t) c.style.width = st.mode !== "all" ? t.offsetWidth + "px" : "0px";
+  }, [st.mode, st.n]);
+  if (!st.open && !drawer) return null;
 
-  const go = (it: Item | undefined) => { if (!it) return; closePalette(); it.go(); };
+  const move = (n: number) => { slide(false, n > sel ? 1 : -1); setAt(n); };
+  /* picked: in the drawer, a chat or a project goes back into the tab with its name, the other rows fading first */
+  const go = (it: Item | undefined) => {
+    if (!it || !st.open || picked) return;
+    if (it.key === "a:searchAll" || it.key === "a:keys") { it.go(); return; }   /* the palette stays, looking elsewhere */
+    if (drawer && it.say && !still()) {
+      setPicked(it.key);
+      const tab = st.host;
+      setTimeout(() => { closePalette(); it.go(); if (tab) sayInTab(tab, it.say!); }, 110);
+      return;
+    }
+    closePalette(); it.go();
+  };
   const key = (e: KeyboardEvent) => {
     if (e.isComposing) return;
-    if (e.key === "ArrowDown" || (e.key === "n" && e.ctrlKey)) { e.preventDefault(); setAt((sel + 1) % Math.max(1, flat.length)); }
-    else if (e.key === "ArrowUp" || (e.key === "p" && e.ctrlKey)) { e.preventDefault(); setAt((sel - 1 + flat.length) % Math.max(1, flat.length)); }
+    if (e.key === "ArrowDown" || (e.key === "n" && e.ctrlKey)) { e.preventDefault(); move((sel + 1) % Math.max(1, flat.length)); }
+    else if (e.key === "ArrowUp" || (e.key === "p" && e.ctrlKey)) { e.preventDefault(); move((sel - 1 + flat.length) % Math.max(1, flat.length)); }
     else if (e.key === "Enter") { e.preventDefault(); go(flat[sel]); }
     else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); if (e.repeat) return; if (st.mode !== "all" && !q) openPalette("all"); else closePalette(true); }
     else if (e.key === "Backspace" && !q && st.mode !== "all") { e.preventDefault(); openPalette("all"); }
@@ -159,32 +227,41 @@ export function Palette() {
   };
   let i = -1;
   const none = q.trim() && !flat.length && !looking;
+  const qq = q.replace(/"/g, "");
   return (
-    <div class="pal-wrap" onMouseDown={(e) => { if (e.target === e.currentTarget) closePalette(true); }}>
-      <div class={"pal pal-" + st.mode} role="dialog" aria-modal="true" aria-label={PLACE[st.mode]}>
-        <div class="pal-in">
-          {st.mode === "keys" ? I.keys : I.find}
-          {st.mode !== "all" && <button class="pal-chip" title="Back to everything" onClick={() => { openPalette("all"); }}>{st.mode === "messages" ? "Every chat" : "Shortcuts"}</button>}
-          <input ref={input} value={q} placeholder={PLACE[st.mode]} spellcheck={false} autocomplete="off" role="combobox" aria-expanded="true" aria-controls="pal-list"
-            aria-activedescendant={flat[sel] ? "pal-" + sel : undefined} onInput={(e) => { setQ((e.target as HTMLInputElement).value); setAt(0); }} onKeyDown={key} />
-          {looking && <span class="pal-spin" aria-label="Looking in every chat" />}
-          <kbd>{label("esc")}</kbd>
-        </div>
-        <div class="pal-list" id="pal-list" role="listbox" ref={list}>
+    <div class={"pal pal-" + st.mode + (drawer ? " in-drawer" : " boxed")} role="dialog" aria-modal={drawer ? undefined : "true"} aria-label={PLACE[st.mode]}>
+      <div class="pal-in">
+        {st.mode === "keys" ? I.keys : I.find}
+        <button class={"pal-chip" + (st.mode !== "all" ? " on" : "")} ref={chip} tabIndex={-1} aria-hidden={st.mode === "all" ? "true" : undefined} title="Back to everything" onClick={() => { openPalette("all"); }}><span>{chipText.current}</span></button>
+        <input ref={input} value={q} placeholder={PLACE[st.mode]} spellcheck={false} autocomplete="off" role="combobox" aria-expanded="true" aria-controls="pal-list" readOnly={!st.open}
+          aria-activedescendant={flat[sel] ? "pal-" + sel : undefined} onInput={(e) => { setQ((e.target as HTMLInputElement).value); setAt(0); }} onKeyDown={key} />
+        {looking && <span class="pal-spin" aria-label="Looking in every chat" />}
+        <kbd>{label("esc")}</kbd>
+      </div>
+      <div class="pal-list" id="pal-list" role="listbox" ref={list} data-fit>
+        <div class={"pal-inner" + (picked ? " picking" : "")}>
+          <div class="pal-hi" ref={pill} aria-hidden="true" />
           {groups.map((g) => g.items.length > 0 && (
             <div class="pal-group" role="group" aria-label={g.group} key={g.group}>
               <h6>{g.group}</h6>
               {g.items.map((it) => {
-                const me = ++i;
+                const me = ++i, s = it.said;
                 return (
-                  <button type="button" class={"pal-row" + (me === sel ? " on" : "")} id={"pal-" + me} role="option" aria-selected={me === sel ? "true" : "false"} tabIndex={-1} key={it.key}
-                    onMouseMove={() => { if (me !== sel) setAt(me); }} onClick={() => go(it)}>
+                  <button type="button" class={"pal-row" + (me === sel ? " on" : "") + (picked === it.key ? " chosen" : "") + (s && s.more ? " opens" : "")} id={"pal-" + me} role="option" aria-selected={me === sel ? "true" : "false"} tabIndex={-1} key={it.key}
+                    onMouseMove={() => { if (me !== sel) move(me); }} onClick={() => go(it)}>
                     <span class={"pal-ico g-" + g.group.split(" ")[0].toLowerCase()}>{it.icon}</span>
                     <span class="pal-txt">
                       <b><Marked text={it.title} q={q} /></b>
-                      {it.said ? <small class="pal-said"><i>{it.said.who}:</i> <Marked text={it.said.text} q={q.replace(/"/g, "")} /></small> : it.sub && <small>{it.sub}</small>}
+                      {s ? (s.more
+                        /* found in a message: one line, and on this row more of what was said, opening in place */
+                        ? <span class="pal-said-x">
+                            <small class="pal-said one"><i>{s.who}:</i> <Marked text={s.text} q={qq} /></small>
+                            <small class="pal-said full"><span><i>{s.who}:</i> <Marked text={s.more} q={qq} /></span><em>Opens the chat at this message</em></small>
+                          </span>
+                        : <small class="pal-said"><i>{s.who}:</i> <Marked text={s.text} q={qq} /></small>)
+                        : it.sub && <small>{it.sub}</small>}
                     </span>
-                    {it.said && <span class="pal-where">{it.sub}</span>}
+                    {s && <span class="pal-where">{it.sub}</span>}
                     {it.keys && <kbd>{it.keys}</kbd>}
                   </button>
                 );
@@ -194,12 +271,26 @@ export function Palette() {
           {none && <p class="pal-none">{st.mode === "keys" ? "No shortcut by that name" : "Nothing found. Words in quotes are found exactly as written."}</p>}
           {st.mode === "messages" && !q.trim() && <p class="pal-none">Type words said in any chat, yours or the AI's. Put words in "quotes" to find them exactly.</p>}
         </div>
-        <div class="pal-foot">
-          <span><kbd>↑</kbd><kbd>↓</kbd> to move</span><span><kbd>↵</kbd> to open</span>
-          {st.mode === "all" && <span class="grow" />}
-          {st.mode === "all" && <button class="linkish" onClick={() => openPalette("keys")}>All shortcuts <kbd>{labelOf("keys")}</kbd></button>}
-        </div>
       </div>
+      <div class="pal-foot">
+        <span><kbd>↑</kbd><kbd>↓</kbd> to move</span><span><kbd>↵</kbd> to open</span>
+        {st.mode === "all" && <span class="grow" />}
+        {st.mode === "all" && <button class="linkish" onClick={() => openPalette("keys")}>All shortcuts <kbd>{labelOf("keys")}</kbd></button>}
+      </div>
+    </div>
+  );
+}
+palView.Body = PaletteBody;
+
+/* the palette's own place: with a tab in view it grows out of that (PullBar.tsx holds it, and Find or what the chat
+   changed are put away, the drawer holding one at a time); with none, a box in the middle of the window */
+export function Palette() {
+  const st = pal.use();
+  useEffect(() => { if (st.open && st.host) { findClose(); changesClose(); } }, [st.n]);
+  if (!st.open || st.host) return null;
+  return (
+    <div class="pal-wrap" onMouseDown={(e) => { if (e.target === e.currentTarget) closePalette(true); }}>
+      <PaletteBody />
     </div>
   );
 }
