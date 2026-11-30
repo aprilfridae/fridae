@@ -60,6 +60,10 @@ that opens a full page stays visible, and pressing it again closes that page.**
   - **Make promo** adds the new promo to Making now and picks it.
 - The top bar's breadcrumb reads "Game › Promos › name".
 
+**The sidebar's foot is one switch (changed during the build, at the user's word).** Three icons in one pill, Chat,
+Settings and Usage, drawn like the Chat/Promos switch: the one in front is lit, and pressing another goes to it.
+Chat (or the lit icon pressed again) closes Settings or Usage, back to where you were.
+
 **Settings and Usage get the same rule.**
 - The sidebar's bottom row (Settings, Usage, the not-connected dot and the update button) stays visible above their
   pages. Their list stops just above that row.

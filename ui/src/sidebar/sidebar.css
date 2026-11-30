@@ -120,8 +120,9 @@ body.side-drag, body.side-drag * { cursor: col-resize !important; -webkit-user-s
 .s-row.sx.busy small { color: var(--text); }
 .side-foot { border-top: 1px solid var(--line); padding: 8px; display: grid; gap: 8px; }
 .foot-row { display: flex; align-items: center; gap: 4px; }
-/* Settings or Usage open: its button shows pressed */
-.foot-row .icon.on { background: var(--side-on); color: var(--side-ink); }
+/* Chat, Settings, Usage: one switch of icons, the one in front lit */
+.foot-seg button { display: grid; place-items: center; width: 34px; padding: 0; }
+.foot-seg button svg { display: block; }
 .upd { height: var(--h-m); padding: 0 16px; border-radius: 999px; font-size: 13px; background: var(--text); color: var(--ink); font-weight: 500; }
 .upd.busy { background: var(--press); color: var(--dim); }
 .conn { width: var(--h-m); height: var(--h-m); display: grid; place-items: center; border-radius: var(--r-s); transition: background-color 140ms ease; }

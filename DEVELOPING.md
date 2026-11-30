@@ -88,15 +88,18 @@ Where things live:
 - `ui/src/host.ts` - what the new screens ask of the old page (`refresh`, `say`, `setTheme`, and where a press in the
   sidebar or the graph goes: `showProject`, `openChat`, `openChatById`, `openInReview`, `setView`, ...): the old page
   hands these over once with `fridae.setHost({...})`, and a screen reaches the old page no other way.
-- `ui/src/windows.ts` - Settings and Usage take the window: the sidebar turns into their list (`ui/SideHead.tsx`, the
-  "‹ Settings" way back at its top) and their page takes the chat's place: `openSetup`, `closeSetup`, `openUsage`,
-  `closeUsage` (the page behind goes inert; the keyboard's way back is still the old page's `panelOpened` and
-  `panelClosed`, which its project panel shares). The old page's own callers go through `fridae.windows`.
+- `ui/src/windows.ts` - Settings and Usage take the window: the sidebar turns into their list (an empty 48px row at
+  its top, no way back there) and their page takes the chat's place: `openSetup`, `closeSetup`, `openUsage`,
+  `closeUsage`. The sidebar's foot stays in sight and live under them (their list stops at `--foot-h`, which
+  `Foot.tsx` measures; the window lets the pointer through there), and its Chat/Settings/Usage switch is how they
+  are left. The rest of the page behind goes inert; the keyboard's way back is still the old page's `panelOpened`
+  and `panelClosed`, which its project panel shares (that one inerts the whole page, foot too). The old page's own
+  callers go through `fridae.windows`.
 - `ui/src/api.ts` - `api(path, body)`, the same call to the app's server the old page makes. `ui/src/util.ts`: `ago`,
   `fmtTokens`, `post`. `ui/src/ai.ts`: the AIs and signing in to them (the words and the presses), used by Settings
   and, through `fridae.ai`, by the old page's model picker.
 - `ui/src/ui/` - small pieces every screen may use: `SettingsRow`, `Group`, `Switch`, `Segmented`, `Field`, `More`,
-  `Press` (a button greyed while its press runs), `Row` (`DotRow`, `ListRow`), `SideHead`, `icons`, and `memo` (a component drawn
+  `Press` (a button greyed while its press runs), `Row` (`DotRow`, `ListRow`), `icons`, and `memo` (a component drawn
   again only when a prop changed).
 - `ui/src/<screen>/` - one folder per screen: its components and its own `.css`.
   - `review/`: `Review.tsx` (the screen), `Tabs.tsx`, `ItemsBox.tsx`, `PictureItem.tsx`, `PlainItem.tsx`, `Card.tsx`
@@ -116,8 +119,13 @@ Where things live:
     `List.tsx` (the list and its keys), `rows.tsx` (one small component per kind of row, each a `memo`), `model.ts`
     (the rows as plain values, worked out from the store), `fold.ts` (whose experts are shown, kept on this computer)
     and `ease.ts` (a list easing open and shut), `ProjectMenu.tsx`, `Rename.tsx`, `DeleteProject.tsx`, `Foot.tsx` (the
-    update button, the gear and Usage side by side, the dot), `Grip.tsx` and `width.ts` (the width: the handle, and
+    update button, one switch of three icons (Chat, Settings, Usage: the one in front lit), the dot), `Grip.tsx` and `width.ts` (the width: the handle, and
     Settings' three widths), `team.ts` (a team's words) and `sidebar.css`.
+  - `promos/`: a game's Promos, laid out as Settings is. `PromoNav.tsx` is the sidebar's list while Promos is in front
+    (New promo, Making now, the finished promos by day; the pick is `promoPick` in `lib.ts`), and `Promos.tsx` the
+    page of what is picked: a promo (video, caption, check, Download), one being made (its chat's state), or New promo
+    (one box for the brief with its clips attached at its top). `lib.ts` keeps the library, the promo chats and the
+    form; `engine.ts` the promo engine's state; `promos.css` the list and the page.
   - `overview/`: `Overview.tsx` (the top line, the "?" key, the graph's place), `graph.ts` (the chats' graph in 3D:
     what to show, its colours and names, what a press opens), `mode.tsx` (the Chats / Knowledge switch in the top
     bar, kept in localStorage), `Knowledge.tsx` (the Knowledge map: the search box and the note beside it) and
