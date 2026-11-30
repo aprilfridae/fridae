@@ -198,10 +198,10 @@ div.g-row { cursor: default; }
 
 /* ---------- frame: the projects on the left, the chosen project's tabs on the right ---------- */
 .app { height: 100%; display: grid; grid-template-columns: min(var(--side-w, 232px), 50vw) minmax(0, 1fr); }
-/* the logo turns while anything works (the one at the top, a new chat's sigil) */
+/* the logo at the top always turns; a new chat's sigil turns while anything works */
 @keyframes logo-turn { to { transform: rotate(360deg); } }
-body.working .brand img, body.working .sigil { animation: logo-turn 10s linear infinite; }
-@media (prefers-reduced-motion: reduce) { body.working .brand img, body.working .sigil { animation: none; } }
+.brand img, body.working .sigil { animation: logo-turn 10s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .brand img, body.working .sigil { animation: none; } }
 
 .nav .tab .n.strong { font-weight: 700; color: var(--text); }
 
