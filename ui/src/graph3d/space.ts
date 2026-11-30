@@ -59,14 +59,15 @@ void main() {
    off) is drawn solid, so a far cluster keeps its colour instead of fading to a few dim specks; none is drawn under
    3.5 px. */
 const VERT = `
-attribute float size; attribute vec3 color; attribute float alpha; attribute vec2 fx; attribute float shape;
+attribute float size; attribute vec3 color; attribute float alpha; attribute vec2 fx; attribute float shape; attribute float seed;
 uniform float uTime; uniform float uScale; uniform float uStill; uniform float uPr; uniform float uTw;
 varying vec3 vColor; varying float vAlpha; varying float vRing; varying float vShape; varying float vPx;
 void main() {
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
   float p = fx.x * (uStill > 0.5 ? 0.6 : 0.5 + 0.5 * sin(uTime * 2.4));
-  /* (a star twinkles at its own pace, from where it is) */
-  float ph = fract(sin(dot(position, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+  /* (a star twinkles at its own pace, from its own fixed seed: worked out from where it is, a point still finding its
+     place took a new pace and phase every frame, and flickered fast until it came to rest) */
+  float ph = seed;
   float tw = uTw * (1.0 - uStill) * 0.32 * sin(uTime * (0.9 + fract(ph * 7.31) * 2.2) + ph * 6.2832);
   gl_PointSize = clamp(size * (1.0 + 0.55 * p + tw) * uScale / max(-mv.z, 0.001), 3.5 * uPr, 160.0 * uPr);
   vColor = color; vAlpha = alpha * (1.0 + 0.6 * p) * (1.0 + 0.8 * tw); vRing = fx.y; vShape = shape; vPx = gl_PointSize / uPr;
@@ -128,7 +129,7 @@ export class Space {
   host: HTMLElement; canvas: HTMLCanvasElement; hooks: Hooks;
   renderer: THREE.WebGLRenderer; scene = new THREE.Scene(); camera: THREE.PerspectiveCamera; controls: any;
   /* the points: their places (the layout's own array), colours, sizes, brightness and effects (pulse, ring) */
-  n = 0; pos = new Float32Array(0); col = new Float32Array(0); size = new Float32Array(0); alpha = new Float32Array(0); fx = new Float32Array(0); shape = new Float32Array(0);
+  n = 0; pos = new Float32Array(0); col = new Float32Array(0); size = new Float32Array(0); alpha = new Float32Array(0); fx = new Float32Array(0); shape = new Float32Array(0); seed = new Float32Array(0);
   pairs = new Uint32Array(0); lcol = new Float32Array(0); private lpos = new Float32Array(0);
   /* only the lines that can be seen are drawn (most of a big vault's links are left out at rest): which ones (`vis`,
      `nvis` of them), and their colours as drawn */
@@ -252,6 +253,8 @@ export class Space {
     g.setAttribute("position", new THREE.BufferAttribute(pos, 3)); g.setAttribute("color", new THREE.BufferAttribute(this.col, 3));
     g.setAttribute("size", new THREE.BufferAttribute(this.size, 1)); g.setAttribute("alpha", new THREE.BufferAttribute(this.alpha, 1)); g.setAttribute("fx", new THREE.BufferAttribute(this.fx, 2));
     g.setAttribute("shape", new THREE.BufferAttribute(this.shape, 1));
+    if (this.seed.length !== n) { this.seed = new Float32Array(n); for (let i = 0; i < n; i++) { const x = Math.sin(i * 12.9898 + 4.1414) * 43758.5453; this.seed[i] = x - Math.floor(x); } }
+    g.setAttribute("seed", new THREE.BufferAttribute(this.seed, 1));
     g.setDrawRange(0, n);
     this.hovered = -1;
   }
