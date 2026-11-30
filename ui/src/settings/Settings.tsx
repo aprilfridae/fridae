@@ -24,6 +24,7 @@ import { Knowledge } from "./Knowledge";
 import { Chats } from "./Chats";
 import { Guide } from "./Guide";
 import { About } from "./About";
+import { Brand } from "../ui/Brand";
 
 type Item = { id: string; to: string; where: string; title: string; terms: string };
 const norm = (t: string) => String(t || "").toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, " ").trim();
@@ -133,7 +134,7 @@ export function Settings() {
   return (
     <>
       <nav class={"st-nav" + (focused || searching ? " searching" : "")} aria-label="Settings sections">
-        <div class="side-head" data-drag></div>
+        <div class="side-head" data-drag><Brand /></div>
         <div class="st-nav-in">
           <div class="st-search">
             {Lens}

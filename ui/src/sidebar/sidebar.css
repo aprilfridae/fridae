@@ -9,6 +9,11 @@
 body.side-drag, body.side-drag * { cursor: col-resize !important; -webkit-user-select: none !important; user-select: none !important; }
 .side { position: relative; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); background: var(--side-bg); color: var(--side-ink); }
 .mark { flex: none; height: 48px; }
+/* the logo and name at the top (ui/Brand.tsx); a small window keeps the logo alone; the Mac app's window buttons sit there */
+.brand { display: flex; align-items: center; gap: 8px; height: 100%; padding: 0 16px; font-weight: 600; font-size: 14px; white-space: nowrap; color: var(--side-ink); }
+.brand img { width: 20px; height: 20px; display: block; }
+body.mac-frame .brand { display: none; }
+@media (max-width: 760px) { .brand span { display: none; } }
 .side-list { flex: 1; overflow-y: auto; overflow-x: hidden; min-height: 0; padding: 4px 8px 12px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; align-content: start; scroll-padding-bottom: 48px; scrollbar-width: none; }
 /* the sidebar is one list that scrolls as a whole (nothing inside it scrolls by itself), and it draws no scrollbar */
 .side-list::-webkit-scrollbar { display: none; }

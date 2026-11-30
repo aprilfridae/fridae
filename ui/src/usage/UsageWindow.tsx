@@ -14,6 +14,7 @@ import { LimitWindows, useNow } from "./Bars";
 import { Days, Ring } from "./Charts";
 import { checkedLine, limitAccounts, remainingPercent, type Account } from "./limits";
 import { DAYS, loadUsage, usageAis, usageId, usagePick } from "./usage";
+import { Brand } from "../ui/Brand";
 
 const NONE: Sum = { total: 0, input: 0, output: 0, cached: 0, cost: 0, turns: 0, quiet: 0 };
 const ALL_ICON = <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M3 13.5V9M8 13.5V3M13 13.5V6.5" /></svg>;
@@ -55,7 +56,7 @@ export function UsageWindow() {
   return (
     <>
       <nav class="st-nav us-nav" aria-label="Usage of each AI">
-        <div class="side-head" data-drag></div>
+        <div class="side-head" data-drag><Brand /></div>
         <div class="st-nav-in" id="us-list">
           <ul class="st-menu">{row("all", "Every AI", ALL_ICON, "")}</ul>
           <div class="st-group"><h3 id="us-g-ais">Your AIs</h3>
