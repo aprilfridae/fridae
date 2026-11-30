@@ -117,3 +117,35 @@ def usage(now):
                 out.append({"t": day - rnd.randint(0, 6 * 3600), "ai": ai, "input": inp, "output": outp, "cache_read": cache, "total": inp + outp + cache,
                             "cost": round((inp * 3 + outp * 15) / 1e6, 4) if ai == "claude" else None})
     return out
+
+
+def promos(now):
+    """Skyline Obby's finished promos (lib.ts Card), from its two chats: two today, two yesterday, one last week. One
+    check found a problem."""
+    import datetime
+    def at(days, hour):
+        d = datetime.datetime.fromtimestamp(now).replace(hour=hour, minute=10, second=0, microsecond=0) - datetime.timedelta(days=days)
+        return d.astimezone().isoformat(), d.timestamp()
+    out = []
+    for pid, agent, folder, style, secs, days, hour, cap, check in [
+        ("lava-reveal", "a1", "Lava stage reveal", "hype-cut", 30, 0, 9, "The floor is lava. For real this time #roblox #obby", {"passed": True}),
+        ("coin-shop", "a2", "Coin shop tour", "update-log", 15, 0, 8, "New shop just dropped: trails, pets and boosts", {"passed": False, "problems": ["The shop sign sits under TikTok's buttons for 2 seconds."]}),
+        ("speedrun", "a1", "Speedrun to the top", "fast-cuts", 30, 1, 17, "Can you beat 2:14?", {"passed": True}),
+        ("checkpoint-fails", "a1", "Checkpoint fails", "funny-moments", 15, 1, 12, "When the checkpoint saves you", {"passed": True}),
+        ("night-teaser", "a2", "Night mode teaser", "cinematic", 60, 6, 20, "Something's coming after dark...", {"passed": True, "notes": ["The music fades out a second early."]}),
+    ]:
+        iso, t = at(days, hour)
+        out.append({"id": pid, "agent": agent, "folder": "/Users/demo/Promos/" + folder, "style": style, "duration": secs,
+                    "created": iso, "mtime": t, "caption_text": cap, "check": check})
+    return out
+
+
+def cover(pid):
+    """A promo's cover: a tall grey picture, a little different for each promo (no colour stands for anything)."""
+    h = sum(map(ord, pid)) % 5
+    y = 40 + h * 12
+    return ('<svg xmlns="http://www.w3.org/2000/svg" width="180" height="320" viewBox="0 0 180 320">'
+            '<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2b2b2f"/><stop offset="1" stop-color="#111113"/></linearGradient>'
+            '<radialGradient id="r" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#77777c"/><stop offset="1" stop-color="#77777c" stop-opacity="0"/></radialGradient></defs>'
+            '<rect width="180" height="320" fill="url(#g)"/><circle cx="%d" cy="%d" r="70" fill="url(#r)"/>'
+            '<rect y="250" width="180" height="70" fill="#3a3a3e"/></svg>' % (50 + h * 20, y + 80)).encode()

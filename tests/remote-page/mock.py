@@ -397,6 +397,11 @@ class H(BaseHTTPRequestHandler):
             if rest.startswith("/img/"): return self.send(PNG, ctype="image/png")
             r = chat_api(st, rest, q, body, "r")
             return self.send(r if r is not None else {"ok": True})
+        if p.startswith("/media/promo/") and os.environ.get("MOCK_DEMO"):   # demo.py's promos: a cover, and no video
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import demo
+            parts = p.split("/")
+            if len(parts) >= 5 and parts[4] == "cover": return self.send(demo.cover(parts[3]), ctype="image/svg+xml")
+            return self.send(b"", 404, "text/plain")
         if not p.startswith("/api/"):
             f = UI + p
             if os.path.isfile(f) and ".." not in p: return self.send(open(f, "rb").read(), ctype=TYPES.get(os.path.splitext(f)[1], "application/octet-stream"))
@@ -452,6 +457,13 @@ class H(BaseHTTPRequestHandler):
                 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import demo
                 return self.send(dict(STATUS, limits=demo.limits(time.time())))
             return self.send(STATUS)
+        if p == "/api/promos" and os.environ.get("MOCK_DEMO"):
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import demo
+            return self.send({"cards": demo.promos(time.time())})
+        if p == "/api/promo-engine" and os.environ.get("MOCK_DEMO"):
+            return self.send({"engine": {"ready": True, "short": "The promo engine is ready."}})
+        if p == "/api/promo-styles" and os.environ.get("MOCK_DEMO"):
+            return self.send({"ok": True, "styles": []})
         if p == "/api/usage" and os.environ.get("MOCK_DEMO"):
             sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import demo
             return self.send({"ok": True, "records": [r for r in demo.usage(time.time()) if r["t"] >= float((body or {}).get("since") or 0)]})
