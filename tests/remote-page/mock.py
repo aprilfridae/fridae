@@ -27,6 +27,9 @@ RSTATUS = {"ok": True, "version": "1.2.3", "studio": False, "blender": False, "m
                   "models": {"opencode": [["oc/big", "OpenCode Zen · big-pickle"]]}, "default_models": {"opencode": "oc/big"}}}
 
 def local0():
+    if os.environ.get("MOCK_DEMO"):   # the README's screenshots: made-up projects and chats (demo.py)
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import demo
+        return demo.local(NOW)
     return {"projects": [{"path": A, "name": "Obby Rush", "type": "game", "bible": True}],
             "events": [{"id": 1, "kind": "agent_new", "agent": "a1", "name": "Lava stage", "ai": "claude"},
                        {"id": 2, "kind": "project", "agent": "a1", "path": A, "name": "Obby Rush", "type": "game", "bible": True},

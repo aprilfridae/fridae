@@ -23,3 +23,6 @@ vault/.trash/
 
 # the scale bench's generated corpora, indexes and vector cache
 tests/scale_bench/.cache/
+
+# design mockups made while working: never published
+/mockups/

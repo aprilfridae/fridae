@@ -134,6 +134,9 @@ Where things live:
     (`localStorage` `fridae.kmap.rest`, by path), so it opens already settled; only new notes find their place.
     A frame drawn only for the twinkle leaves the names where they are (they are laid out again at most every
     quarter second then).
+  - The README's screenshots (`docs/screenshots/`) are of `tests/remote-page/mock.py` run with `MOCK_DEMO=1`
+    (made-up projects and chats from `tests/remote-page/demo.py`) and `MOCK_KNOWLEDGE=vault`, at 1440x900 and
+    twice the pixels, so nothing of anyone's real work is shown.
   - Idle cost, kept low on purpose: `index.html`'s `refresh()` shares one `/api/status` ask among calls that come
     close together and paints nothing when the answer did not change; it, the Review poll, usage and the paired
     computers' poll all rest while the window is hidden. `loadReview` keeps a project's object when its answer is

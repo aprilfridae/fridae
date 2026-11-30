@@ -1,13 +1,84 @@
+<div align="center">
+
+<img src="ui/fridae-icon.png" width="96" alt="Fridae" />
+
 # Fridae
 
-A desktop harness for AI coding agents (Claude Code, Gemini, Codex, OpenCode):
-projects, chats, helpers that work at the same time on a shared board, review,
-checkpoints, your notes and skills. You say what you want in plain words, and
-it shows you what it did.
+**One calm window for every AI that codes for you.**
 
-Roblox is an add-on: mark a project as a Roblox game (or let Fridae find a
-place file, a Rojo project or Luau scripts in it) and its agents also work in
-your open Roblox Studio place and in Blender.
+Claude Code, Gemini, Cursor, Codex and OpenCode in one place: projects, chats, a team of helpers working at
+the same time, your notes and skills, and a map of everything you know. You say what you want in plain words,
+and it shows you what it did.
+
+[![Latest release](https://img.shields.io/github/v/release/aprilfridae/fridae-studios?style=flat-square&label=release&color=111112)](../../releases/latest)
+![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-111112?style=flat-square)
+![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon-111112?style=flat-square)
+![Made with Rust](https://img.shields.io/badge/made%20with-Rust-111112?style=flat-square)
+
+[**Download**](../../releases/latest) · [What it does](#what-it-does) · [Studio mode](#studio-mode) · [Build from source](DEVELOPING.md)
+
+<br />
+
+<img src="docs/screenshots/knowledge.jpg" alt="The Knowledge map: every note and skill drawn as stars, each category a nebula" width="100%" />
+
+<sub>Overview's Knowledge map: every note and skill is a star, each category a nebula, and the links between notes are the lines.</sub>
+
+</div>
+
+<br />
+
+## A look around
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/chat.png" alt="A chat with an agent: its steps, what changed, and the code" /></td>
+    <td width="50%"><img src="docs/screenshots/overview.jpg" alt="Overview: every project and its chats as a star map" /></td>
+  </tr>
+  <tr>
+    <td><b>Chats that show their work.</b> Each reply says what changed in plain words, with the steps it took folded away under it.</td>
+    <td><b>Overview.</b> Every project and its chats on one star map. Press one to jump to it; drag to turn, scroll to zoom.</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/palette.png" alt="The Command+K palette" /></td>
+    <td width="50%"><img src="docs/screenshots/chat-light.png" alt="A chat in the light theme" /></td>
+  </tr>
+  <tr>
+    <td><b>Everything is a keystroke away.</b> <kbd>⌘</kbd> <kbd>K</kbd> goes to any chat, project, setting or action.</td>
+    <td><b>Light or dark,</b> in six colour themes, with the text size you like.</td>
+  </tr>
+</table>
+
+## What it does
+
+- **Any AI, chat by chat.** Pick Claude, Gemini, Cursor or OpenCode in the message box. Switch in the middle of a
+  chat and the other AI is handed the conversation so far and carries on.
+- **A team, not one chat.** A Lead can start experts (designer, coder, playtester...) that work at the same time,
+  each in its own chat under the Lead's in the sidebar.
+- **It remembers.** Your notes, skills and the lessons each project teaches it live in one Knowledge folder.
+  Agents look things up there instead of reading whole manuals, and only read the part they need.
+- **Your other computers too.** Pair another computer on your network and its projects and chats show up here;
+  a chat can move from one to the other.
+- **Nothing happens behind your back.** Fridae never publishes, spends money or deletes your work without asking.
+- **Light on your computer.** Its background checks slow down while no AI is working and pause while the window
+  is hidden.
+
+### Roblox, built in
+
+Mark a project as a Roblox game (or let Fridae spot a place file, a Rojo project or Luau scripts in it) and its
+agents also work in your open Roblox Studio place and in Blender:
+
+- Model props in Blender, check them for gaps and floating parts, and render them before calling them done.
+- Build visual effects and capture them frame by frame in slow motion.
+- Draw particle textures, render item icons, animate rigs, and run real playtests with simulated clicks and keys.
+- Cut your gameplay clips into a vertical promo video ([Promo maker](#promo-maker)).
+
+The agents look things up instead of reading whole manuals: one search covers the bundled Roblox
+notes, Fridae's own how-to guides, the Studio team's notes and your game's own notes (PROJECT.md and the lessons a run
+keeps), and the agent reads only the part it needs. The Roblox notes are a trimmed copy of
+[LihFolk Vault V2](https://github.com/lihfolk-cy/v2-vault) (CC BY 4.0). The rules every agent must follow are always given in full.
+
+`fridae-cli --mcp` (`fridae-cli.exe` on Windows) is a standard MCP tool server, so the same tools work
+in Cursor, Codex, Gemini CLI and other agents.
 
 ## Download
 
@@ -19,7 +90,10 @@ Pick the download for your computer from the [latest release](../../releases/lat
 | **macOS** 12+ on Apple Silicon (M1 or newer) | `Fridae-macOS.dmg` | New, no self-update yet |
 | **Linux** | none | Not available: Roblox Studio has no Linux version |
 
-### Windows
+<details>
+<summary><b>Installing on Windows and macOS</b></summary>
+
+#### Windows
 
 Unzip `Fridae.zip` anywhere and run `Fridae.exe`. After that it
 updates itself.
@@ -27,7 +101,7 @@ updates itself.
 Windows may warn the first time because the program is not signed: choose
 "More info", then "Run anyway".
 
-### macOS
+#### macOS
 
 Open `Fridae-macOS.dmg` and drag **Fridae** into Applications.
 
@@ -42,6 +116,8 @@ On a Mac:
 - Texture previews and local module loading in Studio are off, because Studio's
   content folder is inside its signed app.
 - Intel Macs are not built yet.
+
+</details>
 
 ## You need
 
@@ -60,46 +136,29 @@ An amber dot at the bottom left of the window shows while one of them is missing
 
 ## Finding your way
 
-The left side lists your games. **Overview**, at the top, is one page for every game: a live graph of the games,
-their chats and the experts each Lead started (press a game to see what it needs in Review, a chat to open it; drag to arrange,
-scroll to zoom, double-click to fit). **Review**, under it, is what waits for you, a tab per project.
-Pick a game and it has its tabs:
+The left side lists your projects, with **Overview** and **New project** at the top. **Overview** is one page for
+every project, drawn as a night sky: the chats and the experts each Lead started (press one to open it, drag to
+turn, scroll to zoom, double-click to fit). Its **Knowledge** switch shows the map of your notes and skills
+instead. Pick a project and it has its tabs:
 
-- **Chat**: the game's conversation. The name at the top lists its other chats and **New chat**. In the message
-  box, the button that names the AI and model ("Claude · Opus") switches between **Claude**, **Gemini**, **Cursor**
-  and **OpenCode** at any time: in a chat that has started, the other AI is
-  handed the chat so far and carries on. Cursor chats use the model picked there (Auto unless you
-  pick another of the models your Cursor plan offers); OpenCode chats use the model picked there too, grouped by
-  provider (your OpenCode default unless you pick another). Experts a Lead starts are chats of their own, listed under
-  the Lead's chat in the sidebar (the arrow beside it shows or hides them; those idle for half an hour are behind
-  an "earlier" line); press one to read that expert's work, or stop it.
-- **Review**: what is happening on the game and what needs you (see Studio mode below).
-- **Promos**: promo videos from your clips.
+- **Chat**: the project's conversation. In the message box, the button that names the AI and model
+  ("Claude · Opus") switches between **Claude**, **Gemini**, **Cursor** and **OpenCode** at any time. Experts a
+  Lead starts are chats of their own, listed under the Lead's chat in the sidebar; press one to read that
+  expert's work, or stop it.
+- **Promos**: promo videos from your clips (Roblox games).
 
-**New project**, at the bottom of the list, makes a game folder (or adds one you have) and finds game ideas from
-Roblox's live charts. Chats from before projects, or made without one, sit under **No project**.
-
-## What it does
-
-- Models props in Blender, checks them for gaps and floating parts, and
-  renders them before calling them done.
-- Builds visual effects and captures them frame by frame in slow motion.
-- Draws particle textures, and can generate textures with Gemini if you add
-  your own key.
-- Renders item icons, animates rigs, and runs real playtests with simulated
-  clicks and key presses.
-- Runs several chats at once, saves every chat, and can check its own work in
-  rounds with the Self-test switch.
-
-The agents look things up instead of reading whole manuals: one search covers the bundled Roblox
-notes, Fridae's own how-to guides, the Studio team's notes and your game's own notes (PROJECT.md and the lessons a run
-keeps), and the agent reads only the part it needs. The Roblox notes are a trimmed copy of
-[LihFolk Vault V2](https://github.com/lihfolk-cy/v2-vault) (CC BY 4.0). The rules every agent must follow are always given in full.
-
-`fridae-cli --mcp` (`fridae-cli.exe` on Windows) is a standard MCP tool server, so the same tools work
-in Cursor, Codex, Gemini CLI and other agents.
+**New project** makes a project folder (or adds one you have) and, for a game, finds ideas from Roblox's live
+charts. Chats made without a project sit under **No project**. <kbd>⌘</kbd> <kbd>K</kbd> (<kbd>Ctrl</kbd> <kbd>K</kbd>
+on Windows) opens the palette, and <kbd>⌘</kbd> <kbd>/</kbd> lists every shortcut.
 
 ## Studio mode
+
+A whole team of AI helpers builds one game, stage by stage, while you get on with other things.
+
+<details>
+<summary><b>How Studio mode works</b></summary>
+
+<br />
 
 Studio mode lets a whole team of AI helpers work on one game while you get on
 with other things. You talk to one **Lead**. It moves the game through six
@@ -204,7 +263,14 @@ Review pictures and clips stay out of the game's git history (the run writes
 Not included yet: live player numbers after launch, a phone remote, and a
 built-in asset library.
 
+</details>
+
 ## Promo maker
+
+<details>
+<summary><b>Turn gameplay clips into a vertical promo video</b></summary>
+
+<br />
 
 The Promos tab cuts your gameplay clips into a vertical 1080x1920 video for
 TikTok, YouTube Shorts and Instagram Reels: hook title, word-by-word captions,
@@ -239,15 +305,18 @@ or uploaded; your clips are read where they are and never copied.
 - **Reference TikToks must be saved video files** (the agent can study a saved
   video's shots, words and beats); links are not downloaded.
 
+</details>
+
 ## Credits
 
-Bundled guides and fonts keep their own licences; see `THIRD_PARTY.md` and
-the `licenses` folder inside the app.
+Bundled guides and fonts keep their own licences; see [`THIRD_PARTY.md`](THIRD_PARTY.md) and the
+[`licenses`](licenses) folder.
 
 ## Source
 
-Everything the program is made of is in this repository: the window (Rust, in
-`app-rs`), the page it shows (`ui/index.html`), the tool server and tools
-(Python, `rbxkit_mcp.py` and the `rbx*.py` files), the agent guides (`skills`,
-`guides`, `routing.txt`) and the Studio plugin (`studio/plugin`). See
-[DEVELOPING.md](DEVELOPING.md) for how it fits together and how to build it.
+Everything the program is made of is in this repository: the window (Rust, in `app-rs`), the page it shows
+(`ui/`), the tool server and tools (Python, `rbxkit_mcp.py` and the `rbx*.py` files), the agent guides (`vault`,
+`routing.txt`) and the Studio plugin (`studio/`). See [DEVELOPING.md](DEVELOPING.md) for how it fits together and
+how to build it.
+
+<sub>The screenshots show made-up demo projects (`tests/remote-page/demo.py`).</sub>
