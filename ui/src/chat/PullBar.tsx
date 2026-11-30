@@ -232,14 +232,19 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
   useLayoutEffect(() => { if (open) setShown(drawer!); runRef.current(); }, [open, dW, dH, body0, say && say.n]);
   /* (a drawer fading out keeps the spring's frames coming until it has gone) */
   useLayoutEffect(() => { if (leavingRef.current) { running.current = false; cancelAnimationFrame(raf.current); runRef.current(); } }, [body0]);
+  /* (watched again only when what it holds is another element: watching anew on every drawing of the bar made the
+     watcher report at once each time, and each report started the spring's frames) */
+  const watched = useRef<{ el: HTMLElement; ro: ResizeObserver } | null>(null);
   useLayoutEffect(() => {
     const kid = box.current && (box.current.firstElementChild as HTMLElement | null);
-    if (!kid || !live.current || live.current.h !== "fit") return;
     /* (a drawer it fills: what it holds as laid out on its own, not the drawer's own size as it springs) */
-    const part = live.current.fill ? kid.querySelector<HTMLElement>("[data-fit] > *") : null;
-    const ro = new ResizeObserver(() => runRef.current()); ro.observe(part || kid);
-    return () => ro.disconnect();
+    const part = kid && live.current && live.current.h === "fit" ? (live.current.fill ? kid.querySelector<HTMLElement>("[data-fit] > *") : null) || kid : null;
+    if (watched.current && watched.current.el === part) return;
+    if (watched.current) { watched.current.ro.disconnect(); watched.current = null; }
+    if (!part) return;
+    const ro = new ResizeObserver(() => runRef.current()); ro.observe(part); watched.current = { el: part, ro };
   });
+  useEffect(() => () => { if (watched.current) watched.current.ro.disconnect(); watched.current = null; }, []);
 
   const fold = () => {
     const v = !out; setOut(v); setMoving(true); setTimeout(() => setMoving(false), 320);

@@ -132,6 +132,16 @@ Where things live:
     without MSAA. The wheel zooms in `space.ts` (Three.js's own zoom is off): each turn moves where the camera is
     going and each frame glides most of the rest of the way. The Knowledge map keeps where its notes came to rest
     (`localStorage` `fridae.kmap.rest`, by path), so it opens already settled; only new notes find their place.
+    A frame drawn only for the twinkle leaves the names where they are (they are laid out again at most every
+    quarter second then).
+  - Idle cost, kept low on purpose: `index.html`'s `refresh()` shares one `/api/status` ask among calls that come
+    close together and paints nothing when the answer did not change; it, the Review poll, usage and the paired
+    computers' poll all rest while the window is hidden. `loadReview` keeps a project's object when its answer is
+    the same, so nothing redraws. In the app, Studio's `pgrep` is kept 15 s (`plugin.rs`), the request watchers
+    (`team.rs`, `promo.rs`, `studio_undo.rs`, `studio_watch.rs`) look every 0.7 s only while a chat works and every
+    2.5 s otherwise (`agents::watch_nap`), `studio_watch` reads only the projects' paths (`projects::paths`), a
+    failing usage-limit probe backs off (30 s doubling to 5 min) and the search helper's model check reads a note
+    (`rbxrag/models.py` `.present/`) instead of loading fastembed each time.
   - `remote/`: the user's other computers. `route.ts` (a chat there is `<machine>~<id>`, a project `<machine>~<path>`,
     its chats of no project `<machine>~`; `api()` sends a call naming one to `/m/<machine>/...` with the bare id and
     puts the prefix back on the answer and on that computer's events), `remote.ts` (the paired computers, one

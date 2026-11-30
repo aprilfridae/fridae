@@ -361,7 +361,7 @@ def run(mode, data, port, token_file, qdrant_url=None, qdrant_key_file=None, oll
         watch_parent(sys.stdin.buffer, lambda: os._exit(0))  # at once: a build thread must not keep it alive
     service.start()
     try:
-        srv.serve_forever()
+        srv.serve_forever(poll_interval=3600)  # close() is never called from another thread: no need to wake
     except KeyboardInterrupt:
         pass
     finally:

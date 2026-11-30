@@ -432,14 +432,14 @@ fn write_models(file: &Path, listing: &Value) {
 pub fn watch() {
     let dir = paths::work("team-requests");
     let _ = fs::remove_dir_all(&dir);
-    let mut round = 0u32;
+    let mut wrote: Option<std::time::Instant> = None;
     loop {
-        thread::sleep(Duration::from_millis(700));
+        thread::sleep(crate::agents::watch_nap());
         // about every five seconds (a model list arrives a while after the app starts, and a sign-in changes it)
-        if round.is_multiple_of(7) {
+        if wrote.is_none_or(|t| t.elapsed() >= Duration::from_secs(5)) {
             write_models(&paths::work("team-models.json"), &expert_ai::for_lead());
+            wrote = Some(std::time::Instant::now());
         }
-        round = round.wrapping_add(1);
         for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("json") {

@@ -10,7 +10,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     thread,
-    time::{Duration, SystemTime},
+    time::SystemTime,
 };
 
 use serde_json::{Value, json};
@@ -49,11 +49,11 @@ pub(crate) fn changes(projects: &[String], seen: &mut HashMap<PathBuf, SystemTim
 pub fn watch() {
     let mut looked = HashSet::new();
     loop {
-        let known: Vec<String> = projects::list().iter().filter_map(|p| p["path"].as_str().map(str::to_string)).collect();
+        let known = projects::paths();
         let events = changes(&known, &mut SEEN.lock().unwrap(), &mut looked);
         for (kind, data) in events {
             BUS.put(kind, data);
         }
-        thread::sleep(Duration::from_millis(700));
+        thread::sleep(crate::agents::watch_nap());
     }
 }

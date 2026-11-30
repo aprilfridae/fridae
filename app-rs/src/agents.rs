@@ -1103,6 +1103,12 @@ pub(crate) fn shutting() -> bool {
     SHUTTING.with(|s| s.get())
 }
 
+/// How long the watchers of request files (written by the AIs' tools) wait between looks: 0.7 seconds while any chat is
+/// working, else 2.5 seconds (a request can only come from a chat at work, so nothing waits on the slower pace).
+pub fn watch_nap() -> Duration {
+    if agents().iter().any(|a| a.busy()) { Duration::from_millis(700) } else { Duration::from_millis(2500) }
+}
+
 pub fn agents() -> Vec<Arc<Agent>> {
     AGENTS.lock().unwrap().clone()
 }
@@ -5761,16 +5767,10 @@ impl Agent {
         };
         let (me, kind) = (self.clone(), kind.to_string());
         thread::spawn(move || {
-            let end = std::time::Instant::now() + wait;
-            loop {
-                if shutting() || me.st.lock().unwrap().ahead_gen != round {
-                    return;
-                }
-                let left = end.saturating_duration_since(std::time::Instant::now());
-                if left.is_zero() {
-                    break;
-                }
-                thread::sleep(left.min(Duration::from_millis(250)));
+            // one sleep for the whole wait (nothing joins this thread): a turn that began meanwhile moved `ahead_gen`
+            thread::sleep(wait);
+            if shutting() || me.st.lock().unwrap().ahead_gen != round {
+                return;
             }
             me.write_ahead(&kind);
         });

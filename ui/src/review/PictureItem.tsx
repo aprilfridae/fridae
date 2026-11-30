@@ -12,10 +12,10 @@ export function PictureItem({ thing, flash, onAnswered }: ItemProps) {
       <div class={"rv-media" + (thing.media.length > 1 ? " many" : "")}>
         {thing.media.map((f) => {
           const src = mediaUrl(r, it.id, f);
-          if (isClip(f)) return <video key={f} controls playsInline preload="metadata" src={src} />;
+          if (isClip(f)) return <video key={f} controls playsInline preload="none" src={src} />;
           return (
             <button key={f} aria-label={"See " + f + " large"} onClick={(e) => zoom(src, thing.pics, e.currentTarget as HTMLElement)}>
-              <img alt="" loading="lazy" src={src} />
+              <img alt="" loading="lazy" decoding="async" src={src} />
             </button>
           );
         })}

@@ -162,4 +162,4 @@ export async function forget(m: string) {
   return true;
 }
 
-export function start() { loadMachines(); setInterval(loadMachines, 20000); }
+export function start() { loadMachines(); setInterval(() => { if (!document.hidden) loadMachines(); }, 20000); }

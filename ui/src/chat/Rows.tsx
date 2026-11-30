@@ -204,7 +204,7 @@ const PartView = keep(function PartView({ pt, row }: { pt: Part; row: Row; v: nu
     case "tag": return <span class={"tag" + en(pt)}>{pt.text}</span>;
     case "xp": return <XpLink x={pt.x} />;
     case "tex": return <Texture pt={pt} row={row} />;
-    case "shots": return <div class={"shots" + en(pt)}>{pt.urls.map((u: string) => <button class="shot" onClick={(ev) => zoom((ev.currentTarget.firstChild as HTMLImageElement).src)}><img src={u + "?t=" + TOKEN} alt="Result image" /></button>)}</div>;
+    case "shots": return <div class={"shots" + en(pt)}>{pt.urls.map((u: string) => <button class="shot" onClick={(ev) => zoom((ev.currentTarget.firstChild as HTMLImageElement).src)}><img loading="lazy" decoding="async" src={u + "?t=" + TOKEN} alt="Result image" /></button>)}</div>;
     case "blocked": return <Blocked pt={pt} row={row} p={p} />;
     case "refused": return <Refused pt={pt} row={row} p={p} />;
     /* a turn that was stopped or cut short is a quiet line across the chat with the word in its middle, as T3 Code
@@ -296,7 +296,7 @@ export function RowBody({ row }: { row: Row }) {
     case "turn": return <Turn row={row} />;
     case "you": return (
       <div class={"you" + en(row)}>
-        {row.images && <div class="pics">{row.images.map((src: string) => <img src={src + "?t=" + TOKEN} alt="Attached image" onClick={(ev) => zoom((ev.currentTarget as HTMLImageElement).src)} />)}</div>}
+        {row.images && <div class="pics">{row.images.map((src: string) => <img loading="lazy" decoding="async" src={src + "?t=" + TOKEN} alt="Attached image" onClick={(ev) => zoom((ev.currentTarget as HTMLImageElement).src)} />)}</div>}
         {row.files && <div class="docs">{row.files.map((label: string) => <span class="d"><FileTile label={label} /></span>)}</div>}
         <div>{row.text}</div>
       </div>

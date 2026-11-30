@@ -72,13 +72,39 @@ def load_fastembed(kind, name, cache_dir, local_only=True, lazy=False, threads=N
     return cls(name, cache_dir=cache_dir, local_files_only=local_only, lazy_load=lazy, threads=threads)
 
 
-def model_present(kind, name, cache_dir):
-    """True when the model's files are in cache_dir (no network, no ONNX session)."""
+def _present_mark(name, cache_dir):
+    return os.path.join(cache_dir, ".present", name.replace("/", "--") + ".json")
+
+
+def _marked_present(name, cache_dir):
+    """True when a check that loaded the model once left a note saying where its files are, and they are still
+    there: fastembed (and onnxruntime under it, about 100 MB) is then never imported just to look."""
     try:
-        load_fastembed(kind, name, cache_dir, local_only=True, lazy=True)
-        return True
+        with open(_present_mark(name, cache_dir), encoding="utf-8") as f:
+            d = json.load(f).get("dir")
+        return bool(d) and os.path.isdir(d) and any(n.endswith(".onnx") for _, _, fs in os.walk(d) for n in fs)
     except Exception:
         return False
+
+
+def model_present(kind, name, cache_dir):
+    """True when the model's files are in cache_dir (no network, no ONNX session). The first time it loads the
+    model's description from fastembed; after that a small note in cache_dir answers."""
+    if _marked_present(name, cache_dir):
+        return True
+    try:
+        obj = load_fastembed(kind, name, cache_dir, local_only=True, lazy=True)
+    except Exception:
+        return False
+    d = getattr(getattr(obj, "model", None), "_model_dir", None)
+    if d:
+        try:
+            os.makedirs(os.path.dirname(_present_mark(name, cache_dir)), exist_ok=True)
+            with open(_present_mark(name, cache_dir), "w", encoding="utf-8") as f:
+                json.dump({"dir": os.path.abspath(str(d))}, f)
+        except OSError:
+            pass
+    return True
 
 
 def _tokenizer_json(model_obj):

@@ -650,16 +650,14 @@ pub fn probe_all() -> bool {
 }
 
 /// The background probe: at start, then every `EVERY` (`RETRY` after a failure), until the app quits.
+/// Each failure in a row waits twice as long as the last before trying again (`RETRY`, then double, up to `EVERY`): a
+/// probe that keeps failing (an account asking to be verified) does not start every AI's program twice a minute.
 pub fn watch() {
+    let mut fails = 0u32;
     while !crate::agents::shutting() {
-        let wait = if probe_all() { EVERY } else { RETRY };
-        let until = Instant::now() + wait;
-        while Instant::now() < until {
-            if crate::agents::shutting() {
-                return;
-            }
-            std::thread::sleep(Duration::from_secs(1));
-        }
+        let wait = if probe_all() { fails = 0; EVERY } else { fails += 1; RETRY.saturating_mul(1 << (fails - 1).min(6)).min(EVERY) };
+        // one sleep for the whole wait (nothing joins this thread, so it need not wake to see the app quitting)
+        std::thread::sleep(wait);
     }
 }
 

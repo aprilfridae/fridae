@@ -561,7 +561,8 @@ export class Space {
     const pulsing = !still && (!light() || this.hooks.pulsing() || this.icons.some((ic) => ic.spin));
     /* a pulse or a twinkle alone needs no more than 25 frames a second */
     const busy = moving || flying || easing || turning || zooming;
-    if (busy || asked || !pulsing || now - this.last >= 36) { this.last = now; this.draw(now); }
+    /* (a frame only for the twinkle moves nothing, so the names are left where they are; a quarter second at most) */
+    if (busy || asked || !pulsing || now - this.last >= 36) { this.last = now; this.draw(now, busy || asked || !pulsing || now - this.placed > 250); }
     if (busy) this.ask(); else if (pulsing) this.twinkle(40 - (performance.now() - this.last));
   }
 
@@ -576,13 +577,14 @@ export class Space {
     this.camera.position.copy(t).addScaledVector(v, nd / d);
     return true;
   }
-  private draw(now: number) {
+  private placed = 0;
+  private draw(now: number, layout = true) {
     const still = this.hooks.still();
     this.thin();
     this.pmat.uniforms.uTime.value = this.smat.uniforms.uTime.value = now / 1000; this.pmat.uniforms.uStill.value = this.smat.uniforms.uStill.value = still ? 1 : 0;
     for (const ic of this.icons) if (ic.spin && !still) ic.sprite.material.rotation = -(now / 1600) % 6.2832;
     this.renderer.render(this.scene, this.camera);
-    this.place();
+    if (layout) { this.place(); this.placed = now; }
     this.drawn++;
   }
   /* the names, where their points are now; one that would lie across a name already placed is left out */

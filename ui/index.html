@@ -79,7 +79,8 @@ input, select, textarea { font: inherit; color: inherit; }
    moves, so nothing fixed inside a scrolling page is caught by a transform */
 #promos > .r-col, #newproj > .r-col, .su-body > section.on > .st-page { animation: arrive var(--t-slow) var(--ease) backwards; }
 .body > .main, .scroll > .col { animation: fade var(--t-mid) ease backwards; }
-@keyframes pulse { 0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--text) 40%, transparent); } 50% { box-shadow: 0 0 0 5px transparent; } }
+/* the live dot breathes: only its opacity and size move, which the graphics card does without painting the page */
+@keyframes pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.4; transform: scale(0.75); } }
 @keyframes dots { 0% { content: ""; } 25% { content: "."; } 50% { content: ".."; } 75% { content: "..."; } }
 /* small motion that says what changed: what a fold opens rises into place; a bar fills from its start; a pressed
    square button gives a little; a picture shown large grows out of the dark. All of it is opacity and transform,
@@ -1632,14 +1633,24 @@ function reviewToStore() {
   const now = { projects: projList(), review: Object.assign({}, rvAll), reviewDone: Object.fromEntries(rvDone) };
   fridaeDo((f) => { f.store.set(now); f.chat.waiting(); });
 }
+const rvJson = {}; let rvProjKey = "";
 async function loadReview(only) {
   const started = Date.now(), list = (projects.projects || []).filter((x) => !only || x.path === only);
+  /* a project's review is replaced only when what came back differs, and nothing is drawn again when none did */
+  let moved = false;
   await Promise.all(list.map(async (x) => {
-    try { const r = await api("/api/review?path=" + encodeURIComponent(x.path)); if (r && r.ok) rvAll[x.path] = r; else delete rvAll[x.path]; } catch (e) {}
+    try {
+      const r = await api("/api/review?path=" + encodeURIComponent(x.path));
+      if (r && r.ok) { const j = JSON.stringify(r); if (rvJson[x.path] !== j) { rvJson[x.path] = j; rvAll[x.path] = r; moved = true; } }
+      else if (x.path in rvAll) { delete rvAll[x.path]; delete rvJson[x.path]; moved = true; }
+    } catch (e) {}
   }));
-  if (!only) for (const k of Object.keys(rvAll)) if (!(projects.projects || []).some((x) => x.path === k)) delete rvAll[k];
+  if (!only) for (const k of Object.keys(rvAll)) if (!(projects.projects || []).some((x) => x.path === k)) { delete rvAll[k]; delete rvJson[k]; moved = true; }
   /* an answer made here stays as one line until a refresh that began well after it */
-  for (const d of rvDone.values()) if (d.at < started - 1500) d.gone = true;
+  for (const d of rvDone.values()) if (d.at < started - 1500 && !d.gone) { d.gone = true; moved = true; }
+  const pk = JSON.stringify(projects.projects || []);
+  if (pk !== rvProjKey) { rvProjKey = pk; moved = true; }
+  if (!moved) return;
   reviewToStore();
   paintRunBar();
   if (view === "chat") { paintSwitch(); paintComposer(); }
@@ -1670,7 +1681,7 @@ const samePath = (a, b) => { const n = (x) => String(x || "").replace(/\\/g, "/"
 let apTimer = 0;
 function openAll() {
   loadHistory(); stepsToStore(); swarmPrime(); loadReview(); skCount();
-  clearInterval(apTimer); apTimer = setInterval(() => { if (view === "all") { loadReview(); skCount(); } else clearInterval(apTimer); }, 5000);
+  clearInterval(apTimer); apTimer = setInterval(() => { if (document.hidden) return; if (view === "all") { loadReview(); skCount(); } else clearInterval(apTimer); }, 5000);
 }
 /* what needs the user on a project: items the run waits for, then to-dos only they can do (the sidebar and Overview
    count it the same way: ui/src/review/model.ts) */
@@ -2152,9 +2163,23 @@ function paintSettingsNote() {
 }
 /* Saved chats (Settings, Chats deletes one and puts one back: ui/src/settings/Chats.tsx) */
 async function reloadSaved() { try { saved = await readSaved(); } catch (e) {} savedToStore(); loadHistory(); }
-async function refresh() { try { status = await api("/api/status");
+/* The app's status. Calls that come close together share one ask (each caller still waits for it), and when nothing
+   in it changed only the count of asks moves: nothing is painted again for nothing (every eighth time it is anyway). */
+let refreshing = null, refreshAgain = false, statusRaw = "", refreshN = 0;
+function refresh() {
+  if (refreshing) { refreshAgain = true; return refreshing; }
+  refreshing = (async () => {
+    try { do { refreshAgain = false; await refreshOnce(); } while (refreshAgain); }
+    finally { refreshing = null; }
+  })();
+  return refreshing;
+}
+async function refreshOnce() { try { const raw = await api("/api/status"); const j = JSON.stringify(raw);
+  const same = j === statusRaw && ++refreshN % 8 !== 0;
+  statusRaw = j; status = raw;
   const offered = (status.ai || {}).offered; if (Array.isArray(offered)) AIS = ALL_AIS.filter((a) => offered.includes(a[0]));
   statusToStore(true);
+  if (same) return;
   sideToStore(); paintSettingsNote(); paintNeeds(); fridaeDo((f) => f.chat.refreshed()); } catch (e) {} }
 /* Text size: the whole window scales, so everything stays in proportion. Remembered on this computer. In the app the
    window zooms its web view (like a browser's own zoom), so the page lays out for the narrower space it then has and
@@ -2219,11 +2244,19 @@ function remoteEvents(list) {
   sideToStore();
 }
 /* (the events build the chats, which are ui/src/chat: they are read once app.js is here) */
-refresh(); loadProjects().then(async () => { await loadReview(); fridaeDo(() => poll()); }); fridaeDo((f) => f.promos.load()); loadHistory(); if (!ONCE) setInterval(() => refresh(), 4000);
-if (!ONCE) setInterval(() => { const st = (status.update || {}).status; if (st === "downloading" || st === "checking") refresh(); }, 1500);
+refresh(); loadProjects().then(async () => { await loadReview(); fridaeDo(() => poll()); }); fridaeDo((f) => f.promos.load()); loadHistory(); /* the status every 4s (every 1.5s while an update downloads); none of it while the window is hidden, and once
+   straight away when it is shown again */
+let stTick = 0;
+if (!ONCE) setInterval(() => {
+  if (document.hidden) return;
+  const st = (status.update || {}).status, quick = st === "downloading" || st === "checking";
+  stTick += 1500; if (quick || stTick >= 4000) { stTick = 0; refresh(); }
+}, 1500);
+if (!ONCE) document.addEventListener("visibilitychange", () => { if (!document.hidden) { stTick = 0; refresh(); loadReview(); } });
 /* what waits for the user: board cards have no event. Every 20s, and every 5s for the project of a chat in front that holds its box */
 let rvTicks = 0;
 if (!ONCE) setInterval(() => {
+  if (document.hidden) return;
   const p = view === "chat" && agents.get(current), key = p && p.waitRow && p.waitRow.path;
   if (++rvTicks % 4 === 0) loadReview(); else if (key) loadReview(key);
 }, 5000);

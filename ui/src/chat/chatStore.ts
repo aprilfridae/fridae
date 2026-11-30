@@ -73,7 +73,7 @@ export function startState(p: any, row: Row) {
 }
 export function opened(p: any) {
   const row = mk("hello", { p, lede: "" });
-  startState(p, row); tlOf(p).rows.push(row);
+  startState(p, row); const tl = tlOf(p); tl.rows.push(row); changed(tl);
 }
 /* A project with no chat yet (or New chat): an empty page and the message box. No chat is made until the first
    message is sent or a start button is pressed; the card's buttons make the chat first (`draft`). */

@@ -64,4 +64,4 @@ setUpFrame();
 installCopyClean();  /* what is copied from the window never carries its token (copyClean.ts) */
 /* the old page ran first: whatever it kept for the new screens is handed over now */
 if (typeof w.fridaeReady === "function") w.fridaeReady();
-loadUsage(); setInterval(loadUsage, 60000);
+loadUsage(); setInterval(() => { if (!document.hidden) loadUsage(); }, 60000);

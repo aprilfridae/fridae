@@ -135,6 +135,16 @@ pub fn status() -> Value {
 }
 
 fn studio_running() -> bool {
+    // asked every few seconds while the window is open: a look at the running programs is kept for 15 seconds
+    static CACHE: std::sync::Mutex<Option<(std::time::Instant, bool)>> = std::sync::Mutex::new(None);
+    let mut c = CACHE.lock().unwrap();
+    if let Some((at, yes)) = *c { if at.elapsed().as_secs() < 15 { return yes; } }
+    let yes = studio_running_now();
+    *c = Some((std::time::Instant::now(), yes));
+    yes
+}
+
+fn studio_running_now() -> bool {
     // Studio writes this launcher when its connector is on; whether Studio itself is open matters only for the hint we show
     if !cfg!(windows) {
         return std::process::Command::new("pgrep").args(["-x", "RobloxStudio"]).run_output().map(|o| o.status.success()).unwrap_or(false);

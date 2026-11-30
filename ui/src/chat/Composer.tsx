@@ -7,7 +7,7 @@ import { noticeOf, pressOpenCode, pressSignIn } from "../ai";
 import { H } from "./host";
 import { poke, useTick } from "./chatStore";
 import { keep } from "./keep";
-import { C, EFFORT_NAMES, addClips, addFile, closePops, effortChoice, effortOf, fit, wayName, modeRows, modelOf, modelParts, modelRows, pickRow, rowOf,
+import { C, EFFORT_NAMES, addClips, addFile, closePops, effortChoice, effortOf, fit, typed, wayName, modeRows, modelOf, modelParts, modelRows, pickRow, rowOf,
   removeAtt, send, setGeminiMode, setRunMode, setSelfTest, setText, switchAi, tellPick, text, togglePop } from "./compose";
 import { FileTile } from "./Rows";
 import { relayout } from "./Timeline";
@@ -218,7 +218,7 @@ export function Dock() {
         </div>
         <input type="file" id="file" ref={file} multiple hidden onChange={(e) => { [...(e.currentTarget.files || [])].forEach(addFile); e.currentTarget.value = ""; }} />
         <textarea id="box" ref={box} rows={1} placeholder={busy ? "Add to it while it works. Sent the moment it finishes." : "What should we build or test?"} autofocus
-          onInput={() => { slash.on = true; slash.sel = 0; fit(); }} onBlur={() => { if (slash.on) { slash.on = false; poke(); } }} onKeyDown={onKey} />
+          onInput={() => { slash.on = true; slash.sel = 0; typed(true); }} onBlur={() => { if (slash.on) { slash.on = false; poke(); } }} onKeyDown={onKey} />
         <div class="c-bar">
           <span class="pick">
             <button class="c-add" id="add" aria-haspopup="menu" aria-expanded={C.pop === "add" ? "true" : "false"} aria-label="Add files" title="Add images, documents or video clips. You can also paste them or drop them on the window." onClick={pop("add")}><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9" /></svg></button>

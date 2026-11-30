@@ -170,6 +170,7 @@ function List({ tl }: { tl: Tl }) {
     return range();
   };
   const cur = pick(); w.current = cur;
+  const drawn = useRef<{ a: number; b: number } | null>(null);
   const first = useRef(true), tries = useRef(0), want = useRef<{ row: Row; left: number; inner?: (el: HTMLElement) => number } | null>(null);
   /* where this list last put the scroll itself (its own moves are not the reader's), and where the reader last was */
   const ours = useRef(-1), last = useRef(0);
@@ -191,6 +192,11 @@ function List({ tl }: { tl: Tl }) {
       const at = tl.follow || !tl.anchor ? -1 : rows.indexOf(tl.anchor.row), el = at >= cur.a && at <= cur.b ? (kids[off + at - cur.a] as HTMLElement) : null;
       if (el) sc.scrollTop = el.offsetTop - tl.anchor!.dy; else { tl.follow = true; tl.anchor = null; }
     }
+    /* rows no longer drawn let go of their element, so a long chat scrolled through does not keep every row's old page
+       (its pictures and words) alive */
+    const was = drawn.current;
+    if (was) for (let i = was.a; i <= Math.min(was.b, n - 1); i++) if (i < cur.a || i > cur.b) (rows[i] as any).el = undefined;
+    drawn.current = { a: cur.a, b: cur.b };
     /* measure: a row's height is the way to the top of the next one (the space between them is part of it) */
     for (let i = cur.a; i <= cur.b; i++) {
       const el = kids[off + i - cur.a] as HTMLElement | undefined, next = kids[off + i - cur.a + 1] as HTMLElement | undefined;
@@ -282,11 +288,16 @@ function List({ tl }: { tl: Tl }) {
   );
 }
 
+/* The list is drawn again only by its own chat's changes (`tl.subs`, a row added or gone) and its own measuring,
+   not each time anything else on the page is drawn (a key typed in the message box): drawing it again measured
+   every row shown, a forced layout per key in a long chat. */
+const KeptList = keep(List, (a: { tl: Tl }, b: { tl: Tl }) => a.tl === b.tl);
+
 export function Timeline() {
   useTick();
   const tl = frontTl();
   /* the frame stays still round the scrolling box: the motion blur is put on it (mbShow) */
-  return <div class="scroll-frame"><div class="scroll" id="scroll">{tl && <List key={tl.id} tl={tl} />}</div></div>;
+  return <div class="scroll-frame"><div class="scroll" id="scroll">{tl && <KeptList key={tl.id} tl={tl} />}</div></div>;
 }
 
 /* the way back to the end of a chat the reader has scrolled up in: it grows out of the chat bar's tab (Head.tsx), the

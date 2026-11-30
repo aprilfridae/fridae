@@ -181,6 +181,12 @@ pub fn describe(path: &str) -> Value {
            "id": crate::app_mcp::project_id(path), "projectId": crate::app_mcp::project_id(path)})
 }
 
+/// The known projects' folders that are still there, most recently used first: `list()` without describing each one
+/// (the watchers need only where to look, many times a minute).
+pub fn paths() -> Vec<String> {
+    saved().iter().filter_map(|p| p["path"].as_str()).filter(|p| Path::new(p).is_dir()).map(str::to_string).collect()
+}
+
 /// Known projects, most recently used first.
 pub fn list() -> Vec<Value> {
     saved().iter().filter_map(|p| p["path"].as_str()).map(describe).filter(|p| p["exists"] == true).collect()

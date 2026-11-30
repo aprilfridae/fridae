@@ -22,7 +22,6 @@ use std::{
     path::{Path, PathBuf},
     sync::Mutex,
     thread,
-    time::Duration,
 };
 
 use serde_json::{Value, json};
@@ -711,7 +710,7 @@ pub fn watch() {
     let dir = paths::work("stage-requests");
     let _ = fs::remove_dir_all(&dir);
     loop {
-        thread::sleep(Duration::from_millis(700));
+        thread::sleep(crate::agents::watch_nap());
         let mut found: Vec<PathBuf> = fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect();
         found.sort(); // oldest first: the ids start with the time
         for path in found {

@@ -24,7 +24,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use serde_json::{Value, json};
@@ -331,7 +331,7 @@ pub fn watch() {
     let dir = dir();
     *SEEN.lock().unwrap() = snapshot(&dir);
     loop {
-        thread::sleep(Duration::from_millis(700));
+        thread::sleep(crate::agents::watch_nap());
         let cards = changed_cards(&dir, &mut SEEN.lock().unwrap());
         for card in cards {
             show(&card);
@@ -627,7 +627,7 @@ mod tests {
 
     fn set_mtime(path: &Path, secs_ago: u64) {
         let f = fs::File::options().write(true).open(path).unwrap();
-        f.set_modified(std::time::SystemTime::now() - Duration::from_secs(secs_ago)).unwrap();
+        f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(secs_ago)).unwrap();
     }
 
     #[test]
@@ -778,7 +778,7 @@ mod tests {
             if gone {
                 break;
             }
-            thread::sleep(Duration::from_millis(50));
+            thread::sleep(std::time::Duration::from_millis(50));
         }
         assert!(gone, "the grandchild {grandchild} is still running");
     }

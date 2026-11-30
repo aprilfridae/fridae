@@ -268,6 +268,17 @@ export function modeRows() {
 /* ---------- the message box's words ---------- */
 export const text = () => (C.box ? C.box.value : "");
 export function fit() { const b = C.box; if (b) { b.style.height = "auto"; b.style.height = Math.min(b.scrollHeight, 168) + "px"; } poke(); }
+/* A key typed in the box: it grows or shrinks to its words, and the chat is drawn again only when something it shows
+   from them changed (the box's height, whether there is anything to send, a command being typed), not on every key:
+   drawing the whole chat again for each letter is what made typing lag in a long chat. */
+let typedWas = "";
+export function typed(slashOn: boolean) {
+  const b = C.box; if (!b) return;
+  const before = b.style.height;
+  b.style.height = "auto"; const h = Math.min(b.scrollHeight, 168) + "px"; b.style.height = h;
+  const v = b.value, key = h + "|" + (v.trim() ? 1 : 0) + "|" + (slashOn && /^\/[a-z]*$/i.test(v) ? v.toLowerCase() : "");
+  if (key !== typedWas || before !== h) { typedWas = key; poke(); }
+}
 export function setText(v: string, caretAtEnd?: boolean) { const b = C.box; if (!b) return; b.value = v; fit(); if (caretAtEnd) { b.focus(); b.setSelectionRange(v.length, v.length); } }
 export function focusBox() { if (C.box) C.box.focus(); }
 
