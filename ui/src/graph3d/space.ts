@@ -155,7 +155,7 @@ export class Space {
   /* px on the right covered by a panel: the view's middle (what the camera looks at) moves to the middle of the
      part left uncovered, easing there (`inset` now, `insetTo` where it goes) */
   private inset = 0; private insetTo = 0;
-  raf = 0; private tm = 0; frames = 0; drawn = 0; private last = 0; private down: null | { x: number; y: number; moved: boolean } = null; hovered = -1;
+  raf = 0; private tm = 0; private asked = false; private zoomGoal = 0; private then = 0; frames = 0; drawn = 0; private last = 0; private down: null | { x: number; y: number; moved: boolean } = null; hovered = -1;
   private off: (() => void)[] = [];
   private v = new THREE.Vector3();
 
@@ -185,7 +185,7 @@ export class Space {
     this.makeStars(); this.theme();
     /* the camera: drag turns it round the middle, the right button slides it, the wheel brings it nearer */
     const c = this.controls = new OrbitControls(this.camera, this.canvas);
-    c.enableDamping = !hooks.still(); c.dampingFactor = 0.12; c.rotateSpeed = 0.7; c.zoomSpeed = 0.9; c.minDistance = 4; c.maxDistance = 30000;
+    c.enableDamping = !hooks.still(); c.enableZoom = false; c.dampingFactor = 0.12; c.rotateSpeed = 0.7; c.zoomSpeed = 0.9; c.minDistance = 4; c.maxDistance = 30000;
     c.addEventListener("change", () => this.need());
     c.addEventListener("start", () => { this.mine = true; this.anim = null; });
     this.events();
@@ -331,8 +331,9 @@ export class Space {
     if (!this.clouds.length || light()) return;
     const cam = this.camera.position, fade = (s: THREE.Sprite) => Math.max(0, Math.min(1, (cam.distanceTo(s.position) - s.scale.x * 0.12) / (s.scale.x * 0.5)));
     for (const c of this.clouds) {
-      c.core.material.opacity = 0.07 * fade(c.core);
-      for (const w of c.wisps) w.s.material.opacity = w.op * fade(w.s);
+      /* (one faded right out is not drawn at all: up close, a wisp round the camera would cover the whole view) */
+      const f = fade(c.core); c.core.material.opacity = 0.07 * f; c.core.visible = f > 0.01;
+      for (const w of c.wisps) { const g = fade(w.s); w.s.material.opacity = w.op * g; w.s.visible = g > 0.01; }
     }
   }
   /* each group's wisps by their points, as big as the group's points are spread (`s`: how far they lie from its middle
@@ -378,6 +379,8 @@ export class Space {
       c.core.position.set(cx, cy, cz); c.core.scale.set(r * 2.6, r * 2.6, 1);
     }
   }
+  /* only the points' sizes changed (a small category's grow as the camera leaves it): nothing else is gone over */
+  sized() { const a = this.pgeo.getAttribute("size"); if (a) a.needsUpdate = true; this.need(); }
   /* the colours, sizes or brightness changed */
   looked() {
     for (const k of ["color", "size", "alpha", "fx", "shape"]) { const a = this.pgeo.getAttribute(k); if (a) a.needsUpdate = true; }
@@ -458,6 +461,7 @@ export class Space {
   /* ease the camera to look at `t` from `dist` away (straight there with less motion) */
   private go(t: THREE.Vector3, dist: number, ms: number) {
     const c = this.controls, dir = this.camera.position.clone().sub(c.target);
+    this.zoomGoal = 0;   /* (a glide of the wheel's stops: the camera goes here instead) */
     if (dir.lengthSq() < 1e-6) dir.set(0, 0, 1);
     dir.normalize();
     const p = t.clone().addScaledVector(dir, dist);
@@ -508,7 +512,9 @@ export class Space {
   }
 
   /* Draw once more soon (something changed). Only while the view can be seen. */
-  need() {
+  need() { this.asked = true; this.ask(); }
+  /* (a frame soon, without saying anything changed: the view's own next step, or a twinkle) */
+  private ask() {
     if (this.tm) { clearTimeout(this.tm); this.tm = 0; }
     if (!this.raf && this.hooks.seen()) this.raf = requestAnimationFrame((t) => this.frame(t));
   }
@@ -516,7 +522,7 @@ export class Space {
      window every time the screen is refreshed */
   private twinkle(wait: number) {
     if (this.tm || this.raf) return;
-    this.tm = window.setTimeout(() => { this.tm = 0; this.need(); }, Math.max(0, wait));
+    this.tm = window.setTimeout(() => { this.tm = 0; this.ask(); }, Math.max(0, wait));
   }
   /* Move the names once more soon, without drawing the picture again (the pointer moved: names near it come and go) */
   needLabels() {
@@ -530,6 +536,9 @@ export class Space {
 
   private frame(now: number) {
     this.raf = 0; this.frames++;
+    /* (something asked for this frame: the wheel, the pointer, a new look; drawn now, not at the twinkle's pace) */
+    const asked = this.asked; this.asked = false;
+    const dt = Math.min(100, Math.max(0, now - (this.then || now))); this.then = now;
     if (!this.hooks.seen()) return;
     const still = this.hooks.still();
     this.controls.enableDamping = !still;
@@ -538,23 +547,35 @@ export class Space {
     /* (come to rest: the nebulas sized once more for where the points ended up) */
     if (!moving && this.wasMoving) this.placeClouds(true);
     this.wasMoving = moving;
-    if (st === 2) { this.need(); return; }
+    if (st === 2) { this.ask(); return; }
     let flying = false;
     if (this.anim) {
       const a = this.anim, t = Math.min(1, (now - a.t0) / a.dur), e = ease(t);
       this.controls.target.lerpVectors(a.t[0], a.t[1], e); this.camera.position.lerpVectors(a.p[0], a.p[1], e);
       if (t >= 1) this.anim = null; else flying = true;
     }
+    const zooming = this.zoom(dt, still);
     const easing = this.follow() || this.slide();
     const turning = this.controls.update();
     /* (the dark sky's stars twinkle: drawn on, 25 times a second, while the view is seen) */
     const pulsing = !still && (!light() || this.hooks.pulsing() || this.icons.some((ic) => ic.spin));
     /* a pulse or a twinkle alone needs no more than 25 frames a second */
-    const busy = moving || flying || easing || turning;
-    if (busy || !pulsing || now - this.last >= 36) { this.last = now; this.draw(now); }
-    if (busy) this.need(); else if (pulsing) this.twinkle(40 - (performance.now() - this.last));
+    const busy = moving || flying || easing || turning || zooming;
+    if (busy || asked || !pulsing || now - this.last >= 36) { this.last = now; this.draw(now); }
+    if (busy) this.ask(); else if (pulsing) this.twinkle(40 - (performance.now() - this.last));
   }
 
+  /* The wheel brings the camera nearer or farther smoothly: each turn of it moves where the camera is going
+     (`zoomGoal`, its distance from the middle), and each frame it goes most of the rest of the way there, so a
+     wheel's steps glide instead of jumping (at once, with less motion asked for). */
+  private zoom(dt: number, still: boolean) {
+    if (!this.zoomGoal) return false;
+    const t = this.controls.target, v = this.v.copy(this.camera.position).sub(t), d = v.length() || 1, g = this.zoomGoal;
+    let nd = still ? g : d + (g - d) * (1 - Math.exp(-dt / 70));
+    if (Math.abs(nd - g) < g * 0.002) { nd = g; this.zoomGoal = 0; }
+    this.camera.position.copy(t).addScaledVector(v, nd / d);
+    return true;
+  }
   private draw(now: number) {
     const still = this.hooks.still();
     this.thin();
@@ -662,7 +683,16 @@ export class Space {
     on(this.canvas, "dblclick", () => this.fit());
     /* the wheel (and a pinch, the wheel with Ctrl or Command) moves the camera and stops here, so it never also
        changes the page's text size */
-    on(this.canvas, "wheel", (ev: WheelEvent) => { ev.preventDefault(); ev.stopPropagation(); this.mine = true; this.anim = null; }, { passive: false });
+    on(this.canvas, "wheel", (ev: WheelEvent) => {
+      ev.preventDefault(); ev.stopPropagation(); this.mine = true; this.anim = null;
+      /* (as far as Three.js's own controls go for a turn of the wheel: a line or a page of it counts as many pixels,
+         and a pinch on a trackpad, which comes as the wheel with Ctrl, ten times) */
+      const dy = ev.deltaY * (ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? 100 : 1) * (ev.ctrlKey ? 10 : 1);
+      if (!dy) return;
+      const c = this.controls, now = this.zoomGoal || this.camera.position.distanceTo(c.target);
+      this.zoomGoal = Math.min(c.maxDistance, Math.max(c.minDistance, now * Math.pow(0.95, -c.zoomSpeed * dy * 0.01)));
+      this.need();
+    }, { passive: false });
     const ro = new ResizeObserver(() => this.resize()); ro.observe(this.host); this.off.push(() => ro.disconnect());
     on(window, "themechange", () => this.theme());
     /* a sharper or coarser display (the window moved to another screen) */

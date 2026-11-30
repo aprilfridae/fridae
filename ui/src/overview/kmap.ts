@@ -286,7 +286,7 @@ export class KnowledgeMap {
       this.grown[c] = want; changed = true;
       for (const s of this.catSecs[c]) for (const i of this.secs[s].notes) sp.size[i] = this.sizeOf(i);
     });
-    if (changed) sp.looked();
+    if (changed) sp.sized();
   }
   /* note i's size: bigger the more it links, a skill a little bigger, the open note twice, a small category's grown */
   private sizeOf(i: number) {

@@ -128,7 +128,9 @@ Where things live:
     what to draw. Kept fast for a vault of 1,400 notes and 24,000 links: only the lines with any light are drawn
     (packed on `looked()`), each nebula wisp's size is worked out at most three times a second and once at rest
     (a quick select, not a sort), the dark sky's twinkle is 25 frames a second on a timer (not every screen
-    refresh), and a sharp screen draws without MSAA. The Knowledge map keeps where its notes came to rest
+    refresh, while anything that asks for a frame, the wheel too, is drawn at once), and a sharp screen draws
+    without MSAA. The wheel zooms in `space.ts` (Three.js's own zoom is off): each turn moves where the camera is
+    going and each frame glides most of the rest of the way. The Knowledge map keeps where its notes came to rest
     (`localStorage` `fridae.kmap.rest`, by path), so it opens already settled; only new notes find their place.
   - `remote/`: the user's other computers. `route.ts` (a chat there is `<machine>~<id>`, a project `<machine>~<path>`,
     its chats of no project `<machine>~`; `api()` sends a call naming one to `/m/<machine>/...` with the bare id and
