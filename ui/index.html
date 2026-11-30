@@ -655,7 +655,7 @@ body.promos .body, body.newproj .body, body.all .body { display: none; }
 .pr-form { display: grid; gap: 16px; margin-top: 12px; padding: 16px; border-radius: var(--r-l); background: var(--panel); border: 1px solid var(--line-strong); transition: border-color 140ms ease; }
 /* until the engine is installed the form can be read but not used */
 .pr-form.off .pr-field, .pr-form.off .pr-more > div { pointer-events: none; }
-.pr-form.off .pill, .pr-form.off .pr-style, .pr-form.off .pr-text, .pr-form.off .seg, .pr-form.off .r-sel, .pr-form.off input { opacity: 0.5; }
+.pr-form.off .pill, .pr-form.off .pr-style, .pr-form.off .pr-text, .pr-form.off .seg, .pr-form.off .r-sel, .pr-form.off input, .pr-form.off .pr-brief, .pr-form.off .pr-attach { opacity: 0.5; }
 .pr-label { display: block; font-size: 13px; font-weight: 600; margin: 0 0 8px; }
 .pr-label small { font-weight: 400; color: var(--faint); margin-left: 8px; }
 .pr-field .act { margin: 0; }
@@ -1532,15 +1532,16 @@ document.addEventListener("paste", (e) => {
   if (took) e.preventDefault();
 });
 const composerEl = () => document.querySelector(".composer");
-const dropTarget = () => view === "promos" ? $("pr-form") : composerEl();
+/* in Promos, videos dragged in bring New promo to the front, whose box takes them (ui/src/promos) */
+const dropTarget = () => { if (view === "promos") { fridaeDo((f) => f.promos.dragIn()); return $("pr-form"); } return composerEl(); };
 const dropOff = () => { const c = composerEl(); if (c) c.classList.remove("drop"); const pf = $("pr-form"); if (pf) pf.classList.remove("drop"); };
 ["dragenter", "dragover"].forEach((n) => document.addEventListener(n, (e) => { if (e.dataTransfer && [...e.dataTransfer.types].includes("Files")) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; const t = dropTarget(); if (t) t.classList.add("drop"); } }));
 ["dragleave", "drop"].forEach((n) => document.addEventListener(n, dropOff));
 document.addEventListener("drop", (e) => {
   if (!e.dataTransfer || !e.dataTransfer.files.length) return;
   e.preventDefault();
-  /* the page never learns where a dropped file is, so videos reach the Promos form only through the app (not on Windows) or Add clips */
-  if (view === "promos") { fridae.promos.note([...e.dataTransfer.files].some((f) => /^(video|audio)\//.test(f.type || "")) ? "Use Add clips to choose videos: a video dropped here can't be used where it is." : "Only video and music files can be used here."); return; }
+  /* the page never learns where a dropped file is, so videos reach the Promos form only through the app (not on Windows) or Attach clips */
+  if (view === "promos") { fridae.promos.note([...e.dataTransfer.files].some((f) => /^(video|audio)\//.test(f.type || "")) ? "Use Attach clips to choose videos: a video dropped here can't be used where it is." : "Only video and music files can be used here."); return; }
   [...e.dataTransfer.files].forEach(addFile);
 });
 /* videos and music the app was handed (dropped on the window): [clip: <path>] lines in the message box */

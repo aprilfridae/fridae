@@ -58,6 +58,8 @@ export function setForm(patch: Partial<ReturnType<typeof form.get>>) { form.set(
 export function prNote(text: string) { setForm({ msg: text, msgUntil: Date.now() + 5000 }); setTimeout(() => form.poke(), 5100); }
 /* videos become clips; a music file becomes the music when none is chosen yet */
 export function addPaths(paths: string[]) {
+  /* files are handed over: New promo comes to the front, so what was attached (or left out) is seen */
+  if (paths.length) promoPick.set("new");
   const f = form.get(), clips = f.clips.slice(); let music = f.music, skipped = 0;
   document.getElementById("pr-form")?.classList.remove("drop");
   for (const p of paths) {

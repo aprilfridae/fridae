@@ -221,21 +221,24 @@ export function Promos() {
   const k = pickNow(), c = k !== "new" && !k.startsWith("chat:") ? cards.get(k) : undefined;
   return (
     <div class="r-col pr-page" key={k}>
-      {k === "new" ? <NewPromo /> : k.startsWith("chat:") ? <Making agent={k.slice(5)} /> : c ? <PromoPage c={c} /> : <NewPromo />}
+      {k === "new" ? <NewPromo /> : k.startsWith("chat:") ? <Making agent={k.slice(5)} /> : c ? <PromoPage key={c.id + "@" + (c.mtime || 0)} c={c} /> : <NewPromo />}
     </div>
   );
 }
 
+let keepPick = false;   /* "Open in Promos" picked a promo: the tab coming to the front keeps it */
+/* videos dragged over the page while Promos is in front: New promo comes to the front to take them */
+function dragIn() { if (promoPick.get() !== "new") promoPick.set("new"); }
 export const promos = {
-  /* the tab came to the front */
-  async open() { form.poke(); await Promise.all([loadEngine(), host.loadProjects()]); form.poke(); loadStyles(); },
+  /* the tab came to the front: on the newest promo (or New promo), unless "Open in Promos" just picked one */
+  async open() { if (keepPick) keepPick = false; else promoPick.set(""); form.poke(); await Promise.all([loadEngine(), host.loadProjects()]); form.poke(); loadStyles(); },
   load: async () => { await loadPromos(); },
   add: upsert,              /* a finished promo arrived: true when it is new or newer than the one shown */
-  addPaths, note: prNote,   /* videos the app was handed while Promos is in front; a passing word beside Make promo */
+  addPaths, note: (text: string) => { promoPick.set("new"); prNote(text); }, dragIn,   /* videos the app was handed while Promos is in front; a passing word beside Make promo */
   /* "Open in Promos" from a chat's line: the promo's game comes to the front, with the promo picked */
   show(id: string, agent?: string) {
     const k = promoProj(agent || (lib.get().get(id) || {} as Card).agent), cur = store.get().nav.proj;
-    promoPick.set(id);
+    promoPick.set(id); keepPick = true;
     if (k && k !== cur) host.showProject(k, "promos"); else host.setView("promos");
   },
 };
