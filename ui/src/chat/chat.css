@@ -55,7 +55,7 @@
 /* How full the chat's context is, in the chat's pull-down bar (Context.tsx, compact.ts): T3 Code's context row (MIT; see
    THIRD_PARTY.md), a 3px bar with a tick where it compacts by itself and "{used} / {max}", amber from 80 % and red
    from 90 %; then Compact, a ghost button like the chips beside it. */
-.ctx { flex: none; display: inline-flex; align-items: center; gap: 2px; min-width: 0; }
+.ctx-wrap { flex: none; display: inline-flex; align-items: center; gap: 2px; min-width: 0; }
 .ctx-meter { display: inline-flex; align-items: center; gap: 8px; height: var(--h-s); padding: 0 6px; border-radius: var(--r-s); cursor: default; outline: none; transition: background-color var(--t-fast) ease; }
 .ctx-meter:hover, .ctx-meter:focus-visible { background: var(--ctl-hover); }
 .ctx-meter:focus-visible { box-shadow: inset 0 0 0 2px var(--focus); }

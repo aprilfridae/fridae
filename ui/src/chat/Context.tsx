@@ -31,7 +31,7 @@ export function ContextTop({ p }: { p: any }) {
   if (!p || p.draft || H.isHelper(p) || !ctxOf(p)) return null;
   const why = cannotCompact(p);
   return (
-    <span class="ctx ctx-top">
+    <span class="ctx-wrap ctx-top">
       <Meter p={p} label />
       <button class="ctx-btn" type="button" aria-label="Compact" disabled={!!why} title={why || "Summarize the chat so far to use fewer tokens"} onClick={() => compactNow(p)}>
         {SHRINK}<span>Compact</span>
