@@ -30,7 +30,7 @@ pub fn sections(deferred: bool) -> Vec<&'static str> {
     all
 }
 
-/// The instructions for an AI that takes standing instructions of its own (Claude's `--append-system-prompt`, Codex's
+/// The instructions for an AI that takes standing instructions of its own (Claude's `--append-system-prompt-file`, Codex's
 /// developer instructions, OpenCode's session instructions): a blank line, the sections, a newline (T3's form).
 pub fn system_text() -> String {
     format!("

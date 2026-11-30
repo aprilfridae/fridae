@@ -2200,6 +2200,9 @@ struct ClaudeLaunch {
     cwd: std::path::PathBuf,
     /// the tool servers written to the `--mcp-config` file (its path is the same for every turn of a chat)
     servers: String,
+    /// the standing instructions, written to the `--append-system-prompt-file` file (its path is the same for every
+    /// turn of a chat): part of the key, so new instructions start a new process
+    prompt: String,
     /// whether the provider keys in the app's environment reach the process (`paths::child_env`)
     keys_on: bool,
     /// the config folder of the account the turn runs on: None for the user's own, the app's folder for the second
@@ -2225,6 +2228,9 @@ struct ClaudeSettings<'a> {
     full: bool,
     /// the standing instructions: the mode's texts, the role, the team, the user's house rules
     prompt: &'a str,
+    /// the file they are written to for Claude (`write_prompt_file`): on Windows a command line holds at most 32,767
+    /// characters, which a Studio turn's instructions reached
+    prompt_file: &'a std::path::Path,
     kit: &'a std::path::Path,
     project: Option<&'a str>,
     model: Option<&'a str>,
@@ -2254,7 +2260,9 @@ impl ClaudeLaunch {
         args.extend(s.denied.iter().map(Into::into));
         let mut add = |a: &[&str]| args.extend(a.iter().map(std::ffi::OsString::from));
         // full auto skips every other permission check
-        add(&["--permission-mode", if s.full { "bypassPermissions" } else { "acceptEdits" }, "--append-system-prompt", s.prompt, "--add-dir"]);
+        add(&["--permission-mode", if s.full { "bypassPermissions" } else { "acceptEdits" }, "--append-system-prompt-file"]);
+        args.push(s.prompt_file.into());
+        args.push("--add-dir".into());
         args.push(s.kit.into());
         if let Some(p) = s.project {
             args.extend(["--add-dir".into(), p.into()]);
@@ -2272,7 +2280,7 @@ impl ClaudeLaunch {
         }
         // the conversation lives in the project folder when there is one, so the agent works among the game's files
         let cwd = s.project.map(std::path::PathBuf::from).unwrap_or_else(|| s.work.to_path_buf());
-        ClaudeLaunch { exe: s.exe.to_path_buf(), first: Vec::new(), args, cwd, servers: s.servers.to_string(), keys_on: s.keys_on, config_dir: s.config_dir.map(std::path::Path::to_path_buf), mcp_key: None, auto_compact: None }
+        ClaudeLaunch { exe: s.exe.to_path_buf(), first: Vec::new(), args, cwd, servers: s.servers.to_string(), prompt: s.prompt.to_string(), keys_on: s.keys_on, config_dir: s.config_dir.map(std::path::Path::to_path_buf), mcp_key: None, auto_compact: None }
     }
 
     /// Fridae's toolbox for this launch: its tools pre-allowed (`mcp__fridae`, as `mcp__rbxkit`), its key for the
@@ -2330,7 +2338,7 @@ impl ClaudeLaunch {
     /// Everything a kept process was started with that a later message could need otherwise. The account is part of
     /// it: a process started under one account is never sent a message meant for the other.
     fn key(&self) -> String {
-        json!([self.exe, self.first.iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>(), self.args.iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>(), self.cwd, self.servers, self.keys_on, self.config_dir, self.auto_compact]).to_string()
+        json!([self.exe, self.first.iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>(), self.args.iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>(), self.cwd, self.servers, self.prompt, self.keys_on, self.config_dir, self.auto_compact]).to_string()
     }
 }
 
@@ -4634,6 +4642,7 @@ impl Agent {
                     denied: &claude_denied(),
                     full: ask.full,
                     prompt: &prompt,
+                    prompt_file: &write_prompt_file(&self.id, &prompt),
                     kit: &PATHS.kit,
                     project: project.as_deref(),
                     model,
@@ -7333,6 +7342,19 @@ pub(crate) fn write_mcp_config(agent_id: &str, servers: &Value) -> std::path::Pa
     path
 }
 
+/// Claude's standing instructions for a chat, in a file beside its tool-server file, which Claude Code reads at its
+/// start (`--append-system-prompt-file`). A Windows command line holds at most 32,767 characters, and a Studio turn's
+/// instructions with the overnight switches reached that on its own ("os error 206"). A kept process read the file
+/// when it started; new instructions change the launch's key, so the next message starts a new process that reads
+/// them.
+pub(crate) fn write_prompt_file(agent_id: &str, prompt: &str) -> std::path::PathBuf {
+    let dir = PATHS.work.join("agent-tools");
+    let _ = fs::create_dir_all(&dir);
+    let path = dir.join(format!("{agent_id}.prompt.md"));
+    let _ = fs::write(&path, prompt);
+    path
+}
+
 /// Run the setup check and show its report in the window.
 pub fn run_setup() {
     let text = match paths::cli(&["doctor"]).run_output() {
@@ -7734,7 +7756,7 @@ mod tests {
         }
         // Claude's launch hands the entry on as it is, and OpenCode's server is given `send`'s own
         let servers = test_servers(true);
-        let launch = ClaudeLaunch::new(&ClaudeSettings { config_dir: None, exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &[], full: false, prompt: "p", kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, settings: None });
+        let launch = ClaudeLaunch::new(&ClaudeSettings { config_dir: None, exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &[], full: false, prompt: "p", prompt_file: std::path::Path::new("/work/agent-tools/c1.prompt.md"), kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, settings: None });
         assert!(!launch.key().contains("RBXKIT_CALL_BUDGET") && !launch.key().contains("FRIDAE_TOOL_JOBS"));
         assert_eq!((crate::caps::call_budget("claude", true), crate::caps::call_budget("opencode", false)), (None, None));
         // and only agents on an AI that cuts calls off are told what "not finished yet" means
@@ -8087,7 +8109,7 @@ mod tests {
         assert_eq!(claude_rule("Read", r"C:\Users\a\AppData\Fridae Studios\github", true, true), "Read(//c/Users/a/AppData/Fridae Studios/github/**)");
         // and they reach Claude Code as deny rules (held in bypass mode too)
         let servers = json!({});
-        let s = ClaudeSettings { config_dir: None, exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &denied, full: true, prompt: "p", kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, settings: None };
+        let s = ClaudeSettings { config_dir: None, exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &denied, full: true, prompt: "p", prompt_file: std::path::Path::new("/work/agent-tools/c1.prompt.md"), kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, settings: None };
         let args: Vec<String> = ClaudeLaunch::new(&s).args.iter().map(|a| a.to_string_lossy().to_string()).collect();
         let at = args.iter().position(|a| a == "--disallowedTools").unwrap();
         assert!(args[at..].contains(&claude_rule("Read", &crate::github::folder().display().to_string(), true, cfg!(windows))));
@@ -9113,7 +9135,7 @@ mod tests {
         assert_eq!(account_for(2, None, false, true, &free), 1);
         // the launch: the second account's folder is given to the tool, and is part of the kept process's key
         let servers = json!({});
-        let with = |dir: Option<&'static str>| ClaudeLaunch::new(&ClaudeSettings { exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &[], full: false, prompt: "p", kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, config_dir: dir.map(std::path::Path::new), settings: None });
+        let with = |dir: Option<&'static str>| ClaudeLaunch::new(&ClaudeSettings { exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &[], full: false, prompt: "p", prompt_file: std::path::Path::new("/work/agent-tools/c1.prompt.md"), kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, config_dir: dir.map(std::path::Path::new), settings: None });
         let env = |l: &ClaudeLaunch| l.command(false, None).get_envs().find(|(k, _)| *k == "CLAUDE_CONFIG_DIR").and_then(|(_, v)| v.map(|v| v.to_string_lossy().to_string()));
         assert_eq!(env(&with(None)), None, "the user's own account: Claude Code's own folder, untouched");
         assert_eq!(env(&with(Some("/app/accounts/claude-2-abcdef"))).as_deref(), Some("/app/accounts/claude-2-abcdef"));
@@ -11240,7 +11262,26 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
 
     fn toolbox_claude_launch() -> ClaudeLaunch {
         let servers = json!({"rbxkit": {"command": "python", "args": ["mcp.py"]}});
-        ClaudeLaunch::new(&ClaudeSettings { config_dir: None, exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &[], full: false, prompt: "p", kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, settings: None })
+        ClaudeLaunch::new(&ClaudeSettings { config_dir: None, exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &[], full: false, prompt: "p", prompt_file: std::path::Path::new("/work/agent-tools/c1.prompt.md"), kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, settings: None })
+    }
+
+    /// Windows takes at most 32,767 characters on a command line, and a Studio turn's instructions with the overnight
+    /// switches reached that on the PC ("os error 206"): Claude reads them from a file of the chat's own instead.
+    #[test]
+    fn claudes_instructions_go_in_a_file_never_on_the_command_line() {
+        let a = chat_on_first("c-prompt-file");
+        a.st.lock().unwrap().ai = Some("claude".into());
+        let l = launches(&a, "Make the jump higher");
+        assert_eq!(l.len(), 1);
+        let args = &l[0].3;
+        assert!(!args.iter().any(|x| x == "--append-system-prompt"), "{args:?}");
+        let at = args.iter().position(|x| x == "--append-system-prompt-file").expect("the file is named");
+        let file = std::path::PathBuf::from(&args[at + 1]);
+        assert_eq!(file, PATHS.work.join("agent-tools").join("c-prompt-file.prompt.md"), "in the app's own folder, which no agent writes");
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(text.starts_with(SYSTEM_PROMPT.trim_end()) || text.contains(SYSTEM_PROMPT.lines().next().unwrap()), "the standing instructions");
+        assert!(!args.iter().any(|x| x.contains('\n')), "no text of many lines on the command line: {args:?}");
+        assert!(l[0].0.contains(SYSTEM_PROMPT.lines().next().unwrap()), "a change of instructions still starts a new process: they are in its key");
     }
 
     fn wire(raw: &str, deferred: bool) -> crate::app_mcp::Wire {
@@ -11257,7 +11298,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         assert_eq!(env_of(&l[0], "FRIDAE_MCP_KEY"), Some(Some(raw.clone())), "the key travels in the process's environment");
         assert!(!l[0].0.contains(&raw), "never in what a kept process is matched by");
         assert!(l[0].0.contains("mcp__fridae"), "pre-allowed as mcp__rbxkit is");
-        assert!(l[0].0.contains("Ordinary coding tasks need no Fridae tools."), "the instructions ride on --append-system-prompt");
+        assert!(l[0].0.contains("Ordinary coding tasks need no Fridae tools."), "the instructions are part of the launch's key");
         let file = fs::read_to_string(PATHS.work.join("agent-tools").join(format!("{}.json", a.id))).unwrap();
         assert!(file.contains("${FRIDAE_MCP_KEY}") && !file.contains(&raw), "{file}");
         let cfg: Value = serde_json::from_str(&file).unwrap();
