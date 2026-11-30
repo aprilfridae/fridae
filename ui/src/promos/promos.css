@@ -1,0 +1,16 @@
+/* Promos: the sidebar's list (PromoNav.tsx) and the page of what is picked (Promos.tsx). The list's rows and group
+   headings are Settings' own (st-menu, st-group). */
+
+/* the list sits over the chat list, between the sidebar's empty top row and its foot, and slides in as Settings' does */
+.pr-side { position: absolute; top: 48px; left: 0; right: 0; bottom: var(--foot-h, 52px); display: flex; flex-direction: column; min-height: 0; }
+.pr-side > .pr-nav { animation: pr-side-in 380ms var(--ease) both; }
+@keyframes pr-side-in { from { opacity: 0; transform: translateX(18px); } }
+@media (prefers-reduced-motion: reduce) { .pr-side > .pr-nav { animation: none; } }
+.pr-nav .st-menu button > small.pr-n { margin-left: auto; flex: none; font-size: 12px; font-weight: 400; color: var(--faint); font-variant-numeric: tabular-nums; }
+.pr-nav .st-menu button > small.pr-warn { color: var(--warn); }
+.pr-thumb { flex: none; width: 12px; height: 20px; border-radius: 3px; object-fit: cover; background: var(--press); outline: 1px solid var(--line-strong); outline-offset: -1px; }
+.pr-spin, .pr-idle { flex: none; width: 12px; height: 12px; margin: 0 1px; border-radius: 50%; }
+.pr-spin { border: 1.5px solid color-mix(in srgb, var(--text) 18%, transparent); border-top-color: var(--accent); animation: pr-spin 900ms linear infinite; }
+.pr-idle { border: 1.5px solid color-mix(in srgb, var(--text) 30%, transparent); }
+@keyframes pr-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .pr-spin { animation-duration: 3s; } }

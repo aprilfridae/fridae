@@ -786,7 +786,8 @@ body.setup #sd > .st-nav > .st-nav-in, body.usage #ud > .st-nav > .st-nav-in, bo
 body.setup .stage, body.usage .stage { opacity: 0; }
 /* the sidebar's own items step aside as it turns */
 .side-list { transition: opacity 180ms ease, transform 320ms var(--ease); }
-body.setup .side-list, body.usage .side-list { opacity: 0; transform: translateX(-18px); }
+body.setup .side-list, body.usage .side-list, body.promos-side .side-list { opacity: 0; transform: translateX(-18px); }
+body.promos-side .side-list { visibility: hidden; transition: opacity 180ms ease, transform 320ms var(--ease), visibility 0s 320ms; }
 @media (prefers-reduced-motion: reduce) { .modal > *, .modal > * > *, .side-list { transform: none !important; } }
 /* the top of their list: an empty row the window is moved by (the Mac's window buttons sit in it), as the mark is */
 .side-head { flex: none; height: 48px; }
