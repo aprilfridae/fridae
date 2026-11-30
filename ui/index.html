@@ -330,17 +330,6 @@ body.working .sigil { animation: logo-turn 10s linear infinite; }
 .ask.done { padding: 8px 16px; }
 .ask.done h4 { margin: 0; font-weight: 500; color: var(--dim); font-size: 13px; }
 .ask.done p, .ask.done pre, .ask.done .act, .ask.done .wait { display: none; }
-.ask.promo.nogame h4::after { content: "no game"; margin-left: 8px; font: 400 12px/1 var(--mono); color: var(--faint); }
-/* a finished promo: the video, its caption, and what to do with it */
-.promo video { display: block; width: 100%; max-width: 360px; aspect-ratio: 9 / 16; max-height: 70vh; margin: 2px 0 8px; border-radius: var(--r-m); background: #000; }
-.promo .meta { font-family: var(--mono); font-size: 12px; letter-spacing: 0.01em; color: var(--faint); margin: 0 0 8px; }
-.promo textarea { display: block; width: 100%; box-sizing: border-box; min-height: 84px; resize: vertical; margin: 0 0 8px; padding: 8px 12px; border-radius: var(--r-s); background: var(--hover); border: 1px solid var(--line); color: var(--text); font: 13px/1.5 var(--sans); }
-.promo textarea:focus { outline: none; border-color: var(--focus); }
-.promo .saved { font-size: 12px; color: var(--dim); margin: 0 0 8px; min-height: 18px; }
-.promo .check { font-size: 13px; color: var(--dim); margin: 0 0 12px; white-space: pre-line; }
-.promo .check.bad { color: var(--text); border-left: 2px solid var(--dim); padding-left: 8px; }
-.promo .act { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.promo label { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; color: var(--dim); }
 .undo-turn { display: inline-block; margin: 2px 0 8px; font-size: 12px; color: var(--dim); text-decoration: underline; text-underline-offset: 3px; border-radius: 4px; }
 .undo-turn:hover { color: var(--text); }
 .undo-turn.said { text-decoration: none; cursor: default; }
@@ -664,7 +653,6 @@ body.promos .body, body.newproj .body, body.all .body { display: none; }
 .eng-row.compact .act:has(.eng-install[hidden]) { display: none; }
 .eng-row.compact.ready { display: none; }
 .pr-form { display: grid; gap: 16px; margin-top: 12px; padding: 16px; border-radius: var(--r-l); background: var(--panel); border: 1px solid var(--line-strong); transition: border-color 140ms ease; }
-.pr-form.drop { border-color: var(--focus); }
 /* until the engine is installed the form can be read but not used */
 .pr-form.off .pr-field, .pr-form.off .pr-more > div { pointer-events: none; }
 .pr-form.off .pill, .pr-form.off .pr-style, .pr-form.off .pr-text, .pr-form.off .seg, .pr-form.off .r-sel, .pr-form.off input { opacity: 0.5; }
@@ -696,27 +684,6 @@ body.promos .body, body.newproj .body, body.all .body { display: none; }
 .pr-more > div { display: grid; gap: 16px; margin-top: 16px; }
 .pr-go { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .pr-go .r-note { margin: 0; }
-.pr-row { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); }
-.pr-row b { display: block; font-weight: 500; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pr-row small { display: block; color: var(--faint); font-size: 12px; margin-top: 2px; }
-.pr-day { font-family: var(--mono); font-size: 12px; letter-spacing: 0.01em; color: var(--dim); margin: 24px 0 8px; }
-.pr-day:first-child { margin-top: 12px; }
-.pr-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(248px, 1fr)); gap: 12px; align-items: start; }
-.pr-grid .promo { margin: 0; max-width: none; }
-.promo.flash { outline: 2px solid var(--text); outline-offset: 2px; }
-/* two columns from 1000px: the form at a fixed width on the left, the library filling the rest, each scrolling on
-   its own; below that, one column: the form, then the library */
-.pr-page { max-width: 1600px; }
-.pr-make { max-width: 600px; }
-.pr-lib h2 { margin-top: 32px; }
-@media (min-width: 1000px) {
-  #promos { overflow: hidden; padding: 0; }
-  #promos .pr-page { height: 100%; }
-  .pr-cols { display: grid; grid-template-columns: 440px minmax(0, 1fr); gap: 32px; height: 100%; min-height: 0; padding: 0 12px 0 24px; }
-  .pr-make, .pr-lib { min-height: 0; overflow-y: auto; padding: 24px 12px 48px 0; }
-  .pr-make { max-width: none; }
-  .pr-lib h2 { margin-top: 0; }
-}
 .promo-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 8px 0 16px; font-size: 14px; }
 .promo-line span { color: var(--dim); }
 
@@ -2137,7 +2104,11 @@ fridaeDo((f) => f.mount("lightbox", $("light-host")));
 /* Escape closes whatever is open over the page; a menu of the message box hands the keyboard back to its button */
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
+  const b = document.body.classList, over = b.contains("setup") || b.contains("usage") || b.contains("pd-open");
+  const typing = e.target instanceof Element && !!e.target.closest("textarea, input, select, [contenteditable]");
   closeSetup(); closeUsage(); closeProject(); fridaeDo((f) => f.chat.escape());
+  /* Promos is left for the chat, as its Chat tab does, unless a window was closed or a field has the keyboard */
+  if (!over && !typing && view === "promos") setView("chat");
 });
 
 /* functions, not consts: they are needed while the page is still loading */

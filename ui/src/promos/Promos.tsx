@@ -1,16 +1,22 @@
-/* The Promos tab (a Roblox game's): the new-promo form on the left, the promos being made under it, and the library
-   on the right. `promos` is what the old page (ui/index.html) reaches it through, as fridae.promos. */
-import { useEffect, useState } from "preact/hooks";
+/* The Promos tab (a Roblox game's): the sidebar turns into its list (PromoNav.tsx), and this is the page of what is
+   picked there: a finished promo (its video, caption, check and Download), one still being made (its chat's state),
+   or New promo (one box for what it should show and its clips, as an email holds its attachments, then the style and
+   length). `promos` is what the old page (ui/index.html) reaches it through, as fridae.promos. */
+import { useState } from "preact/hooks";
 import { api, TOKEN } from "../api";
 import { host } from "../host";
-import { store, useStore, type Chat } from "../store";
+import { store, useStore } from "../store";
 import { isGame, baseName } from "../project/kind";
 import { engineInstall, engineReady, engineKnown, loadEngine } from "./engine";
-import { addPaths, chatKnown, form, lib, loadPromos, prChats, prNote, promoHere, promoLen, promoProj, promoWhen, setChats, setForm, styleName, upsert, type Card } from "./lib";
+import { addPaths, chatKnown, chatState, form, lib, loadPromos, pickNow, prChats, prNote, promoLen, promoName, promoPick, promoProj, promoSrc, promoWhen, setChats, setForm, styleName, upsert, type Card } from "./lib";
+import "./promos.css";
 
 const X = <svg width="8" height="8" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M1.5 1.5l6 6M7.5 1.5l-6 6" /></svg>;
-const onWindows = /Windows/.test(navigator.userAgent);   /* no dropping videos by path there: Add clips only */
+const CLIP = <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 7.5l-5.3 5.3a3.2 3.2 0 0 1-4.5-4.5l5.6-5.6a2.1 2.1 0 0 1 3 3l-5.6 5.6a1 1 0 0 1-1.5-1.5l5-5" /></svg>;
+const FILM = <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="2" /><path d="M5.5 2.5v11M10.5 2.5v11M2.5 6h3M2.5 10h3M10.5 6h3M10.5 10h3" /></svg>;
+const onWindows = /Windows/.test(navigator.userAgent);   /* no dropping videos by path there: Attach clips only */
 
+/* a file picked for music or a TikTok's style, as a small pill */
 function Chip({ path, remove }: { path: string; remove(): void }) {
   return <span class="pr-file" title={path}><span>{baseName(path)}</span><button aria-label={"Remove " + baseName(path)} onClick={remove}>{X}</button></span>;
 }
@@ -56,7 +62,9 @@ function Styles({ style }: { style: string }) {
   );
 }
 
-function Form() {
+/* New promo: one box for what it should show and its clips (attached at its top, as an email holds its attachments),
+   then the style, the length, More options, and Make promo */
+function NewPromo() {
   const f = form.use(), cur = useStore((s) => s.nav.proj), projects = useStore((s) => s.projects);
   useStore((s) => s.engine);
   const [busy, setBusy] = useState(false);
@@ -64,8 +72,8 @@ function Form() {
   if (f.project === null || f.forProj !== cur) { f.project = cur || ""; f.forProj = cur; }
   if (f.project && !projects.some((x) => x.path === f.project)) f.project = "";
   if (cur) f.project = cur;
-  const ready = engineReady(), brief = f.brief.trim();
-  const why = !ready ? (engineKnown() ? "Install the promo engine first." : "Checking the promo engine...") : !f.clips.length ? "Add at least one clip." : !brief ? "Say what it should show." : "";
+  const ready = engineReady(), brief = f.brief.trim(), n = f.clips.length;
+  const why = !ready ? (engineKnown() ? "Install the promo engine first." : "Checking the promo engine...") : !n ? "Attach at least one clip." : !brief ? "Say what it should show." : "";
   /* what is set under More options shows on its line, so nothing chosen there is forgotten while it is folded */
   const set = [f.music ? "music" : "", f.mute ? "game sound muted" : "", f.reference ? "a TikTok's style" : "", f.voice.trim() ? "voiceover" : ""].filter(Boolean);
   const pick = async (kind: string) => { const r = await api("/api/pick-files", { kind }); return (r.paths || []) as string[]; };
@@ -79,80 +87,92 @@ function Form() {
     if (!r.ok) { prNote(r.error || "Could not start the promo."); return; }
     setChats([...prChats.get(), { agent: r.agent, title: "Promo: " + brief.split(/\s+/).slice(0, 5).join(" "), at: Date.now() }]);
     setForm({ clips: [], music: "", reference: "", brief: "", voice: "", mute: false });
-    prNote("Started in a chat of its own. It keeps working while you do other things.");
+    promoPick.set("chat:" + r.agent);
   };
+  const said = n ? n + (n === 1 ? " clip attached" : " clips attached") : "Attach the gameplay videos to make it from" + (onWindows ? "." : ", or drop them here.");
   return (
-    <div class={"pr-form" + (ready ? "" : " off")} id="pr-form">
-      <div class="pr-field"><span class="pr-label">Clips</span>
-        <div class="pr-files" id="pr-clips">{f.clips.map((c) => <Chip path={c} remove={() => setForm({ clips: form.get().clips.filter((x) => x !== c) })} />)}</div>
-        <div class="act"><button class="pill" id="pr-add-clips" onClick={async () => addPaths(await pick("clips"))}>Add clips</button><span class="sub" id="pr-drop-hint" hidden={onWindows}>or drop video files here</span></div></div>
-      <div class="pr-field"><label class="pr-label" for="pr-brief">What should it show?</label><textarea class="pr-text" id="pr-brief" rows={2} placeholder="e.g. the new boss fight and the shop" value={f.brief} onInput={(e) => setForm({ brief: (e.target as HTMLTextAreaElement).value })}></textarea></div>
-      <div class="pr-field"><span class="pr-label">Style</span><Styles style={f.style} /><p class="sub" id="pr-styles-note">{stylesNote}</p></div>
-      <div class="pr-field"><span class="pr-label">Length</span><div class="seg" id="pr-length">{[15, 30, 60].map((n) => <button class={n === f.length ? "on" : undefined} onClick={() => setForm({ length: n })}>{n + " s"}</button>)}</div></div>
-      <details class="pr-more" id="pr-more">
-        <summary><svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 1.5l3 3-3 3" /></svg>More options<span id="pr-more-n">{set.length ? " · " + set.join(", ") : ""}</span></summary>
-        <div>
-          <div class="pr-field"><span class="pr-label">Music</span>
-            <div class="pr-files" id="pr-music">{f.music && <Chip path={f.music} remove={() => setForm({ music: "" })} />}</div>
-            <div class="act"><button class="pill" id="pr-pick-music" onClick={async () => { const p = await pick("music"); if (p[0]) setForm({ music: p[0] }); }}>{f.music ? "Change music" : "Pick music"}</button><span class="sub" id="pr-no-music" hidden={!!f.music}>None. The game sound stays.</span></div>
-            <label class="sub check-row"><input type="checkbox" id="pr-mute" checked={f.mute} onChange={(e) => setForm({ mute: (e.target as HTMLInputElement).checked })} /> Mute game sound (I'll add a TikTok sound)</label></div>
-          <div class="pr-field"><span class="pr-label">In the style of a TikTok</span>
-            <div class="pr-files" id="pr-ref">{f.reference && <Chip path={f.reference} remove={() => setForm({ reference: "" })} />}</div>
-            <div class="act"><button class="pill" id="pr-pick-ref" title="TikTok links can't be used: save the video file first, then pick it here." onClick={async () => { const p = await pick("reference"); if (p[0]) setForm({ reference: p[0] }); }}>{f.reference ? "Change video" : "Pick saved video"}</button><span class="sub">Its pacing is copied, not its footage.</span></div></div>
-          <div class="pr-field"><label class="pr-label" for="pr-voice">Voiceover script</label><textarea class="pr-text" id="pr-voice" rows={3} placeholder="Leave empty for no voice" title="The agent asks before making claims about your game." value={f.voice} onInput={(e) => setForm({ voice: (e.target as HTMLTextAreaElement).value })}></textarea></div>
-        </div>
-      </details>
-      <div class="pr-field" id="pr-proj-field" hidden={!!cur}><label class="pr-label" for="pr-proj">Project</label>
-        <select class="r-sel" id="pr-proj" value={f.project || ""} onChange={(e) => { form.get().project = (e.target as HTMLSelectElement).value; }}>
-          <option value="">No project</option>
-          {projects.filter((x) => isGame(x)).map((x) => <option value={x.path}>{x.name}</option>)}
-        </select></div>
-      <div class="pr-go"><button class="pill main" id="pr-make" disabled={!!why || busy} onClick={make}>Make promo</button><span class="r-note" id="pr-why">{Date.now() < f.msgUntil ? f.msg : why}</span></div>
+    <div class="pr-new">
+      <h2>New promo</h2>
+      <EngineRow />
+      <div class={"pr-form" + (ready ? "" : " off")}>
+        <div class="pr-field"><label class="pr-label" for="pr-brief">What should it show?</label>
+          <div class="pr-compose" id="pr-form">
+            <div class="pr-atts" id="pr-clips">
+              {f.clips.map((c) => (
+                <span class="pr-chip" title={c}>{FILM}<span>{baseName(c)}</span>
+                  <button aria-label={"Remove " + baseName(c)} onClick={() => setForm({ clips: form.get().clips.filter((x) => x !== c) })}>{X}</button></span>
+              ))}
+            </div>
+            <textarea class="pr-brief" id="pr-brief" rows={3} placeholder="e.g. the new boss fight and the shop" value={f.brief} onInput={(e) => setForm({ brief: (e.target as HTMLTextAreaElement).value })}></textarea>
+            <div class="pr-cbar">
+              <button class="pr-attach" id="pr-add-clips" onClick={async () => addPaths(await pick("clips"))}>{CLIP}Attach clips</button>
+              <span class="pr-clips-n" id="pr-clips-n" aria-live="polite">{said}</span>
+            </div>
+            <div class="pr-dropover" aria-hidden="true"><span>{CLIP}Drop to attach these clips</span></div>
+          </div></div>
+        <div class="pr-field"><span class="pr-label">Style</span><Styles style={f.style} /><p class="sub" id="pr-styles-note">{stylesNote}</p></div>
+        <div class="pr-field"><span class="pr-label">Length</span><div class="seg" id="pr-length">{[15, 30, 60].map((n) => <button class={n === f.length ? "on" : undefined} onClick={() => setForm({ length: n })}>{n + " s"}</button>)}</div></div>
+        <details class="pr-more" id="pr-more">
+          <summary><svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 1.5l3 3-3 3" /></svg>More options<span id="pr-more-n">{set.length ? " · " + set.join(", ") : ""}</span></summary>
+          <div>
+            <div class="pr-field"><span class="pr-label">Music</span>
+              <div class="pr-files" id="pr-music">{f.music && <Chip path={f.music} remove={() => setForm({ music: "" })} />}</div>
+              <div class="act"><button class="pill" id="pr-pick-music" onClick={async () => { const p = await pick("music"); if (p[0]) setForm({ music: p[0] }); }}>{f.music ? "Change music" : "Pick music"}</button><span class="sub" id="pr-no-music" hidden={!!f.music}>None. The game sound stays.</span></div>
+              <label class="sub check-row"><input type="checkbox" id="pr-mute" checked={f.mute} onChange={(e) => setForm({ mute: (e.target as HTMLInputElement).checked })} /> Mute game sound (I'll add a TikTok sound)</label></div>
+            <div class="pr-field"><span class="pr-label">In the style of a TikTok</span>
+              <div class="pr-files" id="pr-ref">{f.reference && <Chip path={f.reference} remove={() => setForm({ reference: "" })} />}</div>
+              <div class="act"><button class="pill" id="pr-pick-ref" title="TikTok links can't be used: save the video file first, then pick it here." onClick={async () => { const p = await pick("reference"); if (p[0]) setForm({ reference: p[0] }); }}>{f.reference ? "Change video" : "Pick saved video"}</button><span class="sub">Its pacing is copied, not its footage.</span></div></div>
+            <div class="pr-field"><label class="pr-label" for="pr-voice">Voiceover script</label><textarea class="pr-text" id="pr-voice" rows={3} placeholder="Leave empty for no voice" title="The agent asks before making claims about your game." value={f.voice} onInput={(e) => setForm({ voice: (e.target as HTMLTextAreaElement).value })}></textarea></div>
+          </div>
+        </details>
+        <div class="pr-field" id="pr-proj-field" hidden={!!cur}><label class="pr-label" for="pr-proj">Project</label>
+          <select class="r-sel" id="pr-proj" value={f.project || ""} onChange={(e) => { form.get().project = (e.target as HTMLSelectElement).value; }}>
+            <option value="">No project</option>
+            {projects.filter((x) => isGame(x)).map((x) => <option value={x.path}>{x.name}</option>)}
+          </select></div>
+        <div class="pr-go"><button class="pill main" id="pr-make" disabled={!!why || busy} onClick={make}>Make promo</button><span class="r-note" id="pr-why">{Date.now() < f.msgUntil ? f.msg : why}</span></div>
+      </div>
     </div>
   );
 }
 
-/* a promo chat's state, from the same events the chat list shows */
-function chatState(p?: Chat) {
-  if (!p) return "closed";
-  if (p.busy) return "working" + (p.now ? " · " + p.now : "");
-  if (p.last === "Needs you") return "needs you";
-  if (p.last === "Needs attention") return "failed";
-  if (p.last === "Stopped") return "stopped";
-  return p.started ? "done, no promo yet" : "starting";
-}
-function Progress() {
-  const list = prChats.use(), cards = lib.use(), chats = useStore((s) => s.chats);
-  useStore((s) => s.nav.proj); useStore((s) => s.saved);
-  /* a chat leaves the list when its promo arrives */
-  const madeBy = new Set([...cards.values()].map((c) => c.agent).filter(Boolean));
-  useEffect(() => { if (list.some((x) => madeBy.has(x.agent))) setChats(list.filter((x) => !madeBy.has(x.agent))); });
-  const here = list.filter((x) => !madeBy.has(x.agent) && promoHere(x.agent).show);
+/* a promo still being made: its chat's state and latest line, Open chat, and taking it off the list */
+const about: Record<string, string> = {
+  Working: "It keeps working in a chat of its own while you do other things, and moves into the list's days when it is done.",
+  Starting: "It keeps working in a chat of its own while you do other things, and moves into the list's days when it is done.",
+  "Needs you": "Its chat is waiting for an answer from you.",
+  "Needs attention": "It stopped before a promo was made. Open its chat to see why.",
+  Stopped: "It was stopped before a promo was made.",
+  "Finished without a promo": "Its chat finished without making a promo. Open it to see why.",
+  Closed: "Its chat is closed, so nothing is working on it now.",
+};
+function Making({ agent }: { agent: string }) {
+  const chats = useStore((s) => s.chats); prChats.use();
+  const x = prChats.get().find((y) => y.agent === agent), p = chats.find((c) => c.id === agent);
+  if (!x) return null;
+  const state = chatState(p), [word, line] = [state.split(" · ")[0], state.split(" · ").slice(1).join(" · ")];
   return (
-    <div id="pr-progress-wrap" hidden={!here.length}><h2>In progress</h2><div id="pr-progress">
-      {here.slice().reverse().map((x) => {
-        const p = chats.find((c) => c.id === x.agent);
-        return (
-          <div class="pr-row" key={x.agent + x.at}>
-            <span class={"dot" + (p && p.busy ? " live" : p ? " ok" : "")}></span>
-            <span class="grow"><b>{(p && p.name) || x.title}</b><small>{chatState(p) + (promoHere(x.agent).nogame ? " · no game" : "")}</small></span>
-            <button class="pill sm" hidden={!chatKnown(x.agent)} onClick={() => host.openChatById(x.agent)}>Open chat</button>
-            <button class="icon" aria-label="Remove from this list" title="Remove from this list" onClick={() => setChats(prChats.get().filter((y) => y !== x))}><svg width="10" height="10" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M1.5 1.5l6 6M7.5 1.5l-6 6" /></svg></button>
-          </div>
-        );
-      })}
-    </div></div>
+    <div class="pr-making">
+      <h2>{(p && p.name) || x.title}</h2>
+      <p class="pr-meta">{"Started " + new Date(x.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</p>
+      <p class="pr-state">{p && p.busy ? <span class="pr-spin" aria-hidden="true" /> : <span class="pr-idle" aria-hidden="true" />}<b>{word}</b></p>
+      {line && <p class="pr-line">{line}</p>}
+      <p class="sub">{about[word] || about.Working}</p>
+      <div class="act">
+        <button class="pill" hidden={!chatKnown(agent)} onClick={() => host.openChatById(agent)}>Open chat</button>
+        <button class="pill" onClick={() => { setChats(prChats.get().filter((y) => y !== x)); promoPick.set(""); }}>Remove from this list</button>
+      </div>
+    </div>
   );
 }
 
-/* a finished promo: its video, its caption (saved as you type), the check, and what to do with it */
-function PromoCard({ c, nogame }: { c: Card; nogame: boolean }) {
-  const [entered, setEntered] = useState(false), [saved, setSaved] = useState(""), [saving, setSaving] = useState(false), [extras, setExtras] = useState(false);
+/* a finished promo: its video large, and beside it its caption (saved as you type), the check, and what to do with it */
+function PromoPage({ c }: { c: Card }) {
+  const [saved, setSaved] = useState(""), [saving, setSaving] = useState(false), [extras, setExtras] = useState(false);
   const [timer] = useState<{ t: number }>({ t: 0 });
-  /* the file's mtime in the address: a promo rendered again into the same folder loads its new video */
-  const id = encodeURIComponent(c.id || ""), src = (what: string) => "/media/promo/" + id + "/" + what + "?t=" + TOKEN + "&v=" + encodeURIComponent(c.mtime || c.created || "");
-  const when = promoWhen(c), ck = c.check || {}, notes = (ck.notes || []).filter(Boolean);
-  const check = (ck.passed ? "Checked: safe areas, hook, loudness" : "Problems:\n" + ((ck.problems || []).join("\n") || "the check did not run")) + (notes.length ? "\n" + notes.join("\n") : "");
+  const when = promoWhen(c), ck = c.check || {}, notes: string[] = (ck.notes || []).filter(Boolean), problems: string[] = (ck.problems || []).filter(Boolean);
+  const check = ck.passed ? "Checked: it fits the phone screen, it grabs attention early, and the sound is at the right level."
+    : "Needs a look: " + (problems.join(" ") || "the check did not run.");
   const caption = (text: string) => {
     setSaved(""); clearTimeout(timer.t);
     timer.t = setTimeout(async () => {
@@ -168,59 +188,40 @@ function PromoCard({ c, nogame }: { c: Card; nogame: boolean }) {
     setSaved(r.ok ? "Saved to " + r.path : r.cancelled ? "" : r.error || "Could not save the promo.");
   };
   const reveal = async () => { const r = await api("/api/promo", { action: "reveal", id: c.id }); if (!r.ok) setSaved(r.error || "The video is no longer there."); };
+  const day = when ? new Date(when).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" }) + ", " + new Date(when).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
   return (
-    <div class={"ask promo" + (entered ? "" : " enter") + (nogame ? " nogame" : "")} data-id={c.id || ""} onAnimationEnd={(e) => { if (e.animationName === "rise") setEntered(true); }}>
-      <h4>{c.folder ? baseName(c.folder) : c.id || "Promo"}</h4>
-      <video controls playsInline preload="metadata" src={src("video")} poster={src("cover")}></video>
-      <div class="meta">{[styleName(c.style), promoLen(c.duration), when ? new Date(when).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : ""].filter(Boolean).join("  ·  ")}</div>
-      <textarea aria-label="Post caption" spellcheck={true} defaultValue={c.caption_text || ""} onInput={(e) => caption((e.target as HTMLTextAreaElement).value)}></textarea>
-      <div class="saved">{saved}</div>
-      <div class={"check" + (ck.passed ? "" : " bad")}>{check}</div>
-      <div class="act">
-        <button class="pill main" disabled={saving} onClick={download}>Download</button>
-        <button class="pill" onClick={reveal}>Show in folder</button>
-        <button class="pill" hidden={!chatKnown(c.agent)} onClick={() => c.agent && host.openChatById(c.agent)}>Open chat</button>
-        <label><input type="checkbox" checked={extras} onChange={(e) => setExtras((e.target as HTMLInputElement).checked)} /> Include cover and caption</label>
+    <div class="pr-one" data-id={c.id || ""}>
+      <div class="pr-player"><video controls playsInline preload="metadata" src={promoSrc(c, "video")} poster={promoSrc(c, "cover")}></video></div>
+      <div class="pr-info">
+        <h2>{promoName(c)}</h2>
+        <p class="pr-meta">{[styleName(c.style), promoLen(c.duration), day].filter(Boolean).join(" · ")}</p>
+        <div class="pr-field"><label class="pr-label" for={"pr-cap-" + c.id}>Caption</label>
+          <textarea class="pr-text" id={"pr-cap-" + c.id} rows={4} spellcheck={true} defaultValue={c.caption_text || ""} onInput={(e) => caption((e.target as HTMLTextAreaElement).value)}></textarea>
+          <p class="pr-saved" aria-live="polite">{saved}</p></div>
+        <div class={"pr-check" + (ck.passed ? "" : " bad")}>
+          {ck.passed
+            ? <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5l3 3 7-7" /></svg>
+            : <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6" /><path d="M8 5v3.5M8 11v.1" /></svg>}
+          <span>{check}{notes.map((x) => <span class="pr-note">{x}</span>)}</span>
+        </div>
+        <div class="act">
+          <button class="pill main" disabled={saving} onClick={download}>Download</button>
+          <button class="pill" onClick={reveal}>Show in folder</button>
+          <button class="pill" hidden={!chatKnown(c.agent)} onClick={() => c.agent && host.openChatById(c.agent)}>Open chat</button>
+        </div>
+        <label class="sub check-row"><input type="checkbox" checked={extras} onChange={(e) => setExtras((e.target as HTMLInputElement).checked)} /> Include the cover and caption</label>
       </div>
-      <div class="promo-post"></div>
     </div>
-  );
-}
-function Library() {
-  const cards = lib.use();
-  useStore((s) => s.nav.proj); useStore((s) => s.chats); useStore((s) => s.saved);
-  const items = [...cards.values()].filter((c) => promoHere(c.agent).show);
-  items.sort((a, b) => promoWhen(b) - promoWhen(a) || (b.mtime || 0) - (a.mtime || 0));
-  const day = (t: number) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
-  const today = day(Date.now()), groups: [string, Card[]][] = [];
-  for (const c of items) {
-    const t = promoWhen(c), d = t ? day(t) : 0;
-    const label = !d ? "Earlier" : d === today ? "Today" : Math.round((today - d) / 86400000) === 1 ? "Yesterday"
-      : new Date(d).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short", year: new Date(d).getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
-    if (!groups.length || groups[groups.length - 1][0] !== label) groups.push([label, []]);
-    groups[groups.length - 1][1].push(c);
-  }
-  return (
-    <section class="pr-lib" aria-label="Library">
-      <h2>Library <small id="pr-count">{items.length ? items.length + (items.length === 1 ? " promo" : " promos") : ""}</small></h2>
-      <p class="r-note" id="pr-empty" hidden={items.length > 0}>Promos you make appear here, newest first.</p>
-      <div id="pr-library">
-        {groups.map(([label, xs]) => [<div class="pr-day" key={"d:" + label}>{label}</div>,
-          <div class="pr-grid" key={"g:" + label}>{xs.map((c) => <PromoCard key={c.id + "@" + (c.mtime || 0)} c={c} nogame={promoHere(c.agent).nogame} />)}</div>])}
-      </div>
-    </section>
   );
 }
 
 export function Promos() {
+  const cards = lib.use(); promoPick.use(); prChats.use();
+  useStore((s) => s.nav.proj); useStore((s) => s.chats); useStore((s) => s.saved);
+  const k = pickNow(), c = k !== "new" && !k.startsWith("chat:") ? cards.get(k) : undefined;
   return (
-    <div class="r-col pr-page">
-      <div class="pr-cols"><section class="pr-make" aria-label="New promo">
-        <h2>New promo</h2>
-        <EngineRow />
-        <Form />
-        <Progress />
-      </section><Library /></div>
+    <div class="r-col pr-page" key={k}>
+      {k === "new" ? <NewPromo /> : k.startsWith("chat:") ? <Making agent={k.slice(5)} /> : c ? <PromoPage c={c} /> : <NewPromo />}
     </div>
   );
 }
@@ -231,14 +232,10 @@ export const promos = {
   load: async () => { await loadPromos(); },
   add: upsert,              /* a finished promo arrived: true when it is new or newer than the one shown */
   addPaths, note: prNote,   /* videos the app was handed while Promos is in front; a passing word beside Make promo */
-  /* "Open in Promos" from a chat's line: the promo's game comes to the front, and the promo is shown and marked */
+  /* "Open in Promos" from a chat's line: the promo's game comes to the front, with the promo picked */
   show(id: string, agent?: string) {
     const k = promoProj(agent || (lib.get().get(id) || {} as Card).agent), cur = store.get().nav.proj;
+    promoPick.set(id);
     if (k && k !== cur) host.showProject(k, "promos"); else host.setView("promos");
-    setTimeout(() => {
-      const card = [...document.querySelectorAll<HTMLElement>("#pr-library .promo")].find((x) => x.dataset.id === id); if (!card) return;
-      card.scrollIntoView({ block: "center" });
-      card.classList.add("flash"); setTimeout(() => card.classList.remove("flash"), 1800);
-    }, 0);
   },
 };

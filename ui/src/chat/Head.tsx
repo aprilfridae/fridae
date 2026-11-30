@@ -13,13 +13,14 @@ import { FindBar, finder } from "./Find";
 import { ChangesSheet, changesShown, sheet } from "../changes/Changes";
 import { ContextTop } from "./Context";
 import { ModeSwitch } from "../overview/mode";
+import { lib, promoPick, promoTitle } from "../promos/lib";
 
 const DOWN = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3.5l2.5 2.5L7 3.5" /></svg>;
 const CLOSE = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M1.5 1.5l6 6M7.5 1.5l-6 6" /></svg>;
 
 /* ---------- the bar over the tabs: the project's name and its tabs (a game also has Promos) ---------- */
 export function TopBar() {
-  useTick();
+  useTick(); promoPick.use(); lib.use();
   const view = H.view, curProj = H.curProj, page = H.isPage(view), game = H.isGameProj(curProj), nav = useRef<HTMLElement>(null);
   const pr = (H.projects.projects || []).find((x: any) => x.path === curProj);
   /* another computer's chats with no project ("<machine>~") are that computer's No project */
@@ -28,6 +29,8 @@ export function TopBar() {
   useEffect(() => { requestAnimationFrame(() => H.slideMark(nav.current)); }, [view, curProj, game, page]);
   return <>
     <button class="pname" id="b-proj" title={curProj && !page ? "The project's folder, notes and git history" : ""} disabled={!curProj || isHome(curProj) || page} onClick={() => H.openProject()}>{name}</button>
+    {/* Promos: where you are, after the game's name (what is picked in the sidebar's list) */}
+    {view === "promos" && <span class="crumb-more" id="pr-crumb"><span class="crumb-sep" aria-hidden="true">›</span>Promos<span class="crumb-sep" aria-hidden="true">›</span><b>{promoTitle()}</b></span>}
     <span class="grow" />
     {view === "all" && <ModeSwitch />}
     {/* the same pill as Overview's Chats/Knowledge switch (overview/mode.tsx) */}

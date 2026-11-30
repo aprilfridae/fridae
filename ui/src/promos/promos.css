@@ -14,3 +14,58 @@
 .pr-idle { border: 1.5px solid color-mix(in srgb, var(--text) 30%, transparent); }
 @keyframes pr-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .pr-spin { animation-duration: 3s; } }
+
+/* ---------- the page ---------- */
+#promos .pr-page { max-width: 1080px; }
+.pr-page h2 { margin: 0; font-size: 20px; line-height: 28px; font-weight: 600; letter-spacing: -0.01em; }
+.pr-meta { margin: 4px 0 0; font-size: 13px; color: var(--dim); }
+.pr-page .act { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; }
+/* a finished promo: the video large on the left, the rest beside it; on a narrow page, the video above */
+.pr-one { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 32px; align-items: start; }
+.pr-player video { display: block; height: min(600px, calc(100vh - 160px)); aspect-ratio: 9 / 16; border-radius: 16px; background: #000; border: 1px solid var(--line); object-fit: cover; }
+.pr-info { display: flex; flex-direction: column; gap: 20px; min-width: 0; padding-top: 4px; }
+.pr-info .pr-meta { margin-top: -16px; }
+.pr-saved { min-height: 18px; margin: 6px 0 0; font-size: 12px; color: var(--dim); }
+.pr-check { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; line-height: 1.5; color: var(--dim); }
+.pr-check svg { flex: none; margin-top: 3px; }
+.pr-check.bad { color: var(--warn); }
+.pr-note { display: block; color: var(--dim); }
+@media (max-width: 900px) {
+  .pr-one { grid-template-columns: minmax(0, 1fr); }
+  .pr-player video { height: min(480px, 60vh); max-width: 100%; }
+}
+/* one still being made */
+.pr-making { display: flex; flex-direction: column; gap: 16px; max-width: 620px; }
+.pr-making .pr-meta { margin-top: -12px; }
+.pr-state { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 15px; }
+.pr-state b { font-weight: 500; }
+.pr-line { margin: -8px 0 0 24px; font-size: 13px; color: var(--dim); }
+.pr-making .sub { margin: 0; font-size: 13px; color: var(--dim); }
+/* New promo: one column, the box first */
+.pr-new { display: flex; flex-direction: column; gap: 16px; max-width: 760px; }
+.pr-new .pr-form { margin: 0; padding: 0; border: 0; background: none; gap: 24px; }
+/* one box for what it should show and its clips, as an email holds its attachments */
+.pr-compose { position: relative; border: 1px solid var(--line-strong); border-radius: var(--r-l); background: var(--raised); transition: border-color 140ms ease; }
+.pr-compose:focus-within { border-color: var(--focus); }
+.pr-atts { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 12px 0; }
+.pr-atts:empty { display: none; }
+.pr-chip { display: inline-flex; align-items: center; gap: 8px; max-width: 260px; height: 32px; padding: 0 4px 0 10px; border-radius: var(--r-m); background: var(--press); border: 1px solid var(--line); font-size: 13px; color: var(--text); animation: pr-pop 300ms var(--ease) backwards; }
+.pr-chip > svg { flex: none; color: var(--dim); }
+.pr-chip > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pr-chip button { flex: none; width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; color: var(--dim); }
+.pr-chip button:hover { background: var(--hover); color: var(--text); }
+@keyframes pr-pop { from { opacity: 0; transform: scale(0.9); } }
+.pr-brief { display: block; width: 100%; box-sizing: border-box; resize: none; padding: 12px 14px 6px; border: 0; background: none; font: 14px/1.5 var(--sans); color: var(--text); outline: none; -webkit-user-select: text; user-select: text; }
+.pr-cbar { display: flex; align-items: center; gap: 10px; padding: 4px 8px 8px; }
+.pr-attach { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px 0 8px; border-radius: var(--r-s); font-size: 13px; font-weight: 500; color: var(--text); }
+.pr-attach:hover { background: var(--hover); }
+.pr-clips-n { min-width: 0; font-size: 12px; color: var(--dim); }
+/* videos dragged over the page: the box says what dropping does (the page marks it .drop, ui/index.html) */
+.pr-dropover { position: absolute; inset: -1px; display: grid; place-items: center; border-radius: var(--r-l); border: 1.5px dashed var(--accent); background: color-mix(in srgb, var(--bg) 88%, transparent); font-size: 14px; font-weight: 500; opacity: 0; pointer-events: none; transition: opacity 140ms ease; }
+.pr-dropover span { display: inline-flex; align-items: center; gap: 8px; }
+.pr-compose.drop .pr-dropover { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .pr-chip { animation: none; } }
+/* the top bar, on Promos: Game › Promos › what is picked (Head.tsx) */
+.crumb-more { display: inline-flex; align-items: center; gap: 8px; min-width: 0; margin-left: 4px; font-size: 14px; color: var(--dim); white-space: nowrap; }
+.crumb-more b { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 500; color: var(--text); }
+.crumb-sep { color: var(--faint); }
