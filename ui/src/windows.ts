@@ -22,7 +22,7 @@ export function closeSetup() {
 }
 export function openUsage() {
   host.closePops(); host.closeProject(); closeSetup();
-  body().add("usage"); host.panelOpened(document.getElementById("us-close"));
+  body().add("usage"); host.panelOpened(document.querySelector("#us-list button.on"));
   store.set({ usageOpen: true }); loadUsage(); host.refresh();
 }
 export function closeUsage() {

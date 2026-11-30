@@ -5,12 +5,10 @@
 import { useEffect, useState } from "preact/hooks";
 import { useStore, type Sum } from "../store";
 import { host } from "../host";
-import { closeUsage } from "../windows";
 import { aiName, caps } from "../ai";
 import { More } from "../ui/More";
 import { AiLogo } from "../ui/AiLogo";
-import { Chevron, X } from "../ui/icons";
-import { SideHead } from "../ui/SideHead";
+import { Chevron } from "../ui/icons";
 import { ago, fmtTokens } from "../util";
 import { LimitWindows, useNow } from "./Bars";
 import { Days, Ring } from "./Charts";
@@ -57,7 +55,7 @@ export function UsageWindow() {
   return (
     <>
       <nav class="st-nav us-nav" aria-label="Usage of each AI">
-        <SideHead title="Usage" back={() => closeUsage()} />
+        <div class="side-head" data-drag></div>
         <div class="st-nav-in" id="us-list">
           <ul class="st-menu">{row("all", "Every AI", ALL_ICON, "")}</ul>
           <div class="st-group"><h3 id="us-g-ais">Your AIs</h3>
@@ -73,7 +71,6 @@ export function UsageWindow() {
           <span class="st-head-note" id="us-checked">{newest ? "Limits checked " + ago(newest) : ""}</span>
           <span class="grow"></span>
           <button class={"icon" + (busy ? " busy" : "")} id="us-refresh" aria-label="Check again" title="Check again" onClick={again}><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9" /><path d="M13.5 2.5v3h-3" /></svg></button>
-          <button class="icon su-close" id="us-close" aria-label="Close" onClick={() => closeUsage()}>{X}</button>
         </header>
         <div class="su-body" id="us-body"><div class="st-page wide us-page" key={here}>
           {here === "all" ? <Every accounts={accounts} list={list} now={now} /> : <One id={here} accounts={accounts.filter((a) => usageId(a.ai) === here)} now={now} />}

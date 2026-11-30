@@ -788,15 +788,13 @@ body.setup .stage, body.usage .stage { opacity: 0; }
 .side-list { transition: opacity 180ms ease, transform 320ms var(--ease); }
 body.setup .side-list, body.usage .side-list { opacity: 0; transform: translateX(-18px); }
 @media (prefers-reduced-motion: reduce) { .modal > *, .modal > * > *, .side-list { transform: none !important; } }
-/* the way back at the top of the sidebar, where the mark was */
-.side-head { display: flex; flex: none; align-items: center; height: 48px; padding: 0 8px; }
-body.mac-frame .side-head { padding-left: 80px; }
-.side-back { display: inline-flex; align-items: center; gap: 6px; min-width: 0; height: 32px; padding: 0 10px 0 6px; border-radius: var(--r-s); font-size: 14px; font-weight: 600; color: var(--side-ink); transition: background-color var(--t-fast) ease; }
-.side-back:hover { background: var(--side-hover); }
-.side-back:active { background: var(--side-on); }
-.side-back > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.side-back-i { display: grid; place-items: center; width: 16px; height: 16px; color: var(--side-dim); transform: rotate(180deg); transition: transform var(--t-mid) var(--ease); }
-.side-back:hover .side-back-i { transform: rotate(180deg) translateX(2px); color: var(--side-ink); }
+/* the top of their list: an empty row the window is moved by (the Mac's window buttons sit in it), as the mark is */
+.side-head { flex: none; height: 48px; }
+/* the sidebar's foot stays in sight and in reach under them: their list stops above it, and the window lets the
+   pointer through there to the real one, so Settings and Usage are pressed again to close (Foot.tsx sets --foot-h) */
+body.setup #sd, body.usage #ud { pointer-events: none; }
+body.setup #sd > *, body.usage #ud > * { pointer-events: auto; }
+.modal > .st-nav { margin-bottom: var(--foot-h, 52px); }
 
 /* the window's own controls: 8px corners, 32px tall, a hairline and a faint fill */
 .modal .pill { height: 32px; padding: 0 11px; border-radius: 8px; font-size: 14px; font-weight: 500; border: 1px solid var(--line-strong); background: color-mix(in srgb, var(--line-strong) 32%, transparent); box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05); }
@@ -1434,14 +1432,16 @@ function paintProject() {
 /* While Settings or the project panel is open, the page behind it is inert: Tab stays in the panel, and when the panel
    closes the keyboard goes back to where it was. */
 let panelFrom = null;
+/* the sidebar's foot stays live under Settings and Usage (pressed again, each closes); the project panel covers all */
 function panelOpened(first) {
   if (!panelFrom) panelFrom = document.activeElement;
-  document.querySelector(".app").inert = true;
+  if (document.body.classList.contains("pd-open")) document.querySelector(".app").inert = true;
+  else document.querySelectorAll(".stage, #side > :not(.side-foot)").forEach((x) => { x.inert = true; });
   if (first) first.focus({ preventScroll: true });
 }
 function panelClosed() {
   if (document.body.classList.contains("setup") || document.body.classList.contains("usage") || document.body.classList.contains("pd-open")) return;
-  document.querySelector(".app").inert = false;
+  document.querySelectorAll(".app, .stage, #side > *").forEach((x) => { x.inert = false; });
   const back = panelFrom; panelFrom = null;
   if (back && back !== document.body && document.contains(back) && back.getClientRects().length) back.focus({ preventScroll: true });
 }

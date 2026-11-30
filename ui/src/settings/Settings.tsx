@@ -7,9 +7,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useStore } from "../store";
 import { host } from "../host";
-import { closeSetup } from "../windows";
 import { Chevron, Lens, X } from "../ui/icons";
-import { SideHead } from "../ui/SideHead";
 import { pointerMoved, useSlideOn } from "../ui/slide";
 import { NAV, PAGES } from "./nav";
 import { showPage, whenPageChanges } from "./state";
@@ -135,7 +133,7 @@ export function Settings() {
   return (
     <>
       <nav class={"st-nav" + (focused || searching ? " searching" : "")} aria-label="Settings sections">
-        <SideHead title="Settings" back={() => closeSetup()} />
+        <div class="side-head" data-drag></div>
         <div class="st-nav-in">
           <div class="st-search">
             {Lens}
@@ -169,8 +167,6 @@ export function Settings() {
       <div class="st-main">
         <header class="st-head" data-drag>
           <nav aria-label="Settings breadcrumb"><ol class="st-crumb"><li>Settings</li><li aria-hidden="true" class="st-sep">{Chevron}</li><li id="st-here" aria-current="page">{here.name}</li></ol></nav>
-          <span class="grow"></span>
-          <button class="icon su-close" id="b-close" aria-label="Close" onClick={() => closeSetup()}>{X}</button>
         </header>
         <div class="su-body" data-settings-page-scroll="" ref={body}>
           {sec("general", "General", General)}
