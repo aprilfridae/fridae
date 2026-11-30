@@ -32,7 +32,7 @@ export type State = {
   curProj: string;                           /* the project in front ("" for none) */
   settings: { open: boolean; page: string; n: number };   /* the Settings window: shown, its page, and a count of its openings */
   usageOpen: boolean;                        /* the Usage window is shown */
-  usage: UsageToday | null;                  /* today's tokens (usage/usage.ts) */
+  usage: UsageToday | null;                  /* today's tokens, and the last 14 days' (usage/usage.ts) */
   gh: any;                                   /* GET /api/github/status; null until it has been asked */
   ghNote: string; ghBusy: boolean;           /* GitHub's row: a press that failed, a press on its way */
   engine: EngineRow | null;                  /* the promo engine's row (promos/engine.ts) */
@@ -71,7 +71,9 @@ export type Team = { run: string | null; members: Member[] };
 /* an AI a chat can run on: [id, name, the program behind it, how to get it] */
 export type Ai = [string, string, string, string];
 export type Sum = { total: number; input: number; output: number; cached: number; cost: number; turns: number; quiet: number };
-export type UsageToday = { all: Sum; first: boolean; rows: [string, Sum, string, string][] };
+/* `today`: each AI's sum for today; `days`: the last 14 days, oldest first, each day's new tokens by AI */
+export type UsageDay = { at: number; by: Record<string, number> };
+export type UsageToday = { all: Sum; first: boolean; rows: [string, Sum, string, string][]; today: Record<string, Sum>; days: UsageDay[] };
 /* `text` is Settings' longer words, `short` the Promos tab's */
 export type EngineRow = { text: string; short: string; button: string; error: string; bar: number; ready: boolean; running: boolean; title: string };
 

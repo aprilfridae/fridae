@@ -447,7 +447,14 @@ class H(BaseHTTPRequestHandler):
             if q.get("wait", ["1"])[0] == "0":
                 with COND: return self.send({"events": [e for e in S["local"]["events"] if e["id"] > after]})
             return self.send({"events": wait_events(S["local"]["events"], after)})
-        if p == "/api/status": return self.send(STATUS)
+        if p == "/api/status":
+            if os.environ.get("MOCK_DEMO"):   # the README's screenshots: plan limits (demo.py)
+                sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import demo
+                return self.send(dict(STATUS, limits=demo.limits(time.time())))
+            return self.send(STATUS)
+        if p == "/api/usage" and os.environ.get("MOCK_DEMO"):
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import demo
+            return self.send({"ok": True, "records": [r for r in demo.usage(time.time()) if r["t"] >= float((body or {}).get("since") or 0)]})
         if p == "/api/compact-settings":   # config compact_idle and compact_after
             if "idle" in body:
                 if body["idle"] not in ("on_return", "before_cache_expires", "off"): return self.send({"error": "Pick one of the choices."})

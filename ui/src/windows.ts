@@ -1,4 +1,5 @@
-/* Settings and Usage are windows over the page: how each is opened and closed. The page behind goes inert and the
+/* Settings and Usage take the window (the sidebar turns into their list, the page takes the chat's place): how each
+   is opened and closed. The page behind goes inert and the
    keyboard comes back to where it was (the old page's panelOpened and panelClosed, which its project panel shares). */
 import { store } from "./store";
 import { host } from "./host";

@@ -1,21 +1,4 @@
-/* Usage: the pop-up that opens upwards from the sidebar's foot, and the window. */
-/* the usage panel opens upwards from the sidebar's foot */
-.pop { position: fixed; z-index: 40; left: 8px; bottom: 56px; width: min(360px, calc(100vw - 16px)); max-height: calc(100vh - 72px); overflow-y: auto; padding: 8px; border-radius: var(--r-l); background: var(--raised); border: 1px solid var(--line-strong); box-shadow: var(--shadow-pop);
-  opacity: 0; transform: translateY(4px); pointer-events: none; visibility: hidden; transition: opacity 140ms ease, transform 160ms var(--ease), visibility 0s 160ms; }
-.pop.on { opacity: 1; transform: none; pointer-events: auto; visibility: visible; transition: opacity 140ms ease, transform 160ms var(--ease); }
-.pop h5 { margin: 8px 8px 4px; font: 400 12px/1.4 var(--mono); letter-spacing: 0.01em; color: var(--faint); }
-.u-row { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; padding: 8px; border-radius: var(--r-s); font-size: 14px; }
-.u-row b { font-weight: 500; }
-.u-row .n { font-family: var(--mono); font-size: 12px; color: var(--text); text-align: right; }
-.u-row small { grid-column: 1 / -1; color: var(--dim); font-size: 12px; line-height: 1.45; }
-/* today's total is the pop-up's one figure; the rows under it say where it went */
-.u-total { margin: 0; padding: 0 8px 8px; font-size: 13px; line-height: 28px; color: var(--dim); }
-.u-total b { margin-right: 4px; font-size: 20px; font-weight: 600; letter-spacing: -0.01em; color: var(--text); font-variant-numeric: tabular-nums; }
-.pop h5 + #use-rows, #use-rows { border-top: 1px solid var(--line); padding-top: 4px; }
-#use-rows:empty { display: none; }
-.u-note { margin: 4px 8px 8px; color: var(--faint); font-size: 12px; line-height: 1.45; }
-.pop .moreinfo { margin: 0 8px 8px; }
-.pop .moreinfo summary, .pop .moreinfo p { font-size: 12px; }
+/* Usage: each AI's plan limits and what it used, in the sidebar's list and the page beside it (UsageWindow.tsx). */
 .stage { position: relative; display: grid; grid-template-rows: 48px minmax(0, 1fr); min-width: 0; min-height: 0; }
 .top { display: flex; align-items: center; gap: 12px; padding: 0 16px 0 24px; border-bottom: 1px solid var(--line); min-width: 0; }
 .pname { min-width: 0; max-width: 50%; font-size: 16px; font-weight: 600; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 4px 8px; margin-left: -8px; border-radius: var(--r-s); text-align: left; }
@@ -24,15 +7,13 @@ button.pname:hover { background: var(--hover); }
 .nav { display: inline-flex; gap: 2px; }
 .nav .tab .n { margin-left: 8px; font-family: var(--mono); font-size: 12px; color: var(--dim); font-weight: 400; }
 /* ---------- Usage: each account's plan limits, and what was used today ----------
-   A limit is one line: its name and how much is left, a bar filled to what is left, and when it starts again. A thin
-   line cut into the bar marks where even spending would be by now; the mark after the bar says whether you are
-   spending faster than that, about on it, or slower. Adapted from T3 Code's usage page (MIT; see THIRD_PARTY.md). */
+   A limit is one line: its name and how much is left, a bar filled to what is left, and when it starts again. The
+   mark after the bar says whether you are spending faster than even use would, about on it, or slower. Adapted from T3 Code's usage page (MIT; see THIRD_PARTY.md). */
 .us-page { gap: 24px; }
 .us-sec { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-.us-sec > h2, .us-total > h2 { margin: 0; font-size: 14px; line-height: 20px; font-weight: 500; color: var(--text); }
+.us-sec > h2, .us-sec-head > h2 { margin: 0; font-size: 14px; line-height: 20px; font-weight: 500; color: var(--text); }
 .us-note { margin: 0; font-size: 12px; line-height: 1.5; color: var(--dim); }
 .us-note:empty { display: none; }
-.us-accounts { display: flex; flex-direction: column; gap: 12px; }
 .us-acct { display: flex; flex-direction: column; gap: 12px; padding: 16px; border-radius: 12px; border: 1px solid var(--line); }
 .us-acct > header { display: flex; align-items: baseline; gap: 12px; }
 .us-acct h3 { margin: 0; font-size: 14px; line-height: 20px; font-weight: 500; color: var(--text); }
@@ -50,23 +31,10 @@ button.pname:hover { background: var(--hover); }
 .lw-track { position: absolute; inset: 6px 0; border-radius: 999px; background: color-mix(in srgb, var(--text) 8%, transparent); }
 .lw-fill { position: absolute; top: 6px; bottom: 6px; left: 0; border-radius: 999px; background: var(--text); }
 .lw-bar.low .lw-fill { background: var(--warn); }
-.lw-tick { position: absolute; top: 4px; bottom: 4px; width: 2px; border-radius: 999px; background: var(--text); transform: translateX(-50%); }
 .lw-when { display: flex; align-items: center; gap: 8px; font-size: 12px; line-height: 16px; white-space: nowrap; color: var(--dim); font-variant-numeric: tabular-nums; }
 .lw-when > span:last-child { flex: none; margin-left: auto; }
 .lw-pace { display: inline-flex; color: var(--dim); }
-.us-today { display: grid; gap: 24px; }
 
-@media (min-width: 1024px) { .us-today { grid-template-columns: minmax(0, 288px) minmax(0, 1fr); } }
-.us-total { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.us-big { margin: 0; font-size: 36px; line-height: 40px; font-weight: 600; letter-spacing: -0.01em; color: var(--text); font-variant-numeric: tabular-nums; }
-.us-ais { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-.us-ai { display: flex; flex-direction: column; gap: 4px; }
-.us-ai > div { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
-.us-ai b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; line-height: 20px; font-weight: 400; color: var(--text); }
-.us-ai .n { flex: none; font-size: 14px; font-weight: 500; color: var(--text); font-variant-numeric: tabular-nums; }
-.us-ai small { font-size: 12px; line-height: 1.5; color: var(--dim); }
-.us-ai > .us-share { display: block; height: 4px; border-radius: 999px; background: color-mix(in srgb, var(--text) 8%, transparent); overflow: hidden; }
-.us-share i { display: block; height: 100%; border-radius: 999px; background: var(--text); }
 .us-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 24px; margin: 0; padding: 4px 0; }
 
 @media (min-width: 768px) { .us-metrics { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
@@ -74,15 +42,63 @@ button.pname:hover { background: var(--hover); }
 .us-metrics dt { font-size: 12px; line-height: 16px; color: var(--dim); }
 .us-metrics dd { margin: 0; font-size: 16px; line-height: 24px; font-weight: 500; color: var(--text); font-variant-numeric: tabular-nums; }
 #us-refresh.busy svg { animation: logo-turn 800ms linear infinite; }
-/* the same limits, smaller, in the pop-up at the bottom left */
-.pop-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding-right: 8px; }
-#use-pop { width: 376px; }
-.pop-acct { padding: 4px 8px 8px; }
-.pop-acct > b { display: block; margin-bottom: 2px; font-size: 13px; line-height: 20px; font-weight: 500; }
-.pop-acct > small { display: block; margin-top: 2px; font-size: 12px; line-height: 1.45; color: var(--dim); }
-/* glass, as the page's menus wear it (ui/index.html) */
-.pop {
-  background: color-mix(in srgb, var(--raised) 18%, color-mix(in srgb, var(--raised) var(--glass-opacity), transparent));
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation)); backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
-  border: 1px solid color-mix(in srgb, var(--text) 10%, transparent); }
-@supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) { .pop { background: var(--raised); } }
+/* the list: an AI's logo, and how much of its tightest limit is left */
+.us-nav .st-menu button > .us-dot { display: grid; place-items: center; width: 16px; height: 16px; }
+.us-left { margin-left: auto; flex: none; font-size: 12px; font-weight: 500; color: var(--dim); font-variant-numeric: tabular-nums; }
+.us-left.low { color: var(--warn); }
+.us-sec-head { display: flex; align-items: baseline; gap: 12px; }
+.us-big-n { margin-left: auto; font-size: 20px; line-height: 24px; font-weight: 600; letter-spacing: -0.01em; color: var(--text); font-variant-numeric: tabular-nums; }
+.us-big-n small { font-size: 12px; font-weight: 400; letter-spacing: 0; color: var(--dim); }
+.us-card { padding: 16px; border-radius: 12px; border: 1px solid var(--line); }
+.us-card-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 12px; }
+.us-card-head h3 { margin: 0; font-size: 14px; line-height: 20px; font-weight: 500; color: var(--text); }
+.us-card-head span { margin-left: auto; font-size: 12px; color: var(--dim); white-space: nowrap; }
+.us-grid { display: grid; gap: 12px; }
+.us-acct h3 { display: flex; align-items: center; gap: 8px; }
+/* a limit as a ring: it empties as it is used */
+.us-rings { display: grid; grid-template-columns: repeat(auto-fill, minmax(152px, 1fr)); gap: 16px; }
+.ring { position: relative; display: flex; flex-direction: column; align-items: center; gap: 10px; margin: 0; padding: 8px 4px; border-radius: 10px; outline: none; }
+.ring > svg { width: 112px; height: 112px; display: block; }
+.ring-track { fill: none; stroke: color-mix(in srgb, var(--text) 8%, transparent); stroke-width: 8; }
+.ring-fill { fill: none; stroke-width: 8; stroke-linecap: round; transform: rotate(-90deg); transform-origin: 50% 50%; animation: ring-in 700ms var(--ease) both; }
+@keyframes ring-in { from { stroke-dasharray: 0 999; } }
+.ring-mid { position: absolute; top: 8px; left: 0; right: 0; height: 112px; display: flex; flex-direction: column; align-items: center; justify-content: center; pointer-events: none; }
+.ring-mid b { font-size: 24px; line-height: 28px; font-weight: 600; letter-spacing: -0.02em; color: var(--text); font-variant-numeric: tabular-nums; }
+.ring-mid span { font-size: 12px; color: var(--dim); }
+.ring figcaption { display: flex; flex-direction: column; align-items: center; gap: 2px; text-align: center; font-size: 12px; line-height: 16px; color: var(--dim); }
+.ring figcaption b { font-size: 13px; font-weight: 500; color: var(--text); }
+.ring-low { font-style: normal; font-weight: 500; color: var(--warn); }
+.lw-pace.words { align-items: center; gap: 4px; margin-top: 2px; white-space: nowrap; }
+/* the bars wear the accent (a low one still turns the warning colour) */
+.us-acct .lw-fill { background: var(--accent); }
+.lw-pace.words.ahead { color: var(--warn); }
+/* the last 14 days: columns no wider than 24px from one baseline, round at the top, in the accent */
+.days { display: flex; flex-direction: column; gap: 12px; }
+.days-plot { position: relative; height: 200px; padding-left: 44px; }
+.days-grid { position: absolute; inset: 0 0 22px 44px; display: flex; flex-direction: column; justify-content: space-between; pointer-events: none; }
+.days-grid span { position: relative; border-top: 1px solid color-mix(in srgb, var(--text) 7%, transparent); }
+.days-grid span:last-child { border-top-color: var(--line-strong); }
+.days-grid span::before { content: attr(data-v); position: absolute; right: calc(100% + 8px); top: -8px; font-size: 11px; line-height: 16px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.days-cols { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); height: 100%; margin: 0; padding: 0; list-style: none; }
+.days-col { display: flex; flex-direction: column; justify-content: flex-end; align-items: center; min-width: 0; height: 100%; padding-bottom: 22px; position: relative; border-radius: 6px; outline: none; cursor: default; }
+.days-col::before { content: ""; position: absolute; inset: 0 2px 22px; border-radius: 6px; background: transparent; transition: background-color var(--t-fast) ease; }
+.days-col.on::before { background: color-mix(in srgb, var(--text) 5%, transparent); }
+.days-col:focus-visible::before { box-shadow: inset 0 0 0 2px var(--focus); }
+.days-bar { position: relative; display: block; width: min(24px, 64%); background: var(--accent); min-height: 0; border-radius: 4px 4px 0 0; overflow: hidden; transform-origin: bottom; animation: days-in 600ms var(--ease) both; }
+.days-col:nth-child(n) .days-bar { animation-delay: calc(var(--i, 0) * 20ms); }
+@keyframes days-in { from { transform: scaleY(0); } }
+.days-col small { position: absolute; bottom: 0; left: 0; right: 0; height: 18px; text-align: center; font-size: 11px; line-height: 18px; color: var(--faint); white-space: nowrap; }
+.days-col.today small { color: var(--text); font-weight: 500; }
+.days-tip { position: absolute; top: 4px; z-index: 2; min-width: 148px; padding: 8px 10px; border-radius: 8px; background: var(--raised); border: 1px solid var(--line-strong); box-shadow: var(--shadow-pop); font-size: 12px; line-height: 18px; color: var(--dim); pointer-events: none; display: flex; flex-direction: column; }
+.days-tip[data-side="right"] { transform: translateX(14px); }
+.days-tip[data-side="left"] { transform: translateX(calc(-100% - 14px)); }
+.days-tip b { font-weight: 500; color: var(--text); }
+.days-tip-n { color: var(--text); font-variant-numeric: tabular-nums; }
+.days-tip-row { display: flex; align-items: center; gap: 6px; }
+.days-tip-row em { margin-left: auto; padding-left: 12px; font-style: normal; color: var(--text); font-variant-numeric: tabular-nums; }
+.days-table summary { width: fit-content; font-size: 12px; color: var(--dim); cursor: pointer; }
+.days-table table { width: 100%; margin-top: 8px; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+.days-table th, .days-table td { padding: 4px 8px; text-align: right; border-bottom: 1px solid var(--line); color: var(--dim); }
+.days-table th[scope="row"], .days-table thead th:first-child { text-align: left; font-weight: 400; }
+.days-table td { color: var(--text); }
+@media (prefers-reduced-motion: reduce) { .ring-fill, .days-bar { animation: none; } }

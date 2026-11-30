@@ -1,7 +1,7 @@
 /* Settings: the window's list of pages and search, its header, and every page. The window's own frame (.modal, the
    veil), and the controls the rest of the page shares (buttons, fields, switches), are the page's (ui/index.html). */
 /* the list of pages, with a search that jumps to a setting */
-.st-nav { position: relative; display: flex; flex: none; flex-direction: column; width: 240px; min-height: 0; border-right: 1px solid var(--line); background: var(--panel); color: var(--text); }
+.st-nav { position: relative; display: flex; flex: none; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--side-line); background: var(--side-bg); color: var(--side-ink); }
 .st-nav-in { flex: 1; min-height: 0; overflow: hidden auto; display: flex; flex-direction: column; gap: 8px; padding: 8px; }
 /* the list fades out where it runs under the version line, rather than being cut off by it; the room at its end
    lets the last page scroll clear of the fade */
@@ -43,7 +43,6 @@
 #st-results small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; line-height: 16px; font-weight: 400; color: color-mix(in srgb, var(--dim) 75%, transparent); }
 .st-nav-foot { flex: none; padding: 8px 18px 12px; }
 .st-nav-foot .ver { font-size: 12px; color: var(--faint); }
-.st-rail-search { display: none; }
 /* the header (where you are, Close) and the page under it */
 .st-main { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
 .st-head { position: relative; z-index: 1; display: flex; flex: none; align-items: center; gap: 12px; height: 48px; padding: 0 8px 0 20px; border-bottom: 1px solid var(--line); }
@@ -270,18 +269,6 @@
 .scale-row output { min-width: 48px; text-align: center; font-variant-numeric: tabular-nums; font-size: 14px; }
 .scale-row input[type=range] { flex: 1; min-width: 120px; max-width: 280px; accent-color: var(--main); }
 @media (max-width: 760px) {
-  .st-nav { width: 56px; }
-  .st-nav .st-search, .st-nav .st-group h3, .st-nav-foot, .st-nav .st-menu button > span:not(.su-n) { display: none; }
-  .st-nav .st-menu button { justify-content: center; padding: 0; }
-  .st-nav .st-menu .su-n { position: absolute; top: -2px; right: -2px; margin: 0; }
-  .st-group + .st-group { padding-top: 16px; border-top: 1px solid var(--line); }
-  .st-rail-search { display: block; }
-  .st-nav.searching { position: absolute; inset: 0 auto 0 0; z-index: 10; width: 100%; }
-  .st-nav.searching .st-search { display: flex; }
-  .st-nav.searching .st-group h3 { display: block; }
-  .st-nav.searching .st-menu button { justify-content: flex-start; padding: 6px 10px; }
-  .st-nav.searching .st-menu button > span:not(.su-n) { display: block; }
-  .st-nav.searching .st-rail-search { display: none; }
   .st-page { padding: 24px 20px 48px; }
 }
 /* Other computers: the pairing code, large, with what is left of its five minutes */

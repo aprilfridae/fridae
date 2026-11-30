@@ -1,5 +1,5 @@
-/* The Settings window: the list of pages on the left with a search over every row of every page, the page's name at
-   the top, and the pages. A narrow window shows the list as a rail of icons (the page's CSS does that).
+/* Settings: the sidebar turns into the list of pages, with a way back at its top and a search over every row of every
+   page, and the page takes the chat's place, its name at the top.
    Search looks through every section and row of every page (their titles, the page's name, and a few extra words in
    data-find), best match first; picking one opens its page, brings the row to the middle and pulses its edge twice.
    "/" or Ctrl+F puts the cursor in the search box while Settings is open. The search, its ranking and the jump are
@@ -9,6 +9,7 @@ import { useStore } from "../store";
 import { host } from "../host";
 import { closeSetup } from "../windows";
 import { Chevron, Lens, X } from "../ui/icons";
+import { SideHead } from "../ui/SideHead";
 import { pointerMoved, useSlideOn } from "../ui/slide";
 import { NAV, PAGES } from "./nav";
 import { showPage, whenPageChanges } from "./state";
@@ -134,6 +135,7 @@ export function Settings() {
   return (
     <>
       <nav class={"st-nav" + (focused || searching ? " searching" : "")} aria-label="Settings sections">
+        <SideHead title="Settings" back={() => closeSetup()} />
         <div class="st-nav-in">
           <div class="st-search">
             {Lens}
@@ -151,7 +153,6 @@ export function Settings() {
                 {(PAGES.find((p) => p.id === item.to) || PAGES[0]).icon}<span><b>{item.title}</b><small>{item.where}</small></span></button></li>
             ))}
           </ul>
-          <ul class="st-menu st-rail-search"><li><button id="st-open" aria-label="Search settings" onClick={() => { setFocused(true); input.current!.focus(); }}>{Lens}</button></li></ul>
           <div class="st-groups" id="su-nav" ref={nav} hidden={searching} onKeyDown={navKey}>
             {NAV.map((g, gi) => (
               <div class="st-group"><h3 id={"st-g" + gi}>{g.title}</h3><ul class="st-menu" role="group" aria-labelledby={"st-g" + gi}>
@@ -166,7 +167,7 @@ export function Settings() {
         <div class="st-nav-foot"><span class="ver" id="su-ver">{version}</span></div>
       </nav>
       <div class="st-main">
-        <header class="st-head">
+        <header class="st-head" data-drag>
           <nav aria-label="Settings breadcrumb"><ol class="st-crumb"><li>Settings</li><li aria-hidden="true" class="st-sep">{Chevron}</li><li id="st-here" aria-current="page">{here.name}</li></ol></nav>
           <span class="grow"></span>
           <button class="icon su-close" id="b-close" aria-label="Close" onClick={() => closeSetup()}>{X}</button>

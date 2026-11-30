@@ -200,8 +200,8 @@ div.g-row { cursor: default; }
 .app { height: 100%; display: grid; grid-template-columns: min(var(--side-w, 232px), 50vw) minmax(0, 1fr); }
 /* the logo turns while anything works (the sidebar's mark, a new chat's sigil) */
 @keyframes logo-turn { to { transform: rotate(360deg); } }
-body.working .mark img, body.working .sigil { animation: logo-turn 10s linear infinite; }
-@media (prefers-reduced-motion: reduce) { body.working .mark img, body.working .sigil { animation: none; } }
+body.working .sigil { animation: logo-turn 10s linear infinite; }
+@media (prefers-reduced-motion: reduce) { body.working .sigil { animation: none; } }
 
 .nav .tab .n.strong { font-weight: 700; color: var(--text); }
 
@@ -364,7 +364,7 @@ body.working .mark img, body.working .sigil { animation: logo-turn 10s linear in
 .hello h1 span { color: var(--dim); }
 .hello .lede { color: var(--dim); max-width: 52ch; margin: 0 0 16px; }
 .sigil { display: block; width: 24px; height: 24px; }
-:root[data-appearance="light"] .mark img, :root[data-appearance="light"] .sigil { filter: invert(1); }
+:root[data-appearance="light"] .sigil { filter: invert(1); }
 .hello-needs:empty { display: none; }
 .hello-needs { margin: 0 0 16px; }
 .hello-needs .c-row { border-top: 0; padding: 4px 0; }
@@ -762,19 +762,41 @@ body.promos .body, body.newproj .body, body.all .body { display: none; }
 .rv-item.done .rv-said { display: block; }
 
 
-/* ---------- Settings, Usage and the project: windows over the page ----------
-   Settings and Usage share one window: a list of pages on the left (Settings only), a 48px header with where you are
-   and Close, and a page that scrolls. A page is a column of sections 32px apart; a section is a 16/600 title over a
+/* ---------- Settings, Usage and the project ----------
+   Settings and Usage share one frame: their list in the sidebar's place (Settings' pages, or Usage at a glance), a
+   48px header with where you are and Close, and a page that scrolls. A page is a column of sections 32px apart; a section is a 16/600 title over a
    group, and a group is a 12px-radius card of rows parted by hairlines. A row says what it is on the left (14/500,
    then one 12px line) and holds its control on the right; under 512px of row the control drops below.
    The window, its pages, groups, rows and search are adapted from T3 Code's settings (MIT; see THIRD_PARTY.md). */
 .veil { position: fixed; inset: 0; z-index: 30; background: color-mix(in srgb, var(--bg) 64%, transparent); -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); opacity: 0; pointer-events: none; visibility: hidden; transition: opacity 200ms ease, visibility 0s 200ms; }
-body.setup .veil, body.usage .veil, body.pd-open .veil { opacity: 1; pointer-events: auto; visibility: visible; transition: opacity 200ms ease; }
-.modal { position: fixed; z-index: 31; inset: 0; margin: auto; width: min(1280px, calc(100% - 48px)); height: min(960px, calc(100% - 48px)); display: flex; min-height: 0; overflow: hidden;
-  border-radius: 16px; background: var(--bg); color: var(--text); border: 1px solid var(--line); box-shadow: 0 25px 50px -12px rgb(0 0 0 / 0.4);
-  opacity: 0; transform: scale(0.985); pointer-events: none; visibility: hidden; transition: opacity 150ms ease-out, transform 150ms ease-out, visibility 0s 150ms; }
-body.setup #sd, body.usage #ud { opacity: 1; transform: none; pointer-events: auto; visibility: visible; transition: opacity 150ms ease-out, transform 150ms ease-out; }
-@media (min-width: 1024px) { .modal { width: min(1280px, calc(100% - 80px)); height: min(960px, calc(100% - 80px)); } }
+body.pd-open .veil { opacity: 1; pointer-events: auto; visibility: visible; transition: opacity 200ms ease; }
+/* They take the window rather than floating over it: the sidebar turns into their list (its own items slide away
+   under it), and their page rises in the chat's place. Closing runs it backwards. */
+.modal { position: fixed; z-index: 31; inset: 0; display: grid; grid-template-columns: min(var(--side-w, 232px), 50vw) minmax(0, 1fr); min-height: 0; overflow: hidden;
+  color: var(--text); pointer-events: none; visibility: hidden; transition: visibility 0s 280ms; }
+body.setup #sd, body.usage #ud { pointer-events: auto; visibility: visible; transition: none; }
+.modal > .st-nav { grid-column: 1; opacity: 0; transition: opacity 200ms ease 60ms; }
+.modal > .st-nav > .st-nav-in { opacity: 0; transform: translateX(18px); transition: opacity 180ms ease, transform 320ms var(--ease); }
+.modal > .st-main { grid-column: 2; background: var(--bg); opacity: 0; transition: opacity 160ms ease; }
+.modal > .st-main > * { opacity: 0; transform: translateY(12px); transition: opacity 160ms ease, transform 360ms var(--ease); }
+body.setup #sd > *, body.usage #ud > * { opacity: 1; transition-delay: 0s; }
+body.setup #sd > .st-nav > .st-nav-in, body.usage #ud > .st-nav > .st-nav-in, body.setup #sd > .st-main > *, body.usage #ud > .st-main > * { opacity: 1; transform: none; transition: opacity 220ms ease 90ms, transform 380ms var(--ease) 90ms; }
+/* the chat behind fades as the page takes its place, so the two are never seen through each other */
+.stage { transition: opacity 160ms ease; }
+body.setup .stage, body.usage .stage { opacity: 0; }
+/* the sidebar's own items step aside as it turns */
+.side-list { transition: opacity 180ms ease, transform 320ms var(--ease); }
+body.setup .side-list, body.usage .side-list { opacity: 0; transform: translateX(-18px); }
+@media (prefers-reduced-motion: reduce) { .modal > *, .modal > * > *, .side-list { transform: none !important; } }
+/* the way back at the top of the sidebar, where the mark was */
+.side-head { display: flex; flex: none; align-items: center; height: 48px; padding: 0 8px; }
+body.mac-frame .side-head { padding-left: 80px; }
+.side-back { display: inline-flex; align-items: center; gap: 6px; min-width: 0; height: 32px; padding: 0 10px 0 6px; border-radius: var(--r-s); font-size: 14px; font-weight: 600; color: var(--side-ink); transition: background-color var(--t-fast) ease; }
+.side-back:hover { background: var(--side-hover); }
+.side-back:active { background: var(--side-on); }
+.side-back > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-back-i { display: grid; place-items: center; width: 16px; height: 16px; color: var(--side-dim); transform: rotate(180deg); transition: transform var(--t-mid) var(--ease); }
+.side-back:hover .side-back-i { transform: rotate(180deg) translateX(2px); color: var(--side-ink); }
 
 /* the window's own controls: 8px corners, 32px tall, a hairline and a faint fill */
 .modal .pill { height: 32px; padding: 0 11px; border-radius: 8px; font-size: 14px; font-weight: 500; border: 1px solid var(--line-strong); background: color-mix(in srgb, var(--line-strong) 32%, transparent); box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05); }
@@ -936,13 +958,12 @@ body:not(.promos):not(.newproj):not(.all) .stage:has(.main > .headfold) > .top::
 .main > .dock { grid-row: 3; grid-column: 1; z-index: 2; align-self: end; pointer-events: none; }
 .main > .dock > * { pointer-events: auto; }
 @media (max-width: 980px) {
-  .app { grid-template-columns: min(var(--side-w, 232px), 40vw) minmax(0, 1fr); }
+  .app, .modal { grid-template-columns: min(var(--side-w, 232px), 40vw) minmax(0, 1fr); }
   .nav .tab, .ov-mode button { padding: 0 8px; }
 }
 @media (max-width: 760px) {
   .app { grid-template-columns: 168px minmax(0, 1fr); }
-  /* Settings and Usage fill the window */
-  .modal { width: 100%; height: 100%; border-radius: 0; border: 0; }
+  .modal { grid-template-columns: 168px minmax(0, 1fr); }
   .picker, .picker.own { grid-template-columns: 44px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; height: min(420px, 72vh); }
   .pk-ais { grid-row: 1 / 3; }
   .pk-effort { grid-column: 2; border-left: 0; border-top: 1px solid var(--line); }

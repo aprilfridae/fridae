@@ -87,3 +87,33 @@ def history(now):
 
 def local(now):
     return {"projects": PROJECTS, "events": events(now), "history": history(now), "next": 1}
+
+
+def limits(now):
+    """Plan limits as the app's status has them (limits.rs): two Claude accounts and a Gemini one, one running low."""
+    H, W = 18000, 604800
+    return {"accounts": [
+        {"ai": "claude", "account": "own", "label": "Claude · Account 1", "checked": now - 120, "windows": [
+            {"id": "five_hour", "label": "Session", "used": 0.38, "resets": now + 2 * 3600 + 600, "length": H},
+            {"id": "seven_day", "label": "Weekly", "used": 0.46, "resets": now + 3 * 86400, "length": W},
+            {"id": "seven_day_opus", "label": "Weekly · Opus", "used": 0.84, "resets": now + 3 * 86400, "length": W}]},
+        {"ai": "claude", "account": "claude-2-demo", "label": "Claude · Account 2", "checked": now - 300, "windows": [
+            {"id": "five_hour", "label": "Session", "used": 0.05, "resets": now + 4 * 3600, "length": H},
+            {"id": "seven_day", "label": "Weekly", "used": 0.21, "resets": now + 5 * 86400, "length": W}]},
+        {"ai": "gemini", "account": "own", "label": "Gemini · Account 1", "checked": now - 240, "windows": [
+            {"id": "5h", "label": "Session", "used": 0.12, "resets": now + 3 * 3600, "length": H},
+            {"id": "weekly", "label": "Weekly", "used": 0.31, "resets": now + 6 * 86400, "length": W}]}]}
+
+
+def usage(now):
+    """Two weeks of turns (usage.rs's lines), made up: busier on some days, more Claude than the rest."""
+    import random
+    rnd, out = random.Random(7), []
+    for d in range(14):
+        day = now - (13 - d) * 86400
+        for ai, turns, size in (("claude", 6 + (d * 5) % 11, 90000), ("gemini", (d * 3) % 6, 60000), ("opencode", (d % 4 == 1) * 3, 40000), ("cursor", (d % 5 == 2) * 2, 50000)):
+            for _ in range(turns):
+                inp, outp, cache = rnd.randint(size // 3, size), rnd.randint(size // 20, size // 6), rnd.randint(size, size * 4)
+                out.append({"t": day - rnd.randint(0, 6 * 3600), "ai": ai, "input": inp, "output": outp, "cache_read": cache, "total": inp + outp + cache,
+                            "cost": round((inp * 3 + outp * 15) / 1e6, 4) if ai == "claude" else None})
+    return out

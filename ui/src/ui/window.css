@@ -16,14 +16,8 @@ body.framed [data-drag] { -webkit-user-select: none; user-select: none; }
 /* the project panel and windows over the page keep clear of the controls */
 body.framed .drawer { top: 52px; }
 /* The Mac: one window with no title bar of its own. The system's close, minimise and zoom buttons sit at the left of the
-   sidebar's head (app-rs/src/main.rs puts them there) and the logo alone at its right end; the top bar and the sidebar's head move the window. */
+   sidebar's head (app-rs/src/main.rs puts them there); the top bar and the sidebar's head move the window. */
 body.mac-frame [data-drag] { -webkit-user-select: none; user-select: none; }
-body.mac-frame .mark { justify-content: flex-end; padding-left: 88px; }
-body.mac-frame .mark span { display: none; }
-/* Settings and Usage start below the window's buttons: at a large text size the window's own gap round them is
-   smaller than the buttons' row, and their corner ran under the buttons */
-body.mac-frame:not(.win-full) .modal, body.framed .modal { top: 48px; bottom: 24px; height: min(960px, calc(100% - 72px)); }
-/* where they fill the window (a narrow window, or large text), the same: from below the buttons to the bottom */
-@media (max-width: 760px) {
-  body.mac-frame:not(.win-full) .modal, body.framed .modal { top: 48px; bottom: 0; height: calc(100% - 48px); border-top: 1px solid var(--line); }
-}
+/* Settings and Usage take the whole window as the page does: on the Mac their way back sits beside the window's
+   buttons, where the logo was; on Windows their Close keeps clear of the window's controls */
+body.framed .modal .st-head { padding-right: 146px; }

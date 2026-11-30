@@ -88,14 +88,15 @@ Where things live:
 - `ui/src/host.ts` - what the new screens ask of the old page (`refresh`, `say`, `setTheme`, and where a press in the
   sidebar or the graph goes: `showProject`, `openChat`, `openChatById`, `openInReview`, `setView`, ...): the old page
   hands these over once with `fridae.setHost({...})`, and a screen reaches the old page no other way.
-- `ui/src/windows.ts` - Settings and Usage are windows over the page: `openSetup`, `closeSetup`, `openUsage`,
+- `ui/src/windows.ts` - Settings and Usage take the window: the sidebar turns into their list (`ui/SideHead.tsx`, the
+  "‹ Settings" way back at its top) and their page takes the chat's place: `openSetup`, `closeSetup`, `openUsage`,
   `closeUsage` (the page behind goes inert; the keyboard's way back is still the old page's `panelOpened` and
   `panelClosed`, which its project panel shares). The old page's own callers go through `fridae.windows`.
 - `ui/src/api.ts` - `api(path, body)`, the same call to the app's server the old page makes. `ui/src/util.ts`: `ago`,
   `fmtTokens`, `post`. `ui/src/ai.ts`: the AIs and signing in to them (the words and the presses), used by Settings
   and, through `fridae.ai`, by the old page's model picker.
 - `ui/src/ui/` - small pieces every screen may use: `SettingsRow`, `Group`, `Switch`, `Segmented`, `Field`, `More`,
-  `Press` (a button greyed while its press runs), `Row` (`DotRow`, `ListRow`), `icons`, and `memo` (a component drawn
+  `Press` (a button greyed while its press runs), `Row` (`DotRow`, `ListRow`), `SideHead`, `icons`, and `memo` (a component drawn
   again only when a prop changed).
 - `ui/src/<screen>/` - one folder per screen: its components and its own `.css`.
   - `review/`: `Review.tsx` (the screen), `Tabs.tsx`, `ItemsBox.tsx`, `PictureItem.tsx`, `PlainItem.tsx`, `Card.tsx`
@@ -106,15 +107,16 @@ Where things live:
     `Appearance`, `Connections`, `Experts`, `Permissions`, `Images`, `Skills`, `Knowledge` with `Rag` and
     `Submissions`, `Chats`, `Guide` with `guide-data.ts`, `About`), `skills-data.ts` (what Skills and Knowledge know
     and every press on them) and `Cards.tsx` (the decision and clash cards).
-  - `usage/`: `UsageWindow.tsx`, `UsagePop.tsx` (the pop-up at the bottom left), `Bars.tsx` (an account's limits as
-    bars), `limits.ts` (the limits worked out from `status.limits`, in any of its three shapes) and `usage.ts`
-    (today's tokens).
+  - `usage/`: `UsageWindow.tsx` (the list of AIs in the sidebar's place, and the page: every AI together, or one AI),
+    `Charts.tsx` (a limit as a ring, the last 14 days as columns, in the theme's accent), `Bars.tsx` (an account's
+    limits as bars), `limits.ts` (the limits worked out from `status.limits`, in any of its three shapes) and
+    `usage.ts` (today's tokens and the last 14 days', the AI shown, the AIs listed).
     Each has its own CSS (`settings/settings.css`, `usage/usage.css`).
-  - `sidebar/`: `Sidebar.tsx` (the mark, the list, the foot; `SideOver`: the menu and the dialog, drawn over the page),
+  - `sidebar/`: `Sidebar.tsx` (the empty head the Mac's window buttons sit in, the list, the foot; `SideOver`: the menu and the dialog, drawn over the page),
     `List.tsx` (the list and its keys), `rows.tsx` (one small component per kind of row, each a `memo`), `model.ts`
     (the rows as plain values, worked out from the store), `fold.ts` (whose experts are shown, kept on this computer)
     and `ease.ts` (a list easing open and shut), `ProjectMenu.tsx`, `Rename.tsx`, `DeleteProject.tsx`, `Foot.tsx` (the
-    update button, the usage pop-up, the dot, the gear), `Grip.tsx` and `width.ts` (the width: the handle, and
+    update button, the gear and Usage side by side, the dot), `Grip.tsx` and `width.ts` (the width: the handle, and
     Settings' three widths), `team.ts` (a team's words) and `sidebar.css`.
   - `overview/`: `Overview.tsx` (the top line, the "?" key, the graph's place), `graph.ts` (the chats' graph in 3D:
     what to show, its colours and names, what a press opens), `mode.tsx` (the Chats / Knowledge switch in the top
@@ -135,7 +137,7 @@ Where things live:
     A frame drawn only for the twinkle leaves the names where they are (they are laid out again at most every
     quarter second then).
   - The README's screenshots (`docs/screenshots/`) are of `tests/remote-page/mock.py` run with `MOCK_DEMO=1`
-    (made-up projects and chats from `tests/remote-page/demo.py`) and `MOCK_KNOWLEDGE=vault`, at 1440x900 and
+    (made-up projects, chats, plan limits and two weeks of usage from `tests/remote-page/demo.py`) and `MOCK_KNOWLEDGE=vault`, at 1440x900 and
     twice the pixels, so nothing of anyone's real work is shown.
   - Idle cost, kept low on purpose: `index.html`'s `refresh()` shares one `/api/status` ask among calls that come
     close together and paints nothing when the answer did not change; it, the Review poll, usage and the paired

@@ -1,5 +1,5 @@
-/* An account's limits as bars: each filled to what is left, with the even-pace line in a gap cut from it (kept
-   inside at 0 and 100), and when it starts again. `compact` is the pop-up's smaller drawing. */
+/* An account's limits as bars: each filled to what is left, and when it starts again. `compact` is a smaller
+   drawing. */
 import { useEffect, useState } from "preact/hooks";
 import { PACE, formatResetsAt, formatResetsIn, paceOf, paceRemainingPercent, remainingPercent, type Win } from "./limits";
 
@@ -12,23 +12,19 @@ export function useNow() {
 function Bar({ w, now }: { w: Win; now: number }) {
   const remaining = remainingPercent(w), timeLeft = paceRemainingPercent(w, now), resetsIn = formatResetsIn(w, now), resetsAt = formatResetsAt(w, now);
   const said = w.label + ": " + remaining + "% left" + (timeLeft === null ? "" : ", " + timeLeft + "% of the time left") + (resetsIn ? ", " + resetsIn : "");
-  const tip = remaining + "% left" + (timeLeft === null ? "" : " · " + timeLeft + "% of the time left. The line is where even spending would be") + "." + (resetsAt ? " Resets " + resetsAt + (resetsIn ? " · " + resetsIn : "") + "." : "");
-  let gap: string | undefined, at = "";
-  if (timeLeft !== null) {
-    at = "clamp(3px, " + timeLeft + "%, calc(100% - 3px))";
-    const left = "calc(" + at + " - 3px)", right = "calc(" + at + " + 3px)", near = "-1px", far = "calc(100% + 1px)";
-    gap = "clip-path: polygon(" + [near + " " + near, left + " " + near, left + " " + far, right + " " + far, right + " " + near, far + " " + near, far + " " + far, near + " " + far].join(", ") + ")";
-  }
+  const tip = remaining + "% left" + (timeLeft === null ? "" : " · " + timeLeft + "% of the time left") + "." + (resetsAt ? " Resets " + resetsAt + (resetsIn ? " · " + resetsIn : "") + "." : "");
   return (
     <div class={"lw-bar" + (remaining <= 20 ? " low" : "")} role="img" tabindex={0} aria-label={said} title={tip}>
-      <div class="lw-clip" style={gap}><div class="lw-track"></div>{remaining > 0 && <div class="lw-fill" style={"width: " + remaining + "%"}></div>}</div>
-      {timeLeft !== null && <span class="lw-tick" aria-hidden="true" style={"left: " + at}></span>}
+      <div class="lw-clip"><div class="lw-track"></div>{remaining > 0 && <div class="lw-fill" style={"width: " + remaining + "%"}></div>}</div>
     </div>
   );
 }
-function Pace({ pace }: { pace: string }) {
+/* `words`: a short word beside the mark ("Ahead of pace"), for where there is room */
+export function Pace({ pace, words }: { pace: string; words?: boolean }) {
   const [label, d] = PACE[pace];
-  return <span class="lw-pace" role="img" aria-label={label} title={label}><svg width="14" height="14" viewBox="0 0 15 15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{d.split("|").map((x) => <path d={x} />)}</svg></span>;
+  const mark = <svg width="14" height="14" viewBox="0 0 15 15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{d.split("|").map((x) => <path d={x} />)}</svg>;
+  if (words) return <span class={"lw-pace words " + pace} title={label}>{mark}<span>{label.split(":")[0]}</span></span>;
+  return <span class="lw-pace" role="img" aria-label={label} title={label}>{mark}</span>;
 }
 export function LimitWindows({ windows, now, compact }: { windows: Win[]; now: number; compact?: boolean }) {
   return (
