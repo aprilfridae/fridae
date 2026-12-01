@@ -27,7 +27,7 @@ use std::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::paths::{self, EXE_NAME, OLD_EXE_NAME, PATHS, UPDATE_REPO, VERSION};
+use crate::paths::{self, EXE_NAME, FORMER_REPO, OLD_EXE_NAME, PATHS, UPDATE_REPO, VERSION};
 
 /// The program in an unpacked update: `Fridae.exe`, or `Fridae Studios.exe` in a release from before the rename.
 fn program_in(folder: &std::path::Path) -> Option<PathBuf> {
@@ -160,23 +160,36 @@ fn check() -> Result<Found, String> {
         .call()
         .map_err(|e| e.to_string())?;
     let rel: Value = serde_json::from_str(&resp.body_mut().read_to_string().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    Ok(release_of(&rel, this_build(), std::env::consts::ARCH, &format!("https://github.com/{UPDATE_REPO}/")))
+    let pages = repo_pages();
+    Ok(release_of(&rel, this_build(), std::env::consts::ARCH, &pages.iter().map(String::as_str).collect::<Vec<_>>()))
+}
+
+/// The project's own addresses on GitHub: under the release repository's name, and under its name before the rename
+/// (GitHub forwards that one, and a copy from before the rename only knows it).
+fn repo_pages() -> Vec<String> {
+    [UPDATE_REPO, FORMER_REPO].iter().filter(|r| !r.is_empty()).map(|r| format!("https://github.com/{r}/")).collect()
+}
+
+/// A page or file of the project's own releases: under one of `ours` (each ends in "/", so a longer name that only
+/// starts like ours is not)
+fn is_ours(url: &str, ours: &[&str]) -> bool {
+    ours.iter().any(|o| o.ends_with('/') && url.starts_with(o))
 }
 
 /// What a release (GitHub's latest-release answer) holds for a build on a processor. Only files and pages of the
 /// project's own releases (`ours`) count.
-fn release_of(rel: &Value, build: Build, arch: &str, ours: &str) -> Found {
+fn release_of(rel: &Value, build: Build, arch: &str, ours: &[&str]) -> Found {
     let Some(tag) = rel["tag_name"].as_str() else {
         return Found::Nothing;
     };
     let version = tag.trim_start_matches(['v', 'V']).to_string();
-    let page = rel["html_url"].as_str().filter(|p| p.starts_with(ours)).unwrap_or("").to_string();
+    let page = rel["html_url"].as_str().filter(|p| is_ours(p, ours)).unwrap_or("").to_string();
     let assets = rel["assets"].as_array().cloned().unwrap_or_default();
     let Some(asset) = pick_asset(&assets, build, arch) else {
         return Found::NotForThisSystem { version, page };
     };
     let url = asset["browser_download_url"].as_str().unwrap_or("").to_string();
-    if !url.starts_with(ours) {
+    if !is_ours(&url, ours) {
         return Found::Nothing; // only ever download from the project's own releases
     }
     let digest = asset["digest"].as_str().unwrap_or("");
@@ -498,7 +511,8 @@ pub fn run(download_too: Option<bool>) {
 /// Open the latest release's page (a Mac downloads the new version there). Only a page of the project's own releases.
 pub fn open_page() -> bool {
     let page = state()["page"].as_str().unwrap_or("").to_string();
-    page.starts_with(&format!("https://github.com/{UPDATE_REPO}/")) && paths::open_that(page).is_ok()
+    let pages = repo_pages();
+    is_ours(&page, &pages.iter().map(String::as_str).collect::<Vec<_>>()) && paths::open_that(page).is_ok()
 }
 
 /// Check now and then for as long as the app is open.
@@ -560,8 +574,24 @@ mod tests {
     }
 
     #[test]
+    fn a_renamed_repo_is_still_ours_under_either_name_and_no_one_elses_is() {
+        // the repo went from aprilfridae/fridae-studios to aprilfridae/fridae on 2026-12-01: GitHub forwards the old
+        // name's questions, and its answers carry the new name. Copies from before the rename only knew the old one.
+        let ours: &[&str] = &["https://github.com/me/new/", "https://github.com/me/old/"];
+        let rel = |repo: &str| json!({"tag_name": "v9.9.9", "html_url": format!("https://github.com/{repo}/releases/tag/v9.9.9"),
+            "assets": [{"name": "Fridae.zip", "browser_download_url": format!("https://github.com/{repo}/releases/download/v9.9.9/Fridae.zip"), "size": 5}]});
+        for repo in ["me/new", "me/old"] {
+            assert!(matches!(release_of(&rel(repo), Build::Windows, "x86_64", ours), Found::Release(r) if r.page.starts_with(&format!("https://github.com/{repo}/"))), "{repo}");
+        }
+        assert!(matches!(release_of(&rel("me/newer"), Build::Windows, "x86_64", ours), Found::Nothing), "a name that only starts like ours");
+        assert!(matches!(release_of(&rel("someone/new"), Build::Windows, "x86_64", ours), Found::Nothing));
+        assert!(is_ours("https://github.com/me/old/releases/tag/v1", ours) && !is_ours("https://github.com/me/older/x", ours));
+        assert_eq!(repo_pages(), vec![format!("https://github.com/{UPDATE_REPO}/"), format!("https://github.com/{FORMER_REPO}/")]);
+    }
+
+    #[test]
     fn a_release_without_this_systems_file_is_named_not_offered() {
-        let ours = "https://github.com/me/app/";
+        let ours: &[&str] = &["https://github.com/me/app/"];
         let rel = json!({"tag_name": "v9.9.9", "html_url": "https://github.com/me/app/releases/tag/v9.9.9",
                          "assets": [{"name": "Fridae.zip", "browser_download_url": "https://github.com/me/app/releases/download/v9.9.9/Fridae.zip", "size": 5}]});
         for build in [Build::Mac, Build::LinuxAppImage, Build::LinuxTar] {

@@ -15,4 +15,5 @@ fn main() {
     let src = fs::read_to_string("../python/rbxpaths.py").unwrap_or_default();
     println!("cargo:rustc-env=FRIDAE_VERSION={}", pick(&src, "VERSION"));
     println!("cargo:rustc-env=FRIDAE_REPO={}", pick(&src, "UPDATE_REPO"));
+    println!("cargo:rustc-env=FRIDAE_FORMER_REPO={}", pick(&src, "FORMER_REPO"));
 }

@@ -3350,6 +3350,10 @@ wry on WebKitGTK 4.1, arboard. `cargo build --no-default-features` has no window
 - **Packages:** `packaging/build_linux.py` (the desktop `.tar.gz`, and an AppImage when linuxdeploy is there) and
   `build_linux.py --headless` (`fridae-headless`, the tools, `fridae-headless.service`, `README-headless.txt`). The
   Linux app's self-update never picks the headless file (`update.rs`, `Build::LinuxTar`).
+  The release repository is `UPDATE_REPO` in `python/rbxpaths.py` (`aprilfridae/fridae`). Its name until 2026-12-01,
+  `FORMER_REPO` (`aprilfridae/fridae-studios`), still counts as the project's own (`update.rs`, `repo_pages`): GitHub
+  forwards the old name's questions, but its answers give the new name, and a copy only downloads from addresses
+  it knows as its own, so copies from before 2.9.1 cannot update past the rename.
 - **systemd:** `packaging/linux/fridae-headless.service`, a user unit (`systemctl --user`); it outlives the login only
   with `loginctl enable-linger`, which needs an admin, so it is documented, never run by the app.
 - **Docker / Unraid:** `packaging/docker/` (`build.sh` makes the image `fridae-headless` from the headless tarball;

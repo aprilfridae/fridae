@@ -10,7 +10,7 @@ Claude Code, Gemini, Cursor, Codex and OpenCode in one place: projects, chats, a
 the same time, your notes and skills, and a map of everything you know. You say what you want in plain words,
 and it shows you what it did.
 
-[![Latest release](https://img.shields.io/github/v/release/aprilfridae/fridae-studios?style=flat-square&label=release&color=111112)](../../releases/latest)
+[![Latest release](https://img.shields.io/github/v/release/aprilfridae/fridae?style=flat-square&label=release&color=111112)](../../releases/latest)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-111112?style=flat-square)
 ![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon-111112?style=flat-square)
 ![Linux](https://img.shields.io/badge/Linux-x86__64-111112?style=flat-square)
@@ -92,7 +92,7 @@ in Cursor, Codex, Gemini CLI and other agents.
 
 ## Download
 
-The latest version is **2.9.0**. Pick the download for your computer from the [latest release](../../releases/latest):
+The latest version is **2.9.1**. Pick the download for your computer from the [latest release](../../releases/latest):
 
 | Your computer | Download | Status |
 |---|---|---|
@@ -100,6 +100,9 @@ The latest version is **2.9.0**. Pick the download for your computer from the [l
 | **macOS** 12+ on Apple Silicon (M1 or newer) | `Fridae-macOS.dmg` | New, no self-update yet |
 | **Linux** (x86_64) | `Fridae-linux-x86_64.tar.gz` | New. Everything but the Roblox Studio parts (Studio has no Linux version) |
 | **Linux server**, no screen | `Fridae-linux-x86_64-headless.tar.gz` | New. Driven from Fridae on your other computers |
+
+**On 2.9.0 or older?** Download 2.9.1 by hand once. The project moved to a new address on GitHub, and copies from
+before 2.9.1 can't follow it to update themselves. From 2.9.1 on, Windows updates itself again.
 
 <details>
 <summary><b>Installing on Windows, macOS and Linux</b></summary>

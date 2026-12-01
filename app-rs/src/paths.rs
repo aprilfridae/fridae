@@ -24,6 +24,8 @@ pub const APP: &str = "Fridae";
 pub const DATA_DIR: &str = "Fridae Studios";
 pub const VERSION: &str = env!("FRIDAE_VERSION");
 pub const UPDATE_REPO: &str = env!("FRIDAE_REPO");
+/// The release repository's name before it was renamed: its addresses are still the project's own.
+pub const FORMER_REPO: &str = env!("FRIDAE_FORMER_REPO");
 /// The shared skill vault on GitHub.
 pub const VAULT_REPO: &str = "aprilfridae/fridae-vault";
 /// The app's program: `Fridae.exe` on Windows, `Fridae` in the Linux folder (and inside the Mac's .app).
