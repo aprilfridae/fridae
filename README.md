@@ -13,6 +13,7 @@ and it shows you what it did.
 [![Latest release](https://img.shields.io/github/v/release/aprilfridae/fridae-studios?style=flat-square&label=release&color=111112)](../../releases/latest)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-111112?style=flat-square)
 ![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon-111112?style=flat-square)
+![Linux](https://img.shields.io/badge/Linux-x86__64-111112?style=flat-square)
 ![Made with Rust](https://img.shields.io/badge/made%20with-Rust-111112?style=flat-square)
 
 [**Download**](../../releases/latest) · [What it does](#what-it-does) · [Studio mode](#studio-mode) · [Build from source](DEVELOPING.md)
@@ -65,7 +66,8 @@ and it shows you what it did.
 - **It remembers.** Your notes, skills and the lessons each project teaches it live in one Knowledge folder.
   Agents look things up there instead of reading whole manuals, and only read the part they need.
 - **Your other computers too.** Pair another computer on your network and its projects and chats show up here;
-  a chat can move from one to the other.
+  a chat can move from one to the other, with its files and the AI's own memory of it.
+- **Windows, macOS and Linux.** A Linux server with no screen can run Fridae too, driven from your other computers.
 - **Nothing happens behind your back.** Fridae never publishes, spends money or deletes your work without asking.
 - **Light on your computer.** Its background checks slow down while no AI is working and pause while the window
   is hidden.
@@ -90,7 +92,7 @@ in Cursor, Codex, Gemini CLI and other agents.
 
 ## Download
 
-Pick the download for your computer from the [latest release](../../releases/latest):
+The latest version is **2.9.0**. Pick the download for your computer from the [latest release](../../releases/latest):
 
 | Your computer | Download | Status |
 |---|---|---|
