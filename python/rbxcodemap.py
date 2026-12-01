@@ -431,7 +431,9 @@ def sync_shadow(project, out_dir):
     tmp = "%s.%d.%d.tmp" % (record_path, os.getpid(), threading.get_ident())
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump({"cleaner": CLEANER, "files": now}, f)
-    os.replace(tmp, record_path)
+    # (another build saving its record at the same moment makes Windows refuse for an instant: retried there)
+    import rbxpaths
+    rbxpaths.replace(tmp, record_path)
     return len(now), changed
 
 
