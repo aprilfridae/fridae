@@ -18,12 +18,14 @@ import { at, bare, machineOf, nameOf, withM } from "./route";
 
 /* "wait": for the reply to be over; "copy": the project's files are going; "go": the chat is going */
 export type Stage = "wait" | "copy" | "go";
-type Pending = { to: string; stage: Stage; move: string };
+/* `copied`: while the files copy, how many bytes have gone of how many */
+type Pending = { to: string; stage: Stage; move: string; copied?: [number, number] };
 /* chat id (as the page has it) -> where it goes */
 const pending: Record<string, Pending> = {};
 
 export const movingTo = (id: string): string | null => (id in pending ? pending[id].to : null);
 export const stageOf = (id: string): Stage | null => (id in pending ? pending[id].stage : null);
+export const copiedOf = (id: string): [number, number] | null => (id in pending && pending[id].stage === "copy" && pending[id].copied) || null;
 
 const call = (m: string, body: any) => api(at(m, "/api/chat-move"), body).catch(() => null);
 const cut = (id: string) => { delete pending[id]; poke(); };
@@ -82,8 +84,14 @@ async function go(id: string, tries = 0) {
     want.stage = "copy"; poke();
     /* the hold lasts five minutes unless renewed: renewed each minute while a big project copies */
     const renew = setInterval(() => call(from, { action: "hold", agent: bare(id), on: true, move: want.move }), 60000);
-    const c = await api("/api/project-copy", { action: "copy", from, path: bare(proj), to }).catch(() => null);
-    clearInterval(renew);
+    /* how far the copy has got, asked of this window's own app (which runs it) each second */
+    const job = newMove();
+    const ask = setInterval(async () => {
+      const r = await api("/api/project-copy", { action: "progress", job }).catch(() => null);
+      if (pending[id] === want && want.stage === "copy" && r && r.ok) { want.copied = [r.done, r.total]; poke(); }
+    }, 1000);
+    const c = await api("/api/project-copy", { action: "copy", from, path: bare(proj), to, job }).catch(() => null);
+    clearInterval(renew); clearInterval(ask);
     if (pending[id] !== want) return;   /* taken back meanwhile */
     if (!c || !c.ok) {
       await release(id); poke();

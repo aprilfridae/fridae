@@ -344,6 +344,15 @@ fn the_background_check_follows_whether_a_computer_answers() {
     assert_eq!(b.find(HOST_ID).unwrap()["online"], true);
 }
 
+#[test]
+#[cfg(any(windows, unix))] // pairing keeps the token safe: DPAPI on Windows, a key of its own on a Mac or Linux
+fn a_computer_renamed_there_shows_its_new_name_after_the_background_check() {
+    let (b, _h) = paired("renamed");
+    b.set_name_of(HOST_ID, "Old name");
+    check_all(&b);
+    assert_eq!(b.find(HOST_ID).unwrap()["name"], "Desk", "its hello says Desk now");
+}
+
 /// A "who is there" answerer on 127.0.0.1 that replies once, after `delay_ms`, as `id` on `port` with `fp`.
 fn answerer(id: &'static str, port: u16, fp: String, delay_ms: u64) -> std::net::SocketAddr {
     let sock = UdpSocket::bind("127.0.0.1:0").unwrap();

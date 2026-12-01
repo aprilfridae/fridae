@@ -686,7 +686,8 @@ pub struct Ctx {
     pub pairing: Arc<Mutex<Pairing>>,
     pub fp: String,
     pub id: String,
-    pub name: String,
+    /// its name as the user last set it (Settings › Other computers), read for each hello so a rename shows at once
+    pub name: Box<dyn Fn() -> String + Send + Sync>,
     pub backend: Box<dyn Fn() -> Option<(u16, String)> + Send + Sync>,
     /// `READ_LIMIT` (shorter in tests)
     pub read_limit: Duration,
@@ -923,7 +924,7 @@ fn serve<S: Read + Write>(ctx: &Ctx, slot: &Slot, s: &mut S) {
         ("GET", "/remote/hello") => {
             slot.read();
             let pairing = ctx.pairing.lock().unwrap_or_else(|e| e.into_inner()).live_code(now()).is_some();
-            answer(c.s, 200, &json!({"fridae": 1, "id": ctx.id, "name": ctx.name, "version": crate::paths::VERSION, "pairing": pairing}));
+            answer(c.s, 200, &json!({"fridae": 1, "id": ctx.id, "name": (ctx.name)(), "version": crate::paths::VERSION, "pairing": pairing}));
         }
         ("POST", "/remote/pair") => {
             let v: Value = c.body(&head, 16 * 1024).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
@@ -1312,7 +1313,7 @@ pub fn listen(ctx: Arc<Ctx>, cert: &cert::Cert, ip: &str, ports: std::ops::Range
         match UdpSocket::bind((ip, dp)) {
             Ok(udp) => {
                 discover_port = udp.local_addr().ok().map(|a| a.port());
-                let reply = json!({"fridae": 1, "id": ctx.id, "name": ctx.name, "port": port, "fp": ctx.fp}).to_string();
+                let reply = json!({"fridae": 1, "id": ctx.id, "name": (ctx.name)(), "port": port, "fp": ctx.fp}).to_string();
                 let stop = stop.clone();
                 threads.push(thread::spawn(move || discovery(udp, reply, stop)));
             }
@@ -1435,7 +1436,7 @@ fn turn_on(st: &mut State) {
         };
         let me = rc::identity();
         let text = |k: &str| me[k].as_str().unwrap_or("").to_string();
-        let ctx = Arc::new(Ctx { pairing: PAIRING.clone(), fp: cert.fp.clone(), id: text("id"), name: text("name"), backend: Box::new(crate::server::local), read_limit: READ_LIMIT, offered: Box::new(|o| crate::remote_client::take_offer(crate::remote_client::book(), o)) });
+        let ctx = Arc::new(Ctx { pairing: PAIRING.clone(), fp: cert.fp.clone(), id: text("id"), name: Box::new(|| rc::identity()["name"].as_str().unwrap_or("").to_string()), backend: Box::new(crate::server::local), read_limit: READ_LIMIT, offered: Box::new(|o| crate::remote_client::take_offer(crate::remote_client::book(), o)) });
         match listen(ctx, &cert, "0.0.0.0", LISTEN_PORT..=LISTEN_PORT + 9, Some(DISCOVER_PORT)) {
             Ok((l, warning)) => {
                 st.on = Some(l);
@@ -1463,7 +1464,7 @@ fn state_json(st: &State) -> Value {
     let me = rc::identity();
     let mut p = PAIRING.lock().unwrap_or_else(|e| e.into_inner());
     json!({
-        "on": setting_on(), "port": st.on.as_ref().map(|l| l.port), "id": me["id"], "name": me["name"], "fp": st.fp,
+        "on": setting_on(), "port": st.on.as_ref().map(|l| l.port), "id": me["id"], "name": me["name"], "system_name": me["system_name"], "fp": st.fp,
         "devices": p.devices_json(), "code": p.code_json(now()), "error": st.error,
     })
 }
@@ -1473,8 +1474,8 @@ pub fn api_get() -> Value {
     state_json(&STATE.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
-/// POST /api/remote/host `{"action": "on" | "off" | "code" | "cancel-code" | "revoke", "device"}`, from the user's
-/// presses in Settings only (the setting is guarded, so no AI turns it on through the settings file).
+/// POST /api/remote/host `{"action": "on" | "off" | "code" | "cancel-code" | "revoke" | "rename", "device", "name"}`,
+/// from the user's presses in Settings only (the setting is guarded, so no AI turns it on through the settings file).
 pub fn api_post(body: &Value) -> Value {
     let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
     match body["action"].as_str().unwrap_or("") {
@@ -1490,6 +1491,8 @@ pub fn api_post(body: &Value) -> Value {
             PAIRING.lock().unwrap_or_else(|e| e.into_inner()).new_code(now());
         }
         "cancel-code" => PAIRING.lock().unwrap_or_else(|e| e.into_inner()).cancel_code(),
+        // this computer's name, here and on the user's other computers (blank: the system's own)
+        "rename" => rc::set_name(body["name"].as_str().unwrap_or("")),
         "revoke" => {
             let device = body["device"].as_str().unwrap_or("");
             PAIRING.lock().unwrap_or_else(|e| e.into_inner()).revoke(device);
@@ -1845,7 +1848,7 @@ mod tests {
         let pairing = Arc::new(Mutex::new(Pairing::load(&dir)));
         let code = pairing.lock().unwrap().new_code(1000);
         let token = pairing.lock().unwrap().pair("laptop1", "Laptop", &rc::proof(&code, FP, "laptop1").client, FP, 1001).unwrap().0;
-        let ctx = Ctx { pairing, fp: FP.into(), id: "host1".into(), name: "Desktop".into(), backend: Box::new(move || Some((local, "page-token".into()))), read_limit: READ_LIMIT, offered: Box::new(|_| false) };
+        let ctx = Ctx { pairing, fp: FP.into(), id: "host1".into(), name: Box::new(|| "Desktop".into()), backend: Box::new(move || Some((local, "page-token".into()))), read_limit: READ_LIMIT, offered: Box::new(|_| false) };
         let (code, said) = served(&ctx, &format!("POST /api/send HTTP/1.1\r\nAuthorization: Bearer {token}\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6;x=y\r\n world\r\n0\r\n\r\n"));
         assert_eq!((code, said["body"].clone(), said["token"].clone()), (207, json!("hello world"), json!("page-token")));
         // a body too large is refused before it is read; without a token, before anything else
@@ -2016,7 +2019,7 @@ mod tests {
         let again = cert::load_or_make(&dir, &key.0).expect("loaded again");
         assert_eq!(again.fp, first.fp);
         for c in [&first, &again] {
-            let ctx = Arc::new(Ctx { pairing: Arc::new(Mutex::new(Pairing::load(&dir))), fp: c.fp.clone(), id: "host1".into(), name: "Desktop".into(), backend: Box::new(|| None), read_limit: Duration::from_secs(5), offered: Box::new(|_| false) });
+            let ctx = Arc::new(Ctx { pairing: Arc::new(Mutex::new(Pairing::load(&dir))), fp: c.fp.clone(), id: "host1".into(), name: Box::new(|| "Desktop".into()), backend: Box::new(|| None), read_limit: Duration::from_secs(5), offered: Box::new(|_| false) });
             let (l, _) = listen(ctx, c, "127.0.0.1", 0..=0, None).unwrap();
             let s = tls_to(l.port);
             let fp = rc::hex(&<sha2::Sha256 as sha2::Digest>::digest(s.peer_certificate().unwrap().unwrap().to_der().unwrap()));
@@ -2081,7 +2084,7 @@ mod tests {
         let pairing = Arc::new(Mutex::new(Pairing::load(&dir)));
         let code = pairing.lock().unwrap().new_code(now());
         let token = pairing.lock().unwrap().pair("laptop1", "Laptop", &rc::proof(&code, &cert.fp, "laptop1").client, &cert.fp, now()).unwrap().0;
-        let ctx = Arc::new(Ctx { pairing: pairing.clone(), fp: cert.fp.clone(), id: "host1".into(), name: "Desktop".into(), backend: Box::new(move || Some((local, "page-token".into()))), read_limit, offered: Box::new(|_| false) });
+        let ctx = Arc::new(Ctx { pairing: pairing.clone(), fp: cert.fp.clone(), id: "host1".into(), name: Box::new(|| "Desktop".into()), backend: Box::new(move || Some((local, "page-token".into()))), read_limit, offered: Box::new(|_| false) });
         let (l, _) = listen(ctx, &cert, "127.0.0.1", 0..=0, None).unwrap();
         (l, token, pairing, key)
     }
@@ -2248,7 +2251,7 @@ mod tests {
         let cert = cert::load_or_make(&dir, &key.0).unwrap();
         let local = stand_in();
         let pairing = Arc::new(Mutex::new(Pairing::load(&dir)));
-        let ctx = Arc::new(Ctx { pairing: pairing.clone(), fp: cert.fp.clone(), id: "host1".into(), name: "Desktop".into(), backend: Box::new(move || Some((local, "page-token".into()))), read_limit: READ_LIMIT, offered: Box::new(|_| false) });
+        let ctx = Arc::new(Ctx { pairing: pairing.clone(), fp: cert.fp.clone(), id: "host1".into(), name: Box::new(|| "Desktop".into()), backend: Box::new(move || Some((local, "page-token".into()))), read_limit: READ_LIMIT, offered: Box::new(|_| false) });
         let (l, warn) = listen(ctx, &cert, "127.0.0.1", 0..=0, Some(0)).expect("listening on 127.0.0.1");
         assert_eq!(warn, None);
         let port = l.port;

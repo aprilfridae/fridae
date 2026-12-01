@@ -23,6 +23,8 @@ export async function loadMachines() {
   let r: any = null;
   try { r = await api("/api/remote/machines"); } catch (e) { return; }
   if (!r || !Array.isArray(r.machines)) return;
+  const here = r.this && typeof r.this.name === "string" ? r.this.name : "";
+  if (here && here !== store.get().here) store.set({ here });
   const was = store.get().machines;
   const list: Machine[] = r.machines.map((x: any) => {
     const old = was.find((w) => w.id === x.id), ours = !!old && following.has(x.id);

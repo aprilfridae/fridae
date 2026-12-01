@@ -47,6 +47,7 @@ export type State = {
   teams: Record<string, Team>;               /* a Lead's chat id -> its team's run and members (GET /api/swarm) */
   notConnected: string[] | null;             /* what the chat in front needs that is not connected (the dot at the bottom left); null until known */
   machines: Machine[];                       /* the computers this one is paired with (ui/src/remote) */
+  here: string;                              /* this computer's name (its own, or the one given in Settings › Other computers); "" until known */
 };
 /* `view`: "chat", "promos", or a page of no one project ("all" is Overview, "review", "newproj"). `proj`: the project
    in front ("" for the chats of no project, null on a page). `chat`: the chat in front. `home`: the project last in
@@ -81,7 +82,7 @@ export type EngineRow = { text: string; short: string; button: string; error: st
 let state: State = { projects: [], projReply: { projects: [] }, review: {}, reviewDone: {}, reviewJump: null, light: null,
   status: {}, polls: 0, ais: [], curProj: "", settings: { open: false, page: "general", n: 0 }, usageOpen: false, usage: null, gh: null, ghNote: "", ghBusy: false,
   engine: null, saved: { chats: [], deleted: [] }, setupOut: "", scale: 100, sideW: 232, theme: { id: "fridae", mode: "dark" },
-  nav: { view: "chat", proj: null, chat: null, home: null }, chats: [], steps: {}, teams: {}, notConnected: null, machines: [] };
+  nav: { view: "chat", proj: null, chat: null, home: null }, chats: [], steps: {}, teams: {}, notConnected: null, machines: [], here: "" };
 const subs = new Set<() => void>();
 
 export const store = {

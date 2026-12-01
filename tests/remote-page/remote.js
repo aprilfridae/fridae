@@ -30,7 +30,7 @@ const CASTLE = "m1~D:/games/castle";
     await until(() => vis(box(CASTLE)), 6000);
 
     // ---- the chip, on this computer's chat ----
-    ok("r01 chip says This PC", (await text("#machine")) === "This PC", await text("#machine"));
+    ok("r01 chip says this computer's own name", (await text("#machine")) === "Laptop", await text("#machine"));
     ok("r02 chip is left of the AI chip", await pg.evaluate(() => { const a = document.getElementById("machine"), m = document.getElementById("model"); return !!a && !!m && a.getBoundingClientRect().right <= m.getBoundingClientRect().left; }));
     await shot("01-chip-local", { x: 232, y: 700, width: 1048, height: 160 });
 
@@ -54,8 +54,8 @@ const CASTLE = "m1~D:/games/castle";
     await pg.click("#machine"); await wait(250);
     ok("r07 menu open", await vis("#machine-menu"));
     const rows = await pg.$$eval("#machine-menu .opt", (x) => x.map((n) => n.innerText.replace(/\s+/g, " ").trim()));
-    ok("r08 menu rows", JSON.stringify(rows) === JSON.stringify(["This PC", "Desktop", "Pair a computer…"]), rows);
-    ok("r09 This PC ticked", (await pg.getAttribute("#machine-menu .opt >> nth=0", "aria-checked")) === "true");
+    ok("r08 menu rows", JSON.stringify(rows) === JSON.stringify(["Laptop", "Desktop", "Pair a computer…"]), rows);
+    ok("r09 this computer ticked", (await pg.getAttribute("#machine-menu .opt >> nth=0", "aria-checked")) === "true");
     ok("r10 online dot", await pg.evaluate(() => !!document.querySelector('#machine-menu [data-m="m1"] .dot.ok')));
     await shot("03-menu", { x: 232, y: 560, width: 700, height: 300 });
 
@@ -112,7 +112,7 @@ const CASTLE = "m1~D:/games/castle";
     await pg.evaluate(() => fridae.chat.setBox("Local words")); await pg.press("#box", "Enter"); await wait(400);
     const s3 = await last("/api/send");
     ok("r32 this computer's chat still sends here", !!s3 && s3.agent === "a1" && s3.text === "Local words", s3);
-    ok("r33 its chip says This PC, and can switch it", (await text("#machine")) === "This PC" && await pg.evaluate(() => document.getElementById("machine").tagName === "BUTTON"));
+    ok("r33 its chip says this computer's name, and can switch it", (await text("#machine")) === "Laptop" && await pg.evaluate(() => document.getElementById("machine").tagName === "BUTTON"));
     ok("r34 history from the other computer", await pg.evaluate(() => (fridae.store.get().saved.chats || []).some((c) => c.id === "m1~s9" && c.project === "m1~D:/games/castle")));
 
     // ---- pairing: found on the network, a wrong code, the right one ----
@@ -150,7 +150,7 @@ const CASTLE = "m1~D:/games/castle";
     ok("r48 that computer is selected", (await text("#machine")) === "Studio laptop" && await pg.evaluate(() => draftOn && curProj === "m2~"), [await text("#machine"), await pg.evaluate(() => curProj)]);
     await pg.click("#machine"); await wait(200);
     const rows2 = await pg.$$eval("#machine-menu .opt", (x) => x.map((n) => n.innerText.replace(/\s+/g, " ").trim()));
-    ok("r49 menu lists it", JSON.stringify(rows2) === JSON.stringify(["This PC", "Desktop", "Studio laptop", "Pair a computer…"]), rows2);
+    ok("r49 menu lists it", JSON.stringify(rows2) === JSON.stringify(["Laptop", "Desktop", "Studio laptop", "Pair a computer…"]), rows2);
     await pg.keyboard.press("Escape"); await wait(200);
 
     // ---- add by address ----
@@ -292,7 +292,7 @@ const CASTLE = "m1~D:/games/castle";
     await pg.keyboard.press("Escape"); await wait(200);
     await pg.click("#machine"); await wait(200);
     const rows3 = await pg.$$eval("#machine-menu .opt", (x) => x.map((n) => n.innerText.replace(/\s+/g, " ").trim()));
-    ok("r104 the chip's menu no longer offers it", JSON.stringify(rows3) === JSON.stringify(["This PC", "Studio laptop", "Pair a computer…"]), rows3);
+    ok("r104 the chip's menu no longer offers it", JSON.stringify(rows3) === JSON.stringify(["Laptop", "Studio laptop", "Pair a computer…"]), rows3);
     await pg.keyboard.press("Escape");
 
     // (last: opening Settings changes the timing of the long waits the restart checks above depend on)
@@ -318,8 +318,8 @@ const CASTLE = "m1~D:/games/castle";
     await pg.click('#machine-menu [data-m="m1"]');
     const moved = await until(() => pg.evaluate(() => current && current.startsWith("m1~") ? current : ""), 8000);
     ok("r107 no question: the same chat now runs on Desktop", moved === "m1~a1", await pg.evaluate(() => current));
-    const mcp = await posts("/api/project-copy"), mlp = await posts("/api/chat-move"), mrp = await posts("/m/m1/api/chat-move");
-    ok("r108 the project's files copied first, by this window's app", mcp.length === 1 && JSON.stringify(mcp[0][1]) === JSON.stringify({ action: "copy", from: "", path: "H:/games/obby-rush", to: "m1" }), mcp);
+    const mcp = (await posts("/api/project-copy")).filter((p) => p[1].action === "copy"), mlp = await posts("/api/chat-move"), mrp = await posts("/m/m1/api/chat-move");
+    ok("r108 the project's files copied first, by this window's app", mcp.length === 1 && JSON.stringify({ ...mcp[0][1], job: undefined }) === JSON.stringify({ action: "copy", from: "", path: "H:/games/obby-rush", to: "m1" }) && /^[0-9a-f]{16}$/.test(mcp[0][1].job), mcp);
     ok("r109 checked there, held, out and away here, in there with its copy of the project, all one move", JSON.stringify(mlp.map((p) => p[1].action)) === '["hold","out","away"]' && JSON.stringify(mrp.map((p) => p[1].action)) === '["check","in"]' && mrp[1][1].project === "H:/games/Obby Rush" && mlp.every((p) => p[1].move && p[1].move === mrp[1][1].move), [mlp, mrp]);
     await wait(800);
     const said = (await text("#chat-main")) || "";
@@ -337,7 +337,7 @@ const CASTLE = "m1~D:/games/castle";
     await pg.click('#machine-menu [data-m=""]'); await wait(500);
     const held = (await posts("/m/m1/api/chat-move")).slice(2).map((p) => [p[1].action, p[1].on]);
     ok("r115 a working chat is held, not switched", JSON.stringify(held) === '[["hold",true]]', held);
-    ok("r116 the chip names both", /^Desktop ?This (PC|Mac)$/.test((await text("#machine")) || ""), await text("#machine"));
+    ok("r116 the chip names both", /^Desktop ?Laptop$/.test((await text("#machine")) || ""), await text("#machine"));
     await pg.click("#machine"); await wait(200);
     ok("r117 the row says when", ((await text('#machine-menu [data-m=""]')) || "").includes("Switches here when this reply is over"), await text('#machine-menu [data-m=""]'));
     await shot("16-switch-waiting", { x: 232, y: 480, width: 1048, height: 380 });
@@ -345,9 +345,9 @@ const CASTLE = "m1~D:/games/castle";
     await mock("/mock/rpush", { m: "m1", event: { kind: "done", agent: "a1" } });
     const back = await until(() => pg.evaluate(() => current === "a1"), 10000);
     ok("r118 it switched back when the reply was over, under its own id", !!back, [await pg.evaluate(() => current), (await posts("/m/m1/api/chat-move")).map((p) => p[1].action)]);
-    const cps = (await posts("/api/project-copy")).map((p) => p[1]);
+    const cps = (await posts("/api/project-copy")).map((p) => p[1]).filter((b) => b.action === "copy");
     ok("r119 the files came back from Desktop's copy", cps.length === 2 && cps[1].from === "m1" && cps[1].to === "" && cps[1].path === "H:/games/Obby Rush", cps);
-    ok("r120 back on this computer, and the chip says so", /^This (PC|Mac)$/.test((await text("#machine")) || ""), await text("#machine"));
+    ok("r120 back on this computer, and the chip says so", (await text("#machine")) === "Laptop", await text("#machine"));
   } catch (e) { out.CRASH = String(e && e.stack || e); }
   out.errors = errs;
   console.log(JSON.stringify(out, null, 1));

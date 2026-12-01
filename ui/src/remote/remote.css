@@ -13,6 +13,8 @@
 .chip.mc.moving { color: var(--text); }
 .chip.mc .mc-to { flex: none; color: var(--dim); }
 .chip.mc.moving .mc-to { animation: mc-nudge 1.6s var(--ease) infinite; }
+/* how much of the project's files have gone, while they copy: quiet, and its width steady as it counts */
+.chip.mc .mc-pct { color: var(--dim); font-variant-numeric: tabular-nums; min-width: 3.2ch; text-align: right; }
 @keyframes mc-nudge { 0%, 100% { transform: translateX(0); opacity: 0.6; } 50% { transform: translateX(2px); opacity: 1; } }
 #machine-menu .mc-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
 #machine-menu .mc-t { display: grid; min-width: 0; }

@@ -13,9 +13,11 @@
 //!   stay behind; the project's git history goes, but never over the other computer's own `.git/config` (its line
 //!   endings and file modes are that system's).
 use std::{
+    collections::HashMap,
     fs,
     io::{Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf},
+    sync::Mutex,
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
@@ -248,6 +250,11 @@ pub fn api(body: &Value) -> Value {
     let known = !path.is_empty() && projects::known(&path);
     match body["action"].as_str().unwrap_or("") {
         "copy" => copy(body),
+        // how far a copy this app is running has got (`copy` with that `job`), for the page while it waits
+        "progress" => match PROGRESS.lock().unwrap_or_else(|e| e.into_inner()).get(body["job"].as_str().unwrap_or("")) {
+            Some(&(done, total)) => ok(json!({"done": done, "total": total})),
+            None => refused("No such copy."),
+        },
         "target" => match target(body["name"].as_str().unwrap_or(""), body["kind"].as_str()) {
             Ok(p) => on(&p, body),
             Err(e) => refused(e),
@@ -316,19 +323,52 @@ fn call(m: &str, body: Value) -> Value {
     }
 }
 
-/// `copy` `{from, path, to}`: the project at `path` on computer `from` copied to `to` ("" is this one).
+/// The copies running now, by the page's `job`: (bytes sent, bytes to send).
+static PROGRESS: std::sync::LazyLock<Mutex<HashMap<String, (u64, u64)>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// A copy's progress (`None`: it is over).
+fn note_progress(job: &str, at: Option<(u64, u64)>) {
+    let mut all = PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
+    match at {
+        Some(at) => {
+            all.insert(job.to_string(), at);
+        }
+        None => {
+            all.remove(job);
+        }
+    }
+}
+
+/// `copy` `{from, path, to, job}`: the project at `path` on computer `from` copied to `to` ("" is this one). With a
+/// `job` (the page's own id for it), how far it has got can be asked meanwhile (`progress`).
 fn copy(body: &Value) -> Value {
     let (from, to) = (body["from"].as_str().unwrap_or("").to_string(), body["to"].as_str().unwrap_or("").to_string());
     if from == to {
         return refused("That's the same computer.");
     }
     let path = body["path"].as_str().unwrap_or("").to_string();
-    copy_with(&|v| call(&from, v), &|v| call(&to, v), &path)
+    let job: String = body["job"].as_str().unwrap_or("").chars().take(64).collect();
+    let tell = |done: u64, total: u64| {
+        if !job.is_empty() {
+            note_progress(&job, Some((done, total)));
+        }
+    };
+    let answer = copy_reporting(&|v| call(&from, v), &|v| call(&to, v), &path, &tell);
+    if !job.is_empty() {
+        note_progress(&job, None);
+    }
+    answer
 }
 
 /// The copy itself, with each side's `/api/project-copy` as `src` and `dst`. Its answer: the project's path on `dst`,
 /// and how many files and bytes went.
+#[cfg(test)]
 pub fn copy_with(src: &dyn Fn(Value) -> Value, dst: &dyn Fn(Value) -> Value, path: &str) -> Value {
+    copy_reporting(src, dst, path, &|_, _| {})
+}
+
+/// `copy_with`, telling `progress` (bytes sent, bytes to send) before the first batch and after each.
+pub fn copy_reporting(src: &dyn Fn(Value) -> Value, dst: &dyn Fn(Value) -> Value, path: &str, progress: &dyn Fn(u64, u64)) -> Value {
     let have = src(json!({"action": "list", "path": path}));
     if have["ok"] != true {
         return have;
@@ -351,6 +391,9 @@ pub fn copy_with(src: &dyn Fn(Value) -> Value, dst: &dyn Fn(Value) -> Value, pat
     let mut batch: Vec<(String, u64, usize, u64)> = Vec::new();
     let mut size = 0usize;
     let mut bytes = 0u64;
+    let total: u64 = send.iter().map(|f| f.size).sum();
+    let sent = std::cell::Cell::new(0u64);
+    progress(0, total);
     let flush = |batch: &mut Vec<(String, u64, usize, u64)>, size: &mut usize| -> Result<(), Value> {
         if batch.is_empty() {
             return Ok(());
@@ -369,6 +412,8 @@ pub fn copy_with(src: &dyn Fn(Value) -> Value, dst: &dyn Fn(Value) -> Value, pat
         if wrote["ok"] != true {
             return Err(wrote);
         }
+        sent.set(sent.get() + batch.iter().map(|(_, _, n, _)| *n as u64).sum::<u64>());
+        progress(sent.get(), total);
         batch.clear();
         *size = 0;
         Ok(())
@@ -426,6 +471,32 @@ mod tests {
             }
             a
         }
+    }
+
+    #[test]
+    fn the_copy_says_how_far_it_has_got_as_it_goes() {
+        let (a, b) = (fresh("copy-prog-a"), fresh("copy-prog-b"));
+        put(&a, "big.bin", &vec![7u8; PIECE + 1000]);
+        put(&a, "small.txt", b"hello");
+        let total = (PIECE + 1000 + 5) as u64;
+        let seen = std::cell::RefCell::new(Vec::new());
+        let got = copy_reporting(&side(a.clone()), &side(b.clone()), &a.display().to_string(), &|done, all| seen.borrow_mut().push((done, all)));
+        assert_eq!(got["ok"], true, "{got}");
+        let seen = seen.into_inner();
+        assert_eq!(seen.first(), Some(&(0, total)), "it starts at nothing, knowing the whole");
+        assert_eq!(seen.last(), Some(&(total, total)), "and ends at the whole");
+        assert!(seen.len() >= 3, "a step for each batch sent: {seen:?}");
+        assert!(seen.windows(2).all(|w| w[0].0 <= w[1].0 && w[0].1 == w[1].1), "only ever forward: {seen:?}");
+    }
+
+    #[test]
+    fn the_page_reads_a_copy_s_progress_by_its_job_until_it_ends() {
+        assert_eq!(api(&json!({"action": "progress", "job": "j-none"}))["ok"], false, "no such copy");
+        note_progress("j-test", Some((5, 20)));
+        let p = api(&json!({"action": "progress", "job": "j-test"}));
+        assert_eq!((p["ok"].clone(), p["done"].clone(), p["total"].clone()), (json!(true), json!(5), json!(20)));
+        note_progress("j-test", None);
+        assert_eq!(api(&json!({"action": "progress", "job": "j-test"}))["ok"], false, "gone once the copy is over");
     }
 
     #[test]

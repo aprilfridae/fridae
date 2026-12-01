@@ -168,20 +168,40 @@ pub fn token_hash(token: &str) -> String {
     hex(&Sha256::digest(token.as_bytes()))
 }
 
-/// This computer: `{id, name}`. The id is made once and kept (`identity.json`); the name is the computer's name.
+/// This computer: `{id, name, system_name}`. The id is made once and kept (`identity.json`); the name is the one
+/// the user gave it in Settings › Other computers (kept there too), or else the computer's own (`system_name`).
 pub fn identity() -> Value {
-    let path = dir().join("identity.json");
-    let id = fs::read_to_string(&path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .and_then(|v| v["id"].as_str().map(str::to_string))
-        .filter(|s| s.len() == 32)
-        .unwrap_or_else(|| {
-            let id = random_hex(16);
-            let _ = fs::write(&path, json!({"id": id}).to_string());
-            id
-        });
-    json!({"id": id, "name": computer_name()})
+    identity_at(&dir())
+}
+
+fn identity_at(d: &Path) -> Value {
+    let path = d.join("identity.json");
+    let saved = fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).unwrap_or_default();
+    let id = saved["id"].as_str().filter(|s| s.len() == 32).map(str::to_string).unwrap_or_else(|| {
+        let id = random_hex(16);
+        let _ = fs::write(&path, json!({"id": id}).to_string());
+        id
+    });
+    let given = saved["name"].as_str().map(clean_name).filter(|n| !n.is_empty());
+    json!({"id": id, "name": given.unwrap_or_else(computer_name), "system_name": computer_name()})
+}
+
+/// A name as typed: control characters dropped, trimmed, at most 60 characters.
+fn clean_name(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).collect::<String>().trim().chars().take(60).collect::<String>().trim().to_string()
+}
+
+/// Give this computer a name of the user's own (shown here and on their other computers); blank brings back the
+/// system's.
+pub fn set_name(name: &str) {
+    set_name_at(&dir(), name)
+}
+
+fn set_name_at(d: &Path, name: &str) {
+    let id = identity_at(d)["id"].clone();
+    let name = clean_name(name);
+    let v = if name.is_empty() { json!({"id": id}) } else { json!({"id": id, "name": name}) };
+    let _ = fs::write(d.join("identity.json"), v.to_string());
 }
 
 /// The computer's own name, as its owner sees it elsewhere: Windows' COMPUTERNAME; a Mac's name from Sharing
@@ -238,6 +258,25 @@ mod tests {
         assert!(!n.trim().is_empty() && !n.contains('\n'), "{n:?}");
         #[cfg(unix)]
         assert_ne!(n, "This computer", "a Unix computer always has a host name");
+    }
+
+    #[test]
+    fn a_name_given_in_settings_wins_and_clearing_it_brings_the_system_name_back() {
+        let d = std::env::temp_dir().join(format!("fridae-name-{}", random_hex(6)));
+        fs::create_dir_all(&d).unwrap();
+        let first = identity_at(&d);
+        assert_eq!(first["name"], computer_name(), "no name given: the system's own");
+        assert_eq!(first["system_name"], computer_name());
+        set_name_at(&d, "  Studio\u{1b}[2J tower  ");
+        let named = identity_at(&d);
+        assert_eq!(named["name"], "Studio[2J tower", "trimmed, control characters dropped");
+        assert_eq!(named["id"], first["id"], "renaming keeps the id");
+        set_name_at(&d, &"x".repeat(200));
+        assert_eq!(identity_at(&d)["name"].as_str().unwrap().chars().count(), 60, "at most 60 characters");
+        set_name_at(&d, "   ");
+        let back = identity_at(&d);
+        assert_eq!((back["name"].clone(), back["id"].clone()), (json!(computer_name()), first["id"].clone()));
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

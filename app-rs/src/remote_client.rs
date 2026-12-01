@@ -193,6 +193,20 @@ impl Book {
         });
     }
 
+    /// A computer renamed there: its hello says so, and it is kept here under that name.
+    fn renamed(&self, id: &str, name: &str) {
+        let name: String = name.chars().filter(|c| !c.is_control()).take(80).collect::<String>().trim().to_string();
+        if name.is_empty() || self.name_of(id) == name {
+            return;
+        }
+        self.change(|list| list.iter_mut().filter(|m| m.id == id).for_each(|m| m.name = name.clone()));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_name_of(&self, id: &str, name: &str) {
+        self.change(|list| list.iter_mut().filter(|m| m.id == id).for_each(|m| m.name = name.into()));
+    }
+
     #[cfg(test)]
     pub(crate) fn set_fp(&self, id: &str, fp: &str) {
         self.change(|list| list.iter_mut().filter(|m| m.id == id).for_each(|m| m.fp = fp.into()));
@@ -912,8 +926,14 @@ pub(crate) fn check_all_within(book: &Book, wait: Duration) {
         for id in book.ids() {
             s.spawn(move || {
                 let Some((addr, port, fp, _)) = book.route(&id) else { return };
-                let there = matches!(call_json(&addr, port, Some(&fp), "GET", "/remote/hello", None, wait), Ok((200, v, _)) if v["id"] == id.as_str());
-                book.seen(&id, there);
+                let hello = match call_json(&addr, port, Some(&fp), "GET", "/remote/hello", None, wait) {
+                    Ok((200, v, _)) if v["id"] == id.as_str() => Some(v),
+                    _ => None,
+                };
+                book.seen(&id, hello.is_some());
+                if let Some(v) = hello {
+                    book.renamed(&id, v["name"].as_str().unwrap_or(""));
+                }
             });
         }
     });

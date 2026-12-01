@@ -1,6 +1,6 @@
 /* Settings, Other computers: pairing this computer with others (`PairGroup`, remote/Pair.tsx), then this computer
    letting the user's other computers connect. The switch (a guarded setting:
-   only this page turns it on), the pairing code with its countdown, this computer's name and port, and the computers
+   only this page turns it on), the pairing code with its countdown, this computer's name (which the user can change) and port, and the computers
    paired with it, each with Remove. While the page is in front it asks the app every 2 seconds, so a computer that
    just paired, or a code that ran out, shows without a press. */
 import { useEffect, useState } from "preact/hooks";
@@ -13,9 +13,10 @@ import { Switch } from "../ui/Switch";
 import { Press } from "../ui/Press";
 import { ListRow } from "../ui/Row";
 import { PairGroup, pairShown } from "../remote/Pair";
+import { loadMachines } from "../remote/remote";
 
 type Device = { id: string; name: string; paired_at: number; last_seen: number };
-type Host = { on: boolean; port: number | null; name: string; devices: Device[]; code: { text: string; expires: number } | null; error: string | null };
+type Host = { on: boolean; port: number | null; name: string; system_name?: string; devices: Device[]; code: { text: string; expires: number } | null; error: string | null };
 
 const host = cell<Host | null>(null);
 /* what to check when the other computers can't find this one: the system's own words for its firewall */
@@ -56,6 +57,28 @@ function DeviceRow({ d }: { d: Device }) {
   return <ListRow name={d.name} line={"Paired " + day(d.paired_at) + used}><button class="pill sm" aria-label={"Remove " + d.name} onClick={() => setAsking(true)}>Remove</button></ListRow>;
 }
 
+/* This computer's name, as it shows here and on the user's other computers. Saved on Enter or on leaving the box;
+   left empty, the system's own name comes back. */
+function NameRow({ h }: { h: Host }) {
+  const sys = h.system_name || "", given = h.name && h.name !== sys ? h.name : "";
+  const [text, setText] = useState(given), [typing, setTyping] = useState(false);
+  useEffect(() => { if (!typing) setText(given); }, [given, typing]);
+  const save = async () => {
+    setTyping(false);
+    if (text.trim() === given) return;
+    await load({ action: "rename", name: text });
+    await loadMachines();
+  };
+  return (
+    <SettingsRow id="set-remote-name" title="Name" labelFor="remote-name"
+      desc={sys ? "How this computer shows here and on your other computers. Leave it empty to use its own name, " + sys + "." : "How this computer shows here and on your other computers."}
+      ctl={<input class="field" id="remote-name" type="text" autocomplete="off" spellcheck={false} maxLength={60} placeholder={sys || "Name"} value={text}
+        onInput={(e) => { setTyping(true); setText((e.target as HTMLInputElement).value); }}
+        onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); if (e.key === "Escape") { setText(given); setTyping(false); } }}
+        onBlur={save} />} />
+  );
+}
+
 export function Remote() {
   const s = useStore((st) => st.settings), h = host.use();
   const here = s.open && s.page === "remote";
@@ -70,7 +93,8 @@ export function Remote() {
   const on = !!(h && h.on), devices = (h && h.devices) || [];
   return (<>
     <PairGroup />
-    <Group id="set-remote-host" find="network tailscale pair remote laptop devices" title="This computer">
+    <Group id="set-remote-host" find="network tailscale pair remote laptop devices name rename" title="This computer">
+      {h && <NameRow h={h} />}
       <SettingsRow id="set-remote-on" title="Let my other computers connect" labelFor="remote-on"
         desc="Your other computers on this network, or on Tailscale, can run chats here after you pair them."
         ctl={<Switch id="remote-on" on={on} onChange={(v) => load({ action: v ? "on" : "off" })} />}>
@@ -78,7 +102,7 @@ export function Remote() {
         {h && h.error && <p class="sr-status rm-error">{h.error}</p>}
       </SettingsRow>
       {on && h && h.port !== null && (
-        <SettingsRow id="set-remote-pair" title="Pairing" desc={(h.name && h.name !== "This computer" ? "This computer is " + h.name + ", on port " : "Your other computers reach this one on port ") + h.port + "."}
+        <SettingsRow id="set-remote-pair" title="Pairing" desc={"Your other computers reach this one on port " + h.port + "."}
           ctl={h.code ? undefined : <Press cls="pill" onPress={() => load({ action: "code" })}>Show a pairing code</Press>}
           after={h.code ? <Code code={h.code} /> : undefined} />
       )}

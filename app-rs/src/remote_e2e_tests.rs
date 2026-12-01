@@ -224,7 +224,7 @@ fn host(name: &str) -> Host {
         pairing: pairing.clone(),
         fp: cert.fp.clone(),
         id: HOST_ID.into(),
-        name: "Desk".into(),
+        name: Box::new(|| "Desk".into()),
         backend: Box::new(move || Some((local, HOST_PAGE_TOKEN.into()))),
         read_limit: Duration::from_secs(10),
         offered: Box::new(move |o| remote_client::take_offer(&kept, o)),

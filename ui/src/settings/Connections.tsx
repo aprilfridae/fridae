@@ -344,6 +344,7 @@ function useTheirs(ms: { id: string; online: boolean }[], fast: boolean, again: 
 const shown = cell("");
 function Ais() {
   const status = useStore((s) => s.status), ais = useStore((s) => s.ais), machines = useStore((s) => s.machines), busy = accBusy.use();
+  useStore((s) => s.here);   /* this computer's name, when it is renamed */
   const [again, setAgain] = useState(0), [said, setSaid] = useState("");
   /* (read every few seconds while one is installing or signing in over there) */
   const busyAt = (a: any) => !!(a && ((a.install && (a.install.now || (a.install.waiting || []).length))

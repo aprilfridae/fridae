@@ -338,12 +338,14 @@ SORTED = {"line": {"message": "Sorted %d skills and %d notes into %d categories.
 
 COND = threading.Condition()
 S = {}
+COPYING = {}   # a slow copy's job -> (bytes gone, bytes in all)
+HERE = {"given": ""}   # the name given in Settings › Other computers ("" = this computer's own, Laptop)
 POSTS = []
 def reset():
     with COND:
         S["local"] = local0(); S["machines"] = machines0(); S["remote"] = {"m1": remote0("m1")}; S["found"] = copy.deepcopy(FOUND)
         if ACCOUNTS: S["remote"]["m3"] = remote0("m3"); S["remote"]["m2"] = dict(remote0("m2"), off=True)
-        S.pop("rs", None)
+        S.pop("rs", None); HERE["given"] = ""
         del POSTS[:]; COND.notify_all()
 reset()
 
@@ -448,8 +450,16 @@ def chat_api(st, p, q, body, prefix):
             with COND: push(st["events"], {"kind": "agent_removed", "agent": aid}); COND.notify_all()
             return {"ok": True}
         return {"ok": False, "error": "Unknown action."}
+    if p == "/api/project-copy" and body.get("action") == "progress":   # how far a copy with that job has got
+        at = COPYING.get(body.get("job") or "")
+        return {"ok": True, "done": at[0], "total": at[1]} if at else {"ok": False, "error": "No such copy."}
     if p == "/api/project-copy" and body.get("action") == "copy":   # project_copy.rs: run by the page's own app
         side = lambda m: S["local"] if not m else S["remote"][m]
+        # MOCK_COPY_MS=<ms>: the copy takes that long, 430 MB going in ten steps, its progress asked by its job
+        slow, job = int(os.environ.get("MOCK_COPY_MS") or 0), body.get("job") or ""
+        for i in range(11 if slow else 0):
+            COPYING[job] = (i * 43_000_000, 430_000_000); time.sleep(slow / 10000)
+        COPYING.pop(job, None)
         src = next((x for x in side(body.get("from"))["projects"] if x["path"] == body.get("path")), None)
         if not src: return {"ok": False, "error": "That project isn't on that computer's list."}
         dst = side(body.get("to"))
@@ -575,7 +585,7 @@ class H(BaseHTTPRequestHandler):
         # ---- the client's page API (Task B) ----
         if p == "/api/remote/machines":
             ms = [dict(m, online=not S["remote"].get(m["id"], {}).get("off"), paired=S["remote"].get(m["id"], {}).get("off") != "unpaired") for m in S["machines"].values()]
-            return self.send({"this": {"id": "me", "name": "Laptop"}, "machines": ms})
+            return self.send({"this": {"id": "me", "name": HERE["given"] or "Laptop"}, "machines": ms})
         if p == "/api/remote/discover":
             time.sleep(0.8)
             return self.send({"found": [dict(f, paired=f["id"] in S["machines"] and S["machines"][f["id"]]["fp"] == f["fp"] and S["remote"].get(f["id"], {}).get("off") != "unpaired") for f in S["found"]]})
@@ -608,7 +618,9 @@ class H(BaseHTTPRequestHandler):
             return self.send({"ok": True})
         # ---- this computer letting others connect (Settings, Other computers) ----
         if p == "/api/remote/host":
-            return self.send({"on": True, "port": 47530, "id": "me", "name": "Laptop", "fp": "c3" * 32, "devices": [], "code": None, "error": None})
+            # {action: "rename", name}: this computer's own name ("Laptop") until one is given; blank gives it back
+            if body and body.get("action") == "rename": HERE["given"] = "".join(c for c in body.get("name", "") if c.isprintable()).strip()[:60]
+            return self.send({"on": True, "port": 47530, "id": "me", "name": HERE["given"] or "Laptop", "system_name": "Laptop", "fp": "c3" * 32, "devices": [], "code": None, "error": None})
         if p == "/api/notes": return self.send({"all": {"notes": 0, "rules": 0}})
         if p == "/api/codemap": return self.send(codemap_of(q.get("path", [""])[0]))
         if p == "/api/knowledge-graph": return self.send({"notes": KN["notes"], "links": [list(l) for l in KN["links"]], "categories": KN["categories"]})

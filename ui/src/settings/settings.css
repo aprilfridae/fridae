@@ -337,3 +337,6 @@
 }
 .wg { container: settings-ais / inline-size; }
 @media (prefers-reduced-motion: reduce) { .wg-tab-hi, .wg-pane, .wg-grow { transition: none; } .wg-list > .wg-fresh { animation: none; } }
+
+/* Other computers: this computer's name */
+#remote-name { width: 220px; }
