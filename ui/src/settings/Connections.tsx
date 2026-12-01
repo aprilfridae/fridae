@@ -1,18 +1,20 @@
 /* Settings, Connections: each AI with whether it is found on this computer, who is signed in and what it needs from
    you; more accounts; Fridae's own OpenCode sign-in; GitHub; Roblox Studio and its plugin; Blender; the promo engine;
    the full check. */
-import { useRef, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { cell, store, useStore } from "../store";
 import { host } from "../host";
 import { ghAct } from "../project/github";
 import { engineInstall } from "../promos/engine";
-import { accError, accountOf, accountsOf, noticeOf, openCodeSignIn, pressAccount, pressOpenCode, pressSignIn, signInLine, signInOf } from "../ai";
+import { accError, accountOf, accountsOf, aiName, elsewhereSaid, linkLine, noticeOf, openCodeSignIn, openLink, pressAccount, pressOpenCode, pressSignIn, pressSignInAt, signInLine, signInOf } from "../ai";
 import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
 import { Switch } from "../ui/Switch";
 import { Press } from "../ui/Press";
 import { DotRow, ListRow } from "../ui/Row";
+import { AiLogo } from "../ui/AiLogo";
+import { at, nameOf } from "../remote/route";
 
 /* one Add or Remove at a time: the rows move up when one is removed, so a second click must never land on the next
    account's Remove while the first is still on its way (and for a moment after, for a double click's second half) */
@@ -25,10 +27,35 @@ async function account(ai: string, action: string, name: string) {
 const SignIn = ({ ai, label, action, busy }: { ai: string; label: string; action: string; busy?: boolean }) =>
   <Press disabled={busy} onPress={() => (ai === "opencode" ? pressOpenCode(action) : pressSignIn(ai, action))}>{label}</Press>;
 
-/* what this AI needs from you now, under its row: one line and its buttons */
+/* The box for what a sign-in's page shows (Claude's code; for Gemini the code, or the address of the page Google ends
+   on), sent to the tool that waits for it, and to nothing else. Done is pressed, or Enter. */
+function PasteBox({ done }: { done: (text: string) => unknown }) {
+  const [text, setText] = useState("");
+  const send = async () => { if (text.trim()) await done(text); };
+  return (
+    <span class="wg-paste">
+      <input class="field" type="text" autocomplete="off" spellcheck={false} maxLength={4096} placeholder="Paste it here" aria-label="What the sign-in page showed" value={text}
+        onInput={(e) => setText((e.target as HTMLInputElement).value)} onKeyDown={(e) => { if (e.key === "Enter") send(); }} />
+      <Press disabled={!text.trim()} onPress={send}>Done</Press>
+    </span>
+  );
+}
+/* the code a sign-in's page asks for, big enough to read across, with Copy */
+function Code({ code }: { code: string }) {
+  const [copied, setCopied] = useState("");
+  const copy = async () => {
+    let ok = false; try { ok = !!(await api("/api/copy", { text: code })).ok; } catch (e) {}
+    setCopied(ok ? "Copied" : "Could not copy"); setTimeout(() => setCopied(""), 1500);
+  };
+  return <><span class="wg-code">{code}</span><button class="pill sm" onClick={copy}>{copied || "Copy code"}</button></>;
+}
+/* what this AI needs from you now, under its row: one line and its buttons (and, signing in the link way, the box for
+   what the sign-in page showed) */
 function Notice({ ai }: { ai: string }) {
-  const n = noticeOf(ai);
-  return <div class="notice">{n && <span class="nt"><span>{n.text}</span>{n.buttons.map(([label, action]) => <SignIn ai={ai} label={label} action={action} />)}</span>}</div>;
+  const n = noticeOf(ai), login = signInOf(ai).login || {};
+  const paste = login.state === "waiting" && login.link && login.paste && login.url && !login.pasted;
+  const done = async (text: string) => { await api("/api/signin", { ai, action: "paste", text }); await host.refresh(); };
+  return <div class="notice">{n && <span class="nt"><span>{n.text}</span>{paste && <PasteBox done={done} />}{n.buttons.map(([label, action]) => <SignIn ai={ai} label={label} action={action} />)}</span>}</div>;
 }
 /* Fridae's own OpenCode sign-in, under OpenCode's row: where it stands, in one short line (what to do about it is the
    notice above it), and Sign in again once it is signed in. */
@@ -69,24 +96,177 @@ function AccountRows({ ai, busy }: { ai: string; busy: boolean }) {
     </>
   );
 }
-function Ais() {
-  const status = useStore((s) => s.status), ais = useStore((s) => s.ais), busy = accBusy.use();
-  const ai = status.ai || {}, have = ai.installed || {};
-  if (!("ai" in status)) return <div class="sg-list" id="ai-list"></div>;
+/* Who's signed in where: the AIs down the side, this computer and every paired one across the top. Each square says
+   which account is signed in there (its email, with a round initial), or offers to sign in, or says the AI is not
+   installed. Pressing an AI's row opens what it needs and its other accounts under it, growing out of the row. */
+type Cell = { kind: "missing" | "checking" | "in" | "out" | "found"; who: string; more: string[] };
+export function cellFor(a: any, id: string): Cell {
+  const none: Cell = { kind: "missing", who: "", more: [] };
+  if (!a || !(a.installed || {})[id]) return none;
+  if (id === "opencode") {
+    const oc = a.opencode || {}, signed: string[] = oc.signed_in || [];
+    return { kind: signed.length ? "in" : oc.known === false ? "checking" : "found", who: signed.join(", "), more: [] };
+  }
+  const si = a.sign_in || {}, s = si[id];
+  if (!s) return { kind: "found", who: "", more: [] };
+  const more = ((a.accounts || {})[id] || {}).accounts || [];
+  const others = more.map((x: any) => si[x.id]).filter((x: any) => x && x.state === "in").map((x: any) => x.who || "another account");
+  return { kind: s.state === "in" ? "in" : s.state === "out" ? "out" : "checking", who: s.state === "in" ? s.who || "" : "", more: others };
+}
+const HUES = ["a1", "a2", "a3", "a4"];
+const hue = (w: string) => HUES[[...w].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7) % HUES.length];
+const Av = ({ who }: { who: string }) => <span class={"wg-av " + hue(who)} aria-hidden="true">{(who.match(/[a-z0-9]/i) || ["?"])[0].toUpperCase()}</span>;
+/* Not installed: Install runs the AI's maker's own installer on that computer (one at a time, in the background);
+   while it runs the square says so, and one that did not work says why when pointed at, with Try again. */
+function Missing({ id, how, inst, go }: { id: string; how: string; inst: any; go?: (ais: string[]) => void }) {
+  const i = inst || {}, done = (i.done || {})[id];
+  if (i.now === id || (i.waiting || []).includes(id)) return <div class="wg-cell none wg-busy"><span class="pair-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>{i.now === id ? "Installing..." : "Waiting to install"}</span></div>;
+  const failed = done && !done.ok;
   return (
-    <div class="sg-list" id="ai-list">
-      {ais.map(([id, name, via, how]) => {
-        const si = signInOf(id), signedIn = si.offered && si.state === "in" ? " Signed in" + (si.who ? " as " + si.who : "") + "." : "";
-        return [
-          <DotRow ai={id} dot={have[id] ? "ok" : ""} name={name + " · " + via}><small>{have[id] ? "Found on this computer." + signedIn : "Not found. " + how}</small><Notice ai={id} /></DotRow>,
-          id === "opencode" && have[id] ? <OpenCodeRow busy={busy} /> : null,
-          have[id] && accountOf(id).offered ? <AccountRows ai={id} busy={busy} /> : null,
-          have[id] && !accountOf(id).offered && accountOf(id).why_not ? <ListRow cls="oc-row" name="More accounts" line={accountOf(id).why_not}><div class="act"></div></ListRow> : null,
-        ];
-      })}
+    <div class="wg-cell none" title={failed ? done.note : how || undefined}>
+      <span>{failed ? "Didn't install" : "Not installed"}</span>
+      {go && (i.can || []).includes(id) && <button class="pill sm wg-install" onClick={() => go([id])}>{failed ? "Try again" : "Install"}</button>}
     </div>
   );
 }
+/* while a sign-in on another computer waits: the steps are under the table */
+const Waiting = () => <div class="wg-cell none wg-busy"><span class="pair-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>Signing in...</span></div>;
+/* `a`: that computer's status of its AIs, for another computer's square; `act` presses its sign-in from here */
+function Square({ c, id, here, how, inst, go, a, act }: { c: Cell; id: string; here: boolean; how: string; inst?: any; go?: (ais: string[]) => void; a?: any; act?: (id: string, action: string) => unknown }) {
+  if (c.kind === "missing") return <Missing id={id} how={here ? how : ""} inst={inst} go={go} />;
+  if (c.kind === "checking") return <div class="wg-cell none">Checking...</div>;
+  if (c.kind === "found" && id === "opencode" && !here && act) {
+    /* Fridae's OpenCode over there: its device sign-in, with the code shown here */
+    const oc = (a && a.opencode) || {};
+    if ((oc.login || {}).state === "waiting") return <Waiting />;
+    if (oc.pending) return <div class="wg-cell"><span class="wg-tag">Installed</span><span class="wg-sub">Signed in</span></div>;
+    return <div class="wg-cell none"><span>Free models</span><Press onPress={() => act(id, "login")}>Sign in</Press></div>;
+  }
+  if (c.kind === "found") return <div class="wg-cell"><span class="wg-tag">Installed</span><span class="wg-sub">{id === "opencode" ? "Free models" : "It doesn't say which account"}</span></div>;
+  if (c.kind === "out" && !here) {
+    const s = ((a && a.sign_in) || {})[id] || {};
+    if ((s.login || {}).state === "waiting") return <Waiting />;
+    return <div class="wg-cell none">{s.offered && act ? <Press onPress={() => act(id, "login")}>Sign in</Press> : <span>Not signed in</span>}</div>;
+  }
+  if (c.kind === "out") {
+    const offered = signInOf(id).offered;
+    return <div class="wg-cell none">{offered ? <SignIn ai={id} label="Sign in here" action="login" /> : <span>Not signed in</span>}</div>;
+  }
+  const all = [c.who || "Signed in", ...c.more];
+  return (
+    <div class={"wg-cell" + (c.more.length ? " more" : "")} title={all.join("\n")}>
+      {all.slice(0, 3).map((w) => <Av who={w} />)}
+      <span class="wg-mail">{c.who || "Signed in"}{c.more.length ? <small>{" + " + c.more.length + " more"}</small> : null}</span>
+    </div>
+  );
+}
+/* A sign-in on another computer, finished from here: under the table, one line per AI that is signing in there (or
+   whose last press said something): what to do on the sign-in page, its code, the box for what the page showed, Open
+   the sign-in page (in this computer's browser) and Cancel. */
+function Elsewhere({ m, id, a, act }: { m: string; id: string; a: any; act: (id: string, action: string, text?: string) => unknown }) {
+  const said = elsewhereSaid.get()[m + "|" + id];
+  const oc = id === "opencode", s = (oc ? a.opencode : (a.sign_in || {})[id]) || {}, login = s.login || {};
+  const where = <b>{aiName(id) + " on " + nameOf(m) + ":"}</b>;
+  if (login.state === "waiting" && (oc || login.link)) {
+    const l = oc ? { ...login, link: true } : login;
+    return (
+      <div class="wg-away" role="status">
+        {where}<span>{linkLine(id, l, true)}</span>
+        {l.code && l.url && <Code code={l.code} />}
+        {l.paste && l.url && !l.pasted && <PasteBox done={(text) => act(id, "paste", text)} />}
+        {l.url && <Press onPress={() => openLink(l.url)}>Open the sign-in page</Press>}
+        <Press onPress={() => act(id, "cancel")}>Cancel</Press>
+      </div>
+    );
+  }
+  if (said && said.text) return (
+    <div class="wg-away" role="status">
+      {where}<span>{said.text}</span>
+      {said.confirm && <Press onPress={() => act(id, "sure")}>Sign in anyway</Press>}
+    </div>
+  );
+  if (!oc && login.state === "failed" && s.state === "out") return (
+    <div class="wg-away" role="status">{where}<span>{"The sign-in did not finish" + (login.message ? ": " + login.message + (/[.!?]$/.test(login.message) ? "" : ".") : ".") + " Press Sign in to try again."}</span></div>
+  );
+  return null;
+}
+/* the other computers' status, read while this page is open (each one's GET /api/status, through /m/<machine>/) */
+function useTheirs(ms: { id: string; online: boolean }[], fast: boolean, again: number) {
+  const [theirs, setTheirs] = useState<Record<string, any>>({});
+  const key = ms.map((m) => m.id + (m.online ? "+" : "-")).join(",") + (fast ? "!" : "") + again;
+  useEffect(() => {
+    let live = true;
+    const read = () => ms.filter((m) => m.online).forEach(async (m) => {
+      let r: any = null; try { r = await api(at(m.id, "/api/status")); } catch (e) {}
+      if (live && r && r.ai) setTheirs((t) => ({ ...t, [m.id]: r.ai }));
+    });
+    read(); const t = setInterval(read, fast ? 3000 : 15000);
+    return () => { live = false; clearInterval(t); };
+  }, [key]);
+  return theirs;
+}
+function Ais() {
+  const status = useStore((s) => s.status), ais = useStore((s) => s.ais), machines = useStore((s) => s.machines), busy = accBusy.use();
+  const [again, setAgain] = useState(0), [said, setSaid] = useState("");
+  /* (read every few seconds while one is installing or signing in over there) */
+  const busyAt = (a: any) => !!(a && ((a.install && (a.install.now || (a.install.waiting || []).length))
+    || Object.values(a.sign_in || {}).some((x: any) => x && x.login && x.login.state === "waiting") || ((a.opencode || {}).login || {}).state === "waiting"));
+  elsewhereSaid.use();
+  const [open, setOpen] = useState<Record<string, boolean>>({});
+  const mine = status.ai || {}, have = mine.installed || {};
+  const theirs = useTheirs(machines, Object.values(theirsSeen).some(busyAt), again);
+  theirsSeen = theirs;
+  if (!("ai" in status)) return <div class="wg" id="ai-list"></div>;
+  const cols = machines.length + 2;
+  /* Install: one AI at a time, only the ones you press (no "install everything": no programs for plans you don't
+     have), here or on a paired computer */
+  const installOn = (machine: string) => async (list: string[]) => {
+    setSaid("");
+    let r: any = null; try { r = await api(machine ? at(machine, "/api/ais/install") : "/api/ais/install", { ais: list }); } catch (e) {}
+    if (!r || !r.ok) setSaid((r && r.error) || "Couldn't start the installer. Try again.");
+    else if ((r.not_here || []).length) setSaid(r.not_here.join(" "));
+    if (machine) setAgain((n) => n + 1); else await host.refresh();
+  };
+  /* a sign-in on another computer, pressed here: then that computer's status is read again at once */
+  const signInOn = (machine: string) => async (id: string, action: string, text?: string) => { await pressSignInAt(machine, id, action, text); setAgain((n) => n + 1); };
+  return (
+    <div class="wg" id="ai-list">
+      <table class="wg-table">
+        <thead><tr><th></th><th>{nameOf("")}</th>{machines.map((m) => <th class={m.online ? "" : "off"}>{m.name}{m.online ? "" : <small> offline</small>}</th>)}</tr></thead>
+        {ais.map(([id, name, via, how]) => {
+          /* what it needs from you, or its other accounts: there to open; open by itself while it needs you */
+          /* (a plain "Not signed in." is the square's own Sign in here: said once, not again under the row) */
+          const need = noticeOf(id), needs = !!need && !(need.text === "Not signed in." && cellFor(mine, id).kind === "out");
+          const more = have[id] && (needs || id === "opencode" || accountOf(id).offered || accountOf(id).why_not);
+          const isOpen = more && (open[id] ?? needs);
+          return (
+            <tbody class={isOpen ? "open" : ""} data-ai={id}>
+              <tr>
+                <th scope="row" class="wg-ai">
+                  <button class="wg-name" disabled={!more} aria-expanded={more ? !!isOpen : undefined} onClick={() => setOpen((o) => ({ ...o, [id]: !isOpen }))}>
+                    <AiLogo ai={id} size={16} /><span><b>{name}</b><small>{via}</small></span>{more && <span class="wg-chev" aria-hidden="true"></span>}
+                  </button>
+                </th>
+                <td><Square c={cellFor(mine, id)} id={id} here={true} how={how} inst={mine.install} go={installOn("")} /></td>
+                {machines.map((m) => <td class={m.online ? "" : "off"}><Square c={cellFor(theirs[m.id], id)} id={id} here={false} how="" inst={(theirs[m.id] || {}).install} go={m.online ? installOn(m.id) : undefined} a={theirs[m.id]} act={m.online ? signInOn(m.id) : undefined} /></td>)}
+              </tr>
+              {more && <tr class="wg-more"><td colSpan={cols}><div class="wg-grow"><div class="sg-list">
+                {needs && <Notice ai={id} />}
+                {id === "opencode" && <OpenCodeRow busy={busy} />}
+                {accountOf(id).offered && <AccountRows ai={id} busy={busy} />}
+                {!accountOf(id).offered && accountOf(id).why_not && <ListRow cls="oc-row" name="More accounts" line={accountOf(id).why_not}><div class="act"></div></ListRow>}
+              </div></div></td></tr>}
+            </tbody>
+          );
+        })}
+      </table>
+      {machines.filter((m) => m.online && theirs[m.id]).map((m) => ais.map(([id]) => <Elsewhere m={m.id} id={id} a={theirs[m.id]} act={signInOn(m.id)} />))}
+      {said && <p class="wg-said" role="status">{said}</p>}
+    </div>
+  );
+}
+/* the other computers' last status, for the poll's pace (fast while one of them is installing) */
+let theirsSeen: Record<string, any> = {};
 /* GitHub's row, laid out like the AIs' rows. Fridae keeps the sign-in to itself: agents never get it, and nothing is
    sent to GitHub unless you press a button in a project. Connecting is a one-time code entered on GitHub. */
 function GitHub() {

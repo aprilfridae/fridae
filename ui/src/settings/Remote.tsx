@@ -1,4 +1,5 @@
-/* Settings, Other computers: this computer letting the user's other computers connect. The switch (a guarded setting:
+/* Settings, Other computers: pairing this computer with others (`PairGroup`, remote/Pair.tsx), then this computer
+   letting the user's other computers connect. The switch (a guarded setting:
    only this page turns it on), the pairing code with its countdown, this computer's name and port, and the computers
    paired with it, each with Remove. While the page is in front it asks the app every 2 seconds, so a computer that
    just paired, or a code that ran out, shows without a press. */
@@ -11,6 +12,7 @@ import { SettingsRow } from "../ui/SettingsRow";
 import { Switch } from "../ui/Switch";
 import { Press } from "../ui/Press";
 import { ListRow } from "../ui/Row";
+import { PairGroup, pairShown } from "../remote/Pair";
 
 type Device = { id: string; name: string; paired_at: number; last_seen: number };
 type Host = { on: boolean; port: number | null; name: string; devices: Device[]; code: { text: string; expires: number } | null; error: string | null };
@@ -57,6 +59,8 @@ function DeviceRow({ d }: { d: Device }) {
 export function Remote() {
   const s = useStore((st) => st.settings), h = host.use();
   const here = s.open && s.page === "remote";
+  /* finding computers on the network runs while this page is in front */
+  useEffect(() => { pairShown(here); return () => pairShown(false); }, [here]);
   useEffect(() => {
     if (!here) return;
     load();
@@ -64,7 +68,8 @@ export function Remote() {
     return () => clearInterval(t);
   }, [here]);
   const on = !!(h && h.on), devices = (h && h.devices) || [];
-  return (
+  return (<>
+    <PairGroup />
     <Group id="set-remote-host" find="network tailscale pair remote laptop devices" title="This computer">
       <SettingsRow id="set-remote-on" title="Let my other computers connect" labelFor="remote-on"
         desc="Your other computers on this network, or on Tailscale, can run chats here after you pair them."
@@ -74,10 +79,10 @@ export function Remote() {
       </SettingsRow>
       {on && h && h.port !== null && (
         <SettingsRow id="set-remote-pair" title="Pairing" desc={(h.name && h.name !== "This computer" ? "This computer is " + h.name + ", on port " : "Your other computers reach this one on port ") + h.port + "."}
-          ctl={h.code ? undefined : <Press cls="pill" onPress={() => load({ action: "code" })}>Pair a computer</Press>}
+          ctl={h.code ? undefined : <Press cls="pill" onPress={() => load({ action: "code" })}>Show a pairing code</Press>}
           after={h.code ? <Code code={h.code} /> : undefined} />
       )}
       {on && <div class="sg-list" id="remote-devices">{devices.map((d) => <DeviceRow d={d} />)}</div>}
     </Group>
-  );
+  </>);
 }

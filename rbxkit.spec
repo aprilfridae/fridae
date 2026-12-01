@@ -26,7 +26,7 @@ for folder, dirs, files in os.walk(os.path.join(HERE, "promo")):
     dirs[:] = [d for d in dirs if d != "node_modules"]
     datas += [(os.path.join(folder, f), os.path.relpath(folder, HERE)) for f in files if f != ".DS_Store"]
 hidden = ["rbx", "rbxmerge", "rbxtex", "rbximg", "rbximage", "rbxvideo", "rbxpack", "rbxgen", "rbxkit_mcp", "rbxpaths",
-          "rbxstudio", "rbxproject", "rbxeconomy", "rbxmarket", "rbxresearch", "rbxteam", "rbxboard", "rbxstage", "rbxroster", "rbxvault", "rbxnotes", "rbxupkeep", "rbxskills", "rbxcategories", "rbxsort",
+          "rbxstudio", "rbxproject", "rbxeconomy", "rbxmarket", "rbxresearch", "rbxteam", "rbxboard", "rbxstage", "rbxroster", "rbxvault", "rbxnotes", "rbxupkeep", "rbxskills", "rbxcodemap", "rbxcategories", "rbxsort",
           "rbxpromo", "rbxpromo.cli", "rbxpromo.tool", "rbxpromo.engine", "rbxpromo.probe", "rbxpromo.reference",
           "rbxpromo.audio", "rbxpromo.render", "rbxpromo.check", "rbxpromo.recipe",
           "rbxrag", "rbxrag.chunks", "rbxrag.engine", "rbxrag.stores", "rbxrag.models", "rbxrag.net", "rbxrag.setup",
@@ -49,6 +49,16 @@ binaries += collect_dynamic_libs("onnxruntime")
 hidden += ["onnxruntime", "onnxruntime.capi._pybind_state", "mmh3", "loguru", "huggingface_hub"]
 for dist in ("fastembed", "qdrant-client", "onnxruntime", "tokenizers", "huggingface-hub", "hf-xet", "py-rust-stemmers"):
     datas += copy_metadata(dist)
+# the code map (rbxcodemap): Graphify (Apache-2.0, see THIRD_PARTY.md) reads code with tree-sitter, one reader package
+# per language, each loaded by name only when a file of its language turns up; networkx keeps the map and rapidfuzz
+# matches names. All go in whole, with Graphify's own metadata (it reads its version from it).
+import pkgutil
+for pkg in ["graphify", "networkx", "rapidfuzz", "yaml"] + sorted(m.name for m in pkgutil.iter_modules() if m.name.startswith("tree_sitter")):
+    d, b, h = collect_all(pkg)
+    datas += d
+    binaries += b
+    hidden += h
+datas += copy_metadata("graphifyy")
 
 a = Analysis(["cli_main.py"], pathex=[HERE], datas=datas, binaries=binaries, hiddenimports=hidden,
              excludes=["tkinter", "matplotlib", "scipy", "pandas", "IPython", "pytest", "torch", "tensorflow", "webview", "clr",

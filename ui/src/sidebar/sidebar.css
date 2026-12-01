@@ -33,10 +33,30 @@ body.mac-frame .brand { display: none; }
 .proj .need { display: inline-flex; align-items: center; gap: 6px; height: 20px; padding: 0 4px; border-radius: 4px; font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--dim); }
 .proj .need::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--warn); }
 .proj .need:hover { color: var(--text); background: var(--press); }
-/* the arrow at a project's end: down while its chats show, turned while folded */
+/* the arrow at a project's end: down while its chats show, turned while folded; pressed, it folds or opens them */
 .p-fold { display: grid; place-items: center; width: 12px; color: var(--faint); }
 .p-fold svg { transition: transform var(--t-mid) var(--ease); }
-.proj:not(.on) .p-fold svg { transform: rotate(-90deg); }
+.proj:not(.open) .p-fold svg, .p-cat.shut .p-fold svg { transform: rotate(-90deg); }
+.proj .p-fold { width: 20px; height: 20px; margin-right: -4px; border-radius: 4px; transition: background-color 140ms ease, color 140ms ease; }
+.proj .p-fold:hover { background: var(--press); color: var(--text); }
+@media (prefers-reduced-motion: reduce) { .p-fold svg { transition: none; } }
+/* a box's heading (Games, Programs, Websites): small and quiet, its arrow showing with the pointer or while folded */
+.p-cat { display: flex; align-items: center; gap: 6px; width: 100%; height: 28px; margin-top: 12px; padding: 0 10px; border-radius: var(--r-s); font-size: 12px; font-weight: 500; color: var(--side-dim); text-align: left; transition: color 140ms ease; }
+.p-cat:hover { color: var(--side-ink); }
+.p-cat small { font-size: 12px; font-weight: 400; color: var(--faint); font-variant-numeric: tabular-nums; }
+.p-cat .p-fold { margin-left: auto; opacity: 0; transition: opacity 140ms ease; }
+.p-cat:hover .p-fold, .p-cat:focus-visible .p-fold, .p-cat.shut .p-fold { opacity: 1; }
+.p-cat:focus-visible { outline-offset: -2px; }
+.side-list > .p-cat + .pbox { margin-top: 0; }
+/* a project being dragged to another place in its box (drag.ts): it is lifted over the others as they slide */
+.pbox.dragging { position: relative; z-index: 5; border-radius: var(--r-s); background: var(--side-bg); box-shadow: 0 0 0 1px var(--line-strong), 0 12px 28px -12px rgb(0 0 0 / 0.5); }
+.pbox.dragging > .proj { background: var(--side-hover); }
+/* a box dragged by its heading: the heading and its projects move as one, over the others */
+.p-cat.dragging { position: relative; z-index: 5; background: var(--side-bg); color: var(--side-ink); }
+.p-cat.dragging ~ .pbox.dragging { box-shadow: none; }
+body.p-dragging, body.p-dragging * { cursor: grabbing !important; -webkit-user-select: none !important; user-select: none !important; }
+/* No project stands apart from the last box */
+.side-list > .pbox:has(> .proj.none) { margin-top: 16px; }
 /* a project's own menu: a button that shows with the pointer or the keyboard on its row (a right-click opens it too) */
 .proj .state { gap: 4px; }
 .proj .p-more { display: none; width: 20px; height: 20px; border-radius: 4px; place-items: center; color: var(--dim); }
@@ -66,7 +86,6 @@ body.mac-frame .brand { display: none; }
 .dlg-opt small { display: block; font-size: 13px; line-height: 1.45; color: var(--dim); }
 .dlg .act { display: flex; justify-content: flex-end; gap: 8px; margin: 16px 0 0; }
 .proj.add { grid-template-columns: 16px minmax(0, 1fr); color: var(--dim); }
-.proj.all { grid-template-columns: 16px minmax(0, 1fr) auto; color: var(--dim); }
 .proj.add:hover { color: var(--text); }
 /* The game in front shows its chats under it, and under a chat the experts it started, each a chat of its own (an
    arrow beside the chat shows or hides them). With a chat in front, its row carries the mark and the game's only
@@ -123,11 +142,17 @@ body.mac-frame .brand { display: none; }
 .s-row.sx small { font-size: 12px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .s-row.sx.on small { color: var(--dim); }
 .s-row.sx.busy small { color: var(--text); }
-.side-foot { border-top: 1px solid var(--line); padding: 8px; display: grid; gap: 8px; }
-.foot-row { display: flex; align-items: center; gap: 4px; }
-/* Chat, Settings, Usage: one switch of icons, the one in front lit */
-.foot-seg button { display: grid; place-items: center; width: 34px; padding: 0; }
-.foot-seg button svg { display: block; }
+.side-foot { border-top: 1px solid var(--line); padding: 8px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.foot-row { display: flex; align-items: center; gap: 4px; min-width: 0; }
+/* the control center: Chat, Overview, Settings, Usage and a game's Promos, one switch of icons, the one in front lit.
+   In a narrow sidebar the icons give a little room each, down to 26px. */
+.foot-seg { flex: 0 1 auto; min-width: 0; }
+.foot-seg button { display: grid; place-items: center; flex: 0 1 34px; width: 34px; min-width: 26px; padding: 0; overflow: hidden;
+  transition: background-color var(--t-mid) ease, color var(--t-mid) ease, width 240ms var(--ease), min-width 240ms var(--ease), flex-basis 240ms var(--ease), margin 240ms var(--ease), opacity 180ms ease; }
+.foot-seg button svg { display: block; flex: none; }
+/* Promos while no game is in front: shrunk away (the gap before it too) */
+.foot-seg button.gone { flex-basis: 0; width: 0; min-width: 0; margin-left: -2px; opacity: 0; pointer-events: none; visibility: hidden; transition-property: width, min-width, flex-basis, margin, opacity, visibility; transition-duration: 240ms, 240ms, 240ms, 240ms, 180ms, 0s; transition-delay: 0s, 0s, 0s, 0s, 0s, 240ms; }
+@media (prefers-reduced-motion: reduce) { .foot-seg button { transition: background-color var(--t-mid) ease, color var(--t-mid) ease; } }
 .upd { height: var(--h-m); padding: 0 16px; border-radius: 999px; font-size: 13px; background: var(--text); color: var(--ink); font-weight: 500; }
 .upd.busy { background: var(--press); color: var(--dim); }
 .conn { width: var(--h-m); height: var(--h-m); display: grid; place-items: center; border-radius: var(--r-s); transition: background-color 140ms ease; }
@@ -146,9 +171,11 @@ body.mac-frame .brand { display: none; }
 /* one column the list's width: a long name is cut short, never pushes the list sideways */
 .pbox { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 2px; }
 .pbox + .pbox { margin-top: 8px; }
-.side-list .pbox > .proj { grid-template-columns: 16px minmax(0, 1fr) auto 12px; }
+.side-list .pbox > .proj { grid-template-columns: 16px minmax(0, 1fr) auto 20px; }
 .side-list .pbox > .proj > .p-fold { margin-left: -4px; }
-.side-list > .proj.all + .pbox, .side-list > .proj.add + .pbox { margin-top: 8px; }
+.side-list .pbox > .proj.none > .p-fold { width: 12px; height: auto; margin-right: 0; }
+.side-list .pbox > .proj.none > .p-fold:hover { background: none; }
+.side-list > .proj.add + .pbox { margin-top: 8px; }
 .pbox > .proj { border-radius: var(--r-s); }
 /* the project's name and, after it, the logos of the AIs its chats run on */
 .proj .p-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -174,3 +201,8 @@ body.mac-frame .brand { display: none; }
 .proj.on .p-where, .proj:hover .p-where { color: var(--dim); }
 .pbox.off > * { opacity: 0.5; transition: opacity var(--t-fast) ease; }
 .pbox.off:hover > * { opacity: 0.8; }
+/* A project's chats that fold away (.p-seg, between the ones that stay): a window over its rows, laid out as the
+   project's box lays out its own, which eases open and shut (ease.ts, foldProj). */
+.p-seg > .s-in { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.p-seg.easing { overflow: hidden; }
+.p-seg.easing > .s-in { will-change: opacity; }

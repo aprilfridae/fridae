@@ -632,7 +632,7 @@ const CLAUDE_LINKED: [&str; 9] = ["settings.json", "skills", "plugins", "agents"
 
 /// The user's own Claude Code config folder: `CLAUDE_CONFIG_DIR` when the app was started with one, else `~/.claude`.
 /// (Tests: a folder of the test run's own, never the user's real one.)
-fn users_claude() -> PathBuf {
+pub(crate) fn users_claude() -> PathBuf {
     #[cfg(test)]
     return paths::test_dir("users-claude");
     #[allow(unreachable_code)]
@@ -1761,7 +1761,7 @@ mod tests {
         assert_eq!(not_offered_why("claude"), None);
         assert!(!offered("cursor") && !offered("opencode") && !offered(""));
         assert_eq!(state()["claude"]["offered"], true);
-        assert_eq!(state()["gemini"]["offered"], true);
+        assert_eq!(state()["gemini"]["offered"], offered("gemini"), "the page is told what is offered here");
     }
 
     #[cfg(windows)]

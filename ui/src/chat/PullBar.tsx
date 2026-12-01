@@ -7,8 +7,9 @@
    `drawer`: the tab itself grows into a small drawer holding `body` (Find in this chat), and shrinks back into the tab
    when it goes: one outline, glass and line, stretched on a spring, so the drawer is seen coming out of the tab. The
    palette (Command+K) grows out of the tab in view the same way, over whatever drawer is asked for (palette/state.ts).
-   The tab itself is out only while the pointer is on the top bar (or the tab, or the bar it brings down), or the
-   keyboard is on it: otherwise its outline lies flat in the line, tidy. It grows out of the line on the same spring as
+   The tab itself stays out while the bar it brings down is out (pressed out, it stays in sight to tuck it away again);
+   with the bar tucked away, it is out only while the pointer is on the top bar (or the tab), or the keyboard is on
+   it: otherwise its outline lies flat in the line, tidy. It grows out of the line on the same spring as
    everything else, and a drawer asked for while it is flat grows straight out of the line, and goes back into it.
    `say`: the tab widens a moment round a name (what was just picked in the palette), then is a tab again.
    Jump to latest grows out of a chat's tab too, while the reader is scrolled up (Head.tsx). */
@@ -61,6 +62,7 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
   /* out or tucked as it was left; `start` says which until it has been pressed once */
   const [out, setOut] = useState(() => { try { const v = localStorage.getItem(keep); return v === null ? !!start : v === "1"; } catch (e) { return !!start; } });
   const [moving, setMoving] = useState(false);
+  const outRef = useRef(out); outRef.current = out;
   const me = useRef<HTMLDivElement>(null), glass = useRef<HTMLDivElement>(null), edge = useRef<SVGPathElement>(null), tab = useRef<HTMLButtonElement>(null), box = useRef<HTMLDivElement>(null);
   const dimEl = useRef<HTMLDivElement>(null), sayEl = useRef<HTMLSpanElement>(null);
   /* the palette, when it is this bar's tab it grows out of: over any other drawer asked for */
@@ -70,7 +72,7 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
   const sayRef = useRef(say); sayRef.current = say;
   /* the drawer's size now and how fast it is changing; the body kept while it shrinks away */
   /* p: how far out of the line the tab (or the drawer it grew into) stands, 0 flat to 1 out */
-  const size = useRef({ w: TAB_W, h: TAB_H, vw: 0, vh: 0, p: noHover() ? 1 : 0, vp: 0 }), raf = useRef(0), running = useRef(false), peak = useRef(TAB_H + 1);
+  const size = useRef({ w: TAB_W, h: TAB_H, vw: 0, vh: 0, p: noHover() || out ? 1 : 0, vp: 0 }), raf = useRef(0), running = useRef(false), peak = useRef(TAB_H + 1);
   /* whether the pointer is on the top bar (hov), and the keyboard on the tab (keys) */
   const hov = useRef(false), keys = useRef(false), leaveT = useRef(0);
   const [shown, setShown] = useState<Drawer>(null);
@@ -94,10 +96,11 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
     return Math.max(120, bottom - top - 14);
   };
   /* the size wanted now: the drawer asked for (what it holds measured, for "fit"), or the tab; and whether it stands
-     out of the line (a drawer or a name held always do; the tab while pointed at or on the keyboard) */
+     out of the line (a drawer or a name held always do, and the tab while its bar is out; else while pointed at or on
+     the keyboard) */
   const want = () => {
     const d = live.current, W = me.current ? me.current.getBoundingClientRect().width : 800;
-    const p = d || sayRef.current || hov.current || keys.current || noHover() ? 1 : 0;
+    const p = d || sayRef.current || outRef.current || hov.current || keys.current || noHover() ? 1 : 0;
     if (!d) return sayRef.current && sayEl.current ? { w: Math.max(TAB_W, Math.min(W - 32, sayEl.current.offsetWidth + 44)), h: TAB_H, p } : { w: TAB_W, h: TAB_H, p };
     let h = d.h as number;
     if (d.h === "fit") {
@@ -246,8 +249,10 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
   });
   useEffect(() => () => { if (watched.current) watched.current.ro.disconnect(); watched.current = null; }, []);
 
+  /* the bar out or tucked away: the tab stands out with it, or lies back in the line once the pointer has gone */
+  useEffect(() => { runRef.current(); }, [out]);
   const fold = () => {
-    const v = !out; setOut(v); setMoving(true); setTimeout(() => setMoving(false), 320);
+    const v = !out; outRef.current = v; setOut(v); setMoving(true); setTimeout(() => setMoving(false), 320);
     if (!v && onTuck) onTuck();
     try { localStorage.setItem(keep, v ? "1" : "0"); } catch (e) {}
   };

@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     antigravity::{self, Out},
-    attach, board,
+    attach, board, carry,
     claude_live::{self, Live},
     codex, cursor, opencode,
     paths::{self, PATHS},
@@ -949,6 +949,12 @@ struct State {
     /// The chat so far, as text, for the AI a started chat was switched to: it goes with that AI's first message
     /// (see `switch_ai` and `handover_text`).
     handover: Option<String>,
+    /// The AI's own conversation that came with the chat from another computer (`carry`), waiting beside it
+    /// (`carried_dir`) for the chat's next message, which puts it in the AI's store for the account it runs on.
+    carry: Option<CarryWaiting>,
+    /// The hand-over (and its summary due) that a carried conversation stands in for, until the AI has taken that
+    /// conversation up (`got_session`): should it not, the chat goes on with these (`carry_lost`).
+    carry_fallback: Option<(Option<String>, Option<Compaction>)>,
     /// A turn of this chat has ended (or it was reopened from a saved log): a helper that is not working then holds no
     /// slot. A helper just started holds one until its first turn is under way, so quick spawns cannot overshoot.
     turned: bool,
@@ -970,6 +976,10 @@ struct State {
     /// The chat moves to another of the user's computers after this reply (`hold_for_move`): when the turn ends, what
     /// the user sent meanwhile waits to go with it, and nothing carries on here.
     moving: bool,
+    /// The move holding it (the page's id for it, which `move_out` and `moved_away` must name), and until when: the
+    /// page renews the hold while the project copies; one it stopped renewing (a closed window) lapses by itself.
+    move_id: Option<String>,
+    move_until: f64,
     /// Whether this turn made a progress call (see `progress_call`), and how many Studio carry-ons in a row made none.
     turn_progress: bool,
     stuck_turns: u32,
@@ -1548,7 +1558,7 @@ type LaunchForTest = (String, Vec<(String, Option<String>)>, Option<Vec<(String,
 /// message being sent now, the last thing the user said) so the next turn starts a new conversation that knows it.
 fn stale_chat(st: &mut State, from: &str, saved: impl Fn(&str) -> bool) {
     let Some(session) = st.session.clone() else { return };
-    if saved(&session) {
+    if saved(&session) || carry_lost(st) {
         return;
     }
     st.session = None;
@@ -1602,6 +1612,7 @@ fn got_session(st: &mut State, id: String) {
     st.session = Some(id);
     st.handover = None;
     st.compact = None;
+    st.carry_fallback = None;
 }
 
 /// The chat so far as text, for the AI a started chat is switched to: the user's messages and the agent's replies,
@@ -3586,7 +3597,7 @@ impl Agent {
             if !st.log.iter().any(is_user) {
                 return;
             }
-            json!({"id": self.id, "name": st.name, "session": st.session, "project": st.project, "role": st.role, "expert": st.expert, "expert_text": st.expert_text, "parent": st.parent, "team": st.team, "result_written": st.result_written, "ai": st.ai, "model": st.model, "account": st.account, "account_name": st.account_name, "account_pick": st.account_pick, "handover": st.handover, "handover_summary": st.handover_summary.as_ref().map(Stored::json), "updated": paths::now_secs(), "events": st.log})
+            json!({"id": self.id, "name": st.name, "session": st.session, "project": st.project, "role": st.role, "expert": st.expert, "expert_text": st.expert_text, "parent": st.parent, "team": st.team, "result_written": st.result_written, "ai": st.ai, "model": st.model, "account": st.account, "account_name": st.account_name, "account_pick": st.account_pick, "handover": st.handover, "handover_summary": st.handover_summary.as_ref().map(Stored::json), "carry": st.carry.as_ref().map(CarryWaiting::json), "carry_fallback": st.carry_fallback.as_ref().and_then(|(h, _)| h.clone()), "updated": paths::now_secs(), "events": st.log})
         };
         {
             let _guard = self.save_lock.lock().unwrap();
@@ -3635,7 +3646,8 @@ impl Agent {
         }
         let (queued, held) = {
             let mut st = self.st.lock().unwrap();
-            if working(&st) || hold {
+            // a chat being moved takes nothing here until it is there, idle or not: what is sent goes with it
+            if working(&st) || hold || (st.moving && paths::now_secs() < st.move_until) {
                 let qid = paths::random_hex(1)[..8].to_string();
                 // what the user typed goes before the app's own messages (wakes, carry-ons) waiting there
                 let at = if typed { st.queue.iter().position(|(_, _, a)| a.wake || a.app || a.kickoff.as_deref() == Some("auto")).unwrap_or(st.queue.len()) } else { st.queue.len() };
@@ -3643,8 +3655,9 @@ impl Agent {
                 (true, Vec::new())
             } else {
                 // messages kept while the run was paused (or for a move to another computer that the window gave up
-                // on) go first, in the same turn
+                // on: its hold lapsed) go first, in the same turn
                 st.moving = false;
+                st.move_id = None;
                 (false, std::mem::take(&mut st.queue))
             }
         };
@@ -5484,27 +5497,36 @@ impl Agent {
     /// other account, the chat goes on counting as working (`roll_hold`) in the same breath in which the turn stops
     /// counting as running, so a message arriving now is held behind the one that goes again, not sent before it.
     fn turn_over_at(&self, kind: &str, t: &TurnEnd) -> bool {
-        let mut st = self.st.lock().unwrap();
-        st.running = false;
-        st.pid = None;
-        st.proc_ = None;
-        st.turned = true;
-        let stopped = std::mem::take(&mut st.stopped);
-        if !stopped && !shutting() && t.result_error && account_limit_of(kind, &t.result_text) && crate::accounts::AIS.contains(&kind) {
-            st.sending = true;
-            st.roll_hold = true;
-        }
+        let (stopped, project) = {
+            let mut st = self.st.lock().unwrap();
+            st.running = false;
+            st.pid = None;
+            st.proc_ = None;
+            st.turned = true;
+            let stopped = std::mem::take(&mut st.stopped);
+            if !stopped && !shutting() && t.result_error && account_limit_of(kind, &t.result_text) && crate::accounts::AIS.contains(&kind) {
+                st.sending = true;
+                st.roll_hold = true;
+            }
+            (stopped, st.project.clone())
+        };
+        // the files the turn changed are in the project's code map before the next turn (`codemap`)
+        crate::codemap::after_turn(project.as_deref());
         stopped
     }
 
     /// The chat's turn has ended: it is no longer running. Returns whether Stop ended it.
     fn turn_over(&self) -> bool {
-        let mut st = self.st.lock().unwrap();
-        st.running = false;
-        st.pid = None;
-        st.proc_ = None;
-        st.turned = true;
-        std::mem::take(&mut st.stopped)
+        let (stopped, project) = {
+            let mut st = self.st.lock().unwrap();
+            st.running = false;
+            st.pid = None;
+            st.proc_ = None;
+            st.turned = true;
+            (std::mem::take(&mut st.stopped), st.project.clone())
+        };
+        crate::codemap::after_turn(project.as_deref());
+        stopped
     }
 
     /// One thing an AI other than Claude Code reported during its turn.
@@ -5868,12 +5890,40 @@ impl Agent {
                 f()
             }
         });
+        self.carry_in(kind, account.1.as_deref());
         if matches!(kind, "cursor" | "opencode") {
             let session = self.st.lock().unwrap().session.clone();
             let saved = session.as_deref().is_none_or(|s| conversation_saved(kind, s));
             stale_chat(&mut self.st.lock().unwrap(), ai_label(kind), |_| saved);
         }
         self.compact_handover(kind).then_some(account)
+    }
+
+    /// A conversation that came with the chat from another computer (`CarryWaiting`) goes into the store of the AI
+    /// and account this message runs on, for the folder it works in, and the chat carries it on: its AI is told of
+    /// the move (`move_note`) but is not handed the chat so far, which it remembers. The hand-over waits in case it
+    /// does not take the conversation up (`carry_lost`). Not for another AI than the one it came from, and not when
+    /// it cannot be put there (a different copy is there already): the hand-over goes then, as without it.
+    fn carry_in(&self, kind: &str, account: Option<&str>) {
+        let Some(waiting) = self.st.lock().unwrap().carry.take() else { return };
+        let dir = carried_dir(&self.id);
+        let folder = carry_folder(kind, &self.id, self.project().as_deref());
+        let installed = (waiting.ai == kind)
+            .then(|| carry::Native::load(&dir))
+            .flatten()
+            .filter(|n| n.session == waiting.session)
+            .ok_or_else(|| "Its files are gone.".to_string())
+            .and_then(|n| carry::install(&n, account, &folder));
+        let _ = fs::remove_dir_all(&dir);
+        {
+            let mut st = self.st.lock().unwrap();
+            if let (Ok(id), None) = (installed, &st.session) {
+                st.carry_fallback = Some((st.handover.take(), st.compact.take()));
+                st.handover = Some(waiting.note);
+                st.session = Some(id);
+            }
+        }
+        self.save();
     }
 
     /// Stop was pressed while a message was being made ready (its hand-over's summary was being written): the turn
@@ -6131,11 +6181,16 @@ impl Agent {
         // (but for a lost conversation, which the chat must hear of, and a sign-in, which `put_failure` says)
         let compaction = self.st.lock().unwrap().compact_turn.is_some();
         let generic = (!got_result && !exit.map(|(ok, _)| ok).unwrap_or(true)) || (result_error && !result_said);
+        // the first turn on a conversation that came from another computer ended before the AI took it up: the chat
+        // goes on with the hand-over it would have had without it
+        let lost_carry = !got_result && !stopped && carry_lost(&mut self.st.lock().unwrap());
         if compaction && (stopped || err == STALLED || err == POLLED) {
         } else if err == STALLED && !stopped {
             self.put("error", json!({"text": paths::stall_message()}));
         } else if err == POLLED && !stopped {
             self.put("error", json!({"text": paths::polled_message()}));
+        } else if lost_carry {
+            self.put("error", json!({"text": CARRY_LOST}));
         } else if (!got_result || result_error) && err.contains("No conversation found") {
             self.st.lock().unwrap().session = None;
             self.put("error", json!({"text": "The memory of this earlier chat is no longer on this computer, so the agent has lost its context. Send your message again and it will carry on from what you tell it."}));
@@ -6814,6 +6869,8 @@ pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
         st.model = d["model"].as_str().map(str::to_string);
         st.handover = d["handover"].as_str().map(str::to_string);
         st.handover_summary = Stored::read(&d["handover_summary"]);
+        st.carry = CarryWaiting::read(&d["carry"]);
+        st.carry_fallback = d["carry_fallback"].as_str().map(|h| (Some(h.to_string()), None));
         st.account_name = d["account_name"].as_str().map(str::to_string);
         // (any place an added account can have: a chat on account 3 or later stays on it after a restart)
         st.account = d["account"].as_u64().filter(|a| *a <= crate::accounts::MOST as u64 + 1).unwrap_or(0) as u8;
@@ -6854,6 +6911,56 @@ fn moved_dir() -> std::path::PathBuf {
     paths::work("chats").join("moved")
 }
 
+/// Where the AI's own conversation that came with a moved chat (`carry::Native`) waits for the chat's next message.
+fn carried_dir(chat_id: &str) -> std::path::PathBuf {
+    paths::work("chats").join("carried").join(paths::base_name(chat_id))
+}
+
+/// A conversation that came with a moved chat, noted in the chat's file (its files are in `carried_dir`): its AI,
+/// its id, and what the AI is told of the move (`move_note`) when it carries on in it.
+#[derive(Clone, Debug, PartialEq)]
+struct CarryWaiting {
+    ai: String,
+    session: String,
+    note: String,
+}
+
+impl CarryWaiting {
+    fn json(&self) -> Value {
+        json!({"ai": self.ai, "session": self.session, "note": self.note})
+    }
+
+    fn read(v: &Value) -> Option<CarryWaiting> {
+        Some(CarryWaiting { ai: v["ai"].as_str()?.to_string(), session: v["session"].as_str()?.to_string(), note: v["note"].as_str().unwrap_or("").to_string() })
+    }
+}
+
+/// The folder the chat's AI works in for its next turn (as `send` picks it), which a carried conversation is put in
+/// the AI's store for: Claude Code's (`claude_folder`), Cursor's per chat, else the project or the chat's own folder.
+fn carry_folder(kind: &str, chat_id: &str, project: Option<&str>) -> std::path::PathBuf {
+    let project = project.filter(|p| std::path::Path::new(p).is_dir());
+    match (kind, project) {
+        ("claude", p) => claude_folder(p),
+        ("cursor", _) => cursor::workspace(chat_id),
+        (_, Some(p)) => std::path::PathBuf::from(p),
+        (_, None) => paths::work(kind).join(chat_id),
+    }
+}
+
+/// A carried conversation the AI did not take up (Cursor or OpenCode no longer has it, Claude Code found none, or
+/// the first turn on it ended before the AI said it had it): the chat forgets it and goes on with the hand-over it
+/// would have had without it. Whether there was one.
+fn carry_lost(st: &mut State) -> bool {
+    let Some((handover, compact)) = st.carry_fallback.take() else { return false };
+    st.session = None;
+    st.handover = handover;
+    st.compact = compact;
+    true
+}
+
+/// What the chat says when its AI did not take up the conversation that came with it.
+const CARRY_LOST: &str = "The agent's own memory of this chat didn't carry over to this computer, so it is given the chat so far as text instead. Send your message again to carry on.";
+
 /// Why a chat cannot move to another computer, if it cannot: an expert's chat stays with the chat that started it,
 /// and a chat with experts of its own (a Lead) keeps them here.
 fn cannot_move(agent: &Agent) -> Option<&'static str> {
@@ -6866,14 +6973,28 @@ fn cannot_move(agent: &Agent) -> Option<&'static str> {
     None
 }
 
-/// The page is moving this chat to another computer once its reply is over (`on`), or no longer is. Until then a turn
-/// that ends keeps what the user sent meanwhile for the move, and starts nothing more here.
-pub fn hold_for_move(id: &str, on: bool) -> Result<(), String> {
+/// How long a hold for a move lasts unless the page renews it (it does while the project's files copy).
+const MOVE_LEASE: f64 = 300.0;
+
+/// The page is moving this chat to another computer (`on`, again to renew the hold), or no longer is. From the first
+/// hold to the end of the move nothing new starts here, working or idle: a turn that ends, or a message sent from any
+/// window, keeps what the user sent for the move. `mv` is the page's id for this move: a hold for another move is
+/// refused, and only this move's own call lets it go.
+pub fn hold_for_move(id: &str, on: bool, mv: &str) -> Result<(), String> {
     let agent = get(&paths::base_name(id)).ok_or("That chat is gone.")?;
     if on && let Some(why) = cannot_move(&agent) {
         return Err(why.into());
     }
-    agent.st.lock().unwrap().moving = on;
+    {
+        let mut st = agent.st.lock().unwrap();
+        let live = st.moving && paths::now_secs() < st.move_until;
+        if live && !mv.is_empty() && st.move_id.as_deref().is_some_and(|m| m != mv) {
+            return Err(if on { "This chat is already moving." } else { "This chat is moving with another window." }.into());
+        }
+        st.moving = on;
+        st.move_id = if on && !mv.is_empty() { Some(mv.to_string()) } else { None };
+        st.move_until = if on { paths::now_secs() + MOVE_LEASE } else { 0.0 };
+    }
     if on {
         // (never holds up the move)
         agent.cancel_ahead();
@@ -6891,15 +7012,29 @@ pub fn hold_for_move(id: &str, on: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Before anything moves, asked of the computer the chat goes to: which AI would carry it on here (its own if it is
+/// installed, else this computer's default), whether that one is installed and known to be signed out, and whether
+/// there is room for one more open chat. Nothing is held or copied until this says yes.
+pub fn move_check(ai: &str) -> Value {
+    let was = if paths::AIS.contains(&ai) { ai.to_string() } else { "claude".to_string() };
+    let same = paths::find_ai(&was).is_some();
+    let runs = if same { was } else { paths::default_ai() };
+    json!({
+        "ai": runs, "same_ai": same, "installed": paths::find_ai(&runs).is_some(), "signed_out": crate::signin::known_out(&runs),
+        "room": slots_taken(&AGENTS.lock().unwrap()) < MAX_AGENTS, "name": ai_label(&runs),
+    })
+}
+
 /// The chat as it goes to another computer (`move_in` there): its name, AI and model, every event (so it reads the
 /// same there), the hand-over for the conversation it starts there (the chat so far as text, as for a switch of AI)
 /// and what the user sent while it worked. Refused while it works: the page moves it once the reply is over.
-pub fn move_out(id: &str) -> Result<Value, String> {
+pub fn move_out(id: &str, mv: &str) -> Result<Value, String> {
     let agent = get(&paths::base_name(id)).ok_or("That chat is gone.")?;
     if let Some(why) = cannot_move(&agent) {
         return Err(why.into());
     }
     let st = agent.st.lock().unwrap();
+    this_move(&st, mv)?;
     if working(&st) || st.making {
         return Err("It is still working. It moves when the reply is over.".into());
     }
@@ -6908,9 +7043,42 @@ pub fn move_out(id: &str) -> Result<Value, String> {
     }
     let ai = st.ai.clone().unwrap_or_else(paths::default_ai);
     let (handover, _) = handover_plan(&st.log, ai_label(&ai), HANDOVER_CAP);
-    let queued: Vec<&str> = st.queue.iter().map(|(_, t, _)| t.as_str()).collect();
-    Ok(json!({"id": agent.id, "name": st.name, "ai": ai, "model": st.model, "events": st.log, "handover": handover, "queued": queued}))
+    // what the user sent meanwhile, each with how it was to go (model, effort, Full auto, Studio, autopilot,
+    // overnight); the app's own wakes and carry-ons stay (they were for here). Attachments are this computer's files.
+    let queued: Vec<Value> = st.queue.iter().filter(|(_, _, a)| !a.wake && !a.app).map(|(_, t, a)| json!({"text": t, "model": a.model, "effort": a.effort, "full": a.full, "studio": a.studio, "autopilot": a.autopilot, "overnight": a.overnight})).collect();
+    // (the summary written ahead goes too: a long chat is handed over there with it, as on a switch of AI here)
+    let summary = st.handover_summary.as_ref().map(Stored::json);
+    let mut out = json!({"id": agent.id, "name": st.name, "ai": ai, "model": st.model, "events": st.log, "handover": handover, "handover_summary": summary, "queued": queued});
+    // and the AI's own conversation, so it carries on there with its whole memory (`carry`): one that came here
+    // with the chat and has not been taken up yet goes on as it came
+    let (session, account, waiting) = (st.session.clone(), st.account_name.clone(), st.carry.is_some());
+    drop(st);
+    let native = if waiting { carry::Native::load(&carried_dir(&agent.id)) } else { session.and_then(|s| carry::export(&ai, &s, account.as_deref())) };
+    if let Some(n) = native.map(|n| n.json()) {
+        // (all of it in one request of at most 64 MB: else the hand-over alone)
+        if serde_json::to_string(&out).map_or(0, |t| t.len()) + serde_json::to_string(&n).map_or(0, |t| t.len()) < MOVE_MOST {
+            out["native"] = n;
+        }
+    }
+    Ok(out)
 }
+
+/// The most a moving chat comes to with its AI's own conversation: under the 64 MB a request between two computers
+/// may have (`remote_host::BODY_LIMIT`).
+const MOVE_MOST: usize = 60_000_000;
+
+/// A step of a move (`move_out`, `moved_away`) goes only for the move that holds the chat: not for one taken back
+/// (or whose hold lapsed and the chat went on here), nor one another window started.
+fn this_move(st: &State, mv: &str) -> Result<(), String> {
+    if mv.is_empty() || st.move_id.as_deref() == Some(mv) && st.moving {
+        return Ok(());
+    }
+    Err("This move was taken back, so the chat stays where it is.".into())
+}
+
+/// The chats moved in here, by the page's id for their move: a step asked again (its answer lost on the way) gives
+/// the chat it made, never a second one. Only while the app runs: a move is over in seconds.
+static MOVED_IN: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
 /// What a moved chat's events become on this computer: the same, but for the other computer's project lines (its
 /// folders are not here: the chat gets this computer's copy of the project after) and its account picked by hand
@@ -6918,7 +7086,7 @@ pub fn move_out(id: &str) -> Result<Value, String> {
 /// says so to the page, if it had one. Nothing says it moved: the chat is the same chat, only run elsewhere. Only
 /// when its AI isn't set up here does one line say which AI carries it on.
 fn moved_events(events: &[Value], here: &str, ai_was: &str, ai: &str) -> Vec<Value> {
-    let mut out: Vec<Value> = events.iter().filter(|e| e["kind"].is_string() && e["kind"] != "project" && e["kind"] != "account_pick").cloned().collect();
+    let mut out: Vec<Value> = events.iter().filter(|e| kept_on_move(e)).cloned().collect();
     if out.iter().any(|e| e["kind"] == "account") {
         out.push(json!({"kind": "account", "account": 0}));
     }
@@ -6928,6 +7096,52 @@ fn moved_events(events: &[Value], here: &str, ai_was: &str, ai: &str) -> Vec<Val
         out.push(json!({"kind": "ai", "ai": ai}));
     }
     out
+}
+
+/// What the user sent while the chat moved, as one message (as messages held for a move are), going the way the last
+/// of them was to go: its model and effort (only for the same AI: another AI's model isn't this one's), and Full auto,
+/// Studio, autopilot or overnight if any of them was. Plain text from an older Fridae goes as it is.
+fn moved_queue(queued: &Value, same_ai: bool) -> (String, Ask) {
+    let list: Vec<&Value> = queued.as_array().map(|l| l.iter().collect()).unwrap_or_default();
+    let text_of = |q: &Value| q.as_str().or(q["text"].as_str()).unwrap_or("").trim().to_string();
+    let texts: Vec<String> = list.iter().map(|q| text_of(q)).filter(|t| !t.is_empty()).collect();
+    let any = |k: &str| list.iter().any(|q| q[k] == true);
+    let last = |k: &str| list.iter().rev().find_map(|q| q[k].as_str().filter(|v| !v.is_empty()).map(String::from));
+    let ask = Ask {
+        model: last("model").filter(|_| same_ai),
+        effort: last("effort").filter(|_| same_ai),
+        full: any("full"),
+        studio: any("studio"),
+        autopilot: any("autopilot"),
+        overnight: any("overnight"),
+        ..Ask::default()
+    };
+    (texts.join("\n\n"), ask)
+}
+
+/// What the AI is told, once, when its chat has moved here from another of the user's computers: where from, where
+/// its project is now, and what stayed behind, so it checks before it carries on rather than assuming.
+fn move_note(from: &str, here: &str, project: Option<&str>, replaced: u64) -> String {
+    let from = if from.trim().is_empty() { "another of the user's computers".to_string() } else { format!("the user's computer \"{}\"", from.trim()) };
+    let here = if here.trim().is_empty() { "this computer".to_string() } else { format!("\"{}\"", here.trim()) };
+    let mut project = project.map(|p| format!(" The project's files were copied here first and are now at {p}; paths from before the move may differ.")).unwrap_or_default();
+    if replaced > 0 {
+        let what = if replaced == 1 { "1 file" } else { &format!("{replaced} files") };
+        project.push_str(&format!(" The copy replaced {what} that differed here; Fridae kept this computer's own versions in its moved-aside folder."));
+    }
+    format!(
+        "[This chat was moved from {from} to {here}.{project} What ran there did not come along: dev servers, background commands, programs installed there, and files the user attached. Before carrying on, look at the project as it is here (for example `git status`), and don't redo work the chat already finished.]\n\n"
+    )
+}
+
+/// The project a chat has open, by its folder.
+fn agent_project_path(st: &State) -> Option<String> {
+    st.project.clone()
+}
+
+/// Whether an event of a moved chat is kept on the computer it goes to (`moved_events`).
+fn kept_on_move(e: &Value) -> bool {
+    e["kind"].is_string() && e["kind"] != "project" && e["kind"] != "account_pick"
 }
 
 /// The id a moved chat keeps: its own (ids are made from the time and a count, so two computers' never meet), unless
@@ -6946,7 +7160,10 @@ fn moved_id(given: &str) -> String {
 /// or none) and what the user sent meanwhile sent as its first message. Its AI if that is set up here, else this
 /// computer's. The chat's id here.
 /// `here`: this computer's name, for that line.
-pub fn move_in(chat: &Value, project: Option<&str>, here: &str) -> Result<String, String> {
+pub fn move_in(chat: &Value, project: Option<&str>, here: &str, mv: &str) -> Result<String, String> {
+    if !mv.is_empty() && let Some((_, id)) = MOVED_IN.lock().unwrap().iter().find(|(m, _)| m == mv) && chat_file(id).exists() {
+        return Ok(id.clone());
+    }
     let events = chat["events"].as_array().ok_or("Nothing came from the other computer.")?;
     if !events.iter().any(is_user) {
         return Err("Nothing came from the other computer.".into());
@@ -6956,14 +7173,15 @@ pub fn move_in(chat: &Value, project: Option<&str>, here: &str) -> Result<String
     }
     let was = chat["ai"].as_str().filter(|a| paths::AIS.contains(a)).unwrap_or("claude").to_string();
     let ai = if paths::find_ai(&was).is_some() { was.clone() } else { paths::default_ai() };
-    let handover = chat["handover"].as_str().unwrap_or("");
-    let handover = if ai == was { same_ai_handover(handover) } else { handover.to_string() };
     let id = moved_id(chat["id"].as_str().unwrap_or(""));
+    let kept = moved_events(events, here, &was, &ai);
+    // the summary written ahead there, of the chat's first so many events: as many of them as are kept here
+    let summary = Stored::read(&chat["handover_summary"]).map(|s| Stored { upto: events[..s.upto.min(events.len())].iter().filter(|e| kept_on_move(e)).count(), ..s });
     let data = json!({
         "id": id, "name": chat["name"].as_str().filter(|n| !n.trim().is_empty()).unwrap_or("Chat"), "session": null, "project": null,
         "ai": ai, "model": if ai == was { chat["model"].clone() } else { Value::Null },
-        "handover": if handover.is_empty() { Value::Null } else { json!(handover) },
-        "updated": paths::now_secs(), "events": moved_events(events, here, &was, &ai),
+        "handover_summary": summary.as_ref().map(Stored::json),
+        "updated": paths::now_secs(), "events": kept,
     });
     let dir = paths::work("chats");
     let _ = fs::create_dir_all(&dir);
@@ -6975,27 +7193,55 @@ pub fn move_in(chat: &Value, project: Option<&str>, here: &str) -> Result<String
     if let Some(p) = project.filter(|p| !p.is_empty()) {
         agent.set_project(p);
     }
+    {
+        // handed over as on a switch of AI here: a chat too long to go whole goes with the summary written ahead, or
+        // has one written when its next message goes (not cut to its newest part)
+        let mut st = agent.st.lock().unwrap();
+        let n = st.log.len();
+        hand_over(&mut st, n, ai_label(&was), ai == was);
+        // and the AI is told what moved and what didn't (only it sees this, with its next message)
+        let note = move_note(chat["from"].as_str().unwrap_or(""), here, agent_project_path(&st).as_deref(), chat["replaced"].as_u64().unwrap_or(0));
+        st.handover = Some(format!("{note}{}", st.handover.take().unwrap_or_default()));
+        // the AI's own conversation, when it came and the same AI carries the chat on: it waits beside the chat for
+        // its next message (`carry_in`), when the account that runs it is known. The hand-over above stays as it is,
+        // for when it can't be used
+        if ai == was
+            && let Some(n) = carry::Native::read(&chat["native"]).filter(|n| n.ai == ai)
+            && n.keep(&carried_dir(&id)).is_ok()
+        {
+            st.carry = Some(CarryWaiting { ai: n.ai, session: n.session, note });
+        }
+    }
     agent.save();
-    let queued: Vec<&str> = chat["queued"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|t| !t.trim().is_empty()).collect();
-    if !queued.is_empty() {
-        agent.ask(&queued.join("\n\n"), &Ask::default());
+    let (text, ask) = moved_queue(&chat["queued"], ai == was);
+    if !text.is_empty() {
+        agent.ask(&text, &ask);
+    }
+    if !mv.is_empty() {
+        let mut m = MOVED_IN.lock().unwrap();
+        m.push((mv.to_string(), id.clone()));
+        let n = m.len();
+        m.drain(..n.saturating_sub(50));
     }
     Ok(id)
 }
 
 /// The chat is now on another computer (`move_in` there): it closes here and its file goes out of the lists
 /// (`moved_dir`), kept, not deleted. Only once it is over: a chat at work stays.
-pub fn moved_away(id: &str) -> Result<(), String> {
+pub fn moved_away(id: &str, mv: &str) -> Result<(), String> {
     let id = paths::base_name(id);
     if let Some(agent) = get(&id) {
         if agent.busy() {
             return Err("It is still working.".into());
         }
+        this_move(&agent.st.lock().unwrap(), mv)?;
         agent.st.lock().unwrap().moving = false;
         remove_agent(&id);
     }
     let _ = fs::create_dir_all(moved_dir());
     fs::rename(chat_file(&id), moved_dir().join(format!("{id}.json"))).map_err(|_| "That chat is gone.".to_string())?;
+    // (a conversation that came with it and waited here went on with it)
+    let _ = fs::remove_dir_all(carried_dir(&id));
     remember_open();
     Ok(())
 }
@@ -7273,6 +7519,11 @@ fn mcp_servers_with(agent_id: &str, agent_name: &str, project: Option<&str>, rol
     // ready (`rbx_vault` reads it per query, and falls back to its keyword search without it). Never the address or
     // key themselves, so the tools' settings, and a kept process's launch key, never change with the service
     servers["rbxkit"]["env"]["FRIDAE_RAG_FILE"] = json!(crate::rag::endpoint_file().display().to_string());
+    // the project's code map (`codemap`): its folder, which `rbx_codemap` asks; brought up to date as the chat starts
+    if let Some(p) = project.filter(|p| !p.is_empty()) {
+        servers["rbxkit"]["env"]["FRIDAE_CODEMAP"] = json!(crate::codemap::dir(p).display().to_string());
+        crate::codemap::refresh(p, true);
+    }
     // FRIDAE_NO_STUDIO (testing only): a copy of the app that cannot reach the user's open Studio place: no Studio
     // server for the agent, and rbxkit's own Studio tools are told so (they answer "Studio is off for this run")
     if no_studio {
@@ -8236,7 +8487,7 @@ mod tests {
 
     #[cfg(unix)]
     fn signal_alive(group: u32) -> bool {
-        Command::new("kill").args(["-0", "--", &format!("-{group}")]).stderr(Stdio::null()).run_status().unwrap().success()
+        paths::signal_group(group, "-0") // (a zombie leader is not a member: see there)
     }
 
     #[test]
@@ -8824,7 +9075,7 @@ mod tests {
         a.put("done", json!({}));
         let old = a.id.clone();
         // the window sends the chat as it is, with the hand-over for the conversation it starts there
-        let out = move_out(&old).expect("a finished chat moves");
+        let out = move_out(&old, "").expect("a finished chat moves");
         assert_eq!(out["name"], "Moving: castle gates");
         assert!(out["handover"].as_str().unwrap().contains("Build the castle gates"), "{}", out["handover"]);
         assert_eq!(out["events"].as_array().unwrap().len(), 4);
@@ -8832,7 +9083,7 @@ mod tests {
 
         assert_eq!(out["id"], old.as_str());
         // (both ends are this test's computer: while the first is still here, the copy needs an id of its own)
-        let id = move_in(&out, None, "Desktop").expect("it opens here");
+        let id = move_in(&out, None, "Desktop", "").expect("it opens here");
         assert_ne!(id, old);
         let b = get(&id).expect("open");
         {
@@ -8845,39 +9096,277 @@ mod tests {
         }
         assert_eq!(b.name(), "Moving: castle gates");
 
-        moved_away(&old).expect("put away");
+        moved_away(&old, "").expect("put away");
         assert!(get(&old).is_none(), "closed where it was");
         assert!(moved_dir().join(format!("{old}.json")).is_file(), "kept, not deleted");
         assert!(!chat_file(&old).exists());
         assert!(history().iter().all(|c| c["id"] != old.as_str()) && deleted().iter().all(|c| c["id"] != old.as_str()), "and in neither list");
         // moved on again once its id is free there: the same id, so it keeps its place in the list
-        let out = move_out(&id).unwrap();
-        moved_away(&id).unwrap();
-        assert_eq!(move_in(&out, None, "Desktop").unwrap(), id, "the same chat, under its own id");
+        let out = move_out(&id, "").unwrap();
+        moved_away(&id, "").unwrap();
+        assert_eq!(move_in(&out, None, "Desktop", "").unwrap(), id, "the same chat, under its own id");
         assert!(get(&id).is_some());
         remove_agent(&id);
+    }
+
+    /// A chat being moved takes nothing on the computer it leaves, idle or not, until its hold lapses; only the move
+    /// that holds it can take it out or put it away; and a step asked again gives the chat it already made.
+    #[test]
+    fn a_held_chat_keeps_what_is_sent_for_the_move_and_a_repeated_step_makes_no_second_chat() {
+        // (what was sent meanwhile goes as the moved chat's first message: nothing may start an AI in a test)
+        set_shutting(true);
+        let a = new_background_chat("Moving: held", None).unwrap();
+        a.put("user", json!({"text": "Start the bridge"}));
+        a.put("done", json!({}));
+        hold_for_move(&a.id, true, "m1").unwrap();
+        assert!(hold_for_move(&a.id, true, "m2").unwrap_err().contains("already moving"), "another window's move");
+        a.ask("and paint it red", &Ask::default());
+        {
+            let st = a.st.lock().unwrap();
+            assert!(!working(&st), "idle, and nothing started here");
+            assert_eq!(st.queue.iter().map(|(_, t, _)| t.as_str()).collect::<Vec<_>>(), ["and paint it red"], "kept for the move");
+        }
+        assert!(move_out(&a.id, "m2").unwrap_err().contains("taken back"), "only the move that holds it");
+        let out = move_out(&a.id, "m1").unwrap();
+        assert_eq!(out["queued"][0].as_str().or(out["queued"][0]["text"].as_str()), Some("and paint it red"));
+        let id = move_in(&out, None, "Desktop", "m1").unwrap();
+        assert_eq!(move_in(&out, None, "Desktop", "m1").unwrap(), id, "asked again: the same chat, not a second");
+        assert!(moved_away(&a.id, "m2").is_err());
+        moved_away(&a.id, "m1").unwrap();
+        remove_agent(&id);
+        // a hold the page stopped renewing lapses: the next message goes on where the chat is
+        let b = new_background_chat("Moving: lapsed", None).unwrap();
+        b.put("user", json!({"text": "hello"}));
+        hold_for_move(&b.id, true, "m3").unwrap();
+        b.st.lock().unwrap().move_until = paths::now_secs() - 1.0;
+        assert!(b.st.lock().unwrap().queue.is_empty());
+        {
+            let mut st = b.st.lock().unwrap();
+            // (as ask() decides: a lapsed hold queues nothing)
+            assert!(!(st.moving && paths::now_secs() < st.move_until));
+            st.moving = false;
+        }
+        assert!(move_out(&b.id, "m3").unwrap_err().contains("taken back"), "a lapsed move that went on here does not move");
+        remove_agent(&b.id);
+        set_shutting(false);
+    }
+
+    /// A long chat that moves is handed over as on a switch of AI: with the summary written ahead there, or with one
+    /// due at its next message, never cut to its newest part alone.
+    #[test]
+    fn a_long_chat_that_moves_keeps_its_summary_or_has_one_written() {
+        let a = new_background_chat("Moving: long", None).unwrap();
+        a.put("project", json!({"path": "/elsewhere/long", "name": "Long"}));
+        for i in 0..40 {
+            a.put("user", json!({"text": format!("Step {i}: {}", "word ".repeat(400))}));
+            a.put("text", json!({"text": format!("Done with step {i}. {}", "more ".repeat(400))}));
+        }
+        a.put("done", json!({}));
+        let out = move_out(&a.id, "").unwrap();
+        let id = move_in(&out, None, "Desktop", "").unwrap();
+        assert!(get(&id).unwrap().st.lock().unwrap().compact.is_some(), "too long to go whole: a summary is written at its next message");
+        remove_agent(&id);
+        // with a summary written ahead (of its first 75 events, the project line among them): it goes with the chat
+        a.st.lock().unwrap().handover_summary = Some(Stored { text: "SUMMARY: steps 0 to 36 built the walls.".into(), upto: 75, window: String::new(), ai: "claude".into() });
+        let out = move_out(&a.id, "").unwrap();
+        let id = move_in(&out, None, "Desktop", "").unwrap();
+        {
+            let b = get(&id).unwrap();
+            let st = b.st.lock().unwrap();
+            assert_eq!(st.handover_summary.as_ref().unwrap().upto, 74, "the project line isn't kept here, so it covers one event fewer");
+            assert!(st.handover.as_deref().unwrap().contains("SUMMARY: steps 0 to 36 built the walls."), "{:?}", st.handover.as_deref().map(|h| &h[..200]));
+            assert!(st.handover.as_deref().unwrap().contains("Done with step 39."), "the newest part word for word");
+        }
+        remove_agent(&id);
+        remove_agent(&a.id);
+    }
+
+    /// What the user sent while a chat moved goes the way it was to go, and the AI is told what moved and what didn't.
+    #[test]
+    fn a_moved_chat_keeps_how_its_waiting_messages_were_to_go_and_its_ai_is_told_of_the_move() {
+        // (what was sent meanwhile goes as the moved chat's first message: nothing may start an AI in a test)
+        set_shutting(true);
+        let q = json!([{"text": "add tests", "model": "opus", "effort": "high", "full": true}, {"text": "then commit", "studio": false}, "older plain text"]);
+        let (text, ask) = moved_queue(&q, true);
+        assert_eq!(text, "add tests\n\nthen commit\n\nolder plain text");
+        assert_eq!((ask.model.as_deref(), ask.effort.as_deref(), ask.full, ask.studio), (Some("opus"), Some("high"), true, false));
+        let (_, other) = moved_queue(&q, false);
+        assert!(other.model.is_none() && other.effort.is_none() && other.full, "another AI: not this one's model, but Full auto stays");
+        let note = move_note("Laptop", "dockert1", Some("/home/river/Fridae Studios/castle"), 2);
+        assert!(note.contains("from the user's computer \"Laptop\" to \"dockert1\""), "{note}");
+        assert!(note.contains("/home/river/Fridae Studios/castle") && note.contains("git status") && note.contains("dev servers"));
+        assert!(note.contains("replaced 2 files"));
+        assert!(move_note("", "", None, 0).contains("from another of the user's computers to this computer."));
+
+        let a = new_background_chat("Moving: note", None).unwrap();
+        a.put("user", json!({"text": "Build it"}));
+        a.put("done", json!({}));
+        hold_for_move(&a.id, true, "mn").unwrap();
+        a.ask("faster please", &Ask { full: true, effort: Some("low".into()), ..Ask::default() });
+        let mut out = move_out(&a.id, "mn").unwrap();
+        assert_eq!(out["queued"][0]["full"], true);
+        out["from"] = json!("Laptop");
+        let id = move_in(&out, None, "Desktop", "mn").unwrap();
+        assert!(get(&id).unwrap().st.lock().unwrap().handover.as_deref().unwrap_or("").starts_with("[This chat was moved from the user's computer \"Laptop\""));
+        moved_away(&a.id, "mn").unwrap();
+        remove_agent(&id);
+        set_shutting(false);
+    }
+
+    /// A Claude Code transcript of conversation `id`, as Claude Code keeps it under `config`, for the folder `cwd`.
+    fn claude_transcript(config: &std::path::Path, cwd: &str, id: &str, lines: usize) -> std::path::PathBuf {
+        let dir = config.join("projects").join(carry::claude_project_name(cwd));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{id}.jsonl"));
+        fs::write(&path, format!("{{\"type\":\"user\",\"sessionId\":\"{id}\",\"cwd\":\"{cwd}\"}}\n").repeat(lines)).unwrap();
+        path
+    }
+
+    /// The moved chat as it is when its AI is Claude: on a computer of the tests without Claude Code installed,
+    /// another AI carries it on and nothing waits (checked), so the test puts the conversation there itself.
+    fn as_if_on_claude(b: &Arc<Agent>, out: &Value) {
+        let mut st = b.st.lock().unwrap();
+        if st.ai.as_deref() != Some("claude") {
+            assert!(st.carry.is_none(), "another AI: its conversation doesn't go to that one");
+            let n = carry::Native::read(&out["native"]).unwrap();
+            n.keep(&carried_dir(&b.id)).unwrap();
+            st.ai = Some("claude".into());
+            st.carry = Some(CarryWaiting { ai: n.ai, session: n.session, note: "[This chat was moved here.]\n\n".into() });
+        }
+    }
+
+    /// A chat that moves takes its AI's own conversation along: at its next message there it goes into the store
+    /// of the account that message runs on, and the AI carries on in it, told of the move but not handed the chat
+    /// as text. Kept across a restart before that message; and should the AI not take it up, the hand-over goes.
+    #[test]
+    fn a_moved_chat_carries_on_in_its_ais_own_conversation() {
+        crate::accounts::stand_in(false, false);
+        let session = "0b1c2d3e-0000-4000-8000-0000000000a1";
+        let a = new_background_chat("Moving: native", None).unwrap();
+        a.put("user", json!({"text": "Dig the moat"}));
+        a.put("text", json!({"text": "The moat is dug."}));
+        a.put("done", json!({}));
+        {
+            let mut st = a.st.lock().unwrap();
+            st.ai = Some("claude".into());
+            st.session = Some(session.into());
+            st.account = 1;
+        }
+        let users = crate::accounts::users_claude();
+        claude_transcript(&users, "/elsewhere/moat", session, 3);
+        let out = move_out(&a.id, "").unwrap();
+        assert_eq!((out["native"]["ai"].as_str(), out["native"]["session"].as_str()), (Some("claude"), Some(session)), "its conversation goes too");
+        let id = move_in(&out, None, "Desktop", "").unwrap();
+        as_if_on_claude(&get(&id).unwrap(), &out);
+        assert!(carried_dir(&id).join("native.json").is_file(), "it waits beside the chat");
+        // the app restarts before the chat's next message: it still waits
+        get(&id).unwrap().save();
+        remove_agent(&id);
+        let b = open_chat(&id).expect("reopened");
+        assert_eq!(b.st.lock().unwrap().carry.as_ref().map(|c| c.session.as_str()), Some(session));
+        b.send("Now the drawbridge", &Ask::default());
+        let to = crate::accounts::users_claude().join("projects").join(carry::claude_project_name(&carry::claude_cwd(&claude_folder(None))));
+        {
+            let st = b.st.lock().unwrap();
+            let went = &st.went_for_test[0];
+            assert!(went.starts_with("[This chat was moved") && went.ends_with("Now the drawbridge"), "{went}");
+            assert!(!went.contains("Dig the moat"), "its AI remembers the chat: it isn't handed it as text: {went}");
+            assert_eq!(st.session.as_deref(), Some(session), "it resumes its own conversation");
+            assert!(st.carry.is_none() && st.carry_fallback.is_some());
+        }
+        assert!(to.join(format!("{session}.jsonl")).is_file(), "put where Claude Code finds it for the folder it works in here");
+        assert!(!carried_dir(&id).exists());
+        // Claude Code doesn't find it after all: the chat goes on with the hand-over, and says so
+        b.after_turn("claude", TurnEnd::default(), "No conversation found with session ID: x", Some((false, 1)), false);
+        {
+            let st = b.st.lock().unwrap();
+            assert!(st.session.is_none());
+            assert!(st.handover.as_deref().unwrap_or("").contains("Dig the moat"), "{:?}", st.handover);
+            assert!(st.log.iter().any(|e| e["kind"] == "error" && e["text"] == CARRY_LOST));
+        }
+        remove_agent(&id);
+        remove_agent(&a.id);
+    }
+
+    /// A conversation that can't be put where it goes (the AI's store has another copy of it there) is left as it
+    /// is, and the chat goes on with the hand-over; so does one that came for another AI than the chat's.
+    #[test]
+    fn a_moved_chat_whose_conversation_cannot_go_in_is_handed_over_as_before() {
+        crate::accounts::stand_in(false, false);
+        let session = "0b1c2d3e-0000-4000-8000-0000000000b2";
+        let a = new_background_chat("Moving: conflict", None).unwrap();
+        a.put("user", json!({"text": "Raise the tower"}));
+        a.put("done", json!({}));
+        {
+            let mut st = a.st.lock().unwrap();
+            st.ai = Some("claude".into());
+            st.session = Some(session.into());
+        }
+        let users = crate::accounts::users_claude();
+        claude_transcript(&users, "/elsewhere/tower", session, 2);
+        let out = move_out(&a.id, "").unwrap();
+        let id = move_in(&out, None, "Desktop", "").unwrap();
+        let b = get(&id).unwrap();
+        as_if_on_claude(&b, &out);
+        // the copy here went on without the one that came
+        let here = claude_transcript(&users, &carry::claude_cwd(&claude_folder(None)), session, 5);
+        let before = fs::read(&here).unwrap();
+        b.send("Go on", &Ask::default());
+        {
+            let st = b.st.lock().unwrap();
+            assert!(st.session.is_none() && st.carry.is_none() && st.carry_fallback.is_none());
+            assert!(st.went_for_test[0].contains("Raise the tower"), "handed over as before: {}", st.went_for_test[0]);
+        }
+        assert_eq!(fs::read(&here).unwrap(), before, "never changed");
+        remove_agent(&id);
+        // a conversation that came for another AI waits for nobody
+        {
+            let mut st = a.st.lock().unwrap();
+            st.ai = Some("claude".into());
+            st.session = Some(session.into());
+        }
+        let out = move_out(&a.id, "").unwrap();
+        let id = move_in(&out, None, "Desktop", "").unwrap();
+        let c = get(&id).unwrap();
+        as_if_on_claude(&c, &out);
+        c.st.lock().unwrap().ai = Some("opencode".into());
+        c.send("Go on", &Ask::default());
+        assert!(c.st.lock().unwrap().session.is_none(), "not Claude's conversation for OpenCode");
+        remove_agent(&id);
+        remove_agent(&a.id);
+    }
+
+    #[test]
+    fn the_computer_a_chat_goes_to_says_first_which_ai_carries_it_on() {
+        let c = move_check("not-an-ai");
+        assert!(c["ai"].is_string() && c["room"].is_boolean() && c["installed"].is_boolean() && c["signed_out"].is_boolean());
+        for ai in paths::AIS {
+            let c = move_check(ai);
+            assert_eq!(c["same_ai"], paths::find_ai(ai).is_some());
+            assert_eq!(c["ai"].as_str().unwrap(), if paths::find_ai(ai).is_some() { ai.to_string() } else { paths::default_ai() });
+        }
     }
 
     #[test]
     fn a_chat_moves_only_once_its_reply_is_over_and_never_an_experts() {
         let a = new_background_chat("Moving: busy", None).unwrap();
-        assert!(move_out(&a.id).unwrap_err().contains("Nothing has been said"));
+        assert!(move_out(&a.id, "").unwrap_err().contains("Nothing has been said"));
         a.put("user", json!({"text": "hello"}));
         a.st.lock().unwrap().running = true;
-        assert!(move_out(&a.id).unwrap_err().contains("still working"));
-        hold_for_move(&a.id, true).unwrap();
+        assert!(move_out(&a.id, "").unwrap_err().contains("still working"));
+        hold_for_move(&a.id, true, "").unwrap();
         assert!(a.st.lock().unwrap().moving);
-        hold_for_move(&a.id, false).unwrap();
+        hold_for_move(&a.id, false, "").unwrap();
         assert!(!a.st.lock().unwrap().moving);
         a.st.lock().unwrap().running = false;
-        assert!(moved_away("no-such-chat").is_err());
+        assert!(moved_away("no-such-chat", "").is_err());
 
         let x = Expert { id: "coder".into(), name: "Coder".into(), text: "Write code.".into() };
         let e = spawn_expert("w-move", "worker", "Coder: move", None, None, Some(&a.id), x).unwrap();
         e.put("user", json!({"text": "Write it"}));
-        assert!(hold_for_move(&e.id, true).unwrap_err().contains("expert"));
-        assert!(move_out(&e.id).unwrap_err().contains("expert"));
-        assert!(move_out(&a.id).unwrap_err().contains("experts working for it"), "a Lead keeps its experts here");
+        assert!(hold_for_move(&e.id, true, "").unwrap_err().contains("expert"));
+        assert!(move_out(&e.id, "").unwrap_err().contains("expert"));
+        assert!(move_out(&a.id, "").unwrap_err().contains("experts working for it"), "a Lead keeps its experts here");
         remove_agent(&a.id);
     }
 
@@ -10566,7 +11055,8 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         // a turn there that finds nobody signed in says so in the second account's name, with its Sign in button
         a.put_failure("gemini", antigravity::SIGNED_OUT);
         let last = a.st.lock().unwrap().log.iter().rev().find(|e| e["kind"] == "error").cloned().unwrap();
-        if !cfg!(windows) {
+        // (where Gemini's added accounts are not offered, Linux for now, the tool's own line is said as it is)
+        if !cfg!(windows) && crate::accounts::offered("gemini") {
             assert_eq!((last["text"].as_str(), last["sign_in"].as_str()), (Some("Gemini account 2 is not signed in. Sign in, then send your message again."), Some("gemini:gemini-2-standin")));
         }
         // the second runs out on the same message: no bounce, and the tool's own line is said

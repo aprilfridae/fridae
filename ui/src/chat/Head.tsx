@@ -12,32 +12,35 @@ import { jumpToLatest, useLatest } from "./Timeline";
 import { FindBar, finder } from "./Find";
 import { ChangesSheet, changesShown, sheet } from "../changes/Changes";
 import { ContextTop } from "./Context";
-import { ModeSwitch } from "../overview/mode";
+import { ovMode } from "../overview/mode";
 import { lib, promoPick, promoTitle } from "../promos/lib";
+import { Chevron } from "../ui/icons";
 
 const DOWN = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3.5l2.5 2.5L7 3.5" /></svg>;
 const CLOSE = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M1.5 1.5l6 6M7.5 1.5l-6 6" /></svg>;
 
-/* ---------- the bar over the tabs: the project's name and its tabs (a game also has Promos) ---------- */
+/* ---------- the bar over the page: where you are (the project's name, and in Promos or Overview which part), and at
+   its right, while the project in front has a studio run going, the run's play/pause and its menu, always in sight.
+   The places themselves are chosen in the sidebar's foot, the control center (sidebar/Foot.tsx). ---------- */
 export function TopBar() {
-  useTick(); promoPick.use(); lib.use();
-  const view = H.view, curProj = H.curProj, page = H.isPage(view), game = H.isGameProj(curProj), nav = useRef<HTMLElement>(null);
+  useTick(); promoPick.use(); lib.use(); const mode = ovMode.use();
+  const view = H.view, curProj = H.curProj, page = H.isPage(view);
+  const r = view === "chat" && curProj ? H.rvAll[curProj] : null, going = !!(r && r.run && H.runActive(r.run));
   const pr = (H.projects.projects || []).find((x: any) => x.path === curProj);
   /* another computer's chats with no project ("<machine>~") are that computer's No project */
   const name = view === "newproj" ? "New project" : view === "all" ? "Overview" : curProj && !isHome(curProj) ? (pr ? pr.name : H.prName(curProj)) : "No project";
-  /* the chosen tab's background slides from the last one to it */
-  useEffect(() => { requestAnimationFrame(() => H.slideMark(nav.current)); }, [view, curProj, game, page]);
+  /* Overview and Promos say where you are the way Settings and Usage do (their .st-crumb): the screen, then the
+     part in front (chosen in the sidebar's list: OvNav.tsx, or the promo picked) */
+  const crumb = view === "all" ? ["Overview", mode === "knowledge" ? "Knowledge" : "Chats"] : view === "promos" ? [name, "Promos", promoTitle()] : null;
   return <>
-    <button class="pname" id="b-proj" title={curProj && !page ? "The project's folder, notes and git history" : ""} disabled={!curProj || isHome(curProj) || page} onClick={() => H.openProject()}>{name}</button>
-    {/* Promos: where you are, after the game's name (what is picked in the sidebar's list) */}
-    {view === "promos" && <span class="crumb-more" id="pr-crumb"><span class="crumb-sep" aria-hidden="true">›</span>Promos<span class="crumb-sep" aria-hidden="true">›</span><b>{promoTitle()}</b></span>}
+    {crumb ? <nav aria-label={crumb[0] + " breadcrumb"} id={view === "all" ? "ov-crumb" : "pr-crumb"}><ol class="st-crumb">
+      {crumb.map((c, i) => i < crumb.length - 1
+        ? [<li>{c}</li>, <li aria-hidden="true" class="st-sep">{Chevron}</li>]
+        : <li aria-current="page">{c}</li>)}
+    </ol></nav>
+      : <button class="pname" id="b-proj" title={curProj && !page ? "The project's folder, notes and git history" : ""} disabled={!curProj || isHome(curProj) || page} onClick={() => H.openProject()}>{name}</button>}
     <span class="grow" />
-    {view === "all" && <ModeSwitch />}
-    {/* the same pill as Overview's Chats/Knowledge switch (overview/mode.tsx) */}
-    <nav class="nav seg" id="tabs" ref={nav} hidden={page}>
-      <button class={"tab" + (view === "chat" ? " on" : "")} id="v-chat" onClick={() => H.setView("chat")}>Chat</button>
-      <button class={"tab" + (view === "promos" ? " on" : "")} id="v-promos" title="Promo videos made from your gameplay clips" hidden={!game} onClick={() => H.setView("promos")}>Promos</button>
-    </nav>
+    {going && <span class="top-run"><RunPlay path={curProj} /><RunBar /></span>}
   </>;
 }
 
@@ -115,7 +118,7 @@ function metaOf(p: any): [string, boolean, string] {
   return [text, review, path || ""];
 }
 
-/* The run's state as one button at the top right of the Lead's chat, showing what a press does: a play icon while the
+/* The run's state as one button at the right of the top bar while the project's run goes, showing what a press does: a play icon while the
    run is paused, a pause icon while it goes. A press flips it, and the icon morphs at once: the two pause bars reshape into the two halves of the
    play triangle, and back. A run with nothing to flip (finished) shows its state in words instead. */
 function RunPlay({ path }: { path: string }) {
@@ -144,12 +147,17 @@ function RunPlay({ path }: { path: string }) {
   </>;
 }
 
-/* Jump to latest, grown out of the chat bar's tab while the reader is scrolled up */
+/* Jump to latest, grown out of the chat bar's tab while the reader is scrolled up. While the chat is still writing it
+   is three dots going up and down; when it finishes, the dots draw together into the arrow and "Jump to latest" opens
+   out beside it (chat.css). Pressed either way, it goes to the newest message. */
 const ARROW = <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 1.5v7M1.5 5.5 5 9l3.5-3.5" /></svg>;
-function Latest() {
+function Latest({ busy }: { busy: boolean }) {
   return (
-    <div class="hf-latest">
-      <button class="jl" title="Go to the newest message" onClick={jumpToLatest}>{ARROW}<span>Jump to latest</span></button>
+    <div class={"hf-latest" + (busy ? " busy" : "")}>
+      <button class="jl" title={busy ? "Still writing. Go to the newest message" : "Go to the newest message"} aria-label={busy ? "Jump to latest (still writing)" : "Jump to latest"} onClick={jumpToLatest}>
+        <span class="jl-mark" aria-hidden="true"><span class="jl-dots"><i /><i /><i /></span><span class="jl-arrow">{ARROW}</span></span>
+        <span class="jl-text">Jump to latest</span>
+      </button>
     </div>
   );
 }
@@ -181,7 +189,7 @@ export function ChatHead() {
   const fo = finder.use().open, cs = changesShown(sheet.use()), latest = useLatest();
   return (
     <PullBar keep="headout" what="the chat's bar" bar="chathead" onTuck={() => { close(); closePops(); }}
-      drawer={cs ? { w: 1240, h: "fit", body: <ChangesSheet /> } : fo && H.current ? { w: 540, h: 46, body: <FindBar /> } : latest && H.current ? { w: 164, h: 30, body: <Latest /> } : null}>
+      drawer={cs ? { w: 1240, h: "fit", body: <ChangesSheet /> } : fo && H.current ? { w: 540, h: 46, body: <FindBar /> } : latest && H.current ? { w: p && p.busy ? 148 : 164, h: 30, body: <Latest busy={!!(p && p.busy)} /> } : null}>
       <span class="conv">
         <button class="title" id="chat-title" aria-haspopup="menu" aria-expanded={open ? "true" : "false"} title="This project's chats" hidden={renaming}
           onClick={(ev) => { ev.stopPropagation(); if (!open) { setEver(true); H.loadHistory(); } setOpen(!open); }}><span id="chat-name">{p ? p.name : "New chat"}</span>{DOWN}</button>
@@ -191,8 +199,8 @@ export function ChatHead() {
       </span>
       {/* how full the chat's context is, and Compact (Context.tsx): in the bar the tab brings down */}
       <ContextTop p={p} />
-      <span class="meta" id="chat-meta">{p && H.leadsRun(p) && path ? <RunPlay path={path} /> : !text ? null : review ? <button class="linkish" title="Show what waits for you" onClick={() => H.openWaiting(path)}>{text}</button> : text}</span>
-      <RunBar />
+      {/* (the run's own controls are on the top bar, always in sight) */}
+      <span class="meta" id="chat-meta">{p && H.leadsRun(p) ? null : !text ? null : review ? <button class="linkish" title="Show what waits for you" onClick={() => H.openWaiting(path)}>{text}</button> : text}</span>
     </PullBar>
   );
 }

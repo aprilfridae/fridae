@@ -6,6 +6,7 @@ never touched.
 """
 import os
 import shutil
+import sys
 import tempfile
 import threading
 import unittest
@@ -337,10 +338,11 @@ class StudioOffTests(unittest.TestCase):
             with self.assertRaises(rbxstudio.StudioError) as cm:
                 with rbxstudio.Studio():
                     pass
-            self.assertIn("Studio is off", str(cm.exception))
+            # Linux has no Roblox Studio at all, and says so instead
+            self.assertIn("isn't available on Linux" if sys.platform.startswith("linux") else "Studio is off", str(cm.exception))
             res = rbxkit_mcp.t_snippet({"name": "vfx_capture"})
             self.assertTrue(res["isError"])
-            self.assertIn("Studio is off", res["content"][0]["text"])
+            self.assertIn("isn't available on Linux" if sys.platform.startswith("linux") else "Studio is off", res["content"][0]["text"])
 
 
 if __name__ == "__main__":

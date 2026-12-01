@@ -1,9 +1,10 @@
 /* The AIs, and signing in to them: what the app's status says about each (status.ai), worded as one plain line and its
    buttons, and the presses. Settings, Connections draws these; so does the old page's model picker, through
    window.fridae.ai, so both say the same thing from the same state. */
-import { store } from "./store";
+import { cell, store } from "./store";
 import { host } from "./host";
 import { quiet } from "./util";
+import { at, nameOf } from "./remote/route";
 
 const st = () => store.get().status || {};
 const ai = () => st().ai || {};
@@ -26,6 +27,7 @@ export function signInLine(id: string): Line {
   if (!s.offered) return { text: "", buttons: [] };
   /* one that waits is said first, whatever the tool says about who is signed in (it may have been started beside a
      failed message while the tool still said "signed in") */
+  if (login.state === "waiting" && login.link) return { text: linkLine(id, login), buttons: (login.url ? [["Open the sign-in page", "open"]] as [string, string][] : []).concat([["Cancel", "cancel"]]) };
   if (login.state === "waiting") return { text: "Sign in on the page that opened in your browser. If none opened, cancel and try again.", buttons: [["Cancel", "cancel"]] };
   if (signInConfirm(id)) return { text: signInConfirm(id), buttons: [["Sign in anyway", "sure"]] };
   /* Google holds the account back until it is verified: nothing to press here, it is done in the browser */
@@ -46,16 +48,51 @@ export function signInLine(id: string): Line {
    line. `fromChat`: pressed beside a failed message, where no notice is in view, so what comes next is handed back
    to be said over the message box, and the second press is on the same button. */
 export async function pressSignIn(id: string, action: string, fromChat?: boolean): Promise<string> {
+  if (action === "open") { await openLink((signInOf(id).login || {}).url); return ""; }
   const sure = action === "sure" || !!(fromChat && signInConfirm(id));
   const body = action === "cancel" ? { ai: id, action } : { ai: id, action: "login", sure };
   const r = await quiet("/api/signin", body);
   const asked = !!(r && r.confirm);
   sgConfirm[id] = asked ? { text: r.error, at: Date.now() } : null;
   sgError[id] = action === "cancel" || asked ? "" : !r ? "Could not reach the app. Try again." : r.ok === false ? (r.error || "The sign-in could not start.") + " Try again." : "";
+  /* the link way (ChatGPT's, or this computer has no window): its page opens in your browser from here */
+  if (action !== "cancel" && r && r.login && r.login.url) await openLink(r.login.url);
   const said = asked ? r.error : sgError[id] || "Sign in on the page that opened in your browser, then send your message again.";
   if (fromChat) { host.refresh().then(watchSignIns); return said; }
   await host.refresh(); watchSignIns();
   return said;
+}
+/* The link way (signin.rs): a sign-in started from another computer, or on one with no window, cannot open a browser
+   where you are, so the tool prints a link (and a code) instead. This computer's browser opens the link (only the AIs'
+   own sign-in pages, which the app checks); where the tool wants it, what the page shows is pasted back here. The
+   line that says what to do on that page: */
+export function linkLine(id: string, login: any, codeBeside?: boolean): string {
+  if (!login.url) return "Starting the sign-in...";
+  if (login.pasted) return "Checking the code...";
+  if (login.code) return codeBeside ? "On the sign-in page, enter this code:" : "On the sign-in page, enter the code " + login.code + ".";
+  if (login.paste) return id.startsWith("gemini") ? "Sign in with Google on the sign-in page. Then copy the code it shows, or the address of the page you end on, and paste it here."
+    : "Sign in on the sign-in page, then copy the code it shows and paste it here.";
+  return "Sign in on the sign-in page. Fridae carries on by itself once you have.";
+}
+/* open a sign-in's link in this computer's browser (never in Fridae's own window) */
+export async function openLink(url: string) { if (url) await quiet("/api/open-link", { url }); }
+/* Signing in on another computer, from here: the press goes to that computer's app (/m/<machine>/api/signin) saying
+   `elsewhere`, so its tool prints a link instead of opening a browser over there, and that link opens here. The
+   "already signed in, press again" rule is the same as here. What a press said (the line before a second press, or
+   why it did not start) is kept per computer and AI until the next press. */
+export const elsewhereSaid = cell<Record<string, { text: string; confirm: boolean }>>({});
+const saidAt = (m: string, id: string, text: string, confirm = false) => elsewhereSaid.set({ ...elsewhereSaid.get(), [m + "|" + id]: { text, confirm } });
+export async function pressSignInAt(m: string, id: string, action: string, text?: string) {
+  const oc = id === "opencode", path = at(m, oc ? "/api/opencode" : "/api/signin");
+  const body = action === "cancel" ? (oc ? { action } : { ai: id, action })
+    : action === "paste" ? { ai: id, action, text: text || "" }
+    : oc ? { action: "login" } : { ai: id, action: "login", sure: action === "sure", elsewhere: true };
+  const r = await quiet(path, body);
+  const said = !r ? "Couldn't reach " + nameOf(m) + ". Try again." : r.ok === false && !r.confirm ? (r.error || "The sign-in could not start.") + (action === "paste" ? "" : " Try again.") : "";
+  saidAt(m, id, r && r.confirm ? r.error : said, !!(r && r.confirm));
+  /* started: its page opens in your browser here */
+  const url = r && r.ok !== false && action !== "cancel" && action !== "paste" ? (oc ? r.url : (r.login || {}).url) : "";
+  if (url) await openLink(url);
 }
 /* Fridae's own OpenCode sign-in: Fridae keeps OpenCode apart from yours (its own chats and settings), so it signs in
    on its own, once, with OpenCode's device sign-in: a code here, approved on opencode.ai. Free models work without.

@@ -2,10 +2,12 @@
 """Build Fridae for Linux:  python3 build_linux.py
     ->  build-out/Fridae-linux-<arch>.AppImage   (when linuxdeploy and appimagetool are there)
     ->  build-out/Fridae-linux-<arch>.tar.gz     (always: the plain folder, for people who do not want an AppImage)
+The server build, with no window:  python3 build_linux.py --headless
+    ->  build-out/Fridae-linux-<arch>-headless.tar.gz   (fridae-headless and the tools; needs no GTK or WebKit to run)
 
 Needs Rust (cargo), the WebKitGTK and GTK development packages (Debian/Ubuntu: libwebkit2gtk-4.1-dev libgtk-3-dev
 libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libssl-dev pkg-config build-essential), and PyInstaller, numpy, pillow,
-opencv-python-headless, fastembed 0.9 and qdrant-client 1.20 in the Python running this.
+opencv-python-headless, fastembed 0.9, qdrant-client 1.20 and graphifyy 0.9 in the Python running this.
 
 The AppImage carries WebKitGTK and GTK with it (linuxdeploy with its GTK plugin, as Tauri's AppImages do), so it runs on
 a distribution that does not have them. The .tar.gz does not: it needs the system's webkit2gtk-4.1 (Debian/Ubuntu
@@ -92,26 +94,59 @@ def executable(path):
     os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
-def asset_name(ext):
-    """The release file's name: Fridae-linux-x86_64.AppImage, Fridae-linux-x86_64.tar.gz (update.rs picks by these)."""
+def asset_name(ext, headless=False):
+    """The release file's name: Fridae-linux-x86_64.AppImage, Fridae-linux-x86_64.tar.gz (update.rs picks by these),
+    and the server build Fridae-linux-x86_64-headless.tar.gz (which update.rs never picks for the app)."""
     assert ext in ("AppImage", "tar.gz"), ext
-    return "Fridae-linux-%s.%s" % (ARCH, ext)
+    assert not (headless and ext == "AppImage"), "the server build is a .tar.gz only"
+    return "Fridae-linux-%s%s.%s" % (ARCH, "-headless" if headless else "", ext)
 
 
-def build_folder():
-    """The UI bundle, the Rust window and the PyInstaller tools, as one folder. Returns its path."""
+# the server build's program: the app with no window (app-rs's `window` feature off), always headless
+HEADLESS_NAME = "fridae-headless"
+SERVICE = os.path.join(KIT, "packaging", "linux", "fridae-headless.service")
+HEADLESS_README = """Fridae for a server: no window, driven from Fridae on your other computers (home network only).
+
+  ./fridae-headless               start it; it prints this computer's name and address
+  ./fridae-headless --pair        a one-time pairing code from the running one (for a computer added by address)
+  ./fridae-headless --unpair-all  forget every paired computer (while it is stopped)
+
+Then on your Mac or laptop: Settings > Other computers, press Pair beside this computer. The first computer to ask
+is let in; after that, a new one asks and you press Allow on one that is already paired. Pick this computer with the
+computer chip when you start a chat.
+
+Sign in to each AI here first, over SSH, with its own login (for example run `claude`, then /login).
+
+To keep it running (systemd, for this user):
+  mkdir -p ~/.config/systemd/user && cp fridae-headless.service ~/.config/systemd/user/
+  systemctl --user daemon-reload && systemctl --user enable --now fridae-headless
+  sudo loginctl enable-linger "$USER"     # so it runs while nobody is logged in
+The service expects this folder at ~/.local/opt/fridae (edit ExecStart= otherwise).
+"""
+
+
+def build_folder(headless=False):
+    """The UI bundle, the Rust program and the PyInstaller tools, as one folder. Returns its path. `headless`: the
+    server build, with no window (no GTK or WebKit needed to run it)."""
     sys.path.insert(0, os.path.join(KIT, "ui"))
     import build as ui_build
     ui_build.bundle()
-    print("Building the window (Rust) ...")
+    print("Building the %s (Rust) ..." % ("server program" if headless else "window"))
     app_rs = os.path.join(KIT, "app-rs")
-    run("cargo", "build", "--release", cwd=app_rs)
+    run("cargo", "build", "--release", *(["--no-default-features"] if headless else []), cwd=app_rs)
     target = os.environ.get("CARGO_TARGET_DIR") or os.path.join(app_rs, "target")
     window = os.path.join(target, "release", "fridae")
     print("Building the tools (Python) ...")
-    dist, work = os.path.join(OUT, "dist"), os.path.join(OUT, "build")
+    dist, work = os.path.join(OUT, "dist-headless" if headless else "dist"), os.path.join(OUT, "build")
     run(sys.executable, "-m", "PyInstaller", os.path.join(KIT, "rbxkit.spec"), "--noconfirm", "--distpath", dist, "--workpath", work, cwd=KIT)
     folder = os.path.join(dist, TOOLS_NAME)
+    if headless:
+        shutil.copyfile(window, os.path.join(folder, HEADLESS_NAME))
+        executable(os.path.join(folder, HEADLESS_NAME))
+        shutil.copyfile(SERVICE, os.path.join(folder, os.path.basename(SERVICE)))
+        with open(os.path.join(folder, "README-headless.txt"), "w") as f:
+            f.write(HEADLESS_README)
+        return folder
     shutil.copyfile(window, os.path.join(folder, APP_NAME))
     executable(os.path.join(folder, APP_NAME))
     png_icon(os.path.join(folder, "fridae.png"))
@@ -123,12 +158,12 @@ def build_folder():
     return folder
 
 
-def make_tar(folder):
-    out = os.path.join(OUT, asset_name("tar.gz"))
+def make_tar(folder, headless=False):
+    out = os.path.join(OUT, asset_name("tar.gz", headless))
     if os.path.exists(out):
         os.remove(out)
     with tarfile.open(out, "w:gz") as t:
-        t.add(folder, arcname=APP_NAME)
+        t.add(folder, arcname=HEADLESS_NAME if headless else APP_NAME)
     print("Built", out)
     return out
 
@@ -201,6 +236,9 @@ def main():
     if not sys.platform.startswith("linux"):
         sys.exit("build_linux.py builds on Linux only")
     os.makedirs(OUT, exist_ok=True)
+    if "--headless" in sys.argv[1:]:
+        make_tar(build_folder(headless=True), headless=True)
+        return
     folder = build_folder()
     make_tar(folder)
     make_appimage(folder)

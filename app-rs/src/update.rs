@@ -109,7 +109,8 @@ pub fn pick_asset<'a>(assets: &'a [Value], build: Build, arch: &str) -> Option<&
         Build::Windows => assets.iter().find(|a| name(a) == "fridae.zip").or_else(|| assets.iter().find(|a| name(a).ends_with(".zip") && !names_other_system(&name(a)))),
         Build::Mac => assets.iter().find(|a| name(a).ends_with(".dmg")).or_else(|| assets.iter().find(|a| ["macos", "darwin"].iter().any(|w| name(a).contains(w)))),
         Build::LinuxAppImage => assets.iter().find(|a| name(a).ends_with(".appimage") && fits_arch(&name(a))),
-        Build::LinuxTar => assets.iter().find(|a| name(a).ends_with(".tar.gz") && name(a).contains("linux") && fits_arch(&name(a))),
+        // never the server build (`...-headless.tar.gz`, no window): the app's own is the other .tar.gz
+        Build::LinuxTar => assets.iter().find(|a| name(a).ends_with(".tar.gz") && name(a).contains("linux") && !name(a).contains("headless") && fits_arch(&name(a))),
     }
 }
 
@@ -549,6 +550,13 @@ mod tests {
         assert_eq!(picked(&all, Build::LinuxAppImage, "aarch64").as_deref(), Some("Fridae-linux-aarch64.AppImage"));
         assert_eq!(picked(&all, Build::LinuxTar, "x86_64").as_deref(), Some("Fridae-linux-x86_64.tar.gz"));
         assert_eq!(picked(&all, Build::LinuxTar, "aarch64"), None, "no .tar.gz for this processor: nothing, never another's");
+    }
+
+    #[test]
+    fn the_linux_app_never_takes_the_server_build() {
+        let all = release(&["Fridae-linux-x86_64-headless.tar.gz", "Fridae-linux-x86_64.tar.gz"]);
+        assert_eq!(picked(&all, Build::LinuxTar, "x86_64").as_deref(), Some("Fridae-linux-x86_64.tar.gz"), "the headless one comes first in the list");
+        assert_eq!(picked(&release(&["Fridae-linux-x86_64-headless.tar.gz"]), Build::LinuxTar, "x86_64"), None);
     }
 
     #[test]

@@ -89,6 +89,60 @@ fn detected_kind(dir: &Path) -> &'static str {
     if looks_roblox(dir) { "game" } else { "plain" }
 }
 
+/// The sidebar's box a project is listed in, as asked for: "game", "program" or "website" (plurals and any case too);
+/// None for anything else ("auto": its folder decides again).
+pub fn box_word(asked: Option<&str>) -> Option<&'static str> {
+    match asked.map(|k| k.trim().to_ascii_lowercase()).as_deref() {
+        Some("game" | "games") => Some("game"),
+        Some("program" | "programs") => Some("program"),
+        Some("website" | "websites") => Some("website"),
+        _ => None,
+    }
+}
+
+/// A saved project's box: the one the user moved it to ("Move to" in its menu), else what its folder looks like.
+/// The box only places its row in the sidebar: whether it is a Roblox game is its `kind`. (`describe` works it out
+/// the same way, with the kind it has already found.)
+#[cfg(test)]
+fn box_of(entry: &Value) -> &'static str {
+    box_word(entry["box"].as_str()).unwrap_or_else(|| detected_box(Path::new(entry["path"].as_str().unwrap_or("")), kind_of(entry)))
+}
+
+/// "game" for a Roblox project (`kind`) or a Godot, Unity or Unreal one; "website" for a folder with a page or a web
+/// framework at its top; else "program". Looks only at the folder's top (and Unity's ProjectSettings), so it is cheap
+/// enough for every listing.
+fn detected_box(dir: &Path, kind: &str) -> &'static str {
+    if kind == "game" {
+        return "game";
+    }
+    let names: Vec<String> = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().to_ascii_lowercase()).collect();
+    let has = |n: &str| names.iter().any(|x| x == n);
+    let starts = |n: &str| names.iter().any(|x| x.starts_with(n));
+    if has("project.godot") || names.iter().any(|x| x.ends_with(".uproject")) || dir.join("ProjectSettings").join("ProjectVersion.txt").is_file() {
+        return "game";
+    }
+    /* an Electron or Tauri app is a program, though it is made of web pages (and has their files) */
+    if has("src-tauri") || (has("package.json") && names_dependency(&dir.join("package.json"), &["electron", "@tauri-apps/api", "@tauri-apps/cli"])) {
+        return "program";
+    }
+    const CONFIGS: [&str; 6] = ["vite.config.", "next.config.", "astro.config.", "svelte.config.", "nuxt.config.", "gatsby-config."];
+    if has("index.html") || has("angular.json") || CONFIGS.iter().any(|c| starts(c)) {
+        return "website";
+    }
+    const WEB: [&str; 13] = ["react", "vue", "svelte", "next", "nuxt", "astro", "vite", "preact", "solid-js", "gatsby", "@angular/core", "@sveltejs/kit", "@remix-run/react"];
+    if has("package.json") && names_dependency(&dir.join("package.json"), &WEB) {
+        return "website";
+    }
+    "program"
+}
+
+/// Whether a package.json's dependencies (or dev dependencies) name any of `these`.
+fn names_dependency(file: &Path, these: &[&str]) -> bool {
+    let Ok(text) = fs::read_to_string(file) else { return false };
+    let Ok(v) = serde_json::from_str::<Value>(&text) else { return false };
+    ["dependencies", "devDependencies"].iter().filter_map(|k| v[*k].as_object()).any(|deps| these.iter().any(|w| deps.contains_key(*w)))
+}
+
 /// Whether a folder looks like a Roblox project: a place or model file (.rbxl, .rbxlx), a Rojo project
 /// (default.project.json or any *.project.json), Wally, Rokit or Aftman (wally.toml, rokit.toml, aftman.toml), Luau
 /// sources in `src` (a few folders down), or the place's scripts the app exported there (src/.manifest.json).
@@ -172,9 +226,12 @@ pub fn describe(path: &str) -> Value {
     let name = entry.as_ref().and_then(|p| p["name"].as_str().map(str::to_string)).unwrap_or_else(|| paths::base_name(path));
     let set = entry.as_ref().and_then(|p| kind_word(p["kind"].as_str()));
     let kind = set.unwrap_or_else(|| detected_kind(&dir));
+    let box_set = entry.as_ref().and_then(|p| box_word(p["box"].as_str()));
+    let place = box_set.unwrap_or_else(|| detected_box(&dir, kind));
     // `type` too: an agent's "project" event puts its own `kind` over this one. `roblox`: the same as kind "game";
     // `kind_set`: the user chose it (else the folder decided)
-    json!({"name": name, "path": path, "kind": kind, "type": kind, "roblox": kind == "game", "kind_set": set.is_some(),
+    // `box`: the sidebar's box it is listed in (game, program, website); `box_set`: the user moved it there
+    json!({"name": name, "path": path, "kind": kind, "type": kind, "roblox": kind == "game", "kind_set": set.is_some(), "box": place, "box_set": box_set.is_some(),
            "exists": dir.is_dir(), "git": dir.join(".git").exists(), "bible": bible_path(&dir).is_some(),
            // the id the AIs' toolbox names it by (`fridae://project/<id>` links); as `projectId` too, because an event
            // (a chat's "project" event is this) has its own number put over `id`
@@ -199,12 +256,17 @@ fn remember(name: &str, path: &str, kind: Option<&str>) {
 }
 
 fn remembered(list: Vec<Value>, name: &str, path: &str, kind: Option<&str>) -> Vec<Value> {
-    let was = list.iter().find(|p| same(p["path"].as_str().unwrap_or(""), path)).and_then(|p| kind_word(p["kind"].as_str()));
+    let old = list.iter().find(|p| same(p["path"].as_str().unwrap_or(""), path));
+    let (was, place) = (old.and_then(|p| kind_word(p["kind"].as_str())), old.and_then(|p| box_word(p["box"].as_str())));
     let kind = kind_word(kind).or(was);
     let mut list: Vec<Value> = list.into_iter().filter(|p| !same(p["path"].as_str().unwrap_or(""), path)).collect();
     let mut entry = json!({"name": name, "path": path});
     if let Some(k) = kind {
         entry["kind"] = json!(k);
+    }
+    // the box the user moved it to stays with it
+    if let Some(b) = place {
+        entry["box"] = json!(b);
     }
     list.insert(0, entry);
     list
@@ -231,6 +293,28 @@ pub fn set_kind(path: &str, kind: &str) -> Result<Value, String> {
                 (Some(k), _) => p["kind"] = json!(k),
                 (None, Some(o)) => {
                     o.remove("kind");
+                }
+                (None, None) => {}
+            }
+        }
+        p
+    }).collect());
+    Ok(describe(path))
+}
+
+/// Move a known project to one of the sidebar's boxes ("game", "program", "website"); anything else ("auto") lets its
+/// folder decide again. Only its place in the sidebar changes, never whether it is a Roblox game.
+pub fn set_box(path: &str, place: &str) -> Result<Value, String> {
+    if !known(path) {
+        return Err("That is not one of your projects.".into());
+    }
+    let place = box_word(Some(place));
+    save(saved().into_iter().map(|mut p| {
+        if same(p["path"].as_str().unwrap_or(""), path) {
+            match (place, p.as_object_mut()) {
+                (Some(b), _) => p["box"] = json!(b),
+                (None, Some(o)) => {
+                    o.remove("box");
                 }
                 (None, None) => {}
             }
@@ -627,6 +711,47 @@ mod tests {
         assert_eq!(kind_word(Some(" Roblox ")), Some("game"));
         assert_eq!(kind_word(Some("auto")), None);
         assert_eq!(kind_word(None), None);
+    }
+
+    /// The sidebar's three boxes: worked out from the folder, the user's "Move to" choice winning.
+    #[test]
+    fn boxes_are_worked_out_from_the_folder_and_the_users_choice_wins() {
+        let root = std::env::temp_dir().join(format!("fridae-boxes-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let folder = |name: &str, files: &[(&str, &str)]| {
+            let d = root.join(name);
+            for (f, text) in files {
+                let p = d.join(f);
+                fs::create_dir_all(p.parent().unwrap()).unwrap();
+                fs::write(p, text).unwrap();
+            }
+            fs::create_dir_all(&d).unwrap();
+            d.display().to_string()
+        };
+        let roblox = folder("Obby", &[("default.project.json", "{}")]);
+        let godot = folder("Platformer", &[("project.godot", "")]);
+        let unity = folder("Racer", &[("ProjectSettings/ProjectVersion.txt", "m_EditorVersion: 6000.0")]);
+        let page = folder("Portfolio", &[("index.html", "<h1>hi</h1>")]);
+        let react = folder("Shop", &[("package.json", r#"{"dependencies": {"react": "^19.0.0"}}"#)]);
+        let vite = folder("Blog", &[("vite.config.ts", "export default {}")]);
+        let tool = folder("Cleaner", &[("package.json", r#"{"dependencies": {"lodash": "^4"}}"#)]);
+        let rust = folder("Cli", &[("Cargo.toml", "[package]")]);
+        let empty = folder("Empty", &[]);
+        let electron = folder("Notes", &[("package.json", r#"{"dependencies": {"react": "^19"}, "devDependencies": {"electron": "^33"}}"#), ("index.html", ""), ("vite.config.ts", "")]);
+        let tauri = folder("Timer", &[("package.json", r#"{"devDependencies": {"@tauri-apps/cli": "^2", "vite": "^6"}}"#), ("src-tauri/Cargo.toml", "[package]"), ("index.html", "")]);
+        let of = |path: &str| box_of(&json!({"path": path}));
+        assert_eq!([of(&electron), of(&tauri)], ["program"; 2], "Electron and Tauri apps are programs, though made of web pages");
+        assert_eq!([of(&roblox), of(&godot), of(&unity)], ["game"; 3], "Roblox, Godot and Unity projects are games");
+        assert_eq!([of(&page), of(&react), of(&vite)], ["website"; 3], "a page, a web framework, its config");
+        assert_eq!([of(&tool), of(&rust), of(&empty)], ["program"; 3], "anything else");
+        assert_eq!(box_of(&json!({"path": empty, "kind": "game"})), "game", "the user's \"Roblox game\" setting");
+        assert_eq!(box_of(&json!({"path": roblox, "box": "website"})), "website", "\"Move to\" wins over the folder");
+        assert_eq!(box_of(&json!({"path": page, "box": "nonsense"})), "website", "an unknown word is ignored");
+        assert_eq!([box_word(Some("Games")), box_word(Some("program")), box_word(Some("websites")), box_word(Some("auto"))], [Some("game"), Some("program"), Some("website"), None]);
+        // "Move to" survives the project coming to the top of the list
+        let list = vec![json!({"name": "Shop", "path": react, "box": "program"})];
+        assert_eq!(remembered(list, "Shop", &react, None)[0]["box"], "program");
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

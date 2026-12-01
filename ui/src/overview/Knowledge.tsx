@@ -104,6 +104,14 @@ export function noteFindClose() { const f = noteFind.get(); if (f.open) noteFind
 /* the map in front, handed over once it is made */
 const finder = cell<{ map: KnowledgeMap; go(i: number): void } | null>(null);
 export const useNoteMap = () => !!finder.use();
+/* the map's categories, for Overview's list in the sidebar (OvNav.tsx): each with how many notes it holds, and the way
+   to fly to it; null until the map is made */
+export function useKnowCats(): { name: string; n: number; go(): void }[] | null {
+  const f = finder.use(); if (!f) return null;
+  const m = f.map, n = m.cats.map(() => 0);
+  m.catOf.forEach((c) => { if (c >= 0 && c < n.length) n[c]++; });
+  return m.cats.map((name, c) => ({ name, n: n[c], go: () => m.frameCat(c) }));
+}
 
 export function NoteFind() {
   const f = finder.use(), nf = noteFind.use();

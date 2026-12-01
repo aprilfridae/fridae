@@ -1,6 +1,7 @@
-//! Signing in to the AIs that run on the user's own sign-in: Claude Code, Cursor and Gemini (Antigravity).
+//! Signing in to the AIs that run on the user's own sign-in: Claude Code, Cursor, Gemini (Antigravity) and ChatGPT
+//! (Codex).
 //!
-//! These three are the user's own tools: their sign-in is the one the user has outside Fridae too (in the login
+//! These are the user's own tools: their sign-in is the one the user has outside Fridae too (in the login
 //! keychain on a Mac). So the app only ever asks a tool who is signed in, and starts the tool's own sign-in when the
 //! user presses Sign in. It never signs anyone out: nothing in the app runs a tool's own command for that, and there
 //! is no button for it (a test reads every source file to keep it so). (OpenCode is different: Fridae keeps a copy of
@@ -16,6 +17,8 @@
 //!   agy models                         the model list; signed out: exit code 1 and "Error: Please sign in ..."
 //!                                      (the one `antigravity::ask_models` runs for the model menu anyway; agy has
 //!                                      no command that says who is signed in)
+//!   codex login status                 "Not logged in" (on stderr) with exit code 1; signed in, "Logged in using
+//!                                      ChatGPT" (Codex's own words in its source, not seen: no Codex was signed in)
 //!
 //! Signing in (each tool opens the browser itself and waits for it; nothing has to be typed back):
 //!
@@ -23,6 +26,30 @@
 //!   cursor-agent login      prints "Waiting for browser authentication..." and ends the same way
 //!   agy acp                 `initialize`, then `authenticate` with the method "oauth-personal" ("Log in with
 //!                           Google"): agy opens Google's page and answers the request when it is done
+//!
+//! The link way (`link_way`): when the sign-in was started from another computer (`elsewhere`, the page there sent it
+//! through `/m/<this computer>/api/signin`) or this Fridae has no window (`remote_host::headless`), no browser here is
+//! any use. Each tool is then started in its own no-browser way, the link (and code) it prints goes to the page in the
+//! sign-in's state (`login.url`, `login.code`), the page opens it in the user's browser there, and what that page
+//! shows is pasted back into the waiting tool (`login_paste`) where the tool wants it. Measured 30 November 2026
+//! (Claude Code 2.1.333 and agy 1.5.20 on the Debian server, Claude Code 2.1.319, agy 1.5.20 and cursor-agent
+//! 2026.11.22 on the Mac, Codex 0.172.0 on the server), each in a scratch home, never finished:
+//!
+//!   claude auth login          prints the link ("If the browser didn't open, visit:", on its own line or the same
+//!                              one) and "Paste code here if prompted > "; it reads the code from a pipe (a made-up
+//!                              code got "Couldn't log in: That code wasn't accepted..." on stderr, exit 1); it runs
+//!                              $BROWSER to open its page, so a stand-in that does nothing keeps it shut (`no_browser`)
+//!   cursor-agent login         prints "Open a browser and navigate to this link: <link>" and finds out by itself
+//!                              when the page was used; NO_OPEN_BROWSER (its own help names it) keeps the browser shut
+//!   agy acp --login            "Open this link in a browser to log in with Google:", the link, then "paste the
+//!                              authorization code, or the full URL of the page you land on"; reads it from a pipe
+//!                              (a made-up one: "couldn't log in: token exchange failed", exit 1); an empty line or
+//!                              the end of its input cancels it, so its input stays open until something is pasted.
+//!                              It opens the page with `open` (Mac) from PATH, so PATH starts with stand-ins for
+//!                              `open` and `xdg-open`. (`agy acp` with `authenticate` answers "No browser is
+//!                              available here" over SSH: that is why the terminal way is used.)
+//!   codex login --device-auth  the link https://auth.openai.com/codex/device and a one-time code (in colour);
+//!                              finds out by itself. ChatGPT's sign-in is always this way, here too.
 //!
 //! A sign-in is never started over one that is there without the user saying so twice: the button first asks the tool
 //! again, and when the answer is not "signed out" it only says what pressing again will do (`login_start`, `sure`).
@@ -40,7 +67,7 @@
 use std::{
     collections::HashMap,
     io::{BufRead, BufReader, Read, Write},
-    process::{Command, Stdio},
+    process::{ChildStdin, Command, Stdio},
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -54,7 +81,7 @@ use crate::{
 };
 
 /// The AIs whose sign-in is the user's own.
-pub const AIS: [&str; 3] = ["claude", "cursor", "gemini"];
+pub const AIS: [&str; 4] = ["claude", "cursor", "gemini", "chatgpt"];
 
 /// An added account's sign-in (`accounts`) is named "<ai>:<its folder's name>": the same tool, asked and signed in the
 /// same way, in the app's own folder for that account. These are the sign-ins here that are not the user's own
@@ -142,6 +169,15 @@ struct Login {
     state: &'static str,
     message: String,
     since: Option<Instant>,
+    /// started the link way (`link_way`): the page opens `url` in the user's own browser, wherever that is
+    link: bool,
+    /// the link and the one-time code the tool printed: secrets of this sign-in, only ever in its state for the page
+    url: String,
+    code: String,
+    /// the tool's input, while it waits for what its page showed to be pasted (`login_paste`)
+    input: Option<ChildStdin>,
+    /// something was pasted, and the tool is checking it
+    pasted: bool,
 }
 
 #[derive(Default)]
@@ -246,7 +282,33 @@ pub fn parse_cursor(stdout: &str) -> Answer {
     Answer { known, by_key: false, verify: false }
 }
 
-/// `agy models`: a list means signed in (agy does not say as whom); its own "Please sign in" means signed out;
+/// `codex login status`, what it printed on both its outputs: "Not logged in" (measured, Codex 0.172.0, on stderr with
+/// exit code 1). Signed in it says "Logged in using ChatGPT", or "Logged in using an API key" for a key (its source's
+/// words; no Codex was signed in to measure). It names no account. Anything else ("Error loading configuration") is no
+/// answer.
+pub fn parse_codex(said: &str) -> Answer {
+    let lines: Vec<String> = said.lines().map(|l| plain(l).to_lowercase()).collect();
+    let known = |start: &str| lines.iter().any(|l| l.starts_with(start));
+    if known("not logged in") {
+        Answer { known: Known::Out, ..Default::default() }
+    } else if known("logged in using an api key") {
+        Answer { known: Known::In(None), by_key: true, verify: false }
+    } else if known("logged in") {
+        Answer { known: Known::In(None), ..Default::default() }
+    } else {
+        Answer::default()
+    }
+}
+
+/// agy's answer, signed in, with the account its log of the run names (`antigravity::signed_in_as`).
+fn as_whom(mut a: Answer, who: Option<String>) -> Answer {
+    if matches!(a.known, Known::In(None)) && who.is_some() {
+        a.known = Known::In(who);
+    }
+    a
+}
+
+/// `agy models`: a list means signed in (agy does not print as whom: its log says, `as_whom`); its own "Please sign in" means signed out;
 /// anything else (offline, say) is no answer. Google's "Verify your account to continue" (in what agy printed, or
 /// added by `antigravity::ask_models_of` from agy's own log of the run) is said beside whatever the list says.
 pub fn parse_agy(stdout: &str, stderr: &str, ok: bool) -> Answer {
@@ -403,26 +465,35 @@ fn ask(ai: &str) -> Answer {
         if ai == "gemini" {
             // the model list is the question, and fills the model menu when it comes (on Windows too, where the answer
             // about the sign-in is not shown)
-            return antigravity::ask_models().map(|(out, err, ok)| parse_agy(&out, &err, ok)).unwrap_or_default();
+            return antigravity::ask_models().map(|(out, err, ok, who)| as_whom(parse_agy(&out, &err, ok), who)).unwrap_or_default();
         }
-        // (Claude's own on Windows too, where its sign-in is not offered: an added account signed in to the very
-        // account of the user's own adds nothing, `same_as_first`, and that is told by the user's own answer)
-        if !offered(ai) && !(ai == "claude" && crate::accounts::offered("claude")) {
+        // the AIs' own are asked on Windows too, where their sign-in is not offered: the page still names the account
+        // each is signed in to (and an added Claude account signed in to the very account of the user's own adds
+        // nothing, `same_as_first`, which is told by the user's own answer)
+        if !offered(ai) && !AIS.contains(&ai) {
             return Answer::default();
         }
         if let Some(("gemini", name)) = extra(ai) {
             // the same question in the added account's own home (not asked at all when its folder is not there)
-            return antigravity::ask_models_of(Some(name)).map(|(out, err, ok)| parse_agy(&out, &err, ok)).unwrap_or_default();
+            return antigravity::ask_models_of(Some(name)).map(|(out, err, ok, who)| as_whom(parse_agy(&out, &err, ok), who)).unwrap_or_default();
         }
         let Some(exe) = paths::find_ai(tool(ai)) else { return Answer::default() };
         let mut cmd = Command::new(exe);
-        cmd.args(if tool(ai) == "claude" { &["auth", "status", "--json"][..] } else { &["status", "--format", "json"][..] });
+        cmd.args(match tool(ai) {
+            "claude" => &["auth", "status", "--json"][..],
+            "chatgpt" => &["login", "status"][..],
+            _ => &["status", "--format", "json"][..],
+        });
         if !tool_env(&mut cmd, ai) {
             return Answer::default();
         }
-        // (Claude Code ends with code 1 when nobody is signed in: its answer is read either way)
-        let Some((out, _, _)) = run_limited(cmd, CHECK_WAIT) else { return Answer::default() };
-        if tool(ai) == "claude" { parse_claude(&out) } else { parse_cursor(&out) }
+        // (Claude Code and Codex end with code 1 when nobody is signed in: the answer is read either way)
+        let Some((out, err, _)) = run_limited(cmd, CHECK_WAIT) else { return Answer::default() };
+        match tool(ai) {
+            "claude" => parse_claude(&out),
+            "chatgpt" => parse_codex(&format!("{out}\n{err}")),
+            _ => parse_cursor(&out),
+        }
     }
 }
 
@@ -562,17 +633,67 @@ fn acp_line(line: &str) -> Acp {
 fn reason(line: &str) -> Option<String> {
     let plain = plain(line);
     let low = plain.to_lowercase();
-    let wrong = ["error", "fail", "denied", "expired", "invalid", "could not", "cannot", "unable"].iter().any(|w| low.contains(w));
+    let wrong = ["error", "fail", "denied", "expired", "invalid", "could not", "couldn't", "cannot", "unable", "not accepted", "wasn't accepted", "cancelled"].iter().any(|w| low.contains(w));
     (wrong && !low.contains("http://") && !low.contains("https://")).then(|| plain.chars().take(200).collect())
 }
 
-/// The tool's own sign-in, as a command. Tests get the stand-in program, or none.
-fn login_command(ai: &str) -> Result<Command, String> {
+/// Whether a sign-in is done the link way: started from another computer (`elsewhere`), or here with no window to
+/// open a browser beside (`remote_host::headless`). ChatGPT's is always that way: Codex's device sign-in works the same
+/// here and elsewhere, and has nothing to come back to on this computer.
+fn link_way(ai: &str, elsewhere: bool) -> bool {
+    elsewhere || crate::remote_host::headless() || tool(ai) == "chatgpt"
+}
+
+/// Whether the tool, signing in the link way, waits for what its page showed to be pasted (Claude Code's code, the
+/// code or address Google's page ends on for agy). Cursor and Codex find out by themselves.
+fn pastes(ai: &str) -> bool {
+    matches!(tool(ai), "claude" | "gemini")
+}
+
+/// The tool's own sign-in command: the desktop way (it opens the browser here) or the link way (`link_way`).
+fn login_args(ai: &str, link: bool) -> &'static [&'static str] {
+    match (tool(ai), link) {
+        ("claude", _) => &["auth", "login"],
+        ("cursor", _) => &["login"],
+        ("chatgpt", _) => &["login", "--device-auth"],
+        (_, true) => &["acp", "--login"],
+        _ => &["acp"],
+    }
+}
+
+/// The link way: nothing opens a browser on this computer, where nobody may be looking. Claude Code runs $BROWSER,
+/// Cursor heeds NO_OPEN_BROWSER, and agy runs `open` (or `xdg-open`) from PATH (all measured): each is pointed at a
+/// stand-in that does nothing, in the app's own folder. (Not on Windows, where none of this was measured.)
+#[cfg(unix)]
+fn no_browser(cmd: &mut Command) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = paths::work("no-browser");
+    let _ = std::fs::create_dir_all(&dir);
+    for name in ["open", "xdg-open", "browser"] {
+        let file = dir.join(name);
+        if !file.is_file() {
+            let _ = std::fs::write(&file, "#!/bin/sh\n# Fridae: a sign-in's page opens on the computer the user is at, not here\nexit 0\n");
+            let _ = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+    let path = cmd.get_envs().find(|(k, _)| *k == "PATH").and_then(|(_, v)| v.map(|v| v.to_os_string())).or_else(|| std::env::var_os("PATH")).unwrap_or_default();
+    let mut all = vec![dir.clone()];
+    all.extend(std::env::split_paths(&path));
+    if let Ok(joined) = std::env::join_paths(all) {
+        cmd.env("PATH", joined);
+    }
+    cmd.env("BROWSER", dir.join("browser")).env("NO_OPEN_BROWSER", "1");
+}
+#[cfg(not(unix))]
+fn no_browser(_cmd: &mut Command) {}
+
+/// The tool's own sign-in, as a command. Tests get the stand-in program, or none (told the way in FRIDAE_SIGNIN_WAY).
+fn login_command(ai: &str, link: bool) -> Result<Command, String> {
     #[cfg(test)]
     return match STAND_IN.lock().unwrap().as_ref().and_then(|s| s.login.clone()) {
         Some(script) => {
             let mut cmd = Command::new("/bin/sh");
-            cmd.arg("-c").arg(script).env("FRIDAE_SIGNIN_AI", ai);
+            cmd.arg("-c").arg(script).env("FRIDAE_SIGNIN_AI", ai).env("FRIDAE_SIGNIN_WAY", if link { "link" } else { "browser" });
             Ok(cmd)
         }
         None => Err("Tests start no sign-in.".to_string()),
@@ -581,16 +702,102 @@ fn login_command(ai: &str) -> Result<Command, String> {
     {
         let exe = paths::find_ai(tool(ai)).ok_or_else(|| format!("{} is not installed.", crate::expert_ai::ai_name(tool(ai))))?;
         let mut cmd = Command::new(exe);
-        cmd.args(match tool(ai) {
-            "claude" => &["auth", "login"][..],
-            "cursor" => &["login"][..],
-            _ => &["acp"][..],
-        });
+        cmd.args(login_args(ai, link));
         if !tool_env(&mut cmd, ai) {
             return Err("Fridae cannot use this account's folder as it is. Remove it in Setup and add it again.".to_string());
         }
+        if link {
+            no_browser(&mut cmd);
+        }
         Ok(cmd)
     }
+}
+
+/// The places a sign-in's link may lead: the AIs' own sign-in pages. Any other link a tool printed is not shown, and
+/// the page here opens no other (`open_link`).
+const SIGN_IN_HOSTS: [&str; 7] = ["claude.ai", "claude.com", "anthropic.com", "cursor.com", "accounts.google.com", "auth.openai.com", "opencode.ai"];
+
+/// Whether a link is one of the AIs' own sign-in pages: https, one of `SIGN_IN_HOSTS` (or a part of it), plain ASCII
+/// (the tools print theirs percent-encoded: nothing that does not show as itself), and not without end.
+pub fn sign_in_link(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else { return false };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("").to_ascii_lowercase();
+    let ok_host = !host.contains(['@', ':']) && SIGN_IN_HOSTS.iter().any(|h| host == *h || host.ends_with(&format!(".{h}")));
+    ok_host && url.len() <= 4096 && url.chars().all(|c| c.is_ascii_graphic())
+}
+
+/// Open a sign-in's link in this computer's browser: the page asks, with a link that a sign-in on another computer
+/// printed. Only the AIs' own sign-in pages (`sign_in_link`).
+pub fn open_link(url: &str) -> bool {
+    sign_in_link(url) && paths::open_that(url).is_ok()
+}
+
+/// What one line a sign-in printed the link way gives the page: the link to open (an AI's own sign-in page, the first
+/// word that is one) and, for Codex, the one-time code to enter there (a line of its own such as "ABCD-EFGHI").
+fn link_line(ai: &str, line: &str) -> (Option<String>, Option<String>) {
+    let line = crate::opencode::strip_ansi(line);
+    let url = line.split_whitespace().map(|w| w.trim_end_matches(['.', ',', ')', '"', '\''])).find(|w| sign_in_link(w)).map(str::to_string);
+    let word = line.trim();
+    let code_like = word.len() >= 7 && word.len() <= 24 && word.contains('-') && !word.starts_with('-') && !word.ends_with('-') && word.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '-');
+    let code = (tool(ai) == "chatgpt" && code_like).then(|| word.to_string());
+    (url, code)
+}
+
+/// A line from a sign-in started the link way: its link and code kept for the page (the first link only: the one the
+/// tool means), for the sign-in this process is, not one started since.
+fn note_link(ai: &str, pid: u32, line: &str) {
+    let (url, code) = link_line(ai, line);
+    if url.is_none() && code.is_none() {
+        return;
+    }
+    with(ai, |e| {
+        if e.login.pid != Some(pid) {
+            return;
+        }
+        if let Some(u) = url.filter(|_| e.login.url.is_empty()) {
+            e.login.url = u;
+        }
+        if let Some(c) = code {
+            e.login.code = c;
+        }
+    });
+}
+
+/// The longest text pasted into a waiting sign-in: far more than any code or address of the AIs' pages.
+pub const PASTE_MOST: usize = 4096;
+
+/// What the user pasted, as the tool gets it: one line (line breaks and other characters that do not show taken out),
+/// without spaces at its ends; nothing, or more than `PASTE_MOST`, is refused.
+fn clean_paste(text: &str) -> Result<String, &'static str> {
+    let one: String = text.chars().filter(|c| !c.is_control()).collect();
+    let one = one.trim();
+    if one.is_empty() {
+        Err("Paste the code from the sign-in page first.")
+    } else if one.len() > PASTE_MOST {
+        Err("That is longer than a sign-in code. Copy only the code, or the address of the page you ended on.")
+    } else {
+        Ok(one.to_string())
+    }
+}
+
+/// Send what the user pasted (the code Claude's page shows, the code or address Google's page ends on) to the tool
+/// that waits for it, and to nothing else. An empty line would cancel agy's sign-in, so nothing empty is sent.
+pub fn login_paste(ai: &str, text: &str) -> Value {
+    let Some(ai) = valid(ai) else { return json!({"ok": false, "error": "Fridae cannot start that sign-in here."}) };
+    let line = match clean_paste(text) {
+        Ok(l) => l,
+        Err(why) => return json!({"ok": false, "error": why}),
+    };
+    let sent = with(ai, |e| {
+        let Some(input) = e.login.input.as_mut().filter(|_| e.login.state == "waiting") else { return false };
+        let ok = writeln!(input, "{line}").and_then(|_| input.flush()).is_ok();
+        e.login.pasted |= ok;
+        ok
+    });
+    if sent != Some(true) {
+        return json!({"ok": false, "error": "This sign-in is not waiting for a code any more. Start it again."});
+    }
+    login_state(ai)
 }
 
 /// What the button says instead of starting, when the tool does not say plainly that nobody is signed in: a sign-in
@@ -606,14 +813,16 @@ fn confirm_line(ai: &str, known: &Known) -> String {
     }
 }
 
-/// Start the tool's own sign-in. The tool opens the browser; the app waits for the tool to end, then asks who is
-/// signed in. Answers where it stands (`login_state`), or why it did not start.
+/// Start the tool's own sign-in. The desktop way the tool opens the browser here; the link way (`link_way`:
+/// `elsewhere` is a press on another computer's page) it prints a link, which comes back in the answer for that page
+/// to open. Either way the app waits for the tool to end, then asks who is signed in. Answers where it stands
+/// (`login_state`), or why it did not start.
 ///
 /// It first asks the tool who is signed in, and starts at once only when the answer is "nobody". Otherwise it
 /// answers `confirm` with a line that says what a new sign-in does, and starts only when pressed again (`sure`): the
 /// button beside a failed message is there while the tool may still say "signed in". A press while a sign-in waits
 /// ends that one and starts afresh, so a page that was closed opens again (two clicks in quick succession are one).
-pub fn login_start(ai: &str, sure: bool) -> Value {
+pub fn login_start(ai: &str, sure: bool, elsewhere: bool) -> Value {
     let Some(ai) = valid(ai).filter(|a| offered(a)) else { return json!({"ok": false, "error": "Fridae cannot start that sign-in here."}) };
     match with(ai, |e| (e.login.state == "waiting").then(|| e.login.since.map(|t| t.elapsed()).unwrap_or_default())).flatten() {
         Some(age) if age < SAME_CLICK => return login_state(ai),
@@ -636,6 +845,10 @@ pub fn login_start(ai: &str, sure: bool) -> Value {
             return v;
         }
     }
+    let link = link_way(ai, elsewhere);
+    // agy's desktop way takes its requests on its input; the link way Claude Code and agy read what is pasted there;
+    // the others are given none (nothing is typed into them)
+    let acp = tool(ai) == "gemini" && !link;
     let mut child = {
         // checked and started under one lock, so two presses that both got this far start one sign-in
         let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -644,27 +857,39 @@ pub fn login_start(ai: &str, sure: bool) -> Value {
             drop(g);
             return login_state(ai);
         }
-        let mut cmd = match login_command(ai) {
+        let mut cmd = match login_command(ai, link) {
             Ok(c) => c,
             Err(why) => return json!({"ok": false, "error": why}),
         };
-        // agy takes its requests on its input; the others are given none (nothing is typed into them)
-        cmd.stdin(if tool(ai) == "gemini" { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.stdin(if acp || (link && pastes(ai)) { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
         paths::quiet(&mut cmd);
         paths::own_group(&mut cmd);
-        let child = match cmd.start() {
+        let mut child = match cmd.start() {
             Ok(c) => c,
             Err(err) => return json!({"ok": false, "error": format!("Could not start {}: {err}", crate::expert_ai::ai_name(tool(ai)))}),
         };
         procs::record("signin", child.id());
-        e.login = Login { pid: Some(child.id()), state: "waiting", message: String::new(), since: Some(Instant::now()) };
+        // the link way's input is kept open while it waits: its end would cancel agy's sign-in
+        let input = if acp { None } else { child.stdin.take() };
+        e.login = Login { pid: Some(child.id()), state: "waiting", since: Some(Instant::now()), link, input, ..Default::default() };
         child
     };
     let pid = child.id();
-    // what it says on stderr is read (a full pipe would stop it) and dropped
+    // what it says on stderr is read (a full pipe would stop it): the link way's link may be there, and a line that
+    // says what went wrong is its reason (Claude Code's "Couldn't log in: That code wasn't accepted" is)
+    let (said_tx, said_rx) = std::sync::mpsc::channel::<String>();
     if let Some(err) = child.stderr.take() {
         std::thread::spawn(move || {
-            let _ = std::io::copy(&mut BufReader::new(err), &mut std::io::sink());
+            let mut last = String::new();
+            for line in BufReader::new(err).lines().map_while(Result::ok) {
+                if link {
+                    note_link(ai, pid, &line);
+                }
+                if let Some(r) = reason(&line) {
+                    last = r;
+                }
+            }
+            let _ = said_tx.send(last);
         });
     }
     // nobody finished it in the browser: ended, so no tool waits for ever
@@ -680,13 +905,13 @@ pub fn login_start(ai: &str, sure: bool) -> Value {
         let mut last = String::new();
         // agy: whether its sign-in ended well, from its answer (None: it ended without one)
         let mut answered: Option<Result<(), String>> = None;
-        if tool(ai) == "gemini" && let Some(input) = stdin.as_mut() {
+        if acp && let Some(input) = stdin.as_mut() {
             let _ = writeln!(input, "{}", acp_initialize());
             let _ = input.flush();
         }
         if let Some(out) = stdout {
             for line in BufReader::new(out).lines().map_while(Result::ok) {
-                if tool(ai) == "gemini" {
+                if acp {
                     match acp_line(&line) {
                         Acp::Authenticate(request) => {
                             if let Some(input) = stdin.as_mut() {
@@ -700,28 +925,36 @@ pub fn login_start(ai: &str, sure: bool) -> Value {
                         }
                         Acp::Other => {}
                     }
-                } else if let Some(r) = reason(&line) {
+                    continue;
+                }
+                if link {
+                    note_link(ai, pid, &line);
+                }
+                if let Some(r) = reason(&line) {
                     last = r;
                 }
             }
         }
         drop(stdin);
-        if tool(ai) == "gemini" {
+        if acp {
             paths::end_trees(&[pid]); // the ACP server has done its one job
         }
         let exited = child.wait().is_ok_and(|s| s.success());
         procs::forget(pid);
-        let (ok, why) = match (tool(ai), answered) {
-            ("gemini", Some(Ok(()))) => (true, String::new()),
-            ("gemini", Some(Err(why))) => (false, why),
-            ("gemini", None) => (false, String::new()),
-            _ => (exited, last),
+        // (what went wrong may have been said on stderr a moment before the end)
+        let on_err = said_rx.recv_timeout(Duration::from_millis(500)).unwrap_or_default();
+        let (ok, why) = match (acp, answered) {
+            (true, Some(Ok(()))) => (true, String::new()),
+            (true, Some(Err(why))) => (false, why),
+            (true, None) => (false, String::new()),
+            _ => (exited, if last.is_empty() { on_err } else { last }),
         };
         // only the sign-in this thread reads: one that was cancelled, or replaced by a newer one, is not touched
         let mine = with(ai, |e| {
             let mine = e.login.pid == Some(pid);
             if mine {
                 e.login.pid = None;
+                e.login.input = None;
                 if e.login.state == "waiting" {
                     e.login.state = if ok { "done" } else { "failed" };
                     e.login.message = if ok { String::new() } else { why };
@@ -735,15 +968,29 @@ pub fn login_start(ai: &str, sure: bool) -> Value {
             check(ai, true);
         }
     });
+    // the link way: the link comes within a second or two, and the page there opens it as soon as it has it
+    if link {
+        let until = Instant::now() + LINK_WAIT;
+        while Instant::now() < until && with(ai, |e| e.login.pid == Some(pid) && e.login.state == "waiting" && e.login.url.is_empty()) == Some(true) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
     login_state(ai)
 }
 
-/// End the sign-in that waits, if one does, and its process.
+/// How long a press waits for the link a sign-in prints the link way (the tools printed it within a second or two).
+const LINK_WAIT: Duration = Duration::from_secs(8);
+
+/// End the sign-in that waits, if one does, and its process (its link, code and input go with it).
 fn end_login(ai: &str) {
     let pid = with(ai, |e| {
         if e.login.state == "waiting" {
             e.login.state = "";
         }
+        e.login.input = None;
+        e.login.url.clear();
+        e.login.code.clear();
+        e.login.pasted = false;
         e.login.pid.take()
     })
     .flatten();
@@ -781,7 +1028,17 @@ fn state_of(e: &Entry, offered: bool, kept_key: bool) -> Value {
     };
     // `checked`: an answer has come back (so "unknown" is one the app could not read, not one on its way)
     let checked = e.asked.is_some() && !e.asking;
-    json!({"offered": offered, "state": state, "who": who, "kept_key": kept_key, "verify": e.verify, "checked": checked, "login": {"state": e.login.state, "message": e.login.message}})
+    let mut login = json!({"state": e.login.state, "message": e.login.message});
+    // the link way, while it waits: the link to open and the code to enter there (secrets of this sign-in: only here,
+    // for the page that asked, through the app's own signed-in calls), and whether the tool waits for a paste
+    if e.login.link && e.login.state == "waiting" {
+        login["link"] = json!(true);
+        login["url"] = json!(e.login.url);
+        login["code"] = json!(e.login.code);
+        login["paste"] = json!(e.login.input.is_some());
+        login["pasted"] = json!(e.login.pasted);
+    }
+    json!({"offered": offered, "state": state, "who": who, "kept_key": kept_key, "verify": e.verify, "checked": checked, "login": login})
 }
 
 /// Whether a key for this AI is set on this computer and kept from it (the Setup switch "Use API keys from my
@@ -889,6 +1146,8 @@ mod tests {
         assert_eq!(parse_cursor(CURSOR_IN).known, Known::In(Some("someone@example.com".into())));
         assert_eq!(parse_cursor(CURSOR_OUT).known, Known::Out);
         assert_eq!(parse_agy(AGY_IN, "Fetching available models...\n", true).known, Known::In(None), "agy does not say as whom");
+        assert_eq!(as_whom(parse_agy(AGY_IN, "", true), Some("someone@example.com".into())).known, Known::In(Some("someone@example.com".into())), "its log does");
+        assert_eq!(as_whom(parse_agy("", "Please sign in\n", false), Some("someone@example.com".into())).known, Known::Out, "an old sign-in in the log signs nobody in");
         assert_eq!(parse_agy("", AGY_OUT_ERR, false).known, Known::Out);
         // no answer the app can read is "not known", never "signed out": the Sign in button is not shown on a guess
         for nothing in ["", "not json", "{}", r#"{"loggedIn": "yes"}"#, "Error: connect ETIMEDOUT"] {
@@ -1047,30 +1306,30 @@ mod tests {
     fn the_page_is_told_where_each_sign_in_stands() {
         let e = Entry { known: Known::In(Some("someone@example.com".into())), ..Default::default() };
         assert_eq!(state_of(&e, true, false), json!({"offered": true, "state": "in", "who": "someone@example.com", "kept_key": false, "verify": false, "checked": false, "login": {"state": "", "message": ""}}));
-        let e = Entry { known: Known::Out, login: Login { pid: Some(1), state: "waiting", message: String::new(), since: None }, ..Default::default() };
+        let e = Entry { known: Known::Out, login: Login { pid: Some(1), state: "waiting", ..Default::default() }, ..Default::default() };
         assert_eq!(state_of(&e, true, true), json!({"offered": true, "state": "out", "who": null, "kept_key": true, "verify": false, "checked": false, "login": {"state": "waiting", "message": ""}}));
         assert_eq!(state_of(&Entry::default(), false, false)["state"], "unknown");
         // every one of the three is in the status, and nothing else
         let all = state();
-        assert_eq!(all.as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>(), ["claude", "cursor", "gemini"]);
-        assert!(offered("claude") == !cfg!(windows) && !offered("opencode") && !offered("chatgpt"));
+        assert_eq!(all.as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>(), ["chatgpt", "claude", "cursor", "gemini"]);
+        assert!(offered("claude") == !cfg!(windows) && offered("chatgpt") == !cfg!(windows) && !offered("opencode"));
         // a second account's sign-in is offered only once that account exists, and is Claude's own tool
         assert!(!offered("claude:claude-2-standin") && all.get("claude:claude-2-standin").is_none() && tool("claude:claude-2-standin") == "claude" && tool("cursor") == "cursor");
         assert_eq!(login_state("claude:claude-2-standin")["offered"], false);
-        assert_eq!(login_start("claude:claude-2-standin", true)["ok"], false, "no second account: nothing to sign in");
+        assert_eq!(login_start("claude:claude-2-standin", true, false)["ok"], false, "no second account: nothing to sign in");
         assert!(!offered("gemini:gemini-2-standin") && tool("gemini:gemini-2-standin") == "gemini");
         // each added account's sign-in is in the status once it exists, under its own name, however many there are
         crate::accounts::stand_in_many(&[("standin", true), ("third", false)]);
         let with_three = state();
-        assert_eq!(with_three.as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>(), ["claude", "claude:claude-2-standin", "claude:claude-2-third", "cursor", "gemini", "gemini:gemini-2-standin", "gemini:gemini-2-third"]);
+        assert_eq!(with_three.as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>(), ["chatgpt", "claude", "claude:claude-2-standin", "claude:claude-2-third", "cursor", "gemini", "gemini:gemini-2-standin", "gemini:gemini-2-third"]);
         assert!(offered("claude:claude-2-third") && with_three["claude:claude-2-third"]["offered"] == true, "an added Claude account signs in on Windows too");
         assert!(offered("gemini:gemini-2-third") == crate::accounts::offered("gemini") && with_three["gemini:gemini-2-third"]["offered"] == crate::accounts::offered("gemini"));
         assert!(extra("claude:claude-2-third") == Some(("claude", "claude-2-third")) && extra("claude").is_none() && extra("claude:../../x").is_none() && extra("cursor:cursor-2-abcdef").is_none());
         crate::accounts::stand_in(false, false);
-        assert_eq!(login_start("gemini:gemini-2-standin", true)["ok"], false);
+        assert_eq!(login_start("gemini:gemini-2-standin", true, false)["ok"], false);
         // a sign-in for anything else is never started
-        assert_eq!(login_start("opencode", true)["ok"], false);
-        assert_eq!(login_start("../x", true)["ok"], false);
+        assert_eq!(login_start("opencode", true, false)["ok"], false);
+        assert_eq!(login_start("../x", true, false)["ok"], false);
     }
 
     /// A stand-in tool for the tests below, and the state as a fresh app has it.
@@ -1100,12 +1359,12 @@ mod tests {
         let _one = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // the tool says nobody is signed in: one press starts its sign-in (a stand-in that waits, as the tools do)
         stand_in(Known::Out, Some("echo 'Waiting for browser authentication...'; sleep 60"));
-        let first = login_start("cursor", false);
+        let first = login_start("cursor", false, false);
         assert_eq!((first["ok"].as_bool(), first["login"]["state"].as_str()), (Some(true), Some("waiting")), "{first}");
         let pid = with("cursor", |e| e.login.pid).flatten().expect("a process");
         assert!(alive(pid) && procs::recorded(pid), "running, and in the ledger for a crash to find");
         // a second click straight away is the same click: no second process
-        assert_eq!(login_start("cursor", false)["login"]["state"], "waiting");
+        assert_eq!(login_start("cursor", false, false)["login"]["state"], "waiting");
         assert_eq!(with("cursor", |e| e.login.pid).flatten(), Some(pid));
         // Cancel ends it and clears the ledger, and the tool is asked again who is signed in
         with("cursor", |e| e.known = Known::Unknown);
@@ -1114,10 +1373,10 @@ mod tests {
         assert_eq!(login_state("cursor")["login"]["state"], "");
         wait_for("the status asked again after Cancel", || with("cursor", |e| e.known == Known::Out) == Some(true));
         // a press long after one began waiting (its page was closed) ends that one and starts afresh
-        login_start("claude", false);
+        login_start("claude", false, false);
         let old = with("claude", |e| e.login.pid).flatten().unwrap();
         with("claude", |e| e.login.since = Some(Instant::now() - Duration::from_secs(60)));
-        login_start("claude", false);
+        login_start("claude", false, false);
         let new = with("claude", |e| e.login.pid).flatten().unwrap();
         assert!(old != new && !alive(old) && alive(new), "the old one is ended, a new one waits");
         // the old one's late end does not touch the newer one
@@ -1136,33 +1395,182 @@ mod tests {
         // the page's last answer was "signed out" (five minutes old, say), the user has signed in from a terminal since
         stand_in(Known::In(Some("someone@example.com".into())), Some("sleep 60"));
         with("claude", |e| e.known = Known::Out);
-        let asked = login_start("claude", false);
+        let asked = login_start("claude", false, false);
         assert_eq!((asked["ok"].as_bool(), asked["confirm"].as_bool(), asked["login"]["state"].as_str()), (Some(false), Some(true), Some("")), "{asked}");
         assert_eq!(asked["error"], "Claude says it is signed in as someone@example.com. Signing in again replaces that sign-in, also outside Fridae. Press again to go on.");
         assert_eq!(with("claude", |e| e.login.pid).flatten(), None, "nothing was started");
         assert_eq!(asked["state"], "in", "and the page has the fresh answer");
         // the tool gives no answer the app can read: the same care
         stand_in(Known::Unknown, Some("sleep 60"));
-        let asked = login_start("gemini", false);
+        let asked = login_start("gemini", false, false);
         assert_eq!((asked["confirm"].as_bool(), with("gemini", |e| e.login.pid).flatten()), (Some(true), None));
         assert!(asked["error"].as_str().unwrap().starts_with("Fridae could not tell whether Gemini is signed in."), "{asked}");
         // pressed again: the user said so, and it starts
-        let sure = login_start("gemini", true);
+        let sure = login_start("gemini", true, false);
         assert_eq!((sure["ok"].as_bool(), sure["login"]["state"].as_str()), (Some(true), Some("waiting")));
         shut_down();
         // a sign-in that ends: well (the tool is asked, and says who), or not (said, with its own reason when it gave one)
         stand_in(Known::In(Some("someone@example.com".into())), Some("echo 'Opening browser to sign in'; exit 0"));
-        login_start("claude", true);
+        login_start("claude", true, false);
         wait_for("the sign-in's end", || login_state("claude")["login"]["state"] == "done");
         wait_for("the status after it", || login_state("claude")["state"] == "in");
         assert_eq!(login_state("claude")["who"], "someone@example.com");
         stand_in(Known::Out, Some("echo 'Error: the sign-in was denied'; exit 1"));
-        login_start("cursor", true);
+        login_start("cursor", true, false);
         wait_for("the failed sign-in's end", || login_state("cursor")["login"]["state"] == "failed");
         assert_eq!(login_state("cursor")["login"]["message"], "Error: the sign-in was denied");
         // with no stand-in a test can start no sign-in at all
         stand_in(Known::Out, None);
-        assert_eq!(login_start("claude", true), json!({"ok": false, "error": "Tests start no sign-in."}));
+        assert_eq!(login_start("claude", true, false), json!({"ok": false, "error": "Tests start no sign-in."}));
+        *STAND_IN.lock().unwrap() = None;
+    }
+
+    // What the tools printed the link way on 30 November 2026, each in a scratch home, never finished (the links'
+    // queries and the code made up): Claude Code 2.1.333 on the server (2.1.319 on the Mac put the link on the line
+    // before), cursor-agent 2026.11.22, agy 1.5.20 (`acp --login`) and Codex 0.172.0 (`login --device-auth`, in colour).
+    const CLAUDE_LINK: [&str; 4] = ["Opening browser to sign in\u{2026}", "If the browser didn't open, visit:", "https://claude.ai/oauth/authorize?code=true&client_id=x&state=y", "Paste code here if prompted > "];
+    const CURSOR_LINK: [&str; 4] = ["Starting login process...", "Authenticating with Cursor...", "Waiting for browser authentication...", "Open a browser and navigate to this link: https://cursor.com/loginDeepControl?challenge=x&uuid=y"];
+    const AGY_LINK: [&str; 5] = ["Open this link in a browser to log in with Google:", "", "  https://accounts.google.com/o/oauth2/auth?client_id=x&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=y", "", "Then paste the authorization code, or the full URL of the page you land on, and press Enter:"];
+    const CODEX_LINK: [&str; 9] = ["Welcome to Codex [v\u{1b}[90m0.172.0\u{1b}[0m]", "Follow these steps to sign in with ChatGPT using device code authorization:", "1. Open this link in your browser and sign in to your account", "   \u{1b}[94mhttps://auth.openai.com/codex/device\u{1b}[0m", "2. Enter this one-time code \u{1b}[90m(expires in 15 minutes)\u{1b}[0m", "   \u{1b}[94mABCD-EFGHI\u{1b}[0m", "", "\u{1b}[90mContinue only if you started this login in Codex. If a website or another person gave you this code, cancel.\u{1b}[0m", "Error loading configuration: CODEX_HOME points to \"/x\""];
+
+    /// Everything one tool printed, as the page gets it: the first link, and the last code.
+    fn printed(ai: &str, lines: &[&str]) -> (Option<String>, Option<String>) {
+        lines.iter().map(|l| link_line(ai, l)).fold((None, None), |(u, c), (u2, c2)| (u.or(u2), c2.or(c)))
+    }
+
+    #[test]
+    fn the_link_and_code_each_tool_prints_are_found() {
+        assert_eq!(printed("claude", &CLAUDE_LINK), (Some("https://claude.ai/oauth/authorize?code=true&client_id=x&state=y".into()), None));
+        // the Mac's Claude Code said it on one line
+        assert_eq!(link_line("claude", "If the browser didn't open, visit: https://claude.com/cai/oauth/authorize?code=true&x=1").0.as_deref(), Some("https://claude.com/cai/oauth/authorize?code=true&x=1"));
+        assert_eq!(printed("cursor", &CURSOR_LINK), (Some("https://cursor.com/loginDeepControl?challenge=x&uuid=y".into()), None));
+        assert_eq!(printed("gemini", &AGY_LINK).0.as_deref(), Some("https://accounts.google.com/o/oauth2/auth?client_id=x&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=y"));
+        assert_eq!(printed("gemini:gemini-2-x", &AGY_LINK).1, None);
+        assert_eq!(printed("chatgpt", &CODEX_LINK), (Some("https://auth.openai.com/codex/device".into()), Some("ABCD-EFGHI".into())));
+        // only the AIs' own sign-in pages are links to open; nothing else that looks like one
+        for bad in ["http://claude.ai/x", "https://claude.ai.example.com/x", "https://evil.com/?https://claude.ai", "https://user@claude.ai/x", "https://claude.ai:8443/x", "https://exampleclaude.ai/", "javascript:alert(1)", "https://claude.ai/a\u{202e}b"] {
+            assert!(!sign_in_link(bad), "{bad}");
+        }
+        assert!(sign_in_link("https://platform.claude.com/oauth/code/callback") && sign_in_link("https://opencode.ai/auth/device"));
+        assert_eq!(link_line("claude", "visit https://example.com/phish now").0, None);
+        // a code is Codex's only, and only a line that is nothing else
+        assert_eq!(link_line("claude", "ABCD-EFGHI").1, None);
+        assert_eq!(link_line("chatgpt", "2. Enter this one-time code ABCD-EFGHI").1, None);
+        // none of it is ever a reason the page shows for a sign-in that did not finish
+        for line in CLAUDE_LINK.iter().chain(&CURSOR_LINK).chain(&AGY_LINK).chain(&CODEX_LINK[..8]) {
+            assert_eq!(reason(line), None, "{line}");
+        }
+        // what the tools said when a made-up code was pasted (measured): kept as the reason
+        assert!(reason("Couldn't log in: That code wasn't accepted. It may be incomplete, expired, already used, or from an earlier sign-in attempt. Sign in again to get a new code.").is_some());
+        assert!(reason("couldn't log in: token exchange failed: oauth2: \"invalid_grant\" \"Malformed auth code.\"").is_some());
+    }
+
+    #[test]
+    fn codex_says_whether_it_is_signed_in() {
+        // measured, Codex 0.172.0: signed out, on stderr (a warning first in a scratch home under /tmp)
+        assert_eq!(parse_codex("\nWARNING: proceeding, even though we could not create PATH aliases: x\nNot logged in\n").known, Known::Out);
+        // its source's words when signed in (not measured: no Codex was signed in)
+        assert_eq!(parse_codex("Logged in using ChatGPT\n"), Answer { known: Known::In(None), by_key: false, verify: false });
+        assert_eq!(parse_codex("Logged in using an API key - sk-proj-***\n"), Answer { known: Known::In(None), by_key: true, verify: false });
+        for nothing in ["", "Error loading configuration: No such file or directory (os error 2)", "codex: command not found"] {
+            assert_eq!(parse_codex(nothing).known, Known::Unknown, "{nothing}");
+        }
+    }
+
+    #[test]
+    fn each_tool_is_started_its_own_way() {
+        assert_eq!(login_args("claude", false), ["auth", "login"]);
+        assert_eq!(login_args("claude:claude-2-x", true), ["auth", "login"]);
+        assert_eq!(login_args("cursor", true), ["login"]);
+        assert_eq!(login_args("gemini", false), ["acp"]);
+        assert_eq!(login_args("gemini", true), ["acp", "--login"]);
+        assert_eq!(login_args("chatgpt", false), ["login", "--device-auth"]);
+        // the link way: started elsewhere, or here without a window; ChatGPT's always
+        assert!(link_way("claude", true) && !link_way("claude", false) && link_way("chatgpt", false));
+        assert!(pastes("claude") && pastes("gemini:gemini-2-x") && !pastes("cursor") && !pastes("chatgpt"));
+    }
+
+    #[test]
+    fn what_is_pasted_is_one_short_line() {
+        assert_eq!(clean_paste("  abc#def \n").as_deref(), Ok("abc#def"));
+        assert_eq!(clean_paste("abc\r\n#d\tef\u{0}").as_deref(), Ok("abc#def"), "line breaks inside are taken out");
+        assert!(clean_paste(" \n ").is_err(), "an empty line would cancel agy's sign-in");
+        assert!(clean_paste(&"x".repeat(PASTE_MOST)).is_ok());
+        assert!(clean_paste(&"x".repeat(PASTE_MOST + 1)).is_err());
+        assert_eq!(login_paste("claude", "")["ok"], false);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_sign_in_from_another_computer_gives_its_link_and_takes_the_pasted_code() {
+        let _one = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = paths::test_dir("signin-link");
+        let _ = std::fs::create_dir_all(&dir);
+        let got = dir.join("pasted");
+        let _ = std::fs::remove_file(&got);
+        // a stand-in Claude Code that prints what the real one printed, then reads the code as the real one does
+        let script = format!(
+            "[ \"$FRIDAE_SIGNIN_WAY\" = link ] || {{ echo 'Error: started the wrong way'; exit 3; }}; {} read line; printf '%s' \"$line\" > '{}'; echo \"Couldn't log in: That code wasn't accepted.\" >&2; exit 1",
+            CLAUDE_LINK.iter().map(|l| format!("printf '%s\\n' \"{}\";", l.replace('"', "\\\""))).collect::<String>(),
+            got.display()
+        );
+        stand_in(Known::Out, Some(&script));
+        let started = login_start("claude", false, true);
+        assert_eq!((started["ok"].as_bool(), started["login"]["state"].as_str(), started["login"]["link"].as_bool()), (Some(true), Some("waiting"), Some(true)), "{started}");
+        assert_eq!(started["login"]["url"], "https://claude.ai/oauth/authorize?code=true&client_id=x&state=y", "the press waits for the link");
+        assert_eq!((started["login"]["paste"].as_bool(), started["login"]["pasted"].as_bool()), (Some(true), Some(false)));
+        // the status the page there polls says the same
+        assert_eq!(state()["claude"]["login"]["url"], started["login"]["url"]);
+        // what was pasted reaches the waiting tool as one line, and nothing else
+        let pasted = login_paste("claude", "  abc\n#def\r\n");
+        assert_eq!(pasted["login"]["pasted"], true, "{pasted}");
+        wait_for("the stand-in to read the code", || std::fs::read_to_string(&got).is_ok_and(|t| t == "abc#def"));
+        // the tool refused it: the sign-in did not finish, with the tool's own reason, and its link is gone
+        wait_for("the sign-in's end", || login_state("claude")["login"]["state"] == "failed");
+        let ended = login_state("claude");
+        assert_eq!(ended["login"]["message"], "Couldn't log in: That code wasn't accepted.");
+        assert!(ended["login"].get("url").is_none() && ended["login"].get("code").is_none(), "{ended}");
+        assert_eq!(login_paste("claude", "again")["ok"], false, "nothing waits for it now");
+        // the same press here, not elsewhere: the desktop way, no link
+        stand_in(Known::Out, Some("[ \"$FRIDAE_SIGNIN_WAY\" = browser ] || exit 3; echo 'Opening browser to sign in'; sleep 60"));
+        let here = login_start("claude", false, false);
+        assert_eq!((here["login"]["state"].as_str(), here["login"].get("link")), (Some("waiting"), None), "{here}");
+        assert_eq!(login_paste("claude", "abc")["ok"], false, "the desktop way takes nothing pasted");
+        shut_down();
+        *STAND_IN.lock().unwrap() = None;
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn chatgpts_sign_in_gives_a_link_and_a_code_and_cancel_ends_it() {
+        let _one = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let script = format!("[ \"$FRIDAE_SIGNIN_WAY\" = link ] || exit 3; {} sleep 60", CODEX_LINK[..8].iter().map(|l| format!("printf '%s\\n' '{}';", l.replace('\'', ""))).collect::<String>());
+        stand_in(Known::Out, Some(&script));
+        // pressed on this computer's own page: ChatGPT's sign-in is the link way all the same
+        let started = login_start("chatgpt", false, false);
+        assert_eq!((started["login"]["url"].as_str(), started["login"]["code"].as_str(), started["login"]["paste"].as_bool()), (Some("https://auth.openai.com/codex/device"), Some("ABCD-EFGHI"), Some(false)), "{started}");
+        wait_for("the code", || login_state("chatgpt")["login"]["code"] == "ABCD-EFGHI");
+        let pid = with("chatgpt", |e| e.login.pid).flatten().expect("a process");
+        login_cancel("chatgpt");
+        assert!(!alive(pid) && !procs::recorded(pid));
+        let after = login_state("chatgpt");
+        assert_eq!((after["login"]["state"].as_str(), after["login"].get("url"), after["login"].get("code")), (Some(""), None, None), "{after}");
+        assert!(with("chatgpt", |e| e.login.url.is_empty() && e.login.code.is_empty() && e.login.input.is_none()) == Some(true), "nothing of it is kept");
+        *STAND_IN.lock().unwrap() = None;
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_sign_in_from_another_computer_asks_twice_over_one_that_is_there() {
+        let _one = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        stand_in(Known::In(Some("someone@example.com".into())), Some("echo 'Open a browser and navigate to this link: https://cursor.com/loginDeepControl?challenge=x&uuid=y'; sleep 60"));
+        let asked = login_start("cursor", false, true);
+        assert_eq!((asked["ok"].as_bool(), asked["confirm"].as_bool()), (Some(false), Some(true)), "{asked}");
+        assert_eq!(asked["error"], "Cursor says it is signed in as someone@example.com. Signing in again replaces that sign-in, also outside Fridae. Press again to go on.");
+        assert_eq!(with("cursor", |e| e.login.pid).flatten(), None, "nothing was started");
+        let sure = login_start("cursor", true, true);
+        assert_eq!((sure["login"]["state"].as_str(), sure["login"]["url"].as_str(), sure["login"]["paste"].as_bool()), (Some("waiting"), Some("https://cursor.com/loginDeepControl?challenge=x&uuid=y"), Some(false)), "{sure}");
+        shut_down();
         *STAND_IN.lock().unwrap() = None;
     }
 

@@ -1,20 +1,13 @@
-/* Settings: the window's list of pages and search, its header, and every page. The window's own frame (.modal, the
+/* Settings: the window's list of pages, its header, and every page. The window's own frame (.modal, the
    veil), and the controls the rest of the page shares (buttons, fields, switches), are the page's (ui/index.html). */
-/* the list of pages, with a search that jumps to a setting */
+/* the list of pages */
 .st-nav { position: relative; display: flex; flex: none; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--side-line); background: var(--side-bg); color: var(--side-ink); }
-.st-nav-in { flex: 1; min-height: 0; overflow: hidden auto; display: flex; flex-direction: column; gap: 8px; padding: 8px; }
+.st-nav-in { flex: 1; min-height: 0; overflow: hidden auto; display: flex; flex-direction: column; gap: 8px; padding: 8px; scrollbar-width: none; }
+/* it scrolls but draws no scrollbar, like the chats' list (Overview, Settings, Usage and Promos all use this list) */
+.st-nav-in::-webkit-scrollbar { display: none; }
 /* the list fades out where it runs under the version line, rather than being cut off by it; the room at its end
    lets the last page scroll clear of the fade */
 .st-nav-in { padding-bottom: 24px; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent); }
-.st-search { display: flex; flex: none; align-items: center; gap: 8px; height: 32px; padding: 6px 8px; border-radius: 6px; font-size: 14px; font-weight: 500; color: var(--dim); transition: background-color var(--t-fast) ease, color var(--t-fast) ease; }
-.st-search:hover, .st-search:focus-within { background: var(--hover); color: var(--text); }
-.st-search > svg { flex: none; opacity: 0.8; }
-.st-search input { flex: 1; min-width: 0; height: auto; padding: 0; border: 0; outline: none; background: none; font-size: 14px; font-weight: 500; line-height: 1.5; color: var(--text); }
-.st-search input::placeholder { color: var(--dim); }
-.st-search kbd { display: inline-flex; flex: none; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 4px; border-radius: 4px; background: color-mix(in srgb, var(--text) 7%, transparent); font: 500 12px/1 var(--sans); color: var(--dim); pointer-events: none; -webkit-user-select: none; user-select: none; }
-.st-clear { display: grid; flex: none; place-items: center; width: 20px; height: 20px; border-radius: 6px; color: var(--dim); }
-.st-clear:hover { background: var(--hover); color: var(--text); }
-.st-none { margin: 0; padding: 24px 8px; text-align: center; font-size: 12px; color: var(--dim); }
 .st-menu { display: flex; flex-direction: column; gap: 4px; width: 100%; min-width: 0; margin: 0; padding: 0; list-style: none; }
 .st-menu li { position: relative; }
 .st-menu button { display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 6px 10px; overflow: hidden; border-radius: 8px; text-align: left; font-size: 14px; line-height: 20px; font-weight: 500; color: color-mix(in srgb, var(--dim) 80%, transparent); outline: none; }
@@ -25,10 +18,6 @@
 .st-menu button:focus-visible { box-shadow: inset 0 0 0 2px var(--focus); }
 .st-menu button.on { background: color-mix(in srgb, var(--text) 6%, transparent); color: var(--text); }
 /* the search's results: the result the keyboard (or the pointer) is on has the sliding highlight (ui/slide.ts) */
-#st-results { position: relative; }
-#st-results > .slide-hi { position: absolute; }
-#st-results button:hover, #st-results button:active { background: none; }
-#st-results button[aria-selected="true"] { color: var(--text); }
 .st-menu button > svg { flex: none; color: color-mix(in srgb, var(--dim) 85%, transparent); }
 .st-menu button:hover > svg, .st-menu button.on > svg, .st-menu button[aria-selected="true"] > svg { color: var(--text); }
 .st-menu button > span:not(.su-n) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -36,11 +25,6 @@
 .st-groups { display: flex; flex-direction: column; gap: 16px; }
 .st-group { display: flex; flex-direction: column; gap: 4px; }
 .st-group h3 { margin: 0; padding: 0 8px; font-size: 12px; line-height: 16px; font-weight: 500; color: color-mix(in srgb, var(--dim) 80%, transparent); }
-#st-results button { align-items: flex-start; height: auto; min-height: 40px; padding: 8px 10px; }
-#st-results button > svg { height: 20px; }
-#st-results button > span { flex: 1; }
-#st-results b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; line-height: 20px; font-weight: 500; color: var(--text); }
-#st-results small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; line-height: 16px; font-weight: 400; color: color-mix(in srgb, var(--dim) 75%, transparent); }
 .st-nav-foot { flex: none; padding: 8px 18px 12px; }
 .st-nav-foot .ver { font-size: 12px; color: var(--faint); }
 /* the header (where you are, Close) and the page under it */
@@ -123,11 +107,6 @@
 .sg-list > .g-item:first-child button.g-row, #gd-list > div > .g-item:nth-child(2) button.g-row { border-radius: 0; }
 .modal .r-pills { margin: 0; }
 .modal .sr > .act, .modal .sr > div > .act { margin-top: 12px; }
-/* a search result lands on its row: the row comes to the middle and its edge pulses twice */
-@keyframes settings-search-target-pulse { 0%, 100% { box-shadow: inset 0 0 0 0 transparent; } 50% { box-shadow: inset 0 0 0 2px color-mix(in oklab, var(--accent) 70%, transparent); }
-}
-[data-settings-page-scroll] div.settings-search-target-pulse, [data-settings-page-scroll] section.settings-search-target-pulse > div:first-child { animation: settings-search-target-pulse 650ms ease-in-out 2; border-radius: 12px; }
-[data-settings-page-scroll] .settings-search-target-pulse:focus { outline: none; }
 /* Appearance: light, dark or the system's; then the palette, each drawn as a small picture of the window */
 .th-modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; width: 100%; }
 .th-tile { display: flex; flex-direction: column; align-items: stretch; gap: 6px; padding: 8px; border-radius: 12px; border: 1px solid color-mix(in srgb, var(--line) 70%, transparent); background: color-mix(in srgb, var(--card) 60%, transparent); outline: none; transition: background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease; }
@@ -285,3 +264,58 @@
 .sk-left-list { margin: 0; padding-left: 18px; }
 .sk-left-list li { overflow-wrap: anywhere; }
 .sk-left-list code { font-size: 12px; color: var(--text); }
+
+/* Connections: who is signed in where (the AIs down the side, the computers across the top). A row of the AIs' group,
+   so it sits in the group's box like any other; wider than the page on a narrow window, it scrolls sideways. */
+.wg { overflow-x: auto; scrollbar-width: thin; }
+.wg-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.wg-table thead th { padding: 10px 14px; text-align: left; font-size: 12px; line-height: 16px; font-weight: 500; color: var(--dim); white-space: nowrap; border-bottom: 1px solid color-mix(in srgb, var(--line) 50%, transparent); }
+.wg-table thead th:not(:first-child) { color: var(--text); }
+.wg-table th.off, .wg-table td.off { opacity: .55; }
+.wg-table thead th small { color: var(--faint); font-weight: 400; }
+.wg-table tbody + tbody > tr:first-child > * { border-top: 1px solid color-mix(in srgb, var(--line) 50%, transparent); }
+.wg-table td { padding: 8px 14px; vertical-align: middle; }
+.wg-table th.wg-ai { width: 1%; padding: 6px 8px; text-align: left; font-weight: 400; }
+.wg-name { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 150px; padding: 6px 8px; border-radius: 8px; text-align: left; color: var(--text); transition: background-color var(--t-fast) ease; }
+.wg-name:not(:disabled):hover { background: var(--hover); }
+.wg-name:disabled { cursor: default; opacity: 1; }
+.wg-name > span:not(.wg-chev) { display: flex; flex-direction: column; min-width: 0; }
+.wg-name b { font-size: 14px; line-height: 20px; font-weight: 500; }
+.wg-name small { font-size: 11.5px; line-height: 16px; color: var(--faint); white-space: nowrap; }
+.wg-name .ai-logo { flex: none; }
+.wg-chev { flex: none; width: 7px; height: 7px; margin-left: auto; border-right: 1.5px solid var(--faint); border-bottom: 1.5px solid var(--faint); transform: rotate(-45deg); transition: transform var(--t-fast) ease; }
+.open .wg-chev { transform: rotate(45deg); }
+.wg-cell { display: flex; align-items: center; gap: 9px; min-height: 34px; min-width: 0; }
+.wg-cell.none { color: var(--faint); font-size: 12.5px; }
+/* Install: the button sits after the words */
+.wg-cell .wg-install { margin-left: auto; }
+.wg-cell.wg-busy { color: var(--dim); }
+.wg-cell.wg-busy .pair-dots { flex: none; }
+.wg-said { margin: 10px 14px 4px; font-size: 12.5px; color: var(--dim); }
+/* a sign-in on another computer, finished from here: one line under the table, its code and paste box inline */
+.wg-away { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 14px 4px; font-size: 12.5px; color: var(--dim); }
+.wg-away b { font-weight: 500; color: var(--text); }
+.wg-code { font-family: var(--mono); font-size: 15px; letter-spacing: .1em; color: var(--text); user-select: all; -webkit-user-select: all; }
+.wg-paste { display: flex; flex: 1 1 260px; align-items: center; gap: 8px; min-width: 0; }
+.wg-paste .field { height: 30px; }
+.wg-cell.more { gap: 0; }
+.wg-cell.more .wg-av + .wg-av { margin-left: -7px; box-shadow: 0 0 0 2px var(--bg); }
+.wg-cell.more .wg-mail { margin-left: 9px; }
+.wg-av { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; font-size: 11px; font-weight: 600; color: #0b0b0c; }
+.wg-av.a1 { background: linear-gradient(135deg, #f6c177, #eb8f6a); }
+.wg-av.a2 { background: linear-gradient(135deg, #9ccfd8, #6fa8dc); }
+.wg-av.a3 { background: linear-gradient(135deg, #c4a7e7, #9a7bd6); }
+.wg-av.a4 { background: linear-gradient(135deg, #a6d189, #6fbf8e); }
+.wg-mail { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--text); }
+.wg-mail small { font-weight: 400; color: var(--faint); font-size: 12px; }
+.wg-tag { flex: none; padding: 1px 8px; border-radius: 999px; font-size: 11.5px; color: var(--dim); border: 1px solid color-mix(in srgb, var(--line) 80%, transparent); }
+.wg-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--faint); }
+/* what an AI needs and its other accounts grow out of its row (and fold back into it) */
+.wg-more > td { padding: 0; }
+.wg-grow { display: grid; grid-template-rows: 0fr; transition: grid-template-rows var(--t-med, .26s) cubic-bezier(.2, .8, .2, 1); }
+.wg-grow > .sg-list { min-height: 0; overflow: hidden; }
+.open .wg-grow { grid-template-rows: 1fr; }
+.wg-grow > .sg-list > * { padding: 10px 16px 10px 48px; border-top: 1px solid color-mix(in srgb, var(--line) 35%, transparent); }
+.wg-grow > .sg-list > .notice:empty { display: none; }
+.wg-grow > .sg-list > .notice { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--warn-ink, var(--text)); }
+.wg-grow > .sg-list > .notice .nt { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

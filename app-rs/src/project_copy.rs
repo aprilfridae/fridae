@@ -129,8 +129,11 @@ pub fn read_piece(root: &Path, rel: &str, offset: u64, len: usize) -> Result<Vec
 }
 
 /// Part of a file, written at `offset` of a file of `total` bytes. It is written beside its place (`PART`) and only
-/// put in place once whole, so a copy cut short never leaves half a file.
-pub fn write_piece(root: &Path, rel: &str, offset: u64, total: u64, data: &[u8]) -> Result<(), String> {
+/// put in place once whole, so a copy cut short never leaves half a file. Once whole it is checked against `hash`
+/// (the SHA-256 the other computer listed: a file changed there while it was read arrives torn, and is refused) and
+/// saved to the disk before it goes in place. A different file already in its place is first set aside, under
+/// `aside` (`aside_dir`), never lost.
+pub fn write_piece(root: &Path, rel: &str, offset: u64, total: u64, data: &[u8], hash: Option<&str>, aside: Option<&Path>) -> Result<(), String> {
     let path = inside(root, rel).ok_or("That file isn't in the project.")?;
     let parent = path.parent().ok_or("That file isn't in the project.")?;
     fs::create_dir_all(parent).map_err(|_| format!("Couldn't make the folder for {rel}."))?;
@@ -150,11 +153,43 @@ pub fn write_piece(root: &Path, rel: &str, offset: u64, total: u64, data: &[u8])
         return Err(format!("{rel} came in the wrong order."));
     }
     f.write_all(data).map_err(|_| format!("Couldn't write {rel}."))?;
-    drop(f);
     if offset + data.len() as u64 >= total {
+        f.sync_all().map_err(|_| format!("Couldn't write {rel}."))?;
+        drop(f);
+        if let Some(want) = hash.filter(|h| !h.is_empty()) {
+            if hash_of(&part).ok().as_deref() != Some(want) {
+                let _ = fs::remove_file(&part);
+                return Err(format!("{rel} changed while it was being copied. Try again once nothing is writing to it."));
+            }
+        }
+        if let Some(dir) = aside.filter(|_| path.is_file()) {
+            let keep = dir.join(rel);
+            let _ = fs::create_dir_all(keep.parent().unwrap_or(dir));
+            fs::rename(&path, &keep).or_else(|_| fs::copy(&path, &keep).map(|_| ())).map_err(|_| format!("Couldn't keep this computer's own {rel} before replacing it, so it was left as it was."))?;
+        }
         fs::rename(&part, &path).map_err(|_| format!("Couldn't put {rel} in place. Is it open in another program?"))?;
     }
     Ok(())
+}
+
+/// Where the files a copy replaced on this computer are kept: Fridae's own folder (never the project, whose git would
+/// see it), one folder per copy, by project name and time.
+fn aside_dir(root: &Path, stamp: &str) -> Option<PathBuf> {
+    let name = root.file_name()?.to_str()?;
+    let stamp: String = stamp.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(40).collect();
+    (!stamp.is_empty()).then(|| crate::paths::work("moved-aside").join(name).join(stamp))
+}
+
+/// Two of the project's files whose names differ only in capital letters: one would replace the other on a computer
+/// whose folders don't tell them apart (a Mac's, Windows').
+fn case_clash(files: &[File]) -> Option<(String, String)> {
+    let mut seen: std::collections::HashMap<String, &str> = std::collections::HashMap::new();
+    for f in files {
+        if let Some(other) = seen.insert(f.rel.to_lowercase(), &f.rel) {
+            return Some((other.to_string(), f.rel.clone()));
+        }
+    }
+    None
 }
 
 /// The files as JSON: `[[path, size, hash], ...]`.
@@ -229,7 +264,8 @@ pub fn on(path: &str, body: &Value) -> Value {
         "list" | "target" => match list(root) {
             Ok(files) => {
                 let d = projects::describe(path);
-                ok(json!({"path": path, "name": d["name"], "kind": d["kind"], "files": files_json(&files)}))
+                // (whether this computer's folders tell capital letters apart, for `case_clash`)
+                ok(json!({"path": path, "name": d["name"], "kind": d["kind"], "files": files_json(&files), "case_blind": cfg!(any(target_os = "macos", windows))}))
             }
             Err(e) => refused(e),
         },
@@ -250,10 +286,11 @@ pub fn on(path: &str, body: &Value) -> Value {
             ok(json!({"data": out}))
         }
         "write" => {
+            let aside = body["aside"].as_str().and_then(|s| aside_dir(root, s));
             for p in body["pieces"].as_array().into_iter().flatten() {
                 let (rel, offset, total) = (p[0].as_str().unwrap_or(""), p[1].as_u64().unwrap_or(0), p[2].as_u64().unwrap_or(0));
                 let Ok(data) = B64.decode(p[3].as_str().unwrap_or("")) else { return refused("A piece came broken.") };
-                if let Err(e) = write_piece(root, rel, offset, total, &data) {
+                if let Err(e) = write_piece(root, rel, offset, total, &data, p[4].as_str(), aside.as_deref()) {
                     return refused(e);
                 }
             }
@@ -301,7 +338,15 @@ pub fn copy_with(src: &dyn Fn(Value) -> Value, dst: &dyn Fn(Value) -> Value, pat
         return there;
     }
     let to_path = there["path"].as_str().unwrap_or("").to_string();
-    let send = wanted(&files_of(&have["files"]), &files_of(&there["files"]));
+    let theirs = files_of(&there["files"]);
+    let send = wanted(&files_of(&have["files"]), &theirs);
+    if there["case_blind"] == true && let Some((a, b)) = case_clash(&files_of(&have["files"])) {
+        return refused(format!("{a} and {b} differ only in capital letters, which that computer can't keep apart. Rename one, then try again."));
+    }
+    // the other computer's own copies of the files that are replaced are kept there, all under one folder for this copy
+    let replaced = send.iter().filter(|f| theirs.iter().any(|t| t.rel == f.rel)).count();
+    let aside = format!("{}-{}", (crate::paths::now_secs() * 1000.0) as u64, &crate::paths::random_hex(4)[..6]);
+    let hashes: std::collections::HashMap<&str, &str> = send.iter().map(|f| (f.rel.as_str(), f.hash.as_str())).collect();
     // in pieces of at most PIECE bytes, a large file in several
     let mut batch: Vec<(String, u64, usize, u64)> = Vec::new();
     let mut size = 0usize;
@@ -319,8 +364,8 @@ pub fn copy_with(src: &dyn Fn(Value) -> Value, dst: &dyn Fn(Value) -> Value, pat
         if data.len() != batch.len() {
             return Err(refused("A piece went missing on the way."));
         }
-        let put: Vec<Value> = batch.iter().zip(data).map(|((r, o, _, t), d)| json!([r, o, t, d])).collect();
-        let wrote = dst(json!({"action": "write", "path": to_path, "pieces": put}));
+        let put: Vec<Value> = batch.iter().zip(data).map(|((r, o, _, t), d)| json!([r, o, t, d, hashes.get(r.as_str()).copied().unwrap_or("")])).collect();
+        let wrote = dst(json!({"action": "write", "path": to_path, "pieces": put, "aside": aside}));
         if wrote["ok"] != true {
             return Err(wrote);
         }
@@ -349,7 +394,7 @@ pub fn copy_with(src: &dyn Fn(Value) -> Value, dst: &dyn Fn(Value) -> Value, pat
     if let Err(e) = flush(&mut batch, &mut size) {
         return e;
     }
-    ok(json!({"path": to_path, "files": send.len(), "bytes": bytes}))
+    ok(json!({"path": to_path, "files": send.len(), "bytes": bytes, "replaced": replaced}))
 }
 
 #[cfg(test)]
@@ -441,16 +486,54 @@ mod tests {
         assert!(calls.get() >= 3);
     }
 
+    /// The receiving computer keeps its own copy of every file a copy replaces, refuses a file that arrives torn, and
+    /// a project with two names one letter-case apart isn't copied to a computer that can't keep both.
+    #[test]
+    fn a_copy_keeps_what_it_replaces_and_refuses_a_torn_file() {
+        let (a, b) = (fresh("copy-aside-a"), fresh("copy-aside-b"));
+        put(&a, "src/main.rs", b"new main");
+        put(&a, "README.md", b"same");
+        put(&b, "src/main.rs", b"their own main");
+        put(&b, "README.md", b"same");
+        let got = copy_with(&side(a.clone()), &side(b.clone()), &a.display().to_string());
+        assert_eq!(got["ok"], true, "{got}");
+        assert_eq!((got["files"].as_u64(), got["replaced"].as_u64()), (Some(1), Some(1)));
+        assert_eq!(fs::read(b.join("src/main.rs")).unwrap(), b"new main");
+        let kept: Vec<PathBuf> = walk(&crate::paths::work("moved-aside").join(b.file_name().unwrap()));
+        assert!(kept.iter().any(|p| p.ends_with("src/main.rs") && fs::read(p).unwrap() == b"their own main"), "{kept:?}");
+        // a file whose bytes aren't the ones listed (changed while it was read) is refused, and nothing is replaced
+        put(&b, "notes.txt", b"mine");
+        let wrong = "0".repeat(64);
+        assert!(write_piece(&b, "notes.txt", 0, 5, b"other", Some(&wrong), None).unwrap_err().contains("changed while"));
+        assert_eq!(fs::read(b.join("notes.txt")).unwrap(), b"mine");
+        assert!(!b.join(format!("notes.txt{PART}")).exists());
+        let right = hash_of(&{ put(&a, "x.txt", b"other"); a.join("x.txt") }).unwrap();
+        assert!(write_piece(&b, "notes.txt", 0, 5, b"other", Some(&right), None).is_ok());
+        // capital letters
+        let f = |rel: &str| File { rel: rel.into(), size: 1, hash: String::new() };
+        assert_eq!(case_clash(&[f("Readme.md"), f("src/a.rs"), f("README.md")]), Some(("Readme.md".into(), "README.md".into())));
+        assert_eq!(case_clash(&[f("a/b.rs"), f("a/c.rs")]), None);
+    }
+
+    fn walk(dir: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() { out.extend(walk(&p)); } else { out.push(p); }
+        }
+        out
+    }
+
     #[test]
     fn nothing_is_written_outside_the_project() {
         let root = fresh("copy-inside");
         for bad in ["../x", "/etc/x", "a/../../x", "C:/x", "a\\..\\x", "", "a/./b/../../../x"] {
-            assert!(write_piece(&root, bad, 0, 1, b"x").is_err(), "{bad}");
+            assert!(write_piece(&root, bad, 0, 1, b"x", None, None).is_err(), "{bad}");
             assert!(read_piece(&root, bad, 0, 1).is_err(), "{bad}");
         }
-        assert!(write_piece(&root, "ok/file.txt", 0, 2, b"hi").is_ok());
+        assert!(write_piece(&root, "ok/file.txt", 0, 2, b"hi", None, None).is_ok());
         assert_eq!(fs::read(root.join("ok/file.txt")).unwrap(), b"hi");
-        assert!(write_piece(&root, "ok/file.txt", 5, 9, b"x").is_err(), "a piece out of order is refused");
+        assert!(write_piece(&root, "ok/file.txt", 5, 9, b"x", None, None).is_err(), "a piece out of order is refused");
         assert!(read_piece(&root, "ok/file.txt", 0, PIECE + 1).is_err());
     }
 }

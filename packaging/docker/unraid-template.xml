@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<!-- Fridae (headless) for Unraid: put this in /boot/config/plugins/dockerMan/templates-user/ after loading the image
+     (packaging/docker/build.sh, or docker load). The image is local: it is never pulled from a registry. -->
+<Container version="2">
+  <Name>fridae</Name>
+  <Repository>fridae-headless</Repository>
+  <Network>host</Network>
+  <Privileged>false</Privileged>
+  <Overview>Fridae with no window, driven from Fridae on your other computers. To pair: on another computer, open Fridae, click the computer's name beside the message box, choose Pair a computer… and press Pair beside this one. The first computer to ask is let in; after that, allow new ones from a paired computer.</Overview>
+  <Category>Tools:</Category>
+  <ExtraParams>--hostname=fridae-unraid --init</ExtraParams>
+  <Config Name="Fridae's home" Target="/home/fridae" Default="/mnt/user/appdata/fridae" Mode="rw" Description="Sign-ins, settings, data and projects" Type="Path" Display="always" Required="true">/mnt/user/appdata/fridae</Config>
+  <Config Name="PUID" Target="PUID" Default="99" Mode="" Description="User to run as" Type="Variable" Display="advanced" Required="true">99</Config>
+  <Config Name="PGID" Target="PGID" Default="100" Mode="" Description="Group to run as" Type="Variable" Display="advanced" Required="true">100</Config>
+</Container>

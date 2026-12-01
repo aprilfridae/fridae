@@ -1,0 +1,338 @@
+//! Fridae with no window, for a server: `Fridae --headless`, or the slim build (no `window` feature), which is always
+//! this. It does what the app does before its window opens, keeps remote control on whatever the saved setting says,
+//! and is driven from Fridae on the user's other computers (Settings › Other computers, then the computer chip).
+//!
+//! - One copy per user: `fridae.lock` in the private app-data folder, held with `flock` while it runs, so a crash
+//!   leaves nothing in the way (the system lets go of the lock with the process).
+//! - Pairing: on start, while no computer is paired, a pairing code is printed (stdout, so `journalctl` and
+//!   `docker logs` show it). `Fridae --pair` asks the running copy for a fresh one through two files in remote
+//!   control's private folder (`pair-request`, `pair-answer`): no port of its own, and only this user can write there.
+//! - Stopping: SIGTERM, SIGINT or SIGHUP end it as quitting the app does (`agents::shut_down`: every agent's turn
+//!   ended, nothing left running).
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{Read, Seek, Write},
+    path::Path,
+    thread,
+    time::{Duration, Instant},
+};
+
+use serde_json::{Value, json};
+
+use crate::remote_common as rc;
+
+pub const NOT_RUNNING: &str = "Fridae isn't running here (start it with --headless).";
+const LOCK_FILE: &str = "fridae.lock";
+const REQUEST: &str = "pair-request";
+const ANSWER: &str = "pair-answer";
+
+/// This user's one running Fridae. Held while it lives; the file stays, the lock goes with the process.
+pub struct Lock {
+    _file: File,
+}
+
+impl Lock {
+    /// Take the lock in `dir`, or say which copy holds it.
+    pub fn take(dir: &Path) -> Result<Lock, String> {
+        let _ = fs::create_dir_all(dir);
+        let path = dir.join(LOCK_FILE);
+        let mut file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path).map_err(|e| format!("Couldn't open {}: {e}", path.display()))?;
+        if !try_lock(&file) {
+            let mut held = String::new();
+            let _ = file.read_to_string(&mut held);
+            let pid = held.trim();
+            return Err(if pid.is_empty() {
+                "Fridae is already running for this user.".into()
+            } else {
+                format!("Fridae is already running for this user (process {pid}). Stop it first, or use that one.")
+            });
+        }
+        let _ = file.set_len(0);
+        let _ = file.rewind();
+        let _ = write!(file, "{}", std::process::id());
+        let _ = file.flush();
+        Ok(Lock { _file: file })
+    }
+
+    /// Whether a running copy holds the lock in `dir` (looked at without keeping it).
+    pub fn held(dir: &Path) -> bool {
+        match File::open(dir.join(LOCK_FILE)) {
+            Ok(f) => !try_lock(&f), // taken for a moment and let go when `f` closes
+            Err(_) => false,
+        }
+    }
+}
+
+#[cfg(unix)]
+fn try_lock(f: &File) -> bool {
+    use std::os::fd::AsRawFd;
+    // SAFETY: flock on a file descriptor this File owns; the lock goes when the File is closed.
+    unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
+}
+
+#[cfg(not(unix))]
+fn try_lock(_f: &File) -> bool {
+    true
+}
+
+/// `--pair`: ask the copy running with its lock in `lock_dir` for a fresh pairing code through `dir`, waiting at most
+/// `wait`.
+pub fn ask_code(lock_dir: &Path, dir: &Path, wait: Duration) -> Result<Value, String> {
+    if !Lock::held(lock_dir) {
+        return Err(NOT_RUNNING.into());
+    }
+    let nonce = rc::random_hex(8);
+    let _ = fs::remove_file(dir.join(ANSWER));
+    rc::write_private(&dir.join(REQUEST), nonce.as_bytes()).map_err(|e| e.to_string())?;
+    let start = Instant::now();
+    while start.elapsed() < wait {
+        if let Ok(text) = fs::read_to_string(dir.join(ANSWER)) {
+            if let Ok(v) = serde_json::from_str::<Value>(&text) {
+                if v["nonce"] == nonce.as_str() {
+                    let _ = fs::remove_file(dir.join(ANSWER));
+                    return match v["error"].as_str() {
+                        Some(e) => Err(e.to_string()),
+                        None => Ok(v),
+                    };
+                }
+            }
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    let _ = fs::remove_file(dir.join(REQUEST));
+    Err(NOT_RUNNING.into())
+}
+
+/// The running copy's side: answer a waiting request in `dir`, if there is one, with what `make` gives (a code and
+/// its minutes). True when one was answered.
+pub fn answer_request(dir: &Path, make: impl Fn() -> Result<(String, u64), String>) -> bool {
+    let Ok(nonce) = fs::read_to_string(dir.join(REQUEST)) else { return false };
+    let _ = fs::remove_file(dir.join(REQUEST));
+    let nonce = nonce.trim().to_string();
+    let answer = match make() {
+        Ok((code, minutes)) => json!({"nonce": nonce, "code": code, "minutes": minutes}),
+        Err(e) => json!({"nonce": nonce, "error": e}),
+    };
+    let _ = rc::write_private(&dir.join(ANSWER), answer.to_string().as_bytes());
+    true
+}
+
+/// What the terminal is told: where this computer is, and how another Fridae pairs with it (`paired`: how many are).
+pub fn banner(version: &str, name: &str, addresses: &[String], port: u16, paired: usize) -> String {
+    let at = if addresses.is_empty() { format!("port {port}") } else { addresses.iter().map(|a| format!("{a}:{port}")).collect::<Vec<_>>().join(", ") };
+    let mut s = format!("Fridae {version} is running headless on {name} ({at}).\n");
+    s += &match paired {
+        0 => format!("  Nothing is paired yet. On another computer on this network, open Fridae, click the computer's name beside the message box, choose Pair a computer… and press Pair beside {name}. The first to ask is let in.\n"),
+        1 => "  Paired with 1 computer. Another one can ask from its Settings › Other computers; allow it from the paired one.\n".to_string(),
+        n => format!("  Paired with {n} computers. Another one can ask from its Settings › Other computers; allow it from a paired one.\n"),
+    };
+    s += "  To pair by typing the address and a code instead, run: fridae-headless --pair\n";
+    s
+}
+
+fn code_for_terminal() -> Result<(String, u64), String> {
+    crate::remote_host::fresh_code().ok_or_else(|| "Remote control isn't on.".into())
+}
+
+fn addresses() -> Vec<String> {
+    #[cfg(unix)]
+    return crate::remote_client::local_addresses().iter().map(|a| a.to_string()).collect();
+    #[allow(unreachable_code)]
+    Vec::new()
+}
+
+/// `--pair`: print a fresh code from the running copy. The exit code.
+pub fn pair_main() -> i32 {
+    match ask_code(&crate::paths::private_dir(), &rc::dir(), Duration::from_secs(5)) {
+        Ok(v) => {
+            println!("Pairing code: {} (works once, for {} minutes)", v["code"].as_str().unwrap_or(""), v["minutes"]);
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
+/// Run with no window until told to stop. The exit code.
+pub fn run(version: &str) -> i32 {
+    // the stop signals are waited for below, by this thread only: blocked before any thread starts, so every thread
+    // the app starts inherits them blocked
+    #[cfg(unix)]
+    let signals = block_stop_signals();
+    let _lock = match Lock::take(&crate::paths::private_dir()) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    if crate::app_start().is_some() {
+        eprintln!("A developer self-test runs with the window only.");
+        return 1;
+    }
+    crate::app_services();
+    // the first computer to ask is let in while none is paired, and what happens is said here
+    crate::remote_host::set_headless();
+    let port = match crate::remote_host::force_on() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("Remote control could not start: {e}");
+            crate::agents::shut_down();
+            return 1;
+        }
+    };
+    let me = rc::identity();
+    print!("{}", banner(version, me["name"].as_str().unwrap_or("this computer"), &addresses(), port, crate::remote_host::paired_count()));
+    let _ = std::io::stdout().flush();
+    thread::spawn(|| {
+        let dir = rc::dir();
+        loop {
+            if answer_request(&dir, code_for_terminal) {
+                println!("A new pairing code was asked for with --pair.");
+            }
+            thread::sleep(Duration::from_millis(400));
+        }
+    });
+    #[cfg(unix)]
+    {
+        let sig = wait_for(&signals);
+        println!("Stopping (signal {sig}) ...");
+    }
+    #[cfg(not(unix))]
+    loop {
+        thread::park();
+    }
+    #[allow(unreachable_code)]
+    {
+        crate::agents::shut_down();
+        println!("Stopped.");
+        0
+    }
+}
+
+#[cfg(unix)]
+fn block_stop_signals() -> libc::sigset_t {
+    // SAFETY: a signal set built and handed to pthread_sigmask for this thread only.
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        for s in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            libc::sigaddset(&mut set, s);
+        }
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+        set
+    }
+}
+
+#[cfg(unix)]
+fn wait_for(set: &libc::sigset_t) -> i32 {
+    let mut sig: libc::c_int = 0;
+    // SAFETY: sigwait on the set blocked above; it writes the signal's number into `sig`.
+    unsafe {
+        while libc::sigwait(set, &mut sig) != 0 {}
+    }
+    sig
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn fresh(name: &str) -> PathBuf {
+        let d = crate::paths::test_dir(name);
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_second_copy_is_refused_while_the_first_holds_the_lock() {
+        let dir = fresh("headless-lock");
+        let first = Lock::take(&dir).expect("the first copy runs");
+        assert!(Lock::held(&dir));
+        let e = Lock::take(&dir).err().expect("a second copy is refused");
+        assert!(e.contains(&std::process::id().to_string()), "it names the running copy: {e}");
+        drop(first);
+        // (a program another test starts at that moment holds a copy of the file until it begins: a few ms)
+        let free = (0..100).any(|_| !Lock::held(&dir) || { std::thread::sleep(std::time::Duration::from_millis(20)); false });
+        assert!(free, "let go when the copy ends");
+        Lock::take(&dir).expect("and taken again");
+    }
+
+    #[test]
+    fn a_lock_file_left_behind_by_a_crash_is_taken_over() {
+        let dir = fresh("headless-stale");
+        // what a copy that crashed leaves: the file with its process number, and no one holding it
+        fs::write(dir.join(LOCK_FILE), "999999").unwrap();
+        assert!(!Lock::held(&dir));
+        Lock::take(&dir).expect("nothing in the way");
+        assert_eq!(fs::read_to_string(dir.join(LOCK_FILE)).unwrap(), std::process::id().to_string());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pair_without_a_running_copy_says_so_at_once() {
+        let dir = fresh("headless-none");
+        let start = Instant::now();
+        assert_eq!(ask_code(&dir, &dir, Duration::from_secs(5)).unwrap_err(), NOT_RUNNING);
+        assert!(start.elapsed() < Duration::from_secs(1), "no waiting when nothing runs");
+        assert!(!dir.join(REQUEST).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pair_request_is_answered_with_a_fresh_code_and_leaves_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = fresh("headless-pair");
+        let _running = Lock::take(&dir).unwrap();
+        let d = dir.clone();
+        let answering = thread::spawn(move || {
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(3) {
+                if d.join(REQUEST).exists() {
+                    assert_eq!(fs::metadata(d.join(REQUEST)).unwrap().permissions().mode() & 0o777, 0o600);
+                    assert!(answer_request(&d, || Ok(("ABCD-1234".into(), 5))));
+                    return;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            panic!("no request came");
+        });
+        let v = ask_code(&dir, &dir, Duration::from_secs(3)).expect("a code");
+        answering.join().unwrap();
+        assert_eq!(v["code"], "ABCD-1234");
+        assert_eq!(v["minutes"], 5);
+        assert!(!dir.join(REQUEST).exists() && !dir.join(ANSWER).exists(), "nothing left behind");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_running_copy_that_cannot_make_a_code_says_why() {
+        let dir = fresh("headless-pair-off");
+        let _running = Lock::take(&dir).unwrap();
+        let d = dir.clone();
+        let answering = thread::spawn(move || {
+            for _ in 0..150 {
+                if answer_request(&d, || Err("Remote control isn't on.".into())) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        });
+        assert_eq!(ask_code(&dir, &dir, Duration::from_secs(3)).unwrap_err(), "Remote control isn't on.");
+        answering.join().unwrap();
+    }
+
+    #[test]
+    fn the_banner_says_where_it_is_and_how_to_pair() {
+        let b = banner("1.2.3", "debian", &["10.0.1.8".into()], 47530, 0);
+        assert_eq!(b, "Fridae 1.2.3 is running headless on debian (10.0.1.8:47530).\n  Nothing is paired yet. On another computer on this network, open Fridae, click the computer's name beside the message box, choose Pair a computer… and press Pair beside debian. The first to ask is let in.\n  To pair by typing the address and a code instead, run: fridae-headless --pair\n");
+        let one = banner("1.2.3", "debian", &[], 47531, 1);
+        assert!(one.contains("(port 47531)") && one.contains("Paired with 1 computer.") && one.contains("allow it from the paired one"), "{one}");
+        assert!(banner("1.2.3", "debian", &[], 47531, 3).contains("Paired with 3 computers."));
+    }
+}

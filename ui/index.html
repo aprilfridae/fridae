@@ -77,7 +77,7 @@ input, select, textarea { font: inherit; color: inherit; }
 @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
 /* a page or a Settings section shown again plays this once (display: none to shown restarts it); only the inside
    moves, so nothing fixed inside a scrolling page is caught by a transform */
-#promos > .r-col, #newproj > .r-col, .su-body > section.on > .st-page { animation: arrive var(--t-slow) var(--ease) backwards; }
+#newproj > .r-col, .su-body > section.on > .st-page { animation: arrive var(--t-slow) var(--ease) backwards; }
 .body > .main, .scroll > .col { animation: fade var(--t-mid) ease backwards; }
 /* the live dot breathes: only its opacity and size move, which the graphics card does without painting the page */
 @keyframes pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.4; transform: scale(0.75); } }
@@ -688,6 +688,9 @@ body.promos .body, body.newproj .body, body.all .body { display: none; }
 .promo-line span { color: var(--dim); }
 
 /* the run's own controls, behind one button at the top of a chat of its project */
+/* the run's play/pause and its menu, at the right of the top bar (chat/Head.tsx TopBar) */
+.top-run { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: var(--faint); white-space: nowrap; }
+.top-run .linkish { color: var(--text); }
 .run-ctl { position: relative; display: inline-flex; }
 .run-ctl[hidden] { display: none; }
 .menu.run-menu { left: auto; right: 0; width: 344px; padding: 16px; }
@@ -737,25 +740,40 @@ body.promos .body, body.newproj .body, body.all .body { display: none; }
    The window, its pages, groups, rows and search are adapted from T3 Code's settings (MIT; see THIRD_PARTY.md). */
 .veil { position: fixed; inset: 0; z-index: 30; background: color-mix(in srgb, var(--bg) 64%, transparent); -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); opacity: 0; pointer-events: none; visibility: hidden; transition: opacity 200ms ease, visibility 0s 200ms; }
 body.pd-open .veil { opacity: 1; pointer-events: auto; visibility: visible; transition: opacity 200ms ease; }
-/* They take the window rather than floating over it: the sidebar turns into their list (its own items slide away
-   under it), and their page rises in the chat's place. Closing runs it backwards. */
+/* They take the window rather than floating over it: the sidebar turns into their list and their page takes the
+   chat's place, sliding in as every screen does (below). */
 .modal { position: fixed; z-index: 31; inset: 0; display: grid; grid-template-columns: min(var(--side-w, 232px), 50vw) minmax(0, 1fr); min-height: 0; overflow: hidden;
-  color: var(--text); pointer-events: none; visibility: hidden; transition: visibility 0s 280ms; }
-body.setup #sd, body.usage #ud { pointer-events: auto; visibility: visible; transition: none; }
-.modal > .st-nav { grid-column: 1; opacity: 0; transition: opacity 200ms ease 60ms; }
-.modal > .st-nav > .st-nav-in { opacity: 0; transform: translateX(18px); transition: opacity 180ms ease, transform 320ms var(--ease); }
-.modal > .st-main { grid-column: 2; background: var(--bg); opacity: 0; transition: opacity 160ms ease; }
-.modal > .st-main > * { opacity: 0; transform: translateY(12px); transition: opacity 160ms ease, transform 360ms var(--ease); }
-body.setup #sd > *, body.usage #ud > * { opacity: 1; transition-delay: 0s; }
-body.setup #sd > .st-nav > .st-nav-in, body.usage #ud > .st-nav > .st-nav-in, body.setup #sd > .st-main > *, body.usage #ud > .st-main > * { opacity: 1; transform: none; transition: opacity 220ms ease 90ms, transform 380ms var(--ease) 90ms; }
-/* the chat behind fades as the page takes its place, so the two are never seen through each other */
-.stage { transition: opacity 160ms ease; }
-body.setup .stage, body.usage .stage { opacity: 0; }
-/* the sidebar's own items step aside as it turns */
-.side-list { transition: opacity 180ms ease, transform 320ms var(--ease); }
-body.setup .side-list, body.usage .side-list, body.promos-side .side-list { opacity: 0; transform: translateX(-18px); }
-body.promos-side .side-list { visibility: hidden; transition: opacity 180ms ease, transform 320ms var(--ease), visibility 0s 320ms; }
-@media (prefers-reduced-motion: reduce) { .modal > *, .modal > * > *, .side-list { transform: none !important; } }
+  color: var(--text); pointer-events: none; visibility: hidden; }
+body.setup #sd, body.usage #ud { pointer-events: auto; visibility: visible; }
+.modal > .st-nav { grid-column: 1; }
+.modal > .st-main { grid-column: 2; background: var(--bg); }
+/* the chat behind, and the sidebar's own list, are out of sight while another screen is in front */
+body.setup .stage, body.usage .stage { visibility: hidden; }
+body.setup .side-list, body.usage .side-list, body.promos-side .side-list { visibility: hidden; }
+/* ---------- changing screens (ui/src/screen.ts): Chat, Overview, Settings, Usage and Promos all change the same way.
+   The new screen rises into place: its page rises 10px as it fades in, and its list arrives row by row, top to
+   bottom, each row rising 6px as it fades in, 28 ms after the one above (screen.ts numbers them, `--i`). The rest of
+   the list (a version line, say) just fades in. Only where things are and how clear they are change, which the
+   computer's graphics chip moves on its own, so it stays smooth while the new screen is still being set up. The
+   switch, the sidebar and the window stay still. ---------- */
+html[data-slide] body:not(.setup):not(.usage) .stage,
+html[data-slide] body.setup #sd > .st-main, html[data-slide] body.usage #ud > .st-main {
+  animation: scr-rise 380ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+html[data-slide] body.setup #sd > .st-nav > :not(.side-head), html[data-slide] body.usage #ud > .st-nav > :not(.side-head) {
+  animation: scr-fade 200ms ease both; }
+/* the rows (screen.ts's ROWS) */
+html[data-slide] .side-list > :not(.pbox), html[data-slide] .side-list > .pbox > *, html[data-slide] .st-nav-in h3, html[data-slide] .st-nav-in li {
+  animation: scr-row 300ms cubic-bezier(0.22, 1, 0.36, 1) both; animation-delay: calc(40ms + var(--i, 0) * 28ms); }
+/* a Settings page's own way in (when another page of it is picked) is over at once meanwhile, so there is one motion;
+   only its length is held back, not the animation itself, so it does not play again once the rise is over */
+html[data-slide] .su-body > section.on > .st-page { animation-duration: 0s; }
+/* nothing passes over anything else meanwhile: each sidebar keeps what moves in it inside its own width and lies over
+   the page. Both sidebars are solid, and only clipping and drawing order change, so the graphics chip still does all
+   the moving. */
+html[data-slide] #side, html[data-slide] .modal > .st-nav { overflow: clip; z-index: 2; }
+@keyframes scr-rise { from { opacity: 0; transform: translate3d(0, 10px, 0); } }
+@keyframes scr-row { from { opacity: 0; transform: translate3d(0, 6px, 0); } }
+@keyframes scr-fade { from { opacity: 0; } }
 /* the top of their list: an empty row the window is moved by (the Mac's window buttons sit in it), as the mark is */
 .side-head { flex: none; height: 48px; }
 /* the sidebar's foot stays in sight and in reach under them: their list stops above it, and the window lets the
@@ -925,7 +943,7 @@ body:not(.promos):not(.newproj):not(.all) .stage:has(.main > .headfold) > .top::
 .main > .dock > * { pointer-events: auto; }
 @media (max-width: 980px) {
   .app, .modal { grid-template-columns: min(var(--side-w, 232px), 40vw) minmax(0, 1fr); }
-  .nav .tab, .ov-mode button { padding: 0 8px; }
+  .nav .tab { padding: 0 8px; }
 }
 @media (max-width: 760px) {
   .app { grid-template-columns: 168px minmax(0, 1fr); }
@@ -1285,7 +1303,7 @@ function sideToStore() {
     }
     sideKept = keep;
     const same = was.chats.length === chats.length && chats.every((c, i) => c === was.chats[i]);
-    const nav = was.nav.view === view && was.nav.proj === curProj && was.nav.chat === current ? was.nav : { view, proj: curProj, chat: current };
+    const nav = was.nav.view === view && was.nav.proj === curProj && was.nav.chat === current && was.nav.home === homeProj ? was.nav : { view, proj: curProj, chat: current, home: homeProj };
     f.store.set({ nav, chats: same ? was.chats : chats, projects: projList(), projReply: projects });
   });
   paintHead();
@@ -1553,7 +1571,11 @@ function attachedHere(e) { dropOff(); fridae.chat.attached(e); }
    and New project ---------- */
 /* a researcher chat (role "research", from the time a game had an Ideas tab) is kept out of sight, never listed */
 let researchPane = null;
+/* a change of screen slides there (ui/src/screen.ts), as Settings and Usage do; Chat with Settings or Usage open stays put */
 function setView(v) {
+  if (window.goScreen) window.goScreen(() => setViewNow(v)); else setViewNow(v);
+}
+function setViewNow(v) {
   if (!VIEWS.includes(v)) v = "chat";
   if (curProj === null && !isPage(v)) { showProject(homeProj !== null ? homeProj : ((projects.projects || [])[0] || { path: "" }).path, v); return; }
   if (gameTab(v) && !isGameProj(curProj)) v = "chat";
@@ -2053,7 +2075,6 @@ function onStudioRun(e) {
 function openWaiting(path, id) { fridaeDo((f) => f.chat.goWaiting(path, id)); }
 /* the Overview asks for the count now and then (it runs the skills tool, so not on every repaint) */
 function skCount() { fridaeDo((f) => f.skills.count()); }
-document.fonts.ready.then(() => { slideMark($("tabs")); });
 $("veil").onclick = () => { closeSetup(); closeUsage(); closeProject(); };
 
 /* ---------- what the screens in ui/src ask of this page, and where they are put.

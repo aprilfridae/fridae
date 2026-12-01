@@ -1,6 +1,6 @@
 /* Overview: the live graph of every project, its chats and its experts, in 3D over the whole page. Behind a tab at
    its top (the same pull-down bar as a chat's) is how much is going, each project in a few words, and the way to stop
-   it all. A switch in the top bar (mode.tsx) turns the page to the Knowledge map instead (Knowledge.tsx). */
+   it all. Knowledge in the sidebar's list (OvNav.tsx, mode.tsx) turns the page to the Knowledge map instead (Knowledge.tsx). */
 import { useEffect, useRef } from "preact/hooks";
 import { api } from "../api";
 import { store, useStore, type State } from "../store";

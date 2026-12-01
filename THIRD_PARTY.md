@@ -134,6 +134,25 @@ Downloaded at setup, only when the user presses that step's button, not bundled:
   none is there (Heavy). Fridae never stops, updates or removes it. Its `mxbai-embed-large` model (Apache-2.0,
   by Mixedbread) is pulled through Ollama.
 
+## Code map (`rbxcodemap.py`)
+
+Every project's code map is built by **Graphify** (https://github.com/Graphify-Labs/graphify, the `graphifyy` package,
+version 0.9.123), copyright 2026 Safi Shamsi and the Graphify contributors, Apache-2.0 (`licenses/graphify-LICENSE.txt`,
+its NOTICE `licenses/graphify-NOTICE.txt`; parts contributed before its relicensing stay available under MIT,
+`licenses/graphify-LICENSE-MIT.txt`). It is bundled in the app's tools and run unchanged, from the code alone (no AI):
+Fridae's own parts are the Luau pass before it (Luau made readable by its Lua reader) and the Roblox links after it
+(requires, remotes). The app calls the feature "Code map": it is not an official Graphify product, and Graphify's name
+and logo are not used in the app. Graphify brings:
+
+- **tree-sitter** (MIT, https://github.com/tree-sitter/py-tree-sitter) and one reader per language, each MIT
+  (`tree-sitter-lua`, `-python`, `-javascript`, `-typescript`, `-go`, `-rust`, `-java`, `-c`, `-cpp`, `-c-sharp`,
+  `-ruby`, `-php`, `-swift`, `-kotlin`, `-scala`, `-groovy`, `-objc`, `-julia`, `-verilog`, `-fortran`, `-bash`,
+  `-json`, `-powershell`, `-zig`) except `tree-sitter-elixir` (Apache-2.0).
+- **NetworkX** (BSD-3-Clause, https://github.com/networkx/networkx), **RapidFuzz** (MIT,
+  https://github.com/rapidfuzz/RapidFuzz) and **PyYAML** (MIT).
+
+Each package's licence ships inside the bundle with its metadata.
+
 ## Ideas
 
 The promo maker borrows ideas, not code, from **OpenMotion** by nexu-io (Apache-2.0,
@@ -156,10 +175,9 @@ MIT licensed (`licenses/t3code-LICENSE.txt`):
 
 Rewritten from its React and Tailwind source as plain HTML, CSS and JavaScript:
 
-- **Settings**: the window's layout (a list of pages with a search that jumps to a setting and pulses its row, a
-  header that says where you are, pages of titled groups whose rows hold a setting and its control), the search's
-  ranking, and the switch, button and field shapes. From `apps/web/src/components/settings/` (`SettingsSidebarNav.tsx`,
-  `settingsLayout.tsx`, `SettingsGroup.tsx`, `settingsSearch.ts`, `ThemeSettings.tsx`, `ThemeWireframe.tsx`),
+- **Settings**: the window's layout (a list of pages, a header that says where you are, pages of titled groups whose
+  rows hold a setting and its control), and the switch, button and field shapes. From `apps/web/src/components/settings/` (`SettingsSidebarNav.tsx`,
+  `settingsLayout.tsx`, `SettingsGroup.tsx`, `ThemeSettings.tsx`, `ThemeWireframe.tsx`),
   `apps/web/src/components/AppRouteModal.tsx` and `apps/web/src/components/ui/`.
 - **Themes**: the Graphite, Moss, Tide, Clay and Lilac palettes (light and dark), each with every colour role T3 Code
   gives it (the sidebar and its rows, the user's messages, code, control fills, error and warning tints), and the way
@@ -180,7 +198,11 @@ Rewritten from its React and Tailwind source as plain HTML, CSS and JavaScript:
 - **Sidebar**: the project rows (a folder icon, the name, a dot and count for what waits, a pen for a new chat on
   hover, the arrow at the end that turns as the project folds) and the chat rows under them (lined up with the
   project's name, newest first). From `apps/web/src/components/Sidebar.tsx` and `Sidebar.logic.ts`
-  (`ui/src/sidebar/`).
+  (`ui/src/sidebar/`). Folding each project on its own, several open at once, a folded one still listing the chat in
+  front, follows its `projectExpandedById` (`ui/src/sidebar/fold.ts`, `model.ts`); dragging a project to another place
+  (a few pixels before it starts, the others sliding out of its way, the list scrolling at its edges, Escape putting it
+  back, the click that ends it opening nothing) follows `Sidebar.pointer.ts` (`ui/src/sidebar/drag.ts`). The three
+  boxes (Games, Programs, Websites) are Fridae's own.
 - **Message box controls**: the 28px ghost controls under the words, the round send button, the menus' rows (tick
   at the end, a faint fill on the chosen one) and the model picker (the AIs as logos in a narrow rail with a bar by
   the chosen one, a search over the models, a row per model, effort in a column of its own). From
@@ -234,8 +256,19 @@ cut (weights 100 to 800) published by Fontsource as `@fontsource-variable/jetbra
 
 ## Icons from the Noun Project
 
-Two icons in the sidebar's foot (`ui/src/sidebar/Foot.tsx`) are from the Noun Project (https://thenounproject.com),
+Three icons in the sidebar's foot (`ui/src/sidebar/Foot.tsx`) are from the Noun Project (https://thenounproject.com),
 used under Creative Commons Attribution (CC BY 3.0), their makers' credit lines taken off the drawings and kept here:
 
+- Chat: "chat" by NAPISAH, from the Noun Project (icon 7131528)
 - Usage: "graph chart" by Saeful Muslim, from the Noun Project (icon 1258526)
 - Settings: "Settings" by Win Ningsih, from the Noun Project (icon 8502052)
+
+## Ideas from cloudroom
+
+How Fridae moves a chat to another of the user's computers (checked first, held for the whole move under one id,
+replay-safe, files verified and what they replace kept aside, the AI told what moved) follows the design of
+cloudroom's Teleport (https://github.com/davidondrej/cloudroom, Apache-2.0). No code or text was copied: Fridae's is
+its own, written for its own move (`app-rs/src/agents.rs`, `app-rs/src/project_copy.rs`, `ui/src/remote/move.ts`).
+Carrying each AI's own conversation along (`app-rs/src/carry.rs`) follows the same design; one rule there is ported
+closely from cloudroom's `core/src/sync/files.py`: a Codex rollout's `runtime_workspace_roots` are mapped to the new
+working folder and another system's roots dropped, never left empty (`moved_roots`), rewritten in Fridae's own code.

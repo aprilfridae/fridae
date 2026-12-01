@@ -1986,6 +1986,26 @@ struct Active {
     killed: AtomicBool,
 }
 
+/// A saved chat as the server exports it (`{info, messages}`: OpenCode 2.x's `session export`, the route its own
+/// command uses, read in the program, 2.3.2), for a chat that moves to another computer (`carry`). None when the
+/// server is not there or does not have it.
+#[cfg_attr(test, allow(dead_code))]
+pub fn export_session(session: &str) -> Option<Value> {
+    let conn = ensure().ok()?;
+    match call(&conn, "GET", &format!("/api/experimental/session/{}/export", quote(session)), None) {
+        Ok((200, v)) if v["data"]["info"].is_object() && v["data"]["messages"].is_array() => Some(v["data"].clone()),
+        _ => None,
+    }
+}
+
+/// A chat exported on another computer (`export_session`), with the folder it is to work in here
+/// (`location.directory`), imported into the server: its answer. 409: the server has a chat with that id already.
+#[cfg_attr(test, allow(dead_code))]
+pub fn import_session(body: &Value) -> Result<(u16, Value), String> {
+    let conn = ensure()?;
+    call(&conn, "POST", "/api/experimental/session/import", Some(body))
+}
+
 /// Whether the server still has a saved chat (it is started if need be). A chat it no longer has starts afresh.
 pub fn chat_saved(session: &str) -> bool {
     let Ok(conn) = ensure() else { return true }; // no server: the turn says why
@@ -3211,7 +3231,8 @@ struct Login {
 
 static LOGIN: Mutex<Login> = Mutex::new(Login { pid: None, state: "", url: String::new(), code: String::new(), message: String::new() });
 
-fn strip_ansi(s: &str) -> String {
+/// A line a tool printed without its colours (also for the AIs' own sign-ins the link way, `signin::link_line`).
+pub(crate) fn strip_ansi(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {

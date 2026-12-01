@@ -1,12 +1,20 @@
 /* What the sidebar shows, worked out from the store: each project with one state mark, No project when such chats
-   exist, and New project (at the top, under Overview). The project in front shows its chats under it, and under a chat the experts it started,
+   exist, and New project (at the top; Overview is in the bottom switch, Foot.tsx). The project in front shows its chats under it, and under a chat the experts it started,
    each a chat of its own. Every row is plain values, so a row whose values did not change is not drawn again. */
 import type { Chat, Member, State } from "../store";
 import { needsCount, needsStrong } from "../review/model";
 import { ago } from "../util";
 import { SW, bornAt, memberOf, splitExpert, swTip, thingOf } from "./team";
 import { TROUBLE_SHORT, bare, machineOf, troubleOf } from "../remote/route";
-import { XP_IDLE, noteWhen, pageStart, shrink, xpOld, xpOpen, xpTab, xpWhen } from "./fold";
+import { XP_IDLE, boxShut, noteWhen, pageStart, projOpen, shrink, xpOld, xpOpen, xpTab, xpWhen } from "./fold";
+import { boxOrder, ordered } from "./order";
+
+/* The sidebar's boxes, in their order: where each project's computer says it belongs (`box`, app-rs projects.rs),
+   else, from a computer on an older version, by its kind */
+export const BOXES: [string, string][] = [["game", "Games"], ["program", "Programs"], ["website", "Websites"]];
+export const boxOfProject = (x: { box?: string; kind?: string; type?: string }) => (BOXES.some((b) => b[0] === x.box) ? x.box! : (x.kind || x.type) === "game" ? "game" : "program");
+/* a project's key for its folding and its place: its name, as projects of the same name are one row */
+export const nameKey = (x: { name?: string; path: string }) => (x.name || "").trim().toLowerCase() || x.path;
 
 /* the part of the store the sidebar reads */
 export type Slice = Pick<State, "nav" | "chats" | "projects" | "review" | "reviewDone" | "saved" | "teams" | "ais" | "machines"> & { defaultAi: string };
@@ -55,14 +63,16 @@ export type ExpertRow = { t: "expert"; key: string; id: string; of: string; cls:
 export type MoreRow = { t: "more"; key: string; id: string; text: string; open: boolean; tip: string };
 export type BoxRow = { t: "box"; key: string; id: string; domId: string; cls: string; label: string; inert: boolean; rows: Row[] };
 export type Row =
-  | { t: "all"; key: string; on: boolean; busy: boolean }
   /* `where`: the paired computer it is on ("" here), with "offline" while it cannot be reached (`off`) */
-  | { t: "proj"; key: string; path: string; name: string; game: boolean; cls: string; n: number; strong: boolean; working: boolean; ais: string; where: string; off: boolean }
+  /* `open`: its chats show under it; `fold`: its key for folding and its place (`nameKey`); `box`: its box */
+  | { t: "proj"; key: string; path: string; name: string; game: boolean; cls: string; n: number; strong: boolean; working: boolean; ais: string; where: string; off: boolean; open: boolean; fold: string; box: string; front: boolean; xp: boolean }
+  /* a box's heading: Games, Programs or Websites, with how many projects are in it */
+  | { t: "cat"; key: string; box: string; label: string; shut: boolean; n: number }
   /* `where`: in a project on more than one computer, the other computer a chat runs on ("" on this one) */
   | { t: "chat"; key: string; id: string; name: string; on: boolean; live: boolean; count: number; open: boolean; tip: string; ai: string; where: string }
   | { t: "none"; key: string; path: string; cls: string; busy: boolean; ais: string; where: string; off: boolean }
   /* a project with its chats (the one in front), in a box of its own */
-  | { t: "pbox"; key: string; path: string; on: boolean; off: boolean; rows: Row[] }
+  | { t: "pbox"; key: string; path: string; on: boolean; off: boolean; rows: Row[]; box?: string; fold?: string }
   | { t: "add"; key: string; on: boolean }
   | ExpertRow | MoreRow | BoxRow;
 
@@ -80,6 +90,8 @@ export function rowsOf(s: Slice, now: number): Row[] {
   /* with one of its chats in front the project's row only brightens: the chat's row carries the mark */
   const marked = (keys: string[]) => (inFront(keys) ? (view === "chat" && !!nav.chat && byId.has(nav.chat) ? " on in" : " on") : "");
   const front = view === "chat" ? nav.chat : null;
+  /* an expert is in front (not one of the user's own chats) */
+  const xpFront = !!front && !!byId.get(front)?.helper;
 
   /* One expert's row: who and what for, then its state and its AI. */
   const expert = (x: Expert, lead: Chat | null, tab: string): ExpertRow => {
@@ -103,11 +115,14 @@ export function rowsOf(s: Slice, now: number): Row[] {
   /* the chats of the project in front, each with its experts under it: of each computer's copy of it, newest first,
      so a new chat sits at the top as in T3 Code's sidebar (by when it was started, so a chat keeps its place while it
      works or when it runs on another computer) */
-  const chatsOf = (keys: string[]) => {
+  /* `only`: a folded project lists just the chat in front (or the chat whose expert is in front), as T3 Code's closed
+     folder still lists the open thread */
+  const chatsOf = (keys: string[], only?: string | null) => {
     const mine = keys.flatMap((k) => projectChats(s, k)), many = keys.length > 1;
     mine.sort((a, b) => bornAt(bare(b.id)) - bornAt(bare(a.id)));
     for (const p of mine) {
       const xs = expertsOf(s, p), open = xs.length > 0 && xpOpen(p.id), at = xs.filter((x) => x.pane && x.pane.busy).length, on = p.id === front;
+      if (only !== undefined && p.id !== only && !xs.some((x) => x.id === only)) continue;
       const state = p.busy ? p.now || "Working" : p.last, kids = "k:" + p.id, xsMany = xs.length === 1 ? "expert" : xs.length + " experts";
       const runsOn = machineOf(p.id), where = many && runsOn ? (machine(runsOn) || { name: "" }).name : "";
       rows.push({ t: "chat", key: "c:" + p.id, id: p.id, name: p.name, on, live: p.busy || at > 0, count: xs.length, open, ai: chatAi(p), where,
@@ -126,33 +141,58 @@ export function rowsOf(s: Slice, now: number): Row[] {
       rows.push({ t: "box", key: kids, id: p.id, domId: "kids-" + p.id, cls: "s-kids tree", label: "Experts of " + p.name, inert: !open, rows: inside });
     }
     /* an expert that is open while the chat that started it is closed */
-    for (const h of chats) if (h.helper && !byId.has(h.parent) && keys.includes(h.project)) rows.push(expert({ id: h.id, name: h.name, expert: h.expert, runsOn: h.runsOn, pane: h, when: 0 }, null, ""));
+    for (const h of chats) if (h.helper && !byId.has(h.parent) && keys.includes(h.project) && (only === undefined || h.id === only)) rows.push(expert({ id: h.id, name: h.name, expert: h.expert, runsOn: h.runsOn, pane: h, when: 0 }, null, ""));
   };
 
-  top.push({ t: "all", key: "all", on: view === "all", busy: chats.some((p) => p.busy) });
-  /* New project right under Overview, above every project: never a long scroll away */
+  /* New project at the top, above every project: never a long scroll away (Overview is in the bottom switch) */
   top.push({ t: "add", key: "add", on: view === "newproj" });
   /* the AIs a project's open chats run on, in the order first used ("claude gemini") */
   const aisOf = (keys: string[]) => [...new Set(keys.flatMap((k) => projectChats(s, k)).filter((p) => p.started || p.busy).map(chatAi))].join(" ");
-  const boxed = (keys: string[], head: Row, off: boolean) => {
+  /* a project's box: its row, then its chats while it is open (several may be); folded, only the chat in front */
+  const boxed = (keys: string[], head: Row, off: boolean, open = inFront(keys), extra: { box?: string; fold?: string } = {}) => {
     const inner: Row[] = [head]; rows = inner;
-    if (inFront(keys)) chatsOf(keys);
+    const fold = extra.fold, kept = front && inFront(keys) ? front : null;
+    /* A project's chats that fold away are in windows (.p-seg) between the ones that stay (the chat in front), which
+       ease open and shut (ease.ts, foldProj); while one eases shut it is kept, inert. */
+    if (fold !== undefined && (open || shrink.has("p:" + fold))) {
+      const all: Row[] = []; rows = all; chatsOf(keys);
+      const stay: Row[] = []; if (kept) { rows = stay; chatsOf(keys, kept); }
+      const staying = new Set(stay.map((r) => r.key));
+      let seg: Row[] = [];
+      const flush = () => { if (!seg.length) return; inner.push({ t: "box", key: "ps:" + seg[0].key, id: fold, domId: "", cls: "p-seg", label: "Chats", inert: !open, rows: seg }); seg = []; };
+      for (const r of all) { if (staying.has(r.key)) { flush(); inner.push(r); } else seg.push(r); }
+      flush();
+    }
+    else if (open) chatsOf(keys);
+    else if (kept) chatsOf(keys, kept);
     rows = top;
-    top.push({ t: "pbox", key: "pb:" + keys[0], path: keys[0], on: inFront(keys), off, rows: inner });
+    top.push({ t: "pbox", key: "pb:" + keys[0], path: keys[0], on: inFront(keys), off, rows: inner, ...extra });
   };
   /* a project or chat only on another of the user's computers says which, and "offline" while it cannot be reached */
   const where = (id?: string) => { const m = machine(id), t = id ? troubleOf(id) : ""; return m ? m.name + (t ? " · " + TROUBLE_SHORT[t] : "") : ""; };
   const off = (id?: string) => !!id && !!troubleOf(id);
   /* each project once, by name: this computer's copy first, then each paired computer's in the list's order */
   const byName = new Map<string, typeof projects>();
-  for (const x of projects) { const n = (x.name || "").trim().toLowerCase() || x.path, g = byName.get(n); if (g) g.push(x); else byName.set(n, [x]); }
-  for (const g of byName.values()) {
-    const here = g.filter((x) => !x.machine), list = here.concat(g.filter((x) => !!x.machine)), x = list[0], keys = list.map((y) => y.path);
-    const st = keys.map((k) => projState(s, k)), elsewhere = here.length ? [] : list;
-    const state = { n: st.reduce((a, b) => a + b.n, 0), strong: st.some((y) => y.strong), working: st.some((y) => y.working) };
-    /* only on other computers: their names; also here: nothing (it is here) */
-    const whereTo = elsewhere.map((y) => where(y.machine)).filter(Boolean).join(" · "), allOff = elsewhere.length > 0 && elsewhere.every((y) => off(y.machine));
-    boxed(keys, { t: "proj", key: "p:" + x.path, path: x.path, name: x.name, game: (x.kind || x.type) === "game", cls: marked(keys), ...state, ais: aisOf(keys), where: whereTo, off: allOff }, allOff);
+  for (const x of projects) { const n = nameKey(x), g = byName.get(n); if (g) g.push(x); else byName.set(n, [x]); }
+  /* Each project, under the heading of its box (Games, Programs, Websites: as this computer's copy, else the first,
+     says), in the order the user dragged them (order.ts). A box with no projects has no heading; a folded box still
+     lists the project in front. */
+  const inBox = new Map<string, string[]>();
+  for (const [n, g] of byName) { const b = boxOfProject(g.find((x) => !x.machine) || g[0]), l = inBox.get(b); if (l) l.push(n); else inBox.set(b, [n]); }
+  for (const [b, label] of boxOrder(BOXES)) {
+    const names = inBox.get(b); if (!names) continue;
+    const shut = boxShut(b);
+    top.push({ t: "cat", key: "cat:" + b, box: b, label, shut, n: names.length });
+    for (const n of ordered(b, names)) {
+      const g = byName.get(n)!, here = g.filter((x) => !x.machine), list = here.concat(g.filter((x) => !!x.machine)), x = list[0], keys = list.map((y) => y.path);
+      if (shut && !inFront(keys)) continue;
+      const st = keys.map((k) => projState(s, k)), elsewhere = here.length ? [] : list;
+      const state = { n: st.reduce((a, b2) => a + b2.n, 0), strong: st.some((y) => y.strong), working: st.some((y) => y.working) };
+      /* only on other computers: their names; also here: nothing (it is here) */
+      const whereTo = elsewhere.map((y) => where(y.machine)).filter(Boolean).join(" · "), allOff = elsewhere.length > 0 && elsewhere.every((y) => off(y.machine));
+      const open = projOpen(n, inFront(keys));
+      boxed(keys, { t: "proj", key: "p:" + x.path, path: x.path, name: x.name, game: (x.kind || x.type) === "game", cls: marked(keys), ...state, ais: aisOf(keys), where: whereTo, off: allOff, open, fold: n, box: b, front: inFront(keys), xp: inFront(keys) && xpFront }, allOff, open, { box: b, fold: n });
+    }
   }
   /* the chats of no project, of every computer together ("" here, "<machine>~" on another) */
   const homes = ["", ...s.machines.map((m) => m.id + "~")].filter((key) => nav.proj === key || chats.some((p) => isChat(p) && p.project === key && !p.own && !p.want && (p.started || p.busy)));

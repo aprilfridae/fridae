@@ -184,17 +184,61 @@ pub fn identity() -> Value {
     json!({"id": id, "name": computer_name()})
 }
 
+/// The computer's own name, as its owner sees it elsewhere: Windows' COMPUTERNAME; a Mac's name from Sharing
+/// (`scutil --get ComputerName`); elsewhere its host name without a domain. (HOSTNAME is a shell's variable, not
+/// exported to a program started by systemd, Docker or a Mac's Finder, so it is only the last resort.) Read once.
 pub fn computer_name() -> String {
-    std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "This computer".into())
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        let tidy = |s: String| -> Option<String> { Some(s.trim().to_string()).filter(|s| !s.is_empty() && s != "localhost") };
+        #[cfg(target_os = "macos")]
+        let own = std::process::Command::new("/usr/sbin/scutil").args(["--get", "ComputerName"]).output().ok().filter(|o| o.status.success()).and_then(|o| tidy(String::from_utf8_lossy(&o.stdout).into_owned()));
+        #[cfg(not(target_os = "macos"))]
+        let own: Option<String> = None;
+        std::env::var("COMPUTERNAME")
+            .ok()
+            .and_then(tidy)
+            .or(own)
+            .or_else(|| host_name().and_then(|h| tidy(short_host(&h))))
+            .or_else(|| std::env::var("HOSTNAME").ok().and_then(tidy))
+            .unwrap_or_else(|| "This computer".into())
+    })
+    .clone()
+}
+
+/// The host name with its domain left off ("debian.lan" -> "debian", "Mac.local" -> "Mac").
+fn short_host(h: &str) -> String {
+    h.split('.').next().unwrap_or(h).to_string()
+}
+
+#[cfg(unix)]
+fn host_name() -> Option<String> {
+    let mut buf = [0u8; 256];
+    // SAFETY: gethostname writes at most buf.len() bytes into buf, which outlives the call
+    let ok = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0;
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    ok.then(|| String::from_utf8_lossy(&buf[..end]).into_owned())
+}
+
+#[cfg(not(unix))]
+fn host_name() -> Option<String> {
+    None
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_computer_has_a_name_of_its_own() {
+        assert_eq!(short_host("debian.lan"), "debian");
+        assert_eq!(short_host("Mac.local"), "Mac");
+        assert_eq!(short_host("tower"), "tower");
+        let n = computer_name();
+        assert!(!n.trim().is_empty() && !n.contains('\n'), "{n:?}");
+        #[cfg(unix)]
+        assert_ne!(n, "This computer", "a Unix computer always has a host name");
+    }
 
     #[test]
     fn hmac_rfc4231_case_2() {

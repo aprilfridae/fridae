@@ -11,8 +11,14 @@ path = "src/main.rs"
 opt-level = 2
 strip = true
 
+[features]
+# the app's window (tao + wry: WebView2, WKWebView, WebKitGTK) and the clipboard. Without it the app is only ever
+# headless, for a server (headless.rs): `cargo build --release --no-default-features` links no GTK or WebKit
+default = ["window"]
+window = ["dep:tao", "dep:wry", "dep:arboard"]
+
 [dependencies]
-arboard = "3.7.0"
+arboard = { version = "3.7.0", optional = true }
 getrandom = "0.4.3"
 base64 = "0.23.1"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "bmp", "webp", "gif", "ico", "tga", "tiff"] }
@@ -21,10 +27,10 @@ open = "5.4.5"
 regex = "1.13.1"
 serde_json = "1.0.154"
 sha2 = "0.11.1"
-tao = "0.37.2"
+tao = { version = "0.37.2", optional = true }
 tiny_http = "0.12.0"
 ureq = { version = "3.5.2", default-features = false, features = ["native-tls", "json"] }
-wry = "0.57.2"
+wry = { version = "0.57.2", optional = true }
 zip = { version = "9.6.1", default-features = false, features = ["deflate"] }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]

@@ -1,0 +1,21 @@
+# Fridae with no window, for a server (build_linux.py --headless), kept running for this user:
+#   mkdir -p ~/.config/systemd/user && cp fridae-headless.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now fridae-headless
+#   sudo loginctl enable-linger "$USER"     # so it runs while nobody is logged in
+# Its name, address and what pairing it waits for: journalctl --user -u fridae-headless. To pair: Settings > Other
+# computers on another Fridae, Pair beside it (or a code: ~/.local/opt/fridae/fridae-headless --pair).
+[Unit]
+Description=Fridae (headless)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/opt/fridae/fridae-headless
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=20
+
+[Install]
+WantedBy=default.target

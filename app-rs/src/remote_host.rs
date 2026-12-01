@@ -52,6 +52,16 @@ const RAN_OUT: &str = "That code has run out. Press Pair a computer on that comp
 const WRONG: &str = "That code is not right. Check it and try again.";
 const TOO_MANY: &str = "That code was entered wrong too many times, so it no longer works. Press Pair a computer on that computer for a new one.";
 const BAD_ASK: &str = "Fridae on that computer could not read the request. Update Fridae on both computers.";
+/// How long a computer's request to connect waits for an answer (`Pairing::ask`).
+const ASK_LIFE: u64 = 120;
+/// Requests waiting at once, at most: a computer that keeps asking replaces its own, never fills the list.
+const MOST_ASKS: usize = 8;
+/// Requests waiting from one address at once, at most: one computer on the network cannot fill the list.
+const MOST_ASKS_FROM_ONE: usize = 2;
+const ALREADY: &str = "That computer already has this one paired. If this one forgot it, use a code instead.";
+const ASKING_ALREADY: &str = "Another request from this computer is waiting there already. Try again in a minute.";
+const ASKS_FULL: &str = "Too many computers are asking to connect to that one right now. Try again in a minute.";
+const NOT_HOME: &str = "Only a computer on the same home network can ask to connect.";
 
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
@@ -76,11 +86,46 @@ struct Device {
     saved_seen: u64,
 }
 
-/// The pairing code that is live (at most one) and the paired devices (`devices.json`).
+/// A computer's request to connect without a code (`/remote/ask`): it waits until the user allows or refuses it here
+/// (or on a computer paired with this one), for ASK_LIFE. `key` is the asker's alone (the page here sees only `req`),
+/// so only it can collect the answer and its token.
+struct Ask {
+    req: String,
+    key: String,
+    device_id: String,
+    device_name: String,
+    addr: String,
+    at: u64,
+    /// None while waiting; Some(Some(token)) allowed, Some(None) refused
+    answer: Option<Option<String>>,
+}
+
+/// What a request to connect got at once: in (the first computer to ask a headless host that has none), or waiting.
+#[derive(Debug, PartialEq)]
+pub enum Asked {
+    In(String),
+    Waiting { req: String, key: String },
+}
+
+/// The pairing code that is live (at most one), the requests to connect that wait, and the paired devices
+/// (`devices.json`).
 pub struct Pairing {
     file: PathBuf,
     code: Option<Code>,
+    asks: Vec<Ask>,
     devices: Vec<Device>,
+}
+
+/// A computer's name as this one keeps and shows it: no control characters (nor a terminal's escapes), at most 80
+/// letters, "A computer" for none.
+fn shown_name(name: &str) -> String {
+    let n: String = name.chars().filter(|c| !c.is_control()).take(80).collect::<String>().trim().to_string();
+    if n.is_empty() { "A computer".into() } else { n }
+}
+
+/// A device's id as one may be: 1 to 64 letters, digits, - and _.
+fn id_ok(device_id: &str) -> bool {
+    (1..=64).contains(&device_id.len()) && device_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 impl Pairing {
@@ -97,7 +142,7 @@ impl Pairing {
                 Some(Device { id: text("id")?, name: text("name").unwrap_or_default(), hash: text("hash").filter(|h| h.len() == 64)?, paired_at: d["paired_at"].as_u64().unwrap_or(0), last_seen: seen, saved_seen: seen })
             })
             .collect();
-        Pairing { file, code: None, devices }
+        Pairing { file, code: None, asks: Vec::new(), devices }
     }
 
     /// Written whole to a temporary file and renamed over the old one, so a reader never sees half a list.
@@ -136,8 +181,7 @@ impl Pairing {
     /// knows the code too (`Proof::confirm`); the fifth wrong one cancels the code. Pairing a device again replaces
     /// its old entry, and so its old token.
     pub fn pair(&mut self, device_id: &str, device_name: &str, proof: &str, fp: &str, now: u64) -> Result<(String, String), String> {
-        let id_ok = (1..=64).contains(&device_id.len()) && device_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-        if !id_ok || proof.len() != 64 {
+        if !id_ok(device_id) || proof.len() != 64 {
             return Err(BAD_ASK.into());
         }
         let Some(code) = self.code.as_mut() else { return Err(NO_CODE.into()) };
@@ -164,18 +208,84 @@ impl Pairing {
     fn add(&mut self, device_id: &str, device_name: &str, now: u64) -> String {
         let token = rc::random_hex(32);
         // a name as the page shows it: no control characters, at most 80 letters
-        let name: String = device_name.chars().filter(|c| !c.is_control()).take(80).collect::<String>().trim().to_string();
         self.devices.retain(|d| d.id != device_id);
-        self.devices.push(Device { id: device_id.into(), name: if name.is_empty() { "A computer".into() } else { name }, hash: rc::token_hash(&token), paired_at: now, last_seen: now, saved_seen: now });
+        self.devices.push(Device { id: device_id.into(), name: shown_name(device_name), hash: rc::token_hash(&token), paired_at: now, last_seen: now, saved_seen: now });
         self.save();
         token
+    }
+
+    /// A computer asks to connect, with no code (from `addr`, already checked to be on the home network). The first
+    /// to ask a headless host that has no paired computer is let in at once (`admit_first`); any other waits for an
+    /// answer (`answer_ask`). Asking again replaces the computer's own request.
+    pub fn ask(&mut self, device_id: &str, device_name: &str, addr: &str, now: u64, admit_first: bool) -> Result<Asked, String> {
+        if !id_ok(device_id) {
+            return Err(BAD_ASK.into());
+        }
+        self.forget_old_asks(now);
+        // a computer's id is no secret (its hello says it): one already paired here is never replaced by asking, and
+        // a request waiting from another address is not taken over or cancelled by one that gives the same id
+        if self.devices.iter().any(|d| d.id == device_id) {
+            return Err(ALREADY.into());
+        }
+        if self.asks.iter().any(|a| a.device_id == device_id && (a.addr != addr || a.answer.is_some())) {
+            return Err(ASKING_ALREADY.into());
+        }
+        self.asks.retain(|a| a.device_id != device_id);
+        if admit_first && self.devices.is_empty() {
+            return Ok(Asked::In(self.add(device_id, device_name, now)));
+        }
+        let waiting = |from: Option<&str>| self.asks.iter().filter(|a| a.answer.is_none() && from.is_none_or(|f| a.addr == f)).count();
+        if waiting(None) >= MOST_ASKS || waiting(Some(addr)) >= MOST_ASKS_FROM_ONE {
+            return Err(ASKS_FULL.into());
+        }
+        let (req, key) = (rc::random_hex(16), rc::random_hex(32));
+        self.asks.push(Ask { req: req.clone(), key: key.clone(), device_id: device_id.into(), device_name: shown_name(device_name), addr: addr.into(), at: now, answer: None });
+        Ok(Asked::Waiting { req, key })
+    }
+
+    /// Requests no one answered in ASK_LIFE go; answered ones wait as long again for the asker to collect the answer.
+    fn forget_old_asks(&mut self, now: u64) {
+        self.asks.retain(|a| a.at + if a.answer.is_some() { 2 * ASK_LIFE } else { ASK_LIFE } > now);
+    }
+
+    /// The asker collects its answer: "waiting", "allowed" with its token (once: the request is then gone),
+    /// "refused", or "gone" (run out, or never there).
+    pub fn ask_state(&mut self, req: &str, key: &str, now: u64) -> Value {
+        self.forget_old_asks(now);
+        let Some(i) = self.asks.iter().position(|a| rc::same(&a.req, req) && rc::same(&a.key, key)) else { return json!({"state": "gone"}) };
+        match self.asks[i].answer.clone() {
+            None => json!({"state": "waiting"}),
+            Some(answer) => {
+                self.asks.remove(i);
+                match answer {
+                    Some(token) => json!({"state": "allowed", "token": token}),
+                    None => json!({"state": "refused"}),
+                }
+            }
+        }
+    }
+
+    /// The user's answer to a waiting request: allowed, the computer is paired (its token waits for it to collect).
+    /// False when no such request waits.
+    pub fn answer_ask(&mut self, req: &str, allow: bool, now: u64) -> bool {
+        let Some(i) = self.asks.iter().position(|a| a.req == req && a.answer.is_none() && a.at + ASK_LIFE > now) else { return false };
+        let answer = allow.then(|| {
+            let (id, name) = (self.asks[i].device_id.clone(), self.asks[i].device_name.clone());
+            self.add(&id, &name, now)
+        });
+        self.asks[i].answer = Some(answer);
+        true
+    }
+
+    /// The requests waiting for an answer, for the page: `{req, name, addr, at}`.
+    pub fn asks_json(&self, now: u64) -> Value {
+        self.asks.iter().filter(|a| a.answer.is_none() && a.at + ASK_LIFE > now).map(|a| json!({"req": a.req, "name": a.device_name, "addr": a.addr, "at": a.at})).collect()
     }
 
     /// Pairing both ways: a token for a computer this one paired with, so that it can reach this one too (sent to
     /// it over the paired connection, which only it can use). None when it is a device here already.
     pub fn give(&mut self, device_id: &str, device_name: &str, now: u64) -> Option<String> {
-        let id_ok = (1..=64).contains(&device_id.len()) && device_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-        if !id_ok || self.devices.iter().any(|d| d.id == device_id) {
+        if !id_ok(device_id) || self.devices.iter().any(|d| d.id == device_id) {
             return None;
         }
         Some(self.add(device_id, device_name, now))
@@ -368,9 +478,11 @@ pub mod cert {
 /// end of 2049, as on Windows) made by the system's own `/usr/bin/openssl`. The key is `host-key.pem` (PKCS#8),
 /// readable only by this user, beside the certificate `host-cert.der`, in remote control's private folder. (Windows
 /// keeps its key where it can never be exported; a Mac keychain would ask for the key again after every update of an
-/// app signed as Fridae is, ad hoc, so the key is a private file instead.) For each listener the Mac's TLS (Secure
-/// Transport, through native-tls) is handed the two in a keychain of its own that lives only while it is read in: the
-/// user's own keychains are never touched.
+/// app signed as Fridae is, ad hoc, so the key is a private file instead.) The Mac's TLS (Secure Transport, through
+/// native-tls) is handed the two as PKCS#12, which native-tls imports into one keychain of its own for the whole run,
+/// made never to lock: the user's own keychains are never touched. (Handed them as PKCS#8, native-tls makes a keychain
+/// named "identity" with a password nobody is told and the Mac's own settings, so it locks when the Mac sleeps; the next
+/// connection then had the Mac ask the user for that keychain's password, again and again, after every sleep.)
 #[cfg(unix)]
 pub mod cert {
     use std::{
@@ -447,13 +559,68 @@ pub mod cert {
         Ok(openssl(dir, &["-new", "-key", key], &[CERT_FILE])?.pop().unwrap_or_default())
     }
 
-    /// The certificate with its key, for the Mac's TLS: the key must match the certificate.
-    fn with_key(der: &[u8], key: &[u8]) -> io::Result<Cert> {
+    /// The certificate as PEM text.
+    fn pem_of(der: &[u8]) -> String {
         let b64 = B64.encode(der);
         let lines: Vec<&str> = b64.as_bytes().chunks(64).map(|c| std::str::from_utf8(c).unwrap_or("")).collect();
-        let pem = format!("-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n", lines.join("\n"));
-        let identity = Identity::from_pkcs8(pem.as_bytes(), key).map_err(|e| io::Error::other(e.to_string()))?;
+        format!("-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n", lines.join("\n"))
+    }
+
+    /// The certificate with its key, for TLS: the key must match the certificate.
+    #[cfg(not(target_os = "macos"))]
+    fn with_key(_dir: &Path, der: &[u8], key: &[u8]) -> io::Result<Cert> {
+        let identity = Identity::from_pkcs8(pem_of(der).as_bytes(), key).map_err(|e| io::Error::other(e.to_string()))?;
         Ok(Cert { identity, fp: rc::hex(&Sha256::digest(der)) })
+    }
+
+    /// The certificate with its key, for the Mac's TLS, as PKCS#12 (see the module's note: never PKCS#8 here). Read in
+    /// once a run for each certificate and key: turned off and on again, the same one is handed back rather than
+    /// imported into native-tls's keychain a second time.
+    #[cfg(target_os = "macos")]
+    fn with_key(dir: &Path, der: &[u8], key: &[u8]) -> io::Result<Cert> {
+        use std::sync::Mutex;
+        static READ: Mutex<Vec<(String, Identity)>> = Mutex::new(Vec::new());
+        let fp = rc::hex(&Sha256::digest(der));
+        let which = format!("{fp}:{}", rc::hex(&Sha256::digest(key)));
+        let mut read = READ.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, identity)) = read.iter().find(|(w, _)| *w == which) {
+            return Ok(Cert { identity: identity.clone(), fp });
+        }
+        let pass = rc::random_hex(24);
+        let p12 = pkcs12(dir, der, key, &pass)?;
+        let identity = Identity::from_pkcs12(&p12, &pass).map_err(|e| io::Error::other(e.to_string()))?;
+        read.push((which, identity.clone()));
+        Ok(Cert { identity, fp })
+    }
+
+    /// The certificate and its key as PKCS#12, sealed with `pass`, made by the system's openssl in a private folder of
+    /// its own inside `dir` (gone again after). The password reaches openssl through its environment, never on its
+    /// command line; 3DES both ways, which every Mac's import reads.
+    #[cfg(target_os = "macos")]
+    pub(super) fn pkcs12(dir: &Path, der: &[u8], key: &[u8], pass: &str) -> io::Result<Vec<u8>> {
+        let work = dir.join(format!(".making-{}", rc::random_hex(6)));
+        fs::create_dir(&work)?;
+        fs::set_permissions(&work, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+        let run = || -> io::Result<Vec<u8>> {
+            rc::write_private(&work.join("key.pem"), key)?;
+            rc::write_private(&work.join("cert.pem"), pem_of(der).as_bytes())?;
+            let program = OPENSSL.iter().find(|p| Path::new(p).is_file()).ok_or_else(|| io::Error::other("this Mac has no /usr/bin/openssl"))?;
+            let out = Command::new(program)
+                .args(["pkcs12", "-export", "-inkey", "key.pem", "-in", "cert.pem", "-name", "Fridae"])
+                .args(["-keypbe", "PBE-SHA1-3DES", "-certpbe", "PBE-SHA1-3DES", "-passout", "env:FRIDAE_P12_PASS", "-out", "id.p12"])
+                .env("FRIDAE_P12_PASS", pass)
+                .current_dir(&work)
+                .stdin(Stdio::null())
+                .output()?;
+            if !out.status.success() {
+                let said = String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("").trim().to_string();
+                return Err(io::Error::other(format!("openssl: {said}")));
+            }
+            fs::read(work.join("id.p12"))
+        };
+        let made = run();
+        let _ = fs::remove_dir_all(&work);
+        made
     }
 
     /// The kept certificate, as on Windows: a new key only when there is no key file (the first time), a new
@@ -471,20 +638,20 @@ pub mod cert {
                     let (key, der) = make_both(dir)?;
                     rc::write_private(&key_file, &key)?;
                     rc::write_private(&cert_file, &der)?;
-                    with_key(&der, &key)
+                    with_key(dir, &der, &key)
                 };
                 return make().map_err(cant_make);
             }
             Err(e) => return Err(couldnt(e)),
         };
         match fs::read(&cert_file) {
-            Ok(der) => with_key(&der, &key).map_err(couldnt),
+            Ok(der) => with_key(dir, &der, &key).map_err(couldnt),
             // the key is there but its certificate file is gone: a new certificate for the same key
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 let make = || -> io::Result<Cert> {
                     let der = make_cert(dir)?;
                     rc::write_private(&cert_file, &der)?;
-                    with_key(&der, &key)
+                    with_key(dir, &der, &key)
                 };
                 make().map_err(cant_make)
             }
@@ -668,10 +835,81 @@ fn forward(ctx: &Ctx, head: &Head, body: &[u8]) -> io::Result<TcpStream> {
     Ok(local)
 }
 
+/// Whether an address is on a home network: private IPv4 (10/8, 172.16/12, 192.168/16), link-local, the shared range
+/// Tailscale and carrier NAT use (100.64/10), this computer itself; IPv6 unique-local and link-local. Only such a
+/// computer may ask to connect without a code.
+fn home_network(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            v4.is_private() || v4.is_link_local() || v4.is_loopback() || (o[0] == 100 && (64..128).contains(&o[1]))
+        }
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => home_network(IpAddr::V4(v4)),
+            None => v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00 || (v6.segments()[0] & 0xffc0) == 0xfe80,
+        },
+    }
+}
+
+/// Whether an address is on one of this computer's own networks (IPv4, container bridges left out), and is not this
+/// computer: what a computer on the same home network looks like, and what a tunnel or port forward does not.
+fn on_my_network(ip: IpAddr) -> bool {
+    let v4 = match ip {
+        IpAddr::V4(v4) => v4,
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => v4,
+            None => return false,
+        },
+    };
+    let o = v4.octets();
+    #[cfg(unix)]
+    let mine = crate::remote_client::same_network(v4);
+    #[cfg(not(unix))]
+    let mine = v4.is_private();
+    !v4.is_loopback() && !(o[0] == 100 && (64..128).contains(&o[1])) && mine
+}
+
+/// An address as a person types it: an IPv4 one in IPv6 form is said as IPv4.
+fn plain_ip(ip: IpAddr) -> String {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip.to_string(), |v4| v4.to_string()),
+        IpAddr::V4(_) => ip.to_string(),
+    }
+}
+
+/// Headless (`headless::run`): the first computer to ask is let in while none is paired, and what happens is said
+/// on the terminal, which is the only place a headless computer can say it.
+static HEADLESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn set_headless() {
+    HEADLESS.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+fn admits_first() -> bool {
+    headless()
+}
+/// Whether this Fridae has no window (`headless::run`): a sign-in here then cannot open a browser on this computer,
+/// and is done the link way (`signin::link_way`).
+pub fn headless() -> bool {
+    HEADLESS.load(std::sync::atomic::Ordering::SeqCst)
+}
+fn told(line: &str) {
+    if admits_first() {
+        println!("{line}");
+    }
+}
+
 /// Whether a path is remote control's own, which a paired device may not use: managing this host's network access
-/// (`/api/remote/...`) and reaching the computers this one paired with (`/m/...`); and the AIs' toolbox (`/mcp`).
+/// (`/api/remote/...`) and reaching the computers this one paired with (`/m/...`); the AIs' toolbox (`/mcp`); and
+/// opening a sign-in's link in this computer's browser (`/api/open-link`: only this computer's own page asks that).
 fn kept_from_devices(path: &str) -> bool {
     let p = path.to_ascii_lowercase();
+    if p == "/api/open-link" || p.starts_with("/api/open-link?") {
+        return true;
+    }
+    // (but for answering a computer that asks to connect here: a paired computer may let another in, as the page here
+    // may, since a headless one has no page of its own)
+    if p == "/api/remote/asks" || p == "/api/remote/answer" {
+        return false;
+    }
     p.starts_with("/api/remote") || p.starts_with("/remote/") || p == "/m" || p.starts_with("/m/") || p == "/mcp" || p.starts_with("/mcp?")
 }
 
@@ -699,6 +937,42 @@ fn serve<S: Read + Write>(ctx: &Ctx, slot: &Slot, s: &mut S) {
                 Ok((token, confirm)) => answer(c.s, 200, &json!({"ok": true, "token": token, "host_id": ctx.id, "confirm": confirm})),
                 Err(e) => answer(c.s, 200, &json!({"ok": false, "error": e})),
             }
+        }
+        ("POST", "/remote/ask") => {
+            let v: Value = c.body(&head, 16 * 1024).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
+            slot.read();
+            if !slot.live() {
+                return;
+            }
+            let Some(peer) = slot.peer().filter(|ip| home_network(*ip)) else { return answer(c.s, 403, &json!({"ok": false, "error": NOT_HOME})) };
+            let addr = plain_ip(peer);
+            let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
+            // let in with no one asked only a computer on one of this one's own networks, as the other computer
+            // itself (not this computer, nor a tunnel, a port forward or a container bridge that hides who it is)
+            let first = admits_first() && on_my_network(peer);
+            let asked = ctx.pairing.lock().unwrap_or_else(|e| e.into_inner()).ask(&text("device_id"), &text("device_name"), &addr, now(), first);
+            let name = shown_name(&text("device_name"));
+            match asked {
+                Ok(Asked::In(token)) => {
+                    told(&format!("Paired with {name} ({addr}), the first computer to ask. Remove it in Settings › Other computers on that computer, or here with --unpair-all."));
+                    answer(c.s, 200, &json!({"ok": true, "token": token, "host_id": ctx.id}))
+                }
+                Ok(Asked::Waiting { req, key }) => {
+                    told(&format!("{name} ({addr}) asks to connect. Allow it from a computer already paired with this one."));
+                    answer(c.s, 200, &json!({"ok": false, "waiting": true, "req": req, "key": key, "life": ASK_LIFE}))
+                }
+                Err(e) => answer(c.s, 200, &json!({"ok": false, "error": e})),
+            }
+        }
+        ("POST", "/remote/ask/wait") => {
+            let v: Value = c.body(&head, 4 * 1024).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
+            slot.read();
+            if !slot.live() {
+                return;
+            }
+            let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
+            let state = ctx.pairing.lock().unwrap_or_else(|e| e.into_inner()).ask_state(&text("req"), &text("key"), now());
+            answer(c.s, 200, &state);
         }
         ("POST", "/remote/offer") => {
             let token = head.get("Authorization").strip_prefix("Bearer ").map(str::trim).unwrap_or("");
@@ -1229,6 +1503,27 @@ pub fn api_post(body: &Value) -> Value {
     state_json(&st)
 }
 
+/// GET /api/remote/asks: the computers waiting to be let in (the page here, or a paired computer's for this one).
+pub fn asks_waiting() -> Value {
+    PAIRING.lock().unwrap_or_else(|e| e.into_inner()).asks_json(now())
+}
+
+/// POST /api/remote/answer `{req, allow}`: the user's Allow or Don't allow.
+pub fn answer_asker(body: &Value) -> Value {
+    let ok = PAIRING.lock().unwrap_or_else(|e| e.into_inner()).answer_ask(body["req"].as_str().unwrap_or(""), body["allow"] == true, now());
+    json!({"ok": ok, "error": if ok { Value::Null } else { json!("That request has run out. Ask again from the other computer.") }})
+}
+
+/// `--unpair-all` (headless): every paired computer is removed, so the next to ask is let in again.
+pub fn unpair_all() -> usize {
+    let mut p = PAIRING.lock().unwrap_or_else(|e| e.into_inner());
+    let ids: Vec<String> = p.devices.iter().map(|d| d.id.clone()).collect();
+    for id in &ids {
+        p.revoke(id);
+    }
+    ids.len()
+}
+
 /// Pairing both ways, for a computer this one paired with: this host's port and certificate, and a new token for
 /// that computer. None while network access is off here, or when that computer can reach this one already.
 pub fn offer_for(device_id: &str, device_name: &str) -> Option<(u16, String, String)> {
@@ -1241,6 +1536,30 @@ pub fn offer_for(device_id: &str, device_name: &str) -> Option<(u16, String, Str
 /// An offer that didn't reach that computer: its token is taken back, so the next check offers again.
 pub fn withdraw(device_id: &str) {
     PAIRING.lock().unwrap_or_else(|e| e.into_inner()).revoke(device_id);
+}
+
+/// A computer with no window (headless.rs): listening whatever the saved setting says, as it is only ever reached
+/// over the network. The port it listens on, or why it can't.
+pub fn force_on() -> Result<u16, String> {
+    let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    turn_on(&mut st);
+    match (&st.on, &st.error) {
+        (Some(l), _) => Ok(l.port),
+        (None, e) => Err(e.clone().unwrap_or_else(|| "Remote control could not start.".into())),
+    }
+}
+
+/// A new pairing code (replacing any live one) and how many minutes it lasts, while listening; None when not.
+pub fn fresh_code() -> Option<(String, u64)> {
+    if STATE.lock().unwrap_or_else(|e| e.into_inner()).on.is_none() {
+        return None;
+    }
+    Some((PAIRING.lock().unwrap_or_else(|e| e.into_inner()).new_code(now()), CODE_LIFE / 60))
+}
+
+/// How many computers are paired with this one.
+pub fn paired_count() -> usize {
+    PAIRING.lock().unwrap_or_else(|e| e.into_inner()).devices.len()
 }
 
 /// Pairing with another computer lets it reach this one too: network access is turned on here (as Settings' switch
@@ -1287,6 +1606,114 @@ mod tests {
         assert_eq!(list[0]["name"], "Laptop");
         assert_eq!(list[0]["paired_at"], 1010);
         assert!(list[0].get("hash").is_none(), "the page is not handed the hash");
+    }
+
+    /// No code: the first computer to ask a headless host with nothing paired is let in; any other waits for the
+    /// user's answer, which only the asker (its key) collects, once.
+    #[test]
+    fn a_computer_that_asks_is_let_in_first_on_a_headless_host_and_otherwise_waits_for_an_answer() {
+        let mut p = Pairing::load(&fresh("remote-ask"));
+        let t = 1_000;
+        assert_eq!(p.ask("laptop1", "Laptop", "10.0.1.5", t, false).map(|a| matches!(a, Asked::Waiting { .. })), Ok(true), "a desktop never lets one in by itself");
+        let Ok(Asked::In(token)) = p.ask("laptop1", "Laptop", "10.0.1.5", t, true) else { panic!("the first to ask a headless host is let in") };
+        assert_eq!(p.device_of(&token, t).as_deref(), Some("laptop1"));
+        assert_eq!(p.asks_json(t), json!([]), "its earlier request went with it");
+        let Ok(Asked::Waiting { req, key }) = p.ask("desk2", "Desk", "10.0.1.6", t, true) else { panic!("the second waits, headless too") };
+        assert_eq!(p.asks_json(t)[0]["name"], "Desk");
+        assert_eq!(p.asks_json(t)[0]["addr"], "10.0.1.6");
+        assert_eq!(p.ask_state(&req, &key, t + 1)["state"], "waiting");
+        assert_eq!(p.ask_state(&req, "0".repeat(64).as_str(), t + 1)["state"], "gone", "only the asker's key collects it");
+        assert!(p.answer_ask(&req, true, t + 2));
+        assert!(!p.answer_ask(&req, true, t + 2), "answered once");
+        let got = p.ask_state(&req, &key, t + 3);
+        assert_eq!(got["state"], "allowed");
+        assert_eq!(p.device_of(got["token"].as_str().unwrap(), t + 3).as_deref(), Some("desk2"));
+        assert_eq!(p.ask_state(&req, &key, t + 4)["state"], "gone", "the token is handed over once");
+        // refused, and run out
+        let Ok(Asked::Waiting { req, key }) = p.ask("other3", "Other", "10.0.1.7", t, false) else { panic!() };
+        assert!(p.answer_ask(&req, false, t + 1));
+        assert_eq!(p.ask_state(&req, &key, t + 2)["state"], "refused");
+        let Ok(Asked::Waiting { req, key }) = p.ask("late4", "Late", "10.0.1.8", t, false) else { panic!() };
+        assert!(!p.answer_ask(&req, true, t + ASK_LIFE), "run out: nothing to allow");
+        assert_eq!(p.ask_state(&req, &key, t + ASK_LIFE)["state"], "gone");
+        assert_eq!(p.ask("bad id!", "X", "10.0.1.9", t, true), Err(BAD_ASK.into()));
+    }
+
+    #[test]
+    fn asking_again_replaces_a_request_and_the_waiting_list_has_a_limit() {
+        let mut p = Pairing::load(&fresh("remote-ask-many"));
+        for _ in 0..3 {
+            assert!(p.ask("same1", "Same", "10.0.1.5", 1, false).is_ok());
+        }
+        assert_eq!(p.asks_json(1).as_array().unwrap().len(), 1, "one request per computer");
+        // one address may keep two waiting at once: one computer cannot fill the list
+        assert!(p.ask("pc1", "PC", "10.0.1.5", 1, false).is_ok());
+        assert_eq!(p.ask("pc2", "PC", "10.0.1.5", 1, false), Err(ASKS_FULL.into()));
+        for n in 2..MOST_ASKS {
+            assert!(p.ask(&format!("pc{n}"), "PC", &format!("10.0.1.{}", 10 + n), 1, false).is_ok());
+        }
+        assert_eq!(p.ask("onemore", "PC", "10.0.2.1", 1, false), Err(ASKS_FULL.into()));
+        assert!(p.ask("onemore", "PC", "10.0.2.1", 1 + ASK_LIFE, false).is_ok(), "room again once the old ones run out");
+    }
+
+    /// A computer's id is public (its hello gives it), so an id alone may not take over, cancel or replace anything.
+    #[test]
+    fn an_id_alone_cannot_take_over_a_request_or_a_paired_computer() {
+        let mut p = Pairing::load(&fresh("remote-ask-steal"));
+        let t = 1_000;
+        // a paired computer's id: asking with it is refused, here and headless, and its pairing stands
+        let token = p.add("laptop1", "Laptop", t);
+        assert_eq!(p.ask("laptop1", "Fake", "10.0.1.66", t, true), Err(ALREADY.into()));
+        assert_eq!(p.device_of(&token, t).as_deref(), Some("laptop1"));
+        assert_eq!(p.asks_json(t), json!([]));
+        // a waiting request: the same id from another address neither replaces nor cancels it
+        let Ok(Asked::Waiting { req, key }) = p.ask("desk2", "Desk", "10.0.1.6", t, false) else { panic!() };
+        assert_eq!(p.ask("desk2", "Desk", "10.0.1.66", t + 1, false), Err(ASKING_ALREADY.into()));
+        assert_eq!(p.asks_json(t + 1)[0]["addr"], "10.0.1.6");
+        // allowed: a new ask from the same id (any address) does not drop the answer before the asker collects it
+        assert!(p.answer_ask(&req, true, t + 2));
+        assert_eq!(p.ask("desk2", "Desk", "10.0.1.6", t + 3, false), Err(ALREADY.into()));
+        // and it waits past the request's own life, for the asker's last look
+        let got = p.ask_state(&req, &key, t + ASK_LIFE + 5);
+        assert_eq!(got["state"], "allowed");
+        assert_eq!(p.device_of(got["token"].as_str().unwrap(), t + 6).as_deref(), Some("desk2"));
+        // a name is kept clean: no terminal escapes, no line breaks, a limit
+        let Ok(Asked::Waiting { .. }) = p.ask("pc3", "Evil\u{1b}[2J\nName", "10.0.1.7", t, false) else { panic!() };
+        assert_eq!(p.asks_json(t).as_array().unwrap().iter().find(|a| a["addr"] == "10.0.1.7").unwrap()["name"], "Evil[2JName");
+        assert_eq!(shown_name(&"x".repeat(200)).len(), 80);
+        assert_eq!(shown_name(" \u{7} "), "A computer");
+    }
+
+    /// Let in with no one asked: only an IPv4 computer on one of this one's own networks, never this computer
+    /// itself, a tunnel (100.64/10) or IPv6 (whose addresses say nothing of where it is).
+    #[test]
+    fn only_a_computer_on_this_ones_own_network_is_let_in_first() {
+        for ip in ["127.0.0.1", "100.92.6.31", "fe80::1", "fd12::1", "8.8.8.8", "::1"] {
+            assert!(!on_my_network(ip.parse().unwrap()), "{ip}");
+        }
+        #[cfg(unix)]
+        for (mine, mask) in crate::remote_client::networks() {
+            let (mine, mask) = (std::net::Ipv4Addr::from(mine), std::net::Ipv4Addr::from(mask));
+            if mine.is_loopback() || u32::from(mask) == u32::MAX || mine.octets()[0] == 100 {
+                continue;
+            }
+            let other = std::net::Ipv4Addr::from((u32::from(mine) & u32::from(mask)) | (!u32::from(mask) & (u32::from(mine) ^ 1)));
+            assert!(on_my_network(IpAddr::V4(other)), "{other} is on {mine}/{mask}");
+            assert!(!on_my_network(IpAddr::V4(mine)), "this computer itself is not let in");
+        }
+    }
+
+    #[test]
+    fn only_a_home_network_may_ask_and_a_paired_computer_may_answer() {
+        for ip in ["10.0.1.5", "192.168.1.20", "172.16.0.9", "169.254.3.4", "100.92.6.31", "127.0.0.1", "fd12::1", "fe80::1", "::ffff:10.0.0.2"] {
+            assert!(home_network(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["8.8.8.8", "172.32.0.1", "100.128.0.1", "2001:db8::1", "::ffff:1.1.1.1"] {
+            assert!(!home_network(ip.parse().unwrap()), "{ip}");
+        }
+        assert!(!kept_from_devices("/api/remote/answer") && !kept_from_devices("/api/remote/asks"));
+        assert!(kept_from_devices("/api/remote/host") && kept_from_devices("/api/remote/pair"));
+        assert!(kept_from_devices("/api/open-link") && !kept_from_devices("/api/signin") && !kept_from_devices("/api/opencode"));
     }
 
     #[test]
@@ -1565,6 +1992,33 @@ mod tests {
         fs::write(&file, &der).unwrap();
         let again = cert::load_or_make(&dir, &key.0).expect("loads once it can be read");
         assert_eq!(again.fp, first.fp, "the same key and certificate: every paired computer still knows this one");
+    }
+
+    /// The Mac's TLS gets the certificate as PKCS#12 (native-tls's never-locking keychain), never as PKCS#8 (a keychain
+    /// that locks when the Mac sleeps, and then asks the user for a password nobody knows). Read in once a run: turned
+    /// off and on, both listeners still answer.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_macs_tls_is_handed_pkcs12_and_it_is_read_in_once_a_run() {
+        let (dir, key) = (fresh("remote-cert-p12"), test_key());
+        let first = cert::load_or_make(&dir, &key.0).expect("a certificate is made");
+        let der = fs::read(dir.join("host-cert.der")).unwrap();
+        let pem = fs::read(dir.join("host-key.pem")).unwrap();
+        let p12 = cert::pkcs12(&dir, &der, &pem, "right-one").expect("PKCS#12 made");
+        assert!(native_tls::Identity::from_pkcs12(&p12, "wrong-one").is_err(), "sealed with its password");
+        assert!(native_tls::Identity::from_pkcs12(&p12, "right-one").is_ok());
+        let left: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).filter(|n| n.starts_with(".making-")).collect();
+        assert!(left.is_empty(), "no work folder left behind: {left:?}");
+        // turned off and on again in the same run: the same identity, and both listeners still shake hands
+        let again = cert::load_or_make(&dir, &key.0).expect("loaded again");
+        assert_eq!(again.fp, first.fp);
+        for c in [&first, &again] {
+            let ctx = Arc::new(Ctx { pairing: Arc::new(Mutex::new(Pairing::load(&dir))), fp: c.fp.clone(), id: "host1".into(), name: "Desktop".into(), backend: Box::new(|| None), read_limit: Duration::from_secs(5), offered: Box::new(|_| false) });
+            let (l, _) = listen(ctx, c, "127.0.0.1", 0..=0, None).unwrap();
+            let s = tls_to(l.port);
+            let fp = rc::hex(&<sha2::Sha256 as sha2::Digest>::digest(s.peer_certificate().unwrap().unwrap().to_der().unwrap()));
+            assert_eq!(fp, first.fp);
+        }
     }
 
     /// One request over its own TLS connection: the status and the body as JSON, and the certificate's fingerprint.

@@ -50,13 +50,14 @@ static MODELS: OnceLock<Vec<(String, String)>> = OnceLock::new();
 /// it printed (output, error output, ended well); None when agy is not installed, could not be run, or did not answer
 /// in time. The list is
 /// kept once it has come: an empty answer (signed out, offline) leaves it to a later one.
-pub fn ask_models() -> Option<(String, String, bool)> {
+pub fn ask_models() -> Option<(String, String, bool, Option<String>)> {
     ask_models_of(None)
 }
 
 /// The same question asked of an account: the user's own (None), whose answer fills the model menu, or an added one
-/// by its name (in its own home, `accounts::env_of`; None when it has no folder, and then nothing is run).
-pub fn ask_models_of(account: Option<&str>) -> Option<(String, String, bool)> {
+/// by its name (in its own home, `accounts::env_of`; None when it has no folder, and then nothing is run). Last: the
+/// account agy says in its log of the run that it signed in as (it never prints it), when it says.
+pub fn ask_models_of(account: Option<&str>) -> Option<(String, String, bool, Option<String>)> {
     let exe = paths::find_antigravity()?;
     let mut cmd = Command::new(exe);
     cmd.arg("models");
@@ -74,24 +75,48 @@ pub fn ask_models_of(account: Option<&str>) -> Option<(String, String, bool)> {
     // with a time limit, in a group of its own and in the ledger: one that hangs (offline) is ended
     let (stdout, mut stderr, ok) = crate::signin::run_limited(cmd, crate::signin::CHECK_WAIT)?;
     // Google's "Verify your account to continue" reaches only agy's log, never what it prints (measured, 2026-11-25)
-    if log_asks_to_verify(&home, began) {
+    let logs = run_logs(&home, began);
+    if logs.iter().any(|t| crate::signin::asks_to_verify(t)) {
         stderr.push_str("\nVerify your account to continue.\n");
     }
+    let who = logs.iter().rev().find_map(|t| signed_in_as(t));
     let list = model_lines(&stdout);
     if !list.is_empty() && account.is_none() {
         let _ = MODELS.set(list);
     }
-    Some((stdout, stderr, ok))
+    Some((stdout, stderr, ok, who))
 }
 
-/// Whether a log agy wrote in `home` since `began` (`<home>/.gemini/antigravity-cli/log/cli-*.log`, one per run) has
-/// Google's request to verify the account (`signin::asks_to_verify`). Read only; a missing folder is no.
-pub(crate) fn log_asks_to_verify(home: &Path, began: std::time::SystemTime) -> bool {
+/// The logs agy wrote in `home` since `began` (`<home>/.gemini/antigravity-cli/log/cli-*.log`, one per run), oldest
+/// first. Read only; a missing folder is none.
+fn run_logs(home: &Path, began: std::time::SystemTime) -> Vec<String> {
     let dir = home.join(".gemini").join("antigravity-cli").join("log");
-    let Ok(entries) = fs::read_dir(&dir) else { return false };
+    let Ok(entries) = fs::read_dir(&dir) else { return Vec::new() };
     // a moment's slack: the file's time is when agy last wrote it, which is after the run began
     let since = began - std::time::Duration::from_secs(2);
-    entries.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("cli-")).filter(|e| e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t >= since)).any(|e| fs::read_to_string(e.path()).is_ok_and(|t| crate::signin::asks_to_verify(&t)))
+    let mut found: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("cli-"))
+        .filter_map(|e| Some((e.metadata().and_then(|m| m.modified()).ok().filter(|t| *t >= since)?, e.path())))
+        .collect();
+    found.sort();
+    found.into_iter().filter_map(|(_, p)| fs::read_to_string(p).ok()).collect()
+}
+
+/// Whether a log agy wrote in `home` since `began` has Google's request to verify the account
+/// (`signin::asks_to_verify`).
+pub(crate) fn log_asks_to_verify(home: &Path, began: std::time::SystemTime) -> bool {
+    run_logs(home, began).iter().any(|t| crate::signin::asks_to_verify(t))
+}
+
+/// The account a log of agy's says it signed in as: its "OAuth: authenticated successfully as <email>" line (measured,
+/// 2026-11-30: every run writes it), the last one if more.
+pub fn signed_in_as(log: &str) -> Option<String> {
+    const SAID: &str = "authenticated successfully as ";
+    log.lines().rev().find_map(|l| {
+        let who = l[l.find(SAID)? + SAID.len()..].split_whitespace().next()?.trim_end_matches(['.', ',']);
+        (who.contains('@') && !who.starts_with('@') && !who.ends_with('@')).then(|| who.to_string())
+    })
 }
 
 /// The "id<tab>name" lines of `agy models`.
@@ -676,6 +701,16 @@ pub fn explain(stderr: &str, got_result: bool) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// agy prints nothing of who is signed in; its log of every run names the account (measured, 2026-11-30).
+    #[test]
+    fn the_account_agy_signed_in_as_is_read_from_its_log() {
+        let log = "I1130 13:59:57.899464 1 server_oauth.go:221] applyAuthResult: email=a@example.com, authMethod=consumer\nI1130 13:59:57.899515 1 server_oauth.go:226] OAuth: authenticated successfully as someone@example.com\n";
+        assert_eq!(signed_in_as(log).as_deref(), Some("someone@example.com"));
+        assert_eq!(signed_in_as("I1130 starting\nW1130 Please sign in\n"), None);
+        assert_eq!(signed_in_as("OAuth: authenticated successfully as \n"), None, "nothing after it");
+        assert_eq!(signed_in_as("x authenticated successfully as first@example.com\ny authenticated successfully as second@example.com."), Some("second@example.com".into()), "the last, without the full stop");
+    }
 
     /// `agy models` does not print Google's "verify your account"; agy's own log of that run does (measured,
     /// 2026-11-25). Only a log written since the run began counts.

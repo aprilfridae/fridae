@@ -14,6 +14,26 @@ export function setXpOpen(id: string, on: boolean) {
   if (on) { delete xpFold[id]; grow.add("k:" + id); } else xpFold[id] = false;
   try { localStorage.setItem("experts-shown", JSON.stringify(xpFold)); } catch (e) {}
 }
+/* Whether a project's chats show under it, kept per computer by the project's name key (T3 Code's
+   projectExpandedById): several may be open. None kept: open while it is in front, folded otherwise. */
+let projFold: Record<string, boolean> = {};
+try { const f = JSON.parse(localStorage.getItem("project-open") || "{}"); if (f && typeof f === "object") projFold = f; } catch (e) {}
+export const projOpen = (key: string, inFront: boolean) => (key in projFold ? projFold[key] : inFront);
+export function setProjOpen(key: string, on: boolean) {
+  projFold[key] = on;
+  try { localStorage.setItem("project-open", JSON.stringify(projFold)); } catch (e) {}
+  redraw.poke();
+}
+/* the boxes (Games, Programs, Websites) folded shut, kept per computer */
+let shut: Record<string, boolean> = {};
+try { const f = JSON.parse(localStorage.getItem("box-shut") || "{}"); if (f && typeof f === "object") shut = f; } catch (e) {}
+export const boxShut = (box: string) => !!shut[box];
+export function setBoxShut(box: string, on: boolean) {
+  if (on) shut[box] = true; else delete shut[box];
+  try { localStorage.setItem("box-shut", JSON.stringify(shut)); } catch (e) {}
+  redraw.poke();
+}
+
 /* Lists that were just shown (they open with a short ease once they are in the page) and lists on their way out
    (kept in the page, inert, until their ease ends). Both by the list's key: "k:<chat>" a chat's experts, "o:<chat>"
    its earlier ones. */

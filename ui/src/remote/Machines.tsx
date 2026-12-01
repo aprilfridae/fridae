@@ -1,5 +1,5 @@
 /* The machine chip in the message box, left of the AI chip: which computer the chat runs on, and a menu of the user's
-   computers (This Mac or This PC, each paired computer with a dot for online, Pair a computer…). Before the first
+   computers (This Mac or This PC, each paired computer with a dot for online, Pair a computer…, which opens Settings › Other computers). Before the first
    message a pick starts the chat there; after it, a pick switches the computer it runs on (./move.ts): the same chat,
    its project's files copied there, at once or when the reply it is writing is over. Then the chip names both
    ("Laptop → Desktop") until it has switched, and picking where it is takes a waiting switch back. An expert's chat

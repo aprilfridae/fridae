@@ -324,6 +324,8 @@ fn cursor_refused_command_shows_the_card_or_a_plain_line() {
 fn every_fixture_is_scrubbed() {
     let home = paths::home_dir();
     let user = home.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    // a home folder named like a system folder (a build container's /tmp/home, /root) names nobody
+    let user = if ["home", "root", "tmp", "Users"].contains(&user.as_str()) { String::new() } else { user };
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures");
     let mut n = 0;
     for ai in fs::read_dir(&dir).unwrap().flatten() {

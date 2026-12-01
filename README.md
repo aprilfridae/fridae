@@ -88,10 +88,11 @@ Pick the download for your computer from the [latest release](../../releases/lat
 |---|---|---|
 | **Windows** 10 or 11 | `Fridae.zip` | Supported, updates itself |
 | **macOS** 12+ on Apple Silicon (M1 or newer) | `Fridae-macOS.dmg` | New, no self-update yet |
-| **Linux** | none | Not available: Roblox Studio has no Linux version |
+| **Linux** (x86_64) | `Fridae-linux-x86_64.tar.gz` | New. Everything but the Roblox Studio parts (Studio has no Linux version) |
+| **Linux server**, no screen | `Fridae-linux-x86_64-headless.tar.gz` | New. Driven from Fridae on your other computers |
 
 <details>
-<summary><b>Installing on Windows and macOS</b></summary>
+<summary><b>Installing on Windows, macOS and Linux</b></summary>
 
 #### Windows
 
@@ -117,6 +118,36 @@ On a Mac:
   content folder is inside its signed app.
 - Intel Macs are not built yet.
 
+#### Linux
+
+Unpack `Fridae-linux-x86_64.tar.gz` anywhere and run `Fridae/Fridae`. `Fridae/install-launcher.sh` adds it to your
+app menu. It needs WebKitGTK 4.1 (Debian and Ubuntu: `libwebkit2gtk-4.1-0`; Fedora: `webkit2gtk4.1`).
+
+</details>
+
+<details>
+<summary><b>Run it on a Linux server (headless)</b></summary>
+
+A server with no screen runs Fridae headless: the same Fridae, with no window, that your other computers use over
+your home network. Your chats and projects live on the server; you work from the window on your laptop or desktop.
+
+1. Unpack `Fridae-linux-x86_64-headless.tar.gz` to `~/.local/opt/fridae` and run
+   `~/.local/opt/fridae/fridae-headless`. It says its name and address.
+2. On your laptop or desktop, open Fridae, go to **Settings › Other computers** and press **Pair** beside the server.
+   The first computer to ask is let in straight away. After that, a new computer asks, and you press **Allow** on
+   one that is already paired.
+3. To keep it running after you log out, use the systemd unit that comes with it: copy `fridae-headless.service` to
+   `~/.config/systemd/user/`, then run `systemctl --user enable --now fridae-headless` (and once, as an admin,
+   `loginctl enable-linger <you>`).
+
+Only computers on your home network can ask to pair. `fridae-headless --pair` prints a one-time code instead, for a
+computer you add by typing its address; `fridae-headless --unpair-all` (while Fridae is stopped) forgets every paired
+computer.
+
+**Docker and Unraid:** `packaging/docker/build.sh` builds the image `fridae-headless` from the headless download, and
+`packaging/docker/unraid-template.xml` adds it to Unraid. It uses the host's network (so your computers can find it)
+and keeps everything in one folder (`/mnt/user/appdata/fridae` on Unraid).
+
 </details>
 
 ## You need
@@ -138,8 +169,11 @@ An amber dot at the bottom left of the window shows while one of them is missing
 
 The left side lists your projects, with **Overview** and **New project** at the top. **Overview** is one page for
 every project, drawn as a night sky: the chats and the experts each Lead started (press one to open it, drag to
-turn, scroll to zoom, double-click to fit). Its **Knowledge** switch shows the map of your notes and skills
-instead. Pick a project and it has its tabs:
+turn, scroll to zoom, double-click to fit), and around each project its **code map**: its files, tied where one
+uses another, and in a Roblox game which script requires which module and who fires and answers each remote. The
+map is built from the code alone (no AI, no tokens) by [Graphify](https://github.com/Graphify-Labs/graphify), kept in
+Fridae's own folder and brought up to date after every turn, and every chat asks it before searching your files. Its
+**Knowledge** switch shows the map of your notes and skills instead. Pick a project and it has its tabs:
 
 - **Chat**: the project's conversation. In the message box, the button that names the AI and model
   ("Claude · Opus") switches between **Claude**, **Gemini**, **Cursor** and **OpenCode** at any time. Experts a
@@ -272,7 +306,7 @@ built-in asset library.
 
 <br />
 
-The Promos tab cuts your gameplay clips into a vertical 1080x1920 video for
+Promos (the last button of the switch at the bottom left, while a game is open) cuts your gameplay clips into a vertical 1080x1920 video for
 TikTok, YouTube Shorts and Instagram Reels: hook title, word-by-word captions,
 an optional spoken voice-over, a cover image and a post caption. Fill in the
 New promo form (clips, optional music, an optional saved TikTok to copy the
@@ -288,7 +322,7 @@ or uploaded; your clips are read where they are and never copied.
 - **It downloads its engine on first use** (about 730 MB: a portable Node.js,
   the Remotion renderer with its headless browser, a speech recognition model
   and a voice model). Install it from Setup (Connections, Promo engine) or from
-  the Promos tab. It goes in your own app data folder (macOS:
+  Promos. It goes in your own app data folder (macOS:
   `~/Library/Application Support/Fridae Studios/engine`; Windows:
   `%LOCALAPPDATA%\Fridae Studios\engine`), not in Documents, so iCloud or
   OneDrive do not sync it; an engine an earlier version put in

@@ -60,6 +60,7 @@ const PROVE_WAIT: Duration = Duration::from_secs(2);
 #[cfg(windows)]
 const DPAPI_SALT: &[u8] = b"fridae-remote-client-v1";
 
+const BAD_REPLY: &str = "That computer's answer couldn't be read. Update Fridae on both computers.";
 const UNREACHABLE: &str = "Couldn't reach that computer. Make sure Fridae is open there with Let my other computers connect on, that both are on the same network, and that the address is right.";
 
 /// A computer this one paired with. `token` is None once the host has said we are no longer paired.
@@ -654,12 +655,17 @@ pub fn pair_with(book: &Book, me: &Value, body: &Value) -> Value {
     if !same(answer["confirm"].as_str().unwrap_or(""), &proof.confirm(token)) {
         return failed("That computer couldn't show it knows the code, so it wasn't paired. Make sure it's your own computer, then make a new code there and try again.");
     }
+    keep(book, &host_id, hello["name"].as_str().unwrap_or(""), addr, port, fp, token)
+}
+
+/// A computer just paired with, saved with its token (sealed: `protect`), as the page shows it.
+fn keep(book: &Book, host_id: &str, name: &str, addr: String, port: u16, fp: String, token: &str) -> Value {
     if protect(token.as_bytes(), &key_dir(&book.path)).is_none() {
         return failed("Couldn't save that computer safely on this one.");
     }
     let m = Machine {
-        id: host_id.clone(),
-        name: hello["name"].as_str().filter(|n| !n.trim().is_empty()).unwrap_or("Other computer").to_string(),
+        id: host_id.to_string(),
+        name: Some(name).filter(|n| !n.trim().is_empty()).unwrap_or("Other computer").to_string(),
         addr,
         port,
         fp,
@@ -670,6 +676,78 @@ pub fn pair_with(book: &Book, me: &Value, body: &Value) -> Value {
     let shown = m.public();
     book.add(m);
     json!({"ok": true, "machine": shown})
+}
+
+// ---- pairing without a code ----
+
+/// POST /api/remote/ask `{addr, port?, fp?}`: ask a computer found on the network to let this one connect, with no
+/// code. Its certificate is the one it showed when found (`fp`), or, typed in by address, the one it shows now, and
+/// every later call is pinned to it. Either it lets this one in at once (a headless computer that has no paired
+/// computer yet: `{ok, machine}`), or the request waits for its user, or a computer paired with it, to allow it:
+/// `{waiting, req, key, ...}`, which the page hands to `ask_wait` until there is an answer.
+pub fn ask_to_pair(book: &Book, me: &Value, body: &Value) -> Value {
+    if !remote_common::SUPPORTED {
+        return failed(remote_common::NOT_HERE);
+    }
+    let port = body["port"].as_u64().and_then(|p| u16::try_from(p).ok()).filter(|p| *p > 0);
+    let (addr, port) = address(body["addr"].as_str().unwrap_or(""), port);
+    if addr.is_empty() {
+        return failed("Type the other computer's name or address.");
+    }
+    let found = body["fp"].as_str().filter(|f| !f.is_empty());
+    let (status, hello, fp) = match call_json(&addr, port, found, "GET", "/remote/hello", None, QUICK_WAIT) {
+        Ok(h) => h,
+        Err(Fail::Changed) => return failed("That computer's identity didn't match the one found. Try finding it again."),
+        Err(_) => return failed(UNREACHABLE),
+    };
+    let host_id = hello["id"].as_str().unwrap_or("").to_string();
+    if status != 200 || hello["fridae"] != 1 || host_id.is_empty() {
+        return failed("That address doesn't answer like Fridae.");
+    }
+    let name = hello["name"].as_str().unwrap_or("").to_string();
+    let ask = json!({"device_id": me["id"], "device_name": me["name"]});
+    let answer = match call_json(&addr, port, Some(&fp), "POST", "/remote/ask", Some(&ask), QUICK_WAIT) {
+        Ok((404, _, _)) => return failed("That computer has an older Fridae that needs a pairing code. Update it, or press Use a code."),
+        Ok((_, v, _)) => v,
+        Err(Fail::Changed) => return failed("That computer's identity changed while asking. Try again."),
+        Err(_) => return failed(UNREACHABLE),
+    };
+    if answer["ok"] == true {
+        return match answer["token"].as_str().filter(|t| !t.is_empty()) {
+            Some(token) => keep(book, &host_id, &name, addr, port, fp, token),
+            None => failed("That computer didn't accept the pairing."),
+        };
+    }
+    if answer["waiting"] != true {
+        return failed(answer["error"].as_str().unwrap_or("That computer didn't accept the pairing."));
+    }
+    json!({"ok": false, "waiting": true, "addr": addr, "port": port, "fp": fp, "host_id": host_id, "name": name, "req": answer["req"], "key": answer["key"], "life": answer["life"]})
+}
+
+/// POST /api/remote/ask-wait: what `ask_to_pair` handed back, asked again: `{waiting}` until that computer answers,
+/// then `{ok, machine}` (allowed) or `{ok: false, error}`.
+pub fn ask_wait(book: &Book, body: &Value) -> Value {
+    let text = |k: &str| body[k].as_str().unwrap_or("").to_string();
+    let port = body["port"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(remote_common::LISTEN_PORT);
+    let (addr, fp, name) = (text("addr"), text("fp"), text("name"));
+    if addr.is_empty() || fp.is_empty() || text("host_id").is_empty() {
+        return failed(BAD_REPLY);
+    }
+    let shown = if name.trim().is_empty() { "That computer".to_string() } else { name.clone() };
+    let v = match call_json(&addr, port, Some(&fp), "POST", "/remote/ask/wait", Some(&json!({"req": text("req"), "key": text("key")})), QUICK_WAIT) {
+        Ok((_, v, _)) => v,
+        Err(Fail::Changed) => return failed("That computer's identity changed while asking. Try again."),
+        Err(_) => return json!({"ok": false, "waiting": true, "unreachable": true}),
+    };
+    match v["state"].as_str().unwrap_or("") {
+        "waiting" => json!({"ok": false, "waiting": true}),
+        "allowed" => match v["token"].as_str().filter(|t| !t.is_empty()) {
+            Some(token) => keep(book, &text("host_id"), &name, addr, port, fp, token),
+            None => failed(BAD_REPLY),
+        },
+        "refused" => failed(&format!("{shown} didn't allow this computer to connect.")),
+        _ => failed(&format!("Nobody answered on {shown} in time. Ask again.")),
+    }
 }
 
 // ---- pairing both ways ----
@@ -1005,6 +1083,28 @@ fn directed_broadcasts() -> Vec<[u8; 4]> {
 /// (A Mac's and Linux's list of networks: `getifaddrs`.)
 #[cfg(unix)]
 fn directed_broadcasts() -> Vec<[u8; 4]> {
+    networks().into_iter().filter_map(|(ip, mask)| (1..31).contains(&mask.leading_ones()).then(|| (ip | !mask).to_be_bytes())).collect()
+}
+
+/// Whether an address is on one of this computer's own IPv4 networks (container bridges left out) and is not one of
+/// its own addresses.
+#[cfg(unix)]
+pub fn same_network(ip: std::net::Ipv4Addr) -> bool {
+    let ip = u32::from(ip);
+    networks().into_iter().any(|(mine, mask)| mine != ip && mask != 0 && mine & mask == ip & mask)
+}
+
+/// This computer's own IPv4 addresses on its networks (loopback left out): what another computer types to reach it.
+#[cfg(unix)]
+pub fn local_addresses() -> Vec<std::net::Ipv4Addr> {
+    let mut out: Vec<std::net::Ipv4Addr> = networks().into_iter().map(|(ip, _)| ip.into()).collect();
+    out.dedup();
+    out
+}
+
+/// Each network that is up, not loopback, and IPv4: its address and mask.
+#[cfg(unix)]
+pub(crate) fn networks() -> Vec<(u32, u32)> {
     let mut out = Vec::new();
     let mut first: *mut libc::ifaddrs = std::ptr::null_mut();
     // SAFETY: getifaddrs fills a linked list that is only read until freeifaddrs; each address is read as the
@@ -1017,20 +1117,24 @@ fn directed_broadcasts() -> Vec<[u8; 4]> {
         while !a.is_null() {
             let ad = &*a;
             let flags = ad.ifa_flags as libc::c_int;
-            let up = flags & libc::IFF_UP != 0 && flags & libc::IFF_LOOPBACK == 0;
+            // (a container's bridge is no network another computer is on: Docker's, Podman's, libvirt's)
+            let name = if ad.ifa_name.is_null() { String::new() } else { std::ffi::CStr::from_ptr(ad.ifa_name).to_string_lossy().into_owned() };
+            let up = flags & libc::IFF_UP != 0 && flags & libc::IFF_LOOPBACK == 0 && !container_bridge(&name);
             if up && !ad.ifa_addr.is_null() && !ad.ifa_netmask.is_null() && i32::from((*ad.ifa_addr).sa_family) == libc::AF_INET {
                 let ip = u32::from_be((*ad.ifa_addr.cast::<libc::sockaddr_in>()).sin_addr.s_addr);
                 let mask = u32::from_be((*ad.ifa_netmask.cast::<libc::sockaddr_in>()).sin_addr.s_addr);
-                let len = mask.leading_ones();
-                if (1..31).contains(&len) {
-                    out.push((ip | !mask).to_be_bytes());
-                }
+                out.push((ip, mask));
             }
             a = ad.ifa_next;
         }
         libc::freeifaddrs(first);
     }
     out
+}
+
+/// Whether a network interface's name is a container's or a virtual machine's bridge (Linux names them so).
+fn container_bridge(name: &str) -> bool {
+    ["docker", "br-", "veth", "virbr", "cni", "podman", "lxcbr", "lxdbr", "flannel"].iter().any(|p| name.starts_with(p))
 }
 
 #[cfg(not(any(windows, unix)))]
@@ -1067,6 +1171,13 @@ pub fn api_post(path: &str, body: &Value) -> Value {
                 }
             }
             answer
+        }
+        "/api/remote/ask" | "/api/remote/ask-wait" => {
+            let me = remote_common::identity();
+            // one way only: with no code, nothing shows that the computer which answered is the one the user meant
+            // (any computer on the network can say yes), so it is never given a way back in here, and this
+            // computer's network access is left as it was. Paired with a code, both can reach each other.
+            if path == "/api/remote/ask" { ask_to_pair(book(), &me, body) } else { ask_wait(book(), body) }
         }
         "/api/remote/forget" => {
             book().forget(body["id"].as_str().unwrap_or(""));

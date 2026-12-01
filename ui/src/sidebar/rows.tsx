@@ -2,8 +2,8 @@
    touches that chat's row and nothing else, and a press that is down while a step arrives still lands. */
 import { host } from "../host";
 import { memo } from "../ui/memo";
-import { foldSide } from "./ease";
-import { setXpOpen, xpOld, xpOpen } from "./fold";
+import { foldProj, foldSide } from "./ease";
+import { setBoxShut, setXpOpen, xpOld, xpOpen } from "./fold";
 import { openMenu } from "./ProjectMenu";
 import type { ExpertRow, MoreRow } from "./model";
 import { AiLogo, AI_NAME } from "../ui/AiLogo";
@@ -17,15 +17,6 @@ const FOLD = <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" 
 const LOOSE = <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><path d="M2.5 4A1.5 1.5 0 0 1 4 2.5h8A1.5 1.5 0 0 1 13.5 4v5.5A1.5 1.5 0 0 1 12 11H6.5l-3 2.5V11h0A1 1 0 0 1 2.5 10z" /></svg>;
 const things = (n: number, one: string, many: string) => n + (n === 1 ? one : many);
 
-export const AllRow = memo(function AllRow({ on, busy }: { on: boolean; busy: boolean }) {
-  return (
-    <button class={"proj all" + (on ? " on" : "")} title="Every project, its chats and its experts, and what needs you" data-k="all" onClick={() => host.showAll()}>
-      <span class="p-ico"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1" y="1" width="4" height="4" rx="1" /><rect x="7" y="1" width="4" height="4" rx="1" /><rect x="1" y="7" width="4" height="4" rx="1" /><rect x="7" y="7" width="4" height="4" rx="1" /></svg></span>
-      <b>Overview</b><span class="state" key={busy ? "busy" : "idle"} title={busy ? "Agents are working" : undefined}>{busy && <span class="dot live"></span>}</span>
-    </button>
-  );
-});
-
 /* a new chat in this project: the empty page and the message box (nothing is made until the first message) */
 const NewChat = ({ path, name }: { path: string; name: string }) => (
   <span class="p-new" role="button" aria-label={"New chat in " + name} title="New chat" onClick={(ev) => { ev.stopPropagation(); host.newChat(path); }}>
@@ -34,11 +25,30 @@ const NewChat = ({ path, name }: { path: string; name: string }) => (
 );
 /* the computer a project or chat of another of the user's computers is on, after its name */
 const Where = ({ where }: { where: string }) => where ? <small class="p-where">{where}</small> : null;
-type ProjProps = { path: string; name: string; game: boolean; cls: string; n: number; strong: boolean; working: boolean; menu: boolean; ais: string; where: string };
-export const ProjectRow = memo(function ProjectRow({ path, name, game, cls, n, strong, working, menu, ais, where }: ProjProps) {
-  const waiting = (ev: Event) => { ev.stopPropagation(); host.openWaiting(path); };
+/* A box's heading (Games, Programs, Websites): it folds the box away and opens it again, and says how many projects
+   are in it while it is folded; dragged (or Alt+↑/↓), it moves the whole box among the others (drag.ts) */
+export const CatRow = memo(function CatRow({ box, label, shut, n }: { box: string; label: string; shut: boolean; n: number }) {
   return (
-    <button class={"proj" + cls} title={where ? bare(path) + " on " + where : path} data-k={"p:" + path} onClick={() => host.showProject(path)}>
+    <button class={"p-cat" + (shut ? " shut" : "")} data-k={"cat:" + box} data-cat={box} aria-expanded={shut ? "false" : "true"} title={(shut ? "Show the " : "Fold away the ") + label.toLowerCase()} onClick={() => setBoxShut(box, !shut)}>
+      <span>{label}</span>{shut && <small>{n}</small>}<span class="p-fold">{FOLD}</span>
+    </button>
+  );
+});
+
+/* A project's row. Pressed while another is in front, it comes to the front with its chats open; pressed while in
+   front, its chats fold away or open again (with an expert in front, it goes back to the project's own chat). Its
+   arrow folds or opens them without bringing it to the front; from the keyboard → and ← do (List.tsx). Several
+   projects may be open at once (T3 Code's project folders). */
+type ProjProps = { path: string; name: string; game: boolean; cls: string; n: number; strong: boolean; working: boolean; menu: boolean; ais: string; where: string; open: boolean; fold: string; front: boolean; xp: boolean };
+export const ProjectRow = memo(function ProjectRow({ path, name, game, cls, n, strong, working, menu, ais, where, open, fold, front, xp }: ProjProps) {
+  const waiting = (ev: Event) => { ev.stopPropagation(); host.openWaiting(path); };
+  const press = () => {
+    if (front && !xp) { foldProj(fold, !open); return; }
+    if (!open) foldProj(fold, true);
+    host.showProject(path);
+  };
+  return (
+    <button class={"proj" + cls + (open ? " open" : "")} title={where ? bare(path) + " on " + where : path} data-k={"p:" + path} data-fold={fold} aria-expanded={open ? "true" : "false"} onClick={press}>
       <span class="p-ico"><ProjectIcon game={game} /></span>
       <span class="p-name"><b>{name}</b><Where where={where} /></span>
       <span class="state" key={!n && working ? "busy" : "idle"} title={!n && working ? "Agents are working on it" : undefined}>
@@ -51,14 +61,15 @@ export const ProjectRow = memo(function ProjectRow({ path, name, game, cls, n, s
           onClick={waiting} onKeyDown={(ev) => { if (ev.key === "Enter") waiting(ev); }}>{n}</span>
           : working ? <span class="dot live"></span> : null}
       </span>
-      <span class="p-fold">{FOLD}</span>
+      <span class="p-fold" aria-hidden="true" title={open ? "Fold away its chats" : "Show its chats"}
+        onClick={(ev) => { ev.stopPropagation(); foldProj(fold, !open); }}>{FOLD}</span>
     </button>
   );
 });
 
 /* `path`: "" for this computer's chats of no project, "<machine>~" for another computer's */
 export const NoneRow = memo(function NoneRow({ path, cls, busy, ais, where }: { path: string; cls: string; busy: boolean; ais: string; where: string }) {
-  return <button class={"proj none" + cls} title={where ? "Chats on " + where.split(" · ")[0] + " that belong to no project" : "Chats that belong to no project"} data-k={path ? "none:" + path.slice(0, -1) : "none"} onClick={() => host.showProject(path)}><span class="p-ico">{LOOSE}</span><span class="p-name"><b>No project</b><Where where={where} /></span><span class="state"><NewChat path={path} name="No project" />{busy && <span class="dot live"></span>}</span><span class="p-fold">{FOLD}</span></button>;
+  return <button class={"proj none" + cls + (cls.includes(" on") ? " open" : "")} title={where ? "Chats on " + where.split(" · ")[0] + " that belong to no project" : "Chats that belong to no project"} data-k={path ? "none:" + path.slice(0, -1) : "none"} onClick={() => host.showProject(path)}><span class="p-ico">{LOOSE}</span><span class="p-name"><b>No project</b><Where where={where} /></span><span class="state"><NewChat path={path} name="No project" />{busy && <span class="dot live"></span>}</span><span class="p-fold">{FOLD}</span></button>;
 });
 
 export const AddRow = memo(function AddRow({ on }: { on: boolean }) {

@@ -157,7 +157,7 @@ fn status() -> Value {
     crate::signin::refresh(); // who is signed in to Claude Code, Cursor and Gemini: asked again every few minutes at most
     json!({
         "agent": paths::find_ai(&paths::default_ai()).is_some(),
-        "ai": {"default": paths::default_ai(), "installed": {"claude": paths::find_agent().is_some(), "gemini": paths::find_antigravity().is_some(), "chatgpt": paths::find_codex().is_some(), "cursor": paths::find_cursor().is_some(), "opencode": paths::find_opencode().is_some()},
+        "ai": {"default": paths::default_ai(), "installed": {"claude": paths::find_agent().is_some(), "gemini": paths::find_antigravity().is_some(), "chatgpt": paths::find_codex().is_some(), "cursor": paths::find_cursor().is_some(), "opencode": paths::find_opencode().is_some()}, "install": crate::ai_install::state(),
                "offered": paths::AIS,
                "gaps": {"cursor": cursor::gaps(), "opencode": opencode::gaps()},
                "caps": crate::caps::table(),
@@ -171,7 +171,7 @@ fn status() -> Value {
                "default_models": {"claude": "opus", "gemini": antigravity::default_model(), "chatgpt": codex::default_model(), "cursor": cursor::default_model(), "opencode": opencode::default_model()}},
         "studio": paths::studio_mcp().is_some(), "blender": blender_found(),
         "busy": agents::agents().iter().any(|a| a.busy()), "max_agents": MAX_AGENTS, "slots_used": agents::slots_used(), "models": MODELS,
-        "limits": crate::limits::state(), "plugin": plugin::status(), "git": projects::git_installed(), "gemini": !paths::gemini_key().is_empty(), "gemini_api": paths::gemini_api_on(), "gemini_images": paths::gemini_images_on(), "strong_lead": paths::strong_lead_on(), "compact_idle": paths::compact_idle(), "compact_after": paths::compact_after(), "swarm_ceiling": crate::swarm::ceiling(), "env_keys": paths::env_keys_on(), "settings_put_back": paths::put_back_at_start(), "alerts": crate::alerts::on(), "version": VERSION, "update": update::state(), "commands": paths::allowed_commands(),
+        "limits": crate::limits::state(), "plugin": plugin::status(), "git": projects::git_installed(), "gemini": !paths::gemini_key().is_empty(), "gemini_api": paths::gemini_api_on(), "gemini_images": paths::gemini_images_on(), "strong_lead": paths::strong_lead_on(), "compact_idle": paths::compact_idle(), "compact_after": paths::compact_after(), "swarm_ceiling": crate::swarm::ceiling(), "env_keys": paths::env_keys_on(), "settings_put_back": paths::put_back_at_start(), "alerts": crate::alerts::on(), "version": VERSION, "update": update::state(), "commands": paths::allowed_commands(), "remote_asks": crate::remote_host::asks_waiting(),
     })
 }
 
@@ -217,6 +217,9 @@ fn get(path: &str, url: &str) -> Reply {
         send_json(status())
     } else if path == "/api/promos" {
         send_json(promo_tab::list())
+    } else if path == "/api/codemap" {
+        // Overview's Chats map: a project's code map (`codemap`), started in the background when it has none yet
+        send_json(crate::codemap::view(&unescape(&query(url, "path").unwrap_or_default())))
     } else if path == "/api/knowledge-graph" {
         // Overview's Knowledge map: every note on the librarian's shelves and the [[links]] between them
         send_json(crate::knowledge_graph::graph())
@@ -250,6 +253,9 @@ fn get(path: &str, url: &str) -> Reply {
     } else if path == "/api/remote/host" {
         // Settings, Other computers: network access, the pairing code and the paired computers (remote_host.rs)
         send_json(crate::remote_host::api_get())
+    } else if path == "/api/remote/asks" {
+        // the computers asking to connect here: this page's, or a paired computer's for this one (`remote_host`)
+        send_json(crate::remote_host::asks_waiting())
     } else if path == "/api/remote/machines" {
         // remote control: the computers this one paired with (`remote_client`)
         send_json(crate::remote_client::api_machines())
@@ -336,6 +342,7 @@ fn post(path: &str, body: Value) -> Reply {
                 "create" => done(projects::create(&text_of("name"), body["parent"].as_str(), body["git"].as_bool().unwrap_or(false), body["kind"].as_str())),
                 "add" | "use" => done(projects::add(&path, body["kind"].as_str())),
                 "kind" => done(projects::set_kind(&path, &text_of("kind"))),
+                "box" => done(projects::set_box(&path, &text_of("box"))),
                 // the name Fridae shows; the folder keeps its own
                 "rename" => done(projects::rename(&path, &text_of("name"))),
                 "pick" => send_json(json!({"ok": true, "path": projects::pick_folder()})),
@@ -352,6 +359,14 @@ fn post(path: &str, body: Value) -> Reply {
                 },
                 _ => send_json(json!({"ok": false, "error": "Unknown action."})),
             }
+        }
+        // Settings › Connections' Install, one AI at a time: its maker's own installer, in the background
+        "/api/ais/install" => {
+            let ask: Vec<String> = match &body["ais"] {
+                Value::Array(l) => l.iter().filter_map(|v| v.as_str().map(String::from)).collect(),
+                v => v.as_str().map(|s| vec![s.to_string()]).unwrap_or_default(),
+            };
+            send_json(crate::ai_install::start(&ask))
         }
         "/api/plugin" => match text_of("action").as_str() {
             "install" => match plugin::install() {
@@ -417,7 +432,7 @@ fn post(path: &str, body: Value) -> Reply {
                 "add" => match crate::accounts::add(&ai) {
                     Ok(name) => {
                         let id = crate::accounts::id_of(&ai, &name);
-                        let mut answer = crate::signin::login_start(&id, false);
+                        let mut answer = crate::signin::login_start(&id, false, false);
                         answer["id"] = json!(id);
                         send_json(answer)
                     }
@@ -435,13 +450,17 @@ fn post(path: &str, body: Value) -> Reply {
                 _ => send_json(json!({"ok": false})),
             }
         }
-        // the user's own sign-in to Claude Code, Cursor or Gemini: start the tool's sign-in, end one that waits, or
+        // the user's own sign-in to Claude Code, Cursor, Gemini or ChatGPT: start the tool's sign-in, end one that waits, or
         // ask the tool again who is signed in. There is no signing out here.
         "/api/signin" => {
             let ai = text_of("ai");
             match text_of("action").as_str() {
-                // `sure`: pressed again on the line that says what a new sign-in does to one that is there
-                "login" => send_json(crate::signin::login_start(&ai, body["sure"] == true)),
+                // `sure`: pressed again on the line that says what a new sign-in does to one that is there;
+                // `elsewhere`: pressed on another computer's page (through /m/<this one>/), so the tool prints a
+                // link for that page to open instead of opening a browser here
+                "login" => send_json(crate::signin::login_start(&ai, body["sure"] == true, body["elsewhere"] == true)),
+                // what the user pasted from the sign-in's page, for the tool that waits for it (the link way)
+                "paste" => send_json(crate::signin::login_paste(&ai, &text_of("text"))),
                 "cancel" => {
                     crate::signin::login_cancel(&ai);
                     send_json(crate::signin::login_state(&ai))
@@ -620,12 +639,17 @@ fn post(path: &str, body: Value) -> Reply {
         // moves once its reply is over), "out" (the chat as it goes), "in" (on the computer it goes to) and "away"
         // (it is there now: it closes here)
         "/api/chat-move" => {
-            let id = text_of("agent");
+            let (id, mv) = (text_of("agent"), text_of("move"));
             let answer = match text_of("action").as_str() {
-                "hold" => agents::hold_for_move(&id, body["on"].as_bool().unwrap_or(false)).map(|()| json!({})),
-                "out" => agents::move_out(&id).map(|chat| json!({"chat": chat})),
-                "in" => agents::move_in(&body["chat"], body["project"].as_str(), crate::remote_common::identity()["name"].as_str().unwrap_or("")).map(|agent| json!({"agent": agent})),
-                "away" => agents::moved_away(&id).map(|()| json!({})),
+                "check" => Ok(agents::move_check(&text_of("ai"))),
+                "hold" => agents::hold_for_move(&id, body["on"].as_bool().unwrap_or(false), &mv).map(|()| json!({})),
+                "out" => agents::move_out(&id, &mv).map(|mut chat| {
+                    // (so the AI is told where its chat came from)
+                    chat["from"] = crate::remote_common::identity()["name"].clone();
+                    json!({"chat": chat})
+                }),
+                "in" => agents::move_in(&body["chat"], body["project"].as_str(), crate::remote_common::identity()["name"].as_str().unwrap_or(""), &mv).map(|agent| json!({"agent": agent})),
+                "away" => agents::moved_away(&id, &mv).map(|()| json!({})),
                 _ => Err("Unknown action.".to_string()),
             };
             send_json(match answer {
@@ -684,12 +708,14 @@ fn post(path: &str, body: Value) -> Reply {
         }
         // Settings, Other computers: the user's presses only (network access is a guarded setting)
         "/api/remote/host" => send_json(crate::remote_host::api_post(&body)),
+        // Allow or Don't allow a computer that asks to connect here (the page, or a paired computer's page)
+        "/api/remote/answer" => send_json(crate::remote_host::answer_asker(&body)),
         // Setup's knowledge index (`rag`): the mode (a guarded setting), a setup step, a test query, a rebuild
         "/api/rag/mode" => send_json(crate::rag::choose(&body)),
         "/api/rag/setup" => send_json(crate::rag::setup(&body)),
         "/api/rag/test" => send_json(crate::rag::test_query(&body)),
         "/api/rag/rebuild" => send_json(crate::rag::rebuild()),
-        "/api/remote/discover" | "/api/remote/pair" | "/api/remote/forget" => send_json(crate::remote_client::api_post(path, &body)),
+        "/api/remote/discover" | "/api/remote/pair" | "/api/remote/ask" | "/api/remote/ask-wait" | "/api/remote/forget" => send_json(crate::remote_client::api_post(path, &body)),
         "/api/remove" => {
             if let Some(a) = target {
                 agents::remove_agent(&a.id);
@@ -701,6 +727,9 @@ fn post(path: &str, body: Value) -> Reply {
             send_json(json!({"ok": true}))
         }
         "/api/connect" | "/api/agents" => send_json(json!({"text": agents::connect_other_agents()})),
+        // a sign-in started on another computer prints a link: the page opens it in this computer's browser (the
+        // AIs' own sign-in pages only, `signin::sign_in_link`), never in the app's own window
+        "/api/open-link" => send_json(json!({"ok": crate::signin::open_link(&text_of("url"))})),
         "/api/open" => {
             let _ = fs::create_dir_all(&PATHS.work);
             let _ = crate::paths::open_that(&PATHS.work);

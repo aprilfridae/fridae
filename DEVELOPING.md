@@ -88,10 +88,19 @@ Where things live:
 - `ui/src/host.ts` - what the new screens ask of the old page (`refresh`, `say`, `setTheme`, and where a press in the
   sidebar or the graph goes: `showProject`, `openChat`, `openChatById`, `openInReview`, `setView`, ...): the old page
   hands these over once with `fridae.setHost({...})`, and a screen reaches the old page no other way.
+- `ui/src/screen.ts` - changing screens (Chat, Overview, Settings, Usage, Promos) is one motion for all, "rise into
+  place" (picked from seven mocked ways, 2026-11-30): `goScreen(change)` makes the change, then sets `data-slide` on
+  the page for 760 ms. The new page rises 10px as it fades in, and the new list arrives row by row, top to bottom,
+  each row 28 ms after the one above (`number()` gives each row of `ROWS` its `--i`, again a frame later for a list
+  drawn after the change; past 12 rows they come together). index.html's "changing screens" has the motion. Only
+  transform and opacity move, so it stays smooth in the Mac's web view while the new screen is still being set up (a
+  view transition, which pictures the whole window first, stuttered there). `windows.ts`, Foot.tsx's `toPage` and
+  index.html's `setView` go through it. Nothing passes over anything else meanwhile: while `data-slide` is set, each
+  sidebar (`#side`, a screen's `.st-nav`) clips to its own width and lies over the page.
 - `ui/src/windows.ts` - Settings and Usage take the window: the sidebar turns into their list (an empty 48px row at
   its top, no way back there) and their page takes the chat's place: `openSetup`, `closeSetup`, `openUsage`,
   `closeUsage`. The sidebar's foot stays in sight and live under them (their list stops at `--foot-h`, which
-  `Foot.tsx` measures; the window lets the pointer through there), and its Chat/Settings/Usage switch is how they
+  `Foot.tsx` measures; the window lets the pointer through there), and its switch (the control center) is how they
   are left. The rest of the page behind goes inert; the keyboard's way back is still the old page's `panelOpened`
   and `panelClosed`, which its project panel shares (that one inerts the whole page, foot too). The old page's own
   callers go through `fridae.windows`.
@@ -105,7 +114,7 @@ Where things live:
   - `review/`: `Review.tsx` (the screen), `Tabs.tsx`, `ItemsBox.tsx`, `PictureItem.tsx`, `PlainItem.tsx`, `Card.tsx`
     (a thing's box and its buttons), `Lightbox.tsx` (a picture shown large, also used by the chat's pictures),
     `model.ts` (what to show, worked out from the store) and `review.css`.
-  - `settings/`: `Settings.tsx` (the window: the list of pages, the search and its jump, the header), `nav.tsx` and
+  - `settings/`: `Settings.tsx` (the window: the list of pages, the header; no search of its own, Command+K finds a setting), `nav.tsx` and
     `state.ts` (the pages, which one shows, what a page does when it comes into view), one file per page (`General`,
     `Appearance`, `Connections`, `Experts`, `Permissions`, `Images`, `Skills`, `Knowledge` with `Rag` and
     `Submissions`, `Chats`, `Guide` with `guide-data.ts`, `About`), `skills-data.ts` (what Skills and Knowledge know
@@ -117,9 +126,12 @@ Where things live:
     Each has its own CSS (`settings/settings.css`, `usage/usage.css`).
   - `sidebar/`: `Sidebar.tsx` (the empty head the Mac's window buttons sit in, the list, the foot; `SideOver`: the menu and the dialog, drawn over the page),
     `List.tsx` (the list and its keys), `rows.tsx` (one small component per kind of row, each a `memo`), `model.ts`
-    (the rows as plain values, worked out from the store), `fold.ts` (whose experts are shown, kept on this computer)
-    and `ease.ts` (a list easing open and shut), `ProjectMenu.tsx`, `Rename.tsx`, `DeleteProject.tsx`, `Foot.tsx` (the
-    update button, one switch of three icons (Chat, Settings, Usage: the one in front lit), the dot), `Grip.tsx` and `width.ts` (the width: the handle, and
+    (the rows as plain values, worked out from the store), `fold.ts` (whose experts are shown, which projects are
+    open and which boxes folded, kept on this computer), `order.ts` (the order the user dragged each box's projects
+    into, and the boxes themselves), `drag.ts` (dragging a project, or a box by its heading; Alt+↑/↓) and `ease.ts` (a list easing open and shut), `ProjectMenu.tsx`, `Rename.tsx`, `DeleteProject.tsx`, `Foot.tsx` (the
+    update button, the control center: one switch of the app's places, Chat, Overview, Settings, Usage and, while a
+    game is in front, Promos at the end, which grows in and shrinks away; the one in front lit; there is no other
+    switch of places, none in the top bar, which only says where you are; then the dot), `Grip.tsx` and `width.ts` (the width: the handle, and
     Settings' three widths), `team.ts` (a team's words) and `sidebar.css`.
   - `promos/`: a game's Promos, laid out as Settings is. `PromoNav.tsx` is the sidebar's list while Promos is in front
     (New promo, Making now, the finished promos by day; the pick is `promoPick` in `lib.ts`), and `Promos.tsx` the
@@ -127,8 +139,9 @@ Where things live:
     (one box for the brief with its clips attached at its top). `lib.ts` keeps the library, the promo chats and the
     form; `engine.ts` the promo engine's state; `promos.css` the list and the page.
   - `overview/`: `Overview.tsx` (the top line, the "?" key, the graph's place), `graph.ts` (the chats' graph in 3D:
-    what to show, its colours and names, what a press opens), `mode.tsx` (the Chats / Knowledge switch in the top
-    bar, kept in localStorage), `Knowledge.tsx` (the Knowledge map: the search box and the note beside it) and
+    what to show, its colours and names, what a press opens), `mode.tsx` (which map is in front, Chats or Knowledge,
+    kept in localStorage), `OvNav.tsx` (the sidebar's list while Overview is in front: the two maps, then the
+    Knowledge map's categories, each flying the map to it), `Knowledge.tsx` (the Knowledge map: the search box and the note beside it) and
     `kmap.ts` (its drawing), `load3d.ts` (fetches `ui/graph3d.js` the first time a 3D view is in front) and
     `overview.css`.
   - `graph3d/`: Overview's 3D views, bundled apart into `ui/graph3d.js` with Three.js (`ui/vendor/three`).
@@ -159,7 +172,7 @@ Where things live:
     its chats of no project `<machine>~`; `api()` sends a call naming one to `/m/<machine>/...` with the bare id and
     puts the prefix back on the answer and on that computer's events), `remote.ts` (the paired computers, one
     long-poll each with backoff while offline, their projects and saved chats added to this computer's, their status
-    for the AI chip), `Machines.tsx` (the chip left of the AI chip), `Pair.tsx` (the pairing dialog) and `remote.css`.
+    for the AI chip), `Machines.tsx` (the chip left of the AI chip), `Pair.tsx` (pairing, a group in Settings › Other computers since 2026-11-30: it was a dialog over the chat; the chip's "Pair a computer…" now opens that page) and `remote.css`.
     Checked by `tests/remote-page/run.sh`.
   The sidebar is drawn again often while agents work, so its rows are keyed and each is a `memo` of plain values: a
   step touches the one row it changes. The graph asks for a frame only while Overview is in front, the window can be
@@ -216,9 +229,13 @@ empty elements for it (`#top` and `#chat-main`), mounts `chat-top` and `chat` in
   measured when it is drawn (the way from its top to the next row's top, so the margins between rows are counted),
   guessed until then. At the end of a chat the view follows it as it grows; anywhere else the row at the top of the
   view is kept where it is, whatever is measured or drawn around it. Each chat remembers where the reader was. The
-  steps of a finished turn are in the page only while they are open. "Jump to latest" (`.to-latest`, in
-  `chat.css`) shows while the reader is away from the end.
-- **Redrawing the bars and the box.** `TopBar`, `ChatHead` (with the chats' menu and the run's menu) and `Dock` (the
+  steps of a finished turn are in the page only while they are open. "Jump to latest" (Head.tsx `Latest`, `.hf-latest`
+  in `chat.css`) grows out of the chat bar's tab while the reader is away from the end. While the chat is writing it
+  is three dots going up and down in a 148px drawer; when it finishes, the drawer springs to 164px, the dots draw
+  together into the arrow and the words open out beside it (and back again if it starts writing once more). The dots'
+  bounce is on their `::before`, so the dot itself can still glide into the arrow (a transition does not start from
+  an animated value).
+- **Redrawing the bars and the box.** `TopBar` (with a studio run's play/pause and its menu, always at its right), `ChatHead` (with the chats' menu) and `Dock` (the
   message box, its three menus, the expert's line) read through `H` and are drawn again on `poke()`. The old page's
   `paintComposer`, `paintHead`, `paintSwitch`, `paintRunBar` and `paintView` still exist as names and only call
   `chatPoke()`; `closePops` and `closeConv` pass on to the chat too.
@@ -244,6 +261,7 @@ agent reads the built-in guides and uses the tools itself.
 |---|---|
 | `rbx_guide` | The how-to guides: workflow, playtest, ui-design, sim-ui, vfx; one `section`, or an outline of a large guide |
 | `rbx_vault` | One lookup over the Roblox vault, the guides, the team's expert notes and this game's notes (see below) |
+| `rbx_codemap` | The project's code map: where something lives, what uses it, what a change may break, which scripts fire and answer a remote (every chat with a project; see "The code map") |
 | `rbx_blender` | Runs Python in headless Blender: model, check for floating parts, render, export, animate |
 | `rbx_texture` | Draws particle textures and flipbook sheets, checks them, previews them in Studio for free |
 | `rbx_check_images` | Checks any texture or flipbook sheet from its pixels |
@@ -1351,6 +1369,55 @@ comments and tests only). (OpenCode is different: Fridae's own copy, see the nex
   dev binary. **Not measured**: a sign-in that completes (how each tool ends then, agy's answer to `authenticate`,
   and that the next status says "signed in"), since that would mean signing in for real.
 
+### Signing in on another computer
+
+Settings › Connections has a column per computer. A paired computer's square for a signed-out AI now offers **Sign
+in** (OpenCode's, "Free models" with Sign in), and the whole sign-in is finished from this computer's browser: no SSH.
+
+- **The link way** (`signin::link_way`): a sign-in pressed on another computer's page comes through
+  `/m/<that computer>/api/signin` with `elsewhere: true`; one on a Fridae with no window (`remote_host::headless`) is
+  the same; ChatGPT's is always this way. The tool is started in its own no-browser way, the link and code it prints
+  go into the sign-in's state (`status.ai.sign_in.<ai>.login`: `link`, `url`, `code`, `paste`, `pasted`, only while it
+  waits), and the page opens the link here with `POST /api/open-link` (this computer's own browser, through
+  `paths::open_that`; only the AIs' own sign-in pages, `signin::sign_in_link`; a paired device may not call it).
+  Where the tool wants it, what that page shows is pasted back: `/api/signin` `action: "paste"` writes it, as one line
+  (line breaks taken out, 4 KB at most, never empty: an empty line cancels agy's), to that waiting tool's input and
+  nowhere else. Cancel, the ten-minute limit and the app quitting end it as before, and its link and code go with it.
+  The press-twice rule over a sign-in that is there is the same from another computer (`confirm`, then `sure`).
+- **What each does** (measured 30 November 2026 in scratch homes, never finished; Claude Code 2.1.333 and agy 1.5.20
+  on the Debian server, Claude Code 2.1.319, cursor-agent 2026.11.22 and agy 1.5.20 on the Mac, Codex 0.172.0 on the
+  server):
+  - Claude Code, `claude auth login`: prints the link (its own line on the server, after "visit:" on the Mac) and
+    "Paste code here if prompted >". It reads the code from a pipe: a made-up "abc#def" got "Couldn't log in: That
+    code wasn't accepted..." on stderr and exit 1 (so no terminal is needed). It runs `$BROWSER` to open its page.
+  - Cursor, `cursor-agent login`: "Open a browser and navigate to this link: ..." and it finds out by itself when the
+    page was used. `NO_OPEN_BROWSER` (its own help names it) keeps it from opening one.
+  - Gemini, `agy acp --login`: "Open this link in a browser to log in with Google:", the link (Google's, returning to
+    antigravity.google), then "paste the authorization code, or the full URL of the page you land on". Read from a
+    pipe (a made-up address: "couldn't log in: token exchange failed", exit 1); an empty line or the end of its input
+    cancels it ("login cancelled: no authorization code was entered"), so its input stays open while it waits. It
+    opens the page with `open` from PATH (Mac). The ACP way the desktop uses answers `authenticate` over SSH with "No
+    browser is available here ... Run `agy acp --login` in a terminal", which is why the terminal way is used here.
+  - ChatGPT (Codex), `codex login --device-auth`: the link https://auth.openai.com/codex/device and a one-time code
+    (in colour, 15 minutes); nothing to paste. Who is signed in: `codex login status`, "Not logged in" on stderr with
+    exit 1 (measured); "Logged in using ChatGPT" / "Logged in using an API key" signed in (Codex's source, not seen).
+    Run with the environment a ChatGPT turn gets (`paths::child_env`; Codex's own folder, `CODEX_HOME` or `~/.codex`,
+    as it inherits it). The page lists no ChatGPT row today (`ALL_AIS` in index.html), so its button shows nowhere yet.
+  - OpenCode: Fridae's own device sign-in, unchanged; from another computer its link opens here and its code shows
+    under the table.
+- **Nothing opens a browser over there** (`signin::no_browser`): `BROWSER` points at a stand-in that does nothing,
+  `NO_OPEN_BROWSER=1`, and PATH starts with stand-ins for `open` and `xdg-open` (in the app's `no-browser` folder).
+  Not done on Windows, where none of this was measured: a Windows computer signing in an added account from
+  elsewhere may also open its own browser.
+- **The page**: the square says "Signing in..." while it waits; under the table one line per AI says what to do on the
+  sign-in page, with its code (and Copy code), a box for what the page showed and Done where the tool wants it,
+  Open the sign-in page, and Cancel. That computer's status is read every 3 seconds while a sign-in waits there.
+  The page opens the link itself as soon as the press answers. `tests/remote-page/mock.py` with `MOCK_SIGNIN=1` shows
+  the flow (a pasted text with "bad" in it fails as Claude Code's made-up code did).
+- **Only a real sign-in can show**: that Claude Code accepts the code claude.ai shows and ends well; that agy takes
+  the code or address antigravity.google's page ends on; that Cursor and Codex end by themselves once the page is
+  used; Codex's signed-in words; and that each next status says "signed in".
+
 ## A second account: what was measured first
 
 Design: `docs/superpowers/specs/2026-11-23-second-accounts-design.md`. Measured on 23 November 2026 (Claude Code
@@ -1641,6 +1708,19 @@ with its sign-in or who is signed in, and Remove; then one line with "Add accoun
 after it up, so one Add or Remove is taken at a time: while one is on its way every such button is greyed, and a
 double click's second half removes nothing (seen in the scratch app: two Remove buttons clicked twice each, one
 account removed).
+
+**Installing an AI from Connections (2026-11-30).** A square that says "Not installed" has Install, on this
+computer and on any paired one (through `/m/<machine>/api/ais/install`, which a paired device may use), so a server
+with no screen gets its AIs from the desktop. `ai_install.rs` runs that AI's maker's own installer (`UNIX`: Claude's
+`claude.ai/install.sh`, Antigravity's `antigravity.google/cli/install.sh`, Codex's `chatgpt.com/codex/install.sh`,
+Cursor's `cursor.com/install`, OpenCode's `opencode.ai/install`; on Windows only Claude's `install.ps1`, the others
+say where to get them), one at a time in the background, with no input and at most 10 minutes, into the user's own
+folders: no administrator, no password. Whether it worked is whether `paths::find_ai` finds the program afterwards,
+not the installer's exit code; one that didn't says the installer's last line and where to get it by hand, with Try
+again. There is deliberately no "install all": only the AIs the user presses, so nobody gets programs for plans they
+don't have. Status: `ai.install` (`can`, `now`, `waiting`, `done`). Measured on Debian 13 (2026-11-30): all five put
+their program where Fridae looks (`~/.local/bin/{claude,agy,cursor-agent}`, `~/.codex/packages/standalone/current/bin/
+codex`, `~/.opencode/bin/opencode`), and add `~/.local/bin` to `~/.bashrc` themselves.
 
 **Tested with three and four accounts** (stand-ins): the order of rotation, passing over a used-up and a
 signed-out one, back to the user's own after its reset, no bounce with three in play, a chat whose account moved
@@ -2455,6 +2535,69 @@ The answer is kept until a note's path, size or time of change differs. `GET /ap
 `POST /api/knowledge-open {path}` (open it in the program that opens Markdown) take only a `.md` file whose real
 path is inside one of those folders: never a path with `..`, never through a link that leads out.
 
+## The code map
+
+Every project on this computer has a map of its code, which every chat asks before it searches or opens files
+(`rbx_codemap`), and which Overview > Chats draws around the project. It is built by Graphify (THIRD_PARTY.md) from the
+code alone: no AI, no tokens, about two seconds for a game of 40 scripts.
+
+- **Where it lives** (`codemap.rs`): `<app data>/codemap/<FNV-1a of the project's path>/` beside the knowledge index's
+  folder, never in the project; agents' file tools may not write it (`paths::app_protected`). `shadow/` is the copy of
+  the project's code and notes Graphify reads (the art, promo, store_art, work, node_modules, Packages, build and dot
+  folders left out; 3,000 files and 512 KB a file at most), `out/` is Graphify's own (`graph.json`, `GRAPH_REPORT.md`,
+  its cache and manifest), `files.json` the slim map Overview draws (the 140 best-connected files, the remotes and the
+  ties between them, `[a, b, weight, "uses" | "remote"]`), `state.json` when it was built and how big it is, or why it
+  failed.
+- **When it is built**: as a chat starts (`mcp_servers_with`, which also hands the tools the folder as
+  `FRIDAE_CODEMAP`), after each turn (`turn_over_at` / `turn_over`; not again within 20 s), and when Overview asks for
+  one that is missing or over ten minutes old (`GET /api/codemap?path=` -> `{state, building, files, links,
+  total_files}`, or `{none: true}` for a folder not on this computer). One build runs at a time across the app; a
+  project asked for while its build runs gets one more build after it. Each is `rbx codemap build --project P --out D`
+  with `PYTHONHASHSEED=0` (the same groups from the same code), in its own process group, recorded with `procs`,
+  ended after five minutes (`state.json` then says `timed_out`, and Overview tries that folder again only after six
+  hours). A poll while a project's build waits or runs asks for nothing more. Builds into one map folder take turns
+  (`build.lock`, `rbxcodemap._Lock`): a chat's tool building a missing map while the app builds it waits, then only
+  brings it up to date. Graphify updates only the files whose copy changed (`sync.json` keeps each file's size
+  and time; `CLEANER` in `rbxcodemap.py` makes every copy again when the Luau pass changes).
+- **Graphify, quietly** (`rbxcodemap.run_graphify`): its own command line run in the tools' process, with
+  `GRAPHIFY_OUT` set before it is first imported, `GRAPHIFY_BACKEND=none`, no AI keys in the environment, its query
+  log, tips, update notes and skill refresher off (`GRAPHIFY_NO_AUTO_REFRESH`), one worker. Never its `install`, never
+  its hooks: nothing is written to `~/.claude` or any AI's settings.
+- **Luau** (`clean_luau`): Graphify reads Luau with its plain Lua reader, which stops at Luau's syntax (33 of Skip
+  Stone Lake's 38 scripts were read only in part). The copy is made readable first, every line kept on its line:
+  type annotations, `type`/`export type` declarations, generics, `::` casts and `@native` blanked; `+=` and the rest
+  become `= 0 +` (the shape a reader needs, not the value); `continue` becomes `break`; an if-expression's
+  `then`/`elseif`/`else` become `and`/`or`; backtick strings become plain ones; `1_000` and `0b101` plain numbers. A
+  file whose line count would change is kept as it was. Left alone: a variable called `continue`, plain Lua's `goto`
+  and `::label::`, and the `if`..`else` statements of a function written inside an if-expression; `>=` straight after
+  a generic (`Array<number>= {}`) closes it.
+- **Roblox links** (`roblox_links`): each Luau file's place in the game comes from the Rojo project file
+  (`*.project.json`'s `$path`s) or, without one, from service folders (`src/ReplicatedStorage/...`; `init` files are
+  their folder, `.server`/`.client` dropped). Each file's locals are followed (`game:GetService`, `script`, `.Parent`,
+  `.Name`, `:WaitForChild`, `:FindFirstChild`, `["Name"]`, `require(...)`; `PlayerGui` is `StarterGui`), so
+  `require(...)` names a module file (`requires` ties; a path the reader cannot place from the start is matched by its
+  end when only one file fits). A remote is a name some script reaches by name (`Remotes.Throw`,
+  `:WaitForChild("Throw")`, `remote("RemoteEvent", "Throw")`); `:FireServer`, `:FireClient`, `:FireAllClients`,
+  `:InvokeServer`, `:InvokeClient` fire it, `.OnServerEvent`, `.OnClientEvent`, `.OnServerInvoke`, `.OnClientInvoke`
+  answer it; a variable's own name counts only when it matches a remote's (`trickResultRemote` -> `TrickResult`). They
+  go into `graph.json` as `_origin: "fridae"` ties (`requires`, `fires`, `handled_by`) and `<name> (remote)` nodes,
+  replaced at each build; Graphify's own imports of a thing called `waitforchild` are dropped. Skip Stone Lake: all
+  107 requires placed, 19 remotes.
+- **The tool** (`rbxkit_mcp.t_codemap`): `query` (question), `explain`, `path` (name, to), `affected` (name) and
+  `report` run Graphify's own commands on `graph.json` through `rbx codemap ask` (a separate process, so nothing it
+  prints reaches the protocol channel); a map not built yet is built first. Both instruction texts say to ask it before
+  searching or opening files.
+- **Overview** (`overview/graph.ts`): each project's files and remotes as small dim points (`code`), tied where one
+  uses another, each separate cluster hanging from the project by its best-connected file; 80 files at most a
+  project. A code point pushes the others lightly (`MASS`) but is pulled to the middle like any node, and a project
+  and its code lean together (`groupK`), so each project's code stays a small cloud of its own. A project is never
+  made heavier for its code: when only some projects had maps, a heavier mapped project pushed the rest away harder
+  than they pushed back, was held in by only its own light pull, and ended far off at the edge. A file's name shows on hover; the project's own
+  hover names its chats, not its files. Maps are fetched for every project at once when Overview opens, again a minute
+  later (every 4 s while one is building).
+- **Not measured yet**: whether the map saves tokens. Graphify's own benchmark is about answers found (82% against
+  71% on a 1M-line repository), not tokens. Tests: `python -m unittest tests.test_codemap`, `cargo test codemap`.
+
 ## Knowledge's categories
 
 Everything the agents know and the user keeps is one tree, `<home>/Knowledge/` (`rbxcategories.py`, `categories.rs`):
@@ -2933,21 +3076,29 @@ the machine chip left of the AI chip picks which computer a new chat runs on. Th
   pairing.
 
 It was built for Windows first ("Windows is the target" in the plan), with the Windows pieces behind `cfg(windows)`.
-macOS now has its own for each; Linux still answers "Only on Windows and Mac for now." (`remote_common::NOT_HERE`).
+macOS and Linux now have their own for each (Linux takes the Mac's Unix pieces: the sealed token file, OpenSSL
+TLS from PKCS#8); anything else answers "Only on Windows, Mac and Linux." (`remote_common::NOT_HERE`).
 
-| | Windows | Mac |
-|---|---|---|
-| The host's key | CNG key store, never exportable | `host-key.pem` (RSA, PKCS#8), mode 0600, beside `host-cert.der` |
-| Its certificate | `CertCreateSelfSignCertificate` | `/usr/bin/openssl req -x509` (the system's own LibreSSL), in a private folder of its own |
-| The host's TLS | Schannel | Secure Transport through native-tls (`Identity::from_pkcs8`, which reads the key into a keychain of its own that is gone once read in: the user's keychains are never touched) |
-| The client's TLS | native-tls (Schannel) | native-tls (Secure Transport) |
-| Tokens in `machines.json` | DPAPI for the user | sealed with `token-key` (32 random bytes, 0600, beside it): HMAC-SHA256 as a counter-mode stream and an HMAC-SHA256 tag (`remote_client::sealed`) |
-| Each network's broadcast address | `GetAdaptersAddresses` | `getifaddrs` |
-| Waiting for a socket | `WSAPoll` | `poll` |
+| | Windows | Mac | Linux |
+|---|---|---|---|
+| The host's key | CNG key store, never exportable | `host-key.pem` (RSA, PKCS#8), mode 0600, beside `host-cert.der` | as the Mac |
+| Its certificate | `CertCreateSelfSignCertificate` | `/usr/bin/openssl req -x509` (the system's own LibreSSL), in a private folder of its own | as the Mac (the distribution's OpenSSL) |
+| The host's TLS | Schannel | Secure Transport through native-tls, handed the key and certificate as PKCS#12 (`Identity::from_pkcs12`; `cert::pkcs12` makes it with `/usr/bin/openssl pkcs12 -export`, 3DES, a random password passed in the environment), read in once a run. The user's keychains are never touched | OpenSSL through native-tls, `Identity::from_pkcs8` (no keychain on Linux) |
+| The client's TLS | native-tls (Schannel) | native-tls (Secure Transport) | native-tls (OpenSSL) |
+| Tokens in `machines.json` | DPAPI for the user | sealed with `token-key` (32 random bytes, 0600, beside it): HMAC-SHA256 as a counter-mode stream and an HMAC-SHA256 tag (`remote_client::sealed`) | as the Mac |
+| Each network's broadcast address | `GetAdaptersAddresses` | `getifaddrs` | `getifaddrs` |
+| Waiting for a socket | `WSAPoll` | `poll` | `poll` |
 
 Why files and not the Mac keychain: the app is signed ad hoc (no Apple Developer ID), so every update is a new
 program to macOS and a keychain item would make it ask for access again. ECDSA keys are not used: Secure
 Transport's `from_pkcs8` reads only RSA. The private folder is made 0700.
+
+Why PKCS#12 and not `from_pkcs8` (fixed 2026-11-30): native-tls 0.2's `from_pkcs8` puts the key in a keychain of its
+own named "identity", with a random password and the Mac's default settings, so it locks when the Mac sleeps (and
+after 5 minutes idle). The next connection needs the key, and macOS asked the user "Fridae wants to use the 'identity'
+keychain" for a password nobody knows, after every sleep. `from_pkcs12` imports into native-tls's one shared
+`tmp.keychain`, made with locking turned off. Each certificate is read in once a run (a second import of the same key
+into that keychain could clash), so turning remote control off and on hands back the same identity.
 
 A refused request (401, 403) has its small body read before the answer: a connection closed with bytes unread is
 reset, and on a Mac the reset can arrive before the answer (the end-to-end test caught it).
@@ -2974,6 +3125,16 @@ computers are one row (this computer's copy first). Its chats are listed togethe
 (`bornAt` of the bare id), each from another computer with a small label of the computer (`.s-where`). The chats with
 no project of every computer are one No project box.
 
+**The sidebar's boxes** (`projects::detected_box`, `ui/src/sidebar/model.ts`). Projects are listed under Games,
+Programs and Websites. The computer a project lives on works out its `box` each time it is listed: a Roblox project
+(its kind) or a Godot, Unity or Unreal one is a game; a folder with `index.html`, a web framework's config or a
+`package.json` naming a web framework at its top is a website; anything else is a program. "Move to" in a project's
+menu saves the user's choice (`box` on the saved project, `POST /api/project` action `box`), which wins; it never
+changes the project's kind. A computer on an older version sends no box: the page goes by its kind. Each project folds
+on its own (several may be open, as T3 Code's project folders); folded, it still lists the chat in front. The boxes
+fold too, and the projects are dragged into an order of the user's (6px before a drag starts, so a press still lands).
+Folding and order are kept per computer in local storage (`project-open`, `box-shut`, `project-order`).
+
 **Switching** (`ui/src/remote/move.ts`, `POST /api/chat-move` in `agents.rs`, `POST /api/project-copy` in
 `project_copy.rs`):
 1. While the chat works it is held (`hold`, `State::moving`). The reply finishes and nothing queued is sent. When the
@@ -2996,10 +3157,65 @@ Nothing is put away until the other computer has it: a failure leaves the chat w
 fails, two copies and a note to delete one, never none). An expert's chat and a Lead with helpers stay put
 (`cannot_move`).
 
-- **What still differs:** the AI's own session can't move (it lives in that AI's files on the first computer), so on
-  the new computer it starts from the hand-over. A long chat's hand-over is cut to `HANDOVER_CAP` without a summary.
-  Files attached to messages stay in the first computer's attachments folder.
-- **Tests:** `cargo test --manifest-path app-rs/Cargo.toml project_copy`, `... a_chat_moves`, `... a_moved_chat`,
+- **Made sturdier (2026-11-30), after reading how cloudroom's Teleport (Apache-2.0) does it; ideas only, our own
+  code and wording:**
+  - *Checked first:* `check` on the computer it goes to (`move_check`) says which AI would carry it on, whether that
+    one is installed or known to be signed out, and whether there is room for another open chat. Nothing is held or
+    copied unless it can carry on there. (An older Fridae answers "Unknown action." and is moved as before.)
+  - *Held for the whole move:* every move holds the chat first, idle or not, under an id of the move's own (`move`),
+    for `MOVE_LEASE` (5 minutes), renewed each minute while the files copy. While it holds, a message sent from any
+    window is kept for the move (`ask` queues it), not run on the computer it leaves; a hold the page stopped renewing
+    lapses by itself. `out` and `away` go only for the move that holds it (`this_move`).
+  - *Replay-safe:* `in` asked again for the same move (an answer lost on the way) gives the chat it already made
+    (`MOVED_IN`), never a second one; the page asks once more when an answer is lost.
+  - *Summary on a move:* the summary written ahead goes along (its `upto` counted in the events kept there) and the
+    chat is handed over with `hand_over`, as on a switch of AI: a long chat goes with that summary, or has one written
+    at its next message, not cut to its newest part.
+  - *Waiting messages keep how they were to go:* model and effort (same AI only), Full auto, Studio, autopilot and
+    overnight (`moved_queue`); the app's own wakes and carry-ons stay behind.
+  - *The AI is told* (`move_note`, only it sees it, with its next message): where the chat came from, where the
+    project is now, that servers, background commands, installed programs and attachments stayed, how many of this
+    computer's files the copy replaced, and to look at the project (`git status`) before carrying on.
+  - *The copy is safe on the receiving side* (`project_copy.rs`): each file, once whole, is checked against the
+    SHA-256 the sender listed (a file changed while it was read is refused, never left torn) and saved to the disk
+    before it goes in place; a file it replaces is first kept in Fridae's own `work/moved-aside/<project>/<copy>/`
+    (never in the project, where git would see it); two names one letter-case apart are refused when the receiving
+    computer can't keep both (a Mac's or Windows' folders).
+- **Native carry (2026-11-30, `carry.rs`): the AI keeps its own conversation.** `out` adds `native`: the
+  conversation's files as the AI keeps them (base64, at most `carry::MOST`, 32 MB, and the whole answer under
+  `MOVE_MOST`, 60 MB: else the hand-over alone). `in` keeps them beside the chat (`work/chats/carried/<id>/`, noted as
+  `carry` in the chat's file, so a restart before the next message keeps them) when the same AI carries it on. At the
+  chat's next message, once `turn_account` has picked the account it runs on, `carry_in` puts them in that AI's
+  store, for that account and the folder the AI works in here (`carry_folder`), and sets the chat's session: the AI
+  gets the short `move_note`, not the chat as text. The hand-over waits in `carry_fallback` until the AI takes the
+  conversation up (`got_session`); should it not (Claude Code's "No conversation found", Cursor or OpenCode no longer
+  having it, or a first turn that ends before the AI said it had it), `carry_lost` puts the hand-over back and the
+  chat says to send the message again. Only ever adds: a file already in the AI's folder is used only when it is the
+  very same copy; one that differs is left as it is, and the chat goes on with the hand-over. Per AI:
+  - *Claude Code (measured, 2.1.319):* `<config>/projects/<cwd>/<id>.jsonl` and its side folder `<id>/`, byte for
+    byte. The folder's name is the working folder's real path with every UTF-16 unit but `A-Z a-z 0-9` as `-`; one
+    over 200 is cut there plus `-` and a base-36 hash (Claude Code's own function, read in the program and checked in
+    node against a real 207-character folder on the Mac). The account's config: the user's own (`users_claude`) or
+    the added one's (`prepare_of`).
+  - *OpenCode (read in the program, 2.3.2):* the app's own server's `GET /api/experimental/session/<id>/export` and
+    `POST /api/experimental/session/import` (with `location.directory`, 409 when it has that id: resumed only when
+    its messages are the same). Not run end to end.
+  - *Codex (assumed, not installed on the Mac):* the rollout under `sessions/YYYY/MM/DD/`, its first line
+    (`session_meta`) given the folder here; workspace roots mapped (`moved_roots`, after cloudroom's Windows/POSIX
+    mapping); `dynamic_tools` dropped. A fork (`history_base`) is not carried.
+  - *Cursor (folder hash measured: MD5 of the workspace path, `~/.cursor/chats`):* the app's store's
+    `chats/<md5>/<id>/` or `acp-sessions/<id>/`, `store.db` whole with its `-wal` (taken while the chat is idle),
+    `meta.json` given the new workspace. Whether Cursor resumes a moved store is not tested live.
+  - *Antigravity:* not carried. Its conversation is a SQLite file with the workspace inside a protobuf, which the app
+    can't rewrite without a SQLite library; it goes over as the hand-over, as before.
+- **What still differs:** Files attached to messages stay in the first computer's attachments folder. `.git` still
+  travels file by file (its replaced files are kept aside like any other). The move is driven by the page, so a
+  window closed mid-move leaves the chat where it was once its hold lapses. A conversation that went on on both
+  computers (moved back after the copy here grew) is not merged: the hand-over goes. Next from cloudroom's design:
+  Antigravity's conversation and Codex's fork parents, git history as a bundle, the move run by the app itself with
+  byte progress and Cancel, and attachments.
+- **Tests:** `cargo test --manifest-path app-rs/Cargo.toml project_copy`, `... move` (the hold, a repeated step, the
+  summary, the waiting messages, the note, the check), `... a_moved_chat`,
   `... remote_e2e_pairing_once` (over real TLS), and r105–r120 in `tests/remote-page/remote.js` (`mock.py` answers
   `/api/chat-move` and the `copy` as the app does).
 
@@ -3008,10 +3224,71 @@ end over real TLS on 127.0.0.1, run on Windows and on a Mac; Linux runs the part
 `sh tests/remote-page/run.sh` for the page (Windows paths: it needs Playwright and the stand-in `mock.py`). No test
 broadcasts, listens beyond 127.0.0.1 or touches the user's own remote folder.
 
+**Pairing without a code (2026-11-30).** Pressing Pair beside a found computer asks it to let this one in
+(`remote_client::ask_to_pair` → the host's `POST /remote/ask`). The host lets the first computer in at once only when
+it runs headless and nothing is paired yet (`remote_host::set_headless`); otherwise the request waits (`Pairing::ask`,
+at most `MOST_ASKS`, for `ASK_LIFE` = 2 minutes) for Allow or Don't allow: on the host's own page (`status.remote_asks`,
+the card at the top, `remote/Pair.tsx` `Asks`), or on any computer already paired with it, which reads
+`/m/<host>/api/remote/asks` and answers `/m/<host>/api/remote/answer` (the two `/api/remote` paths a paired device is
+let through to, `kept_from_devices`: a headless host has no page of its own). The asker polls
+`/remote/ask/wait` with a key only it has; the token is handed over once. Only an address on a home network may ask
+(`home_network`: private, link-local, 100.64/10, loopback, IPv6 unique-local and link-local). The certificate the
+computer showed when found (or first answered with, typed in by address) is pinned from then on, as with a code. The
+code stays for an older Fridae and for a computer that needs pairing again ("identity changed").
+
+It pairs **one way only**: the asker can reach the host, never the reverse (no `on_for_pairing`, no `offer_back`).
+With no code, nothing proves the computer that said yes is the one the user meant (any computer on the network could
+answer), so it is never handed a way back in. Pair with a code, or ask from the other side, for both ways. A
+computer's id is public (its hello says it), so an id alone takes nothing over: asking with an id already paired is
+refused (`ALREADY`, "use a code instead"); a waiting request is not replaced or cancelled by the same id from another
+address, nor an answered one by anyone (`ASKING_ALREADY`); answered requests are kept 2 × `ASK_LIFE` so the asker can
+still collect its token. One address may keep at most `MOST_ASKS_FROM_ONE` = 2 waiting. The headless "first to ask is
+let in" holds only for an IPv4 peer on one of the host's own networks (`on_my_network` via
+`remote_client::same_network`): not the host itself, not 100.64/10 (a tunnel), not IPv6, not anything that arrives
+through a port forward or container bridge from elsewhere; those wait for an answer like on a desktop. Names are kept
+clean (`shown_name`: no control characters or terminal escapes, 80 letters) before they are shown or printed. The
+app stops waiting after the request's life plus 15 seconds ("Nobody answered … in time").
+
+## Linux and headless
+
+Linux builds both ways from one code base. `cargo build` (feature `window`, on by default) is the desktop app: tao,
+wry on WebKitGTK 4.1, arboard. `cargo build --no-default-features` has no window code and links no GTK or WebKit
+(`ldd` shows OpenSSL and libc only): every launch runs `headless::run`. The desktop build runs headless too with
+`--headless`.
+
+- `headless.rs`: one copy per user (`fridae.lock`, `flock`, in `paths::private_dir`: the desktop app takes it too, so
+  a desktop and a headless copy never share one user's files). The file stays after a stop on purpose: the lock is the
+  `flock`, which ends with the process, so a leftover file blocks nothing (removing it would race a starting copy).
+  SIGTERM, SIGINT and SIGHUP are blocked on every thread and waited for with `sigwait`, then `agents::shut_down` ends
+  the AIs as quitting does. The banner says the computer's name, its addresses (container bridges left out:
+  `remote_client::container_bridge`) and how to pair. `--pair` asks the running copy for a code through two files in
+  the remote control folder; `--unpair-all` (stopped only) forgets every paired computer.
+- The computer's name (`remote_common::computer_name`): COMPUTERNAME on Windows, `scutil --get ComputerName` on a Mac,
+  else the host name without its domain. HOSTNAME is a shell's variable, not set for a program started by systemd,
+  Docker or Finder.
+- Not on Linux: Roblox Studio and its plugin (Studio has no Linux version; they say so), a second Gemini account
+  (`accounts::offered`: agy may keep its sign-in in the Secret Service there; not measured).
+- **Zombies count on Linux.** `kill -0 -- -<group>` succeeds on Linux while the group's only member is a zombie
+  (exited, not yet reaped); a Mac says the group is empty. Stop waited out STOP_GRACE on every Linux turn until
+  `paths::signal_group` read `/proc` for "-0" there, zombies left out. A test that checks an orphan is gone polls
+  briefly: init reaps it a moment later.
+- **Build and test machine:** `packaging/linux/build.Dockerfile` (Debian 13 with the WebKitGTK headers, Xvfb, Rust).
+  Run it with `--init`: without a reaper as PID 1, killed orphans stay zombies and "is it gone" checks fail.
+  The full app's window is checked under `Xvfb :99` with a screenshot (`PIL.ImageGrab.grab(xdisplay=":99")`).
+- **Packages:** `build_linux.py` (the desktop `.tar.gz`, and an AppImage when linuxdeploy is there) and
+  `build_linux.py --headless` (`fridae-headless`, the tools, `fridae-headless.service`, `README-headless.txt`). The
+  Linux app's self-update never picks the headless file (`update.rs`, `Build::LinuxTar`).
+- **systemd:** `packaging/linux/fridae-headless.service`, a user unit (`systemctl --user`); it outlives the login only
+  with `loginctl enable-linger`, which needs an admin, so it is documented, never run by the app.
+- **Docker / Unraid:** `packaging/docker/` (`build.sh` makes the image `fridae-headless` from the headless tarball;
+  never pushed to a registry). Host networking (discovery is UDP broadcast), `--init`, PUID/PGID (Unraid's 99:100 by
+  default) through `entrypoint.sh` and `setpriv`, everything that lasts in `/home/fridae`.
+
 ## Folders
 
 - `rbx.py`, `rbx*.py`, `blender/` - the tools.
 - `rbxkit_mcp.py` - the MCP server agents connect to.
+- `rbxcodemap.py` - the code map's builder (Graphify, the Luau pass and the Roblox links); `app-rs/src/codemap.rs` keeps the maps up to date.
 - `studio/` - Luau that runs in Roblox Studio.
 - `vault/` - Fridae's own knowledge (Obsidian-readable), one folder per category: `Roblox/` (the Roblox notes in
   numbered sections, and `Roblox/Skills/`: Fridae's game guides, the roblox-skills subjects and LihFolk's guides),

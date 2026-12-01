@@ -3,7 +3,7 @@
 
     python build_app.py            ->  <build dir>/dist/Fridae  (the program is Fridae.exe)
 
-Needs Rust (cargo), PyInstaller, numpy, pillow, opencv-python, fastembed 0.9 and qdrant-client 1.20 (the knowledge index).
+Needs Rust (cargo), PyInstaller, numpy, pillow, opencv-python, fastembed 0.9 and qdrant-client 1.20 (the knowledge index) and graphifyy 0.9 (the code map).
 
 Where things go:
     FRIDAE_BUILD_DIR   build folder (default: H:\\rbxkit-build if H: exists, else ./build-out)

@@ -16,7 +16,9 @@ HOME = os.path.expanduser("~")
 SERVER = os.path.join(KIT, "rbxkit_mcp.py")
 LIBS = (("numpy", "numpy"), ("PIL", "pillow"), ("cv2", "opencv-python"),
         # the knowledge index (rbxrag): local embeddings, sparse vectors and reranking, and the vector store
-        ("fastembed", "fastembed==0.9.*"), ("qdrant_client", "qdrant-client==1.20.*"))
+        ("fastembed", "fastembed==0.9.*"), ("qdrant_client", "qdrant-client==1.20.*"),
+        # the code map (rbxcodemap): Graphify reads a project's code with tree-sitter, no AI
+        ("graphify", "graphifyy==0.9.123"))
 
 
 def say(msg=""):

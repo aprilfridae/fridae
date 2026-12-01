@@ -1,27 +1,28 @@
-/* The sidebar's list: Overview, each project, the chats and experts of the one in front, No project and New
+/* The sidebar's list: New project, the boxes (Games, Programs, Websites) with each project, the chats and experts of the one in front, No project and New
    project. It is one list that scrolls as a whole. Rows keep their elements from one draw to the next (keys), so the
    keyboard stays on the row it was on, and only the rows whose values changed are drawn again (rows.tsx). */
 import { useEffect, useLayoutEffect, useReducer, useRef } from "preact/hooks";
 import { useStore } from "../store";
-import { drawn, endEase, sideCalm } from "./ease";
+import { drawn, endEase, foldProj, sideCalm } from "./ease";
 import { grow, redraw, setXpOpen, xpTab } from "./fold";
 import { rowsOf, type Row } from "./model";
 import { closeMenu, menu, openMenu } from "./ProjectMenu";
-import { AddRow, AllRow, ChatRow, ExpertRowView, MoreRowView, NoneRow, ProjectRow } from "./rows";
+import { keyMove, startDrag } from "./drag";
+import { AddRow, CatRow, ChatRow, ExpertRowView, MoreRowView, NoneRow, ProjectRow } from "./rows";
 
 function draw(r: Row, menuAt: string): any {
   switch (r.t) {
-    case "all": return <AllRow key={r.key} on={r.on} busy={r.busy} />;
-    case "proj": return <ProjectRow key={r.key} path={r.path} name={r.name} game={r.game} cls={r.cls} n={r.n} strong={r.strong} working={r.working} menu={menuAt === r.path} ais={r.ais} where={r.where} />;
+    case "proj": return <ProjectRow key={r.key} path={r.path} name={r.name} game={r.game} cls={r.cls} n={r.n} strong={r.strong} working={r.working} menu={menuAt === r.path} ais={r.ais} where={r.where} open={r.open} fold={r.fold} front={r.front} xp={r.xp} />;
+    case "cat": return <CatRow key={r.key} box={r.box} label={r.label} shut={r.shut} n={r.n} />;
     case "chat": return <ChatRow key={r.key} id={r.id} name={r.name} on={r.on} live={r.live} count={r.count} open={r.open} tip={r.tip} ai={r.ai} where={r.where} />;
     case "none": return <NoneRow key={r.key} path={r.path} cls={r.cls} busy={r.busy} ais={r.ais} where={r.where} />;
     /* a project and, the one in front, its chats: a box of its own */
-    case "pbox": return <div key={r.key} class={"pbox" + (r.on ? " on" : "") + (r.off ? " off" : "")} data-box={r.path}>{r.rows.map((x) => draw(x, menuAt))}</div>;
+    case "pbox": return <div key={r.key} class={"pbox" + (r.on ? " on" : "") + (r.off ? " off" : "")} data-box={r.path} data-cat={r.box} data-fold={r.fold}>{r.rows.map((x) => draw(x, menuAt))}</div>;
     case "add": return <AddRow key={r.key} on={r.on} />;
     case "expert": return <ExpertRowView key={r.key} id={r.id} of={r.of} cls={r.cls} dot={r.dot} who={r.who} job={r.job} small={r.small} turnTip={r.turnTip} tip={r.tip} on={r.on} tab={r.tab} />;
     case "more": return <MoreRowView key={r.key} id={r.id} text={r.text} open={r.open} tip={r.tip} />;
     /* a chat's experts: a window (.s-kids) over its rows (.s-in), which eases open and shut as a whole (ease.ts) */
-    case "box": return <div key={r.key} class={r.cls} id={r.domId} role="group" aria-label={r.label} inert={r.inert}><div class="s-in">{r.rows.map((x) => draw(x, menuAt))}</div></div>;
+    case "box": return <div key={r.key} class={r.cls} id={r.domId || undefined} role="group" aria-label={r.label} inert={r.inert}><div class="s-in">{r.rows.map((x) => draw(x, menuAt))}</div></div>;
   }
 }
 
@@ -65,11 +66,17 @@ export function List() {
   /* the arrow keys go from row to row; right and left show and hide a chat's experts (and its earlier ones), and
      left on an expert goes to its chat */
   const keys = (ev: KeyboardEvent) => {
-    if (menuKey(ev)) return;
+    if (menuKey(ev) || keyMove(ev, list.current!)) return;
     if (!["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(ev.key) || ev.altKey || ev.ctrlKey || ev.metaKey) return;
     const all = [...list.current!.querySelectorAll("button")].filter((b) => !b.closest("[inert]")), me = document.activeElement as HTMLElement, i = all.indexOf(me as HTMLButtonElement);
     if (i < 0) return;
     if (ev.key === "ArrowDown" || ev.key === "ArrowUp") { const to = all[i + (ev.key === "ArrowDown" ? 1 : -1)]; if (to) { ev.preventDefault(); to.focus(); } return; }
+    /* on a project's row, → shows its chats and ← folds them away */
+    if (me.matches(".pbox > .proj") && me.dataset.fold) {
+      const open = me.getAttribute("aria-expanded") === "true";
+      if (open !== (ev.key === "ArrowRight")) { ev.preventDefault(); foldProj(me.dataset.fold, !open); }
+      return;
+    }
     const chat = me.closest(".s-chat"), tw = (me.matches(".s-more") ? me : chat && chat.querySelector<HTMLElement>(".s-tw")) as HTMLElement | null;
     if (tw && (tw.getAttribute("aria-expanded") === "true") !== (ev.key === "ArrowRight")) { ev.preventDefault(); tw.click(); }
     else if (ev.key === "ArrowLeft" && me.dataset.of) { const to = all.find((n) => n.dataset.k === me.dataset.of); if (to) { ev.preventDefault(); to.focus(); } }
@@ -86,5 +93,5 @@ export function List() {
     const lead = b.dataset.of.slice(2);
     if (xpTab.get(lead) !== b.dataset.k) { xpTab.set(lead, b.dataset.k!); redraw.poke(); }
   };
-  return <nav class="side-list" id="proj-list" ref={list} onKeyDown={keys} onContextMenu={context} onScroll={() => closeMenu(false)} onfocusin={focused}>{rows.map((r) => draw(r, m.on ? m.path : ""))}</nav>;
+  return <nav class="side-list" id="proj-list" ref={list} onKeyDown={keys} onPointerDown={(ev) => startDrag(ev as PointerEvent, list.current!)} onContextMenu={context} onScroll={() => closeMenu(false)} onfocusin={focused}>{rows.map((r) => draw(r, m.on ? m.path : ""))}</nav>;
 }

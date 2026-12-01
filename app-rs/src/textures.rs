@@ -63,7 +63,10 @@ pub fn set_clipboard_text(text: &str) -> bool {
     if wayland::set_text(text) {
         return true;
     }
-    arboard::Clipboard::new().and_then(|mut c| c.set_text(text.to_string())).is_ok()
+    #[cfg(feature = "window")]
+    return arboard::Clipboard::new().and_then(|mut c| c.set_text(text.to_string())).is_ok();
+    #[allow(unreachable_code)]
+    false // a server (headless.rs) has no clipboard of its own
 }
 
 /// A Linux desktop on Wayland: arboard reads only the X11 clipboard (through XWayland), so an image copied in a native
@@ -157,13 +160,18 @@ fn clipboard_image() -> Option<DynamicImage> {
         Some(Clip::Files(f)) => return image_file(&f),
         None => {}
     }
-    let mut clip = arboard::Clipboard::new().ok()?;
-    if let Ok(img) = clip.get_image() {
-        let buf = image::RgbaImage::from_raw(img.width as u32, img.height as u32, img.bytes.into_owned())?;
-        return Some(DynamicImage::ImageRgba8(buf));
+    #[cfg(feature = "window")]
+    {
+        let mut clip = arboard::Clipboard::new().ok()?;
+        if let Ok(img) = clip.get_image() {
+            let buf = image::RgbaImage::from_raw(img.width as u32, img.height as u32, img.bytes.into_owned())?;
+            return Some(DynamicImage::ImageRgba8(buf));
+        }
+        let files = clip.get().file_list().ok()?;
+        return image_file(&files);
     }
-    let files = clip.get().file_list().ok()?;
-    image_file(&files)
+    #[allow(unreachable_code)]
+    None // a server (headless.rs) has no clipboard of its own
 }
 
 /// A fingerprint, to tell a newly copied image from the one that was already there.

@@ -328,6 +328,13 @@ pub fn signal_group(group: u32, sig: &str) -> bool {
         if group <= 1 || group == std::process::id() {
             return false;
         }
+        // Linux counts a member that has exited but is not yet reaped (a zombie) as one, so a group whose leader is
+        // waiting to be reaped never looks empty and every Stop waited out STOP_GRACE (measured; a Mac does not count
+        // zombies). Whether it has a member is read from /proc there, zombies left out.
+        #[cfg(target_os = "linux")]
+        if sig == "-0" {
+            return group_has_live_member(group);
+        }
         Command::new("kill")
             .args([sig, "--", &format!("-{group}")])
             .stdout(std::process::Stdio::null())
@@ -340,6 +347,25 @@ pub fn signal_group(group: u32, sig: &str) -> bool {
         let _ = (group, sig);
         false
     }
+}
+
+/// Linux: whether any process in group `group` is alive, a zombie (exited, not yet reaped) not counting.
+#[cfg(target_os = "linux")]
+fn group_has_live_member(group: u32) -> bool {
+    let Ok(dir) = std::fs::read_dir("/proc") else { return false };
+    dir.flatten().filter(|e| e.file_name().to_str().is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))).any(|e| {
+        std::fs::read_to_string(e.path().join("stat")).ok().as_deref().and_then(stat_state_group).is_some_and(|(state, g)| g == group && state != 'Z' && state != 'X')
+    })
+}
+
+/// The state letter and process group of a `/proc/<pid>/stat` line. The name in parentheses may hold spaces and
+/// parentheses of its own, so the fields are read after its last `)`.
+#[cfg(any(target_os = "linux", test))]
+fn stat_state_group(stat: &str) -> Option<(char, u32)> {
+    let mut w = stat[stat.rfind(')')? + 1..].split_whitespace();
+    let state = w.next()?.chars().next()?;
+    let _ppid = w.next()?;
+    Some((state, w.next()?.parse().ok()?))
 }
 
 /// How much of a child's error output is kept: it is always read to the end (a full pipe would block the child),
@@ -660,6 +686,8 @@ pub fn app_protected() -> Vec<(PathBuf, bool)> {
     // the knowledge index's folder (`rag::dir`, beside `accounts`): its key file, endpoint file, models, indexes and
     // Qdrant's program and storage
     out.push((crate::rag::dir(), true));
+    // every project's code map (`codemap::root`): the tools read it, only the app's own builds write it
+    out.push((crate::codemap::root(), true));
     // the swarm's boards and who-is-who (`swarm`): members post through `rbx_team`, so nobody can forge a post or a name
     // (not `swarm-trees`: the members' own copies, which they write)
     out.push((w.join("swarm"), true));
@@ -2727,6 +2755,27 @@ mod job_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_stat_line_gives_its_state_and_group_whatever_the_name() {
+        assert_eq!(stat_state_group("4242 (sh) Z 1 4242 4242 0 -1"), Some(('Z', 4242)));
+        assert_eq!(stat_state_group("77 (a (b) c) S 1 70 70 0"), Some(('S', 70)));
+        assert_eq!(stat_state_group("garbage"), None);
+    }
+
+    /// A group whose only member has exited but is not yet reaped is empty (Linux counts the zombie; a Mac does not).
+    #[cfg(unix)]
+    #[test]
+    fn a_group_left_with_only_an_unreaped_member_is_empty() {
+        use std::os::unix::process::CommandExt;
+        let mut child = Command::new("sh").args(["-c", "sleep 30"]).process_group(0).spawn().unwrap();
+        let g = child.id();
+        assert!(signal_group(g, "-0"), "running");
+        assert!(signal_group(g, "-KILL"));
+        std::thread::sleep(std::time::Duration::from_millis(300)); // exited, still unreaped
+        assert!(!signal_group(g, "-0"), "only a zombie is left");
+        let _ = child.wait();
+    }
+
     /// Gemini's updater looks at this file's time; a check it thinks just happened opens no window (Windows).
     #[cfg(windows)]
     #[test]

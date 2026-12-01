@@ -20,7 +20,8 @@ MAX_IMAGES = 4
 # which guides to load for which kind of request lives in routing.txt (the app uses the same file)
 INSTRUCTIONS = """rbxkit: Roblox Studio toolkit. It works beside the Roblox Studio MCP tools (execute_luau, screen_capture,
 start_stop_play, ...). rbx_studio_snippet returns ready-made Luau to run in Studio. Tools that produce images return
-them: always look before reporting a model, texture or icon as done.
+them: always look before reporting a model, texture or icon as done. rbx_codemap is a map of the game's code (which
+script requires which module, who fires and answers each remote): ask it before searching or opening scripts.
 
 {routing}- Generated textures: `rbx_generate_texture` makes surface materials, particle sprites and decals (through the user's Gemini
   key, or by asking the user to make the image in their Gemini chat). For plain tileable surfaces prefer Studio's generate_material.
@@ -55,6 +56,8 @@ it before answering or starting work, and save the user's corrections with actio
 user's skills, rbx_guide reads a guide, rbx_board keeps the project's board, rbx_team starts helpers that work at the
 same time, rbx_image makes or keeps an image on the user's own Gemini plan (a few considered ones, never batches), and
 rbx_video looks at a video. Tools that produce images return them: look before reporting visual work as done.
+rbx_codemap is a map of the project's code: ask it where something lives and what uses it before searching or opening
+files, then open only the lines it points to.
 """
 
 # The tools only a Roblox project gets: Studio, Blender, textures and effects, the place's scripts, Roblox's market and
@@ -798,6 +801,32 @@ def t_vault(a):
     return _direct(rbxvault.run, a.get("action") or "search", a)
 
 
+def t_codemap(a):
+    """Ask the project's code map (rbxcodemap.py; the app keeps it up to date in FRIDAE_CODEMAP). A map not built yet is
+    built first, from the code alone."""
+    out = os.environ.get("FRIDAE_CODEMAP", "").strip()
+    project = os.environ.get("RBXKIT_PROJECT", "").strip()
+    if not out:
+        return result("This chat has no project folder on this computer, so it has no code map: search the files instead.", False)
+    what = a.get("action") or "query"
+    text = (a.get("question") or a.get("name") or "").strip()
+    if what != "report" and not text:
+        return result("Give 'question' (query) or 'name' (explain, path, affected).", False)
+    if not os.path.exists(os.path.join(out, "out", "graph.json")) and project and os.path.isdir(project):
+        ok, said = run_rbx(["codemap", "build", "--project", project, "--out", out], timeout=300)
+        if not ok:
+            return result("The code map could not be built, so search the files instead: " + said[-400:], False)
+    args = ["codemap", "ask", "--out", out, "--what", what, "--text", text]
+    if what == "path":
+        if not (a.get("to") or "").strip():
+            return result("path needs 'to': the second thing to connect 'name' with.", False)
+        args += ["--to", a["to"].strip()]
+    if a.get("budget"):
+        args += ["--budget", str(max(300, min(int(a["budget"]), 8000)))]
+    ok, said = run_rbx(args, timeout=120)
+    return result(said, ok, False)
+
+
 # ------------------------------------------------------------ promo tool
 # A render can outlast the client's call timeout, so it runs in a thread and the call returns a job id once it
 # would take longer than PROMO_SYNC_SECONDS. The child processes rbxpromo starts never read our stdin (the
@@ -1465,6 +1494,21 @@ def schema(props, required=()):
 
 S = {"type": "string"}
 TOOLS = [
+    ("rbx_codemap", "A map of this project's code, built from the code alone and kept up to date after every turn: files, "
+     "functions and what calls or uses what (in a Roblox game also which script require()s which module, and which "
+     "scripts fire and answer each RemoteEvent and RemoteFunction, listed as '<name> (remote)'). Ask it BEFORE grep or "
+     "opening files: it names the files and line numbers to read. 'query' (question: plain words, e.g. 'where is the "
+     "throw power worked out') returns the matching functions and files with their neighbours; 'explain' (name: a "
+     "file, function or remote) shows one thing and everything connected to it; 'path' (name, to) the chain linking "
+     "two things; 'affected' (name) what may break if it changes; 'report' the map's overview (main parts, most "
+     "connected files). Each result gives src= (file) and loc= (line) to open. A truncated answer says how to narrow it.",
+     schema({"action": {"type": "string", "enum": ["query", "explain", "path", "affected", "report"]},
+             "question": {"type": "string", "description": "query: what you are looking for, in plain words"},
+             "name": {"type": "string", "description": "explain/path/affected: a file (ThrowMath.luau), function (powerFactor) or remote (Throw)"},
+             "to": {"type": "string", "description": "path: the second thing"},
+             "budget": {"type": "integer", "description": "query: about how many tokens the answer may use (default 1500)"}},
+            ["action"]),
+     t_codemap),
     ("rbx_guide", "Read rbxkit guides that must be read in full (always 'workflow'), or one section of a guide. A guide over 12 KB "
      "comes as its opening plus a list of its sections with sizes (except workflow, studio, critic, producer, game-bible, "
      "which always come whole): then ask for the sections the task needs with `section`. For anything else, look it up "

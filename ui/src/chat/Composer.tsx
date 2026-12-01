@@ -217,7 +217,7 @@ export function Dock() {
           ))}
         </div>
         <input type="file" id="file" ref={file} multiple hidden onChange={(e) => { [...(e.currentTarget.files || [])].forEach(addFile); e.currentTarget.value = ""; }} />
-        <textarea id="box" ref={box} rows={1} placeholder={busy ? "Add to it while it works. Sent the moment it finishes." : "What should we build or test?"} autofocus
+        <textarea id="box" ref={box} rows={1} placeholder={busy ? "Add to it while it works. Sent the moment it finishes." : "Ask anything."} autofocus
           onInput={() => { slash.on = true; slash.sel = 0; typed(true); }} onBlur={() => { if (slash.on) { slash.on = false; poke(); } }} onKeyDown={onKey} />
         <div class="c-bar">
           <span class="pick">

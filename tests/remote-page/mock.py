@@ -19,11 +19,71 @@ STATUS = {"ok": True, "version": "1.2.3", "studio": True, "blender": True, "swar
                  "models": {"gemini": [["gemini-4-carbon-low", "Gemini 4 Carbon (Low)"], ["gemini-4-carbon-medium", "Gemini 4 Carbon (Medium)"], ["gemini-4-carbon-high", "Gemini 4 Carbon (High)"], ["gemini-4-neon-high", "Gemini 4 Neon (High)"], ["gemini-4-neon-xhigh", "Gemini 4 Neon (XHigh)"], ["gemini-pro-orchestrator", "Gemini Pro Orchestrator"]], "opencode": [["opencode-go/beam-free", "OpenCode Go · beam-free"], ["opencode-go/claude-haiku-5-5", "OpenCode Go · claude-haiku-5-5"], ["opencode-go/deepseek-v4-pro", "OpenCode Go · deepseek-v4-pro"], ["opencode-go/deepseek-v4.1-flash", "OpenCode Go · deepseek-v4.1-flash"], ["opencode-go/gemini-4-argon", "OpenCode Go · gemini-4-argon"], ["opencode-go/glm-5.3", "OpenCode Go · glm-5.3"], ["opencode-go/glm-5.3-flash", "OpenCode Go · glm-5.3-flash"], ["opencode-go/gpt-5.6-luna", "OpenCode Go · gpt-5.6-luna"], ["opencode-go/gpt-6-luna", "OpenCode Go · gpt-6-luna"], ["opencode-go/grok-4.7", "OpenCode Go · grok-4.7"], ["opencode-go/hy4", "OpenCode Go · hy4"], ["opencode-go/hy4-flash-free", "OpenCode Go · hy4-flash-free"], ["opencode-go/kimi-k2.7-code", "OpenCode Go · kimi-k2.7-code"], ["opencode-go/kimi-k3", "OpenCode Go · kimi-k3"], ["opencode-go/kimi-k3.1-pro", "OpenCode Go · kimi-k3.1-pro"], ["opencode-go/minimax-m3", "OpenCode Go · minimax-m3"], ["opencode-go/qwen3.8-max", "OpenCode Go · qwen3.8-max"], ["opencode-go/qwen4-max", "OpenCode Go · qwen4-max"], ["opencode/beam-free", "OpenCode Zen · beam-free"], ["opencode/big-pickle", "OpenCode Zen · big-pickle"], ["opencode/claude-opus-5-5", "OpenCode Zen · claude-opus-5-5"], ["opencode/glm-5.3", "OpenCode Zen · glm-5.3"]],
                             "cursor": [["auto", "Auto"], ["composer-2.5", "Composer 2.5"], ["composer-2.5-fast", "Composer 2.5 Fast"], ["gpt-5.3-codex-low", "Codex 5.3 Low"], ["gpt-5.3-codex-low-fast", "Codex 5.3 Low Fast"], ["gpt-5.3-codex", "Codex 5.3"], ["gpt-5.3-codex-fast", "Codex 5.3 Fast"], ["gpt-5.3-codex-high", "Codex 5.3 High"], ["gpt-5.3-codex-high-fast", "Codex 5.3 High Fast"], ["gpt-5.3-codex-xhigh", "Codex 5.3 Extra High"], ["gpt-5.3-codex-xhigh-fast", "Codex 5.3 Extra High Fast"], ["claude-opus-5-5", "Claude Opus 5.5"], ["claude-opus-5-5-thinking", "Claude Opus 5.5 Thinking"], ["claude-opus-5-5-thinking-fast", "Claude Opus 5.5 Thinking Fast"], ["claude-opus-5-5-max-fast", "Claude Opus 5.5 Max Fast"], ["grok-5", "Grok 5"]]},
                  "default_models": {"gemini": "gemini-4-carbon-medium", "opencode": "opencode-go/glm-5.3", "cursor": "auto"},
-                 "sign_in": {"claude": {"offered": True, "state": "in"}}},
+                 "sign_in": {"claude": {"offered": True, "state": "in", "who": "you@example.com"}, "claude:work": {"offered": True, "state": "in", "who": "work@example.com"},
+                             "gemini": {"offered": True, "state": "in", "who": "personal@example.com"}, "cursor": {"offered": True, "state": "out"}},
+                 "accounts": {"claude": {"offered": True, "accounts": [{"id": "claude:work", "name": "work", "n": 2}], "most": 20}},
+                 "opencode": {"signed_in": ["OpenCode Go"], "known": True}},
           "compact_idle": "on_return", "compact_after": None}
+# what the other computer installs when asked (Settings, Connections), and its status while it does
+INSTALLING = ["gemini", "cursor"]
+def rstatus():
+    st = json.loads(json.dumps(RSTATUS)); ai = st["ai"]
+    ai["install"] = {"can": ["claude", "gemini", "chatgpt", "cursor", "opencode"], "now": None, "waiting": [], "done": {}}
+    began = S.get("inst_at")
+    if began:
+        n = (time.time() - began) / 3
+        for k, x in enumerate(INSTALLING):
+            if n >= k + 1: ai["installed"][x] = True; ai["install"]["done"][x] = {"ok": True, "note": "Installed. Sign in to it next."}; ai["sign_in"][x] = {"offered": True, "state": "out"}
+            elif n >= k: ai["install"]["now"] = x
+            else: ai["install"]["waiting"].append(x)
+    # MOCK_SIGNIN=1: that computer has Claude, Gemini and Cursor installed and signed out, to sign in from here (the
+    # link way, app-rs/src/signin.rs); each press below changes what its status says
+    if os.environ.get("MOCK_SIGNIN"):
+        for x in ("claude", "gemini", "cursor"):
+            ai["installed"][x] = True; ai["sign_in"][x] = {"offered": True, "state": "out", "login": {"state": "", "message": ""}}
+    for x, v in S.get("rsign", {}).items():
+        if x == "opencode": ai["opencode"] = v
+        else: ai["sign_in"][x] = v
+    return st
+# a sign-in pressed here for that computer (MOCK_SIGNIN): the link, code and paste each tool gives the link way (made up)
+LINKS = {"claude": ("https://claude.ai/oauth/authorize?code=true&demo=1", "", True), "gemini": ("https://accounts.google.com/o/oauth2/auth?demo=1", "", True),
+         "cursor": ("https://cursor.com/loginDeepControl?demo=1", "", False), "opencode": ("https://opencode.ai/auth/device?demo=1", "WXYZ-1234", False)}
+def rsign(rest, body):
+    sg = S.setdefault("rsign", {}); x = body.get("ai") or "opencode"; act = body.get("action")
+    if rest == "/api/opencode":
+        if act == "login": sg[x] = {"signed_in": [], "known": True, "login": {"state": "waiting", "url": LINKS[x][0], "code": LINKS[x][1], "message": ""}}; S["rsign_at"] = time.time()
+        elif act == "cancel": sg[x] = {"signed_in": [], "known": True, "login": {"state": "", "url": "", "code": "", "message": ""}}
+        return dict(sg.get(x, {}).get("login", {}), ok=True)
+    cur = rstatus()["ai"]["sign_in"].get(x, {})
+    if act == "login":
+        if not body.get("elsewhere"): return {"ok": False, "error": "Not from here."}
+        if cur.get("state") == "in" and not body.get("sure"):
+            return dict(cur, ok=False, confirm=True, error="Claude says it is signed in as " + (cur.get("who") or "an account") + ". Signing in again replaces that sign-in, also outside Fridae. Press again to go on.")
+        url, code, paste = LINKS[x]
+        sg[x] = {"offered": True, "state": "out", "login": {"state": "waiting", "message": "", "link": True, "url": url, "code": code, "paste": paste, "pasted": False}}
+        S["rsign_at"] = time.time()
+    elif act == "paste":
+        if not (body.get("text") or "").strip(): return {"ok": False, "error": "Paste the code from the sign-in page first."}
+        if "bad" in body["text"]:
+            sg[x] = {"offered": True, "state": "out", "login": {"state": "failed", "message": "Couldn't log in: That code wasn't accepted."}}
+        else:
+            sg[x]["login"]["pasted"] = True; S["rsign_done"] = (x, time.time())
+    elif act == "cancel":
+        sg[x] = {"offered": True, "state": "out", "login": {"state": "", "message": ""}}
+    return dict(sg.get(x, cur), ok=True)
+def rsign_tick():
+    """a sign-in that needs nothing pasted (Cursor, OpenCode) finishes 6 s after it started; a pasted code in 2 s"""
+    sg = S.get("rsign", {}); now = time.time()
+    for x, v in list(sg.items()):
+        login = v.get("login", {})
+        if login.get("state") != "waiting": continue
+        if x == "opencode" and now - S.get("rsign_at", now) > 6: sg[x] = {"signed_in": ["OpenCode Go"], "known": True, "login": {"state": "done", "url": "", "code": "", "message": ""}}
+        elif x == "cursor" and now - S.get("rsign_at", now) > 6: sg[x] = {"offered": True, "state": "in", "who": "you@example.com", "login": {"state": "done", "message": ""}}
+        elif login.get("pasted") and S.get("rsign_done", ("", 0))[0] == x and now - S["rsign_done"][1] > 2: sg[x] = {"offered": True, "state": "in", "who": "you@example.com", "login": {"state": "done", "message": ""}}
 # the other computer offers fewer AIs and starts new chats on OpenCode: the message box's AI chip must read its status
 RSTATUS = {"ok": True, "version": "1.2.3", "studio": False, "blender": False, "max_agents": 8, "plugin": {"connected": False}, "update": {},
            "ai": {"offered": ["claude", "opencode"], "installed": {"claude": True, "opencode": True}, "default": "opencode",
+                  "sign_in": {"claude": {"offered": True, "state": "in", "who": "you@example.com"}}, "opencode": {"signed_in": [], "known": True},
                   "models": {"opencode": [["oc/big", "OpenCode Zen · big-pickle"]]}, "default_models": {"opencode": "oc/big"}}}
 
 def local0():
@@ -225,6 +285,7 @@ POSTS = []
 def reset():
     with COND:
         S["local"] = local0(); S["machines"] = machines0(); S["remote"] = {"m1": remote0("m1")}; S["found"] = copy.deepcopy(FOUND)
+        for k in ("rsign", "rsign_at", "rsign_done", "inst_at"): S.pop(k, None)
         del POSTS[:]; COND.notify_all()
 reset()
 
@@ -280,13 +341,27 @@ def chat_api(st, p, q, body, prefix):
         with COND:
             push(st["events"], dict(pr, kind="project", agent=body.get("agent"))); COND.notify_all()
         return {"ok": True, "project": pr}
+    if p == "/api/project" and body and body.get("action") == "box":   # "Move to" in a project's menu (projects.rs set_box)
+        pr = next((x for x in st["projects"] if x["path"] == body.get("path")), None)
+        if not pr: return {"ok": False, "error": "That is not one of your projects."}
+        pr.setdefault("box_auto", pr.get("box", "program"))   # what its files say, for "Let its files decide"
+        if body.get("box") in ("game", "program", "website"): pr["box"], pr["box_set"] = body["box"], True
+        else: pr["box"], pr["box_set"] = pr["box_auto"], False
+        return {"ok": True, "project": pr}
     if p == "/api/projects": return {"projects": st["projects"], "default_parent": "H:/games", "default_parent_plain": "H:/work", "git": True}
     if p == "/api/history": return st["history"]
     if p == "/api/review":
         path = q.get("path", [""])[0] if body is None else body.get("path")
+        # the demo's Skyline Obby has a studio run going (its play/pause and menu sit on the top bar: chat/Head.tsx)
+        if os.environ.get("MOCK_DEMO") and "Skyline Obby" in (path or ""):
+            run = st.setdefault("demo_run", {"on": True, "lead": "a1", "stage": "build", "paused": False, "gates": [], "max_experts": 2, "checkpoints": [],
+                                             "stages": [{"id": "plan", "status": "done"}, {"id": "build", "status": "working"}, {"id": "test", "status": "todo"}]})
+            return {"ok": True, "project": path, "key": "k", "run": run, "lead_live": True, "lead_active": True, "waiting": False, "items": [], "needs": []}
         return {"ok": True, "project": path, "key": "k", "run": {"on": False}, "items": [], "needs": []}
     if p == "/api/chat-move":   # moving a chat between computers (agents.rs hold_for_move / move_out / move_in / moved_away)
         act, aid = body.get("action"), body.get("agent")
+        if act == "check":   # the computer it goes to says first that the chat can carry on there
+            return {"ok": True, "ai": "claude", "same_ai": True, "installed": True, "signed_out": False, "room": True, "name": "Claude"}
         if act == "hold":
             st.setdefault("held", {})[aid] = bool(body.get("on")); return {"ok": True}
         if act == "out":
@@ -331,6 +406,27 @@ def chat_api(st, p, q, body, prefix):
             push(st["events"], {"kind": "agent_new", "agent": aid, "name": "Opened " + str(body.get("id")), "ai": "claude", "restored": True}); COND.notify_all()
         return {"ok": True, "agent": aid}
     return None
+
+def codemap_of(path):
+    """A made-up code map for a project (Overview > Chats draws it around the project): files tied where one uses
+    another, and a few remotes; the same every time for the same project."""
+    import random
+    if not path or (os.environ.get("MOCK_ONE_MAP") and os.environ["MOCK_ONE_MAP"] not in path):
+        return {"none": True, "files": [], "links": []}   # MOCK_ONE_MAP=<part of a path>: only that project has a map
+    r = random.Random(path)
+    words = ["Main", "Data", "Config", "Shop", "Pets", "Eggs", "Rebirth", "UI", "HUD", "Sounds", "Camera", "Input",
+             "Leaderstats", "Quests", "Trails", "Codes", "Gamepasses", "Zones", "Spawner", "Effects", "Tween", "Signal"]
+    files = [{"id": "src/%s.luau" % w, "label": w + ".luau", "size": r.randint(2, 40)} for w in r.sample(words, r.randint(12, 20))]
+    links = []
+    for i, f in enumerate(files[1:], 1):
+        for j in r.sample(range(i), min(i, r.randint(1, 2))):
+            links.append([files[j]["id"], f["id"], r.randint(1, 6), "uses"])
+    for name in r.sample(["Buy", "Hatch", "Rebirth", "Equip", "Claim"], 3):
+        files.append({"id": "remote:" + name, "label": name, "kind": "remote"})
+        links.append(["remote:" + name, r.choice(files[:5])["id"], 1, "remote"])
+        links.append(["remote:" + name, r.choice(files[5:12])["id"], 1, "remote"])
+    return {"state": {"ok": True}, "building": False, "files": files, "links": links, "total_files": len(files)}
+
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -393,7 +489,15 @@ class H(BaseHTTPRequestHandler):
                 ev = wait_events(st["events"], after, lambda: not st["off"])
                 if st["off"]: return self.refuse(st)
                 return self.send({"events": ev, "boot": st["boot"]})
-            if rest == "/api/status": return self.send(RSTATUS)
+            if rest == "/api/status": rsign_tick(); return self.send(rstatus())
+            if rest in ("/api/signin", "/api/opencode") and body is not None: return self.send(rsign(rest, body))
+            # Install / Install all missing on that computer: each takes 3 s, one after another
+            if rest == "/api/ais/install":
+                if not S.get("inst_at"): S["inst_at"] = time.time()
+                return self.send({"ok": True, "started": INSTALLING, "not_here": []})
+            # a computer asking to connect to that one, until it is answered from here
+            if rest == "/api/remote/asks": return self.send([] if S.get("answered") else [{"req": "q1", "name": "Old laptop", "addr": "10.0.1.23", "at": 0}])
+            if rest == "/api/remote/answer": S["answered"] = True; return self.send({"ok": True})
             if rest.startswith("/img/"): return self.send(PNG, ctype="image/png")
             r = chat_api(st, rest, q, body, "r")
             return self.send(r if r is not None else {"ok": True})
@@ -407,6 +511,8 @@ class H(BaseHTTPRequestHandler):
             if os.path.isfile(f) and ".." not in p: return self.send(open(f, "rb").read(), ctype=TYPES.get(os.path.splitext(f)[1], "application/octet-stream"))
             return self.send(b"", 404, "text/plain")
         if body is not None: POSTS.append([p, body])
+        # a sign-in's link, opened in this computer's browser (the stand-in only notes it)
+        if p == "/api/open-link": return self.send({"ok": (body or {}).get("url", "").startswith("https://")})
         # ---- the client's page API (Task B) ----
         if p == "/api/remote/machines":
             ms = [dict(m, online=not S["remote"].get(m["id"], {}).get("off"), paired=S["remote"].get(m["id"], {}).get("off") != "unpaired") for m in S["machines"].values()]
@@ -425,10 +531,27 @@ class H(BaseHTTPRequestHandler):
                 if S["remote"][f["id"]]["off"] in ("unpaired", "changed"): S["remote"][f["id"]]["off"] = False
                 COND.notify_all()
             return self.send({"ok": True, "machine": m})
+        # ---- pairing with no code: asked, then allowed on the other computer after a few seconds ----
+        if p == "/api/remote/ask":
+            f = next((x for x in S["found"] if x["addr"] == body.get("addr") or x["name"].lower() == (body.get("addr") or "").lower()), None)
+            if not f: return self.send({"ok": False, "error": "Couldn't reach that computer."})
+            S["asked"] = time.time()
+            return self.send({"ok": False, "waiting": True, "addr": f["addr"], "port": f["port"], "fp": f["fp"], "host_id": f["id"], "name": f["name"], "req": "r1", "key": "k1", "life": 120})
+        if p == "/api/remote/ask-wait":
+            if time.time() - S.get("asked", 0) < 4: return self.send({"ok": False, "waiting": True})
+            f = next(x for x in S["found"] if x["id"] == body.get("host_id"))
+            m = {"id": f["id"], "name": f["name"], "addr": f["addr"], "port": f["port"], "fp": f["fp"], "online": True, "last_seen": time.time()}
+            with COND:
+                S["machines"][f["id"]] = m; S["remote"].setdefault(f["id"], remote0(f["id"])); COND.notify_all()
+            return self.send({"ok": True, "machine": m})
+        if p == "/api/remote/answer":
+            S["answered"] = True
+            return self.send({"ok": True})
         # ---- this computer letting others connect (Settings, Other computers) ----
         if p == "/api/remote/host":
             return self.send({"on": True, "port": 47530, "id": "me", "name": "Laptop", "fp": "c3" * 32, "devices": [], "code": None, "error": None})
         if p == "/api/notes": return self.send({"all": {"notes": 0, "rules": 0}})
+        if p == "/api/codemap": return self.send(codemap_of(q.get("path", [""])[0]))
         if p == "/api/knowledge-graph": return self.send({"notes": KN["notes"], "links": [list(l) for l in KN["links"]], "categories": KN["categories"]})
         # Setup's skills: the library (one entry per skill on the map, with its category) and, once, the line saying
         # how the skills and notes were sorted into categories; {action: "sorted_seen"} says it was shown

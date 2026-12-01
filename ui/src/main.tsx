@@ -1,6 +1,7 @@
 /* The new screens' way in. The old page (ui/index.html) calls fridae.mount("<screen>", element) where it used to
    paint that screen itself, writes what it fetches into fridae.store, and hands over what the screens need of it
    with fridae.setHost. What the old page still needs of a moved screen is here too (windows, settings, usage, ai, skills). */
+import { Asks } from "./remote/Pair";
 import { render, type ComponentType } from "preact";
 import { store } from "./store";
 import { setHost } from "./host";
@@ -61,6 +62,8 @@ w.fridae = {
 setUpFrame();
 /* the palette (Command+K) lives over everything, in a box of its own; the keyboard's shortcuts are one listener */
 { const box = document.createElement("div"); box.id = "pal-host"; document.body.appendChild(box); render(<Palette />, box); installKeys(); }
+/* a computer asking to connect is asked about on every screen, not only beside the chats */
+{ const box = document.createElement("div"); box.id = "asks-host"; document.body.appendChild(box); render(<Asks />, box); }
 installCopyClean();  /* what is copied from the window never carries its token (copyClean.ts) */
 /* the old page ran first: whatever it kept for the new screens is handed over now */
 if (typeof w.fridaeReady === "function") w.fridaeReady();

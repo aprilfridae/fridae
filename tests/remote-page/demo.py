@@ -2,11 +2,13 @@
 is anyone's real work. A few games and a plain project, a finished chat with its steps and a code block, and one
 chat still at work."""
 
-G1, G2, P1 = "/Users/demo/Games/Skyline Obby", "/Users/demo/Games/Lantern Tales", "/Users/demo/Work/Portfolio"
+G1, G2, P1, P2 = "/Users/demo/Games/Skyline Obby", "/Users/demo/Games/Lantern Tales", "/Users/demo/Work/Portfolio", "/Users/demo/Work/Clip Cutter"
 
-PROJECTS = [{"path": G1, "name": "Skyline Obby", "type": "game", "kind": "game", "bible": True},
-            {"path": G2, "name": "Lantern Tales", "type": "game", "kind": "game", "bible": True},
-            {"path": P1, "name": "Portfolio site", "type": "plain", "kind": "plain", "bible": False}]
+# `box`: the sidebar's box each is listed in (app-rs projects.rs describe)
+PROJECTS = [{"path": G1, "name": "Skyline Obby", "type": "game", "kind": "game", "bible": True, "box": "game"},
+            {"path": G2, "name": "Lantern Tales", "type": "game", "kind": "game", "bible": True, "box": "game"},
+            {"path": P1, "name": "Portfolio site", "type": "plain", "kind": "plain", "bible": False, "box": "website"},
+            {"path": P2, "name": "Clip Cutter", "type": "plain", "kind": "plain", "bible": False, "box": "program"}]
 
 LAVA = """The lava stage is in. Six jumps over a pool of lava that rises a little every ten seconds, with a checkpoint after every third jump.
 
