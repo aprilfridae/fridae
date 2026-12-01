@@ -162,10 +162,13 @@ function OpenCode({ on }: { on: On }) {
   const here = !on.m, oc = on.a.opencode || {}, signed: string[] = oc.signed_in || [], waiting = waitingIn(oc);
   const mark = <span class="wg-mark"><AiLogo ai="opencode" size={16} /></span>;
   const s = here ? openCodeSignIn() : null, steps = here ? stepsHere("opencode") : stepsAt(on.m, "opencode", on.a, on.act);
-  const line = waiting ? <><Dots />Signing in...</> : signed.length ? signed.join(", ") : oc.pending ? "Signed in" : oc.known === false ? "Checking the sign-in..." : "Free models only";
+  /* `checked`: a check was tried and could not tell (OpenCode did not answer); it is tried again every minute */
+  const unsure = oc.known === false && !!oc.checked, settled = oc.known !== false || unsure;
+  const line = waiting ? <><Dots />Signing in...</> : signed.length ? signed.join(", ") : oc.pending ? "Signed in"
+    : unsure ? "Couldn't check the sign-in just now. Fridae tries again every minute." : oc.known === false ? "Checking the sign-in..." : "Free models only";
   const act = waiting || oc.pending ? null
-    : here ? (signed.length ? (!s!.buttons.length && <SignIn ai="opencode" label="Sign in again" action="login" busy={on.busy} />) : oc.known !== false && !steps && <SignIn ai="opencode" label="Sign in" action="login" main />)
-    : !signed.length && oc.known !== false && <Press cls="pill sm main" onPress={() => on.act("opencode", "login")}>Sign in</Press>;
+    : here ? (signed.length ? (!s!.buttons.length && <SignIn ai="opencode" label="Sign in again" action="login" busy={on.busy} />) : settled && !steps && <SignIn ai="opencode" label="Sign in" action="login" main />)
+    : !signed.length && settled && <Press cls="pill sm main" onPress={() => on.act("opencode", "login")}>Sign in</Press>;
   return <Row id="opencode" mark={mark} name="OpenCode" line={line} title="Fridae's own OpenCode sign-in. Your own OpenCode is never changed." act={act}
     steps={steps} />;
 }

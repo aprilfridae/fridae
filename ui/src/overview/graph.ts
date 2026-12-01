@@ -20,6 +20,7 @@ import { bornAt, memberOf, splitExpert } from "../sidebar/team";
 import { g3, load3d } from "./load3d";
 import { ovMode } from "./mode";
 import { api } from "../api";
+import { nameOf } from "../remote/route";
 import type { Layout, Space } from "../graph3d/index";
 
 type Node = { id: string; kind: "project" | "chat" | "expert" | "saved" | "step" | "code"; label: string;
@@ -93,7 +94,12 @@ function wanted() {
     const lid = leadOf.get(x.path), lp = lid && byId.get(lid);
     add("proj:" + x.path, "project", x.name, { path: x.path, lead: lid || null, busy: open.some((p) => p.busy && p.project === x.path), weight: lp ? Math.min(6, steps(lp.id) / 3) : 0 });
   }
-  if (open.some((p) => isChat(p) && !p.own)) add("proj:", "project", "No project", { path: "", busy: open.some((p) => p.busy && isChat(p) && !p.own) });
+  /* No project, once for each computer with such chats open ("m1~" for another computer's, as in the side list) */
+  const loose = open.filter((p) => isChat(p) && !p.own);
+  for (const k of new Set(loose.map((p) => p.project || ""))) {
+    const m = k.endsWith("~") ? k.slice(0, -1) : "";
+    add("proj:" + k, "project", m ? "No project on " + nameOf(m) : "No project", { path: k, busy: loose.some((p) => p.busy && (p.project || "") === k) });
+  }
   for (const p of open) {
     const label = p.helper ? splitExpert(p.name, p.expert)[0] : p.name, m = p.helper && memberOf(s.teams, p.id);
     /* a member of a team's run: `swarm` is its state there (parked is drawn dimmer, being checked with a ring) */
@@ -124,9 +130,14 @@ function wanted() {
     const hung = new Set<string>();
     for (const f of files) { const r = find(f.id); if (!hung.has(r)) { hung.add(r); link(pid, id(f.id)); } }   /* files come best-connected first */
   }
-  /* a saved chat of no project, with no square to hang from, is left out */
-  for (const id of [...want.keys()]) if (id.startsWith("saved:") && !links.some((l) => l[1] === id)) want.delete(id);
-  return { want, links };
+  /* a chat with nothing to hang from is left out, and what hangs from it: a saved chat of no project, and a chat still
+     open whose project was taken off Fridae's list (its folder kept; the side list no longer shows it either) */
+  const hangs = (id: string) => id.startsWith("saved:") || id.startsWith("chat:") || id.startsWith("step:");
+  for (let left = true; left; ) {
+    left = false;
+    for (const id of [...want.keys()]) if (hangs(id) && !links.some((l) => l[1] === id && want.has(l[0]))) { want.delete(id); left = true; }
+  }
+  return { want, links: links.filter((l) => want.has(l[0]) && want.has(l[1])) };
 }
 /* Bring the nodes into line with what there is to show. Says what changed: "layout" when a project, a chat or a tie
    between them came or went (the nodes must find their places again), "look" when only what is drawn did (a step

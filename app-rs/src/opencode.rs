@@ -67,6 +67,11 @@ static LOADING: AtomicBool = AtomicBool::new(false);
 static SIGNED_IN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Whether `opencode auth list` has answered since the app started: until then nothing is said about the sign-in.
 static AUTH_KNOWN: AtomicBool = AtomicBool::new(false);
+/// Whether a check of the sign-in has been tried and come to an end (answered, failed, or given up on) since the app
+/// started: the page then says it could not tell, instead of "Checking" for ever.
+static AUTH_TRIED: AtomicBool = AtomicBool::new(false);
+/// How long `opencode models` and `opencode auth list` may take before they are given up on (they go to the network).
+const ASK_LIMIT: Duration = Duration::from_secs(90);
 /// What the app's server last said about its models' prices (`Prices`); None until read from the file or asked.
 static PRICES: Mutex<Option<Prices>> = Mutex::new(None);
 /// A sign-in has finished: the server starts again, and the model list is asked for again, once no turn uses the
@@ -261,10 +266,14 @@ pub fn load_models() {
                 let mut cmd = opencode(&exe);
                 cmd.args(args).stdin(Stdio::null()).stderr(Stdio::null());
                 // `--standalone` starts a `serve --stdio` of its own beside it (measured, 2.4.1): on Windows that child is
-                // in the app's job too, which the command is put in before it runs (`paths::end_with_app`)
+                // in the app's job too, which the command is put in before it runs (`paths::end_with_app`); elsewhere
+                // it is in the command's own group, so one given up on is ended with it
                 cmd.stdout(Stdio::piped());
+                #[cfg(unix)]
+                paths::own_group(&mut cmd);
                 let Ok(child) = paths::end_with_app(&mut cmd) else { return Default::default() };
-                child.wait_with_output().ok().map(|o| (String::from_utf8_lossy(&o.stdout).to_string(), o.status.success())).unwrap_or_default()
+                // a command that hangs (or whose server holds its output open) never leaves the sign-in unasked for good
+                output_within(child, ASK_LIMIT).unwrap_or_default()
             };
             let list = parse_models(&run(&["models"]).0);
             if !list.is_empty() {
@@ -277,9 +286,54 @@ pub fn load_models() {
                 *SIGNED_IN.lock().unwrap() = parse_auth_list(&auth);
                 AUTH_KNOWN.store(true, Ordering::SeqCst);
             }
+            AUTH_TRIED.store(true, Ordering::SeqCst);
         }
         LOADING.store(false, Ordering::SeqCst);
     });
+}
+
+/// What a command printed and whether it ended well, once it has ended, if that is within `limit`; one still running
+/// then is ended with everything it started, and the answer is None. What it printed comes back even when something
+/// it started (OpenCode's own server) still holds its output open after it has ended: that is ended too.
+fn output_within(mut child: Child, limit: Duration) -> Option<(String, bool)> {
+    let end = Instant::now() + limit;
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let (done_tx, done) = mpsc::channel::<()>();
+    if let Some(mut out) = child.stdout.take() {
+        let got = got.clone();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 8192];
+            while let Ok(n) = out.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                got.lock().unwrap().extend_from_slice(&buf[..n]);
+            }
+            let _ = done_tx.send(());
+        });
+    } else {
+        let _ = done_tx.send(());
+    }
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(100)),
+            _ => {
+                paths::end_trees(&[child.id()]);
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    // the command has ended: its output is all there once the pipe closes, or what is there by the limit (a second
+    // at least) when something it started keeps the pipe open, and that is ended
+    let wait = end.saturating_duration_since(Instant::now()).max(Duration::from_secs(1));
+    if done.recv_timeout(wait).is_err() {
+        paths::end_trees(&[child.id()]);
+    }
+    let text = String::from_utf8_lossy(&got.lock().unwrap()).into_owned();
+    Some((text, status.success()))
 }
 
 /// Ask for the model list and the sign-in again, after a sign-in, once the server that knows it can start
@@ -804,7 +858,7 @@ fn free_only() -> bool {
 /// nothing, and no sign-in pending), `pick` the model the user last picked, `login` the sign-in under way.
 pub fn state() -> Value {
     let (known, pending) = (AUTH_KNOWN.load(Ordering::SeqCst), RESTART.load(Ordering::SeqCst));
-    json!({"signed_in": signed_in(), "known": known, "pending": pending, "free_only": free_only() && !pending, "pick": saved_pick().0, "login": login_state()})
+    json!({"signed_in": signed_in(), "known": known, "checked": AUTH_TRIED.load(Ordering::SeqCst), "pending": pending, "free_only": free_only() && !pending, "pick": saved_pick().0, "login": login_state()})
 }
 
 /// For tests elsewhere that need Fridae's OpenCode in a known state: its list (as `opencode models` prints it), what
@@ -3368,6 +3422,69 @@ mod replay;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A plain system command for the timed reads (never OpenCode or any AI's program).
+    fn shell(line: &str) -> Command {
+        #[cfg(windows)]
+        let mut c = {
+            let mut c = Command::new("cmd");
+            c.args(["/C", line]);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut c = {
+            let mut c = Command::new("sh");
+            c.args(["-c", line]);
+            c
+        };
+        c.stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped());
+        #[cfg(unix)]
+        paths::own_group(&mut c);
+        c
+    }
+
+    #[test]
+    fn a_command_that_ends_gives_what_it_printed_and_how_it_ended() {
+        let got = output_within(shell("echo hello").spawn().unwrap(), Duration::from_secs(20));
+        let (text, ok) = got.expect("it ended in time");
+        assert!(text.contains("hello") && ok, "{text:?} {ok}");
+        let (_, ok) = output_within(shell("exit 3").spawn().unwrap(), Duration::from_secs(20)).expect("it ended in time");
+        assert!(!ok, "a failure says so");
+    }
+
+    #[test]
+    fn a_command_that_never_ends_is_ended_and_gives_nothing() {
+        #[cfg(windows)]
+        let line = "ping -n 60 127.0.0.1";
+        #[cfg(not(windows))]
+        let line = "sleep 60";
+        let t = Instant::now();
+        assert_eq!(output_within(shell(line).spawn().unwrap(), Duration::from_secs(2)), None);
+        assert!(t.elapsed() < Duration::from_secs(15), "given up on in time: {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn what_it_printed_comes_back_even_when_something_it_started_keeps_its_output_open() {
+        // (OpenCode's --standalone starts a server beside it, which inherits its output)
+        #[cfg(windows)]
+        let line = "start /b ping -n 60 127.0.0.1 & echo hello";
+        #[cfg(not(windows))]
+        let line = "sleep 60 & echo hello";
+        let t = Instant::now();
+        let got = output_within(shell(line).spawn().unwrap(), Duration::from_secs(4));
+        assert!(t.elapsed() < Duration::from_secs(15), "not held up by it: {:?}", t.elapsed());
+        let (text, ok) = got.expect("the command itself ended");
+        assert!(text.contains("hello") && ok, "{text:?}");
+    }
+
+    #[test]
+    fn the_page_is_told_when_a_check_of_the_sign_in_has_been_tried() {
+        AUTH_TRIED.store(false, Ordering::SeqCst);
+        assert_eq!(state()["checked"], false);
+        AUTH_TRIED.store(true, Ordering::SeqCst);
+        assert_eq!(state()["checked"], true);
+        AUTH_TRIED.store(false, Ordering::SeqCst);
+    }
 
     /// Probe (by hand, `--ignored`): the installed OpenCode takes the toolbox as `run` hands it (`servers_config` over
     /// `PUT /api/experimental/mcp/<name>`), connects to it with the key in its header, and writes the key to no file.

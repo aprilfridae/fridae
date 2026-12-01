@@ -401,6 +401,15 @@ def chat_api(st, p, q, body, prefix):
         with COND:
             push(st["events"], dict(pr, kind="project", agent=body.get("agent"))); COND.notify_all()
         return {"ok": True, "project": pr}
+    if p == "/api/project" and body and body.get("action") == "delete":   # agents.rs delete_project: off the list, its chats closed
+        pr = next((x for x in st["projects"] if x["path"] == body.get("path")), None)
+        if not pr: return {"ok": False, "error": "That is not one of your projects."}
+        with COND:
+            st["projects"].remove(pr)
+            for a in [e.get("agent") for e in st["events"] if e.get("kind") == "project" and e.get("path") == pr["path"]]:
+                push(st["events"], {"kind": "agent_removed", "agent": a})
+            COND.notify_all()
+        return {"ok": True}
     if p == "/api/project" and body and body.get("action") == "box":   # "Move to" in a project's menu (projects.rs set_box)
         pr = next((x for x in st["projects"] if x["path"] == body.get("path")), None)
         if not pr: return {"ok": False, "error": "That is not one of your projects."}

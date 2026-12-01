@@ -4242,6 +4242,8 @@ impl Agent {
                 "model_note": model_note.as_ref().map(|l| l.text.as_str()), "model_swap": model_note.as_ref().map(|l| l.swap), "model_told": model_note.as_ref().map(|l| l.told.clone()),
                 "images": infos.iter().filter(|i| i.kind == "image").map(|i| format!("/att/{}", i.name)).collect::<Vec<_>>(),
                 "files": infos.iter().filter(|i| i.kind != "image").map(|i| i.label.clone()).collect::<Vec<_>>(),
+                // (each attachment's file, which goes with the chat if it moves to another computer)
+                "att": infos.iter().map(|i| i.name.clone()).collect::<Vec<_>>(),
             }),
             );
         }
@@ -7045,7 +7047,7 @@ pub fn move_out(id: &str, mv: &str) -> Result<Value, String> {
     let (handover, _) = handover_plan(&st.log, ai_label(&ai), HANDOVER_CAP);
     // what the user sent meanwhile, each with how it was to go (model, effort, Full auto, Studio, autopilot,
     // overnight); the app's own wakes and carry-ons stay (they were for here). Attachments are this computer's files.
-    let queued: Vec<Value> = st.queue.iter().filter(|(_, _, a)| !a.wake && !a.app).map(|(_, t, a)| json!({"text": t, "model": a.model, "effort": a.effort, "full": a.full, "studio": a.studio, "autopilot": a.autopilot, "overnight": a.overnight})).collect();
+    let queued: Vec<Value> = st.queue.iter().filter(|(_, _, a)| !a.wake && !a.app).map(|(_, t, a)| json!({"text": t, "model": a.model, "effort": a.effort, "full": a.full, "studio": a.studio, "autopilot": a.autopilot, "overnight": a.overnight, "attachments": a.attachments})).collect();
     // (the summary written ahead goes too: a long chat is handed over there with it, as on a switch of AI here)
     let summary = st.handover_summary.as_ref().map(Stored::json);
     let mut out = json!({"id": agent.id, "name": st.name, "ai": ai, "model": st.model, "events": st.log, "handover": handover, "handover_summary": summary, "queued": queued});
@@ -7060,7 +7062,107 @@ pub fn move_out(id: &str, mv: &str) -> Result<Value, String> {
             out["native"] = n;
         }
     }
+    // and the pictures and files in it, while they fit in that request too (the oldest first)
+    let wanted = chat_files(out["events"].as_array().into_iter().flatten().chain(out["queued"].as_array().into_iter().flatten()));
+    let mut room = MOVE_MOST.saturating_sub(serde_json::to_string(&out).map_or(0, |t| t.len()));
+    let mut files = Vec::new();
+    for (dir, name) in wanted {
+        let Ok(bytes) = fs::read(paths::work(dir).join(&name)) else { continue };
+        let need = bytes.len() / 3 * 4 + 200;
+        if need <= room {
+            room -= need;
+            files.push(json!({"dir": dir, "name": name, "data": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes)}));
+        }
+    }
+    out["files"] = json!(files);
     Ok(out)
+}
+
+/// Whether `name` is a plain file name, as attachments and the chat's pictures are named.
+fn plain_file_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 200 && !name.starts_with('.') && !name.contains(['/', '\\', ':', '\0'])
+}
+
+/// The files a chat (its events, and what waits to be sent) shows or was sent, each once, by Fridae's folder for
+/// them: "attachments" for what the user attached (an event's `att` or `attachments`, and pictures shown as `/att/`),
+/// "chat-images" for pictures shown in it (`/img/`).
+fn chat_files<'a>(events: impl Iterator<Item = &'a Value>) -> Vec<(&'static str, String)> {
+    let mut out: Vec<(&'static str, String)> = Vec::new();
+    let mut add = |dir: &'static str, name: &str| {
+        if plain_file_name(name) && !out.iter().any(|(d, n)| *d == dir && n == name) {
+            out.push((dir, name.to_string()));
+        }
+    };
+    for e in events {
+        for u in e["images"].as_array().into_iter().chain(e["urls"].as_array()).flatten().filter_map(Value::as_str) {
+            if let Some(n) = u.strip_prefix("/att/") {
+                add("attachments", n);
+            } else if let Some(n) = u.strip_prefix("/img/") {
+                add("chat-images", n);
+            }
+        }
+        for n in e["att"].as_array().into_iter().chain(e["attachments"].as_array()).flatten().filter_map(Value::as_str) {
+            add("attachments", n);
+        }
+    }
+    out
+}
+
+/// The files that came with a moved chat (`move_out` there), saved in this computer's folders for them. A file of
+/// that name already here is kept: unless it is the same, the one that came is saved beside it under a new name.
+/// What was renamed, by (folder, old name): its new name.
+fn take_in_files(files: &Value) -> HashMap<(String, String), String> {
+    let mut renamed = HashMap::new();
+    for f in files.as_array().into_iter().flatten() {
+        let (dir, name) = (f["dir"].as_str().unwrap_or(""), f["name"].as_str().unwrap_or(""));
+        if !matches!(dir, "attachments" | "chat-images") || !plain_file_name(name) {
+            continue;
+        }
+        let Ok(bytes) = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, f["data"].as_str().unwrap_or("")) else { continue };
+        let folder = paths::work(dir);
+        let _ = fs::create_dir_all(&folder);
+        let mut to = name.to_string();
+        if folder.join(&to).exists() {
+            if fs::read(folder.join(&to)).is_ok_and(|b| b == bytes) {
+                continue;
+            }
+            to = format!("moved-{}-{name}", &paths::random_hex(4)[..6]);
+        }
+        if fs::write(folder.join(&to), &bytes).is_ok() && to != name {
+            renamed.insert((dir.to_string(), name.to_string()), to);
+        }
+    }
+    renamed
+}
+
+/// An event (or a waiting message) of a moved chat, pointing to its files' new names here (`take_in_files`).
+fn point_to_renamed(e: &mut Value, renamed: &HashMap<(String, String), String>) {
+    if renamed.is_empty() {
+        return;
+    }
+    let new = |dir: &str, n: &str| renamed.get(&(dir.to_string(), n.to_string())).cloned();
+    for key in ["images", "urls"] {
+        for u in e[key].as_array_mut().into_iter().flatten() {
+            let s = u.as_str().unwrap_or("").to_string();
+            let to = if let Some(n) = s.strip_prefix("/att/") {
+                new("attachments", n).map(|t| format!("/att/{t}"))
+            } else if let Some(n) = s.strip_prefix("/img/") {
+                new("chat-images", n).map(|t| format!("/img/{t}"))
+            } else {
+                None
+            };
+            if let Some(t) = to {
+                *u = json!(t);
+            }
+        }
+    }
+    for key in ["att", "attachments"] {
+        for n in e[key].as_array_mut().into_iter().flatten() {
+            if let Some(t) = new("attachments", n.as_str().unwrap_or("")) {
+                *n = json!(t);
+            }
+        }
+    }
 }
 
 /// The most a moving chat comes to with its AI's own conversation: under the 64 MB a request between two computers
@@ -7114,6 +7216,7 @@ fn moved_queue(queued: &Value, same_ai: bool) -> (String, Ask) {
         studio: any("studio"),
         autopilot: any("autopilot"),
         overnight: any("overnight"),
+        attachments: list.iter().flat_map(|q| q["attachments"].as_array().into_iter().flatten()).filter_map(Value::as_str).map(String::from).collect(),
         ..Ask::default()
     };
     (texts.join("\n\n"), ask)
@@ -7121,7 +7224,7 @@ fn moved_queue(queued: &Value, same_ai: bool) -> (String, Ask) {
 
 /// What the AI is told, once, when its chat has moved here from another of the user's computers: where from, where
 /// its project is now, and what stayed behind, so it checks before it carries on rather than assuming.
-fn move_note(from: &str, here: &str, project: Option<&str>, replaced: u64) -> String {
+fn move_note(from: &str, here: &str, project: Option<&str>, replaced: u64, files: &[String]) -> String {
     let from = if from.trim().is_empty() { "another of the user's computers".to_string() } else { format!("the user's computer \"{}\"", from.trim()) };
     let here = if here.trim().is_empty() { "this computer".to_string() } else { format!("\"{}\"", here.trim()) };
     let mut project = project.map(|p| format!(" The project's files were copied here first and are now at {p}; paths from before the move may differ.")).unwrap_or_default();
@@ -7129,8 +7232,13 @@ fn move_note(from: &str, here: &str, project: Option<&str>, replaced: u64) -> St
         let what = if replaced == 1 { "1 file" } else { &format!("{replaced} files") };
         project.push_str(&format!(" The copy replaced {what} that differed here; Fridae kept this computer's own versions in its moved-aside folder."));
     }
+    let (attached, left) = if files.is_empty() {
+        (String::new(), ", and files the user attached")
+    } else {
+        (format!(" The files the user attached came along and are now at: {}.", files.join(", ")), "")
+    };
     format!(
-        "[This chat was moved from {from} to {here}.{project} What ran there did not come along: dev servers, background commands, programs installed there, and files the user attached. Before carrying on, look at the project as it is here (for example `git status`), and don't redo work the chat already finished.]\n\n"
+        "[This chat was moved from {from} to {here}.{project}{attached} What ran there did not come along: dev servers, background commands, programs installed there{left}. Before carrying on, look at the project as it is here (for example `git status`), and don't redo work the chat already finished.]\n\n"
     )
 }
 
@@ -7174,7 +7282,13 @@ pub fn move_in(chat: &Value, project: Option<&str>, here: &str, mv: &str) -> Res
     let was = chat["ai"].as_str().filter(|a| paths::AIS.contains(a)).unwrap_or("claude").to_string();
     let ai = if paths::find_ai(&was).is_some() { was.clone() } else { paths::default_ai() };
     let id = moved_id(chat["id"].as_str().unwrap_or(""));
-    let kept = moved_events(events, here, &was, &ai);
+    let renamed = take_in_files(&chat["files"]);
+    let mut kept = moved_events(events, here, &was, &ai);
+    kept.iter_mut().for_each(|e| point_to_renamed(e, &renamed));
+    let mut queued = chat["queued"].clone();
+    queued.as_array_mut().into_iter().flatten().for_each(|q| point_to_renamed(q, &renamed));
+    // (the attached files the AI may be pointed to, where they are now)
+    let attached: Vec<String> = chat_files(kept.iter()).into_iter().filter(|(d, n)| *d == "attachments" && paths::work(d).join(n).is_file()).map(|(d, n)| paths::work(d).join(n).display().to_string()).collect();
     // the summary written ahead there, of the chat's first so many events: as many of them as are kept here
     let summary = Stored::read(&chat["handover_summary"]).map(|s| Stored { upto: events[..s.upto.min(events.len())].iter().filter(|e| kept_on_move(e)).count(), ..s });
     let data = json!({
@@ -7200,7 +7314,7 @@ pub fn move_in(chat: &Value, project: Option<&str>, here: &str, mv: &str) -> Res
         let n = st.log.len();
         hand_over(&mut st, n, ai_label(&was), ai == was);
         // and the AI is told what moved and what didn't (only it sees this, with its next message)
-        let note = move_note(chat["from"].as_str().unwrap_or(""), here, agent_project_path(&st).as_deref(), chat["replaced"].as_u64().unwrap_or(0));
+        let note = move_note(chat["from"].as_str().unwrap_or(""), here, agent_project_path(&st).as_deref(), chat["replaced"].as_u64().unwrap_or(0), &attached);
         st.handover = Some(format!("{note}{}", st.handover.take().unwrap_or_default()));
         // the AI's own conversation, when it came and the same AI carries the chat on: it waits beside the chat for
         // its next message (`carry_in`), when the account that runs it is known. The hand-over above stays as it is,
@@ -7213,7 +7327,7 @@ pub fn move_in(chat: &Value, project: Option<&str>, here: &str, mv: &str) -> Res
         }
     }
     agent.save();
-    let (text, ask) = moved_queue(&chat["queued"], ai == was);
+    let (text, ask) = moved_queue(&queued, ai == was);
     if !text.is_empty() {
         agent.ask(&text, &ask);
     }
@@ -9068,6 +9182,7 @@ mod tests {
 
     #[test]
     fn a_chat_moves_to_another_computer_whole_and_is_put_away_here() {
+        let _one = one_move_at_a_time();
         let a = new_background_chat("Moving: castle gates", None).unwrap();
         a.put("project", json!({"path": "/elsewhere/castle", "name": "Castle"}));
         a.put("user", json!({"text": "Build the castle gates"}));
@@ -9113,6 +9228,7 @@ mod tests {
     /// that holds it can take it out or put it away; and a step asked again gives the chat it already made.
     #[test]
     fn a_held_chat_keeps_what_is_sent_for_the_move_and_a_repeated_step_makes_no_second_chat() {
+        let _one = one_move_at_a_time();
         // (what was sent meanwhile goes as the moved chat's first message: nothing may start an AI in a test)
         set_shutting(true);
         let a = new_background_chat("Moving: held", None).unwrap();
@@ -9155,6 +9271,7 @@ mod tests {
     /// due at its next message, never cut to its newest part alone.
     #[test]
     fn a_long_chat_that_moves_keeps_its_summary_or_has_one_written() {
+        let _one = one_move_at_a_time();
         let a = new_background_chat("Moving: long", None).unwrap();
         a.put("project", json!({"path": "/elsewhere/long", "name": "Long"}));
         for i in 0..40 {
@@ -9184,6 +9301,7 @@ mod tests {
     /// What the user sent while a chat moved goes the way it was to go, and the AI is told what moved and what didn't.
     #[test]
     fn a_moved_chat_keeps_how_its_waiting_messages_were_to_go_and_its_ai_is_told_of_the_move() {
+        let _one = one_move_at_a_time();
         // (what was sent meanwhile goes as the moved chat's first message: nothing may start an AI in a test)
         set_shutting(true);
         let q = json!([{"text": "add tests", "model": "opus", "effort": "high", "full": true}, {"text": "then commit", "studio": false}, "older plain text"]);
@@ -9192,11 +9310,11 @@ mod tests {
         assert_eq!((ask.model.as_deref(), ask.effort.as_deref(), ask.full, ask.studio), (Some("opus"), Some("high"), true, false));
         let (_, other) = moved_queue(&q, false);
         assert!(other.model.is_none() && other.effort.is_none() && other.full, "another AI: not this one's model, but Full auto stays");
-        let note = move_note("Laptop", "dockert1", Some("/home/river/Fridae Studios/castle"), 2);
+        let note = move_note("Laptop", "dockert1", Some("/home/river/Fridae Studios/castle"), 2, &[]);
         assert!(note.contains("from the user's computer \"Laptop\" to \"dockert1\""), "{note}");
         assert!(note.contains("/home/river/Fridae Studios/castle") && note.contains("git status") && note.contains("dev servers"));
         assert!(note.contains("replaced 2 files"));
-        assert!(move_note("", "", None, 0).contains("from another of the user's computers to this computer."));
+        assert!(move_note("", "", None, 0, &[]).contains("from another of the user's computers to this computer."));
 
         let a = new_background_chat("Moving: note", None).unwrap();
         a.put("user", json!({"text": "Build it"}));
@@ -9210,6 +9328,61 @@ mod tests {
         assert!(get(&id).unwrap().st.lock().unwrap().handover.as_deref().unwrap_or("").starts_with("[This chat was moved from the user's computer \"Laptop\""));
         moved_away(&a.id, "mn").unwrap();
         remove_agent(&id);
+        set_shutting(false);
+    }
+
+    /// The tests that move a chat, one at a time: each opens two chats, and together they would be more than a
+    /// computer may have open.
+    fn one_move_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+        static ONE: Mutex<()> = Mutex::new(());
+        ONE.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A chat that moves takes the pictures and files the user attached, and the pictures shown in it: there they
+    /// show as they did and the AI is told where the files are now. One of that computer's own files of the same
+    /// name is never written over: the moved one is saved beside it and the chat points to that.
+    #[test]
+    fn a_moving_chat_takes_its_pictures_and_attached_files_along() {
+        let _one = one_move_at_a_time();
+        set_shutting(true);
+        let (att, img) = (paths::work("attachments"), paths::work("chat-images"));
+        fs::create_dir_all(&att).unwrap();
+        fs::create_dir_all(&img).unwrap();
+        fs::write(att.join("mv-test-photo.png"), b"photo here").unwrap();
+        fs::write(att.join("mv-test-notes.txt"), b"notes here").unwrap();
+        fs::write(img.join("mv-test-shot.png"), b"shot here").unwrap();
+        let a = new_background_chat("Moving: files", None).unwrap();
+        a.put("user", json!({"text": "Look", "images": ["/att/mv-test-photo.png"], "files": ["notes.txt"], "att": ["mv-test-photo.png", "mv-test-notes.txt"]}));
+        a.put("images", json!({"urls": ["/img/mv-test-shot.png", "/img/../../evil.png"]}));
+        a.put("done", json!({}));
+        let mut out = move_out(&a.id, "").unwrap();
+        let names: Vec<&str> = out["files"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["mv-test-photo.png", "mv-test-notes.txt", "mv-test-shot.png"], "each once, and nothing outside its folder");
+        // on the other computer: its own different notes of that name, and none of the rest
+        fs::write(att.join("mv-test-notes.txt"), b"theirs").unwrap();
+        fs::remove_file(att.join("mv-test-photo.png")).unwrap();
+        fs::remove_file(img.join("mv-test-shot.png")).unwrap();
+        out["from"] = json!("Laptop");
+        let id = move_in(&out, None, "Desktop", "").unwrap();
+        assert_eq!(fs::read(att.join("mv-test-photo.png")).unwrap(), b"photo here");
+        assert_eq!(fs::read(img.join("mv-test-shot.png")).unwrap(), b"shot here");
+        assert_eq!(fs::read(att.join("mv-test-notes.txt")).unwrap(), b"theirs", "that computer's own file stays");
+        let b = get(&id).unwrap();
+        let st = b.st.lock().unwrap();
+        let user = st.log.iter().find(|e| e["kind"] == "user").unwrap();
+        let renamed = user["att"][1].as_str().unwrap().to_string();
+        assert_ne!(renamed, "mv-test-notes.txt");
+        assert_eq!(fs::read(att.join(&renamed)).unwrap(), b"notes here", "the moved one beside it");
+        assert_eq!(user["images"][0], "/att/mv-test-photo.png");
+        let note = st.handover.clone().unwrap_or_default();
+        assert!(note.contains(&att.join(&renamed).display().to_string()) && note.contains(&att.join("mv-test-photo.png").display().to_string()), "{note}");
+        drop(st);
+        remove_agent(&id);
+        moved_away(&a.id, "").ok();
+        for f in ["mv-test-photo.png", "mv-test-notes.txt", renamed.as_str()] {
+            let _ = fs::remove_file(att.join(f));
+        }
+        let _ = fs::remove_file(img.join("mv-test-shot.png"));
         set_shutting(false);
     }
 
@@ -9240,6 +9413,7 @@ mod tests {
     /// as text. Kept across a restart before that message; and should the AI not take it up, the hand-over goes.
     #[test]
     fn a_moved_chat_carries_on_in_its_ais_own_conversation() {
+        let _one = one_move_at_a_time();
         crate::accounts::stand_in(false, false);
         let session = "0b1c2d3e-0000-4000-8000-0000000000a1";
         let a = new_background_chat("Moving: native", None).unwrap();
@@ -9292,6 +9466,7 @@ mod tests {
     /// is, and the chat goes on with the hand-over; so does one that came for another AI than the chat's.
     #[test]
     fn a_moved_chat_whose_conversation_cannot_go_in_is_handed_over_as_before() {
+        let _one = one_move_at_a_time();
         crate::accounts::stand_in(false, false);
         let session = "0b1c2d3e-0000-4000-8000-0000000000b2";
         let a = new_background_chat("Moving: conflict", None).unwrap();
