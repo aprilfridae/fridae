@@ -987,10 +987,13 @@ pub fn login_start(ai: &str, sure: bool, elsewhere: bool) -> Value {
             check(ai, true);
         }
     });
-    // the link way: the link comes within a second or two, and the page there opens it as soon as it has it
+    // the link way: the link comes within a second or two, and the page there opens it as soon as it has it. ChatGPT's
+    // code comes two lines after its link (`link_line`), so for it the press waits for both: on a busy computer the
+    // link alone was answered, and the page showed it without the code it is for
     if link {
         let until = Instant::now() + LINK_WAIT;
-        while Instant::now() < until && with(ai, |e| e.login.pid == Some(pid) && e.login.state == "waiting" && e.login.url.is_empty()) == Some(true) {
+        let wants_code = tool(ai) == "chatgpt";
+        while Instant::now() < until && with(ai, |e| e.login.pid == Some(pid) && e.login.state == "waiting" && (e.login.url.is_empty() || (wants_code && e.login.code.is_empty()))) == Some(true) {
             std::thread::sleep(Duration::from_millis(50));
         }
     }
@@ -1598,7 +1601,8 @@ mod tests {
     #[test]
     fn chatgpts_sign_in_gives_a_link_and_a_code_and_cancel_ends_it() {
         let _one = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let script = format!("[ \"$FRIDAE_SIGNIN_WAY\" = link ] || exit 3; {} sleep 60", CODEX_LINK[..8].iter().map(|l| format!("printf '%s\\n' '{}';", l.replace('\'', ""))).collect::<String>());
+        // a pause between the link and its code, as a busy computer reads them: the press still answers with both
+        let script = format!("[ \"$FRIDAE_SIGNIN_WAY\" = link ] || exit 3; {} sleep 60", CODEX_LINK[..8].iter().map(|l| format!("printf '%s\\n' '{}';{}", l.replace('\'', ""), if l.contains("https://") { " sleep 0.4;" } else { "" })).collect::<String>());
         stand_in(Known::Out, Some(&script));
         // pressed on this computer's own page: ChatGPT's sign-in is the link way all the same
         let started = login_start("chatgpt", false, false);

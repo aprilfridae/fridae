@@ -471,3 +471,13 @@ fn the_users_message_to_a_busy_lead_reaches_it_at_its_next_step() {
     lead.set_running_for_test(false);
     done(&lead.id);
 }
+
+/// A post's time read back from the board is the very time it was queued with: what a member was shown mid-turn is
+/// told from what it was not by those times, and JSON that read some back a hair earlier (about 1 in 8, measured) had
+/// a member sent a post again that it had seen (serde_json's `float_roundtrip`).
+#[test]
+fn a_posts_time_reads_back_exactly() {
+    let base = 1_796_000_000.0_f64;
+    let off: Vec<f64> = (0..20_000u64).map(|i| base + (i as f64) * 0.000_123_456_7 + 1e-7 * ((i * 7919) % 1000) as f64).filter(|t| serde_json::from_str::<Value>(&json!({"t": t}).to_string()).unwrap()["t"].as_f64() != Some(*t)).collect();
+    assert!(off.is_empty(), "{} of 20000 came back changed, the first {}", off.len(), off[0]);
+}

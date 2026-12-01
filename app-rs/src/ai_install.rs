@@ -159,18 +159,19 @@ fn install(ai: &str, limit: Duration) -> (bool, String) {
 }
 
 /// Runs `cmd` with no input and at most `limit`, ending it and all it started after that, and gives its exit status
-/// (None when it could not start or was stopped) and the last line it wrote ("timed out" when it was stopped).
+/// (None when it could not start or was stopped) and the last line it wrote to its error output, else to its output
+/// ("timed out" when it was stopped). The two are read apart: read into one, which came last was down to which reader
+/// ran first, and a busy computer showed an "Installing..." where the error was.
 fn run_for(mut cmd: Command, limit: Duration) -> (Option<ExitStatus>, String) {
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     paths::quiet(&mut cmd);
     paths::own_group(&mut cmd);
     let Ok(mut child) = cmd.start() else { return (None, String::new()) };
-    let out = Arc::new(Mutex::new(String::new()));
-    let readers: Vec<_> = [child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>), child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>)]
+    let (said, erred) = (Arc::new(Mutex::new(String::new())), Arc::new(Mutex::new(String::new())));
+    let readers: Vec<_> = [child.stdout.take().map(|s| (Box::new(s) as Box<dyn Read + Send>, said.clone())), child.stderr.take().map(|s| (Box::new(s) as Box<dyn Read + Send>, erred.clone()))]
         .into_iter()
         .flatten()
-        .map(|mut r| {
-            let out = out.clone();
+        .map(|(mut r, out)| {
             std::thread::spawn(move || {
                 let mut buf = [0u8; 4096];
                 while let Ok(n) = r.read(&mut buf) {
@@ -207,8 +208,9 @@ fn run_for(mut cmd: Command, limit: Duration) -> (Option<ExitStatus>, String) {
     if status.is_none() {
         return (None, "timed out".into());
     }
-    let text = out.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    (status, last_line(&text))
+    let last = |b: &Arc<Mutex<String>>| last_line(&b.lock().unwrap_or_else(|e| e.into_inner()));
+    let err = last(&erred);
+    (status, if err.is_empty() { last(&said) } else { err })
 }
 
 /// The last line of an installer's output with something in it, as plain text: no colours or cursor moves, a
@@ -308,6 +310,13 @@ mod tests {
         let (status, last) = run_for(quick, Duration::from_secs(10));
         assert_eq!(status.and_then(|s| s.code()), Some(6));
         assert_eq!(last, "curl: (6) Could not resolve host");
+        // what it said of the error is shown, whatever it printed as well, and in whichever order the two arrive
+        let mut late = Command::new("/bin/sh");
+        late.args(["-c", "echo 'curl: (6) Could not resolve host' >&2; sleep 0.3; echo 'Installing...'; exit 6"]);
+        assert_eq!(run_for(late, Duration::from_secs(10)).1, "curl: (6) Could not resolve host");
+        let mut quiet = Command::new("/bin/sh");
+        quiet.args(["-c", "echo 'Nothing to do'; exit 1"]);
+        assert_eq!(run_for(quiet, Duration::from_secs(10)).1, "Nothing to do", "its output when its errors say nothing");
         let mut slow = Command::new("/bin/sh");
         slow.args(["-c", "sleep 300 & echo started; wait"]);
         let began = Instant::now();

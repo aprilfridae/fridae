@@ -347,10 +347,18 @@ done
             ClaudeLaunch { exe: "/bin/sh".into(), first: vec![self.script.clone().into()], args: extra.iter().map(Into::into).collect(), cwd: self.script.parent().unwrap().into(), servers: String::new(), prompt: String::new(), keys_on: false, config_dir: None, mcp_key: None, auto_compact: None }
         }
 
-        /// Sends a message the kept way and waits for the turn to end. False: it went to no kept process.
+        /// Sends a message the kept way and waits for the turn to end, its "done" too. False: it went to no kept
+        /// process. (A turn stops counting as running before its end is done: a test that went on at `running` alone
+        /// changed the chat under that end, which on a busy computer took the test's own compaction for the turn's.)
         fn send(&self, text: &str) -> bool {
+            let done = || self.a.st.lock().unwrap().log.iter().filter(|e| e["kind"] == "done").count();
+            let before = done();
             let sent = self.start(text);
             self.wait();
+            let until = std::time::Instant::now() + Duration::from_secs(10);
+            while sent && done() == before && std::time::Instant::now() < until {
+                thread::sleep(Duration::from_millis(10));
+            }
             sent
         }
 

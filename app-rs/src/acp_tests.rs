@@ -187,9 +187,17 @@ impl Chat {
         l
     }
 
+    /// Sends a message and waits for the turn to end, its "done" too (a turn stops counting as running before its end
+    /// is done: a test that went on at `running` alone changed the chat under that end).
     fn send(&self, text: &str) {
+        let done = || self.a.st.lock().unwrap().log.iter().filter(|e| e["kind"] == "done").count();
+        let before = done();
         self.a.kept_turn(&self.launch(), text);
         self.wait();
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while done() == before && std::time::Instant::now() < until {
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 
     fn start(&self, text: &str) {
