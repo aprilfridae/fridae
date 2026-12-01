@@ -26,6 +26,8 @@ STATUS = {"ok": True, "version": "1.2.3", "studio": True, "blender": True, "swar
           "compact_idle": "on_return", "compact_after": None}
 # what the other computer installs when asked (Settings, Connections), and its status while it does
 INSTALLING = ["gemini", "cursor"]
+# the AIs whose own account Sign out signs out (their tools have a sign-out; agy has none)
+SIGNS_OUT = ("claude", "cursor", "chatgpt")
 def R(mid):
     """one paired computer's own state in the stand-in: sign-ins pressed from here, its install, its added accounts"""
     return S.setdefault("rs", {}).setdefault(mid, {"rsign": {}, "racc": None})
@@ -50,6 +52,8 @@ def rstatus(mid="m1"):
     for x, v in r["rsign"].items():
         if x == "opencode": ai["opencode"] = v
         else: ai["sign_in"][x] = v
+    for x, v in ai["sign_in"].items():
+        if ":" not in x: v["sign_out"] = x in SIGNS_OUT
     return st
 # a sign-in pressed here for that computer (MOCK_SIGNIN): the link, code and paste each tool gives the link way (made up)
 LINKS = {"claude": ("https://claude.ai/oauth/authorize?code=true&demo=1", "", True), "gemini": ("https://accounts.google.com/o/oauth2/auth?demo=1", "", True),
@@ -76,6 +80,10 @@ def rsign(rest, body, mid="m1"):
             sg[x]["login"]["pasted"] = True; r["rsign_done"] = (x, time.time())
     elif act == "cancel":
         sg[x] = {"offered": True, "state": "out", "login": {"state": "", "message": ""}}
+    elif act == "logout":   # Sign out on the AI's own account (signin.rs logout): Gemini has none
+        if x not in SIGNS_OUT: return {"ok": False, "error": "Gemini has no sign-out of its own. Sign out in its own app."}
+        sg[x] = {"offered": True, "state": "out", "sign_out": True, "login": {"state": "", "message": ""}}
+        return {"ok": True}
     return dict(sg.get(x, cur), ok=True)
 def rsign_tick(mid="m1"):
     """a sign-in that needs nothing pasted (Cursor, OpenCode) finishes 6 s after it started; a pasted code in 2 s"""
@@ -137,6 +145,8 @@ if ACCOUNTS:
     STATUS["ai"]["accounts"] = {"claude": {"offered": True, "accounts": [{"id": "claude:claude-2-work", "name": "claude-2-work", "n": 2, "broken": False, "ready": True}], "most": 20, "left": []},
                                 "gemini": {"offered": True, "accounts": [], "most": 20, "left": []}}
     STATUS["ai"]["opencode"] = {"signed_in": [], "known": True, "free_only": True}
+    for _x, _v in STATUS["ai"]["sign_in"].items():
+        if ":" not in _x: _v["sign_out"] = _x in SIGNS_OUT
     STATUS["ai"]["install"] = {"can": ["claude", "gemini", "chatgpt", "cursor", "opencode"], "now": None, "waiting": [], "done": {}}
 
 def local0():
@@ -675,6 +685,10 @@ class H(BaseHTTPRequestHandler):
             if cur is None: return self.send({"ok": False, "error": "Fridae cannot start that sign-in here."})
             if body.get("action") == "cancel": cur["login"] = {"state": "", "message": ""}
             elif body.get("action") == "login": cur["login"] = {"state": "waiting", "message": ""}
+            elif body.get("action") == "logout":
+                if x not in SIGNS_OUT: return self.send({"ok": False, "error": "Gemini has no sign-out of its own. Sign out in its own app."})
+                STATUS["ai"]["sign_in"][x] = {"offered": True, "state": "out", "sign_out": True, "login": {"state": "", "message": ""}}
+                return self.send({"ok": True})
             return self.send(dict(cur, ok=True))
         if p == "/api/status":
             if os.environ.get("MOCK_DEMO"):   # the README's screenshots: plan limits (demo.py)

@@ -5,7 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { cell, store, useStore, type Ai } from "../store";
 import { host } from "../host";
-import { accError, elsewhereSaid, linkLine, noticeOf, openCodeSignIn, openLink, pressAccount, pressAccountAt, pressOpenCode, pressSignIn, pressSignInAt, signInLine, signInOf } from "../ai";
+import { accError, elsewhereSaid, linkLine, noticeOf, openCodeSignIn, openLink, pressAccount, pressAccountAt, pressOpenCode, pressSignIn, pressSignInAt, signInLine, signInOf, signOutAt } from "../ai";
 import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
 import { Switch } from "../ui/Switch";
@@ -199,6 +199,8 @@ function Added({ ai, x, on }: { ai: string; x: any; on: On }) {
    none is, + Add account for one that can have more; its added accounts under it. */
 function AiRow({ ai, on }: { ai: Ai; on: On }) {
   const [id, name] = ai, here = !on.m, a = on.a;
+  /* (before any early return: a row keeps the same hooks whatever it shows) */
+  const [ask, setAsk] = useState(""), [outSaid, setOutSaid] = useState({ k: "", t: "" });
   if (!(a.installed || {})[id]) return <NotInstalled ai={ai} on={on} />;
   if (id === "opencode") return <OpenCode on={on} />;
   const si = a.sign_in || {}, s = si[id], acc = (a.accounts || {})[id] || {}, list: any[] = acc.accounts || [], waiting = waitingIn(s);
@@ -216,11 +218,21 @@ function AiRow({ ai, on }: { ai: Ai; on: On }) {
     && (here ? !steps && <SignIn ai={id} label="Sign in" action="login" main /> : !(elsewhereSaid.get()[on.m + "|" + id] || {}).confirm && <Press cls="pill sm main" onPress={() => on.act(id, "login")}>Sign in</Press>);
   const add = mine !== null && acc.offered && list.length < (acc.most || 20)
     && <button class="pill sm wg-add" disabled={on.busy} onClick={() => account(on.m, id, "add", "", on.again)}>+ Add account</button>;
+  /* Sign out on the AI's own account: asks first, under the row (it signs that computer's terminal out too) */
+  const where = here ? "this computer" : nameOf(on.m), key = on.m + "|" + id;
+  const asking = ask === key, outText = outSaid.k === key ? outSaid.t : "";
+  const out = mine !== null && s.sign_out && !waiting
+    && <button class="pill sm" aria-expanded={asking ? "true" : "false"} onClick={() => { setOutSaid({ k: "", t: "" }); setAsk(asking ? "" : key); }}>Sign out</button>;
+  const sure = asking && <div class="wg-steps" role="group" aria-label={"Sign out of " + name}>
+    <span>{"Sign " + (mine || "this account") + " out of " + name + " on " + where + "? Everything there that uses " + name + " is signed out too, the terminal included."}</span>
+    <Press cls="pill sm danger" onPress={async () => { const t = await signOutAt(on.m, id); setAsk(""); setOutSaid({ k: key, t }); if (here) await host.refresh(); else on.again(); }}>Sign out</Press>
+    <button class="pill sm" onClick={() => setAsk("")}>Cancel</button></div>;
+  const outNote = outText && <div class="wg-steps" role="status"><span>{outText}</span></div>;
   return (
     <div class="wg-ai" data-ai={id}>
       <Row id={id} mark={<span class="wg-mark"><AiLogo ai={id} size={16} /></span>} name={name} line={line} who={mine !== null ? [mine || "Signed in", ...others] : []}
-        act={(signIn || add) && <>{signIn}{add}</>}
-        steps={steps || notes.length ? <>{steps}{notes.map((t) => <div class="wg-steps"><span>{t}</span></div>)}</> : null} />
+        act={(signIn || out || add) && <>{signIn}{out}{add}</>}
+        steps={steps || notes.length || sure || outNote ? <>{sure}{outNote}{steps}{notes.map((t) => <div class="wg-steps"><span>{t}</span></div>)}</> : null} />
       {list.length > 0 && <div class="wg-subs">{list.map((x) => <Added ai={id} x={x} on={on} />)}</div>}
     </div>
   );

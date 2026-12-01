@@ -452,6 +452,8 @@ pub struct StandIn {
     pub login: Option<String>,
     /// what a sign-in not in `status` answers (an account the test adds); None: not known
     pub rest: Option<Answer>,
+    /// a shell script to run as the tool's sign-out (FRIDAE_SIGNOUT_AI and FRIDAE_SIGNOUT_ARGS say which and how)
+    pub logout: Option<String>,
 }
 #[cfg(test)]
 pub static STAND_IN: Mutex<Option<StandIn>> = Mutex::new(None);
@@ -1022,6 +1024,68 @@ fn end_login(ai: &str) {
     }
 }
 
+/// The tool's own sign-out, for the user's own account on this computer (an added account is removed with its folder
+/// instead, `accounts`): Claude Code's `auth logout`, Cursor's and Codex's `logout`. agy (Gemini) has none: its
+/// sign-in is in the computer's keychain, which Fridae never changes.
+fn logout_args(ai: &str) -> Option<&'static [&'static str]> {
+    match ai {
+        "claude" => Some(&["auth", "logout"]),
+        "cursor" | "chatgpt" => Some(&["logout"]),
+        _ => None,
+    }
+}
+
+/// Whether the page may offer Remove on this AI's own account (signed in, and its tool signs out by itself).
+fn signs_out(ai: &str) -> bool {
+    logout_args(ai).is_some()
+}
+
+fn logout_command(ai: &str, args: &[&str]) -> Result<Command, String> {
+    #[cfg(test)]
+    return match STAND_IN.lock().unwrap().as_ref().and_then(|s| s.logout.clone()) {
+        Some(script) => {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.arg("-c").arg(script).env("FRIDAE_SIGNOUT_AI", ai).env("FRIDAE_SIGNOUT_ARGS", args.join(" "));
+            Ok(cmd)
+        }
+        None => Err("Tests run no sign-out.".to_string()),
+    };
+    #[allow(unreachable_code)]
+    {
+        let exe = paths::find_ai(tool(ai)).ok_or_else(|| format!("{} is not installed.", crate::expert_ai::ai_name(tool(ai))))?;
+        let mut cmd = Command::new(exe);
+        cmd.args(args);
+        if !tool_env(&mut cmd, ai) {
+            return Err("Fridae cannot run this AI's sign-out here.".to_string());
+        }
+        Ok(cmd)
+    }
+}
+
+/// Remove on the user's own account: the tool signs out on this computer (for every app that uses it, the terminal
+/// too), a sign-in that waits is ended, and the tool is asked again who is signed in. The page asks first.
+pub fn logout(ai: &str) -> Value {
+    let Some(ai) = valid(ai).filter(|a| AIS.contains(a)) else {
+        return json!({"ok": false, "error": "Only an AI's own account signs out here. An added account is removed instead."});
+    };
+    let Some(args) = logout_args(ai) else {
+        return json!({"ok": false, "error": format!("{} has no sign-out of its own. Sign out in its own app.", crate::expert_ai::ai_name(tool(ai)))});
+    };
+    end_login(ai);
+    let ran = logout_command(ai, args).map(|cmd| run_limited(cmd, CHECK_WAIT));
+    with(ai, |e| *e = Entry::default());
+    check(ai, true);
+    match ran {
+        Err(why) => json!({"ok": false, "error": why}),
+        Ok(None) => json!({"ok": false, "error": "The sign-out did not finish. Try again."}),
+        Ok(Some((_, _, true))) => json!({"ok": true}),
+        Ok(Some((out, err, false))) => {
+            let last = err.lines().chain(out.lines()).map(plain).filter(|l| !l.trim().is_empty()).last();
+            json!({"ok": false, "error": last.map(|l| l.trim().to_string()).unwrap_or_else(|| "The sign-out did not work.".to_string())})
+        }
+    }
+}
+
 /// End a sign-in that is still waiting for the browser (Cancel, or nobody finished it in time), then ask the tool
 /// who is signed in: it may have been finished in the browser a moment before.
 pub fn login_cancel(ai: &str) {
@@ -1081,6 +1145,10 @@ pub fn login_state(ai: &str) -> Value {
 fn state_for(ai: &str) -> Value {
     let mut v = with(ai, |e| {
         let mut v = state_of(e, offered(ai), kept_key(ai));
+        // the user's own account: whether Remove can sign it out (`logout`)
+        if extra(ai).is_none() {
+            v["sign_out"] = json!(signs_out(ai));
+        }
         if extra(ai).is_some() {
             v["by_key"] = json!(e.by_key && matches!(e.known, Known::In(_)));
         }
@@ -1357,7 +1425,7 @@ mod tests {
     /// A stand-in tool for the tests below, and the state as a fresh app has it.
     #[cfg(unix)]
     fn stand_in(status: Known, login: Option<&str>) {
-        *STAND_IN.lock().unwrap() = Some(StandIn { status: ids().into_iter().map(|a| (a, Answer { known: status.clone(), by_key: false, verify: false })).collect(), login: login.map(str::to_string), rest: None });
+        *STAND_IN.lock().unwrap() = Some(StandIn { status: ids().into_iter().map(|a| (a, Answer { known: status.clone(), by_key: false, verify: false })).collect(), login: login.map(str::to_string), rest: None, logout: None });
         *STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
@@ -1373,6 +1441,40 @@ mod tests {
     #[cfg(unix)]
     fn alive(pid: u32) -> bool {
         !paths::leader_exited(pid, Duration::ZERO)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_users_own_account_signs_out_with_the_tools_own_sign_out_and_is_asked_again() {
+        let _one = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        stand_in(Known::In(Some("me@example.com".into())), None);
+        let said = std::env::temp_dir().join(format!("fridae-signout-{}", std::process::id()));
+        let _ = std::fs::remove_file(&said);
+        STAND_IN.lock().unwrap().as_mut().unwrap().logout = Some(format!("echo \"$FRIDAE_SIGNOUT_AI $FRIDAE_SIGNOUT_ARGS\" >> '{}'", said.display()));
+        // the page offers it for the AIs whose tool has a sign-out of its own, and only for the user's own account
+        assert_eq!((state_for("claude")["sign_out"].as_bool(), state_for("cursor")["sign_out"].as_bool(), state_for("chatgpt")["sign_out"].as_bool()), (Some(true), Some(true), Some(true)));
+        assert_eq!(state_for("gemini")["sign_out"], false, "agy has no sign-out of its own");
+        // Claude Code's `auth logout`; then the tool is asked again who is signed in (now nobody)
+        STAND_IN.lock().unwrap().as_mut().unwrap().status.insert("claude", Answer { known: Known::Out, by_key: false, verify: false });
+        let out = logout("claude");
+        assert_eq!(out["ok"], true, "{out}");
+        wait_for("asked again after the sign-out", || with("claude", |e| e.known == Known::Out) == Some(true));
+        // Cursor's and Codex's `logout`
+        assert_eq!(logout("cursor")["ok"], true);
+        assert_eq!(logout("chatgpt")["ok"], true);
+        assert_eq!(std::fs::read_to_string(&said).unwrap(), "claude auth logout\ncursor logout\nchatgpt logout\n");
+        // Gemini, an added account (removed with its folder instead) and anything else: nothing is run
+        let gem = logout("gemini");
+        assert!(gem["ok"] == false && gem["error"].as_str().unwrap().contains("Gemini"), "{gem}");
+        assert_eq!(logout("claude:claude-2-standin")["ok"], false);
+        assert_eq!(logout("opencode")["ok"], false);
+        assert_eq!(logout("../x")["ok"], false);
+        assert_eq!(std::fs::read_to_string(&said).unwrap().lines().count(), 3, "nothing more was run");
+        // a sign-out the tool refuses says why, in its own last words
+        STAND_IN.lock().unwrap().as_mut().unwrap().logout = Some("echo 'Something went wrong' >&2; echo 'Not logged in' >&2; exit 1".into());
+        let refused = logout("cursor");
+        assert_eq!((refused["ok"].as_bool(), refused["error"].as_str()), (Some(false), Some("Not logged in")), "{refused}");
+        let _ = std::fs::remove_file(&said);
     }
 
     #[cfg(unix)]
@@ -1729,9 +1831,11 @@ mod tests {
     }
 
     #[test]
-    fn nothing_in_the_app_can_sign_anyone_out() {
+    fn only_the_asked_sign_out_can_sign_anyone_out() {
         // every source file of the app, the page and the Python tools: the word for a tool's own "sign out" command
-        // appears in no line of code, only in comments and in tests (this one, and the ones that say what agy lists)
+        // appears in code only on its one path, the user's own Sign out (asked first on the page): this module, the
+        // one route on the server, and the page's one call (in its source and in the built page). Anywhere else, only
+        // in comments and in tests
         let word = ["log", "out"].concat();
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
@@ -1739,7 +1843,7 @@ mod tests {
                 let p = e.path();
                 if p.is_dir() {
                     walk(&p, out);
-                } else if p.extension().and_then(|x| x.to_str()).is_some_and(|x| ["rs", "txt", "md", "html", "js", "css", "py", "json"].contains(&x)) {
+                } else if p.extension().and_then(|x| x.to_str()).is_some_and(|x| ["rs", "txt", "md", "html", "js", "ts", "tsx", "css", "py", "json"].contains(&x)) {
                     out.push(p);
                 }
             }
@@ -1750,9 +1854,11 @@ mod tests {
         walk(&root.join("..").join("ui"), &mut files);
         files.extend(std::fs::read_dir(root.join("..")).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "py")));
         assert!(files.len() > 30 && files.iter().any(|f| f.parent().is_some_and(|d| d.ends_with("text"))), "the app's sources were found, sub-folders too: {}", files.len());
+        let mut uses: std::collections::HashMap<String, usize> = Default::default();
         for file in files {
             let text = std::fs::read_to_string(&file).unwrap_or_default();
             let name = file.file_name().unwrap().to_string_lossy().to_string();
+            let allowed = ["signin.rs", "server.rs", "ai.ts", "app.js"].contains(&name.as_str());
             // test files, and the tests at the end of a file, are not the app
             if name.ends_with("_tests.rs") || name.ends_with("_replay.rs") {
                 continue;
@@ -1763,8 +1869,15 @@ mod tests {
                 // an attribute, a Python decorator's neighbour) and is read as code
                 let t = line.trim_start();
                 let comment = t.starts_with("//") || t.starts_with("/*") || t.starts_with("<!--");
-                assert!(comment || !line.to_lowercase().contains(&word), "{name}:{}: {line}", n + 1);
+                if comment || !line.to_lowercase().contains(&word) {
+                    continue;
+                }
+                assert!(allowed, "{name}:{}: {line}", n + 1);
+                *uses.entry(name.clone()).or_default() += 1;
             }
         }
+        // one route on the server and one call in the page's source, no more
+        assert_eq!(uses.get("server.rs"), Some(&1), "{uses:?}");
+        assert_eq!(uses.get("ai.ts"), Some(&1), "{uses:?}");
     }
 }

@@ -94,6 +94,13 @@ export async function pressSignInAt(m: string, id: string, action: string, text?
   const url = r && r.ok !== false && action !== "cancel" && action !== "paste" ? (oc ? r.url : (r.login || {}).url) : "";
   if (url) await openLink(url);
 }
+/* Sign out on an AI's own account (here, or on another computer through /m/<that one>/): the tool's own sign-out runs
+   there, so everything on that computer that uses the AI is signed out of it too. "" when it worked, else what to say. */
+export async function signOutAt(m: string, id: string): Promise<string> {
+  const r = await quiet(m ? at(m, "/api/signin") : "/api/signin", { ai: id, action: "logout" });
+  if (!r) return m ? "Couldn't reach " + nameOf(m) + ". Try again." : "Could not reach the app. Try again.";
+  return r.ok === false ? (r.error || "The sign-out did not work.") + (/[.!?]$/.test(r.error || ".") ? "" : ".") : "";
+}
 /* More accounts on another computer, from here: Add makes that computer's folder for one more account and starts its
    sign-in the link way (`elsewhere`), so its link opens here, as Sign in's does; Remove deletes that account's folder
    there. What a press said is kept as Sign in's is (under the AI's own name for Add, the account's for its sign-in). */

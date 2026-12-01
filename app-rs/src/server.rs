@@ -446,8 +446,8 @@ fn post(path: &str, body: Value) -> Reply {
                 _ => send_json(json!({"ok": false})),
             }
         }
-        // the user's own sign-in to Claude Code, Cursor, Gemini or ChatGPT: start the tool's sign-in, end one that waits, or
-        // ask the tool again who is signed in. There is no signing out here.
+        // the user's own sign-in to Claude Code, Cursor, Gemini or ChatGPT: start the tool's sign-in, end one that waits,
+        // ask the tool again who is signed in, or sign out (Remove on the user's own account, asked first by the page)
         "/api/signin" => {
             let ai = text_of("ai");
             match text_of("action").as_str() {
@@ -457,6 +457,7 @@ fn post(path: &str, body: Value) -> Reply {
                 "login" => send_json(crate::signin::login_start(&ai, body["sure"] == true, body["elsewhere"] == true)),
                 // what the user pasted from the sign-in's page, for the tool that waits for it (the link way)
                 "paste" => send_json(crate::signin::login_paste(&ai, &text_of("text"))),
+                "logout" => send_json(crate::signin::logout(&ai)),
                 "cancel" => {
                     crate::signin::login_cancel(&ai);
                     send_json(crate::signin::login_state(&ai))
