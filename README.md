@@ -4,7 +4,7 @@
 
 # Fridae
 
-**One calm window for every AI that codes for you.**
+**Every AI that codes for you, in one place.**
 
 Claude Code, Gemini, Cursor, Codex and OpenCode in one place: projects, chats, a team of helpers working at
 the same time, your notes and skills, and a map of everything you know. You say what you want in plain words,

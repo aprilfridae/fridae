@@ -6,7 +6,7 @@ WORK  everything the tools produce; always user-writable
 """
 import json, os, sys, time
 
-VERSION = "2.8.0"
+VERSION = "2.9.0"
 UPDATE_REPO = "aprilfridae/fridae-studios"  # where published releases live
 
 FROZEN = bool(getattr(sys, "frozen", False))

@@ -36,7 +36,7 @@ export async function open({ w = 1440, h = 900, dpr = 2, url, port = 9341, prof 
     async cursor() {
       // a plain arrow that follows the moves below; drawn above everything, never in the way of a click
       await ev(`(() => { if (document.getElementById("rd-cur")) return; const d = document.createElement("div"); d.id = "rd-cur";
-        d.innerHTML = '<svg width="22" height="22" viewBox="0 0 22 22"><path d="M3 2 L3 17 L7.2 13.2 L10 19.5 L12.6 18.4 L9.9 12.2 L15.5 12.2 Z" fill="#fff" stroke="#000" stroke-width="1.3" stroke-linejoin="round"/></svg>';
+        d.innerHTML = '<svg width="22" height="22" viewBox="0 0 22 22" style="display:block;transform-origin:3px 2px"><path d="M3 2 L3 17 L7.2 13.2 L10 19.5 L12.6 18.4 L9.9 12.2 L15.5 12.2 Z" fill="#fff" stroke="#000" stroke-width="1.3" stroke-linejoin="round"/></svg>';
         d.style.cssText = "position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none;transform:translate(${cx}px,${cy}px);filter:drop-shadow(0 1px 2px rgba(0,0,0,.45));transition:none";
         document.documentElement.appendChild(d); })()`);
     },
@@ -64,7 +64,9 @@ export async function open({ w = 1440, h = 900, dpr = 2, url, port = 9341, prof 
       if (mark) B.mark(mark + ":go", at[0], at[1]);
       await B.moveTo(at[0], at[1], ms); await sleep(pause);
       if (mark) B.mark(mark, at[0], at[1]);
-      await ev(`(() => { const d = document.getElementById("rd-cur"); if (d) { d.style.transition = "scale 90ms"; d.style.scale = ".82"; setTimeout(() => d.style.scale = "1", 110); } })()`);
+      // the press: only the arrow shrinks, about its tip (scaling the box would scale its place on the page too, and
+      // the arrow would leap up and to the left for the moment of the click)
+      await ev(`(() => { const s = document.querySelector("#rd-cur svg"); if (s) { s.style.transition = "transform 90ms"; s.style.transform = "scale(.82)"; setTimeout(() => s.style.transform = "", 110); } })()`);
       await send("Input.dispatchMouseEvent", { type: "mousePressed", x: at[0], y: at[1], button: "left", clickCount: 1 });
       await sleep(70);
       await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: at[0], y: at[1], button: "left", clickCount: 1 });

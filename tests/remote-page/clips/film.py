@@ -15,7 +15,7 @@ a.add_argument("--width", type=int, default=1200); a.add_argument("--fps", type=
 a.add_argument("--start", type=float, default=0); a.add_argument("--end", type=float, default=0)
 a.add_argument("--hold", type=float, default=0.0)
 a.add_argument("--colors", type=int, default=200)
-a.add_argument("--quality", type=int, default=80)
+a.add_argument("--quality", type=int, default=72)
 a.add_argument("--still", type=float, default=-1, help="write one PNG at this time instead of a GIF")
 o = a.parse_args()
 o.dir = os.path.abspath(o.dir)
@@ -122,7 +122,11 @@ n = int((length + o.hold) * o.fps)
 if o.out.endswith(".webp"):
     # animated WebP: full colour, and motion costs far less than in a GIF
     ims = [render(min(i / o.fps, length - 0.001)) for i in range(n)]
-    ims[0].save(o.out, save_all=True, append_images=ims[1:], duration=round(1000 / o.fps), loop=0, quality=o.quality, method=5)
+    # every frame whole (kmax=1: each one a key frame), with no see-through patches laid over the frame before: a
+    # frame that is only the changed patch, transparent elsewhere, is drawn with black squares by some players
+    # (Safari's, macOS's)
+    ims[0].save(o.out, save_all=True, append_images=ims[1:], duration=round(1000 / o.fps), loop=0, quality=o.quality,
+                method=5, kmin=0, kmax=1, allow_mixed=False)
     print(o.out, "%.1f MB" % (os.path.getsize(o.out) / 1e6), "%.1f s" % (n / o.fps), "%dx%d" % (OW, OH))
     sys.exit()
 tmp = os.path.join(o.dir, "film"); shutil.rmtree(tmp, ignore_errors=True); os.makedirs(tmp)

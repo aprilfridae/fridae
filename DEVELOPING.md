@@ -166,8 +166,9 @@ Where things live:
     with their times and marks when each click starts; `film.py DIR OUT.webp SCENE --start S --quality 72` puts the
     frames in a rounded window on a dark backdrop and moves a camera along the bezier keyframes `scenes.py` gives
     for that scene, starting and ending on the whole window so the loop has no seam. No text is added. `stills.mjs`
-    takes the stills. Animated WebP, not GIF: with the camera moving every pixel changes, and a GIF was 3 to 6
-    times the size in 256 colours. With `MOCK_DEMO=1`, a message sent in a chat is answered by `demo.reply` (steps
+    takes the stills. Animated WebP, not GIF: with the camera moving every pixel changes, and a GIF was 2 to 3
+    times the size in 256 colours. Each frame is kept whole (no see-through patch over the frame before: Safari
+    and macOS drew those as black squares while the camera moved). With `MOCK_DEMO=1`, a message sent in a chat is answered by `demo.reply` (steps
     ticking by, then a reply), and the mock shows the app's real version.
   - Idle cost, kept low on purpose: `index.html`'s `refresh()` shares one `/api/status` ask among calls that come
     close together and paints nothing when the answer did not change; it, the Review poll, usage and the paired
