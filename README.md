@@ -10,6 +10,8 @@ Claude Code, Gemini, Cursor, Codex and OpenCode in one place: projects, chats, a
 the same time, your notes and skills, and a map of everything you know. You say what you want in plain words,
 and it shows you what it did.
 
+ps. this shit is completely vibe coded
+
 [![Latest release](https://img.shields.io/github/v/release/aprilfridae/fridae?style=flat-square&label=release&color=111112)](../../releases/latest)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-111112?style=flat-square)
 ![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon-111112?style=flat-square)
