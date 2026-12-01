@@ -18,6 +18,7 @@ import { boxMachine } from "../remote/remote";
 import { HERE } from "../remote/route";
 import { CompactToggle, compactSend } from "./Context";
 import { Sprout } from "./Sprout";
+import { BtwCard, closeBtw } from "./Btw";
 
 const DOWN = <svg class="down" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg>;
 /* the chosen row of a menu */
@@ -203,6 +204,8 @@ export function Dock() {
       if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); pickSlash(hits[slash.sel][0]); return; }
       if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); slash.on = false; poke(); return; }
     }
+    /* Esc also closes /btw's card (as do its close button and a press outside the box) */
+    if (e.key === "Escape" && closeBtw(p)) { e.preventDefault(); e.stopPropagation(); return; }
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
   };
   const pop = (name: string) => (ev: Event) => { ev.stopPropagation(); togglePop(name); };
@@ -263,6 +266,8 @@ export function Dock() {
             <svg class="i-stop" width="12" height="12" viewBox="0 0 12 12"><rect width="12" height="12" rx="2.5" fill="currentColor" /></svg>
           </button>
         </div>
+        {/* /btw's answers grow out of the box too (Btw.tsx), under the commands while they are offered */}
+        <BtwCard p={p} hide={hits.length > 0} />
         {/* the commands grow up out of the box's top edge (Sprout.tsx) */}
         <Sprout open={hits.length > 0} id="slash-wrap">
           <div class="slash on" ref={slashList} role="listbox" aria-label="Commands">

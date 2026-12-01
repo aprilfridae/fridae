@@ -7,6 +7,7 @@
    drawn again only when `touch(row)` says it changed, so an agent at work repaints its own turn and nothing else.
    What the bar over the chat and the message box read is not kept here twice: they read the page's own state through
    `H` and are drawn again on `poke()`. */
+import { btwEvent } from "./Btw";
 import { useEffect, useReducer } from "preact/hooks";
 import { H } from "./host";
 import { cap } from "./md";
@@ -295,6 +296,8 @@ export function event(p: any, e: any): string | void {
     /* one of the AI's two accounts ran out of usage and the chat carries on with the other: the app's one line about
        it. The same message goes again there, so what follows is a turn of its own */
     put(tl, mk("tag", { cls: "tag ai-tag", text: e.text || "" })); p.turn = null;
+  } else if (e.kind === "btw") {
+    btwEvent(p, e);
   } else if (e.kind === "queued") {
     paintQueue(p, e.items || [], !!e.paused, !!e.kept);
   } else if (e.kind === "context") {

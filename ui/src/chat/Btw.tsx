@@ -1,0 +1,68 @@
+/* /btw: a side question while a chat works, answered aside (app-rs Agent::btw, as Claude Code's /btw): the answer
+   grows out of the message box (Sprout.tsx) and never joins the chat, and the work goes on. Each question stays in
+   the card, newest last, until Clear. The card closes with its close button, a press anywhere outside the message
+   box, or Esc; "/btw" alone opens it again. */
+import { useEffect, useRef } from "preact/hooks";
+import { api } from "../api";
+import { H } from "./host";
+import { poke } from "./chatStore";
+import { md } from "./md";
+import { Sprout } from "./Sprout";
+
+type Item = { bid: string; question: string; state: "asking" | "done" | "failed"; answer?: string; error?: string };
+export type BtwState = { open: boolean; items: Item[] };
+
+const of = (p: any): BtwState => (p.btw ||= { open: false, items: [] });
+
+/* an answer (or the question being asked) from the app */
+export function btwEvent(p: any, e: any) {
+  const b = of(p), at = b.items.findIndex((x) => x.bid === e.bid);
+  if (at < 0) { if (e.state !== "asking") return; b.items.push({ bid: e.bid, question: e.question || "", state: "asking" }); b.open = true; }
+  else b.items[at] = { ...b.items[at], state: e.state, answer: e.answer, error: e.error };
+}
+/* "/btw <question>": asked; "/btw" alone: the card again */
+export function askBtw(p: any, question: string) {
+  const b = of(p);
+  b.open = true; poke();
+  if (!question) return;
+  api("/api/btw", { agent: p.id, question }).then((r) => { if (!r || !r.ok) H.say("The side question couldn't be asked."); }, () => H.say("The side question couldn't be asked."));
+}
+export function closeBtw(p: any) { if (p && p.btw && p.btw.open) { p.btw.open = false; poke(); return true; } return false; }
+export const btwOpen = (p: any) => !!(p && p.btw && p.btw.open && p.btw.items.length);
+
+export function BtwCard({ p, hide }: { p: any; hide: boolean }) {
+  const list = useRef<HTMLDivElement>(null);
+  const b: BtwState = (p && p.btw) || { open: false, items: [] };
+  const open = !!p && b.open && b.items.length > 0 && !hide;
+  /* the newest answer in view */
+  useEffect(() => { if (open && list.current) list.current.scrollTop = list.current.scrollHeight; }, [open, b.items.length, b.items.map((x) => x.state).join()]);
+  /* a press outside the message box closes it */
+  useEffect(() => {
+    if (!open) return;
+    const away = (ev: MouseEvent) => { const c = document.querySelector(".composer"); if (c && !ev.composedPath().includes(c)) closeBtw(p); };
+    document.addEventListener("mousedown", away, true);
+    return () => document.removeEventListener("mousedown", away, true);
+  }, [open, p && p.id]);
+  return (
+    <Sprout open={open} id="btw-wrap" cls="btw">
+      <div class="btw-card" role="region" aria-label="Side questions">
+        <div class="btw-head">
+          <span class="btw-title">By the way</span>
+          <span class="btw-sub">Answered aside. The work goes on, and none of this joins the chat.</span>
+          <button class="linkish" id="btw-clear" onClick={() => { b.items = []; b.open = false; poke(); }}>Clear</button>
+          <button class="btw-x" id="btw-close" aria-label="Close side questions" title="Close" onClick={() => closeBtw(p)}><svg width="10" height="10" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M1.5 1.5l6 6M7.5 1.5l-6 6" /></svg></button>
+        </div>
+        <div class="btw-list" ref={list}>
+          {b.items.map((x) => (
+            <div class="btw-item" key={x.bid}>
+              <div class="btw-q">{x.question}</div>
+              {x.state === "asking" && <div class="btw-a wait">Thinking<span class="dots" /></div>}
+              {x.state === "done" && <div class="btw-a md" dangerouslySetInnerHTML={{ __html: md(x.answer || "") }} />}
+              {x.state === "failed" && <div class="btw-a err">{"No answer: " + (x.error || "something went wrong.")}</div>}
+            </div>
+          ))}
+        </div>
+      </div>
+    </Sprout>
+  );
+}

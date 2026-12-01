@@ -8,6 +8,7 @@ import { openPair } from "../remote/Pair";
 import { store } from "../store";
 import { boxMachine } from "../remote/remote";
 import { compactNow, idleDue, keeps, setKeep } from "./compact";
+import { askBtw } from "./Btw";
 
 /* Claude's models by name alone: people know them */
 export const MODELS: [string, string, string][] = [["fable", "Fable", ""], ["opus", "Opus", ""], ["sonnet", "Sonnet", ""], ["haiku", "Haiku", ""]];
@@ -315,6 +316,9 @@ export function send() {
   if (!p) { sendFromDraft(); return; }
   if (H.isHelper(p)) return;   /* an expert's chat is read only */
   const said = text().trim();
+  /* "/btw ..." is a side question, answered aside while the chat goes on (Btw.tsx); it never goes to the chat */
+  const btw = /^\/btw(?:\s+([\s\S]*))?$/i.exec(said);
+  if (btw) { askBtw(p, (btw[1] || "").trim()); C.box!.value = ""; fit(); return; }
   if (p.busy && !said && !C.pending.some((a) => a.name)) { api("/api/stop", { agent: p.id }); return; }
   const ready = C.pending.filter((a) => a.name);
   if (!said && !ready.length) return;
@@ -335,6 +339,7 @@ async function sendFromDraft() {
   if (!text().trim() && !C.pending.some((a) => a.name)) return;
   if (C.pending.some((a) => !a.name && !a.failed)) return;
   if (text().trim() === "/compact") { note("Start a conversation before compacting this chat."); return; }
+  if (/^\/btw(\s|$)/i.test(text().trim())) { note("Start a conversation first: a side question is about what a chat is doing."); return; }
   const id = await H.ensureChat(H.curProj);
   if (!id) return;
   /* an account picked on the empty page goes to the new chat before its first message (AccountChip) */

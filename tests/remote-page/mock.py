@@ -408,6 +408,15 @@ def chat_api(st, p, q, body, prefix):
                     with COND: push(st["events"], dict(e)); COND.notify_all()
             threading.Thread(target=play, daemon=True).start()
         return {"ok": True}
+    if p == "/api/btw":   # a side question: asked at once, answered a moment later, never in the chat
+        aid, bid = body.get("agent"), "b" + str(st["next"])
+        with COND:
+            st["next"] += 1
+            push(st["events"], {"kind": "btw", "agent": aid, "bid": bid, "question": body.get("question"), "state": "asking"}); COND.notify_all()
+        def answer():
+            with COND: push(st["events"], {"kind": "btw", "agent": aid, "bid": bid, "state": "done", "answer": "I'm **reading** the shop's script, then I'll add the buy button."}); COND.notify_all()
+        threading.Timer(1.2, answer).start()
+        return {"ok": True, "bid": bid}
     if p == "/api/compact":
         aid = body.get("agent")
         with COND:
