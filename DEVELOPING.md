@@ -3327,8 +3327,9 @@ wry on WebKitGTK 4.1, arboard. `cargo build --no-default-features` has no window
   run says "OAuth: authenticated successfully as <email>" (measured on the Mac and the server: every run). When the
   run's own log does not say (an agy that only writes it at sign-in, or a log that came late), the newest of the last
   40 logs in that same home that does is used. Only for an answer that is signed in, so an old name never signs
-  anyone in. Not measured: the Windows log (assumed `<USERPROFILE>/.gemini/antigravity-cli/log/cli-*.log`, the data
-  folder agy uses there). A Windows copy built before 38a2e8f shows "Signed in" with no email for every Gemini account.
+  anyone in. Windows measured too (agy 1.5.18, 2026-11-30): `<USERPROFILE>\.gemini\antigravity-cli\log\cli-*.log` for
+  the user's own and `<account>\.gemini\antigravity-cli\log` for each added one, nearly every log with the line. A
+  Windows copy built before 38a2e8f shows "Signed in" with no email for every Gemini account.
 - **Zombies count on Linux.** `kill -0 -- -<group>` succeeds on Linux while the group's only member is a zombie
   (exited, not yet reaped); a Mac says the group is empty. Stop waited out STOP_GRACE on every Linux turn until
   `paths::signal_group` read `/proc` for "-0" there, zombies left out. A test that checks an orphan is gone polls
