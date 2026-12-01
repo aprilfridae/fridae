@@ -565,7 +565,8 @@ class H(BaseHTTPRequestHandler):
                 if not R(mid).get("inst_at"): R(mid)["inst_at"] = time.time()
                 return self.send({"ok": True, "started": INSTALLING, "not_here": []})
             # a computer asking to connect to that one, until it is answered from here
-            if rest == "/api/remote/asks": return self.send([] if S.get("answered") else [{"req": "q1", "name": "Old laptop", "addr": "10.0.1.23", "at": 0}])
+            # MOCK_ASKS=1: a computer asks to connect to each paired one (off by default: its card covers the page's top)
+            if rest == "/api/remote/asks": return self.send([] if S.get("answered") or not os.environ.get("MOCK_ASKS") else [{"req": "q1", "name": "Old laptop", "addr": "10.0.1.23", "at": 0}])
             if rest == "/api/remote/answer": S["answered"] = True; return self.send({"ok": True})
             if rest.startswith("/img/"): return self.send(PNG, ctype="image/png")
             r = chat_api(st, rest, q, body, "r")

@@ -14,6 +14,8 @@ const notes = cell<{ line: string; game: boolean }>({ line: "", game: false });
 const count = (c: any, what: string) => what + ": " + c.notes + (c.notes === 1 ? " note" : " notes") + ", " + c.rules + (c.rules === 1 ? " house rule" : " house rules");
 async function loadNotes() {
   let r; try { r = await api("/api/notes?path=" + encodeURIComponent(store.get().curProj)); } catch (e) { return; }
+  /* (an answer without the counts, such as an error, leaves the line as it was) */
+  if (!r || !r.all) return;
   const lines = [count(r.all, "For everything")];
   if (r.game) lines.push(count(r.game, "For this project"));
   notes.set({ line: lines.join(". ") + ".", game: !!r.game });

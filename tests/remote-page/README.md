@@ -1,6 +1,10 @@
 Remote control on the page (machine chip, pairing, other computers' chats and projects), against a stand-in app on 127.0.0.1:8798:
 
-    sh tests/remote-page/run.sh H:/fridae-remote-page/ui    # prints PASS/FAIL counts; output and screenshots in H:/rust/tmp/rvwork-remote
+    sh tests/remote-page/run.sh    # this checkout's ui/ (or name another); prints PASS/FAIL counts; output and screenshots in H:/rust/tmp/rvwork-remote
+
+Other things the stand-in can do, each turned on by its own setting: `MOCK_ASKS=1` has a computer ask to connect to
+each paired one (the "Old laptop wants to connect" cards), and `MOCK_COPY_MS=6000` makes a chat's move copy its
+project's files slowly, so the copy's progress shows on the computer chip.
 
 The stand-in app also answers Overview's Knowledge map (`/api/knowledge-graph`, `/api/knowledge-note`,
 `/api/knowledge-open`) with a few dozen notes in their categories and sections (and a few skills). To see the map

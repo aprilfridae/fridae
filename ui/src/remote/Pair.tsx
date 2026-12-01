@@ -12,7 +12,7 @@ import { cell, store, useStore, type Machine } from "../store";
 import { host } from "../host";
 import { post, quiet } from "../util";
 import { choose, forget, loadMachines, repaired } from "./remote";
-import { openSettings } from "../settings/state";
+import { openSetup } from "../windows";
 import { Group } from "../ui/Group";
 import { at, nameOf, TROUBLE_LINE, troubleOf } from "./route";
 
@@ -40,7 +40,8 @@ export function openPair(again?: Machine) {
     : again.trouble === "unpaired" ? again.name + " no longer knows this computer. " : "";
   const s = pair.get();
   pair.set({ ...closed, found: s.found, looked: s.looked, open: true, why, mode: "code", to: again ? { id: again.id, name: again.name, addr: again.addr, port: again.port, saved: again.fp } : null });
-  host.closePops(); openSettings("remote"); look();
+  /* (Settings as a whole, so its screen shows: not only its page chosen) */
+  openSetup("remote"); look();
 }
 /* back to the list of computers, from a step for one of them */
 function back() { put({ to: null, code: "", error: "", busy: false, why: "", waiting: null }); }

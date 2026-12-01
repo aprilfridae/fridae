@@ -62,11 +62,11 @@ const CASTLE = "m1~D:/games/castle";
     await pg.click('#machine-menu [data-m="m1"]'); await wait(800);
     ok("r12 draft moved to the other computer", await pg.evaluate(() => draftOn && curProj === "m1~"), await pg.evaluate(() => [draftOn, curProj]));
     ok("r13 chip says Desktop", (await text("#machine")) === "Desktop", await text("#machine"));
-    ok("r14 AI chip reads that computer's AIs", /^OpenCode/.test(await text("#model-name")), await text("#model-name"));
+    ok("r14 AI chip reads that computer's AIs", (await pg.getAttribute("#model .ai-logo", "data-ai")) === "opencode", [await pg.getAttribute("#model .ai-logo", "data-ai"), await text("#model-name")]);
     await pg.click("#machine"); await wait(200);
     await pg.click("#machine-menu .opt >> nth=0"); await wait(500);
     ok("r15 back to This PC: the project it came from", await pg.evaluate(() => draftOn && curProj === "H:/games/obby-rush"), await pg.evaluate(() => [draftOn, curProj]));
-    ok("r16 AI chip back to this computer's", /^Claude/.test(await text("#model-name")), await text("#model-name"));
+    ok("r16 AI chip back to this computer's", (await pg.getAttribute("#model .ai-logo", "data-ai")) === "claude", [await pg.getAttribute("#model .ai-logo", "data-ai"), await text("#model-name")]);
 
     // ---- "+" on the other computer's project: a chat there; the first message goes through /m/m1 with bare ids ----
     await pg.evaluate((k) => { document.querySelector('.proj[data-k="p:' + k + '"] .p-new').click(); }, CASTLE); await wait(700);
@@ -100,7 +100,8 @@ const CASTLE = "m1~D:/games/castle";
     ok("r28 the new chat is in the remote project's box", await pg.evaluate((k) => !!document.querySelector('.pbox[data-box="' + k + '"] [data-k="c:m1~r101"]'), CASTLE));
 
     // ---- an existing chat on the other computer ----
-    await pg.click('.proj[data-k="p:' + CASTLE + '"]'); await wait(300);
+    // (its list is open already from the chat just made there: pressing the project again would fold it)
+    if (!(await pg.evaluate((k) => document.querySelector('.pbox[data-box="' + k + '"]').classList.contains("on"), CASTLE))) { await pg.click('.proj[data-k="p:' + CASTLE + '"]'); await wait(300); }
     await pg.click('[data-k="c:m1~r1"]'); await wait(400);
     ok("r29 the other computer's chat opens", await pg.evaluate(() => current === "m1~r1" && document.querySelector("#chat-main").innerText.includes("The gates are up.")));
     ok("r30 chip names it, and can switch it", (await text("#machine")) === "Desktop" && await pg.evaluate(() => document.getElementById("machine").tagName === "BUTTON"));
@@ -120,7 +121,8 @@ const CASTLE = "m1~D:/games/castle";
     await pg.click("#machine"); await wait(200);
     await pg.click("#pair-open"); await wait(300);
     ok("r35 pairing shows in Settings, Other computers", await vis("#pair"));
-    ok("r36 its heading", (await text("#set-remote-pair-with h2")) === "Your computers", await text("#set-remote-pair-with h2"));
+    const head = await pg.evaluate(() => { const h = document.querySelector("#set-remote-pair-with h2"); return h && h.textContent.trim(); });
+    ok("r36 its heading", head === "Your computers", head);
     await until(() => pg.evaluate(() => document.querySelectorAll("#pair-found .pair-row").length >= 1));
     const found = await pg.$$eval("#pair-found .pair-row", (x) => x.map((n) => n.innerText.replace(/\s+/g, " ").trim()));
     // Desktop is paired: it is in the list above (#pair-machines), not again among the computers found
@@ -134,6 +136,9 @@ const CASTLE = "m1~D:/games/castle";
     await wait(4200);
     ok("r40 looked again while open (every 3 s)", (await posts("/api/remote/discover")).length > n0, [(await posts("/api/remote/discover")).length, n0]);
     await pg.click('#pair-found .pair-row >> nth=0 >> button'); await wait(300);
+    // Pair first asks that computer to let this one in (Allow there); a code is the other way
+    ok("r41a asks it first", (await text("#pair-h")) === "Pair with Studio laptop" && /^(Asking|Waiting for) Studio laptop/.test((await text("#pair .pair-wait")) || ""), [await text("#pair-h"), await text("#pair .pair-wait"), await text("#pair .pair-err")]);
+    await pg.click('#pair button:has-text("Use a code instead")'); await wait(300);
     ok("r41 code step", await vis("#pair-code") && (await text("#pair-h")) === "Pair with Studio laptop", await text("#pair-h"));
     await pg.type("#pair-code", "abcdefg");
     ok("r42 dash added as typed", (await pg.inputValue("#pair-code")) === "ABCDE-FG", await pg.inputValue("#pair-code"));
@@ -146,7 +151,7 @@ const CASTLE = "m1~D:/games/castle";
     await pg.click("#pair-go"); await wait(900);
     const pr = await last("/api/remote/pair");
     ok("r46 pair posted", !!pr && pr.addr === "192.168.1.31" && pr.port === 47530 && pr.code === "ABCDEFGHJK" && pr.fp === "b2".repeat(32), pr);
-    ok("r47 back to the list", await vis("#pair-add"));
+    ok("r47 paired: Settings closes onto a new chat there", await pg.evaluate(() => !document.body.classList.contains("setup")) && !(await vis("#pair-code")));
     ok("r48 that computer is selected", (await text("#machine")) === "Studio laptop" && await pg.evaluate(() => draftOn && curProj === "m2~"), [await text("#machine"), await pg.evaluate(() => curProj)]);
     await pg.click("#machine"); await wait(200);
     const rows2 = await pg.$$eval("#machine-menu .opt", (x) => x.map((n) => n.innerText.replace(/\s+/g, " ").trim()));
@@ -158,7 +163,11 @@ const CASTLE = "m1~D:/games/castle";
     await pg.click("#pair-open"); await wait(300);
     await pg.click("#pair-add"); await wait(300);
     await pg.fill("#pair-addr", "nowhere.tailnet.ts.net"); await pg.press("#pair-addr", "Enter"); await wait(200);
-    ok("r50 address goes to the code step", (await text("#pair-h")) === "Pair with nowhere.tailnet.ts.net", await text("#pair-h"));
+    ok("r50 an address asks that computer first", (await text("#pair-h")) === "Pair with nowhere.tailnet.ts.net", await text("#pair-h"));
+    const pk = await until(() => last("/api/remote/ask"));
+    ok("r50a asked by the address as it was typed, no port", !!pk && pk.addr === "nowhere.tailnet.ts.net" && pk.port === undefined && pk.fp === undefined, pk);
+    ok("r50b that computer can't be reached, said plainly", await until(async () => /^Couldn't reach that computer/.test((await text("#pair .pair-err")) || "")), await text("#pair .pair-err"));
+    await pg.click('#pair button:has-text("Use a code instead")'); await wait(300);
     await pg.type("#pair-code", "abcdefghjk"); await pg.press("#pair-code", "Enter"); await wait(500);
     const pa = await last("/api/remote/pair");
     ok("r51 address posted as it was typed, no port", !!pa && pa.addr === "nowhere.tailnet.ts.net" && pa.port === undefined && pa.fp === undefined, pa);
@@ -272,7 +281,7 @@ const CASTLE = "m1~D:/games/castle";
     await pg.type("#pair-code", "abcdefghjk"); await pg.click("#pair-go"); await wait(900);
     const fresh = await last("/api/remote/pair");
     ok("r98 not re-found with its certificate: a fresh pairing at its saved address", !!fresh && fresh.addr === "192.168.1.20" && fresh.fp === undefined, fresh);
-    await pg.focus("#pair-code"); await pg.keyboard.press("Escape"); await wait(200);
+    await pg.evaluate(() => fridae.windows.closeSetup()); await wait(300);
 
     // ---- forgetting a paired computer: its chats and projects leave the page at once ----
     await pg.evaluate(() => { window.__stay = 1; });
@@ -280,7 +289,7 @@ const CASTLE = "m1~D:/games/castle";
     await pg.click("#pair-open"); await wait(300);
     const paired = await pg.$$eval("#pair-machines .pair-row", (x) => x.map((n) => n.innerText.replace(/\s+/g, " ").trim()));
     ok("r99 the pair dialog lists the paired computers", paired.length === 2 && /^Desktop/.test(paired[0]) && /Forget$/.test(paired[0]) && /^Studio laptop/.test(paired[1]), paired);
-    await pg.click('#pair-machines [data-m="m1"] button'); await wait(200);
+    await pg.click('#pair-machines [data-m="m1"] button[aria-label="Forget Desktop"]'); await wait(200);
     ok("r100 asks first, plainly", ((await text('#pair-machines [data-m="m1"]')) || "").startsWith("Forget Desktop? Its chats stay on Desktop. You can pair it again any time."), await text('#pair-machines [data-m="m1"]'));
     await shot("12-forget-confirm", { x: 380, y: 100, width: 520, height: 700 });
     await pg.click('#pair-machines [data-m="m1"] button.main'); await wait(600);
