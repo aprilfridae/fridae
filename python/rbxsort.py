@@ -196,6 +196,8 @@ class _Journal:
                     rec = json.loads(line)
                 except ValueError:
                     continue  # the last line, cut short when the move was
+                if not isinstance(rec, dict):
+                    continue
                 if rec.get("op") == "begin":
                     head = rec
                 elif isinstance(rec, dict) and rec.get("op"):
@@ -973,7 +975,7 @@ def _one_folder(j, know, src, out, used, moved):
     n = 0
     for a, b in pairs:
         j.move(a, b)
-        moved.append((a, b))
+        moved.append((a, b))     # recorded at once, so a failure part way still has the earlier moves to undo
         n += sum(1 for _, _, fs in os.walk(b) for f in fs if f.endswith(".md")) if _is_dir(b) else int(b.endswith(".md"))
     _prune_empty(src)
     out["notes"] += n

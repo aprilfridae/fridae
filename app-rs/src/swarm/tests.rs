@@ -481,3 +481,80 @@ fn a_posts_time_reads_back_exactly() {
     let off: Vec<f64> = (0..20_000u64).map(|i| base + (i as f64) * 0.000_123_456_7 + 1e-7 * ((i * 7919) % 1000) as f64).filter(|t| serde_json::from_str::<Value>(&json!({"t": t}).to_string()).unwrap()["t"].as_f64() != Some(*t)).collect();
     assert!(off.is_empty(), "{} of 20000 came back changed, the first {}", off.len(), off[0]);
 }
+
+#[test]
+fn a_member_working_in_its_own_copy_holds_up_an_undo_of_the_project() {
+    let _s = serial();
+    let d = repo("undo-busy");
+    let lead = lead_of(&d, "undo-busy");
+    let (_, a) = member(&lead, "alpha", true);
+    let project = d.display().to_string();
+    assert!(!crate::studio_undo::run_busy(&project, "nobody"));
+    a.set_running_for_test(true);
+    let busy = crate::studio_undo::run_busy(&project, "nobody");
+    a.set_running_for_test(false);
+    done(&lead.id);
+    assert!(busy, "its copy is in swarm-trees, but the work is this project's");
+}
+
+#[test]
+fn one_post_to_many_parked_members_wakes_no_more_than_the_ceiling() {
+    let _s = serial();
+    TEST_CEILING.with(|c| c.set(Some(1)));
+    let d = repo("ceiling-many");
+    let lead = lead_of(&d, "ceiling-many");
+    let (_, a) = member(&lead, "alpha", false);
+    let (_, b) = member(&lead, "beta", false);
+    post_from(&lead.id, &["@alpha".into(), "@beta".into()], "msg", "both of you: look at the map").unwrap();
+    let sent = sent_to(&a.id).len() + sent_to(&b.id).len();
+    TEST_CEILING.with(|c| c.set(None));
+    done(&lead.id);
+    assert_eq!(sent, 1, "one at a time: the other's post waits for a free place");
+}
+
+#[test]
+fn a_hook_never_lets_the_shell_read_anything_into_the_apps_path() {
+    assert_eq!(live::quoted_hook("/Applications/My Apps/Fridae", "claude", "c1").as_deref(), Some("\"/Applications/My Apps/Fridae\" --board-hook claude c1"));
+    for bad in ["/Users/x/$(touch y)/Fridae", "/Users/x/`id`/Fridae", "/Users/x/a\"b/Fridae", "/Users/x/%PATH%/$HOME/Fridae"] {
+        assert_eq!(live::quoted_hook(bad, "claude", "c1"), None, "{bad}");
+    }
+}
+
+#[test]
+fn a_writer_that_says_done_mid_turn_keeps_its_folder_until_its_turn_ends() {
+    let _s = serial();
+    TEST_CEILING.with(|c| c.set(Some(4)));
+    let d = repo("done-mid-turn");
+    let lead = lead_of(&d, "done-mid-turn");
+    let (a, aa) = member(&lead, "alpha", true);
+    let (b, ba) = member(&lead, "beta", true);
+    let (ta, tb) = (a.tree.clone().unwrap(), b.tree.clone().unwrap());
+    // alpha changed something: no verifier starts in its folder while it still works there
+    fs::write(ta.join("shop.lua"), "return {}\n").unwrap();
+    aa.set_running_for_test(true);
+    post_from(&aa.id, &[], "done", "Shop built").unwrap();
+    let verifier_started = with_run(&lead.id, |r| r.members.iter().any(|m| m.verifies.as_deref() == Some("alpha")));
+    // beta changed nothing: it is finished at once, but its folder stays while its turn goes on
+    ba.set_running_for_test(true);
+    post_from(&ba.id, &[], "done", "nothing to do").unwrap();
+    let beta_kept = tb.is_dir();
+    aa.set_running_for_test(false);
+    ba.set_running_for_test(false);
+    turn_ended(&aa, false);
+    let verifier_after = with_run(&lead.id, |r| r.members.iter().any(|m| m.verifies.as_deref() == Some("alpha")));
+    turn_ended(&ba, false);
+    let beta_gone = !tb.exists();
+    TEST_CEILING.with(|c| c.set(None));
+    done(&lead.id);
+    assert!(!verifier_started, "the verifier waits for the writer's turn to end");
+    assert!(verifier_after, "and starts once it has");
+    assert!(beta_kept && beta_gone, "a finished writer's folder goes when its turn ends, not under it");
+}
+
+#[test]
+fn the_board_hook_reads_the_chat_from_its_environment_first() {
+    assert_eq!(live::hook_chat(Some("c2xyz".into()), "c1abc"), "c2xyz");
+    assert_eq!(live::hook_chat(None, "c1abc"), "c1abc");
+    assert_eq!(live::hook_chat(Some(String::new()), "c1abc"), "c1abc", "an empty value is none");
+    assert_eq!(live::hook_chat(Some("../x".into()), "c1abc"), "c1abc", "only a plain chat id");
+}

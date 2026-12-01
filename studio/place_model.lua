@@ -11,6 +11,8 @@ local CONFIG = {
 }
 local CHS = game:GetService("ChangeHistoryService")
 local rec = CHS:TryBeginRecording("Place " .. CONFIG.name)
+-- Everything runs inside pcall so an error cancels the open undo recording instead of leaving it open.
+local okRun, result = pcall(function()
 local inst = game
 for seg in CONFIG.path:gmatch("[^%.]+") do
 	if seg ~= "game" then inst = inst:FindFirstChild(seg) or error("not found: " .. seg) end
@@ -37,6 +39,12 @@ for _, p in ipairs(parts) do
 	p.Anchored = true
 	if p:IsA("MeshPart") then p.DoubleSided = true end
 end
+-- the biggest part holds the others; set it first, because setting PrimaryPart resets the pivot
+local primary = model.PrimaryPart or parts[1]
+for _, p in ipairs(parts) do
+	if p.Size.Magnitude > primary.Size.Magnitude then primary = p end
+end
+model.PrimaryPart = primary
 -- pivot at the centre of the base
 local cf, size2 = model:GetBoundingBox()
 model.WorldPivot = CFrame.new(cf.Position - Vector3.new(0, size2.Y / 2, 0))
@@ -47,12 +55,7 @@ params.FilterType = Enum.RaycastFilterType.Exclude
 local hit = workspace:Raycast(CONFIG.position, Vector3.new(0, -2000, 0), params)
 local ground = hit and hit.Position or CONFIG.position
 model:PivotTo(CFrame.new(ground) * CFrame.Angles(0, math.rad(CONFIG.yaw), 0))
--- weld to a primary part so code can move it as one
-local primary = model.PrimaryPart or parts[1]
-for _, p in ipairs(parts) do
-	if p.Size.Magnitude > primary.Size.Magnitude then primary = p end
-end
-model.PrimaryPart = primary
+-- weld to the primary part so code can move it as one
 for _, p in ipairs(parts) do
 	if p ~= primary and not p:FindFirstChildWhichIsA("WeldConstraint") then
 		local w = Instance.new("WeldConstraint")
@@ -62,6 +65,9 @@ for _, p in ipairs(parts) do
 	p.Anchored = CONFIG.anchored
 end
 local _, final = model:GetBoundingBox()
-if rec then CHS:FinishRecording(rec, Enum.FinishRecordingOperation.Commit) end
 return string.format("%s placed at (%.1f, %.1f, %.1f), size (%.2f, %.2f, %.2f), %d parts, scale factor %.3f, ground %s",
 	model:GetFullName(), ground.X, ground.Y, ground.Z, final.X, final.Y, final.Z, #parts, factor, hit and hit.Instance:GetFullName() or "none found")
+end)
+if rec then CHS:FinishRecording(rec, okRun and Enum.FinishRecordingOperation.Commit or Enum.FinishRecordingOperation.Cancel) end
+if not okRun then error(result, 0) end
+return result

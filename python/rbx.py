@@ -141,8 +141,19 @@ def cmd_blender(a):
     cmd = [find_blender(), "--background", "--factory-startup"]
     if blend and os.path.exists(blend):
         cmd.append(blend)
-    cmd += ["--python-exit-code", "1", "--python", os.path.join(KIT, "blender", "runner.py"), "--", json.dumps(opts)]
-    p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=no_window())
+    # the options go in a file the runner reads ("@path"), so a long script stays off the command line
+    import tempfile
+    fd, opts_file = tempfile.mkstemp(prefix="rbx-blender-", suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(opts, f)
+        cmd += ["--python-exit-code", "1", "--python", os.path.join(KIT, "blender", "runner.py"), "--", "@" + opts_file]
+        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=no_window())
+    finally:
+        try:
+            os.remove(opts_file)
+        except OSError:
+            pass
     res = None
     shown = []
     for line in p.stdout.splitlines():

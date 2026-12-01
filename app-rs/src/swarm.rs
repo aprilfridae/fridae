@@ -113,6 +113,8 @@ struct Member {
     verify_wanted: bool,
     /// The Librarian: questions the app is answering for it now (`librarian`), shown as working.
     answering: usize,
+    /// A finished writer's copy, removed once its turn is over (never while it works in it: `finish_member`).
+    leftover: Option<PathBuf>,
 }
 
 impl Member {
@@ -134,6 +136,7 @@ impl Member {
             verdict: None,
             verify_wanted: false,
             answering: 0,
+            leftover: None,
         }
     }
 }
@@ -931,10 +934,16 @@ fn finish_member(run: &mut Run, i: usize, state: &'static str) {
     m.pending.clear();
     if let Some(tree) = m.tree.take() {
         commit_tree(&tree, &format!("@{}: work in progress (kept when stopped)", m.name));
-        remove_tree(&run.project, &tree);
-        if state == "merged" {
-            if let Some(b) = &m.branch {
-                let _ = git(Path::new(&run.project), &["branch", "-D", b]);
+        // a member still at work (it posted done mid-turn) is never pulled out of its folder: that waits for its turn's
+        // end (a stopped one was stopped first)
+        if state == "merged" && busy(m) {
+            m.leftover = Some(tree);
+        } else {
+            remove_tree(&run.project, &tree);
+            if state == "merged" {
+                if let Some(b) = &m.branch {
+                    let _ = git(Path::new(&run.project), &["branch", "-D", b]);
+                }
             }
         }
     }
@@ -996,6 +1005,13 @@ pub fn turn_ended(agent: &Agent, stopped: bool) {
     if let Some(vi) = run.members.iter().position(|m| m.id == agent.id && m.verifies.is_some() && m.state == "active") {
         on_verdict(run, vi, &agent.last_reply(), stopped);
     }
+    if let Some(m) = run.members.iter_mut().find(|m| m.id == agent.id && m.leftover.is_some()) {
+        let (tree, merged, branch) = (m.leftover.take().unwrap_or_default(), m.state == "merged", m.branch.clone());
+        remove_tree(&run.project, &tree);
+        if let Some(b) = branch.filter(|_| merged) {
+            let _ = git(Path::new(&run.project), &["branch", "-D", &b]);
+        }
+    }
     pump(run);
     write_index(&all);
 }
@@ -1003,9 +1019,13 @@ pub fn turn_ended(agent: &Agent, stopped: bool) {
 /// Resume parked members that posts mention, and start waiting verifiers, while the ceiling allows.
 fn pump(run: &mut Run) {
     let ceiling = ceiling();
+    // members resumed in this pass: their turns start off this thread, so neither `at_work` nor the app's slots count
+    // them yet, and without this every parked member would be woken at once, over the ceiling
+    let mut woken = 0;
     for i in 0..run.members.len() {
         let m = &run.members[i];
-        if m.verify_wanted && at_work(run) < ceiling && start_verifier(run, i) {
+        // the verifier works in the writer's copy: never while the writer is still in it (it posted done mid-turn)
+        if m.verify_wanted && !busy(m) && at_work(run) + woken < ceiling && start_verifier(run, i) {
             run.members[i].verify_wanted = false;
         }
         let m = &run.members[i];
@@ -1022,10 +1042,10 @@ fn pump(run: &mut Run) {
             continue;
         }
         let librarian = m.role == "librarian";
-        if !librarian && at_work(run) >= ceiling {
+        if !librarian && at_work(run) + woken >= ceiling {
             continue;
         }
-        if !librarian && agents::slots_used() >= MAX_AGENTS {
+        if !librarian && agents::slots_used() + woken >= MAX_AGENTS {
             continue;
         }
         let text = format!(
@@ -1045,6 +1065,9 @@ fn pump(run: &mut Run) {
             run.members[i].nudged = None;
             live::mark_seen(&run.id, &agent.id, last);
             deliver(&agent, &text, false);
+            if !librarian {
+                woken += 1;
+            }
         }
     }
 }

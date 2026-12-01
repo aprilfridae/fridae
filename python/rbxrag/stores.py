@@ -235,6 +235,10 @@ class _Snapshot:
         self.texts = st.texts_path
         self._fh = None
         self._fh_lock = threading.Lock()
+        try:        # opened now: should a reset remove the file while this snapshot is still read, it stays readable
+            self._fh = open(self.texts, "rb") if self.texts and os.path.exists(self.texts) else None
+        except OSError:
+            self._fh = None
         self.shelf_codes = {s: i for i, s in enumerate(shelves)}
         self.projects = [""] + sorted({d[4] for d in self.docs} - {""})
         pcode = {p: i for i, p in enumerate(self.projects)}

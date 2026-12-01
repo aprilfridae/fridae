@@ -38,6 +38,29 @@ struct Doc {
 /// Chats read before, by file, with the file's time and size when read: a file is read again only when it changed.
 type Cached = (SystemTime, u64, std::sync::Arc<Doc>);
 static CACHE: LazyLock<Mutex<HashMap<PathBuf, Cached>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+/// The most text the cache holds: past it, further chats are read from their files each search instead of kept.
+const CACHE_MAX: usize = 256 * 1024 * 1024;
+
+/// About how much memory a read chat takes.
+fn doc_bytes(d: &Doc) -> usize {
+    d.msgs.iter().map(|m| m.2.len() + m.3.len()).sum::<usize>() + d.name.len() + d.lower_name.len()
+}
+
+/// How much the cache holds now (`doc_bytes` of each), changed only under the cache's lock.
+static HELD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Keep a read chat in the cache while the cache has room for it. Call under the cache's lock.
+fn keep(cache: &mut HashMap<PathBuf, Cached>, path: PathBuf, entry: Cached) {
+    use std::sync::atomic::Ordering::SeqCst;
+    if let Some(old) = cache.remove(&path) {
+        HELD.fetch_sub(doc_bytes(&old.2), SeqCst);
+    }
+    let size = doc_bytes(&entry.2);
+    if HELD.load(SeqCst) + size <= CACHE_MAX {
+        cache.insert(path, entry);
+        HELD.fetch_add(size, SeqCst);
+    }
+}
 
 /// Lower case, one letter for one letter, so a place in the lower-case text is the same place in the text.
 fn lower(s: &str) -> String {
@@ -161,14 +184,20 @@ fn docs(dir: &Path) -> Vec<std::sync::Arc<Doc>> {
             None => {
                 let Some(d) = read_doc(&path) else { continue };
                 let d = std::sync::Arc::new(d);
-                CACHE.lock().unwrap().insert(path, (time, len, d.clone()));
+                keep(&mut CACHE.lock().unwrap_or_else(|e| e.into_inner()), path, (time, len, d.clone()));
                 d
             }
         };
         out.push(doc);
     }
     // chats deleted or moved since are no longer kept
-    CACHE.lock().unwrap().retain(|p, _| !p.starts_with(dir) || seen.contains(p));
+    CACHE.lock().unwrap_or_else(|e| e.into_inner()).retain(|p, c| {
+        let stays = !p.starts_with(dir) || seen.contains(p);
+        if !stays {
+            HELD.fetch_sub(doc_bytes(&c.2), std::sync::atomic::Ordering::SeqCst);
+        }
+        stays
+    });
     out
 }
 

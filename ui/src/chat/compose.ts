@@ -351,7 +351,15 @@ async function sendFromDraft() {
 function plainSend(p: any, said: string, names: (string | null)[], compactFirst?: boolean) {
   /* a chat started from a researched idea carries the idea's details with its first message */
   const full = p.seed ? said + "\n\n" + p.seed : said; p.seed = null;
-  api("/api/send", Object.assign({ agent: p.id, text: full, selftest: C.selfTest, gemini: C.geminiMode, autopilot: C.autoPilot, overnight: C.overNight, full: C.fullAuto, model: modelOf(p) || null, effort: effortOf(p), attachments: names }, compactFirst ? { compact_first: true } : {}));
+  api("/api/send", Object.assign({ agent: p.id, text: full, selftest: C.selfTest, gemini: C.geminiMode, autopilot: C.autoPilot, overnight: C.overNight, full: C.fullAuto, model: modelOf(p) || null, effort: effortOf(p), attachments: names }, compactFirst ? { compact_first: true } : {}))
+    .catch(() => unsent(p, said, names));
+}
+/* a message that did not get through (the app, or the other computer, did not answer): its words go back in the box
+   for another try, unless something new was typed meanwhile */
+function unsent(p: any, said: string, names: (string | null)[]) {
+  if (cur() !== p) { note("Your message to " + (p.name || "that chat") + " did not go through: " + said); return; }
+  if (!text().trim() && C.box) { C.box.value = said; fit(); }
+  note("Your message did not go through. The words are back in the box.");
 }
 /* Studio: in the Lead's own chat a message goes to it in Studio mode; in another chat of a project with no run going,
    it starts one with this chat as the Lead and the message as the idea; while another chat leads, nothing is sent.
@@ -375,7 +383,7 @@ async function studioSend(p: any, said: string, ready: Att[], chosen: boolean) {
   const full = p.seed ? said + "\n\n" + p.seed : said;
   if (H.runActive(r.run) && r.run.lead === p.id) {
     p.seed = null;
-    api("/api/send", { agent: p.id, text: full, studio: true, selftest: C.selfTest, gemini: C.geminiMode, autopilot: false, overnight: true, full: true, model: modelOf(p) || null, effort: effortOf(p), attachments: names });
+    api("/api/send", { agent: p.id, text: full, studio: true, selftest: C.selfTest, gemini: C.geminiMode, autopilot: false, overnight: true, full: true, model: modelOf(p) || null, effort: effortOf(p), attachments: names }).catch(() => unsent(p, said, names));
     return;
   }
   if (!chosen) { poke(); plainSend(p, said, names); return; }
@@ -400,7 +408,11 @@ function noteLead(said: string, path: string) {
 /* ---------- attachments: paste, drop or pick any file ---------- */
 const isImage = (f: File) => !!f.type && f.type.startsWith("image/");
 /* the texture the chat in front waits for: a picture given now is its answer */
-function waitingAsk() { const p = cur(); const ask = p && p.asks ? Object.keys(p.asks) : []; return ask.length ? ask[0] : null; }
+function waitingAsk() {
+  /* (the chat's open asks hold the app's own question cards too: a picture answers only a texture's) */
+  const p = cur(), ask = p && p.asks ? Object.keys(p.asks).filter((k) => p.asks[k] && p.asks[k].k === "tex") : [];
+  return ask.length ? ask[0] : null;
+}
 export function removeAtt(a: Att) { C.pending = C.pending.filter((b) => b !== a); poke(); }
 export function addFile(file: File | null) {
   if (!file) return;
@@ -412,13 +424,14 @@ export function addFile(file: File | null) {
   if (C.pending.length >= MAX_ATTACH) { note("Up to " + MAX_ATTACH + " files per message."); return; }
   if (file.size > MAX_BYTES) { note((file.name || "That file") + " is over 30 MB."); return; }
   const a: Att = { image, label: file.name || "pasted image", preview: "", name: null, failed: false };
+  const to = boxMachine();   /* the computer the message goes to now: kept, in case another is picked while the file is read */
   C.pending.push(a); poke();
   const reader = new FileReader();
   reader.onload = async () => {
     if (image) { a.preview = reader.result as string; poke(); }
     try {
       /* the file goes to the computer the message will go to (ui/src/remote) */
-      const r = await api(at(boxMachine(), "/api/attach"), { data: reader.result, filename: file.name || "" });
+      const r = await api(at(to, "/api/attach"), { data: reader.result, filename: file.name || "" });
       if (r.ok) { a.name = r.name; a.image = r.kind === "image"; } else a.failed = true;
     } catch (e) { a.failed = true; }
     if (a.failed) { C.pending = C.pending.filter((b) => b !== a); note("Could not attach " + a.label + "."); }

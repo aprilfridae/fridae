@@ -117,13 +117,34 @@ fn inside(root: &Path, rel: &str) -> Option<PathBuf> {
     (!skipped(rel, false, Path::new(""))).then_some(out)
 }
 
-/// Part of a file, `len` bytes from `offset`.
+/// Whether no folder or file on the way from `root` to `path` (`root` itself left out) is a link: a link could lead
+/// out of the project. What is not there yet is no link.
+fn no_links(root: &Path, path: &Path) -> bool {
+    let Ok(below) = path.strip_prefix(root) else { return false };
+    let mut at = root.to_path_buf();
+    for part in below.components() {
+        at.push(part);
+        match fs::symlink_metadata(&at) {
+            Ok(m) if m.file_type().is_symlink() => return false,
+            Ok(_) => {}
+            Err(_) => return true,
+        }
+    }
+    true
+}
+
+/// Part of a file, `len` bytes from `offset`. Only a plain file really inside the project: never through a link.
 pub fn read_piece(root: &Path, rel: &str, offset: u64, len: usize) -> Result<Vec<u8>, String> {
     let path = inside(root, rel).ok_or("That file isn't in the project.")?;
     if len > PIECE {
         return Err("Too much at once.".into());
     }
-    let mut f = fs::File::open(&path).map_err(|_| format!("Couldn't read {rel}."))?;
+    let real_root = fs::canonicalize(root).map_err(|_| "The project isn't there.")?;
+    let real = fs::canonicalize(&path).map_err(|_| format!("Couldn't read {rel}."))?;
+    if !no_links(root, &path) || !real.starts_with(&real_root) || !real.is_file() {
+        return Err("That file isn't in the project.".into());
+    }
+    let mut f = fs::File::open(&real).map_err(|_| format!("Couldn't read {rel}."))?;
     f.seek(SeekFrom::Start(offset)).map_err(|_| format!("Couldn't read {rel}."))?;
     let mut buf = Vec::with_capacity(len);
     f.take(len as u64).read_to_end(&mut buf).map_err(|_| format!("Couldn't read {rel}."))?;
@@ -138,15 +159,23 @@ pub fn read_piece(root: &Path, rel: &str, offset: u64, len: usize) -> Result<Vec
 pub fn write_piece(root: &Path, rel: &str, offset: u64, total: u64, data: &[u8], hash: Option<&str>, aside: Option<&Path>) -> Result<(), String> {
     let path = inside(root, rel).ok_or("That file isn't in the project.")?;
     let parent = path.parent().ok_or("That file isn't in the project.")?;
+    // a folder that is a link could lead out of the project: looked at before any folder is made
+    if !no_links(root, parent) {
+        return Err("That file isn't in the project.".into());
+    }
     fs::create_dir_all(parent).map_err(|_| format!("Couldn't make the folder for {rel}."))?;
-    // a folder that is a link could lead out of the project
     let (real_root, real_parent) = (fs::canonicalize(root).map_err(|_| "The project isn't there.")?, fs::canonicalize(parent).map_err(|_| "The project isn't there.")?);
-    if !real_parent.starts_with(&real_root) {
+    if !real_parent.starts_with(&real_root) || !no_links(root, parent) {
         return Err("That file isn't in the project.".into());
     }
     let part = parent.join(format!("{}{PART}", path.file_name().and_then(|n| n.to_str()).unwrap_or("file")));
+    let is_link = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
     let mut f = if offset == 0 {
-        fs::File::create(&part)
+        // a new file of its own (a link left there is taken away, never written through)
+        let _ = fs::remove_file(&part);
+        fs::OpenOptions::new().write(true).create_new(true).open(&part)
+    } else if is_link(&part) {
+        return Err("That file isn't in the project.".into());
     } else {
         fs::OpenOptions::new().append(true).open(&part)
     }
@@ -155,7 +184,7 @@ pub fn write_piece(root: &Path, rel: &str, offset: u64, total: u64, data: &[u8],
         return Err(format!("{rel} came in the wrong order."));
     }
     f.write_all(data).map_err(|_| format!("Couldn't write {rel}."))?;
-    if offset + data.len() as u64 >= total {
+    if offset.saturating_add(data.len() as u64) >= total {
         f.sync_all().map_err(|_| format!("Couldn't write {rel}."))?;
         drop(f);
         if let Some(want) = hash.filter(|h| !h.is_empty()) {
@@ -164,7 +193,8 @@ pub fn write_piece(root: &Path, rel: &str, offset: u64, total: u64, data: &[u8],
                 return Err(format!("{rel} changed while it was being copied. Try again once nothing is writing to it."));
             }
         }
-        if let Some(dir) = aside.filter(|_| path.is_file()) {
+        // (a link in its place is replaced as it is, and never followed)
+        if let Some(dir) = aside.filter(|_| fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())) {
             let keep = dir.join(rel);
             let _ = fs::create_dir_all(keep.parent().unwrap_or(dir));
             fs::rename(&path, &keep).or_else(|_| fs::copy(&path, &keep).map(|_| ())).map_err(|_| format!("Couldn't keep this computer's own {rel} before replacing it, so it was left as it was."))?;
@@ -224,6 +254,10 @@ pub fn wanted(from: &[File], to: &[File]) -> Vec<File> {
 /// folder of that name there, if one is waiting).
 fn target(name: &str, kind: Option<&str>) -> Result<String, String> {
     let name = name.trim();
+    // no name would be the projects folder itself, every project in it
+    if !name.chars().any(char::is_alphanumeric) {
+        return Err("That project has no name to copy it under.".into());
+    }
     if let Some(p) = projects::list().into_iter().find(|p| p["name"].as_str().is_some_and(|n| n.trim().eq_ignore_ascii_case(name))) {
         return Ok(p["path"].as_str().unwrap_or("").to_string());
     }
@@ -280,8 +314,8 @@ pub fn on(path: &str, body: &Value) -> Value {
             let mut out = Vec::new();
             let mut total = 0usize;
             for p in body["pieces"].as_array().into_iter().flatten() {
-                let (rel, offset, len) = (p[0].as_str().unwrap_or(""), p[1].as_u64().unwrap_or(0), p[2].as_u64().unwrap_or(0) as usize);
-                total += len;
+                let (rel, offset, len) = (p[0].as_str().unwrap_or(""), p[1].as_u64().unwrap_or(0), usize::try_from(p[2].as_u64().unwrap_or(0)).unwrap_or(usize::MAX));
+                total = total.saturating_add(len);
                 if total > PIECE {
                     return refused("Too much at once.");
                 }
@@ -606,5 +640,42 @@ mod tests {
         assert_eq!(fs::read(root.join("ok/file.txt")).unwrap(), b"hi");
         assert!(write_piece(&root, "ok/file.txt", 5, 9, b"x", None, None).is_err(), "a piece out of order is refused");
         assert!(read_piece(&root, "ok/file.txt", 0, PIECE + 1).is_err());
+    }
+
+    /// A link in the project (the other computer's own, or one an AI made) never leads a read or a write out of it.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_never_leads_a_read_or_a_write_out_of_the_project() {
+        use std::os::unix::fs::symlink;
+        let base = fresh("copy-links");
+        let (root, outside) = (base.join("project"), base.join("outside"));
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("secret"), b"secret").unwrap();
+        symlink(outside.join("secret"), root.join("leak")).unwrap();
+        symlink(&outside, root.join("out")).unwrap();
+        assert!(read_piece(&root, "leak", 0, 10).is_err(), "a file link is not read through");
+        assert!(read_piece(&root, "out/secret", 0, 10).is_err(), "nor a folder link");
+        assert!(write_piece(&root, "out/new/file.txt", 0, 1, b"x", None, None).is_err());
+        assert!(!outside.join("new").exists(), "no folder made out there either");
+        // a part file that is a link to a file outside is never written through
+        symlink(outside.join("secret"), root.join(format!("a.txt{PART}"))).unwrap();
+        assert!(write_piece(&root, "a.txt", 0, 2, b"hi", None, None).is_ok());
+        assert_eq!(fs::read(outside.join("secret")).unwrap(), b"secret");
+        assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"hi");
+        // the file's own place a link: replaced by the file, the target untouched
+        assert!(write_piece(&root, "leak", 0, 2, b"ok", None, None).is_ok());
+        assert_eq!(fs::read(outside.join("secret")).unwrap(), b"secret");
+        assert!(!fs::symlink_metadata(root.join("leak")).unwrap().file_type().is_symlink());
+    }
+
+    #[test]
+    fn a_project_with_no_name_is_never_the_projects_folder_itself() {
+        for name in ["", "   ", "...", "/"] {
+            assert!(target(name, None).is_err(), "{name:?}");
+        }
+        // a read of many pieces never overflows its count
+        let v = on(&fresh("copy-overflow").display().to_string(), &json!({"action": "read", "pieces": [["a", 0, u64::MAX], ["b", 0, u64::MAX]]}));
+        assert_eq!(v["ok"], false);
     }
 }

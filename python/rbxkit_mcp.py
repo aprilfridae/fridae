@@ -332,7 +332,9 @@ def _one_guide(topic):
         return None
     text = _read_filled(path)
     if text.startswith("---"):
-        text = text.split("---", 2)[2].lstrip()  # drop the skill front matter
+        parts = text.split("---", 2)
+        if len(parts) == 3:     # a front matter that never closes is part of the text
+            text = parts[2].lstrip()  # drop the skill front matter
     if topic in WEB_GUIDES and _is_kit(topic):
         text = WEB_NOTE + text
     return text + _guide_extras(topic)
@@ -617,8 +619,10 @@ def t_blender(a):
     if a.get("file"):
         args += ["--file", a["file"]]
     elif a.get("model"):
+        if rbxpaths.plain_name(a["model"], "") != str(a["model"]):
+            return result("'model' must be a plain model name, not a path.", False)
         args += ["--model", a["model"]]
-    if a.get("nosave"):
+    if rbxpaths.truthy(a.get("nosave")):
         args.append("--nosave")
     ok, text = run_rbx(args, stdin=code, timeout=int(a.get("timeout") or 600))
     return result(text, ok)
@@ -635,7 +639,7 @@ def t_texture(a):
         args = ["tex", "--script", script]
         if a.get("folder"):
             args += ["--folder", a["folder"]]
-        if a.get("no_preview"):
+        if rbxpaths.truthy(a.get("no_preview")):
             args.append("--nopreview")
         ok, text = run_rbx(args, timeout=600)
     finally:
@@ -647,7 +651,7 @@ def t_check_images(a):
     paths = a.get("paths") or []
     if not paths:
         return result("Give 'paths': a list of PNG files to check.", False)
-    ok, text = run_rbx(["sheet"] + list(paths) + (["--nopreview"] if a.get("no_preview") else []))
+    ok, text = run_rbx(["sheet"] + list(paths) + (["--nopreview"] if rbxpaths.truthy(a.get("no_preview")) else []))
     return result(text, ok)
 
 
@@ -705,7 +709,7 @@ def t_gen(a):
     if a.get("size"):
         args += ["--size", str(int(a["size"]))]
     if a.get("seamless") is not None:
-        args += ["--seamless", "yes" if a["seamless"] else "no"]
+        args += ["--seamless", "yes" if rbxpaths.truthy(a["seamless"]) else "no"]
     ok, text = run_rbx(args, timeout=720)
     return result(text, ok)
 
@@ -716,29 +720,52 @@ def t_package(a):
 
 
 def t_lock(a):
-    """A simple shared lock so several agents take turns with Studio's one playtest and camera."""
+    """A simple shared lock so several agents take turns with Studio's one playtest and camera. The file is made
+    exclusively, so two agents asking at the same moment cannot both get it."""
     import time
     from rbxpaths import WORK
     me = os.environ.get("RBXKIT_AGENT_ID") or "pid-%d" % os.getppid()
     name = os.environ.get("RBXKIT_AGENT_NAME") or me
     path = os.path.join(WORK, "studio.lock")
     os.makedirs(WORK, exist_ok=True)
-    try:
-        held = json.load(open(path, encoding="utf-8"))
-    except (OSError, ValueError):
-        held = None
-    if held and time.time() - held.get("since", 0) > 900:
-        held = None  # stale: its owner stopped without releasing
+
+    def held_now():
+        """Who holds it (None when no one, or the holder stopped without releasing and 15 minutes went by)."""
+        try:
+            with open(path, encoding="utf-8") as f:
+                held = json.load(f)
+        except (OSError, ValueError):
+            return None
+        if not isinstance(held, dict) or not isinstance(held.get("since"), (int, float)):
+            return None
+        return None if time.time() - held["since"] > 900 else held
+
     action = (a.get("action") or "status").lower()
+    held = held_now()
     if action == "acquire":
-        if held and held.get("owner") != me:
-            return result("BUSY: held by \"%s\" for %d seconds. Do work that does not need Studio's playtest or camera, then try again."
-                          % (held.get("name"), time.time() - held["since"]), True, False)
-        json.dump({"owner": me, "name": name, "since": time.time()}, open(path, "w", encoding="utf-8"))
-        return result("ACQUIRED. Release it as soon as you finish.", True, False)
+        for _ in range(3):
+            if held and held.get("owner") != me:
+                return result("BUSY: held by \"%s\" for %d seconds. Do work that does not need Studio's playtest or camera, then try again."
+                              % (held.get("name"), time.time() - held["since"]), True, False)
+            try:
+                if held:        # ours already: written again to refresh the time
+                    rbxpaths.write_json(path, {"owner": me, "name": name, "since": time.time()})
+                else:
+                    if os.path.exists(path):
+                        os.remove(path)         # a stale one (its holder stopped), or one that does not read
+                    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                    with os.fdopen(fd, "w", encoding="utf-8") as f:
+                        json.dump({"owner": me, "name": name, "since": time.time()}, f)
+                return result("ACQUIRED. Release it as soon as you finish.", True, False)
+            except FileExistsError:     # another agent took it between our look and our write
+                held = held_now()
+        return result("BUSY: another agent is taking it. Try again in a moment.", True, False)
     if action == "release":
         if held and held.get("owner") == me:
-            os.remove(path)
+            try:
+                os.remove(path)
+            except OSError:
+                pass
             return result("RELEASED.", True, False)
         return result("You did not hold the lock.", True, False)
     return result("FREE." if not held else "Held by \"%s\" for %d seconds." % (held.get("name"), time.time() - held["since"]), True, False)
@@ -752,9 +779,15 @@ def _direct(run, *args):
         return result(str(e), False)
 
 
+PROJECT_ACTIONS = ("info", "export_scripts", "checkpoint", "changes", "restore_scripts")
+
+
 def t_project(a):
     import rbxproject
-    return _direct(rbxproject.run, a.get("action") or "info", a)
+    action = str(a.get("action") or "info").lower()
+    if action not in PROJECT_ACTIONS:   # save_scripts, which writes into any folder, is for the app's own command line
+        return result("Unknown action '%s'. Use %s." % (action[:40], ", ".join(PROJECT_ACTIONS)), False)
+    return _direct(rbxproject.run, action, a)
 
 
 def t_economy(a):
@@ -1102,16 +1135,24 @@ def _reaper_tell(sign, pid):
     if os.name != "posix":
         return
     with _LONG_LOCK:
-        try:
-            if _REAPER is None:
-                env = dict(os.environ)
-                env[REAPER_ENV] = "1"
-                # in this server's own process group (no new one: the app counts groups a turn leaves behind)
-                _REAPER = subprocess.Popen(mcp_command(), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, env=env)
-            _REAPER.stdin.write(("%s%d\n" % (sign, pid)).encode("ascii"))
-            _REAPER.stdin.flush()
-        except OSError:
-            pass
+        for _ in range(2):      # a watcher that has died is started again, once, and told
+            try:
+                if _REAPER is None:
+                    env = dict(os.environ)
+                    env[REAPER_ENV] = "1"
+                    # in this server's own process group (no new one: the app counts groups a turn leaves behind)
+                    _REAPER = subprocess.Popen(mcp_command(), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, env=env)
+                _REAPER.stdin.write(("%s%d\n" % (sign, pid)).encode("ascii"))
+                _REAPER.stdin.flush()
+                return
+            except OSError:     # BrokenPipeError too
+                dead, _REAPER = _REAPER, None
+                if dead is not None:
+                    try:
+                        dead.kill()
+                        dead.wait(timeout=5)
+                    except (OSError, subprocess.SubprocessError):
+                        pass
 
 
 def _reaper_main():
@@ -1259,6 +1300,14 @@ def _run_job(job):
             job.result = result("%s ended without a result (exit code %s)." % (job.tool, p.returncode), False)
     except Exception as e:  # the job could not be run at all: that is its result
         job.result = result("%s: %s" % (type(e).__name__, e), False)
+        p = job.proc
+        if p is not None:       # what it started does not go on without anyone to take its result
+            try:
+                _end_group(job)
+                p.wait(timeout=10)
+            except (OSError, subprocess.SubprocessError):
+                pass
+            _reaper_tell("-", p.pid)
     finally:
         if timer is not None:
             timer.cancel()
@@ -1481,6 +1530,26 @@ def _extra_tools():
     return extra
 
 
+# Tools whose arguments are not all listed in their schema: rbx_economy also takes the economy itself as its arguments
+# (its numbers write no file).
+LOOSE_ARGUMENTS = frozenset({"rbx_economy"})
+
+
+def clean_arguments(name, args):
+    """The arguments of a call, as a dict, with only those the tool lists in its schema. What an AI adds beyond them
+    (an `out`, a `project`, a hidden action) is dropped: those are for the command line, and they could write files
+    or read folders the tool was never meant to touch. The stand-in and job tools of tests and budgets are left as sent."""
+    if args is None:
+        return {}
+    if not isinstance(args, dict):
+        raise ValueError("the arguments of a tool call must be an object")
+    entry = next((t for t in TOOLS if t[0] == name), None)
+    if entry is None or name in LOOSE_ARGUMENTS:
+        return args
+    listed = entry[2].get("properties") or {}
+    return {k: v for k, v in args.items() if k in listed}
+
+
 def _handler(name):
     fn = HANDLERS.get(name)
     if fn is None:
@@ -1613,14 +1682,16 @@ TOOLS = [
      "perf_capture (frame time, memory, instance budgets), session_recorder (what a playtest was like for the player), "
      "sound_probe (length and loudness of a sound). Each file's header says where to run it. With no name, lists them.",
      schema({"name": S}), t_snippet),
-    ("rbx_blender", "Run Python in headless Blender against a saved .blend (created if missing). The scene persists between calls; "
+    ("rbx_blender", "RUNS THE PYTHON CODE YOU GIVE IT as a program on the user's computer, with full access to it, like a shell "
+     "command (so the user is asked first). Runs it in headless Blender against a saved .blend (created if missing). The scene persists between calls; "
      "variables do not. `bpy` and the `rbx` helpers are available (check_model, shot, export_model, import_rig, pose, bake_animation, "
      "vfx_arc, vfx_ring, flipbook, ...). Set `result = {...}` to return values. Renders named in the result come back as images.",
      schema({"code": {"type": "string", "description": "Python source"},
              "model": {"type": "string", "description": "Model name; uses work/models/<name>/<name>.blend"},
              "file": {"type": "string", "description": "Explicit .blend path instead of model"},
              "nosave": {"type": "boolean"}, "timeout": {"type": "integer", "description": "Seconds, default 600"}}, ["code"]), t_blender),
-    ("rbx_texture", "Draw VFX particle textures and flipbook sheets with numpy. The code calls rbx.draw_texture / rbx.draw_flipbook and the "
+    ("rbx_texture", "RUNS THE PYTHON CODE YOU GIVE IT as a program on the user's computer, with full access to it, like a shell "
+     "command (so the user is asked first). Draws VFX particle textures and flipbook sheets with numpy. The code calls rbx.draw_texture / rbx.draw_flipbook and the "
      "helpers: tex_coords(size), tex_polar(x, y), tex_noise(size, scale, octaves, seed), tex_cells, tex_sample, tex_curve(points), "
      "tex_stroke(x, y, path, width, start, end), tex_blob(x, y, radius, lumps, roughness, seed), tex_warp, tex_edge(value, at, soft), "
      "tex_ease, ring(x, y, radius, width), glow(x, y, radius, power), flare(x, y, arms). numpy is available as np. "
@@ -1796,6 +1867,8 @@ TOOLS = [
              "text": {"type": "string", "description": "voice: the words to speak"},
              "voice": {"type": "string", "description": "voice: voice name, default af_heart"},
              "out": {"type": "string", "description": "output folder (probe, reference, styles, render) or wav file (voice)"},
+             "layout": {"type": "string", "description": "check: path of layout.json (default: the one beside the video)"},
+             "lang": {"type": "string", "description": "transcribe: the spoken language, default en"},
              "id": {"type": "string", "description": "job: the id render returned"}}, ["action"]), t_promo),
 ]
 HANDLERS = {name: fn for name, _, _, fn in TOOLS}
@@ -1806,6 +1879,8 @@ def handle(msg, began=None, placed=None):
     method = msg.get("method")
     mid = msg.get("id")
     params = msg.get("params") or {}
+    if not isinstance(params, dict):
+        raise ValueError("params must be an object")
     if method == "initialize":
         return {"protocolVersion": params.get("protocolVersion", "2024-11-05"),
                 "capabilities": {"tools": {}},
@@ -1822,10 +1897,11 @@ def handle(msg, began=None, placed=None):
         fn = _handler(params.get("name"))
         if not fn:
             raise KeyError("unknown tool: %s" % params.get("name"))
+        arguments = clean_arguments(params.get("name"), params.get("arguments"))
         budget = _budget()
         if budget is not None:      # an AI that cuts calls off: answered in time (see "long calls")
-            return _with_board(_budgeted(params.get("name"), fn, params.get("arguments") or {}, (began or time.monotonic()) + budget, mid, placed))
-        return _with_board(_run_tool(fn, params.get("arguments") or {}))
+            return _with_board(_budgeted(params.get("name"), fn, arguments, (began or time.monotonic()) + budget, mid, placed))
+        return _with_board(_run_tool(fn, arguments))
     if mid is None:
         return None  # a notification we do not act on
     raise NotImplementedError(method)
@@ -1863,9 +1939,19 @@ def _reply(msg, began=None, placed=None):
 def _end_with_jobs(signum, frame):
     """Told to end while jobs may run (only where calls have a budget): they go first, then the server as it would have."""
     import signal
-    _drop_all()
-    signal.signal(signum, signal.SIG_DFL)
-    os.kill(os.getpid(), signum)
+
+    def go():
+        try:
+            _drop_all()
+        finally:
+            signal.signal(signum, signal.SIG_DFL)
+            os.kill(os.getpid(), signum)
+    # A signal handler runs between two steps of whatever this thread was doing, maybe holding a lock the jobs need:
+    # it only hands the work to a thread of its own, and a timer ends the server should that work get stuck.
+    killer = threading.Timer(KILL_GRACE * 20, os._exit, (1,))
+    killer.daemon = True
+    killer.start()
+    threading.Thread(target=go, daemon=True).start()
 
 
 def main():
@@ -1910,8 +1996,13 @@ def main():
             msg = json.loads(raw.decode("utf-8"))
         except ValueError:
             continue
+        if not isinstance(msg, dict) or isinstance(msg.get("id"), (dict, list, bool, float)):
+            continue            # not a message of the protocol: nothing to answer
         if budgeted and msg.get("method") == "notifications/cancelled":
-            _GIVEN_UP.add((msg.get("params") or {}).get("requestId"))   # its waiting call answers nothing and takes no result
+            asked = msg.get("params")
+            gone = asked.get("requestId") if isinstance(asked, dict) else None
+            if isinstance(gone, (str, int)):
+                _GIVEN_UP.add(gone)     # its waiting call answers nothing and takes no result
             continue
         if budgeted and msg.get("method") == "tools/call" and msg.get("id") is not None:
             # each call on a thread of its own, timed from here: a wait never holds another call up

@@ -62,6 +62,8 @@ local function r(v, places)
 end
 
 local ok, result = pcall(function()
+	-- ask for the sound to be fetched first, so IsLoaded does not wait on a sound nothing has requested
+	pcall(function() game:GetService("ContentProvider"):PreloadAsync({ probe }) end)
 	local waited = os.clock()
 	while not probe.IsLoaded and os.clock() - waited < 10 do task.wait(0.05) end
 	local out = { source = source, is_loaded = probe.IsLoaded, time_length = r(probe.TimeLength, 3), volume = VOLUME,

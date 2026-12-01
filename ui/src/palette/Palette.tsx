@@ -17,7 +17,7 @@ import { openSetup } from "../windows";
 import { PAGES } from "../settings/nav";
 import { OLDER, SHORTCUTS, label, labelOf, type Cmd } from "./keys";
 import { pal, palView, closePalette, openPalette, type Mode } from "./state";
-import { run } from "./commands";
+import { leaveWindows, run } from "./commands";
 import { marks, score } from "./score";
 import { findClose, findOpen } from "../chat/Find";
 import { chatHasChanges, changesClose } from "../changes/Changes";
@@ -72,7 +72,7 @@ const projName = (path: string) => { if (!path) return "No project"; const pr = 
 
 function chatItem(c: ReturnType<typeof chats>[number], sc: number): Item {
   return { key: "c:" + c.id, group: "Chats", title: c.name || "Chat", icon: I.chat, score: sc, say: c.name || "Chat",
-    sub: [projName(c.project), c.busy ? "Working" : c.updated ? ago(c.updated) : "Open"].join(" · "), go: () => host.openChatById(c.id) };
+    sub: [projName(c.project), c.busy ? "Working" : c.updated ? ago(c.updated) : "Open"].join(" · "), go: () => { leaveWindows(); host.openChatById(c.id); } };
 }
 
 /* the rows for what is typed (or not), in their groups */
@@ -86,7 +86,7 @@ function build(mode: Mode, q: string, hits: Hit[]): { group: string; items: Item
   const said: Item[] = hits.slice(0, 10).map((h, i) => ({
     key: "m:" + h.id + ":" + i, group: "In messages", title: h.where === "name" ? h.name : h.name || "Chat", icon: I.quote, score: 0, say: h.where === "name" ? h.name || "Chat" : undefined,   /* (a message: the drawer becomes Find at it) */
     sub: projName(h.project) + (h.updated ? " · " + ago(h.updated) : ""), said: h.where === "name" ? undefined : { who: h.role === "user" ? "You" : "Reply", text: h.snippet, more: h.more || undefined },
-    go: () => { host.openChatById(h.id); if (h.where !== "name") findOpen(typed, { chat: h.id, near: h.snippet }); },
+    go: () => { leaveWindows(); host.openChatById(h.id); if (h.where !== "name") findOpen(typed, { chat: h.id, near: h.snippet }); },
   }));
   if (mode === "messages") {
     if (!typed) return [];
@@ -99,7 +99,7 @@ function build(mode: Mode, q: string, hits: Hit[]): { group: string; items: Item
   }
   const acts = actions().map((x: any) => ({ ...x, score: score(x.title, typed, x.also) })).filter((x) => x.score > 0);
   const named = chats().map((c) => chatItem(c, score(c.name, typed, projName(c.project)))).filter((x) => x.score > 0);
-  const projs: Item[] = store.get().projects.map((p) => ({ key: "p:" + p.path, group: "Projects", title: p.name, icon: <ProjectIcon game={isGame(p)} w={1.5} />, sub: p.machine ? "On another computer" : "Project", score: score(p.name, typed), say: p.name, go: () => host.showProject(p.path, "chat") })).filter((x) => x.score > 0);
+  const projs: Item[] = store.get().projects.map((p) => ({ key: "p:" + p.path, group: "Projects", title: p.name, icon: <ProjectIcon game={isGame(p)} w={1.5} />, sub: p.machine ? "On another computer" : "Project", score: score(p.name, typed), say: p.name, go: () => { leaveWindows(); host.showProject(p.path, "chat"); } })).filter((x) => x.score > 0);
   const pages: Item[] = PAGES.map((p) => ({ key: "s:" + p.id, group: "Settings", title: p.name, icon: p.icon, sub: "Settings", score: score(p.name, typed, "settings"), go: () => openSetup(p.id) })).filter((x) => x.score > 0);
   const best = (xs: Item[]) => xs.sort((a, b) => b.score - a.score);
   /* while chats match, the other kinds show only their best few (T3 Code's rule): the chat is usually what is wanted */

@@ -610,7 +610,9 @@ fn apply(staged: &Path, manifest: &Path) -> Result<Value, String> {
     use std::process::Stdio;
     let mut cmd = apply_command(staged, manifest);
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let child = cmd.spawn().map_err(|_| NOT_RUN.to_string())?;
+    // a group of its own, so that when it takes too long it is ended with everything it started (`end_trees`)
+    paths::own_group(&mut cmd);
+    let child = paths::Start::start(&mut cmd).map_err(|_| NOT_RUN.to_string())?;
     let id = child.id();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -621,6 +623,8 @@ fn apply(staged: &Path, manifest: &Path) -> Result<Value, String> {
         Ok(Err(_)) => return Err(NOT_RUN.to_string()),
         Err(_) => {
             paths::end_trees(&[id]);
+            // the staged files are removed once this returns: wait until it has really stopped writing
+            let _ = rx.recv_timeout(std::time::Duration::from_secs(10));
             return Err("The vault update took too long, so nothing more was changed.".to_string());
         }
     };

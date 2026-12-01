@@ -58,7 +58,7 @@ while IFS= read -r line; do
   id=$(printf '%s\n' "$line" | sed -n 's/^{"id":\([0-9][0-9]*\),.*/\1/p')
   case "$line" in
     *'"method":"initialize"'*) [ -f "$0.old" ] && ok '{"protocolVersion":2}' || ok '{"protocolVersion":1}';;
-    *'"method":"session/new"'*) [ -f "$0.signed-out" ] && echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32000,\"message\":\"Authentication required\"}}" || ok '{"sessionId":"S1"}'
+    *'"method":"session/new"'*) [ -f "$0.slow-new" ] && sleep 1; [ -f "$0.signed-out" ] && echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32000,\"message\":\"Authentication required\"}}" || ok '{"sessionId":"S1"}'
       [ -f "$0.compacts" ] && echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"S1","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"memory","description":"Memory"},{"name":"compact","description":"Compact the conversation"}]}}}'
       [ -f "$0.no-compact" ] && echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"S1","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"memory","description":"Memory"}]}}}';;
     *'"method":"session/resume"'*)
@@ -86,6 +86,7 @@ while IFS= read -r line; do
     *'"id":"asked"'*) printf '%s\n' "$line" > "$0.asked"; say "after the tool";;
     *'"method":"session/prompt"'*)
       prompt=$id
+      printf '%s\n' "$line" >> "$0.prompts"
       case "$line" in
         *die-early*) exit 3;;
         *die-late*) say "half"; echo "boom" >&2; exit 3;;
@@ -206,12 +207,13 @@ impl Chat {
 
     fn wait(&self) {
         let until = std::time::Instant::now() + Duration::from_secs(25);
-        while self.a.st.lock().unwrap().running {
+        // (a turn's end is written after it stops running: `State::ending` holds until its "done")
+        while { let st = self.a.st.lock().unwrap(); st.running || st.ending } {
             assert!(std::time::Instant::now() < until, "the turn never ended: {:?}", self.a.st.lock().unwrap().log);
             thread::sleep(Duration::from_millis(20));
         }
-        // the turn is marked ended a moment before its "done" is written: give that moment (a turn that writes none
-        // is not held up long)
+        // a turn that ends by another way writes its "done" a moment after it stops running: give that moment (a
+        // turn that writes none is not held up long)
         let settle = std::time::Instant::now() + Duration::from_secs(2);
         while !self.kinds().iter().any(|k| k == "done") && std::time::Instant::now() < settle {
             thread::sleep(Duration::from_millis(10));
@@ -707,6 +709,21 @@ mod stand_in {
     }
 
     #[test]
+    fn a_process_that_found_nobody_signed_in_is_not_kept_even_when_stop_came_at_that_moment() {
+        let c = Chat::new("signed-out-stop");
+        c.mark("signed-out");
+        c.mark("slow-new");
+        c.start("hello");
+        c.until(|_| true);
+        // Stop's own mark, as the handshake is still under way
+        thread::sleep(Duration::from_millis(300));
+        c.a.st.lock().unwrap().stopped = true;
+        c.wait();
+        assert_eq!(c.said("error")[0], antigravity::SIGNED_OUT);
+        assert!(c.a.st.lock().unwrap().live.is_none(), "a process with no conversation is not kept for the next message");
+    }
+
+    #[test]
     fn a_conversation_agy_no_longer_has_starts_a_new_one_and_the_chat_is_told() {
         let c = Chat::new("lost");
         c.a.st.lock().unwrap().session = Some("GONE".into());
@@ -715,6 +732,27 @@ mod stand_in {
         let errors = c.said("error");
         assert!(errors.len() == 1 && errors[0].starts_with("Gemini could not find this chat's earlier conversation"), "{errors:?}");
         assert_eq!(c.session().as_deref(), Some("S1"), "the new conversation is the chat's from now on");
+    }
+
+    #[test]
+    fn a_new_conversation_made_for_a_lost_one_gets_the_standing_instructions_and_the_chat_so_far() {
+        let c = Chat::new("lost-handover");
+        {
+            let mut st = c.a.st.lock().unwrap();
+            st.session = Some("GONE".into());
+            st.log.push(json!({"kind": "user", "text": "make the door red"}));
+            st.log.push(json!({"kind": "text", "text": "the door is red now"}));
+            st.log.push(json!({"kind": "user", "text": "now blue"}));
+        }
+        let mut launch = c.launch();
+        (launch.prompt, launch.body) = ("STANDING RULES".into(), "now blue".into());
+        c.a.kept_turn(&launch, "now blue");
+        c.wait();
+        let sent = fs::read_to_string(c.script.with_extension("sh.prompts")).unwrap();
+        assert!(sent.contains("STANDING RULES"), "the new conversation has its instructions: {sent}");
+        assert!(sent.contains("the door is red now"), "and knows the chat so far: {sent}");
+        let errors = c.said("error");
+        assert!(errors.len() == 1 && errors[0].contains("handed the chat so far"), "{errors:?}");
     }
 
     #[test]

@@ -502,17 +502,34 @@ fn prepare_in() -> Result<Value, String> {
     made
 }
 
-/// The `credit:` and `source:` lines of a SKILL.md as they were before masking: the sender's GitHub login is the
-/// credit the licence asks for, and it is already in the title, the commit and the branch, so hiding it buys nothing.
+/// The `credit:` and `source:` lines of a SKILL.md's front matter (between its opening `---` lines) as they were
+/// before masking: the sender's GitHub login is the credit the licence asks for, and it is already in the title, the
+/// commit and the branch, so hiding it buys nothing. A line like it anywhere else in the file stays masked.
 fn restore_credit(orig: &str, masked: &str) -> String {
-    let line_of = |text: &'_ str, key: &str| text.lines().find(|l| l.starts_with(key)).map(str::to_string);
-    let mut out = masked.to_string();
+    // the front matter's length in bytes, its closing `---` line left out; 0 when there is none
+    let front = |text: &str| -> usize {
+        let mut lines = text.split_inclusive('\n');
+        if lines.next().map(str::trim_end) != Some("---") {
+            return 0;
+        }
+        let mut at = text.find('\n').map_or(text.len(), |i| i + 1);
+        for l in lines {
+            if l.trim_end() == "---" {
+                return at;
+            }
+            at += l.len();
+        }
+        0
+    };
+    let line_of = |text: &str, key: &str| text.lines().find(|l| l.starts_with(key)).map(str::to_string);
+    let (was_front, now_len) = (&orig[..front(orig)], front(masked));
+    let mut head = masked[..now_len].to_string();
     for key in ["credit:", "source:"] {
-        if let (Some(was), Some(now)) = (line_of(orig, key), line_of(masked, key)) {
-            out = out.replacen(&now, &was, 1);
+        if let (Some(was), Some(now)) = (line_of(was_front, key), line_of(&head, key)) {
+            head = head.replacen(&now, &was, 1);
         }
     }
-    out
+    head + &masked[now_len..]
 }
 
 /// The title of the pull request (and its commit's message): "Skills from", "Guides from" or "Skills and guides from"
@@ -929,14 +946,12 @@ Made by tester."), &[]);
         assert!(sent.contains("credit: tester") && sent.contains("source: shared from Fridae by tester"), "{sent}");
         assert!(sent.contains("Made by [user]."), "the name elsewhere is still hidden: {sent}");
         let keep = |orig: &str, masked: &str| restore_credit(orig, masked);
-        assert_eq!(keep("credit: river-dev
-x river", "credit: [user]-dev
-x [user]"), "credit: river-dev
-x [user]");
-        assert_eq!(keep("source: shared from Fridae by River
-", "source: shared from Fridae by [user]
-"), "source: shared from Fridae by River
-");
+        assert_eq!(keep("---\ncredit: river-dev\n---\nx river", "---\ncredit: [user]-dev\n---\nx [user]"), "---\ncredit: river-dev\n---\nx [user]");
+        assert_eq!(keep("---\nsource: shared from Fridae by River\n---\n", "---\nsource: shared from Fridae by [user]\n---\n"), "---\nsource: shared from Fridae by River\n---\n");
+        // a line like it in the body, or with no front matter at all, stays masked
+        assert_eq!(keep("---\nname: a\n---\nsource: /home/river/x\n", "---\nname: a\n---\nsource: /home/[user]/x\n"), "---\nname: a\n---\nsource: /home/[user]/x\n");
+        assert_eq!(keep("credit: river\n", "credit: [user]\n"), "credit: [user]\n");
+        assert_eq!(keep("---\ncredit: a\nsource: river\n", "---\ncredit: a\nsource: [user]\n"), "---\ncredit: a\nsource: [user]\n", "front matter that never closes is none");
     }
 
     #[test]

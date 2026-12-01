@@ -2,11 +2,13 @@
 //! this. It does what the app does before its window opens, keeps remote control on whatever the saved setting says,
 //! and is driven from Fridae on the user's other computers (Settings › Other computers, then the computer chip).
 //!
-//! - One copy per user: `fridae.lock` in the private app-data folder, held with `flock` while it runs, so a crash
-//!   leaves nothing in the way (the system lets go of the lock with the process).
+//! - One copy per user: `fridae.lock` in the private app-data folder, locked by the system while it runs (`flock`, or
+//!   Windows' own file lock), so a crash leaves nothing in the way (the system lets go of the lock with the process).
 //! - Pairing: on start, while no computer is paired, a pairing code is printed (stdout, so `journalctl` and
-//!   `docker logs` show it). `Fridae --pair` asks the running copy for a fresh one through two files in remote
-//!   control's private folder (`pair-request`, `pair-answer`): no port of its own, and only this user can write there.
+//!   `docker logs` show it), and the first computer must pair with a code: one that asks without a code is refused,
+//!   since any computer on the network could ask. `Fridae --pair` asks the running copy for a fresh code through two
+//!   files in remote control's private folder (`pair-request`, `pair-answer`): no port of its own, and only this
+//!   user can write there.
 //! - Stopping: SIGTERM, SIGINT or SIGHUP end it as quitting the app does (`agents::shut_down`: every agent's turn
 //!   ended, nothing left running).
 use std::{
@@ -63,16 +65,10 @@ impl Lock {
     }
 }
 
-#[cfg(unix)]
+/// The system's own lock on the file, without waiting (`flock` on a Mac and Linux, `LockFileEx` on Windows); it goes
+/// when the file is closed, or the process ends.
 fn try_lock(f: &File) -> bool {
-    use std::os::fd::AsRawFd;
-    // SAFETY: flock on a file descriptor this File owns; the lock goes when the File is closed.
-    unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
-}
-
-#[cfg(not(unix))]
-fn try_lock(_f: &File) -> bool {
-    true
+    f.try_lock().is_ok()
 }
 
 /// `--pair`: ask the copy running with its lock in `lock_dir` for a fresh pairing code through `dir`, waiting at most
@@ -117,16 +113,18 @@ pub fn answer_request(dir: &Path, make: impl Fn() -> Result<(String, u64), Strin
     true
 }
 
-/// What the terminal is told: where this computer is, and how another Fridae pairs with it (`paired`: how many are).
-pub fn banner(version: &str, name: &str, addresses: &[String], port: u16, paired: usize) -> String {
+/// What the terminal is told: where this computer is, and how another Fridae pairs with it (`paired`: how many are;
+/// `code`: the pairing code for the first one and how many minutes it lasts, while none is).
+pub fn banner(version: &str, name: &str, addresses: &[String], port: u16, paired: usize, code: Option<&(String, u64)>) -> String {
     let at = if addresses.is_empty() { format!("port {port}") } else { addresses.iter().map(|a| format!("{a}:{port}")).collect::<Vec<_>>().join(", ") };
     let mut s = format!("Fridae {version} is running headless on {name} ({at}).\n");
-    s += &match paired {
-        0 => format!("  Nothing is paired yet. On another computer on this network, open Fridae, go to Settings › Other computers and press Pair beside {name}. The first to ask is let in.\n"),
-        1 => "  Paired with 1 computer. Another one can ask from its Settings › Other computers; allow it from the paired one.\n".to_string(),
-        n => format!("  Paired with {n} computers. Another one can ask from its Settings › Other computers; allow it from a paired one.\n"),
+    s += &match (paired, code) {
+        (0, Some((code, minutes))) => format!("  Nothing is paired yet. On another computer on this network, open Fridae, go to Settings › Other computers, press Pair beside {name}, then Use a code, and type this pairing code: {} (works once, for {minutes} minutes).\n", rc::show_code(code)),
+        (0, None) => format!("  Nothing is paired yet. On another computer on this network, open Fridae, go to Settings › Other computers, press Pair beside {name}, then Use a code, and type the code fridae-headless --pair prints.\n"),
+        (1, _) => "  Paired with 1 computer. Another one can ask from its Settings › Other computers; allow it from the paired one.\n".to_string(),
+        (n, _) => format!("  Paired with {n} computers. Another one can ask from its Settings › Other computers; allow it from a paired one.\n"),
     };
-    s += "  To pair by typing the address and a code instead, run: fridae-headless --pair\n";
+    s += "  For a new pairing code (to pair by typing the address and the code), run: fridae-headless --pair\n";
     s
 }
 
@@ -173,7 +171,7 @@ pub fn run(version: &str) -> i32 {
         return 1;
     }
     crate::app_services();
-    // the first computer to ask is let in while none is paired, and what happens is said here
+    // while none is paired, the first computer pairs with the code printed here, and what happens is said here
     crate::remote_host::set_headless();
     let port = match crate::remote_host::force_on() {
         Ok(p) => p,
@@ -184,7 +182,9 @@ pub fn run(version: &str) -> i32 {
         }
     };
     let me = rc::identity();
-    print!("{}", banner(version, me["name"].as_str().unwrap_or("this computer"), &addresses(), port, crate::remote_host::paired_count()));
+    let paired = crate::remote_host::paired_count();
+    let code = if paired == 0 { crate::remote_host::fresh_code() } else { None };
+    print!("{}", banner(version, me["name"].as_str().unwrap_or("this computer"), &addresses(), port, paired, code.as_ref()));
     let _ = std::io::stdout().flush();
     thread::spawn(|| {
         let dir = rc::dir();
@@ -206,9 +206,38 @@ pub fn run(version: &str) -> i32 {
     }
     #[allow(unreachable_code)]
     {
+        crate::remote_host::stop_for_exit();
         crate::agents::shut_down();
         println!("Stopped.");
         0
+    }
+}
+
+/// Wait until the process is told to stop (SIGTERM, SIGINT or SIGHUP), for a copy that started threads already
+/// (`sleep_until_stopped` cannot block the signals for them all, as `run` does): the signal only notes it, and this
+/// looks a few times a second. Elsewhere it waits for ever.
+#[cfg(unix)]
+pub(crate) fn sleep_until_stopped() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static STOP: AtomicBool = AtomicBool::new(false);
+    extern "C" fn on_stop(_: libc::c_int) {
+        STOP.store(true, Ordering::SeqCst);
+    }
+    // SAFETY: the handler only stores to an atomic, which a signal handler may do
+    unsafe {
+        for s in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            libc::signal(s, on_stop as extern "C" fn(libc::c_int) as libc::sighandler_t);
+        }
+    }
+    while !STOP.load(Ordering::SeqCst) {
+        thread::sleep(Duration::from_millis(250));
+    }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn sleep_until_stopped() {
+    loop {
+        thread::park();
     }
 }
 
@@ -329,10 +358,12 @@ mod tests {
 
     #[test]
     fn the_banner_says_where_it_is_and_how_to_pair() {
-        let b = banner("1.2.3", "debian", &["10.0.1.8".into()], 47530, 0);
-        assert_eq!(b, "Fridae 1.2.3 is running headless on debian (10.0.1.8:47530).\n  Nothing is paired yet. On another computer on this network, open Fridae, go to Settings › Other computers and press Pair beside debian. The first to ask is let in.\n  To pair by typing the address and a code instead, run: fridae-headless --pair\n");
-        let one = banner("1.2.3", "debian", &[], 47531, 1);
+        let b = banner("1.2.3", "debian", &["10.0.1.8".into()], 47530, 0, Some(&("ABCDEFGHJK".into(), 5)));
+        assert_eq!(b, "Fridae 1.2.3 is running headless on debian (10.0.1.8:47530).\n  Nothing is paired yet. On another computer on this network, open Fridae, go to Settings › Other computers, press Pair beside debian, then Use a code, and type this pairing code: ABCDE-FGHJK (works once, for 5 minutes).\n  For a new pairing code (to pair by typing the address and the code), run: fridae-headless --pair\n");
+        assert!(!b.contains("let in"), "nobody is let in without a code");
+        assert!(banner("1.2.3", "debian", &[], 47531, 0, None).contains("the code fridae-headless --pair prints"));
+        let one = banner("1.2.3", "debian", &[], 47531, 1, None);
         assert!(one.contains("(port 47531)") && one.contains("Paired with 1 computer.") && one.contains("allow it from the paired one"), "{one}");
-        assert!(banner("1.2.3", "debian", &[], 47531, 3).contains("Paired with 3 computers."));
+        assert!(banner("1.2.3", "debian", &[], 47531, 3, None).contains("Paired with 3 computers."));
     }
 }

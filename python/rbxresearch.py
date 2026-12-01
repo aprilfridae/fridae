@@ -206,9 +206,6 @@ def digest(snap):
 def run(action, a=None):
     a = a or {}
     snap = snapshot()
-    if a.get("out"):
-        with open(a["out"], "w", encoding="utf-8") as f:
-            json.dump(snap, f)
     if action == "chart":
         return chart_text(snap, str(a.get("chart") or ""))
     if action == "snapshot":
@@ -217,7 +214,11 @@ def run(action, a=None):
 
 
 def _cmd(a):
-    print(run(a.action, {"chart": a.chart, "out": a.out}))
+    # --out is the command line's: the tool itself (rbx_research) writes no file
+    if a.out:
+        from rbxpaths import write_json
+        write_json(a.out, snapshot())
+    print(run(a.action, {"chart": a.chart}))
 
 
 def register(sub):

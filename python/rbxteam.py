@@ -28,6 +28,7 @@ The swarm (app-rs/src/swarm.rs): a Lead's experts work at once, each writer in i
 """
 import json, os, random, time
 
+import rbxpaths
 from rbxpaths import WORK, KitError, read_json, write_json
 
 REQUESTS = os.path.join(WORK, "team-requests")
@@ -234,7 +235,7 @@ def mark_seen(run, agent, t):
     try:
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(repr(t))
-        os.replace(tmp, path)
+        rbxpaths.replace(tmp, path)
     except OSError:
         try:
             os.remove(tmp)

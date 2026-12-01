@@ -40,7 +40,9 @@ pub fn root() -> PathBuf {
 
 /// A project's path as one key: no trailing separator; on a disk that ignores case, in one case.
 fn key(project: &str) -> String {
-    let p = project.trim().trim_end_matches(['/', '\\']).to_string();
+    // on Windows "C:/Games/Obby" and "C:\Games\Obby" are one folder, and so one map
+    let p = project.trim().trim_end_matches(['/', '\\']);
+    let p = if cfg!(windows) { p.replace('/', "\\") } else { p.to_string() };
     if paths::case_blind() { p.to_lowercase() } else { p }
 }
 
@@ -183,8 +185,12 @@ fn build(project: &str) {
             _ => {
                 paths::end_trees(&[pid]);
                 let _ = child.wait();
-                let _ = std::fs::create_dir_all(&out);
-                let _ = std::fs::write(out.join("state.json"), timed_out_state(project).to_string());
+                // only a build that really ran out of time is marked so (and left for hours); one ended because the
+                // app is closing is simply built again next time
+                if Instant::now() >= until {
+                    let _ = std::fs::create_dir_all(&out);
+                    let _ = std::fs::write(out.join("state.json"), timed_out_state(project).to_string());
+                }
                 break;
             }
         }

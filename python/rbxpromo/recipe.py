@@ -3,7 +3,7 @@
   load_recipe("promo.json")   -> dict, or raises RecipeError with .problems
   validate(recipe, base_dir)  -> list of problems (empty = valid)
 """
-import json, ntpath, os
+import json, math, ntpath, os
 
 _FALLBACK_STYLES = ("hype", "cinematic", "meme", "countdown", "update-log", "lyric", "showcase", "pov")
 
@@ -34,7 +34,8 @@ class RecipeError(Exception):
 
 
 def _num(v):
-    return isinstance(v, (int, float)) and not isinstance(v, bool)
+    """A real number: not a yes/no, and never NaN or infinity."""
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
 def _resolve(path, base_dir):
@@ -80,7 +81,7 @@ def _check_scene(i, s, base_dir, problems):
         a, b = s.get("in"), s.get("out")
         if not (_num(a) and _num(b)):
             problems.append("scene %d: 'in' and 'out' must be numbers (seconds)." % i)
-        elif a >= b:
+        elif a < 0 or a >= b:
             problems.append("scene %d: 'in' must be before 'out' (got in=%s, out=%s)." % (i, a, b))
         speed = s.get("speed", 1)
         if not _num(speed) or not 0.25 <= speed <= 4:

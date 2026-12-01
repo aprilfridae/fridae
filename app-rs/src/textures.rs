@@ -266,8 +266,14 @@ mod win {
 
 /// A browser window that is showing the Gemini chat itself: the page has set
 /// its title, so this is not the sign-in page or a tab that is still loading.
+/// Only the page's own title counts ("Gemini" or "Google Gemini", then the
+/// browser's name): any other window or tab with "Gemini" somewhere in its
+/// title (a document, another web page) is never typed into.
+#[cfg(any(windows, test))]
 fn is_gemini(title: &str) -> bool {
-    title.contains("Gemini") && !title.contains("google.com") && !title.contains("Sign in") && !title.contains(crate::paths::APP)
+    const BROWSERS: [&str; 7] = ["Google Chrome", "Microsoft Edge", "Microsoft\u{200b} Edge", "Mozilla Firefox", "Brave", "Opera", "Vivaldi"];
+    let Some((page, browser)) = title.rsplit_once(" - ").or_else(|| title.rsplit_once(" \u{2014} ")) else { return false };
+    matches!(page.trim(), "Gemini" | "Google Gemini") && BROWSERS.iter().any(|b| browser.trim() == *b)
 }
 
 /// After the Gemini tab opens, paste the prompt into its message box.
@@ -313,5 +319,16 @@ mod tests {
         assert_eq!(best_image_type("text/plain\nUTF8_STRING"), None);
         assert_eq!(uri_list("# copied\nfile:///home/a/My%20Image.png\r\nhttps://x/y.png\nfile:///tmp/%C3%A9.jpg"), [PathBuf::from("/home/a/My Image.png"), PathBuf::from("/tmp/é.jpg")]);
         assert_eq!(percent_decode("bad%2"), None);
+    }
+
+    #[test]
+    fn only_the_gemini_page_itself_is_pasted_into() {
+        for ok in ["Google Gemini - Google Chrome", "Gemini - Microsoft\u{200b} Edge", "Google Gemini \u{2014} Mozilla Firefox", "Gemini - Brave"] {
+            assert!(is_gemini(ok), "{ok}");
+        }
+        for bad in ["Gemini notes.txt - Notepad", "Sign in - Google Accounts - Google Chrome", "Fridae - Gemini", "My Gemini plan - Google Chrome",
+                    "Gemini", "gemini.google.com - Google Chrome", "Gemini - Notepad"] {
+            assert!(!is_gemini(bad), "{bad}");
+        }
     }
 }

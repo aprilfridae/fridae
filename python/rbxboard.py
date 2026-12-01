@@ -42,10 +42,7 @@ def load(project):
 def save(project, data):
     path = board_file(project)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=1)
-    rbxpaths.replace(tmp, path)
+    rbxpaths.write_json(path, data, indent=1)       # a temporary file of its own: another writer never shares it
 
 
 def _find(data, card_id):
@@ -73,6 +70,19 @@ def run(action, a):
     project = (a.get("project") or os.environ.get("RBXKIT_PROJECT") or "").strip()
     if not project or not os.path.isdir(project):
         raise KitError("This chat has no project, so there is no board. Boards belong to project folders.")
+    if action in ("add", "move", "update"):
+        # the card is read, changed and written back under a lock, so two agents' changes never undo each other
+        path = board_file(project) + ".lock"
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        mine = rbxpaths.wait_lock(path, 5.0, 10.0, KitError("Another agent is changing the board. Try again in a moment."))
+        try:
+            return _change(project, action, a)
+        finally:
+            rbxpaths.free_lock(path, mine)
+    return _change(project, action, a)
+
+
+def _change(project, action, a):
     data = load(project)
     me = os.environ.get("RBXKIT_AGENT_NAME") or "agent"
     chat = os.environ.get("RBXKIT_AGENT_ID") or ""

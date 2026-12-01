@@ -3,7 +3,10 @@
 //! Releases live on GitHub (paths::UPDATE_REPO). The app asks GitHub for the latest release and picks the file made
 //! for its own system (`pick_asset`): Windows `Fridae.zip` (the release's only .zip: older Windows copies take the
 //! first .zip they see), macOS `Fridae-macOS.dmg`, Linux `Fridae-linux-<arch>.AppImage` or `.tar.gz`. When it is newer
-//! it is downloaded and checked against the checksum GitHub reports.
+//! it is downloaded and checked against the checksum and size GitHub reports (a release without a checksum is never
+//! installed). It waits in the app's private folder (`stage`), which no AI's file tools may write
+//! (`paths::app_protected`), and only a program inside that folder is ever started from it.
+//! (Signatures of the app's own are not checked yet: the checksum comes from the same GitHub answer as the file.)
 //!
 //! Installing: Windows and the Linux folder (.tar.gz) unpack it beside the work folder and the new program copies itself
 //! over the install folder after the app has closed (splash.rs). A Linux AppImage is downloaded beside itself and
@@ -34,8 +37,56 @@ fn program_in(folder: &std::path::Path) -> Option<PathBuf> {
     [EXE_NAME, OLD_EXE_NAME].iter().map(|n| folder.join(n)).find(|p| p.is_file())
 }
 
-fn stage() -> PathBuf {
+/// Where a downloaded update waits: in the app's private folder, outside every folder an AI is given.
+pub(crate) fn stage() -> PathBuf {
+    paths::private_dir().join("update")
+}
+
+/// Where an update waited before: in the data folder, which the AIs' tools can reach. Never read, only removed.
+fn old_stage() -> PathBuf {
     PATHS.home.join("update")
+}
+
+/// The system's own tar (never one found on PATH, which an AI's folder could come first on).
+const TAR: [&str; 2] = ["/usr/bin/tar", "/bin/tar"];
+
+/// What `ready.json` in `stage` says is waiting, only when it is inside `stage`: an unpacked folder under
+/// `stage/files` holding the program (itself inside that folder too), or an AppImage beside the running one
+/// (`running`). Anything else in the file is never used.
+fn ready_in(stage: &Path, running: Option<&Path>) -> Option<Value> {
+    let info: Value = serde_json::from_str(&fs::read_to_string(stage.join("ready.json")).ok()?).ok()?;
+    let ok = match (info["folder"].as_str(), info["appimage"].as_str()) {
+        (Some(folder), _) => program_inside(stage, Path::new(folder)).is_some(),
+        (None, Some(new)) => running.is_some_and(|r| Path::new(new) == appimage_beside(r)) && Path::new(new).is_file(),
+        _ => false,
+    };
+    ok.then_some(info)
+}
+
+/// The program in `folder`, when both are really inside `stage/files` (links followed).
+fn program_inside(stage: &Path, folder: &Path) -> Option<PathBuf> {
+    let files = stage.join("files").canonicalize().ok()?;
+    let folder = folder.canonicalize().ok()?;
+    let program = program_in(&folder)?.canonicalize().ok()?;
+    (folder.starts_with(&files) && program.starts_with(&folder)).then_some(program)
+}
+
+const NO_CHECKSUM: &str = "This release has no checksum to check the download against, so it was not installed.";
+
+/// Whether a release says what its file must be: a SHA-256 and a size. One that does not is never downloaded.
+fn has_checksum(sha: &str, size: u64) -> bool {
+    sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()) && size > 0
+}
+
+/// Whether a download is the file the release named: as many bytes as it said, and its SHA-256.
+fn download_ok(want_sha: &str, want_size: u64, got_sha: &str, got_size: u64) -> Result<(), &'static str> {
+    if !has_checksum(want_sha, want_size) {
+        return Err(NO_CHECKSUM);
+    }
+    if got_size != want_size || !got_sha.eq_ignore_ascii_case(want_sha) {
+        return Err("The download did not match its checksum, so it was thrown away.");
+    }
+    Ok(())
 }
 
 fn parse(v: &str) -> Vec<u64> {
@@ -107,7 +158,11 @@ pub fn pick_asset<'a>(assets: &'a [Value], build: Build, arch: &str) -> Option<&
     let fits_arch = |n: &str| arch_names(arch).iter().any(|a| n.contains(a)) || !all_arches.iter().any(|a| n.contains(a));
     match build {
         Build::Windows => assets.iter().find(|a| name(a) == "fridae.zip").or_else(|| assets.iter().find(|a| name(a).ends_with(".zip") && !names_other_system(&name(a)))),
-        Build::Mac => assets.iter().find(|a| name(a).ends_with(".dmg")).or_else(|| assets.iter().find(|a| ["macos", "darwin"].iter().any(|w| name(a).contains(w)))),
+        // the Mac's disk image is built for Apple silicon only: one that names no processor is never an Intel Mac's
+        Build::Mac => {
+            let for_this_mac = |n: &str| n.contains("universal") || if arch == "aarch64" { fits_arch(n) } else { arch_names(arch).iter().any(|a| n.contains(a)) || (arch == "x86_64" && n.contains("intel")) };
+            assets.iter().find(|a| name(a).ends_with(".dmg") && for_this_mac(&name(a))).or_else(|| assets.iter().find(|a| ["macos", "darwin"].iter().any(|w| name(a).contains(w)) && for_this_mac(&name(a))))
+        }
         Build::LinuxAppImage => assets.iter().find(|a| name(a).ends_with(".appimage") && fits_arch(&name(a))),
         // never the server build (`...-headless.tar.gz`, no window): the app's own is the other .tar.gz
         Build::LinuxTar => assets.iter().find(|a| name(a).ends_with(".tar.gz") && name(a).contains("linux") && !name(a).contains("headless") && fits_arch(&name(a))),
@@ -206,16 +261,12 @@ fn release_of(rel: &Value, build: Build, arch: &str, ours: &[&str]) -> Found {
 
 /// The version that is downloaded and waiting to be installed, if any.
 pub fn staged_version() -> Option<String> {
-    let info: Value = serde_json::from_str(&fs::read_to_string(stage().join("ready.json")).ok()?).ok()?;
-    let ready = match (info["folder"].as_str(), info["appimage"].as_str()) {
-        (Some(folder), _) => program_in(Path::new(folder)).is_some(),
-        (None, Some(new)) => Path::new(new).is_file(),
-        _ => false,
-    };
-    ready.then(|| info["version"].as_str().unwrap_or("").to_string()).filter(|v| !v.is_empty())
+    let info = ready_in(&stage(), appimage().as_deref())?;
+    Some(info["version"].as_str().unwrap_or("").to_string()).filter(|v| !v.is_empty())
 }
 
 pub fn clear_stage() {
+    let _ = fs::remove_dir_all(old_stage());
     // a downloaded AppImage waits beside the one it replaces (`appimage_beside`), outside the stage folder
     if let Some(new) = fs::read_to_string(stage().join("ready.json")).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).and_then(|v| v["appimage"].as_str().map(PathBuf::from)) {
         if appimage().is_some_and(|a| new == appimage_beside(&a)) {
@@ -261,7 +312,16 @@ fn download(info: &Release, progress: impl Fn(f64)) -> Result<(), String> {
     };
     clear_stage();
     fs::create_dir_all(stage()).map_err(|e| e.to_string())?;
+    // only this user may look in it
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(stage(), fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+    }
     let Some(kind) = archive_of(&info.name) else { return fail("This release has no file this computer can install.") };
+    if !has_checksum(&info.sha256, info.size) {
+        return fail(NO_CHECKSUM);
+    }
     let running_appimage = appimage();
     let zpath = match (&kind, &running_appimage) {
         (Archive::AppImage, Some(running)) => appimage_beside(running),
@@ -270,8 +330,9 @@ fn download(info: &Release, progress: impl Fn(f64)) -> Result<(), String> {
         (Archive::Zip, _) => stage().join("update.zip"),
     };
     let mut resp = http(900).get(&info.url).header("User-Agent", "fridae-studios-updater").call().map_err(|e| e.to_string())?;
-    let total = resp.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()).unwrap_or(info.size);
-    let mut reader = resp.body_mut().as_reader();
+    let total = info.size;
+    // never more than the release said: a longer answer is not the file
+    let mut reader = resp.body_mut().as_reader().take(total + 1);
     let mut file = fs::File::create(&zpath).map_err(|e| match kind {
         Archive::AppImage => format!("Fridae can't write beside its AppImage ({e}). Move the AppImage to a folder you own, or download the new version from the releases page."),
         _ => e.to_string(),
@@ -292,11 +353,11 @@ fn download(info: &Release, progress: impl Fn(f64)) -> Result<(), String> {
         }
     }
     drop(file);
-    if !info.sha256.is_empty() && paths::hex(&sha.finalize()) != info.sha256.to_lowercase() {
+    if let Err(e) = download_ok(&info.sha256, info.size, &paths::hex(&sha.finalize()), done) {
         if kind == Archive::AppImage {
             let _ = fs::remove_file(&zpath);
         }
-        return fail("The download did not match its checksum, so it was thrown away.");
+        return fail(e);
     }
     let out = stage().join("files");
     match kind {
@@ -311,7 +372,8 @@ fn download(info: &Release, progress: impl Fn(f64)) -> Result<(), String> {
         Archive::TarGz => {
             fs::create_dir_all(&out).map_err(|e| e.to_string())?;
             // the system's tar (every Linux has it); GNU tar drops a leading "/" and refuses members with ".."
-            let done = Command::new("tar").arg("-xzf").arg(&zpath).arg("-C").arg(&out).arg("--no-same-owner").stdin(Stdio::null()).run_output().map_err(|e| e.to_string())?;
+            let Some(tar) = TAR.iter().find(|p| Path::new(p).is_file()) else { return fail("This computer has no tar program to unpack the update with.") };
+            let done = Command::new(tar).arg("-xzf").arg(&zpath).arg("-C").arg(&out).arg("--no-same-owner").stdin(Stdio::null()).run_output().map_err(|e| e.to_string())?;
             if !done.status.success() {
                 return fail("The update archive could not be unpacked.");
             }
@@ -363,16 +425,14 @@ pub fn apply(relaunch: bool) -> bool {
     if !paths::packaged() || !installs_itself(this_build()) {
         return false;
     }
-    let Some(info) = fs::read_to_string(stage().join("ready.json")).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()) else {
-        return false;
-    };
+    let Some(info) = ready_in(&stage(), appimage().as_deref()) else { return false };
     if let Some(new) = info["appimage"].as_str() {
         return apply_appimage(Path::new(new), relaunch);
     }
     let Some(folder) = info["folder"].as_str() else { return false };
     let version = info["version"].as_str().unwrap_or("");
     // the new program installs itself, showing a splash (splash.rs); no console programs, so no console windows
-    let Some(program) = program_in(std::path::Path::new(folder)) else { return false };
+    let Some(program) = program_inside(&stage(), Path::new(folder)) else { return false };
     let mut cmd = Command::new(program);
     cmd.arg("--apply-update").arg(std::process::id().to_string()).arg(&PATHS.install).arg(version);
     if relaunch {
@@ -459,6 +519,7 @@ pub fn run(download_too: Option<bool>) {
     if BUSY.swap(true, Ordering::SeqCst) {
         return;
     }
+    let _lowers = paths::Lowers(&BUSY);
     set("status", json!("checking"));
     set("error", json!(""));
     let outcome: Result<&str, String> = (|| {
@@ -505,7 +566,6 @@ pub fn run(download_too: Option<bool>) {
             set("error", json!(e.chars().take(200).collect::<String>()));
         }
     }
-    BUSY.store(false, Ordering::SeqCst);
 }
 
 /// Open the latest release's page (a Mac downloads the new version there). Only a page of the project's own releases.
@@ -517,6 +577,8 @@ pub fn open_page() -> bool {
 
 /// Check now and then for as long as the app is open.
 pub fn run_forever() {
+    // what an older version left in the data folder is never used
+    let _ = fs::remove_dir_all(old_stage());
     loop {
         run(None);
         thread::sleep(Duration::from_secs(6 * 3600));
@@ -560,6 +622,9 @@ mod tests {
         let all = release(&["Fridae-linux-x86_64.tar.gz", "Fridae-macOS.dmg", "Fridae-linux-aarch64.AppImage", "Fridae-linux-x86_64.AppImage", "Fridae.zip"]);
         assert_eq!(picked(&all, Build::Windows, "x86_64").as_deref(), Some("Fridae.zip"), "Windows: Fridae.zip wherever it is in the list");
         assert_eq!(picked(&all, Build::Mac, "aarch64").as_deref(), Some("Fridae-macOS.dmg"));
+        assert_eq!(picked(&all, Build::Mac, "x86_64"), None, "the disk image is Apple silicon's only: an Intel Mac is told none is out for it");
+        assert_eq!(picked(&release(&["Fridae-macOS-x86_64.dmg", "Fridae-macOS.dmg"]), Build::Mac, "x86_64").as_deref(), Some("Fridae-macOS-x86_64.dmg"));
+        assert_eq!(picked(&release(&["Fridae-macOS-universal.dmg"]), Build::Mac, "x86_64").as_deref(), Some("Fridae-macOS-universal.dmg"));
         assert_eq!(picked(&all, Build::LinuxAppImage, "x86_64").as_deref(), Some("Fridae-linux-x86_64.AppImage"), "its own processor");
         assert_eq!(picked(&all, Build::LinuxAppImage, "aarch64").as_deref(), Some("Fridae-linux-aarch64.AppImage"));
         assert_eq!(picked(&all, Build::LinuxTar, "x86_64").as_deref(), Some("Fridae-linux-x86_64.tar.gz"));
@@ -618,7 +683,7 @@ mod tests {
         assert_eq!(picked(&windows_only, Build::Windows, "x86_64").as_deref(), Some("Fridae.zip"));
         // Windows never takes a zip that names another system, even with no Fridae.zip
         assert_eq!(picked(&release(&["Fridae-macOS.zip", "Fridae-linux.zip"]), Build::Windows, "x86_64"), None);
-        assert_eq!(picked(&release(&["Fridae-macOS.zip"]), Build::Mac, "x86_64").as_deref(), Some("Fridae-macOS.zip"), "a zip marked as the Mac's is the Mac's");
+        assert_eq!(picked(&release(&["Fridae-macOS.zip"]), Build::Mac, "aarch64").as_deref(), Some("Fridae-macOS.zip"), "a zip marked as the Mac's is the Mac's");
     }
 
     #[test]
@@ -628,6 +693,61 @@ mod tests {
         assert_eq!(archive_of("Fridae-linux-x86_64.AppImage"), Some(Archive::AppImage));
         assert_eq!(archive_of("Fridae-macOS.dmg"), None, "a Mac's disk image is opened by the user");
         assert!(!installs_itself(Build::Mac) && installs_itself(Build::Windows) && installs_itself(Build::LinuxAppImage) && installs_itself(Build::LinuxTar));
+    }
+
+    /// `ready.json` is only believed about a program inside the stage folder: one it names anywhere else (an AI's
+    /// file tools could once write that file) is never started.
+    #[test]
+    fn only_a_program_inside_the_stage_is_ever_started() {
+        let root = paths::test_dir("update-ready-in");
+        let _ = fs::remove_dir_all(&root);
+        let (stage, outside) = (root.join("stage"), root.join("elsewhere"));
+        let inner = stage.join("files").join("Fridae-9.9.9");
+        for d in [&inner, &outside] {
+            fs::create_dir_all(d).unwrap();
+            fs::write(d.join(EXE_NAME), b"").unwrap();
+        }
+        let ready = |v: Value| fs::write(stage.join("ready.json"), v.to_string()).unwrap();
+        ready(json!({"version": "9.9.9", "folder": inner.display().to_string()}));
+        assert_eq!(ready_in(&stage, None).unwrap()["version"], "9.9.9");
+        assert_eq!(program_inside(&stage, &inner), inner.join(EXE_NAME).canonicalize().ok());
+        for folder in [outside.clone(), stage.join("files").join("..").join("..").join("elsewhere"), stage.clone()] {
+            ready(json!({"version": "9.9.9", "folder": folder.display().to_string()}));
+            assert!(ready_in(&stage, None).is_none(), "{}", folder.display());
+            assert!(program_inside(&stage, &folder).is_none());
+        }
+        #[cfg(unix)]
+        {
+            // a link inside the stage that leads out of it
+            std::os::unix::fs::symlink(&outside, stage.join("files").join("link")).unwrap();
+            ready(json!({"version": "9.9.9", "folder": stage.join("files").join("link").display().to_string()}));
+            assert!(ready_in(&stage, None).is_none(), "a link out of the stage");
+        }
+        // an AppImage only beside the running one
+        let running = root.join("Fridae.AppImage");
+        let beside = appimage_beside(&running);
+        fs::write(&beside, b"").unwrap();
+        ready(json!({"version": "9.9.9", "appimage": beside.display().to_string()}));
+        assert!(ready_in(&stage, Some(&running)).is_some());
+        assert!(ready_in(&stage, None).is_none(), "not started from an AppImage");
+        ready(json!({"version": "9.9.9", "appimage": outside.join(EXE_NAME).display().to_string()}));
+        assert!(ready_in(&stage, Some(&running)).is_none());
+        assert_eq!(super::stage(), paths::private_dir().join("update"), "out of the AIs' reach");
+        assert!(paths::app_protected().iter().any(|(p, folder)| *folder && *p == super::stage()));
+    }
+
+    #[test]
+    fn a_download_is_kept_only_with_its_checksum_and_exact_size() {
+        let sha = "ab".repeat(32);
+        assert_eq!(download_ok(&sha, 10, &sha.to_uppercase(), 10), Ok(()));
+        assert_eq!(download_ok(&sha, 10, &sha, 9), Err("The download did not match its checksum, so it was thrown away."), "cut short");
+        assert_eq!(download_ok(&sha, 10, &sha, 11).is_err(), true, "longer than the release said");
+        assert!(download_ok(&sha, 10, &"cd".repeat(32), 10).is_err());
+        for (want, size) in [("", 10), ("abc", 10), (sha.as_str(), 0)] {
+            assert_eq!(download_ok(want, size, want, size), Err(NO_CHECKSUM), "{want:?} {size}: no checksum, never installed");
+            assert!(!has_checksum(want, size));
+        }
+        assert!(TAR.iter().all(|t| Path::new(t).is_absolute()), "tar is never looked up on PATH");
     }
 
     #[test]

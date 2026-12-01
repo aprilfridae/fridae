@@ -6,10 +6,16 @@ import json, os, sys
 import numpy as np
 from PIL import Image
 
+import rbxpaths
 from rbxpaths import KIT, WORK
+
+MIN_SIZE, MAX_SIZE = 16, 4096   # pixels a side an icon may be made at
 
 
 def cut_icon(src, out, size=512, pad=0.04):
+    size = int(size)
+    if not MIN_SIZE <= size <= MAX_SIZE:
+        sys.exit("size must be between %d and %d pixels" % (MIN_SIZE, MAX_SIZE))
     img = np.asarray(Image.open(src).convert("RGB")).astype(float)
     r, g, b = img[..., 0], img[..., 1], img[..., 2]
     # magenta key: red and blue high, green low
@@ -50,7 +56,11 @@ def cut_icon(src, out, size=512, pad=0.04):
 
 
 def _cmd(a):
-    out = os.path.join(WORK, a.folder, a.name + ".png")
+    try:
+        # inside the app's work folder, whatever folder or name was given
+        out = rbxpaths.confine(os.path.join(WORK, a.folder, rbxpaths.plain_name(a.name, "icon", 80) + ".png"), WORK)
+    except rbxpaths.KitError as e:
+        sys.exit(str(e))
     print(json.dumps(cut_icon(a.screenshot, out, a.size), indent=1))
 
 

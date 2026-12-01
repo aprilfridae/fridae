@@ -4,7 +4,7 @@ Every shape is one open sheet around the origin, in studs, facing Roblox's
 forward (Blender +Y). UVs: U along the sweep (0 start, 1 end), V across it
 (0 inside/bottom, 1 outside/top). Set DoubleSided on the MeshPart in Studio.
 """
-import bpy, bmesh, math, os, json
+import bpy, bmesh, math, os, json, uuid
 from mathutils import Vector
 
 
@@ -22,7 +22,15 @@ def vfx_surface(name, point, columns=32, rows=1, rgba=None, collection=None):
     loops and poles need no special care. Replaces an object of the same name."""
     old = bpy.data.objects.get(name)
     if old:
+        # the old mesh and its materials go with it, so repeated runs do not pile up unused data
+        old_mesh = old.data if old.type == "MESH" else None
+        old_mats = list(old_mesh.materials) if old_mesh else []
         bpy.data.objects.remove(old, do_unlink=True)
+        if old_mesh and old_mesh.users == 0:
+            bpy.data.meshes.remove(old_mesh)
+        for m in old_mats:
+            if m and m.users == 0:
+                bpy.data.materials.remove(m)
     bm = bmesh.new()
     uv = bm.loops.layers.uv.new("UVMap")
     grid = [[bm.verts.new(Vector(point(c / columns, r / rows))) for c in range(columns + 1)] for r in range(rows + 1)]
@@ -50,8 +58,12 @@ def vfx_surface(name, point, columns=32, rows=1, rgba=None, collection=None):
     if rgba:
         mat = bpy.data.materials.new(name + "Mat")
         mat.use_nodes = True
-        mat.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = (rgba[0], rgba[1], rgba[2], 1)
-        mat.diffuse_color = (rgba[0], rgba[1], rgba[2], 1)
+        alpha = rgba[3] if len(rgba) > 3 else 1
+        # found by type: the node's name is translated in other Blender languages
+        bsdf = next(n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+        bsdf.inputs["Base Color"].default_value = (rgba[0], rgba[1], rgba[2], 1)
+        bsdf.inputs["Alpha"].default_value = alpha
+        mat.diffuse_color = (rgba[0], rgba[1], rgba[2], alpha)
         me.materials.append(mat)
     return obj
 
@@ -129,11 +141,13 @@ def flipbook(name, grid=4, mode="alpha", start=None, end=None, loop=False, paddi
     end = scene.frame_end if end is None else end
     r = scene.render
     saved = (r.resolution_x, r.resolution_y, r.resolution_percentage, r.film_transparent, r.filepath,
-             r.image_settings.file_format, r.image_settings.color_mode, scene.frame_current, scene.view_settings.view_transform)
+             r.image_settings.file_format, r.image_settings.color_mode, scene.frame_current, scene.view_settings.view_transform,
+             r.use_overwrite)
     base = folder or "vfx"
     out_dir = base if os.path.isabs(base) else os.path.join(work or os.path.dirname(bpy.data.filepath) or os.getcwd(), base)
     os.makedirs(out_dir, exist_ok=True)
-    tmp = os.path.join(out_dir, "_frame.png")
+    # its own file name, so two flipbooks rendered into one folder do not overwrite each other's frame
+    tmp = os.path.join(out_dir, "_frame_%s.png" % uuid.uuid4().hex[:8])
     sheet = np.zeros((1024, 1024, 4), dtype=np.float32)
     if mode == "additive":
         sheet[..., 3] = 1.0  # opaque black between the frames too
@@ -146,6 +160,7 @@ def flipbook(name, grid=4, mode="alpha", start=None, end=None, loop=False, paddi
         r.image_settings.color_mode = "RGBA"
         scene.view_settings.view_transform = "Standard"
         r.filepath = tmp
+        r.use_overwrite = True  # each frame is written over the last one in the same file
         for i in range(cells):
             t = i / cells if loop else (i / (cells - 1) if cells > 1 else 0)
             frame = int(round(start + (end - start) * t))
@@ -167,6 +182,7 @@ def flipbook(name, grid=4, mode="alpha", start=None, end=None, loop=False, paddi
          r.image_settings.file_format, r.image_settings.color_mode) = saved[:7]
         scene.frame_set(saved[7])
         scene.view_settings.view_transform = saved[8]
+        r.use_overwrite = saved[9]
         if os.path.exists(tmp):
             os.remove(tmp)
     out = bpy.data.images.new(name + "_sheet", 1024, 1024, alpha=True)

@@ -25,7 +25,7 @@ export function DeleteChat() {
     setBusy(false); setErr("");
     const no = document.getElementById("ch-del-no"); if (no) no.focus();
   }, [a.n]);
-  const close = () => { asking.set({ ...a, on: false }); const row = rowOf((a.expert ? "x:" : "c:") + a.id); if (row) row.focus(); };
+  const close = () => { if (busy) return; asking.set({ ...a, on: false }); const row = rowOf((a.expert ? "x:" : "c:") + a.id); if (row) row.focus(); };
   const keys = (ev: KeyboardEvent) => {
     ev.stopPropagation();
     if (ev.key === "Escape") { ev.preventDefault(); close(); return; }

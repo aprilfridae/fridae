@@ -62,6 +62,7 @@ const ALREADY: &str = "That computer already has this one paired. If this one fo
 const ASKING_ALREADY: &str = "Another request from this computer is waiting there already. Try again in a minute.";
 const ASKS_FULL: &str = "Too many computers are asking to connect to that one right now. Try again in a minute.";
 const NOT_HOME: &str = "Only a computer on the same home network can ask to connect.";
+const NEEDS_CODE: &str = "Nothing is paired with that computer yet, so the first computer needs its pairing code. Press Use a code and type the code it printed when it started (run fridae-headless --pair there for a new one).";
 
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
@@ -100,11 +101,11 @@ struct Ask {
     answer: Option<Option<String>>,
 }
 
-/// What a request to connect got at once: in (the first computer to ask a headless host that has none), or waiting.
+/// A request to connect that waits for an answer: `req` names it to the page, `key` is the asker's alone.
 #[derive(Debug, PartialEq)]
-pub enum Asked {
-    In(String),
-    Waiting { req: String, key: String },
+pub struct Asked {
+    pub req: String,
+    pub key: String,
 }
 
 /// The pairing code that is live (at most one), the requests to connect that wait, and the paired devices
@@ -179,8 +180,22 @@ impl Pairing {
     /// Pair a device with the live code: its proof must be the one made from the code, this host's fingerprint and
     /// its id. A right proof uses the code up and gives the device its token, with this host's confirmation that it
     /// knows the code too (`Proof::confirm`); the fifth wrong one cancels the code. Pairing a device again replaces
-    /// its old entry, and so its old token.
+    /// its old entry, and so its old token. (The app itself makes the proof outside the lock: `code_text`, `pair_made`.)
+    #[cfg(test)]
     pub fn pair(&mut self, device_id: &str, device_name: &str, proof: &str, fp: &str, now: u64) -> Result<(String, String), String> {
+        let made = self.code.as_ref().map(|c| (c.text.clone(), rc::proof(&c.text, fp, device_id)));
+        self.pair_made(device_id, device_name, proof, made.as_ref().map(|(c, p)| (c.as_str(), p)), now)
+    }
+
+    /// The code that is live, if any, so its proof can be worked out without holding the lock (it is slow on
+    /// purpose, and every other remote call waits for the lock): `pair_made` then checks against it.
+    pub fn code_text(&mut self) -> Option<String> {
+        self.code.as_ref().map(|c| c.text.clone())
+    }
+
+    /// `pair`, with the proof the code makes already worked out (`made`: the code it was made from, and the proof).
+    /// A code replaced meanwhile is not the one it was made from: no pairing.
+    pub fn pair_made(&mut self, device_id: &str, device_name: &str, proof: &str, made: Option<(&str, &rc::Proof)>, now: u64) -> Result<(String, String), String> {
         if !id_ok(device_id) || proof.len() != 64 {
             return Err(BAD_ASK.into());
         }
@@ -189,7 +204,7 @@ impl Pairing {
             self.code = None;
             return Err(RAN_OUT.into());
         }
-        let want = rc::proof(&code.text, fp, device_id);
+        let Some((_, want)) = made.filter(|(text, _)| rc::same(text, &code.text)) else { return Err(NO_CODE.into()) };
         if !rc::same(&want.client, &proof.to_ascii_lowercase()) {
             code.wrong += 1;
             if code.wrong >= MOST_WRONG {
@@ -214,10 +229,11 @@ impl Pairing {
         token
     }
 
-    /// A computer asks to connect, with no code (from `addr`, already checked to be on the home network). The first
-    /// to ask a headless host that has no paired computer is let in at once (`admit_first`); any other waits for an
-    /// answer (`answer_ask`). Asking again replaces the computer's own request.
-    pub fn ask(&mut self, device_id: &str, device_name: &str, addr: &str, now: u64, admit_first: bool) -> Result<Asked, String> {
+    /// A computer asks to connect, with no code (from `addr`, already checked to be on the home network): it waits for
+    /// an answer (`answer_ask`). Asking again replaces the computer's own request. A headless host with no paired
+    /// computer has no one to answer, and nothing shows who asks (any computer on the network can), so the first
+    /// computer pairs with the code it printed instead (`headless::run`, `--pair`).
+    pub fn ask(&mut self, device_id: &str, device_name: &str, addr: &str, now: u64, headless: bool) -> Result<Asked, String> {
         if !id_ok(device_id) {
             return Err(BAD_ASK.into());
         }
@@ -230,17 +246,17 @@ impl Pairing {
         if self.asks.iter().any(|a| a.device_id == device_id && (a.addr != addr || a.answer.is_some())) {
             return Err(ASKING_ALREADY.into());
         }
-        self.asks.retain(|a| a.device_id != device_id);
-        if admit_first && self.devices.is_empty() {
-            return Ok(Asked::In(self.add(device_id, device_name, now)));
+        if headless && self.devices.is_empty() {
+            return Err(NEEDS_CODE.into());
         }
+        self.asks.retain(|a| a.device_id != device_id);
         let waiting = |from: Option<&str>| self.asks.iter().filter(|a| a.answer.is_none() && from.is_none_or(|f| a.addr == f)).count();
         if waiting(None) >= MOST_ASKS || waiting(Some(addr)) >= MOST_ASKS_FROM_ONE {
             return Err(ASKS_FULL.into());
         }
         let (req, key) = (rc::random_hex(16), rc::random_hex(32));
         self.asks.push(Ask { req: req.clone(), key: key.clone(), device_id: device_id.into(), device_name: shown_name(device_name), addr: addr.into(), at: now, answer: None });
-        Ok(Asked::Waiting { req, key })
+        Ok(Asked { req, key })
     }
 
     /// Requests no one answered in ASK_LIFE go; answered ones wait as long again for the asker to collect the answer.
@@ -485,14 +501,12 @@ pub mod cert {
 /// connection then had the Mac ask the user for that keychain's password, again and again, after every sleep.)
 #[cfg(unix)]
 pub mod cert {
-    use std::{
-        fs, io,
-        path::Path,
-        process::{Command, Stdio},
-    };
+    use std::{fs, io, path::Path, process::Command};
 
     use base64::{Engine, engine::general_purpose::STANDARD as B64};
     use native_tls::Identity;
+
+    use crate::paths::Start;
     use sha2::{Digest, Sha256};
 
     use crate::remote_common as rc;
@@ -529,8 +543,7 @@ pub mod cert {
                 .args(args)
                 .args(["-x509", "-sha256", "-days", &days, "-subj", "/CN=Fridae", "-batch", "-outform", "DER", "-out", CERT_FILE])
                 .current_dir(&work)
-                .stdin(Stdio::null())
-                .output()?;
+                .run_output()?;
             if !out.status.success() {
                 let said = String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("").trim().to_string();
                 return Err(io::Error::other(format!("openssl: {said}")));
@@ -610,8 +623,7 @@ pub mod cert {
                 .args(["-keypbe", "PBE-SHA1-3DES", "-certpbe", "PBE-SHA1-3DES", "-passout", "env:FRIDAE_P12_PASS", "-out", "id.p12"])
                 .env("FRIDAE_P12_PASS", pass)
                 .current_dir(&work)
-                .stdin(Stdio::null())
-                .output()?;
+                .run_output()?;
             if !out.status.success() {
                 let said = String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("").trim().to_string();
                 return Err(io::Error::other(format!("openssl: {said}")));
@@ -784,8 +796,14 @@ impl<S: Read + Write> Conn<'_, S> {
                     return Err(413);
                 }
                 if size == 0 {
-                    // the trailer, up to its empty line
-                    while !self.line().ok_or(400u16)?.is_empty() {}
+                    // the trailer, up to its empty line (as many lines as a head may have, no more)
+                    let mut lines = 0;
+                    while !self.line().ok_or(400u16)?.is_empty() {
+                        lines += 1;
+                        if lines > 100 {
+                            return Err(400);
+                        }
+                    }
                     return Ok(out);
                 }
                 out.extend(self.take(size).ok_or(400u16)?);
@@ -852,24 +870,6 @@ fn home_network(ip: IpAddr) -> bool {
     }
 }
 
-/// Whether an address is on one of this computer's own networks (IPv4, container bridges left out), and is not this
-/// computer: what a computer on the same home network looks like, and what a tunnel or port forward does not.
-fn on_my_network(ip: IpAddr) -> bool {
-    let v4 = match ip {
-        IpAddr::V4(v4) => v4,
-        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
-            Some(v4) => v4,
-            None => return false,
-        },
-    };
-    let o = v4.octets();
-    #[cfg(unix)]
-    let mine = crate::remote_client::same_network(v4);
-    #[cfg(not(unix))]
-    let mine = v4.is_private();
-    !v4.is_loopback() && !(o[0] == 100 && (64..128).contains(&o[1])) && mine
-}
-
 /// An address as a person types it: an IPv4 one in IPv6 form is said as IPv4.
 fn plain_ip(ip: IpAddr) -> String {
     match ip {
@@ -878,14 +878,11 @@ fn plain_ip(ip: IpAddr) -> String {
     }
 }
 
-/// Headless (`headless::run`): the first computer to ask is let in while none is paired, and what happens is said
-/// on the terminal, which is the only place a headless computer can say it.
+/// Headless (`headless::run`): while none is paired, a computer pairs with the code printed there, never by asking;
+/// and what happens is said on the terminal, which is the only place a headless computer can say it.
 static HEADLESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub fn set_headless() {
     HEADLESS.store(true, std::sync::atomic::Ordering::SeqCst);
-}
-fn admits_first() -> bool {
-    headless()
 }
 /// Whether this Fridae has no window (`headless::run`): a sign-in here then cannot open a browser on this computer,
 /// and is done the link way (`signin::link_way`).
@@ -893,7 +890,7 @@ pub fn headless() -> bool {
     HEADLESS.load(std::sync::atomic::Ordering::SeqCst)
 }
 fn told(line: &str) {
-    if admits_first() {
+    if headless() {
         println!("{line}");
     }
 }
@@ -934,7 +931,14 @@ fn serve<S: Read + Write>(ctx: &Ctx, slot: &Slot, s: &mut S) {
                 return;
             }
             let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
-            let paired = ctx.pairing.lock().unwrap_or_else(|e| e.into_inner()).pair(&text("device_id"), &text("device_name"), &text("proof"), &ctx.fp, now());
+            // the slow proof is worked out with the lock let go: every other remote call (and the page's) needs it
+            let (device, proof) = (text("device_id"), text("proof"));
+            let code = (id_ok(&device) && proof.len() == 64).then(|| ctx.pairing.lock().unwrap_or_else(|e| e.into_inner()).code_text()).flatten();
+            let made = code.map(|c| {
+                let p = rc::proof(&c, &ctx.fp, &device);
+                (c, p)
+            });
+            let paired = ctx.pairing.lock().unwrap_or_else(|e| e.into_inner()).pair_made(&device, &text("device_name"), &proof, made.as_ref().map(|(c, p)| (c.as_str(), p)), now());
             match paired {
                 Ok((token, confirm)) => answer(c.s, 200, &json!({"ok": true, "token": token, "host_id": ctx.id, "confirm": confirm})),
                 Err(e) => answer(c.s, 200, &json!({"ok": false, "error": e})),
@@ -949,21 +953,19 @@ fn serve<S: Read + Write>(ctx: &Ctx, slot: &Slot, s: &mut S) {
             let Some(peer) = slot.peer().filter(|ip| home_network(*ip)) else { return answer(c.s, 403, &json!({"ok": false, "error": NOT_HOME})) };
             let addr = plain_ip(peer);
             let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
-            // let in with no one asked only a computer on one of this one's own networks, as the other computer
-            // itself (not this computer, nor a tunnel, a port forward or a container bridge that hides who it is)
-            let first = admits_first() && on_my_network(peer);
-            let asked = ctx.pairing.lock().unwrap_or_else(|e| e.into_inner()).ask(&text("device_id"), &text("device_name"), &addr, now(), first);
+            let asked = ctx.pairing.lock().unwrap_or_else(|e| e.into_inner()).ask(&text("device_id"), &text("device_name"), &addr, now(), headless());
             let name = shown_name(&text("device_name"));
             match asked {
-                Ok(Asked::In(token)) => {
-                    told(&format!("Paired with {name} ({addr}), the first computer to ask. Remove it in Settings › Other computers on that computer, or here with --unpair-all."));
-                    answer(c.s, 200, &json!({"ok": true, "token": token, "host_id": ctx.id}))
-                }
-                Ok(Asked::Waiting { req, key }) => {
+                Ok(Asked { req, key }) => {
                     told(&format!("{name} ({addr}) asks to connect. Allow it from a computer already paired with this one."));
                     answer(c.s, 200, &json!({"ok": false, "waiting": true, "req": req, "key": key, "life": ASK_LIFE}))
                 }
-                Err(e) => answer(c.s, 200, &json!({"ok": false, "error": e})),
+                Err(e) => {
+                    if e == NEEDS_CODE {
+                        told(&format!("{name} ({addr}) asked to connect without a code. Pair the first computer with the pairing code instead (fridae-headless --pair prints a new one)."));
+                    }
+                    answer(c.s, 200, &json!({"ok": false, "error": e}))
+                }
             }
         }
         ("POST", "/remote/ask/wait") => {
@@ -1255,15 +1257,37 @@ impl Listener {
     /// Stop listening and answering: when this returns, neither port is open and every connection is shut, a long
     /// wait for events included.
     pub fn close(self) {
+        drop(self);
+    }
+}
+
+/// A listener let go of is closed, whoever held it: nothing of it is left answering, or signing a TLS handshake
+/// with the host's key, once its holder has gone (on a Mac the key is in a keychain that is deleted when the
+/// program ends, and a handshake then would have the Mac ask the user for that keychain's password).
+impl Drop for Listener {
+    fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         self.conns.shut_all();
         // a connection of our own wakes the accept that waits
         if let Ok(addr) = format!("{}:{}", self.wake.0, self.wake.1).parse() {
             let _ = TcpStream::connect_timeout(&addr, Duration::from_secs(1));
         }
-        for t in self.threads {
+        for t in std::mem::take(&mut self.threads) {
             let _ = t.join();
         }
+        // and the connections being served end (each is shut: its reads and handshake stop at once)
+        let until = Instant::now() + Duration::from_secs(3);
+        while !self.conns.list().is_empty() && Instant::now() < until {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+/// Before the app ends: network access is closed (the setting is left as it is), so no connection is served while
+/// the program goes.
+pub fn stop_for_exit() {
+    if let Some(l) = STATE.lock().unwrap_or_else(|e| e.into_inner()).on.take() {
+        l.close();
     }
 }
 
@@ -1314,7 +1338,9 @@ pub fn listen(ctx: Arc<Ctx>, cert: &cert::Cert, ip: &str, ports: std::ops::Range
         match UdpSocket::bind((ip, dp)) {
             Ok(udp) => {
                 discover_port = udp.local_addr().ok().map(|a| a.port());
-                let reply = json!({"fridae": 1, "id": ctx.id, "name": (ctx.name)(), "port": port, "fp": ctx.fp}).to_string();
+                // its name as it is now, for each answer: a rename shows on the other computers at once
+                let named = ctx.clone();
+                let reply = move || json!({"fridae": 1, "id": named.id, "name": (named.name)(), "port": port, "fp": named.fp}).to_string();
                 let stop = stop.clone();
                 threads.push(thread::spawn(move || discovery(udp, reply, stop)));
             }
@@ -1389,14 +1415,14 @@ fn serve_secure(acceptor: &Tls, ctx: &Ctx, slot: &Slot, conn: Watched) {
     }
 }
 
-/// Answer each "who is there" with this host's line, until stopped (checked twice a second).
-fn discovery(udp: UdpSocket, reply: String, stop: Arc<AtomicBool>) {
+/// Answer each "who is there" with this host's line (`reply`), until stopped (checked twice a second).
+fn discovery(udp: UdpSocket, reply: impl Fn() -> String, stop: Arc<AtomicBool>) {
     let _ = udp.set_read_timeout(Some(Duration::from_millis(500)));
     let mut buf = [0u8; 64];
     while !stop.load(Ordering::SeqCst) {
         if let Ok((n, from)) = udp.recv_from(&mut buf) {
             if &buf[..n] == DISCOVER_ASK {
-                let _ = udp.send_to(reply.as_bytes(), from);
+                let _ = udp.send_to(reply().as_bytes(), from);
             }
         }
     }
@@ -1518,7 +1544,7 @@ pub fn answer_asker(body: &Value) -> Value {
     json!({"ok": ok, "error": if ok { Value::Null } else { json!("That request has run out. Ask again from the other computer.") }})
 }
 
-/// `--unpair-all` (headless): every paired computer is removed, so the next to ask is let in again.
+/// `--unpair-all` (headless): every paired computer is removed; the next one pairs with a code.
 pub fn unpair_all() -> usize {
     let mut p = PAIRING.lock().unwrap_or_else(|e| e.into_inner());
     let ids: Vec<String> = p.devices.iter().map(|d| d.id.clone()).collect();
@@ -1612,19 +1638,22 @@ mod tests {
         assert!(list[0].get("hash").is_none(), "the page is not handed the hash");
     }
 
-    /// No code: the first computer to ask a headless host with nothing paired is let in; any other waits for the
-    /// user's answer, which only the asker (its key) collects, once.
+    /// No code: a computer that asks waits for the user's answer, which only the asker (its key) collects, once. A
+    /// headless host with nothing paired never lets one in by asking: the first pairs with the printed code.
     #[test]
-    fn a_computer_that_asks_is_let_in_first_on_a_headless_host_and_otherwise_waits_for_an_answer() {
+    fn a_computer_that_asks_waits_for_an_answer_and_a_headless_host_with_none_paired_wants_a_code() {
         let mut p = Pairing::load(&fresh("remote-ask"));
         let t = 1_000;
-        assert_eq!(p.ask("laptop1", "Laptop", "10.0.1.5", t, false).map(|a| matches!(a, Asked::Waiting { .. })), Ok(true), "a desktop never lets one in by itself");
-        let Ok(Asked::In(token)) = p.ask("laptop1", "Laptop", "10.0.1.5", t, true) else { panic!("the first to ask a headless host is let in") };
-        assert_eq!(p.device_of(&token, t).as_deref(), Some("laptop1"));
-        assert_eq!(p.asks_json(t), json!([]), "its earlier request went with it");
-        let Ok(Asked::Waiting { req, key }) = p.ask("desk2", "Desk", "10.0.1.6", t, true) else { panic!("the second waits, headless too") };
-        assert_eq!(p.asks_json(t)[0]["name"], "Desk");
-        assert_eq!(p.asks_json(t)[0]["addr"], "10.0.1.6");
+        assert!(p.ask("laptop1", "Laptop", "10.0.1.5", t, false).is_ok(), "a desktop asks its user");
+        assert_eq!(p.ask("laptop1", "Laptop", "10.0.1.5", t, true), Err(NEEDS_CODE.into()), "nothing paired on a headless host: no token without a code");
+        assert!(p.devices.is_empty(), "nobody was let in");
+        // the first computer pairs with the code, as `--pair` prints it
+        let code = p.new_code(t);
+        let first = p.pair("laptop1", "Laptop", &rc::proof(&code, FP, "laptop1").client, FP, t).expect("the code pairs it").0;
+        assert_eq!(p.device_of(&first, t).as_deref(), Some("laptop1"));
+        let Ok(Asked { req, key }) = p.ask("desk2", "Desk", "10.0.1.6", t, true) else { panic!("once one is paired, the next waits for it to allow, headless too") };
+        let shown = p.asks_json(t).as_array().unwrap().iter().find(|a| a["req"] == req.as_str()).cloned().unwrap();
+        assert_eq!((shown["name"].as_str(), shown["addr"].as_str()), (Some("Desk"), Some("10.0.1.6")));
         assert_eq!(p.ask_state(&req, &key, t + 1)["state"], "waiting");
         assert_eq!(p.ask_state(&req, "0".repeat(64).as_str(), t + 1)["state"], "gone", "only the asker's key collects it");
         assert!(p.answer_ask(&req, true, t + 2));
@@ -1634,10 +1663,10 @@ mod tests {
         assert_eq!(p.device_of(got["token"].as_str().unwrap(), t + 3).as_deref(), Some("desk2"));
         assert_eq!(p.ask_state(&req, &key, t + 4)["state"], "gone", "the token is handed over once");
         // refused, and run out
-        let Ok(Asked::Waiting { req, key }) = p.ask("other3", "Other", "10.0.1.7", t, false) else { panic!() };
+        let Ok(Asked { req, key }) = p.ask("other3", "Other", "10.0.1.7", t, false) else { panic!() };
         assert!(p.answer_ask(&req, false, t + 1));
         assert_eq!(p.ask_state(&req, &key, t + 2)["state"], "refused");
-        let Ok(Asked::Waiting { req, key }) = p.ask("late4", "Late", "10.0.1.8", t, false) else { panic!() };
+        let Ok(Asked { req, key }) = p.ask("late4", "Late", "10.0.1.8", t, false) else { panic!() };
         assert!(!p.answer_ask(&req, true, t + ASK_LIFE), "run out: nothing to allow");
         assert_eq!(p.ask_state(&req, &key, t + ASK_LIFE)["state"], "gone");
         assert_eq!(p.ask("bad id!", "X", "10.0.1.9", t, true), Err(BAD_ASK.into()));
@@ -1671,7 +1700,7 @@ mod tests {
         assert_eq!(p.device_of(&token, t).as_deref(), Some("laptop1"));
         assert_eq!(p.asks_json(t), json!([]));
         // a waiting request: the same id from another address neither replaces nor cancels it
-        let Ok(Asked::Waiting { req, key }) = p.ask("desk2", "Desk", "10.0.1.6", t, false) else { panic!() };
+        let Ok(Asked { req, key }) = p.ask("desk2", "Desk", "10.0.1.6", t, false) else { panic!() };
         assert_eq!(p.ask("desk2", "Desk", "10.0.1.66", t + 1, false), Err(ASKING_ALREADY.into()));
         assert_eq!(p.asks_json(t + 1)[0]["addr"], "10.0.1.6");
         // allowed: a new ask from the same id (any address) does not drop the answer before the asker collects it
@@ -1682,29 +1711,10 @@ mod tests {
         assert_eq!(got["state"], "allowed");
         assert_eq!(p.device_of(got["token"].as_str().unwrap(), t + 6).as_deref(), Some("desk2"));
         // a name is kept clean: no terminal escapes, no line breaks, a limit
-        let Ok(Asked::Waiting { .. }) = p.ask("pc3", "Evil\u{1b}[2J\nName", "10.0.1.7", t, false) else { panic!() };
+        let Ok(Asked { .. }) = p.ask("pc3", "Evil\u{1b}[2J\nName", "10.0.1.7", t, false) else { panic!() };
         assert_eq!(p.asks_json(t).as_array().unwrap().iter().find(|a| a["addr"] == "10.0.1.7").unwrap()["name"], "Evil[2JName");
         assert_eq!(shown_name(&"x".repeat(200)).len(), 80);
         assert_eq!(shown_name(" \u{7} "), "A computer");
-    }
-
-    /// Let in with no one asked: only an IPv4 computer on one of this one's own networks, never this computer
-    /// itself, a tunnel (100.64/10) or IPv6 (whose addresses say nothing of where it is).
-    #[test]
-    fn only_a_computer_on_this_ones_own_network_is_let_in_first() {
-        for ip in ["127.0.0.1", "100.92.6.31", "fe80::1", "fd12::1", "8.8.8.8", "::1"] {
-            assert!(!on_my_network(ip.parse().unwrap()), "{ip}");
-        }
-        #[cfg(unix)]
-        for (mine, mask) in crate::remote_client::networks() {
-            let (mine, mask) = (std::net::Ipv4Addr::from(mine), std::net::Ipv4Addr::from(mask));
-            if mine.is_loopback() || u32::from(mask) == u32::MAX || mine.octets()[0] == 100 {
-                continue;
-            }
-            let other = std::net::Ipv4Addr::from((u32::from(mine) & u32::from(mask)) | (!u32::from(mask) & (u32::from(mine) ^ 1)));
-            assert!(on_my_network(IpAddr::V4(other)), "{other} is on {mine}/{mask}");
-            assert!(!on_my_network(IpAddr::V4(mine)), "this computer itself is not let in");
-        }
     }
 
     #[test]
@@ -1740,6 +1750,21 @@ mod tests {
         let code = p.new_code(1000);
         let (token, confirm) = p.pair("laptop", "Laptop", &rc::proof(&code, FP, "laptop").client, FP, 1001).unwrap();
         assert_eq!(confirm, rc::proof(&code, FP, "laptop").confirm(&token), "made from the code: only a host that knows it can say it");
+    }
+
+    /// The proof is worked out before the lock is taken; a code replaced in between pairs nobody.
+    #[test]
+    fn a_proof_made_for_a_code_that_was_replaced_pairs_nobody() {
+        let mut p = Pairing::load(&fresh("remote-pair-made"));
+        let old = p.new_code(1000);
+        let made = rc::proof(&old, FP, "laptop");
+        assert_eq!(p.code_text().as_deref(), Some(old.as_str()));
+        p.new_code(1001);
+        assert_eq!(p.pair_made("laptop", "Laptop", &made.client, Some((&old, &made)), 1002).unwrap_err(), NO_CODE);
+        let now = p.code_text().unwrap();
+        let made = rc::proof(&now, FP, "laptop");
+        assert!(p.pair_made("laptop", "Laptop", &made.client, Some((&now, &made)), 1003).is_ok());
+        assert!(p.devices.iter().any(|d| d.id == "laptop"));
     }
 
     #[test]

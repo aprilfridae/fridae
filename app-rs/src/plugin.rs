@@ -43,6 +43,8 @@ struct Live {
     commands: Vec<Value>,
     next_id: u64,
     results: HashMap<u64, Value>,
+    /// The requests still waiting for Studio's answer: only theirs are kept (an answer nobody waits for is dropped).
+    waiting: std::collections::HashSet<u64>,
 }
 
 static LIVE: Mutex<Option<Live>> = Mutex::new(None);
@@ -247,16 +249,23 @@ fn request(mut command: Value, secs: u64) -> Result<Value, String> {
         let id = l.next_id;
         command["id"] = json!(id);
         l.commands.push(command);
+        l.waiting.insert(id);
         id
     });
     let deadline = Instant::now() + Duration::from_secs(secs);
     let mut guard = LIVE.lock().unwrap();
     loop {
         if let Some(r) = guard.as_mut().and_then(|l| l.results.remove(&id)) {
+            if let Some(l) = guard.as_mut() {
+                l.waiting.remove(&id);
+            }
             return Ok(r);
         }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
+            if let Some(l) = guard.as_mut() {
+                l.waiting.remove(&id);
+            }
             return Err("Studio did not answer in time.".to_string());
         }
         guard = ANSWERED.wait_timeout(guard, left).unwrap().0;
@@ -354,7 +363,7 @@ fn sync(body: &Value) -> Value {
         let extra = l.logs.len().saturating_sub(400);
         l.logs.drain(..extra);
         for r in body["results"].as_array().into_iter().flatten() {
-            if let Some(id) = r["id"].as_u64() {
+            if let Some(id) = r["id"].as_u64().filter(|id| l.waiting.contains(id)) {
                 l.results.insert(id, r.clone());
             }
         }
@@ -370,9 +379,17 @@ pub fn start() {
     let Ok(server) = Server::http(("127.0.0.1", PORT)) else { return };
     with(|l| l.listening = true);
     let server = Arc::new(server);
+    // requests answered at once, each on a thread of its own; past that many the rest wait their turn
+    const MOST_AT_ONCE: usize = 16;
+    static SERVING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     thread::spawn(move || {
         while let Ok(mut req) = server.recv() {
+            while SERVING.load(std::sync::atomic::Ordering::SeqCst) >= MOST_AT_ONCE {
+                thread::sleep(Duration::from_millis(5));
+            }
+            SERVING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             thread::spawn(move || {
+                let _done = Served(&SERVING);
                 let secret = token();
                 let allowed = is_local(&req) && secret.len() >= 32 && head(&req, "X-Fridae") == secret && *req.method() == Method::Post && req.url() == "/plugin/sync";
                 let resp = if allowed { send_json(sync(&body_json(&mut req, 2_000_000))) } else { forbidden() };
@@ -382,9 +399,32 @@ pub fn start() {
     });
 }
 
+/// One request answered: its place is freed however the answer ends.
+struct Served(&'static std::sync::atomic::AtomicUsize);
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_answers_someone_waits_for_are_kept() {
+        with(|l| {
+            l.waiting.insert(424_242);
+        });
+        sync(&json!({"dm": "Play", "results": [{"id": 424_242, "ok": true}, {"id": 999_999_999, "ok": true}]}));
+        let (kept, stray) = with(|l| (l.results.remove(&424_242).is_some(), l.results.contains_key(&999_999_999)));
+        with(|l| {
+            l.waiting.remove(&424_242);
+        });
+        assert!(kept, "the answer to a waiting request is kept");
+        assert!(!stray, "an answer nobody asked for is dropped");
+    }
 
     #[test]
     fn a_missing_plugins_folder_is_named_for_the_system() {

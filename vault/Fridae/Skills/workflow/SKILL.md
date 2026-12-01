@@ -330,7 +330,11 @@ then ask the user to check Studio.
 
 Only when a test needs a fresh player. `studio/reset_data.lua` removes one
 DataStore key in edit mode. It deletes real saved data, so confirm the store
-and key with the user first.
+and key with the user first. Fill in `STORE` and `KEY`, and set
+`CONFIRM_DELETE = true` only after the user confirmed them; while it is false
+the script only reports what it would remove. Before deleting it saves a copy
+in the store `STORE.."_FridaeBackup"` and returns it, and it stops if that
+copy can't be saved.
 
 ## Image generation
 

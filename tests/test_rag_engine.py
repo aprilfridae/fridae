@@ -8,6 +8,11 @@ import tempfile
 import time
 import unittest
 from unittest import mock
+
+try:
+    import numpy  # noqa: F401
+except ImportError:  # the index needs numpy: without it these tests are skipped, not failed
+    raise unittest.SkipTest("needs numpy")
 import zlib
 
 import _paths  # noqa: F401  (python/ and packaging/ on the search path)

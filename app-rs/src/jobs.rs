@@ -51,9 +51,16 @@ pub fn set(servers: &mut Value, budget: Option<u32>, notes: Option<&Path>) {
 const READ_CAP: u64 = 256 * 1024;
 
 fn read(file: &Path) -> Option<String> {
-    use std::io::Read;
+    read_from(file, 0)
+}
+
+/// As `read`, from `from` bytes into the file on.
+fn read_from(file: &Path, from: u64) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
     let mut bytes = Vec::new();
-    fs::File::open(file).ok()?.take(READ_CAP).read_to_end(&mut bytes).ok()?;
+    let mut f = fs::File::open(file).ok()?;
+    f.seek(SeekFrom::Start(from)).ok()?;
+    f.take(READ_CAP).read_to_end(&mut bytes).ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -118,12 +125,17 @@ pub fn end_turn(file: &Path, wait: Option<Duration>) -> Vec<String> {
     let ended = ended_line(at);
     let mut answered = true;
     if let (false, Some(wait)) = (tools.is_empty(), wait) {
-        let told = fs::OpenOptions::new().append(true).open(file).and_then(|mut f| std::io::Write::write_all(&mut f, ended.as_bytes()));
+        // the server's answer comes after the app's line, so it is looked for from there on: a file grown past
+        // READ_CAP before it would otherwise hide the answer, and the turn's end would wait out the whole `wait`
+        let told = fs::OpenOptions::new().append(true).open(file).and_then(|mut f| {
+            std::io::Write::write_all(&mut f, ended.as_bytes())?;
+            Ok(f.metadata()?.len().saturating_sub(ended.len() as u64))
+        });
         let until = Instant::now() + wait;
         answered = false;
         while told.is_ok() && !answered && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(25));
-            let now = read(file).unwrap_or_default();
+            let now = told.as_ref().ok().and_then(|&from| read_from(file, from)).unwrap_or_default();
             answered = now.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).any(|l| l["dropped"].is_array() && l["at"].as_f64().is_some_and(|t| (t - at).abs() < 1e-3));
         }
     }
@@ -230,6 +242,35 @@ mod tests {
         assert_eq!(end_turn(&f, Some(DROP_WAIT)), ["rbx_blender"]);
         assert!(server.join().unwrap(), "the server was told the turn had ended");
         assert!(began.elapsed() < DROP_WAIT, "and the app went on as soon as it answered");
+        assert_eq!(fs::read_to_string(&f).unwrap(), "");
+    }
+
+    #[test]
+    fn a_kept_processs_answer_is_found_after_a_file_grown_past_what_is_read() {
+        let f = notes("jobs-kept-big");
+        let mut big = "{\"job\": \"job-a\", \"tool\": \"rbx_blender\", \"at\": \"started\"}\n".to_string();
+        big.push_str(&"y".repeat(2 * READ_CAP as usize));
+        big.push('\n');
+        fs::write(&f, big).unwrap();
+        let server = {
+            let f = f.clone();
+            std::thread::spawn(move || {
+                let until = Instant::now() + Duration::from_secs(5);
+                while Instant::now() < until {
+                    let text = fs::read_to_string(&f).unwrap_or_default();
+                    if let Some(at) = text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|l| l["turn"] == "ended").map(|l| l["at"].clone()) {
+                        let mut file = fs::OpenOptions::new().append(true).open(&f).unwrap();
+                        std::io::Write::write_all(&mut file, format!("{}\n", json!({"dropped": ["job-a"], "at": at})).as_bytes()).unwrap();
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            })
+        };
+        let began = Instant::now();
+        assert_eq!(end_turn(&f, Some(DROP_WAIT)), ["rbx_blender"]);
+        server.join().unwrap();
+        assert!(began.elapsed() < DROP_WAIT, "the answer was seen, not waited out: {:?}", began.elapsed());
         assert_eq!(fs::read_to_string(&f).unwrap(), "");
     }
 

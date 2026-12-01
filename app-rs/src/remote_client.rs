@@ -63,7 +63,10 @@ const DPAPI_SALT: &[u8] = b"fridae-remote-client-v1";
 const BAD_REPLY: &str = "That computer's answer couldn't be read. Update Fridae on both computers.";
 const UNREACHABLE: &str = "Couldn't reach that computer. Make sure Fridae is open there with Let my other computers connect on, that both are on the same network, and that the address is right.";
 
-/// A computer this one paired with. `token` is None once the host has said we are no longer paired.
+/// A computer this one paired with. `token` is None once the host has said we are no longer paired. `two_way`: it was
+/// paired with a code, so it showed it is the computer the user meant, and only then is it offered a way back in
+/// here (`offer_back`). One that let this one in without a code (any computer on the network can say yes), or one
+/// saved before this was kept, never is.
 pub struct Machine {
     pub id: String,
     pub name: String,
@@ -73,6 +76,7 @@ pub struct Machine {
     pub token: Option<String>,
     pub online: bool,
     pub last_seen: u64,
+    pub two_way: bool,
 }
 
 impl Machine {
@@ -107,6 +111,7 @@ impl Book {
                 token: v["token"].as_str().and_then(|b| B64.decode(b).ok()).and_then(|b| unprotect(&b, &key_dir(path))).and_then(|b| String::from_utf8(b).ok()),
                 online: false,
                 last_seen: v["last_seen"].as_u64().unwrap_or(0),
+                two_way: v["two_way"].as_bool().unwrap_or(false),
             })
             .collect();
         Book { path: path.to_path_buf(), list: Mutex::new(list) }
@@ -117,7 +122,7 @@ impl Book {
             .iter()
             .map(|m| {
                 let token = m.token.as_ref().and_then(|t| protect(t.as_bytes(), &key_dir(&self.path))).map(|b| B64.encode(b));
-                json!({"id": m.id, "name": m.name, "addr": m.addr, "port": m.port, "fp": m.fp, "token": token, "last_seen": m.last_seen})
+                json!({"id": m.id, "name": m.name, "addr": m.addr, "port": m.port, "fp": m.fp, "token": token, "last_seen": m.last_seen, "two_way": m.two_way})
             })
             .collect();
         let _ = remote_common::write_private(&self.path, serde_json::to_string_pretty(&json!({"machines": out})).unwrap_or_default().as_bytes());
@@ -130,12 +135,19 @@ impl Book {
         self.save(&list);
     }
 
-    /// Add a computer, replacing one with the same id.
-    pub(crate) fn add(&self, m: Machine) {
+    /// Add a computer, replacing one with the same id. One paired with a code before stays so while it shows the same
+    /// certificate (only that computer has its key).
+    pub(crate) fn add(&self, mut m: Machine) {
         self.change(|list| {
+            m.two_way |= list.iter().any(|x| x.id == m.id && x.two_way && same(&x.fp, &m.fp));
             list.retain(|x| x.id != m.id);
             list.push(m);
         });
+    }
+
+    /// Whether a computer was paired with a code (`Machine::two_way`).
+    pub(crate) fn two_way(&self, id: &str) -> bool {
+        self.list.lock().unwrap().iter().any(|m| m.id == id && m.two_way)
     }
 
     #[cfg(test)]
@@ -157,8 +169,9 @@ impl Book {
         self.list.lock().unwrap().iter().find(|m| m.id == id).map(|m| m.name.clone()).unwrap_or_default()
     }
 
-    fn online_paired(&self) -> Vec<String> {
-        self.list.lock().unwrap().iter().filter(|m| m.online && m.token.is_some()).map(|m| m.id.clone()).collect()
+    /// The computers that are there, paired with a code (`Machine::two_way`) and still paired.
+    fn online_two_way(&self) -> Vec<String> {
+        self.list.lock().unwrap().iter().filter(|m| m.online && m.two_way && m.token.is_some()).map(|m| m.id.clone()).collect()
     }
 
     fn all(&self) -> Vec<Value> {
@@ -311,8 +324,13 @@ mod sealed {
             Err(e) if e.kind() == io::ErrorKind::NotFound && make => {
                 let mut k = [0u8; 32];
                 rc::random(&mut k);
-                rc::write_private(&file, &k).ok()?;
-                Some(k)
+                // made once: when another thread made one first, that key is the one (a second would lose the
+                // tokens sealed with the first)
+                match rc::write_private_new(&file, &k) {
+                    Ok(()) => Some(k),
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => fs::read(&file).ok()?.try_into().ok(),
+                    Err(_) => None,
+                }
             }
             Err(_) => None,
         }
@@ -669,11 +687,13 @@ pub fn pair_with(book: &Book, me: &Value, body: &Value) -> Value {
     if !same(answer["confirm"].as_str().unwrap_or(""), &proof.confirm(token)) {
         return failed("That computer couldn't show it knows the code, so it wasn't paired. Make sure it's your own computer, then make a new code there and try again.");
     }
-    keep(book, &host_id, hello["name"].as_str().unwrap_or(""), addr, port, fp, token)
+    keep(book, &host_id, hello["name"].as_str().unwrap_or(""), addr, port, fp, token, true)
 }
 
-/// A computer just paired with, saved with its token (sealed: `protect`), as the page shows it.
-fn keep(book: &Book, host_id: &str, name: &str, addr: String, port: u16, fp: String, token: &str) -> Value {
+/// A computer just paired with, saved with its token (sealed: `protect`), as the page shows it. `two_way`: paired
+/// with a code (`Machine::two_way`).
+#[allow(clippy::too_many_arguments)]
+fn keep(book: &Book, host_id: &str, name: &str, addr: String, port: u16, fp: String, token: &str, two_way: bool) -> Value {
     if protect(token.as_bytes(), &key_dir(&book.path)).is_none() {
         return failed("Couldn't save that computer safely on this one.");
     }
@@ -686,6 +706,7 @@ fn keep(book: &Book, host_id: &str, name: &str, addr: String, port: u16, fp: Str
         token: Some(token.to_string()),
         online: true,
         last_seen: unix_now(),
+        two_way,
     };
     let shown = m.public();
     book.add(m);
@@ -728,7 +749,7 @@ pub fn ask_to_pair(book: &Book, me: &Value, body: &Value) -> Value {
     };
     if answer["ok"] == true {
         return match answer["token"].as_str().filter(|t| !t.is_empty()) {
-            Some(token) => keep(book, &host_id, &name, addr, port, fp, token),
+            Some(token) => keep(book, &host_id, &name, addr, port, fp, token, false),
             None => failed("That computer didn't accept the pairing."),
         };
     }
@@ -756,7 +777,7 @@ pub fn ask_wait(book: &Book, body: &Value) -> Value {
     match v["state"].as_str().unwrap_or("") {
         "waiting" => json!({"ok": false, "waiting": true}),
         "allowed" => match v["token"].as_str().filter(|t| !t.is_empty()) {
-            Some(token) => keep(book, &text("host_id"), &name, addr, port, fp, token),
+            Some(token) => keep(book, &text("host_id"), &name, addr, port, fp, token, false),
             None => failed(BAD_REPLY),
         },
         "refused" => failed(&format!("{shown} didn't allow this computer to connect.")),
@@ -767,7 +788,8 @@ pub fn ask_wait(book: &Book, body: &Value) -> Value {
 // ---- pairing both ways ----
 
 /// A paired computer offers to be reached in turn (`/remote/offer` on this computer's host): it is saved as a
-/// computer this one paired with, with the token it gave, at the address its offer came from.
+/// computer this one paired with, with the token it gave, at the address its offer came from. It can reach this one
+/// already, so it is never offered a way in back (`two_way` stays as it was for a computer saved before).
 pub fn take_offer(book: &Book, o: &crate::remote_host::Offer) -> bool {
     if protect(o.token.as_bytes(), &key_dir(&book.path)).is_none() {
         return false;
@@ -781,6 +803,7 @@ pub fn take_offer(book: &Book, o: &crate::remote_host::Offer) -> bool {
         token: Some(o.token.clone()),
         online: true,
         last_seen: unix_now(),
+        two_way: false,
     });
     true
 }
@@ -788,8 +811,12 @@ pub fn take_offer(book: &Book, o: &crate::remote_host::Offer) -> bool {
 /// Pairing both ways: pairing once is enough for each computer to see the other's chats. A computer this one paired
 /// with is offered a token for this one's host (`mint`: its port, certificate and the token, or None when that
 /// computer can reach this one already or network access is off here); an offer it didn't take is taken back
-/// (`withdraw`), to be made again at the next check. `me_name`: this computer's name, as it is shown there.
+/// (`withdraw`), to be made again at the next check. `me_name`: this computer's name, as it is shown there. Only a
+/// computer paired with a code is ever offered one (`Machine::two_way`): nothing else shows it is the user's own.
 pub(crate) fn offer_back(book: &Book, id: &str, me_name: &str, mint: impl Fn(&str, &str) -> Option<(u16, String, String)>, withdraw: impl Fn(&str)) -> bool {
+    if !book.two_way(id) {
+        return false;
+    }
     let Some((addr, port, fp, Some(token))) = book.route(id) else { return false };
     let Some((my_port, my_fp, give)) = mint(id, &book.name_of(id)) else { return false };
     let body = json!({"name": me_name, "port": my_port, "fp": my_fp, "token": give}).to_string();
@@ -807,10 +834,11 @@ pub(crate) fn offer_back(book: &Book, id: &str, me_name: &str, mint: impl Fn(&st
     took
 }
 
-/// Every paired computer that is there is offered this one in turn (`offer_back`), with this app's own host.
+/// Every computer paired with a code that is there is offered this one in turn (`offer_back`), with this app's own
+/// host.
 fn offer_all(book: &Book) {
     let me = remote_common::identity();
-    for id in book.online_paired() {
+    for id in book.online_two_way() {
         offer_back(book, &id, me["name"].as_str().unwrap_or(""), crate::remote_host::offer_for, crate::remote_host::withdraw);
     }
 }
@@ -855,16 +883,19 @@ fn defused(mut answer: Answer) -> Answer {
         return Answer::json(502, json!({"error": "refused a redirect"}));
     }
     answer.headers.retain(|(k, _)| PASSED_BACK.iter().any(|p| p.eq_ignore_ascii_case(k)));
-    let given = answer.header("Content-Type").map(|v| v.split(';').next().unwrap_or("").trim().to_ascii_lowercase());
-    let shown = match given.as_deref() {
-        None | Some("") => Some("application/octet-stream"),
-        Some(t) if SCRIPTABLE.contains(&t) || t.ends_with("+xml") || t.contains("script") => Some("text/plain; charset=utf-8"),
-        Some(_) => None,
+    // one type only: with two, the one looked at here might not be the one the browser goes by
+    let types: Vec<String> = answer.headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("Content-Type")).map(|(_, v)| v.clone()).collect();
+    let given = match types.as_slice() {
+        [one] => Some(one.split(';').next().unwrap_or("").trim().to_ascii_lowercase()),
+        _ => None,
     };
-    if let Some(shown) = shown {
-        answer.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("Content-Type"));
-        answer.headers.push(("Content-Type".into(), shown.into()));
-    }
+    let shown = match given.as_deref() {
+        None | Some("") => "application/octet-stream".to_string(),
+        Some(t) if SCRIPTABLE.contains(&t) || t.ends_with("+xml") || t.contains("script") => "text/plain; charset=utf-8".to_string(),
+        Some(_) => types[0].clone(),
+    };
+    answer.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("Content-Type"));
+    answer.headers.push(("Content-Type".into(), shown));
     answer.headers.push(("Content-Security-Policy".into(), "sandbox".into()));
     answer.headers.push(("X-Content-Type-Options".into(), "nosniff".into()));
     answer
@@ -1104,14 +1135,6 @@ fn directed_broadcasts() -> Vec<[u8; 4]> {
 #[cfg(unix)]
 fn directed_broadcasts() -> Vec<[u8; 4]> {
     networks().into_iter().filter_map(|(ip, mask)| (1..31).contains(&mask.leading_ones()).then(|| (ip | !mask).to_be_bytes())).collect()
-}
-
-/// Whether an address is on one of this computer's own IPv4 networks (container bridges left out) and is not one of
-/// its own addresses.
-#[cfg(unix)]
-pub fn same_network(ip: std::net::Ipv4Addr) -> bool {
-    let ip = u32::from(ip);
-    networks().into_iter().any(|(mine, mask)| mine != ip && mask != 0 && mine & mask == ip & mask)
 }
 
 /// This computer's own IPv4 addresses on its networks (loopback left out): what another computer types to reach it.

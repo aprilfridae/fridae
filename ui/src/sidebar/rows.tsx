@@ -54,11 +54,11 @@ export const ProjectRow = memo(function ProjectRow({ path, name, game, cls, n, s
       <span class="state" key={!n && working ? "busy" : "idle"} title={!n && working ? "Agents are working on it" : undefined}>
         <NewChat path={path} name={name} />
         {/* the project's menu (Rename, Open folder, Delete): this button, a right-click, or Shift+F10 on the row */}
-        <span class="p-more" role="button" aria-label={"Menu for " + name} aria-haspopup="menu" aria-expanded={menu ? "true" : "false"} title="Rename, open folder, delete" onClick={(ev) => { ev.stopPropagation(); openMenu(path, ev.currentTarget as Element); }}>
+        <span class="p-more" role="button" tabIndex={0} onKeyDown={(ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); ev.stopPropagation(); openMenu(path, ev.currentTarget as Element); } }} aria-label={"Menu for " + name} aria-haspopup="menu" aria-expanded={menu ? "true" : "false"} title="Rename, open folder, delete" onClick={(ev) => { ev.stopPropagation(); openMenu(path, ev.currentTarget as Element); }}>
           <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="currentColor"><circle cx="2" cy="6" r="1.1" /><circle cx="6" cy="6" r="1.1" /><circle cx="10" cy="6" r="1.1" /></svg>
         </span>
         {n > 0 ? <span class="need" role="button" tabIndex={0} title={things(n, " thing waits", " things wait") + " for you" + (strong ? ", and the run is stopped until you answer" : "") + ". Press to see them at the end of the project's chat."}
-          onClick={waiting} onKeyDown={(ev) => { if (ev.key === "Enter") waiting(ev); }}>{n}</span>
+          onClick={waiting} onKeyDown={(ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); waiting(ev); } }}>{n}</span>
           : working ? <span class="dot live"></span> : null}
       </span>
       <span class="p-fold" aria-hidden="true" title={open ? "Fold away its chats" : "Show its chats"}

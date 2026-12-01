@@ -421,6 +421,44 @@ fn remote_e2e_pairing_once_lets_each_computer_reach_the_other() {
     assert!(h.offers.find("Mallory").is_none());
 }
 
+/// A computer that let this one in without a code may be anyone on the network that said yes: it is never offered a
+/// way back in here, and neither is a computer saved before pairing kept whether a code was used.
+#[test]
+fn remote_e2e_a_computer_paired_without_a_code_is_never_offered_a_way_back() {
+    let h = host("one-way");
+    let book = client_book("one-way");
+    let me = rc::identity();
+    let asked = remote_client::ask_to_pair(&book, &me, &json!({"addr": "127.0.0.1", "port": h.port, "fp": h.fp}));
+    assert_eq!(asked["waiting"], true, "{asked}");
+    let req = asked["req"].as_str().unwrap().to_string();
+    assert!(h.pairing.lock().unwrap().answer_ask(&req, true, remote_host_now()));
+    let got = remote_client::ask_wait(&book, &asked);
+    assert_eq!(got["ok"], true, "{got}");
+    assert!(!book.two_way(HOST_ID));
+    let minted = Mutex::new(false);
+    assert!(!remote_client::offer_back(&book, HOST_ID, "Laptop", |_, _| {
+        *minted.lock().unwrap() = true;
+        Some((47_999, "ab".repeat(32), "cd".repeat(32)))
+    }, |_| {}));
+    assert!(!*minted.lock().unwrap(), "no token is even made for it");
+    assert!(h.offers.find(&me["id"].as_str().unwrap().to_string()).is_none(), "the host was handed nothing");
+    // paired with the code afterwards: now both ways
+    assert_eq!(find_and_pair_again(&h, &book, &me)["ok"], true);
+    assert!(book.two_way(HOST_ID));
+    // a computer saved by an older Fridae (no mark) counts as not paired with a code
+    let old = fresh("remote-e2e-client-old-book").join("machines.json");
+    std::fs::write(&old, json!({"machines": [{"id": HOST_ID, "name": "Desk", "addr": "127.0.0.1", "port": h.port, "fp": h.fp, "token": null}]}).to_string()).unwrap();
+    assert!(!Book::open(&old).two_way(HOST_ID));
+}
+
+/// Pair with the host's code again (it is saved already, so finding shows it as paired).
+fn find_and_pair_again(h: &Host, book: &Book, me: &Value) -> Value {
+    let code = h.pairing.lock().unwrap().new_code(remote_host_now());
+    let revoked = h.pairing.lock().unwrap().revoke(me["id"].as_str().unwrap());
+    assert!(revoked, "the host forgets the computer it let in");
+    remote_client::pair_with(book, me, &json!({"addr": "127.0.0.1", "port": h.port, "fp": h.fp, "code": code}))
+}
+
 #[test]
 fn remote_e2e_turning_network_access_off_shows_offline() {
     let mut h = host("off");

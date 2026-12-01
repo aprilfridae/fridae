@@ -43,11 +43,37 @@ def project(required=True):
 
 
 # --------------------------------------------------------------------- git
+# Settings the game's own .git/config may use to make git run a program: the hooks, the file system monitor, the pager,
+# the ssh command are switched off here; a filter's or a diff driver's program is replaced (below) or refused.
+SAFE_GIT = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "commit.gpgsign=false",
+            "-c", "core.pager=cat", "-c", "core.sshCommand=false", "-c", "core.editor=true"]
+PROGRAM_KEYS = r"^(filter|diff)\..*\.(clean|smudge|process|textconv|command)$"
+
+
+def _program_settings(cwd):
+    """Extra `-c` settings that make every filter and diff program the project's own git settings name do nothing.
+    A filter becomes `cat` (the file is kept as it is); a long-running `process` filter cannot be made harmless, so
+    git is not run at all while one is set."""
+    try:
+        p = subprocess.run(["git"] + SAFE_GIT + ["config", "--local", "--name-only", "--get-regexp", PROGRAM_KEYS], cwd=cwd,
+                           capture_output=True, creationflags=no_window(), timeout=30)
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return []
+    out = []
+    for name in p.stdout.decode("utf-8", "replace").split():
+        if name.lower().endswith(".process"):
+            raise ProjectError("This project's git settings name a program (%s) that git would run on its files, so Fridae "
+                               "does not run git here. Remove it from .git/config, or ask the user to." % name[:80])
+        if name.lower().startswith("filter.") and name.lower().endswith((".clean", ".smudge")):
+            out += ["-c", "%s=cat" % name]
+    return out
+
+
 def git(args, cwd, text=True):
     """Run git. Returns (exit code, output)."""
     try:
-        # the game's own hooks and fsmonitor program never run: agents can write the game's .git folder
-        p = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "commit.gpgsign=false"] + list(args), cwd=cwd, capture_output=True, creationflags=no_window(), timeout=120)
+        # the game's own hooks and programs never run: agents can write the game's .git folder
+        p = subprocess.run(["git"] + SAFE_GIT + _program_settings(cwd) + list(args), cwd=cwd, capture_output=True, creationflags=no_window(), timeout=120)
     except FileNotFoundError:
         raise ProjectError("git is not installed (or not on PATH), so there are no checkpoints. Install it from git-scm.com.")
     except subprocess.TimeoutExpired:
@@ -224,9 +250,10 @@ def load_manifest(src):
 
 
 def _inside(src, rel):
-    """The real path of a manifest entry, or None when it would fall outside src."""
+    """The path of a manifest entry, or None when it would fall outside src (also through a link inside it, or the
+    folder of a longer name that begins like src's)."""
     path = os.path.abspath(os.path.join(src, *rel.split("/")))
-    return path if path.startswith(os.path.abspath(src) + os.sep) else None
+    return path if path != os.path.abspath(src) and rbxpaths.is_inside(path, src) else None
 
 
 def _bytes(path):
@@ -274,6 +301,8 @@ def write_scripts(src, place, scripts):
     written, unchanged, removed = [], 0, []
     for rel, sc in files.items():
         path = _inside(src, rel)
+        if path is None:
+            raise ProjectError("The script file \"%s\" would fall outside the folder %s, so nothing was written." % (rel[:120], src))
         data = sc["source"].encode("utf-8", "replace")
         if _bytes(path) == data:
             unchanged += 1
@@ -366,7 +395,7 @@ def checkpoint(studio, message, root=None):
     code, err = git(["add", "-A", "--", "."], root)
     if code != 0:
         raise ProjectError("git add failed: " + err[:400])
-    code, staged = git(["diff", "--cached", "--name-status", "--", "."], root)
+    code, staged = git(["diff", "--cached", "--no-ext-diff", "--no-textconv", "--name-status", "--", "."], root)
     changed = [l.replace("\t", " ") for l in staged.splitlines() if l.strip()]
     if not changed:
         out["note"] = "Nothing changed since the last checkpoint, so no commit was made."
@@ -381,8 +410,13 @@ def checkpoint(studio, message, root=None):
     return out
 
 
+COMMIT = re.compile(r"[0-9A-Za-z][0-9A-Za-z._/@^~{}-]{0,199}")      # a commit name, never anything git could read as an option
+
+
 def _saved(root, commit):
     """({relative file: manifest entry}, read(rel) -> source) for the working tree or a commit."""
+    if commit and not COMMIT.fullmatch(str(commit)):
+        raise ProjectError("\"%s\" is not a commit name. Give a commit id or branch name." % str(commit)[:60])
     src = os.path.join(root, "src")
     if not commit:
         man = load_manifest(src)
@@ -618,7 +652,7 @@ def run(action, a=None):
         if action == "changes":
             return _changes_text(changes(s, root))
         if action == "restore_scripts":
-            return _restore_text(restore_scripts(s, a.get("commit") or None, a.get("paths") or None, bool(a.get("confirm")), root))
+            return _restore_text(restore_scripts(s, a.get("commit") or None, a.get("paths") or None, rbxpaths.truthy(a.get("confirm")), root))
     raise ProjectError("Unknown action '%s'. Use info, export_scripts, checkpoint, changes or restore_scripts." % action)
 
 

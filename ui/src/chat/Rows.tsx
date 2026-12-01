@@ -1,7 +1,7 @@
 /* What a row of the conversation looks like: your message, the app's lines, the agent's turn with its steps, words
    and cards. Each is the markup the old page built by hand, so the page's CSS applies as it is. */
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
-import { api, TOKEN } from "../api";
+import { api, withToken } from "../api";
 import { zoom } from "../review/Lightbox";
 import { Waiting } from "../review/Waiting";
 import { pressOpenCode, pressSignIn } from "../ai";
@@ -95,9 +95,11 @@ function SignIn({ ai }: { ai: string }) {
   const [off, setOff] = useState(false);
   const press = async () => {
     setOff(true);
-    if (ai === "opencode") { await pressOpenCode("login"); return; }
-    const said = await pressSignIn(ai, "login", true);
-    H.say(said); setOff(false);
+    try {
+      if (ai === "opencode") { await pressOpenCode("login"); return; }
+      const said = await pressSignIn(ai, "login", true);
+      H.say(said);
+    } finally { setOff(false); }
   };
   return <button class="pill sm" disabled={off} onClick={press}>Sign in</button>;
 }
@@ -130,9 +132,13 @@ function Blocked({ pt, row, p }: { pt: Part; row: Row; p: any }) {
   const finish = (said: string) => { pt.said = said; partChanged(row, pt); };
   const yes = async () => {
     if (p.busy) { H.say("Wait for the agent to finish, then allow it."); return; }
-    if (!(await H.allowCommands(names, true))) return;
-    finish("Allowed: " + names.join(", "));
-    sendApp(p, "You may now run " + names.join(", ") + ". Run what was refused and carry on.");
+    if (pt.answering) return;   /* a second press while the first is on its way */
+    pt.answering = true;
+    try {
+      if (!(await H.allowCommands(names, true))) return;
+      finish("Allowed: " + names.join(", "));
+      sendApp(p, "You may now run " + names.join(", ") + ". Run what was refused and carry on.");
+    } finally { pt.answering = false; }
   };
   const done = !!pt.said || pt.shut;
   return (
@@ -152,11 +158,15 @@ function Refused({ pt, row, p }: { pt: Part; row: Row; p: any }) {
   const finish = (said: string) => { pt.said = said; partChanged(row, pt); };
   const yes = async () => {
     if (p.busy) { H.say("Wait for the agent to finish, then answer."); return; }
-    let ok = true;
-    for (const c of runnable) { const r = await api("/api/run-once", { agent: p.id, command: c.command }); ok = ok && r && r.ok; }
-    if (!ok) { H.say("That command can no longer be run from here."); return; }
-    finish("Allowed once");
-    sendApp(p, "You may run this exactly as written, one time: " + runnable.map((c) => c.command).join("\n") + "\nRun it now, then carry on.");
+    if (pt.answering) return;   /* a second press while the first is on its way */
+    pt.answering = true;
+    try {
+      let ok = true;
+      for (const c of runnable) { const r = await api("/api/run-once", { agent: p.id, command: c.command }); ok = ok && r && r.ok; }
+      if (!ok) { H.say("That command can no longer be run from here."); return; }
+      finish("Allowed once");
+      sendApp(p, "You may run this exactly as written, one time: " + runnable.map((c) => c.command).join("\n") + "\nRun it now, then carry on.");
+    } catch (e) { H.say("Could not reach the app."); } finally { pt.answering = false; }
   };
   const done = !!pt.said || pt.shut;
   return (
@@ -204,7 +214,7 @@ const PartView = keep(function PartView({ pt, row }: { pt: Part; row: Row; v: nu
     case "tag": return <span class={"tag" + en(pt)}>{pt.text}</span>;
     case "xp": return <XpLink x={pt.x} />;
     case "tex": return <Texture pt={pt} row={row} />;
-    case "shots": return <div class={"shots" + en(pt)}>{pt.urls.map((u: string) => <button class="shot" onClick={(ev) => zoom((ev.currentTarget.firstChild as HTMLImageElement).src)}><img loading="lazy" decoding="async" src={u + "?t=" + TOKEN} alt="Result image" /></button>)}</div>;
+    case "shots": return <div class={"shots" + en(pt)}>{pt.urls.filter((u: string) => withToken(u)).map((u: string) => <button class="shot" onClick={(ev) => zoom((ev.currentTarget.firstChild as HTMLImageElement).src)}><img loading="lazy" decoding="async" src={withToken(u)} alt="Result image" /></button>)}</div>;
     case "blocked": return <Blocked pt={pt} row={row} p={p} />;
     case "refused": return <Refused pt={pt} row={row} p={p} />;
     /* a turn that was stopped or cut short is a quiet line across the chat with the word in its middle, as T3 Code
@@ -224,10 +234,12 @@ const PartView = keep(function PartView({ pt, row }: { pt: Part; row: Row; v: nu
 function Turn({ row }: { row: Row }) {
   const p = row.p, u = row.undo;
   const undo = async () => {
-    if (u.said) return;
+    if (u.said || u.working) return;   /* one undo at a time: a second press would undo the turn before too */
+    u.working = true;
     u.text = "Undoing..."; touch(row);
-    const r = await api("/api/plugin", { action: "revert", agent: p.id });
-    u.text = r.text || "Could not undo."; u.said = true; touch(row);
+    let r: any = null;
+    try { r = await api("/api/plugin", { action: "revert", agent: p.id }); } catch (e) {}
+    u.text = (r && r.text) || "Could not undo."; u.said = true; u.working = false; touch(row);
   };
   return (
     <div class={"turn" + en(row)}>
@@ -296,7 +308,7 @@ export function RowBody({ row }: { row: Row }) {
     case "turn": return <Turn row={row} />;
     case "you": return (
       <div class={"you" + en(row)}>
-        {row.images && <div class="pics">{row.images.map((src: string) => <img loading="lazy" decoding="async" src={src + "?t=" + TOKEN} alt="Attached image" onClick={(ev) => zoom((ev.currentTarget as HTMLImageElement).src)} />)}</div>}
+        {row.images && <div class="pics">{row.images.filter((src: string) => withToken(src)).map((src: string) => <img loading="lazy" decoding="async" src={withToken(src)} alt="Attached image" onClick={(ev) => zoom((ev.currentTarget as HTMLImageElement).src)} />)}</div>}
         {row.files && <div class="docs">{row.files.map((label: string) => <span class="d"><FileTile label={label} /></span>)}</div>}
         <div>{row.text}</div>
       </div>

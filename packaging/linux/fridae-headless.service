@@ -12,6 +12,12 @@ Wants=network-online.target
 [Service]
 Type=simple
 ExecStart=%h/.local/opt/fridae/fridae-headless
+# a user service starts with a short PATH: the AIs it starts (claude, gemini, node ...) are found in the usual places
+Environment=PATH=%h/.local/bin:%h/.cargo/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
+# what it writes is for this user only, it cannot gain more rights than it starts with, and it has its own /tmp
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
 Restart=on-failure
 RestartSec=5
 KillSignal=SIGTERM

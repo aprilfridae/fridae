@@ -27,15 +27,27 @@ if RunService:IsRunning() then
 end
 local EDIT = DM == "Edit"
 
+-- Every connection is kept here so an unload (a plugin update) lets go of all of them.
+local connections = {}
+local function connect(signal, fn)
+	local c = signal:Connect(fn)
+	table.insert(connections, c)
+	return c
+end
+
 local alive = true
 plugin.Unloading:Connect(function()
 	alive = false
+	for _, c in ipairs(connections) do
+		c:Disconnect()
+	end
+	connections = {}
 end)
 
 -- ------------------------------------------------------------------ output
 local logs = {}
 local OWN = "[Fridae]"
-LogService.MessageOut:Connect(function(message, kind)
+connect(LogService.MessageOut, function(message, kind)
 	local level = kind == Enum.MessageType.MessageError and "error" or kind == Enum.MessageType.MessageWarning and "warning" or nil
 	if not level or string.find(message, OWN, 1, true) then
 		return
@@ -73,7 +85,7 @@ local function describeSelection()
 	return { count = #list, items = items }
 end
 if EDIT then
-	Selection.SelectionChanged:Connect(function()
+	connect(Selection.SelectionChanged, function()
 		selectionDirty = true
 	end)
 end
@@ -92,7 +104,7 @@ local function topUndo()
 	return can and name or nil
 end
 if EDIT then
-	ChangeHistoryService.OnRecordingFinished:Connect(function(name)
+	connect(ChangeHistoryService.OnRecordingFinished, function(name)
 		if type(name) ~= "string" or string.sub(name, 1, 10) ~= "Assistant " then
 			return
 		end
@@ -105,9 +117,15 @@ if EDIT then
 			end
 		end)
 	end)
-	ChangeHistoryService.OnUndo:Connect(function(name)
+	connect(ChangeHistoryService.OnUndo, function(name)
 		if not reverting and steps[#steps] and steps[#steps].name == name then
 			table.remove(steps)
+		end
+	end)
+	-- Ctrl+Y after Ctrl+Z puts the step back in Studio's history, so it goes back in the list too
+	connect(ChangeHistoryService.OnRedo, function(name)
+		if not reverting and type(name) == "string" and string.sub(name, 1, 10) == "Assistant " then
+			table.insert(steps, { name = name, t = now() })
 		end
 	end)
 end
@@ -118,21 +136,39 @@ end
 -- MAX_PINS are kept, so a run can be undone to any of its recent checkpoints while Studio stays open.
 -- Before an undo puts scripts back, the app asks for every script's text ("sources") and saves it to disk.
 local ScriptEditorService = game:GetService("ScriptEditorService")
-local SCRIPT_ROOTS = { "Workspace", "ReplicatedStorage", "ReplicatedFirst", "ServerScriptService", "ServerStorage", "StarterGui", "StarterPack", "StarterPlayer", "Lighting", "SoundService" }
+-- the same services the app's own save of every script reads, so an undo can put back a script in any of them
+local SCRIPT_ROOTS = { "Workspace", "ReplicatedFirst", "ReplicatedStorage", "ServerScriptService", "ServerStorage", "StarterGui",
+	"StarterPack", "StarterPlayer", "Lighting", "SoundService", "Teams", "Chat", "TextChatService",
+	"LocalizationService", "MaterialService", "TestService" }
+-- what the script editor shows (text being typed included), else the saved source
+local function scriptText(d)
+	local okS, src = pcall(function()
+		return ScriptEditorService:GetEditorSource(d)
+	end)
+	if not (okS and type(src) == "string") then
+		okS, src = pcall(function()
+			return d.Source
+		end)
+	end
+	if okS and type(src) == "string" then
+		return src
+	end
+	return nil
+end
 local snapshots = {}
 local pins = {}
 local MAX_PINS = 24
 local function snapshot(since, pin)
 	local sources = {}
 	for _, name in ipairs(SCRIPT_ROOTS) do
-		local root = game:FindService(name)
-		if root then
+		local okR, root = pcall(function()
+			return game:FindService(name)
+		end)
+		if okR and root then
 			for _, d in ipairs(root:GetDescendants()) do
 				if d:IsA("LuaSourceContainer") then
-					local ok, src = pcall(function()
-						return d.Source
-					end)
-					if ok then
+					local src = scriptText(d)
+					if src then
 						sources[d] = src
 					end
 				end
@@ -214,22 +250,28 @@ local function revert(since, exact)
 	end
 	local undone, blocked = 0, nil
 	reverting = true
-	while undone < 6000 do
-		local last = steps[#steps]
-		if not last or last.t < since then
-			break
+	-- inside pcall, so `reverting` is always turned off again, even when Studio's Undo errors
+	local okLoop, loopErr = pcall(function()
+		while undone < 6000 do
+			local last = steps[#steps]
+			if not last or last.t < since then
+				break
+			end
+			local top = topUndo()
+			if top ~= last.name then
+				blocked = top or "nothing to undo"
+				break
+			end
+			ChangeHistoryService:Undo()
+			table.remove(steps)
+			undone += 1
+			task.wait() -- one frame, so the history is up to date before the next check (a night can be thousands of steps)
 		end
-		local top = topUndo()
-		if top ~= last.name then
-			blocked = top or "nothing to undo"
-			break
-		end
-		ChangeHistoryService:Undo()
-		table.remove(steps)
-		undone += 1
-		task.wait() -- one frame, so the history is up to date before the next check (a night can be thousands of steps)
-	end
+	end)
 	reverting = false
+	if not okLoop then
+		blocked = "undo failed: " .. tostring(loopErr)
+	end
 	local left = 0
 	for _, s in ipairs(steps) do
 		if s.t >= since then
@@ -247,9 +289,8 @@ end
 -- Every script's text, for the app to save to disk before an undo puts scripts back: the same shape as
 -- rbxproject's COLLECT (path of names and sibling indexes, class, source), in pages of about `budget` bytes,
 -- so no single sync body grows too big. The list is made on the first page and kept for the rest.
-local SOURCE_SERVICES = { "Workspace", "ReplicatedFirst", "ReplicatedStorage", "ServerScriptService", "ServerStorage", "StarterGui",
-	"StarterPack", "StarterPlayer", "Lighting", "SoundService", "Teams", "Chat", "TextChatService",
-	"LocalizationService", "MaterialService", "TestService" }
+local SOURCE_SERVICES = SCRIPT_ROOTS
+local MAX_SOURCE = 900000
 local collected = nil
 local function collectScripts()
 	local index = {}
@@ -280,16 +321,12 @@ local function collectScripts()
 					end
 					table.insert(path, 1, { sname, 1 })
 					local item = { p = path, c = d.ClassName, k = #d:GetChildren() > 0 }
-					-- what the script editor shows (text being typed included), else the saved source
-					local okS, src = pcall(function()
-						return ScriptEditorService:GetEditorSource(d)
-					end)
-					if not (okS and type(src) == "string") then
-						okS, src = pcall(function()
-							return d.Source
-						end)
-					end
-					if okS and type(src) == "string" then
+					local src = scriptText(d)
+					if src and #src > MAX_SOURCE then
+						-- one page must stay under the app's 2 MB limit on a sync body, so a script this big is named but not sent
+						item.unreadable = true
+						item.too_large = #src
+					elseif src then
 						item.s = src
 					else
 						item.unreadable = true
@@ -382,7 +419,7 @@ if EDIT then
 		l.BackgroundTransparency = 1
 		l.Position = UDim2.fromOffset(0, y)
 		l.Size = UDim2.new(1, 0, 0, height)
-		l.Font = Enum.Font.Gotham
+		l.Font = Enum.Font.BuilderSans
 		l.TextSize = size
 		l.TextColor3 = color
 		l.TextXAlignment = Enum.TextXAlignment.Left
@@ -395,7 +432,7 @@ if EDIT then
 	statusLine = label(0, 34, Color3.fromRGB(236, 236, 238), 14)
 	agentLines = label(40, 400, Color3.fromRGB(150, 150, 156), 13)
 	statusLine.Text = "Looking for the app..."
-	button.Click:Connect(function()
+	connect(button.Click, function()
 		widget.Enabled = not widget.Enabled
 	end)
 end
@@ -420,6 +457,7 @@ end
 
 -- ------------------------------------------------------------------ the link
 local results = {}
+local MAX_RESULTS = 200
 local function sync()
 	local body = { dm = DM, version = VERSION, place = { name = game.Name, id = game.PlaceId }, logs = logs, results = results }
 	if EDIT then
@@ -431,12 +469,23 @@ local function sync()
 	end
 	local sentLogs, sentResults = logs, results
 	logs, results = {}, {}
+	local okBody, encoded = pcall(function()
+		return HttpService:JSONEncode(body)
+	end)
+	if not okBody then
+		-- Something in the body cannot be encoded. Sending it again would fail the same way forever, so the logs are
+		-- dropped and each answer is replaced by an error the app can read.
+		for _, r in ipairs(sentResults) do
+			table.insert(results, { id = r.id, ok = false, result = { error = "the answer could not be encoded" } })
+		end
+		return false, nil
+	end
 	local ok, response = pcall(function()
 		return HttpService:RequestAsync({
 			Url = URL,
 			Method = "POST",
 			Headers = { ["Content-Type"] = "application/json", ["X-Fridae"] = TOKEN },
-			Body = HttpService:JSONEncode(body),
+			Body = encoded,
 		})
 	end)
 	if not ok or not response.Success then
@@ -449,6 +498,9 @@ local function sync()
 		end
 		for i = #sentResults, 1, -1 do
 			table.insert(results, 1, sentResults[i])
+		end
+		while #results > MAX_RESULTS do
+			table.remove(results, 1)
 		end
 		selectionDirty = true
 		return false, nil
@@ -484,6 +536,7 @@ task.spawn(function()
 			end
 			wasConnected = connected
 		end
-		task.wait(#results > 0 and 0.1 or wait)
+		-- answers wait for the next sync quickly only while the app is answering; offline it keeps the slow pace
+		task.wait((#results > 0 and wasConnected) and 0.1 or wait)
 	end
 end)

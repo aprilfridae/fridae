@@ -74,7 +74,7 @@ function NameRow({ h }: { h: Host }) {
       desc={sys ? "How this computer shows here and on your other computers. Leave it empty to use its own name, " + sys + "." : "How this computer shows here and on your other computers."}
       ctl={<input class="field" id="remote-name" type="text" autocomplete="off" spellcheck={false} maxLength={60} placeholder={sys || "Name"} value={text}
         onInput={(e) => { setTyping(true); setText((e.target as HTMLInputElement).value); }}
-        onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); if (e.key === "Escape") { setText(given); setTyping(false); } }}
+        onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setText(given); setTyping(false); } }}
         onBlur={save} />} />
   );
 }

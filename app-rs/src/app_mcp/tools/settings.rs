@@ -203,9 +203,9 @@ mod tests {
         let (chat_ai, images, strong) = (config("chat_ai"), config("gemini_images"), config(crate::swarm::STRONG_LEAD_KEY));
         let a = caller(true);
         let n = bus_len();
-        let got = ok(&call(&a, "settings_update", json!({"newChatAi": "chatgpt"})));
+        let got = ok(&call(&a, "settings_update", json!({"newChatAi": "gemini"})));
         assert_eq!(got["preferences"]["newChatAi"].is_string(), true, "{got}");
-        assert_eq!(config("chat_ai"), Some(json!("chatgpt")));
+        assert_eq!(config("chat_ai"), Some(json!("gemini")));
         assert!(cards(&a).is_empty(), "an ordinary setting in Full auto: no card");
         let changed: Vec<Value> = bus_since(n).into_iter().filter(|e| e["kind"] == "settings_changed").collect();
         assert_eq!(changed.last().unwrap()["keys"], json!(["chat_ai"]));

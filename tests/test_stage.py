@@ -389,7 +389,7 @@ class StageTests(unittest.TestCase):
         os.makedirs(os.path.join(self.project, ".fridae"))
         lock = rbxstage.lock_file(self.project)
         with open(lock, "w") as f:
-            f.write("1 0")
+            f.write("99999999 0")      # a process that is not running: its lock is taken over at once
         old = time.time() - 60
         os.utime(lock, (old, old))
         with rbxstage.locked(self.project):
@@ -401,8 +401,14 @@ class StageTests(unittest.TestCase):
         self.assertFalse(os.path.exists(lock))
 
     def test_mcp_tool(self):
-        res = rbxkit_mcp.handle({"method": "tools/call", "params": {"name": "rbx_stage", "arguments": dict(self.a, action="status")}})
+        # the project comes from the chat's own setting: a "project" in the call is not an argument of the tool
+        with mock.patch.dict(os.environ, {"RBXKIT_PROJECT": self.project}):
+            res = rbxkit_mcp.handle({"method": "tools/call", "params": {"name": "rbx_stage", "arguments": dict(self.a, action="status")}})
         self.assertIn("no run", res["content"][0]["text"].lower())
+
+    def test_mcp_ignores_a_project_argument(self):
+        res = rbxkit_mcp.handle({"method": "tools/call", "params": {"name": "rbx_stage", "arguments": {"project": self.project, "action": "status"}}})
+        self.assertIn("no project", res["content"][0]["text"].lower())
 
 
 if __name__ == "__main__":

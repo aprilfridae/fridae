@@ -27,7 +27,13 @@ export function findOpen(q?: string, want?: { chat: string; near: string }) {
 }
 export function findClose() { const f = finder.get(); if (f.open) finder.set({ ...f, open: false, want: null }); unmark(); }
 
-const fold = (s: string) => (s || "").toLowerCase().replace(/[‘’ʼ]/g, "'").replace(/[“”]/g, '"');
+/* (as long as the words it comes from: a letter that lowercases to two ("İ") is kept, so a match's place in the folded
+   words is its place in the drawn ones) */
+function lower(s: string) {
+  const l = s.toLowerCase();
+  return l.length === s.length ? l : s.replace(/[\s\S]/g, (c) => { const x = c.toLowerCase(); return x.length === c.length ? x : c; });
+}
+const fold = (s: string) => lower(s || "").replace(/[‘’ʼ]/g, "'").replace(/[“”]/g, '"');
 /* the words a row shows, as it keeps them */
 function textOf(row: Row): string {
   if (row.k === "you") return row.text || "";

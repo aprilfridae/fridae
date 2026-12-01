@@ -41,7 +41,7 @@ def add(obj, coll):
 
 
 def meshes(collection=None, objects=None):
-    if objects:
+    if objects is not None:
         names = [o if isinstance(o, str) else o.name for o in objects]
         return [bpy.data.objects[n] for n in names if bpy.data.objects[n].type == "MESH"]
     if collection:
@@ -71,6 +71,9 @@ def bounds(obj_or_list):
             for i in range(3):
                 lo[i] = min(lo[i], p[i])
                 hi[i] = max(hi[i], p[i])
+    if lo[0] > hi[0]:
+        # nothing to measure (an empty mesh): a point at the origin, not the placeholder extremes
+        return Vector((0, 0, 0)), Vector((0, 0, 0))
     return lo, hi
 
 
@@ -220,6 +223,11 @@ def _isolate(objs):
     return restore
 
 
+def _aspect(size):
+    w, h = size if isinstance(size, (tuple, list)) else (size, size)
+    return w / h if h else 1.0
+
+
 def _workbench(scene, size, background, transparent):
     scene.render.engine = "BLENDER_WORKBENCH"
     scene.render.resolution_x, scene.render.resolution_y = size if isinstance(size, (tuple, list)) else (size, size)
@@ -271,13 +279,15 @@ def shot(collection=None, objects=None, views=("iso", "iso_back"), out_dir=None,
     _workbench(scene, size, background, False)
     cam = _camera()
     paths = []
-    for v in views:
-        _aim(cam, lo, hi, v, ortho=ortho)
-        path = os.path.join(out_dir, "%s_%s.png" % (base, v if isinstance(v, str) else "view%d" % len(paths)))
-        scene.render.filepath = path
-        bpy.ops.render.render(write_still=True)
-        paths.append(path)
-    restore()
+    try:
+        for v in views:
+            _aim(cam, lo, hi, v, ortho=ortho, aspect=_aspect(size))
+            path = os.path.join(out_dir, "%s_%s.png" % (base, v if isinstance(v, str) else "view%d" % len(paths)))
+            scene.render.filepath = path
+            bpy.ops.render.render(write_still=True)
+            paths.append(path)
+    finally:
+        restore()
     return paths
 
 
@@ -296,12 +306,14 @@ def render_icons(collections, out_dir, size=512, view="iso", ortho=True, transpa
         if not objs:
             continue
         restore = _isolate(objs)
-        lo, hi = bounds(objs)
-        _aim(cam, lo, hi, view, ortho=ortho, margin=margin)
-        path = os.path.join(out_dir, "%s.png" % cname)
-        scene.render.filepath = path
-        bpy.ops.render.render(write_still=True)
-        restore()
+        try:
+            lo, hi = bounds(objs)
+            _aim(cam, lo, hi, view, ortho=ortho, margin=margin, aspect=_aspect(size))
+            path = os.path.join(out_dir, "%s.png" % cname)
+            scene.render.filepath = path
+            bpy.ops.render.render(write_still=True)
+        finally:
+            restore()
         done.append({"name": cname, "file": path})
     with open(os.path.join(out_dir, "renders.json"), "w", encoding="utf-8") as f:
         json.dump(done, f, indent=1)
@@ -346,7 +358,8 @@ def export_model(collection, out_dir=None, name=None):
         "size_studs": [round(size.x, 4), round(size.z, 4), round(size.y, 4)],
         "base_offset": round(-lo.z, 4),
         "parts": [o.name for o in objs],
-        "triangles": sum(len(o.data.polygons) for o in objs),
+        # every polygon is split into triangles on export, so count those
+        "triangles": sum(max(len(p.vertices) - 2, 0) for o in objs for p in o.data.polygons),
     }
     mpath = os.path.join(out_dir, name + ".json")
     with open(mpath, "w", encoding="utf-8") as f:
@@ -355,6 +368,14 @@ def export_model(collection, out_dir=None, name=None):
 
 
 # ----------------------------------------------------------------- textures
+def _principled(node_tree):
+    """The Principled BSDF node, found by its type because its name is translated in other Blender languages."""
+    for n in node_tree.nodes:
+        if n.type == "BSDF_PRINCIPLED":
+            return n
+    raise ValueError("the material has no Principled BSDF node")
+
+
 def pixel_material(name, pixels, width, height, obj=None, nearest=True):
     """Make a material whose Base Color is an image built from a flat RGBA float
     list (bottom row first), and assign it to obj if given. The image is packed
@@ -365,7 +386,7 @@ def pixel_material(name, pixels, width, height, obj=None, nearest=True):
     mat = bpy.data.materials.new(name)
     mat.use_nodes = True
     nt = mat.node_tree
-    bsdf = nt.nodes.get("Principled BSDF")
+    bsdf = _principled(nt)
     tex = nt.nodes.new("ShaderNodeTexImage")
     tex.image = img
     tex.interpolation = "Closest" if nearest else "Linear"
@@ -380,7 +401,7 @@ def color_material(name, rgb, obj=None):
     """A plain single-colour material (imports as a solid colour)."""
     mat = bpy.data.materials.new(name)
     mat.use_nodes = True
-    bsdf = mat.node_tree.nodes.get("Principled BSDF")
+    bsdf = _principled(mat.node_tree)
     bsdf.inputs["Base Color"].default_value = (rgb[0], rgb[1], rgb[2], 1)
     mat.diffuse_color = (rgb[0], rgb[1], rgb[2], 1)
     if obj is not None:
@@ -454,13 +475,19 @@ def import_rig(path, lift=True):
 
     def joint_world(part):
         j = by_child.get(part)
-        if not j:
+        if not j or j["part0"] not in parts:
+            # a root, or a joint whose other part is not in the rig: the part's own place
             return _cf_matrix(parts[part]["cf"])
         return _cf_matrix(parts[j["part0"]]["cf"]) @ _cf_matrix(j["c0"])
+
+    making = set()
 
     def make(part):
         if part in made:
             return made[part]
+        if part in making:
+            raise ValueError("the rig's joints loop back on themselves at part '%s'" % part)
+        making.add(part)
         j = by_child.get(part)
         eb = arm_data.edit_bones.new(part)
         eb.head = (0, 0, 0)
@@ -469,6 +496,7 @@ def import_rig(path, lift=True):
         eb.length = 0.4
         if j and j["part0"] in parts:
             eb.parent = make(j["part0"])
+        making.discard(part)
         made[part] = eb
         return eb
 
@@ -523,6 +551,8 @@ def bake_animation(arm, name, loop=False, priority="Action", step=1, out_dir=Non
     frames = []
     f = scene.frame_start
     last = scene.frame_end
+    if step <= 0:
+        raise ValueError("bake_animation: step must be above 0")
     while True:
         scene.frame_set(f)
         poses = {}

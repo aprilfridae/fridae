@@ -32,7 +32,7 @@ AUDIO_RATE = 8000
 
 def _run_json(args):
     r = subprocess.run([engine.ffprobe(), "-v", "error", "-of", "json"] + args,
-                       env=engine.tool_env(), stdin=subprocess.DEVNULL, capture_output=True)
+                       env=engine.tool_env(), stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
     if r.returncode != 0:
         raise ValueError("ffprobe could not read the clip: " + r.stderr.decode("utf-8", "replace").strip()[-300:])
     return json.loads(r.stdout.decode("utf-8", "replace") or "{}")
@@ -113,7 +113,10 @@ def _loud_windows(path, warnings):
             if hdr[:4] == b"data":
                 data_ok = True
                 break
-            proc.stdout.read(struct.unpack("<I", hdr[4:])[0])
+            size_of = struct.unpack("<I", hdr[4:])[0]
+            if size_of > 1 << 20:                       # a header chunk is small: anything this big is not a WAV
+                break
+            proc.stdout.read(size_of + (size_of & 1))   # chunks are padded to an even length
         if data_ok:
             i = 0
             while True:

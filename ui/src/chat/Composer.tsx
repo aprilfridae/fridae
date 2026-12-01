@@ -76,7 +76,8 @@ function Notice({ ai }: { ai: string }) {
 function NoticeButton({ ai, label, action }: { ai: string; label: string; action: string }) {
   const [off, setOff] = useState(false);
   /* a pressed button stays greyed until the notice is painted again with what the press did */
-  const press = async () => { setOff(true); presses++; if (ai === "opencode") await pressOpenCode(action); else await pressSignIn(ai, action); };
+  /* (and it is let go again when the press is over, or has failed, so it never stays greyed for good) */
+  const press = async () => { setOff(true); presses++; try { if (ai === "opencode") await pressOpenCode(action); else await pressSignIn(ai, action); } finally { setOff(false); } };
   return <button class="pill sm" disabled={off} onClick={press}>{label}</button>;
 }
 

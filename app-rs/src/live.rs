@@ -38,6 +38,18 @@ pub const KEEP: usize = 3;
 /// A line of output (None: one over the line cap, dropped), as `paths::CappedLines` gives them.
 pub type Line = Option<Vec<u8>>;
 
+/// The most lines held for a turn to read. A process that writes more while nobody reads waits (its output pipe
+/// fills) until a turn reads or drops them, so what it writes between turns never grows without end in the app.
+const LINES_HELD: usize = 4096;
+
+/// Ends the trees of `groups` unless the process has been reaped (`Live::ending`), holding that lock meanwhile.
+fn end_unless_reaped(ending: &Mutex<bool>, groups: impl FnOnce() -> Vec<u32>) {
+    let reaped = ending.lock().unwrap_or_else(|e| e.into_inner());
+    if !*reaped {
+        paths::end_trees(&groups());
+    }
+}
+
 type Stopper = Box<dyn Fn() -> bool + Send + Sync>;
 type State = Arc<dyn std::any::Any + Send + Sync>;
 
@@ -48,6 +60,9 @@ pub struct Live {
     /// The AI it is ("claude", "gemini"), as the process ledger and the chat name it.
     pub owner: &'static str,
     child: Mutex<Option<Child>>,
+    /// Held by whatever signals the process or reaps it, and true once it has been reaped: a signal is only ever sent
+    /// while the pid is still this process's (once reaped, the system may give the number to another).
+    ending: Arc<Mutex<bool>>,
     stdin: Mutex<Option<ChildStdin>>,
     lines: Mutex<mpsc::Receiver<Line>>,
     err_tail: Arc<Mutex<VecDeque<u8>>>,
@@ -105,21 +120,22 @@ impl Live {
         };
         let pid = child.id();
         procs::record(owner, pid); // ended at the next start if the app crashes meanwhile
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(LINES_HELD);
         let (in_turn, strayed) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let ending = Arc::new(Mutex::new(false));
         let tap = tap_for(owner, pid);
         if let Some(out) = child.stdout.take() {
-            let (in_turn, strayed, tap) = (in_turn.clone(), strayed.clone(), tap.clone());
+            let (in_turn, strayed, tap, ending) = (in_turn.clone(), strayed.clone(), tap.clone(), ending.clone());
             thread::spawn(move || {
                 for line in paths::CappedLines::new(BufReader::new(out), paths::LINE_CAP) {
                     if let Some(l) = &line {
                         tapped(&tap, "< ", l);
                     }
-                    // work nobody asked for: ended where it begins (the app holds the process unreaped, so the pid is
-                    // still its own)
+                    // work nobody asked for: ended where it begins (while it is unreaped, so the pid is still its own)
                     if !in_turn.load(Ordering::SeqCst) && !strayed.load(Ordering::SeqCst) && line.as_deref().is_some_and(stray) {
                         strayed.store(true, Ordering::SeqCst);
-                        thread::spawn(move || paths::end_trees(&procs::tree_groups(pid)));
+                        let ending = ending.clone();
+                        thread::spawn(move || end_unless_reaped(&ending, || procs::tree_groups(pid)));
                     }
                     if tx.send(line).is_err() {
                         break;
@@ -139,6 +155,7 @@ impl Live {
             key,
             owner,
             child: Mutex::new(Some(child)),
+            ending,
             stdin: Mutex::new(stdin),
             lines: Mutex::new(rx),
             err_tail,
@@ -211,11 +228,20 @@ impl Live {
         drop(self.stdin.lock().unwrap_or_else(|e| e.into_inner()).take());
         if self.stays.load(Ordering::SeqCst) {
             // it would not go by itself: ended beside the wait for its output's end
-            let groups = procs::tree_groups(self.pid);
-            thread::spawn(move || paths::end_trees(&groups));
+            let (groups, ending) = (procs::tree_groups(self.pid), self.ending.clone());
+            thread::spawn(move || end_unless_reaped(&ending, || groups));
         }
-        let rx = self.lines.lock().unwrap_or_else(|e| e.into_inner());
         let until = Instant::now() + wait;
+        // the output is read by a turn while it runs: the wait for it counts toward `wait` too, so a turn that holds
+        // it never keeps this waiting for ever
+        let rx = loop {
+            match self.lines.try_lock() {
+                Ok(g) => break g,
+                Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) if Instant::now() >= until => return false,
+                Err(std::sync::TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(20)),
+            }
+        };
         loop {
             match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
                 Ok(_) => {}
@@ -270,8 +296,15 @@ impl Live {
 
     /// Reaps the process once it has exited or been ended, and takes it off the ledger: (exited well, exit code).
     pub fn reap(&self) -> Option<(bool, i32)> {
+        let mut reaped = self.ending.lock().unwrap_or_else(|e| e.into_inner());
+        self.reap_holding(&mut reaped)
+    }
+
+    /// `reap`, by one that holds `ending` (so nothing signals the pid while it is being given up).
+    fn reap_holding(&self, reaped: &mut bool) -> Option<(bool, i32)> {
         let child = self.child.lock().unwrap_or_else(|e| e.into_inner()).take();
         let status = child.and_then(|mut c| c.wait().ok());
+        *reaped = true;
         procs::forget(self.pid);
         status.map(|s| (s.success(), s.code().unwrap_or(-1)))
     }
@@ -284,7 +317,9 @@ impl Live {
     /// Closes it between turns: stdin is closed, it gets CLOSE_WAIT to exit by itself, and whatever it or its tools
     /// left running is ended. Blocks: call it off the page's thread.
     pub fn close(&self) {
-        if self.child.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+        // held throughout: no other thread reaps it, and so frees its pid, while it is signalled here
+        let mut reaped = self.ending.lock().unwrap_or_else(|e| e.into_inner());
+        if *reaped || self.child.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
             return;
         }
         // the groups of its tree are read while it is alive: its tools' shells have new parents once it is gone
@@ -300,15 +335,59 @@ impl Live {
         } else {
             paths::end_trees(&groups);
         }
-        self.reap();
+        self.reap_holding(&mut reaped);
     }
 
     /// Ends it now, with its whole tree (the app is quitting).
     pub fn kill(&self) {
-        if self.child.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+        let mut reaped = self.ending.lock().unwrap_or_else(|e| e.into_inner());
+        if *reaped || self.child.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
             return;
         }
         paths::end_trees(&procs::tree_groups(self.pid));
-        self.reap();
+        self.reap_holding(&mut reaped);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn sleeper() -> Arc<Live> {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "cat >/dev/null; sleep 30"]);
+        paths::own_group(&mut cmd);
+        Live::start_as(cmd, "k".into(), "claude", |_| false).unwrap()
+    }
+
+    #[test]
+    fn shut_keeps_to_its_wait_while_a_turn_holds_the_output() {
+        let live = sleeper();
+        let held = live.clone();
+        let (tx, rx) = mpsc::channel();
+        let reader = thread::spawn(move || {
+            let lines = held.lines();
+            tx.send(()).unwrap();
+            thread::sleep(Duration::from_secs(3));
+            drop(lines);
+        });
+        rx.recv().unwrap();
+        let t = Instant::now();
+        assert!(!live.shut(Duration::from_millis(300)));
+        assert!(t.elapsed() < Duration::from_secs(2), "it waited {:?}", t.elapsed());
+        live.kill();
+        reader.join().unwrap();
+    }
+
+    #[test]
+    fn once_reaped_it_is_never_signalled_again() {
+        let live = sleeper();
+        live.kill();
+        assert!(live.reaped() && *live.ending.lock().unwrap());
+        // a second close or kill finds it reaped and sends nothing to a number that may be another's by now
+        let t = Instant::now();
+        live.close();
+        live.kill();
+        assert!(t.elapsed() < Duration::from_secs(1));
     }
 }

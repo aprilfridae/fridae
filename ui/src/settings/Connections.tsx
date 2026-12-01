@@ -233,7 +233,7 @@ function AiRow({ ai, on }: { ai: Ai; on: On }) {
       <Row id={id} mark={<span class="wg-mark"><AiLogo ai={id} size={16} /></span>} name={name} line={line} who={mine !== null ? [mine || "Signed in", ...others] : []}
         act={(signIn || out || add) && <>{signIn}{out}{add}</>}
         steps={steps || notes.length || sure || outNote ? <>{sure}{outNote}{steps}{notes.map((t) => <div class="wg-steps"><span>{t}</span></div>)}</> : null} />
-      {list.length > 0 && <div class="wg-subs">{list.map((x) => <Added ai={id} x={x} on={on} />)}</div>}
+      {list.length > 0 && <div class="wg-subs">{list.map((x) => <Added key={x.id} ai={id} x={x} on={on} />)}</div>}
     </div>
   );
 }
@@ -274,7 +274,7 @@ function Tabs({ comps, cur, pick }: { comps: { id: string; name: string; dot: bo
     <div class="wg-tabs" role="tablist" aria-label="Computers" ref={list} onKeyDown={key}>
       <span class="wg-tab-hi" ref={hi} aria-hidden="true"></span>
       {comps.map((c) => (
-        <button class={"wg-tab" + (c.id === cur ? " on" : "") + (c.off ? " off" : "")} role="tab" aria-selected={c.id === cur} tabIndex={c.id === cur ? 0 : -1} data-m={c.id} onClick={() => pick(c.id)}
+        <button key={c.id} class={"wg-tab" + (c.id === cur ? " on" : "") + (c.off ? " off" : "")} role="tab" aria-selected={c.id === cur} tabIndex={c.id === cur ? 0 : -1} data-m={c.id} onClick={() => pick(c.id)}
           title={c.off ? c.name + " is offline" : c.dot ? "Something on " + c.name + " needs you" : undefined}>
           {c.dot && <span class={"wg-dot" + (c.off ? " off" : "")} aria-hidden="true"></span>}<span class="wg-tab-name" data-t={c.name}><span>{c.name}</span></span>
         </button>
@@ -343,13 +343,15 @@ async function account(m: string, ai: string, action: string, name: string, afte
 /* the other computers' status, read while this page is open (each one's GET /api/status, through /m/<machine>/) */
 function useTheirs(ms: { id: string; online: boolean }[], fast: boolean, again: number) {
   const [theirs, setTheirs] = useState<Record<string, any>>({});
-  const key = ms.map((m) => m.id + (m.online ? "+" : "-")).join(",") + (fast ? "!" : "") + again;
+  const open = useStore((s) => s.settings.open);   /* (read again as soon as Settings opens) */
+  const key = (open ? "o" : "c") + ms.map((m) => m.id + (m.online ? "+" : "-")).join(",") + (fast ? "!" : "") + again;
   useEffect(() => {
     let live = true;
-    const read = () => ms.filter((m) => m.online).forEach(async (m) => {
+    /* (not while Settings is closed or the window is hidden: nobody sees the answer) */
+    const read = () => { if (document.hidden || !store.get().settings.open) return; ms.filter((m) => m.online).forEach(async (m) => {
       let r: any = null; try { r = await api(at(m.id, "/api/status")); } catch (e) {}
       if (live && r && r.ai) setTheirs((t) => ({ ...t, [m.id]: r.ai }));
-    });
+    }); };
     read(); const t = setInterval(read, fast ? 3000 : 15000);
     return () => { live = false; clearInterval(t); };
   }, [key]);

@@ -18,7 +18,8 @@ checked the same way whichever one made it.
 """
 import base64, io, json, os, re, shutil, subprocess, sys, urllib.error, urllib.request
 
-from rbxpaths import WORK, CONFIG
+import rbxpaths
+from rbxpaths import WORK, CONFIG, KitError
 
 API = "https://generativelanguage.googleapis.com/v1beta"
 DEFAULT_MODELS = ["gemini-nano-banana-2.1", "gemini-3.1-flash-image", "gemini-2.5-flash-image"]
@@ -255,7 +256,12 @@ def _note_start(now):
     for _, path, _ in _counts():
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            write_json(path, _starts(path, now) + [now])
+            # read, added to and written back under a lock, so two pictures started together are both counted
+            mine = rbxpaths.wait_lock(path + ".lock", 5.0, 30.0, OSError("the count is busy"))
+            try:
+                write_json(path, _starts(path, now) + [now])
+            finally:
+                rbxpaths.free_lock(path + ".lock", mine)
         except OSError:
             pass
 
@@ -494,13 +500,30 @@ def _message(resp):
     return json.dumps(resp)[:300]
 
 
+MAX_REFERENCE = 10 * 1024 * 1024    # bytes of a reference picture sent to Gemini
+MIN_SIZE, MAX_SIZE = 16, 4096       # pixels a side a texture may be made at
+
+
+def _own_image(path, most=None):
+    """The real path of an image file the tools may read: only one rbximage.keep may read (the game's project, this
+    chat's own folders, the app's work folders), never any other file on the computer. A KitError says why not."""
+    import rbximage
+    real = rbximage.source_file(path)
+    if most and os.path.getsize(real) > most:
+        raise KitError("That picture is over %d MB, which is too large to use here." % (most // (1024 * 1024)))
+    return real
+
+
 def request_image(prompt, key, model=None, reference=None):
     """Ask Gemini for one image. Returns (png_or_jpeg_bytes, model_used)."""
+    if model is not None and not (isinstance(model, str) and len(model) <= 80 and MODEL_ID.match(model)):
+        raise ValueError("model must be a plain model id (letters, digits, dot, dash and underscore).")
     models = [model] if model else ([_config().get("gemini_model")] if _config().get("gemini_model") else []) + DEFAULT_MODELS
     parts = [{"type": "text", "text": prompt}]
     if reference:
-        with open(reference, "rb") as f:
-            mime = "image/png" if reference.lower().endswith(".png") else "image/jpeg"
+        real = _own_image(reference, MAX_REFERENCE)     # only a picture of this game or the app's own folders leaves the computer
+        with open(real, "rb") as f:
+            mime = {".png": "image/png", ".webp": "image/webp"}.get(os.path.splitext(real)[1].lower(), "image/jpeg")
             parts.append({"type": "image", "mime_type": mime, "data": base64.b64encode(f.read()).decode("ascii")})
     last = "no model tried"
     for m in dict.fromkeys(x for x in models if x):
@@ -604,8 +627,10 @@ def generate(prompt, kind="surface", name=None, folder=None, size=None, seamless
                          "lettering or graphic design, which it is not for: build those with native UI and real fonts." % hit.group(0))
     key = api_key()
     full = KINDS[kind].format(p=prompt.strip().rstrip("."))
+    if reference:
+        reference = _own_image(reference, MAX_REFERENCE)
     if from_image:
-        with open(from_image, "rb") as f:
+        with open(_own_image(from_image), "rb") as f:
             raw, used = f.read(), "supplied image"
     else:
         # each source that fails says why and hands over to the next; the person is always the last resort
@@ -630,9 +655,11 @@ def generate(prompt, kind="surface", name=None, folder=None, size=None, seamless
             raw, used = ask_user(full, kind, name, wait, agent), "made by the user in Gemini chat"
         if notes:
             used += "; " + "; ".join(notes)
-    img = Image.open(io.BytesIO(raw))
-    img.load()
+    import rbximage
+    img = rbximage._open(raw)       # PNG, JPEG or WebP only, and never one so large it would fill the memory
     size = int(size or (1024 if kind == "surface" else 512))
+    if not MIN_SIZE <= size <= MAX_SIZE:
+        raise ValueError("size must be between %d and %d pixels." % (MIN_SIZE, MAX_SIZE))
     side = min(img.size)
     left, top = (img.size[0] - side) // 2, (img.size[1] - side) // 2
     img = img.crop((left, top, left + side, top + side)).resize((size, size), Image.LANCZOS)
@@ -644,7 +671,9 @@ def generate(prompt, kind="surface", name=None, folder=None, size=None, seamless
     else:
         img = to_alpha(img, keep_colour=(kind == "decal"))
     safe = re.sub(r"[^A-Za-z0-9_-]+", "", name or "") or "Texture"
-    out_dir = os.path.join(WORK, "textures", folder) if folder else os.path.join(WORK, "textures")
+    out_dir = os.path.join(WORK, "textures")
+    if folder:          # a folder inside work/textures, never one that leads out of it
+        out_dir = rbxpaths.confine(os.path.join(out_dir, str(folder)), out_dir)
     os.makedirs(out_dir, exist_ok=True)
     path = os.path.join(out_dir, safe + ".png")
     img.save(path)
@@ -677,7 +706,7 @@ def _cmd(a):
         print(json.dumps(generate(a.prompt, a.kind, a.name, a.folder, a.size, None if a.seamless is None else a.seamless == "yes",
                                   a.reference, a.model, a.from_image, a.wait, agent=a.agent,
                                   use_api=False if a.no_api else None), indent=1))
-    except (ValueError, RuntimeError) as e:
+    except (ValueError, RuntimeError, KitError) as e:
         sys.exit(str(e))
 
 

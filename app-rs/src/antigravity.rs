@@ -219,6 +219,12 @@ pub fn model_name(id: &str) -> String {
 /// The arguments of the command for one turn in `workspace` (run there), with our tool servers written where
 /// Antigravity looks for them.
 pub fn turn_args(workspace: &Path, servers: &Value, conversation: Option<&str>, model: Option<&str>, effort: Option<&str>, full: bool) -> Vec<String> {
+    turn_args_allowing(workspace, servers, conversation, model, effort, full, &[])
+}
+
+/// `turn_args`, with the programs the user allowed (`programs`): the app's tools that run code the AI writes
+/// (`opencode::RUNS_CODE`) are refused in Ask me, as every command is there, unless the user allowed them by name.
+pub fn turn_args_allowing(workspace: &Path, servers: &Value, conversation: Option<&str>, model: Option<&str>, effort: Option<&str>, full: bool, programs: &[String]) -> Vec<String> {
     write_servers(workspace, servers);
     write_hooks(workspace, servers["rbxkit"]["env"]["RBXKIT_AGENT_ID"].as_str().unwrap_or(""));
     let mut allowed: Vec<String> = servers.as_object().map(|s| s.keys().map(|name| format!("mcp({name}/*)")).collect()).unwrap_or_default();
@@ -242,6 +248,10 @@ pub fn turn_args(workspace: &Path, servers: &Value, conversation: Option<&str>, 
         // a path, one with a pipe and one with `&&` likewise, in the recording named above). The programs the user
         // allowed are not handed to agy: it runs commands through zsh, which reads the user's `.zshenv`.
         deny.push(COMMANDS_REFUSED.into());
+        // the app's tools that run code the AI writes are a command by another name
+        if servers["rbxkit"].is_object() {
+            deny.extend(crate::opencode::RUNS_CODE.iter().filter(|t| !programs.iter().any(|p| p == *t)).map(|t| format!("mcp(rbxkit/{t})")));
+        }
     }
     args.push(json!({"permissions": {"allow": allowed, "deny": deny}}).to_string());
     if full {
@@ -325,6 +335,16 @@ pub(crate) fn write_hooks(workspace: &Path, agent_id: &str) {
     replace_whole(&path, serde_json::to_string_pretty(&cfg).unwrap_or_default().as_bytes());
 }
 
+/// What in the app's tool server's settings is one chat's own: never written in the workspace's list, which every chat
+/// on the same game shares (a second chat's turn would make its own every chat's), but given to agy's process, whose
+/// environment a server it starts inherits (`env_of_chat`).
+pub const PER_CHAT_ENV: [&str; 3] = ["RBXKIT_AGENT_ID", "RBXKIT_AGENT_NAME", "RBXKIT_AGENT_ROLE"];
+
+/// The chat's own settings of the app's tool server (`PER_CHAT_ENV`), for agy's environment.
+pub fn env_of_chat(servers: &Value) -> Vec<(String, String)> {
+    PER_CHAT_ENV.iter().filter_map(|k| Some((k.to_string(), servers["rbxkit"]["env"][*k].as_str()?.to_string()))).collect()
+}
+
 /// Add our servers to the workspace's list, leaving any the user put there.
 pub(crate) fn write_servers(workspace: &Path, servers: &Value) {
     let dir = workspace.join(".agents");
@@ -359,6 +379,10 @@ pub(crate) fn write_servers(workspace: &Path, servers: &Value) {
         if let Some(o) = server.as_object_mut() {
             o.remove("type"); // Antigravity tells a local server by its `command`
             o.insert("timeoutSeconds".into(), json!(900)); // a texture request may wait minutes for the user
+            // what is one chat's own goes in agy's environment, which the server inherits (`PER_CHAT_ENV`)
+            if let Some(env) = o.get_mut("env").and_then(Value::as_object_mut) {
+                env.retain(|k, _| !PER_CHAT_ENV.contains(&k.as_str()));
+            }
         }
         cfg["mcpServers"][name] = server;
     }
@@ -507,6 +531,32 @@ pub enum Out {
     Finished,
 }
 
+/// Whether a path a tool's result names is a picture the chat may show: a plain file (not a link, which could lead
+/// anywhere, nor a device or a pipe), no larger than PICTURE_CAP, and not in a place that holds a sign-in or a key.
+fn picture_file(p: &Path) -> bool {
+    let Ok(m) = fs::symlink_metadata(p) else { return false };
+    if !m.file_type().is_file() || m.len() > PICTURE_CAP {
+        return false;
+    }
+    let real = paths::compare_key(&paths::real_as_far_as_exists(p));
+    !paths::app_secrets().iter().any(|s| {
+        let s = paths::compare_key(&paths::real_as_far_as_exists(s));
+        !s.is_empty() && (real == s || real.starts_with(&format!("{}/", s.trim_end_matches('/'))))
+    })
+}
+
+/// A picture a tool's result named, read for the chat (`Out::Pictures`): checked again as it is read, and never more
+/// than PICTURE_CAP of it.
+pub fn read_picture(p: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    if !picture_file(p) {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(p).ok()?.take(PICTURE_CAP + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= PICTURE_CAP).then_some(bytes)
+}
+
 /// Image files named in a tool's text result that exist on disk: the ones meant for looking at first, two at most.
 pub fn pictures_in(output: &str) -> Vec<String> {
     let text = output.replace("\\\\", "\\");
@@ -515,7 +565,7 @@ pub fn pictures_in(output: &str) -> Vec<String> {
         let path = piece.trim();
         let low = path.to_lowercase();
         let image = [".png", ".jpg", ".jpeg", ".webp"].iter().any(|e| low.ends_with(e));
-        if image && path.len() < 400 && Path::new(path).is_absolute() && Path::new(path).is_file() && !found.iter().any(|f| f == path) {
+        if image && path.len() < 400 && Path::new(path).is_absolute() && picture_file(Path::new(path)) && !found.iter().any(|f| f == path) {
             found.push(path.to_string());
         }
     }
@@ -846,6 +896,52 @@ mod tests {
 
     fn texts(v: &Value) -> Vec<String> {
         v.as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_picture_named_in_a_result_is_a_plain_file_of_a_sensible_size() {
+        let dir = paths::test_dir("agy-pictures-named");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (real, link, big) = (dir.join("look.png"), dir.join("check.png"), dir.join("shot.png"));
+        fs::write(&real, b"png").unwrap();
+        fs::write(dir.join("secret.txt"), b"key").unwrap();
+        std::os::unix::fs::symlink(dir.join("secret.txt"), &link).unwrap();
+        fs::File::create(&big).unwrap().set_len(PICTURE_CAP + 1).unwrap();
+        let text = format!("\"{}\"\n\"{}\"\n\"{}\"", real.display(), link.display(), big.display());
+        assert_eq!(pictures_in(&text), [real.display().to_string()], "never a link, never one too large");
+        assert_eq!(read_picture(&real).as_deref(), Some(&b"png"[..]));
+        assert!(read_picture(&link).is_none() && read_picture(&big).is_none() && read_picture(Path::new("/dev/zero")).is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_tools_that_run_code_are_refused_in_ask_me_unless_allowed_by_name() {
+        let ws = paths::test_dir("agy-code-tools");
+        let servers = json!({"rbxkit": {"command": "py"}});
+        let deny = texts(&settings(&turn_args(&ws, &servers, None, None, None, false))["permissions"]["deny"]);
+        assert!(deny.contains(&"mcp(rbxkit/rbx_texture)".to_string()) && deny.contains(&"mcp(rbxkit/rbx_blender)".to_string()), "{deny:?}");
+        let deny = texts(&settings(&turn_args_allowing(&ws, &servers, None, None, None, false, &["rbx_texture".into()]))["permissions"]["deny"]);
+        assert!(!deny.contains(&"mcp(rbxkit/rbx_texture)".to_string()) && deny.contains(&"mcp(rbxkit/rbx_blender)".to_string()), "{deny:?}");
+        // Full auto: they run as commands do
+        let deny = texts(&settings(&turn_args(&ws, &servers, None, None, None, true))["permissions"]["deny"]);
+        assert!(!deny.iter().any(|d| d.starts_with("mcp(")), "{deny:?}");
+    }
+
+    #[test]
+    fn two_chats_on_one_game_write_the_same_list_and_keep_their_own_ids_in_the_environment() {
+        let ws = paths::test_dir("agy-two-chats");
+        let _ = fs::remove_dir_all(&ws);
+        fs::create_dir_all(&ws).unwrap();
+        let of = |id: &str| json!({"rbxkit": {"command": "py", "env": {"RBXKIT_AGENT_ID": id, "RBXKIT_AGENT_NAME": id, "RBXKIT_PROJECT": "/g"}}});
+        write_servers(&ws, &of("c1"));
+        let first = list_now(&ws);
+        write_servers(&ws, &of("c2"));
+        assert_eq!(list_now(&ws), first, "the later chat's turn does not change the list the earlier one's is judged by");
+        let file: Value = serde_json::from_slice(&first.unwrap()).unwrap();
+        assert!(file["mcpServers"]["rbxkit"]["env"].get("RBXKIT_AGENT_ID").is_none() && file["mcpServers"]["rbxkit"]["env"]["RBXKIT_PROJECT"] == "/g");
+        assert_eq!(env_of_chat(&of("c2")), [("RBXKIT_AGENT_ID".to_string(), "c2".to_string()), ("RBXKIT_AGENT_NAME".to_string(), "c2".to_string())]);
     }
 
     #[test]

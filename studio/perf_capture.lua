@@ -101,7 +101,7 @@ local function summary(list)
 	local function r(v) return math.floor(v * 100 + 0.5) / 100 end
 	local avg = sum / #list
 	return { frames = #list, avg_ms = r(avg), p95_ms = r(list[math.max(1, math.ceil(#list * 0.95))]),
-		max_ms = r(list[#list]), fps = r(1000 / avg) }
+		max_ms = r(list[#list]), fps = avg > 0 and r(1000 / avg) or nil }
 end
 
 local memory = {}
@@ -129,7 +129,7 @@ local flags = {}
 local function flag(text) table.insert(flags, text) end
 local frame = render or heartbeat
 if frame then
-	if frame.avg_ms > 18.5 then flag(string.format("average frame %.1f ms (%.0f fps): under 60 fps", frame.avg_ms, frame.fps)) end
+	if frame.avg_ms > 18.5 then flag(string.format("average frame %.1f ms (%.0f fps): under 60 fps", frame.avg_ms, frame.fps or 0)) end
 	if frame.p95_ms > 33.3 then flag(string.format("slowest 5%% of frames take over %.1f ms: dips under 30 fps", frame.p95_ms)) end
 end
 -- inside Studio the total includes Studio itself, so the flag would always fire: there it is only a note

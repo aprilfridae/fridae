@@ -3,9 +3,9 @@
 -- Returns JSON: verdict "clean" | "review" | "dangerous", the reasons, every
 -- script with its line count and flags, instance totals, and any welds or
 -- constraints that reach outside the model.
---   dangerous: require(<asset id>), loadstring, obfuscated source
+--   dangerous: require(<asset id>) in any spelling, loadstring, LinkedSource, obfuscated source
 --   review:    getfenv/setfenv, HttpService requests, purchase prompts, TeleportService, InsertService,
---              DataStores, very long lines, scripts in odd places, links to outside
+--              DataStores, PackageLink, very long lines, scripts in odd places, links to outside
 -- A "clean" verdict means none of these patterns were found, not that the code was understood: read
 -- any script you are going to keep.
 local TARGET = "Workspace.Model"   -- e.g. "Workspace.Free Tree" or "ServerStorage.Kit.Sword"
@@ -30,9 +30,11 @@ if not root then return "not found: no '" .. tostring(missing) .. "' on the way 
 if root == game then return "set TARGET to the asset's path, not the whole game" end
 
 -- { what to report, severity, patterns }
+-- Each pattern is also tried on the source with joined strings put together ("Http".."Service" becomes "HttpService").
 local CHECKS = {
 	{ "require(<asset id>): loads code from outside the place", "dangerous",
-		{ "require%s*%(?%s*%d%d%d+", "require%s*%(?%s*0[xX]%x+", "require%s*%(%s*tonumber" } },
+		{ "require%s*%(*%s*[%d_][%d_][%d_]+", "require%s*%(*%s*0[xX]%x+", "require%s*%(+%s*tonumber",
+			"pcall%s*%(%s*require", "task%.spawn%s*%(%s*require", "spawn%s*%(%s*require" } },
 	{ "loadstring: runs code built at run time", "dangerous", { "loadstring" } },
 	{ "getfenv: reaches into the script environment", "review", { "getfenv" } },
 	{ "setfenv: replaces the script environment", "review", { "setfenv" } },
@@ -107,10 +109,16 @@ for n, d in ipairs(all) do
 			end
 			if string.sub(src, -1) == "\n" or src == "" then lines -= 1 end
 			item.lines, item.longest_line = lines, longest
+			local joined = string.gsub(src, "[\"']%s*%.%.%s*[\"']", "")
+			local okL, linked = pcall(function() return (d :: any).LinkedSource end)
+			if okL and linked ~= nil and linked ~= "" then
+				table.insert(item.flags, "LinkedSource: loads its code from an asset")
+				raise("dangerous", "LinkedSource: loads its code from an asset (" .. item.path .. ")")
+			end
 			for _, check in ipairs(CHECKS) do
 				local hit = false
-				for _, pat in ipairs(check[4] and not string.find(src, check[4]) and {} or check[3]) do
-					if string.find(src, pat) then hit = true break end
+				for _, pat in ipairs(check[4] and not string.find(joined, check[4]) and {} or check[3]) do
+					if string.find(src, pat) or string.find(joined, pat) then hit = true break end
 				end
 				if hit then
 					table.insert(item.flags, check[1])
@@ -148,6 +156,9 @@ for n, d in ipairs(all) do
 		local okE, enabled = pcall(function() return d.Enabled end)
 		if okE and enabled == false then item.disabled = true end
 		table.insert(scripts, item)
+	end
+	if d:IsA("PackageLink") then
+		raise("review", "PackageLink: can pull in newer content from a published package (" .. relative(d) .. ")")
 	end
 	-- joints and constraints that hold on to something outside
 	for _, prop in ipairs({ "Part0", "Part1", "Attachment0", "Attachment1" }) do

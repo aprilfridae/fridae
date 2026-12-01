@@ -196,7 +196,31 @@ fn clean_note(note: &str) -> Result<String, String> {
 
 /// The user approves an item, or asks for a change (`approve` false, with a note). Only an item still waiting can be
 /// decided: checked and written under the lock. Returns the message for the Lead.
+#[cfg(test)]
 fn decide(project: &Path, id: &str, approve: bool, note: &str, seen: &mut HashMap<PathBuf, SystemTime>) -> Result<String, String> {
+    decide_only(project, id, approve, note, seen).map(|d| d.land(project))
+}
+
+/// An answer written, and what follows from it once no lock is held: a swarm's merge to land.
+struct Decided {
+    approve: bool,
+    title: String,
+    note: String,
+    swarm: Option<Value>,
+}
+
+impl Decided {
+    /// A swarm's verified work reaches the project's branch here, with the user's yes, and nowhere else. Never called
+    /// under a lock: a merge can take a while. Returns the message for the Lead.
+    fn land(self, project: &Path) -> String {
+        let landed = self.swarm.map(|item| crate::swarm::land(&project.display().to_string(), &item)).unwrap_or_default();
+        let landed = if landed.is_empty() { landed } else { format!(" {landed}") };
+        if self.approve { format!("Review: {} \u{2014} approved{landed}", self.title) } else { format!("Review: {} \u{2014} change: {}", self.title, self.note) }
+    }
+}
+
+/// `decide` without its landing, which the caller does once it has let go of `seen`.
+fn decide_only(project: &Path, id: &str, approve: bool, note: &str, seen: &mut HashMap<PathBuf, SystemTime>) -> Result<Decided, String> {
     if !valid_id(id) {
         return Err("That review item is gone.".into());
     }
@@ -218,11 +242,8 @@ fn decide(project: &Path, id: &str, approve: bool, note: &str, seen: &mut HashMa
         supersede_older_changes(project, &item, seen);
     }
     let title = item["title"].as_str().unwrap_or("").trim().to_string();
-    drop(_lock);
-    // a swarm's verified work reaches the project's branch here, with the user's yes, and nowhere else
-    let landed = if approve && item["swarm"].is_string() { crate::swarm::land(&project.display().to_string(), &item) } else { String::new() };
-    let landed = if landed.is_empty() { landed } else { format!(" {landed}") };
-    Ok(if approve { format!("Review: {title} \u{2014} approved{landed}") } else { format!("Review: {title} \u{2014} change: {note}") })
+    let swarm = (approve && item["swarm"].is_string()).then_some(item);
+    Ok(Decided { approve, title, note, swarm })
 }
 
 /// A blocking item was approved: older blocking items of the same stage still marked "changes" (a redo filed without
@@ -241,6 +262,8 @@ fn supersede_older_changes(project: &Path, approved: &Value, seen: &mut HashMap<
 }
 
 /// Approve the waiting items the user saw (`ids`, the ones on screen) that do not block the run. Returns how many.
+/// A swarm's merge item is left for its own approval: approving it merges the team's work (`decide`), which a
+/// sweep of many items must never do unseen, nor mark approved without merging.
 fn approve_all(project: &Path, ids: &[String], seen: &mut HashMap<PathBuf, SystemTime>) -> Result<usize, String> {
     let _lock = fridae_lock::acquire(project)?;
     let now = paths::now_secs();
@@ -250,7 +273,7 @@ fn approve_all(project: &Path, ids: &[String], seen: &mut HashMap<PathBuf, Syste
             continue; // filed after the user looked: it waits for its own look
         }
         let Some(mut item) = read_obj(&path) else { continue };
-        if item["status"] != "waiting" || item["blocking"].as_bool().unwrap_or(false) {
+        if item["status"] != "waiting" || item["blocking"].as_bool().unwrap_or(false) || item["swarm"].is_string() {
             continue;
         }
         item["status"] = json!("approved");
@@ -652,8 +675,11 @@ pub fn review(body: &Value) -> Value {
     let dir = Path::new(&project);
     let (id, note) = (body["id"].as_str().unwrap_or(""), body["note"].as_str().unwrap_or(""));
     let text = match body["action"].as_str().unwrap_or("") {
-        "approve" => decide(dir, id, true, note, &mut SEEN.lock().unwrap()),
-        "change" => decide(dir, id, false, note, &mut SEEN.lock().unwrap()),
+        // (the list of written files is let go before a swarm's merge lands: the statement ends its borrow)
+        "approve" | "change" => {
+            let decided = decide_only(dir, id, body["action"] == "approve", note, &mut SEEN.lock().unwrap_or_else(|e| e.into_inner()));
+            decided.map(|d| d.land(dir))
+        }
         "approve_all" => match body["ids"].as_array() {
             Some(list) => {
                 let ids: Vec<String> = list.iter().filter_map(Value::as_str).map(str::to_string).collect();
@@ -818,6 +844,10 @@ mod tests {
         assert_eq!(item(&d, "bb")["status"], "waiting");
         assert_eq!(item(&d, "cc")["status"], "changes");
         assert_eq!(approve_all(&d, &all, &mut seen).unwrap(), 0);
+        // a swarm's merge item waits for its own yes, which merges the work
+        put_item(&d, "ee", json!({"swarm": "r1", "branch": "fridae/swarm-r1"}));
+        assert_eq!(approve_all(&d, &["ee".to_string()], &mut seen).unwrap(), 0);
+        assert_eq!(item(&d, "ee")["status"], "waiting");
     }
 
     #[test]

@@ -177,11 +177,11 @@ pub fn run(url: String) {
                 }
                 None => {
                     let _ = crate::paths::open_that(&url);
-                    loop {
-                        thread::sleep(Duration::from_secs(3600));
-                    }
+                    // until told to stop (Ctrl+C, or the system ending it), then closed as quitting does
+                    crate::headless::sleep_until_stopped();
                 }
             }
+            crate::remote_host::stop_for_exit();
             agents::shut_down();
             return;
         }
@@ -220,6 +220,8 @@ pub fn run(url: String) {
         *control_flow = ControlFlow::Wait;
         match event {
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } | Event::UserEvent(Ui::Quit | Ui::Close) => {
+                // no other computer is served while the app goes (nor a handshake signed with a key about to be gone)
+                crate::remote_host::stop_for_exit();
                 agents::shut_down();
                 *control_flow = ControlFlow::Exit;
             }

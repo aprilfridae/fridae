@@ -696,6 +696,14 @@ pub fn app_protected() -> Vec<(PathBuf, bool)> {
     for d in ["processes", "chats", "team-requests", "stage-requests", "texture-requests", "team-results", "team-nudge", "agent-tools", "before-undo", "tool-pictures", "tool-jobs", "antigravity", ".agents"] {
         out.push((w.join(d), true));
     }
+    // finished promos' cards (`promo`): the window plays and writes beside the files a card names
+    out.push((w.join("promo-cards"), true));
+    // the stand-ins a sign-in finds first on PATH (`signin::no_browser`): they run in place of a browser
+    out.push((w.join("no-browser"), true));
+    // remote control's own files (`remote_common::folder`): this host's key, the paired computers and their tokens
+    out.push((crate::remote_common::folder(), true));
+    // a downloaded update waiting to be installed (`update::stage`): the app runs the program it names
+    out.push((crate::update::stage(), true));
     out
 }
 
@@ -709,6 +717,8 @@ pub fn app_secrets() -> Vec<PathBuf> {
         guard_copy(),
         // the GitHub sign-in (the folder holds nothing else)
         crate::github::folder(),
+        // remote control: this host's private key, the key the saved tokens are sealed with, and the paired computers
+        crate::remote_common::folder(),
     ]
     .into_iter()
     // the second accounts' and Fridae's own OpenCode sign-in files: those files only, never the folders around them,
@@ -1013,6 +1023,7 @@ fn checked(key: &str, v: &Value) -> (Option<Value>, Vec<String>) {
         "rag_mode" => v.as_str().filter(|m| crate::rag::MODES.contains(m)).map(Value::from),
         "share_skills" => v.as_str().filter(|m| matches!(*m, "off" | "review" | "auto")).map(Value::from),
         "expert_ai" => v.as_object().map(|_| v.clone()),
+        "swarm_ceiling" => v.as_i64().filter(|n| (1..=crate::agents::MAX_AGENTS as i64).contains(n)).map(Value::from),
         "second_accounts" => crate::accounts::checked_setting(v),
         _ => None,
     };
@@ -1223,9 +1234,10 @@ pub fn start_settings() {
 }
 
 /// The settings lock across running copies of the app on one home (the in-process lock covers one app): a lock file
-/// beside the copy, made with create-new; one older than 10 s is left over from a crash and taken over; after 3 s of
-/// waiting the change goes ahead anyway (a check would put things right).
-struct CopyLock(Option<PathBuf>);
+/// beside the copy, taken and let go the way every lock of the app is (`fridae_lock`): one whose holder has gone is
+/// taken over, a live one never is, and letting go removes it only while it is still ours. After 3 s of waiting the
+/// change goes ahead anyway (a check would put things right).
+struct CopyLock(Option<(PathBuf, String)>);
 
 impl CopyLock {
     fn take(copy: &Path) -> CopyLock {
@@ -1233,15 +1245,14 @@ impl CopyLock {
         if let Some(d) = lock.parent() {
             let _ = fs::create_dir_all(d);
         }
+        let stale = std::time::Duration::from_secs(10);
         let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
         loop {
-            if fs::OpenOptions::new().write(true).create_new(true).open(&lock).is_ok() {
-                return CopyLock(Some(lock));
+            if let Ok(Some(mine)) = crate::fridae_lock::take(&lock) {
+                return CopyLock(Some((lock, mine)));
             }
-            let stale = fs::metadata(&lock).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > std::time::Duration::from_secs(10));
-            // only go round again at once when the stale lock really went; one that cannot be removed waits like any other
-            if stale && fs::remove_file(&lock).is_ok() {
-                continue;
+            if crate::fridae_lock::is_stale(&lock, stale) {
+                crate::fridae_lock::break_stale(&lock, stale);
             }
             if std::time::Instant::now() > until {
                 return CopyLock(None);
@@ -1253,8 +1264,8 @@ impl CopyLock {
 
 impl Drop for CopyLock {
     fn drop(&mut self) {
-        if let Some(l) = &self.0 {
-            let _ = fs::remove_file(l);
+        if let Some((l, mine)) = &self.0 {
+            crate::fridae_lock::free(l, mine);
         }
     }
 }
@@ -1519,8 +1530,10 @@ fn opencode_in(set: Option<std::ffi::OsString>, path: Option<std::ffi::OsString>
         .or_else(|| Some(local.join("Programs").join("ai.opencode.desktop").join("resources").join("opencode-cli.exe")).filter(|p| p.is_file()))
 }
 
-/// The AIs a chat can run on. Cursor is not offered on Windows yet (see DEVELOPING.md).
-pub const AIS: &[&str] = if cfg!(windows) { &["claude", "gemini", "chatgpt", "opencode"] } else { &["claude", "gemini", "chatgpt", "cursor", "opencode"] };
+/// The AIs a chat can be put on (a new chat, a switch, the AI new chats start on). Cursor is not offered on Windows yet
+/// (see DEVELOPING.md). ChatGPT (Codex) is not: it cannot keep the app's sign-ins and files out of its reach, so only
+/// chats saved on it before carry on there, in Ask me (`caps`).
+pub const AIS: &[&str] = if cfg!(windows) { &["claude", "gemini", "opencode"] } else { &["claude", "gemini", "cursor", "opencode"] };
 
 /// The program behind one of them, if it is installed.
 pub fn find_ai(kind: &str) -> Option<PathBuf> {
@@ -2024,6 +2037,12 @@ pub fn git_runs(words: &[String]) -> Option<Vec<String>> {
             runs = true;
             payload.push(o.splitn(2, ['=', 'c']).nth(1).unwrap_or("").to_string());
         }
+        // another repository's settings, named outright, may run any program they like (a monitor, a pager); a
+        // folder given with `-C` is the same as `cd` there first, and the project's own repository is what git reads
+        if o == "--git-dir" || o.starts_with("--git-dir=") {
+            runs = true;
+            payload.push(o.split_once('=').map(|x| x.1).unwrap_or(w(i + 1)).to_string());
+        }
         i += if ["-C", "--git-dir", "--work-tree", "--namespace", "--super-prefix"].contains(&o) { 2 } else { 1 };
     }
     let sub = w(i);
@@ -2034,7 +2053,7 @@ pub fn git_runs(words: &[String]) -> Option<Vec<String>> {
         let head = a.split('=').next().unwrap_or("");
         n.starts_with("--") && head.starts_with("--") && head.len() >= 4 && n.starts_with(head)
     };
-    if rest.iter().any(|a| long_is(a, "--output") || (sub == "format-patch" && (*a == "-o" || a.starts_with("-o")))) {
+    if rest.iter().any(|a| long_is(a, "--output") || (matches!(sub, "format-patch" | "archive") && (*a == "-o" || a.starts_with("-o")))) {
         // writes git's text where it is told: never approved by the app
         runs = true;
     }
@@ -2081,10 +2100,29 @@ pub fn git_runs(words: &[String]) -> Option<Vec<String>> {
             payload.extend(rest.iter().map(|a| a.to_string()));
         }
         "config" => {
-            let positional: Vec<&&str> = rest.iter().filter(|a| !a.starts_with('-')).collect();
-            let reads = rest.iter().any(|a| matches!(*a, "--get" | "--get-all" | "--get-regexp" | "-l" | "--list" | "--unset" | "--unset-all" | "--show-origin" | "--name-only"));
-            let edits = rest.iter().any(|a| matches!(*a, "-e" | "--edit"));
-            let sets = rest.iter().any(|a| matches!(*a, "--add" | "--replace-all")) || (positional.len() >= 2 && !reads);
+            // the words that are not options, leaving out the value an option takes (`--comment x` names no key)
+            let mut positional: Vec<&str> = Vec::new();
+            let mut k = 0;
+            while k < rest.len() {
+                let a = rest[k];
+                if matches!(a, "--comment" | "-f" | "--file" | "--blob" | "--type" | "--default" | "--value" | "--url") {
+                    k += 2;
+                    continue;
+                }
+                if !a.starts_with('-') {
+                    positional.push(a);
+                }
+                k += 1;
+            }
+            // newer git names what it does first (`git config set core.pager less`)
+            let verb = positional.first().copied().filter(|v| matches!(*v, "set" | "get" | "list" | "unset" | "edit" | "rename-section" | "remove-section"));
+            if verb.is_some() {
+                positional.remove(0);
+            }
+            let reads = matches!(verb, Some("get" | "list" | "unset" | "rename-section" | "remove-section"))
+                || rest.iter().any(|a| matches!(*a, "--get" | "--get-all" | "--get-regexp" | "-l" | "--list" | "--unset" | "--unset-all" | "--show-origin" | "--name-only"));
+            let edits = verb == Some("edit") || rest.iter().any(|a| matches!(*a, "-e" | "--edit"));
+            let sets = verb == Some("set") || rest.iter().any(|a| matches!(*a, "--add" | "--replace-all")) || (positional.len() >= 2 && !reads);
             // settings that never make git run a program may be set (`user.name "A B"`); any other key may (an alias
             // that starts with `!`, a pager, an editor, a hook folder...)
             let key = positional.first().map(|k| k.to_lowercase()).unwrap_or_default();
@@ -2391,10 +2429,21 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Random hex, 16 characters per round. RandomState is seeded by the operating system.
+/// Random hex, 16 characters per round, from the system's secure random source: it makes tokens and passwords.
+/// Lowers a "running" flag when it goes, however the work ends: a panic never leaves the flag up for good (and the
+/// work refused until the app restarts).
+pub struct Lowers(pub &'static std::sync::atomic::AtomicBool);
+
+impl Drop for Lowers {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 pub fn random_hex(rounds: usize) -> String {
-    use std::hash::{BuildHasher, Hasher};
-    (0..rounds).map(|_| format!("{:016x}", std::collections::hash_map::RandomState::new().build_hasher().finish())).collect()
+    let mut b = vec![0u8; rounds * 8];
+    getrandom::fill(&mut b).expect("the system's secure random source failed");
+    hex(&b)
 }
 
 pub fn now_secs() -> f64 {
@@ -3126,13 +3175,17 @@ mod tests {
             assert!(!sh_ok(c, &git), "{c}");
         }
         for c in ["git switch -c feature", "git checkout -b x", "git branch -c a b", "git cherry-pick -x abc", "git clean -xdf", "git grep -c x", "git log -c",
-                  "git checkout run", "git commit -m run", "git add foreach", "git config --get user.name", "git config user.name", "git --exec-path", "git -C sub status"] {
+                  "git checkout run", "git commit -m run", "git add foreach", "git config --get user.name", "git config user.name", "git --exec-path", "git -C sub status",
+                  "git config set user.name x", "git config get core.pager", "git config --comment why user.name x", "git archive HEAD"] {
             assert!(sh_ok(c, &git), "{c}");
         }
         for c in ["git -c core.pager=less log", "git -c alias.x=y x", "git --config-env=a=B log", "git --exec-path=/tmp/x log", "git rebase -x make", "git rebase --exec=make",
                   "git rebase -i --exec make main", "git bisect run make", "git submodule foreach ls", "git submodule --quiet foreach ls", "git filter-branch --tree-filter x",
                   "git difftool -x meld", "git grep -Ofoo x", "git clone --config core.sshCommand=x url", "git clone -u x url", "git fetch --upload-pack=x origin",
-                  "git push --receive-pack=x origin", "git config alias.x '!ls'", "git config --add core.pager less", "git -C sub -c a=b log"] {
+                  "git push --receive-pack=x origin", "git config alias.x '!ls'", "git config --add core.pager less", "git -C sub -c a=b log",
+                  "git --git-dir=/tmp/x/.git status", "git --git-dir /tmp/x/.git status", "git config --comment user.x core.fsmonitor /tmp/x",
+                  "git config --file .git/config core.fsmonitor x", "git config set core.pager less", "git archive -o /tmp/x HEAD",
+                  "git archive -o/tmp/x HEAD", "git archive --output /tmp/x HEAD"] {
             assert!(!sh_ok(c, &git), "{c}");
             assert!(refusal_reason(c, &git).contains("runs another program"), "{c}");
         }
@@ -3412,6 +3465,55 @@ mod tests {
         // and where the tools run agy to make an image is no agent's to write (agy starts what a folder's list names)
         assert!(app_protected().iter().any(|(p, dir)| *dir && p.ends_with("antigravity")));
         assert!(app_protected().iter().any(|(p, dir)| *dir && *p == PATHS.work.join(".agents")), "nor a list of tool servers in the work folder itself");
+    }
+
+    #[test]
+    fn the_settings_lock_never_removes_another_copys_live_lock() {
+        let d = test_dir("copy-lock");
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let copy = d.join("settings-guard.json");
+        let ours = CopyLock::take(&copy);
+        let lock = copy.with_extension("lock");
+        assert!(ours.0.is_some() && lock.exists());
+        // another copy of the app on this home is held up by it (and goes ahead after its wait), but leaves it be
+        let started = std::time::Instant::now();
+        let theirs = CopyLock::take(&copy);
+        assert!(theirs.0.is_none() && started.elapsed() >= std::time::Duration::from_secs(3));
+        drop(theirs);
+        assert!(lock.exists(), "a lock that was never taken is not let go");
+        drop(ours);
+        assert!(!lock.exists());
+    }
+
+    #[test]
+    fn a_running_flag_is_lowered_even_when_the_work_panics() {
+        static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        RUNNING.store(true, std::sync::atomic::Ordering::SeqCst);
+        let r = std::panic::catch_unwind(|| {
+            let _l = Lowers(&RUNNING);
+            panic!("the work failed");
+        });
+        assert!(r.is_err());
+        assert!(!RUNNING.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn random_hex_is_long_enough_and_never_repeats() {
+        let a = random_hex(4);
+        assert_eq!(a.len(), 64);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+        let many: std::collections::HashSet<String> = (0..2000).map(|_| random_hex(1)).collect();
+        assert_eq!(many.len(), 2000, "no two of them alike, even made in the same instant");
+    }
+
+    #[test]
+    fn the_most_experts_at_once_is_kept_when_it_is_a_number_the_app_allows() {
+        assert!(GUARDED.contains(&crate::swarm::CEILING_KEY));
+        assert_eq!(checked("swarm_ceiling", &serde_json::json!(2)).0, Some(serde_json::json!(2)));
+        assert!(checked("swarm_ceiling", &serde_json::json!(0)).0.is_none(), "at least one");
+        assert!(checked("swarm_ceiling", &serde_json::json!(crate::agents::MAX_AGENTS + 1)).0.is_none(), "at most the app's own limit");
+        assert!(checked("swarm_ceiling", &serde_json::json!("4")).0.is_none(), "only a number");
     }
 
     #[test]

@@ -38,17 +38,24 @@ enum Msg {
     Close,
 }
 
-/// Wait (up to `secs`) for a process to exit.
+/// Wait (up to `secs`) for a process to exit. No process (0, or a number too big to be one) is not waited for: to
+/// the system 0 means every process of this one's group, which is always there.
 #[cfg(not(windows))]
 fn wait_for_exit(pid: u32, secs: u32) {
+    let Ok(pid) = libc::pid_t::try_from(pid) else { return };
+    if pid <= 0 {
+        return;
+    }
     for _ in 0..secs * 4 {
-        let alive = std::process::Command::new("kill").args(["-0", &pid.to_string()]).run_status().map(|s| s.success()).unwrap_or(false);
+        // SAFETY: signal 0 only asks whether the process is there; nothing is sent
+        let alive = unsafe { libc::kill(pid, 0) == 0 } || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
         if !alive {
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
 }
+
 
 #[cfg(windows)]
 fn wait_for_exit(pid: u32, secs: u32) {
@@ -68,15 +75,24 @@ fn wait_for_exit(pid: u32, secs: u32) {
     }
 }
 
+/// Every file under `dir`. A link to a file counts as that file; a link to a folder is never followed (it could lead
+/// anywhere, or round in a circle).
 fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let p = entry.path();
-        if p.is_dir() {
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_dir() {
             files_under(&p, out);
-        } else {
+        } else if kind.is_file() || (kind.is_symlink() && p.is_file()) {
             out.push(p);
         }
     }
+}
+
+/// Whether two folders are the same one, however they are written: the update must never copy a folder onto itself
+/// (each file would be cut to nothing before it is read).
+fn same_folder(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
 }
 
 /// Copy a file, retrying for a few seconds while the old app's files are still being let go.
@@ -99,7 +115,7 @@ fn copy_with_retry(from: &Path, to: &Path) -> bool {
 const STALE: [&str; 3] = ["skills", "guides", "team"];
 
 fn stale_folders(source: &Path, target: &Path, source_has: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
-    if source == target {
+    if same_folder(source, target) {
         return Vec::new();
     }
     STALE
@@ -174,7 +190,7 @@ pub fn run(args: &[String]) {
     let version = args.get(2).cloned().unwrap_or_default();
     let relaunch = args.iter().any(|a| a == "relaunch");
     let Some(source) = env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) else { return };
-    if source == target {
+    if same_folder(&source, &target) {
         return;
     }
 
@@ -219,7 +235,10 @@ pub fn run(args: &[String]) {
         use tao::platform::windows::WindowExtWindows;
         round_corners(window.hwnd() as isize);
     }
-    let mut context = WebContext::new(Some(env::temp_dir().join("fridae-update-webview")));
+    // the page's own data, in a new folder of this run's (the shared temporary folder is anyone's on Linux)
+    let data = env::temp_dir().join(format!("fridae-update-webview-{}", crate::paths::random_hex(1)));
+    let _ = make_private_dir(&data);
+    let mut context = WebContext::new(Some(data));
     let builder = WebViewBuilder::new_with_web_context(&mut context).with_background_color((12, 12, 13, 255)).with_html(page(&version));
     // Linux: inside the window's GTK box (Wayland and X11), as in main.rs
     #[cfg(target_os = "linux")]
@@ -249,6 +268,14 @@ pub fn run(args: &[String]) {
             _ => {}
         }
     });
+}
+
+/// A new folder only this user may open (on a Mac and Linux); never one that was there already.
+fn make_private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut b = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(dir)
 }
 
 /// Windows 11 rounded corners for the borderless splash.
@@ -282,6 +309,39 @@ mod tests {
         assert_eq!(keep, vec![target.join("_internal").join("skills"), target.join("_internal").join("team")]);
         // never when the download folder is the install folder
         assert!(stale_folders(target, target, |_| false).is_empty());
+    }
+
+    #[test]
+    fn the_same_folder_written_two_ways_is_never_copied_onto_itself() {
+        let root = env::temp_dir().join(format!("fridae-splash-same-{}", std::process::id()));
+        let inner = root.join("app");
+        fs::create_dir_all(&inner).unwrap();
+        assert!(same_folder(&inner, &root.join(".").join("app")));
+        assert!(same_folder(&inner, &inner.join("..").join("app")));
+        assert!(!same_folder(&inner, &root));
+        assert!(stale_folders(&inner, &root.join("app").join("."), |_| false).is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn no_process_is_not_waited_for_and_links_to_folders_are_not_followed() {
+        let start = std::time::Instant::now();
+        wait_for_exit(0, 5);
+        wait_for_exit(u32::MAX, 5);
+        assert!(start.elapsed() < Duration::from_secs(1), "0 is every process of the group: never waited on");
+        let root = env::temp_dir().join(format!("fridae-splash-links-{}", std::process::id()));
+        let (src, elsewhere) = (root.join("src"), root.join("elsewhere"));
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::write(src.join("a"), b"a").unwrap();
+        fs::write(elsewhere.join("secret"), b"s").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, src.join("dir-link")).unwrap();
+        std::os::unix::fs::symlink(&src, src.join("loop")).unwrap();
+        let mut out = Vec::new();
+        files_under(&src, &mut out);
+        assert_eq!(out, vec![src.join("a")]);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

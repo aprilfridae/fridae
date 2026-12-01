@@ -12,7 +12,13 @@ fn pick(src: &str, key: &str) -> String {
 
 fn main() {
     println!("cargo:rerun-if-changed=../python/rbxpaths.py");
-    let src = fs::read_to_string("../python/rbxpaths.py").unwrap_or_default();
+    let src = fs::read_to_string("../python/rbxpaths.py").unwrap_or_else(|e| panic!("can't read ../python/rbxpaths.py for the version: {e}"));
+    // a build with no version or no release repository would never update: stop instead
+    for key in ["VERSION", "UPDATE_REPO"] {
+        if pick(&src, key).is_empty() {
+            panic!("../python/rbxpaths.py has no {key} = \"...\" line");
+        }
+    }
     println!("cargo:rustc-env=FRIDAE_VERSION={}", pick(&src, "VERSION"));
     println!("cargo:rustc-env=FRIDAE_REPO={}", pick(&src, "UPDATE_REPO"));
     println!("cargo:rustc-env=FRIDAE_FORMER_REPO={}", pick(&src, "FORMER_REPO"));

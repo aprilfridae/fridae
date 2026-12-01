@@ -11,6 +11,7 @@ the user starts, never while answering a query. Importing this module imports no
 import json
 import math
 import os
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -171,6 +172,7 @@ class LightEmbedders(_FastembedParts):
 
     def __init__(self, cache_dir=None, dense=None, sparse=None, reranker=None):
         self._threads = onnx_threads() if dense is None else None
+        self._load = threading.Lock()   # the models are loaded, and given back, one thread at a time
         self._dense_obj = dense or load_fastembed("dense", LIGHT["dense"], cache_dir, threads=self._threads)
         self._sparse_obj = sparse  # Light's plan uses none (engine.PLANS); loaded only if a plan asks for one
         self._cache_dir = cache_dir
@@ -184,28 +186,32 @@ class LightEmbedders(_FastembedParts):
 
     @property
     def _dense(self):
-        if self._dense_obj is None:  # given back after a big build (release); loaded again on use
-            self._dense_obj = load_fastembed("dense", LIGHT["dense"], self._cache_dir, threads=self._threads)
-        return self._dense_obj
+        with self._load:
+            if self._dense_obj is None:  # given back after a big build (release); loaded again on use
+                self._dense_obj = load_fastembed("dense", LIGHT["dense"], self._cache_dir, threads=self._threads)
+            return self._dense_obj
 
     @property
     def _sparse(self):
-        if self._sparse_obj is None:
-            self._sparse_obj = load_fastembed("sparse", LIGHT["sparse"], self._cache_dir)
-        return self._sparse_obj
+        with self._load:
+            if self._sparse_obj is None:
+                self._sparse_obj = load_fastembed("sparse", LIGHT["sparse"], self._cache_dir)
+            return self._sparse_obj
 
     def release(self):
         """Give back the dense model's working memory (onnxruntime keeps its peak); the next use loads it again."""
         if self._cache_dir is not None:
-            self._dense_obj = None
+            with self._load:
+                self._dense_obj = None
             import gc
             gc.collect()
 
     @property
     def _reranker(self):
-        if self._reranker_obj is None:
-            self._reranker_obj = load_fastembed("rerank", LIGHT["rerank"], self._cache_dir)
-        return self._reranker_obj
+        with self._load:
+            if self._reranker_obj is None:
+                self._reranker_obj = load_fastembed("rerank", LIGHT["rerank"], self._cache_dir)
+            return self._reranker_obj
 
     def dense(self, texts):
         """Each text's vector, from its first dense_tokens tokens; embedded shortest first (less padding), returned in

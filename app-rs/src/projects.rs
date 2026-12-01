@@ -192,7 +192,13 @@ pub fn is_game(path: &str) -> bool {
 }
 
 pub fn same(a: &str, b: &str) -> bool {
-    let norm = |s: &str| s.replace('/', "\\").trim_end_matches('\\').to_lowercase();
+    // letter case only where the disk ignores it (a Mac's and Windows' usually do; Linux never): on Linux `Game` and
+    // `game` are two folders, and only the one the user added is a project
+    let blind = cfg!(windows) || paths::case_blind();
+    let norm = |s: &str| {
+        let s = s.replace('/', "\\").trim_end_matches('\\').to_string();
+        if blind { s.to_lowercase() } else { s }
+    };
     norm(a) == norm(b)
 }
 
@@ -643,6 +649,13 @@ pub fn restore_with(path: &str, commit: &str, w: &Undoing) -> Result<String, Str
     })
 }
 
+/// Whether an address typed for the project's remote is an ordinary one: never read as an option (a leading "-"),
+/// and never one of git's program-running forms (`ext::<command>`, or any `<helper>::<address>`).
+fn remote_url_ok(url: &str) -> bool {
+    let before_slash = url.split('/').next().unwrap_or("");
+    !url.starts_with('-') && !before_slash.contains("::") && !url.chars().any(char::is_control)
+}
+
 /// One git action from the window. Only folders that are known projects are touched.
 pub fn git(path: &str, action: &str, body: &Value) -> Value {
     if !known(path) || !PathBuf::from(path).is_dir() {
@@ -661,8 +674,9 @@ pub fn git(path: &str, action: &str, body: &Value) -> Value {
             if name.is_empty() || email.is_empty() {
                 (false, "Enter both a name and an email. They are written into your commits.".to_string())
             } else {
-                let a = run_git(&dir, &["config", "user.name", &name]);
-                let b = run_git(&dir, &["config", "user.email", &email]);
+                // (after `--`: a name that starts with "-" is a name, never an option)
+                let a = run_git(&dir, &["config", "--", "user.name", &name]);
+                let b = run_git(&dir, &["config", "--", "user.email", &email]);
                 (a.0 && b.0, if a.0 && b.0 { "Saved for this project.".to_string() } else { format!("{}\n{}", a.1, b.1) })
             }
         }
@@ -679,10 +693,12 @@ pub fn git(path: &str, action: &str, body: &Value) -> Value {
             let url = text_of("url");
             if url.is_empty() {
                 run_git(&dir, &["remote", "remove", "origin"])
+            } else if !remote_url_ok(&url) {
+                (false, "That doesn't look like a repository's address. Paste the https:// or git@ address your git host shows.".to_string())
             } else if run_git(&dir, &["remote", "get-url", "origin"]).0 {
-                run_git(&dir, &["remote", "set-url", "origin", &url])
+                run_git(&dir, &["remote", "set-url", "--", "origin", &url])
             } else {
-                run_git(&dir, &["remote", "add", "origin", &url])
+                run_git(&dir, &["remote", "add", "--", "origin", &url])
             }
         }
         "push" => run_git(&dir, &["push", "-u", "origin", "HEAD"]),

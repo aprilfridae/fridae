@@ -35,10 +35,16 @@ pub const NOT_HERE: &str = "Only on Windows, Mac and Linux.";
 /// Linux runs the Mac's code: native-tls is OpenSSL there, and the certificate is made by the system's openssl.
 pub const SUPPORTED: bool = cfg!(any(windows, unix));
 
+/// Where remote control's own files are (`dir`), without making the folder: every AI's rules keep it from them
+/// (`paths::app_protected`, `paths::app_secrets`).
+pub fn folder() -> PathBuf {
+    crate::paths::private_dir().join("remote")
+}
+
 /// The folder for remote control's own files (identity, paired devices, saved computers): outside the work
 /// folder, the projects and the kit, so no AI is handed it. On a Mac or Linux only this user may open it.
 pub fn dir() -> PathBuf {
-    let d = crate::paths::private_dir().join("remote");
+    let d = folder();
     let _ = fs::create_dir_all(&d);
     #[cfg(unix)]
     {
@@ -51,14 +57,38 @@ pub fn dir() -> PathBuf {
 /// Write a file of remote control's whole, readable only by this user on a Mac or Linux (Windows keeps the folder
 /// private to the user already): written beside and renamed over, so a crash mid-write never leaves half a file.
 pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let tmp = path.with_extension(format!("{}.tmp", path.extension().and_then(|e| e.to_str()).unwrap_or("")));
+    let tmp = private_tmp(path, bytes)?;
+    let done = fs::rename(&tmp, path);
+    if done.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    done
+}
+
+/// `write_private` for a file that must be made once: never written over. Err with `AlreadyExists` when another
+/// thread or copy of the app made it first (the caller then reads theirs).
+pub fn write_private_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let tmp = private_tmp(path, bytes)?;
+    // a hard link is made whole or not at all, and never over a file that is there
+    let done = fs::hard_link(&tmp, path);
     let _ = fs::remove_file(&tmp);
+    done
+}
+
+/// `bytes` in a new file beside `path`, readable only by this user, named so that two writers never share it.
+fn private_tmp(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{name}.{}.tmp", random_hex(8)));
     let mut open = fs::OpenOptions::new();
     open.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
-    io::Write::write_all(&mut open.open(&tmp)?, bytes)?;
-    fs::rename(&tmp, path)
+    let written = open.open(&tmp).and_then(|mut f| io::Write::write_all(&mut f, bytes));
+    if let Err(e) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(tmp)
 }
 
 /// Fill `buf` from the system's secure random source.
@@ -179,8 +209,22 @@ fn identity_at(d: &Path) -> Value {
     let saved = fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).unwrap_or_default();
     let id = saved["id"].as_str().filter(|s| s.len() == 32).map(str::to_string).unwrap_or_else(|| {
         let id = random_hex(16);
-        let _ = fs::write(&path, json!({"id": id}).to_string());
-        id
+        let mine = json!({"id": id}).to_string();
+        // made once: when another thread made it first, its id is the one
+        match write_private_new(&path, mine.as_bytes()) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                let theirs = fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok());
+                match theirs.as_ref().and_then(|v| v["id"].as_str()).filter(|s| s.len() == 32) {
+                    Some(t) => t.to_string(),
+                    // what is there is not a whole identity (left by an older copy): replaced
+                    None => {
+                        let _ = write_private(&path, mine.as_bytes());
+                        id
+                    }
+                }
+            }
+            _ => id,
+        }
     });
     let given = saved["name"].as_str().map(clean_name).filter(|n| !n.is_empty());
     json!({"id": id, "name": given.unwrap_or_else(computer_name), "system_name": computer_name()})
@@ -201,7 +245,7 @@ fn set_name_at(d: &Path, name: &str) {
     let id = identity_at(d)["id"].clone();
     let name = clean_name(name);
     let v = if name.is_empty() { json!({"id": id}) } else { json!({"id": id, "name": name}) };
-    let _ = fs::write(d.join("identity.json"), v.to_string());
+    let _ = write_private(&d.join("identity.json"), v.to_string().as_bytes());
 }
 
 /// The computer's own name, as its owner sees it elsewhere: Windows' COMPUTERNAME; a Mac's name from Sharing
@@ -212,7 +256,7 @@ pub fn computer_name() -> String {
     NAME.get_or_init(|| {
         let tidy = |s: String| -> Option<String> { Some(s.trim().to_string()).filter(|s| !s.is_empty() && s != "localhost") };
         #[cfg(target_os = "macos")]
-        let own = std::process::Command::new("/usr/sbin/scutil").args(["--get", "ComputerName"]).output().ok().filter(|o| o.status.success()).and_then(|o| tidy(String::from_utf8_lossy(&o.stdout).into_owned()));
+        let own = crate::paths::Start::run_output(std::process::Command::new("/usr/sbin/scutil").args(["--get", "ComputerName"])).ok().filter(|o| o.status.success()).and_then(|o| tidy(String::from_utf8_lossy(&o.stdout).into_owned()));
         #[cfg(not(target_os = "macos"))]
         let own: Option<String> = None;
         std::env::var("COMPUTERNAME")

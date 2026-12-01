@@ -196,7 +196,7 @@ fn closed_port() -> u16 {
 }
 
 fn saved(id: &str, addr: &str, token: Option<&str>) -> Machine {
-    Machine { id: id.into(), name: "Desk".into(), addr: addr.into(), port: 47999, fp: fixture_fp(), token: token.map(str::to_string), online: false, last_seen: 0 }
+    Machine { id: id.into(), name: "Desk".into(), addr: addr.into(), port: 47999, fp: fixture_fp(), token: token.map(str::to_string), online: false, last_seen: 0, two_way: false }
 }
 
 #[test]
@@ -515,6 +515,19 @@ fn what_a_host_sends_never_runs_as_this_computers_page() {
     }
     let a = forward(&b, HOST_ID, "GET", "/api/echo", &[], b"");
     assert!(has(&heads(&a), "content-type", "application/json") && has(&heads(&a), "content-security-policy", "sandbox"));
+}
+
+/// Two types in one answer: the browser might go by either, so neither is passed back as it is.
+#[test]
+fn an_answer_with_two_types_is_never_shown_as_either() {
+    let answer = |types: &[&str]| Answer { status: 200, headers: types.iter().map(|t| ("Content-Type".to_string(), t.to_string())).collect(), body: Box::new(std::io::Cursor::new(Vec::new())), len: Some(0) };
+    for types in [vec!["image/png", "text/html"], vec!["text/html", "image/png"], vec!["image/png", "image/png"]] {
+        let a = defused(answer(&types));
+        let shown: Vec<&str> = a.headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("content-type")).map(|(_, v)| v.as_str()).collect();
+        assert_eq!(shown, ["application/octet-stream"], "{types:?}");
+    }
+    let a = defused(answer(&["image/png"]));
+    assert!(a.headers.iter().any(|(k, v)| k == "Content-Type" && v == "image/png"));
 }
 
 #[test]

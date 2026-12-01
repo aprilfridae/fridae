@@ -149,6 +149,8 @@ pub fn kdialog_args(d: &Dialog, kind: Kind) -> Vec<String> {
         (Some(dir), _, _) => dir.display().to_string(),
         _ => ".".to_string(),
     };
+    // a starting place that begins with "-" would be read as one of kdialog's options: it is written as "./-..."
+    let start = if start.starts_with('-') { format!("./{start}") } else { start };
     match kind {
         Kind::Folder => {
             a.extend(["--getexistingdirectory".to_string(), start]);
@@ -203,6 +205,8 @@ mod tests {
         assert_eq!(kdialog_args(&video(), Kind::Files), ["--title", "Add clips", "--multiple", "--separate-output", "--getopenfilename", ".", "Video (*.mp4 *.mov)"]);
         let save = Dialog::new().directory("/home/a/Downloads").file_name("promo.mp4").filter("MP4 video", &["mp4"]);
         assert_eq!(kdialog_args(&save, Kind::Save), ["--getsavefilename", "/home/a/Downloads/promo.mp4", "MP4 video (*.mp4)"]);
+        // a name that starts with "-" is never taken for an option
+        assert_eq!(kdialog_args(&Dialog::new().file_name("--help"), Kind::Save), ["--getsavefilename", "./--help"]);
     }
 
     #[test]

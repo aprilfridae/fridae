@@ -73,7 +73,12 @@ fn games(know: &Path) -> Map<String, Value> {
 /// The folder under Knowledge/Roblox/Games a game's notes have: the one linked to its path, else its name made safe
 /// (with the project folder's name added when another game has it, then a number), linked from now on.
 pub fn game_folder(know: &Path, project: &str, name: &str) -> String {
+    // one change of the games file at a time in this app; one that cannot be read is never written over (it would
+    // lose every game's link)
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let key = path_key(project);
+    let readable = std::fs::read_to_string(games_file(know)).map_or_else(|e| e.kind() == std::io::ErrorKind::NotFound, |s| serde_json::from_str::<Value>(&s).is_ok_and(|v| v.is_object()));
     let mut have = games(know);
     if let Some(f) = have.get(&key).and_then(Value::as_str).filter(|f| !f.is_empty() && safe_name(f) == *f) {
         return f.to_string();
@@ -92,10 +97,11 @@ pub fn game_folder(know: &Path, project: &str, name: &str) -> String {
     }
     have.insert(key, Value::String(folder.clone()));
     let file = games_file(know);
-    if std::fs::create_dir_all(file.parent().unwrap_or(know)).is_ok() {
-        let tmp = file.with_extension("json.tmp");
-        if std::fs::write(&tmp, serde_json::to_string_pretty(&Value::Object(have)).unwrap_or_default()).is_ok() {
-            let _ = std::fs::rename(&tmp, &file);
+    if readable && std::fs::create_dir_all(file.parent().unwrap_or(know)).is_ok() {
+        // a temporary file of this write's own, so the Python side's never meets it
+        let tmp = file.with_extension(format!("json.{}.tmp", crate::paths::random_hex(1)));
+        if std::fs::write(&tmp, serde_json::to_string_pretty(&Value::Object(have)).unwrap_or_default()).is_ok() && std::fs::rename(&tmp, &file).is_err() {
+            let _ = std::fs::remove_file(&tmp);
         }
     }
     folder
@@ -202,6 +208,19 @@ mod tests {
         assert_eq!(path_key("C:/Games/Obby/"), "c:\\games\\obby");
         assert_eq!(path_key("C:\\Games\\Obby"), path_key("c:/games/obby"));
         assert_eq!(path_key("/Users/a/My Obby"), "\\users\\a\\my obby");
+    }
+
+    #[test]
+    fn a_games_file_that_cannot_be_read_is_never_written_over() {
+        let know = tmp("games-unreadable");
+        std::fs::create_dir_all(know.join(STATE)).unwrap();
+        std::fs::write(games_file(&know), "{\"c:\\\\a\": \"Obby\", broken").unwrap();
+        assert_eq!(game_folder(&know, "C:/b", "Tycoon"), "Tycoon");
+        assert!(std::fs::read_to_string(games_file(&know)).unwrap().contains("broken"), "left for the user to mend, not emptied");
+        std::fs::remove_file(games_file(&know)).unwrap();
+        assert_eq!(game_folder(&know, "C:/b", "Tycoon"), "Tycoon");
+        assert!(games(&know).contains_key(&path_key("C:/b")), "a missing file is made");
+        assert!(std::fs::read_dir(know.join(STATE)).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")));
     }
 
     #[test]

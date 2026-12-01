@@ -19,30 +19,74 @@ fn file(project: &str) -> PathBuf {
     PathBuf::from(project).join(".fridae").join("board.json")
 }
 
-fn load(project: &str) -> Value {
-    fs::read_to_string(file(project))
-        .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .filter(|v| v["cards"].is_array())
-        .unwrap_or_else(|| json!({"cards": []}))
+/// The board as saved: an empty one when there is no file yet, None when a file is there but cannot be read (it is
+/// never written over then: the cards in it would be lost).
+fn read(project: &str) -> Option<Value> {
+    let text = match fs::read_to_string(file(project)) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(json!({"cards": []})),
+        Err(_) => return None,
+    };
+    serde_json::from_str::<Value>(&text).ok().filter(|v| v["cards"].is_array())
 }
 
+fn load(project: &str) -> Value {
+    read(project).unwrap_or_else(|| json!({"cards": []}))
+}
+
+/// Write the board through a temporary file of its own (an agent writing the board at the same time has its own).
 fn save(project: &str, data: &Value) {
     let path = file(project);
     let _ = fs::create_dir_all(path.parent().unwrap());
-    let tmp = path.with_extension("json.tmp");
-    if fs::write(&tmp, serde_json::to_string_pretty(data).unwrap_or_default()).is_ok() {
-        let _ = fs::rename(&tmp, &path);
+    let tmp = path.with_extension(format!("json.{}.tmp", paths::random_hex(1)));
+    if fs::write(&tmp, serde_json::to_string_pretty(data).unwrap_or_default()).is_ok() && fs::rename(&tmp, &path).is_err() {
+        let _ = fs::remove_file(&tmp);
     }
 }
 
-/// Change the board under the lock, saving it afterwards.
-fn change<T>(project: &str, f: impl FnOnce(&mut Vec<Value>) -> T) -> T {
-    let _guard = LOCK.lock().unwrap();
-    let mut data = load(project);
-    let out = f(data["cards"].as_array_mut().unwrap());
+/// The lock the agents' board tool takes too (`rbxboard.run`): `board.json.lock` beside the board, taken and let go
+/// as every lock of the app is (`fridae_lock`). After 5 s of waiting the change goes ahead anyway.
+struct FileLock(Option<(PathBuf, String)>);
+
+impl FileLock {
+    fn take(project: &str) -> FileLock {
+        let lock = file(project).with_extension("json.lock");
+        if let Some(d) = lock.parent() {
+            let _ = fs::create_dir_all(d);
+        }
+        let until = std::time::Instant::now() + crate::fridae_lock::WAIT;
+        loop {
+            if let Ok(Some(mine)) = crate::fridae_lock::take(&lock) {
+                return FileLock(Some((lock, mine)));
+            }
+            if crate::fridae_lock::is_stale(&lock, crate::fridae_lock::STALE) {
+                crate::fridae_lock::break_stale(&lock, crate::fridae_lock::STALE);
+            }
+            if std::time::Instant::now() > until {
+                return FileLock(None);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        if let Some((l, mine)) = &self.0 {
+            crate::fridae_lock::free(l, mine);
+        }
+    }
+}
+
+/// Change the board under the locks, saving it afterwards; None (and nothing changed) when the saved board cannot be
+/// read.
+fn change<T>(project: &str, f: impl FnOnce(&mut Vec<Value>) -> T) -> Option<T> {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _across = FileLock::take(project);
+    let mut data = read(project)?;
+    let out = f(data["cards"].as_array_mut()?);
     save(project, &data);
-    out
+    Some(out)
 }
 
 /// The whole board of a project, for the window.
@@ -50,7 +94,7 @@ pub fn get(project: &str) -> Value {
     if !std::path::Path::new(project).is_dir() {
         return json!({"ok": false, "cards": []});
     }
-    let _guard = LOCK.lock().unwrap();
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut b = load(project);
     b["ok"] = json!(true);
     b
@@ -101,7 +145,8 @@ pub fn act(project: &str, body: &Value) -> Value {
             cards.len() < before
         }
         _ => false,
-    });
+    })
+    .unwrap_or(false);
     json!({"ok": ok, "board": get(project)})
 }
 
@@ -142,4 +187,47 @@ pub fn gist(text: &str, max: usize) -> String {
         s.push('\u{2026}');
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project(name: &str) -> String {
+        let d = paths::test_dir(&format!("board-{name}"));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join(".fridae")).unwrap();
+        d.display().to_string()
+    }
+
+    #[test]
+    fn a_board_that_cannot_be_read_is_never_written_over() {
+        let p = project("unreadable");
+        fs::write(file(&p), "{\"cards\": [ half written").unwrap();
+        let r = act(&p, &json!({"action": "add", "title": "New"}));
+        assert_eq!(r["ok"], json!(false));
+        track(&p, "chat1", "Chat", "doing", Some("x"), None);
+        assert_eq!(fs::read_to_string(file(&p)).unwrap(), "{\"cards\": [ half written", "the cards in it are kept");
+    }
+
+    #[test]
+    fn a_change_waits_for_the_board_tools_lock_and_leaves_no_files_behind() {
+        let p = project("locked");
+        assert_eq!(act(&p, &json!({"action": "add", "title": "First"}))["ok"], json!(true));
+        // the agents' board tool holds the lock for a moment
+        let lock = file(&p).with_extension("json.lock");
+        let mine = crate::fridae_lock::take(&lock).unwrap().unwrap();
+        let (l2, m2) = (lock.clone(), mine.clone());
+        let freed = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            crate::fridae_lock::free(&l2, &m2);
+        });
+        let started = std::time::Instant::now();
+        assert_eq!(act(&p, &json!({"action": "add", "title": "Second"}))["ok"], json!(true));
+        assert!(started.elapsed() >= std::time::Duration::from_millis(150), "it waited for the lock");
+        freed.join().unwrap();
+        assert_eq!(get(&p)["cards"].as_array().unwrap().len(), 2);
+        let names: Vec<String> = fs::read_dir(PathBuf::from(&p).join(".fridae")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+        assert_eq!(names, ["board.json"], "no lock or temporary file is left");
+    }
 }

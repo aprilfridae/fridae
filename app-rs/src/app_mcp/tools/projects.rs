@@ -225,7 +225,10 @@ fn create(call: &Call, args: &Map<String, Value>) -> Outcome {
                 };
                 let name = name.to_string_lossy().to_string();
                 let card = CardSpec { title: "Make a project".into(), text: format!("Make a new project folder {} in {}.", quote(&name), parent.display()), allow: "Make it".into() };
-                access::environment_gate(call, &caller, card, false)?;
+                // a new folder in the user's projects folders goes ahead in Full auto; one anywhere else an AI names is
+                // always asked about (it could be made anywhere the app may write)
+                let usual = [projects::default_parent(), projects::default_parent_plain()].iter().any(|p| projects::same(&p.display().to_string(), &parent.display().to_string()));
+                access::environment_gate(call, &caller, card, !usual)?;
                 projects::create(&name, Some(&parent.display().to_string()), git, kind.as_deref())
             } else {
                 return Err(fail("invalid_request", "That folder does not exist. Pass createWorkspaceRootIfMissing: true to make it."));
@@ -423,13 +426,14 @@ mod tests {
         let (code, msg) = err(&call(&a, "project_create", json!({"title": "Existing", "workspaceRoot": dir})));
         assert_eq!((code.as_str(), msg.as_str()), ("invalid_request", "That folder is already a project."));
         projects::forget(&dir);
-        // a folder that is not there yet, made on request (Full auto: no card)
+        // a folder that is not there yet, made on request outside the projects folders: asked about even in Full auto
         let parent = project_dir("made");
         let made = std::path::Path::new(&parent).join("Fresh One").display().to_string();
         assert_eq!(err(&call(&a, "project_create", json!({"title": "Fresh One", "workspaceRoot": made}))).0, "invalid_request");
-        let n = cards(&a).len();
+        let card = answer_card(&a, true);
         let got = ok(&call(&a, "project_create", json!({"title": "Fresh One", "workspaceRoot": made, "createWorkspaceRootIfMissing": true})));
-        assert_eq!(cards(&a).len(), n, "Full auto: no card for a new folder");
+        let card = card.join().unwrap();
+        assert_eq!((card["title"].as_str(), card["allow"].as_str()), (Some("Make a project"), Some("Make it")), "Full auto: still a card for a folder anywhere");
         assert!(std::path::Path::new(&made).is_dir());
         projects::forget(got["path"].as_str().unwrap());
         crate::app_mcp::drop_chat(&a);

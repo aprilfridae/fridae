@@ -19,6 +19,9 @@ use crate::paths;
 const MAX_BYTES: usize = 30_000_000;
 const IMAGE_EXT: [&str; 9] = [".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tga", ".tif", ".tiff"];
 const OFFICE_EXT: [&str; 5] = [".docx", ".pptx", ".xlsx", ".odt", ".rtf"];
+/// The most text read out of one Office file, unpacked: far past any real document.
+const UNPACKED_MAX: u64 = 200_000_000;
+const TOO_BIG_UNPACKED: &str = "it unpacks to far more than a document holds";
 
 /// What a saved attachment is, for the message that goes to the agent.
 #[derive(Clone)]
@@ -40,8 +43,13 @@ fn remember(info: &Info) {
 
 /// The details of a saved attachment, if the file is still there.
 pub fn info(name: &str) -> Option<Info> {
+    // a plain name in the attachments folder, and a file there itself (never a link out of it)
+    let mut parts = std::path::Path::new(name).components();
+    if !matches!((parts.next(), parts.next()), (Some(std::path::Component::Normal(_)), None)) || name.contains(['/', '\\']) {
+        return None;
+    }
     let path = paths::work("attachments").join(name);
-    if !path.is_file() {
+    if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
         return None;
     }
     if let Some(i) = ATT.lock().unwrap().as_ref().and_then(|m| m.get(name)) {
@@ -198,9 +206,12 @@ fn extract_office_text(raw: &[u8], ext: &str) -> Result<String, String> {
     }
     let mut zip = zip::ZipArchive::new(Cursor::new(raw)).map_err(|e| e.to_string())?;
     let names: Vec<String> = zip.file_names().filter_map(|n| n.ok().map(|c| c.to_string())).collect();
+    // a small file can unpack to gigabytes: what is unpacked is counted, and a file past the limit is not read on
+    let mut left = UNPACKED_MAX;
     let mut part = |name: &str| -> Result<String, String> {
         let mut bytes = Vec::new();
-        zip.by_name(name).map_err(|e| e.to_string())?.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        zip.by_name(name).map_err(|e| e.to_string())?.take(left + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        left = left.checked_sub(bytes.len() as u64).ok_or(TOO_BIG_UNPACKED)?;
         Ok(String::from_utf8_lossy(&bytes).to_string())
     };
     match ext {
@@ -254,5 +265,43 @@ fn extract_office_text(raw: &[u8], ext: &str) -> Result<String, String> {
             Ok(parts.join("\n\n"))
         }
         _ => Ok(String::new()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    /// A .docx whose one part unpacks to `size` bytes of the same letter.
+    fn docx(size: usize) -> Vec<u8> {
+        let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let deflate = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        z.start_file("word/document.xml", deflate).unwrap();
+        z.write_all(b"<w:p><w:t>").unwrap();
+        let chunk = vec![b'a'; 1 << 20];
+        let mut left = size;
+        while left > 0 {
+            let n = left.min(chunk.len());
+            z.write_all(&chunk[..n]).unwrap();
+            left -= n;
+        }
+        z.write_all(b"</w:t></w:p>").unwrap();
+        z.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn an_office_file_that_unpacks_to_too_much_is_not_read() {
+        assert_eq!(extract_office_text(&docx(10), ".docx").unwrap().trim(), "aaaaaaaaaa");
+        let bomb = docx(UNPACKED_MAX as usize + 1);
+        assert!(bomb.len() < 1_000_000, "small packed");
+        assert_eq!(extract_office_text(&bomb, ".docx").unwrap_err(), TOO_BIG_UNPACKED);
+    }
+
+    #[test]
+    fn an_attachment_is_only_ever_a_file_in_the_attachments_folder() {
+        for bad in ["../config.json", "a/b.txt", "..", ".", "/etc/hosts", "", "x\\y.txt"] {
+            assert!(info(bad).is_none(), "{bad}");
+        }
     }
 }

@@ -56,6 +56,9 @@ use crate::{antigravity::Out, paths};
 static MODELS: Mutex<(Vec<(String, String)>, Option<Instant>)> = Mutex::new((Vec::new(), None));
 static LOADING: AtomicBool = AtomicBool::new(false);
 
+/// How long `cursor-agent models` is given to answer before it is ended.
+const MODELS_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// The model a Cursor chat starts on: Cursor's own choice per request.
 pub const DEFAULT_MODEL: &str = "auto";
 
@@ -68,15 +71,18 @@ pub fn load_models() {
     }
     MODELS.lock().unwrap().1 = Some(Instant::now());
     std::thread::spawn(|| {
+        // within a time limit: an answer that never comes would hold the list unasked for good
         let list = paths::find_cursor()
             .and_then(|exe| {
                 let mut cmd = Command::new(exe);
                 cmd.arg("models");
                 environment(&mut cmd);
                 paths::quiet(&mut cmd);
-                cmd.run_output().ok()
+                paths::own_group(&mut cmd);
+                cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+                crate::opencode::output_within(cmd.start().ok()?, MODELS_WAIT)
             })
-            .map(|out| parse_models(&String::from_utf8_lossy(&out.stdout)))
+            .map(|(out, _)| parse_models(&out))
             .unwrap_or_default();
         if !list.is_empty() {
             MODELS.lock().unwrap().0 = list;
@@ -191,8 +197,9 @@ pub fn chat_saved(session: &str) -> bool {
 }
 
 fn chat_saved_in(config: &Path, session: &str) -> bool {
+    // a plain name only: `..` would name the store's own folders, which are always there
     !session.is_empty()
-        && !session.contains(['/', '\\'])
+        && !session.contains(['/', '\\', '.'])
         && (fs::read_dir(config.join("chats")).into_iter().flatten().flatten().any(|d| d.path().join(session).is_dir())
             // a kept process's session that was never given a message has only its `meta.json`, and cannot be loaded
             || config.join("acp-sessions").join(session).join("store.db").is_file())
@@ -301,9 +308,8 @@ pub(crate) fn loose_json(text: &str) -> String {
             i += 2;
             continue;
         } else if c == ',' {
-            // a comma followed only by space before a closing bracket is dropped
-            let next = chars[i + 1..].iter().find(|c| !c.is_whitespace());
-            if !matches!(next, Some('}') | Some(']')) {
+            // a comma followed only by space and comments before a closing bracket is dropped
+            if !matches!(next_significant(&chars, i + 1), Some('}') | Some(']')) {
                 out.push(c);
             }
         } else {
@@ -312,6 +318,30 @@ pub(crate) fn loose_json(text: &str) -> String {
         i += 1;
     }
     out
+}
+
+/// The first character from `i` on that is neither space nor inside a comment (outside strings: called between
+/// values only).
+fn next_significant(chars: &[char], mut i: usize) -> Option<char> {
+    while i < chars.len() {
+        match (chars[i], chars.get(i + 1)) {
+            (c, _) if c.is_whitespace() => i += 1,
+            ('/', Some('/')) => {
+                while i < chars.len() && chars[i] != '\n' {
+                    i += 1;
+                }
+            }
+            ('/', Some('*')) => {
+                i += 2;
+                while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
+                    i += 1;
+                }
+                i += 2;
+            }
+            (c, _) => return Some(c),
+        }
+    }
+    None
 }
 
 /// A path as a pattern: glob characters in it (a folder named "Ann [Work]") become `?`, which matches any one
@@ -340,6 +370,12 @@ pub fn permissions(servers: &Value, allowed: &[String], theirs: &[String], prote
     // (Cursor matches server names without regard to case: measured)
     if !ours.iter().any(|n| n.to_lowercase().contains("studio")) {
         deny.push("Mcp(*studio*:*)".to_string());
+    }
+    // the app's tools that run code the AI writes are a command by another name: they run only when the user allowed
+    // them by name, as a program is (`opencode::RUNS_CODE`). In every mode: a command not allowed does not run freely
+    // in Full auto either, but in Cursor's sandbox, which these tools (run by the tool server) would be outside of
+    if ours.iter().any(|n| *n == "rbxkit") {
+        deny.extend(crate::opencode::RUNS_CODE.iter().filter(|t| !allowed.iter().any(|a| a == *t)).map(|t| format!("Mcp(rbxkit:{t})")));
     }
     // never its own settings, permissions or tool lists, in any mode
     deny.push("Write(**/.cursor/**)".to_string());
@@ -391,7 +427,7 @@ fn write_config(dir: &Path, permissions: &Value) {
     cfg["sandbox"] = json!({"mode": "disabled"});
     let _ = fs::create_dir_all(dir);
     // two chats may start at once: write a file of our own, then put it in place in one step
-    let tmp = dir.join(format!("cli-config.json.{}-{}.tmp", std::process::id(), paths::stamp()));
+    let tmp = dir.join(format!("cli-config.json.{}-{}.tmp", std::process::id(), paths::random_hex(1)));
     if fs::write(&tmp, serde_json::to_string_pretty(&cfg).unwrap_or_default()).is_ok() && fs::rename(&tmp, &path).is_err() {
         let _ = fs::remove_file(&tmp);
     }
@@ -587,6 +623,12 @@ fn step(e: &Value) -> Option<(&str, &Value)> {
     e["tool_call"].as_object()?.iter().find(|(k, _)| k.ends_with("ToolCall")).map(|(k, v)| (k.as_str(), v))
 }
 
+/// Whether a tool step's result says it was refused, not run: `rejected`, as a command's, or a `...PermissionDenied`, as
+/// a write's (`writePermissionDenied`).
+fn refused_call(result: &Value) -> bool {
+    result.as_object().is_some_and(|o| o.keys().any(|k| k == "rejected" || k.ends_with("PermissionDenied") || k == "permissionDenied"))
+}
+
 /// Reads one turn's events.
 #[derive(Default)]
 pub struct Turn {
@@ -658,6 +700,13 @@ impl Turn {
                 }
                 let result = &body["result"];
                 match kind {
+                    // one of the app's tools that run code, refused by its deny rule: the page offers to allow it by name
+                    "mcpToolCall" if crate::opencode::RUNS_CODE.contains(&args["toolName"].as_str().unwrap_or("")) && refused_call(result) => {
+                        let tool = args["toolName"].as_str().unwrap_or("");
+                        if !self.blocked.iter().any(|b| b["name"] == tool) {
+                            self.blocked.push(crate::opencode::code_tool_card(tool));
+                        }
+                    }
                     "mcpToolCall" => {
                         // only pictures from our own tools and Studio screenshots are shown
                         let tool = args["toolName"].as_str().unwrap_or("");
@@ -887,6 +936,7 @@ mod tests {
         assert!(!chat_saved_in(&cfg, "gone"));
         assert!(!chat_saved_in(&cfg, ""));
         assert!(!chat_saved_in(&cfg, "../hash1"));
+        assert!(!chat_saved_in(&cfg, "..") && !chat_saved_in(&cfg, "."), "never the store's own folders");
         let _ = fs::remove_dir_all(&cfg);
     }
 
@@ -897,6 +947,9 @@ mod tests {
         names.sort();
         assert_eq!(names, ["git", "notion"]);
         assert!(server_names("not json").is_empty());
+        // a trailing comma with a comment after it, before the closing bracket
+        let text = "{\"mcpServers\": {\"notion\": {\"url\": \"u\"}, // off for now\n  /* and this */ }, }";
+        assert_eq!(server_names(text), ["notion"]);
     }
 
     #[test]
@@ -939,6 +992,17 @@ mod tests {
         assert!(deny.contains(&"Write(**/.cursor/**)") && deny.contains(&"Write(/w/cursor/config/**)"));
         assert!(!allow.iter().any(|a| a.starts_with("Shell(*") || a.starts_with("Write")), "no blanket allow");
         assert!(allow.contains(&"WebFetch(*)"), "web pages, as Claude Code may fetch them");
+        // the app's tools that run code: refused unless allowed by name, each on its own
+        assert!(deny.contains(&"Mcp(rbxkit:rbx_texture)") && deny.contains(&"Mcp(rbxkit:rbx_blender)"));
+        let some = permissions(&servers, &["rbx_texture".into()], &[], &[]);
+        let deny: Vec<&str> = some["deny"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert!(!deny.contains(&"Mcp(rbxkit:rbx_texture)") && deny.contains(&"Mcp(rbxkit:rbx_blender)"));
+        // refused, it becomes the card that offers to allow it
+        let refused = PICTURES.replace(r#""result":{"success""#, r#""result":{"rejected":{"reason":""},"was""#);
+        let mut t = Turn::default();
+        let out = t.feed(&serde_json::from_str(&refused).unwrap());
+        let end = t.feed(&json!({"type": "result", "subtype": "success", "usage": {}}));
+        assert!(out.iter().chain(&end).any(|o| matches!(o, Out::Blocked(b) if b[0]["name"] == "rbx_texture")), "a card for it");
     }
 
     #[test]

@@ -3,7 +3,8 @@
 -- Then:  return shared.RbxVfx.start("Slam", Vector3.new(0, 3, 0))
 --        return shared.RbxVfx.to(0.1)     -- then screen_capture; repeat per moment
 --        return shared.RbxVfx.stop()
-local VFX = game:GetService("ReplicatedStorage"):WaitForChild("VFX")
+local VFX = game:GetService("ReplicatedStorage"):WaitForChild("VFX", 5)
+if not VFX then error("there is no ReplicatedStorage.VFX folder (waited 5 seconds): install the VFX modules first") end
 local K = shared.RbxVfx or {}
 shared.RbxVfx = K
 

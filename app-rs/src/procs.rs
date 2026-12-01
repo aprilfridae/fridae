@@ -192,6 +192,9 @@ fn reap_in(dir: &std::path::Path) -> usize {
         }
         let _ = fs::remove_file(&file);
     }
+    // the ledgers are read and cleared: ending the processes (seconds, for one that takes its time) is done without
+    // the lock, so this run's first chats can note their processes meanwhile
+    drop(_l);
     let ended = groups.len();
     crate::paths::end_trees(&groups);
     ended

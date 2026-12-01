@@ -100,7 +100,8 @@ impl Native {
     /// Kept in `dir` until the chat's next message (`load`): one file, replaced whole.
     pub fn keep(&self, dir: &Path) -> io::Result<()> {
         fs::create_dir_all(dir)?;
-        let tmp = dir.join(format!(".native.json.{}.tmp", std::process::id()));
+        // (a name of its own for each write: two threads of this app may keep one at once)
+        let tmp = dir.join(format!(".native.json.{}-{}.tmp", std::process::id(), paths::random_hex(1)));
         fs::write(&tmp, self.json().to_string())?;
         fs::rename(&tmp, dir.join("native.json"))
     }
@@ -148,7 +149,8 @@ pub fn install(n: &Native, account: Option<&str>, folder: &Path) -> Result<Strin
     match n.ai.as_str() {
         "claude" => claude_install(&claude_config(account, true).ok_or("That Claude account isn't set up here.")?, n, folder),
         "chatgpt" => codex_install(&codex_home(), n, &at),
-        "cursor" => cursor_install(&crate::cursor::config_dir(), n, &at),
+        // Cursor finds its chats by the MD5 of the folder's real path (as `project_slug` names it), links followed
+        "cursor" => cursor_install(&crate::cursor::config_dir(), n, &paths::real_as_far_as_exists(folder).display().to_string()),
         "opencode" => opencode_install(n, folder),
         _ => Err("This AI's conversations are not carried.".into()),
     }
@@ -190,7 +192,7 @@ fn add(dest: &Path, data: &[u8]) -> Result<(), String> {
     let dir = dest.parent().ok_or("No folder for a file.")?;
     let name = dest.file_name().ok_or("No name for a file.")?.to_string_lossy().to_string();
     fs::create_dir_all(dir).map_err(|e| format!("Couldn't make {}: {e}", dir.display()))?;
-    let tmp = dir.join(format!(".{name}.fridae-carry-{}", std::process::id()));
+    let tmp = dir.join(format!(".{name}.fridae-carry-{}-{}", std::process::id(), paths::random_hex(1)));
     let written = create_new(&tmp, data);
     let placed = written.and_then(|()| match fs::hard_link(&tmp, dest) {
         Ok(()) => Ok(()),
@@ -379,15 +381,28 @@ fn codex_home() -> PathBuf {
     std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| paths::home_dir().join(".codex"))
 }
 
-/// Every saved Codex conversation with this id, active or archived (`rollout-<time>-<id>.jsonl`).
+/// Every saved Codex conversation with this id, active or archived (`rollout-<time>-<id>.jsonl`). Looked for by name
+/// through every folder (Codex keeps one a day: `sessions/2026/11/30/`), however many conversations there are: only
+/// the matches are kept, so a full history never hides one (`files_under` gives up past MOST_FILES).
 fn rollouts(home: &Path, session: &str) -> Vec<PathBuf> {
     let end = format!("-{session}.jsonl");
-    ["sessions", "archived_sessions"]
-        .iter()
-        .flat_map(|d| files_under(&home.join(d)))
-        .filter(|(rel, _)| rel.rsplit('/').next().is_some_and(|n| n.starts_with("rollout-") && n.ends_with(&end)))
-        .map(|(_, p)| p)
-        .collect()
+    fn walk(dir: &Path, depth: usize, end: &str, out: &mut Vec<PathBuf>) {
+        for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let Ok(m) = fs::symlink_metadata(e.path()) else { continue };
+            let name = e.file_name().to_string_lossy().to_string();
+            if m.is_dir() && depth < 6 {
+                walk(&e.path(), depth + 1, end, out);
+            } else if m.is_file() && name.starts_with("rollout-") && name.ends_with(end) && safe_path(&name) {
+                out.push(e.path());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for d in ["sessions", "archived_sessions"] {
+        walk(&home.join(d), 0, &end, &mut out);
+    }
+    out.sort();
+    out
 }
 
 /// A Codex conversation: its rollout file, under `sessions/`. Not one that is archived, a fork (it reads its
@@ -768,6 +783,25 @@ mod tests {
         assert_eq!(roots, ["/Users/a/castle", "/opt/shared"]);
         assert_eq!(moved_roots(&[json!(r"D:\x")], Some("/a"), "/b"), ["/b"], "never no workspace at all");
         assert!(moved_roots(&[], Some("/a"), "/b").is_empty());
+    }
+
+    #[test]
+    fn a_codex_conversation_is_found_among_more_than_four_hundred() {
+        let (from, to) = (fresh("codex-many-from"), fresh("codex-many-to"));
+        for i in 0..(MOST_FILES + 20) {
+            write(&from.join(format!("sessions/2026/11/{:02}/rollout-x-{i:05}.jsonl", i % 28 + 1)), b"{}\n");
+        }
+        let id = "019a0000-0000-7000-8000-00000000beef";
+        let rel = format!("sessions/2026/11/30/rollout-2026-11-30T10-00-00-{id}.jsonl");
+        write(&from.join(&rel), format!("{}\n", json!({"type": "session_meta", "payload": {"id": id, "cwd": "/a"}})).as_bytes());
+        let files = codex_export(&from, id).expect("found among many");
+        let n = Native { ai: "chatgpt".into(), session: id.into(), files };
+        // and the copy already here is still found, so another copy is never put beside it
+        for i in 0..(MOST_FILES + 20) {
+            write(&to.join(format!("sessions/2026/10/{:02}/rollout-y-{i:05}.jsonl", i % 28 + 1)), b"{}\n");
+        }
+        write(&to.join(format!("sessions/2026/12/01/rollout-2026-12-01T00-00-00-{id}.jsonl")), b"{\"other\":1}\n");
+        assert!(codex_install(&to, &n, "/b").is_err(), "the other copy here is seen");
     }
 
     #[test]

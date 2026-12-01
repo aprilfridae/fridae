@@ -128,7 +128,8 @@ fn notify(title: &str, body: &str, _chat: &str) {
     use crate::paths::Start;
     let Some(exe) = paths::which("notify-send") else { return };
     let mut cmd = std::process::Command::new(exe);
-    cmd.args(["-a", "Fridae", title, body]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    // (`--`: a title that starts with "-" is the title, never an option)
+    cmd.args(["-a", "Fridae", "--", title, body]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     if let Ok(mut child) = cmd.start() {
         std::thread::spawn(move || {
             let _ = child.wait();
@@ -272,7 +273,9 @@ mod mac {
             return;
         }
         let (title, body, chat) = (title.to_string(), body.to_string(), chat.to_string());
-        let caught = objc2::exception::catch(std::panic::AssertUnwindSafe(move || {
+        // this runs on the app's own threads, which have no pool of their own: what Cocoa hands back for later
+        // release (the sound, the request, the dictionary) is released here, not kept for the app's whole life
+        let caught = objc2::rc::autoreleasepool(|_| objc2::exception::catch(std::panic::AssertUnwindSafe(move || {
             let Some(center) = center() else { return };
             let mut first = false;
             ASKED.call_once(|| {
@@ -293,7 +296,7 @@ mod mac {
                 }
             });
             let _: () = unsafe { msg_send![center, requestAuthorizationWithOptions: AUTH_ALERT | AUTH_SOUND, completionHandler: &*then] };
-        }));
+        })));
         if caught.is_err() {
             eprintln!("alerts: the notification centre refused the notification");
         }

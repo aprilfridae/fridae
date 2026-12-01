@@ -1407,8 +1407,11 @@ function splitExpert(name, expert) {
 let projects = { projects: [], default_parent: "", git: false };
 /* this computer's projects, then those of the computers it is paired with (ui/src/remote) */
 async function readProjects() { const r = await api("/api/projects"); return window.fridae ? fridae.remote.withProjects(r) : r; }
+let projSeq = 0;
 async function loadProjects() {
-  try { projects = await readProjects(); } catch (e) {}
+  /* (only the newest ask counts: an older answer that comes late would put the list back as it was) */
+  const mine = ++projSeq;
+  try { const r = await readProjects(); if (mine !== projSeq) return; projects = r; } catch (e) {}
   for (const p of agents.values()) if (p.start && p.start.step === "folder") p.start.paint();
   sideToStore(); paintView();
 }
@@ -1548,7 +1551,10 @@ function onEvent(e) {
 /* a passing word from the app, over the message box (see say) */
 function note(text) { say(text); }
 function addFile(file) { fridaeDo((f) => f.chat.addFile(file)); }
+/* a file goes to the message box only while the chat is what is in front: not under Settings or Usage, not on Overview */
+const takesFiles = () => view === "chat" && !document.body.classList.contains("setup") && !document.body.classList.contains("usage");
 document.addEventListener("paste", (e) => {
+  if (!takesFiles()) return;
   const items = (e.clipboardData && e.clipboardData.items) || [];
   let took = false;
   for (const it of items) if (it.kind === "file") { const f = it.getAsFile(); if (f) { addFile(f); took = true; } }
@@ -1565,6 +1571,7 @@ document.addEventListener("drop", (e) => {
   e.preventDefault();
   /* the page never learns where a dropped file is, so videos reach the Promos form only through the app (not on Windows) or Attach clips */
   if (view === "promos") { fridae.promos.note([...e.dataTransfer.files].some((f) => /^(video|audio)\//.test(f.type || "")) ? "Use Attach clips to choose videos: a video dropped here can't be used where it is." : "Only video and music files can be used here."); return; }
+  if (!takesFiles()) return;   /* (the drop is still kept from opening the file in the window) */
   [...e.dataTransfer.files].forEach(addFile);
 });
 /* videos and music the app was handed (dropped on the window): [clip: <path>] lines in the message box */
@@ -1609,10 +1616,13 @@ function openChatById(id) {
 }
 /* a saved chat opened again: shown as soon as its pane exists, whether the reply or its first event comes first */
 let pendingSelect = null;
+let openSeq = 0;
 async function openSaved(id, tab) {
+  const mine = ++openSeq;
   let r; try { r = await api("/api/open-chat", { id }); } catch (e) { r = { ok: false }; }
   if (!r.ok) { note("That chat could not be opened."); return; }
   loadHistory();
+  if (mine !== openSeq) return;   /* another chat was asked for since: that one is the one to show */
   if (agents.has(r.agent)) { select(r.agent); if (tab) setView(tab); }
   else pendingSelect = { id: r.agent, tab };
 }
@@ -2130,10 +2140,11 @@ function zoom(src, list, from) { fridaeDo((f) => f.zoom(src, list, from)); }
 fridaeDo((f) => f.mount("lightbox", $("light-host")));
 /* Escape closes whatever is open over the page; a menu of the message box hands the keyboard back to its button */
 document.addEventListener("keydown", (e) => {
-  if (e.key !== "Escape") return;
+  if (e.key !== "Escape" || e.defaultPrevented) return;   /* (a field or menu that used the key already) */
   const b = document.body.classList, over = b.contains("setup") || b.contains("usage") || b.contains("pd-open");
   const typing = e.target instanceof Element && !!e.target.closest("textarea, input, select, [contenteditable]");
   closeSetup(); closeUsage(); closeProject(); fridaeDo((f) => f.chat.escape());
+  if (over) e.preventDefault();   /* so what is under it (a note on the map) keeps its turn for the next press */
   /* Promos is left for the chat, as its Chat tab does, unless a window was closed or a field has the keyboard */
   if (!over && !typing && view === "promos") setView("chat");
 });
@@ -2242,12 +2253,16 @@ function boot() {
 const ONCE = new URLSearchParams(location.search).has("once");
 const SHOW = new URLSearchParams(location.search).get("show");
 let bootMark = Infinity;  /* agents created after the first batch get selected; replayed ones do not */
+let booted = false, appBoot = null;  /* the first batch has been seen (even an empty one, once); the app's own start id */
 async function poll() {
   if (ONCE) { const r = await api("/api/events?after=0&wait=0"); for (const e of r.events) { onEvent(e); overviewNote(e); } if (SHOW) select(SHOW); fridae.chat.toLatest(); swarmPrime(); if (new URLSearchParams(location.search).has("menu")) $("model").click(); return; }
   for (;;) {
     try {
       const r = await api("/api/events?after=" + after);
-      const first = after === 0;
+      /* the app started again since this page began: its event numbers began again too, so the page starts over */
+      if (r.boot !== undefined) { if (appBoot !== null && r.boot !== appBoot) { location.reload(); return; } appBoot = r.boot; }
+      const first = !booted;
+      booted = true;
       for (const e of r.events) { after = e.id; onEvent(e); overviewNote(e); }
       if (r.events.length > 40) fridae.chat.calm();   /* a chat put back from its log is simply there: nothing fades in */
       if (r.events.length) fridae.chat.waiting();     /* what waits for the user stays at the end of its chat */

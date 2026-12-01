@@ -423,9 +423,15 @@ fn forget_read(run: &mut Value, reopened: &[String]) {
     }
 }
 
-/// The Lead or any helper working on this game: undo waits for them.
-fn run_busy(project: &str, lead: &str) -> bool {
-    agents::agents().iter().any(|a| a.busy() && (a.id == lead || (a.team().is_some() && a.project().is_some_and(|p| projects::same(&p, project)))))
+/// The Lead or any helper working on this game: undo waits for them. A swarm's members work in copies of their own
+/// (`swarm-trees`), so they count by the project their run is for.
+pub(crate) fn run_busy(project: &str, lead: &str) -> bool {
+    agents::agents().iter().any(|a| {
+        a.busy()
+            && (a.id == lead
+                || (a.team().is_some() && a.project().is_some_and(|p| projects::same(&p, project)))
+                || crate::swarm::project_of(&a.id).is_some_and(|p| projects::same(&p, project)))
+    })
 }
 
 /// How the report names a checkpoint.

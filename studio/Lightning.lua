@@ -84,6 +84,8 @@ function Lightning.strike(h, from, to, options)
 	local grow, hold, fade = options.grow or 0.06, options.hold or 0.5, options.fade or 0.15
 	local seed = options.seed or math.floor(os.clock() * 1000) % 100000
 
+	-- the ends are checked before anything is made, so a bad end leaves no part behind
+	local length = (toPosition(to) - toPosition(from)).Magnitude
 	local holder = Instance.new("Part")
 	holder.Name = "LightningBolt"
 	holder.Anchored, holder.CanCollide, holder.CanQuery, holder.CanTouch = true, false, false, false
@@ -93,7 +95,6 @@ function Lightning.strike(h, from, to, options)
 	holder.Parent = options.parent or workspace
 
 	local bolt = { finished = false, points = {} }
-	local length = (toPosition(to) - toPosition(from)).Magnitude
 	local segments = math.clamp(math.ceil(length / step), 3, 48)
 	local forkSegments = 8
 
@@ -129,9 +130,12 @@ function Lightning.strike(h, from, to, options)
 		for _, fork in ipairs(forks) do
 			local startIndex = rng:NextInteger(2, math.max(2, segments - 1))
 			local origin = pts[startIndex]
-			local along = (pts[#pts] - pts[1]).Unit
+			local span = pts[#pts] - pts[1]
+			-- the two ends can sit on the same spot: there is no direction then, so a fork goes up instead of to NaN
+			local along = span.Magnitude > 0.001 and span.Unit or Vector3.yAxis
 			local off = Vector3.new(rng:NextNumber(-1, 1), rng:NextNumber(-1, 1), rng:NextNumber(-1, 1))
-			local target = origin + (along + off).Unit * length * rng:NextNumber(0.15, 0.3)
+			local aim = along + off
+			local target = origin + (aim.Magnitude > 0.001 and aim.Unit or along) * length * rng:NextNumber(0.15, 0.3)
 			local fpts = Lightning.points(origin, target, forkSegments, jag * 1.6, shapeSeed + startIndex)
 			for i, p in ipairs(fpts) do fork.atts[i].WorldPosition = p end
 		end
@@ -184,12 +188,14 @@ function Lightning.chain(h, points, options)
 	options = options or {}
 	local hop = options.hop or 0.05
 	local bolts = {}
+	-- one seed for the chain, so each link gets its own shape (a seed taken from the clock would repeat within a frame)
+	local baseSeed = options.seed or math.floor(os.clock() * 1000) % 100000
 	for i = 1, #points - 1 do
 		local o = table.clone(options)
 		o.delay = (options.delay or 0) + hop * (i - 1)
 		-- every link holds until the whole chain has closed
 		o.hold = (options.hold or 0.5) + hop * (#points - 1 - i)
-		o.seed = options.seed and (options.seed + i * 977) or nil
+		o.seed = baseSeed + i * 977
 		bolts[i] = Lightning.strike(h, points[i], points[i + 1], o)
 	end
 	return bolts

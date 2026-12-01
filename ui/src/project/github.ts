@@ -13,11 +13,13 @@ const running = () => { const i = ghProj.get().info; return !!(i && i.last_push 
 export let panelPath = "";
 export function setPanelPath(p: string) { panelPath = p; }
 
+let asked = 0;
 export async function loadGithub(project?: string) {
   project = project || panelPath;
+  const mine = ++asked;
   let r: any = null;
   try { r = await api("/api/github/status" + (project ? "?project=" + encodeURIComponent(project) : "")); } catch (e) { return; }
-  if (!r) return;
+  if (!r || mine !== asked) return;   /* (a newer ask, maybe for another project, has its own answer coming) */
   if (project) ghProj.set({ path: project, info: r.project || null });
   store.set({ gh: r });
   clearTimeout(poll);

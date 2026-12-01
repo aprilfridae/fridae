@@ -3,7 +3,7 @@
 import { store } from "../store";
 import { host } from "../host";
 import { H } from "../chat/host";
-import { openSetup, openUsage } from "../windows";
+import { closeSetup, closeUsage, openSetup, openUsage } from "../windows";
 import { match, type Cmd } from "./keys";
 import { openPalette, pal, closePalette } from "./state";
 import { findOpen } from "../chat/Find";
@@ -18,8 +18,12 @@ export function projectChats(): { id: string; name: string }[] {
 }
 const inChat = () => H.view === "chat" && !document.body.classList.contains("setup") && !document.body.classList.contains("usage");
 
+/* Settings and Usage are put away when a command goes to a chat or a page, so none stays open over what it opened */
+export function leaveWindows() { closeSetup(); closeUsage(); }
+
 export function run(cmd: Cmd, n?: number) {
   if (cmd !== "palette" && cmd !== "searchAll" && cmd !== "keys") closePalette();
+  if (cmd === "newChat" || cmd === "newProject" || cmd === "overview" || cmd === "prevChat" || cmd === "nextChat" || cmd === "jump") leaveWindows();
   switch (cmd) {
     case "palette": if (pal.get().open && pal.get().mode === "all") closePalette(); else openPalette("all"); return;
     case "searchAll": openPalette("messages"); return;

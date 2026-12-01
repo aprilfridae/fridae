@@ -628,7 +628,7 @@ def read_file(name, path, project=None):
     s = find(name, project)
     base = os.path.realpath(s["dir"])
     full = os.path.realpath(os.path.join(base, (path or "").replace("\\", "/").lstrip("/")))
-    if os.path.commonpath([base, full]) != base:
+    if not rbxpaths.is_inside(full, base):
         raise LookupError("'%s' is outside the skill's folder." % path)
     if not os.path.isfile(full):
         raise LookupError("No file '%s' in skill %s. Its files: %s" % (path, s["id"], ", ".join(_files(s["dir"])[:40])))
@@ -710,8 +710,9 @@ def folder_hash(d):
     return _digest((rel, _bytes(full)) for rel, full in _tree(d))
 
 
-def _ignore(_dir, names):
-    return [n for n in names if n.startswith(".") or n in SKIP_DIRS]
+def _ignore(folder, names):
+    # a link is never followed into a copy: it could lead to any file on the computer
+    return [n for n in names if n.startswith(".") or n in SKIP_DIRS or os.path.islink(os.path.join(folder, n))]
 
 
 def _read_json(path, default):
@@ -757,9 +758,15 @@ def _locked(root):
         rbxpaths.free_lock(path, mine)
 
 
+_DEVICE_NAMES = {"con", "prn", "aux", "nul"} | {"com%d" % i for i in range(1, 10)} | {"lpt%d" % i for i in range(1, 10)}
+
+
 def _safe(name):
     """A folder name for a skill name."""
-    return re.sub(r'[\\/:*?"<>|\x00-\x1f]', "-", name).strip(" .") or "skill"
+    safe = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "-", name).strip(" .") or "skill"
+    if safe.split(".")[0].lower() in _DEVICE_NAMES:     # Windows cannot make a folder with such a name
+        safe += "-skill"
+    return safe
 
 
 def _free(parent, name, sep):
@@ -1395,7 +1402,7 @@ def _mine(d):
     if not isinstance(d, str) or not d:
         return False
     root, real = os.path.realpath(user_dir()), os.path.realpath(d)
-    return real != root and os.path.commonpath([root, real]) == root
+    return real != root and rbxpaths.is_inside(real, root)
 
 
 def _aside(d, name):
@@ -1637,12 +1644,23 @@ def decide(id, choice, merged_text=None):
             if a_mine and differ and os.path.isdir(a_dir):
                 _mark(a_dir, {"supersedes": [b]})
         elif choice == "replace":
+            aside_to = None
             if not a_kit:
-                _aside(a_dir, a)
-            target, _ = skill_home(root, b, side_meta(b_dir)["description"] if side_meta(b_dir) else "",
-                                   near=a_dir if (a_mine or a_kit) else None)
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            os.rename(b_dir, target)
+                if not _mine(a_dir):
+                    raise ValueError(NOT_MINE)
+                if os.path.isdir(a_dir):
+                    aside_to = _free(os.path.join(user_dir(), REPLACED), _safe(a), " ")
+                    os.makedirs(os.path.dirname(aside_to), exist_ok=True)
+                    os.rename(a_dir, aside_to)
+            try:
+                target, _ = skill_home(root, b, side_meta(b_dir)["description"] if side_meta(b_dir) else "",
+                                       near=a_dir if (a_mine or a_kit) else None)
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                os.rename(b_dir, target)
+            except BaseException:       # the skill in use goes back: it is never left moved with nothing in its place
+                if aside_to and os.path.isdir(aside_to) and not os.path.lexists(a_dir):
+                    os.rename(aside_to, a_dir)
+                raise
             patch = {"name": os.path.basename(target)} if os.path.basename(target) != b else {}
             if differ:
                 patch["supersedes"] = [a]

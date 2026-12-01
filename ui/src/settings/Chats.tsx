@@ -66,6 +66,7 @@ function LongChats() {
   );
 }
 
+let deleting = false;
 export function Chats() {
   const saved = useStore((s) => s.saved), [open, setOpen] = useState(false), [word, setWord] = useState("");
   useStore((s) => s.ais);
@@ -86,7 +87,11 @@ export function Chats() {
           <p class="sub">Type delete to unlock one deletion. A deleted chat can be put back below.</p>
           <Field id="saved-word" value={word} onInput={setWord} placeholder="Type delete" label="Type delete to unlock one deletion" />
           <div id="saved-list">
-            {all.map((c) => row(c, "Delete", async () => { await api("/api/delete-chat", { id: c.id, confirm: word }); setWord(""); await host.reloadSaved(); }, !unlocked))}
+            {all.map((c) => row(c, "Delete", async () => {
+              /* one deletion per word typed: the box is emptied at once, so a quick second press deletes nothing */
+              const said = word; if (deleting) return; deleting = true; setWord("");
+              try { await api("/api/delete-chat", { id: c.id, confirm: said }); await host.reloadSaved(); } finally { deleting = false; }
+            }, !unlocked))}
             {!all.length && <p class="sub">No saved chats to delete.</p>}
           </div>
           <div class="g-group" id="saved-gone-head" hidden={gone.length === 0}>Deleted</div>

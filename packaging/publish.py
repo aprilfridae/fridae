@@ -3,7 +3,8 @@
 
     python publish.py 1.9.2 "What changed, in a line or two"
 
-It sets the version, builds the program (build_app.py), zips it, and creates a GitHub release
+It checks the version in python/rbxpaths.py is the one asked for, committed and pushed (when it is not, it sets it
+and stops, so the release's tag holds it), builds the program (build_app.py), zips it, and creates a GitHub release
 in rbxpaths.UPDATE_REPO with the zip attached. Needs Rust, PyInstaller and the
 GitHub CLI (`gh`) signed in to the account that owns the repository.
 Everything in a release is public.
@@ -21,17 +22,35 @@ from build_app import BUILD
 OLD_EXE_NAME = "Fridae Studios.exe"
 
 
+def git(*args):
+    """The output of a git command run in the repository (no network: it only reads local state)."""
+    return subprocess.run(["git", *args], cwd=KIT, check=True, capture_output=True, text=True).stdout
+
+
 def main():
     if len(sys.argv) < 3 or not re.fullmatch(r"\d+\.\d+\.\d+", sys.argv[1]):
         sys.exit(__doc__)
     version, notes = sys.argv[1], sys.argv[2]
     path = os.path.join(KIT, "python", "rbxpaths.py")
-    src = open(path, encoding="utf-8").read()
-    src, n = re.subn(r'^VERSION = "[^"]+"', 'VERSION = "%s"' % version, src, count=1, flags=re.M)
-    if n != 1:
-        sys.exit("could not find VERSION in rbxpaths.py")
-    open(path, "w", encoding="utf-8").write(src)
+    with open(path, encoding="utf-8") as fh:
+        src = fh.read()
     repo = re.search(r'^UPDATE_REPO = "([^"]+)"', src, flags=re.M).group(1)
+    if not re.search(r'^VERSION = "%s"' % re.escape(version), src, flags=re.M):
+        src, n = re.subn(r'^VERSION = "[^"]+"', 'VERSION = "%s"' % version, src, count=1, flags=re.M)
+        if n != 1:
+            sys.exit("could not find VERSION in rbxpaths.py")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(src)
+        # The Mac and Linux builds run on GitHub from the release's tag, so the tag must hold this version. Nothing
+        # is built until the bump is committed and pushed.
+        sys.exit("VERSION in python/rbxpaths.py is now %s. Commit and push that, then run this again, so the "
+                 "release's tag (and the Mac and Linux builds made from it) carries the same version." % version)
+    # the bump must be committed and on the remote before a tag is made from it
+    if git("status", "--porcelain", "--", path):
+        sys.exit("python/rbxpaths.py has changes that are not committed. Commit and push them, then run this again.")
+    if git("rev-list", "@{u}..HEAD").strip():
+        sys.exit("There are commits that are not pushed. Push them, then run this again, so the release's tag holds them.")
+    head = git("rev-parse", "HEAD").strip()
 
     print("Building %s ..." % version)
     import build_app
@@ -51,7 +70,7 @@ def main():
     print("Zipped %d files (%.0f MB)" % (count, os.path.getsize(zpath) / 1e6))
     print("Publishing to %s ..." % repo)
     subprocess.run(["gh", "release", "create", "v" + version, zpath, "--repo", repo,
-                    "--title", "Fridae " + version, "--notes", notes], check=True)
+                    "--target", head, "--title", "Fridae " + version, "--notes", notes], check=True)
     print("Published. Installed copies pick it up within a few hours, or at once from Setup > Check now.")
 
 

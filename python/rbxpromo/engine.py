@@ -172,7 +172,7 @@ def _download(url, dest, on_fraction=None):
             got += len(chunk)
             if on_fraction and total:
                 on_fraction(got / total)
-    os.replace(part, dest)
+    rbxpaths.replace(part, dest)
 
 
 # ---------------------------------------------------------------- state
@@ -373,10 +373,10 @@ def _step_node(progress):
     shutil.rmtree(stage, ignore_errors=True)
     if ext == "zip":
         with zipfile.ZipFile(archive) as z:
-            z.extractall(stage)
+            _extract_zip(z, stage)
     else:
         with tarfile.open(archive) as t:
-            t.extractall(stage)
+            _extract_tar(t, stage)
     shutil.rmtree(_p("node"), ignore_errors=True)
     os.replace(os.path.join(stage, name), _p("node"))
     shutil.rmtree(stage, ignore_errors=True)
@@ -454,9 +454,15 @@ def _lock_path():
     return _p(".install.lock")
 
 
+_LOCK_MINE = None
+
+
 def _take_lock():
-    """Claim the engine folder for this install: {"pid", "started"} in .install.lock. A lock whose process has
-    ended is taken over; a live one means another install is running."""
+    """Claim the engine folder for this install: {"pid", "started", "token"} in .install.lock. A lock whose process
+    has ended is taken over (moved aside first, so only one install can take it over, and a live one is put back);
+    a live one means another install is running."""
+    global _LOCK_MINE
+    import secrets
     path = _lock_path()
     for _ in range(3):
         try:
@@ -475,24 +481,70 @@ def _take_lock():
                 started = time.strftime("%H:%M", time.localtime(held.get("started") or 0))
                 raise EngineError(f"The promo engine is already being installed (process {held['pid']}, started {started}). "
                                   "Wait for that install to finish, then check again.")
-            try:
-                os.remove(path)  # left by an install that was stopped
-            except FileNotFoundError:
-                pass
+            _break_lock(path)  # left by an install that was stopped
             continue
+        token = secrets.token_hex(8)
         with os.fdopen(fd, "w") as f:
-            json.dump({"pid": os.getpid(), "started": time.time()}, f)
+            json.dump({"pid": os.getpid(), "started": time.time(), "token": token}, f)
+        _LOCK_MINE = token
         return
     raise EngineError(f"Could not claim {path} for the install. Try again.")
 
 
+def _break_lock(path):
+    """Remove a lock whose process is gone, without removing a live one another install made in the meantime: the file
+    is moved to a name of its own, looked at again, and put back when its process is alive."""
+    grave = "%s.old.%d" % (path, os.getpid())
+    try:
+        os.rename(path, grave)
+    except OSError:
+        return
+    held = rbxpaths.read_json(grave)
+    if isinstance(held, dict) and _pid_alive(held.get("pid")) and held.get("pid") != os.getpid():
+        try:
+            os.link(grave, path)
+        except OSError:
+            pass
+    try:
+        os.remove(grave)
+    except OSError:
+        pass
+
+
 def _drop_lock():
+    global _LOCK_MINE
     held = rbxpaths.read_json(_lock_path())
-    if isinstance(held, dict) and held.get("pid") == os.getpid():
+    if _LOCK_MINE and isinstance(held, dict) and held.get("token") == _LOCK_MINE:   # only while it is still ours
         try:
             os.remove(_lock_path())
         except OSError:
             pass
+    _LOCK_MINE = None
+
+
+def _extract_zip(z, dest):
+    """Unpack a zip, refusing any member that would land outside `dest`."""
+    for name in z.namelist():
+        if os.path.isabs(name) or not rbxpaths.is_inside(os.path.join(dest, name), dest):
+            raise EngineError(f"The download holds a file that would be written outside its folder ({name[:80]}), so it was not unpacked.")
+    z.extractall(dest)
+
+
+def _extract_tar(t, dest):
+    """Unpack a tar with Python's own safe filter (nothing outside `dest`, no special files, no links that leave it);
+    where Python lacks the filter, each member and each link's target is checked here."""
+    if hasattr(tarfile, "data_filter"):
+        t.extractall(dest, filter="data")
+        return
+    for m in t.getmembers():
+        target = os.path.join(dest, m.name)
+        if os.path.isabs(m.name) or not rbxpaths.is_inside(target, dest) or not (m.isfile() or m.isdir() or m.issym() or m.islnk()):
+            raise EngineError(f"The download holds a file that would be written outside its folder ({m.name[:80]}), so it was not unpacked.")
+        if m.issym() and not rbxpaths.is_inside(os.path.join(os.path.dirname(target), m.linkname), dest):
+            raise EngineError(f"The download holds a link that leaves its folder ({m.name[:80]}), so it was not unpacked.")
+        if m.islnk() and not rbxpaths.is_inside(os.path.join(dest, m.linkname), dest):
+            raise EngineError(f"The download holds a link that leaves its folder ({m.name[:80]}), so it was not unpacked.")
+    t.extractall(dest)
 
 
 def install(progress=None, dry_run=False):

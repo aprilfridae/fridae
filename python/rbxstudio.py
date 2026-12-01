@@ -132,6 +132,10 @@ class Studio:
                 subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True, creationflags=no_window())
             else:
                 p.kill()
+            try:
+                p.wait(timeout=5)     # reaped, so no defunct process is left behind
+            except subprocess.TimeoutExpired:
+                pass
 
     def _read(self):
         try:

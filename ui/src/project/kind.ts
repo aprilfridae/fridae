@@ -8,7 +8,7 @@ export const isGameProj = (path: string | null | undefined) => !!path && isGame(
 /* the pages of no one project: Overview and New project */
 export const isPage = (v: string) => v === "newproj" || v === "all";
 /* "H:/games/obby-rush" -> "obby-rush" */
-export const baseName = (p: string) => p.split(/[\/]/).filter(Boolean).pop() || p;
+export const baseName = (p: string) => p.split(/[\/\\]/).filter(Boolean).pop() || p;
 /* the project in front, as the app's list has it */
 export function frontProj(): Project | null {
   const path = store.get().nav.proj;

@@ -3374,7 +3374,13 @@ wry on WebKitGTK 4.1, arboard. `cargo build --no-default-features` has no window
   From source, `rbxpaths.SRC` is this folder and `rbxpaths.KIT` the repo's top folder; packaged, both are the bundle.
 - `packaging/` - the builds: `build_app.py` and `build_exe.bat` (Windows), `build_mac.py`, `build_linux.py`,
   `rbxkit.spec` (PyInstaller, run from the top folder), `build_datas.py`, `publish.py`, `make_release.py`, and
-  `docker/`, `linux/`.
+  `docker/`, `linux/`. `publish.py` releases in two runs: the first bumps `VERSION` and stops; commit and push that,
+  then run it again, and the tag is made from the pushed commit (so the Mac and Linux builds read the new version).
+  `.github/workflows/checks.yml` runs clippy (only the `clippy.toml` bans fail it, such as spawning without
+  `paths::Start`) and the Python tests on every push.
+- The updater keeps a staged update in the app's private folder (`paths::private_dir()/update`, protected from the
+  AIs), starts only a program inside it, and refuses a release with no SHA-256 or with a size or hash that doesn't
+  match. Releases are not signed yet.
 - `install/` - from source on Windows: `install.bat`, `rbx.cmd`; and `START-HERE-app.txt` (the packaged app's
   `START HERE.txt`).
 - `blender/` - the Blender tools.

@@ -188,7 +188,7 @@ def _save_base(base):
     tmp = base_path() + ".%s.tmp" % uuid.uuid4().hex[:8]
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(json.dumps(base, ensure_ascii=False, indent=1) + "\n")
-    os.replace(tmp, base_path())
+    rbxpaths.replace(tmp, base_path())
 
 
 def _merge(local, base, new):
@@ -697,6 +697,7 @@ def _apply(staged, manifest, base, src=None):
     # what only changed path upstream keeps its record (a note's file moves with it), before anything is dropped
     moves = _moves(base, new, units)
     if moves:
+        done = []       # (where it was, where it went): put back should a later move or the saving fail
         try:
             for old, p in sorted(moves.items()):
                 if _skill_of(old):
@@ -705,11 +706,18 @@ def _apply(staged, manifest, base, src=None):
                 if os.path.isfile(was) and not os.path.islink(was) and not os.path.lexists(to):
                     os.makedirs(os.path.dirname(to), exist_ok=True)
                     os.rename(was, to)
+                    done.append((was, to))
                     _prune(os.path.dirname(was), _top(_local_path(old, renamed)))
             _carry(base, moves, [])
             _carry_shared(moves, [])
             _save_base(base)
         except OSError as e:
+            for was, to in reversed(done):      # a move that is not recorded would later read as the user deleting the file
+                try:
+                    os.makedirs(os.path.dirname(was), exist_ok=True)
+                    os.rename(to, was)
+                except OSError:
+                    pass
             failed_on(", ".join(sorted(moves)), e)
     # what upstream dropped goes first, so a skill it renamed is not compared with its old self below; a dropped file
     # of a skill the vault still has goes with that skill, so a skill that clashes is left whole

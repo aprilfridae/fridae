@@ -337,7 +337,8 @@ fn write(store: &Map<String, Value>) {
     if let Some(dir) = file().parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let _ = std::fs::write(file(), serde_json::to_vec(&json!({"accounts": store})).unwrap_or_default());
+    // whole or not at all: a write cut short never leaves half a file that reads as no limits known
+    let _ = crate::promo::write_atomic(&file(), &serde_json::to_vec(&json!({"accounts": store})).unwrap_or_default());
 }
 
 /// What was said about one account, kept.

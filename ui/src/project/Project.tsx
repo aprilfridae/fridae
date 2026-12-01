@@ -19,6 +19,8 @@ const ghLine: Record<string, { ok: boolean; text: string } | undefined> = {}, gh
 async function git(action: string, extra?: Record<string, unknown>) {
   const pr = frontProj(); if (!pr) return null;
   const r = await api("/api/git", Object.assign({ path: pr.path, action }, extra || {}));
+  /* the panel was closed or shows another project by now: that project's answer is not for it */
+  if (!pd.get().open || pd.get().path !== pr.path) return r;
   const patch: any = {};
   if (r.state) patch.git = r.state;
   if (action !== "status" && r.text !== undefined) { patch.out = r.text; patch.warn = !r.ok; }

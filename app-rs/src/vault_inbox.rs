@@ -1205,9 +1205,9 @@ fn advise_in_background(jobs: Vec<Job>) {
             return;
         }
         std::thread::spawn(move || {
+            let _lowers = crate::paths::Lowers(&ADVISING);
             let stop = crate::agents::shutting;
             run_jobs(&jobs, &|prompt| crate::compact::skill_advice(prompt, &stop), &stop);
-            ADVISING.store(false, Ordering::SeqCst);
         });
     }
 }

@@ -67,7 +67,9 @@ apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 icons="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/256x256/apps"
 mkdir -p "$apps" "$icons"
 cp "$HERE/fridae.png" "$icons/fridae.png"
-sed "s|^Exec=.*|Exec=\\"$HERE/Fridae\\" %U|" "$HERE/fridae.desktop" > "$apps/fridae.desktop"
+# the folder's name goes into sed's replacement, where & and | and \\ mean something: each gets a backslash first
+esc="$(printf '%s' "$HERE" | sed 's/[&|\\\\]/\\\\&/g')"
+sed "s|^Exec=.*|Exec=\\"$esc/Fridae\\" %U|" "$HERE/fridae.desktop" > "$apps/fridae.desktop"
 echo "Fridae is in your apps now."
 """
 
@@ -145,7 +147,7 @@ def build_folder(headless=False):
         shutil.copyfile(window, os.path.join(folder, HEADLESS_NAME))
         executable(os.path.join(folder, HEADLESS_NAME))
         shutil.copyfile(SERVICE, os.path.join(folder, os.path.basename(SERVICE)))
-        with open(os.path.join(folder, "README-headless.txt"), "w") as f:
+        with open(os.path.join(folder, "README-headless.txt"), "w", encoding="utf-8") as f:
             f.write(HEADLESS_README)
         return folder
     shutil.copyfile(window, os.path.join(folder, APP_NAME))
@@ -169,11 +171,9 @@ def make_tar(folder, headless=False):
     return out
 
 
-def patch_webkit(appdir):
-    """WebKitGTK starts its helper programs (WebKitWebProcess, WebKitNetworkProcess) from a folder written into the
-    library at build time (/usr/lib/<triplet>/webkit2gtk-4.1). The AppImage carries that folder, and the path inside
-    the library is made relative ("/usr" -> "././", the same length) so it is found from the AppImage's usr folder,
-    where AppRun starts the program (the way Tauri's AppImages do it)."""
+def copy_webkit_helpers(appdir):
+    """Copies WebKitGTK's helper folder (/usr/lib/<triplet>/webkit2gtk-4.1) into the AppDir. Done before linuxdeploy
+    runs, so the helper programs can be handed to it and their libraries are carried too. Returns the helper programs."""
     triplet = "%s-linux-gnu" % ARCH
     system = "/usr/lib/%s/webkit2gtk-4.1" % triplet
     if not os.path.isdir(system):
@@ -181,6 +181,17 @@ def patch_webkit(appdir):
     inside = os.path.join(appdir, "usr", "lib", triplet, "webkit2gtk-4.1")
     shutil.rmtree(inside, ignore_errors=True)
     shutil.copytree(system, inside, symlinks=True)
+    return [os.path.join(inside, n) for n in sorted(os.listdir(inside))
+            if n.startswith("WebKit") and n.endswith("Process") and os.path.isfile(os.path.join(inside, n))]
+
+
+def patch_webkit(appdir):
+    """WebKitGTK starts its helper programs (WebKitWebProcess, WebKitNetworkProcess) from a folder written into the
+    library at build time (/usr/lib/<triplet>/webkit2gtk-4.1). The AppImage carries that folder (copy_webkit_helpers),
+    and the path inside the library is made relative ("/usr" -> "././", the same length) so it is found from the
+    AppImage's usr folder, where AppRun starts the program (the way Tauri's AppImages do it)."""
+    triplet = "%s-linux-gnu" % ARCH
+    system = "/usr/lib/%s/webkit2gtk-4.1" % triplet
     old, new = system.encode(), system.replace("/usr", "././", 1).encode()
     assert len(old) == len(new)
     for root, _dirs, files in os.walk(os.path.join(appdir, "usr", "lib")):
@@ -189,9 +200,11 @@ def patch_webkit(appdir):
                 path = os.path.join(root, name)
                 if os.path.islink(path):
                     continue
-                data = open(path, "rb").read()
+                with open(path, "rb") as fh:
+                    data = fh.read()
                 if old in data:
-                    open(path, "wb").write(data.replace(old, new))
+                    with open(path, "wb") as fh:
+                        fh.write(data.replace(old, new))
                     print("patched", path)
 
 
@@ -216,7 +229,10 @@ def make_appimage(folder):
         env["PATH"] = os.path.dirname(os.path.abspath(gtk)) + os.pathsep + env.get("PATH", "")
     # the libraries the window needs (GTK, WebKitGTK, libsoup, OpenSSL ...) go into usr/lib; the GTK plugin adds its
     # settings and the hook AppRun runs
-    run(linuxdeploy, "--appdir", appdir, "--executable", os.path.join(lib, APP_NAME), "--desktop-file", desktop, "--icon-file", icon, "--plugin", "gtk", env=env)
+    # the WebKitGTK helper programs are handed over too: they load libraries the window itself does not
+    helpers = copy_webkit_helpers(appdir)
+    extra = [a for h in helpers for a in ("--executable", h)]
+    run(linuxdeploy, "--appdir", appdir, "--executable", os.path.join(lib, APP_NAME), *extra, "--desktop-file", desktop, "--icon-file", icon, "--plugin", "gtk", env=env)
     patch_webkit(appdir)
     for old in ("AppRun", "AppRun.wrapped"):
         p = os.path.join(appdir, old)

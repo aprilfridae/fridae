@@ -114,21 +114,21 @@ pub fn start(ask: &[String]) -> Value {
     json!({"ok": true, "started": run, "not_here": not, "install": state()})
 }
 
-/// One after another until none is waiting.
+/// One after another until none is waiting. Each result is kept and the next taken in one hold of the list, so
+/// "nothing installing" is only ever seen once this worker has stopped: `start` never starts a second one alongside.
 fn work(jobs: &Mutex<Jobs>, run: impl Fn(&str) -> (bool, String)) {
-    loop {
-        let Some(ai) = ({
-            let mut j = jobs.lock().unwrap_or_else(|e| e.into_inner());
-            let next = j.waiting.pop_front();
-            j.now = next.clone();
-            next
-        }) else {
-            return;
-        };
-        let got = run(&ai);
+    let mut ai = {
         let mut j = jobs.lock().unwrap_or_else(|e| e.into_inner());
-        j.now = None;
-        j.done.insert(ai, got);
+        let next = j.waiting.pop_front();
+        j.now = next.clone();
+        next
+    };
+    while let Some(this) = ai {
+        let got = run(&this);
+        let mut j = jobs.lock().unwrap_or_else(|e| e.into_inner());
+        j.done.insert(this, got);
+        ai = j.waiting.pop_front();
+        j.now = ai.clone();
     }
 }
 
@@ -167,6 +167,8 @@ fn run_for(mut cmd: Command, limit: Duration) -> (Option<ExitStatus>, String) {
     paths::quiet(&mut cmd);
     paths::own_group(&mut cmd);
     let Ok(mut child) = cmd.start() else { return (None, String::new()) };
+    // ended at the app's next start if it closes meanwhile, never left running on its own
+    crate::procs::record("installer", child.id());
     let (said, erred) = (Arc::new(Mutex::new(String::new())), Arc::new(Mutex::new(String::new())));
     let readers: Vec<_> = [child.stdout.take().map(|s| (Box::new(s) as Box<dyn Read + Send>, said.clone())), child.stderr.take().map(|s| (Box::new(s) as Box<dyn Read + Send>, erred.clone()))]
         .into_iter()
@@ -194,7 +196,8 @@ fn run_for(mut cmd: Command, limit: Duration) -> (Option<ExitStatus>, String) {
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break Some(s),
-            Ok(None) if began.elapsed() < limit => std::thread::sleep(Duration::from_millis(200)),
+            // (the app closing ends it too, with all it started)
+            Ok(None) if began.elapsed() < limit && !crate::agents::shutting() => std::thread::sleep(Duration::from_millis(200)),
             _ => {
                 paths::end_trees(&[child.id()]);
                 let _ = child.wait();
@@ -202,6 +205,7 @@ fn run_for(mut cmd: Command, limit: Duration) -> (Option<ExitStatus>, String) {
             }
         }
     };
+    crate::procs::forget(child.id());
     for r in readers {
         let _ = r.join();
     }

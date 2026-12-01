@@ -12,6 +12,7 @@ app takes it and appends {"stage", "commit", "studio", "at"} to studio.json "che
 import json
 import os
 import shutil
+import tempfile
 import time
 from contextlib import contextmanager
 import uuid
@@ -55,41 +56,18 @@ def lock_file(project):
 def locked(project):
     """One lock per project for every read-modify-write of studio.json and review items.
 
-    The lock is <project>/.fridae/.lock, created exclusively and holding the pid and time. It is retried for about
-    5 seconds, taken over when older than 10 seconds, and always removed on the way out. Not re-entrant.
+    The lock is <project>/.fridae/.lock, made exclusively with this process's name and a token only it knows. It is
+    retried for about 5 seconds, taken over only when its holder is gone (rbxpaths.wait_lock), and removed on the way
+    out only while it is still ours. Not re-entrant.
     """
     path = lock_file(project)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    deadline = time.time() + LOCK_WAIT
-    while True:
-        try:
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            break
-        except (FileExistsError, PermissionError) as e:
-            # PermissionError: on Windows a lock file that is being deleted cannot be opened yet; wait like for a held one
-            try:
-                if time.time() - os.stat(path).st_mtime > LOCK_STALE:
-                    os.remove(path)
-                    continue
-            except OSError:
-                if isinstance(e, FileExistsError):
-                    continue  # it vanished between the two calls: try again at once
-                if time.time() > deadline:  # no lock file, and still denied: the folder cannot be written
-                    raise KitError("Could not lock the project's studio run files: %s." % e)
-                time.sleep(0.02)
-                continue
-            if time.time() > deadline:
-                raise KitError("Another Fridae process is updating this project's studio run files. Try again in a moment.")
-            time.sleep(0.02)
+    mine = rbxpaths.wait_lock(path, LOCK_WAIT, LOCK_STALE,
+                              KitError("Another Fridae process is updating this project's studio run files. Try again in a moment."))
     try:
-        with os.fdopen(fd, "w") as f:
-            f.write("%d %f" % (os.getpid(), time.time()))
         yield
     finally:
-        try:
-            os.remove(path)
-        except OSError:
-            pass
+        rbxpaths.free_lock(path, mine)
 
 
 def _write_json(path, data):
@@ -290,9 +268,14 @@ def _request_checkpoint(project, stage, lead):
 def _copy_media(project, item_id, paths):
     kept, skipped = [], []
     folder = os.path.join(_review_dir(project), item_id)
+    # only pictures and videos the project, the app's work folder or the temporary folder hold are attached
+    roots = [project, rbxpaths.WORK, tempfile.gettempdir()]
     for p in paths or []:
         p = os.path.expanduser(str(p))
         name = os.path.basename(p)
+        if not any(rbxpaths.is_inside(p, r) for r in roots):
+            skipped.append("%s (only files in the project or the app's work folder)" % (name or p))
+            continue
         if os.path.splitext(name)[1].lower() not in MEDIA_EXT:
             skipped.append("%s (only %s files)" % (name or p, ", ".join(e[1:] for e in MEDIA_EXT)))
             continue
@@ -327,7 +310,7 @@ def _copy_media(project, item_id, paths):
 
 def _refuse_approved(old, a):
     """Replacing an item the user already approved would make them approve twice: refused unless `force`."""
-    if old.get("status") == "approved" and not a.get("force"):
+    if old.get("status") == "approved" and not rbxpaths.truthy(a.get("force")):
         raise KitError("Not filed: [%s] %s was already approved by the user, so it is not replaced. Call 'decisions' and "
                        "carry on from the approval; record small additions in PROJECT.md's decision log. Give 'force' true "
                        "only when the plan itself must change." % (old.get("id") or "?", old.get("title") or ""))
@@ -351,7 +334,7 @@ def _review(project, a):
     item = {"id": item_id, "stage": (a.get("stage") or run.get("stage") or "").strip(), "expert": (a.get("expert") or "").strip(),
             "title": title[:120], "summary": (a.get("summary") or "").strip()[:4000],
             "media": kept,
-            "blocking": bool(a.get("blocking")), "status": "waiting", "note": "", "created": now, "decided": 0,
+            "blocking": rbxpaths.truthy(a.get("blocking")), "status": "waiting", "note": "", "created": now, "decided": 0,
             "replaces": replaces, "by_chat": os.environ.get("RBXKIT_AGENT_ID") or ""}
     note = ""
     with locked(project):

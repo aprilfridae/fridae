@@ -319,7 +319,7 @@ def _settle(dec, choice, merged_text, base):
     import rbxskills
     name, a, a_dir, b_dir = dec["b"], dec["a"], dec["a_dir"], dec["b_dir"]
     if not (isinstance(b_dir, str) and b_dir and check_path("Skills/%s/x" % name) and
-            os.path.realpath(b_dir) == os.path.join(os.path.realpath(incoming_dir()), name)):
+            os.path.normcase(os.path.realpath(b_dir)) == os.path.normcase(os.path.join(os.path.realpath(incoming_dir()), name))):
         raise ValueError(NOT_THERE)  # the waiting copy is only ever incoming/<name>
     owner, a_kit = rbxskills._kit_owner(a_dir)
     # one of the vault's own skill folders (its old Knowledge/Skills/<name>, or a category's Skills/<name> the base

@@ -288,7 +288,8 @@ impl Drop for Sending<'_> {
     fn drop(&mut self) {
         // (a turn that ended on the limit before `send` had returned holds the chat for its rollover, `turn_over_at`
         // and `roll_over`: that hold is not this one's to let go)
-        let mut st = self.0.st.lock().unwrap();
+        // (never a second panic while one unwinds: a lock left poisoned by it is still taken)
+        let mut st = self.0.st.lock().unwrap_or_else(|e| e.into_inner());
         if !st.roll_hold && !st.resend_due {
             st.sending = false;
         }
@@ -838,6 +839,10 @@ struct State {
     notes: Vec<String>,
     making: bool,
     running: bool,
+    /// The turn's process is over and its end is being written (`after_turn`): a message the user sends now waits in
+    /// the queue, which is taken up once the turn's "done" is written, so it never starts a turn that the old one's
+    /// end (its changes, its jobs, its "done") would then land in. Cleared by that "done".
+    ending: bool,
     stopped: bool,
     pid: Option<u32>,
     /// The running turn's process (the command-line AIs; not OpenCode, which runs on the app's server).
@@ -1506,6 +1511,13 @@ fn blocked_or_note(commands: Vec<Value>, allowed: &[String]) -> (Vec<Value>, Opt
 fn claude_blocked(denials: &Value, allowed: &[String]) -> Vec<Value> {
     let mut blocked: Vec<Value> = Vec::new();
     for d in denials.as_array().into_iter().flatten() {
+        // one of the app's tools that run code, refused by its ask rule: offered by its name, as a program
+        if let Some(tool) = d["tool_name"].as_str().and_then(crate::opencode::code_tool).filter(|t| d["tool_name"].as_str() == Some(&format!("mcp__rbxkit__{t}"))) {
+            if !blocked.iter().any(|b| b["name"] == tool) && !allowed.iter().any(|a| a == tool) {
+                blocked.push(crate::opencode::code_tool_card(tool));
+            }
+            continue;
+        }
         let Some(cmd) = d["tool_input"]["command"].as_str() else { continue };
         let programs = paths::command_programs(cmd);
         let missing: Vec<String> = programs.iter().filter(|p| !allowed.contains(p)).cloned().collect();
@@ -1544,6 +1556,8 @@ thread_local! {
     /// Tests: run once the turn's account is decided and before anything is done for it (the moment in which the
     /// list of accounts may change under a turn: the user removes one in Setup).
     static AFTER_ACCOUNT_FOR_TEST: std::cell::RefCell<Option<Box<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
+    /// Tests: run once, as `send` is about to claim the chat for its turn (a second message coming in that moment).
+    static BEFORE_CLAIM_FOR_TEST: std::cell::RefCell<Option<Box<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
     /// Tests, when Some: `send` goes on as if its AI were installed, and each launch it would start is noted here
     /// (the kept process's key, the environment of the process per message, and that of the kept process when the AI
     /// tells it, `Kept::kept_command_for_test`) instead of being started.
@@ -2266,6 +2280,19 @@ struct ClaudeLaunch {
     auto_compact: Option<u64>,
 }
 
+/// The settings for one Claude Code session (`--settings`): the board's hook (`hooks`), and in Ask me an "ask" rule
+/// for each of the app's tools that run code the AI writes (`opencode::RUNS_CODE`) the user has not allowed by name.
+/// `mcp__rbxkit` allows the server's other tools; an ask rule wins over an allow, and with nobody to ask Claude Code
+/// refuses the call, which comes back in the turn's `permission_denials` and becomes the card (`claude_blocked`).
+fn claude_session_settings(hooks: Option<&str>, full: bool, allowed: &[String]) -> Option<String> {
+    let mut v = hooks.and_then(|h| serde_json::from_str::<Value>(h).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}));
+    let ask: Vec<String> = if full { Vec::new() } else { crate::opencode::RUNS_CODE.iter().filter(|t| !allowed.iter().any(|a| a == *t)).map(|t| format!("mcp__rbxkit__{t}")).collect() };
+    if !ask.is_empty() {
+        v["permissions"] = json!({"ask": ask});
+    }
+    v.as_object().is_some_and(|o| !o.is_empty()).then(|| v.to_string())
+}
+
 /// Everything a Claude Code turn's start depends on, as `send` has it for a message.
 struct ClaudeSettings<'a> {
     exe: &'a std::path::Path,
@@ -2325,7 +2352,7 @@ impl ClaudeLaunch {
         }
         // the board's hook: what is new for this chat on its swarm's board, and what the user wrote to it while it
         // worked, at its next step (`swarm::live`). Per session only, never the user's own settings
-        if let Some(st) = s.settings {
+        if let Some(st) = claude_session_settings(s.settings, s.full, s.allowed) {
             args.extend(["--settings".into(), st.into()]);
         }
         // the conversation lives in the project folder when there is one, so the agent works among the game's files
@@ -2500,6 +2527,10 @@ struct GeminiLaunch {
     guarded: String,
     /// where the app's tool server notes its long calls' jobs for this chat (`jobs`)
     jobs: Option<std::path::PathBuf>,
+    /// the standing instructions, and the message without them or the chat so far: should agy not have the chat's
+    /// conversation after all, the new one it makes gets them as a conversation's first message does
+    prompt: String,
+    body: String,
 }
 
 /// Everything a Gemini turn's start depends on, as `send` has it for a message.
@@ -2561,7 +2592,7 @@ impl GeminiLaunch {
         crate::jobs::set(&mut servers, crate::caps::call_budget("gemini", true), s.jobs);
         let spec = crate::acp::Spec { agent: crate::acp::Agent::Agy, cwd: s.workspace.to_path_buf(), servers, model: s.model.map(str::to_string), effort: s.effort.map(str::to_string), rules, pictures: s.pictures.map(std::path::Path::to_path_buf), toolbox: None };
         let guarded = guarded_print(s.guarded);
-        GeminiLaunch { exe: s.exe.to_path_buf(), first: Vec::new(), data_dir: s.data_dir.map(std::path::Path::to_path_buf), home: s.home_env.map(std::path::Path::to_path_buf), own_home: None, spec, keys_on: s.keys_on, allowed: s.allowed.to_vec(), guarded, jobs: s.jobs.map(std::path::Path::to_path_buf) }
+        GeminiLaunch { exe: s.exe.to_path_buf(), first: Vec::new(), data_dir: s.data_dir.map(std::path::Path::to_path_buf), home: s.home_env.map(std::path::Path::to_path_buf), own_home: None, spec, keys_on: s.keys_on, allowed: s.allowed.to_vec(), guarded, jobs: s.jobs.map(std::path::Path::to_path_buf), prompt: String::new(), body: String::new() }
     }
 
     /// The kept process: `agy acp`, in the chat's workspace.
@@ -2697,8 +2728,12 @@ impl Kept for GeminiLaunch {
             servers[crate::app_mcp::SERVER_NAME] = crate::app_mcp::bridge_entry();
         }
         let mut cmd = Command::new(&self.exe);
-        cmd.args(&self.first).args(antigravity::turn_args(&s.cwd, &servers, session, s.model.as_deref(), s.effort.as_deref(), s.rules.full));
+        cmd.args(&self.first).args(antigravity::turn_args_allowing(&s.cwd, &servers, session, s.model.as_deref(), s.effort.as_deref(), s.rules.full, &self.allowed));
         cmd.current_dir(&s.cwd);
+        // the chat's own settings of the tool server: in agy's environment, not in the list the game's chats share
+        for (k, v) in antigravity::env_of_chat(&servers) {
+            cmd.env(k, v);
+        }
         self.homes(&mut cmd);
         let text = toolbox_on_process(&mut cmd, s.toolbox.as_ref(), session, text);
         (cmd, antigravity::message_line(&text))
@@ -2717,7 +2752,16 @@ impl Kept for GeminiLaunch {
             let _ = fs::write(file, "");
         }
         let mut host = AcpHost { a, tp, last, t: TurnEnd::default(), renote: first.then_some((live.owner, live.pid)) };
-        let end = crate::acp::turn(live, &self.spec, resume.as_deref(), text, None, &mut host);
+        // should agy not have the conversation after all, the new one it makes gets this message as a conversation's
+        // first: the standing instructions, the chat so far as text, the message (as Cursor's does)
+        let fresh = resume.as_ref().filter(|_| !self.prompt.is_empty()).map(|_| {
+            let st = a.st.lock().unwrap();
+            let upto = st.log.iter().rposition(is_user).unwrap_or(st.log.len());
+            let had = st.log[..upto].iter().any(|e| matches!(e["kind"].as_str(), Some("user") | Some("text")));
+            let chat = if had { same_ai_handover(&handover_text(&st.log[..upto], "Gemini", HANDOVER_CAP)) } else { String::new() };
+            antigravity::with_instructions(&self.prompt, &(chat + &self.body))
+        });
+        let end = crate::acp::turn(live, &self.spec, resume.as_deref(), text, fresh.as_deref(), &mut host);
         let mut t = host.t;
         // the tool server lives on with the process: its jobs do not (`jobs`)
         a.drop_jobs(self.jobs.as_deref(), true);
@@ -3473,17 +3517,26 @@ impl Agent {
                 return Ok(false);
             }
         }
-        self.carry_on_with(kind);
+        if !self.carry_on_with_when(kind, true) {
+            return Err("Wait until it finishes (or stop it), then switch.".into());
+        }
         Ok(true)
     }
 
     /// A started chat carries on with another AI (`switch_ai`, and a run's Lead moved off a cheap model in `send`): a
     /// fresh session, handed the chat so far as text, and the old AI's model and effort forgotten.
     fn carry_on_with(&self, kind: &str) {
-        // the old AI's toolbox key stops working; the new AI's turn gets one of its own
-        crate::app_mcp::keys::global().revoke_chat(&self.id);
+        self.carry_on_with_when(kind, false);
+    }
+
+    /// `carry_on_with`; with `idle_only`, only while the chat is not working, checked in the same step as the switch
+    /// (a message that started meanwhile keeps its AI). False when it did not switch.
+    fn carry_on_with_when(&self, kind: &str, idle_only: bool) -> bool {
         let from = {
             let mut st = self.st.lock().unwrap();
+            if idle_only && (working(&st) || st.making) {
+                return false;
+            }
             let from = st.ai.clone().unwrap_or_else(paths::default_ai);
             // an earlier handover not yet sent is part of the log it is rebuilt from, so nothing is lost
             // (a chat with nothing said yet has nothing to hand over)
@@ -3505,6 +3558,8 @@ impl Agent {
             }
             from
         };
+        // the old AI's toolbox key stops working; the new AI's turn gets one of its own
+        crate::app_mcp::keys::global().revoke_chat(&self.id);
         self.put("ai", json!({"ai": kind, "from": from}));
         self.save();
         // the AI it leaves keeps no process
@@ -3513,6 +3568,7 @@ impl Agent {
             retire(&mut self.st.lock().unwrap(), &l);
             thread::spawn(move || l.close());
         }
+        true
     }
 
     /// The model and effort picked for this chat in the window: what the app's own messages to it (a run's wakes, board
@@ -3606,6 +3662,9 @@ impl Agent {
         let stale = {
             let mut st = self.st.lock().unwrap();
             st.last_event = paths::now_secs();
+            if kind == "done" {
+                st.ending = false;
+            }
             if !matches!(kind, "agent_new" | "agent_removed" | "busy" | "model" | "queued" | "starting" | "btw") {
                 // the meter keeps its newest reading only, and a compaction row its newest state, in the place it
                 // began: one of each in the log, which is what a reopened chat shows
@@ -3662,15 +3721,22 @@ impl Agent {
 
     /// Write this chat to disk so it can be reopened later. Empty chats are not kept.
     pub fn save(&self) {
-        let data = {
+        let (data, closed) = {
             let st = self.st.lock().unwrap();
             if !st.log.iter().any(is_user) {
                 return;
             }
-            json!({"id": self.id, "name": st.name, "session": st.session, "project": st.project, "role": st.role, "expert": st.expert, "expert_text": st.expert_text, "parent": st.parent, "team": st.team, "result_written": st.result_written, "ai": st.ai, "model": st.model, "account": st.account, "account_name": st.account_name, "account_pick": st.account_pick, "handover": st.handover, "handover_summary": st.handover_summary.as_ref().map(Stored::json), "carry": st.carry.as_ref().map(CarryWaiting::json), "carry_fallback": st.carry_fallback.as_ref().and_then(|(h, _)| h.clone()), "updated": paths::now_secs(), "events": st.log})
+            let closed = st.closed;
+            let data = json!({"id": self.id, "name": st.name, "session": st.session, "project": st.project, "role": st.role, "expert": st.expert, "expert_text": st.expert_text, "parent": st.parent, "team": st.team, "result_written": st.result_written, "ai": st.ai, "model": st.model, "account": st.account, "account_name": st.account_name, "account_pick": st.account_pick, "handover": st.handover, "handover_summary": st.handover_summary.as_ref().map(Stored::json), "carry": st.carry.as_ref().map(CarryWaiting::json), "carry_fallback": st.carry_fallback.as_ref().and_then(|(h, _)| h.clone()), "updated": paths::now_secs(), "events": st.log});
+            (data, closed)
         };
         {
             let _guard = self.save_lock.lock().unwrap();
+            // a closed chat whose file is gone was deleted or moved to another computer (`delete_chat`, `moved_away`,
+            // which take the file away under this same lock): a turn still ending is not to bring it back
+            if closed && !chat_file(&self.id).exists() {
+                return;
+            }
             let dir = paths::work("chats");
             let _ = fs::create_dir_all(&dir);
             let tmp = dir.join(format!("{}.tmp", self.id));
@@ -3717,7 +3783,7 @@ impl Agent {
         let (queued, held) = {
             let mut st = self.st.lock().unwrap();
             // a chat being moved takes nothing here until it is there, idle or not: what is sent goes with it
-            if working(&st) || hold || (st.moving && paths::now_secs() < st.move_until) {
+            if working(&st) || st.ending || hold || (st.moving && paths::now_secs() < st.move_until) {
                 let qid = paths::random_hex(1)[..8].to_string();
                 // what the user typed goes before the app's own messages (wakes, carry-ons) waiting there
                 let at = if typed { st.queue.iter().position(|(_, _, a)| a.wake || a.app || a.kickoff.as_deref() == Some("auto")).unwrap_or(st.queue.len()) } else { st.queue.len() };
@@ -3728,6 +3794,9 @@ impl Agent {
                 // on: its hold lapsed) go first, in the same turn
                 st.moving = false;
                 st.move_id = None;
+                // the chat is this message's from now on: a second message, a wake or a carry-on that comes before
+                // its turn has started finds it working and waits (`send_claimed` lets go if the turn never starts)
+                st.sending = true;
                 (false, std::mem::take(&mut st.queue))
             }
         };
@@ -3737,7 +3806,7 @@ impl Agent {
             return;
         }
         if held.is_empty() {
-            return self.send(text, ask);
+            return self.send_claimed(text, ask, true);
         }
         self.show_queue();
         let typed = merged_typed(&held.iter().map(|(_, t, a)| (t.as_str(), a)).chain([(text, ask)]).collect::<Vec<_>>());
@@ -3750,7 +3819,7 @@ impl Agent {
             typed,
             ..ask.clone()
         };
-        self.send(&text, &ask);
+        self.send_claimed(&text, &ask, true);
     }
 
     /// A Studio run goes on: a decision from Review, or Resume. Sent as a message in Studio mode (full auto, overnight's
@@ -4188,6 +4257,15 @@ impl Agent {
     }
 
     pub fn send(self: &Arc<Self>, text: &str, ask: &Ask) {
+        self.send_claimed(text, ask, false);
+    }
+
+    /// `send`, for a message `ask` already claimed the chat for (`claimed`: it set `sending` in the same step in which
+    /// it found the chat idle). Otherwise the chat is claimed here, in one step with the check that it is idle, so two
+    /// messages that come at once never both start a turn.
+    fn send_claimed(self: &Arc<Self>, text: &str, ask: &Ask, claimed: bool) {
+        // (let go however this returns, unless the turn started and holds the chat itself)
+        let _claim = claimed.then(|| Sending(self));
         #[cfg(test)]
         self.accounts_here();
         // a compaction: the AI's own command alone, with the chat's settings as they were. `compact_ask` claimed the
@@ -4207,7 +4285,7 @@ impl Agent {
             if st.running || !st.resend_due {
                 return;
             }
-        } else if compacting.is_none() && self.busy() {
+        } else if compacting.is_none() && !claimed && self.busy() {
             return;
         }
         // before anything of the turn reads a setting: one changed behind the app's back is put back first
@@ -4262,7 +4340,18 @@ impl Agent {
         } else {
             text
         };
-        let Some(resumed) = begin_send(&mut self.st.lock().unwrap(), ask, auto, paths::now_secs()) else {
+        // the check that the chat is still free and the claim on it, in one step (it was let go above while the
+        // settings were checked)
+        #[cfg(test)]
+        if let Some(f) = BEFORE_CLAIM_FOR_TEST.with(|f| f.borrow_mut().take()) {
+            f();
+        }
+        let begun = {
+            let mut st = self.st.lock().unwrap();
+            let taken = if resend { st.running || !st.resend_due } else { compacting.is_none() && !claimed && working(&st) };
+            if taken { None } else { begin_send(&mut st, ask, auto, paths::now_secs()) }
+        };
+        let Some(resumed) = begun else {
             return;
         };
         let _sending = Sending(self);
@@ -4756,6 +4845,7 @@ impl Agent {
                     home_env: second_dir.as_deref(),
                 });
                 launch.own_home = agy_home.clone().filter(|_| second_dir.is_none());
+                (launch.prompt, launch.body) = (prompt.clone(), body.clone());
                 launch.toolbox(toolbox.as_ref());
                 return self.kept_turn(&launch, &text);
             }
@@ -5651,6 +5741,7 @@ impl Agent {
         let (stopped, project) = {
             let mut st = self.st.lock().unwrap();
             st.running = false;
+            st.ending = true; // until `after_turn` writes the "done"
             st.pid = None;
             st.proc_ = None;
             st.turned = true;
@@ -5668,9 +5759,15 @@ impl Agent {
 
     /// The chat's turn has ended: it is no longer running. Returns whether Stop ended it.
     fn turn_over(&self) -> bool {
+        self.turn_over_with(false)
+    }
+
+    /// `turn_over`; `ending`: `after_turn` follows, and the chat counts as busy until its "done" (`State::ending`).
+    fn turn_over_with(&self, ending: bool) -> bool {
         let (stopped, project) = {
             let mut st = self.st.lock().unwrap();
             st.running = false;
+            st.ending = ending;
             st.pid = None;
             st.proc_ = None;
             st.turned = true;
@@ -5728,7 +5825,7 @@ impl Agent {
             }
             Out::Text(text) => self.put("text", json!({"text": text})),
             Out::Pictures(paths) => {
-                let urls: Vec<String> = paths.iter().filter_map(|p| fs::read(p).ok()).filter_map(|bytes| attach::save_chat_image(&bytes)).collect();
+                let urls: Vec<String> = paths.iter().filter_map(|p| antigravity::read_picture(std::path::Path::new(p))).filter_map(|bytes| attach::save_chat_image(&bytes)).collect();
                 if !urls.is_empty() {
                     self.put("images", json!({"urls": urls}));
                 }
@@ -5781,7 +5878,7 @@ impl Agent {
         let mut t = TurnEnd::default();
         let ended = opencode::run(&spec, |out| self.take(out, &mut t));
         self.check_settings();
-        let stopped = self.turn_over();
+        let stopped = self.turn_over_with(true);
         if ended.killed {
             // after Stop: it did not stop in time; otherwise the turn already said why OpenCode was ended
             let text = if stopped {
@@ -6989,35 +7086,15 @@ pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
     }
     let d: Value = serde_json::from_str(&fs::read_to_string(chat_file(&chat_id)).ok()?).ok()?;
     let agent = Agent::new(chat_id, d["name"].as_str().filter(|s| !s.is_empty()).unwrap_or("Chat"));
+    let events = d["events"].as_array().cloned().unwrap_or_default();
+    // the whole chat is read in before it is among the open ones: nothing (a message, a save, a move) ever finds it
+    // there half made, without its conversation, its AI or its log
     {
         // a helper that handed its result back stays finished after a restart, so it takes no agent slot
         let mut st = agent.st.lock().unwrap();
         st.team = d["team"].as_str().map(str::to_string);
         st.result_written = d["result_written"].as_bool().unwrap_or(false);
-        st.parent = d["parent"].as_str().map(str::to_string);
-        st.role = d["role"].as_str().map(str::to_string);
         st.turned = true; // a saved chat: whatever it was doing is over
-    }
-    {
-        let mut all = AGENTS.lock().unwrap();
-        if agent.holds_slot() && slots_taken(&all) >= MAX_AGENTS {
-            return None;
-        }
-        all.push(agent.clone());
-    }
-    // with who started it, so the window folds an expert's chat under its Lead's
-    BUS.put("agent_new", restored_event(&agent.id, &agent.name(), &d));
-    let events = d["events"].as_array().cloned().unwrap_or_default();
-    for e in &events {
-        let Some(kind) = e["kind"].as_str() else { continue };
-        let mut shown = e.as_object().cloned().unwrap_or_default();
-        shown.remove("kind");
-        shown.insert("agent".into(), json!(agent.id));
-        BUS.put(kind, Value::Object(shown));
-    }
-    let settled = events.last().map(|e| e["kind"] == "done").unwrap_or(false);
-    {
-        let mut st = agent.st.lock().unwrap();
         st.named = true;
         st.session = d["session"].as_str().map(str::to_string);
         st.project = d["project"].as_str().map(str::to_string);
@@ -7037,12 +7114,33 @@ pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
         // (any place an added account can have: a chat on account 3 or later stays on it after a restart)
         st.account = d["account"].as_u64().filter(|a| *a <= crate::accounts::MOST as u64 + 1).unwrap_or(0) as u8;
         st.account_pick = d["account_pick"].as_str().map(str::to_string);
-        st.log = events.into_iter().filter(|e| e["kind"].is_string()).collect();
+        st.log = events.iter().filter(|e| e["kind"].is_string()).cloned().collect();
         (st.swap_told, st.told) = told_from_log(&st.log);
         st.ctx = context_from_log(&st.log);
         // a compaction the app was closed (or ended) in the middle of did not go on without it
         stop_open_rows(&mut st.log);
     }
+    {
+        let mut all = AGENTS.lock().unwrap();
+        // opened meanwhile by another request: that one is the chat
+        if let Some(a) = all.iter().find(|a| a.id == agent.id) {
+            return Some(a.clone());
+        }
+        if agent.holds_slot() && slots_taken(&all) >= MAX_AGENTS {
+            return None;
+        }
+        all.push(agent.clone());
+    }
+    // with who started it, so the window folds an expert's chat under its Lead's
+    BUS.put("agent_new", restored_event(&agent.id, &agent.name(), &d));
+    for e in &events {
+        let Some(kind) = e["kind"].as_str() else { continue };
+        let mut shown = e.as_object().cloned().unwrap_or_default();
+        shown.remove("kind");
+        shown.insert("agent".into(), json!(agent.id));
+        BUS.put(kind, Value::Object(shown));
+    }
+    let settled = events.last().map(|e| e["kind"] == "done").unwrap_or(false);
     if !settled {
         BUS.put("done", json!({"agent": agent.id})); // it was closed mid-reply: settle the view
     }
@@ -7504,7 +7602,8 @@ pub fn move_in(chat: &Value, project: Option<&str>, here: &str, mv: &str) -> Res
 /// (`moved_dir`), kept, not deleted. Only once it is over: a chat at work stays.
 pub fn moved_away(id: &str, mv: &str) -> Result<(), String> {
     let id = paths::base_name(id);
-    if let Some(agent) = get(&id) {
+    let open = get(&id);
+    if let Some(agent) = &open {
         if agent.busy() {
             return Err("It is still working.".into());
         }
@@ -7513,6 +7612,8 @@ pub fn moved_away(id: &str, mv: &str) -> Result<(), String> {
         remove_agent(&id);
     }
     let _ = fs::create_dir_all(moved_dir());
+    // under the chat's own save lock, so a save at its turn's end never puts the file back (`Agent::save`)
+    let _guard = open.as_ref().map(|a| a.save_lock.lock().unwrap_or_else(|e| e.into_inner()));
     fs::rename(chat_file(&id), moved_dir().join(format!("{id}.json"))).map_err(|_| "That chat is gone.".to_string())?;
     // (a conversation that came with it and waited here went on with it)
     let _ = fs::remove_dir_all(carried_dir(&id));
@@ -7523,10 +7624,13 @@ pub fn moved_away(id: &str, mv: &str) -> Result<(), String> {
 /// Delete a saved chat. Nothing is erased: its file moves to the deleted folder, from where it can be put back.
 pub fn delete_chat(chat_id: &str) -> bool {
     let chat_id = paths::base_name(chat_id);
-    if get(&chat_id).is_some() {
+    let open = get(&chat_id);
+    if open.is_some() {
         remove_agent(&chat_id);
     }
     let _ = fs::create_dir_all(deleted_dir());
+    // under the chat's own save lock, so a save at its turn's end never puts the file back (`Agent::save`)
+    let _guard = open.as_ref().map(|a| a.save_lock.lock().unwrap_or_else(|e| e.into_inner()));
     let moved = fs::rename(chat_file(&chat_id), deleted_dir().join(format!("{chat_id}.json"))).is_ok();
     remember_open();
     moved
@@ -7568,6 +7672,15 @@ pub fn remove_agent(agent_id: &str) {
     crate::app_mcp::keys::global().revoke_chat(agent_id);
     if let Some(agent) = found {
         agent.st.lock().unwrap().closed = true;
+        // its turn ends on its own thread: until it has, the app's own ending still ends it (`shut_down`)
+        {
+            let mut closing = CLOSING.lock().unwrap_or_else(|e| e.into_inner());
+            closing.retain(|a| {
+                let st = a.st.lock().unwrap_or_else(|e| e.into_inner());
+                st.running || st.live.is_some()
+            });
+            closing.push(agent.clone());
+        }
         agent.stop();
         // its kept Claude Code process goes with it (one with a turn still ending is closed by that turn, `read_live`)
         {
@@ -7599,13 +7712,30 @@ fn end_kept(chats: &[Arc<Agent>], turns: &[Arc<TurnProc>]) {
     }
 }
 
+/// Chats closed while their turn or kept process may still be ending (`remove_agent`): no longer among the open
+/// ones, but ended with them when the app quits.
+static CLOSING: Mutex<Vec<Arc<Agent>>> = Mutex::new(Vec::new());
+
+/// The open chats and those still ending after they were closed.
+fn agents_and_closing() -> Vec<Arc<Agent>> {
+    let mut all = agents();
+    for a in CLOSING.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        if !all.iter().any(|o| o.id == a.id) {
+            all.push(a.clone());
+        }
+    }
+    all
+}
+
 /// Stop every agent and save every chat: called when the window closes.
 pub fn shut_down() {
     set_shutting(true); // first: a turn ended below must not send its held messages as a new agent
     crate::promo::stop_install();
     crate::rag::shut_down(); // a setup step, the knowledge index's service and its Qdrant (never the user's Ollama)
-    // every running agent is ended, and the app waits for them (at most the stop grace), so none outlives it
-    let turns: Vec<Arc<TurnProc>> = agents().iter().filter_map(|a| a.stop_turn()).collect();
+    // every running agent is ended, and the app waits for them (at most the stop grace), so none outlives it: a chat
+    // closed a moment ago whose turn is still ending among them
+    let all = agents_and_closing();
+    let turns: Vec<Arc<TurnProc>> = all.iter().filter_map(|a| a.stop_turn()).collect();
     {
         // every gate is held while the groups are ended, so no leader is reaped meanwhile
         let gates: Vec<_> = turns.iter().map(|t| t.reaped.lock().unwrap_or_else(|e| e.into_inner())).collect();
@@ -7616,13 +7746,13 @@ pub fn shut_down() {
         };
         paths::end_trees(&groups);
     }
-    end_kept(&agents(), &turns);
+    end_kept(&all, &turns);
     crate::app_mcp::keys::global().revoke_all(); // no toolbox key outlives the app
     opencode::shut_down(); // the app's OpenCode server, with every OpenCode turn
     crate::signin::shut_down(); // a sign-in that waits for the browser
     // each ended turn settles its chat ("Stopped.", then done) before the chats are saved, for a moment at most
     let until = std::time::Instant::now() + Duration::from_secs(3);
-    while agents().iter().any(|a| a.st.lock().unwrap().running) && std::time::Instant::now() < until {
+    while all.iter().any(|a| a.st.lock().unwrap().running) && std::time::Instant::now() < until {
         thread::sleep(Duration::from_millis(50));
     }
 
@@ -8611,6 +8741,21 @@ mod tests {
         let d = json!([{"tool_name": "Bash", "tool_input": {"command": "./git status"}}]);
         let (card, note) = blocked_or_note(claude_blocked(&d, &allowed), &allowed);
         assert!(card.is_empty() && note.is_some(), "all allowed: it was the form");
+    }
+
+    #[test]
+    fn claude_asks_about_the_tools_that_run_code_in_ask_me_and_offers_them_by_name() {
+        let hook = r#"{"hooks": {"PostToolUse": []}}"#;
+        let s: Value = serde_json::from_str(&claude_session_settings(Some(hook), false, &["git".into()]).unwrap()).unwrap();
+        assert_eq!(s["permissions"]["ask"], json!(["mcp__rbxkit__rbx_texture", "mcp__rbxkit__rbx_blender"]));
+        assert!(s["hooks"].is_object(), "the board's hook is kept beside them");
+        let s: Value = serde_json::from_str(&claude_session_settings(None, false, &["rbx_blender".into()]).unwrap()).unwrap();
+        assert_eq!(s["permissions"]["ask"], json!(["mcp__rbxkit__rbx_texture"]));
+        assert_eq!(claude_session_settings(None, true, &[]), None, "Full auto: they run as commands do");
+        assert_eq!(claude_session_settings(Some(hook), true, &[]).as_deref(), Some(json!({"hooks": {"PostToolUse": []}}).to_string().as_str()));
+        let d = json!([{"tool_name": "mcp__rbxkit__rbx_texture", "tool_input": {"code": "x = 1"}}, {"tool_name": "mcp__other__rbx_texture", "tool_input": {}}]);
+        let (card, _) = blocked_or_note(claude_blocked(&d, &[]), &[]);
+        assert_eq!(card, [crate::opencode::code_tool_card("rbx_texture")]);
     }
 
     #[test]
@@ -11437,6 +11582,61 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         let mut t = TurnEnd::default();
         d.take(Out::Failed(quota.into()), &mut t);
         assert!(!t.held_back && d.st.lock().unwrap().log.iter().any(|e| e["kind"] == "error" && e["text"] == quota));
+    }
+
+    #[test]
+    fn a_deleted_chat_is_not_brought_back_by_a_save_at_its_turns_end() {
+        let a = Agent::new(format!("c-deleted-save-{}", std::process::id()), "Gone");
+        a.st.lock().unwrap().log.push(json!({"kind": "user", "text": "hello"}));
+        AGENTS.lock().unwrap().push(a.clone());
+        a.save();
+        assert!(chat_file(&a.id).exists());
+        assert!(delete_chat(&a.id));
+        // its turn, stopping on its own thread, ends after the delete and saves
+        a.st.lock().unwrap().log.push(json!({"kind": "error", "text": "Stopped."}));
+        a.save();
+        assert!(!chat_file(&a.id).exists(), "the deleted chat stays deleted");
+        assert!(restore_chat(&a.id) && chat_file(&a.id).exists());
+        // a chat that was only closed keeps its turn's last words
+        a.st.lock().unwrap().log.push(json!({"kind": "done"}));
+        a.save();
+        assert!(fs::read_to_string(chat_file(&a.id)).unwrap().contains("\"done\""));
+        let _ = fs::remove_file(chat_file(&a.id));
+    }
+
+    #[test]
+    fn a_message_sent_while_a_turn_is_being_ended_waits_for_its_done() {
+        let a = Agent::new("c-ending-race".into(), "Ending");
+        a.st.lock().unwrap().ai = Some("claude".into());
+        a.st.lock().unwrap().running = true;
+        // the turn's process is over; its end (changes, jobs, "done") is still to be written
+        a.turn_over_at("claude", &TurnEnd::default());
+        LAUNCHES_FOR_TEST.with(|l| *l.borrow_mut() = Some(Vec::new()));
+        a.ask("next", &Ask::default());
+        assert!(LAUNCHES_FOR_TEST.with(|l| l.borrow().as_ref().unwrap().is_empty()), "nothing starts over the old turn's end");
+        assert_eq!(a.st.lock().unwrap().queue.len(), 1, "it waits (`after_turn` takes the queue after its done)");
+        a.st.lock().unwrap().queue.clear();
+        a.put("done", json!({}));
+        a.ask("later", &Ask::default());
+        let l = LAUNCHES_FOR_TEST.with(|l| l.borrow_mut().take()).unwrap();
+        assert_eq!(l.len(), 1, "once the turn's done is written, a message goes at once");
+        assert!(l[0].4.contains("later"), "{}", l[0].4);
+    }
+
+    #[test]
+    fn a_second_message_in_the_moment_before_a_turn_starts_waits_for_it() {
+        let a = Agent::new("c-claim-race".into(), "Race");
+        a.st.lock().unwrap().ai = Some("claude".into());
+        let other = a.clone();
+        BEFORE_CLAIM_FOR_TEST.with(|f| *f.borrow_mut() = Some(Box::new(move || other.ask("second", &Ask::default()))));
+        LAUNCHES_FOR_TEST.with(|l| *l.borrow_mut() = Some(Vec::new()));
+        a.ask("first", &Ask::default());
+        let l = LAUNCHES_FOR_TEST.with(|l| l.borrow_mut().take()).unwrap();
+        BEFORE_CLAIM_FOR_TEST.with(|f| *f.borrow_mut() = None);
+        assert_eq!(l.len(), 1, "one turn is started, not two");
+        assert!(l[0].4.contains("first"), "{}", l[0].4);
+        let st = a.st.lock().unwrap();
+        assert_eq!(st.queue.iter().map(|(_, t, _)| t.as_str()).collect::<Vec<_>>(), ["second"], "the other waits its turn");
     }
 
     /// `send`, with its AI taken to be installed and each launch noted instead of started: (the kept process's key,

@@ -146,10 +146,17 @@ pub fn hook_main(args: &[String]) -> i32 {
     // what the AI sends on stdin is not needed, but is read so it never finds the pipe closed
     let mut sink = Vec::new();
     let _ = std::io::stdin().take(1 << 20).read_to_end(&mut sink);
-    let (ai, agent) = (args.first().map(String::as_str).unwrap_or(""), args.get(1).map(String::as_str).unwrap_or(""));
-    let text = if plain(agent) { unseen_text(agent) } else { String::new() };
+    let ai = args.first().map(String::as_str).unwrap_or("");
+    let agent = hook_chat(std::env::var("RBXKIT_AGENT_ID").ok(), args.get(1).map(String::as_str).unwrap_or(""));
+    let text = if plain(&agent) { unseen_text(&agent) } else { String::new() };
     println!("{}", hook_output(ai, &text));
     0
+}
+
+/// The chat the hook runs for: the chat id in its environment when the AI passes the chat's own (agy shares one
+/// hooks file among the chats of a folder), else the one on its command line.
+pub(crate) fn hook_chat(env: Option<String>, arg: &str) -> String {
+    env.map(|e| e.trim().to_string()).filter(|e| plain(e)).unwrap_or_else(|| arg.to_string())
 }
 
 /// The hook's output for each AI (`{}` when there is nothing to show).
@@ -172,6 +179,17 @@ pub fn hook_command(ai: &str, agent: &str) -> Option<String> {
     }
     let exe = std::env::current_exe().ok()?.display().to_string();
     let exe = if ai == "claude" { exe.replace('\\', "/") } else { exe };
+    quoted_hook(&exe, ai, agent)
+}
+
+/// The command line in double quotes, which a shell reads as one word with a space in it. A path a shell would still
+/// read something into inside them (`$`, `` ` ``, `"`, a `\` outside Windows, `%` in Windows' cmd) gets no hook:
+/// the board then reaches the chat at its next turn instead.
+pub(crate) fn quoted_hook(exe: &str, ai: &str, agent: &str) -> Option<String> {
+    let unsafe_here: &[char] = if cfg!(windows) { &['"', '$', '`', '%'] } else { &['"', '$', '`', '\\'] };
+    if exe.contains(unsafe_here) {
+        return None;
+    }
     Some(format!("\"{exe}\" --board-hook {ai} {agent}"))
 }
 

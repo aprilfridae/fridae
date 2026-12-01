@@ -166,7 +166,7 @@ fn shell_wrapper() -> PathBuf {
     let text = format!("#!/bin/sh\n# Fridae: OpenCode's shell, without the app's server password\nunset {}\nexec /bin/sh \"$@\"\n", SECRETS.join(" "));
     if fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
         let _ = fs::create_dir_all(path.parent().unwrap());
-        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+        let tmp = path.with_extension(format!("{}.{}.tmp", std::process::id(), paths::random_hex(1)));
         if fs::write(&tmp, &text).is_ok() {
             #[cfg(unix)]
             {
@@ -295,7 +295,7 @@ pub fn load_models() {
 /// What a command printed and whether it ended well, once it has ended, if that is within `limit`; one still running
 /// then is ended with everything it started, and the answer is None. What it printed comes back even when something
 /// it started (OpenCode's own server) still holds its output open after it has ended: that is ended too.
-fn output_within(mut child: Child, limit: Duration) -> Option<(String, bool)> {
+pub(crate) fn output_within(mut child: Child, limit: Duration) -> Option<(String, bool)> {
     let end = Instant::now() + limit;
     let got = Arc::new(Mutex::new(Vec::new()));
     let (done_tx, done) = mpsc::channel::<()>();
@@ -1127,10 +1127,6 @@ pub fn permissions(full: bool, agent_id: &str, allowed: &[String], folders: &Fol
         // allowed program with a redirection to any file without asking (measured, 2.3.2: `git --version > /tmp/x`)
         let _ = allowed;
         r.push(rule("shell", "*", "ask"));
-        // a search asks too, and the app answers by the folder its call named (`decide_search`): OpenCode checks it by
-        // its pattern only, and its folder not at all inside the working folder's repository or the chat's folders
-        r.push(rule("grep", "*", "ask"));
-        r.push(rule("glob", "*", "ask"));
         // writing in the working folder: OpenCode names a file inside the git repository around it relative to the
         // working folder (measured, 2.3.2: `abs.txt`, `sub/x.txt`, and `../sibling/x.txt` for a file beside the game in
         // the same repository, with no folder question), and anything outside that repository by its absolute path,
@@ -1181,9 +1177,20 @@ pub fn permissions(full: bool, agent_id: &str, allowed: &[String], folders: &Fol
         r.push(rule("websearch", "*", "allow"));
         r.push(rule(&mine, "*", "allow"));
     }
+    // every mode, Full auto too: a search asks, and the app answers by the folder its call named (`decide_search`):
+    // OpenCode checks it by its pattern only, and its folder not at all inside the working folder's repository or the
+    // chat's folders, so a search over a folder that holds a sign-in would otherwise read it
+    r.push(rule("grep", "*", "ask"));
+    r.push(rule("glob", "*", "ask"));
     // every mode: other chats' tools are never this chat's (they act as that chat)
     r.push(rule("fr????????-*", "*", "deny"));
     r.push(rule(&mine, "*", "allow"));
+    // Ask me: the app's tools that run code the AI writes ask, as a command does (`RUNS_CODE`)
+    if !full {
+        for t in RUNS_CODE {
+            r.push(rule(&format!("{}_{t}", server_name(agent_id, "rbxkit")), "*", "ask"));
+        }
+    }
     // tools run one by one where the chat sees them (Code Mode would run them inside a script), no sub-agents of
     // OpenCode's own (they bring rules of their own), no skills, no questions (nobody can answer)
     for a in ["execute", "subagent", "task", "skill", "question"] {
@@ -1848,16 +1855,34 @@ fn head(conn: &Conn, method: &str, path: &str, accept: &str, body: &str) -> Stri
     )
 }
 
+/// The most of one answer's body the app reads from the server (a whole chat's export is the largest), and of one
+/// line of its head or of its event stream, and of one event: more is an error, never memory taken without end.
+const BODY_CAP: u64 = 256 * 1024 * 1024;
+const HEAD_LINE_CAP: u64 = 64 * 1024;
+const EVENT_CAP: usize = paths::LINE_CAP;
+
+/// One line, at most `cap` bytes of it: a longer one is an error.
+fn capped_line<R: BufRead>(r: &mut R, line: &mut String, cap: u64) -> std::io::Result<usize> {
+    let n = r.by_ref().take(cap + 1).read_line(line)?;
+    if n as u64 > cap {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "a line from OpenCode's server was too long"));
+    }
+    Ok(n)
+}
+
 /// The status line and headers (lower-cased names) of a response.
 fn read_head<R: BufRead>(r: &mut R) -> Result<(u16, Vec<(String, String)>), String> {
     let mut line = String::new();
-    r.read_line(&mut line).map_err(|e| e.to_string())?;
+    capped_line(r, &mut line, HEAD_LINE_CAP).map_err(|e| e.to_string())?;
     let status: u16 = line.split_whitespace().nth(1).and_then(|s| s.parse().ok()).ok_or("OpenCode's server sent no answer.")?;
     let mut headers = Vec::new();
     loop {
         line.clear();
-        if r.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+        if capped_line(r, &mut line, HEAD_LINE_CAP).map_err(|e| e.to_string())? == 0 {
             break;
+        }
+        if headers.len() > 200 {
+            return Err("OpenCode's server sent too many headers.".into());
         }
         let l = line.trim_end();
         if l.is_empty() {
@@ -1891,7 +1916,7 @@ impl<R: BufRead> Read for Chunked<R> {
             // the CRLF after the previous chunk, then the size line
             while size.trim().is_empty() {
                 size.clear();
-                if self.inner.read_line(&mut size)? == 0 {
+                if capped_line(&mut self.inner, &mut size, HEAD_LINE_CAP)? == 0 {
                     self.done = true;
                     return Ok(0);
                 }
@@ -1920,12 +1945,16 @@ fn request(conn: &Conn, method: &str, path: &str, body: Option<&Value>, timeout:
     let mut r = BufReader::new(s);
     let (status, headers) = read_head(&mut r)?;
     let mut bytes = Vec::new();
+    // at most BODY_CAP, whatever the answer says of its length
     if chunked(&headers) {
-        Chunked { inner: r, left: 0, done: false }.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        Chunked { inner: r, left: 0, done: false }.take(BODY_CAP + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
     } else if let Some(n) = headers.iter().find(|(k, _)| k == "content-length").and_then(|(_, v)| v.parse::<u64>().ok()) {
-        r.take(n).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        r.take(n.min(BODY_CAP + 1)).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
     } else {
-        r.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        r.take(BODY_CAP + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    }
+    if bytes.len() as u64 > BODY_CAP {
+        return Err("OpenCode's server sent an answer too large to read.".into());
     }
     Ok((status, String::from_utf8_lossy(&bytes).to_string()))
 }
@@ -1957,8 +1986,9 @@ impl Events {
         let mut line = String::new();
         loop {
             line.clear();
-            match self.r.read_line(&mut line) {
-                Ok(0) => return Ok(None),
+            match capped_line(&mut self.r, &mut line, EVENT_CAP as u64) {
+                // the stream's end: an event it had begun but not closed with a blank line is still handed on
+                Ok(0) => return Ok(serde_json::from_str::<Value>(&std::mem::take(&mut data)).ok()),
                 Ok(_) => {}
                 Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => return Err("silent".to_string()),
                 Err(e) => return Err(e.to_string()),
@@ -1982,6 +2012,9 @@ impl Events {
                     data.push('\n');
                 }
                 data.push_str(d.strip_prefix(' ').unwrap_or(d));
+                if data.len() > EVENT_CAP {
+                    return Err("an event from OpenCode's server was too large".to_string());
+                }
             }
         }
     }
@@ -2038,6 +2071,9 @@ struct Active {
     cancelled: AtomicBool,
     done: AtomicBool,
     killed: AtomicBool,
+    /// The message (or compaction) has been handed to the server: from then on the turn runs there, and a Stop it does
+    /// not answer ends the server. Before, the turn is still being set up here and ends by itself at its next check.
+    prompted: AtomicBool,
 }
 
 /// A saved chat as the server exports it (`{info, messages}`: OpenCode 2.x's `session export`, the route its own
@@ -2222,6 +2258,12 @@ fn turn_steps(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(Out), 
         Ok((s, v)) => return fail(format!("OpenCode did not take the message ({s}): {}", said(&v))),
         Err(e) => return fail(e),
     }
+    me.prompted.store(true, Ordering::SeqCst);
+    // a Stop that came after the check above and before the message was taken asked to interrupt nothing yet: it is
+    // asked again now, so the turn ends as it should, without the server being ended for it
+    if me.cancelled.load(Ordering::SeqCst) {
+        let _ = request(&conn, "POST", &format!("/api/session/{}/interrupt", quote(&session)), None, Duration::from_secs(5));
+    }
     let mut turn = Turn::new(&spec.agent_id, &spec.servers, spec.model.clone());
     turn.compact_only = compact_only;
     let mut asked: std::collections::HashSet<String> = Default::default();
@@ -2262,7 +2304,9 @@ fn turn_steps(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(Out), 
                 }
             }
         };
-        if e["data"]["sessionID"] == session.as_str() && !e["type"].as_str().unwrap_or("").ends_with(".delta") {
+        // any event of the session is progress, a piece of streamed text or thinking (`.delta`) too: a model writing
+        // a long answer is not stalled
+        if e["data"]["sessionID"] == session.as_str() {
             progress = Instant::now();
         }
         let step = turn.feed(&session, &e);
@@ -2427,8 +2471,9 @@ const WRITER_LEFT: Duration = Duration::from_secs(10 * 60);
 /// The sessions that only write and are running now in this app, so a sweep never removes one at work.
 static WRITING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// Held while a writer looks for sessions left behind, makes its own and notes it: two writers of this app never
-/// sweep each other's session in the moment between its making and its noting.
+/// Held while a writer looks for sessions left behind: one sweep at a time, and a writer that finds one under way does
+/// not wait for its slow requests but goes on (that sweep does the work). A sweep removes only sessions older than
+/// WRITER_LEFT, so a writer's session made meanwhile, not yet noted in WRITING, is never one of them.
 static WRITER_SETUP: Mutex<()> = Mutex::new(());
 
 /// The plan's models that can be asked to write now, in the order they are tried. None when OpenCode is not there,
@@ -2533,9 +2578,16 @@ fn write_only_on(conn: &Conn, model: &str, prompt: &str, cancel: &AtomicBool, fo
         reference["variant"] = json!(v); // the knowledge exam's effort comparison only; never set in the app
     }
     let body = json!({"title": WRITER_TITLE, "location": {"directory": folder}, "permissions": rules, "model": reference});
-    let session = {
-        let _one = WRITER_SETUP.lock().unwrap_or_else(|e| e.into_inner());
+    let one = match WRITER_SETUP.try_lock() {
+        Ok(g) => Some(g),
+        Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    };
+    if one.is_some() {
         sweep_writers(conn, folder, paths::now_secs());
+    }
+    drop(one);
+    let session = {
         let session = match call(conn, "POST", "/api/session", Some(&body)) {
             Ok((200, v)) if v["data"]["id"].is_string() => v["data"]["id"].as_str().unwrap().to_string(),
             Ok((s, v)) => return Err(format!("OpenCode could not start the writer ({s}): {}", said(&v)).into()),
@@ -2773,12 +2825,33 @@ pub fn stop(agent_id: &str, saved: Option<String>) {
     while !me.done.load(Ordering::SeqCst) && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(100));
     }
-    if !me.done.load(Ordering::SeqCst) {
+    // only a turn the server has taken and does not end is ended with the server (and every OpenCode turn on it): one
+    // still being set up (the server starting, the chat's settings being sent) ends by itself at its next check
+    if !me.done.load(Ordering::SeqCst) && me.prompted.load(Ordering::SeqCst) {
         me.killed.store(true, Ordering::SeqCst);
-        if let Some(auth) = me.server.lock().unwrap().clone() {
+        if let Some(auth) = me.server.lock().unwrap_or_else(|e| e.into_inner()).clone() {
             stop_server_of(&auth);
         }
     }
+}
+
+/// The app's own tools (`rbxkit`) that run code the AI writes: Python, for a texture or in Blender. They can do what
+/// a shell command can, so they are asked about as one is: in Ask me they run only when the user allowed them by name
+/// (the "blocked" card offers it, as for a program; `paths::allowed_commands`), and in Full auto as commands do.
+pub const RUNS_CODE: [&str; 2] = ["rbx_texture", "rbx_blender"];
+
+/// The card's entry for one of those tools, as `Out::Blocked` shows a program.
+pub fn code_tool_card(tool: &str) -> Value {
+    json!({"name": tool, "command": format!("{tool} (runs Python code the AI writes)")})
+}
+
+/// The `RUNS_CODE` tool a permission's name is, by the names the AIs give them (OpenCode `<chat>rbxkit_rbx_texture`,
+/// agy `mcp_rbxkit_rbx_texture`, Claude Code `mcp__rbxkit__rbx_texture`).
+pub fn code_tool(name: &str) -> Option<&'static str> {
+    RUNS_CODE.iter().copied().find(|t| {
+        let n = name.strip_suffix(t);
+        n.is_some_and(|rest| rest.ends_with("rbxkit_") || rest.ends_with("rbxkit__"))
+    })
 }
 
 /// What the app answers a permission request: "once" for a command whose programs are all allowed, otherwise a
@@ -2936,6 +3009,13 @@ pub fn decide_search(search: Option<&str>, location: &Path, secrets: &[PathBuf])
 }
 
 pub fn decide(action: &str, resources: &[String], allowed: &[String]) -> Decision {
+    if let Some(tool) = code_tool(action) {
+        if allowed.iter().any(|a| a == tool) {
+            return Decision { once: true, message: String::new(), blocked: Vec::new(), refused: Vec::new() };
+        }
+        let message = format!("The user has not allowed {tool} here (it runs code, as a command does), so it was not run. Do not try another way to run that code; say in one line what you wanted to make, and carry on with the rest.");
+        return Decision { once: false, message, blocked: vec![code_tool_card(tool)], refused: Vec::new() };
+    }
     if action == "shell" && !resources.is_empty() {
         let mut blocked: Vec<Value> = Vec::new();
         let mut refused: Vec<Value> = Vec::new();
@@ -4782,6 +4862,53 @@ mod tests {
     }
 
     #[test]
+    fn stop_ends_the_server_only_for_a_turn_the_server_has_taken() {
+        for prompted in [false, true] {
+            let id = format!("stop-setup-{prompted}");
+            let me = Arc::new(Active::default());
+            *me.server.lock().unwrap() = Some("not-the-running-server".into());
+            me.prompted.store(prompted, Ordering::SeqCst);
+            active().as_mut().unwrap().insert(id.clone(), me.clone());
+            stop(&id, None);
+            active().as_mut().unwrap().remove(&id);
+            assert!(me.cancelled.load(Ordering::SeqCst));
+            // still being set up: it ends by itself at its next check, and every other chat's turn goes on
+            assert_eq!(me.killed.load(Ordering::SeqCst), prompted, "prompted {prompted}");
+        }
+    }
+
+    #[test]
+    fn a_search_asks_in_every_mode_so_its_folder_is_judged() {
+        // OpenCode checks grep and glob by their pattern, not their folder: in Full auto too they ask, and the app
+        // answers by the folder (`decide_search`), so a search over a folder that holds a sign-in is never run
+        let f = Folders { location: Path::new("/kit/work"), project: None, kit: Path::new("/kit"), reads: vec![] };
+        for full in [true, false] {
+            let r = permissions(full, "c1", &[], &f, &[]);
+            for a in ["grep", "glob"] {
+                assert_eq!(decides(&r, a, ".*"), "ask", "full {full}: {a}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_tools_that_run_code_ask_in_ask_me_and_run_when_allowed_by_name() {
+        let f = Folders { location: Path::new("/kit/work"), project: None, kit: Path::new("/kit"), reads: vec![] };
+        let p = chat_prefix("c1");
+        let (ask, full) = (permissions(false, "c1", &[], &f, &[]), permissions(true, "c1", &[], &f, &[]));
+        for t in RUNS_CODE {
+            assert_eq!(decides(&ask, &format!("{p}rbxkit_{t}"), "*"), "ask", "{t}");
+            assert_eq!(decides(&full, &format!("{p}rbxkit_{t}"), "*"), "allow", "{t}");
+        }
+        assert_eq!(decides(&ask, &format!("{p}rbxkit_rbx_board"), "*"), "allow", "the others as before");
+        let action = format!("{p}rbxkit_rbx_texture");
+        let no = decide(&action, &[], &["git".to_string()]);
+        assert!(!no.once && no.blocked == [code_tool_card("rbx_texture")], "the card offers to allow it by name");
+        assert!(decide(&action, &[], &["rbx_texture".to_string()]).once);
+        assert!(!decide(&format!("{p}rbxkit_rbx_blender"), &[], &["rbx_texture".to_string()]).once, "each by its own name");
+        assert_eq!((code_tool("mcp__rbxkit__rbx_blender"), code_tool("mcp_rbxkit_rbx_texture"), code_tool("mcp__other__rbx_texture")), (Some("rbx_blender"), Some("rbx_texture"), None));
+    }
+
+    #[test]
     fn no_opencode_tool_reads_where_a_sign_in_or_a_key_is_kept() {
         let secrets = [PathBuf::from("/s/Fridae Studios/github"), PathBuf::from("/kit/config.json")];
         let f = Folders { location: Path::new("/kit/work"), project: None, kit: Path::new("/kit"), reads: vec![] };
@@ -4913,7 +5040,8 @@ mod tests {
         }
         assert!(at(&rule("edit", &cb("/store/*"), "deny")) > at(&rule("edit", "*", "allow")) && at(&rule("execute", "*", "deny")) > 0, "denies come after the allows, so they win");
         assert!(at(&rule("fr????????-*", "*", "deny")) > 0, "another chat's tools stay refused");
-        assert!(!r.iter().any(|x| x["effect"] == "ask"), "nothing asks: nobody is there to answer");
+        // nothing asks the user (nobody is there): only a search asks, and the app answers it by its folder
+        assert!(r.iter().filter(|x| x["effect"] == "ask").all(|x| x["action"] == "grep" || x["action"] == "glob"), "the app answers by itself");
     }
 
     #[test]
@@ -4962,6 +5090,19 @@ mod tests {
         assert_eq!(ev.next().unwrap().unwrap()["type"], "server.connected");
         assert_eq!(ev.next().unwrap().unwrap()["type"], "heartbeat", "handed on, so the stall guard is checked");
         assert!(ev.next().unwrap().is_none(), "the stream then ends");
+    }
+
+    #[test]
+    fn the_last_event_of_a_stream_is_kept_and_nothing_read_from_the_server_is_without_end() {
+        // an event the stream ends in, with no blank line after it
+        let body: Box<dyn Read + Send> = Box::new(&b"data: {\"type\": \"a\"}\n\ndata: {\"type\": \"last\"}\n"[..]);
+        let mut ev = Events { r: BufReader::new(body) };
+        assert_eq!(ev.next().unwrap().unwrap()["type"], "a");
+        assert_eq!(ev.next().unwrap().unwrap()["type"], "last");
+        assert!(ev.next().unwrap().is_none());
+        // a head line without end is an error, not memory taken
+        let long: &'static [u8] = format!("HTTP/1.1 200 OK\r\nx: {}\r\n\r\n", "a".repeat(HEAD_LINE_CAP as usize + 10)).into_bytes().leak();
+        assert!(read_head(&mut BufReader::new(long)).is_err());
     }
 
     #[test]

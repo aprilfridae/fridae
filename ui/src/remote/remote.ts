@@ -164,4 +164,6 @@ export async function forget(m: string) {
   return true;
 }
 
-export function start() { loadMachines(); setInterval(() => { if (!document.hidden) loadMachines(); }, 20000); }
+let started = false;
+/* (once: the page may call it again) */
+export function start() { loadMachines(); if (started) return; started = true; setInterval(() => { if (!document.hidden) loadMachines(); }, 20000); }

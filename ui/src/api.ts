@@ -2,9 +2,13 @@
    the window's token. A call about a chat or project on another computer goes to that computer through this one's
    app (remote/route.ts), and what this computer's app answered (offline, not paired, identity changed) is noted on
    that machine. */
-import { back, markReply, route } from "./remote/route";
+import { back, markReply, plainPath, route } from "./remote/route";
 
 export const TOKEN = new URLSearchParams(location.search).get("t") || "";
+
+/* A picture's address with the page's token after it. The token goes only on a plain path of this app's own server;
+   any other address (another site, a path that climbs out with "..") gets no token and comes back as "". */
+export const withToken = (u: unknown): string => (plainPath(u) ? (u as string) + "?t=" + TOKEN : "");
 
 export async function api(path: string, body?: unknown): Promise<any> {
   const to = route(path, body);

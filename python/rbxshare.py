@@ -8,6 +8,7 @@ import shutil
 import time
 import uuid
 
+import rbxpaths
 import rbxskills
 from rbxskills import SHARED_FILE
 
@@ -192,7 +193,7 @@ def _copy_file(src, dst):
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     tmp = "%s.%s.tmp" % (dst, uuid.uuid4().hex[:8])
     shutil.copyfile(src, tmp)
-    os.replace(tmp, dst)
+    rbxpaths.replace(tmp, dst)
 
 
 def pack(names, out_dir, login):
@@ -228,8 +229,8 @@ def pack(names, out_dir, login):
             old = None
             if os.path.lexists(final):
                 old = os.path.join(skills_dir, ".old-" + uuid.uuid4().hex[:10])
-                os.replace(final, old)
-            os.replace(tmp, final)
+                rbxpaths.replace(final, old)
+            rbxpaths.replace(tmp, final)
             if old:
                 shutil.rmtree(old, ignore_errors=True)
         finally:

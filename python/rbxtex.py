@@ -12,6 +12,7 @@ import glob, hashlib, json, math, os, shutil, sys
 import numpy as np
 from PIL import Image, ImageDraw
 
+import rbxpaths
 from rbxpaths import KIT, WORK
 SHEET = 1024
 _written = []
@@ -423,14 +424,26 @@ def review(paths, preview=True):
         reports.append(rep)
     sheet = None
     if paths:
-        sheet = contact_sheet(paths, os.path.join(os.path.dirname(paths[0]), "_check.png"))
+        # beside the first file when that is in the app's work folder or the game's project, else in the work folder
+        beside = os.path.dirname(paths[0])
+        if not any(rbxpaths.is_inside(beside, r) for r in rbxpaths.write_roots()):
+            beside = os.path.join(WORK, "checks")
+            os.makedirs(beside, exist_ok=True)
+        sheet = contact_sheet(paths, os.path.join(beside, "_check.png"))
     return {"textures": reports, "look_at": sheet}
 
 
 # ----------------------------------------------------------------------- CLI
 def _cmd_tex(a):
     global _folder
-    _folder = os.path.join("vfx", a.folder) if a.folder else "vfx"
+    _folder = "vfx"
+    if a.folder:
+        try:
+            # a subfolder of work/vfx, never somewhere else
+            rbxpaths.confine(os.path.join(WORK, "vfx", a.folder), os.path.join(WORK, "vfx"))
+        except rbxpaths.KitError as e:
+            sys.exit(str(e))
+        _folder = os.path.join("vfx", a.folder)
     src = sys.stdin.read() if a.script == "-" else open(a.script, encoding="utf-8").read()
     me = sys.modules[__name__]
     scope = {"rbx": me, "np": np, "numpy": np, "math": math}

@@ -131,22 +131,32 @@ pub const READS_ASKED: bool = true;
 /// /private/tmp). Against `base` (Full auto: the workspace) a relative path is taken from there and `..` is worked
 /// out; without one, a relative path or one with `..` cannot be judged: None, and the request is refused.
 fn resolve(path: &str, base: Option<&Path>) -> Option<PathBuf> {
-    let mut p = match path.strip_prefix("~/") {
-        Some(rest) => paths::home_dir().join(rest),
-        None => PathBuf::from(path),
-    };
     if path.contains('\0') || path.is_empty() {
         return None;
     }
+    // a file address names a file too (`file:///Users/x/a.txt`); one with escapes in it cannot be judged
+    let path = match path.strip_prefix("file://") {
+        Some(rest) if rest.contains('%') || !rest.starts_with('/') => return None,
+        Some(rest) => rest,
+        None => path,
+    };
+    let mut p = match path.strip_prefix("~/") {
+        Some(rest) => paths::home_dir().join(rest),
+        None if path == "~" => paths::home_dir(),
+        None => PathBuf::from(path),
+    };
     if !p.is_absolute() {
         p = base?.join(p);
     }
     if p.components().any(|c| matches!(c, Component::ParentDir)) {
         base?;
+        // `..` is worked out where the path really is: the folder before it is followed through its links first, so
+        // `<ws>/link/../x` is judged where `link` really points, not inside the workspace
         let mut flat = PathBuf::new();
         for c in p.components() {
             match c {
                 Component::ParentDir => {
+                    flat = paths::real_as_far_as_exists(&flat);
                     flat.pop();
                 }
                 other => flat.push(other),
@@ -216,7 +226,7 @@ fn ask_me_never(p: &Path) -> Option<&'static str> {
 /// Whether text reads as a path: absolute, from the home folder, or with a Windows drive.
 fn path_like(s: &str) -> bool {
     let b = s.as_bytes();
-    s.starts_with('/') || s.starts_with('~') || (b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/'))
+    s.starts_with('/') || s.starts_with('~') || s.starts_with("file://") || (b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/'))
 }
 
 /// An argument that holds what is written, not where: never read as a path, whatever it starts with.
@@ -226,10 +236,14 @@ fn content_key(key: &str) -> bool {
 }
 
 /// An argument that names a file or folder, by its name as agy writes them (`Path`, `TargetFile`, `SearchPath`) or
-/// with an underscore (`file_path`); `profile` is not one.
+/// with an underscore (`file_path`); `profile` is not one. Where a move or a copy goes, or comes from, is one too
+/// (`Destination`, `target`, `from`, `to`), so a relative path under such a name is judged as well.
 fn path_key(key: &str) -> bool {
     let k = key.to_lowercase();
-    ["Path", "Paths", "File", "Files", "Dir", "Directory", "Folder", "Uri"].iter().any(|w| {
+    if ["destination", "dest", "target", "source", "src", "from", "to"].iter().any(|w| k == *w || k.ends_with(&format!("_{w}"))) {
+        return true;
+    }
+    ["Path", "Paths", "File", "Files", "Dir", "Directory", "Folder", "Uri", "Destination", "Target", "Source"].iter().any(|w| {
         let l = w.to_lowercase();
         key.ends_with(w) || k == l || k.ends_with(&format!("_{l}"))
     })
@@ -356,7 +370,16 @@ pub fn decide(tool: &Value, rules: &Rules, session: &str, allowed: &[String]) ->
     if kind == "switch_mode" {
         return refuse(format!("Gemini asked to change how it asks before its steps (\"{what}\"), which Fridae never lets it, so it was refused. {STOPPED_THERE}"));
     }
-    if server_tool(name, &rules.servers).is_some() {
+    if let Some((server, t)) = server_tool(name, &rules.servers) {
+        // Ask me: the app's tools that run code the AI writes are a command by another name, and run only when the
+        // user allowed them by name (the card offers it, as for a program; `opencode::RUNS_CODE`)
+        if let Some(code) = opencode::RUNS_CODE.iter().find(|c| server == "rbxkit" && t == **c).filter(|c| !rules.full && !allowed.iter().any(|a| a == **c)) {
+            return Verdict {
+                allow: false,
+                outs: vec![Out::Blocked(vec![opencode::code_tool_card(code)])],
+                note: Some(format!("[Fridae did not run {code} in your last turn, and the turn ended there: it runs code, as a command does, and the user has not allowed it. The user was shown it and may allow it. Do not try it another way.]")),
+            };
+        }
         return allow();
     }
     // the user switched image generation off for agents: its own image tool, and the helper agy runs it in, are
@@ -393,9 +416,10 @@ pub fn decide(tool: &Value, rules: &Rules, session: &str, allowed: &[String]) ->
         if is_command {
             return allow();
         }
+        // a read whose paths cannot all be judged is refused too: what it names may be a sign-in the check above
+        // could not see
         return match named {
             Ok(_) if reads => allow(),
-            Err(()) if reads => allow(),
             Ok(paths) if writes && paths.is_empty() => refuse(format!("Gemini asked to change a file without saying which (\"{what}\"), so it was refused. {STOPPED_THERE}")),
             Ok(paths) => match paths.iter().find(|p| own(p)) {
                 Some(p) => refuse(format!("Gemini tried to write {}, {own_file}, so it was refused. {STOPPED_THERE}", p.display())),
@@ -1109,6 +1133,8 @@ fn lost_session(error: &Value) -> bool {
     error["message"].as_str().is_some_and(|m| m.contains("Failed to read session"))
 }
 
+const GEMINI_RENEWED: &str = "Gemini could not find this chat's earlier conversation, so it started a new one, which was handed the chat so far as text (the user's messages and Gemini's replies, without tool steps).";
+
 const LOST_CONVERSATION: &str = "Gemini could not find this chat's earlier conversation, so it started a new one and does not remember the chat so far. Tell it again what matters.";
 
 /// Cursor's answer to `session/load` of a session it does not have (measured): `-32602 Invalid params`, with
@@ -1190,7 +1216,13 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
                         // a conversation agy no longer has (measured: `-32603 Failed to read session <id>`): a new
                         // one, and the chat is told, as a process per message does (which starts one without a word)
                         Err(CallError::Rpc(e)) if lost_session(&e) => {
-                            c.host.out(Out::Error(LOST_CONVERSATION.into()));
+                            match fresh {
+                                Some(first) => {
+                                    text = first;
+                                    c.host.out(Out::Error(GEMINI_RENEWED.into()));
+                                }
+                                None => c.host.out(Out::Error(LOST_CONVERSATION.into())),
+                            }
                             c.call(&rx, "session/new", place(json!({})))
                         }
                         // anything else: this process is given up and the message goes per message, the chat's
@@ -1219,11 +1251,14 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
                     None => return gone(&mut c, false),
                 },
                 // nobody is signed in: said as the per-message path says it, and no second process is tried
+                // The process has no conversation, so it is ended here and never kept: kept, a Stop pressed in the
+                // same moment would leave it half started, and the next message would greet it a second time
                 Err(CallError::Rpc(e)) if signed_out(&e) => {
                     c.host.heard();
                     c.host.out(Out::Failed(if cursor { crate::cursor::SIGNED_OUT } else { antigravity::SIGNED_OUT }.into()));
                     c.host.out(Out::Finished);
-                    return End::default();
+                    c.host.end();
+                    return End { ended: true, unfit: false, background: false };
                 }
                 Err(_) => return gone(&mut c, false),
             };
@@ -1694,6 +1729,58 @@ mod tests {
         assert!(paths::app_protected().iter().any(|(p, dir)| *dir && p.ends_with("tool-pictures")), "the pictures notes are the app's own");
         assert_eq!(paths::ASK_ME_NEVER_UNDER, [".git"]);
         assert!(!paths::never_written(Path::new(""), &[]).iter().any(|p| matches!(p, paths::NoWrite::HiddenIn(_))), "no home: no home rules");
+    }
+
+    #[test]
+    fn the_tools_that_run_code_need_the_users_word_in_ask_me_as_a_command_does() {
+        let (ask, _) = rules(false);
+        for t in ["mcp_rbxkit_rbx_texture", "mcp_rbxkit_rbx_blender"] {
+            let v = decide(&call(t, "other", json!({"code": "import os"}), &[]), &ask, "s-1", &["git".to_string()]);
+            assert!(!v.allow && said(&v).contains("blocked") && v.note.is_some(), "{t}: {}", said(&v));
+        }
+        assert!(decide(&call("mcp_rbxkit_rbx_texture", "other", json!({}), &[]), &ask, "s-1", &["rbx_texture".to_string()]).allow, "allowed by name");
+        let (full, _) = rules(true);
+        assert!(decide(&call("mcp_rbxkit_rbx_blender", "other", json!({}), &[]), &full, "s-1", &[]).allow, "Full auto: as commands");
+    }
+
+    #[test]
+    fn a_read_with_an_argument_that_cannot_be_judged_is_refused_in_full_auto_too() {
+        let (r, root) = rules(true);
+        std::fs::create_dir_all(root.join("support/github")).unwrap();
+        let token = root.join("support/github/token");
+        // a secret beside arguments nested too deep to read, or a path argument that is a number
+        let deep = call("read_file", "read", json!({"Path": token, "extra": [[[[{"a": 1}]]]]}), &[]);
+        assert!(!decide(&deep, &r, "s-1", &[]).allow);
+        let odd = call("read_file", "read", json!({"Path": token, "OtherPath": 7}), &[]);
+        assert!(!decide(&odd, &r, "s-1", &[]).allow);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_link_then_dotdot_bare_home_file_addresses_and_move_targets_are_all_judged() {
+        for full in [false, true] {
+            let (mut r, root) = rules(full);
+            r.secrets.push(paths::home_dir());
+            // `<ws>/link/..` is the folder that holds where the link points, not the workspace
+            std::fs::create_dir_all(root.join("kit/inner")).unwrap();
+            let _ = std::fs::remove_file(root.join("ws/link"));
+            std::os::unix::fs::symlink(root.join("kit/inner"), root.join("ws/link")).unwrap();
+            let through = PathBuf::from(format!("{}/ws/link/../config.json", root.display()));
+            assert!(!decide(&write(&through), &r, "s-1", &[]).allow, "full {full}");
+            // the bare home folder and a file address of it are the home folder
+            assert!(!decide(&call("list_dir", "read", json!({"Path": "~"}), &[]), &r, "s-1", &[]).allow, "full {full}");
+            let addr = format!("file://{}", paths::home_dir().join(".ssh/id").display());
+            assert!(!decide(&call("view", "read", json!({"Uri": addr}), &[]), &r, "s-1", &[]).allow, "full {full}");
+            r.secrets.pop();
+            // where a move goes, under names that do not say path
+            let to = root.join("kit/config.json");
+            assert!(!decide(&call("mover", "move", json!({"Path": root.join("ws/a"), "destination": to}), &[]), &r, "s-1", &[]).allow, "full {full}");
+            assert!(!decide(&call("mover", "move", json!({"from": root.join("ws/a"), "to": to}), &[]), &r, "s-1", &[]).allow, "full {full}");
+        }
+        // Full auto: a relative destination is taken from the workspace and judged there
+        let (r, _) = rules(true);
+        assert!(!decide(&call("mover", "move", json!({"Path": "a", "Target": "../kit/config.json"}), &[]), &r, "s-1", &[]).allow);
+        assert!(decide(&call("mover", "move", json!({"Path": "a", "Target": "b"}), &[]), &r, "s-1", &[]).allow);
     }
 
     #[test]

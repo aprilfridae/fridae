@@ -212,7 +212,8 @@ pub fn tidy() {
         .filter(|l| serde_json::from_str::<Value>(l).ok().and_then(|v| v["t"].as_f64()).is_some_and(|t| t >= cutoff))
         .collect();
     if kept.len() < text.lines().count() {
-        let _ = fs::write(file(), kept.join("\n") + if kept.is_empty() { "" } else { "\n" });
+        // whole or not at all: a write cut short never loses the months kept
+        let _ = crate::promo::write_atomic(&file(), (kept.join("\n") + if kept.is_empty() { "" } else { "\n" }).as_bytes());
     }
 }
 

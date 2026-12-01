@@ -136,10 +136,72 @@ def replace(src, dst, wait=2.0):
 
 
 def write_json(path, data, **options):
-    """Write JSON beside the file and rename it into place, so a reader never finds half a file."""
-    with open(path + ".tmp", "w", encoding="utf-8") as f:
-        json.dump(data, f, **options)
-    replace(path + ".tmp", path)
+    """Write JSON beside the file and rename it into place, so a reader never finds half a file. The temporary file
+    has a name of its own, so two writers at once never share (and spoil) one."""
+    import secrets
+    tmp = "%s.%d.%s.tmp" % (path, os.getpid(), secrets.token_hex(4))
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, **options)
+        replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+# ------------------------------------------------------------------ where a tool may write
+def is_inside(path, root):
+    """Whether `path` is `root` or lies inside it, judged by where both really are (links followed, case folded on
+    Windows). A different Windows drive, or anything that cannot be compared, is not inside."""
+    if not path or not root or "\0" in str(path):
+        return False
+    try:
+        p = os.path.normcase(os.path.realpath(path))
+        r = os.path.normcase(os.path.realpath(root))
+        return os.path.commonpath([p, r]) == r
+    except (ValueError, OSError):
+        return False
+
+
+def confine(path, *roots):
+    """The real path of `path` (a relative one is taken from the first root), only when it is inside one of `roots`.
+    Raises KitError otherwise: every file a tool writes at a place an agent named goes through this."""
+    roots = [r for r in roots if r]
+    if not roots:
+        raise KitError("There is no folder this may be written in.")
+    raw = str(path or "")
+    if not raw.strip() or "\0" in raw:
+        raise KitError("That is not a place a file can be written.")
+    full = raw if os.path.isabs(raw) else os.path.join(roots[0], raw)
+    if not any(is_inside(full, r) for r in roots):
+        raise KitError("\"%s\" is outside the folders this tool may write in (%s). Give a place inside one of them."
+                       % (raw[:200], ", ".join(os.path.realpath(r) for r in roots)))
+    return os.path.realpath(full)
+
+
+def write_roots():
+    """The folders an agent may have a tool write in: the app's work folder and this chat's game project."""
+    project = (os.environ.get("RBXKIT_PROJECT") or "").strip()
+    return [WORK] + ([project] if project and os.path.isdir(project) else [])
+
+
+def truthy(value):
+    """Whether a yes/no argument means yes. A tool call may carry the word "false" (or "0", "no") as text, and that is
+    a no: only true, 1 and the plain words for yes are yes."""
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "1", "yes", "y", "on")
+    return value is True or (isinstance(value, (int, float)) and not isinstance(value, bool) and value == 1)
+
+
+def plain_name(name, fallback="file", keep=80):
+    """A file name with no folder in it and nothing but letters, digits, dot, dash, underscore and space."""
+    import re
+    base = os.path.basename(str(name or "").replace("\\", "/"))
+    base = re.sub(r"[^\w .-]+", "", base).strip(" .")[:keep].strip(" .")
+    return base or fallback
 
 
 # ------------------------------------------------------------------ lock files
@@ -351,20 +413,40 @@ def free_lock(path, mine):
             return
 
 
+def break_stale(path, stale):
+    """Clear away a stale lock without ever deleting a live one. The file is first moved to a name of its own: only one
+    waiter can move it, and what was moved is looked at again; if it turns out to be a live lock after all (its holder
+    took it a moment after we looked), it is put back."""
+    import secrets
+    grave = "%s.old.%d.%s" % (path, os.getpid(), secrets.token_hex(4))
+    try:
+        os.rename(path, grave)
+    except OSError:
+        return          # already gone, or someone else is clearing it
+    try:
+        if lock_is_stale(grave, stale):
+            return
+        try:
+            os.link(grave, path)    # fails when another lock is there already: that one is the holder now
+        except OSError:
+            pass
+    finally:
+        try:
+            os.remove(grave)
+        except OSError:
+            pass
+
+
 def wait_lock(path, wait, stale, busy):
     """take_lock, retried for `wait` seconds, taking over a stale lock (lock_is_stale); raises `busy` (an exception)
     when the time is up. Returns what take_lock wrote."""
-    import time
     deadline = time.time() + wait
     while True:
         mine = take_lock(path)
         if mine:
             return mine
         if lock_is_stale(path, stale):
-            try:
-                os.remove(path)
-            except OSError:
-                pass
+            break_stale(path, stale)
             continue
         if time.time() > deadline:
             raise busy

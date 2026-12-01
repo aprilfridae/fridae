@@ -29,9 +29,7 @@ end
 -- opts: view (name or Vector3 direction the camera sits in), ortho (true = flat
 -- isometric look), margin (1.1), yaw/pitch degrees instead of view,
 -- ambient, light (Color3), lightDirection (Vector3)
-function K.show(path, opts)
-	opts = opts or {}
-	K.clear()
+local function build(path, opts)
 	local source = type(path) == "string" and find(path) or path
 	local gui = Instance.new("ScreenGui")
 	gui.Name = "RbxIconBooth"
@@ -57,8 +55,14 @@ function K.show(path, opts)
 	vp.Parent = gui
 	local world = Instance.new("WorldModel")
 	world.Parent = vp
+	-- Clone() gives nothing for something that is not Archivable, so it is allowed for the moment of the copy
+	local wasArchivable = source.Archivable
+	source.Archivable = true
 	local clone = source:Clone()
-	if clone:IsA("BasePart") then
+	source.Archivable = wasArchivable
+	if not clone then error("could not copy " .. source:GetFullName()) end
+	if not clone:IsA("Model") then
+		-- a part, Tool, Folder or Accessory: put it in a model so it has a bounding box
 		local m = Instance.new("Model")
 		clone.Parent = m
 		clone = m
@@ -67,6 +71,11 @@ function K.show(path, opts)
 		if d:IsA("BaseScript") or d:IsA("ParticleEmitter") or d:IsA("BillboardGui") then d:Destroy() end
 	end
 	clone.Parent = world
+	local hasPart = false
+	for _, d in ipairs(clone:GetDescendants()) do
+		if d:IsA("BasePart") then hasPart = true break end
+	end
+	if not hasPart then error(source:GetFullName() .. " has no parts to show") end
 	local cf, size = clone:GetBoundingBox()
 	local dir = VIEWS[opts.view or "iso"] or opts.view
 	if opts.yaw or opts.pitch then
@@ -84,6 +93,18 @@ function K.show(path, opts)
 	cam.Parent = vp
 	vp.CurrentCamera = cam
 	return string.format("booth showing %s (size %.1f, %.1f, %.1f). Capture now, then call clear().", source:GetFullName(), size.X, size.Y, size.Z)
+end
+
+-- A failed show takes the booth down again, so the screen is never left covered.
+function K.show(path, opts)
+	opts = opts or {}
+	K.clear()
+	local ok, result = pcall(build, path, opts)
+	if not ok then
+		K.clear()
+		error(result, 0)
+	end
+	return result
 end
 
 return "RbxIcon ready"

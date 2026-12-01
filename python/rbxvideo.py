@@ -79,8 +79,8 @@ def info(path):
 
 
 def frames(path, start=None, end=None, count=12, cols=4, width=480, out_dir=None, sheet=True):
-    cv2, cap = _open(path)
     meta = info(path)
+    cv2, cap = _open(path)
     fps = meta["fps"] or 30
     dur = meta["duration"] or 0
     start = 0.0 if start is None else max(0.0, start)

@@ -4,9 +4,14 @@ import { useEffect, useState } from "preact/hooks";
 import { PACE, formatResetsAt, formatResetsIn, paceOf, paceRemainingPercent, remainingPercent, type Win } from "./limits";
 
 /* the time in seconds, read again once a minute: what is drawn from it changes no more often, so a tooltip stays put */
-export function useNow() {
+export function useNow(on = true) {
   const [, setMin] = useState(0);
-  useEffect(() => { const t = setInterval(() => setMin(Math.floor(Date.now() / 60000)), 5000); return () => clearInterval(t); }, []);
+  /* (it ticks only while `on`, and not while the window is hidden: a closed Usage has nothing to redraw) */
+  useEffect(() => {
+    if (!on) return;
+    const t = setInterval(() => { if (!document.hidden) setMin(Math.floor(Date.now() / 60000)); }, 5000);
+    return () => clearInterval(t);
+  }, [on]);
   return Date.now() / 1000;
 }
 function Bar({ w, now }: { w: Win; now: number }) {

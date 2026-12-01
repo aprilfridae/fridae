@@ -54,6 +54,9 @@ static PENDING: LazyLock<Mutex<HashMap<String, Pending>>> = LazyLock::new(|| Mut
 /// Projects whose picture took too long, by their snapshot repository, and when that was.
 static RESTING: LazyLock<Mutex<HashMap<PathBuf, Instant>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static TAKEN: AtomicU32 = AtomicU32::new(0);
+/// One lock per chat's index: a chat's pictures are taken one at a time (a turn's "after" and the next turn's
+/// "before" can meet), so one never takes away the other's git lock file or reads its index half written.
+static INDEXES: LazyLock<Mutex<HashMap<PathBuf, std::sync::Arc<Mutex<()>>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// One picture: the commit in the snapshot repository and the tree it holds (two pictures with one tree are the same
 /// files, whatever their commits).
@@ -150,15 +153,7 @@ fn git(repo: &Path, work: Option<&Path>, index: Option<&Path>, args: &[&str], li
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     paths::quiet(&mut cmd);
     let mut child = cmd.start().map_err(|e| format!("Could not run git: {e}"))?;
-    let read = |r: Option<Box<dyn Read + Send>>| {
-        thread::spawn(move || {
-            let mut out = Vec::new();
-            if let Some(r) = r {
-                let _ = r.take(MOST_READ).read_to_end(&mut out);
-            }
-            out
-        })
-    };
+    let read = |r: Option<Box<dyn Read + Send>>| thread::spawn(move || r.map(|r| read_most(r, MOST_READ)).unwrap_or_default());
     let out = read(child.stdout.take().map(|r| Box::new(r) as Box<dyn Read + Send>));
     let err = read(child.stderr.take().map(|r| Box::new(r) as Box<dyn Read + Send>));
     let until = limit.map(|l| Instant::now() + l);
@@ -175,6 +170,15 @@ fn git(repo: &Path, work: Option<&Path>, index: Option<&Path>, args: &[&str], li
     };
     let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
     if ok { Ok(out) } else { Err(String::from_utf8_lossy(&err).trim().to_string()) }
+}
+
+/// Up to `cap` bytes of a git's output, the rest read and thrown away: a pipe closed early would end git by SIGPIPE,
+/// as a failure, and a long diff would then show nothing at all instead of its first files.
+fn read_most(mut r: impl Read, cap: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    let _ = (&mut r).take(cap).read_to_end(&mut out);
+    let _ = std::io::copy(&mut r, &mut std::io::sink());
+    out
 }
 
 fn text(b: Vec<u8>) -> String {
@@ -221,6 +225,8 @@ pub fn snapshot(root: &Path, project: &Path, chat: &str, n: u64, parent: Option<
     let chat = safe_id(chat);
     let index = repo.join(format!("index-{chat}"));
     let lock = repo.join(format!("index-{chat}.lock"));
+    let one_at_a_time = INDEXES.lock().unwrap_or_else(|e| e.into_inner()).entry(index.clone()).or_default().clone();
+    let _turn = one_at_a_time.lock().unwrap_or_else(|e| e.into_inner());
     // a git ended mid-picture leaves its lock behind; only this chat's pictures use this index, one at a time
     let _ = fs::remove_file(&lock);
     if !index.exists() {
@@ -235,6 +241,13 @@ pub fn snapshot(root: &Path, project: &Path, chat: &str, n: u64, parent: Option<
         Err(why) if why == "slow" => {
             let _ = fs::remove_file(&lock);
             RESTING.lock().unwrap().insert(repo, Instant::now());
+            return Err(why);
+        }
+        // git itself failed (a broken index, a full disk): no picture, rather than one of an index that may be
+        // stale. A broken index is thrown away, so the next picture reads the project afresh
+        Err(why) if why.lines().any(|l| l.starts_with("fatal:")) => {
+            let _ = fs::remove_file(&lock);
+            let _ = fs::remove_file(&index);
             return Err(why);
         }
         // (a file that could not be read is left out, and the rest still counts)
@@ -486,6 +499,52 @@ mod tests {
         }
         out.sort();
         out
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_long_output_is_cut_but_read_to_its_end_so_git_never_fails_on_it() {
+        let mut child = Command::new("sh").args(["-c", "head -c 2000000 /dev/zero"]).stdout(Stdio::piped()).spawn().unwrap();
+        let out = read_most(child.stdout.take().unwrap(), 1000);
+        assert_eq!(out.len(), 1000);
+        assert!(child.wait().unwrap().success(), "the writer was not ended by a closed pipe");
+    }
+
+    #[test]
+    fn a_broken_index_gives_no_picture_and_the_next_one_reads_the_project_afresh() {
+        if !crate::projects::git_installed() {
+            return;
+        }
+        let base = fresh("broken-index");
+        let (root, proj) = (base.join("turns"), base.join("proj"));
+        fs::create_dir_all(&proj).unwrap();
+        fs::write(proj.join("a.lua"), "one\n").unwrap();
+        let first = snapshot(&root, &proj, "c", 1, None).unwrap();
+        fs::write(repo_for(&root, &proj).join("index-c"), "garbage").unwrap();
+        assert!(snapshot(&root, &proj, "c", 1, Some(&first.commit)).is_err(), "no picture from a broken index");
+        let again = snapshot(&root, &proj, "c", 2, None).unwrap();
+        assert_eq!(again.tree, first.tree, "the project read afresh");
+    }
+
+    #[test]
+    fn a_chats_pictures_taken_at_once_all_come_out_whole() {
+        if !crate::projects::git_installed() {
+            return;
+        }
+        let base = fresh("at-once");
+        let (root, proj) = (base.join("turns"), base.join("proj"));
+        fs::create_dir_all(&proj).unwrap();
+        for i in 0..40 {
+            fs::write(proj.join(format!("f{i}.lua")), format!("return {i}\n")).unwrap();
+        }
+        let first = snapshot(&root, &proj, "c", 1, None).unwrap();
+        let takes: Vec<_> = (0..4).map(|n| {
+            let (root, proj) = (root.clone(), proj.clone());
+            thread::spawn(move || snapshot(&root, &proj, "c", 2 + n, None))
+        }).collect();
+        for t in takes {
+            assert_eq!(t.join().unwrap().unwrap().tree, first.tree);
+        }
     }
 
     #[test]

@@ -169,7 +169,7 @@ export function NoteFind() {
 }
 
 export function Knowledge() {
-  const host = useRef<HTMLDivElement>(null);
+  const host = useRef<HTMLDivElement>(null), again = useRef<() => void>(() => {});
   const [map, setMap] = useState<KnowledgeMap | null>(null), [state, setState] = useState<"loading" | "ready" | "empty" | "no3d" | "error">("loading");
   const [open, setOpen] = useState(-1), opened = useRef(open); opened.current = open;
   /* a note found again that is already open flies to it again */
@@ -186,15 +186,16 @@ export function Knowledge() {
       begun = true;
       api("/api/knowledge-graph").then(async (g: Graph) => {
         if (!live) return;
-        if (!g || !Array.isArray(g.notes)) { setState("error"); return; }
+        if (!g || !Array.isArray(g.notes)) { begun = false; setState("error"); return; }
         if (!g.notes.length) { setState("empty"); return; }
         km = current = new KnowledgeMap(host.current!, g, (i) => setOpen(i), () => {});
         const ok = await km.start().catch(() => false);
         if (!live) return;
         if (!ok) { km.dispose(); km = current = null; setState("no3d"); return; }
         setMap(km); setState("ready");
-      }, () => live && setState("error"));
+      }, () => { if (live) { begun = false; setState("error"); } });   /* (not given up on: Try again, or coming back to Overview, asks once more) */
     };
+    again.current = () => { if (!begun) { setState("loading"); begin(); } };
     begin();
     /* Overview came back to the front, or went: the map looks whether it can be seen */
     let view = store.get().nav.view;
@@ -213,11 +214,11 @@ export function Knowledge() {
     };
     document.addEventListener("keydown", esc); return () => document.removeEventListener("keydown", esc);
   }, [open, map]);
-  const words = { loading: "Gathering your notes…", empty: "No notes yet. Notes the agents write, your own notes and the guides show up here.", no3d: "This window cannot draw the map in 3D.", error: "The map could not be made. Try again in a moment.", ready: "" }[state];
+  const words = { loading: "Gathering your notes…", empty: "No notes yet. Notes the agents write, your own notes and the guides show up here.", no3d: "This window cannot draw the map in 3D.", error: "The map could not be made.", ready: "" }[state];
   return (
     <div class="kn">
       <div class="g3 kn-host" ref={host} role="img" aria-label={map ? "Map of " + map.g.notes.length + " notes in " + map.cats.length + (map.cats.length === 1 ? " category" : " categories") + " (" + map.cats.join(", ") + "), and " + map.g.links.length + " links between them" : "Map of your notes"} />
-      {words && <p class="kn-state">{words}</p>}
+      {words && <p class="kn-state">{words}{state === "error" && <> <button class="linkish" onClick={() => again.current()}>Try again</button></>}</p>}
       {map && open >= 0 && <Panel map={map} i={open} go={(i) => setOpen(i)} close={() => setOpen(-1)} />}
     </div>
   );

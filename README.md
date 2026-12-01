@@ -61,7 +61,8 @@ ps. this shit is completely vibe coded
 
 ## What it does
 
-- **Any AI, chat by chat.** Pick Claude, Gemini, Cursor or OpenCode in the message box. Switch in the middle of a
+- **Any AI, chat by chat.** Pick Claude, Gemini, Cursor or OpenCode in the message box (chats saved on ChatGPT
+  still open, in Ask me only). Switch in the middle of a
   chat and the other AI is handed the conversation so far and carries on.
 - **A team, not one chat.** A Lead can start experts (designer, coder, playtester...) that work at the same time,
   each in its own chat under the Lead's in the sidebar.
@@ -114,7 +115,8 @@ before 2.9.1 can't follow it to update themselves. From 2.9.1 on, Windows update
 #### Windows
 
 Unzip `Fridae.zip` anywhere and run `Fridae.exe`. After that it
-updates itself.
+updates itself. It installs an update only when the download matches the release's
+checksum and size exactly.
 
 Windows may warn the first time because the program is not signed: choose
 "More info", then "Run anyway".
@@ -151,19 +153,21 @@ your home network. Your chats and projects live on the server; you work from the
 1. Unpack `Fridae-linux-x86_64-headless.tar.gz` to `~/.local/opt/fridae` and run
    `~/.local/opt/fridae/fridae-headless`. It says its name and address.
 2. On your laptop or desktop, open Fridae, go to **Settings › Other computers** and press **Pair** beside the server.
-   The first computer to ask is let in straight away. After that, a new computer asks, and you press **Allow** on
-   one that is already paired.
+   While nothing is paired yet, the server prints a one-time code when it starts: type it in to pair. After that, a
+   new computer asks, and you press **Allow** on one that is already paired.
 3. To keep it running after you log out, use the systemd unit that comes with it: copy `fridae-headless.service` to
    `~/.config/systemd/user/`, then run `systemctl --user enable --now fridae-headless` (and once, as an admin,
    `loginctl enable-linger <you>`).
 
 Only computers on your home network can ask to pair. `fridae-headless --pair` prints a one-time code instead, for a
 computer you add by typing its address; `fridae-headless --unpair-all` (while Fridae is stopped) forgets every paired
-computer.
+computer. A computer you paired by asking, without a code, can be driven from this one but is never given a way
+back in; pair with the code to drive each from the other (computers paired before 2.9.3 need the code again for
+that). The systemd unit runs Fridae locked down, so the AIs it starts can't use `sudo`.
 
 **Docker and Unraid:** `packaging/docker/build.sh` builds the image `fridae-headless` from the headless download, and
 `packaging/docker/unraid-template.xml` adds it to Unraid. It uses the host's network (so your computers can find it)
-and keeps everything in one folder (`/mnt/user/appdata/fridae` on Unraid).
+and keeps everything in one folder (`/mnt/user/appdata/fridae` on Unraid). It won't run as root (`PUID=0`).
 
 </details>
 
@@ -294,7 +298,10 @@ time, and at most eight chats and helpers are open at once in the whole app
 
 **Experts ask before running programs.** Experts are not in Full auto: before
 one runs a shell program you have not allowed, it asks, and the question waits
-in its chat (allow the program there, or in Setup).
+in its chat (allow the program there, or in Setup). In Ask me, the two toolbox
+tools that run Python the AI writes (`rbx_texture`, `rbx_blender`) ask the same
+way, and allowing one keeps it allowed like a program. Pictures the toolbox
+reads to generate from must be in the project or Fridae's own folders.
 
 **Make the team your own.** The team list and each expert's instructions are
 plain files in the app's vault: `vault/Fridae/Team/roster.json` and

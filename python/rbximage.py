@@ -20,7 +20,7 @@ transparent  (both) The subject on a transparent background. generate asks for t
 Both save into the game's project folder (RBXKIT_PROJECT), in `folder` there, and never outside it; a chat with no
 project saves under the app's work folder instead. An existing file is never replaced. Nothing is uploaded.
 """
-import io, json, os, re, sys, time, warnings
+import io, json, os, re, sys, threading, time, warnings
 
 import rbxgen
 import rbxpaths
@@ -45,6 +45,9 @@ NOTE = "rbx_image uploads nothing. Look at the picture before you use or report 
 KEYS = (("magenta", "#FF00FF", ("magenta", "pink", "purple", "violet", "fuchsia", "lilac", "rose")),
         ("green", "#00FF00", ("green", "lime", "emerald", "leaf", "leaves", "grass", "moss", "plant", "tree", "forest")),
         ("blue", "#0000FF", ("blue", "cyan", "water", "ocean", "sea", "sky", "ice", "sapphire")))
+
+
+_PIXELS_LOCK = threading.Lock()
 
 
 class ImageError(KitError):
@@ -474,6 +477,11 @@ def _result(img, path, extra, sheet=False):
 def _open(source):
     """An image opened from bytes or a path: PNG, JPEG or WebP only, and never one so large it would fill memory."""
     from PIL import Image
+    with _PIXELS_LOCK:      # Pillow's pixel limit is one setting for the whole process: one picture at a time sets it
+        return _open_bounded(source, Image)
+
+
+def _open_bounded(source, Image):
     was = Image.MAX_IMAGE_PIXELS
     Image.MAX_IMAGE_PIXELS = MAX_PIXELS
     try:

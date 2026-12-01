@@ -59,12 +59,30 @@ fn path_of(card: &Value, key: &str) -> Option<PathBuf> {
     card[key].as_str().filter(|s| !s.is_empty()).map(PathBuf::from)
 }
 
-/// The file `/media/promo/<id>/<what>` may serve, and its type: only what the card names.
+/// A file the card names under `key`, only when it is inside the card's own folder (links followed, for one that is
+/// there) and has one of `kinds`' endings: a card names the promo it rendered, never any other file.
+fn file_in_folder(card: &Value, key: &str, kinds: &[&str]) -> Option<PathBuf> {
+    let (folder, file) = (path_of(card, "folder")?, path_of(card, key)?);
+    let below = file.strip_prefix(&folder).ok()?;
+    let plain = folder.is_absolute() && below.components().count() > 0 && below.components().all(|c| matches!(c, std::path::Component::Normal(_)));
+    let ext = file.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+    if !plain || !kinds.contains(&ext.as_str()) {
+        return None;
+    }
+    if let (Ok(real_folder), Ok(real)) = (folder.canonicalize(), file.canonicalize()) {
+        if !real.starts_with(real_folder) {
+            return None;
+        }
+    }
+    Some(file)
+}
+
+/// The file `/media/promo/<id>/<what>` may serve, and its type: only what the card names, in its own folder.
 fn media_in(dir: &Path, id: &str, what: &str) -> Option<(PathBuf, &'static str)> {
     let card = card_in(dir, id)?;
     match what {
-        "video" => Some((path_of(&card, "video")?, "video/mp4")),
-        "cover" => Some((path_of(&card, "cover")?, "image/jpeg")),
+        "video" => Some((file_in_folder(&card, "video", &VIDEO_EXT)?, "video/mp4")),
+        "cover" => Some((file_in_folder(&card, "cover", &["jpg", "jpeg", "png", "webp"])?, "image/jpeg")),
         _ => None,
     }
 }
@@ -134,16 +152,16 @@ pub fn reveal_path(path: &str) -> bool {
 }
 
 fn reveal(card: &Value) -> bool {
-    let Some(video) = path_of(card, "video").filter(|p| p.exists()) else { return false };
+    let Some(video) = file_in_folder(card, "video", &VIDEO_EXT).filter(|p| p.exists()) else { return false };
     reveal_path(&video.display().to_string())
 }
 
 /// Copy the video to `dest`; with `extras`, the cover and caption beside it under the same base name.
 fn copy_out(card: &Value, dest: &Path, extras: bool) -> Result<(), String> {
-    let video = path_of(card, "video").ok_or("The card names no video.")?;
+    let video = file_in_folder(card, "video", &VIDEO_EXT).ok_or("The card names no video.")?;
     fs::copy(&video, dest).map_err(|e| format!("Could not copy the video: {e}"))?;
     if extras {
-        if let Some(cover) = path_of(card, "cover").filter(|p| p.exists()) {
+        if let Some(cover) = file_in_folder(card, "cover", &["jpg", "jpeg", "png", "webp"]).filter(|p| p.exists()) {
             fs::copy(cover, dest.with_extension("jpg")).map_err(|e| format!("Could not copy the cover: {e}"))?;
         }
         if let Some(folder) = path_of(card, "folder") {
@@ -193,7 +211,8 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> bool {
 
 /// Write the edited post caption back to caption.txt in the card's own folder.
 fn write_caption(card: &Value, text: &str) -> bool {
-    let Some(folder) = path_of(card, "folder").filter(|f| f.is_dir()) else { return false };
+    // only into a render's own folder: the one holding the card's video
+    let Some(folder) = path_of(card, "folder").filter(|f| f.is_dir() && file_in_folder(card, "video", &VIDEO_EXT).is_some_and(|v| v.is_file())) else { return false };
     write_atomic(&folder.join("caption.txt"), text.as_bytes())
 }
 
@@ -622,6 +641,20 @@ mod tests {
         assert_eq!(media_in(&d, "p1", "sheet"), None);
         assert_eq!(media_in(&d, "../p1", "video"), None);
         assert_eq!(media_in(&d, "nope", "video"), None);
+        // a card that names any other file serves nothing
+        for (video, folder) in [("/etc/passwd", "/v"), ("/v/../etc/promo.mp4", "/v"), ("/v/promo.txt", "/v"), ("/home/a/.ssh/id_rsa", "/home/a"), ("/v/promo.mp4", "v")] {
+            fs::write(d.join("p2.json"), json!({"id": "p2", "video": video, "folder": folder}).to_string()).unwrap();
+            assert_eq!(media_in(&d, "p2", "video"), None, "{video} in {folder}");
+        }
+        #[cfg(unix)]
+        {
+            // a link in the folder that leads out of it
+            let folder = d.join("render");
+            fs::create_dir_all(&folder).unwrap();
+            std::os::unix::fs::symlink("/etc/hosts", folder.join("promo.mp4")).unwrap();
+            fs::write(d.join("p3.json"), json!({"id": "p3", "video": folder.join("promo.mp4"), "folder": folder}).to_string()).unwrap();
+            assert_eq!(media_in(&d, "p3", "video"), None);
+        }
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -684,10 +717,12 @@ mod tests {
     #[test]
     fn caption_is_written_in_the_cards_folder() {
         let d = scratch("caption");
-        let card = json!({"folder": d.display().to_string()});
+        assert!(!write_caption(&json!({"folder": d.display().to_string()}), "x"), "a folder with no render of the card's in it");
+        fs::write(d.join("promo.mp4"), b"v").unwrap();
+        let card = json!({"folder": d.display().to_string(), "video": d.join("promo.mp4").display().to_string()});
         assert!(write_caption(&card, "New caption\n#roblox"));
         assert_eq!(fs::read_to_string(d.join("caption.txt")).unwrap(), "New caption\n#roblox");
-        assert_eq!(fs::read_dir(&d).unwrap().count(), 1, "no temporary file is left");
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 2, "no temporary file is left");
         assert!(!write_caption(&json!({"folder": d.join("missing").display().to_string()}), "x"));
         let _ = fs::remove_dir_all(&d);
     }

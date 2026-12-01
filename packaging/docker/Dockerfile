@@ -3,7 +3,7 @@
 #   docker run -d --init --name fridae --network host --hostname <its name> -e PUID=99 -e PGID=100 \
 #     -v /mnt/user/appdata/fridae:/home/fridae fridae-headless
 # /home/fridae holds everything that lasts: the AIs' sign-ins, Fridae's settings and data, Documents/Fridae Studios
-# and the projects made there. `--init` reaps what the AIs leave behind (Fridae is not a PID 1). Host networking, so the other computers find it (UDP 47529) and reach it (TCP 47530).
+# and the projects made there. PUID=0 is refused: the AIs run commands as that user. `--init` reaps what the AIs leave behind (Fridae is not a PID 1). Host networking, so the other computers find it (UDP 47529) and reach it (TCP 47530).
 FROM debian:13-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl git openssl procps nodejs npm \

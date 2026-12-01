@@ -112,12 +112,18 @@ export function useStore<T>(select: (s: State) => T): T {
 
 /* a value of one screen's own (what a page of Settings last fetched), read with .use() and painted again on .set() */
 export function cell<T>(first: T) {
-  let v = first; const on = new Set<() => void>();
+  let v = first, ver = 0; const on = new Set<() => void>();
   return {
     get: () => v,
-    set(next: T) { v = next; on.forEach((f) => f()); },
-    poke() { on.forEach((f) => f()); },
-    use(): T { const [, again] = useReducer((n: number) => n + 1, 0); useEffect(() => { on.add(again as any); return () => { on.delete(again as any); }; }, []); return v; },
+    set(next: T) { v = next; ver++; on.forEach((f) => f()); },
+    poke() { ver++; on.forEach((f) => f()); },
+    use(): T {
+      const [, again] = useReducer((n: number) => n + 1, 0), seen = useRef(ver);
+      seen.current = ver;
+      /* (a change between this paint and the moment the component starts listening is caught here) */
+      useEffect(() => { on.add(again as any); if (seen.current !== ver) (again as any)(0); return () => { on.delete(again as any); }; }, []);
+      return v;
+    },
   };
 }
 /* paint this component again */

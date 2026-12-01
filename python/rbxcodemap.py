@@ -20,6 +20,8 @@ The map folder holds:
 import io, json, os, re, shutil, sys, threading, time
 from contextlib import redirect_stdout, redirect_stderr
 
+import rbxpaths
+
 CLEANER = 3                     # bump when clean_luau changes, so the copies are made again
 MAX_FILES = 3000                # files copied into the map
 MAX_BYTES = 512 * 1024          # a bigger file is left out (generated or data)
@@ -128,9 +130,9 @@ def tokenize(src):
             i, kind = _istr_end(src, i), "istr"
         elif c == "[" and _long_bracket(src, i) > 0:
             i, kind = _long_bracket(src, i), "str"
-        elif c.isalpha() or c == "_":
+        elif (c.isalpha() or c == "_") and _NAME.match(src, i):
             i, kind = _NAME.match(src, i).end(), "name"
-        elif c.isdigit() or (c == "." and i + 1 < n and src[i + 1].isdigit()):
+        elif (c.isdigit() or (c == "." and i + 1 < n and src[i + 1].isdigit())) and _NUM.match(src, i):
             i, kind = _NUM.match(src, i).end(), "num"
         else:
             for op in _OPS:
@@ -857,9 +859,16 @@ def slim(graph):
 
 def _write_json(path, data):
     tmp = "%s.%d.%d.tmp" % (path, os.getpid(), threading.get_ident())
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False)
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        rbxpaths.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
 
 class _Lock:
@@ -873,12 +882,16 @@ class _Lock:
     def __enter__(self):
         if os.name == "nt":
             import msvcrt
+            give_up = time.monotonic() + 900
             while True:
                 try:
                     self.f.seek(0)
                     msvcrt.locking(self.f.fileno(), msvcrt.LK_LOCK, 1)
                     return self
                 except OSError:
+                    if time.monotonic() > give_up:      # not for ever: the file is closed and the error raised
+                        self.f.close()
+                        raise
                     time.sleep(0.5)
         import fcntl
         fcntl.flock(self.f.fileno(), fcntl.LOCK_EX)

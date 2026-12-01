@@ -342,10 +342,13 @@ fn mark_running_for_test(key: &ReplayKey, at: std::time::Instant) {
 }
 
 /// The answer to replay, or None when this call is the first (it is then marked as running, and a second call with
-/// the same key waits for it).
-fn replay_begin(key: &ReplayKey) -> Option<Value> {
+/// the same key waits for it). A waiting call its client cancels stops waiting, with a "cancelled" answer.
+fn replay_begin(key: &ReplayKey, cancelled: &AtomicBool) -> Option<Value> {
     let mut guard = REPLAYS.lock().unwrap_or_else(|e| e.into_inner());
     loop {
+        if cancelled.load(std::sync::atomic::Ordering::SeqCst) {
+            return Some(fail_result(&Failure { code: "cancelled", message: "The call was cancelled while the same request was still running.".into() }));
+        }
         let map = guard.get_or_insert_with(Default::default);
         // answers are kept an hour; a first call still "running" after an hour is gone (a lost thread), so a retry
         // is not held behind it for ever
@@ -408,7 +411,7 @@ pub fn call_tool(scope: &keys::Scope, name: &str, args: Value, cancelled: &Atomi
         Some(id) if is_idempotent(name) => Some((scope.namespace.clone(), name.to_string(), id.to_string())),
         _ => None,
     };
-    if let Some(v) = replay.as_ref().and_then(replay_begin) {
+    if let Some(v) = replay.as_ref().and_then(|k| replay_begin(k, cancelled)) {
         return Ok(v);
     }
     // the replay entry is released however this call ends (a guard), and nothing in the call (labels, access, the
@@ -800,9 +803,26 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let k = key.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(replay_begin(&k));
+            let _ = tx.send(replay_begin(&k, &AtomicBool::new(false)));
         });
         assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)).expect("blocked on a stale entry"), None, "runs as the first call");
+        replay_end(&key, None);
+    }
+
+    #[test]
+    fn a_retry_waiting_for_the_first_call_stops_when_it_is_cancelled() {
+        let key: ReplayKey = ("ns-12".into(), "test_count".into(), "waits".into());
+        mark_running_for_test(&key, std::time::Instant::now());
+        let cancelled = std::sync::Arc::new(AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (k, c) = (key.clone(), cancelled.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(replay_begin(&k, &c));
+        });
+        assert!(rx.recv_timeout(std::time::Duration::from_millis(300)).is_err(), "it waits for the first call");
+        cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+        let got = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("a cancelled wait ends").unwrap();
+        assert!(got["content"][0]["text"].as_str().unwrap().contains("\"cancelled\""), "{got}");
         replay_end(&key, None);
     }
 

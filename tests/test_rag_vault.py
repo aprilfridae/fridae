@@ -16,6 +16,12 @@ import rbxpaths
 import rbxvault
 from tests import guides
 
+try:
+    import numpy  # noqa: F401
+    HAS_NUMPY = True
+except ImportError:
+    HAS_NUMPY = False
+
 
 def setUpModule():
     global _WORK, _PATCHES
@@ -325,6 +331,7 @@ class KeywordRankingTests(unittest.TestCase):
                 vault = rbxvault.keyword_ranking(q, ["vault"], 4)
                 self.assertEqual([t for _, t, _ in vault], [d["title"] for _, d in rbxvault.search(q, 4)[0]])
 
+    @unittest.skipUnless(HAS_NUMPY, "the kept statistics need numpy")
     def test_kept_statistics_rank_exactly_as_the_plain_search(self):
         idx = rbxvault.load_index()
         kept = dict(idx, docs=rbxvault.Docs(idx["docs"]))
@@ -339,6 +346,7 @@ class KeywordRankingTests(unittest.TestCase):
                                  rbxvault.keyword_ranking(q, sh, 20, idx, docs), (q, sh))
                 self.assertEqual(rbxvault.search_sections(q, sh, 20, kept_docs), rbxvault.search_sections(q, sh, 20, docs))
 
+    @unittest.skipUnless(HAS_NUMPY, "the kept statistics need numpy")
     def test_the_service_ranker_keeps_its_indexes_and_takes_a_project(self):
         from rbxrag.engine import KeywordRanker
         now = [0.0]

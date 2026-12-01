@@ -182,14 +182,14 @@ fn main() {
         return splash::run(&args[i + 1..]);
     }
     // a server's Fridae, with no window (headless.rs): `--pair` asks the running one for a pairing code
-    // headless: forget every paired computer, so the next to ask is let in again (only while Fridae is not running here)
+    // headless: forget every paired computer; the next pairs with a code (only while Fridae is not running here)
     if args.iter().any(|a| a == "--unpair-all") {
         if headless::Lock::held(&paths::private_dir()) {
             eprintln!("Stop Fridae first (it is running for this user), then run --unpair-all again.");
             std::process::exit(1);
         }
         let n = remote_host::unpair_all();
-        println!("Removed {n} paired computer{}. The next Fridae to ask is let in.", if n == 1 { "" } else { "s" });
+        println!("Removed {n} paired computer{}. Pair the next one with the code Fridae prints when it starts.", if n == 1 { "" } else { "s" });
         std::process::exit(0);
     }
     if args.iter().any(|a| a == "--pair") {
@@ -214,10 +214,9 @@ fn main() {
             std::process::exit(1);
         }
     };
-    if let Some(message) = app_start() {
-        return self_test(&message);
-    }
-    // an update that finished downloading last time goes in before the window opens
+    // an update that finished downloading last time goes in before anything starts: no agent, knowledge index or
+    // server is left running behind it
+    let mut clear_stage = false;
     if paths::packaged() {
         match update::staged_version() {
             Some(staged) if update::newer(&staged, VERSION) && update::state()["auto"] == true => {
@@ -225,8 +224,16 @@ fn main() {
                     return;
                 }
             }
-            Some(_) => update::clear_stage_later(),
+            Some(_) => clear_stage = true,
             None => {}
+        }
+    }
+    if let Some(message) = app_start() {
+        return self_test(&message);
+    }
+    if paths::packaged() {
+        if clear_stage {
+            update::clear_stage_later();
         }
         thread::spawn(update::run_forever);
     }

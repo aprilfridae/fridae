@@ -82,7 +82,11 @@ local S = { t0 = os.clock(), conns = {}, stats = {}, ui = {}, deaths = {}, respa
 shared.RbxSession = S
 
 local function now() return round(os.clock() - S.t0) end
-local function hook(signal, fn) table.insert(S.conns, signal:Connect(fn)) end
+local function hook(signal, fn)
+	local conn = signal:Connect(fn)
+	table.insert(S.conns, conn)
+	return conn
+end
 local function keep(list, item, counter)
 	if #list < LIMIT then table.insert(list, item) else S.dropped[counter] += 1 end
 end
@@ -109,13 +113,20 @@ local function watchStat(v)
 		active()
 	end)
 end
+local watchedFolders = {}
 local function watchFolder(folder)
-	if folder.Name ~= "leaderstats" then return end
+	if watchedFolders[folder] or folder.Name ~= "leaderstats" then return end
+	watchedFolders[folder] = true
 	for _, v in ipairs(folder:GetChildren()) do watchStat(v) end
 	hook(folder.ChildAdded, watchStat)
 end
-for _, child in ipairs(player:GetChildren()) do watchFolder(child) end
-hook(player.ChildAdded, watchFolder)
+local function watchPlayerChild(child)
+	watchFolder(child)
+	-- a folder renamed to leaderstats later is picked up too
+	hook(child:GetPropertyChangedSignal("Name"), function() watchFolder(child) end)
+end
+for _, child in ipairs(player:GetChildren()) do watchPlayerChild(child) end
+hook(player.ChildAdded, watchPlayerChild)
 function S.readStats()
 	local out = {}
 	local folder = player:FindFirstChild("leaderstats")
@@ -146,6 +157,7 @@ local function onScreen(inst)
 	return cur ~= nil
 end
 local seenGui = {}
+local guiConns = {}
 local function watchGui(inst)
 	if seenGui[inst] then return end
 	local prop
@@ -164,17 +176,37 @@ local function watchGui(inst)
 	if shown and os.clock() - S.t0 > 0.5 then
 		keep(S.ui, { t = now(), gui = guiPath(inst), class = inst.ClassName, how = "added" }, "ui")
 	end
-	hook(inst:GetPropertyChangedSignal(prop), function()
+	guiConns[inst] = hook(inst:GetPropertyChangedSignal(prop), function()
 		local nowShown = onScreen(inst)
 		if nowShown and not shown then keep(S.ui, { t = now(), gui = guiPath(inst), class = inst.ClassName, how = "shown" }, "ui") end
 		shown = nowShown
 	end)
 end
-local playerGui = player:FindFirstChildOfClass("PlayerGui")
-if playerGui then
+local function watchPlayerGui(playerGui)
 	for _, d in ipairs(playerGui:GetDescendants()) do watchGui(d) end
 	hook(playerGui.DescendantAdded, watchGui)
-	hook(playerGui.DescendantRemoving, function(d) seenGui[d] = nil end)
+	hook(playerGui.DescendantRemoving, function(d)
+		-- let go of the old connection, so an object that comes back is not watched twice
+		seenGui[d] = nil
+		local conn = guiConns[d]
+		if conn then
+			conn:Disconnect()
+			guiConns[d] = nil
+		end
+	end)
+end
+local playerGui = player:FindFirstChildOfClass("PlayerGui")
+if playerGui then
+	watchPlayerGui(playerGui)
+else
+	-- the PlayerGui can arrive after this runs
+	local late
+	late = hook(player.ChildAdded, function(child)
+		if child:IsA("PlayerGui") then
+			late:Disconnect()
+			watchPlayerGui(child)
+		end
+	end)
 end
 
 -- deaths and respawns

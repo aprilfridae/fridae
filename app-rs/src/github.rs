@@ -13,9 +13,11 @@
 //! - it is never put in an agent's environment, a tool server's config, argv, a log or the page;
 //! - a push runs git with the app itself as its `GIT_ASKPASS` helper and a one-time code in its environment
 //!   (`FRIDAE_GIT_ASKPASS`): the helper trades that code, once, with the app over 127.0.0.1 for the token, and only
-//!   while that push runs (`Trade`). Git runs with `-c credential.helper=` and `GIT_TERMINAL_PROMPT=0`, so the
-//!   user's own credential helpers are neither asked nor written, and nothing waits at a prompt. The user's
-//!   `~/.gitconfig`, keychain and `gh` sign-in are never changed.
+//!   while that push runs (`Trade`). Git runs with `-c credential.helper=` (and the same for every helper set for one
+//!   address, `helper_resets`) and `GIT_TERMINAL_PROMPT=0`, so the user's own credential helpers are neither asked
+//!   nor written, and nothing waits at a prompt. The user's `~/.gitconfig`, keychain and `gh` sign-in are never
+//!   changed. The push goes to the repository's address itself, never to a remote's name, which the project's
+//!   settings could point somewhere else after it was checked.
 //!
 //! Creating a repository or pushing happens only from the two buttons in Project details (`put`, `push`): agents
 //! have no tool for either. A push goes only to the repository Put on GitHub made for that project (`targets.json`
@@ -156,8 +158,8 @@ fn targets_file() -> PathBuf {
 fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(dir)?;
-    let tmp = path.with_extension("tmp");
-    let _ = fs::remove_file(&tmp);
+    // a temporary name of its own: two saves at once never write into, or remove, each other's file
+    let tmp = path.with_extension(format!("{}.tmp", crate::paths::random_hex(1)));
     let mut open = fs::OpenOptions::new();
     open.write(true).create_new(true);
     #[cfg(unix)]
@@ -166,12 +168,16 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
         open.mode(0o600);
         let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
     }
-    {
+    let written = (|| {
         let mut f = open.open(&tmp)?;
         f.write_all(text.as_bytes())?;
         f.sync_all()?;
+        fs::rename(&tmp, path)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
     }
-    fs::rename(&tmp, path)
+    written
 }
 
 pub(crate) fn save_token(token: &str) -> std::io::Result<()> {
@@ -674,7 +680,9 @@ fn ready(path: &str) -> Result<(PathBuf, String), String> {
 
 /// Why the project's own git settings stop a push to `remote`, if they do: anything there that changes where or how
 /// git sends (`url.*.insteadOf`/`pushInsteadOf`, any `http.*`, the remote's `pushurl`, `push`, `mirror`, `vcs`,
-/// `receivepack`, `proxy`, or a second address). The user's own global settings are theirs and are not judged.
+/// `receivepack`, `uploadpack`, `proxy`, or a second address), and anything that would run a program or be handed the
+/// sign-in (any `credential.*`, `core.sshCommand`, `core.gitProxy`, any `protocol.*`). The user's own global settings
+/// are theirs and are not judged (but their credential helpers are never asked: `helper_resets`).
 fn config_problem(dir: &Path, remote: &str) -> Option<String> {
     let (ok, out) = git(dir, &["config", "--includes", "--list", "--show-scope"], None);
     if !ok {
@@ -694,6 +702,10 @@ fn config_problem(dir: &Path, remote: &str) -> Option<String> {
         }
         let bad = (low.starts_with("url.") && (low.ends_with(".insteadof") || low.ends_with(".pushinsteadof")))
             || low.starts_with("http.")
+            || low.starts_with("credential.")
+            || low.starts_with("protocol.")
+            || ["core.sshcommand", "core.gitproxy"].contains(&low.as_str())
+            || (low.starts_with("remote.") && low.ends_with(".uploadpack"))
             || of_remote.as_deref().is_some_and(|k| ["pushurl", "push", "mirror", "vcs", "receivepack", "proxy"].contains(&k));
         if bad {
             return Some(format!("This project's own git settings change where or how it is sent ({key}), so Fridae won't push it to GitHub. Remove that setting from the project's .git/config, then try again."));
@@ -722,14 +734,47 @@ fn check_target(dir: &Path, repo: &str, remote: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Push the current branch to a GitHub remote with the app's sign-in. The line to show, and whether it worked.
-fn push_branch(dir: &Path, remote: &str, branch: &str, token: String) -> (bool, String) {
+/// `-c <key>=` for every credential helper set for one address (`credential.<address>.helper`), in any of git's
+/// settings files: `credential.helper=` clears only the ones for every address. None when one cannot be cleared (a
+/// key with `=` in it).
+fn helper_resets(dir: &Path) -> Option<Vec<String>> {
+    let (_, out) = git(dir, &["config", "--includes", "--name-only", "--get-regexp", r"^credential\..+\.helper$"], None);
+    let mut keys: Vec<&str> = out.lines().map(str::trim).filter(|k| k.starts_with("credential.") && k.ends_with(".helper") && *k != "credential.helper").collect();
+    keys.dedup();
+    if keys.iter().any(|k| k.contains('=')) {
+        return None;
+    }
+    let mut out: Vec<String> = Vec::new();
+    for k in keys {
+        if !out.iter().any(|o| o == &format!("{k}=")) {
+            out.extend(["-c".to_string(), format!("{k}=")]);
+        }
+    }
+    Some(out)
+}
+
+/// Push the current branch to a GitHub repository ("owner/name") with the app's sign-in, to the repository's own
+/// address, then note it as pushed to `remote` (as `push -u` would). The line to show, and whether it worked.
+fn push_branch(dir: &Path, repo: &str, remote: &str, branch: &str, token: String) -> (bool, String) {
+    let Some(resets) = helper_resets(dir) else { return (false, "A git credential helper is set in a way Fridae can't turn off for this push, so it wasn't sent.".to_string()) };
+    let (ok, sha) = git(dir, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}^{{commit}}")], None);
+    let sha = sha.trim().to_string();
+    if !ok || sha.len() < 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return (false, "Fridae could not read the branch to send.".to_string());
+    }
     let Some(trade) = open_trade(token) else { return (false, "Fridae could not get ready to hand git the sign-in.".to_string()) };
-    let spec = format!("refs/heads/{branch}:refs/heads/{branch}");
-    let (ok, out) = git(dir, &["push", "-u", "--", remote, &spec], Some(&trade.env));
+    let url = format!("{}/{repo}.git", web_base());
+    let spec = format!("{sha}:refs/heads/{branch}");
+    let mut args: Vec<&str> = resets.iter().map(String::as_str).collect();
+    args.extend(["push", "--", &url, &spec]);
+    let (ok, out) = git(dir, &args, Some(&trade.env));
     drop(trade);
     let low = out.to_lowercase();
     if ok {
+        // what `push -u` notes: the branch follows the remote's copy, which is now this commit
+        git(dir, &["config", "--", &format!("branch.{branch}.remote"), remote], None);
+        git(dir, &["config", "--", &format!("branch.{branch}.merge"), &format!("refs/heads/{branch}")], None);
+        git(dir, &["update-ref", &format!("refs/remotes/{remote}/{branch}"), &sha], None);
         return (true, if low.contains("everything up-to-date") { "GitHub already had everything.".to_string() } else { "Sent your latest commits to GitHub.".to_string() });
     }
     let line = if low.contains("authentication failed") || low.contains("could not read username") || low.contains("could not read password") || low.contains(" 403") || low.contains("permission to") {
@@ -841,7 +886,7 @@ fn put_now(path: &str, dir: &Path, branch: &str, name: &str, private: bool, toke
     }
     let kind = if v["private"].as_bool().unwrap_or(private) { "private" } else { "public" };
     let (ok, line) = match check_target(dir, &full, remote) {
-        Ok(()) => push_branch(dir, remote, branch, token),
+        Ok(()) => push_branch(dir, &full, remote, branch, token),
         Err(why) => (false, why),
     };
     let mut text = if ok { format!("Made the {kind} repository {full} on GitHub and sent your project there.") } else { format!("Made the {kind} repository {full} on GitHub, but sending your project there did not work. {line}") };
@@ -869,7 +914,7 @@ pub fn push(path: &str) -> Value {
     }
     // checked again in the job, right before git runs: the folder's git setup may have changed since the press
     start_job(path, &format!("Sending to {repo} on GitHub..."), move || match check_target(&dir, &repo, &remote) {
-        Ok(()) => push_branch(&dir, &remote, &branch, token),
+        Ok(()) => push_branch(&dir, &repo, &remote, &branch, token),
         Err(why) => (false, why),
     })
 }
@@ -1115,6 +1160,22 @@ pub(crate) mod tests {
     fn signed_in() {
         save_token(TOKEN).unwrap();
         write_private(&user_file(), r#"{"login":"tester","avatar_url":""}"#).unwrap();
+    }
+
+    #[test]
+    fn saves_at_the_same_time_never_share_a_temporary_file() {
+        let d = crate::paths::test_dir("github-write-private");
+        let _ = fs::remove_dir_all(&d);
+        let file = d.join("user.json");
+        let all: Vec<_> = (0..8)
+            .map(|n| {
+                let f = file.clone();
+                std::thread::spawn(move || (0..20).all(|_| write_private(&f, &format!("{{\"n\":{n}}}")).is_ok()))
+            })
+            .collect();
+        assert!(all.into_iter().all(|t| t.join().unwrap()), "every save went through");
+        assert!(fs::read_to_string(&file).unwrap().starts_with("{\"n\":"));
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 1, "no temporary file is left");
     }
 
     #[test]
@@ -1379,6 +1440,21 @@ pub(crate) mod tests {
             assert!(v["text"].as_str().unwrap().to_lowercase().contains(&key.to_lowercase()), "{key}: {v}");
             sh_git(dir, &["config", "--unset", key]);
         }
+        // anything that would run a program or be handed the sign-in (a helper set for GitHub's address is not
+        // cleared by `credential.helper=`)
+        for (key, value) in [("credential.https://github.com.helper", "!touch /tmp/fridae-pwned"), ("credential.helper", "store"), ("core.sshCommand", "touch /tmp/x"), ("core.gitProxy", "x"), ("protocol.ext.allow", "always"), ("remote.origin.uploadpack", "x")] {
+            sh_git(dir, &["config", key, value]);
+            let v = push(&path);
+            assert_eq!(v["ok"], false, "{key}: {v}");
+            assert!(v["text"].as_str().unwrap().to_lowercase().contains(&key.to_lowercase()), "{key}: {v}");
+            sh_git(dir, &["config", "--unset", key]);
+        }
+        // one set elsewhere (the user's own settings) is turned off for the push, by name
+        sh_git(dir, &["config", "--file", ".git/extra", "credential.https://example.com.helper", "!false"]);
+        sh_git(dir, &["config", "include.path", "extra"]);
+        let resets = helper_resets(dir).unwrap();
+        assert_eq!(resets, ["-c", "credential.https://example.com.helper="], "{resets:?}");
+        sh_git(dir, &["config", "--unset", "include.path"]);
         sh_git(dir, &["config", "--add", "remote.origin.url", "https://evil.example.com/y.git"]);
         assert!(push(&path)["text"].as_str().unwrap().contains("more than one address"));
         sh_git(dir, &["config", "--unset", "remote.origin.url", "evil"]);

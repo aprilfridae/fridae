@@ -4,7 +4,7 @@
 import os
 import sys
 
-HERE = os.path.abspath(os.getcwd())  # the repo's top folder: the build scripts run PyInstaller there
+HERE = os.path.dirname(os.path.abspath(SPECPATH))  # the repo's top folder (SPECPATH is this file's folder), wherever PyInstaller runs
 SRC = os.path.join(HERE, "python")    # the Python tools
 sys.path[:0] = [os.path.join(HERE, "packaging"), SRC]
 import build_datas  # noqa: E402
@@ -28,6 +28,7 @@ for folder, dirs, files in os.walk(os.path.join(HERE, "promo")):
     datas += [(os.path.join(folder, f), os.path.relpath(folder, HERE)) for f in files if f != ".DS_Store"]
 hidden = ["rbx", "rbxmerge", "rbxtex", "rbximg", "rbximage", "rbxvideo", "rbxpack", "rbxgen", "rbxkit_mcp", "rbxpaths",
           "rbxstudio", "rbxproject", "rbxeconomy", "rbxmarket", "rbxresearch", "rbxteam", "rbxboard", "rbxstage", "rbxroster", "rbxvault", "rbxnotes", "rbxupkeep", "rbxskills", "rbxcodemap", "rbxcategories", "rbxsort",
+          "rbxshare", "rbxvaultsync", "rbxvaultnew",
           "rbxpromo", "rbxpromo.cli", "rbxpromo.tool", "rbxpromo.engine", "rbxpromo.probe", "rbxpromo.reference",
           "rbxpromo.audio", "rbxpromo.render", "rbxpromo.check", "rbxpromo.recipe",
           "rbxrag", "rbxrag.chunks", "rbxrag.engine", "rbxrag.stores", "rbxrag.models", "rbxrag.net", "rbxrag.setup",
@@ -71,4 +72,6 @@ cli = EXE(pyz, a.scripts, [], exclude_binaries=True, name="fridae-cli", console=
 import shutil
 coll = COLLECT(cli, a.binaries, a.datas, name="Fridae", upx=False)
 
-shutil.copyfile(os.path.join(HERE, "install", "START-HERE-app.txt"), os.path.join(DISTPATH, "Fridae", "START HERE.txt"))
+# the Windows start note: the Mac and Linux builds have their own ways in (the .dmg, the AppImage)
+if sys.platform == "win32":
+    shutil.copyfile(os.path.join(HERE, "install", "START-HERE-app.txt"), os.path.join(DISTPATH, "Fridae", "START HERE.txt"))

@@ -248,9 +248,12 @@ end
 
 function Handle:freeze(seconds)
 	self._frozen = true
+	-- a later freeze() takes over: an earlier one's timer must not end it early
+	self._freezeId = (self._freezeId or 0) + 1
+	local id = self._freezeId
 	applyScale(self)
 	task.delay(seconds, function()
-		if self.finished then return end
+		if self.finished or self._freezeId ~= id then return end
 		self._frozen = false
 		applyScale(self)
 	end)
@@ -295,6 +298,10 @@ local function stepItem(self, it, t)
 			local raw = math.clamp((t - it.delay) / it.duration, 0, 1)
 			local a = TweenService:GetValue(raw, it.style, it.dir)
 			local base = it.c0 or it.start.CFrame
+			if self._followNow and self._anchor0 then
+				-- the effect follows something: the motion is measured from where the effect sits now
+				base = self._followNow * self._anchor0:ToObjectSpace(base)
+			end
 			it.start.CFrame = base:Lerp(base * it.rel, a) * CFrame.Angles(0, math.rad(it.spin * a), 0)
 			it.start.Size = it.s0:Lerp(it.s1, a)
 			it.start.Transparency = it.t0 + (it.t1 - it.t0) * a
@@ -304,17 +311,28 @@ local function stepItem(self, it, t)
 	end
 end
 
-function Handle:_step(dt)
+-- `first` is the step that starts the effect: it never ends the effect, so a handle with no length can still be used
+-- (onDone, onStep) by the code that started it before it finishes on the next frame.
+function Handle:_step(dt, first)
 	if self.finished then return end
+	if not first and self.root and not self.root:IsDescendantOf(game) then
+		-- the effect's own parts were destroyed (for example while frozen): end it so its Heartbeat is let go
+		self:stop()
+		return
+	end
 	local scale = self._frozen and 0 or self._scale
 	local edt = dt * scale
 	self.time += edt
 	local t = self.time
 	if self._follow then
 		local cf = toCFrame(self._follow)
-		if cf then place(self.root, cf * self._offset) end
+		if cf then
+			self._followNow = cf * self._offset
+			place(self.root, self._followNow)
+		end
 	end
 	for _, it in ipairs(self._items) do stepItem(self, it, t) end
+	local fresh = {}
 	for i = #self._pending, 1, -1 do
 		local p = self._pending[i]
 		if t >= p.when then
@@ -324,14 +342,18 @@ function Handle:_step(dt)
 			child:setTimeScale(1)
 			child.time = t - p.when
 			table.insert(self._children, child)
+			fresh[child] = true
 		end
 	end
-	for _, child in ipairs(self._children) do child:_step(dt) end
+	-- a child made this frame already has its time set to where it should be: it is not stepped again
+	for _, child in ipairs(self._children) do
+		if not fresh[child] then child:_step(dt) end
+	end
 	for _, fn in ipairs(self._steps) do
 		local ok, err = pcall(fn, t, edt)
 		if not ok then note("onStep error: %s", tostring(err)) end
 	end
-	if t >= self.duration and #self._pending == 0 then self:stop() end
+	if not first and t >= self.duration and #self._pending == 0 then self:stop() end
 end
 
 function Handle:stop()
@@ -375,6 +397,13 @@ local function start(root, owned, options)
 		_steps = {}, _done = {}, _pending = {}, _children = {},
 		_parent = options.parent or workspace, _follow = options.follow, _offset = options.offset or CFrame.new(),
 	}, Handle)
+	if self._follow then
+		local cf = toCFrame(self._follow)
+		if cf then
+			self._anchor0 = cf * self._offset
+			place(root, self._anchor0)
+		end
+	end
 	for _, it in ipairs(items) do
 		if it.kind == "particle" then
 			it.inst.Enabled = false
@@ -393,7 +422,7 @@ local function start(root, owned, options)
 		table.insert(Emit._active, self)
 		self._conn = RunService.Heartbeat:Connect(function(dt) self:_step(dt) end)
 	end
-	self:_step(0)
+	self:_step(0, true)
 	return self
 end
 

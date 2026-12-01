@@ -38,7 +38,7 @@ function tightest(accounts: Account[], id: string) {
 }
 
 export function UsageWindow() {
-  const status = useStore((s) => s.status), ais = useStore((s) => s.ais), usage = useStore((s) => s.usage), open = useStore((s) => s.usageOpen), now = useNow();
+  const status = useStore((s) => s.status), ais = useStore((s) => s.ais), usage = useStore((s) => s.usage), open = useStore((s) => s.usageOpen), now = useNow(open);
   const pick = usagePick.use(), [busy, setBusy] = useState(false);
   const accounts = limitAccounts(status), newest = Math.max(0, ...accounts.map((a) => a.checked));
   const days = usage ? usage.days : [], today = usage ? usage.today : {};

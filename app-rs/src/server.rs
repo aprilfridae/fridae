@@ -825,6 +825,26 @@ fn handle(mut req: Request, token: &str) {
     let _ = req.respond(resp);
 }
 
+/// Requests served at once, at most: far more than the page and every paired computer's long waits ever need.
+const MOST_AT_ONCE: usize = 256;
+static SERVING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// One of the `MOST_AT_ONCE` places, given back when dropped (a request's thread that panics gives it back too).
+struct Busy;
+
+impl Busy {
+    fn take() -> Option<Busy> {
+        use std::sync::atomic::Ordering;
+        SERVING.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < MOST_AT_ONCE).then_some(n + 1)).ok().map(|_| Busy)
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        SERVING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// The local server's port and this run's page token, for remote control's listener, which hands a paired computer's
 /// requests to this server as the page's own (`remote_host`).
 static LOCAL: std::sync::OnceLock<(u16, String)> = std::sync::OnceLock::new();
@@ -861,10 +881,18 @@ pub fn start(token: String) -> String {
     cursor::load_models();
     opencode::load_models();
     thread::spawn(move || {
-        // one thread per request, so a waiting long-poll never holds up anything else
+        // one thread per request, so a waiting long-poll never holds up anything else; at most `MOST_AT_ONCE` at
+        // once, so a program on this computer that opens connections without end cannot run the app out of threads
         while let Ok(req) = server.recv() {
+            let Some(slot) = Busy::take() else {
+                let _ = req.respond(Response::from_string("busy").with_status_code(503));
+                continue;
+            };
             let token = token.clone();
-            thread::spawn(move || handle(req, &token));
+            thread::spawn(move || {
+                handle(req, &token);
+                drop(slot);
+            });
         }
     });
     url

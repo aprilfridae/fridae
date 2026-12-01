@@ -21,7 +21,7 @@ def _module(name, source):
 
 def build_vfx_package(out=None):
     out = out or os.path.join(WORK, "package", "RbxKitVFX.rbxmx")
-    os.makedirs(os.path.dirname(out), exist_ok=True)
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     mods = ""
     for name in ("Emit", "Lightning"):
         mods += _module(name, open(os.path.join(KIT, "studio", name + ".lua"), encoding="utf-8").read())
@@ -63,7 +63,7 @@ def build_animation(data, out):
         frames += _item("Keyframe", "Keyframe%d" % i, '<float name="Time">%.5f</float>' % fr["time"], pose(root, fr["poses"]))
     props = '<bool name="Loop">%s</bool><token name="Priority">%d</token>' % (
         "true" if data.get("loop") else "false", PRIORITY.get(data.get("priority", "Action"), 2))
-    os.makedirs(os.path.dirname(out), exist_ok=True)
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     with open(out, "w", encoding="utf-8") as f:
         f.write(HEAD + _item("KeyframeSequence", data.get("name", "Animation"), props, frames) + "</roblox>\n")
     return out

@@ -43,7 +43,7 @@ def _file_key(path):
 def _atomic_copy(src, dst):
     os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
     shutil.copyfile(src, dst + ".tmp")
-    os.replace(dst + ".tmp", dst)
+    rbxpaths.replace(dst + ".tmp", dst)
 
 
 def _run_node(script, *args):
@@ -72,7 +72,7 @@ def _run_node(script, *args):
 def _decode_16k(path, out_wav):
     r = subprocess.run([engine.ffmpeg(), "-nostdin", "-y", "-v", "error", "-i", path, "-vn", "-ac", "1", "-ar", "16000",
                         "-c:a", "pcm_s16le", "-f", "wav", out_wav],
-                       env=engine.tool_env(), stdin=subprocess.DEVNULL, capture_output=True)
+                       env=engine.tool_env(), stdin=subprocess.DEVNULL, capture_output=True, timeout=600)
     if r.returncode != 0:
         raise ValueError(f"Could not read audio from {path}: " + r.stderr.decode("utf-8", "replace").strip()[-300:])
 
@@ -80,7 +80,7 @@ def _decode_16k(path, out_wav):
 def _to_pcm16(src, dst):
     """Kokoro writes 32-bit float wav; 16-bit PCM at the same 24 kHz opens everywhere."""
     r = subprocess.run([engine.ffmpeg(), "-nostdin", "-y", "-v", "error", "-i", src, "-c:a", "pcm_s16le", "-f", "wav", dst],
-                       env=engine.tool_env(), stdin=subprocess.DEVNULL, capture_output=True)
+                       env=engine.tool_env(), stdin=subprocess.DEVNULL, capture_output=True, timeout=300)
     if r.returncode != 0:
         raise engine.EngineError("Could not convert the voice to wav: " + r.stderr.decode("utf-8", "replace").strip()[-300:])
 

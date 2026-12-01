@@ -19,7 +19,7 @@ import { at, bare, machineOf, nameOf, withM } from "./route";
 /* "wait": for the reply to be over; "copy": the project's files are going; "go": the chat is going */
 export type Stage = "wait" | "copy" | "go";
 /* `copied`: while the files copy, how many bytes have gone of how many */
-type Pending = { to: string; stage: Stage; move: string; copied?: [number, number] };
+type Pending = { to: string; stage: Stage; move: string; copied?: [number, number]; held?: boolean; going?: boolean };
 /* chat id (as the page has it) -> where it goes */
 const pending: Record<string, Pending> = {};
 
@@ -54,6 +54,7 @@ export async function moveChat(id: string, to: string) {
   const r = await call(from, { action: "hold", agent: bare(id), on: true, move: want.move });
   if (pending[id] !== want) return;
   if (!r || !r.ok) { cut(id); note((r && r.error) || "Couldn't reach " + nameOf(from) + ". The chat stays where it is."); return; }
+  want.held = true;   /* only now may the end of a reply set it off */
   if (!p.busy) await go(id);
 }
 
@@ -68,12 +69,14 @@ async function release(id: string) {
 
 /* the chat's reply is over (its "done"): a switch that waited for it goes now */
 export function replyOver(id: string) {
-  if (id in pending && pending[id].stage === "wait") setTimeout(() => go(id), 400);
+  /* (not before the other computer was asked and the chat held, and not twice) */
+  if (id in pending && pending[id].stage === "wait" && pending[id].held && !pending[id].going) setTimeout(() => go(id), 400);
 }
 
 async function go(id: string, tries = 0) {
   const want = pending[id];
-  if (!want) return;
+  if (!want || want.going) return;   /* one go at a time for a switch */
+  want.going = true;
   const from = machineOf(id), to = want.to, p = H.agents && H.agents.get(id);
   /* (asked now: once it is put away here, the page has already moved on from it) */
   const front = H.current === id;
@@ -105,7 +108,7 @@ async function go(id: string, tries = 0) {
   if (pending[id] !== want) return;
   if (!out || !out.ok) {
     /* the turn is ending as this is asked: once more in a moment */
-    if (out && /still working/.test(out.error || "") && tries < 30) { want.stage = "wait"; setTimeout(() => go(id, tries + 1), 1000); return; }
+    if (out && /still working/.test(out.error || "") && tries < 30) { want.stage = "wait"; want.going = false; setTimeout(() => go(id, tries + 1), 1000); return; }
     await release(id); poke();
     note((out && out.error) || "Couldn't reach " + nameOf(from) + ". The chat stays where it is.");
     return;

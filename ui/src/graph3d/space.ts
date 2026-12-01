@@ -146,7 +146,7 @@ export class Space {
   private cloudOf = new Int32Array(0); private cloudSig = ""; private cloudTex: THREE.Texture[] = [];
   /* the sky's stars as drawn on the dark theme: their colours and brightness (the light theme draws fewer, in one ink) */
   private starCol = new Float32Array(0); private starA = new Float32Array(0);
-  private iconTex: THREE.Texture | null = null;
+  private iconTex: THREE.Texture | null = null; private gone = false;   /* gone: dispose() has run */
   private overlay: HTMLDivElement; private labels: Label[] = []; private tags = new Map<string, HTMLDivElement>();
   /* where the pointer is over the view (page px), or null; and a frame that only moves the names */
   pointer: { x: number; y: number } | null = null; private lraf = 0;
@@ -401,7 +401,7 @@ export class Space {
   }
   /* pictures drawn on some points (Overview's projects wear the logo); `spin`: it turns slowly */
   setIcons(list: { i: number; spin: boolean; scale: number; alpha: number }[], src: string) {
-    if (!this.iconTex) { this.iconTex = new THREE.TextureLoader().load(src, () => this.need()); this.iconTex.colorSpace = THREE.SRGBColorSpace; }
+    if (!this.iconTex) { this.iconTex = new THREE.TextureLoader().load(src, () => { if (!this.gone) this.need(); }); this.iconTex.colorSpace = THREE.SRGBColorSpace; }
     while (this.icons.length > list.length) { const ic = this.icons.pop()!; this.scene.remove(ic.sprite); ic.sprite.material.dispose(); }
     while (this.icons.length < list.length) {
       const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.iconTex, transparent: true, depthWrite: false, depthTest: false }));
@@ -710,6 +710,7 @@ export class Space {
 
   /* everything this view made is let go: the GPU's buffers, the textures, the listeners and the canvas */
   dispose() {
+    this.gone = true;
     this.sleep();
     this.off.forEach((f) => f()); this.off = [];
     this.controls.dispose();

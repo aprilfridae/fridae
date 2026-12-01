@@ -1113,8 +1113,10 @@ fn check_notes() -> Value {
     if CHECKING.swap(true, Ordering::SeqCst) {
         return refusal("Your notes are being checked already.");
     }
-    let out = upkeep_cli();
-    CHECKING.store(false, Ordering::SeqCst);
+    let out = {
+        let _lowers = paths::Lowers(&CHECKING);
+        upkeep_cli()
+    };
     let Some(v) = out.filter(|v| v["decisions"].is_object()) else { return refusal("Your notes could not be checked.") };
     #[cfg(not(test))]
     paths::update_config(|c| {

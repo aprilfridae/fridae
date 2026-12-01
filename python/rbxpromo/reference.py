@@ -86,7 +86,7 @@ def _decode_mono(path):
     import numpy as np
     r = subprocess.run([engine.ffmpeg(), "-nostdin", "-v", "error", "-i", path, "-vn", "-ac", "1", "-ar", str(BEAT_RATE),
                         "-c:a", "pcm_s16le", "-f", "wav", "-"], env=engine.tool_env(),
-                       stdin=subprocess.DEVNULL, capture_output=True)
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=600)
     if r.returncode != 0:
         raise RuntimeError("ffmpeg could not decode the audio of %s: %s"
                            % (path, r.stderr.decode("utf-8", "replace").strip()[-300:]))
@@ -251,7 +251,7 @@ def sample_clip(out_dir):
         if r.returncode != 0:
             tail = r.stderr.decode("utf-8", "replace")[-400:].strip()
             raise engine.EngineError("Could not make the style preview clip: " + (tail or "ffmpeg exit code %s" % r.returncode))
-        os.replace(writing, clip)
+        rbxpaths.replace(writing, clip)
     finally:
         if os.path.exists(writing):
             os.remove(writing)
@@ -356,7 +356,7 @@ def styles(out_dir):
                     render.render_still(rp, title_jpg, PREVIEW_TITLE_AT)
                     render.render_still(rp, clip_jpg, PREVIEW_CAPTION_AT)
                     _stack_preview(title_jpg, clip_jpg, name, part)
-                os.replace(part, still)
+                rbxpaths.replace(part, still)
             finally:
                 if os.path.exists(part):
                     os.remove(part)

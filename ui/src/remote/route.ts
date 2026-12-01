@@ -42,6 +42,11 @@ export function troubleSaid(m: string) {
     : t === "changed" ? n + "'s identity changed. Pair it again to be sure it is yours. Your message is still here."
     : "Couldn't reach " + n + ". Make sure Fridae is open there with Let my other computers connect on, and that both are on the same network. Your message is still here.";
 }
+/* A path that stays where it says: one "/" not followed by "/", plain characters only (no "?", "#", backslash or
+   space), and no "." or ".." step, written plainly or percent-encoded. */
+export const plainPath = (u: any): boolean =>
+  typeof u === "string" && /^\/(?!\/)[\w\-./%~+=@!$'()*,;:]*$/.test(u)
+  && !/(^|\/)(\.|%2e){1,2}(\/|$)/i.test(u) && !/%(2f|5c|00)/i.test(u);
 /* the path of a call to the app's server on that computer */
 export const at = (m: string, path: string) => (m ? "/m/" + encodeURIComponent(m) + path : path);
 
@@ -119,12 +124,10 @@ export function eventFrom(m: string, e: any, live: boolean): any {
   if (typeof x.project === "string" && x.project) x.project = pre(x.project);
   if (x.run && x.run.lead) x.run = { ...x.run, lead: pre(x.run.lead) };
   /* A picture is shown with the page's token after it, so only a path on that computer's own server is kept: one "/"
-     not followed by "/" (a browser reads "//" as another host), and only plain path characters after it (no
-     backslash, no space). Anything else (https://..., //host, /\host, javascript:...) is dropped, never shown. */
-  const own = (u: any) => typeof u === "string" && /^\/(?!\/)[\w\-./%~+=&?#@!$'()*,;:]*$/.test(u);
-  const urls = (list: any[]) => list.filter(own).map((u: string) => at(m, u));
-  if (Array.isArray(x.urls)) x.urls = urls(x.urls);
-  if (Array.isArray(x.images)) x.images = urls(x.images);
+     not followed by "/" (a browser reads "//" as another host), plain path characters only (no backslash, no space,
+     no "?" or "#"), and no ".." step, which would climb out of /m/<machine>/ onto this computer's own server.
+     Anything else (https://..., //host, /\host, /../api/..., javascript:...) is dropped, never shown. */
+  const urls = (list: any[]) => list.filter(plainPath).map((u: string) => at(m, u));
   if (x.item && typeof x.item.by_chat === "string" && x.item.by_chat) x.item = { ...x.item, by_chat: pre(x.item.by_chat) };
   return x;
 }

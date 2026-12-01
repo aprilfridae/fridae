@@ -71,7 +71,7 @@ function ConvMenu({ close, rename }: { close(): void; rename(): void }) {
       return (
         <button class={"cv-row" + (p.id === H.current ? " on" : "")} key={p.id} onClick={() => { close(); H.select(p.id); }}>
           <span class={"dot" + (p.busy ? " live" : "")} /><span><b>{p.name}</b><small>{[H.aiName(H.chatAi(p)), p.busy ? p.now || "Working" : p.last].filter(Boolean).join(" · ")}</small></span>
-          <span class="x" role="button" tabIndex={0} aria-label="Close chat" data-sure={sure ? "1" : undefined} onClick={x}
+          <span class="x" role="button" tabIndex={0} aria-label="Close chat" data-sure={sure ? "1" : undefined} onKeyDown={onKey} onClick={x}
             title={sure ? (xs.length ? "At work: " + xs.map((h: any) => H.splitExpert(h.name, h.expert).join(", ")).join("; ") : "") : "Close this chat. It is not deleted: it stays under Earlier."}>
             {sure ? (p.busy && !xs.length ? "stop it?" : "This also stops " + xs.length + (xs.length === 1 ? " expert" : " experts") + " at work. Close?") : CLOSE}
           </span>
@@ -285,14 +285,14 @@ function RunBar() {
     setBusy.current = true; setBox({ ...mine, err: "" });
     let res; try { res = await api("/api/studio-run", Object.assign({ path, action: "settings" }, body)); } catch (e) { res = { ok: false, error: "Could not reach the app." }; }
     setBusy.current = false;
-    if (!res.ok) setBox((b) => ({ ...b, err: res.error || "Could not change the settings." }));
+    if (!res.ok) setBox((b) => (b.path === path ? { ...b, err: res.error || "Could not change the settings." } : b));   /* (not onto another project's box) */
     H.loadReview(path);
   };
   const toggle = async () => {
     setToggling(true); setBox({ ...mine, err: "" });
     let res; try { res = await api("/api/studio-run", { path, action }); } catch (e) { res = { ok: false, error: "Could not reach the app." }; }
     setToggling(false);
-    if (!res.ok) setBox((b) => ({ ...b, err: res.error || "That did not work." }));
+    if (!res.ok) setBox((b) => (b.path === path ? { ...b, err: res.error || "That did not work." } : b));
     H.loadReview(path);
   };
   return (

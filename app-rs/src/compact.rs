@@ -768,7 +768,9 @@ fn opencode_once(prompt: &str, limits: &Limits, stop: &dyn Fn() -> bool, what: &
     #[cfg(not(test))]
     let means = means();
     let tries = tries("opencode", (1, None), prompt, &means, limits);
-    let out = first_written(tries, limits, stop, &|_| {});
+    // kept whole (no `tidy`, which is for a hand-over's frame): an answer may quote Luau tables or JSON, and the
+    // support check answers in JSON
+    let out = first_kept(tries, limits, stop, &|_| {}, &|text| text.trim().to_string());
     for (model, why) in &out.failed {
         eprintln!("librarian {what}: {model} did not answer: {}", why.chars().take(300).collect::<String>());
     }
@@ -1241,6 +1243,15 @@ mod tests {
             assert_eq!(secret_name(name).is_some(), name == "cookies", "{name}");
         }
         assert_eq!((secret_name("DB_PASSWORD"), secret_name("pwd"), secret_name("api_key")), (Some(true), Some(true), Some(false)));
+    }
+
+    #[test]
+    fn the_librarians_answers_keep_their_brackets() {
+        let answer = "Use a table: `local spawns = {[1] = a, [2] = b}`\n[{\"part\": 1, \"supported\": true}]";
+        STAND_IN.with(|s| *s.borrow_mut() = Some((writes(answer), LIMITS)));
+        assert_eq!(librarian_answer("q", &|| false).summary.map(|s| s.text).as_deref(), Some(answer));
+        STAND_IN.with(|s| *s.borrow_mut() = Some((writes(answer), LIMITS)));
+        assert_eq!(librarian_check("q", &|| false).summary.map(|s| s.text).as_deref(), Some(answer));
     }
 
     #[test]

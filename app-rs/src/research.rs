@@ -39,7 +39,7 @@ pub fn refresh() {
         Ok(o) => String::from_utf8_lossy(&o.stderr).trim().chars().take(300).collect(),
         Err(e) => format!("Could not run the research tool: {e}"),
     };
-    let _ = fs::write(dir().join("market-error.txt"), problem);
+    let _ = crate::promo::write_atomic(&dir().join("market-error.txt"), problem.as_bytes());
     REFRESHING.store(false, Ordering::SeqCst);
 }
 

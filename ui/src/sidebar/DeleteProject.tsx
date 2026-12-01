@@ -24,7 +24,7 @@ export function DeleteProject() {
     setTrash(false); setBusy(false); setErr("");
     const first = wrap.current && wrap.current.querySelector<HTMLInputElement>('input[value="list"]'); if (first) { first.checked = true; first.focus(); }
   }, [a.n]);
-  const close = () => { asking.set({ ...a, on: false }); const row = a.path && projRow(a.path); if (row) row.focus(); };
+  const close = () => { if (busy) return; asking.set({ ...a, on: false }); const row = a.path && projRow(a.path); if (row) row.focus(); };
   const keys = (ev: KeyboardEvent) => {
     ev.stopPropagation();
     if (ev.key === "Escape") { ev.preventDefault(); close(); return; }

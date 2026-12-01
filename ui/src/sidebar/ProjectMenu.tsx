@@ -89,6 +89,7 @@ export function ProjectMenu() {
   }, []);
   const keys = (ev: KeyboardEvent) => {
     const items = [...ref.current!.querySelectorAll("button")], i = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (!items.length) { if (ev.key === "Escape" || ev.key === "Tab") { ev.preventDefault(); ev.stopPropagation(); closeMenu(true); } return; }   /* (an empty menu has nothing to move to) */
     if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); closeMenu(true); }
     else if (ev.key === "Tab") { ev.preventDefault(); closeMenu(true); }
     else if (ev.key === "ArrowDown" || ev.key === "ArrowUp") { ev.preventDefault(); items[(i + (ev.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus(); }

@@ -59,12 +59,14 @@ def main():
     os.makedirs(macos)
     # the tools go in Resources: code signing allows only programs in Contents/MacOS
     shutil.copytree(os.path.join(dist, TOOLS_NAME), os.path.join(app, "Contents", "Resources", "tools"), symlinks=True)
-    shutil.copyfile(os.path.join(KIT, "app-rs", "target", "release", "fridae"), os.path.join(macos, APP_NAME))
+    # cargo's output folder: CARGO_TARGET_DIR when it is set (relative to where cargo ran), else app-rs/target
+    target = os.path.join(KIT, "app-rs", os.environ.get("CARGO_TARGET_DIR") or "target")
+    shutil.copyfile(os.path.join(target, "release", "fridae"), os.path.join(macos, APP_NAME))
     os.chmod(os.path.join(macos, APP_NAME), 0o755)
     res = os.path.join(app, "Contents", "Resources")
     os.makedirs(res, exist_ok=True)
     icns(os.path.join(res, "AppIcon.icns"))
-    with open(os.path.join(app, "Contents", "Info.plist"), "w") as f:
+    with open(os.path.join(app, "Contents", "Info.plist"), "w", encoding="utf-8") as f:
         f.write("""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>

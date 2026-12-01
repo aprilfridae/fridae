@@ -15,8 +15,9 @@ on:
         type: boolean
         default: false
 
+# The build only reads the repository. Only the last job, which runs nothing from the build, can write to a release.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   mac:
@@ -70,8 +71,24 @@ jobs:
             sample.txt
             screen.png
 
+
+  # Attaches the .dmg to the release. The tag arrives as an environment variable, never pasted into the script.
+  release:
+    needs: mac
+    if: ${{ inputs.release_tag != '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Fridae-macOS
+          path: build-out
       - name: Attach to the release
-        if: ${{ inputs.release_tag != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ inputs.release_tag }}" build-out/Fridae-macOS.dmg --clobber --repo "${{ github.repository }}"
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          case "$RELEASE_TAG" in *[!A-Za-z0-9._-]*) echo "::error::the release tag has characters a tag does not use"; exit 1 ;; esac
+          gh release upload "$RELEASE_TAG" build-out/Fridae-macOS.dmg --clobber --repo "$REPO"

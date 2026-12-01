@@ -238,7 +238,7 @@ export function Asks() {
   }, [key]);
   const list: Asking[] = [
     ...(Array.isArray(mine) ? mine : []).map((a: any) => ({ m: "", ...a })),
-    ...Object.entries(theirs).flatMap(([m, l]) => l.map((a: any) => ({ m, ...a }))),
+    ...Object.entries(theirs).filter(([m]) => key.split(",").includes(m)).flatMap(([m, l]) => l.map((a: any) => ({ m, ...a }))),
   ].filter((a) => a.req && gone[a.req] !== "x");
   if (!list.length) return null;
   /* answered, the card goes; an answer that did not land says why on the card */

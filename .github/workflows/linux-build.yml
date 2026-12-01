@@ -13,8 +13,9 @@ on:
         required: false
         default: ""
 
+# The build only reads the repository. Only the last job, which runs none of the downloaded tools, can write to a release.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   linux:
@@ -40,13 +41,32 @@ jobs:
       - name: Rust
         run: rustup toolchain install stable --profile minimal && rustup default stable
 
+      # The tools are fixed versions, not "continuous" or "master", and each is checked against its SHA-256 when one is
+      # filled in below. While a checksum is empty the step prints the one it got (a warning in the run's log): copy it
+      # in here to pin the file. The GTK plugin's ref should be a commit SHA once one is picked ("master" moves).
       - name: AppImage tools (linuxdeploy, its GTK plugin, appimagetool)
+        env:
+          LINUXDEPLOY_VERSION: "1-alpha-20250213-2"
+          LINUXDEPLOY_SHA256: ""
+          LINUXDEPLOY_GTK_REF: "master"
+          LINUXDEPLOY_GTK_SHA256: ""
+          APPIMAGETOOL_VERSION: "1.9.0"
+          APPIMAGETOOL_SHA256: ""
         run: |
           mkdir -p "$RUNNER_TEMP/tools"
           cd "$RUNNER_TEMP/tools"
-          curl -fsSLo linuxdeploy https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
-          curl -fsSLo linuxdeploy-plugin-gtk.sh https://raw.githubusercontent.com/linuxdeploy/linuxdeploy-plugin-gtk/master/linuxdeploy-plugin-gtk.sh
-          curl -fsSLo appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          fetch() {  # fetch FILE URL EXPECTED_SHA256
+            curl -fsSLo "$1" "$2"
+            got="$(sha256sum "$1" | cut -d' ' -f1)"
+            if [ -n "$3" ]; then
+              [ "$got" = "$3" ] || { echo "::error::$1 does not match its pinned SHA-256 (got $got)"; exit 1; }
+            else
+              echo "::warning::$1 has no pinned SHA-256 yet. It is $got"
+            fi
+          }
+          fetch linuxdeploy "https://github.com/linuxdeploy/linuxdeploy/releases/download/${LINUXDEPLOY_VERSION}/linuxdeploy-x86_64.AppImage" "$LINUXDEPLOY_SHA256"
+          fetch linuxdeploy-plugin-gtk.sh "https://raw.githubusercontent.com/linuxdeploy/linuxdeploy-plugin-gtk/${LINUXDEPLOY_GTK_REF}/linuxdeploy-plugin-gtk.sh" "$LINUXDEPLOY_GTK_SHA256"
+          fetch appimagetool "https://github.com/AppImage/appimagetool/releases/download/${APPIMAGETOOL_VERSION}/appimagetool-x86_64.AppImage" "$APPIMAGETOOL_SHA256"
           chmod +x linuxdeploy linuxdeploy-plugin-gtk.sh appimagetool
           echo "LINUXDEPLOY=$RUNNER_TEMP/tools/linuxdeploy" >> "$GITHUB_ENV"
           echo "LINUXDEPLOY_GTK=$RUNNER_TEMP/tools/linuxdeploy-plugin-gtk.sh" >> "$GITHUB_ENV"
@@ -73,8 +93,25 @@ jobs:
         working-directory: app-rs
         run: cargo test
 
+
+  # Attaches the build to the release. It downloads the build above and runs nothing from it, and the tag arrives
+  # as an environment variable, never pasted into the script.
+  release:
+    needs: linux
+    if: ${{ inputs.release_tag != '' }}
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Fridae-linux-x86_64
+          path: build-out
       - name: Attach to the release
-        if: ${{ inputs.release_tag != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ inputs.release_tag }}" build-out/Fridae-linux-x86_64.AppImage build-out/Fridae-linux-x86_64.tar.gz --clobber --repo "${{ github.repository }}"
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          case "$RELEASE_TAG" in *[!A-Za-z0-9._-]*) echo "::error::the release tag has characters a tag does not use"; exit 1 ;; esac
+          gh release upload "$RELEASE_TAG" build-out/Fridae-linux-x86_64.AppImage build-out/Fridae-linux-x86_64.tar.gz --clobber --repo "$REPO"

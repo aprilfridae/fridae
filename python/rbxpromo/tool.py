@@ -18,6 +18,15 @@ def scratch_dir(kind):
     return os.path.join(rbxpaths.WORK, "promo-work", "%s-%s" % (kind, stamp))
 
 
+def _out(args, default):
+    """Where an action writes: the `out` it was given, but only inside the app's work folder or the game's project
+    (a relative one is taken from the work folder); else `default`."""
+    given = args.get("out")
+    if not given:
+        return default
+    return rbxpaths.confine(str(given), rbxpaths.WORK, *rbxpaths.write_roots()[1:])
+
+
 def _need(args, key, what):
     v = args.get(key)
     if not v:
@@ -38,12 +47,12 @@ def do_probe(args, on_progress=None):
         if not os.path.isfile(p):
             raise ValueError("Clip not found: %s" % p)
     engine.require_ready()
-    return probe.probe(paths, args.get("out") or scratch_dir("probe"), on_progress)
+    return probe.probe(paths, _out(args, scratch_dir("probe")), on_progress)
 
 
 def do_reference(args, on_progress=None):
     from rbxpromo import reference
-    return reference.reference(_need(args, "path", "the saved reference video file"), args.get("out") or scratch_dir("reference"))
+    return reference.reference(_need(args, "path", "the saved reference video file"), _out(args, scratch_dir("reference")))
 
 
 def styles_sheet(items, out_jpg, cols=4, cell=(270, 480), label=34):
@@ -60,7 +69,7 @@ def styles_sheet(items, out_jpg, cols=4, cell=(270, 480), label=34):
     part = out_jpg + ".part"
     try:
         sheet.save(part, format="JPEG", quality=88)
-        os.replace(part, out_jpg)
+        rbxpaths.replace(part, out_jpg)
     finally:
         if os.path.exists(part):
             os.remove(part)
@@ -71,7 +80,7 @@ def do_styles(args, on_progress=None):
     """Every style with a still. The default folder is stable so reference.styles' per-hash cache works across calls."""
     from rbxpromo import reference
     engine.require_ready()
-    out = args.get("out") or os.path.join(rbxpaths.WORK, "promo-work", "styles")
+    out = _out(args, os.path.join(rbxpaths.WORK, "promo-work", "styles"))
     items = reference.styles(out)
     return {"styles": items, "sheet": styles_sheet(items, os.path.join(out, "sheet_styles.jpg"))}
 
@@ -79,7 +88,7 @@ def do_styles(args, on_progress=None):
 def do_voice(args, on_progress=None):
     from rbxpromo import audio
     text = _need(args, "text", "the words to speak")
-    out = args.get("out") or os.path.join(scratch_dir("voice"), "voice.wav")
+    out = _out(args, os.path.join(scratch_dir("voice"), "voice.wav"))
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     kw = {"voice": args["voice"]} if args.get("voice") else {}
     return audio.voice(text, out, **kw)
@@ -97,7 +106,7 @@ def do_transcribe(args, on_progress=None):
 def do_render(args, on_progress=None):
     from rbxpromo import render
     recipe = _need(args, "recipe", "the path of the promo.json recipe")
-    return render.render(recipe, args.get("out") or None, on_progress)
+    return render.render(recipe, _out(args, None), on_progress)
 
 
 def do_check(args, on_progress=None):

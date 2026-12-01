@@ -32,12 +32,27 @@ impl std::fmt::Debug for BridgeConfig {
 }
 
 const MISSING_ENV: &str = "fridae --mcp-bridge needs FRIDAE_MCP_ENDPOINT and FRIDAE_MCP_AUTHORIZATION.";
+const NOT_LOCAL: &str = "fridae --mcp-bridge sends only to Fridae on this computer: FRIDAE_MCP_ENDPOINT must be http://127.0.0.1:<port>/...";
+/// The longest line read from the AI, and the largest answer taken from the toolbox: far past any real message.
+const MAX_LINE: u64 = 16 * 1024 * 1024;
+const MAX_ANSWER: u64 = 64 * 1024 * 1024;
+/// Requests forwarded at once; more wait for one to finish (answers to the toolbox's own requests never wait).
+const MOST_AT_ONCE: usize = 64;
+
+/// Whether the endpoint is the app's own server on this computer: the key is never sent anywhere else.
+fn is_local(endpoint: &str) -> bool {
+    let Some(rest) = endpoint.strip_prefix("http://") else { return false };
+    let host_port = rest.split('/').next().unwrap_or("");
+    let Some((host, port)) = host_port.rsplit_once(':') else { return false };
+    matches!(host, "127.0.0.1" | "localhost" | "[::1]") && !port.is_empty() && port.chars().all(|c| c.is_ascii_digit())
+}
 
 /// The bridge's settings from its environment.
 pub fn config_from(env: impl Fn(&str) -> Option<String>) -> Result<BridgeConfig, String> {
     // an empty value, or a placeholder left as it was (an AI that does not fill `${env:X}` in its tool list), is missing
     let set = |k: &str| env(k).filter(|v| !v.trim().is_empty() && !v.contains("${"));
     match (set("FRIDAE_MCP_ENDPOINT"), set("FRIDAE_MCP_AUTHORIZATION")) {
+        (Some(endpoint), Some(_)) if !is_local(endpoint.trim()) => Err(NOT_LOCAL.to_string()),
         (Some(endpoint), Some(authorization)) => {
             let exposure = env("FRIDAE_MCP_TOOL_EXPOSURE").map(|e| e.trim().to_string()).filter(|e| e.eq_ignore_ascii_case("deferred-proxy"));
             Ok(BridgeConfig { endpoint, authorization, exposure })
@@ -83,7 +98,7 @@ pub fn http_send(method: &str, cfg: &BridgeConfig, headers: &Headers, body: &str
     let mut resp = answer.map_err(|e| e.to_string())?;
     let status = resp.status().as_u16();
     let headers = resp.headers().iter().map(|(n, v)| (n.as_str().to_string(), v.to_str().unwrap_or("").to_string())).collect();
-    let body = resp.body_mut().with_config().limit(u64::MAX).read_to_vec().map_err(|e| e.to_string())?;
+    let body = resp.body_mut().with_config().limit(MAX_ANSWER).read_to_vec().map_err(|e| e.to_string())?;
     Ok(HttpAnswer { status, headers, body })
 }
 
@@ -251,6 +266,7 @@ impl Shared<'_> {
 pub fn run(input: impl BufRead, output: Arc<Mutex<dyn Write + Send>>, cfg: &BridgeConfig, send: &(dyn Fn(&str, &BridgeConfig, &Headers, &str) -> Result<HttpAnswer, String> + Sync)) -> i32 {
     let shared = Shared { cfg, send, output, session: Mutex::new(None), protocol: Mutex::new(None) };
     let shared = &shared;
+    let at_once = &(Mutex::new(0usize), Condvar::new());
     std::thread::scope(|scope| {
         let mut barrier: Option<Arc<Gate>> = None;
         let mut input = input;
@@ -258,9 +274,21 @@ pub fn run(input: impl BufRead, output: Arc<Mutex<dyn Write + Send>>, cfg: &Brid
         loop {
             raw.clear();
             // split on \n only: U+2028 and U+2029, which JSON leaves raw inside strings, stay inside the message
-            match input.read_until(b'\n', &mut raw) {
+            match (&mut input).take(MAX_LINE).read_until(b'\n', &mut raw) {
                 Ok(0) | Err(_) => break,
                 Ok(_) => {}
+            }
+            if raw.len() as u64 >= MAX_LINE && raw.last() != Some(&b'\n') {
+                // too long to be a message: the rest of the line is passed over
+                let mut rest = Vec::new();
+                while !matches!(rest.last(), Some(b'\n')) {
+                    rest.clear();
+                    if !matches!((&mut input).take(MAX_LINE).read_until(b'\n', &mut rest), Ok(n) if n > 0) {
+                        break;
+                    }
+                }
+                shared.error(Value::Null, -32700, "Parse error");
+                continue;
             }
             let text = String::from_utf8_lossy(&raw);
             let line = text.strip_suffix('\n').unwrap_or(&text);
@@ -298,11 +326,22 @@ pub fn run(input: impl BufRead, output: Arc<Mutex<dyn Write + Send>>, cfg: &Brid
                 });
             } else {
                 let wait = barrier.clone();
+                {
+                    let (n, freed) = at_once;
+                    let mut n = n.lock().unwrap_or_else(|e| e.into_inner());
+                    while *n >= MOST_AT_ONCE {
+                        n = freed.wait(n).unwrap_or_else(|e| e.into_inner());
+                    }
+                    *n += 1;
+                }
                 scope.spawn(move || {
                     if let Some(g) = wait {
                         g.wait();
                     }
                     shared.forward(&line, id);
+                    let (n, freed) = at_once;
+                    *n.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+                    freed.notify_one();
                 });
             }
         }
@@ -508,6 +547,22 @@ mod tests {
         assert!(!seen.is_empty() && seen.iter().all(|s| s.header("fridae-tool-exposure") == Some("deferred-proxy")), "{seen:?}");
         let (_, seen, _) = bridge(&format!("{INIT}\n"), &cfg(None), server);
         assert!(!seen.is_empty() && seen.iter().all(|s| s.header("fridae-tool-exposure").is_none()));
+    }
+
+    #[test]
+    fn the_key_is_only_ever_sent_to_fridae_on_this_computer() {
+        for ok in ["http://127.0.0.1:9/mcp", "http://localhost:4567/mcp", "http://[::1]:80/mcp"] {
+            assert!(is_local(ok), "{ok}");
+        }
+        for bad in ["https://example.com/mcp", "http://example.com:80/mcp", "http://127.0.0.1.example.com:9/mcp", "http://127.0.0.1@example.com:9/mcp", "http://127.0.0.1:9@example.com/mcp", "http://127.0.0.1/mcp", "file:///tmp/x"] {
+            assert!(!is_local(bad), "{bad}");
+        }
+        let env = |k: &str| match k {
+            "FRIDAE_MCP_ENDPOINT" => Some("http://example.com:80/mcp".to_string()),
+            "FRIDAE_MCP_AUTHORIZATION" => Some(KEY.to_string()),
+            _ => None,
+        };
+        assert_eq!(config_from(env).unwrap_err(), NOT_LOCAL);
     }
 
     #[test]

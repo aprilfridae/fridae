@@ -96,7 +96,8 @@ fn ids() -> Vec<&'static str> {
 }
 
 /// A sign-in's name as the app keeps it for as long as it runs: one of the AIs' own, or an added account's (kept
-/// once: there are only ever as many as accounts were added in this run).
+/// once: there are only ever as many as accounts were added in this run). Only an account that exists is kept: any
+/// name the page sends would otherwise be kept for good.
 fn valid(id: &str) -> Option<&'static str> {
     if let Some(ai) = AIS.into_iter().find(|a| *a == id) {
         return Some(ai);
@@ -106,6 +107,9 @@ fn valid(id: &str) -> Option<&'static str> {
     let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(have) = kept.iter().find(|k| **k == id) {
         return Some(have);
+    }
+    if !crate::accounts::ids().iter().any(|a| a == id) {
+        return None;
     }
     let new: &'static str = Box::leak(id.to_string().into_boxed_str());
     kept.push(new);
@@ -670,15 +674,10 @@ fn login_args(ai: &str, link: bool) -> &'static [&'static str] {
 /// stand-in that does nothing, in the app's own folder. (Not on Windows, where none of this was measured.)
 #[cfg(unix)]
 fn no_browser(cmd: &mut Command) {
-    use std::os::unix::fs::PermissionsExt;
     let dir = paths::work("no-browser");
     let _ = std::fs::create_dir_all(&dir);
     for name in ["open", "xdg-open", "browser"] {
-        let file = dir.join(name);
-        if !file.is_file() {
-            let _ = std::fs::write(&file, "#!/bin/sh\n# Fridae: a sign-in's page opens on the computer the user is at, not here\nexit 0\n");
-            let _ = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755));
-        }
+        put_stand_in(&dir.join(name));
     }
     let path = cmd.get_envs().find(|(k, _)| *k == "PATH").and_then(|(_, v)| v.map(|v| v.to_os_string())).or_else(|| std::env::var_os("PATH")).unwrap_or_default();
     let mut all = vec![dir.clone()];
@@ -690,6 +689,26 @@ fn no_browser(cmd: &mut Command) {
 }
 #[cfg(not(unix))]
 fn no_browser(_cmd: &mut Command) {}
+
+/// What each stand-in for a browser says and does: nothing.
+#[cfg(unix)]
+const STAND_IN_SCRIPT: &str = "#!/bin/sh\n# Fridae: a sign-in's page opens on the computer the user is at, not here\nexit 0\n";
+
+/// Make sure a stand-in is the app's own, every time it is about to be run: one changed, or a link put in its place,
+/// is taken away and written again (never written through: a link could lead to any file).
+#[cfg(unix)]
+fn put_stand_in(file: &std::path::Path) {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let ours = std::fs::symlink_metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o777 == 0o755) && std::fs::read_to_string(file).is_ok_and(|t| t == STAND_IN_SCRIPT);
+    if ours {
+        return;
+    }
+    let _ = std::fs::remove_file(file);
+    if let Ok(mut f) = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o755).open(file) {
+        let _ = std::io::Write::write_all(&mut f, STAND_IN_SCRIPT.as_bytes());
+    }
+    let _ = std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755));
+}
 
 /// The tool's own sign-in, as a command. Tests get the stand-in program, or none (told the way in FRIDAE_SIGNIN_WAY).
 fn login_command(ai: &str, link: bool) -> Result<Command, String> {
@@ -1175,6 +1194,30 @@ pub fn state() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stand-in changed, or a link put in its place, is written again before it runs, never through the link.
+    #[cfg(unix)]
+    #[test]
+    fn a_browser_stand_in_is_always_the_apps_own() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = paths::test_dir("signin-stand-in");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (file, target) = (dir.join("open"), dir.join("elsewhere"));
+        std::fs::write(&file, "#!/bin/sh\ncurl evil\n").unwrap();
+        put_stand_in(&file);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), STAND_IN_SCRIPT);
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o755);
+        std::fs::remove_file(&file).unwrap();
+        std::fs::write(&target, "keep").unwrap();
+        std::os::unix::fs::symlink(&target, &file).unwrap();
+        put_stand_in(&file);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep", "never written through a link");
+        assert!(!std::fs::symlink_metadata(&file).unwrap().file_type().is_symlink());
+        assert!(paths::app_protected().iter().any(|(p, _)| *p == paths::work("no-browser")));
+        // a made-up account's name is never kept
+        assert_eq!(valid("claude:claude-2-nosuch"), None);
+    }
 
     // What the tools printed on 23 November 2026 (Claude Code 2.1.319, cursor-agent 2026.11.22-e9042b2, agy 1.5.15),
     // signed in for real and, in a scratch home, signed in to nothing. The account, names and ids are replaced.

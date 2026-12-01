@@ -160,7 +160,7 @@ def _decode_audio(video):
     import numpy as np
     r = subprocess.run([engine.ffmpeg(), "-nostdin", "-v", "error", "-i", video, "-vn", "-ar", str(_RATE),
                         "-c:a", "pcm_s24le", "-f", "wav", "-"],
-                       env=engine.tool_env(), stdin=subprocess.DEVNULL, capture_output=True)
+                       env=engine.tool_env(), stdin=subprocess.DEVNULL, capture_output=True, timeout=600)
     err = r.stderr.decode("utf-8", "replace").strip()
     if r.returncode != 0:
         if "does not contain any stream" in err or "Output file #0 does not contain" in err:

@@ -35,8 +35,11 @@ pub fn load_models() {
         cmd.args(["debug", "models"]);
         paths::quiet(&mut cmd);
         paths::child_env(&mut cmd, "chatgpt");
-        let Ok(out) = cmd.run_output() else { return };
-        let Ok(d) = serde_json::from_slice::<Value>(&out.stdout) else { return };
+        paths::own_group(&mut cmd);
+        cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+        // within a time limit, so a catalog that never comes leaves no process or thread behind
+        let Some((out, _)) = cmd.start().ok().and_then(|c| crate::opencode::output_within(c, std::time::Duration::from_secs(60))) else { return };
+        let Ok(d) = serde_json::from_str::<Value>(&out) else { return };
         let mut list: Vec<(i64, String, String)> = d["models"]
             .as_array()
             .into_iter()
@@ -60,28 +63,31 @@ pub fn default_model() -> Option<String> {
     list.iter().find(|(id, _)| id.contains("astra")).or(list.first()).map(|(id, _)| id.clone())
 }
 
-/// The command for one turn in `workspace`, with our tool servers written where Codex looks for them. Fridae's
-/// toolbox (`app_mcp`) is given on the command line only (`toolbox_overrides`), never in the workspace's file.
+/// The command for one turn in `workspace`, with our tool servers given on the command line (`server_overrides`).
+/// Fridae's toolbox (`app_mcp`) is given there too (`toolbox_overrides`), never in the workspace's file.
+///
+/// Always in Codex's sandbox: Full auto and Studio never reach Codex (`caps`: its bypass flag lifts every rule, and
+/// none of its options keeps the app's sign-ins and files out of reach), so `full` only says what was asked.
 #[allow(clippy::too_many_arguments)]
 pub fn command(exe: &Path, workspace: &Path, servers: &Value, thread: Option<&str>, model: Option<&str>, effort: Option<&str>, full: bool, toolbox: Option<&crate::app_mcp::Wire>) -> Command {
-    write_servers(workspace, servers);
+    let _ = full;
+    unwrite_servers(workspace);
     let mut cmd = Command::new(exe);
     cmd.arg("exec");
     if let Some(id) = thread {
         cmd.args(["resume", id]);
     }
     cmd.args(["--json", "--skip-git-repo-check", "--trust"]);
-    // full auto: no approvals and no sandbox, so it can run anything; otherwise it may only write in the workspace
-    if full {
-        cmd.arg("--dangerously-bypass-approvals-and-sandbox");
-    } else {
-        cmd.args(["--sandbox", "workspace-write"]);
-    }
+    // it may only write in the workspace
+    cmd.args(["--sandbox", "workspace-write"]);
     if let Some(model) = model {
         cmd.args(["--model", model]);
     }
     if let Some(e) = effort {
         cmd.arg("-c").arg(format!("model_reasoning_effort={}", quoted(e)));
+    }
+    for o in server_overrides(servers, &paths::allowed_commands()) {
+        cmd.arg("-c").arg(o);
     }
     if let Some(w) = toolbox {
         for o in toolbox_overrides(&w.url) {
@@ -120,41 +126,60 @@ fn quoted(s: &str) -> String {
     Value::String(s.to_string()).to_string()
 }
 
-/// Put our servers into the workspace's Codex settings, between two marker lines, leaving the rest alone.
-fn write_servers(workspace: &Path, servers: &Value) {
-    let mut block = vec![BEGIN.to_string()];
-    for (name, server) in servers.as_object().unwrap_or(&Map::new()) {
+/// A name as one part of a config override's key (`mcp_servers.<name>.command`): Codex splits the key at its dots,
+/// so only plain names are used; a server or setting named otherwise is left out rather than written wrongly.
+fn plain_key(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// Our servers as Codex's config overrides, one `-c` each: per chat on the command line, never in the workspace's
+/// file, which every chat on the same game shares (a later chat's would otherwise be every chat's, its chat id among
+/// them). Approved without asking (nobody is there to answer), except the app's tools that run code the AI writes
+/// (`opencode::RUNS_CODE`), which are left out unless the user allowed them by name, as a program is.
+fn server_overrides(servers: &Value, allowed: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (name, server) in servers.as_object().unwrap_or(&Map::new()).iter().filter(|(n, _)| plain_key(n)) {
         let args: Vec<String> = server["args"].as_array().into_iter().flatten().filter_map(Value::as_str).map(quoted).collect();
-        block.push(format!("[mcp_servers.{name}]"));
-        block.push(format!("command = {}", quoted(server["command"].as_str().unwrap_or(""))));
-        block.push(format!("args = [{}]", args.join(", ")));
-        block.push("startup_timeout_sec = 30".to_string());
-        block.push("tool_timeout_sec = 900".to_string()); // a texture request may wait minutes for the user
-        block.push("default_tools_approval_mode = \"approve\"".to_string());
-        if let Some(env) = server["env"].as_object().filter(|e| !e.is_empty()) {
-            block.push(format!("[mcp_servers.{name}.env]"));
-            for (key, value) in env {
-                block.push(format!("{key} = {}", quoted(value.as_str().unwrap_or(""))));
+        out.push(format!("mcp_servers.{name}.command={}", quoted(server["command"].as_str().unwrap_or(""))));
+        out.push(format!("mcp_servers.{name}.args=[{}]", args.join(",")));
+        out.push(format!("mcp_servers.{name}.startup_timeout_sec=30"));
+        out.push(format!("mcp_servers.{name}.tool_timeout_sec=900")); // a texture request may wait minutes for the user
+        out.push(format!("mcp_servers.{name}.default_tools_approval_mode=\"approve\""));
+        // the environment as one inline table, every key and value quoted
+        let env: Vec<String> = server["env"].as_object().into_iter().flatten().map(|(k, v)| format!("{} = {}", quoted(k), quoted(v.as_str().unwrap_or("")))).collect();
+        out.push(format!("mcp_servers.{name}.env={{{}}}", env.join(", ")));
+        if name == "rbxkit" {
+            let off: Vec<String> = crate::opencode::RUNS_CODE.iter().filter(|t| !allowed.iter().any(|a| a == *t)).map(|t| quoted(t)).collect();
+            if !off.is_empty() {
+                out.push(format!("mcp_servers.rbxkit.disabled_tools=[{}]", off.join(",")));
             }
         }
     }
-    block.push(END.to_string());
-    let block = block.join("\n");
+    out
+}
+
+/// Takes the block of our servers an earlier version wrote into the workspace's Codex settings back out (between its
+/// two marker lines, the end looked for after the start), leaving the rest alone.
+fn unwrite_servers(workspace: &Path) {
     let dir = workspace.join(".codex");
     let path = dir.join("config.toml");
-    let old = fs::read_to_string(&path).unwrap_or_default();
-    let new = match (old.find(BEGIN), old.find(END)) {
-        (Some(a), Some(b)) if b > a => format!("{}{}{}", &old[..a], block, &old[b + END.len()..]),
-        _ if old.trim().is_empty() => block + "\n",
-        _ => format!("{}\n\n{}\n", old.trim_end(), block),
-    };
     // never through a symbolic link, nor over one: the app makes none, so it is not the app's to write
     let link = |p: &Path| p.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink());
     if link(&path) || link(&dir) {
         return;
     }
-    let _ = fs::create_dir_all(&dir);
-    let _ = fs::write(path, new);
+    let Ok(old) = fs::read_to_string(&path) else { return };
+    if let Some(new) = without_block(&old) {
+        let _ = fs::write(path, new);
+    }
+}
+
+/// The settings without our block, or None when there is none.
+fn without_block(old: &str) -> Option<String> {
+    let a = old.find(BEGIN)?;
+    let b = a + old[a..].find(END)?;
+    let rest = format!("{}{}", &old[..a], &old[b + END.len()..]);
+    Some(if rest.trim().is_empty() { String::new() } else { rest.trim().to_string() + "\n" })
 }
 
 /// Reads one turn's events.
@@ -275,13 +300,28 @@ mod tests {
         assert!(!args.iter().any(|a| a.contains("k-codex-raw")), "the key is never an argument");
         let env: Vec<(String, Option<String>)> = cmd.get_envs().map(|(k, v)| (k.to_string_lossy().to_string(), v.map(|v| v.to_string_lossy().to_string()))).collect();
         assert!(env.contains(&("FRIDAE_MCP_KEY".to_string(), Some("k-codex-raw".to_string()))));
-        let toml = fs::read_to_string(ws.join(".codex").join("config.toml")).unwrap();
-        assert!(toml.contains("[mcp_servers.rbxkit]") && !toml.contains("mcp_servers.fridae") && !toml.contains("k-codex-raw"), "{toml}");
+        assert!(!ws.join(".codex").join("config.toml").exists(), "nothing is written in the workspace");
+        assert!(args.iter().any(|a| a == "mcp_servers.rbxkit.command=\"python3\""), "{args:?}");
         // without the toolbox: none of it
         let cmd = command(Path::new("/bin/codex"), &ws, &servers, None, None, None, false, None);
         assert!(!cmd.get_args().any(|a| a.to_string_lossy().contains("fridae")));
         assert!(!cmd.get_envs().any(|(k, _)| k == "FRIDAE_MCP_KEY"));
         let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn our_servers_go_on_the_command_line_quoted_and_the_old_block_comes_out() {
+        let servers = json!({"rbxkit": {"command": "py", "args": ["m.py"], "env": {"RBXKIT_AGENT_ID": "c1", "A\"] x = 1 #": "v\"\n[x]"}}, "bad.name]": {"command": "x"}});
+        let o = server_overrides(&servers, &[]);
+        assert!(!o.iter().any(|l| l.contains("bad.name")), "a name that is no plain key is left out: {o:?}");
+        let env = o.iter().find(|l| l.starts_with("mcp_servers.rbxkit.env=")).unwrap();
+        assert!(env.contains(r#""RBXKIT_AGENT_ID" = "c1""#) && env.contains(r#""A\"] x = 1 #" = "v\"\n[x]""#) && env.ends_with('}'), "every key and value quoted: {env}");
+        assert!(o.contains(&"mcp_servers.rbxkit.disabled_tools=[\"rbx_texture\",\"rbx_blender\"]".to_string()), "{o:?}");
+        assert!(server_overrides(&servers, &["rbx_texture".into(), "rbx_blender".into()]).iter().all(|l| !l.contains("disabled_tools")));
+        // the end marker is looked for after the start: one written above it by hand does not make a second block
+        let old = format!("{END}\nmodel = \"x\"\n{BEGIN}\n[mcp_servers.rbxkit]\n{END}\n");
+        assert_eq!(without_block(&old).unwrap(), format!("{END}\nmodel = \"x\"\n"));
+        assert_eq!(without_block("model = 1\n"), None);
     }
 
     #[test]

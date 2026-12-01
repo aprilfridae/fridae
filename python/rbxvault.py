@@ -13,6 +13,7 @@ import math
 import os
 import re
 import sys
+import threading
 import urllib.request
 from collections import Counter, defaultdict
 
@@ -229,11 +230,14 @@ def load_index():
     idx = {"sig": sig, "docs": docs, "symptoms": symptoms}
     try:
         os.makedirs(os.path.dirname(CACHE), exist_ok=True)
-        with open(CACHE, "w", encoding="utf-8") as f:
-            json.dump(idx, f)
+        rbxpaths.write_json(CACHE, idx)     # written whole or not at all, by a temporary file of its own
     except OSError:
         pass
     return idx
+
+
+_STATS_LOCK = threading.RLock()
+_CACHE_LOCK = threading.Lock()      # the kept results below are changed by several searches at once
 
 
 class Docs(list):
@@ -249,6 +253,10 @@ class Docs(list):
 
         import numpy as np
         key = tuple(fields.items())
+        with _STATS_LOCK:       # two searches at once work the statistics out once, not twice
+            return self._stats_for(key, fields, array, np, threading)
+
+    def _stats_for(self, key, fields, array, np, threading):
         st = self.__dict__.setdefault("_stats", {}).get(key)
         if st is None:
             n = len(self)
@@ -531,6 +539,9 @@ def main(idx=None):
     k, mode, words = 3, "compact", []
     it = iter(args)
     for a in it:
+        if a == "--":       # everything after it is the words to look for, even one that looks like an option
+            words += list(it)
+            break
         if a == "-k":
             k = int(next(it))
         elif a in ("--paths", "--json", "--full", "--brief"):
@@ -586,7 +597,7 @@ def main(idx=None):
 
 def _list(folder):
     root = os.path.join(KB, folder) if folder else KB
-    if not os.path.isdir(root) or not os.path.abspath(root).startswith(os.path.abspath(KB)):
+    if not os.path.isdir(root) or not rbxpaths.is_inside(root, KB):
         raise KitError("No vault folder called %r. Call rbx_vault with action 'list' and no folder for the sections." % folder)
     dirs = sorted(d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d)) and not d.startswith((".", "_")))
     notes = sorted(f[:-3] for f in os.listdir(root) if f.endswith(".md"))
@@ -1060,8 +1071,9 @@ def _vault_sup(idx=None):
     if hit is None:
         idx = idx or load_index()
         hit = _sup_entries(idx["docs"], "vault")
-        _VAULT_SUP.clear()
-        _VAULT_SUP[idx.get("sig", sig)] = hit
+        with _CACHE_LOCK:
+            _VAULT_SUP.clear()
+            _VAULT_SUP[idx.get("sig", sig)] = hit
     return hit
 
 
@@ -1263,9 +1275,10 @@ def _section_docs(shelf, title, path, rel, label_hint="", project=""):
             return hit[1]
         out = _parse_section_docs(shelf, title, path, rel, label_hint, project)
         if sig is not None:
-            if len(_PERSONAL_CACHE) > 50000:
-                _PERSONAL_CACHE.clear()
-            _PERSONAL_CACHE[key] = (sig, out)
+            with _CACHE_LOCK:
+                if len(_PERSONAL_CACHE) > 50000:
+                    _PERSONAL_CACHE.clear()
+                _PERSONAL_CACHE[key] = (sig, out)
         return out
     return _parse_section_docs(shelf, title, path, rel, label_hint, project)
 
@@ -1961,7 +1974,7 @@ RAG_TIMEOUT = 3.0  # seconds; a slower answer is not waited for (the keyword sea
 # calls to the knowledge index stay on this Mac: never through an HTTP proxy (the environment's or the system's),
 # which would otherwise receive the token and the query
 _LOOPBACK = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-_LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "[::1]")
+_LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 
 
 def rag_endpoint():
@@ -1977,8 +1990,14 @@ def rag_endpoint():
         token = str(data.get("token") or "").strip()
     except (OSError, ValueError, AttributeError, UnicodeDecodeError):
         return None
-    host = url[len("http://"):].split("/", 1)[0].rsplit(":", 1)[0] if url.startswith("http://") else ""
-    if not token or host not in _LOOPBACK_HOSTS:
+    # the address is read the way a browser reads it: "http://127.0.0.1:80@evil.com" is evil.com, not this Mac
+    from urllib.parse import urlsplit
+    try:
+        parts = urlsplit(url)
+        host, _ = parts.hostname, parts.port
+    except ValueError:
+        return None
+    if not token or parts.scheme != "http" or parts.username is not None or parts.password is not None or host not in _LOOPBACK_HOSTS:
         return None
     return url, token
 
@@ -2238,7 +2257,7 @@ def _vault_superseded(idx=None):
 
 def _list(folder):
     root = os.path.join(KB, folder) if folder else KB
-    if not os.path.isdir(root) or not os.path.abspath(root).startswith(os.path.abspath(KB)):
+    if not os.path.isdir(root) or not rbxpaths.is_inside(root, KB):
         raise KitError("No vault folder called %r. Call rbx_vault with action 'list' and no folder for the sections." % folder)
     dirs = sorted(d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d)) and not d.startswith((".", "_")))
     notes = sorted(f[:-3] for f in os.listdir(root) if f.endswith(".md"))
@@ -2256,6 +2275,9 @@ def _shelf_arg(a, action_reads=False):
     return shelf
 
 
+_CALL_LOCK = threading.RLock()
+
+
 def _vault_call(fn, needs_guides=True):
     """Run one of the vault's printing functions and return what it printed (library code never prints to stdout).
     needs_guides: refuse with NOT_DOWNLOADED while the Roblox guides are not downloaded (the API check needs none)."""
@@ -2264,11 +2286,16 @@ def _vault_call(fn, needs_guides=True):
     if needs_guides and not os.path.isdir(KB):
         raise KitError(NOT_DOWNLOADED)
     buf = io.StringIO()
-    try:
-        with contextlib.redirect_stdout(buf):
-            fn()
-    except SystemExit as e:
-        raise KitError(str(e.code) if e.code not in (None, 0) else buf.getvalue() or "Not found.")
+    # sys.argv and sys.stdout belong to the whole process: one call at a time changes them, and puts them back
+    with _CALL_LOCK:
+        was = sys.argv
+        try:
+            with contextlib.redirect_stdout(buf):
+                fn()
+        except SystemExit as e:
+            raise KitError(str(e.code) if e.code not in (None, 0) else buf.getvalue() or "Not found.")
+        finally:
+            sys.argv = was
     return buf.getvalue().strip()
 
 
@@ -2370,7 +2397,7 @@ def _search_answer(q, shelf, shelves, k, filters):
     # the vault on its own answers as it always has (without the guides, the combined search says it found nothing)
     if shelf == "vault" and not filters and os.path.isdir(KB) and not _vault_superseded(idx):
         def vault_search():
-            sys.argv = ["vault", "-k", str(k), q]
+            sys.argv = ["vault", "-k", str(k), "--", q]
             main(idx)
         text = _vault_call(vault_search) or "No match. Try other words, or action 'list' to browse the sections."
         return text + "\n\nNext: rbx_vault action 'read' with a title and heading words for one section (not the whole note)."

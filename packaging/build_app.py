@@ -12,7 +12,7 @@ Where things go:
                        toolchain it links with the bundled rust-lld, so no Visual
                        Studio or MinGW install is needed.
 """
-import glob, os, shutil, subprocess, sys
+import glob, os, re, shutil, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))  # <repo>/packaging
 KIT = os.path.dirname(HERE)
@@ -42,7 +42,9 @@ def rust_env():
     elif gnu:
         # the GNU toolchain's own linker mishandles the import libraries rustc makes here; rust-lld does not
         lld = os.path.join(gnu[0], "rust-lld.exe").replace("\\", "/")
-        env["RUSTFLAGS"] = "-C linker-flavor=ld.lld -C linker=%s -C link-self-contained=yes" % lld
+        # one flag per item, so a linker path with a space in it stays whole (RUSTFLAGS would split it)
+        env.pop("RUSTFLAGS", None)
+        env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(["-C", "linker-flavor=ld.lld", "-C", "linker=" + lld, "-C", "link-self-contained=yes"])
         paths += [os.path.join(home, "shim"), os.path.join(gnu[0], "self-contained")]
     env["PATH"] = os.pathsep.join(paths + [env.get("PATH", "")])
     return env, target
@@ -64,7 +66,11 @@ def build_window():
 def webview_loader(env):
     """Microsoft's WebView2Loader.dll, which the window needs beside it (it ships inside the webview2-com-sys crate)."""
     cargo_home = env.get("CARGO_HOME") or os.path.join(os.path.expanduser("~"), ".cargo")
-    hits = sorted(glob.glob(os.path.join(cargo_home, "registry", "src", "*", "webview2-com-sys-*", "x64", "WebView2Loader.dll")))
+    def version(path):
+        # 0.38.0 is newer than 0.9.0: compare the numbers, not the letters
+        found = re.search(r"webview2-com-sys-([\d.]+)", path)
+        return tuple(int(n) for n in found.group(1).split(".") if n) if found else ()
+    hits = sorted(glob.glob(os.path.join(cargo_home, "registry", "src", "*", "webview2-com-sys-*", "x64", "WebView2Loader.dll")), key=version)
     if not hits:
         sys.exit("WebView2Loader.dll was not found in the cargo registry")
     return hits[-1]
@@ -75,13 +81,15 @@ def check_page():
     button dead. The real page is loaded in a headless Edge or Chrome with the server calls stubbed out, and
     any error while it loads (a script that does not parse, or one that fails as it starts) stops the build.
     The new screens' bundle (ui/app.js) is loaded with it and must start too."""
-    import re, tempfile
-    page = open(os.path.join(KIT, "ui", "index.html"), encoding="utf-8").read()
+    import pathlib, tempfile
+    with open(os.path.join(KIT, "ui", "index.html"), encoding="utf-8") as fh:
+        page = fh.read()
     # the new screens' script goes into the probe whole: a page opened from a file may not load a module from one
     module = '<script type="module" src="app.js"></script>'
     if module not in page:
         sys.exit("Cannot check the window's page: ui/index.html does not load app.js")
-    app_js = open(os.path.join(KIT, "ui", "app.js"), encoding="utf-8").read().replace("</script", r"<\/script")
+    with open(os.path.join(KIT, "ui", "app.js"), encoding="utf-8") as fh:
+        app_js = fh.read().replace("</script", r"<\/script")
     page = page.replace(module, '<script type="module">' + app_js + "</script>", 1)
     browser = next((p for p in (r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
                                 r"C:\Program Files\Google\Chrome\Application\chrome.exe") if os.path.exists(p)), None)
@@ -99,7 +107,7 @@ def check_page():
         with open(probe, "w", encoding="utf-8") as f:
             f.write(probe_page)
         out = subprocess.run([browser, "--headless=new", "--disable-gpu", "--user-data-dir=" + os.path.join(tmp, "profile"), "--virtual-time-budget=3000",
-                              "--dump-dom", "file:///" + probe.replace("\\", "/")], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90).stdout
+                              "--dump-dom", pathlib.Path(probe).as_uri()], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90).stdout
     title = re.search(r"<title>(.*?)</title>", out or "", flags=re.S)
     verdict = title.group(1) if title else "no answer from the browser"
     if verdict != "PAGE-OK":
