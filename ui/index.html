@@ -509,8 +509,8 @@ textarea::placeholder, input::placeholder { color: var(--placeholder); opacity: 
 .pk-er .tick { visibility: hidden; color: var(--text); }
 .pk-er .tick svg { width: 12px; height: 12px; display: block; }
 .pk-er[aria-checked="true"] .tick { visibility: visible; }
-.slash { position: absolute; left: 8px; bottom: calc(100% + 8px); z-index: 5; min-width: 320px; padding: 4px; border-radius: var(--r-l); background: var(--raised); border: 1px solid var(--line-strong); display: none; }
-.slash.on { display: block; }
+/* the commands offered for "/", in the shape that grows out of the message box (chat/Sprout.tsx) */
+.slash { position: relative; min-width: 320px; max-width: min(640px, calc(100vw - 96px)); padding: 6px 4px 4px; }
 .slash button { position: relative; display: grid; grid-template-columns: 84px 1fr; gap: 12px; width: 100%; text-align: left; padding: 8px 12px; border-radius: var(--r-s); font-size: 13px; }
 /* the command the keyboard (or the pointer) is on has the sliding highlight (ui/slide.ts) */
 .slash code { font-family: var(--mono); font-size: 12px; }
@@ -848,7 +848,7 @@ body.pd-open #pd { transform: none; visibility: visible; transition: transform 3
    scrolls behind it), the project panel, and a note in the corner. Only what is on screen pays for it: a closed menu
    is hidden, not just see-through. The message box wears its glass on a layer of its own, so the menus that open out
    of it still blur the page behind them. Adapted from T3 Code's glass surfaces (MIT; see THIRD_PARTY.md). */
-.menu, .slash, .saytip, .bd-ac, .settings-note {
+.menu, .saytip, .bd-ac, .settings-note {
   background: color-mix(in srgb, var(--raised) 18%, color-mix(in srgb, var(--raised) var(--glass-opacity), transparent));
   -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation)); backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
   border: 1px solid color-mix(in srgb, var(--text) 10%, transparent); }
@@ -860,7 +860,8 @@ body.pd-open #pd { transform: none; visibility: visible; transition: transform 3
   -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation)); backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
   border-color: color-mix(in srgb, var(--text) 10%, transparent); box-shadow: var(--shadow-dialog); }
 @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
-  .menu, .slash, .saytip, .bd-ac, .settings-note { background: var(--raised); }
+  .menu, .saytip, .bd-ac, .settings-note { background: var(--raised); }
+  .sprout .sp-glass { background: var(--panel); }
   .composer::before, .xp-bar::before, .drawer { background: var(--panel); }
 }
 /* the chat runs under the message box: the list of messages fills the space down to the window's edge and leaves

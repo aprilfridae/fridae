@@ -128,3 +128,14 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
 @keyframes cl-shimmer { from { background-position: 100% 0; } to { background-position: 0% 0; } }
 @media (prefers-reduced-motion: reduce) { .compact-line.running .cl-t { animation: none; color: var(--dim); background: none; } }
 .turn .compact-line { margin: 8px 0; }
+
+/* something growing up out of the message box's top edge (Sprout.tsx): the box's glass cut to the outline, the box's
+   line drawn round it, and the stretch of the box's edge under it covered so the two are one shape */
+.sprout { position: absolute; left: var(--r-l); bottom: calc(100% - 1px); z-index: 5; pointer-events: none; }
+.sprout.on { pointer-events: auto; }
+.sprout .sp-glass { position: absolute; inset: 0 0 -1px; background: color-mix(in srgb, var(--panel) var(--glass-opacity), transparent);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation)); backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation)); }
+.sprout .sp-shape { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.sprout .sp-shape .f { fill: var(--panel); }
+.sprout .sp-shape .s { fill: none; stroke: var(--cm-line, var(--line-strong)); stroke-width: 1; transition: stroke 160ms ease; }
+.sprout .sp-body { position: absolute; left: 12px; top: 0; will-change: transform, opacity; }

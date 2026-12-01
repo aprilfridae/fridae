@@ -17,6 +17,7 @@ import { AccountSection, accountChoice } from "./AccountChip";
 import { boxMachine } from "../remote/remote";
 import { HERE } from "../remote/route";
 import { CompactToggle, compactSend } from "./Context";
+import { Sprout } from "./Sprout";
 
 const DOWN = <svg class="down" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg>;
 /* the chosen row of a menu */
@@ -38,9 +39,11 @@ const COMMANDS = [
   ["/particle", "A white shape on clear, for particle effects"],
   ["/decal", "A coloured picture on clear: a crack, a stain, a sign"],
   ["/compact", "Summarize the conversation and reduce context usage"],
+  ["/btw", "Ask a side question. It never stops the work or joins the chat"],
 ];
-/* a command that is done as it is typed, with nothing after it (the others ask what the picture shows) */
+/* a command that is done as it is typed, with nothing after it; the picture ones ask what the picture shows */
 const WHOLE = new Set(["/compact"]);
+const PICTURE = new Set(["/texture", "/particle", "/decal"]);
 const slash = { on: false, sel: 0 };
 const slashHits = () => { const v = text(); return /^\/[a-z]*$/i.test(v) ? COMMANDS.filter((c) => c[0].startsWith(v.toLowerCase())) : []; };
 
@@ -260,11 +263,14 @@ export function Dock() {
             <svg class="i-stop" width="12" height="12" viewBox="0 0 12 12"><rect width="12" height="12" rx="2.5" fill="currentColor" /></svg>
           </button>
         </div>
-        <div class={"slash" + (hits.length ? " on" : "")} ref={slashList}>
-          <div class="slide-hi" ref={slashPill} aria-hidden="true" />
-          {hits.map(([cmd, what], i) => <button class={i === slash.sel ? "sel" : ""} onMouseDown={(ev) => { ev.preventDefault(); pickSlash(cmd); }} onMouseMove={(ev) => { if (pointerMoved(ev) && slash.sel !== i) { slash.sel = i; poke(); } }}><code>{cmd}</code><span>{WHOLE.has(cmd) ? what : what + ". Then say what it shows."}</span></button>)}
-          {hits.length > 0 && <div class="how">Up and Down to choose · Enter to pick · Esc to close</div>}
-        </div>
+        {/* the commands grow up out of the box's top edge (Sprout.tsx) */}
+        <Sprout open={hits.length > 0} id="slash-wrap">
+          <div class="slash on" ref={slashList} role="listbox" aria-label="Commands">
+            <div class="slide-hi" ref={slashPill} aria-hidden="true" />
+            {hits.map(([cmd, what], i) => <button class={i === slash.sel ? "sel" : ""} role="option" aria-selected={i === slash.sel ? "true" : "false"} onMouseDown={(ev) => { ev.preventDefault(); pickSlash(cmd); }} onMouseMove={(ev) => { if (pointerMoved(ev) && slash.sel !== i) { slash.sel = i; poke(); } }}><code>{cmd}</code><span>{PICTURE.has(cmd) ? what + ". Then say what it shows." : what}</span></button>)}
+            <div class="how">Up and Down to choose · Enter to pick · Esc to close</div>
+          </div>
+        </Sprout>
       </div>
       <p class="aigap" id="ai-gap" hidden={!gap}>{gap}</p>
     </div>
