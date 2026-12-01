@@ -450,6 +450,8 @@ pub struct StandIn {
     pub status: HashMap<&'static str, Answer>,
     /// a shell script to run as the tool's sign-in; None: no sign-in can be started
     pub login: Option<String>,
+    /// what a sign-in not in `status` answers (an account the test adds); None: not known
+    pub rest: Option<Answer>,
 }
 #[cfg(test)]
 pub static STAND_IN: Mutex<Option<StandIn>> = Mutex::new(None);
@@ -459,7 +461,7 @@ pub static TEST_LOCK: Mutex<()> = Mutex::new(());
 /// The tool's answer, asked now (it takes a moment: never on a thread the page waits for longer than a press).
 fn ask(ai: &str) -> Answer {
     #[cfg(test)]
-    return STAND_IN.lock().unwrap().as_ref().and_then(|s| s.status.get(ai).cloned()).unwrap_or_default();
+    return STAND_IN.lock().unwrap().as_ref().and_then(|s| s.status.get(ai).cloned().or_else(|| s.rest.clone())).unwrap_or_default();
     #[allow(unreachable_code)]
     {
         if ai == "gemini" {
@@ -810,6 +812,23 @@ fn confirm_line(ai: &str, known: &Known) -> String {
         Known::In(Some(who)) => format!("{name} says it is signed in as {who}. Signing in again replaces that sign-in{also}. Press again to go on."),
         Known::In(None) => format!("{name} says it is signed in. Signing in again replaces that sign-in{also}. Press again to go on."),
         _ => format!("Fridae could not tell whether {name} is signed in. Signing in replaces a sign-in that is there{also}. Press again to go on."),
+    }
+}
+
+/// Settings › Connections' Add account (`/api/accounts`, `add`): one more account's folder for an AI
+/// (`accounts::add`), and the tool's sign-in started in it at once. `elsewhere`: pressed on another computer's page
+/// (through /m/<this one>/), so the sign-in is the link way, as `login_start`'s is, and its link goes back to that
+/// page to open there. The answer is the sign-in's (`login_start`) with the new account's sign-in name (`id`), or why
+/// no account was added.
+pub fn add_account(ai: &str, elsewhere: bool) -> Value {
+    match crate::accounts::add(ai) {
+        Ok(name) => {
+            let id = crate::accounts::id_of(ai, &name);
+            let mut answer = login_start(&id, false, elsewhere);
+            answer["id"] = json!(id);
+            answer
+        }
+        Err(why) => json!({"ok": false, "error": why}),
     }
 }
 
@@ -1335,7 +1354,7 @@ mod tests {
     /// A stand-in tool for the tests below, and the state as a fresh app has it.
     #[cfg(unix)]
     fn stand_in(status: Known, login: Option<&str>) {
-        *STAND_IN.lock().unwrap() = Some(StandIn { status: ids().into_iter().map(|a| (a, Answer { known: status.clone(), by_key: false, verify: false })).collect(), login: login.map(str::to_string) });
+        *STAND_IN.lock().unwrap() = Some(StandIn { status: ids().into_iter().map(|a| (a, Answer { known: status.clone(), by_key: false, verify: false })).collect(), login: login.map(str::to_string), rest: None });
         *STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
@@ -1537,6 +1556,41 @@ mod tests {
         assert_eq!((here["login"]["state"].as_str(), here["login"].get("link")), (Some("waiting"), None), "{here}");
         assert_eq!(login_paste("claude", "abc")["ok"], false, "the desktop way takes nothing pasted");
         shut_down();
+        *STAND_IN.lock().unwrap() = None;
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_account_added_from_another_computer_signs_in_the_link_way() {
+        let _one = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // (a stand-in list of added accounts, so the settings other tests read are not written; folders in the
+        // tests' own place)
+        crate::accounts::stand_in_many(&[]);
+        let script = format!("[ \"$FRIDAE_SIGNIN_WAY\" = link ] || {{ echo 'Error: started the wrong way'; exit 3; }}; {} sleep 60", CLAUDE_LINK.iter().map(|l| format!("printf '%s\\n' \"{}\";", l.replace('"', "\\\""))).collect::<String>());
+        stand_in(Known::Out, Some(&script));
+        // the account about to be added has nobody signed in: its sign-in starts on the first press
+        STAND_IN.lock().unwrap().as_mut().unwrap().rest = Some(Answer { known: Known::Out, by_key: false, verify: false });
+        // Add pressed on another computer's page (`/m/<this one>/api/accounts`, `elsewhere`): the new account's sign-in
+        // is the link way, and its link comes back for that page to open
+        let added = add_account("claude", true);
+        let id = added["id"].as_str().expect("the new account's sign-in").to_string();
+        assert!(id.starts_with("claude:claude-2-") && crate::accounts::ids().contains(&id), "{added}");
+        assert_eq!((added["ok"].as_bool(), added["login"]["state"].as_str(), added["login"]["link"].as_bool()), (Some(true), Some("waiting"), Some(true)), "{added}");
+        assert_eq!(added["login"]["url"], "https://claude.ai/oauth/authorize?code=true&client_id=x&state=y");
+        assert_eq!(state()[&id]["login"]["url"], added["login"]["url"], "the status that computer's page reads says the same");
+        // the same press on this computer's own page: the desktop way, no link
+        stand_in(Known::Out, Some("[ \"$FRIDAE_SIGNIN_WAY\" = browser ] || exit 3; echo 'Opening browser to sign in'; sleep 60"));
+        STAND_IN.lock().unwrap().as_mut().unwrap().rest = Some(Answer { known: Known::Out, by_key: false, verify: false });
+        let here = add_account("claude", false);
+        let here_id = here["id"].as_str().expect("the second new account").to_string();
+        assert_eq!((here["login"]["state"].as_str(), here["login"].get("link")), (Some("waiting"), None), "{here}");
+        // an AI with no added accounts adds none, from anywhere
+        assert_eq!(add_account("cursor", true)["ok"], false);
+        shut_down();
+        for id in [id, here_id] {
+            let name = id.split_once(':').unwrap().1.to_string();
+            assert_eq!(crate::accounts::remove("claude", &name), None);
+        }
         *STAND_IN.lock().unwrap() = None;
     }
 

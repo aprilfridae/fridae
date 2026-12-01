@@ -1714,6 +1714,9 @@ mod tests {
         assert!(!kept_from_devices("/api/remote/answer") && !kept_from_devices("/api/remote/asks"));
         assert!(kept_from_devices("/api/remote/host") && kept_from_devices("/api/remote/pair"));
         assert!(kept_from_devices("/api/open-link") && !kept_from_devices("/api/signin") && !kept_from_devices("/api/opencode"));
+        // a paired computer's page may add and remove an account of an AI here (the user's own computer, allowed when
+        // paired; `/api/accounts` takes only the AIs and folder names `accounts` makes), but never reach the toolbox
+        assert!(!kept_from_devices("/api/accounts") && kept_from_devices("/mcp") && kept_from_devices("/MCP?x=1"));
     }
 
     #[test]

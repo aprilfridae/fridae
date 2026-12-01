@@ -26,10 +26,16 @@ STATUS = {"ok": True, "version": "1.2.3", "studio": True, "blender": True, "swar
           "compact_idle": "on_return", "compact_after": None}
 # what the other computer installs when asked (Settings, Connections), and its status while it does
 INSTALLING = ["gemini", "cursor"]
-def rstatus():
-    st = json.loads(json.dumps(RSTATUS)); ai = st["ai"]
+def R(mid):
+    """one paired computer's own state in the stand-in: sign-ins pressed from here, its install, its added accounts"""
+    return S.setdefault("rs", {}).setdefault(mid, {"rsign": {}, "racc": None})
+def rstatus(mid="m1"):
+    r = R(mid)
+    st = json.loads(json.dumps(RSTATUS if not (ACCOUNTS and mid in RSTATUS_ACC) else RSTATUS_ACC[mid])); ai = st["ai"]
     ai["install"] = {"can": ["claude", "gemini", "chatgpt", "cursor", "opencode"], "now": None, "waiting": [], "done": {}}
-    began = S.get("inst_at")
+    # its added accounts (MOCK_ACCOUNTS): as added and removed from here
+    if r["racc"] is not None: ai.setdefault("accounts", {}).setdefault("claude", {"offered": True, "most": 20})["accounts"] = [dict(x, n=i + 2) for i, x in enumerate(r["racc"])]
+    began = r.get("inst_at")
     if began:
         n = (time.time() - began) / 3
         for k, x in enumerate(INSTALLING):
@@ -41,50 +47,97 @@ def rstatus():
     if os.environ.get("MOCK_SIGNIN"):
         for x in ("claude", "gemini", "cursor"):
             ai["installed"][x] = True; ai["sign_in"][x] = {"offered": True, "state": "out", "login": {"state": "", "message": ""}}
-    for x, v in S.get("rsign", {}).items():
+    for x, v in r["rsign"].items():
         if x == "opencode": ai["opencode"] = v
         else: ai["sign_in"][x] = v
     return st
 # a sign-in pressed here for that computer (MOCK_SIGNIN): the link, code and paste each tool gives the link way (made up)
 LINKS = {"claude": ("https://claude.ai/oauth/authorize?code=true&demo=1", "", True), "gemini": ("https://accounts.google.com/o/oauth2/auth?demo=1", "", True),
          "cursor": ("https://cursor.com/loginDeepControl?demo=1", "", False), "opencode": ("https://opencode.ai/auth/device?demo=1", "WXYZ-1234", False)}
-def rsign(rest, body):
-    sg = S.setdefault("rsign", {}); x = body.get("ai") or "opencode"; act = body.get("action")
+def rsign(rest, body, mid="m1"):
+    r = R(mid); sg = r["rsign"]; x = body.get("ai") or "opencode"; act = body.get("action")
     if rest == "/api/opencode":
-        if act == "login": sg[x] = {"signed_in": [], "known": True, "login": {"state": "waiting", "url": LINKS[x][0], "code": LINKS[x][1], "message": ""}}; S["rsign_at"] = time.time()
+        if act == "login": sg[x] = {"signed_in": [], "known": True, "login": {"state": "waiting", "url": LINKS[x][0], "code": LINKS[x][1], "message": ""}}; r["rsign_at"] = time.time()
         elif act == "cancel": sg[x] = {"signed_in": [], "known": True, "login": {"state": "", "url": "", "code": "", "message": ""}}
         return dict(sg.get(x, {}).get("login", {}), ok=True)
-    cur = rstatus()["ai"]["sign_in"].get(x, {})
+    cur = rstatus(mid)["ai"]["sign_in"].get(x, {})
     if act == "login":
         if not body.get("elsewhere"): return {"ok": False, "error": "Not from here."}
         if cur.get("state") == "in" and not body.get("sure"):
             return dict(cur, ok=False, confirm=True, error="Claude says it is signed in as " + (cur.get("who") or "an account") + ". Signing in again replaces that sign-in, also outside Fridae. Press again to go on.")
-        url, code, paste = LINKS[x]
+        url, code, paste = LINKS[x.split(":")[0]]
         sg[x] = {"offered": True, "state": "out", "login": {"state": "waiting", "message": "", "link": True, "url": url, "code": code, "paste": paste, "pasted": False}}
-        S["rsign_at"] = time.time()
+        r["rsign_at"] = time.time()
     elif act == "paste":
         if not (body.get("text") or "").strip(): return {"ok": False, "error": "Paste the code from the sign-in page first."}
         if "bad" in body["text"]:
             sg[x] = {"offered": True, "state": "out", "login": {"state": "failed", "message": "Couldn't log in: That code wasn't accepted."}}
         else:
-            sg[x]["login"]["pasted"] = True; S["rsign_done"] = (x, time.time())
+            sg[x]["login"]["pasted"] = True; r["rsign_done"] = (x, time.time())
     elif act == "cancel":
         sg[x] = {"offered": True, "state": "out", "login": {"state": "", "message": ""}}
     return dict(sg.get(x, cur), ok=True)
-def rsign_tick():
+def rsign_tick(mid="m1"):
     """a sign-in that needs nothing pasted (Cursor, OpenCode) finishes 6 s after it started; a pasted code in 2 s"""
-    sg = S.get("rsign", {}); now = time.time()
+    r = R(mid); sg = r["rsign"]; now = time.time()
     for x, v in list(sg.items()):
         login = v.get("login", {})
         if login.get("state") != "waiting": continue
-        if x == "opencode" and now - S.get("rsign_at", now) > 6: sg[x] = {"signed_in": ["OpenCode Go"], "known": True, "login": {"state": "done", "url": "", "code": "", "message": ""}}
-        elif x == "cursor" and now - S.get("rsign_at", now) > 6: sg[x] = {"offered": True, "state": "in", "who": "you@example.com", "login": {"state": "done", "message": ""}}
-        elif login.get("pasted") and S.get("rsign_done", ("", 0))[0] == x and now - S["rsign_done"][1] > 2: sg[x] = {"offered": True, "state": "in", "who": "you@example.com", "login": {"state": "done", "message": ""}}
+        who = "extra@example.com" if ":" in x else "you@example.com"
+        if x == "opencode" and now - r.get("rsign_at", now) > 6: sg[x] = {"signed_in": ["OpenCode Go"], "known": True, "login": {"state": "done", "url": "", "code": "", "message": ""}}
+        elif x == "cursor" and now - r.get("rsign_at", now) > 6: sg[x] = {"offered": True, "state": "in", "who": who, "login": {"state": "done", "message": ""}}
+        elif login.get("pasted") and r.get("rsign_done", ("", 0))[0] == x and now - r["rsign_done"][1] > 2: sg[x] = {"offered": True, "state": "in", "who": who, "login": {"state": "done", "message": ""}}
+# More accounts on a paired computer, pressed here (MOCK_ACCOUNTS): Add makes one and starts its sign-in the link way
+# (`elsewhere`, as app-rs/src/signin.rs add_account); Remove takes it away
+def raccount(body, mid):
+    r = R(mid); ai = body.get("ai"); act = body.get("action")
+    if ai != "claude": return {"ok": False, "error": "Another account is not offered for that AI here."}
+    if r["racc"] is None: r["racc"] = [dict(x) for x in (rstatus(mid)["ai"].get("accounts", {}).get("claude", {}).get("accounts") or [])]
+    if act == "add":
+        if not body.get("elsewhere"): return {"ok": False, "error": "Not from here."}
+        r["n"] = r.get("n", 0) + 1; name = "claude-2-demo" + str(r["n"]); i = "claude:" + name
+        r["racc"].append({"id": i, "name": name}); r["rsign"][i] = {"offered": True, "state": "out", "login": {"state": "", "message": ""}}
+        return dict(rsign("/api/signin", {"ai": i, "action": "login", "elsewhere": True}, mid), id=i)
+    if act == "remove":
+        r["racc"] = [x for x in r["racc"] if x["name"] != body.get("name")]; r["rsign"].pop("claude:" + (body.get("name") or ""), None)
+        return {"ok": True, "left": None}
+    return {"ok": False}
 # the other computer offers fewer AIs and starts new chats on OpenCode: the message box's AI chip must read its status
 RSTATUS = {"ok": True, "version": "1.2.3", "studio": False, "blender": False, "max_agents": 8, "plugin": {"connected": False}, "update": {},
            "ai": {"offered": ["claude", "opencode"], "installed": {"claude": True, "opencode": True}, "default": "opencode",
                   "sign_in": {"claude": {"offered": True, "state": "in", "who": "you@example.com"}}, "opencode": {"signed_in": [], "known": True},
                   "models": {"opencode": [["oc/big", "OpenCode Zen · big-pickle"]]}, "default_models": {"opencode": "oc/big"}}}
+
+# MOCK_ACCOUNTS=1: Settings, Connections one computer at a time. Desktop (a Windows PC) has Claude signed in with an
+# added account and Gemini signed in; dockert1 (a Linux server, no screen) has everything signed out (no second
+# Gemini account there: Linux offers none); Studio laptop is offline. This computer has Claude with an added account,
+# Gemini, Cursor signed out, OpenCode on free models and ChatGPT not installed.
+ACCOUNTS = bool(os.environ.get("MOCK_ACCOUNTS"))
+OUT = {"offered": True, "state": "out", "login": {"state": "", "message": ""}}
+RSTATUS_ACC = {
+    "m1": {"ok": True, "version": "1.2.3", "studio": False, "blender": False, "max_agents": 8, "plugin": {"connected": False}, "update": {},
+           "ai": {"offered": ["claude", "gemini", "chatgpt", "opencode"], "installed": {"claude": True, "gemini": True, "chatgpt": False, "opencode": True}, "default": "claude",
+                  "sign_in": {"claude": {"offered": True, "state": "in", "who": "you@example.com"}, "claude:claude-2-a1b2c3": {"offered": True, "state": "in", "who": "work@example.com"},
+                              "gemini": {"offered": True, "state": "in", "who": "studio@example.com"}, "chatgpt": OUT},
+                  "accounts": {"claude": {"offered": True, "accounts": [{"id": "claude:claude-2-a1b2c3", "name": "claude-2-a1b2c3", "n": 2, "broken": False, "ready": True}], "most": 20},
+                               "gemini": {"offered": True, "accounts": [], "most": 20}},
+                  "opencode": {"signed_in": ["OpenCode Go"], "known": True}, "models": {}, "default_models": {}}},
+    "m3": {"ok": True, "version": "1.2.3", "studio": False, "blender": False, "max_agents": 8, "plugin": {"connected": False}, "update": {},
+           "ai": {"offered": ["claude", "gemini", "chatgpt", "cursor", "opencode"], "installed": {"claude": True, "gemini": True, "chatgpt": False, "cursor": True, "opencode": True}, "default": "claude",
+                  "sign_in": {"claude": OUT, "gemini": OUT, "cursor": OUT, "chatgpt": OUT},
+                  "accounts": {"claude": {"offered": True, "accounts": [], "most": 20},
+                               "gemini": {"offered": False, "why_not": "A second Gemini account isn't available on Linux yet: it could share the sign-in of your own.", "accounts": [], "most": 20}},
+                  "opencode": {"signed_in": [], "known": True, "free_only": True}, "models": {}, "default_models": {}}},
+}
+if ACCOUNTS:
+    STATUS["ai"]["offered"] = ["claude", "gemini", "chatgpt", "cursor", "opencode"]
+    STATUS["ai"]["installed"]["chatgpt"] = False
+    STATUS["ai"]["sign_in"] = {"claude": {"offered": True, "state": "in", "who": "you@example.com"}, "claude:claude-2-work": {"offered": True, "state": "in", "who": "work@example.com"},
+                               "gemini": {"offered": True, "state": "in", "who": "personal@example.com"}, "cursor": OUT, "chatgpt": OUT}
+    STATUS["ai"]["accounts"] = {"claude": {"offered": True, "accounts": [{"id": "claude:claude-2-work", "name": "claude-2-work", "n": 2, "broken": False, "ready": True}], "most": 20, "left": []},
+                                "gemini": {"offered": True, "accounts": [], "most": 20, "left": []}}
+    STATUS["ai"]["opencode"] = {"signed_in": [], "known": True, "free_only": True}
+    STATUS["ai"]["install"] = {"can": ["claude", "gemini", "chatgpt", "cursor", "opencode"], "now": None, "waiting": [], "done": {}}
 
 def local0():
     if os.environ.get("MOCK_DEMO"):   # the README's screenshots: made-up projects and chats (demo.py)
@@ -117,7 +170,11 @@ def remote0(mid):
 
 FP1, FP2 = "a1" * 32, "b2" * 32
 def machines0():
-    return {"m1": {"id": "m1", "name": "Desktop", "addr": "192.168.1.20", "port": 47530, "fp": FP1, "online": True, "last_seen": NOW}}
+    ms = {"m1": {"id": "m1", "name": "Desktop", "addr": "192.168.1.20", "port": 47530, "fp": FP1, "online": True, "last_seen": NOW}}
+    if ACCOUNTS:
+        ms["m3"] = {"id": "m3", "name": "dockert1", "addr": "192.168.1.40", "port": 47530, "fp": "c3" * 32, "online": True, "last_seen": NOW}
+        ms["m2"] = {"id": "m2", "name": "Studio laptop", "addr": "192.168.1.31", "port": 47530, "fp": FP2, "online": False, "last_seen": NOW - 86400}
+    return ms
 FOUND = [{"id": "m2", "name": "Studio laptop", "addr": "192.168.1.31", "port": 47530, "fp": FP2},
          {"id": "m1", "name": "Desktop", "addr": "192.168.1.20", "port": 47530, "fp": FP1}]
 GOOD = "ABCDEFGHJK"
@@ -285,7 +342,8 @@ POSTS = []
 def reset():
     with COND:
         S["local"] = local0(); S["machines"] = machines0(); S["remote"] = {"m1": remote0("m1")}; S["found"] = copy.deepcopy(FOUND)
-        for k in ("rsign", "rsign_at", "rsign_done", "inst_at"): S.pop(k, None)
+        if ACCOUNTS: S["remote"]["m3"] = remote0("m3"); S["remote"]["m2"] = dict(remote0("m2"), off=True)
+        S.pop("rs", None)
         del POSTS[:]; COND.notify_all()
 reset()
 
@@ -489,11 +547,12 @@ class H(BaseHTTPRequestHandler):
                 ev = wait_events(st["events"], after, lambda: not st["off"])
                 if st["off"]: return self.refuse(st)
                 return self.send({"events": ev, "boot": st["boot"]})
-            if rest == "/api/status": rsign_tick(); return self.send(rstatus())
-            if rest in ("/api/signin", "/api/opencode") and body is not None: return self.send(rsign(rest, body))
+            if rest == "/api/status": rsign_tick(mid); return self.send(rstatus(mid))
+            if rest in ("/api/signin", "/api/opencode") and body is not None: return self.send(rsign(rest, body, mid))
+            if rest == "/api/accounts" and body is not None: return self.send(raccount(body, mid))
             # Install / Install all missing on that computer: each takes 3 s, one after another
             if rest == "/api/ais/install":
-                if not S.get("inst_at"): S["inst_at"] = time.time()
+                if not R(mid).get("inst_at"): R(mid)["inst_at"] = time.time()
                 return self.send({"ok": True, "started": INSTALLING, "not_here": []})
             # a computer asking to connect to that one, until it is answered from here
             if rest == "/api/remote/asks": return self.send([] if S.get("answered") else [{"req": "q1", "name": "Old laptop", "addr": "10.0.1.23", "at": 0}])
@@ -575,6 +634,26 @@ class H(BaseHTTPRequestHandler):
             if q.get("wait", ["1"])[0] == "0":
                 with COND: return self.send({"events": [e for e in S["local"]["events"] if e["id"] > after]})
             return self.send({"events": wait_events(S["local"]["events"], after)})
+        # this computer's own More accounts and sign-ins (MOCK_ACCOUNTS): Add starts the new account's sign-in the
+        # desktop way (its page would open in this computer's browser); Cancel ends it; Remove takes it away
+        if ACCOUNTS and p == "/api/accounts" and body is not None:
+            acc = STATUS["ai"]["accounts"].get(body.get("ai"))
+            if not acc or not acc.get("offered"): return self.send({"ok": False, "error": "Another account is not offered for that AI here."})
+            if body.get("action") == "add":
+                S["ln"] = S.get("ln", 0) + 1; name = body["ai"] + "-2-new" + str(S["ln"]); i = body["ai"] + ":" + name
+                acc["accounts"].append({"id": i, "name": name, "n": len(acc["accounts"]) + 2, "broken": False, "ready": False})
+                STATUS["ai"]["sign_in"][i] = {"offered": True, "state": "out", "login": {"state": "waiting", "message": ""}}
+                return self.send({"ok": True, "id": i, "login": {"state": "waiting", "message": ""}})
+            if body.get("action") == "remove":
+                acc["accounts"] = [dict(x, n=k + 2) for k, x in enumerate(x for x in acc["accounts"] if x["name"] != body.get("name"))]
+                STATUS["ai"]["sign_in"].pop(body["ai"] + ":" + (body.get("name") or ""), None)
+                return self.send({"ok": True, "left": None})
+        if ACCOUNTS and p == "/api/signin" and body is not None:
+            x = body.get("ai") or ""; cur = STATUS["ai"]["sign_in"].get(x)
+            if cur is None: return self.send({"ok": False, "error": "Fridae cannot start that sign-in here."})
+            if body.get("action") == "cancel": cur["login"] = {"state": "", "message": ""}
+            elif body.get("action") == "login": cur["login"] = {"state": "waiting", "message": ""}
+            return self.send(dict(cur, ok=True))
         if p == "/api/status":
             if os.environ.get("MOCK_DEMO"):   # the README's screenshots: plan limits (demo.py)
                 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import demo

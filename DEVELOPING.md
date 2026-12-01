@@ -1371,8 +1371,9 @@ comments and tests only). (OpenCode is different: Fridae's own copy, see the nex
 
 ### Signing in on another computer
 
-Settings › Connections has a column per computer. A paired computer's square for a signed-out AI now offers **Sign
-in** (OpenCode's, "Free models" with Sign in), and the whole sign-in is finished from this computer's browser: no SSH.
+Settings › Connections shows one computer at a time (see "Settings › Connections: one computer at a time" below). On
+a paired computer's tab a signed-out AI offers **Sign in** (OpenCode's, "Free models only" with Sign in), and the whole
+sign-in is finished from this computer's browser: no SSH. **+ Add account** works there too (next bullet but one).
 
 - **The link way** (`signin::link_way`): a sign-in pressed on another computer's page comes through
   `/m/<that computer>/api/signin` with `elsewhere: true`; one on a Fridae with no window (`remote_host::headless`) is
@@ -1384,6 +1385,18 @@ in** (OpenCode's, "Free models" with Sign in), and the whole sign-in is finished
   (line breaks taken out, 4 KB at most, never empty: an empty line cancels agy's), to that waiting tool's input and
   nowhere else. Cancel, the ten-minute limit and the app quitting end it as before, and its link and code go with it.
   The press-twice rule over a sign-in that is there is the same from another computer (`confirm`, then `sure`).
+- **Adding an account on another computer**: + Add account on a paired computer's tab sends `/m/<that computer>/
+  api/accounts` `{ai, action: "add", elsewhere: true}`. That computer makes the account's folder and starts its
+  sign-in the link way (`signin::add_account`, which `/api/accounts` calls with `elsewhere`), so the answer carries
+  the new account's sign-in name (`id`) and its link, which opens here; the steps (paste box, Open the sign-in page,
+  Cancel) show under that account's row, as for any sign-in elsewhere. Remove goes the same way. A paired device may
+  call `/api/accounts` (`remote_host::kept_from_devices` keeps only remote control's own paths, the toolbox `/mcp` and
+  `/api/open-link` from it): the paired computer is the user's own, which they allowed when pairing, and Add and Remove
+  take only the AIs and folder names `accounts` makes. Which AIs offer added accounts is that computer's own
+  (`status.ai.accounts.<ai>.offered`: Claude everywhere, Gemini on Windows and Mac, not on Linux, whose
+  `why_not` line shows under a signed-in Gemini). Tested with stand-ins
+  (`signin::an_account_added_from_another_computer_signs_in_the_link_way`): Add with `elsewhere` starts the link way and
+  answers the link; the same Add on the page here starts the desktop way.
 - **What each does** (measured 30 November 2026 in scratch homes, never finished; Claude Code 2.1.333 and agy 1.5.20
   on the Debian server, Claude Code 2.1.319, cursor-agent 2026.11.22 and agy 1.5.20 on the Mac, Codex 0.172.0 on the
   server):
@@ -1402,21 +1415,55 @@ in** (OpenCode's, "Free models" with Sign in), and the whole sign-in is finished
     (in colour, 15 minutes); nothing to paste. Who is signed in: `codex login status`, "Not logged in" on stderr with
     exit 1 (measured); "Logged in using ChatGPT" / "Logged in using an API key" signed in (Codex's source, not seen).
     Run with the environment a ChatGPT turn gets (`paths::child_env`; Codex's own folder, `CODEX_HOME` or `~/.codex`,
-    as it inherits it). The page lists no ChatGPT row today (`ALL_AIS` in index.html), so its button shows nowhere yet.
+    as it inherits it). Connections lists ChatGPT (its own row, not in `ALL_AIS` in index.html, which is also the
+    chats' AI picker and offers no ChatGPT yet), so Install and Sign in show there.
   - OpenCode: Fridae's own device sign-in, unchanged; from another computer its link opens here and its code shows
-    under the table.
+    under OpenCode's row.
 - **Nothing opens a browser over there** (`signin::no_browser`): `BROWSER` points at a stand-in that does nothing,
   `NO_OPEN_BROWSER=1`, and PATH starts with stand-ins for `open` and `xdg-open` (in the app's `no-browser` folder).
   Not done on Windows, where none of this was measured: a Windows computer signing in an added account from
   elsewhere may also open its own browser.
-- **The page**: the square says "Signing in..." while it waits; under the table one line per AI says what to do on the
-  sign-in page, with its code (and Copy code), a box for what the page showed and Done where the tool wants it,
-  Open the sign-in page, and Cancel. That computer's status is read every 3 seconds while a sign-in waits there.
+- **The page**: the AI's row says "Signing in..." while it waits; under that row (growing out of it) a box says what
+  to do on the sign-in page, with its code (and Copy code), a box for what the page showed and Done where the tool
+  wants it, Open the sign-in page, and Cancel. That computer's status is read every 3 seconds while a sign-in waits there.
   The page opens the link itself as soon as the press answers. `tests/remote-page/mock.py` with `MOCK_SIGNIN=1` shows
   the flow (a pasted text with "bad" in it fails as Claude Code's made-up code did).
 - **Only a real sign-in can show**: that Claude Code accepts the code claude.ai shows and ends well; that agy takes
   the code or address antigravity.google's page ends on; that Cursor and Codex end by themselves once the page is
   used; Codex's signed-in words; and that each next status says "signed in".
+
+### Settings › Connections: one computer at a time
+
+The AIs group of Settings › Connections (`ui/src/settings/Connections.tsx`, `Ais`) used to be a table, the AIs down
+the side and a column per computer, which scrolled sideways with three computers. Since 2026-11-30 (the user picked
+option C of `mockups/accounts-vertical.html`) it shows one computer at a time:
+
+- **Tabs**: "This Mac" / "This PC" (`nameOf("")`), then each paired computer by name, on one line (they shrink with an
+  ellipsis first, and the row scrolls sideways only with very many). No tabs with no paired computer. The picked tab
+  has a highlight that slides to it; arrow keys move between tabs. A tab has a dot (`needsYou`) when something there
+  needs you: an installed AI or an added account not signed in, a sign-in waiting, or the computer offline (a grey
+  dot). An offline computer's tab says so instead of a list ("needs pairing again" / "identity changed" likewise).
+- **One row per AI** that computer offers (`status.ai.offered` of that computer, in the order Claude, Gemini, Cursor,
+  OpenCode, ChatGPT): its mark, its name, a line (the account signed in and "+ N more", "Not signed in", "Not
+  installed", "Installing...", "Free models only", "Signing in..."), the accounts' round initials, and on the right
+  Install (or Try again), Sign in, or **+ Add account** (a signed-in AI that offers added accounts on that computer).
+  Added accounts are rows under their AI ("Account 2", its "Signed in as ..." line, Sign in when it needs one, Remove).
+  OpenCode's row is Fridae's own OpenCode sign-in (Sign in, or Sign in again once signed in on this computer).
+- **What a sign-in needs from you** opens below the row it is for, growing out of it (`Grow`: grid rows 0fr to 1fr,
+  shrinking back with what it said): the line before a second press ("Sign in anyway"), the link way's steps on
+  another computer (`stepsAt`: the code, the paste box, Open the sign-in page, Cancel), this computer's notice
+  (`stepsHere`), why an install or a sign-in did not finish, an Add that failed, a removed account's folder left behind,
+  and Gemini's "not on Linux yet" line. Nothing opens on the right.
+- **Switching tabs** animates the list's height from the old list's to the new one's and fades the new one in
+  (`Pane`); with reduced motion it just changes. Nothing in the list scrolls sideways at 520 px or narrower (below
+  460 px the buttons go under the name).
+- Paired computers' status is read through `/m/<id>/api/status` (`useTheirs`, every 15 s, every 3 s while a sign-in
+  or an install waits there); it already carries what the rows need (`sign_in` for each added account's id,
+  `accounts.<ai>` with `offered`, `why_not`, `most` and the list). The "Use API keys from my environment" switch stays
+  under the list.
+- Demo: `MOCK_ACCOUNTS=1 python3 tests/remote-page/mock.py <port>` (with `MOCK_UI` set to the `ui` folder): Desktop has
+  Claude with an added account, dockert1 (Linux) has everything signed out, Studio laptop is offline; + Add account on
+  Desktop goes the link way and a pasted code signs it in.
 
 ## A second account: what was measured first
 
@@ -1703,13 +1750,14 @@ for an added one a usable folder and a ready sign-in).
   the turn ends as it does with one account. `tried` is empty again with the user's next message, and a chat stays
   on the account it reached.
 
-**Setup, Connections.** Under Claude and under Gemini: one line per added account ("Account 2", "Account 3", ...)
-with its sign-in or who is signed in, and Remove; then one line with "Add account". Removing one moves the ones
-after it up, so one Add or Remove is taken at a time: while one is on its way every such button is greyed, and a
-double click's second half removes nothing (seen in the scratch app: two Remove buttons clicked twice each, one
-account removed).
+**Setup, Connections.** Under Claude and under Gemini: one row per added account ("Account 2", "Account 3", ...)
+with its sign-in or who is signed in, and Remove; the AI's own row has **+ Add account** once it is signed in, on
+this computer and on every paired one where that AI offers added accounts. Removing one moves the ones after it up,
+so one Add or Remove is taken at a time (here or on another computer): while one is on its way every such button is
+greyed, and a double click's second half removes nothing (seen in the scratch app: two Remove buttons clicked twice
+each, one account removed).
 
-**Installing an AI from Connections (2026-11-30).** A square that says "Not installed" has Install, on this
+**Installing an AI from Connections (2026-11-30).** A row that says "Not installed" has Install, on this
 computer and on any paired one (through `/m/<machine>/api/ais/install`, which a paired device may use), so a server
 with no screen gets its AIs from the desktop. `ai_install.rs` runs that AI's maker's own installer (`UNIX`: Claude's
 `claude.ai/install.sh`, Antigravity's `antigravity.google/cli/install.sh`, Codex's `chatgpt.com/codex/install.sh`,

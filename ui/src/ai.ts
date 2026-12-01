@@ -94,6 +94,18 @@ export async function pressSignInAt(m: string, id: string, action: string, text?
   const url = r && r.ok !== false && action !== "cancel" && action !== "paste" ? (oc ? r.url : (r.login || {}).url) : "";
   if (url) await openLink(url);
 }
+/* More accounts on another computer, from here: Add makes that computer's folder for one more account and starts its
+   sign-in the link way (`elsewhere`), so its link opens here, as Sign in's does; Remove deletes that account's folder
+   there. What a press said is kept as Sign in's is (under the AI's own name for Add, the account's for its sign-in). */
+export async function pressAccountAt(m: string, id: string, action: string, name: string) {
+  const r = await quiet(at(m, "/api/accounts"), action === "add" ? { ai: id, action, name: "", elsewhere: true } : { ai: id, action, name });
+  if (!r) return saidAt(m, id, "Couldn't reach " + nameOf(m) + ". Try again.");
+  if (action === "add" && r.ok === false && !r.id) return saidAt(m, id, (r.error || "The account could not be added.") + " Try again.");
+  if (action === "add" && r.ok === false && r.id && !r.confirm) saidAt(m, r.id, (r.error || "The sign-in could not start.") + " Try again.");
+  else if (r.id && r.confirm) saidAt(m, r.id, r.error, true);
+  saidAt(m, id, "");
+  if (action === "add" && r.ok !== false && r.login && r.login.url) await openLink(r.login.url);
+}
 /* Fridae's own OpenCode sign-in: Fridae keeps OpenCode apart from yours (its own chats and settings), so it signs in
    on its own, once, with OpenCode's device sign-in: a code here, approved on opencode.ai. Free models work without.
    What it needs from you now, as one plain line and its buttons. Nothing to say (signed in, or not known yet): no text. */

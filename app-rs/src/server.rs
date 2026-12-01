@@ -424,20 +424,16 @@ fn post(path: &str, body: Value) -> Reply {
             }
         }
         // a second account for an AI (Setup, Connections): Add makes the app's folder for it and starts the tool's
-        // sign-in there; Remove deletes that folder. Only from the page: the setting is guarded.
+        // sign-in there; Remove deletes that folder. Only from a page: the setting is guarded, so no AI changes it
+        // through the settings file, and the AIs' toolbox (/mcp) has no way here. A paired computer's page may press
+        // both, through /m/<this one>/ (remote_host lets it): it is the user's own computer, which the user allowed
+        // when pairing, and Add and Remove take only the AIs and folder names `accounts` makes.
         "/api/accounts" => {
             let (ai, name) = (text_of("ai"), text_of("name"));
             match text_of("action").as_str() {
-                // another account: its folder, last in the AI's list, and the tool's sign-in started for it
-                "add" => match crate::accounts::add(&ai) {
-                    Ok(name) => {
-                        let id = crate::accounts::id_of(&ai, &name);
-                        let mut answer = crate::signin::login_start(&id, false, false);
-                        answer["id"] = json!(id);
-                        send_json(answer)
-                    }
-                    Err(why) => send_json(json!({"ok": false, "error": why})),
-                },
+                // another account: its folder, last in the AI's list, and the tool's sign-in started for it;
+                // `elsewhere`: pressed on another computer's page, so the sign-in is the link way (`signin::link_way`)
+                "add" => send_json(crate::signin::add_account(&ai, body["elsewhere"] == true)),
                 "remove" if crate::accounts::folder_of(&ai, &name).is_some() => {
                     // nothing is left running in the folder that is about to go: a waiting sign-in, a turn on that
                     // account, a process kept for one

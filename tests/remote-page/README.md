@@ -13,3 +13,10 @@ assets) with sections. `/api/skills` carries the one-time `sorted` line until th
 On a Mac, to look at it by hand: `MOCK_UI="$PWD/ui" MOCK_KNOWLEDGE=vault .venv/bin/python tests/remote-page/mock.py 8811`,
 then open http://127.0.0.1:8811/, Overview, Knowledge. In the console, `fridae.overview.knowledge(true, "settle")`
 brings the layout to rest at once and lists the clusters and the names shown.
+
+Settings › Connections, one computer at a time: `MOCK_UI="$PWD/ui" MOCK_ACCOUNTS=1 .venv/bin/python
+tests/remote-page/mock.py 8821`, then open Settings › Connections (`fridae.windows.openSetup("connections")` in the
+console). Three paired computers: Desktop (Claude with an added account, Gemini signed in), dockert1 (a Linux server
+with everything signed out) and Studio laptop (offline). + Add account on Desktop's Claude starts the new account's
+sign-in the link way; paste anything without "bad" in it and it signs in two seconds later. This computer's own + Add
+account starts one that waits (the desktop way); Cancel ends it.
