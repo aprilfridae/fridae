@@ -24,3 +24,10 @@ console). Three paired computers: Desktop (Claude with an added account, Gemini 
 with everything signed out) and Studio laptop (offline). + Add account on Desktop's Claude starts the new account's
 sign-in the link way; paste anything without "bad" in it and it signs in two seconds later. This computer's own + Add
 account starts one that waits (the desktop way); Cancel ends it.
+
+The README's pictures: `MOCK_UI="$PWD/ui" MOCK_DEMO=1 MOCK_KNOWLEDGE=vault .venv/bin/python tests/remote-page/mock.py 8821`
+(made-up projects and chats; a message sent in a chat is answered with steps and a reply), then, in
+`tests/remote-page/clips/`, `node chat.mjs` (or `map.mjs`, `settings.mjs`, `palette.mjs`) records into `out/f-*`,
+and `../../../.venv/bin/python film.py out/f-chat out/chat.webp chat --start 0.2 --quality 72` makes the clip
+(`map.webp` from `out/f-map` with scene `mapview`). `node stills.mjs` takes the stills. Start the mock again before
+each recording, so each one begins from the same chats. DEVELOPING.md says how the camera works.

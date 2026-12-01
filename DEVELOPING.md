@@ -159,7 +159,16 @@ Where things live:
     quarter second then).
   - The README's screenshots (`docs/screenshots/`) are of `tests/remote-page/mock.py` run with `MOCK_DEMO=1`
     (made-up projects, chats, plan limits and two weeks of usage from `tests/remote-page/demo.py`) and `MOCK_KNOWLEDGE=vault`, at 1440x900 and
-    twice the pixels, so nothing of anyone's real work is shown.
+    twice the pixels, so nothing of anyone's real work is shown. The moving ones (`.webp`) are recorded by
+    `tests/remote-page/clips/`: a headless full Chrome (`--headless=new --use-angle=metal`, since the headless shell
+    can't draw the 3D maps) driven over its debugging port, with a drawn cursor that glides to what it clicks
+    (`cdp.mjs`). Each scene script (`chat.mjs`, `map.mjs`, `settings.mjs`, `palette.mjs`) records the page's frames
+    with their times and marks when each click starts; `film.py DIR OUT.webp SCENE --start S --quality 72` puts the
+    frames in a rounded window on a dark backdrop and moves a camera along the bezier keyframes `scenes.py` gives
+    for that scene, starting and ending on the whole window so the loop has no seam. No text is added. `stills.mjs`
+    takes the stills. Animated WebP, not GIF: with the camera moving every pixel changes, and a GIF was 3 to 6
+    times the size in 256 colours. With `MOCK_DEMO=1`, a message sent in a chat is answered by `demo.reply` (steps
+    ticking by, then a reply), and the mock shows the app's real version.
   - Idle cost, kept low on purpose: `index.html`'s `refresh()` shares one `/api/status` ask among calls that come
     close together and paints nothing when the answer did not change; it, the Review poll, usage and the paired
     computers' poll all rest while the window is hidden. `loadReview` keeps a project's object when its answer is

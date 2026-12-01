@@ -19,9 +19,9 @@ and it shows you what it did.
 
 <br />
 
-<img src="docs/screenshots/knowledge.jpg" alt="The Knowledge map: every note and skill drawn as stars, each category a nebula" width="100%" />
+<img src="docs/screenshots/chat.webp" alt="Asking for a double jump in a chat: the agent's steps tick by, then its reply says what changed, with the code" width="100%" />
 
-<sub>Overview's Knowledge map: every note and skill is a star, each category a nebula, and the links between notes are the lines.</sub>
+<sub>Say what you want in plain words. The steps tick by as it works, then the reply says what changed.</sub>
 
 </div>
 
@@ -31,20 +31,28 @@ and it shows you what it did.
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/chat.png" alt="A chat with an agent: its steps, what changed, and the code" /></td>
-    <td width="50%"><img src="docs/screenshots/overview.jpg" alt="Overview: every project and its chats as a star map" /></td>
+    <td width="50%"><img src="docs/screenshots/map.webp" alt="Overview's star map being turned and zoomed, then the Knowledge map" /></td>
+    <td width="50%"><img src="docs/screenshots/palette.webp" alt="Command+K: typing a chat's name and jumping to it" /></td>
   </tr>
   <tr>
-    <td><b>Chats that show their work.</b> Each reply says what changed in plain words, with the steps it took folded away under it.</td>
-    <td><b>Overview.</b> Every project and its chats on one star map. Press one to jump to it; drag to turn, scroll to zoom.</td>
+    <td><b>Overview.</b> Every project and its chats on one star map, and your notes on the Knowledge map. Drag to turn, scroll to zoom, press a star to jump to it.</td>
+    <td><b>Everything is a keystroke away.</b> <kbd>⌘</kbd> <kbd>K</kbd> goes to any chat, project, setting or action.</td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/screenshots/palette.png" alt="The Command+K palette" /></td>
+    <td width="50%"><img src="docs/screenshots/settings.webp" alt="Settings: trying three colour themes, then each computer's AI accounts under Connections" /></td>
     <td width="50%"><img src="docs/screenshots/chat-light.png" alt="A chat in the light theme" /></td>
   </tr>
   <tr>
-    <td><b>Everything is a keystroke away.</b> <kbd>⌘</kbd> <kbd>K</kbd> goes to any chat, project, setting or action.</td>
-    <td><b>Light or dark,</b> in six colour themes, with the text size you like.</td>
+    <td><b>Settings.</b> Six colour themes, light or dark, and every AI's account on each of your computers in one place.</td>
+    <td><b>Light or dark,</b> with the text size you like.</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/knowledge.jpg" alt="The Knowledge map: every note and skill drawn as stars, each category a nebula" /></td>
+    <td width="50%"><img src="docs/screenshots/overview.jpg" alt="Overview: every project and its chats as a star map" /></td>
+  </tr>
+  <tr>
+    <td><b>Knowledge.</b> Every note and skill is a star, each category a nebula, and the links between notes are the lines.</td>
+    <td><b>Your projects.</b> Each project is a star with its chats around it, from this computer and the ones you've paired.</td>
   </tr>
 </table>
 

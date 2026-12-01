@@ -26,3 +26,7 @@ tests/scale_bench/.cache/
 
 # design mockups made while working: never published
 /mockups/
+
+# the README clips recorder's frames and Chrome profile (tests/remote-page/clips)
+tests/remote-page/clips/out/
+tests/remote-page/clips/prof/

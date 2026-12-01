@@ -81,6 +81,34 @@ def events(now):
     return ev
 
 
+DOUBLE = """Double jump is in. Press jump again in the air for a second, smaller hop, once per jump.
+
+**What changed**
+- `DoubleJump.client.luau` listens for the second press and gives a 70% hop.
+- The lava stage's widest gaps are now made for it, so the climb still feels fair.
+
+```lua
+humanoid.StateChanged:Connect(function(_, new)
+    if new == Enum.HumanoidStateType.Landed then canDouble = true end
+end)
+```
+
+I playtested it in Studio: one extra jump per leap, and it resets on landing.
+
+STATUS: DONE"""
+
+
+def reply(aid):
+    """A made-up answer to whatever is sent in the demo, for the README's GIFs: (seconds to wait, event) pairs, so the
+    steps tick by one after another and the answer comes in after them, as a real turn does."""
+    out = [(0.6, {"kind": "busy", "agent": aid, "value": True})]
+    for label in ["Reading LavaStage.server.luau", "Writing DoubleJump.client.luau", "Tuning the jump gaps", "Playtesting in Studio"]:
+        out.append((0.9, {"kind": "tool", "agent": aid, "label": label}))
+    out.append((1.1, {"kind": "text", "agent": aid, "text": DOUBLE}))
+    out.append((0.2, {"kind": "done", "agent": aid}))
+    return out
+
+
 def history(now):
     return {"chats": [{"id": "s1", "name": "Spawn area polish", "project": G1, "ai": "claude", "updated": now - 86400, "messages": 12},
                       {"id": "s2", "name": "Lantern glow shader", "project": G2, "ai": "claude", "updated": now - 3 * 86400, "messages": 8}],

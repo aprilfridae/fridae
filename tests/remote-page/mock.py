@@ -149,6 +149,13 @@ if ACCOUNTS:
         if ":" not in _x: _v["sign_out"] = _x in SIGNS_OUT
     STATUS["ai"]["install"] = {"can": ["claude", "gemini", "chatgpt", "cursor", "opencode"], "now": None, "waiting": [], "done": {}}
 
+if os.environ.get("MOCK_DEMO"):   # the README's pictures show the app's real version, not the tests' made-up one
+    import re as _re
+    _v = _re.search(r'^VERSION = "([^"]+)"', open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python", "rbxpaths.py")).read(), _re.M)
+    if _v:
+        STATUS["version"] = _v.group(1)
+
+
 def local0():
     if os.environ.get("MOCK_DEMO"):   # the README's screenshots: made-up projects and chats (demo.py)
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import demo
@@ -393,6 +400,13 @@ def chat_api(st, p, q, body, prefix):
             if body.get("compact_first"):   # When you return: compacted before the message goes
                 compacted(st, body.get("agent"), "before_send")
             COND.notify_all()
+        if os.environ.get("MOCK_DEMO"):   # the README's GIFs: the demo answers, step by step (demo.reply)
+            import demo
+            def play(aid=body.get("agent")):
+                for wait, e in demo.reply(aid):
+                    time.sleep(wait)
+                    with COND: push(st["events"], dict(e)); COND.notify_all()
+            threading.Thread(target=play, daemon=True).start()
         return {"ok": True}
     if p == "/api/compact":
         aid = body.get("agent")
