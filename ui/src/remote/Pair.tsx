@@ -1,11 +1,12 @@
-/* Pairing, in Settings › Other computers (`PairGroup`): the computers this network has that let others connect
-   (looked for again every 3 s while that page is in front), or one added by its name or address (a Tailscale name
-   works). Pair asks that computer to let this one in, with no code: a headless one with nothing paired lets the first
-   to ask in at once; otherwise its user (or a computer already paired with it) presses Allow, and the group waits for
-   that in place. A code is still there for a computer with an older Fridae, or one that needs pairing again. Below,
-   the computers this one is paired with, each with Forget. It used to be a dialog over the chat; it belongs with the
-   other settings for other computers, so the chat's computer picker only links here. Also here: the prompt that says a computer asks to
-   connect to this one, or to one paired with it (`Asks`). */
+/* Pairing, in Settings › Other computers (`PairGroup`): one card, Your computers. First the computers this one is
+   paired with (online or what is wrong, Pair again when one needs it, Forget), then the ones found on this network
+   that let others connect and are not paired yet (looked for again every 3 s while that page is in front), then a
+   dashed "+ Add by name or address" row that grows into its field in place (a Tailscale name works). Pair asks that
+   computer to let this one in, with no code: a headless one with nothing paired lets the first to ask in at once;
+   otherwise its user (or a computer already paired with it) presses Allow, and the card waits for that in place. A
+   code is still there for a computer with an older Fridae, or one that needs pairing again. It used to be a dialog
+   over the chat; it belongs with the other settings for other computers, so the chat's computer picker only links
+   here. Also here: the prompt that says a computer asks to connect to this one, or to one paired with it (`Asks`). */
 import { useEffect, useRef, useState } from "preact/hooks";
 import { cell, store, useStore, type Machine } from "../store";
 import { host } from "../host";
@@ -117,7 +118,7 @@ async function drop(id: string) {
   const ok = await forget(id);
   put({ busy: false, forgetting: "", error: ok ? "" : "Couldn't forget that computer. Try again." });
   /* its row is gone: the keyboard stays in the group */
-  setTimeout(() => document.getElementById("pair-addr")?.focus());
+  setTimeout(() => document.getElementById("pair-add")?.focus());
 }
 /* the row's own Forget again, after Cancel */
 const forgetButton = (id: string) => setTimeout(() => (document.querySelector('#pair-machines [data-m="' + id + '"] button') as HTMLElement | null)?.focus());
@@ -126,52 +127,68 @@ const needsPairing = (id: string) => { const x = store.get().machines.find((m) =
 
 export function PairGroup() {
   const s = pair.use(), machines = useStore((st) => st.machines), addr = useRef<HTMLInputElement>(null), code = useRef<HTMLInputElement>(null);
+  const [adding, setAdding] = useState(false);
   /* a step for one computer (asked for from the chat): the keyboard goes to its code */
   useEffect(() => { if (s.to && s.mode === "code") code.current?.focus(); }, [!!s.to, s.mode]);
-  const keys = (ev: KeyboardEvent) => { if (ev.key === "Escape" && s.to) { ev.preventDefault(); ev.stopPropagation(); back(); } };
+  /* the dashed row grows into its field: the keyboard goes there as it opens */
+  useEffect(() => { if (adding) setTimeout(() => addr.current?.focus(), 60); }, [adding]);
+  const keys = (ev: KeyboardEvent) => {
+    if (ev.key !== "Escape") return;
+    if (s.to) { ev.preventDefault(); ev.stopPropagation(); back(); }
+    else if (adding) { ev.preventDefault(); ev.stopPropagation(); setAdding(false); setTimeout(() => document.getElementById("pair-add")?.focus()); }
+  };
   /* "desktop" or "100.64.0.7", and a port after a colon when it is not the usual one ("desktop:47531") */
   const byAddress = () => {
     const v = (addr.current?.value || "").trim(), at = /^([^:]+):(\d{1,5})$/.exec(v);
-    if (v) ask(at ? { id: "", name: at[1], addr: at[1], port: +at[2] } : { id: "", name: v, addr: v });
+    if (!v) { addr.current?.focus(); return; }
+    setAdding(false); if (addr.current) addr.current.value = "";
+    ask(at ? { id: "", name: at[1], addr: at[1], port: +at[2] } : { id: "", name: v, addr: v });
   };
+  /* found on this network and not one of the paired computers above */
+  const found = s.found.filter((f) => !machines.some((m) => m.id === f.id));
   return (
-    <Group id="set-remote-pair-with" find="pair another computer network tailscale address server headless" title="Pair with another computer" bare>
-      <div class="sg pair" id="pair" onKeyDown={keys}>
+    <Group id="set-remote-pair-with" find="pair another computer network tailscale address server headless" title="Your computers" bare>
+      <div class={"sg pair" + (s.to ? " stepping" : "")} id="pair" onKeyDown={keys}>
         {!s.to ? <>
-          <p class="sub">Use your other computers' AIs and projects from here. The other computer needs Fridae open with Let my other computers connect on (a server running Fridae headless always is). Press Pair, then Allow there.</p>
-          <h3 class="pair-h3">Computers on this network</h3>
-          <div class="pair-list" id="pair-found">
-            {s.found.map((f) => (
-              <div class="pair-row">
-                <span class="pair-t"><b>{f.name}</b><small>{f.addr}</small></span>
-                {f.paired && !needsPairing(f.id) ? <span class="pair-done">Paired</span> : <button class="pill sm" onClick={() => (needsPairing(f.id) ? put({ to: f, mode: "code", code: "", error: "" }) : ask(f))}>{f.paired || needsPairing(f.id) ? "Pair again" : "Pair"}</button>}
+          {machines.length > 0 && <div class="pair-list" id="pair-machines">
+            {machines.map((x) => s.forgetting === x.id ? (
+              <div class="pair-row" data-m={x.id}>
+                <span class="pair-q">{"Forget " + x.name + "? Its chats stay on " + x.name + ". You can pair it again any time."}</span>
+                <span class="pair-acts"><button class="pill sm main" disabled={s.busy} onClick={() => drop(x.id)}>Forget</button><button class="pill sm" onClick={() => { put({ forgetting: "" }); forgetButton(x.id); }}>Cancel</button></span>
+              </div>
+            ) : (
+              <div class="pair-row" data-m={x.id}>
+                <span class={"pair-dot " + (troubleOf(x.id) ? "trouble" : "on")} aria-hidden="true"></span>
+                <span class="pair-t"><b>{x.name}</b><small class="pair-st">{(TROUBLE_LINE[troubleOf(x.id)] || "Online") + (x.addr ? " · " + x.addr : "")}</small></span>
+                <span class="pair-acts">
+                  {needsPairing(x.id) && <button class="pill sm main" onClick={() => openPair(x)}>Pair again</button>}
+                  <button class="pill sm" aria-label={"Forget " + x.name} onClick={() => put({ forgetting: x.id, error: "" })}>Forget</button>
+                </span>
               </div>
             ))}
-            {!s.found.length && <p class="pair-none">{s.looked ? "None found yet. A computer shows here once it lets others connect." : "Looking…"}</p>}
+          </div>}
+          {found.length > 0 && <div class="pair-list" id="pair-found">
+            {found.map((f) => (
+              <div class="pair-row">
+                <span class="pair-dot new" aria-hidden="true"></span>
+                <span class="pair-t"><b>{f.name}</b><small class="pair-st">{"Found on this network · " + f.addr}</small></span>
+                {f.paired ? <span class="pair-done">Paired</span> : <button class="pill sm main" onClick={() => ask(f)}>Pair</button>}
+              </div>
+            ))}
+          </div>}
+          {!machines.length && !found.length && <p class="pair-none">{s.looked ? "No computers found on this network yet. One shows here once Fridae is open there with Let my other computers connect on." : "Looking on this network…"}</p>}
+          <div class={"pair-add-box" + (adding ? " open" : "")}>
+            <button class="pair-add" id="pair-add" hidden={adding} aria-expanded={adding} onClick={() => setAdding(true)}>+ Add by name or address</button>
+            <div class="pair-grow"><div>
+              <div class="keyrow">
+                <input class="field" id="pair-addr" type="text" ref={addr} placeholder="desktop, 100.64.0.7 or desktop:47531" aria-label="Computer name or address" autocomplete="off" spellcheck={false} tabIndex={adding ? undefined : -1}
+                  onKeyDown={(ev) => { if (ev.key === "Enter") { ev.preventDefault(); byAddress(); } }} />
+                <button class="pill main" id="pair-next" tabIndex={adding ? undefined : -1} onClick={byAddress}>Pair</button>
+                <button class="pill" tabIndex={adding ? undefined : -1} onClick={() => { setAdding(false); setTimeout(() => document.getElementById("pair-add")?.focus()); }}>Cancel</button>
+              </div>
+              <p class="pair-hint">A Tailscale name works too.</p>
+            </div></div>
           </div>
-          <h3 class="pair-h3">Add by address</h3>
-          <div class="keyrow">
-            <input class="field" id="pair-addr" type="text" ref={addr} placeholder="Computer name or address" aria-label="Computer name or address" autocomplete="off" spellcheck={false}
-              onKeyDown={(ev) => { if (ev.key === "Enter") { ev.preventDefault(); byAddress(); } }} />
-            <button class="pill" id="pair-next" onClick={byAddress}>Next</button>
-          </div>
-          <p class="pair-hint">A Tailscale name such as desktop works too.</p>
-          {machines.length > 0 && <>
-            <h3 class="pair-h3">Paired computers</h3>
-            <div class="pair-list" id="pair-machines">
-              {machines.map((x) => s.forgetting === x.id ? (
-                <div class="pair-row" data-m={x.id}>
-                  <span class="pair-q">{"Forget " + x.name + "? Its chats stay on " + x.name + ". You can pair it again any time."}</span>
-                  <span class="pair-acts"><button class="pill sm main" disabled={s.busy} onClick={() => drop(x.id)}>Forget</button><button class="pill sm" onClick={() => { put({ forgetting: "" }); forgetButton(x.id); }}>Cancel</button></span>
-                </div>
-              ) : (
-                <div class="pair-row" data-m={x.id}>
-                  <span class="pair-t"><b>{x.name}</b><small class="pair-st">{TROUBLE_LINE[troubleOf(x.id)] || "Online"}</small></span>
-                  <button class="pill sm" aria-label={"Forget " + x.name} onClick={() => put({ forgetting: x.id, error: "" })}>Forget</button>
-                </div>
-              ))}
-            </div>
-          </>}
           {s.error && <p class="pair-err" role="alert">{s.error}</p>}
         </> : s.mode === "ask" ? <>
           <h3 class="pair-h3 pair-step" id="pair-h">{"Pair with " + s.to.name}</h3>
@@ -195,6 +212,7 @@ export function PairGroup() {
           </div>
         </>}
       </div>
+      {!s.to && <p class="st-note">The other computer needs Fridae open with Let my other computers connect on (a server running Fridae headless always is). Press Pair, then Allow there.</p>}
     </Group>
   );
 }

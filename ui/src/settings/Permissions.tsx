@@ -8,12 +8,11 @@ import { Field } from "../ui/Field";
 import { ListRow } from "../ui/Row";
 
 export function Permissions() {
-  const status = useStore((s) => s.status), list: string[] = status.commands || [], known = "ai" in status || "commands" in status;
+  const status = useStore((s) => s.status), list: string[] = status.commands || [];
   const [name, setName] = useState("");
   const add = async () => { const n = name.trim(); if (!n) return; await host.allowCommands([n], true); setName(""); };
   return (
     <>
-      <p class="st-lede" id="cmd-state">{known ? "Agents run only the programs listed here. " + (list.length ? "A chat offers to add one when it is refused." : "None yet: a chat offers to add one when it is refused.") : ""}</p>
       <Group id="set-commands" find="allow command run" title="Programs agents may run">
         <div class="sg-list" id="cmd-list">
           {list.map((n) => <ListRow name={n} line="Runs without asking."><button class="pill sm" aria-label={"Remove " + n} onClick={() => host.allowCommands([n], false)}>Remove</button></ListRow>)}

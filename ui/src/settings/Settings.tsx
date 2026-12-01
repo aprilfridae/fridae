@@ -1,5 +1,6 @@
 /* Settings: the sidebar turns into the list of pages, with a way back at its top, and the page takes the chat's place,
-   its name at the top. (Command+K still finds a setting.) */
+   its name at the top. Three levels on every page: the page (its title, and a line on what it is for), its sections
+   (small grey capitals over their cards, `Group`) and their rows. (Command+K still finds a setting.) */
 import { useEffect, useRef } from "preact/hooks";
 import { useStore } from "../store";
 import { host } from "../host";
@@ -11,6 +12,7 @@ import { General } from "./General";
 import { Appearance } from "./Appearance";
 import { Remote } from "./Remote";
 import { Connections } from "./Connections";
+import { Tools } from "./Tools";
 import { Experts } from "./Experts";
 import { Permissions } from "./Permissions";
 import { Images } from "./Images";
@@ -40,7 +42,11 @@ export function Settings() {
     e.preventDefault(); all[next].scrollIntoView({ block: "nearest" }); all[next].focus({ preventScroll: true });
   };
   const version = "version" in status || "ai" in status ? "Version " + (status.version || "") : "";
-  const sec = (id: string, name: string, Page: () => any) => <section data-s={id} data-name={name} class={page === id ? "on" : ""}><div class="st-page"><Page /></div></section>;
+  const sec = (id: string, name: string, Page: () => any) => {
+    const lede = PAGES.find((p) => p.id === id)?.lede;
+    return <section data-s={id} data-name={name} class={page === id ? "on" : ""}><div class="st-page">
+      <header class="st-title"><h1>{name}</h1>{lede && <p>{lede}</p>}</header><Page /></div></section>;
+  };
 
   return (
     <>
@@ -67,14 +73,15 @@ export function Settings() {
         <div class="su-body" data-settings-page-scroll="" ref={body}>
           {sec("general", "General", General)}
           {sec("appearance", "Appearance", Appearance)}
-          {sec("remote", "Other computers", Remote)}
+          {sec("chats", "Chats", Chats)}
           {sec("connections", "Connections", Connections)}
           {sec("experts", "Experts", Experts)}
           {sec("permissions", "Permissions", Permissions)}
           {sec("images", "Images", Images)}
+          {sec("remote", "Other computers", Remote)}
+          {sec("tools", "Tools", Tools)}
           {sec("skills", "Skills", Skills)}
           {sec("knowledge", "Knowledge", Knowledge)}
-          {sec("chats", "Chats", Chats)}
           {sec("guide", "Guide", Guide)}
           {sec("about", "About", About)}
         </div>

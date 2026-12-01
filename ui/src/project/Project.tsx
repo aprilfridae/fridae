@@ -65,7 +65,7 @@ function GitHubBox({ st }: { st: Git }) {
   if (!(pr && st && st.repo && gh.configured !== undefined && gh.configured !== false)) return <div id="pd-gh"></div>;
   const path = pr.path, said = ghLine[path], last = info && info.last_push, running = !!(last && last.state === "running");
   let parts;
-  if (!gh.connected) parts = <><p class="sub">Connect GitHub in Settings, Connections, and this project can go on GitHub with one press.</p><div class="act"><button class="pill" disabled={busy} onClick={() => openSetup("connections")}>Open Settings</button></div></>;
+  if (!gh.connected) parts = <><p class="sub">Connect GitHub in Settings, Tools, and this project can go on GitHub with one press.</p><div class="act"><button class="pill" disabled={busy} onClick={() => openSetup("tools")}>Open Settings</button></div></>;
   else if (info && info.repo) parts = <><p class="sub">{"This project is on GitHub at " + info.repo + ". Push now sends your latest commits there."}</p>
     <div class="act"><button class="pill" key="push" disabled={running || busy} onClick={() => ghStart(path, "push")}>{"Push now to " + info.repo}</button><button class="pill" key="open" disabled={busy} onClick={() => api("/api/github/open", { what: "repo", project: path })}>Open on GitHub</button></div></>;
   else if (!(st.commits || []).length) parts = <p class="sub">Commit your files first, then you can put this project on GitHub.</p>;

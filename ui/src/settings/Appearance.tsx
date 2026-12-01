@@ -1,40 +1,14 @@
-/* Settings, Appearance: light, dark or the computer's own; the colour theme; text size; the sidebar's width.
-   Each choice is drawn as a small picture of the window in its own colours: the list on the left, a chat, the
-   message box (for "system", half light and half dark). The themes themselves, and putting one on the page, are the
-   old page's (they are applied before anything is drawn); this page asks for them through the host. */
+/* Settings, Appearance: the colour theme, light or dark (each theme's two circles), or the computer's own (one switch);
+   text size; the sidebar's width. The themes themselves, and putting one on the page, are the old page's (they are
+   applied before anything is drawn); this page asks for them through the host. */
 import { useStore } from "../store";
 import { host } from "../host";
 import { setSideW } from "../sidebar/width";
 import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
 import { Segmented } from "../ui/Segmented";
+import { Switch } from "../ui/Switch";
 
-function wire(c: any, clip?: string) {
-  const line = "rgb(127 127 127 / 0.25)";
-  const cut = clip === "left" ? "clip-path:polygon(0 0, calc(50% - 1px) 0, calc(50% - 1px) 100%, 0 100%);" : clip === "right" ? "clip-path:polygon(calc(50% + 1px) 0, 100% 0, 100% 100%, calc(50% + 1px) 100%);" : "";
-  const i = (css: string, inner?: string) => `<i style="${css}">${inner || ""}</i>`;
-  const still = "position:static;";
-  return i(cut,
-    i("inset:0;background:" + c.canvas)
-    + i("top:0;bottom:0;left:0;width:22%;background:" + c.sidebar + ";box-shadow:inset -1px 0 0 " + line)
-    + i("left:3%;top:8%;height:8%;width:16%;border-radius:6px;background:" + c.surface + ";box-shadow:inset 0 0 0 1px " + line)
-    + i("left:3%;top:22%;height:7%;width:16%;border-radius:6px;background:" + c.accentSurface)
-    + i("left:3%;top:32%;height:7%;width:16%;border-radius:6px;opacity:0.7;background:" + c.messageSurface)
-    + i("left:3%;top:42%;height:7%;width:16%;border-radius:6px;opacity:0.5;background:" + c.messageSurface)
-    + i("right:28%;top:11%;height:9%;width:24%;border-radius:8px;background:" + c.messageSurface)
-    + i("left:27%;top:28%;height:5%;width:34%;border-radius:4px;background:" + line)
-    + i("left:27%;top:38%;height:5%;width:26%;border-radius:4px;background:" + line)
-    + i("bottom:8%;left:26%;right:6%;height:15%;display:flex;align-items:center;justify-content:space-between;padding:0 4px;border-radius:6px;background:" + c.surface + ";box-shadow:inset 0 0 0 1px " + line,
-      i(still + "height:26%;width:34%;border-radius:999px;opacity:0.7;background:" + line) + i(still + "height:58%;aspect-ratio:1;border-radius:999px;background:" + c.messageAction))
-    + i("right:5%;top:8%;height:46%;width:20%;border-radius:8px;background:" + c.surface + ";box-shadow:inset 0 0 0 1px " + line + ", 0 2px 5px rgb(0 0 0 / 0.14)",
-      [0, 1, 2].map((row) => i("left:11%;right:11%;top:" + (10 + row * 30) + "%;height:20%;display:flex;align-items:center;gap:4px",
-        i(still + "height:26%;aspect-ratio:1;border-radius:999px;opacity:0.55;background:" + (row === 1 ? c.messageAction : line)) + i(still + "height:30%;width:52%;border-radius:4px;background:" + line))).join("")));
-}
-function Wire({ id, mode }: { id: string; mode: string }) {
-  const t = host.themes(); if (!t) return <span class="th-wire" aria-hidden="true"></span>;
-  const html = mode === "system" ? wire(t.colors(id, "light"), "left") + wire(t.colors(id, "dark"), "right") : wire(t.colors(id, mode));
-  return <span class="th-wire" aria-hidden="true" dangerouslySetInnerHTML={{ __html: html }}></span>;
-}
 /* A theme's swatch, after T3 Code's theme circles (ThemePreviewCircles.tsx and packages/shared/src/themePreview.ts;
    MIT, see THIRD_PARTY.md): the theme's background, a little lighter or darker, with two soft blurred glows on it, one
    in its accent colour and one in its send button's, at opposite corners. */
@@ -74,21 +48,12 @@ const Ring = () => <svg class="th-ring" viewBox="0 0 68 68" aria-hidden="true"><
 function Swatch({ c, mode }: { c: any; mode: string }) {
   return <span class={"th-sw " + (mode === "light" ? "sw-l" : "sw-d")} aria-hidden="true"><i style={swatchStyle(c, mode)} /></span>;
 }
-const MODES = [["system", "System", "Follow the computer's light or dark setting"], ["light", "Light", "Use light mode"], ["dark", "Dark", "Use dark mode"]];
 
 export function Appearance() {
   const theme = useStore((s) => s.theme), scale = useStore((s) => s.scale), sideW = useStore((s) => s.sideW);
   const t = host.themes();
   return (
     <>
-      <section class="st-sec" id="set-mode" data-find="light dark system appearance">
-        <div class="st-sec-head"><h2>Mode</h2></div>
-        <div class="th-modes" id="th-modes" role="group" aria-label="Appearance mode">
-          {t && MODES.map(([mode, name, label]) => (
-            <button class="th-tile" type="button" aria-label={label} aria-pressed={theme.mode === mode ? "true" : "false"} onClick={() => host.setTheme({ id: theme.id, mode })}><Wire id={theme.id} mode={mode} /><span>{name}</span></button>
-          ))}
-        </div>
-      </section>
       <section class="st-sec" id="set-theme" data-find="colour color palette theme">
         <div class="st-sec-head"><h2>Theme</h2></div>
         <div class="th-grid" id="th-grid">
@@ -105,6 +70,8 @@ export function Appearance() {
               <span class="th-name"><button type="button" aria-pressed={on ? "true" : "false"} aria-label={"Use the " + name + " theme" + (on ? ", in use now" : "")} onClick={(ev) => { ev.stopPropagation(); host.setTheme({ id, mode: theme.mode }); }}>{name}</button>{id === "fridae" && <small>Fridae's own</small>}</span></div>;
           })}
         </div>
+        <div class="sg"><SettingsRow id="set-mode" find="light dark system appearance mode follow computer" title="Match the computer" desc="Light or dark as your computer is set. Off: the circle you picked."
+          ctl={<Switch id="th-system" on={theme.mode === "system"} onChange={(on) => host.setTheme({ id: theme.id, mode: on ? "system" : (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") })} />} /></div>
       </section>
       <Group id="set-text" title="Text">
         <SettingsRow id="set-text-size" find="zoom font bigger smaller scale" title="Text size" desc="Ctrl (Cmd on a Mac) and + or - does the same; 0 resets it."

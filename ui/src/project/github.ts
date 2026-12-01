@@ -1,4 +1,4 @@
-/* GitHub: Settings, Connections (connect with a one-time code entered on GitHub) and the project panel (Put on GitHub,
+/* GitHub: Settings, Tools (connect with a one-time code entered on GitHub) and the project panel (Put on GitHub,
    Push now). Fridae keeps the sign-in to itself: agents never get it, and nothing is sent to GitHub unless you press
    one of these buttons. Put on GitHub and Push now run in the background: the page follows the project's last_push
    ("running", "ok", "error") and keeps the buttons greyed while one runs. */

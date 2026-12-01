@@ -69,7 +69,6 @@ export function Experts() {
   const flip = (path: string) => async (on: boolean) => { await api(path, { on }); await host.refresh(); };
   return (
     <>
-      <p class="st-lede">In a studio run, the Lead hands each part of the project to an expert. Pick an AI and model for any of them; the rest run on the Lead's.</p>
       <Group id="set-lead" title="The Lead and its experts">
         <SettingsRow id="set-lead-picks" title="The Lead may pick an AI for a job" labelFor="xp-lead-picks" desc="Now and then the Lead may start an expert on another AI or model; your rows here always win."
           more="Now and then the Lead may start an expert on another AI or model; your rows here always win. An expert on Same as the Lead uses the Lead's model, so a Lead on a big model uses up that plan faster. Once you pick an AI, the expert uses that AI's default model unless you pick one. Only AIs installed on this computer are offered."

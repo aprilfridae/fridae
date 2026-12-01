@@ -1,5 +1,5 @@
 /* The promo engine: downloaded on first use. Its install runs in the background and resumes where it stopped. What it
-   says goes in the store: Settings, Connections shows the longer words, the top of the Promos tab the short ones. */
+   says goes in the store: Settings, Tools shows the longer words, the top of the Promos tab the short ones. */
 import { api } from "../api";
 import { store } from "../store";
 

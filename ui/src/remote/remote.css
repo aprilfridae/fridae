@@ -20,27 +20,41 @@
 #machine-menu hr { margin: 4px; border: 0; border-top: 1px solid var(--line); }
 
 /* Settings › Other computers: pairing, in one box of the page's own kind */
-.sg.pair { padding: 16px 18px 18px; }
-.sg.pair > .sub { margin: 0; font-size: 13px; line-height: 1.5; color: var(--dim); }
+/* Your computers: rows in the card, like Connections' rows; a step for one computer (asking, its code) is padded */
+.sg.pair { padding: 0; }
+.sg.pair.stepping { padding: 16px 18px 18px; }
+.sg.pair.stepping > * + * { border-top: 0; }
+.sg.pair.stepping .pair-step { font-size: 14px; font-weight: 600; }
+.sg.pair.stepping > .sub { margin: 0; font-size: 13px; line-height: 1.5; color: var(--dim); }
 .sg.pair .act { display: flex; gap: 8px; margin-top: 16px; }
 .pair-h3.pair-step { margin-top: 0; }
 .pair-h3 { margin: 20px 0 8px; font-size: 13px; line-height: 20px; font-weight: 500; color: var(--text); }
-.pair-list { display: grid; gap: 4px; }
-.pair-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; padding: 6px 8px 6px 12px; border: 1px solid var(--line); border-radius: var(--r-s); }
-.pair-t { display: grid; min-width: 0; }
+.pair-list { display: grid; }
+.pair-list > .pair-row + .pair-row { border-top: 1px solid color-mix(in srgb, var(--line) 50%, transparent); }
+.pair-row { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 8px 14px 8px 16px; }
+.pair-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--text); }
+.pair-dot.trouble { background: var(--warn); }
+.pair-dot.new { background: transparent; box-shadow: inset 0 0 0 1.5px var(--quiet); }
+.pair-t { display: grid; flex: 1; min-width: 0; }
 .pair-t b { font-size: 14px; line-height: 20px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pair-t small { font: 400 12px/1.4 var(--mono); color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* a paired computer's state in words, and Forget asking first */
-.pair-t .pair-st { font-family: inherit; }
-.pair-q { min-width: 0; font-size: 13px; line-height: 1.45; color: var(--text); }
+.pair-t small { font-size: 12px; line-height: 1.4; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pair-q { flex: 1; min-width: 0; font-size: 13px; line-height: 1.45; color: var(--text); }
 .pair-acts { display: flex; flex-shrink: 0; gap: 6px; }
 .pair-done { padding-right: 4px; font-size: 12px; color: var(--faint); }
-.pair-none { margin: 0; padding: 12px; border: 1px dashed var(--line); border-radius: var(--r-s); font-size: 13px; line-height: 1.45; color: var(--dim); }
+.pair-none { margin: 0; padding: 14px 16px; font-size: 13px; line-height: 1.45; color: var(--dim); }
+/* the dashed row at the bottom, and the field it grows into (in place, like the sidebar's panels) */
+.pair-add-box { padding: 10px 14px 12px; }
+.pair-add { display: flex; align-items: center; gap: 8px; width: 100%; padding: 9px 12px; border: 1px dashed color-mix(in srgb, var(--line) 100%, var(--dim) 25%); border-radius: var(--r-s, 10px); background: transparent; color: var(--dim); font-size: 13px; text-align: left; cursor: pointer; transition: color var(--t-fast, .15s) ease, border-color var(--t-fast, .15s) ease; }
+.pair-add:hover { color: var(--text); border-color: var(--dim); }
+.pair-add:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--focus); }
+.pair-grow { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows .22s ease, opacity .18s ease; }
+.pair-grow > div { overflow: hidden; min-height: 0; }
+.pair-add-box.open .pair-grow { grid-template-rows: 1fr; opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .pair-grow { transition: none; } }
 .pair-hint { margin: 6px 0 0; font-size: 12px; line-height: 1.45; color: var(--faint); }
-.sg.pair .keyrow { display: flex; gap: 8px; }
+.sg.pair .keyrow { display: flex; gap: 8px; padding: 2px; }
 .sg.pair .keyrow .field { flex: 1; min-width: 0; }
 .sg.pair .pair-code { display: block; width: 100%; margin: 16px 0 0; height: 40px; font: 500 18px/1 var(--mono); letter-spacing: 0.12em; text-align: center; }
-/* an error the way Settings says one: the words in the text colour, a thin red edge beside them */
 .pair-err { margin: 12px 0 0; padding-left: 8px; border-left: 2px solid var(--bad); font-size: 13px; line-height: 1.45; color: var(--text); }
 .pair-err:empty { display: none; }
 /* no code: waiting for the other computer's Allow */

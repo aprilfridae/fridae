@@ -14,7 +14,6 @@ export function Guide() {
   return (
     <>
       <Group id="set-guide" title="What it can do" bare>
-        <p class="st-note">Pick one to put an example in the message box.</p>
         <div class="sg"><div class="sg-list" id="gd-list"><div>{GUIDE.map(([title, rows]) => [<div class="g-group">{title}</div>, ...rows.map((r) => <GuideRow row={r} />)])}</div></div></div>
       </Group>
       <Group id="set-guide-app" title="How the app works">

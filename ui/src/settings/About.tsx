@@ -18,7 +18,7 @@ export function About() {
     error: "Could not check for updates: " + (u.error || "no connection"),
   };
   return (
-    <Group id="set-about" title="About">
+    <Group id="set-about" title="Updates">
       <SettingsRow id="set-version" find="update upgrade release" title={<>Fridae <span class="ab-ver" id="ab-ver">{status.version || ""}</span></>} desc={known ? texts[u.status] || texts.idle : ""} descId="upd-state"
         ctl={<>
           {/* a copy that cannot install a new version itself (a Mac): the release's page, to download it there */}
