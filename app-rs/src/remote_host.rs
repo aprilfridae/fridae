@@ -900,10 +900,11 @@ fn told(line: &str) {
 
 /// Whether a path is remote control's own, which a paired device may not use: managing this host's network access
 /// (`/api/remote/...`) and reaching the computers this one paired with (`/m/...`); the AIs' toolbox (`/mcp`); and
-/// opening a sign-in's link in this computer's browser (`/api/open-link`: only this computer's own page asks that).
+/// opening a sign-in's link in this computer's browser (`/api/open-link`: only this computer's own page asks that), and
+/// so a link in a chat opened here or a file shown here (`/api/open-url`, `/api/reveal`).
 fn kept_from_devices(path: &str) -> bool {
     let p = path.to_ascii_lowercase();
-    if p == "/api/open-link" || p.starts_with("/api/open-link?") {
+    if ["/api/open-link", "/api/open-url", "/api/reveal"].iter().any(|r| p == *r || p.starts_with(&format!("{r}?"))) {
         return true;
     }
     // (but for answering a computer that asks to connect here: a paired computer may let another in, as the page here
@@ -1716,7 +1717,7 @@ mod tests {
         }
         assert!(!kept_from_devices("/api/remote/answer") && !kept_from_devices("/api/remote/asks"));
         assert!(kept_from_devices("/api/remote/host") && kept_from_devices("/api/remote/pair"));
-        assert!(kept_from_devices("/api/open-link") && !kept_from_devices("/api/signin") && !kept_from_devices("/api/opencode"));
+        assert!(kept_from_devices("/api/open-link") && kept_from_devices("/api/open-url") && kept_from_devices("/api/reveal") && !kept_from_devices("/api/signin") && !kept_from_devices("/api/opencode"));
         // a paired computer's page may add and remove an account of an AI here (the user's own computer, allowed when
         // paired; `/api/accounts` takes only the AIs and folder names `accounts` makes), but never reach the toolbox
         assert!(!kept_from_devices("/api/accounts") && kept_from_devices("/mcp") && kept_from_devices("/MCP?x=1"));

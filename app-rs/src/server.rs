@@ -4,7 +4,7 @@
 use std::{
     fs,
     io::{Cursor, Read},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     thread,
     time::Instant,
@@ -727,6 +727,13 @@ fn post(path: &str, body: Value) -> Reply {
         // a sign-in started on another computer prints a link: the page opens it in this computer's browser (the
         // AIs' own sign-in pages only, `signin::sign_in_link`), never in the app's own window
         "/api/open-link" => send_json(json!({"ok": crate::signin::open_link(&text_of("url"))})),
+        // a link in an AI's words (ui/src/chat/md.ts): a web page opens in this computer's browser, and a file or
+        // folder is shown in Finder or Explorer (shown, never opened or run)
+        "/api/open-url" => send_json(json!({"ok": web_link(&text_of("url")) && crate::paths::open_that(text_of("url")).is_ok()})),
+        "/api/reveal" => {
+            let p = text_of("path");
+            send_json(json!({"ok": !p.is_empty() && Path::new(&p).is_absolute() && Path::new(&p).exists() && crate::promo::reveal_path(&p)}))
+        }
         "/api/open" => {
             let _ = fs::create_dir_all(&PATHS.work);
             let _ = crate::paths::open_that(&PATHS.work);
@@ -734,6 +741,14 @@ fn post(path: &str, body: Value) -> Reply {
         }
         _ => not_found(),
     }
+}
+
+/// A web page's address, as `/api/open-url` opens: `http:` or `https:` with a host, nothing that could be read as a
+/// command or a file.
+fn web_link(url: &str) -> bool {
+    let u = url.trim();
+    let rest = u.strip_prefix("https://").or_else(|| u.strip_prefix("http://"));
+    u.len() < 4096 && u == url && rest.is_some_and(|r| !r.is_empty() && !r.starts_with('/')) && !u.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"')
 }
 
 /// GET /api/vault/status: `vault_sync::status()` with `share::status()` merged in, and `role`
@@ -854,6 +869,14 @@ pub fn start(token: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_web_pages_open_in_the_browser() {
+        assert!(web_link("https://github.com/aprilfridae/fridae") && web_link("http://localhost:5173/x?y=1"));
+        for bad in ["file:///etc/passwd", "javascript:alert(1)", "https://", "https:///x", " https://a.b", "https://a.b c", "/Users/x", "ftp://a.b", "https://a.b\n"] {
+            assert!(!web_link(bad), "{bad}");
+        }
+    }
 
     /// A local server on 127.0.0.1 answering as the app's does, with this page token; (its port, the server).
     fn local_server(token: &'static str) -> (u16, Arc<Server>) {

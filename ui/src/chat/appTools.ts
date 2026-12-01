@@ -7,10 +7,12 @@
 
    Chats and projects a call or the agent's words name are links `[title](fridae://chat/<id>)` and
    `[name](fridae://project/<id>)`, drawn as chips that open them. A chip for a chat or project the page does not
-   know stays plain words. */
+   know stays plain words. Web and file links in an agent's words (md.ts) are wired here too. */
 import { H } from "./host";
 import type { Part } from "./chatStore";
-import { machineOf, SEP } from "../remote/route";
+import { machineOf, nameOf, SEP } from "../remote/route";
+import { api } from "../api";
+import { host } from "../host";
 
 /* An AI's own step line for a call to the toolbox never reaches the page: the app counts it and sends no step
    (agents.rs `toolbox_step`), so the call's own row is its only line. */
@@ -60,6 +62,25 @@ export function wireChips(root: HTMLElement, from: string) {
     }
     a.onclick = (ev) => { ev.preventDefault(); ev.stopPropagation(); openLink(kind, id, from); };
   });
+  /* a web page opens in this computer's browser; on a phone or another browser, where this computer's app does not
+     open things (remote_host.rs kept_from_devices), in that browser's own new tab */
+  root.querySelectorAll<HTMLAnchorElement>("a.ext-link").forEach((a) => {
+    a.onclick = async (ev) => {
+      ev.preventDefault(); ev.stopPropagation();
+      const url = a.getAttribute("href") || "";
+      let ok = false; try { ok = !!(await api("/api/open-url", { url })).ok; } catch (e) { /* not this computer's own page */ }
+      if (!ok) window.open(url, "_blank", "noopener");
+    };
+  });
+  /* a file or folder is shown in Finder or Explorer; one in a chat on another computer is there, not here: its name
+     stays, with the path on hover */
+  root.querySelectorAll<HTMLAnchorElement>("a.file-link").forEach((a) => {
+    if (machineOf(from)) { const s = document.createElement("span"); s.className = "file-link plain"; s.title = a.title + " (on " + nameOf(machineOf(from)) + ")"; s.innerHTML = a.innerHTML; a.replaceWith(s); return; }
+    a.onclick = (ev) => {
+      ev.preventDefault(); ev.stopPropagation();
+      api("/api/reveal", { path: a.dataset.path || "" }).then((r) => { if (!r || !r.ok) host.say("That file isn't there any more, or can't be shown here."); }, () => {});
+    };
+  });
 }
 
 /* ---------- a finished turn: runs of two or more of the same finished call fold into one counted line ---------- */
@@ -87,7 +108,7 @@ export const counted = (g: Part) => g.verb + " " + g.items.length + " " + g.many
 /* A chip's href is its own fridae:// link, never the page's address (which carries the window's token): copying it
    gives the title, or that link. The window never follows it: a press of any button is the page's own. */
 if (typeof document !== "undefined") {
-  const stop = (ev: Event) => { const t = ev.target as Element | null; if (t && t.closest && t.closest("a.app-link")) ev.preventDefault(); };
+  const stop = (ev: Event) => { const t = ev.target as Element | null; if (t && t.closest && t.closest("a.app-link, a.ext-link, a.file-link")) ev.preventDefault(); };
   document.addEventListener("auxclick", stop, true);
   document.addEventListener("click", stop, true);
 }

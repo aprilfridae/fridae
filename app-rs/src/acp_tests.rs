@@ -210,6 +210,12 @@ impl Chat {
             assert!(std::time::Instant::now() < until, "the turn never ended: {:?}", self.a.st.lock().unwrap().log);
             thread::sleep(Duration::from_millis(20));
         }
+        // the turn is marked ended a moment before its "done" is written: give that moment (a turn that writes none
+        // is not held up long)
+        let settle = std::time::Instant::now() + Duration::from_secs(2);
+        while !self.kinds().iter().any(|k| k == "done") && std::time::Instant::now() < settle {
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 
     fn until(&self, what: impl Fn(&TurnProc) -> bool) {

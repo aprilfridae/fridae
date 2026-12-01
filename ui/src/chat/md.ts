@@ -1,18 +1,47 @@
 /* A small, safe markdown renderer: everything is escaped first. */
 export const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-/* A link to one of Fridae's own chats or projects, as the app toolbox writes them, `[title](fridae://chat/<id>)` or
-   `[name](fridae://project/<id>)` (a `[`, `]` or `\` in the title written with a `\` before it): a chip that opens
-   it (appTools.ts wires the press, and leaves plain the ones that lead nowhere the page knows). Any other `fridae:`
-   link is its title in plain words. Applied to text already escaped; never inside `code`. */
-const LINK = /\[((?:\\.|[^\]\\])*)\]\((fridae:[^)\s]*)\)/g;
-function links(s: string) {
-  return s.replace(LINK, (_all, title: string, url: string) => {
-    const t = title.replace(/\\([[\]\\])/g, "$1"), m = /^fridae:\/\/(chat|project)\/([\w.~-]{1,120})$/.exec(url);
-    return m ? '<a class="chip app-link" data-' + m[1] + '="' + m[2] + '" href="fridae://' + m[1] + '/' + m[2] + '">' + t + "</a>" : t;
-  });
+/* Links, as the AIs write them in markdown, `[title](address)` (a `[`, `]` or `\` in the title written with a `\`
+   before it). Applied to the raw text, before anything is escaped; never inside `code`.
+   - one of Fridae's own chats or projects, `fridae://chat/<id>` or `fridae://project/<id>`, as the app toolbox writes
+     them: a chip that opens it (appTools.ts wires the press, and leaves plain the ones that lead nowhere the page
+     knows). Any other `fridae:` link is its title in plain words.
+   - a web page (`http:` or `https:`): a link that opens in the computer's browser (appTools.ts), never in this window.
+   - a file or folder (`file://…`, or a path from the root such as `/Users/…` or `C:/…`): its title, a link that shows
+     it in Finder or Explorer. The address is written for a link (a space is `%20`, and it may end in a line number,
+     `#L12`), so the path the page keeps and shows on hover is decoded.
+   Anything else is its title in plain words: the raw address never shows. An address with spaces in it comes in
+   angle brackets, `[title](<C:/My Folder/x.rs>)`. */
+const LINK = /`[^`]+`|\[((?:\\.|[^\]\\])*)\]\((?:<([^>\n]+)>|([^)\s]+))\)/g;
+/* `file:///Users/a/My%20Folder/x.rs#L3` -> `/Users/a/My Folder/x.rs`; `file:///C:/x` -> `C:/x`; "" for anything else */
+export function fileOf(url: string): string {
+  let u = url;
+  if (/^file:/i.test(u)) u = u.replace(/^file:(\/\/[^/]*)?/i, "");
+  else if (!/^(\/|[A-Za-z]:[\\/])/.test(u) || /^\/\//.test(u)) return "";
+  u = u.replace(/[?#].*$/, "");
+  try { u = decodeURIComponent(u); } catch (e) { /* a stray % stays as it is */ }
+  if (/^\/[A-Za-z]:[\\/]/.test(u)) u = u.slice(1);
+  return u.length > 1 ? u : "";
+}
+/* bold, then: text already escaped */
+const bold = (s: string) => s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+/* a link's title: its own `code` and **bold** kept */
+const titled = (t: string) => esc(t).split(/(`[^`]+`)/).map((x, i) => (i % 2 ? "<code>" + x.slice(1, -1) + "</code>" : bold(x))).join("");
+function link(title: string, url: string) {
+  const t = titled(title.replace(/\\([[\]\\])/g, "$1")), m = /^fridae:\/\/(chat|project)\/([\w.~-]{1,120})$/.exec(url);
+  if (m) return '<a class="chip app-link" data-' + m[1] + '="' + m[2] + '" href="fridae://' + m[1] + '/' + m[2] + '">' + t + "</a>";
+  if (/^https?:\/\/[^\s"<>]+$/i.test(url)) return '<a class="ext-link" href="' + esc(url) + '" title="' + esc(url) + '">' + t + "</a>";
+  const f = fileOf(url);
+  if (f) return '<a class="file-link" href="#" data-path="' + esc(f) + '" title="' + esc(f) + '">' + t + "</a>";
+  return t;
 }
 export function inline(s: string) {
-  return esc(s).split(/(`[^`]+`)/).map((x, i) => (i % 2 ? "<code>" + x.slice(1, -1) + "</code>" : links(x).replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>"))).join("");
+  let out = "", at = 0;
+  for (const m of s.matchAll(LINK)) {
+    out += bold(esc(s.slice(at, m.index)));
+    out += m[0][0] === "`" ? "<code>" + esc(m[0].slice(1, -1)) + "</code>" : link(m[1], (m[2] || m[3]).trim());
+    at = m.index! + m[0].length;
+  }
+  return out + bold(esc(s.slice(at)));
 }
 export function md(src: string) {
   const lines = src.replace(/\r/g, "").split("\n"); let out = "", i = 0;

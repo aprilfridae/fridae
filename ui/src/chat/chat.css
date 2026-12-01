@@ -74,6 +74,11 @@
 .chip.app-link:hover { background: var(--press); border-color: var(--line-strong); }
 .chip.app-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .app-tool .chip.app-link { font-size: 12px; line-height: 18px; }
+/* a web page or a file named in the agent's words (md.ts): its title, underlined; the address or path on hover */
+a.ext-link, a.file-link, span.file-link { color: inherit; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); text-underline-offset: 2px; cursor: pointer; }
+a.ext-link:hover, a.file-link:hover { text-decoration-color: currentColor; }
+span.file-link { cursor: default; text-decoration-style: dotted; }
+a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; border-radius: 3px; }
 /* a card once answered: one short line, like the turn's other notes */
 .tag.appcard-done { margin-bottom: 4px; }
 
