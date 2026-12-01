@@ -6,7 +6,7 @@ WORK  everything the tools produce; always user-writable
 """
 import json, os, sys, time
 
-VERSION = "2.9.1"
+VERSION = "2.9.2"
 UPDATE_REPO = "aprilfridae/fridae"  # where published releases live
 FORMER_REPO = "aprilfridae/fridae-studios"  # its name until 2026-12-01: still taken as ours (GitHub forwards it)
 

@@ -1,36 +1,66 @@
-/* A project's menu: Rename, Open folder, Delete. It opens at the pointer on a right-click, under the row's button,
-   or beside the row for Shift+F10 and the Menu key. The arrow keys move in it, Escape closes it, and the keyboard
-   goes back to the row. */
+/* The sidebar's right-click menu. A project's: Rename, Open folder, its box, Delete. A chat's: Rename, Close, Delete;
+   an expert's: Close, Delete; No project's: New chat. It opens at the pointer on a right-click (or Control-click on a
+   Mac), under a project's ... button, or beside the row for Shift+F10 and the Menu key. The arrow keys move in it,
+   Escape closes it, and the keyboard goes back to the row. */
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { api } from "../api";
 import { cell, store } from "../store";
 import { host } from "../host";
 import { cssZoom } from "../util";
 import { askDelete } from "./DeleteProject";
-import { renameProject } from "./Rename";
+import { askDeleteChat } from "./DeleteChat";
+import { renameChat, renameProject } from "./Rename";
 import { machineOf } from "../remote/route";
 import { BOXES, boxOfProject } from "./model";
 
 type At = Element | { x: number; y: number };
+/* whose menu: a project ("p", `path` its folder), a chat ("c") or an expert ("x") (`path` its id), or No project
+   ("none", `path` "" here or "<machine>~") */
+export type MenuKind = "p" | "c" | "x" | "none";
 /* the menu that is open (`on`), or the one last shown: its rows stay as they were while it fades */
-export const menu = cell<{ path: string; name: string; at: At; on: boolean; n: number }>({ path: "", name: "Project", at: { x: 0, y: 0 }, on: false, n: 0 });
+export const menu = cell<{ kind: MenuKind; path: string; name: string; at: At; on: boolean; n: number }>({ kind: "p", path: "", name: "Project", at: { x: 0, y: 0 }, on: false, n: 0 });
 /* the project whose menu is open, "" for none */
-export const menuPath = () => (menu.get().on ? menu.get().path : "");
+export const menuPath = () => (menu.get().on && menu.get().kind === "p" ? menu.get().path : "");
+/* a row's data-k in the sidebar */
+export const keyOf = (kind: MenuKind, path: string) => (kind === "none" ? (path ? "none:" + path.slice(0, -1) : "none") : kind + ":" + path);
+export const rowOf = (k: string) => [...document.querySelectorAll<HTMLElement>("#proj-list [data-k]")].find((b) => b.dataset.k === k);
 /* a project's row in the sidebar */
-export const projRow = (path: string) => [...document.querySelectorAll<HTMLElement>("#proj-list .proj")].find((b) => b.dataset.k === "p:" + path);
+export const projRow = (path: string) => rowOf("p:" + path);
 
 export function closeMenu(refocus: boolean) {
   const m = menu.get(); if (!m.on) return;
   menu.set({ ...m, on: false });
-  const row = refocus && projRow(m.path); if (row) row.focus();
+  const row = refocus && rowOf(keyOf(m.kind, m.path)); if (row) row.focus();
 }
 /* `at`: the row's button or the row itself (the menu opens under it), or a pointer's { x, y } */
 export function openMenu(path: string, at: At) {
   const pr = store.get().projects.find((x) => x.path === path);
   if (!pr) return;
   closeMenu(false); host.closePops();
-  menu.set({ path, name: pr.name, at, on: true, n: menu.get().n + 1 });
+  menu.set({ kind: "p", path, name: pr.name, at, on: true, n: menu.get().n + 1 });
 }
+/* a sidebar row's data-k ("p:", "c:", "x:", "none"), as the right-click finds it; false when it has no menu */
+export function openRowMenu(k: string, at: At): boolean {
+  if (k.startsWith("p:")) { openMenu(k.slice(2), at); return true; }
+  let kind: MenuKind, path: string, name: string;
+  if (k === "none" || k.startsWith("none:")) { kind = "none"; path = k === "none" ? "" : k.slice(5) + "~"; name = "No project"; }
+  else if (k.startsWith("c:") || k.startsWith("x:")) {
+    kind = k[0] as MenuKind; path = k.slice(2);
+    const c = chatOf(path); name = c ? c.name : "Chat";
+  } else return false;
+  closeMenu(false); host.closePops();
+  menu.set({ kind, path, name, at, on: true, n: menu.get().n + 1 });
+  return true;
+}
+/* an open chat or expert, or a saved one (an expert the list still shows after it closed) */
+export function chatOf(id: string): { id: string; name: string; busy: boolean; open: boolean } | null {
+  const s = store.get(), c = s.chats.find((x) => x.id === id);
+  if (c) return { id, name: c.name, busy: c.busy, open: true };
+  const saved = (s.saved.chats || []).find((x: any) => x.id === id);
+  return saved ? { id, name: saved.name || "Chat", busy: false, open: false } : null;
+}
+/* Close: as the chat list over a conversation closes it (it stays among the saved chats, under Earlier) */
+function closeChat(id: string) { api("/api/remove", { agent: id }); }
 
 /* "Move to Games / Programs / Websites": saved on the project where it lives, then the list is asked for again */
 async function moveToBox(path: string, box: string, label: string) {
@@ -52,7 +82,7 @@ export function ProjectMenu() {
     const first = el.querySelector("button"); if (first) first.focus();
   }, [m.n]);
   useEffect(() => {
-    const away = (ev: MouseEvent) => { const t = ev.target as Element; if (menuPath() && !t.closest("#proj-menu") && !t.closest(".p-more")) closeMenu(false); };
+    const away = (ev: MouseEvent) => { const t = ev.target as Element; if (menu.get().on && !t.closest("#proj-menu") && !t.closest(".p-more")) closeMenu(false); };
     const shut = () => closeMenu(false);
     document.addEventListener("mousedown", away); window.addEventListener("blur", shut); window.addEventListener("resize", shut);
     return () => { document.removeEventListener("mousedown", away); window.removeEventListener("blur", shut); window.removeEventListener("resize", shut); };
@@ -64,7 +94,21 @@ export function ProjectMenu() {
     else if (ev.key === "ArrowDown" || ev.key === "ArrowUp") { ev.preventDefault(); items[(i + (ev.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus(); }
     else if (ev.key === "Home" || ev.key === "End") { ev.preventDefault(); items[ev.key === "Home" ? 0 : items.length - 1].focus(); }
   };
-  const path = m.path, item = (text: string, run: () => void) => <button role="menuitem" tabIndex={-1} onClick={() => { closeMenu(false); run(); }}>{text}</button>;
+  const path = m.path, item = (text: string, run: () => void, cls?: string) => <button role="menuitem" class={cls} tabIndex={-1} onClick={() => { closeMenu(false); run(); }}>{text}</button>;
+  if (m.kind !== "p") {
+    const c = m.kind === "none" ? null : chatOf(path), back = () => { const row = rowOf(keyOf(m.kind, path)); if (row) row.focus(); };
+    return (
+      <div class={"menu ctx" + (m.on ? " on" : "")} id="proj-menu" ref={ref} role="menu" aria-label={m.name} onKeyDown={keys}>
+        {m.kind === "none" && item("New chat", () => host.newChat(path))}
+        {c && item("Open", () => host.openChatById(path))}
+        {c && m.kind === "c" && c.open && item("Rename", () => renameChat(path))}
+        {/* closing stops it if it is working; it stays among the saved chats */}
+        {c && c.open && item(c.busy ? "Stop and close" : "Close", () => { closeChat(path); back(); })}
+        {c && <hr />}
+        {c && item(m.kind === "x" ? "Delete expert…" : "Delete chat…", () => askDeleteChat(path), "danger")}
+      </div>
+    );
+  }
   const pr = store.get().projects.find((x) => x.path === path), here = pr ? boxOfProject(pr) : "";
   return (
     <div class={"menu ctx" + (m.on ? " on" : "")} id="proj-menu" ref={ref} role="menu" aria-label={m.name} onKeyDown={keys}>
@@ -77,7 +121,7 @@ export function ProjectMenu() {
       {/* moved by hand: back to where its files put it */}
       {path !== "" && pr && pr.box_set && item("Let its files decide", () => moveToBox(path, "auto", "where its files put it"))}
       {path !== "" && <hr />}
-      {path !== "" && item("Delete project…", () => askDelete(path))}
+      {path !== "" && item("Delete project…", () => askDelete(path), "danger")}
     </div>
   );
 }

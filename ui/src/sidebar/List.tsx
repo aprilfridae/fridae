@@ -6,7 +6,7 @@ import { useStore } from "../store";
 import { drawn, endEase, foldProj, sideCalm } from "./ease";
 import { grow, redraw, setXpOpen, xpTab } from "./fold";
 import { rowsOf, type Row } from "./model";
-import { closeMenu, menu, openMenu } from "./ProjectMenu";
+import { closeMenu, menu, openRowMenu } from "./ProjectMenu";
 import { keyMove, startDrag } from "./drag";
 import { AddRow, CatRow, ChatRow, ExpertRowView, MoreRowView, NoneRow, ProjectRow } from "./rows";
 
@@ -59,8 +59,8 @@ export function List() {
   });
   const menuKey = (ev: KeyboardEvent) => {
     if (!(ev.key === "ContextMenu" || (ev.key === "F10" && ev.shiftKey))) return false;
-    const row = (ev.target as Element).closest<HTMLElement>(".proj"); if (!row || !(row.dataset.k || "").startsWith("p:")) return false;
-    ev.preventDefault(); ev.stopPropagation(); openMenu(row.dataset.k!.slice(2), row);
+    const row = (ev.target as Element).closest<HTMLElement>("[data-k]"); if (!row || !openRowMenu(row.dataset.k || "", row)) return false;
+    ev.preventDefault(); ev.stopPropagation();
     return true;
   };
   /* the arrow keys go from row to row; right and left show and hide a chat's experts (and its earlier ones), and
@@ -81,11 +81,13 @@ export function List() {
     if (tw && (tw.getAttribute("aria-expanded") === "true") !== (ev.key === "ArrowRight")) { ev.preventDefault(); tw.click(); }
     else if (ev.key === "ArrowLeft" && me.dataset.of) { const to = all.find((n) => n.dataset.k === me.dataset.of); if (to) { ev.preventDefault(); to.focus(); } }
   };
+  /* a right-click (a Control-click on a Mac) on a project, a chat, an expert or No project opens its menu; anywhere
+     else in the list there is nothing to offer, and the web view's own menu (Reload, Inspect...) stays away too */
   const context = (ev: MouseEvent) => {
-    const row = (ev.target as Element).closest<HTMLElement>(".proj"); if (!row || !(row.dataset.k || "").startsWith("p:")) return;
     ev.preventDefault();
+    const row = (ev.target as Element).closest<HTMLElement>("[data-k]"); if (!row) return;
     /* from the keyboard there is no pointer: the menu opens under the row */
-    openMenu(row.dataset.k!.slice(2), ev.button === 2 || ev.clientX || ev.clientY ? { x: ev.clientX, y: ev.clientY } : row);
+    openRowMenu(row.dataset.k || "", ev.button === 2 || ev.clientX || ev.clientY ? { x: ev.clientX, y: ev.clientY } : row);
   };
   /* the expert the keyboard is on is the one Tab comes back to */
   const focused = (ev: FocusEvent) => {
@@ -93,5 +95,5 @@ export function List() {
     const lead = b.dataset.of.slice(2);
     if (xpTab.get(lead) !== b.dataset.k) { xpTab.set(lead, b.dataset.k!); redraw.poke(); }
   };
-  return <nav class="side-list" id="proj-list" ref={list} onKeyDown={keys} onPointerDown={(ev) => startDrag(ev as PointerEvent, list.current!)} onContextMenu={context} onScroll={() => closeMenu(false)} onfocusin={focused}>{rows.map((r) => draw(r, m.on ? m.path : ""))}</nav>;
+  return <nav class="side-list" id="proj-list" ref={list} onKeyDown={keys} onPointerDown={(ev) => startDrag(ev as PointerEvent, list.current!)} onContextMenu={context} onScroll={() => closeMenu(false)} onfocusin={focused}>{rows.map((r) => draw(r, m.on && m.kind === "p" ? m.path : ""))}</nav>;
 }

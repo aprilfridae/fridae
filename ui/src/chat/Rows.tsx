@@ -138,7 +138,7 @@ function Blocked({ pt, row, p }: { pt: Part; row: Row; p: any }) {
   return (
     <div class={"ask" + en(pt) + (done ? " done" : "")} data-approval={pt.approval ? "1" : undefined}>
       <h4>{pt.said || "The agent was not allowed to run " + names.join(", ")}</h4>
-      <p>{"Agents only run programs you have allowed. Allowing " + (one ? "it" : "them") + " lets every Claude, Cursor and OpenCode chat run " + (one ? "this program" : "these programs") + " from now on without asking (you can take that back in Settings). Gemini chats can only use the building tools."
+      <p>{"Agents only run programs you have allowed. Allowing " + (one ? "it" : "them") + " lets every Claude, Cursor and OpenCode chat run " + (one ? "this program" : "these programs") + " from now on without asking (you can take that back in Settings). Gemini chats run commands only in Full auto."
         + (any.length ? " Note: " + any.join(", ") + (any.length === 1 ? " can" : " can each") + " run any other program, so allowing " + (any.length === 1 ? "it" : "them") + " is close to allowing everything." : "")}</p>
       <pre>{pt.commands.map((c: any) => c.command).join("\n")}</pre>
       {!done && <div class="act"><button class="pill main" onClick={yes}>{"Allow " + names.join(", ") + " and carry on"}</button><button class="pill" onClick={() => finish("Not allowed: " + names.join(", "))}>Not now</button></div>}

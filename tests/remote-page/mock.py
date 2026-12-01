@@ -434,6 +434,13 @@ def chat_api(st, p, q, body, prefix):
                 push(st["events"], {"kind": "agent_removed", "agent": a})
             COND.notify_all()
         return {"ok": True}
+    if p == "/api/project" and body and body.get("action") == "create":   # New project (projects.rs create): a folder in the usual place
+        name = (body.get("name") or "").strip()
+        if not name: return {"ok": False, "error": "Give the project a name first."}
+        parent = body.get("parent") or ("H:/work" if body.get("kind") == "plain" else "H:/games")
+        pr = {"path": parent + "/" + name, "name": name, "type": "game" if body.get("kind") == "game" else "plain"}
+        with COND: st["projects"].append(pr); COND.notify_all()
+        return {"ok": True, "project": pr}
     if p == "/api/project" and body and body.get("action") == "box":   # "Move to" in a project's menu (projects.rs set_box)
         pr = next((x for x in st["projects"] if x["path"] == body.get("path")), None)
         if not pr: return {"ok": False, "error": "That is not one of your projects."}

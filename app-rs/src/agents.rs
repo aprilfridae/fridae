@@ -62,6 +62,10 @@ const WORKER_PROMPT: &str = include_str!("text/worker.txt");
 const CRITIC_PROMPT: &str = include_str!("text/critic.txt");
 const RESEARCH_PROMPT: &str = include_str!("text/research.txt");
 const OTHER_AI_PROMPT: &str = include_str!("text/other_ai.txt");
+/// The same in Full auto, where nothing is refused: its shell commands run (`antigravity::turn_args`,
+/// `codex::command`). Told that commands are refused, Gemini never tried one, on any system (seen on Windows,
+/// 2026-12-01: "Shell commands and browser tools are not available in this session").
+const OTHER_AI_FULL_PROMPT: &str = include_str!("text/other_ai_full.txt");
 /// The same for Gemini on its kept process, where the programs the user allowed do run (`acp::decide`).
 const GEMINI_KEPT_PROMPT: &str = include_str!("text/gemini_kept.txt");
 /// And for Gemini on a process per message outside Full auto: a command is refused by the app's rule and the turn
@@ -77,8 +81,9 @@ const GEMINI_IMAGES_OFF_PROMPT: &str = include_str!("text/gemini_images_off.txt"
 /// agents may generate images on the user's Gemini plan (`paths::gemini_images_on`).
 fn running_text(kind: &str, full: bool, kept: bool, images: bool) -> String {
     let how = match kind {
-        "gemini" if !full && kept => GEMINI_KEPT_PROMPT,
-        "gemini" if !full => GEMINI_TURN_PROMPT,
+        _ if full => OTHER_AI_FULL_PROMPT,
+        "gemini" if kept => GEMINI_KEPT_PROMPT,
+        "gemini" => GEMINI_TURN_PROMPT,
         _ => OTHER_AI_PROMPT,
     };
     match kind {
@@ -8144,8 +8149,13 @@ mod tests {
         assert!(!turn.contains("a refused step ends your turn"), "no longer true of a command: {turn}");
         // its kept process: each command is asked about; Full auto and the other AIs: as before
         assert!(running_text("gemini", false, true, true).contains("shown to the user, who may let that"));
-        assert!(running_text("gemini", true, false, true).starts_with(OTHER_AI_PROMPT) && running_text("gemini", true, true, true).starts_with(OTHER_AI_PROMPT));
         assert_eq!(running_text("chatgpt", false, false, true), OTHER_AI_PROMPT);
+        // Full auto, on either path and for ChatGPT too: commands run, and it is never told they are refused
+        for (kind, kept) in [("gemini", false), ("gemini", true), ("chatgpt", false)] {
+            let t = running_text(kind, true, kept, true);
+            assert!(t.starts_with(OTHER_AI_FULL_PROMPT) && t.contains("shell commands") && t.contains("Run commands yourself"), "{t}");
+            assert!(!t.to_lowercase().contains("refused") && !t.contains("never try"), "{t}");
+        }
         // every Gemini chat: its own image tool, and the way into the project
         for (full, kept) in [(false, false), (false, true), (true, false)] {
             let t = running_text("gemini", full, kept, true);

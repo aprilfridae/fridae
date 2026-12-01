@@ -264,6 +264,24 @@ const READ_ANY: &str = "read_file(*)";
 /// Antigravity's rule that refuses every shell command.
 const COMMANDS_REFUSED: &str = "command(*)";
 
+/// Why a Gemini command was not run in Ask me, and what to do instead, as the chat's card says it ("Not run because
+/// ..."; "There is no button to run it from here, because ...").
+pub const ASK_ME_COMMAND_REASON: &str = "in Ask me Gemini runs no commands: Fridae cannot check how Gemini's own shell would run them";
+pub const ASK_ME_COMMAND_WAY: &str = "on Gemini only Full auto runs commands. To let it, switch this chat to Full auto with the mode button under the message box, or use Claude, Cursor or OpenCode, which ask you about each command";
+
+/// The card for a command step that agy refused by the app's rule (measured, agy 1.5.15: the step ends in `ERROR`
+/// with "permission check failed for unsandboxed \"<command>\": ... Matches user-configured deny rule.",
+/// `command-refused-softly-then-image.ndjson`). None for any other failed step.
+fn refused_card(step: &Value) -> Option<Value> {
+    let info = &step["tool_info"];
+    let said = info["error"]["message"].as_str().unwrap_or("");
+    let command = info["parameters"]["CommandLine"].as_str().filter(|c| !c.trim().is_empty())?;
+    if !(said.contains("unsandboxed") && said.contains("deny rule")) {
+        return None;
+    }
+    Some(json!({"command": command, "shown": crate::opencode::visible(command), "reason": ASK_ME_COMMAND_REASON, "once": false, "no_once": ASK_ME_COMMAND_WAY}))
+}
+
 /// Antigravity's deny rules for the app's own files (`paths::app_protected`): `write_file(<absolute path>)`, which
 /// covers a folder's contents as its grants do.
 fn denied() -> Vec<String> {
@@ -569,6 +587,8 @@ impl Generated {
 pub struct Turn {
     texts: HashMap<i64, String>,
     shown: HashSet<i64>,
+    /// the steps whose refused command has had its card
+    carded: HashSet<i64>,
     said_something: bool,
     made: Generated,
     /// agy's data folder when it is not the app's own home's (a turn on the second account: its home's)
@@ -612,6 +632,13 @@ impl Turn {
                         if let Some(label) = shown_as.filter(|l| !l.is_empty() && !housekeeping) {
                             if self.shown.insert(index) {
                                 out.push(Out::Tool(label.to_string()));
+                            }
+                        }
+                        // a command refused by the app's rule in Ask me (`COMMANDS_REFUSED`): the model is told no and goes
+                        // on, and the user gets a card saying why and how Gemini may run commands
+                        if step["state"] == "ERROR" && self.carded.insert(index) {
+                            if let Some(card) = refused_card(step) {
+                                out.push(Out::Refused(vec![card]));
                             }
                         }
                         // its tool results arrive as text, so the pictures our tools made are found by the paths they report

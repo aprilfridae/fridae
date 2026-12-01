@@ -5,15 +5,19 @@ import { KIND_NOTE } from "../project/NewProject";
 import { api } from "../api";
 import { H } from "./host";
 import { effortOf, focusBox, kickoffChat, modelOf } from "./compose";
-import { machineOf, nameOf } from "../remote/route";
+import { at, machineOf, nameOf } from "../remote/route";
 
 export function StartCard({ p }: { p: any }) {
   const st = p.start;
   if (!st) return null;
   const projects = H.projects, pr = p.project;
-  /* On another of the user's computers (ui/src/remote) a folder is picked or made on that computer's own screen, so
-     the card offers only its projects, or just chatting. */
+  /* On another of the user's computers (ui/src/remote) a new folder is made there by that computer's app, in its usual
+     folder for projects (its answer to GET /api/projects, read once for the card); an existing folder could only be
+     picked on that computer's own screen, so the card offers its projects instead. */
   const m = machineOf(p.draft ? p.key : p.id), mine = projects.projects.filter((x: any) => (x.machine || "") === m);
+  if (m && st.there === undefined) { st.there = null; api(at(m, "/api/projects")).then((r) => { st.there = r || {}; st.paint(); }).catch(() => { st.there = {}; st.paint(); }); }
+  const there = m ? st.there || {} : null, hasGit = there ? !!there.git : !!projects.git;
+  const usual = (k: string) => (there ? (k === "plain" ? there.default_parent_plain : there.default_parent) || (k === "plain" ? "its projects folder" : "its Roblox games folder") : H.parentFor(k));
   const go = (step: string, msg?: string) => { st.step = step; st.msg = msg || ""; st.paint(); };
   async function realize() { if (!p.draft) return p; const id = await H.ensureChat(p.key); return id ? H.agents.get(id) : null; }
   async function use(body: any) {
@@ -25,7 +29,7 @@ export function StartCard({ p }: { p: any }) {
     go(H.startStep(r.project), r.project.note || "");
   }
   const kickoff = async (kind: string) => { const q = await realize(); if (q) kickoffChat(q, kind); };
-  const create = () => use({ action: "create", name: st.name, parent: st.parent || null, git: st.git && projects.git, kind: st.kind });
+  const create = () => use({ action: "create", name: st.name, parent: st.parent || null, git: st.git && hasGit, kind: st.kind });
   const acts: Record<string, () => void> = {
     new: () => { st.focus = true; go("new"); },
     back: () => go("folder"),
@@ -40,9 +44,8 @@ export function StartCard({ p }: { p: any }) {
   let body;
   if (st.step === "folder") {
     body = <>
-      {m ? <><h4>{"A chat on " + nameOf(m)}</h4><p>{"A new project folder is started on " + nameOf(m) + " itself. Here you can just chat, or carry on with one of its projects."}</p></>
-        : <><h4>Start a folder for this project?</h4><p>A folder keeps the project's notes, files and history in one place.</p></>}
-      <div class="act">{!m && <><button class="pill main" onClick={acts.new}>New folder</button><button class="pill" onClick={acts.pick}>Existing folder</button></>}<button class="pill" onClick={acts.skip}>Skip, just chat</button></div>
+      <h4>{m ? "Start a folder for this project on " + nameOf(m) + "?" : "Start a folder for this project?"}</h4><p>A folder keeps the project's notes, files and history in one place.</p>
+      <div class="act"><button class="pill main" onClick={acts.new}>New folder</button>{!m && <button class="pill" onClick={acts.pick}>Existing folder</button>}<button class="pill" onClick={acts.skip}>Skip, just chat</button></div>
       {mine.length > 0 && <><p class="sub">Or carry on with a project:</p><div class="act">{mine.slice(0, 6).map((x: any) => <button class="pill" onClick={() => (p.draft ? H.showProject(x.path, "chat") : use({ action: "use", path: x.path }))}>{x.name}</button>)}</div></>}
     </>;
   } else if (st.step === "new") {
@@ -52,8 +55,9 @@ export function StartCard({ p }: { p: any }) {
       <p class="sub">{KIND_NOTE[st.kind]}</p>
       <div class="keyrow"><input type="text" placeholder="Name of the project" aria-label="Name of the project" autocomplete="off" value={st.name} ref={(i) => { if (i && st.focus) { st.focus = false; i.focus(); } }}
         onInput={(e) => (st.name = e.currentTarget.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); create(); } }} /></div>
-      <p class="sub where">It goes in {st.parent || H.parentFor(st.kind)} &nbsp;<button class="linkish" onClick={acts.where}>Change</button></p>
-      {projects.git
+      {/* the folder picker opens on this computer's screen: for another computer, its usual folder */}
+      <p class="sub where">It goes in {(st.parent || usual(st.kind)) + (m ? " on " + nameOf(m) : "")} &nbsp;{!m && <button class="linkish" onClick={acts.where}>Change</button>}</p>
+      {hasGit
         ? <><div class="act"><button class="switch" role="switch" aria-checked={st.git ? "true" : "false"} onClick={acts.git}><span class="track"><span class="knob" /></span><span class="swl">Start a git repository</span></button></div><p class="sub">Git keeps a history of the project that you can look back through and return to.</p></>
         : <p class="sub">Git is not installed, so no history is kept. You can add it later from git-scm.com.</p>}
       <div class="act"><button class="pill main" onClick={create}>Create</button><button class="pill" onClick={acts.back}>Back</button></div>

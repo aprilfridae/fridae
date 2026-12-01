@@ -66,7 +66,9 @@ and it shows you what it did.
 - **It remembers.** Your notes, skills and the lessons each project teaches it live in one Knowledge folder.
   Agents look things up there instead of reading whole manuals, and only read the part they need.
 - **Your other computers too.** Pair another computer on your network and its projects and chats show up here;
-  a chat can move from one to the other, with its files and the AI's own memory of it.
+  start new projects on it, and move a chat from one to the other, with its files and the AI's own memory of it.
+- **Right-click anything in the sidebar.** Projects, chats and experts each have a menu: rename, close, delete.
+  A deleted chat can be put back.
 - **Windows, macOS and Linux.** A Linux server with no screen can run Fridae too, driven from your other computers.
 - **Nothing happens behind your back.** Fridae never publishes, spends money or deletes your work without asking.
 - **Light on your computer.** Its background checks slow down while no AI is working and pause while the window
@@ -92,7 +94,7 @@ in Cursor, Codex, Gemini CLI and other agents.
 
 ## Download
 
-The latest version is **2.9.1**. Pick the download for your computer from the [latest release](../../releases/latest):
+The latest version is **2.9.2**. Pick the download for your computer from the [latest release](../../releases/latest):
 
 | Your computer | Download | Status |
 |---|---|---|
@@ -101,7 +103,7 @@ The latest version is **2.9.1**. Pick the download for your computer from the [l
 | **Linux** (x86_64) | `Fridae-linux-x86_64.tar.gz` | New. Everything but the Roblox Studio parts (Studio has no Linux version) |
 | **Linux server**, no screen | `Fridae-linux-x86_64-headless.tar.gz` | New. Driven from Fridae on your other computers |
 
-**On 2.9.0 or older?** Download 2.9.1 by hand once. The project moved to a new address on GitHub, and copies from
+**On 2.9.0 or older?** Download the latest version by hand once. The project moved to a new address on GitHub, and copies from
 before 2.9.1 can't follow it to update themselves. From 2.9.1 on, Windows updates itself again.
 
 <details>

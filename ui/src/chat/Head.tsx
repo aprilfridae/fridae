@@ -15,6 +15,7 @@ import { ContextTop } from "./Context";
 import { ovMode } from "../overview/mode";
 import { lib, promoPick, promoTitle } from "../promos/lib";
 import { Chevron } from "../ui/icons";
+import { askDeleteChat } from "../sidebar/DeleteChat";
 
 const DOWN = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3.5l2.5 2.5L7 3.5" /></svg>;
 const CLOSE = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M1.5 1.5l6 6M7.5 1.5l-6 6" /></svg>;
@@ -98,7 +99,7 @@ function ConvMenu({ close, rename }: { close(): void; rename(): void }) {
         ))}
       </details>
     )}
-    {cur && !H.isHelper(cur) && <div class="cv-foot"><button class="linkish" onClick={rename}>Rename this chat</button></div>}
+    {cur && <div class="cv-foot">{!H.isHelper(cur) && <button class="linkish" onClick={rename}>Rename this chat</button>}<button class="linkish" onClick={() => { close(); askDeleteChat(cur.id); }}>{H.isHelper(cur) ? "Delete this expert" : "Delete this chat"}</button></div>}
   </>;
 }
 

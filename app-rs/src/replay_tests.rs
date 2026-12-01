@@ -154,6 +154,13 @@ fn gemini_command_refused_by_the_apps_rule_carries_on_and_the_picture_it_generat
     let texts = said(&ev, "text");
     assert!(texts.last().unwrap().contains("grey_skipping_stone_1795466515478.jpg"), "its last words name the picture: {texts:?}");
     assert!(texts[0].contains("refused"), "and it said the command was refused: {texts:?}");
+    // the user is told too, on a card that says why and how Gemini may run commands (no button to run it from here)
+    let cards: Vec<&Value> = ev.iter().filter(|e| e["kind"] == "refused").collect();
+    assert_eq!(cards.len(), 1, "one card for the one refused command: {:?}", kinds(&ev));
+    let card = &cards[0]["commands"][0];
+    assert_eq!(card["command"], "echo hello-from-shell");
+    assert_eq!(card["once"], false);
+    assert!(card["no_once"].as_str().unwrap().contains("Full auto"), "{card}");
     let images: Vec<&Value> = ev.iter().filter(|e| e["kind"] == "images").collect();
     assert_eq!(images.len(), 1, "{:?}", kinds(&ev));
     assert_eq!(images[0]["urls"].as_array().map(Vec::len), Some(1), "shown from the chat's own pictures folder: {}", images[0]);

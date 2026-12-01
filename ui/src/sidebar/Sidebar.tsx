@@ -1,10 +1,11 @@
 /* The sidebar: an empty head that moves the window (the Mac's window buttons sit in it), the list (List.tsx), or
    while a game's Promos is in front its promos (ui/src/promos/PromoNav.tsx), while Overview is in front its maps
    (ui/src/overview/OvNav.tsx), the foot (Foot.tsx, the control center), and its right edge, which is a handle
-   (Grip.tsx). The project's menu, the dialog that asks before a project goes and the pairing dialog (ui/src/remote)
+   (Grip.tsx). The right-click menu, the dialogs that ask before a project or a chat goes and the pairing dialog (ui/src/remote)
    are drawn over the page (SideOver), outside the part of it that goes inert under a window. */
 import { useEffect, useLayoutEffect } from "preact/hooks";
 import { useStore } from "../store";
+import { DeleteChat } from "./DeleteChat";
 import { DeleteProject } from "./DeleteProject";
 import { Foot } from "./Foot";
 import { Grip } from "./Grip";
@@ -36,5 +37,5 @@ export function Sidebar() {
   );
 }
 export function SideOver() {
-  return <><ProjectMenu /><DeleteProject /></>;
+  return <><ProjectMenu /><DeleteProject /><DeleteChat /></>;
 }

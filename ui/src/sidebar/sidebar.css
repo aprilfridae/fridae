@@ -67,6 +67,7 @@ body.p-dragging, body.p-dragging * { cursor: grabbing !important; -webkit-user-s
 .menu.ctx button { display: flex; align-items: center; width: 100%; height: var(--h-m); padding: 0 8px; border-radius: var(--r-s); font-size: 13px; text-align: left; color: var(--text); }
 .menu.ctx button:hover, .menu.ctx button:focus-visible { background: var(--hover); outline: 0; }
 .menu.ctx button:active { background: var(--press); }
+.menu.ctx button.danger { color: var(--warn); }
 .menu.ctx hr { margin: 4px; border: 0; border-top: 1px solid var(--line); }
 /* a project's name, being changed where it stands */
 .p-rename { position: absolute; z-index: 7; flex: none; padding: 0 7px; font-size: 14px; font-weight: 500; background: var(--raised); border-color: var(--focus); }

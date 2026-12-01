@@ -128,7 +128,7 @@ Where things live:
     `List.tsx` (the list and its keys), `rows.tsx` (one small component per kind of row, each a `memo`), `model.ts`
     (the rows as plain values, worked out from the store), `fold.ts` (whose experts are shown, which projects are
     open and which boxes folded, kept on this computer), `order.ts` (the order the user dragged each box's projects
-    into, and the boxes themselves), `drag.ts` (dragging a project, or a box by its heading; Alt+↑/↓) and `ease.ts` (a list easing open and shut), `ProjectMenu.tsx`, `Rename.tsx`, `DeleteProject.tsx`, `Foot.tsx` (the
+    into, and the boxes themselves), `drag.ts` (dragging a project, or a box by its heading; Alt+↑/↓) and `ease.ts` (a list easing open and shut), `ProjectMenu.tsx` (the right-click menu of every row: project, chat, expert, No project), `Rename.tsx` (a project's or a chat's name, typed where it stands), `DeleteProject.tsx`, `DeleteChat.tsx` (a chat or expert, here or on another computer, to Deleted), `Foot.tsx` (the
     update button, the control center: one switch of the app's places, Chat, Overview, Settings, Usage and, while a
     game is in front, Promos at the end, which grows in and shrinks away; the one in front lit; there is no other
     switch of places, none in the top bar, which only says where you are; then the dot), `Grip.tsx` and `width.ts` (the width: the handle, and
@@ -696,7 +696,13 @@ for the session. Measured with agy 1.5.15, Gemini 3.8 Flash at low effort:
   `echo three && echo four`: a path, a pipe and two joined commands are covered by the one rule). The programs the
   user allowed are still not handed to agy (it runs commands through zsh, which reads the user's `.zshenv`). Full
   auto is unchanged (`--dangerously-skip-permissions`, no command rule). Gemini is told in its standing text
-  (`text/gemini_turn.txt`, chosen by `agents::running_text`).
+  (`text/gemini_turn.txt`, chosen by `agents::running_text`). Each refused command also gets a card in the chat
+  (`antigravity::refused_card`, an `Out::Refused` with no "Run it once"): why it was not run, and that on Gemini only
+  Full auto runs commands.
+- **In Full auto it is told that its commands run** (`text/other_ai_full.txt`, for ChatGPT too). Before 2.9.2 every
+  mode but the two Gemini ones above got `text/other_ai.txt` ("Shell commands ... are refused here ... never try
+  them"), Full auto included, and Gemini believed it: on Windows, in Full auto, it never ran a command and said "Shell
+  commands and browser tools are not available in this session" (the user's chats, 2026-12-01).
 - **Its own list of tool servers is not its to write.** The deny rules name `<workspace>/.agents/mcp_config.json`
   (by the path the app has, and by the real path when that differs), in every mode, as the kept path's gate does:
   agy starts what that list names and the app keeps entries it did not make. Measured in the second recording: the
