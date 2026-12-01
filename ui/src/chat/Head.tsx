@@ -9,8 +9,8 @@ import { closePops } from "./compose";
 import { isHome } from "../remote/route";
 import { PullBar } from "./PullBar";
 import { jumpToLatest, useLatest } from "./Timeline";
-import { FindBar, finder } from "./Find";
-import { ChangesSheet, changesShown, sheet } from "../changes/Changes";
+import { FindBar, finder, findClose } from "./Find";
+import { ChangesSheet, changesShown, changesClose, sheet, peek, peekShown, SeeChanges } from "../changes/Changes";
 import { ContextTop } from "./Context";
 import { ovMode } from "../overview/mode";
 import { lib, promoPick, promoTitle } from "../promos/lib";
@@ -186,11 +186,12 @@ export function ChatHead() {
     if (save && p && name && name !== p.name) { p.name = name; poke(); await api("/api/rename", { agent: p.id, name }); }
   };
   const [text, review, path] = metaOf(p);
-  /* Find in this chat, what the chat changed, and Jump to latest, grow out of the bar's tab (PullBar's drawer); one at a time */
-  const fo = finder.use().open, cs = changesShown(sheet.use()), latest = useLatest();
+  /* Find in this chat, what the chat changed (and, a few seconds after a turn changed files, "See changes?"), and Jump
+     to latest, grow out of the bar's tab (PullBar's drawer); one at a time. The menus close on a press outside them. */
+  const fo = finder.use().open, cs = changesShown(sheet.use()), pk = peekShown(peek.use()), latest = useLatest();
   return (
     <PullBar keep="headout" what="the chat's bar" bar="chathead" onTuck={() => { close(); closePops(); }}
-      drawer={cs ? { w: 1240, h: "fit", body: <ChangesSheet /> } : fo && H.current ? { w: 540, h: 46, body: <FindBar /> } : latest && H.current ? { w: p && p.busy ? 148 : 164, h: 30, body: <Latest busy={!!(p && p.busy)} /> } : null}>
+      drawer={cs ? { w: 1240, h: "fit", dismiss: changesClose, body: <ChangesSheet /> } : fo && H.current ? { w: 540, h: 46, dismiss: findClose, body: <FindBar /> } : pk ? { w: 150, h: 30, body: <SeeChanges /> } : latest && H.current ? { w: p && p.busy ? 148 : 164, h: 30, body: <Latest busy={!!(p && p.busy)} /> } : null}>
       <span class="conv">
         <button class="title" id="chat-title" aria-haspopup="menu" aria-expanded={open ? "true" : "false"} title="This project's chats" hidden={renaming}
           onClick={(ev) => { ev.stopPropagation(); if (!open) { setEver(true); H.loadHistory(); } setOpen(!open); }}><span id="chat-name">{p ? p.name : "New chat"}</span>{DOWN}</button>

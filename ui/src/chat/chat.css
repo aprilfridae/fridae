@@ -4,6 +4,14 @@
 .scroll-frame > .scroll { position: relative; overflow-anchor: none; }
 .main > .dock { position: relative; }
 /* Jump to latest, in the drawer grown out of the chat bar's tab (Head.tsx Latest) */
+.hf-peek { display: flex; align-items: center; justify-content: center; height: 100%; padding: 1px 6px 0; }
+.hf-peek .see-changes { height: 24px; padding: 0 8px; font: 500 12px/1 var(--sans); white-space: nowrap; color: var(--text); background: none; }
+.hf-peek .see-changes:hover, .hf-peek .see-changes:active { color: var(--accent, var(--text)); background: none; }
+/* the close tab hanging from a menu out of the top bar (PullBar.tsx): drawn in the drawer's outline, its arrow up */
+.hf-foot { position: absolute; z-index: 2; width: 64px; height: 0; padding: 0; display: grid; place-items: center; overflow: hidden; opacity: 0;
+  color: var(--dim); background: none; border: 0; pointer-events: none; }
+.hf-foot:hover, .hf-foot:active { color: var(--text); background: none; }
+.hf-foot:focus-visible { outline-offset: 1px; border-radius: 6px; }
 .hf-latest { display: flex; align-items: center; height: 100%; padding: 1px 6px 0; }
 .hf-latest button { display: inline-flex; align-items: center; justify-content: center; height: 24px; color: var(--dim); background: none; transition: color var(--t-fast) ease; }
 .hf-latest button:hover, .hf-latest button:active { color: var(--text); background: none; }

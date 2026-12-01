@@ -21,12 +21,29 @@ import { TabShape, drawerPaths } from "./tab";
 export const TAB_W = 148, TAB_H = 16;
 /* the top bar's height (its glass is the bar's, reaching up behind it); the tab hangs in the middle of the page */
 const TOP = 48;
+/* the close tab hanging from a menu's foot */
+const FOOT_W = 64, FOOT_H = 16;
+const UP = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5l2.5-2.5L7 5.5" /></svg>;
+/* a drawer's outline with the close tab hanging from the middle of its foot, grown f of the way (0: none): the tab's
+   own outline is spliced into the drawer's foot, so the two are one line; its fill is added to the drawer's */
+function withFoot(w: number, h: number, at: { dx: number; dy?: number; k: number }, f: number) {
+  const p = drawerPaths(w, h, at);
+  if (f < 0.01 || w < FOOT_W + 60) return p;
+  const dy = at.dy || 0, fx = +(at.dx + (w - FOOT_W) / 2).toFixed(2);
+  /* the drawer's foot line, half a pixel in (drawerPaths' Y at h - 0.5) */
+  const yl = dy + 0.5 + (h - 1) * at.k;
+  const t = drawerPaths(FOOT_W, FOOT_H, { dx: fx, dy: yl - 0.5, k: f });
+  const line = p.line.replace(/H(-?[\d.]+)/, (_m, rx) => `H${fx}` + t.line.replace(/^M[^C]*/, "") + `H${rx}`);
+  return { ...p, line, fill: p.fill + t.fill };
+}
 const DOWN = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3.5l2.5 2.5L7 3.5" /></svg>;
 
 /* `h`: its height, or "fit": as tall as what it holds, up to the room above the message box (and `most`, when given).
    `fill`: what it holds fills it as it grows and shrinks (its foot rides the drawer's edge); what it holds then marks
    the part that scrolls with data-fit, and is as tall as the rest of it and that part's own first child.
-   `dim`: the page under it is dimmed while it is out, and pressing there calls `dismiss`. */
+   `dim`: the page under it is dimmed while it is out, and pressing there calls `dismiss`.
+   `dismiss`: how it is closed. A drawer that has one is a menu: a press anywhere outside it closes it, and a small tab
+   with an arrow hangs from its foot (one outline with it) that closes it too, for whoever doesn't think of Escape. */
 export type Drawer = { w: number; h: number | "fit"; body: any; most?: number; fill?: boolean; dim?: boolean; dismiss?(): void } | null;
 /* how far down the window an open drawer reaches once grown (0: none), so what it would cover is brought below it */
 let reach = 0;
@@ -64,7 +81,9 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
   const [moving, setMoving] = useState(false);
   const outRef = useRef(out); outRef.current = out;
   const me = useRef<HTMLDivElement>(null), glass = useRef<HTMLDivElement>(null), edge = useRef<SVGPathElement>(null), tab = useRef<HTMLButtonElement>(null), box = useRef<HTMLDivElement>(null);
-  const dimEl = useRef<HTMLDivElement>(null), sayEl = useRef<HTMLSpanElement>(null);
+  const dimEl = useRef<HTMLDivElement>(null), sayEl = useRef<HTMLSpanElement>(null), foot = useRef<HTMLButtonElement>(null);
+  /* whether the drawer out (or the last one, shrinking away) is a menu, with a close tab */
+  const menu = useRef(false);
   /* the palette, when it is this bar's tab it grows out of: over any other drawer asked for */
   const ps = pal.use(), P = palView.Body;
   if (ps.open && ps.host === keep && P) drawer = { w: 660, h: "fit", most: 560, fill: true, dim: true, dismiss: () => closePalette(true), body: <P drawer /> };
@@ -122,10 +141,6 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
     /* the tab follows the outline: wider when it holds a name, and as tall as it is now, so its arrow rides the
        spring with it (dipping and coming back up as a drawer goes back into it, rising out of the line) */
     if (tab.current) { tab.current.style.left = x + "px"; tab.current.style.width = dw + "px"; tab.current.style.height = oh.toFixed(2) + "px"; }
-    const p = drawerPaths(dw, dh, { dx: x, k: out });
-    if (edge.current) edge.current.setAttribute("d", `M0 0.5H${x}L` + p.line.slice(1) + `H${w.toFixed(2)}`);
-    g.style.bottom = -(oh - 1) + "px";
-    g.style.clipPath = `path('M0 0H${w}V${(TOP + h).toFixed(2)}H0Z${drawerPaths(dw, dh, { dx: x, dy: TOP + h - 1, k: out }).fill}')`;
     /* what the drawer holds: in its shape, seen once it has mostly grown; the tab's arrow goes as it grows */
     /* (shrinking away, it fades against the height it had grown to) */
     const t = want(); if (live.current) peak.current = t.h;
@@ -138,6 +153,19 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
     }
     const there = !!kind && arrived.current;
     const k = there ? 1 : Math.max(0, Math.min(1, (dh - TAB_H) / Math.max(1, full - TAB_H)));
+    /* a menu's close tab: out once it has mostly grown, back in as it shrinks away */
+    if (live.current) menu.current = !!live.current.dismiss;
+    const f = menu.current && dw >= FOOT_W + 60 ? Math.max(0, Math.min(1, (k - 0.6) / 0.4)) * out : 0;
+    const p = withFoot(dw, dh, { dx: x, k: out }, f);
+    if (edge.current) edge.current.setAttribute("d", `M0 0.5H${x}L` + p.line.slice(1) + `H${w.toFixed(2)}`);
+    g.style.bottom = -(oh - 1 + FOOT_H * f) + "px";
+    g.style.clipPath = `path('M0 0H${w}V${(TOP + h).toFixed(2)}H0Z${withFoot(dw, dh, { dx: x, dy: TOP + h - 1, k: out }, f).fill}')`;
+    if (foot.current) {
+      const st = foot.current.style;
+      st.left = (x + (dw - FOOT_W) / 2) + "px"; st.top = `calc(100% + ${(oh - 1.5).toFixed(2)}px)`; st.height = (FOOT_H * f).toFixed(2) + "px";
+      st.opacity = String(Math.max(0, (f - 0.4) / 0.6)); st.pointerEvents = f > 0.6 ? "" : "none";
+      foot.current.tabIndex = f > 0.6 ? 0 : -1;
+    }
     if (box.current) {
       /* (shrinking onto a smaller drawer, what it holds comes only as the outline nears its size) */
       const op = there ? 1 : Math.max(0, Math.min((k - 0.55) / 0.45, live.current ? 1 - Math.max(0, dh - t.h) / 40 : 1));
@@ -226,6 +254,18 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
     window.addEventListener("blur", away);
     return () => { clearTimeout(leaveT.current); document.removeEventListener("pointermove", move); document.documentElement.removeEventListener("mouseleave", away); window.removeEventListener("blur", away); };
   }, []);
+  /* a menu out of the bar closes on a press anywhere outside it (the bar, its drawer, its close tab); a press on what it
+     put up elsewhere (a menu of its own, a dialog) does not count */
+  useEffect(() => {
+    const down = (ev: PointerEvent) => {
+      const d = live.current, el = me.current, t = ev.target as Element | null;
+      if (!d || !d.dismiss || !el || !t || !t.closest) return;
+      if (el.contains(t) || t.closest(".menu, .ctx, [role=menu], [role=dialog], .modal, .toast, [data-opens-drawer]")) return;
+      d.dismiss();
+    };
+    document.addEventListener("pointerdown", down, true);
+    return () => document.removeEventListener("pointerdown", down, true);
+  }, []);
   /* the keyboard on the tab (Tab key, not a press) brings it out too */
   const onKeys = (on: boolean) => { const t = tab.current, v = on && !!t && t.matches(":focus-visible"); if (v !== keys.current) { keys.current = v; runRef.current(); } };
 
@@ -270,6 +310,7 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
       <svg class="hf-edge" aria-hidden="true"><path ref={edge} /></svg>
       <div class="hf-in" inert={!out}><div class={bar}>{children}</div></div>
       <button class="hf-tab" ref={tab} aria-expanded={out ? "true" : "false"} aria-label={(out ? "Tuck away " : "Show ") + what} title={(out ? "Tuck away " : "Show ") + what} onClick={fold} onFocus={() => onKeys(true)} onBlur={() => onKeys(false)}><TabShape w={TAB_W} h={TAB_H} />{DOWN}<span class="hf-say" ref={sayEl} aria-live="polite">{say ? say.text : ""}</span></button>
+      <button class="hf-foot" ref={foot} tabIndex={-1} aria-label="Close" title="Close" onClick={() => { const d = live.current; if (d && d.dismiss) d.dismiss(); }}>{UP}</button>
       {lv && <div key={bodyKey(lv.d.body.type)} class={"hf-drawer" + (lv.d.fill ? " fill" : "")} ref={leaveBox} inert>{lv.d.body}</div>}
       {body && <div key={bodyKey(body.type)} class={"hf-drawer" + (now && now.fill ? " fill" : "")} ref={box}>{body}</div>}
     </div>

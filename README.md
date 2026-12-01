@@ -195,7 +195,13 @@ Fridae's own folder and brought up to date after every turn, and every chat asks
 - **Chat**: the project's conversation. In the message box, the button that names the AI and model
   ("Claude · Opus") switches between **Claude**, **Gemini**, **Cursor** and **OpenCode** at any time. Experts a
   Lead starts are chats of their own, listed under the Lead's chat in the sidebar; press one to read that
-  expert's work, or stop it.
+  expert's work, or stop it. Gemini's own helpers show there too, each as a chat under the one that started it.
+  Type <kbd>/</kbd> for the commands, which grow up out of the message box. **/btw** asks a side question while
+  the AI works: it answers in a card above the box, without tools, and the question never joins the chat or stops
+  the work. A message you queue while the AI is busy has **Send now** under it, which hands it over at once.
+  When a turn changes files, **See changes?** peeks out of the chat's top bar for a few seconds; press it and it
+  grows into the changes, file by file. Press anywhere outside the changes (or Find) or the small arrow tab under
+  it to put it away. Links in a chat open: web pages in your browser, files in Finder or Explorer.
 - **Promos**: promo videos from your clips (Roblox games).
 
 **New project** makes a project folder (or adds one you have) and, for a game, finds ideas from Roblox's live

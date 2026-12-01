@@ -27,10 +27,34 @@ export const chatHasChanges = (id: string) => listOf(id).length > 0;
 export function changesOpen(chat: string, pick?: number) {
   const list = listOf(chat), s = sheet.get();
   findClose();   /* the tab's drawer holds one at a time */
+  peekGone();
   sheet.set({ open: true, chat, pick: pick !== undefined ? pick : list.length - 1, n: s.n + 1 });
 }
 /* whether the sheet is out over the chat in front (Head.tsx gives it the chat bar's tab to grow out of) */
 export const changesShown = (s: { open: boolean; chat: string }) => s.open && s.chat === H.current && listOf(s.chat).length > 0;
+/* a turn that changed files: the chat bar's tab peeks out a few seconds asking "See changes?", and pressed, grows into
+   the sheet itself (Head.tsx). Only for the chat in front, and never while the sheet is already out. */
+export const peek = cell({ chat: "", n: 0 });
+const PEEK_MS = 5000;
+let peekT = 0;
+export function changesPeek(chat: string) {
+  const s = sheet.get();
+  if (s.open && s.chat === chat) return;
+  clearTimeout(peekT);
+  const n = peek.get().n + 1;
+  peek.set({ chat, n });
+  peekT = window.setTimeout(() => { if (peek.get().n === n) peek.set({ chat: "", n }); }, PEEK_MS);
+}
+export const peekShown = (k: { chat: string }) => !!k.chat && k.chat === H.current && listOf(k.chat).length > 0;
+function peekGone() { clearTimeout(peekT); const k = peek.get(); if (k.chat) peek.set({ chat: "", n: k.n }); }
+export function SeeChanges() {
+  const k = peek.use();
+  return (
+    <div class="hf-peek">
+      <button class="see-changes" title="Show what this turn changed" onClick={() => { const c = k.chat; peekGone(); if (c) changesOpen(c); }}>See changes?</button>
+    </div>
+  );
+}
 export function changesClose() { const s = sheet.get(); if (s.open) sheet.set({ ...s, open: false }); }
 export function changesToggle() {
   const s = sheet.get(), id = H.current;
@@ -154,7 +178,7 @@ export function ChangedLine({ p, t }: { p: any; t: TurnChanges }) {
       <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2.5h5.5L13 6v7.5H4z" /><path d="M9.5 2.5V6H13" /></svg>
       <span>Changed {n} {n === 1 ? "file" : "files"}</span>
       <span class="cd-sum"><i class="a">+{sum.add}</i> <i class="d">−{sum.del}</i></span>
-      <button class="linkish" onClick={go}>Show changes</button>
+      <button class="linkish" data-opens-drawer onClick={go}>Show changes</button>
     </div>
   );
 }
