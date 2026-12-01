@@ -3767,6 +3767,37 @@ impl Agent {
     }
 
     /// Take back a held message before it is sent.
+    /// "Send now" on a message waiting for this chat while it works. Claude and Gemini are shown it at their next
+    /// step (`swarm::steer_now`), and their turn carries on; another AI, which cannot be reached mid-turn, has its
+    /// turn stopped, and the message goes first when it has (`after_turn` sends what waits). A chat that is not
+    /// working sends it as it is. False when no such message waits.
+    pub fn send_now(self: &Arc<Self>, qid: &str) -> bool {
+        let item = {
+            let mut st = self.st.lock().unwrap();
+            let Some(at) = st.queue.iter().position(|(id, _, _)| id == qid) else { return false };
+            st.queue.remove(at)
+        };
+        let (id, text, ask) = item;
+        if !self.busy() {
+            self.show_queue();
+            self.ask(&text, &ask);
+            return true;
+        }
+        if ask.attachments.is_empty() && crate::swarm::steer_now(self, &text, &ask) {
+            if self.st.lock().unwrap().queue.is_empty() {
+                self.clear_nudge();
+            }
+            self.show_queue();
+            self.put("user", json!({"text": text, "steered": true}));
+            return true;
+        }
+        // first in line, then the turn ends
+        self.st.lock().unwrap().queue.insert(0, (id, text, ask));
+        self.show_queue();
+        self.stop();
+        true
+    }
+
     pub fn unqueue(&self, qid: &str) -> bool {
         let (removed, empty) = {
             let mut st = self.st.lock().unwrap();
@@ -12705,6 +12736,34 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         assert_eq!((row["state"].as_str(), row["error"].as_str()), (Some("stopped"), None));
         thread::sleep(Duration::from_millis(600));
         assert!(!a.st.lock().unwrap().went_for_test.iter().any(|t| t.contains("Add a door")), "not sent after Stop");
+    }
+
+    #[test]
+    fn send_now_steers_claude_and_gemini_and_puts_it_first_for_the_others() {
+        for (ai, steers) in [("claude", true), ("gemini", true), ("chatgpt", false), ("opencode", false)] {
+            let a = new_background_chat(&format!("Send now {ai}"), None).unwrap();
+            {
+                let mut st = a.st.lock().unwrap();
+                st.ai = Some(ai.into());
+                st.running = true; // working, as during a turn (no process: tests start no AI)
+                st.queue.push(("q-older".into(), "older".into(), Ask::default()));
+                st.queue.push(("q-1".into(), "Use blue instead".into(), Ask::default()));
+            }
+            assert!(!a.send_now("q-missing"), "{ai}: nothing to send");
+            assert!(a.send_now("q-1"), "{ai}");
+            let queue: Vec<String> = a.st.lock().unwrap().queue.iter().map(|(id, _, _)| id.clone()).collect();
+            if steers {
+                assert_eq!(queue, ["q-older"], "{ai}: given over at its next step, out of the queue");
+                assert_eq!(crate::swarm::live::take_steer(&a.id), ["Use blue instead"], "{ai}: the hook has it");
+                let last = a.st.lock().unwrap().log.last().cloned().unwrap();
+                assert_eq!((last["kind"].as_str(), last["steered"].as_bool()), (Some("user"), Some(true)));
+            } else {
+                assert_eq!(queue, ["q-1", "q-older"], "{ai}: first in line for when its stopped turn ends");
+                assert!(crate::swarm::live::take_steer(&a.id).is_empty());
+            }
+            let id = a.id.clone();
+            remove_agent(&id);
+        }
     }
 
     #[test]

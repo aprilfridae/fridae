@@ -1285,6 +1285,22 @@ pub fn steer(agent: &Agent, text: &str, ask: &Ask) -> bool {
     true
 }
 
+/// Whether any chat of this AI is shown what is new at its next step: Claude Code and Gemini get the hook in every
+/// chat (`live::claude_settings`, `antigravity::write_hooks`), not only a run's Lead.
+pub fn steerable_now(agent: &Agent) -> bool {
+    matches!(agent.ai().as_str(), "claude" | "gemini")
+}
+
+/// "Send now" on a message waiting for a busy chat: given to it at its next step, as `steer` gives a Lead what the
+/// user writes. False when this chat's AI cannot be reached that way.
+pub fn steer_now(agent: &Agent, text: &str, ask: &Ask) -> bool {
+    if !steerable_now(agent) || !live::put_steer(&agent.id, text) {
+        return false;
+    }
+    STEERED.lock().unwrap_or_else(|e| e.into_inner()).push((agent.id.clone(), text.to_string(), ask.clone()));
+    true
+}
+
 /// A chat's turn ended: what the user wrote to it that the hook did not give over goes first in its queue, as it was
 /// sent (it is in the chat already, so it is not shown again).
 pub fn steer_left(agent: &Agent) {

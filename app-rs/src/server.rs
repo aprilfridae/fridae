@@ -487,6 +487,8 @@ fn post(path: &str, body: Value) -> Reply {
         // Setup > Connections > GitHub, and Project details' Put on GitHub and Push now (github.rs)
         p if p.starts_with("/api/github/") => send_json(crate::github::post(p, &body)),
         "/api/rename" => send_json(json!({"ok": target.as_ref().is_some_and(|a| a.rename(&text_of("name")))})),
+        // "Send now" on a waiting message (`Agent::send_now`)
+        "/api/send-now" => send_json(json!({"ok": target.as_ref().is_some_and(|a| a.send_now(&text_of("qid")))})),
         "/api/unqueue" => send_json(json!({"ok": target.as_ref().is_some_and(|a| a.unqueue(&text_of("qid")))})),
         // the toolbox's Allow/Don't card, answered by the user's press (never by an agent), and the theme the
         // window shows, for the toolbox's theme_read

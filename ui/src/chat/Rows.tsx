@@ -314,7 +314,7 @@ export function RowBody({ row }: { row: Row }) {
         {row.items.map((q: any) => (
           <div class={"you queued" + en(row)} key={q.qid}>
             <div>{q.text}</div>
-            <span class="qmeta">{row.paused ? "Held while the studio run is paused. Sent when you press Resume." : row.kept ? "Kept. Sent with your next message." : "Waiting. Sent the moment it finishes."} <button onClick={() => api("/api/unqueue", { agent: p.id, qid: q.qid })}>Remove</button></span>
+            <span class="qmeta">{row.paused ? "Held while the studio run is paused. Sent when you press Resume." : row.kept ? "Kept. Sent with your next message." : "Waiting. Sent the moment it finishes."} {!row.paused && <button title={p.busy ? (/^(claude|gemini)$/.test(H.chatAi(p)) ? "Give it this now. It reads it at its next step and carries on." : "Stop what it's doing and send this now.") : "Send this now."} onClick={() => api("/api/send-now", { agent: p.id, qid: q.qid })}>Send now</button>} <button onClick={() => api("/api/unqueue", { agent: p.id, qid: q.qid })}>Remove</button></span>
           </div>
         ))}
       </div>
