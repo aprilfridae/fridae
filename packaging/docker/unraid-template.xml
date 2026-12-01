@@ -6,7 +6,7 @@
   <Repository>fridae-headless</Repository>
   <Network>host</Network>
   <Privileged>false</Privileged>
-  <Overview>Fridae with no window, driven from Fridae on your other computers. To pair: on another computer, open Fridae, click the computer's name beside the message box, choose Pair a computer… and press Pair beside this one. The first computer to ask is let in; after that, allow new ones from a paired computer.</Overview>
+  <Overview>Fridae with no window, driven from Fridae on your other computers. To pair: on another computer, open Fridae, go to Settings › Other computers and press Pair beside this one. The first computer to ask is let in; after that, allow new ones from a paired computer.</Overview>
   <Category>Tools:</Category>
   <ExtraParams>--hostname=fridae-unraid --init</ExtraParams>
   <Config Name="Fridae's home" Target="/home/fridae" Default="/mnt/user/appdata/fridae" Mode="rw" Description="Sign-ins, settings, data and projects" Type="Path" Display="always" Required="true">/mnt/user/appdata/fridae</Config>

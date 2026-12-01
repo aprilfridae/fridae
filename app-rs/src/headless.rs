@@ -122,7 +122,7 @@ pub fn banner(version: &str, name: &str, addresses: &[String], port: u16, paired
     let at = if addresses.is_empty() { format!("port {port}") } else { addresses.iter().map(|a| format!("{a}:{port}")).collect::<Vec<_>>().join(", ") };
     let mut s = format!("Fridae {version} is running headless on {name} ({at}).\n");
     s += &match paired {
-        0 => format!("  Nothing is paired yet. On another computer on this network, open Fridae, click the computer's name beside the message box, choose Pair a computer… and press Pair beside {name}. The first to ask is let in.\n"),
+        0 => format!("  Nothing is paired yet. On another computer on this network, open Fridae, go to Settings › Other computers and press Pair beside {name}. The first to ask is let in.\n"),
         1 => "  Paired with 1 computer. Another one can ask from its Settings › Other computers; allow it from the paired one.\n".to_string(),
         n => format!("  Paired with {n} computers. Another one can ask from its Settings › Other computers; allow it from a paired one.\n"),
     };
@@ -330,7 +330,7 @@ mod tests {
     #[test]
     fn the_banner_says_where_it_is_and_how_to_pair() {
         let b = banner("1.2.3", "debian", &["10.0.1.8".into()], 47530, 0);
-        assert_eq!(b, "Fridae 1.2.3 is running headless on debian (10.0.1.8:47530).\n  Nothing is paired yet. On another computer on this network, open Fridae, click the computer's name beside the message box, choose Pair a computer… and press Pair beside debian. The first to ask is let in.\n  To pair by typing the address and a code instead, run: fridae-headless --pair\n");
+        assert_eq!(b, "Fridae 1.2.3 is running headless on debian (10.0.1.8:47530).\n  Nothing is paired yet. On another computer on this network, open Fridae, go to Settings › Other computers and press Pair beside debian. The first to ask is let in.\n  To pair by typing the address and a code instead, run: fridae-headless --pair\n");
         let one = banner("1.2.3", "debian", &[], 47531, 1);
         assert!(one.contains("(port 47531)") && one.contains("Paired with 1 computer.") && one.contains("allow it from the paired one"), "{one}");
         assert!(banner("1.2.3", "debian", &[], 47531, 3).contains("Paired with 3 computers."));
