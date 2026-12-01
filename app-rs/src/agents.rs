@@ -9335,7 +9335,15 @@ mod tests {
     /// computer may have open.
     fn one_move_at_a_time() -> std::sync::MutexGuard<'static, ()> {
         static ONE: Mutex<()> = Mutex::new(());
-        ONE.lock().unwrap_or_else(|e| e.into_inner())
+        let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        // (and room for its two chats, while other tests have chats open)
+        for _ in 0..200 {
+            if slots_taken(&AGENTS.lock().unwrap()) + 2 <= MAX_AGENTS {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        one
     }
 
     /// A chat that moves takes the pictures and files the user attached, and the pictures shown in it: there they
