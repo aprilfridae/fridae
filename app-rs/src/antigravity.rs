@@ -79,13 +79,35 @@ pub fn ask_models_of(account: Option<&str>) -> Option<(String, String, bool, Opt
     if logs.iter().any(|t| crate::signin::asks_to_verify(t)) {
         stderr.push_str("\nVerify your account to continue.\n");
     }
-    let who = logs.iter().rev().find_map(|t| signed_in_as(t));
+    let who = who_in(&home, &logs);
     let list = model_lines(&stdout);
     if !list.is_empty() && account.is_none() {
         let _ = MODELS.set(list);
     }
     Some((stdout, stderr, ok, who))
 }
+
+/// The account agy in `home` is signed in as: what this run's own log says (`signed_in_as`), else the newest earlier
+/// log in that same home that names one (an agy that names it only when it signs in, or a run whose log came late).
+/// Only ever read for an answer that is signed in (`signin::as_whom`), so an old name never signs anyone in. At most
+/// `WHO_LOGS` of the newest logs are read.
+fn who_in(home: &Path, this_run: &[String]) -> Option<String> {
+    if let Some(who) = this_run.iter().rev().find_map(|t| signed_in_as(t)) {
+        return Some(who);
+    }
+    let dir = home.join(".gemini").join("antigravity-cli").join("log");
+    let mut found: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(&dir)
+        .ok()?
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("cli-"))
+        .filter_map(|e| Some((e.metadata().and_then(|m| m.modified()).ok()?, e.path())))
+        .collect();
+    found.sort_by(|a, b| b.0.cmp(&a.0));
+    found.into_iter().take(WHO_LOGS).find_map(|(_, p)| signed_in_as(&fs::read_to_string(p).ok()?))
+}
+
+/// How many of agy's newest logs `who_in` reads back through (each run writes one).
+const WHO_LOGS: usize = 40;
 
 /// The logs agy wrote in `home` since `began` (`<home>/.gemini/antigravity-cli/log/cli-*.log`, one per run), oldest
 /// first. Read only; a missing folder is none.
@@ -731,6 +753,31 @@ mod tests {
         fs::write(log.join("cli-20261125_225128.log"), "I1125 fine\nW1125 You are not logged into Antigravity.\n").unwrap();
         assert!(!log_asks_to_verify(&t, began), "agy's own start-up noise is not it");
         assert!(!log_asks_to_verify(&t.join("nowhere"), began));
+    }
+
+    /// A run whose own log does not name the account (an agy that says it only when it signs in, say) still gets it
+    /// from the newest earlier log in that home that does: never from another home's.
+    #[test]
+    fn the_account_is_found_in_an_earlier_log_when_the_runs_own_does_not_say() {
+        let t = paths::test_dir("agy-who-log");
+        let _ = fs::remove_dir_all(&t);
+        let log = t.join(".gemini").join("antigravity-cli").join("log");
+        fs::create_dir_all(&log).unwrap();
+        let at = |name: &str, text: &str, secs_ago: u64| {
+            let p = log.join(name);
+            fs::write(&p, text).unwrap();
+            fs::File::options().write(true).open(&p).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(secs_ago)).unwrap();
+        };
+        let began = std::time::SystemTime::now() - std::time::Duration::from_secs(1);
+        assert_eq!(who_in(&t, &[]), None, "no log says");
+        at("cli-1.log", "I1130 OAuth: authenticated successfully as older@example.com\n", 900);
+        at("cli-2.log", "I1130 OAuth: authenticated successfully as newer@example.com\n", 600);
+        at("cli-3.log", "I1130 starting\n", 300);
+        let this_run = run_logs(&t, began);
+        assert!(this_run.is_empty());
+        assert_eq!(who_in(&t, &this_run).as_deref(), Some("newer@example.com"), "the newest that says");
+        assert_eq!(who_in(&t, &["I1130 OAuth: authenticated successfully as now@example.com\n".to_string()]).as_deref(), Some("now@example.com"), "this run's own first");
+        assert_eq!(who_in(&t.join("nowhere"), &[]), None);
     }
 
     #[test]

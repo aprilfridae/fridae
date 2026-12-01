@@ -258,9 +258,9 @@ pub fn stand_in_here(given: &StandIn) {
 /// file in its config folder, measured, and the user's setup is linked in by junctions and file links: `link_into`).
 /// Gemini: everywhere too (on Windows an added account keeps its sign-in in a token file in its own folder,
 /// `AGY_CLI_FORCE_FILE_TOKEN_STORAGE`, never in the Credential Manager entry that holds the user's own: `home`).
-/// Not on Linux yet: there Antigravity most likely keeps its sign-in in the desktop's Secret Service (one per login,
-/// not per home folder), so an added account could read or replace the user's own Gemini sign-in. Off until that is
-/// measured (`not_offered_why` says so in the window).
+/// On Linux too, the same way as on Windows: agy there keeps a sign-in in the desktop's keyring when it can (one per
+/// login, not per home folder), so an added account is told to keep its sign-in in a file in its own home
+/// (`AGY_CLI_FORCE_FILE_TOKEN_STORAGE`, measured on Debian 13 with agy 1.5.20: `home`).
 pub fn offered(ai: &str) -> bool {
     match ai {
         "claude" => true,
@@ -269,7 +269,7 @@ pub fn offered(ai: &str) -> bool {
     }
 }
 
-const GEMINI_ADDED_HERE: bool = cfg!(any(windows, target_os = "macos"));
+const GEMINI_ADDED_HERE: bool = cfg!(any(windows, target_os = "macos", target_os = "linux"));
 
 /// What the window says where another account is not offered for an AI that otherwise has them.
 pub fn not_offered_why(ai: &str) -> Option<&'static str> {
@@ -493,19 +493,20 @@ fn token_like(name: &str) -> bool {
     ["token", "oauth", "cred", "auth", "keyring"].iter().any(|w| low.contains(w))
 }
 
-/// The names in `SIGN_IN_FILES`, and on Windows agy's token file as well: there an added Gemini account's sign-in
-/// is always that file (`home`). The one list every reader of an account's sign-in files uses.
+/// The names in `SIGN_IN_FILES`, and on Windows and Linux agy's token file as well: there an added Gemini account's
+/// sign-in is always that file (`home`). The one list every reader of an account's sign-in files uses.
 pub fn sign_in_names() -> Vec<&'static str> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     return SIGN_IN_FILES.iter().copied().chain([GEMINI_TOKEN_FILE]).collect();
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     SIGN_IN_FILES.to_vec()
 }
 
 /// Where agy keeps a sign-in it keeps in a file (`fileTokenStorage`), in its home: the name seen in an account's
 /// folder on a Mac after a sign-in made without a keychain (see DEVELOPING.md); where it is on Windows as well, in
-/// agy's data folder under USERPROFILE (measured: that folder; the name itself not seen on Windows yet).
-#[cfg(windows)]
+/// agy's data folder under USERPROFILE (measured: that folder; the name itself not seen on Windows yet); and on Linux
+/// (measured, agy 1.5.20 on Debian 13: the user's own sign-in there, made with no keyring, is this very file).
+#[cfg(any(windows, target_os = "linux"))]
 const GEMINI_TOKEN_FILE: &str = ".gemini/antigravity-cli/antigravity-oauth-token";
 
 /// Delete a second account's folder: the links in it first, each as a link (never what it points to), then the
@@ -652,17 +653,17 @@ pub fn prepare_of(ai: &str, name: &str) -> Option<PathBuf> {
     }
 }
 
-/// Whether agy's data folder in an added Gemini account's home is the home's own. On Windows the account's sign-in
-/// is a file there (`home`), so `.gemini` or `.gemini/antigravity-cli` that is there and is not a folder itself (a
-/// junction to the user's own `~/.gemini`, say) means nothing runs for the account. Elsewhere: always (the sign-in
-/// is in the home's own keychain, `keychain_its_own`).
+/// Whether agy's data folder in an added Gemini account's home is the home's own. On Windows and Linux the account's
+/// sign-in is a file there (`home`), so `.gemini` or `.gemini/antigravity-cli` that is there and is not a folder
+/// itself (a junction or a link to the user's own `~/.gemini`, say) means nothing runs for the account. On a Mac:
+/// always (the sign-in is in the home's own keychain, `keychain_its_own`).
 fn gemini_data_its_own(home: &Path) -> bool {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     {
         let gemini = home.join(".gemini");
         [gemini.join("antigravity-cli"), gemini].iter().all(|d| fs::symlink_metadata(d).is_err() || real_folder(d))
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = home;
         true
@@ -1335,6 +1336,15 @@ pub fn env_of(cmd: &mut std::process::Command, ai: &str, account: Option<&str>) 
 /// (`AGY_CLI_FORCE_FILE_TOKEN_STORAGE`): its data folder `<USERPROFILE>/.gemini/antigravity-cli`, inside the
 /// account's folder (measured: with the flag a fake home reads "Please sign in"; without it the user's own sign-in
 /// is found from any home). Never set for the user's own account, which keeps the Credential Manager.
+///
+/// On Linux agy keeps a sign-in in the desktop's keyring when it can reach one (its own log: a "composite" token
+/// storage, keyring first), and that keyring is the login's, not the home's. So there too an added account is told
+/// to keep its sign-in in a file (measured on Debian 13, agy 1.5.20, in a scratch home: with the flag, "Please sign
+/// in" and "Using file-based token storage because AGY_CLI_FORCE_FILE_TOKEN_STORAGE is set"; the data folder
+/// `<HOME>/.gemini/antigravity-cli`, its plugin secrets `<HOME>/.config/antigravity`). The XDG variables are taken
+/// out, so a user's own XDG_CONFIG_HOME (or data, cache, state) never points that account at the user's folders:
+/// without them every place is under HOME. Not measured: a Linux desktop with a keyring running (the server had
+/// none); the flag is agy's own switch for exactly that.
 pub fn home(cmd: &mut std::process::Command, dir: &Path) {
     cmd.env("HOME", dir);
     #[cfg(windows)]
@@ -1342,6 +1352,13 @@ pub fn home(cmd: &mut std::process::Command, dir: &Path) {
         cmd.env("USERPROFILE", dir);
         cmd.env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1");
         crate::paths::quiet_gemini_updater(dir);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        cmd.env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1");
+        for k in ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"] {
+            cmd.env_remove(k);
+        }
     }
     for k in ["CFFIXED_USER_HOME", "ANTIGRAVITY_APP_DATA_DIR", "ANTIGRAVITY_EXECUTABLE_DATA_DIR", "ANTIGRAVITY_CONFIG_REL_DIR"].into_iter().chain(KEPT_FROM_SECOND) {
         cmd.env_remove(k);
@@ -1756,7 +1773,7 @@ mod tests {
     #[test]
     fn offered_per_ai() {
         assert!(offered("claude"));
-        assert_eq!(offered("gemini"), cfg!(any(windows, target_os = "macos")), "Gemini's added accounts are offered on Windows too (a token file of their own), not on Linux yet");
+        assert!(offered("gemini"), "Gemini's added accounts are offered everywhere: a keychain of their own on a Mac, a token file of their own on Windows and Linux");
         assert_eq!(not_offered_why("gemini").is_some(), !offered("gemini"), "where it is not offered the window says why");
         assert_eq!(not_offered_why("claude"), None);
         assert!(!offered("cursor") && !offered("opencode") && !offered(""));
@@ -2426,6 +2443,39 @@ mod tests {
         // the token file is among the sign-in files no agent may read, and is deleted with the sign-in's place
         assert!(sign_in_files().contains(&dir.join(GEMINI_TOKEN_FILE)));
         assert!(SIGN_IN_PLACES.iter().any(|p| GEMINI_TOKEN_FILE.starts_with(p)));
+        let _ = fs::remove_dir_all(&dir);
+        stand_in(false, false);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_extra_gemini_account_uses_a_token_file_in_its_own_folder() {
+        let _l = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        stand_in_tagged("linuxtoken");
+        let dir = base().join("gemini-2-linuxtoken");
+        let _ = fs::remove_dir_all(&dir);
+        let get = |cmd: &std::process::Command, key: &str| cmd.get_envs().find(|(k, _)| *k == key).map(|(_, v)| v.map(|v| v.to_string_lossy().to_string()));
+        // every agy command of an added account (sign-in, status, turns) is pointed at its own home
+        let mut agy = std::process::Command::new("agy");
+        assert!(env_of(&mut agy, "gemini", Some("gemini-2-linuxtoken")));
+        assert_eq!(get(&agy, "HOME"), Some(Some(dir.to_string_lossy().to_string())));
+        // a token file there, never the login's keyring, which is the same for every home
+        assert_eq!(get(&agy, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"), Some(Some("1".to_string())));
+        // and no XDG folder of the user's is left to point it back at theirs
+        for gone in ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "ANTIGRAVITY_APP_DATA_DIR"].into_iter().chain(KEPT_FROM_SECOND) {
+            assert_eq!(get(&agy, gone), Some(None), "{gone} is taken out");
+        }
+        let mut turn = std::process::Command::new("agy");
+        home(&mut turn, &dir);
+        assert_eq!(get(&turn, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"), Some(Some("1".to_string())));
+        // the token file is among the sign-in files no agent may read, and goes with the account on Remove
+        assert!(sign_in_files().contains(&dir.join(GEMINI_TOKEN_FILE)));
+        assert!(SIGN_IN_PLACES.iter().any(|p| GEMINI_TOKEN_FILE.starts_with(p)));
+        // a home whose agy data folder is a link (to the user's own ~/.gemini, say) is not used
+        let _ = fs::create_dir_all(&dir);
+        let _ = fs::remove_dir_all(dir.join(".gemini"));
+        std::os::unix::fs::symlink(paths::test_dir("users-gemini"), dir.join(".gemini")).unwrap();
+        assert!(!gemini_data_its_own(&dir));
         let _ = fs::remove_dir_all(&dir);
         stand_in(false, false);
     }

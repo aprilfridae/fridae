@@ -3314,8 +3314,21 @@ wry on WebKitGTK 4.1, arboard. `cargo build --no-default-features` has no window
 - The computer's name (`remote_common::computer_name`): COMPUTERNAME on Windows, `scutil --get ComputerName` on a Mac,
   else the host name without its domain. HOSTNAME is a shell's variable, not set for a program started by systemd,
   Docker or Finder.
-- Not on Linux: Roblox Studio and its plugin (Studio has no Linux version; they say so), a second Gemini account
-  (`accounts::offered`: agy may keep its sign-in in the Secret Service there; not measured).
+- Not on Linux: Roblox Studio and its plugin (Studio has no Linux version; they say so).
+- **A second Gemini account on Linux** (2026-11-30, `accounts::home`): as on Windows, an added account's agy keeps
+  its sign-in in a file in the account's own home (`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`,
+  `<home>/.gemini/antigravity-cli/antigravity-oauth-token`), never the login's keyring, and the XDG variables are taken
+  out so nothing resolves to the user's own folders. Measured on Debian 13 with agy 1.5.20 in a scratch home: with the
+  flag "Please sign in" and agy's log "Using file-based token storage because AGY_CLI_FORCE_FILE_TOKEN_STORAGE is set";
+  without it, over SSH, agy also picked a file ("SSH session detected"), but on a desktop it tries the keyring first.
+  The user's own sign-in on that server was this very file and was unchanged afterwards. Not measured: a desktop
+  Linux with a keyring running.
+- **Which Google account a Gemini sign-in is** (2026-11-30, `antigravity::who_in`): agy never prints it; its log of a
+  run says "OAuth: authenticated successfully as <email>" (measured on the Mac and the server: every run). When the
+  run's own log does not say (an agy that only writes it at sign-in, or a log that came late), the newest of the last
+  40 logs in that same home that does is used. Only for an answer that is signed in, so an old name never signs
+  anyone in. Not measured: the Windows log (assumed `<USERPROFILE>/.gemini/antigravity-cli/log/cli-*.log`, the data
+  folder agy uses there). A Windows copy built before 38a2e8f shows "Signed in" with no email for every Gemini account.
 - **Zombies count on Linux.** `kill -0 -- -<group>` succeeds on Linux while the group's only member is a zombie
   (exited, not yet reaped); a Mac says the group is empty. Stop waited out STOP_GRACE on every Linux turn until
   `paths::signal_group` read `/proc` for "-0" there, zombies left out. A test that checks an orphan is gone polls
