@@ -54,7 +54,8 @@ function ExpertBar({ h }: { h: any }) {
     <div class="xp-bar" id="xp-bar">
       {/* a member of a team's run can be written to on its Lead's team board */}
       <span id="xp-bar-text">{who + "'s own chat, read only. " + (m && of ? "To tell it something, write @" + H.bdName(m.name) + " on the team board beside “" + of.name + "”." : of ? "“" + of.name + "” started it and talks to it." : "The chat that started it is closed.")}</span>
-      <button class="pill sm" id="xp-stop" hidden={!h.busy} onClick={() => api("/api/stop", { agent: h.id })}>Stop</button>
+      {/* one of Gemini's own helpers (app-rs/src/agy_helpers.rs) runs inside Gemini: only Gemini stops it */}
+      <button class="pill sm" id="xp-stop" hidden={!h.busy || h.role === "gemini-helper"} onClick={() => api("/api/stop", { agent: h.id })}>Stop</button>
       <button class="pill sm" id="xp-lead" hidden={!(of || H.chatKnown(h.parent))} onClick={() => H.openChatById(h.parent)}>{of && H.leadsRun(of) ? "Open the Lead's chat" : "Open the chat that started it"}</button>
       <button class="linkish" id="xp-close" hidden={!!h.busy} title="Close this expert. Its chat stays saved, and it stays in the list to open again." onClick={() => api("/api/remove", { agent: h.id })}>Close</button>
     </div>

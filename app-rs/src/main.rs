@@ -15,6 +15,7 @@ mod agents;
 mod alerts;
 mod app_mcp;
 mod antigravity;
+mod agy_helpers;
 mod attach;
 mod board;
 mod caps;

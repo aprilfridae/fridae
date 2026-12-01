@@ -498,6 +498,9 @@ pub enum Out {
     Compaction { state: &'static str, error: Option<String> },
     /// The slash commands the AI offers for this conversation (an ACP agent's `available_commands_update`).
     Commands(Vec<String>),
+    /// The turn's conversation folder in agy's data (`brain/<c>`), and when the turn began: where the helpers agy
+    /// starts on its own are written down (`agy_helpers`), to show as chats.
+    Helpers(PathBuf, std::time::SystemTime),
     /// The step the AI is at while it starts, as t3code names them (`threadExecution.ts`): "resume" while it loads
     /// the chat's conversation, "start" when that is done (the plain "Starting"). Only steps the AI really reports.
     Starting(&'static str),
@@ -593,15 +596,22 @@ pub struct Turn {
     made: Generated,
     /// agy's data folder when it is not the app's own home's (a turn on the second account: its home's)
     pub data: Option<PathBuf>,
+    /// when this turn was first read, and whether its helpers are being looked for
+    began: Option<std::time::SystemTime>,
+    helpers: bool,
 }
 
 impl Turn {
     pub fn feed(&mut self, e: &Value) -> Vec<Out> {
         let mut out = Vec::new();
+        self.began.get_or_insert_with(std::time::SystemTime::now);
         let step = &e["step_update"];
         if let Some(id) = e["conversation_id"].as_str().or(step["conversation_id"].as_str()).or(e["result"]["conversation_id"].as_str()).filter(|s| !s.is_empty()) {
             out.push(Out::Conversation(id.to_string()));
             if let Some(dir) = conversation_dir(&self.data.clone().unwrap_or_else(data_dir), id) {
+                if !std::mem::replace(&mut self.helpers, true) {
+                    out.push(Out::Helpers(dir.clone(), self.began.unwrap_or_else(std::time::SystemTime::now)));
+                }
                 self.made.watch(dir);
             }
         }
@@ -750,6 +760,17 @@ pub fn explain(stderr: &str, got_result: bool) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_turn_names_its_conversation_folder_once_so_its_helpers_are_looked_for() {
+        let mut t = Turn::default();
+        let first = t.feed(&json!({"event": "init", "conversation_id": "d0d30b1b-e3d6", "init": {"model": "gemini-4-neon-high"}}));
+        let dirs: Vec<PathBuf> = first.iter().filter_map(|o| if let Out::Helpers(d, _) = o { Some(d.clone()) } else { None }).collect();
+        assert_eq!(dirs, [data_dir().join("brain").join("d0d30b1b-e3d6")]);
+        let again = t.feed(&json!({"event": "step_update", "step_update": {"conversation_id": "d0d30b1b-e3d6", "step_index": 1, "step_type": "tool", "state": "ACTIVE", "tool_name": "manage_subagents"}}));
+        assert!(!again.iter().any(|o| matches!(o, Out::Helpers(..))), "once a turn");
+        assert!(Turn::default().feed(&json!({"event": "init", "conversation_id": "../x"})).iter().all(|o| !matches!(o, Out::Helpers(..))), "never a folder outside agy's");
+    }
 
     /// agy prints nothing of who is signed in; its log of every run names the account (measured, 2026-11-30).
     #[test]

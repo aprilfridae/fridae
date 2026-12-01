@@ -3595,6 +3595,37 @@ impl Agent {
         }
     }
 
+    /// How many things this chat's log holds.
+    pub fn events_count(&self) -> usize {
+        self.st.lock().unwrap().log.len()
+    }
+
+    /// A helper Gemini started on its own (`agy_helpers`), shown as this chat: its task, as a message to it.
+    pub fn mirror_task(&self, text: &str) {
+        self.put("user", json!({"text": text}));
+    }
+
+    /// … its words.
+    pub fn mirror_text(&self, text: &str) {
+        self.put("text", json!({"text": text}));
+    }
+
+    /// … a line for a call it made.
+    pub fn mirror_tool(&self, name: &str) {
+        let short = name.rsplit("__").next().unwrap_or(name).to_string();
+        self.show_tool(&short, studio_tool(name));
+    }
+
+    /// … whether it works: shown as a chat's turn is, though no process of the app's runs it.
+    pub fn mirror_working(&self, on: bool) {
+        let was = std::mem::replace(&mut self.st.lock().unwrap().running, on);
+        if on && !was {
+            self.put("busy", json!({"value": true}));
+        } else if !on && was {
+            self.put("done", json!({}));
+        }
+    }
+
     /// Write this chat to disk so it can be reopened later. Empty chats are not kept.
     pub fn save(&self) {
         let data = {
@@ -5552,6 +5583,8 @@ impl Agent {
     fn take_reply(self: &Arc<Self>, out: Out, t: &mut TurnEnd) {
         match out {
             Out::Conversation(id) => got_session(&mut self.st.lock().unwrap(), id),
+            // Gemini's own helpers, as chats under this one
+            Out::Helpers(dir, since) => crate::agy_helpers::watch(self, dir, since),
             Out::Model(name) => self.put("model", json!({"name": name})),
             Out::Tool(name) => {
                 // these AIs do not say what a tool was asked, so any rbxkit, Studio or file tool counts
@@ -6585,6 +6618,15 @@ pub fn new_agent(ai: Option<&str>) -> Option<Arc<Agent>> {
 pub fn spawn_helper(team_id: Option<&str>, role: &str, name: &str, project: Option<String>, ai: Option<String>, parent: Option<&str>) -> Option<Arc<Agent>> {
     spawn_named(team_id, Some(role), name, project, ai, None, parent, None)
 }
+
+/// A chat for a helper Gemini started on its own (`agy_helpers`): an expert of `parent`'s, in its project, named for
+/// the helper's role, which the app shows but never runs (the role `GEMINI_HELPER` says so: nothing is sent to it).
+pub fn gemini_helper(parent: &Arc<Agent>, role: &str) -> Option<Arc<Agent>> {
+    spawn_named(None, Some(GEMINI_HELPER), role, parent.project(), Some("gemini".into()), parent.model(), Some(&parent.id), None)
+}
+
+/// The role of a chat that shows one of Gemini's own helpers.
+pub const GEMINI_HELPER: &str = "gemini-helper";
 
 /// A helper or expert started by a chat's `rbx_team` spawn, on the AI and model `expert_ai::resolve` chose.
 #[allow(clippy::too_many_arguments)]

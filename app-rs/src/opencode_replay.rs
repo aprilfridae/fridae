@@ -147,6 +147,7 @@ fn replay_with(case: &str, resume: bool, twist: impl FnOnce(&str) -> Twist) -> (
             Out::Compaction { state, .. } => format!("compaction {state}"),
             Out::Commands(c) => format!("commands {}", c.join(",")),
             Out::Starting(p) => format!("starting {p}"),
+            Out::Helpers(d, _) => format!("helpers {}", d.display()),
             Out::Finished => "finished".into(),
         })
     });
