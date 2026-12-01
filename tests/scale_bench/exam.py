@@ -218,8 +218,8 @@ def code_commit():
 
 
 def search_version():
-    files = [os.path.join(REPO, f) for f in SEARCH_CODE]
-    files += [os.path.join(REPO, "rbxrag", f) for f in os.listdir(os.path.join(REPO, "rbxrag")) if f.endswith(".py")]
+    files = [os.path.join(REPO, "python", f) for f in SEARCH_CODE]
+    files += [os.path.join(REPO, "python", "rbxrag", f) for f in os.listdir(os.path.join(REPO, "python", "rbxrag")) if f.endswith(".py")]
     return L.file_hash(files)
 
 

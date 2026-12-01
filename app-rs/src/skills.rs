@@ -151,7 +151,7 @@ fn command(args: &[&str]) -> std::process::Command {
         }
         None => {
             let mut c = std::process::Command::new(paths::python());
-            c.arg(PATHS.kit.join("rbxskills.py")).arg("skills").args(args);
+            c.arg(PATHS.kit.join("python").join("rbxskills.py")).arg("skills").args(args);
             paths::quiet(&mut c);
             c
         }

@@ -2,6 +2,7 @@
 import os, tempfile, unittest
 from unittest import mock
 
+import _paths  # noqa: F401  (python/ and packaging/ on the search path)
 from rbxpromo import engine
 
 try:

@@ -122,7 +122,7 @@ fn command(args: &[String]) -> std::process::Command {
         const WRAP: &str = "import sys, os\nkit, home = sys.argv[1:3]\nsys.path.insert(0, kit)\nimport rbxpaths\nrbxpaths.HOME_DIR = home\nrbxpaths.KNOWLEDGE_DIR = os.path.join(home, 'Knowledge')\nrbxpaths.CONFIG = os.path.join(home, 'config.json')\nimport rbxskills\nrbxskills.HOME = home\nimport rbx\nrbx.main(sys.argv[3:])\n";
         let home = paths::test_dir("vault-home");
         let mut c = std::process::Command::new(paths::python());
-        c.args(["-c", WRAP]).arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("..")).arg(&home).args(args);
+        c.args(["-c", WRAP]).arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("python")).arg(&home).args(args);
         c.env("PYTHONIOENCODING", "utf-8").env("FRIDAE_USER_CLAUDE", home.join("claude")).env("CLAUDE_CONFIG_DIR", "");
         paths::quiet(&mut c);
         return c;
@@ -1403,7 +1403,7 @@ x [user]");
 
     #[test]
     fn no_agent_tool_reaches_a_send() {
-        let kit_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let kit_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("python");
         for file in ["rbxkit_mcp.py", "rbxshare.py"] {
             let text = fs::read_to_string(kit_dir.join(file)).unwrap();
             for word in ["vault/send", "vault/prepare", "share_mode", "share::"] {

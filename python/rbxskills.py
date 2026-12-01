@@ -876,7 +876,7 @@ def _installed_copies():
     for name, files in built.items():
         guide = os.path.basename(os.path.dirname(files["SKILL.md"]))
         hashes = set()
-        for kit in {KIT, install.KIT}:
+        for kit in {rbxpaths.SRC, install.SRC}:  # {{RBXKIT}} is the folder rbx.py is in
             items = []
             for rel, src in files.items():
                 if any(p.startswith(".") or p in SKIP_DIRS for p in rel.split("/")):

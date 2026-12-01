@@ -1,6 +1,7 @@
 """Local voiceover (Kokoro) and word timing (Whisper). Skips without a ready engine."""
 import os, tempfile, time, unittest, wave
 
+import _paths  # noqa: F401  (python/ and packaging/ on the search path)
 from rbxpromo import engine
 
 READY = engine.status()["ready"]

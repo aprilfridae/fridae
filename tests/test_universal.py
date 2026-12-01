@@ -3,8 +3,8 @@ a system without Studio (Linux)."""
 import os, sys, tempfile, unittest
 from unittest import mock
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import _paths  # noqa: F401  (python/ and packaging/ on the search path)
 import rbxpaths
 import rbxstudio
 

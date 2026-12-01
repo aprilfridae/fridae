@@ -87,12 +87,12 @@ def dir_mb(path):
 
 def engine_hash():
     h = hashlib.sha256()
-    for root in (os.path.join(REPO, "rbxrag"),):
+    for root in (os.path.join(REPO, "python", "rbxrag"),):
         for f in sorted(os.listdir(root)):
             if f.endswith(".py"):
                 with open(os.path.join(root, f), "rb") as fh:
                     h.update(f.encode() + fh.read())
-    with open(os.path.join(REPO, "rbxvault.py"), "rb") as fh:
+    with open(os.path.join(REPO, "python", "rbxvault.py"), "rb") as fh:
         h.update(fh.read())
     return h.hexdigest()[:12]
 

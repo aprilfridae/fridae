@@ -1,4 +1,4 @@
-// The version and the release repository live in one place: ../rbxpaths.py.
+// The version and the release repository live in one place: ../python/rbxpaths.py.
 use std::fs;
 
 fn pick(src: &str, key: &str) -> String {
@@ -11,8 +11,8 @@ fn pick(src: &str, key: &str) -> String {
 }
 
 fn main() {
-    println!("cargo:rerun-if-changed=../rbxpaths.py");
-    let src = fs::read_to_string("../rbxpaths.py").unwrap_or_default();
+    println!("cargo:rerun-if-changed=../python/rbxpaths.py");
+    let src = fs::read_to_string("../python/rbxpaths.py").unwrap_or_default();
     println!("cargo:rustc-env=FRIDAE_VERSION={}", pick(&src, "VERSION"));
     println!("cargo:rustc-env=FRIDAE_REPO={}", pick(&src, "UPDATE_REPO"));
 }

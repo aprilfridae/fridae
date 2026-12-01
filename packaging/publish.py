@@ -13,8 +13,9 @@ copies install the first .zip they find (update.rs, pick_asset).
 """
 import os, re, subprocess, sys, zipfile
 
-KIT = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, KIT)
+HERE = os.path.dirname(os.path.abspath(__file__))  # <repo>/packaging
+KIT = os.path.dirname(HERE)
+sys.path[:0] = [HERE, os.path.join(KIT, "python")]
 from build_app import BUILD
 
 OLD_EXE_NAME = "Fridae Studios.exe"
@@ -24,7 +25,7 @@ def main():
     if len(sys.argv) < 3 or not re.fullmatch(r"\d+\.\d+\.\d+", sys.argv[1]):
         sys.exit(__doc__)
     version, notes = sys.argv[1], sys.argv[2]
-    path = os.path.join(KIT, "rbxpaths.py")
+    path = os.path.join(KIT, "python", "rbxpaths.py")
     src = open(path, encoding="utf-8").read()
     src, n = re.subn(r'^VERSION = "[^"]+"', 'VERSION = "%s"' % version, src, count=1, flags=re.M)
     if n != 1:

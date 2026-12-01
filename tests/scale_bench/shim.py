@@ -20,7 +20,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))  # the worktree whose engine is measured
 if REPO not in sys.path:
-    sys.path.insert(0, REPO)
+    sys.path.insert(0, os.path.join(REPO, "python"))
 
 
 # ------------------------------------------------------------------ pointing the tools at a bench corpus

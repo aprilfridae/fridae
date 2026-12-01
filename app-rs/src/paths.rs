@@ -151,7 +151,7 @@ pub fn work(name: &str) -> PathBuf {
 pub fn mcp_command() -> Vec<String> {
     match &PATHS.cli_exe {
         Some(exe) => vec![exe.display().to_string(), "--mcp".into()],
-        None => vec![python().into(), PATHS.kit.join("rbxkit_mcp.py").display().to_string()],
+        None => vec![python().into(), PATHS.kit.join("python").join("rbxkit_mcp.py").display().to_string()],
     }
 }
 
@@ -165,7 +165,7 @@ pub fn cli(args: &[&str]) -> Command {
         }
         None => {
             let mut c = Command::new(python());
-            c.arg(PATHS.kit.join("rbx.py"));
+            c.arg(PATHS.kit.join("python").join("rbx.py")); // from source: the repo's python/ folder
             c
         }
     };

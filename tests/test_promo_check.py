@@ -1,6 +1,7 @@
 """The promo self-check: safe zones, hook, loudness, contrast. Pure-layout tests need no engine."""
 import json, os, tempfile, unittest
 
+import _paths  # noqa: F401  (python/ and packaging/ on the search path)
 from rbxpromo import check as mod
 from rbxpromo import engine
 from rbxpromo.recipe import STYLES

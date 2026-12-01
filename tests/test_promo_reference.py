@@ -1,6 +1,7 @@
 """Reference-video breakdown and the style list. Skips without an installed engine."""
 import os, tempfile, unittest
 
+import _paths  # noqa: F401  (python/ and packaging/ on the search path)
 from rbxpromo import engine
 
 READY = engine.status()["ready"]

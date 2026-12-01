@@ -7,6 +7,7 @@ frames are drawn with numpy/OpenCV and piped to the engine's ffmpeg as PNGs; onl
 import os
 import subprocess
 
+import _paths  # noqa: F401  (python/ and packaging/ on the search path)
 from rbxpromo import engine
 
 _COLOURS = [(0, 0, 255), (255, 0, 0), (0, 200, 0), (0, 220, 220)]  # BGR

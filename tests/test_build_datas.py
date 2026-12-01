@@ -5,6 +5,7 @@ import shutil
 import tempfile
 import unittest
 
+import _paths  # noqa: F401  (python/ and packaging/ on the search path)
 import build_datas
 
 

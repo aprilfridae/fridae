@@ -272,7 +272,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("tool-jobs")).unwrap();
         let (f, pidfile) = (dir.join("tool-jobs").join("c1.jsonl"), dir.join("child.pid"));
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("rbxkit_mcp.py");
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("python").join("rbxkit_mcp.py");
         let mut cmd = Command::new(paths::python());
         cmd.arg(&script).env("RBXKIT_CALL_BUDGET", "0.5").env("RBXKIT_TEST_TOOLS", "1").env("RBXKIT_WORK", dir.join("work")).env("FRIDAE_TOOL_JOBS", &f);
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());

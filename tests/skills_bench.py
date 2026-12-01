@@ -22,6 +22,7 @@ Also: the token count of the instructions' skills part before (fb64721's catalog
 pinned core), and the OVERLAP check (the similar() scores the import computed: its decisions against the closest
 pairs it let in).
 """
+import _paths  # noqa: F401  (python/ and packaging/ on the search path)
 import argparse
 import importlib.util
 import json
@@ -33,7 +34,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "python"))
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
 
 CASES = os.path.join(HERE, "skills_bench_cases.json")

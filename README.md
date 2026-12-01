@@ -349,8 +349,8 @@ Bundled guides and fonts keep their own licences; see [`THIRD_PARTY.md`](THIRD_P
 ## Source
 
 Everything the program is made of is in this repository: the window (Rust, in `app-rs`), the page it shows
-(`ui/`), the tool server and tools (Python, `rbxkit_mcp.py` and the `rbx*.py` files), the agent guides (`vault`,
-`routing.txt`) and the Studio plugin (`studio/`). See [DEVELOPING.md](DEVELOPING.md) for how it fits together and
+(`ui/`), the tool server and tools (Python, in `python/`), the agent guides (`vault`,
+`python/routing.txt`), the builds (`packaging/`) and the Studio plugin (`studio/`). See [DEVELOPING.md](DEVELOPING.md) for how it fits together and
 how to build it.
 
 <sub>The screenshots show made-up demo projects (`tests/remote-page/demo.py`).</sub>

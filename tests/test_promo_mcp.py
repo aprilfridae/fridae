@@ -3,11 +3,12 @@ import ast, glob, io, json, os, subprocess, sys, time, unittest
 from contextlib import redirect_stdout, redirect_stderr
 from unittest import mock
 
+import _paths  # noqa: F401  (python/ and packaging/ on the search path)
 import rbxkit_mcp
 from rbxpromo import engine, reference, tool
 from rbxpromo.recipe import RecipeError
 
-KIT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+KIT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "python")  # the Python tools
 READY = {"node": "n", "renderer": True, "browser": True, "whisper": True, "voice": True, "ready": True,
          "missing": [], "download_mb": 0}
 

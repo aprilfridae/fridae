@@ -5,6 +5,7 @@ Prints notes and bytes per top-level folder, exact duplicates, near-duplicates (
 stubs, link-list pages, broken [[wikilinks]], and the notes that no broad query returns in its top 10.
 Uses a temporary work folder for the index cache.
 """
+import _paths  # noqa: F401  (python/ and packaging/ on the search path)
 import hashlib
 import json
 import os
@@ -14,7 +15,7 @@ import tempfile
 from collections import Counter, defaultdict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "python"))
 
 QUERIES = [
     # the bench tasks

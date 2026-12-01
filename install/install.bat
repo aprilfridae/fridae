@@ -6,6 +6,6 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-python "%~dp0install.py" %*
+python "%~dp0..\python\install.py" %*
 echo.
 pause

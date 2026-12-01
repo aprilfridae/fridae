@@ -23,8 +23,9 @@ run on newer ones.
 """
 import os, platform, shutil, stat, subprocess, sys, tarfile
 
-KIT = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, KIT)
+HERE = os.path.dirname(os.path.abspath(__file__))  # <repo>/packaging
+KIT = os.path.dirname(HERE)
+sys.path[:0] = [HERE, os.path.join(KIT, "python")]
 from rbxpaths import VERSION
 
 OUT = os.environ.get("FRIDAE_BUILD_DIR") or os.path.join(KIT, "build-out")
@@ -138,7 +139,7 @@ def build_folder(headless=False):
     window = os.path.join(target, "release", "fridae")
     print("Building the tools (Python) ...")
     dist, work = os.path.join(OUT, "dist-headless" if headless else "dist"), os.path.join(OUT, "build")
-    run(sys.executable, "-m", "PyInstaller", os.path.join(KIT, "rbxkit.spec"), "--noconfirm", "--distpath", dist, "--workpath", work, cwd=KIT)
+    run(sys.executable, "-m", "PyInstaller", os.path.join(HERE, "rbxkit.spec"), "--noconfirm", "--distpath", dist, "--workpath", work, cwd=KIT)
     folder = os.path.join(dist, TOOLS_NAME)
     if headless:
         shutil.copyfile(window, os.path.join(folder, HEADLESS_NAME))

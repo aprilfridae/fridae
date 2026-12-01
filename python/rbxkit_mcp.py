@@ -13,7 +13,7 @@ import base64, json, os, re, subprocess, sys, tempfile, threading, time, uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rbxpaths
-from rbxpaths import KIT, VERSION, KitError, cli, mcp_command, no_window
+from rbxpaths import KIT, SRC, VERSION, KitError, cli, mcp_command, no_window
 MAX_IMAGE = 1_500_000
 MAX_IMAGES = 4
 
@@ -48,7 +48,7 @@ More tools, for when they fit:
   for their reports. Give each a full brief; they start knowing nothing.
 - Studio snippets (rbx_studio_snippet): `vet_asset` before trusting an inserted model, `perf_capture` for frame time and
   instance budgets, `session_recorder` to record what a playtest was like for the player, `sound_probe` to measure a sound.
-""".replace("{routing}", open(os.path.join(KIT, "routing.txt"), encoding="utf-8").read())
+""".replace("{routing}", open(os.path.join(SRC, "routing.txt"), encoding="utf-8").read())
 
 # What a chat whose project is not a Roblox one is told (RBXKIT_ROBLOX=0): the general tools only.
 GENERAL_INSTRUCTIONS = """rbxkit: Fridae's tools for any project. rbx_vault searches the user's knowledge vault and notes (search
@@ -106,7 +106,7 @@ GUIDE_FILES = {
 
 def fill(text):
     """Replace the install-location placeholders in guides."""
-    return text.replace("{{RBXKIT}}", KIT.replace("\\", "/")).replace("{{RBXKIT_WIN}}", KIT)
+    return text.replace("{{RBXKIT}}", SRC.replace("\\", "/")).replace("{{RBXKIT_WIN}}", SRC)
 
 
 def run_rbx(args, stdin=None, timeout=600):

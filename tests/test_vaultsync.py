@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+import _paths  # noqa: F401  (python/ and packaging/ on the search path)
 import rbxpaths
 import rbxskills
 import rbxvaultnew

@@ -597,7 +597,7 @@ fn apply_command(staged: &Path, manifest: &Path) -> std::process::Command {
         const WRAP: &str = "import sys, os\nkit, home = sys.argv[1:3]\nsys.path.insert(0, kit)\nimport rbxpaths\nrbxpaths.HOME_DIR = home\nrbxpaths.KNOWLEDGE_DIR = os.path.join(home, 'Knowledge')\nrbxpaths.CONFIG = os.path.join(home, 'config.json')\nimport rbx\nrbx.main(sys.argv[3:])\n";
         let home = knowledge().parent().map(Path::to_path_buf).unwrap_or_default();
         let mut c = std::process::Command::new(paths::python());
-        c.args(["-c", WRAP]).arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("..")).arg(home).args(args).env("PYTHONIOENCODING", "utf-8");
+        c.args(["-c", WRAP]).arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("python")).arg(home).args(args).env("PYTHONIOENCODING", "utf-8");
         paths::quiet(&mut c);
         return c;
     }

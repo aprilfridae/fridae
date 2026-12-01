@@ -25,6 +25,7 @@ try:
 except ImportError:
     np = None
 
+import _paths  # noqa: F401  (python/ and packaging/ on the search path)
 import rbxkit_mcp
 
 POSIX = os.name == "posix"
@@ -630,7 +631,7 @@ class ImageToolTests(ToolCase):
     def test_a_call_that_is_ended_mid_way_leaves_no_empty_file_and_no_folder(self):
         # as a cancelled job is ended, or one whose turn is over: SIGTERM while agy is still working
         import signal, subprocess
-        kit = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        kit = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "python")
         code = ("import sys; sys.path.insert(0, %r); import rbxkit_mcp; "
                 "rbxkit_mcp.HANDLERS['rbx_image']({'action': 'generate', 'prompt': 'a boat', 'size': '64x64', 'name': 'Boat'})" % kit)
         env = dict(os.environ, RBXKIT_WORK=self.work, FAKE_AGY_MODE="slow")

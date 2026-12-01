@@ -10,6 +10,7 @@ import unittest
 from unittest import mock
 import zlib
 
+import _paths  # noqa: F401  (python/ and packaging/ on the search path)
 import rbxpaths
 from rbxrag import chunks
 from rbxrag import engine

@@ -10,6 +10,7 @@ New way, measured as the tools answer:
 - expert (its file in vault/Fridae/Team): its rule guides whole (one rbx_guide call, at most two topics), one
   rbx_guide call with `outline: true` for its other guides, then the same search and three sections.
 """
+import _paths  # noqa: F401  (python/ and packaging/ on the search path)
 import json
 import os
 import sys
@@ -18,7 +19,7 @@ import time
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "python"))
 
 # (task, guides the old expert file loaded whole, guides/notes a good answer should come from)
 TASKS = [

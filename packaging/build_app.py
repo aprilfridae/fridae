@@ -14,7 +14,8 @@ Where things go:
 """
 import glob, os, shutil, subprocess, sys
 
-KIT = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.abspath(__file__))  # <repo>/packaging
+KIT = os.path.dirname(HERE)
 APP_RS = os.path.join(KIT, "app-rs")
 BUILD = os.environ.get("FRIDAE_BUILD_DIR") or (r"H:\rbxkit-build" if os.path.isdir("H:\\") else os.path.join(KIT, "build-out"))
 APP_NAME = "Fridae"
@@ -122,7 +123,7 @@ def build(quiet=False):
     out, env = build_window()
     print("Building the tools (Python) ...")
     pipe = subprocess.DEVNULL if quiet else None
-    subprocess.run([sys.executable, "-m", "PyInstaller", os.path.join(KIT, "rbxkit.spec"), "--noconfirm",
+    subprocess.run([sys.executable, "-m", "PyInstaller", os.path.join(HERE, "rbxkit.spec"), "--noconfirm",
                     "--distpath", dist, "--workpath", os.path.join(BUILD, "build")], cwd=KIT, check=True, stdout=pipe, stderr=pipe)
     exe = os.path.join(app, EXE_NAME)
     shutil.copyfile(os.path.join(out, "fridae.exe"), exe)

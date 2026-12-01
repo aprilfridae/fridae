@@ -1848,12 +1848,14 @@ mod tests {
                 }
             }
         }
-        // every folder under the app's sources and the page's, and the Python tools at the root
+        // every folder under the app's sources, the page's, the Python tools' and the build's
         let mut files = Vec::new();
         walk(&root.join("src"), &mut files);
-        walk(&root.join("..").join("ui"), &mut files);
-        files.extend(std::fs::read_dir(root.join("..")).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "py")));
+        for dir in ["ui", "python", "packaging"] {
+            walk(&root.join("..").join(dir), &mut files);
+        }
         assert!(files.len() > 30 && files.iter().any(|f| f.parent().is_some_and(|d| d.ends_with("text"))), "the app's sources were found, sub-folders too: {}", files.len());
+        assert!(files.iter().any(|f| f.ends_with("python/rbxkit_mcp.py")), "the Python tools were read too");
         let mut uses: std::collections::HashMap<String, usize> = Default::default();
         for file in files {
             let text = std::fs::read_to_string(&file).unwrap_or_default();

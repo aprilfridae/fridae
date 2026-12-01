@@ -1,6 +1,7 @@
 """Renders through the engine's Remotion project (promo/scripts/render.mjs). Skips without an engine."""
 import io, json, os, subprocess, tempfile, unittest, wave
 
+import _paths  # noqa: F401  (python/ and packaging/ on the search path)
 from rbxpromo import engine
 from rbxpromo.recipe import STYLES, recipe_duration, validate
 

@@ -53,7 +53,7 @@ jobs:
           echo "APPIMAGETOOL=$RUNNER_TEMP/tools/appimagetool" >> "$GITHUB_ENV"
 
       - name: Build the AppImage and the .tar.gz
-        run: python build_linux.py
+        run: python packaging/build_linux.py
 
       - uses: actions/upload-artifact@v4
         with:

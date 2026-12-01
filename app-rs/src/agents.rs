@@ -43,7 +43,7 @@ pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 /// The app's standing instructions, for any work: nothing in them is about Roblox.
 static SYSTEM_PROMPT: LazyLock<String> = LazyLock::new(|| include_str!("text/system.txt").to_string());
 /// What a Roblox project adds: Studio, the Roblox tools and the guide routing table (shared with the tool server).
-static ROBLOX_PROMPT: LazyLock<String> = LazyLock::new(|| include_str!("text/roblox.txt").replace("{routing}", include_str!("../../routing.txt")));
+static ROBLOX_PROMPT: LazyLock<String> = LazyLock::new(|| include_str!("text/roblox.txt").replace("{routing}", include_str!("../../python/routing.txt")));
 /// The standing instructions with the project's own part: a Roblox project gets the Roblox part and the game's
 /// (PROJECT.md as the game bible, checkpoints of the place's scripts); any other project the general part.
 fn project_prompt(prompt: String, path: &str, roblox: bool) -> String {

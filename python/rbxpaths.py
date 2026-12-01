@@ -1,6 +1,7 @@
 """Where rbxkit keeps things, whether it runs from source or as a packaged .exe.
 
-KIT   read-only program files (blender/, studio/, vault/, rigs/)
+KIT   read-only program files (blender/, studio/, vault/, rigs/): the repo's top folder when run from source
+SRC   the Python tools themselves: the repo's python/ folder from source, KIT in a packaged app
 WORK  everything the tools produce; always user-writable
 """
 import json, os, sys, time
@@ -12,10 +13,12 @@ FROZEN = bool(getattr(sys, "frozen", False))
 
 if FROZEN:
     KIT = getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
+    SRC = KIT
     # the app is called Fridae; its data folder keeps the old name, Fridae Studios, so nothing moves
     HOME_DIR = os.path.join(os.path.expanduser("~"), "Documents", "Fridae Studios")
 else:
-    KIT = os.path.dirname(os.path.abspath(__file__))
+    SRC = os.path.dirname(os.path.abspath(__file__))  # <repo>/python
+    KIT = os.path.dirname(SRC)
     HOME_DIR = KIT
 
 WORK = os.environ.get("RBXKIT_WORK") or os.path.join(HOME_DIR, "work")
@@ -61,14 +64,14 @@ def cli(args):
     """Command line that runs the rbx tool with these arguments."""
     if FROZEN:
         return [_cli_exe(), "--rbx"] + list(args)
-    return [sys.executable, os.path.join(KIT, "rbx.py")] + list(args)
+    return [sys.executable, os.path.join(SRC, "rbx.py")] + list(args)
 
 
 def mcp_command():
     """Command line that starts the MCP server."""
     if FROZEN:
         return [_cli_exe(), "--mcp"]
-    return [sys.executable, os.path.join(KIT, "rbxkit_mcp.py")]
+    return [sys.executable, os.path.join(SRC, "rbxkit_mcp.py")]
 
 
 # Roblox Studio runs on Windows and macOS only: Roblox makes no Linux version (Vinegar runs it under Wine, which Fridae

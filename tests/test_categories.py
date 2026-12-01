@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+import _paths  # noqa: F401  (python/ and packaging/ on the search path)
 import rbxcategories as cats
 import rbxpaths
 

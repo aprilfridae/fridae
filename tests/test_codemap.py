@@ -4,7 +4,7 @@
 """
 import json, os, shutil, sys, tempfile, unittest
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import _paths  # noqa: F401  (python/ and packaging/ on the search path)
 import rbxcodemap as cm
 
 try:

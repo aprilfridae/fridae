@@ -18,17 +18,17 @@ You need:
    agent (Studio > Assistant settings). That is what lets the agent see and
    edit your place; rbxkit adds everything around it.
 
-Then unzip this folder somewhere permanent and double-click **`install.bat`**
-(or run `python install.py`). It installs three Python libraries, finds
+Then unzip this folder somewhere permanent and double-click **`install/install.bat`**
+(or run `python python/install.py`). It installs three Python libraries, finds
 Blender, and connects rbxkit to the agents it finds on your computer. Restart
 your agent afterwards.
 
 For an agent it did not find, add this MCP server by hand (the installer
-prints the exact lines for your computer; `python install.py --print` shows
+prints the exact lines for your computer; `python python/install.py --print` shows
 them again):
 
 ```json
-{ "mcpServers": { "rbxkit": { "command": "python", "args": ["<this folder>/rbxkit_mcp.py"] } } }
+{ "mcpServers": { "rbxkit": { "command": "python", "args": ["<this folder>/python/rbxkit_mcp.py"] } } }
 ```
 
 Check everything at any time with `rbx doctor`.
@@ -38,9 +38,9 @@ Check everything at any time with `rbx doctor`.
 The chat window is a Rust program in `app-rs` (a native WebView2 window showing
 `ui/index.html`). It runs Claude Code with the rbxkit and Roblox Studio tools
 attached and shows the images they return. The tools stay in Python: the window
-starts them as `fridae-cli.exe --mcp` and `fridae-cli.exe --rbx`. `build_exe.bat`
-(or `python build_app.py`) builds both and puts them in one folder; it needs
-Rust and PyInstaller. On a Mac, `python3 build_mac.py` builds
+starts them as `fridae-cli.exe --mcp` and `fridae-cli.exe --rbx`. `packaging\build_exe.bat`
+(or `python packaging/build_app.py`) builds both and puts them in one folder; it needs
+Rust and PyInstaller. On a Mac, `python3 packaging/build_mac.py` builds
 `build-out/Fridae-macOS.dmg` the same way. The packaged app needs no Python or Rust installed; it keeps
 its output in `Documents/Fridae Studios/work`.
 
@@ -557,7 +557,7 @@ spec is `docs/superpowers/specs/2026-11-23-ui-cleanup-design.md`.
   `every_fixture_is_scrubbed` fails if the user's folder, the scratch path or an email shows up. To add one, record
   with the real tool into a scratch folder and scrub the same way; nothing in them may be typed by hand.
 - The app by hand, in a scratch folder so the real `Documents/Fridae Studios` is never touched. Make
-  `<scratch>/kit` with symlinks to this repo's `ui`, `team`, `rbxkit_mcp.py` and `rbx.py` and its own `config.json`
+  `<scratch>/kit` with symlinks to this repo's `ui`, `team` and `python` and its own `config.json`
   (`{"chat_ai": "claude", "projects": [{"name": "...", "path": "<scratch game folder>"}]}`; `git init` the game),
   then run the dev binary:
 
@@ -3337,7 +3337,7 @@ wry on WebKitGTK 4.1, arboard. `cargo build --no-default-features` has no window
 - **Build and test machine:** `packaging/linux/build.Dockerfile` (Debian 13 with the WebKitGTK headers, Xvfb, Rust).
   Run it with `--init`: without a reaper as PID 1, killed orphans stay zombies and "is it gone" checks fail.
   The full app's window is checked under `Xvfb :99` with a screenshot (`PIL.ImageGrab.grab(xdisplay=":99")`).
-- **Packages:** `build_linux.py` (the desktop `.tar.gz`, and an AppImage when linuxdeploy is there) and
+- **Packages:** `packaging/build_linux.py` (the desktop `.tar.gz`, and an AppImage when linuxdeploy is there) and
   `build_linux.py --headless` (`fridae-headless`, the tools, `fridae-headless.service`, `README-headless.txt`). The
   Linux app's self-update never picks the headless file (`update.rs`, `Build::LinuxTar`).
 - **systemd:** `packaging/linux/fridae-headless.service`, a user unit (`systemctl --user`); it outlives the login only
@@ -3348,9 +3348,18 @@ wry on WebKitGTK 4.1, arboard. `cargo build --no-default-features` has no window
 
 ## Folders
 
-- `rbx.py`, `rbx*.py`, `blender/` - the tools.
-- `rbxkit_mcp.py` - the MCP server agents connect to.
-- `rbxcodemap.py` - the code map's builder (Graphify, the Luau pass and the Roblox links); `app-rs/src/codemap.rs` keeps the maps up to date.
+- `app-rs/` - the window (Rust). `ui/` - the page it shows (`ui/src`, bundled into `ui/app.js` by `ui/build.py`).
+- `python/` - the Python tools: `rbx.py` and the `rbx*.py` files, `rbxpromo/`, `rbxrag/`, `cli_main.py` (what the
+  packaged `fridae-cli` runs), `install.py` (the from-source installer, also read by `rbxskills`) and `routing.txt`.
+  From source, `rbxpaths.SRC` is this folder and `rbxpaths.KIT` the repo's top folder; packaged, both are the bundle.
+- `packaging/` - the builds: `build_app.py` and `build_exe.bat` (Windows), `build_mac.py`, `build_linux.py`,
+  `rbxkit.spec` (PyInstaller, run from the top folder), `build_datas.py`, `publish.py`, `make_release.py`, and
+  `docker/`, `linux/`.
+- `install/` - from source on Windows: `install.bat`, `rbx.cmd`; and `START-HERE-app.txt` (the packaged app's
+  `START HERE.txt`).
+- `blender/` - the Blender tools.
+- `python/rbxkit_mcp.py` - the MCP server agents connect to.
+- `python/rbxcodemap.py` - the code map's builder (Graphify, the Luau pass and the Roblox links); `app-rs/src/codemap.rs` keeps the maps up to date.
 - `studio/` - Luau that runs in Roblox Studio.
 - `vault/` - Fridae's own knowledge (Obsidian-readable), one folder per category: `Roblox/` (the Roblox notes in
   numbered sections, and `Roblox/Skills/`: Fridae's game guides, the roblox-skills subjects and LihFolk's guides),

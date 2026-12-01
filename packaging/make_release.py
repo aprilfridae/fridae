@@ -2,9 +2,10 @@
 """Zip rbxkit for sharing. Leaves out your work files and local settings."""
 import os, sys, zipfile
 
-KIT = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.abspath(__file__))  # <repo>/packaging
+KIT = os.path.dirname(HERE)
 import sys
-sys.path.insert(0, KIT)
+sys.path[:0] = [HERE, os.path.join(KIT, "python")]
 from rbxpaths import VERSION
 SKIP_DIRS = {"work", "__pycache__", ".git", "build", "dist"}
 SKIP_FILES = {"config.json"}

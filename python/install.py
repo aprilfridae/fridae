@@ -11,9 +11,10 @@ it only adds or refreshes its own entries.
 """
 import argparse, json, os, re, shutil, subprocess, sys
 
-KIT = os.path.dirname(os.path.abspath(__file__))
+SRC = os.path.dirname(os.path.abspath(__file__))  # the Python tools: <repo>/python from source
+KIT = SRC if getattr(sys, "frozen", False) else os.path.dirname(SRC)  # the repo's top folder (vault/, agents/)
 HOME = os.path.expanduser("~")
-SERVER = os.path.join(KIT, "rbxkit_mcp.py")
+SERVER = os.path.join(SRC, "rbxkit_mcp.py")
 LIBS = (("numpy", "numpy"), ("PIL", "pillow"), ("cv2", "opencv-python"),
         # the knowledge index (rbxrag): local embeddings, sparse vectors and reranking, and the vector store
         ("fastembed", "fastembed==0.9.*"), ("qdrant_client", "qdrant-client==1.20.*"),
@@ -26,7 +27,7 @@ def say(msg=""):
 
 
 def fill(text):
-    return text.replace("{{RBXKIT}}", KIT.replace("\\", "/")).replace("{{RBXKIT_WIN}}", KIT)
+    return text.replace("{{RBXKIT}}", SRC.replace("\\", "/")).replace("{{RBXKIT_WIN}}", SRC)
 
 
 def install_libs():
@@ -252,7 +253,7 @@ def main():
         say("  No known agent found on this computer.")
     print_settings()
     say("\n3. Check")
-    subprocess.run([sys.executable, os.path.join(KIT, "rbx.py"), "doctor"])
+    subprocess.run([sys.executable, os.path.join(SRC, "rbx.py"), "doctor"])
     say("\nLast step, in Roblox Studio: turn on the Studio MCP server (Assistant settings) and connect it to")
     say("your agent too. rbxkit supplies the tools around Studio; the Studio MCP is what edits your place.")
     say("Restart your agent so it picks up the new tools.")

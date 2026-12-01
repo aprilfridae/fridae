@@ -7,9 +7,10 @@ import sys
 import tempfile
 import unittest
 
+import _paths  # noqa: F401  (python/ and packaging/ on the search path)
 import rbxproject
 
-KIT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+KIT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "python")  # the Python tools
 
 
 def plugin_answer():

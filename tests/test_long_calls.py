@@ -7,6 +7,7 @@ server offers only under RBXKIT_TEST_TOOLS=1.
 
 RBXKIT_TEST_SERVER="<command>" runs them all against another form of the server, such as the packaged one
 ("/path/to/fridae-cli --mcp"); by default it is this checkout's rbxkit_mcp.py under the Python running the tests."""
+import _paths  # noqa: F401  (python/ and packaging/ on the search path)
 import importlib.util
 import json
 import os
@@ -22,7 +23,7 @@ import threading
 import time
 import unittest
 
-KIT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+KIT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "python")  # the Python tools
 POSIX = os.name == "posix"
 SERVER = shlex.split(os.environ.get("RBXKIT_TEST_SERVER") or "") or [sys.executable, os.path.join(KIT, "rbxkit_mcp.py")]
 FROM_SOURCE = not os.environ.get("RBXKIT_TEST_SERVER")

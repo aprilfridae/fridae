@@ -4,8 +4,9 @@
 import os
 import sys
 
-HERE = os.path.abspath(os.getcwd())
-sys.path.insert(0, HERE)
+HERE = os.path.abspath(os.getcwd())  # the repo's top folder: the build scripts run PyInstaller there
+SRC = os.path.join(HERE, "python")    # the Python tools
+sys.path[:0] = [os.path.join(HERE, "packaging"), SRC]
 import build_datas  # noqa: E402
 
 datas = [(os.path.join(HERE, d), d) for d in ("blender", "studio", "agents", "rigs", "licenses")]
@@ -18,7 +19,7 @@ for folder, dirs, files in os.walk(os.path.join(HERE, "ui")):
 # go in, the Roblox guides whole (the one-time move copies them into Knowledge)
 datas += build_datas.vault_datas(HERE)
 datas.append((os.path.join(HERE, "README.md"), "."))
-datas.append((os.path.join(HERE, "routing.txt"), "."))
+datas.append((os.path.join(SRC, "routing.txt"), "."))
 datas.append((os.path.join(HERE, "THIRD_PARTY.md"), "."))
 # the promo engine's install copies this Remotion project into the engine folder; its node_modules are
 # installed there by npm, never shipped (from source, `npm` may have left one here)
@@ -60,7 +61,7 @@ for pkg in ["graphify", "networkx", "rapidfuzz", "yaml"] + sorted(m.name for m i
     hidden += h
 datas += copy_metadata("graphifyy")
 
-a = Analysis(["cli_main.py"], pathex=[HERE], datas=datas, binaries=binaries, hiddenimports=hidden,
+a = Analysis([os.path.join(SRC, "cli_main.py")], pathex=[SRC], datas=datas, binaries=binaries, hiddenimports=hidden,
              excludes=["tkinter", "matplotlib", "scipy", "pandas", "IPython", "pytest", "torch", "tensorflow", "webview", "clr",
                        "onnxruntime.training", "onnxruntime.quantization", "onnxruntime.transformers", "onnxruntime.tools", "onnx", "sympy"])
 pyz = PYZ(a.pure)
@@ -70,4 +71,4 @@ cli = EXE(pyz, a.scripts, [], exclude_binaries=True, name="fridae-cli", console=
 import shutil
 coll = COLLECT(cli, a.binaries, a.datas, name="Fridae", upx=False)
 
-shutil.copyfile(os.path.join(HERE, "START-HERE-app.txt"), os.path.join(DISTPATH, "Fridae", "START HERE.txt"))
+shutil.copyfile(os.path.join(HERE, "install", "START-HERE-app.txt"), os.path.join(DISTPATH, "Fridae", "START HERE.txt"))

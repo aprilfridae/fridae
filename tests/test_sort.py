@@ -11,6 +11,7 @@ import time
 import unittest
 from unittest import mock
 
+import _paths  # noqa: F401  (python/ and packaging/ on the search path)
 import rbxcategories as cats
 import rbxpaths
 import rbxsort
@@ -97,7 +98,7 @@ class SortCase(unittest.TestCase):
         # the app's vault, with the chooser's table
         v = os.path.join(self.kit, "vault")
         os.makedirs(os.path.join(v, "Fridae", "Data"))
-        shutil.copy(os.path.join(os.path.dirname(os.path.abspath(cats.__file__)), "vault", "Fridae", "Data", "categories.json"),
+        shutil.copy(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(cats.__file__))), "vault", "Fridae", "Data", "categories.json"),
                     os.path.join(v, "Fridae", "Data", "categories.json"))
         write(os.path.join(v, "Roblox", "04 Data and Persistence", "DataStore Fundamentals.md"), "Save with care.")
         write(os.path.join(v, "Roblox", "LICENSE.md"), "CC BY 4.0, LihFolk")
@@ -449,7 +450,7 @@ class RobustTests(SortCase):
             "    real_rm(p)\n"
             "rbxsort._rename, rbxsort._rm = rename, rm\n"
             "rbxsort.migrate(appdata, kit=kit)\n")
-        env = dict(os.environ, PYTHONPATH=repo, RBXKIT_PROJECT="", RBXKIT_ROBLOX="")
+        env = dict(os.environ, PYTHONPATH=os.path.join(repo, "python"), RBXKIT_PROJECT="", RBXKIT_ROBLOX="")
         done = subprocess.run([sys.executable, "-c", script, self.home, self.kit, self.appdata, self.game],
                               cwd=repo, env=env, capture_output=True, text=True)
         self.assertEqual(done.returncode, 9, done.stderr)
@@ -476,7 +477,7 @@ class RobustTests(SortCase):
             "def stop(*a, **k): os._exit(9)\n"
             "rbxsort._move_game = stop\n"
             "rbxsort.migrate(appdata, kit=kit)\n")
-        env = dict(os.environ, PYTHONPATH=repo, RBXKIT_PROJECT="", RBXKIT_ROBLOX="")
+        env = dict(os.environ, PYTHONPATH=os.path.join(repo, "python"), RBXKIT_PROJECT="", RBXKIT_ROBLOX="")
         done = subprocess.run([sys.executable, "-c", script, self.home, self.kit, self.appdata],
                               cwd=repo, env=env, capture_output=True, text=True)
         self.assertEqual(done.returncode, 9, done.stderr)

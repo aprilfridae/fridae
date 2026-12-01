@@ -18,6 +18,7 @@ from unittest import mock
 
 import numpy as np
 
+import _paths  # noqa: F401  (python/ and packaging/ on the search path)
 import rbxpaths
 from rbxrag import models, serve, setup
 from rbxrag.engine import Engine
@@ -386,7 +387,7 @@ class ServiceProcessTests(unittest.TestCase):
     holds. It keeps serving while the pipe is open, and is gone within seconds of the app's end being closed (as the OS
     does when the app ends, however it ends). Light mode with an empty folder: it binds before it loads any model."""
 
-    ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "python")  # the Python tools
 
     def test_it_runs_while_its_stdin_is_open_and_ends_once_it_closes(self):
         import subprocess

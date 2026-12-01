@@ -1,6 +1,7 @@
 """rbxmerge.merge3: the three-way merge Pull newest uses, with no git. A clash is None, never conflict marks."""
 import unittest
 
+import _paths  # noqa: F401  (python/ and packaging/ on the search path)
 import rbxmerge
 
 

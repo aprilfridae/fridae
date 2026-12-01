@@ -13,6 +13,7 @@ import time
 import unittest
 from unittest import mock
 
+import _paths  # noqa: F401  (python/ and packaging/ on the search path)
 import rbxnotes
 import rbxpaths
 import rbxupkeep
