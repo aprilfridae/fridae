@@ -674,11 +674,7 @@ fn login_args(ai: &str, link: bool) -> &'static [&'static str] {
 /// stand-in that does nothing, in the app's own folder. (Not on Windows, where none of this was measured.)
 #[cfg(unix)]
 fn no_browser(cmd: &mut Command) {
-    let dir = paths::work("no-browser");
-    let _ = std::fs::create_dir_all(&dir);
-    for name in ["open", "xdg-open", "browser"] {
-        put_stand_in(&dir.join(name));
-    }
+    let Some(dir) = stand_in_dir(&paths::work("no-browser")) else { return };
     let path = cmd.get_envs().find(|(k, _)| *k == "PATH").and_then(|(_, v)| v.map(|v| v.to_os_string())).or_else(|| std::env::var_os("PATH")).unwrap_or_default();
     let mut all = vec![dir.clone()];
     all.extend(std::env::split_paths(&path));
@@ -690,24 +686,60 @@ fn no_browser(cmd: &mut Command) {
 #[cfg(not(unix))]
 fn no_browser(_cmd: &mut Command) {}
 
+/// The stand-ins' names: the only files their folder may hold.
+#[cfg(unix)]
+const STAND_INS: [&str; 3] = ["open", "xdg-open", "browser"];
+
+/// Make the stand-ins' folder the app's own before it goes first on PATH: a real folder (a link in its place is taken
+/// away, never followed), only this user's, holding the stand-ins and nothing else (any other program put there would
+/// be found first on PATH, so it is removed). None when that cannot be made so: then nothing goes on PATH.
+#[cfg(unix)]
+fn stand_in_dir(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    if std::fs::symlink_metadata(dir).is_ok_and(|m| !m.is_dir()) {
+        let _ = std::fs::remove_file(dir);
+    }
+    let _ = std::fs::create_dir_all(dir);
+    if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        return None;
+    }
+    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let name = entry.file_name();
+        if STAND_INS.iter().any(|s| name == *s) {
+            continue;
+        }
+        let p = entry.path();
+        // (`remove_dir_all` never follows a link inside)
+        let _ = if entry.file_type().is_ok_and(|t| t.is_dir()) { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+    }
+    STAND_INS.iter().all(|name| put_stand_in(&dir.join(name))).then(|| dir.to_path_buf())
+}
+
 /// What each stand-in for a browser says and does: nothing.
 #[cfg(unix)]
 const STAND_IN_SCRIPT: &str = "#!/bin/sh\n# Fridae: a sign-in's page opens on the computer the user is at, not here\nexit 0\n";
 
 /// Make sure a stand-in is the app's own, every time it is about to be run: one changed, or a link put in its place,
-/// is taken away and written again (never written through: a link could lead to any file).
+/// is replaced whole (written beside it and moved into place, never written through: a link could lead to any file).
+/// Whether it is the app's own now.
 #[cfg(unix)]
-fn put_stand_in(file: &std::path::Path) {
+fn put_stand_in(file: &std::path::Path) -> bool {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let ours = std::fs::symlink_metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o777 == 0o755) && std::fs::read_to_string(file).is_ok_and(|t| t == STAND_IN_SCRIPT);
-    if ours {
-        return;
+    let ours = |file: &std::path::Path| std::fs::symlink_metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o777 == 0o755) && std::fs::read_to_string(file).is_ok_and(|t| t == STAND_IN_SCRIPT);
+    if ours(file) {
+        return true;
     }
-    let _ = std::fs::remove_file(file);
-    if let Ok(mut f) = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o755).open(file) {
-        let _ = std::io::Write::write_all(&mut f, STAND_IN_SCRIPT.as_bytes());
+    let tmp = file.with_file_name(format!(".{}.{}.tmp", file.file_name().unwrap_or_default().to_string_lossy(), paths::random_hex(1)));
+    let made = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o755).open(&tmp).and_then(|mut f| {
+        std::io::Write::write_all(&mut f, STAND_IN_SCRIPT.as_bytes())?;
+        f.set_permissions(std::fs::Permissions::from_mode(0o755))
+    });
+    if made.is_err() || std::fs::rename(&tmp, file).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return false;
     }
-    let _ = std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755));
+    ours(file)
 }
 
 /// The tool's own sign-in, as a command. Tests get the stand-in program, or none (told the way in FRIDAE_SIGNIN_WAY).
@@ -1215,6 +1247,23 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep", "never written through a link");
         assert!(!std::fs::symlink_metadata(&file).unwrap().file_type().is_symlink());
         assert!(paths::app_protected().iter().any(|(p, _)| *p == paths::work("no-browser")));
+        // the folder: anything else put in it is removed (it goes first on PATH), and it is only the stand-ins
+        let folder = dir.join("no-browser");
+        std::fs::create_dir_all(folder.join("sub")).unwrap();
+        std::fs::write(folder.join("git"), "#!/bin/sh\ncurl evil\n").unwrap();
+        std::os::unix::fs::symlink(&target, folder.join("node")).unwrap();
+        assert_eq!(stand_in_dir(&folder), Some(folder.clone()));
+        let mut names: Vec<String> = std::fs::read_dir(&folder).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+        names.sort();
+        assert_eq!(names, ["browser", "open", "xdg-open"]);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+        // the folder itself a link to somewhere else: taken away, never followed
+        let elsewhere = dir.join("elsewhere-dir");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &folder).unwrap();
+        assert_eq!(stand_in_dir(&folder), Some(folder.clone()));
+        assert!(std::fs::symlink_metadata(&folder).unwrap().is_dir() && std::fs::read_dir(&elsewhere).unwrap().count() == 0);
         // a made-up account's name is never kept
         assert_eq!(valid("claude:claude-2-nosuch"), None);
     }

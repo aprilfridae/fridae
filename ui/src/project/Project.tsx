@@ -16,13 +16,16 @@ const set = (patch: Partial<ReturnType<typeof pd.get>>) => pd.set({ ...pd.get(),
 /* a refusal from the last press of Put on GitHub or Push now, per project; the name typed for GitHub, per project */
 const ghLine: Record<string, { ok: boolean; text: string } | undefined> = {}, ghName: Record<string, string> = {};
 
+/* each ask of git is numbered; the state of an older ask never replaces the state of a newer one that came back first */
+let gitAsked = 0, gitShown = 0;
 async function git(action: string, extra?: Record<string, unknown>) {
   const pr = frontProj(); if (!pr) return null;
+  const mine = ++gitAsked;
   const r = await api("/api/git", Object.assign({ path: pr.path, action }, extra || {}));
   /* the panel was closed or shows another project by now: that project's answer is not for it */
   if (!pd.get().open || pd.get().path !== pr.path) return r;
   const patch: any = {};
-  if (r.state) patch.git = r.state;
+  if (r.state && mine > gitShown) { patch.git = r.state; gitShown = mine; }
   if (action !== "status" && r.text !== undefined) { patch.out = r.text; patch.warn = !r.ok; }
   set(patch);
   if (r.state) loadGithub(pr.path);
@@ -33,7 +36,7 @@ export function openProject() {
   const pr = frontProj(); if (!pr || isPage(store.get().nav.view)) return;
   closeSetup();
   setPanelPath(pr.path);
-  set({ open: true, path: pr.path, name: pr.name, out: "", warn: false, n: pd.get().n + 1 });
+  set({ open: true, path: pr.path, name: pr.name, out: "", warn: false, git: null, n: pd.get().n + 1 });
   body().add("pd-open"); host.panelOpened(document.getElementById("pd-close")); git("status");
   host.loadProjects();   /* whether PROJECT.md is there now */
 }

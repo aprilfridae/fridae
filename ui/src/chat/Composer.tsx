@@ -268,12 +268,12 @@ export function Dock() {
           </button>
         </div>
         {/* /btw's answers grow out of the box too (Btw.tsx), under the commands while they are offered */}
-        <BtwCard p={p} hide={hits.length > 0} />
+        <BtwCard key={p ? p.id : ""} p={p} hide={hits.length > 0} />
         {/* the commands grow up out of the box's top edge (Sprout.tsx) */}
         <Sprout open={hits.length > 0} id="slash-wrap">
           <div class="slash on" ref={slashList} role="listbox" aria-label="Commands">
             <div class="slide-hi" ref={slashPill} aria-hidden="true" />
-            {hits.map(([cmd, what], i) => <button class={i === slash.sel ? "sel" : ""} role="option" aria-selected={i === slash.sel ? "true" : "false"} onMouseDown={(ev) => { ev.preventDefault(); pickSlash(cmd); }} onMouseMove={(ev) => { if (pointerMoved(ev) && slash.sel !== i) { slash.sel = i; poke(); } }}><code>{cmd}</code><span>{PICTURE.has(cmd) ? what + ". Then say what it shows." : what}</span></button>)}
+            {hits.map(([cmd, what], i) => <button class={i === slash.sel ? "sel" : ""} role="option" aria-selected={i === slash.sel ? "true" : "false"} tabIndex={-1} onMouseDown={(ev) => ev.preventDefault()} onClick={() => pickSlash(cmd)} onMouseMove={(ev) => { if (pointerMoved(ev) && slash.sel !== i) { slash.sel = i; poke(); } }}><code>{cmd}</code><span>{PICTURE.has(cmd) ? what + ". Then say what it shows." : what}</span></button>)}
             <div class="how">Up and Down to choose · Enter to pick · Esc to close</div>
           </div>
         </Sprout>

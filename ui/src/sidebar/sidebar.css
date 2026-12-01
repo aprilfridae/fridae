@@ -60,7 +60,7 @@ body.p-dragging, body.p-dragging * { cursor: grabbing !important; -webkit-user-s
 /* a project's own menu: a button that shows with the pointer or the keyboard on its row (a right-click opens it too) */
 .proj .state { gap: 4px; }
 .proj .p-more { display: none; width: 20px; height: 20px; border-radius: 4px; place-items: center; color: var(--dim); }
-.proj:hover .p-more, .proj:focus-visible .p-more, .proj .p-more[aria-expanded="true"] { display: grid; }
+.proj:hover .p-more, .proj:focus-visible .p-more, .proj:focus-within .p-more, .proj .p-more[aria-expanded="true"] { display: grid; }
 .proj .p-more:hover, .proj .p-more[aria-expanded="true"] { background: var(--press); color: var(--text); }
 .menu.ctx { position: fixed; left: 0; top: 0; bottom: auto; z-index: 45; width: 208px; padding: 4px; border-radius: var(--r-m); transform: scale(0.97); transform-origin: top left; }
 .menu.ctx.on { transform: none; }
@@ -183,7 +183,7 @@ body.p-dragging, body.p-dragging * { cursor: grabbing !important; -webkit-user-s
 .proj .p-name b { min-width: 0; }
 /* New chat: with the pointer on the row, or always on the project in front */
 .proj .p-new { display: none; width: 20px; height: 20px; border-radius: 4px; place-items: center; color: var(--dim); }
-.proj:hover .p-new, .proj:focus-visible .p-new { display: grid; }
+.proj:hover .p-new, .proj:focus-visible .p-new, .proj:focus-within .p-new { display: grid; }
 .proj .p-new:hover { background: var(--press); color: var(--text); }
 /* a chat's AI, where its dot was: dimmed while it rests, a soft pulse while it works */
 /* every AI's logo in the theme's own colours (AiLogo.tsx): its icon colour, its text colour where it is the one chosen */

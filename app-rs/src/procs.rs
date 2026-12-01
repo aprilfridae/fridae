@@ -148,17 +148,21 @@ pub fn reap_orphans() -> usize {
 }
 
 fn reap_in(dir: &std::path::Path) -> usize {
-    let _l = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // the ledgers are read under the lock; asking `ps` about each process and ending them (seconds, for one that
+    // takes its time) is done without it, so this run's first chats can note their processes meanwhile. Only the
+    // files of other runs are acted on, and this run never writes those.
+    let ledgers: Vec<(PathBuf, Value)> = {
+        let _l = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg_attr(test, allow(unused_mut))]
+        let mut files: Vec<PathBuf> = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
+        // the single ledger file of earlier versions
+        #[cfg(not(test))]
+        files.push(crate::paths::PATHS.work.join("processes.json"));
+        files.into_iter().filter_map(|file| fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|raw| (file, raw))).collect()
+    };
     let mut groups: Vec<u32> = Vec::new();
-    #[cfg_attr(test, allow(unused_mut))]
-    let mut files: Vec<PathBuf> = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
-    // the single ledger file of earlier versions
-    #[cfg(not(test))]
-    files.push(crate::paths::PATHS.work.join("processes.json"));
     let here = me();
-    for file in files {
-        let raw = fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
-        let Some(raw) = raw else { continue };
+    for (file, raw) in ledgers {
         // earlier versions: a plain list, each entry with its own app
         let (app, list) = match &raw {
             Value::Array(l) => (l.first().map(|e| e["app"].clone()).unwrap_or(Value::Null), l.clone()),
@@ -192,9 +196,6 @@ fn reap_in(dir: &std::path::Path) -> usize {
         }
         let _ = fs::remove_file(&file);
     }
-    // the ledgers are read and cleared: ending the processes (seconds, for one that takes its time) is done without
-    // the lock, so this run's first chats can note their processes meanwhile
-    drop(_l);
     let ended = groups.len();
     crate::paths::end_trees(&groups);
     ended

@@ -61,50 +61,53 @@ def _open(path):
 
 def info(path):
     cv2, cap = _open(path)
-    fps = cap.get(cv2.CAP_PROP_FPS) or 0
-    n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-    fourcc = int(cap.get(cv2.CAP_PROP_FOURCC))
-    out = {
-        "file": path,
-        "width": int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)),
-        "height": int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)),
-        "fps": round(fps, 3),
-        "frames": n,
-        "duration": round(n / fps, 3) if fps else None,
-        "codec": "".join(chr((fourcc >> 8 * i) & 0xFF) for i in range(4)).strip(),
-        "size_mb": round(os.path.getsize(path) / 1e6, 2),
-    }
-    cap.release()
-    return out
+    try:
+        fps = cap.get(cv2.CAP_PROP_FPS) or 0
+        n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        fourcc = int(cap.get(cv2.CAP_PROP_FOURCC))
+        return {
+            "file": path,
+            "width": int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)),
+            "height": int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)),
+            "fps": round(fps, 3),
+            "frames": n,
+            "duration": round(n / fps, 3) if fps else None,
+            "codec": "".join(chr((fourcc >> 8 * i) & 0xFF) for i in range(4)).strip(),
+            "size_mb": round(os.path.getsize(path) / 1e6, 2),
+        }
+    finally:
+        cap.release()
 
 
 def frames(path, start=None, end=None, count=12, cols=4, width=480, out_dir=None, sheet=True):
     meta = info(path)
     cv2, cap = _open(path)
-    fps = meta["fps"] or 30
-    dur = meta["duration"] or 0
-    start = 0.0 if start is None else max(0.0, start)
-    end = dur if end is None else min(end, dur)
-    count = max(1, min(count, 48))
-    times = [start + (end - start) * (i + 0.5) / count for i in range(count)] if count > 1 else [start]
-    out_dir = out_dir or os.path.join(WORK, "video", os.path.splitext(os.path.basename(path))[0])
-    os.makedirs(out_dir, exist_ok=True)
-    tiles, saved = [], []
-    for t in times:
-        cap.set(cv2.CAP_PROP_POS_FRAMES, int(round(t * fps)))
-        ok, img = cap.read()
-        if not ok:
-            continue
-        h = int(img.shape[0] * width / img.shape[1])
-        img = cv2.resize(img, (width, h), interpolation=cv2.INTER_AREA)
-        cv2.rectangle(img, (0, 0), (118, 26), (0, 0, 0), -1)
-        cv2.putText(img, "%.2fs" % t, (6, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
-        tiles.append(img)
-        if not sheet:
-            p = os.path.join(out_dir, "frame_%07.3f.png" % t)
-            imwrite(p, img)
-            saved.append(p)
-    cap.release()
+    try:
+        fps = meta["fps"] or 30
+        dur = meta["duration"] or 0
+        start = 0.0 if start is None else max(0.0, start)
+        end = dur if end is None else min(end, dur)
+        count = max(1, min(count, 48))
+        times = [start + (end - start) * (i + 0.5) / count for i in range(count)] if count > 1 else [start]
+        out_dir = out_dir or os.path.join(WORK, "video", os.path.splitext(os.path.basename(path))[0])
+        os.makedirs(out_dir, exist_ok=True)
+        tiles, saved = [], []
+        for t in times:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, int(round(t * fps)))
+            ok, img = cap.read()
+            if not ok:
+                continue
+            h = int(img.shape[0] * width / img.shape[1])
+            img = cv2.resize(img, (width, h), interpolation=cv2.INTER_AREA)
+            cv2.rectangle(img, (0, 0), (118, 26), (0, 0, 0), -1)
+            cv2.putText(img, "%.2fs" % t, (6, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
+            tiles.append(img)
+            if not sheet:
+                p = os.path.join(out_dir, "frame_%07.3f.png" % t)
+                imwrite(p, img)
+                saved.append(p)
+    finally:
+        cap.release()
     if not tiles:
         sys.exit("no frames could be read")
     if sheet:

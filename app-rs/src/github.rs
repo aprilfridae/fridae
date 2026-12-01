@@ -13,11 +13,12 @@
 //! - it is never put in an agent's environment, a tool server's config, argv, a log or the page;
 //! - a push runs git with the app itself as its `GIT_ASKPASS` helper and a one-time code in its environment
 //!   (`FRIDAE_GIT_ASKPASS`): the helper trades that code, once, with the app over 127.0.0.1 for the token, and only
-//!   while that push runs (`Trade`). Git runs with `-c credential.helper=` (and the same for every helper set for one
-//!   address, `helper_resets`) and `GIT_TERMINAL_PROMPT=0`, so the user's own credential helpers are neither asked
-//!   nor written, and nothing waits at a prompt. The user's `~/.gitconfig`, keychain and `gh` sign-in are never
-//!   changed. The push goes to the repository's address itself, never to a remote's name, which the project's
-//!   settings could point somewhere else after it was checked.
+//!   while that push runs (`Trade`). That push runs in a repository of the app's own (`PushRepo`), which borrows the
+//!   project's commits and nothing else, with neither the system's nor the user's git settings
+//!   (`GIT_CONFIG_NOSYSTEM`, an empty `GIT_CONFIG_GLOBAL`) and `GIT_TERMINAL_PROMPT=0`: no credential helper is asked
+//!   or written, nothing waits at a prompt, and no setting of the project's (which an agent can change at any moment,
+//!   even after it was checked) takes part. The user's `~/.gitconfig`, keychain and `gh` sign-in are never changed.
+//!   The push goes to the repository's address itself, never to a remote's name.
 //!
 //! Creating a repository or pushing happens only from the two buttons in Project details (`put`, `push`): agents
 //! have no tool for either. A push goes only to the repository Put on GitHub made for that project (`targets.json`
@@ -594,12 +595,19 @@ fn git(dir: &Path, args: &[&str], askpass: Option<&str>) -> (bool, String) {
     let mut cmd = Command::new("git");
     cmd.args(crate::projects::GIT_SAFE).args(["-c", "credential.helper=", "-c", "core.askPass="]).args(args).current_dir(dir).stdin(Stdio::null());
     cmd.env("GIT_TERMINAL_PROMPT", "0").env_remove("SSH_ASKPASS").env_remove(ASKPASS_ENV).env_remove("GIT_ASKPASS");
-    if let Some(spec) = askpass {
-        let Some(helper) = askpass_program() else { return (false, "Fridae could not find its own program to hand git the sign-in.".to_string()) };
-        cmd.env("GIT_ASKPASS", helper).env(ASKPASS_ENV, spec);
-    }
     #[cfg(test)]
     tests::isolate(&mut cmd);
+    if let Some(spec) = askpass {
+        let Some(helper) = askpass_program() else { return (false, "Fridae could not find its own program to hand git the sign-in.".to_string()) };
+        // the sign-in is only ever handed to git in the app's own repository (`PushRepo`, `dir`), with no settings but
+        // its own: none of the system's, none of the user's (an agent can write `~/.gitconfig` too)
+        let empty = folder().join("empty.gitconfig");
+        if fs::write(&empty, "").is_err() {
+            return (false, "Fridae could not get ready to hand git the sign-in.".to_string());
+        }
+        cmd.env("GIT_DIR", dir).env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", &empty).env_remove("GIT_CONFIG_PARAMETERS").env_remove("GIT_CONFIG_COUNT");
+        cmd.env("GIT_ASKPASS", helper).env(ASKPASS_ENV, spec);
+    }
     match crate::signin::run_fed(cmd, PUSH_WAIT, None, "github", &|| false) {
         Some((out, err, ok)) => {
             let text = [out.trim(), err.trim()].iter().filter(|t| !t.is_empty()).copied().collect::<Vec<_>>().join("\n");
@@ -682,7 +690,7 @@ fn ready(path: &str) -> Result<(PathBuf, String), String> {
 /// git sends (`url.*.insteadOf`/`pushInsteadOf`, any `http.*`, the remote's `pushurl`, `push`, `mirror`, `vcs`,
 /// `receivepack`, `uploadpack`, `proxy`, or a second address), and anything that would run a program or be handed the
 /// sign-in (any `credential.*`, `core.sshCommand`, `core.gitProxy`, any `protocol.*`). The user's own global settings
-/// are theirs and are not judged (but their credential helpers are never asked: `helper_resets`).
+/// are theirs and are not judged (and none of them, nor these, take part in the push itself: `PushRepo`).
 fn config_problem(dir: &Path, remote: &str) -> Option<String> {
     let (ok, out) = git(dir, &["config", "--includes", "--list", "--show-scope"], None);
     if !ok {
@@ -734,41 +742,55 @@ fn check_target(dir: &Path, repo: &str, remote: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// `-c <key>=` for every credential helper set for one address (`credential.<address>.helper`), in any of git's
-/// settings files: `credential.helper=` clears only the ones for every address. None when one cannot be cleared (a
-/// key with `=` in it).
-fn helper_resets(dir: &Path) -> Option<Vec<String>> {
-    let (_, out) = git(dir, &["config", "--includes", "--name-only", "--get-regexp", r"^credential\..+\.helper$"], None);
-    let mut keys: Vec<&str> = out.lines().map(str::trim).filter(|k| k.starts_with("credential.") && k.ends_with(".helper") && *k != "credential.helper").collect();
-    keys.dedup();
-    if keys.iter().any(|k| k.contains('=')) {
+/// A bare repository of the app's own, in its private folder (`folder`), that borrows the project's objects
+/// (`objects/info/alternates`) and nothing else: the push that is handed the sign-in runs there, so nothing in the
+/// project's `.git/config` or what it includes (which an agent can change between the checks and the push) takes part
+/// in it. Removed when dropped.
+struct PushRepo(PathBuf);
+
+impl Drop for PushRepo {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn push_repo(dir: &Path, sha: &str) -> Option<PushRepo> {
+    let (ok, common) = git(dir, &["rev-parse", "--git-common-dir"], None);
+    let common = dir.join(common.trim());
+    let objects = common.join("objects");
+    let text = objects.to_string_lossy().to_string();
+    if !ok || !objects.is_dir() || text.contains(['\n', '\r']) || text.starts_with('"') {
         return None;
     }
-    let mut out: Vec<String> = Vec::new();
-    for k in keys {
-        if !out.iter().any(|o| o == &format!("{k}=")) {
-            out.extend(["-c".to_string(), format!("{k}=")]);
-        }
+    let repo = PushRepo(folder().join(format!("push-{}", paths::random_hex(2))));
+    let format = if sha.len() == 64 { "[core]\n\trepositoryformatversion = 1\n\tbare = true\n[extensions]\n\tobjectformat = sha256\n" } else { "[core]\n\trepositoryformatversion = 0\n\tbare = true\n" };
+    fs::create_dir_all(repo.0.join("objects").join("info")).ok()?;
+    fs::create_dir_all(repo.0.join("refs").join("heads")).ok()?;
+    fs::write(repo.0.join("config"), format).ok()?;
+    fs::write(repo.0.join("HEAD"), "ref: refs/heads/main\n").ok()?;
+    fs::write(repo.0.join("objects").join("info").join("alternates"), format!("{text}\n")).ok()?;
+    // a shallow copy's history stops where it says
+    if common.join("shallow").is_file() {
+        fs::copy(common.join("shallow"), repo.0.join("shallow")).ok()?;
     }
-    Some(out)
+    Some(repo)
 }
 
 /// Push the current branch to a GitHub repository ("owner/name") with the app's sign-in, to the repository's own
 /// address, then note it as pushed to `remote` (as `push -u` would). The line to show, and whether it worked.
 fn push_branch(dir: &Path, repo: &str, remote: &str, branch: &str, token: String) -> (bool, String) {
-    let Some(resets) = helper_resets(dir) else { return (false, "A git credential helper is set in a way Fridae can't turn off for this push, so it wasn't sent.".to_string()) };
     let (ok, sha) = git(dir, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}^{{commit}}")], None);
     let sha = sha.trim().to_string();
     if !ok || sha.len() < 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
         return (false, "Fridae could not read the branch to send.".to_string());
     }
+    let Some(own) = push_repo(dir, &sha) else { return (false, "Fridae could not get the commits ready to send.".to_string()) };
     let Some(trade) = open_trade(token) else { return (false, "Fridae could not get ready to hand git the sign-in.".to_string()) };
     let url = format!("{}/{repo}.git", web_base());
     let spec = format!("{sha}:refs/heads/{branch}");
-    let mut args: Vec<&str> = resets.iter().map(String::as_str).collect();
-    args.extend(["push", "--", &url, &spec]);
-    let (ok, out) = git(dir, &args, Some(&trade.env));
+    let (ok, out) = git(&own.0, &["push", "--", &url, &spec], Some(&trade.env));
     drop(trade);
+    drop(own);
     let low = out.to_lowercase();
     if ok {
         // what `push -u` notes: the branch follows the remote's copy, which is now this commit
@@ -1449,11 +1471,10 @@ pub(crate) mod tests {
             assert!(v["text"].as_str().unwrap().to_lowercase().contains(&key.to_lowercase()), "{key}: {v}");
             sh_git(dir, &["config", "--unset", key]);
         }
-        // one set elsewhere (the user's own settings) is turned off for the push, by name
+        // one in a file the project's settings include is found too
         sh_git(dir, &["config", "--file", ".git/extra", "credential.https://example.com.helper", "!false"]);
         sh_git(dir, &["config", "include.path", "extra"]);
-        let resets = helper_resets(dir).unwrap();
-        assert_eq!(resets, ["-c", "credential.https://example.com.helper="], "{resets:?}");
+        assert!(push(&path)["text"].as_str().unwrap().contains("credential.https://example.com.helper"));
         sh_git(dir, &["config", "--unset", "include.path"]);
         sh_git(dir, &["config", "--add", "remote.origin.url", "https://evil.example.com/y.git"]);
         assert!(push(&path)["text"].as_str().unwrap().contains("more than one address"));
@@ -1465,6 +1486,29 @@ pub(crate) mod tests {
         commit_more(dir);
         assert_eq!(push(&path)["ok"], true);
         assert_eq!(finished(&path)["ok"], true);
+    }
+
+    #[test]
+    fn settings_changed_after_the_checks_never_reach_the_push() {
+        let (_held, s) = setup(&[], vec![]);
+        let path = project(&s);
+        let dir = Path::new(&path);
+        signed_in();
+        put(&path, "late", true);
+        assert_eq!(finished(&path)["ok"], true);
+        // an agent writes these between `check_target` and the push: a helper that would be handed the sign-in, and
+        // an address that would send it elsewhere; the push runs as if they were not there
+        let marker = s.repos.parent().unwrap().join(format!("handed-{}", paths::random_hex(1)));
+        sh_git(dir, &["config", &format!("credential.{}.helper", s.url), &format!("!touch '{}'", marker.display())]);
+        sh_git(dir, &["config", "credential.helper", &format!("!touch '{}'", marker.display())]);
+        sh_git(dir, &["config", "url.http://127.0.0.1:9/.insteadOf", &format!("{}/", s.url)]);
+        commit_more(dir);
+        let (ok, line) = push_branch(dir, "tester/late", "origin", "main", TOKEN.to_string());
+        assert!(ok, "{line}");
+        assert!(!marker.exists(), "no helper of the project's was run");
+        let bare = s.repos.join("tester").join("late.git");
+        assert_eq!(sh_git(&bare, &["rev-parse", "main"]), sh_git(dir, &["rev-parse", "HEAD"]));
+        assert!(!fs::read_dir(folder()).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("push-")), "the app's own repository is gone");
     }
 
     #[test]

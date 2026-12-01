@@ -47,25 +47,29 @@ def project(required=True):
 # the ssh command are switched off here; a filter's or a diff driver's program is replaced (below) or refused.
 SAFE_GIT = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "commit.gpgsign=false",
             "-c", "core.pager=cat", "-c", "core.sshCommand=false", "-c", "core.editor=true"]
-PROGRAM_KEYS = r"^(filter|diff)\..*\.(clean|smudge|process|textconv|command)$"
+PROGRAM_KEYS = re.compile(r"^(filter|diff)\..*\.(clean|smudge|process|textconv|command)$|^diff\.external$", re.I | re.S)
 
 
 def _program_settings(cwd):
-    """Extra `-c` settings that make every filter and diff program the project's own git settings name do nothing.
-    A filter becomes `cat` (the file is kept as it is); a long-running `process` filter cannot be made harmless, so
-    git is not run at all while one is set."""
+    """Extra `-c` settings that make every filter and diff program the project's own git settings name do nothing, in
+    its .git/config and in any file that config includes. A filter becomes `cat` (the file is kept as it is) and so
+    does a diff driver's textconv; a long-running `process` filter, a diff driver's `command` and `diff.external`
+    cannot be made harmless, so git is not run at all while one is set."""
     try:
-        p = subprocess.run(["git"] + SAFE_GIT + ["config", "--local", "--name-only", "--get-regexp", PROGRAM_KEYS], cwd=cwd,
+        p = subprocess.run(["git"] + SAFE_GIT + ["config", "--local", "--includes", "--list", "--name-only", "-z"], cwd=cwd,
                            capture_output=True, creationflags=no_window(), timeout=30)
     except (FileNotFoundError, subprocess.TimeoutExpired):
         return []
     out = []
-    for name in p.stdout.decode("utf-8", "replace").split():
-        if name.lower().endswith(".process"):
+    # the names are split at the NUL bytes, so a space in a filter's own name does not break one in two
+    for name in p.stdout.decode("utf-8", "replace").split("\0"):
+        if not PROGRAM_KEYS.match(name):
+            continue
+        low = name.lower()
+        if low.endswith((".process", ".command")) or low == "diff.external":
             raise ProjectError("This project's git settings name a program (%s) that git would run on its files, so Fridae "
                                "does not run git here. Remove it from .git/config, or ask the user to." % name[:80])
-        if name.lower().startswith("filter.") and name.lower().endswith((".clean", ".smudge")):
-            out += ["-c", "%s=cat" % name]
+        out += ["-c", "%s=cat" % name]
     return out
 
 
@@ -425,7 +429,7 @@ def _saved(root, commit):
         return man["files"], lambda rel: _read(_inside(src, rel) or "")
     if not is_repo(root):
         raise ProjectError("The project folder is not a git repository, so there are no commits to restore from.")
-    code, raw = git(["show", "%s:./src/%s" % (commit, MANIFEST)], root, text=False)
+    code, raw = git(["show", "%s:./src/%s" % (commit, MANIFEST), "--"], root, text=False)
     if code != 0:
         raise ProjectError("Commit %s has no exported scripts (no src/%s in it), or does not exist." % (commit, MANIFEST))
     try:
@@ -434,7 +438,7 @@ def _saved(root, commit):
         raise ProjectError("The script list saved in commit %s could not be read." % commit)
 
     def read(rel):
-        code, raw = git(["show", "%s:./src/%s" % (commit, rel)], root, text=False)
+        code, raw = git(["show", "%s:./src/%s" % (commit, rel), "--"], root, text=False)
         return raw.decode("utf-8", "replace") if code == 0 else None
     return files, read
 

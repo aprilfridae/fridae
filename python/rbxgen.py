@@ -39,7 +39,7 @@ KINDS = {
 
 def _config():
     try:
-        return json.load(open(CONFIG, encoding="utf-8"))
+        return json.loads(rbxpaths.slurp(CONFIG))
     except (OSError, ValueError):
         return {}
 
@@ -120,7 +120,7 @@ def quiet_agy_updater(home):
         return
     try:
         stamp = os.path.join(data, "last_check.timestamp")
-        open(stamp, "a").close()
+        os.close(os.open(stamp, os.O_CREAT | os.O_WRONLY))
         os.utime(stamp, None)
     except OSError:
         pass
@@ -251,19 +251,35 @@ def spend_refusal(now=None):
     return None
 
 
-def _note_start(now):
+def _reserve_start(now):
+    """Look at the hourly counts and, when none is full, add this start to each: one step, with every count's file locked
+    for it, so two pictures asked at once cannot both pass the check below the last place. Returns why not (words for
+    the agent), or None when the start is noted."""
+    import time
     from rbxpaths import write_json
-    for _, path, _ in _counts():
-        try:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            # read, added to and written back under a lock, so two pictures started together are both counted
-            mine = rbxpaths.wait_lock(path + ".lock", 5.0, 30.0, OSError("the count is busy"))
+    held = []
+    try:
+        for who, path, most in _counts():
+            try:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                held.append((who, path, most, rbxpaths.wait_lock(path + ".lock", 5.0, 30.0, OSError("the count is busy"))))
+            except OSError:
+                return "The count of image generations is being changed by another call; no image was made. Try again in a moment."
+        now = max(now, time.time())     # the time may have run on while waiting for the locks
+        for who, path, most, _ in held:
+            if len(_starts(path, now)) >= most:
+                return ("%s has started %d image generations in the last hour, the most allowed without the user's say (each one "
+                        "uses their Gemini plan, whether or not a picture came of it). No image was made. Stop generating: tell "
+                        "the user what you still want to make and why, and ask them." % (who, most))
+        for who, path, most, _ in held:
             try:
                 write_json(path, _starts(path, now) + [now])
-            finally:
-                rbxpaths.free_lock(path + ".lock", mine)
-        except OSError:
-            pass
+            except OSError:
+                pass
+        return None
+    finally:
+        for _, path, _, mine in held:
+            rbxpaths.free_lock(path + ".lock", mine)
 
 
 # ------------------------------------------------------------------ the model
@@ -442,7 +458,7 @@ def antigravity_image(exe, prompt, timeout=420, aspect="1:1", model=None):
     deadline = time.monotonic() + timeout
     left = lambda: deadline - time.monotonic()
     sweep()
-    refusal = spend_refusal()
+    refusal = spend_refusal()     # a first look, before any work is done
     if refusal:
         raise SpendLimit(refusal)
     # (measured: agy's image helper looks at its own picture and may make a second one unasked, which costs the plan
@@ -451,7 +467,9 @@ def antigravity_image(exe, prompt, timeout=420, aspect="1:1", model=None):
            "it produced. Do nothing else and do not edit the image. One image only: whoever makes it does not judge it, "
            "redo it or make a second version. Image: %s. %s" % (_shape_words(aspect), prompt))
     model = model if flash_model(model) else cheapest_model(exe, timeout=min(30, left()))
-    _note_start(time.time())
+    refusal = _reserve_start(time.time())      # checked again and noted in one step
+    if refusal:
+        raise SpendLimit(refusal)
     raw, conversation, errors = _one_turn(exe, ask, model, left())
     if raw is None and model and not conversation and not _why_no_image(errors) and left() > 60:
         # agy would not start a turn on that model (it never opened a conversation): once more on its own default,

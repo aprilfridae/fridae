@@ -114,8 +114,9 @@ HEADLESS_README = """Fridae for a server: no window, driven from Fridae on your 
   ./fridae-headless --pair        a one-time pairing code from the running one (for a computer added by address)
   ./fridae-headless --unpair-all  forget every paired computer (while it is stopped)
 
-Then on your Mac or laptop: Settings > Other computers, press Pair beside this computer. The first computer to ask
-is let in; after that, a new one asks and you press Allow on one that is already paired. Pick this computer with the
+Then on your Mac or laptop: Settings > Other computers, press Pair beside this computer. A server with nothing
+paired prints a one-time code when it starts, and the first computer must enter it; after that, a new computer asks
+and you press Allow on one that is already paired. Pick this computer with the
 computer chip when you start a chat.
 
 Sign in to each AI here first, over SSH, with its own login (for example run `claude`, then /login).
@@ -137,7 +138,8 @@ def build_folder(headless=False):
     print("Building the %s (Rust) ..." % ("server program" if headless else "window"))
     app_rs = os.path.join(KIT, "app-rs")
     run("cargo", "build", "--release", *(["--no-default-features"] if headless else []), cwd=app_rs)
-    target = os.environ.get("CARGO_TARGET_DIR") or os.path.join(app_rs, "target")
+    # cargo reads a relative CARGO_TARGET_DIR from where it runs (app_rs), so read it the same way here
+    target = os.path.join(app_rs, os.environ.get("CARGO_TARGET_DIR") or "target")
     window = os.path.join(target, "release", "fridae")
     print("Building the tools (Python) ...")
     dist, work = os.path.join(OUT, "dist-headless" if headless else "dist"), os.path.join(OUT, "build")
@@ -171,18 +173,46 @@ def make_tar(folder, headless=False):
     return out
 
 
-def copy_webkit_helpers(appdir):
-    """Copies WebKitGTK's helper folder (/usr/lib/<triplet>/webkit2gtk-4.1) into the AppDir. Done before linuxdeploy
-    runs, so the helper programs can be handed to it and their libraries are carried too. Returns the helper programs."""
-    triplet = "%s-linux-gnu" % ARCH
-    system = "/usr/lib/%s/webkit2gtk-4.1" % triplet
-    if not os.path.isdir(system):
-        sys.exit("WebKitGTK's helper folder %s is missing: install libwebkit2gtk-4.1-dev" % system)
-    inside = os.path.join(appdir, "usr", "lib", triplet, "webkit2gtk-4.1")
+WEBKIT_TRIPLET = "%s-linux-gnu" % ARCH
+WEBKIT_SYSTEM = "/usr/lib/%s/webkit2gtk-4.1" % WEBKIT_TRIPLET
+INJECTED_BUNDLE = os.path.join("injected-bundle", "libwebkit2gtkinjectedbundle.so")
+
+
+def webkit_programs():
+    """WebKitGTK's helper programs and its injected bundle, as found on this computer. They are handed to linuxdeploy
+    so the libraries they load are carried too (linuxdeploy copies each one itself: the programs into usr/bin, the
+    bundle into usr/lib; those copies are removed again by copy_webkit_helpers). Returns (programs, bundle)."""
+    if not os.path.isdir(WEBKIT_SYSTEM):
+        sys.exit("WebKitGTK's helper folder %s is missing: install libwebkit2gtk-4.1-dev" % WEBKIT_SYSTEM)
+    programs = [os.path.join(WEBKIT_SYSTEM, n) for n in sorted(os.listdir(WEBKIT_SYSTEM))
+                if n.startswith("WebKit") and n.endswith("Process") and os.path.isfile(os.path.join(WEBKIT_SYSTEM, n))]
+    bundle = os.path.join(WEBKIT_SYSTEM, INJECTED_BUNDLE)
+    if not programs or not os.path.isfile(bundle):
+        sys.exit("WebKitGTK's helper programs or %s are missing from %s" % (INJECTED_BUNDLE, WEBKIT_SYSTEM))
+    return programs, bundle
+
+
+def copy_webkit_helpers(appdir, programs):
+    """Run after linuxdeploy. Puts WebKitGTK's helper folder into the AppDir at its real place, usr/lib/<triplet>/
+    webkit2gtk-4.1 (where patch_webkit points the library), removes the extra copies linuxdeploy made of the programs
+    and the bundle, and sets the real files' library search path to the AppDir's usr/lib, where linuxdeploy put the
+    libraries they need."""
+    patchelf = shutil.which("patchelf")
+    if not patchelf:
+        sys.exit("patchelf is needed to fix the WebKitGTK helper programs (linuxdeploy needs it too)")
+    inside = os.path.join(appdir, "usr", "lib", WEBKIT_TRIPLET, "webkit2gtk-4.1")
     shutil.rmtree(inside, ignore_errors=True)
-    shutil.copytree(system, inside, symlinks=True)
-    return [os.path.join(inside, n) for n in sorted(os.listdir(inside))
-            if n.startswith("WebKit") and n.endswith("Process") and os.path.isfile(os.path.join(inside, n))]
+    shutil.copytree(WEBKIT_SYSTEM, inside, symlinks=True)
+    for name in [os.path.basename(h) for h in programs]:
+        extra = os.path.join(appdir, "usr", "bin", name)
+        if os.path.lexists(extra):
+            os.remove(extra)
+        real = os.path.join(inside, name)
+        run(patchelf, "--set-rpath", "$ORIGIN/../..", real)
+    extra = os.path.join(appdir, "usr", "lib", os.path.basename(INJECTED_BUNDLE))
+    if os.path.lexists(extra):
+        os.remove(extra)
+    run(patchelf, "--set-rpath", "$ORIGIN/../../..", os.path.join(inside, INJECTED_BUNDLE))
 
 
 def patch_webkit(appdir):
@@ -190,8 +220,7 @@ def patch_webkit(appdir):
     library at build time (/usr/lib/<triplet>/webkit2gtk-4.1). The AppImage carries that folder (copy_webkit_helpers),
     and the path inside the library is made relative ("/usr" -> "././", the same length) so it is found from the
     AppImage's usr folder, where AppRun starts the program (the way Tauri's AppImages do it)."""
-    triplet = "%s-linux-gnu" % ARCH
-    system = "/usr/lib/%s/webkit2gtk-4.1" % triplet
+    triplet, system = WEBKIT_TRIPLET, WEBKIT_SYSTEM
     old, new = system.encode(), system.replace("/usr", "././", 1).encode()
     assert len(old) == len(new)
     for root, _dirs, files in os.walk(os.path.join(appdir, "usr", "lib")):
@@ -229,10 +258,12 @@ def make_appimage(folder):
         env["PATH"] = os.path.dirname(os.path.abspath(gtk)) + os.pathsep + env.get("PATH", "")
     # the libraries the window needs (GTK, WebKitGTK, libsoup, OpenSSL ...) go into usr/lib; the GTK plugin adds its
     # settings and the hook AppRun runs
-    # the WebKitGTK helper programs are handed over too: they load libraries the window itself does not
-    helpers = copy_webkit_helpers(appdir)
-    extra = [a for h in helpers for a in ("--executable", h)]
+    # the WebKitGTK helper programs and injected bundle are handed over too: they load libraries the window itself
+    # does not. linuxdeploy copies them flat (usr/bin, usr/lib); copy_webkit_helpers then puts the real ones back
+    programs, bundle = webkit_programs()
+    extra = [a for h in programs for a in ("--executable", h)] + ["--library", bundle]
     run(linuxdeploy, "--appdir", appdir, "--executable", os.path.join(lib, APP_NAME), *extra, "--desktop-file", desktop, "--icon-file", icon, "--plugin", "gtk", env=env)
+    copy_webkit_helpers(appdir, programs)
     patch_webkit(appdir)
     for old in ("AppRun", "AppRun.wrapped"):
         p = os.path.join(appdir, old)

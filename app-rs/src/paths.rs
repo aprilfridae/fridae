@@ -141,6 +141,34 @@ pub fn home_dir() -> PathBuf {
     PathBuf::from(env::var("USERPROFILE").or_else(|_| env::var("HOME")).unwrap_or_default())
 }
 
+/// Whether `path` is a plain absolute path on one of this computer's own disks: never a network path (`\\host\share`,
+/// `//host/share`, `\\?\UNC\...`), nor on Windows a drive letter that is a network share. Looked at before anything
+/// touches the file: only asking whether a network path exists makes Windows connect to that host and hand it the
+/// user's sign-in hash.
+pub fn on_local_disk(path: &str) -> bool {
+    let doubled = ["//", "\\\\", "/\\", "\\/"].iter().any(|s| path.starts_with(s));
+    if path.is_empty() || path.contains('\0') || doubled || !Path::new(path).is_absolute() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        let Some(Component::Prefix(pre)) = Path::new(path).components().next() else { return false };
+        let Prefix::Disk(letter) = pre.kind() else { return false };
+        #[link(name = "kernel32", kind = "raw-dylib")]
+        unsafe extern "system" {
+            fn GetDriveTypeW(root: *const u16) -> u32;
+        }
+        let root: Vec<u16> = format!("{}:\\", letter as char).encode_utf16().chain([0]).collect();
+        // SAFETY: a nul-ended root name that lives through the call; only the kind of drive is asked
+        let kind = unsafe { GetDriveTypeW(root.as_ptr()) };
+        // removable, fixed, CD and RAM disks; never a network drive (4) or one that is not there (0, 1)
+        return matches!(kind, 2 | 3 | 5 | 6);
+    }
+    #[allow(unreachable_code)]
+    true
+}
+
 pub fn packaged() -> bool {
     PATHS.cli_exe.is_some()
 }
@@ -2037,9 +2065,9 @@ pub fn git_runs(words: &[String]) -> Option<Vec<String>> {
             runs = true;
             payload.push(o.splitn(2, ['=', 'c']).nth(1).unwrap_or("").to_string());
         }
-        // another repository's settings, named outright, may run any program they like (a monitor, a pager); a
-        // folder given with `-C` is the same as `cd` there first, and the project's own repository is what git reads
-        if o == "--git-dir" || o.starts_with("--git-dir=") {
+        // another repository's settings, named outright or by the folder git starts in (`-C`), may run any program
+        // they like (a monitor, a pager): never approved by a list that allows git in the project's own
+        if o == "--git-dir" || o.starts_with("--git-dir=") || (o == "-C" && !matches!(w(i + 1), "" | ".")) {
             runs = true;
             payload.push(o.split_once('=').map(|x| x.1).unwrap_or(w(i + 1)).to_string());
         }
@@ -2100,16 +2128,27 @@ pub fn git_runs(words: &[String]) -> Option<Vec<String>> {
             payload.extend(rest.iter().map(|a| a.to_string()));
         }
         "config" => {
-            // the words that are not options, leaving out the value an option takes (`--comment x` names no key)
-            let mut positional: Vec<&str> = Vec::new();
+            // the words that are not options, leaving out the value an option takes (`--comment x` names no key), and
+            // the options themselves apart (`--comment --get` is a comment, not a read); after `--` every word is one
+            // of the words (`-- core.fsmonitor -x` sets it)
+            let (mut positional, mut flags): (Vec<&str>, Vec<&str>) = (Vec::new(), Vec::new());
+            let mut other_file = false;
             let mut k = 0;
             while k < rest.len() {
                 let a = rest[k];
+                if a == "--" {
+                    positional.extend(&rest[k + 1..]);
+                    break;
+                }
                 if matches!(a, "--comment" | "-f" | "--file" | "--blob" | "--type" | "--default" | "--value" | "--url") {
+                    other_file |= matches!(a, "-f" | "--file" | "--blob");
                     k += 2;
                     continue;
                 }
-                if !a.starts_with('-') {
+                if a.starts_with('-') {
+                    other_file |= a.starts_with("--file=") || a.starts_with("--blob=") || (a.starts_with("-f") && !a.starts_with("--"));
+                    flags.push(a);
+                } else {
                     positional.push(a);
                 }
                 k += 1;
@@ -2120,16 +2159,17 @@ pub fn git_runs(words: &[String]) -> Option<Vec<String>> {
                 positional.remove(0);
             }
             let reads = matches!(verb, Some("get" | "list" | "unset" | "rename-section" | "remove-section"))
-                || rest.iter().any(|a| matches!(*a, "--get" | "--get-all" | "--get-regexp" | "-l" | "--list" | "--unset" | "--unset-all" | "--show-origin" | "--name-only"));
-            let edits = verb == Some("edit") || rest.iter().any(|a| matches!(*a, "-e" | "--edit"));
-            let sets = verb == Some("set") || rest.iter().any(|a| matches!(*a, "--add" | "--replace-all")) || (positional.len() >= 2 && !reads);
+                || flags.iter().any(|a| matches!(*a, "--get" | "--get-all" | "--get-regexp" | "-l" | "--list" | "--unset" | "--unset-all" | "--show-origin" | "--name-only"));
+            let edits = verb == Some("edit") || flags.iter().any(|a| matches!(*a, "-e" | "--edit"));
+            let sets = verb == Some("set") || flags.iter().any(|a| matches!(*a, "--add" | "--replace-all")) || (positional.len() >= 2 && !reads);
             // settings that never make git run a program may be set (`user.name "A B"`); any other key may (an alias
             // that starts with `!`, a pager, an editor, a hook folder...)
             let key = positional.first().map(|k| k.to_lowercase()).unwrap_or_default();
             let harmless = ["user.", "color.", "init.defaultbranch", "core.autocrlf", "core.eol", "core.ignorecase", "core.quotepath", "pull.rebase", "pull.ff", "push.default", "push.autosetupremote", "merge.ff", "fetch.prune", "rebase.autostash", "advice."]
                 .iter()
                 .any(|h| if h.ends_with('.') { key.starts_with(h) } else { key == *h });
-            if edits || (sets && !harmless) {
+            // (a setting written into a file named outright writes into any file at all: never approved)
+            if edits || (sets && (!harmless || other_file)) {
                 runs = true;
                 payload.extend(rest.iter().map(|a| a.to_string()));
             }
@@ -2429,7 +2469,6 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Random hex, 16 characters per round, from the system's secure random source: it makes tokens and passwords.
 /// Lowers a "running" flag when it goes, however the work ends: a panic never leaves the flag up for good (and the
 /// work refused until the app restarts).
 pub struct Lowers(pub &'static std::sync::atomic::AtomicBool);
@@ -2440,6 +2479,7 @@ impl Drop for Lowers {
     }
 }
 
+/// Random hex, 16 characters per round, from the system's secure random source: it makes tokens and passwords.
 pub fn random_hex(rounds: usize) -> String {
     let mut b = vec![0u8; rounds * 8];
     getrandom::fill(&mut b).expect("the system's secure random source failed");
@@ -2935,11 +2975,13 @@ mod tests {
             ("git log --format='%H %an' -n5 HEAD~1 HEAD^ a=b x@y +z :w !v --since=1.week -- p/q.r", true, true),
             ("git status 2>&1; git log | ls", true, true),
             ("git config --global user.email a@b.c", true, true),
-            ("git -C sub status", true, true),
+            ("git -C . status", true, true),
+            ("git -C sub status", false, false),
             ("git log -'x.y'", true, true),
             ("npm install left-pad@1.3.0 --save-dev a=b HEAD~1 -x:y", true, true),
             // C1: `,` builds an array: `a, b` and `log ,--output=x` pass other words than written
-            ("git -C '.','-c','core.fsmonitor=x' status", false, true),
+            // (to /bin/sh one folder with commas in its name: another folder's repository, not approved either)
+            ("git -C '.','-c','core.fsmonitor=x' status", false, false),
             ("git log ,--output=x", false, true),
             ("git log a, b", false, true),
             ("git log --format=%H,%an", false, true),
@@ -3175,7 +3217,7 @@ mod tests {
             assert!(!sh_ok(c, &git), "{c}");
         }
         for c in ["git switch -c feature", "git checkout -b x", "git branch -c a b", "git cherry-pick -x abc", "git clean -xdf", "git grep -c x", "git log -c",
-                  "git checkout run", "git commit -m run", "git add foreach", "git config --get user.name", "git config user.name", "git --exec-path", "git -C sub status",
+                  "git checkout run", "git commit -m run", "git add foreach", "git config --get user.name", "git config user.name", "git --exec-path", "git -C . status",
                   "git config set user.name x", "git config get core.pager", "git config --comment why user.name x", "git archive HEAD"] {
             assert!(sh_ok(c, &git), "{c}");
         }
@@ -3185,7 +3227,10 @@ mod tests {
                   "git push --receive-pack=x origin", "git config alias.x '!ls'", "git config --add core.pager less", "git -C sub -c a=b log",
                   "git --git-dir=/tmp/x/.git status", "git --git-dir /tmp/x/.git status", "git config --comment user.x core.fsmonitor /tmp/x",
                   "git config --file .git/config core.fsmonitor x", "git config set core.pager less", "git archive -o /tmp/x HEAD",
-                  "git archive -o/tmp/x HEAD", "git archive --output /tmp/x HEAD"] {
+                  "git archive -o/tmp/x HEAD", "git archive --output /tmp/x HEAD",
+                  // a value that looks like a read; everything after `--`; another folder's repository; another file
+                  "git config --comment --get core.fsmonitor /tmp/pwn", "git config -- core.fsmonitor -x", "git -C sub status", "git -C /tmp/x log",
+                  "git config --file /any/file user.name x", "git config --file=/any/file user.name x", "git config -f /any/file user.name x"] {
             assert!(!sh_ok(c, &git), "{c}");
             assert!(refusal_reason(c, &git).contains("runs another program"), "{c}");
         }

@@ -39,6 +39,8 @@ const PEEK_MS = 5000;
 let peekT = 0;
 export function changesPeek(chat: string) {
   const s = sheet.get();
+  /* another chat's turn must not cancel or replace the one peeking for the chat in front */
+  if (chat !== H.current) return;
   if (s.open && s.chat === chat) return;
   clearTimeout(peekT);
   const n = peek.get().n + 1;

@@ -115,6 +115,9 @@ struct Member {
     answering: usize,
     /// A finished writer's copy, removed once its turn is over (never while it works in it: `finish_member`).
     leftover: Option<PathBuf>,
+    /// When `pump` last resumed it (or started it, a verifier): its turn starts off the pump's thread, so until it
+    /// holds an agent slot it is counted as at work for a short while (`starting`).
+    woken_at: Option<f64>,
 }
 
 impl Member {
@@ -137,6 +140,7 @@ impl Member {
             verify_wanted: false,
             answering: 0,
             leftover: None,
+            woken_at: None,
         }
     }
 }
@@ -592,9 +596,28 @@ fn busy(m: &Member) -> bool {
     !m.id.is_empty() && agents::get(&m.id).is_some_and(|a| a.busy())
 }
 
-/// Members at work now (holding an agent slot), the Librarian aside: what the ceiling counts.
+/// How long a member resumed by `pump` counts as at work before its turn has taken a slot.
+const STARTING_FOR: f64 = 30.0;
+
+/// Whether a member was resumed a moment ago and its turn has not taken an agent slot yet.
+fn starting(m: &Member) -> bool {
+    m.woken_at.is_some_and(|t| paths::now_secs() - t < STARTING_FOR) && !holds(m)
+}
+
+fn holds(m: &Member) -> bool {
+    !m.id.is_empty() && agents::get(&m.id).is_some_and(|a| a.holds_slot())
+}
+
+/// Members at work now (holding an agent slot, or resumed a moment ago and about to), the Librarian aside: what the
+/// ceiling counts. Counted afresh at every call: one `pump` after another never wakes more than the ceiling.
 fn at_work(run: &Run) -> usize {
-    run.members.iter().filter(|m| m.role != "librarian" && !m.id.is_empty() && agents::get(&m.id).is_some_and(|a| a.holds_slot())).count()
+    run.members.iter().filter(|m| m.role != "librarian" && (holds(m) || starting(m))).count()
+}
+
+/// Whether one more of this run's members may take an agent slot: the app's slots in use and this run's members
+/// about to take one stay under `MAX_AGENTS`.
+fn slot_free(run: &Run) -> bool {
+    agents::slots_used() + run.members.iter().filter(|m| starting(m)).count() < MAX_AGENTS
 }
 
 fn shown_status(m: &Member) -> &'static str {
@@ -842,6 +865,7 @@ fn start_verifier(run: &mut Run, i: usize) -> bool {
         if let Some(agent) = agents::get(&v.id).filter(|a| !a.busy()) {
             v.verdict = None;
             v.state = "active";
+            v.woken_at = Some(paths::now_secs());
             deliver(&agent, &format!("@{} says it fixed what failed. Check again.\n\n{brief}", target.name), false);
             return true;
         }
@@ -858,6 +882,7 @@ fn start_verifier(run: &mut Run, i: usize) -> bool {
     v.ai = agent.ai();
     v.model = agent.model();
     v.verifies = Some(target.name.clone());
+    v.woken_at = Some(paths::now_secs());
     v.brief = format!("Checks @{}'s branch before it is merged.", target.name);
     run.members.push(v);
     post_in(run, "system", &[], "system", &format!("@{name} is checking @{}'s work.", target.name));
@@ -1016,16 +1041,15 @@ pub fn turn_ended(agent: &Agent, stopped: bool) {
     write_index(&all);
 }
 
-/// Resume parked members that posts mention, and start waiting verifiers, while the ceiling allows.
+/// Resume parked members that posts mention, and start waiting verifiers, while the ceiling and the app's agent
+/// slots allow. A member resumed here counts as at work until its turn takes a slot (`starting`), in this pass and
+/// the next ones alike.
 fn pump(run: &mut Run) {
     let ceiling = ceiling();
-    // members resumed in this pass: their turns start off this thread, so neither `at_work` nor the app's slots count
-    // them yet, and without this every parked member would be woken at once, over the ceiling
-    let mut woken = 0;
     for i in 0..run.members.len() {
         let m = &run.members[i];
         // the verifier works in the writer's copy: never while the writer is still in it (it posted done mid-turn)
-        if m.verify_wanted && !busy(m) && at_work(run) + woken < ceiling && start_verifier(run, i) {
+        if m.verify_wanted && !busy(m) && at_work(run) < ceiling && slot_free(run) && start_verifier(run, i) {
             run.members[i].verify_wanted = false;
         }
         let m = &run.members[i];
@@ -1042,10 +1066,7 @@ fn pump(run: &mut Run) {
             continue;
         }
         let librarian = m.role == "librarian";
-        if !librarian && at_work(run) + woken >= ceiling {
-            continue;
-        }
-        if !librarian && agents::slots_used() + woken >= MAX_AGENTS {
+        if !librarian && (at_work(run) >= ceiling || !(holds(m) || slot_free(run))) {
             continue;
         }
         let text = format!(
@@ -1061,15 +1082,45 @@ fn pump(run: &mut Run) {
             continue;
         }
         if let Some(agent) = agents::get(&m.id) {
-            run.members[i].pending.clear();
+            let lines = std::mem::take(&mut run.members[i].pending);
             run.members[i].nudged = None;
-            live::mark_seen(&run.id, &agent.id, last);
-            deliver(&agent, &text, false);
-            if !librarian {
-                woken += 1;
-            }
+            run.members[i].woken_at = Some(paths::now_secs());
+            resume(&run.id, &agent, &text, lines, last);
         }
     }
+}
+
+/// Resume a parked member with the posts waiting for it (`lines`, the newest at `last`). Off this thread (a turn's
+/// prompt reads the swarm). When no agent slot is free by then (another chat took the last one), the posts go back
+/// to wait for the next `pump`, never lost; only once it is resumed are they marked seen.
+fn resume(run_id: &str, agent: &Arc<Agent>, text: &str, lines: Vec<(f64, String)>, last: f64) {
+    #[cfg(test)]
+    {
+        let _ = lines;
+        live::mark_seen(run_id, &agent.id, last);
+        SENT.lock().unwrap().push((agent.id.clone(), text.to_string()));
+    }
+    #[cfg(not(test))]
+    {
+        let (run_id, a, t) = (run_id.to_string(), agent.clone(), text.to_string());
+        thread::spawn(move || {
+            if !a.holds_slot() && agents::slots_used() >= MAX_AGENTS {
+                put_back(&run_id, &a.id, lines);
+                return;
+            }
+            live::mark_seen(&run_id, &a.id, last);
+            a.ask(&t, &Ask { app: true, ..Default::default() });
+        });
+    }
+}
+
+/// Posts a member could not be resumed with go back in front of any that came since.
+#[cfg_attr(test, allow(dead_code))]
+fn put_back(run_id: &str, agent_id: &str, lines: Vec<(f64, String)>) {
+    let mut all = runs();
+    let Some(m) = all.iter_mut().find(|r| r.id == run_id).and_then(|r| r.members.iter_mut().find(|m| m.id == agent_id)) else { return };
+    m.woken_at = None;
+    m.pending.splice(0..0, lines);
 }
 
 // ------------------------------------------------------------------ the Librarian's quick answers
@@ -1129,6 +1180,10 @@ pub fn tick(now: f64) {
         if agents::get(&all[i].lead).is_none() {
             let mut run = all.remove(i);
             for j in 0..run.members.len() {
+                // a member still at work is stopped first: its copy is never pulled out from under it
+                if let Some(agent) = agents::get(&run.members[j].id).filter(|a| a.busy()) {
+                    stop_agent(&agent);
+                }
                 if run.members[j].tree.is_some() {
                     finish_member(&mut run, j, "stopped");
                 }
@@ -1308,19 +1363,22 @@ pub fn steer(agent: &Agent, text: &str, ask: &Ask) -> bool {
     true
 }
 
-/// Whether any chat of this AI is shown what is new at its next step: Claude Code and Gemini get the hook in every
-/// chat (`live::claude_settings`, `antigravity::write_hooks`), not only a run's Lead.
+/// Whether this chat is shown what is new at its next step: Claude Code and Gemini get the hook in every chat
+/// (`live::claude_settings`, `antigravity::write_hooks`), not only a run's Lead, when it is really in place for this
+/// chat (`Agent::steer_hook_ready`: the app's path can be put in a hook, and Gemini's folder holds it).
 pub fn steerable_now(agent: &Agent) -> bool {
-    matches!(agent.ai().as_str(), "claude" | "gemini")
+    matches!(agent.ai().as_str(), "claude" | "gemini") && agent.steer_hook_ready()
 }
 
-/// "Send now" on a message waiting for a busy chat: given to it at its next step, as `steer` gives a Lead what the
-/// user writes. False when this chat's AI cannot be reached that way.
-pub fn steer_now(agent: &Agent, text: &str, ask: &Ask) -> bool {
-    if !steerable_now(agent) || !live::put_steer(&agent.id, text) {
+/// "Send now" on a message waiting for a busy chat: kept for its next step, as `steer` keeps what the user writes to a
+/// Lead. Called by `Agent::send_now` under the chat's own lock, once it has found the chat's turn running and its hook
+/// in place (`steerable_now`), so the turn's end (`steer_left`) comes after this and finds it. False when it could not
+/// be kept.
+pub fn steer_now(agent_id: &str, text: &str, ask: &Ask) -> bool {
+    if !live::put_steer(agent_id, text) {
         return false;
     }
-    STEERED.lock().unwrap_or_else(|e| e.into_inner()).push((agent.id.clone(), text.to_string(), ask.clone()));
+    STEERED.lock().unwrap_or_else(|e| e.into_inner()).push((agent_id.to_string(), text.to_string(), ask.clone()));
     true
 }
 

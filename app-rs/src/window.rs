@@ -183,6 +183,7 @@ pub fn run(url: String) {
             }
             crate::remote_host::stop_for_exit();
             agents::shut_down();
+            crate::headless::stopped();
             return;
         }
     };

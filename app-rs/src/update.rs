@@ -73,9 +73,14 @@ fn program_inside(stage: &Path, folder: &Path) -> Option<PathBuf> {
 
 const NO_CHECKSUM: &str = "This release has no checksum to check the download against, so it was not installed.";
 
-/// Whether a release says what its file must be: a SHA-256 and a size. One that does not is never downloaded.
+/// The largest download an update may be: far more than any release of the app (a few hundred megabytes), and
+/// never a size that would fill the disk or overflow a count.
+const MOST_DOWNLOAD: u64 = 4 << 30;
+
+/// Whether a release says what its file must be: a SHA-256 and a size (no more than `MOST_DOWNLOAD`). One that does
+/// not is never downloaded.
 fn has_checksum(sha: &str, size: u64) -> bool {
-    sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()) && size > 0
+    sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()) && size > 0 && size <= MOST_DOWNLOAD
 }
 
 /// Whether a download is the file the release named: as many bytes as it said, and its SHA-256.
@@ -332,7 +337,7 @@ fn download(info: &Release, progress: impl Fn(f64)) -> Result<(), String> {
     let mut resp = http(900).get(&info.url).header("User-Agent", "fridae-studios-updater").call().map_err(|e| e.to_string())?;
     let total = info.size;
     // never more than the release said: a longer answer is not the file
-    let mut reader = resp.body_mut().as_reader().take(total + 1);
+    let mut reader = resp.body_mut().as_reader().take(total.saturating_add(1));
     let mut file = fs::File::create(&zpath).map_err(|e| match kind {
         Archive::AppImage => format!("Fridae can't write beside its AppImage ({e}). Move the AppImage to a folder you own, or download the new version from the releases page."),
         _ => e.to_string(),
@@ -743,7 +748,7 @@ mod tests {
         assert_eq!(download_ok(&sha, 10, &sha, 9), Err("The download did not match its checksum, so it was thrown away."), "cut short");
         assert_eq!(download_ok(&sha, 10, &sha, 11).is_err(), true, "longer than the release said");
         assert!(download_ok(&sha, 10, &"cd".repeat(32), 10).is_err());
-        for (want, size) in [("", 10), ("abc", 10), (sha.as_str(), 0)] {
+        for (want, size) in [("", 10), ("abc", 10), (sha.as_str(), 0), (sha.as_str(), MOST_DOWNLOAD + 1), (sha.as_str(), u64::MAX)] {
             assert_eq!(download_ok(want, size, want, size), Err(NO_CHECKSUM), "{want:?} {size}: no checksum, never installed");
             assert!(!has_checksum(want, size));
         }

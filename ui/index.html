@@ -1190,8 +1190,13 @@ const isChat = (p) => !!p && !isHelper(p) && p.role !== "research";
 function projectChats(key) {
   return [...agents.values()].filter((p) => isChat(p) && projKey(p) === key && (p.started || p.busy || p.id === current || (key && !p.started)));
 }
+/* a saved chat being opened (openSaved), and the chat it will show when its pane arrives: showing any chat in the meantime
+   cancels them, so a slow one does not take the page back */
+let openSeq = 0;
+let pendingSelect = null;
 function select(id) {
   const p = agents.get(id); if (!p) return;
+  openSeq++; if (pendingSelect && pendingSelect.id !== id) pendingSelect = null;
   current = id; draftOn = false;
   const key = p.project || isHelper(p) ? projKey(p) : (wantProj[id] !== undefined ? wantProj[id] : homeOf(id));
   if (curProj !== key) curProj = key;
@@ -1446,7 +1451,7 @@ function cap(s) { return s ? String(s).charAt(0).toUpperCase() + String(s).slice
 /* "H:/games/obby-rush" -> "obby-rush" */
 const prName = (p) => p.split(/[\\/]/).filter(Boolean).pop() || p;
 /* the panel itself, and GitHub in it and in Settings, are ui/src/project */
-function openProject() { if (!isPage(view)) fridaeDo((f) => f.project.open()); }
+function openProject() { if (!isPage(view)) { closeUsage(); fridaeDo((f) => f.project.open()); } }
 function closeProject() { if (window.fridae) fridae.project.close(); }
 /* What a new chat may be missing, as rows: [ok, name, one line]. The AIs first, then Studio. (Settings, Connections
    lists all of it, with the plugin and Blender: ui/src/settings/Connections.tsx.) */
@@ -1552,7 +1557,8 @@ function onEvent(e) {
 function note(text) { say(text); }
 function addFile(file) { fridaeDo((f) => f.chat.addFile(file)); }
 /* a file goes to the message box only while the chat is what is in front: not under Settings or Usage, not on Overview */
-const takesFiles = () => view === "chat" && !document.body.classList.contains("setup") && !document.body.classList.contains("usage");
+const overPage = () => ["setup", "usage", "pd-open"].some((c) => document.body.classList.contains(c)) || !!document.querySelector(".dlg-wrap:not([hidden]), #light.on, .pal[aria-modal=true]");
+const takesFiles = () => view === "chat" && !overPage();
 document.addEventListener("paste", (e) => {
   if (!takesFiles()) return;
   const items = (e.clipboardData && e.clipboardData.items) || [];
@@ -1564,11 +1570,12 @@ const composerEl = () => document.querySelector(".composer");
 /* in Promos, videos dragged in bring New promo to the front, whose box takes them (ui/src/promos) */
 const dropTarget = () => { if (view === "promos") { fridaeDo((f) => f.promos.dragIn()); return $("pr-form"); } return composerEl(); };
 const dropOff = () => { const c = composerEl(); if (c) c.classList.remove("drop"); const pf = $("pr-form"); if (pf) pf.classList.remove("drop"); };
-["dragenter", "dragover"].forEach((n) => document.addEventListener(n, (e) => { if (e.dataTransfer && [...e.dataTransfer.types].includes("Files")) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; const t = dropTarget(); if (t) t.classList.add("drop"); } }));
+["dragenter", "dragover"].forEach((n) => document.addEventListener(n, (e) => { if (e.dataTransfer && [...e.dataTransfer.types].includes("Files")) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; const t = overPage() ? null : dropTarget(); if (t) t.classList.add("drop"); } }));
 ["dragleave", "drop"].forEach((n) => document.addEventListener(n, dropOff));
 document.addEventListener("drop", (e) => {
   if (!e.dataTransfer || !e.dataTransfer.files.length) return;
   e.preventDefault();
+  if (overPage()) return;   /* under Settings, Usage, the project panel or a dialog: not for what is behind it */
   /* the page never learns where a dropped file is, so videos reach the Promos form only through the app (not on Windows) or Attach clips */
   if (view === "promos") { fridae.promos.note([...e.dataTransfer.files].some((f) => /^(video|audio)\//.test(f.type || "")) ? "Use Attach clips to choose videos: a video dropped here can't be used where it is." : "Only video and music files can be used here."); return; }
   if (!takesFiles()) return;   /* (the drop is still kept from opening the file in the window) */
@@ -1592,7 +1599,7 @@ function setViewNow(v) {
   if (curProj === null && !isPage(v)) { showProject(homeProj !== null ? homeProj : ((projects.projects || [])[0] || { path: "" }).path, v); return; }
   if (gameTab(v) && !isGameProj(curProj)) v = "chat";
   view = v; savePlace(); paintView(); sideToStore(); paintBoard();
-  if (v !== "chat") { closeSetup(); closeProject(); }
+  if (v !== "chat") { closeSetup(); closeUsage(); closeProject(); }
   if (v === "promos") fridaeDo((f) => f.promos.open()); else if (v === "newproj") fridaeDo((f) => f.newProject.open()); else if (v === "all") openAll(); else fridaeDo((f) => f.chat.focus());
 }
 
@@ -1615,8 +1622,6 @@ function openChatById(id) {
   openSaved(id, "chat");
 }
 /* a saved chat opened again: shown as soon as its pane exists, whether the reply or its first event comes first */
-let pendingSelect = null;
-let openSeq = 0;
 async function openSaved(id, tab) {
   const mine = ++openSeq;
   let r; try { r = await api("/api/open-chat", { id }); } catch (e) { r = { ok: false }; }
@@ -2113,7 +2118,7 @@ fridaeWait.unshift((f) => {
     /* the sidebar and Overview: where a press goes */
     showAll, showNewProject, setView, showProject, openChatById, openWaiting, projectRenamed, projectDeleted,
     openChat: (id) => { select(id); setView("chat"); },
-    newChat: (key) => { closeSetup(); showProject(key, "chat"); showDraft(key); fridaeDo((f) => f.chat.front(true)); },
+    newChat: (key) => { closeSetup(); closeUsage(); showProject(key, "chat"); showDraft(key); fridaeDo((f) => f.chat.front(true)); },
     ink: () => INK_RGB,
     anyBusy: () => [...agents.values()].some((x) => x.busy),
     /* a row of the Guide: its page, or its example in the message box */

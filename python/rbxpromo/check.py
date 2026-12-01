@@ -155,11 +155,15 @@ def integrated_loudness(samples, rate=_RATE):
     return float(-0.691 + 10 * np.log10(z.mean())) if len(z) else float("-inf")
 
 
+MAX_AUDIO_SECONDS = 900      # loudness is measured over the first quarter hour of a video
+
+
 def _decode_audio(video):
     """(float samples in -1..1 shaped (frames, channels) at 48 kHz, or None when the file has no audio track)."""
     import numpy as np
-    r = subprocess.run([engine.ffmpeg(), "-nostdin", "-v", "error", "-i", video, "-vn", "-ar", str(_RATE),
-                        "-c:a", "pcm_s24le", "-f", "wav", "-"],
+    # at most the first MAX_AUDIO_SECONDS are read: the whole sound is held in memory, several times over
+    r = subprocess.run([engine.ffmpeg(), "-nostdin", "-v", "error", "-i", video, "-vn", "-t", str(MAX_AUDIO_SECONDS),
+                        "-ar", str(_RATE), "-c:a", "pcm_s24le", "-f", "wav", "-"],
                        env=engine.tool_env(), stdin=subprocess.DEVNULL, capture_output=True, timeout=600)
     err = r.stderr.decode("utf-8", "replace").strip()
     if r.returncode != 0:
@@ -175,11 +179,10 @@ def _decode_audio(video):
         if cid == b"fmt ":
             channels = int.from_bytes(data[pos + 10:pos + 12], "little")
         elif cid == b"data":
-            pcm = data[pos + 8:]
             if not channels:
                 break
-            n = len(pcm) // 3 // channels * channels        # whole frames of 24-bit samples
-            b = np.frombuffer(pcm[:n * 3], dtype=np.uint8).reshape(-1, 3).astype(np.int32)
+            n = (len(data) - pos - 8) // 3 // channels * channels        # whole frames of 24-bit samples
+            b = np.frombuffer(data, dtype=np.uint8, count=n * 3, offset=pos + 8).reshape(-1, 3).astype(np.int32)
             x = b[:, 0] | (b[:, 1] << 8) | (b[:, 2] << 16)
             x = np.where(x >= 1 << 23, x - (1 << 24), x)
             return (x / float(1 << 23)).reshape(-1, channels)

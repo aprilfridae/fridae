@@ -250,6 +250,12 @@ pub fn paths() -> Vec<String> {
     saved().iter().filter_map(|p| p["path"].as_str()).filter(|p| Path::new(p).is_dir()).map(str::to_string).collect()
 }
 
+/// Every known project's folder as saved, without looking at the disk (one may be on a network share, where only
+/// looking would make Windows connect to it).
+pub fn saved_paths() -> Vec<String> {
+    saved().iter().filter_map(|p| p["path"].as_str()).map(str::to_string).collect()
+}
+
 /// Known projects, most recently used first.
 pub fn list() -> Vec<Value> {
     saved().iter().filter_map(|p| p["path"].as_str()).map(describe).filter(|p| p["exists"] == true).collect()

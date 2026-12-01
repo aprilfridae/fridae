@@ -6,7 +6,7 @@ import _paths  # noqa: F401  (python/ and packaging/ on the search path)
 import rbxpaths
 from rbxpromo import engine
 
-READY = engine.status()["ready"]
+READY = engine.status()["ready"] and _paths.media_libs()
 
 
 def _moving_square(path, fixtures, seconds=3, size=(640, 360), fps=30):

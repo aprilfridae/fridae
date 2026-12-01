@@ -11,8 +11,11 @@ import unittest
 from unittest import mock
 try:
     import numpy  # noqa: F401
+    HAS_NUMPY = True
 except ImportError:  # the index needs numpy: without it these tests are skipped, not failed
-    raise unittest.SkipTest("needs numpy")
+    HAS_NUMPY = False
+
+
 
 import _paths  # noqa: F401  (python/ and packaging/ on the search path)
 import rbxpaths
@@ -31,6 +34,8 @@ except ImportError:  # pragma: no cover
 
 
 def setUpModule():
+    if not HAS_NUMPY:
+        raise unittest.SkipTest("needs numpy")
     global _TMP, _PATCHES
     _TMP = tempfile.mkdtemp(prefix="rag quality é ")
     _PATCHES = [mock.patch.object(rbxpaths, "WORK", os.path.join(_TMP, "work")),

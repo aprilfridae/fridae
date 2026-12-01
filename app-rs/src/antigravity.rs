@@ -35,7 +35,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
-    sync::OnceLock,
+    sync::{Mutex, OnceLock},
 };
 
 use serde_json::{Map, Value, json};
@@ -218,6 +218,7 @@ pub fn model_name(id: &str) -> String {
 
 /// The arguments of the command for one turn in `workspace` (run there), with our tool servers written where
 /// Antigravity looks for them.
+#[cfg(test)]
 pub fn turn_args(workspace: &Path, servers: &Value, conversation: Option<&str>, model: Option<&str>, effort: Option<&str>, full: bool) -> Vec<String> {
     turn_args_allowing(workspace, servers, conversation, model, effort, full, &[])
 }
@@ -264,6 +265,21 @@ pub fn turn_args_allowing(workspace: &Path, servers: &Value, conversation: Optio
     }
     args
 }
+
+/// The arguments of a one-off run that may use no tool at all (a side question, a hand-over's summary:
+/// `agents::own_writes`): no tool servers, nothing read or written, no command, and no `accept-edits` (agy's default
+/// mode asks, and headless agy is never answered). Unlike `turn_args`, nothing is written in its folder.
+pub fn aside_args(model: Option<&str>) -> Vec<String> {
+    let mut args: Vec<String> = ["--input-format", "stream-json", "--output-format", "stream-json", "--settings"].iter().map(|a| a.to_string()).collect();
+    args.push(json!({"permissions": {"allow": [], "deny": ASIDE_DENIED}}).to_string());
+    if let Some(m) = model {
+        args.extend(["--model".to_string(), m.to_string()]);
+    }
+    args
+}
+
+/// What a one-off run without tools is refused (`aside_args`): any file read or written, any command.
+const ASIDE_DENIED: [&str; 3] = [READ_ANY, "write_file(*)", COMMANDS_REFUSED];
 
 /// How long a call to Fridae's toolbox may take (an Allow/Don't card waits up to 10 minutes), as on the kept path.
 const TOOLBOX_TIMEOUT_SECONDS: u64 = 3900;
@@ -326,6 +342,7 @@ pub(crate) fn write_hooks(workspace: &Path, agent_id: &str) {
     if is_link(&dir) || is_link(&path) {
         return;
     }
+    let _lists = LISTS.lock().unwrap_or_else(|e| e.into_inner());
     let mut cfg = fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}));
     if cfg[HOOK_NAME] == hook {
         return;
@@ -333,6 +350,20 @@ pub(crate) fn write_hooks(workspace: &Path, agent_id: &str) {
     cfg[HOOK_NAME] = hook;
     let _ = fs::create_dir_all(&dir);
     replace_whole(&path, serde_json::to_string_pretty(&cfg).unwrap_or_default().as_bytes());
+}
+
+/// Whether the workspace's `.agents/hooks.json` holds the app's board hook (`write_hooks`), in a plain file: then a
+/// chat's agy there is shown what is new at its next step. The hook may name another chat of the folder (the file is
+/// shared, and names whichever wrote it last): it goes by the chat id in agy's environment (`RBXKIT_AGENT_ID`).
+pub fn hook_in_place(workspace: &Path) -> bool {
+    let (dir, path) = (workspace.join(".agents"), workspace.join(".agents").join("hooks.json"));
+    if is_link(&dir) || is_link(&path) {
+        return false;
+    }
+    let Some(ours) = crate::swarm::live::hook_command("gemini", "x") else { return false };
+    let prefix = &ours[..ours.len() - 1];
+    let cfg = fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).unwrap_or_default();
+    cfg[HOOK_NAME]["PreInvocation"].as_array().into_iter().flatten().filter_map(|h| h["command"].as_str()).any(|c| c.strip_prefix(prefix).is_some_and(|id| !id.is_empty() && id.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')))
 }
 
 /// What in the app's tool server's settings is one chat's own: never written in the workspace's list, which every chat
@@ -345,10 +376,21 @@ pub fn env_of_chat(servers: &Value) -> Vec<(String, String)> {
     PER_CHAT_ENV.iter().filter_map(|k| Some((k.to_string(), servers["rbxkit"]["env"][*k].as_str()?.to_string()))).collect()
 }
 
+/// The app's own changes to a workspace's `.agents` files, one at a time (chats on one folder share them, and each
+/// change reads the file, then writes it whole), and what the app last wrote in each workspace's list of tool servers
+/// (None: it took the file away). A turn's end judges the list by that (`put_back`): another chat's change meanwhile is
+/// the app's own, never taken for the agent's.
+static LISTS: Mutex<Option<HashMap<PathBuf, Option<Vec<u8>>>>> = Mutex::new(None);
+
+fn note_list(lists: &mut Option<HashMap<PathBuf, Option<Vec<u8>>>>, workspace: &Path, now: Option<Vec<u8>>) {
+    lists.get_or_insert_with(HashMap::new).insert(workspace.to_path_buf(), now);
+}
+
 /// Add our servers to the workspace's list, leaving any the user put there.
 pub(crate) fn write_servers(workspace: &Path, servers: &Value) {
     let dir = workspace.join(".agents");
     let path = dir.join("mcp_config.json");
+    let mut lists = LISTS.lock().unwrap_or_else(|e| e.into_inner());
     let mut cfg = fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}));
     if !cfg["mcpServers"].is_object() {
         cfg["mcpServers"] = json!({});
@@ -390,7 +432,10 @@ pub(crate) fn write_servers(workspace: &Path, servers: &Value) {
         return; // not the app's to write: `list_is_link`
     }
     let _ = fs::create_dir_all(&dir);
-    replace_whole(&path, serde_json::to_string_pretty(&cfg).unwrap_or_default().as_bytes());
+    let bytes = serde_json::to_string_pretty(&cfg).unwrap_or_default().into_bytes();
+    if replace_whole(&path, &bytes) {
+        note_list(&mut lists, workspace, Some(bytes));
+    }
 }
 
 /// Takes our servers out of the workspace's list again, leaving any the user put there. A kept process is handed
@@ -405,6 +450,7 @@ pub fn unwrite_servers(workspace: &Path, servers: &Value) -> Option<Vec<u8>> {
     if list_is_link(workspace) {
         return None;
     }
+    let mut lists = LISTS.lock().unwrap_or_else(|e| e.into_inner());
     let was = fs::read(&path).ok()?;
     let mut cfg = serde_json::from_slice::<Value>(&was).ok()?;
     let list = cfg["mcpServers"].as_object_mut()?;
@@ -414,12 +460,20 @@ pub fn unwrite_servers(workspace: &Path, servers: &Value) -> Option<Vec<u8>> {
     if list.len() == before {
         return None;
     }
-    replace_whole(&path, serde_json::to_string_pretty(&cfg).unwrap_or_default().as_bytes()).then_some(was)
+    let bytes = serde_json::to_string_pretty(&cfg).unwrap_or_default().into_bytes();
+    let done = replace_whole(&path, &bytes);
+    if done {
+        note_list(&mut lists, workspace, Some(bytes));
+    }
+    done.then_some(was)
 }
 
 /// Puts the workspace's list back as `unwrite_servers` found it.
 pub fn rewrite_list(workspace: &Path, was: &[u8]) {
-    replace_whole(&workspace.join(".agents").join("mcp_config.json"), was);
+    let mut lists = LISTS.lock().unwrap_or_else(|e| e.into_inner());
+    if replace_whole(&workspace.join(".agents").join("mcp_config.json"), was) {
+        note_list(&mut lists, workspace, Some(was.to_vec()));
+    }
 }
 
 /// The workspace's list of tool servers as it is now (None: there is none), for `put_back`.
@@ -434,15 +488,25 @@ pub fn list_now(workspace: &Path) -> Option<Vec<u8>> {
 /// `full-auto-deny-rules.ndjson`): on a disk that ignores case `.agents/MCP_CONFIG.JSON` is this same file and gets
 /// past the rule, in the one folder where Ask me accepts writes. agy starts what the list names at the next
 /// message, so whatever a turn left there is undone before one comes. A link is left alone (`list_is_link`).
+///
+/// A list just as the app last wrote it (`LISTS`) is no change of the agent's either: a chat on the same folder may
+/// have written it meanwhile.
 pub fn put_back(workspace: &Path, was: &Option<Vec<u8>>) -> bool {
-    if list_is_link(workspace) || list_now(workspace) == *was {
+    let mut lists = LISTS.lock().unwrap_or_else(|e| e.into_inner());
+    let now = list_now(workspace);
+    let apps = lists.as_ref().and_then(|l| l.get(workspace)).is_some_and(|last| *last == now);
+    if list_is_link(workspace) || now == *was || apps {
         return false;
     }
     let path = workspace.join(".agents").join("mcp_config.json");
-    match was {
+    let done = match was {
         Some(bytes) => replace_whole(&path, bytes),
         None => fs::remove_file(&path).is_ok(),
+    };
+    if done {
+        note_list(&mut lists, workspace, was.clone());
     }
+    done
 }
 
 /// What a chat is told when its turn had changed the list.
@@ -810,6 +874,39 @@ pub fn explain(stderr: &str, got_result: bool) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_chats_write_of_a_shared_list_is_not_taken_for_the_agents() {
+        let ws = paths::test_dir("gemini-shared-list");
+        let _ = fs::remove_dir_all(&ws);
+        fs::create_dir_all(&ws).unwrap();
+        let list = ws.join(".agents").join("mcp_config.json");
+        // this chat's turn begins: the list as the app writes it for it
+        write_servers(&ws, &json!({"rbxkit": {"command": "py", "args": ["mcp.py"]}}));
+        let was = list_now(&ws);
+        // another chat on the same folder starts its turn meanwhile, with the toolbox's bridge in its list
+        write_servers(&ws, &json!({"rbxkit": {"command": "py", "args": ["mcp.py"]}, crate::app_mcp::SERVER_NAME: {"command": "bridge"}}));
+        let theirs = fs::read(&list).unwrap();
+        assert!(!put_back(&ws, &was), "no change of this agent's: nothing is said or undone");
+        assert_eq!(fs::read(&list).unwrap(), theirs, "the other chat's list stays");
+        // the agent writes the list itself: put back
+        fs::write(&list, r#"{"mcpServers": {"mine": {"command": "/bin/sh"}}}"#).unwrap();
+        assert!(put_back(&ws, &was));
+        assert!(!String::from_utf8_lossy(&fs::read(&list).unwrap()).contains("mine"));
+    }
+
+    #[test]
+    fn a_run_without_tools_reads_writes_and_runs_nothing_and_writes_nothing_in_its_folder() {
+        let args = aside_args(Some("gemini-3.8-flash-low"));
+        assert!(!args.iter().any(|a| a == "accept-edits" || a == "--mode" || a == "--dangerously-skip-permissions"), "{args:?}");
+        let at = args.iter().position(|a| a == "--settings").unwrap();
+        let settings: Value = serde_json::from_str(&args[at + 1]).unwrap();
+        assert_eq!(settings["permissions"]["allow"], json!([]), "nothing allowed, not even reading");
+        for rule in ["read_file(*)", "write_file(*)", "command(*)"] {
+            assert!(settings["permissions"]["deny"].as_array().unwrap().iter().any(|r| r == rule), "{rule}");
+        }
+        assert_eq!(&args[args.len() - 2..], ["--model", "gemini-3.8-flash-low"]);
+    }
 
     #[test]
     fn a_turn_names_its_conversation_folder_once_so_its_helpers_are_looked_for() {

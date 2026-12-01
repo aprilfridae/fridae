@@ -306,7 +306,7 @@ def check(path, grid=None):
     additive = _is_additive(px)
     rep["mode"] = "additive (on black)" if additive else "alpha"
     meta_path = path[:-4] + ".json"
-    meta = json.load(open(meta_path, encoding="utf-8")) if os.path.exists(meta_path) else {}
+    meta = json.loads(rbxpaths.slurp(meta_path)) if os.path.exists(meta_path) else {}
     is_book = path.endswith(".flipbook.png") or grid
     if is_book:
         if img.size != (SHEET, SHEET):
@@ -377,7 +377,8 @@ def contact_sheet(paths, out, tile=384):
         rep_grid = None
         meta = p[:-4] + ".json"
         if os.path.exists(meta):
-            rep_grid = json.load(open(meta, encoding="utf-8")).get("grid")
+            with open(meta, encoding="utf-8") as mf:
+                rep_grid = json.load(mf).get("grid")
         if rep_grid:
             step = tile / rep_grid
             for k in range(1, rep_grid):
@@ -403,7 +404,7 @@ def stage_preview(path):
     content = studio_content_dir()
     if not content:
         return None
-    digest = hashlib.sha1(open(path, "rb").read()).hexdigest()[:10]
+    digest = hashlib.sha1(rbxpaths.slurp(path, binary=True)).hexdigest()[:10]
     stem = os.path.basename(path).replace(".flipbook.png", "").replace(".png", "")
     stem = "".join(ch if ch.isalnum() else "_" for ch in stem)
     dest_dir = os.path.join(content, "rbxkit")
@@ -426,9 +427,16 @@ def review(paths, preview=True):
     if paths:
         # beside the first file when that is in the app's work folder or the game's project, else in the work folder
         beside = os.path.dirname(paths[0])
-        if not any(rbxpaths.is_inside(beside, r) for r in rbxpaths.write_roots()):
+        try:
+            # the sheet's own place must be one a tool may write (not the app's own folders, not .git) and not a link
+            rbxpaths.confine(os.path.join(beside, "_check.png"), *rbxpaths.write_roots())
+            if os.path.islink(os.path.join(beside, "_check.png")):
+                raise rbxpaths.KitError("a link")
+        except rbxpaths.KitError:
             beside = os.path.join(WORK, "checks")
             os.makedirs(beside, exist_ok=True)
+            if os.path.islink(os.path.join(beside, "_check.png")):
+                os.remove(os.path.join(beside, "_check.png"))
         sheet = contact_sheet(paths, os.path.join(beside, "_check.png"))
     return {"textures": reports, "look_at": sheet}
 
@@ -444,7 +452,7 @@ def _cmd_tex(a):
         except rbxpaths.KitError as e:
             sys.exit(str(e))
         _folder = os.path.join("vfx", a.folder)
-    src = sys.stdin.read() if a.script == "-" else open(a.script, encoding="utf-8").read()
+    src = sys.stdin.read() if a.script == "-" else rbxpaths.slurp(a.script)
     me = sys.modules[__name__]
     scope = {"rbx": me, "np": np, "numpy": np, "math": math}
     exec(compile(src, a.script, "exec"), scope)

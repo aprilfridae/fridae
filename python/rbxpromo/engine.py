@@ -492,23 +492,12 @@ def _take_lock():
 
 
 def _break_lock(path):
-    """Remove a lock whose process is gone, without removing a live one another install made in the meantime: the file
-    is moved to a name of its own, looked at again, and put back when its process is alive."""
-    grave = "%s.old.%d" % (path, os.getpid())
-    try:
-        os.rename(path, grave)
-    except OSError:
-        return
-    held = rbxpaths.read_json(grave)
-    if isinstance(held, dict) and _pid_alive(held.get("pid")) and held.get("pid") != os.getpid():
-        try:
-            os.link(grave, path)
-        except OSError:
-            pass
-    try:
-        os.remove(grave)
-    except OSError:
-        pass
+    """Remove a lock whose process is gone, never a live one another install made in the meantime (the check and the
+    removal are done together, see rbxpaths.break_lock_if)."""
+    def gone(p):
+        held = rbxpaths.read_json(p)
+        return not (isinstance(held, dict) and _pid_alive(held.get("pid")) and held.get("pid") != os.getpid())
+    rbxpaths.break_lock_if(path, gone)
 
 
 def _drop_lock():

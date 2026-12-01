@@ -772,6 +772,10 @@ fn send(call: &Call, args: &Map<String, Value>) -> Outcome {
         return Err(fail("invalid_request", "A chat cannot send to itself."));
     }
     access::target_within(&caller, &target)?;
+    // a chat that only mirrors one of Gemini's own helpers is never sent anything, nor stopped for a restart
+    if let Some(why) = target.refuses_messages() {
+        return Err(fail("invalid_request", why));
+    }
     let message = opt_text(args, "message")?.filter(|m| !m.trim().is_empty()).ok_or_else(|| fail("invalid_request", "Pass a message."))?;
     max_len("message", &message, MAX_MESSAGE)?;
     let restart = opt_choice(args, "mode", &["auto", "restart"])?.as_deref() == Some("restart");
@@ -1233,6 +1237,20 @@ mod tests {
         let (code, msg) = err(&call(&a, "chat_send", json!({"chatId": a.id, "message": "me"})));
         assert_eq!((code.as_str(), msg.as_str()), ("invalid_request", "A chat cannot send to itself."));
         drop_chat(&t);
+        drop_chat(&a);
+    }
+
+    #[test]
+    fn chat_send_never_reaches_a_chat_that_shows_a_gemini_helper() {
+        let _serial = serial();
+        let a = caller(true);
+        let lead = test_chat("gemini");
+        let h = agents::gemini_helper(&lead, "Helper").unwrap();
+        let (code, msg) = err(&call(&a, "chat_send", json!({"chatId": h.id, "message": "hi", "mode": "restart"})));
+        assert_eq!((code.as_str(), msg.as_str()), ("invalid_request", agents::MIRROR_ONLY));
+        assert_eq!(h.queued(), 0);
+        drop_chat(&h);
+        drop_chat(&lead);
         drop_chat(&a);
     }
 

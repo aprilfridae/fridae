@@ -254,8 +254,11 @@ def _install_folder(src, name, local, base, category):
     except BaseException:  # all or nothing: the folder goes back where it waited and nothing stays recorded
         for p in paths.values():
             _forget_base(base, p)
-        shutil.move(dst, src)
-        rbxvaultsync._prune(os.path.dirname(dst), know)
+        try:
+            shutil.move(dst, src)
+            rbxvaultsync._prune(os.path.dirname(dst), know)
+        except OSError:
+            pass    # it stays in its new place, no longer recorded (so the user's own); the error below is the one to show
         raise
     return local
 

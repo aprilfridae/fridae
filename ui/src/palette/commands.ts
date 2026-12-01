@@ -16,7 +16,6 @@ export function projectChats(): { id: string; name: string }[] {
   const key = H.curProj || "";
   return (H.projectChats ? H.projectChats(key) : []).map((p: any) => ({ id: p.id, name: p.name }));
 }
-const inChat = () => H.view === "chat" && !document.body.classList.contains("setup") && !document.body.classList.contains("usage");
 
 /* Settings and Usage are put away when a command goes to a chat or a page, so none stays open over what it opened */
 export function leaveWindows() { closeSetup(); closeUsage(); }
@@ -30,10 +29,10 @@ export function run(cmd: Cmd, n?: number) {
     case "keys": openPalette("keys"); return;
     /* in a chat, Find in it; on Overview, Find a note (on the Knowledge map, shown first if need be) */
     case "find":
-      if (inChat() && H.current) findOpen();
+      if (H.view === "chat" && H.current) { leaveWindows(); findOpen(); }   /* over Settings or Usage, they are put away first */
       else if (store.get().nav.view === "all" && !document.body.classList.contains("setup") && !document.body.classList.contains("usage")) { if (ovMode.get() !== "knowledge") setMode("knowledge"); noteFindOpen(); }
       return;
-    case "changes": if (inChat()) changesToggle(); return;
+    case "changes": if (H.view === "chat") { leaveWindows(); changesToggle(); } return;
     case "newChat": host.newChat(H.curProj || ""); return;
     case "newProject": host.showNewProject(); return;
     case "overview": host.showAll(); return;

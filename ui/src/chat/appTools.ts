@@ -52,6 +52,8 @@ export function openLink(kind: string, id: string, from: string) {
   if (kind === "chat") H.openChatById(inPage(kind, id, from));
   else H.showProject(projectOf(id, from).path, "chat");
 }
+/* the page is the app's own window, not a browser on another computer or phone: it is served from this computer */
+const ownWindow = () => /^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname);
 /* chips made by md.ts (in an agent's words) are plain markup: a press on one inside `root` goes here; and those
    leading nowhere the page knows become plain words */
 export function wireChips(root: HTMLElement, from: string) {
@@ -65,11 +67,13 @@ export function wireChips(root: HTMLElement, from: string) {
   /* a web page opens in this computer's browser; on a phone or another browser, where this computer's app does not
      open things (remote_host.rs kept_from_devices), in that browser's own new tab */
   root.querySelectorAll<HTMLAnchorElement>("a.ext-link").forEach((a) => {
-    a.onclick = async (ev) => {
+    a.onclick = (ev) => {
       ev.preventDefault(); ev.stopPropagation();
       const url = a.getAttribute("href") || "";
-      let ok = false; try { ok = !!(await api("/api/open-url", { url })).ok; } catch (e) { /* not this computer's own page */ }
-      if (!ok) window.open(url, "_blank", "noopener");
+      /* in another browser the page opens at once, in the press itself (a browser lets a window open only then); in
+         this computer's own window the app opens it, and the page does if the app could not */
+      if (!ownWindow()) { window.open(url, "_blank", "noopener,noreferrer"); return; }
+      api("/api/open-url", { url }).then((r) => { if (!r || !r.ok) window.open(url, "_blank", "noopener,noreferrer"); }, () => { window.open(url, "_blank", "noopener,noreferrer"); });
     };
   });
   /* a file or folder is shown in Finder or Explorer; one in a chat on another computer is there, not here: its name

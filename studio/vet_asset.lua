@@ -30,10 +30,13 @@ if not root then return "not found: no '" .. tostring(missing) .. "' on the way 
 if root == game then return "set TARGET to the asset's path, not the whole game" end
 
 -- { what to report, severity, patterns }
--- Each pattern is also tried on the source with joined strings put together ("Http".."Service" becomes "HttpService").
+-- Each pattern is tried on the source as written, with joined strings put together ("Http".."Service" becomes
+-- "HttpService"), and with comments taken out and spacing tidied (so `require ( (123) )` is seen as `require((123))`).
 local CHECKS = {
 	{ "require(<asset id>): loads code from outside the place", "dangerous",
-		{ "require%s*%(*%s*[%d_][%d_][%d_]+", "require%s*%(*%s*0[xX]%x+", "require%s*%(+%s*tonumber",
+		-- require followed by a number in any spelling (123, 0x7B, 0b1111011, +123, ((123))) or by tonumber(...).
+		-- A name such as ___Module does not start with a digit, so it is not caught.
+		{ "require%s*%(+[%s%(%+%-]*%d", "require%s*%(.-tonumber",
 			"pcall%s*%(%s*require", "task%.spawn%s*%(%s*require", "spawn%s*%(%s*require" } },
 	{ "loadstring: runs code built at run time", "dangerous", { "loadstring" } },
 	{ "getfenv: reaches into the script environment", "review", { "getfenv" } },
@@ -52,6 +55,85 @@ local SPOOF = { Weld = true, Mesh = true, Part = true, Decal = true, Motor6D = t
 local ODD_PARENTS = { "JointInstance", "Constraint", "WeldConstraint", "Attachment", "Decal", "DataModelMesh", "Sound",
 	"ValueBase", "ParticleEmitter", "Light", "Fire", "Smoke", "Sparkles", "Humanoid", "Beam", "Trail" }
 local HEX_RUN = string.rep("%x", 120)
+
+-- The source with its comments taken out. Quotes and long strings are walked over, so a "--" inside a string does not
+-- start a comment. A comment is replaced by one space, so `require --[[x]] (1)` still reads as require (1).
+local function withoutComments(src)
+	local out, i, n = {}, 1, #src
+	while i <= n do
+		local at = string.find(src, "[\"'`%[%-]", i)
+		if not at then
+			table.insert(out, string.sub(src, i))
+			break
+		end
+		if at > i then table.insert(out, string.sub(src, i, at - 1)) end
+		local c = string.sub(src, at, at)
+		if c == "-" then
+			if string.sub(src, at, at + 1) == "--" then
+				local eq = string.match(src, "^%[(=*)%[", at + 2)
+				local stop
+				if eq then
+					local _, close = string.find(src, "]" .. eq .. "]", at + 4, true)
+					stop = close or n
+				else
+					stop = (string.find(src, "\n", at, true) or (n + 1)) - 1
+				end
+				table.insert(out, " ")
+				i = stop + 1
+			else
+				table.insert(out, "-")
+				i = at + 1
+			end
+		elseif c == "[" then
+			local eq = string.match(src, "^%[(=*)%[", at)
+			if eq then
+				local _, close = string.find(src, "]" .. eq .. "]", at + #eq + 2, true)
+				local stop = close or n
+				table.insert(out, string.sub(src, at, stop))
+				i = stop + 1
+			else
+				table.insert(out, "[")
+				i = at + 1
+			end
+		else
+			-- a quoted string: up to the same quote that is not escaped (or the end of the line)
+			local j = at + 1
+			while j <= n do
+				local d = string.sub(src, j, j)
+				if d == "\\" then
+					j += 2
+				elseif d == c or (d == "\n" and c ~= "`") then
+					break
+				else
+					j += 1
+				end
+			end
+			table.insert(out, string.sub(src, at, math.min(j, n)))
+			i = j + 1
+		end
+	end
+	return table.concat(out)
+end
+
+-- Strings joined with .. put together, so "Http".."Service" and ("Http")..("Service") both become "HttpService".
+local function joinStrings(src)
+	return (string.gsub(src, "[\"'][%s%)]*%.%.[%s%(]*[\"']", ""))
+end
+
+-- Comments out, strings joined, runs of spaces made one and spaces beside punctuation dropped.
+local function tidy(src)
+	local text = joinStrings(withoutComments(src))
+	text = string.gsub(text, "%s+", " ")
+	text = string.gsub(text, " ?([%(%),%.%+%-=;{}%[%]]) ?", "%1")
+	return text
+end
+
+-- require used as a value (xpcall(require, ...), task.defer(require, ...), coroutine.wrap(require), local r = require)
+-- rather than called straight away: it can then be run with an asset id the other patterns never see.
+local function requireAsValue(text)
+	local rest = string.gsub(text, "%f[%w_]require%s*%(", "")
+	return string.find(rest, "%f[%w_]require%f[^%w_]") ~= nil
+end
 
 local function obfuscation(src, longest)
 	local why = {}
@@ -96,6 +178,12 @@ for n, d in ipairs(all) do
 	if d:IsA("LuaSourceContainer") then
 		local ok, src = pcall(function() return d.Source end)
 		local item = { path = relative(d), class = d.ClassName, flags = {} }
+		-- LinkedSource is asked before the source is read, so it is reported even when the source cannot be
+		local okL, linked = pcall(function() return (d :: any).LinkedSource end)
+		if okL and linked ~= nil and linked ~= "" then
+			table.insert(item.flags, "LinkedSource: loads its code from an asset")
+			raise("dangerous", "LinkedSource: loads its code from an asset (" .. item.path .. ")")
+		end
 		if not ok or type(src) ~= "string" then
 			unreadable += 1
 			item.lines = 0
@@ -109,21 +197,22 @@ for n, d in ipairs(all) do
 			end
 			if string.sub(src, -1) == "\n" or src == "" then lines -= 1 end
 			item.lines, item.longest_line = lines, longest
-			local joined = string.gsub(src, "[\"']%s*%.%.%s*[\"']", "")
-			local okL, linked = pcall(function() return (d :: any).LinkedSource end)
-			if okL and linked ~= nil and linked ~= "" then
-				table.insert(item.flags, "LinkedSource: loads its code from an asset")
-				raise("dangerous", "LinkedSource: loads its code from an asset (" .. item.path .. ")")
-			end
+			local joined, tidied = joinStrings(src), tidy(src)
 			for _, check in ipairs(CHECKS) do
 				local hit = false
-				for _, pat in ipairs(check[4] and not string.find(joined, check[4]) and {} or check[3]) do
-					if string.find(src, pat) or string.find(joined, pat) then hit = true break end
+				local named = not check[4] or string.find(joined, check[4], 1, true) or string.find(tidied, check[4], 1, true)
+				for _, pat in ipairs(named and check[3] or {}) do
+					if string.find(src, pat) or string.find(joined, pat) or string.find(tidied, pat) then hit = true break end
 				end
 				if hit then
 					table.insert(item.flags, check[1])
 					raise(check[2], check[1] .. " (" .. item.path .. ")")
 				end
+			end
+			if requireAsValue(tidied) then
+				local text = "require handed over as a value, so it can be called later with an asset id"
+				table.insert(item.flags, text)
+				raise("dangerous", text .. " (" .. item.path .. ")")
 			end
 			local why = obfuscation(src, longest)
 			if #why > 0 then

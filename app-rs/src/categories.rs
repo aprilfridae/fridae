@@ -66,20 +66,65 @@ fn games_file(know: &Path) -> PathBuf {
     know.join(STATE).join("games.json")
 }
 
+#[cfg(test)]
 fn games(know: &Path) -> Map<String, Value> {
-    std::fs::read_to_string(games_file(know)).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default()
+    read_games(know).unwrap_or_default()
+}
+
+/// The games file read once: its links (none when there is no file yet), or None when it is there but cannot be
+/// read as one (then it is never written over: that would lose every game's link).
+fn read_games(know: &Path) -> Option<Map<String, Value>> {
+    match std::fs::read_to_string(games_file(know)) {
+        Ok(s) => serde_json::from_str::<Value>(&s).ok().and_then(|v| v.as_object().cloned()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Map::new()),
+        Err(_) => None,
+    }
+}
+
+/// The games file's lock across processes (`games.json.lock`, taken the way every lock of the app is, `fridae_lock`,
+/// as `rbxpaths.wait_lock` takes it in Python), held while the file is read, changed and written. None when it
+/// could not be had in a few seconds.
+struct GamesLock(PathBuf, String);
+
+impl GamesLock {
+    fn take(know: &Path) -> Option<GamesLock> {
+        let lock = games_file(know).with_extension("json.lock");
+        std::fs::create_dir_all(lock.parent()?).ok()?;
+        let until = std::time::Instant::now() + crate::fridae_lock::WAIT;
+        loop {
+            if let Ok(Some(mine)) = crate::fridae_lock::take(&lock) {
+                return Some(GamesLock(lock, mine));
+            }
+            if crate::fridae_lock::is_stale(&lock, crate::fridae_lock::STALE) {
+                crate::fridae_lock::break_stale(&lock, crate::fridae_lock::STALE);
+            } else if std::time::Instant::now() > until {
+                return None;
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+    }
+}
+
+impl Drop for GamesLock {
+    fn drop(&mut self) {
+        crate::fridae_lock::free(&self.0, &self.1);
+    }
 }
 
 /// The folder under Knowledge/Roblox/Games a game's notes have: the one linked to its path, else its name made safe
 /// (with the project folder's name added when another game has it, then a number), linked from now on.
 pub fn game_folder(know: &Path, project: &str, name: &str) -> String {
-    // one change of the games file at a time in this app; one that cannot be read is never written over (it would
-    // lose every game's link)
+    // one change of the games file at a time in this app and across processes (the Python side's too); read once, so
+    // what is written is what was read, and one that cannot be read is never written over (it would lose every
+    // game's link)
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let key = path_key(project);
-    let readable = std::fs::read_to_string(games_file(know)).map_or_else(|e| e.kind() == std::io::ErrorKind::NotFound, |s| serde_json::from_str::<Value>(&s).is_ok_and(|v| v.is_object()));
-    let mut have = games(know);
+    let held = GamesLock::take(know);
+    let read = read_games(know);
+    let readable = held.is_some() && read.is_some();
+    let mut have = read.unwrap_or_default();
     if let Some(f) = have.get(&key).and_then(Value::as_str).filter(|f| !f.is_empty() && safe_name(f) == *f) {
         return f.to_string();
     }
@@ -221,6 +266,21 @@ mod tests {
         assert_eq!(game_folder(&know, "C:/b", "Tycoon"), "Tycoon");
         assert!(games(&know).contains_key(&path_key("C:/b")), "a missing file is made");
         assert!(std::fs::read_dir(know.join(STATE)).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")));
+    }
+
+    #[test]
+    fn the_games_file_is_changed_only_under_its_lock() {
+        let know = tmp("games-locked");
+        std::fs::create_dir_all(know.join(STATE)).unwrap();
+        // another process (this one, still running) holds the lock: nothing is written meanwhile
+        let lock = games_file(&know).with_extension("json.lock");
+        let mine = crate::fridae_lock::take(&lock).unwrap().unwrap();
+        let began = std::time::Instant::now();
+        assert_eq!(game_folder(&know, "C:/b", "Tycoon"), "Tycoon");
+        assert!(began.elapsed() >= crate::fridae_lock::WAIT && !games_file(&know).exists(), "waited for it, then left the file alone");
+        crate::fridae_lock::free(&lock, &mine);
+        assert_eq!(game_folder(&know, "C:/b", "Tycoon"), "Tycoon");
+        assert!(games(&know).contains_key(&path_key("C:/b")) && !lock.exists(), "written once it was free, and let go");
     }
 
     #[test]

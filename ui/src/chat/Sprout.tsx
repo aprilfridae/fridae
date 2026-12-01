@@ -19,9 +19,9 @@ export function Sprout({ open, id, cls, children, onGone }: { open: boolean; id?
   /* k: how far it has grown out of the edge, 0 to 1 (past 1 on the spring); v: how fast it is changing */
   const k = useRef(0), v = useRef(0), raf = useRef(0), size = useRef({ w: 0, h: 0 });
   /* what it holds, kept while it sinks away after `open` went false */
-  const [kept, setKept] = useState<any>(children);
+  const kept = useRef<any>(children);
+  if (open) kept.current = children;
   const [shown, setShown] = useState(open);
-  if (open && children !== kept) setKept(children);
   if (open && !shown) setShown(true);
   /* drawn from the render that opens it, so what it holds is there for whoever measures it in that same render */
   const drawn = open || shown;
@@ -85,7 +85,7 @@ export function Sprout({ open, id, cls, children, onGone }: { open: boolean; id?
     <div class={"sprout" + (cls ? " " + cls : "") + (open ? " on" : "")} id={id} ref={box}>
       <div class="sp-glass" ref={glass} aria-hidden="true" />
       <svg class="sp-shape" ref={svg} aria-hidden="true"><path class="f" ref={seam} /><path class="s" ref={shape} /></svg>
-      <div class="sp-body" ref={body}>{open ? children : kept}</div>
+      <div class="sp-body" ref={body} inert={!open} aria-hidden={open ? undefined : "true"}>{open ? children : kept.current}</div>
     </div>
   );
 }

@@ -10,7 +10,7 @@ try:
     HAS_CV2 = True
 except ImportError:
     HAS_CV2 = False
-READY = engine.status()["ready"]
+READY = engine.status()["ready"] and _paths.media_libs()
 
 
 def _windows_like_cv2():

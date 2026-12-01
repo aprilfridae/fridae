@@ -9,8 +9,8 @@
 //!   since any computer on the network could ask. `Fridae --pair` asks the running copy for a fresh code through two
 //!   files in remote control's private folder (`pair-request`, `pair-answer`): no port of its own, and only this
 //!   user can write there.
-//! - Stopping: SIGTERM, SIGINT or SIGHUP end it as quitting the app does (`agents::shut_down`: every agent's turn
-//!   ended, nothing left running).
+//! - Stopping: SIGTERM, SIGINT or SIGHUP (on Windows Ctrl+C, the console closed, signing out or shutting down) end it
+//!   as quitting the app does (`agents::shut_down`: every agent's turn ended, nothing left running).
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Seek, Write},
@@ -200,17 +200,16 @@ pub fn run(version: &str) -> i32 {
         let sig = wait_for(&signals);
         println!("Stopping (signal {sig}) ...");
     }
-    #[cfg(not(unix))]
-    loop {
-        thread::park();
-    }
-    #[allow(unreachable_code)]
+    #[cfg(windows)]
     {
-        crate::remote_host::stop_for_exit();
-        crate::agents::shut_down();
-        println!("Stopped.");
-        0
+        sleep_until_stopped();
+        println!("Stopping ...");
     }
+    crate::remote_host::stop_for_exit();
+    crate::agents::shut_down();
+    println!("Stopped.");
+    stopped();
+    0
 }
 
 /// Wait until the process is told to stop (SIGTERM, SIGINT or SIGHUP), for a copy that started threads already
@@ -234,11 +233,49 @@ pub(crate) fn sleep_until_stopped() {
     }
 }
 
-#[cfg(not(unix))]
+/// Windows: Ctrl+C or Ctrl+Break in its console, the console closed, the user signing out or the computer shutting
+/// down (`SetConsoleCtrlHandler`) end it as quitting the app does. Windows ends the process as soon as the handler of
+/// the last three returns, so the handler waits (a few seconds at most, all Windows gives) for `stopped`.
+#[cfg(windows)]
 pub(crate) fn sleep_until_stopped() {
-    loop {
-        thread::park();
+    use std::sync::atomic::Ordering;
+    #[link(name = "kernel32", kind = "raw-dylib")]
+    unsafe extern "system" {
+        fn SetConsoleCtrlHandler(handler: Option<extern "system" fn(u32) -> i32>, add: i32) -> i32;
     }
+    extern "system" fn on_event(kind: u32) -> i32 {
+        STOP.store(true, Ordering::SeqCst);
+        // CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT
+        if matches!(kind, 2 | 5 | 6) {
+            for _ in 0..200 {
+                if DONE.load(Ordering::SeqCst) {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+        1 // handled: not the default, which ends the process at once
+    }
+    // SAFETY: the handler only touches atomics and sleeps, which any thread may; it stays for the life of the process
+    unsafe {
+        SetConsoleCtrlHandler(Some(on_event), 1);
+    }
+    while !STOP.load(Ordering::SeqCst) {
+        thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// Windows: told to stop (`sleep_until_stopped`), and when closing is done (`stopped`).
+#[cfg(windows)]
+static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(windows)]
+static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Closing is done (every agent stopped, remote control closed): on Windows a console close or shutdown waiting in
+/// `sleep_until_stopped`'s handler may now let the process end. Nothing elsewhere.
+pub(crate) fn stopped() {
+    #[cfg(windows)]
+    DONE.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
 #[cfg(unix)]

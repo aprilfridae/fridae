@@ -101,6 +101,21 @@ pub fn command(exe: &Path, workspace: &Path, servers: &Value, thread: Option<&st
     cmd
 }
 
+/// A one-off run that may use no tool (a side question, a hand-over's summary: `agents::own_writes`), in `workspace`
+/// (the writers' folder): Codex's read-only sandbox (its commands can change nothing), none of our tool servers, no
+/// toolbox. (Its commands may still read files: the sandbox keeps them from changing any.)
+pub fn aside_command(exe: &Path, workspace: &Path, model: Option<&str>) -> Command {
+    unwrite_servers(workspace);
+    let mut cmd = Command::new(exe);
+    cmd.args(["exec", "--json", "--skip-git-repo-check", "--trust", "--sandbox", "read-only"]);
+    if let Some(model) = model {
+        cmd.args(["--model", model]);
+    }
+    cmd.arg("-");
+    cmd.current_dir(workspace);
+    cmd
+}
+
 /// Fridae's toolbox as Codex's config overrides (T3's per-thread overrides): `fridae` with every tool but the blocking
 /// `chat_wait`, and `fridae-direct` with only that one (Code Mode would turn a blocking wait into a polled nested
 /// call). Each is approved as the app's other servers are (`write_servers`: nobody is there to answer an approval
@@ -270,6 +285,13 @@ pub fn explain(stderr: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_without_tools_is_in_the_read_only_sandbox_with_no_servers() {
+        let cmd = aside_command(Path::new("/bin/codex"), &paths::test_dir("codex-aside"), Some("gpt-x"));
+        let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect();
+        assert_eq!(args, ["exec", "--json", "--skip-git-repo-check", "--trust", "--sandbox", "read-only", "--model", "gpt-x", "-"]);
+    }
     use serde_json::json;
 
     #[test]

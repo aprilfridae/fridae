@@ -41,17 +41,19 @@ jobs:
       - name: Rust
         run: rustup toolchain install stable --profile minimal && rustup default stable
 
-      # The tools are fixed versions, not "continuous" or "master", and each is checked against its SHA-256 when one is
-      # filled in below. While a checksum is empty the step prints the one it got (a warning in the run's log): copy it
-      # in here to pin the file. The GTK plugin's ref should be a commit SHA once one is picked ("master" moves).
+      # The tools are fixed versions, not "continuous" or "master", and each is checked against its SHA-256. While a
+      # checksum below is empty the step prints the one it got, then stops with an error: run it once, copy the printed
+      # checksums in here, and run it again. Set ALLOW_UNPINNED to "1" only to let one run through without them.
+      # The GTK plugin is pinned to a commit of its repository (its master moves).
       - name: AppImage tools (linuxdeploy, its GTK plugin, appimagetool)
         env:
           LINUXDEPLOY_VERSION: "1-alpha-20250213-2"
-          LINUXDEPLOY_SHA256: ""
-          LINUXDEPLOY_GTK_REF: "master"
-          LINUXDEPLOY_GTK_SHA256: ""
+          LINUXDEPLOY_SHA256: "4648f278ab3ef31f819e67c30d50f462640e5365a77637d7e6f2ad9fd0b4522a"
+          LINUXDEPLOY_GTK_REF: "7a3fbc31a9e5075073ff8790f26effbac5f84453"
+          LINUXDEPLOY_GTK_SHA256: "b0f4cbc684a0103a9651f0955b635eaea0096b3a66c0f5a2c2aa337960375171"
           APPIMAGETOOL_VERSION: "1.9.0"
-          APPIMAGETOOL_SHA256: ""
+          APPIMAGETOOL_SHA256: "46fdd785094c7f6e545b61afcfb0f3d98d8eab243f644b4b17698c01d06083d1"
+          ALLOW_UNPINNED: ""
         run: |
           mkdir -p "$RUNNER_TEMP/tools"
           cd "$RUNNER_TEMP/tools"
@@ -60,13 +62,18 @@ jobs:
             got="$(sha256sum "$1" | cut -d' ' -f1)"
             if [ -n "$3" ]; then
               [ "$got" = "$3" ] || { echo "::error::$1 does not match its pinned SHA-256 (got $got)"; exit 1; }
-            else
+            elif [ "$ALLOW_UNPINNED" = "1" ]; then
               echo "::warning::$1 has no pinned SHA-256 yet. It is $got"
+            else
+              echo "::error::$1 has no pinned SHA-256 yet. It is $got . Put that in this file (or set ALLOW_UNPINNED to 1 for one run)."
+              missing=1
             fi
           }
+          missing=0
           fetch linuxdeploy "https://github.com/linuxdeploy/linuxdeploy/releases/download/${LINUXDEPLOY_VERSION}/linuxdeploy-x86_64.AppImage" "$LINUXDEPLOY_SHA256"
           fetch linuxdeploy-plugin-gtk.sh "https://raw.githubusercontent.com/linuxdeploy/linuxdeploy-plugin-gtk/${LINUXDEPLOY_GTK_REF}/linuxdeploy-plugin-gtk.sh" "$LINUXDEPLOY_GTK_SHA256"
           fetch appimagetool "https://github.com/AppImage/appimagetool/releases/download/${APPIMAGETOOL_VERSION}/appimagetool-x86_64.AppImage" "$APPIMAGETOOL_SHA256"
+          [ "$missing" = "0" ] || exit 1
           chmod +x linuxdeploy linuxdeploy-plugin-gtk.sh appimagetool
           echo "LINUXDEPLOY=$RUNNER_TEMP/tools/linuxdeploy" >> "$GITHUB_ENV"
           echo "LINUXDEPLOY_GTK=$RUNNER_TEMP/tools/linuxdeploy-plugin-gtk.sh" >> "$GITHUB_ENV"
@@ -114,4 +121,4 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           case "$RELEASE_TAG" in *[!A-Za-z0-9._-]*) echo "::error::the release tag has characters a tag does not use"; exit 1 ;; esac
-          gh release upload "$RELEASE_TAG" build-out/Fridae-linux-x86_64.AppImage build-out/Fridae-linux-x86_64.tar.gz --clobber --repo "$REPO"
+          gh release upload -- "$RELEASE_TAG" build-out/Fridae-linux-x86_64.AppImage build-out/Fridae-linux-x86_64.tar.gz --clobber --repo "$REPO"

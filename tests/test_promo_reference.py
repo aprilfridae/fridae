@@ -4,7 +4,7 @@ import os, tempfile, unittest
 import _paths  # noqa: F401  (python/ and packaging/ on the search path)
 from rbxpromo import engine
 
-READY = engine.status()["ready"]
+READY = engine.status()["ready"] and _paths.media_libs()
 if READY:
     from rbxpromo import reference
     from rbxpromo.recipe import STYLES, validate

@@ -5,7 +5,7 @@ import _paths  # noqa: F401  (python/ and packaging/ on the search path)
 from rbxpromo import engine
 from rbxpromo.recipe import STYLES, recipe_duration, validate
 
-HAS_NODE = engine.status()["node"] is not None
+HAS_NODE = engine.status()["node"] is not None and _paths.media_libs()
 
 
 def _render_script():

@@ -45,7 +45,15 @@ fn write_result(id: &str, value: Value) {
 static WRITERS: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 
 fn with_writers<T>(f: impl FnOnce(&mut HashMap<String, String>) -> T) -> T {
-    f(WRITERS.lock().unwrap().get_or_insert_with(HashMap::new))
+    f(WRITERS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new))
+}
+
+/// A project as `WRITERS` keys it: one project however its path is written (either slash, a slash at the end; any
+/// case where the system ignores case), so two chats that name it differently never both get the Studio turn.
+fn writer_key(project: &str) -> String {
+    let key = project.replace('\\', "/");
+    let key = key.trim_end_matches('/');
+    if cfg!(any(windows, target_os = "macos")) { key.to_lowercase() } else { key.to_string() }
 }
 
 /// Take the project's one Studio turn for `agent_name`, or say who has it. Since the swarm, file work runs in parallel
@@ -182,7 +190,7 @@ fn studio_turn(req: &Value) -> Value {
     let Some(agent) = agents::get(req["from"].as_str().unwrap_or("")) else {
         return json!({"status": "refused", "reason": "The Studio turn is only for agents inside the app."});
     };
-    let key = crate::swarm::project_of(&agent.id).or_else(|| agent.project()).unwrap_or_default();
+    let key = writer_key(&crate::swarm::project_of(&agent.id).or_else(|| agent.project()).unwrap_or_default());
     let holder = with_writers(|w| w.get(&key).cloned());
     let text = match req["turn"].as_str().unwrap_or("status") {
         "take" if agent.writer().is_some() => "You already have the Studio turn. Give it back with op 'give' when your Studio part is done.".to_string(),
@@ -560,7 +568,7 @@ mod tests {
         // the Studio turn: one at a time, given back, then the other's (kept under the real project, not a copy)
         let turn = |who: &Agent, op: &str| studio_turn(&json!({"from": who.id, "turn": op}));
         assert_eq!(turn(a, "take")["status"], "done");
-        assert_eq!(a.writer().as_deref(), Some(p.as_str()));
+        assert_eq!(a.writer(), Some(writer_key(&p)));
         let refused = turn(b, "take");
         assert_eq!(refused["status"], "refused");
         assert!(refused["reason"].as_str().unwrap().contains("has the Studio turn"));
@@ -584,6 +592,16 @@ mod tests {
         assert_eq!(expert_max(Some(&json!({"max_experts": 2})), 4), 2, "the run's own setting can only lower it");
         assert_eq!(expert_max(Some(&json!({"max_experts": 6})), 4), 4);
         assert_eq!(expert_max(Some(&json!({"max_experts": 0})), 3), 3);
+    }
+
+    #[test]
+    fn one_project_is_one_studio_turn_however_its_path_is_written() {
+        assert_eq!(writer_key("C:\\Games\\Obby\\"), writer_key("C:/Games/Obby"));
+        assert_eq!(writer_key("/g/obby/"), writer_key("/g/obby"));
+        #[cfg(any(windows, target_os = "macos"))]
+        assert_eq!(writer_key("/G/Obby"), writer_key("/g/obby"));
+        #[cfg(all(unix, not(target_os = "macos")))]
+        assert_ne!(writer_key("/G/Obby"), writer_key("/g/obby"), "two folders on Linux");
     }
 
     #[test]

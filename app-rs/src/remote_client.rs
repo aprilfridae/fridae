@@ -885,14 +885,17 @@ fn defused(mut answer: Answer) -> Answer {
     answer.headers.retain(|(k, _)| PASSED_BACK.iter().any(|p| p.eq_ignore_ascii_case(k)));
     // one type only: with two, the one looked at here might not be the one the browser goes by
     let types: Vec<String> = answer.headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("Content-Type")).map(|(_, v)| v.clone()).collect();
+    // and one plain `type/subtype` (with no comma: a browser may read `image/png, text/html` as two, and go by the last),
+    // passed on as only that
+    let plain = |t: &str| t.split_once('/').is_some_and(|(a, b)| [a, b].iter().all(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&c))));
     let given = match types.as_slice() {
-        [one] => Some(one.split(';').next().unwrap_or("").trim().to_ascii_lowercase()),
+        [one] if !one.contains(',') => Some(one.split(';').next().unwrap_or("").trim().to_ascii_lowercase()).filter(|t| plain(t)),
         _ => None,
     };
-    let shown = match given.as_deref() {
-        None | Some("") => "application/octet-stream".to_string(),
-        Some(t) if SCRIPTABLE.contains(&t) || t.ends_with("+xml") || t.contains("script") => "text/plain; charset=utf-8".to_string(),
-        Some(_) => types[0].clone(),
+    let shown = match given {
+        None => "application/octet-stream".to_string(),
+        Some(t) if SCRIPTABLE.contains(&t.as_str()) || t.ends_with("+xml") || t.contains("script") => "text/plain; charset=utf-8".to_string(),
+        Some(t) => t,
     };
     answer.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("Content-Type"));
     answer.headers.push(("Content-Type".into(), shown));

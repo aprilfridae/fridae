@@ -348,7 +348,7 @@ struct Proc {
     tail: Arc<Mutex<String>>,
     /// the service's stdin, never written: held while it runs, it closes when the app ends however it ends (closed,
     /// crashed, ended in Task Manager), and `rag serve --exit-with-stdin` then ends too
-    stdin: Option<ChildStdin>,
+    _stdin: Option<ChildStdin>,
     /// it has exited and been reaped (`exited`): its group is never signalled again, as its ID may be someone else's
     reaped: bool,
     code: Option<i32>,
@@ -480,7 +480,7 @@ fn spawn(mut cmd: Command, owner: &str, listen: bool) -> Result<(Proc, Option<mp
         }
     }
     let stdin = child.stdin.take();
-    Ok((Proc { child, tail, stdin, reaped: false, code: None }, port))
+    Ok((Proc { child, tail, _stdin: stdin, reaped: false, code: None }, port))
 }
 
 /// Whether a process has exited, with its exit code. Looked at without reaping it first (Unix: `ps`), so while it is
@@ -1361,10 +1361,10 @@ mod tests {
             c
         };
         let (served, _) = spawn(quick(), "rag-pipe-test", true).unwrap();
-        assert!(served.stdin.is_some(), "the service's stdin is a pipe the app holds");
+        assert!(served._stdin.is_some(), "the service's stdin is a pipe the app holds");
         end(served);
         let (other, _) = spawn(quick(), "rag-pipe-test", false).unwrap();
-        assert!(other.stdin.is_none(), "Qdrant and setup steps get no pipe");
+        assert!(other._stdin.is_none(), "Qdrant and setup steps get no pipe");
         end(other);
     }
 

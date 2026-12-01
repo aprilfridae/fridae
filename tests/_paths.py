@@ -9,3 +9,14 @@ for _dir in ("packaging", "python"):
     _p = os.path.join(REPO, _dir)
     if _p not in sys.path:
         sys.path.insert(0, _p)
+
+
+def media_libs():
+    """Whether this Python has numpy and OpenCV, which the promo tests of real video need (the promo engine's own
+    files may be installed while the Python running the tests is a plain one without them)."""
+    try:
+        import cv2  # noqa: F401
+        import numpy  # noqa: F401
+        return True
+    except ImportError:
+        return False

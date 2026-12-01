@@ -58,6 +58,13 @@ class ArgumentsAreWhitelisted(Tmp):
 
 
 class Confinement(Tmp):
+    def need_numpy(self):
+        try:
+            import numpy  # noqa: F401
+            import PIL  # noqa: F401
+        except ImportError:
+            self.skipTest("needs numpy and Pillow")
+
     def test_confine(self):
         root = os.path.join(self.tmp, "work")
         os.makedirs(root)
@@ -85,6 +92,7 @@ class Confinement(Tmp):
         self.assertTrue(rbxpaths.truthy(True))
 
     def test_icon_folder_and_name_stay_in_work(self):
+        self.need_numpy()
         import rbximg
         shot = os.path.join(self.tmp, "s.png")
         args = mock.Mock(folder="../../escape", name="x", screenshot=shot, size=64)
@@ -101,6 +109,7 @@ class Confinement(Tmp):
                 tool._out({"out": os.path.join(self.tmp, "elsewhere")}, None)
 
     def test_texture_folder_is_confined(self):
+        self.need_numpy()
         import rbxtex
         with mock.patch.object(rbxtex, "WORK", os.path.join(self.tmp, "work")):
             with self.assertRaises(SystemExit):

@@ -272,14 +272,15 @@ def shot(collection=None, objects=None, views=("iso", "iso_back"), out_dir=None,
         raise ValueError("nothing to render: no mesh objects in %r" % (collection or objects))
     show = meshes(collection) if (collection and objects) else objs
     restore = _isolate(show)
-    lo, hi = bounds(objs)
-    base = name or (collection if isinstance(collection, str) else "model")
-    out_dir = out_dir or os.path.join(WORK, "models", collection if isinstance(collection, str) else base, "shots")
-    os.makedirs(out_dir, exist_ok=True)
-    _workbench(scene, size, background, False)
-    cam = _camera()
     paths = []
+    # everything after _isolate is inside the try, so a failure puts the scene back as it was
     try:
+        lo, hi = bounds(objs)
+        base = name or (collection if isinstance(collection, str) else "model")
+        out_dir = out_dir or os.path.join(WORK, "models", collection if isinstance(collection, str) else base, "shots")
+        os.makedirs(out_dir, exist_ok=True)
+        _workbench(scene, size, background, False)
+        cam = _camera()
         for v in views:
             _aim(cam, lo, hi, v, ortho=ortho, aspect=_aspect(size))
             path = os.path.join(out_dir, "%s_%s.png" % (base, v if isinstance(v, str) else "view%d" % len(paths)))

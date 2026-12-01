@@ -45,6 +45,8 @@ struct Live {
     results: HashMap<u64, Value>,
     /// The requests still waiting for Studio's answer: only theirs are kept (an answer nobody waits for is dropped).
     waiting: std::collections::HashSet<u64>,
+    /// The chats the plugin shows, as of the last answer (`chats_now`, looked at after each answer is sent).
+    chats: Value,
 }
 
 static LIVE: Mutex<Option<Live>> = Mutex::new(None);
@@ -110,7 +112,17 @@ pub fn connected() -> bool {
     if std::env::var_os("FRIDAE_NO_STUDIO").is_some_and(|v| !v.is_empty()) {
         return false;
     }
+    // (tests: only on a thread that says it is talking to a Studio of its own, so no other test's turn waits for one)
+    #[cfg(test)]
+    if !TEST_STUDIO.with(|s| s.get()) {
+        return false;
+    }
     with(|l| l.seen.get("Edit").is_some_and(|t| paths::now_secs() - t < 6.0))
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_STUDIO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Studio is running this app's own copy of the plugin (older copies keep only one checkpoint's scripts).
@@ -216,31 +228,31 @@ pub fn context_note(after: u64) -> (String, u64) {
     })
 }
 
-/// Tell the plugin a turn is beginning, so it remembers every script's text as it is now.
+/// How long a turn waits for Studio to say it has taken its snapshot (it asks every quarter second while
+/// connected): a Studio that is busy or gone holds a turn up no longer than this.
+const BEGIN_WAIT: Duration = Duration::from_secs(2);
+
+/// Tell the plugin a turn is beginning, so it remembers every script's text as it is now, and wait (`BEGIN_WAIT` at
+/// most) for it to say it has: the turn's first change to a script must not come before the snapshot. Nothing when
+/// Studio is not connected. Never call it holding a chat's lock: the answer comes through `sync`, which reads the
+/// chats.
 pub fn begin(since: f64) {
-    if connected() {
-        with(|l| {
-            l.next_id += 1;
-            let id = l.next_id;
-            l.commands.push(json!({"id": id, "kind": "begin", "since": since}));
-        });
-    }
+    let _ = request_for(json!({"kind": "begin", "since": since}), BEGIN_WAIT);
 }
 
 /// Tell the plugin a checkpoint is being taken (an overnight or studio run beginning, or a stage of a studio run
 /// finished): it keeps this snapshot of every script, pinned at exactly `since`, with the newest few other pins.
+/// Waits for its answer as `begin` does.
 pub fn pin(since: f64) {
-    if connected() {
-        with(|l| {
-            l.next_id += 1;
-            let id = l.next_id;
-            l.commands.push(json!({"id": id, "kind": "begin", "since": since, "pin": true}));
-        });
-    }
+    let _ = request_for(json!({"kind": "begin", "since": since, "pin": true}), BEGIN_WAIT);
 }
 
 /// Send one request to the plugin and wait up to `secs` for its answer ({"id", "ok", "result"}).
-fn request(mut command: Value, secs: u64) -> Result<Value, String> {
+fn request(command: Value, secs: u64) -> Result<Value, String> {
+    request_for(command, Duration::from_secs(secs))
+}
+
+fn request_for(mut command: Value, wait: Duration) -> Result<Value, String> {
     if !connected() {
         return Err("Studio is not connected. Open Studio with the Fridae plugin installed.".to_string());
     }
@@ -252,7 +264,7 @@ fn request(mut command: Value, secs: u64) -> Result<Value, String> {
         l.waiting.insert(id);
         id
     });
-    let deadline = Instant::now() + Duration::from_secs(secs);
+    let deadline = Instant::now() + wait;
     let mut guard = LIVE.lock().unwrap();
     loop {
         if let Some(r) = guard.as_mut().and_then(|l| l.results.remove(&id)) {
@@ -265,6 +277,9 @@ fn request(mut command: Value, secs: u64) -> Result<Value, String> {
         if left.is_zero() {
             if let Some(l) = guard.as_mut() {
                 l.waiting.remove(&id);
+                // one Studio has not even been sent yet is not sent later, when nobody waits for it (a snapshot
+                // taken late would hold the turn's first changes; an undo run late, changes made since)
+                l.commands.retain(|c| c["id"] != id);
             }
             return Err("Studio did not answer in time.".to_string());
         }
@@ -367,12 +382,27 @@ fn sync(body: &Value) -> Value {
                 l.results.insert(id, r.clone());
             }
         }
-        if dm == "Edit" { std::mem::take(&mut l.commands) } else { Vec::new() }
+        let commands = if dm == "Edit" { std::mem::take(&mut l.commands) } else { Vec::new() };
+        (commands, l.chats.clone())
     });
     ANSWERED.notify_all();
-    let chats: Vec<Value> = agents::agents().iter().map(|a| json!({"name": a.name(), "busy": a.busy()})).collect();
-    json!({"commands": commands, "agents": chats})
+    // the chats as of the last answer, not read now: a turn that is beginning holds its chat while it waits for
+    // Studio's answer to `begin`, and that answer must not wait behind the chat (`chats_now` reads them afterwards)
+    let (commands, chats) = commands;
+    json!({"commands": commands, "agents": if chats.is_array() { chats } else { json!([]) }})
 }
+
+/// Read the chats the plugin shows, for its next answer: after an answer has gone, never while one is made.
+fn chats_now() {
+    let chats: Vec<Value> = agents::agents().iter().map(|a| json!({"name": a.name(), "busy": a.busy()})).collect();
+    with(|l| l.chats = json!(chats));
+}
+
+/// The most a sync from the plugin may be: a page of scripts holds at least one, and the plugin sends a script of up
+/// to 1,900,000 bytes once encoded (`MAX_SOURCE` in studio/plugin/FridaeStudios.lua), beside its logs, the other
+/// answers waiting and the rest of the page (up to its 400,000-byte budget). A body cut short is no JSON, and every
+/// answer in it would be lost.
+const BODY_MOST: u64 = 8_000_000;
 
 /// Listen for the plugin. Does nothing if another copy of the app already has the port.
 pub fn start() {
@@ -392,8 +422,11 @@ pub fn start() {
                 let _done = Served(&SERVING);
                 let secret = token();
                 let allowed = is_local(&req) && secret.len() >= 32 && head(&req, "X-Fridae") == secret && *req.method() == Method::Post && req.url() == "/plugin/sync";
-                let resp = if allowed { send_json(sync(&body_json(&mut req, 2_000_000))) } else { forbidden() };
+                let resp = if allowed { send_json(sync(&body_json(&mut req, BODY_MOST))) } else { forbidden() };
                 let _ = req.respond(resp);
+                if allowed {
+                    chats_now();
+                }
             });
         }
     });
@@ -424,6 +457,40 @@ mod tests {
         });
         assert!(kept, "the answer to a waiting request is kept");
         assert!(!stray, "an answer nobody asked for is dropped");
+    }
+
+    #[test]
+    fn a_turn_waits_for_studio_to_take_its_snapshot_but_never_long() {
+        // no Studio: at once
+        let began = Instant::now();
+        begin(1.0);
+        assert!(began.elapsed() < Duration::from_millis(100));
+        // a Studio that answers: the turn goes on once it has; one that does not: after BEGIN_WAIT
+        sync(&json!({"dm": "Edit"}));
+        let waiter = thread::spawn(|| {
+            TEST_STUDIO.with(|s| s.set(true));
+            let began = Instant::now();
+            begin(777_001.5);
+            let answered = began.elapsed();
+            let began = Instant::now();
+            pin(777_002.5);
+            (answered, began.elapsed())
+        });
+        let mut id = None;
+        let looking = Instant::now();
+        while id.is_none() {
+            assert!(looking.elapsed() < Duration::from_secs(5), "the turn's begin never reached Studio");
+            let reply = sync(&json!({"dm": "Edit"}));
+            id = reply["commands"].as_array().into_iter().flatten().find(|c| c["since"] == 777_001.5).and_then(|c| c["id"].as_u64());
+            thread::sleep(Duration::from_millis(20));
+        }
+        thread::sleep(Duration::from_millis(200));
+        sync(&json!({"dm": "Edit", "results": [{"id": id, "ok": true, "result": {"ok": true}}]}));
+        let (answered, unanswered) = waiter.join().unwrap();
+        assert!(answered >= Duration::from_millis(200) && answered < BEGIN_WAIT, "{answered:?}");
+        assert!(unanswered >= BEGIN_WAIT && unanswered < BEGIN_WAIT + Duration::from_secs(1), "{unanswered:?}");
+        assert!(with(|l| l.commands.iter().all(|c| c["since"] != 777_002.5)), "the unanswered one is not sent later");
+        assert!(BODY_MOST >= 1_900_000 + 400_000 + 1_000_000, "a page with the largest script the plugin sends fits");
     }
 
     #[test]

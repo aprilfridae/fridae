@@ -2,6 +2,7 @@
 without overriding the user (replace what is untouched, combine what both changed, otherwise keep the user's file and
 open a clash that waits for their choice). A skill is decided as one folder, any other file on its own."""
 import contextlib
+import copy
 import difflib
 import hashlib
 import json
@@ -698,6 +699,7 @@ def _apply(staged, manifest, base, src=None):
     moves = _moves(base, new, units)
     if moves:
         done = []       # (where it was, where it went): put back should a later move or the saving fail
+        before = copy.deepcopy(base)    # the record as it was: carried below, and put back with the files should that fail
         try:
             for old, p in sorted(moves.items()):
                 if _skill_of(old):
@@ -718,7 +720,10 @@ def _apply(staged, manifest, base, src=None):
                     os.rename(to, was)
                 except OSError:
                     pass
+            base.clear()
+            base.update(before)
             failed_on(", ".join(sorted(moves)), e)
+        renamed, clashes = base["renamed"], base["clashes"]     # carrying (or putting back) made new ones
     # what upstream dropped goes first, so a skill it renamed is not compared with its old self below; a dropped file
     # of a skill the vault still has goes with that skill, so a skill that clashes is left whole
     for p in sorted(b for b in base["files"] if unit_of(b) not in units and _skill(b) not in declined):

@@ -17,6 +17,7 @@ import json
 import os
 import re
 import tempfile
+import threading
 import time
 import unicodedata
 
@@ -563,7 +564,32 @@ def target_title(text, title, scope, project=None, replace=False):
     return want, None
 
 
-LAST_FILED = {}  # where write_note put the last note: {category, section, made, why} (for the tool's answer)
+class _PerThread:
+    """A small dict each thread has its own copy of: calls run on threads of their own, and one call's answer must not
+    tell where another's note went."""
+
+    def __init__(self):
+        self._here = threading.local()
+
+    def _d(self):
+        if not hasattr(self._here, "d"):
+            self._here.d = {}
+        return self._here.d
+
+    def __getitem__(self, k):
+        return self._d()[k]
+
+    def get(self, k, default=None):
+        return self._d().get(k, default)
+
+    def update(self, *a, **kw):
+        self._d().update(*a, **kw)
+
+    def clear(self):
+        self._d().clear()
+
+
+LAST_FILED = _PerThread()  # where write_note put the last note: {category, section, made, why} (for the tool's answer)
 
 
 def write_note(text, title=None, scope="all", project=None, by=None, kind="note", replace=False, supersedes=None,
@@ -675,17 +701,31 @@ def forget(title, scope, project=None):
     trash = os.path.join(root, TRASH)
     os.makedirs(trash, exist_ok=True)
     base = os.path.basename(src)[:-3]
+    if not _inside(root, src):
+        raise KitError("That note is not in the notes folder.")
     dest, n = os.path.join(trash, base + ".md"), 2
-    while os.path.exists(dest):
-        dest, n = os.path.join(trash, "%s %d.md" % (base, n)), n + 1
-    if not (_inside(root, src) and _inside(root, dest)):
+    while True:     # the name is claimed by making the file, so two notes of one name never take the same place
+        try:
+            os.close(os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            break
+        except FileExistsError:
+            dest, n = os.path.join(trash, "%s %d.md" % (base, n)), n + 1
+    if not _inside(root, dest):
+        os.remove(dest)
         raise KitError("That note is not in the notes folder.")
     try:
         with open(src, encoding="utf-8") as f:
             text = f.read()
     except (OSError, UnicodeDecodeError):
         text = ""
-    rbxpaths.replace(src, dest)
+    try:
+        rbxpaths.replace(src, dest)
+    except OSError:
+        try:
+            os.remove(dest)     # the place claimed above, empty
+        except OSError:
+            pass
+        raise
     unmark_superseded(text, base, scope, project)
     return base
 

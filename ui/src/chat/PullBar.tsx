@@ -42,9 +42,10 @@ const DOWN = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="cur
    `fill`: what it holds fills it as it grows and shrinks (its foot rides the drawer's edge); what it holds then marks
    the part that scrolls with data-fit, and is as tall as the rest of it and that part's own first child.
    `dim`: the page under it is dimmed while it is out, and pressing there calls `dismiss`.
+   `stay`: a selector for what a press does not close it on (Find: the chat itself, whose matches it shows).
    `dismiss`: how it is closed. A drawer that has one is a menu: a press anywhere outside it closes it, and a small tab
    with an arrow hangs from its foot (one outline with it) that closes it too, for whoever doesn't think of Escape. */
-export type Drawer = { w: number; h: number | "fit"; body: any; most?: number; fill?: boolean; dim?: boolean; dismiss?(): void } | null;
+export type Drawer = { w: number; h: number | "fit"; body: any; most?: number; fill?: boolean; dim?: boolean; dismiss?(): void; stay?: string } | null;
 /* how far down the window an open drawer reaches once grown (0: none), so what it would cover is brought below it */
 let reach = 0;
 export const drawerReach = () => reach;
@@ -261,6 +262,7 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
       const d = live.current, el = me.current, t = ev.target as Element | null;
       if (!d || !d.dismiss || !el || !t || !t.closest) return;
       if (el.contains(t) || t.closest(".menu, .ctx, [role=menu], [role=dialog], .modal, .toast, [data-opens-drawer]")) return;
+      if (d.stay && t.closest(d.stay)) return;
       d.dismiss();
     };
     document.addEventListener("pointerdown", down, true);

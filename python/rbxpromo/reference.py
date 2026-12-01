@@ -84,7 +84,7 @@ def beats_from_samples(samples, rate):
 def _decode_mono(path):
     """Mono 8 kHz samples (float, -1..1) of the file's audio via a WAV pipe; None if it has no audio track."""
     import numpy as np
-    r = subprocess.run([engine.ffmpeg(), "-nostdin", "-v", "error", "-i", path, "-vn", "-ac", "1", "-ar", str(BEAT_RATE),
+    r = subprocess.run([engine.ffmpeg(), "-nostdin", "-v", "error", "-i", path, "-vn", "-t", "1800", "-ac", "1", "-ar", str(BEAT_RATE),
                         "-c:a", "pcm_s16le", "-f", "wav", "-"], env=engine.tool_env(),
                        stdin=subprocess.DEVNULL, capture_output=True, timeout=600)
     if r.returncode != 0:
@@ -94,8 +94,8 @@ def _decode_mono(path):
     while pos + 8 <= len(data):          # a piped WAV has placeholder sizes on 'data', so stop there
         cid, size = data[pos:pos + 4], int.from_bytes(data[pos + 4:pos + 8], "little")
         if cid == b"data":
-            pcm = data[pos + 8:]
-            return np.frombuffer(pcm[:len(pcm) // 2 * 2], dtype="<i2").astype(np.float64) / 32768.0
+            n = (len(data) - pos - 8) // 2
+            return np.frombuffer(data, dtype="<i2", count=n, offset=pos + 8).astype(np.float64) / 32768.0
         pos += 8 + size + (size & 1)
     raise RuntimeError("could not find the audio data in the WAV ffmpeg returned for " + path)
 

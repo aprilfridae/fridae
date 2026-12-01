@@ -19,7 +19,7 @@ const things = (n: number, one: string, many: string) => n + (n === 1 ? one : ma
 
 /* a new chat in this project: the empty page and the message box (nothing is made until the first message) */
 const NewChat = ({ path, name }: { path: string; name: string }) => (
-  <span class="p-new" role="button" aria-label={"New chat in " + name} title="New chat" onClick={(ev) => { ev.stopPropagation(); host.newChat(path); }}>
+  <span class="p-new" role="button" tabIndex={0} aria-label={"New chat in " + name} title="New chat" onKeyDown={(ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); ev.stopPropagation(); host.newChat(path); } }} onClick={(ev) => { ev.stopPropagation(); host.newChat(path); }}>
     <svg aria-hidden="true" width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M7 2H3.5A1.5 1.5 0 0 0 2 3.5v7A1.5 1.5 0 0 0 3.5 12h7a1.5 1.5 0 0 0 1.5-1.5V7" /><path d="M10.6 1.6a1.1 1.1 0 0 1 1.6 1.6L7.4 8 5.5 8.5 6 6.6z" /></svg>
   </span>
 );

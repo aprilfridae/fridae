@@ -1,6 +1,10 @@
 # Quality gates, run on every push to main and on every pull request:
 #   * clippy, failing only on what app-rs/clippy.toml forbids (starting a process without the spawn lock, paths::Start)
+#   * the app's own tests (cargo test) on Linux, and the server build (no window) compiling
 #   * the Python unit tests
+# Left out on purpose: tsc (the UI is built by esbuild, which does not type-check, and nobody has yet checked that the
+# UI's types pass, so a tsc step could fail on old code) and clippy's other lints (about the code's style, not its behaviour; turning them on
+# would fail the build on old code). Each can be added once the code passes it.
 name: Checks
 
 on:
@@ -35,6 +39,29 @@ jobs:
       - name: Clippy, the spawn-lock ban only (the server build, no window)
         working-directory: app-rs
         run: cargo clippy --no-default-features -- -A clippy::all -D clippy::disallowed_methods
+
+  rust-tests:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      # the same packages the Linux build installs for compiling and running the tests
+      - name: Build packages (WebKitGTK, GTK, libsoup, OpenSSL) the window needs to compile
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev \
+            libssl-dev pkg-config build-essential file xvfb
+
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: The app's tests
+        working-directory: app-rs
+        run: cargo test
+
+      - name: The server build (no window) compiles
+        working-directory: app-rs
+        run: cargo check --no-default-features
 
   python-tests:
     runs-on: ubuntu-22.04

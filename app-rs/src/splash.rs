@@ -75,15 +75,21 @@ fn wait_for_exit(pid: u32, secs: u32) {
     }
 }
 
-/// Every file under `dir`. A link to a file counts as that file; a link to a folder is never followed (it could lead
+/// Every file under `dir`. A link to a file counts as that file only when the file is inside `dir` too (one leading
+/// anywhere else would copy that file into the install folder); a link to a folder is never followed (it could lead
 /// anywhere, or round in a circle).
 fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(root) = dir.canonicalize() else { return };
+    files_below(dir, &root, out);
+}
+
+fn files_below(dir: &Path, root: &Path, out: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let p = entry.path();
         let Ok(kind) = entry.file_type() else { continue };
         if kind.is_dir() {
-            files_under(&p, out);
-        } else if kind.is_file() || (kind.is_symlink() && p.is_file()) {
+            files_below(&p, root, out);
+        } else if kind.is_file() || (kind.is_symlink() && p.is_file() && p.canonicalize().is_ok_and(|real| real.starts_with(root))) {
             out.push(p);
         }
     }
@@ -338,9 +344,13 @@ mod tests {
         fs::write(elsewhere.join("secret"), b"s").unwrap();
         std::os::unix::fs::symlink(&elsewhere, src.join("dir-link")).unwrap();
         std::os::unix::fs::symlink(&src, src.join("loop")).unwrap();
+        // a link to a file elsewhere is not copied in; one to a file of the update's own is
+        std::os::unix::fs::symlink(elsewhere.join("secret"), src.join("file-link")).unwrap();
+        std::os::unix::fs::symlink(src.join("a"), src.join("b")).unwrap();
         let mut out = Vec::new();
         files_under(&src, &mut out);
-        assert_eq!(out, vec![src.join("a")]);
+        out.sort();
+        assert_eq!(out, vec![src.join("a"), src.join("b")]);
         let _ = fs::remove_dir_all(&root);
     }
 

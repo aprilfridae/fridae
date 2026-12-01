@@ -47,7 +47,9 @@ end
 model.PrimaryPart = primary
 -- pivot at the centre of the base
 local cf, size2 = model:GetBoundingBox()
-model.WorldPivot = CFrame.new(cf.Position - Vector3.new(0, size2.Y / 2, 0))
+-- with a PrimaryPart set Roblox ignores WorldPivot, so the base is set through the primary part's PivotOffset
+local base = CFrame.new(cf.Position - Vector3.new(0, size2.Y / 2, 0))
+primary.PivotOffset = primary.CFrame:ToObjectSpace(base)
 -- rest it on whatever is below the requested position
 local params = RaycastParams.new()
 params.FilterDescendantsInstances = { model }

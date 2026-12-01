@@ -2,11 +2,12 @@
    grows out of the message box (Sprout.tsx) and never joins the chat, and the work goes on. Each question stays in
    the card, newest last, until Clear. The card closes with its close button, a press anywhere outside the message
    box, or Esc; "/btw" alone opens it again. */
-import { useEffect, useRef } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { api } from "../api";
 import { H } from "./host";
 import { poke } from "./chatStore";
 import { md } from "./md";
+import { wireChips } from "./appTools";
 import { Sprout } from "./Sprout";
 
 type Item = { bid: string; question: string; state: "asking" | "done" | "failed"; answer?: string; error?: string };
@@ -20,15 +21,24 @@ export function btwEvent(p: any, e: any) {
   if (at < 0) { if (e.state !== "asking") return; b.items.push({ bid: e.bid, question: e.question || "", state: "asking" }); b.open = true; }
   else b.items[at] = { ...b.items[at], state: e.state, answer: e.answer, error: e.error };
 }
-/* "/btw <question>": asked; "/btw" alone: the card again */
-export function askBtw(p: any, question: string) {
+/* "/btw <question>": asked; "/btw" alone: the card again. `again` puts the question back in the message box when it
+   could not be asked (the box is cleared as the question goes). */
+export function askBtw(p: any, question: string, again?: (question: string) => void) {
   const b = of(p);
   b.open = true; poke();
   if (!question) return;
-  api("/api/btw", { agent: p.id, question }).then((r) => { if (!r || !r.ok) H.say("The side question couldn't be asked."); }, () => H.say("The side question couldn't be asked."));
+  const failed = (why?: string) => { H.say(why || "The side question couldn't be asked."); if (again) again(question); };
+  api("/api/btw", { agent: p.id, question }).then((r) => { if (!r || !r.ok) failed(r && typeof r.error === "string" ? r.error : ""); }, () => failed());
 }
 export function closeBtw(p: any) { if (p && p.btw && p.btw.open) { p.btw.open = false; poke(); return true; } return false; }
 export const btwOpen = (p: any) => !!(p && p.btw && p.btw.open && p.btw.items.length);
+
+/* one answer: its markdown, with its links and chips working (the chat's own words get the same, Rows.tsx) */
+function Answer({ text, from }: { text: string; from: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => { ref.current!.innerHTML = md(text); wireChips(ref.current!, from); }, [text, from]);
+  return <div class="btw-a md" ref={ref} />;
+}
 
 export function BtwCard({ p, hide }: { p: any; hide: boolean }) {
   const list = useRef<HTMLDivElement>(null);
@@ -42,6 +52,17 @@ export function BtwCard({ p, hide }: { p: any; hide: boolean }) {
     const away = (ev: MouseEvent) => { const c = document.querySelector(".composer"); if (c && !ev.composedPath().includes(c)) closeBtw(p); };
     document.addEventListener("mousedown", away, true);
     return () => document.removeEventListener("mousedown", away, true);
+  }, [open, p && p.id]);
+  /* Esc, from anywhere in the message box's area, closes it */
+  useEffect(() => {
+    if (!open) return;
+    const esc = (ev: KeyboardEvent) => {
+      if (ev.key !== "Escape" || ev.isComposing) return;
+      const c = document.querySelector(".composer");
+      if (c && ev.composedPath().includes(c) && closeBtw(p)) { ev.preventDefault(); ev.stopPropagation(); }
+    };
+    document.addEventListener("keydown", esc, true);
+    return () => document.removeEventListener("keydown", esc, true);
   }, [open, p && p.id]);
   return (
     <Sprout open={open} id="btw-wrap" cls="btw">
@@ -57,7 +78,7 @@ export function BtwCard({ p, hide }: { p: any; hide: boolean }) {
             <div class="btw-item" key={x.bid}>
               <div class="btw-q">{x.question}</div>
               {x.state === "asking" && <div class="btw-a wait">Thinking<span class="dots" /></div>}
-              {x.state === "done" && <div class="btw-a md" dangerouslySetInnerHTML={{ __html: md(x.answer || "") }} />}
+              {x.state === "done" && <Answer text={x.answer || ""} from={p.id} />}
               {x.state === "failed" && <div class="btw-a err">{"No answer: " + (x.error || "something went wrong.")}</div>}
             </div>
           ))}

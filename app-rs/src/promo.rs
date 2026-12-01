@@ -60,7 +60,8 @@ fn path_of(card: &Value, key: &str) -> Option<PathBuf> {
 }
 
 /// A file the card names under `key`, only when it is inside the card's own folder (links followed, for one that is
-/// there) and has one of `kinds`' endings: a card names the promo it rendered, never any other file.
+/// there), that folder is a promo's place (`own_folder`), and it has one of `kinds`' endings: a card names the promo it
+/// rendered, never any other file. Nothing when any of it cannot be told (a file that is not there, say).
 fn file_in_folder(card: &Value, key: &str, kinds: &[&str]) -> Option<PathBuf> {
     let (folder, file) = (path_of(card, "folder")?, path_of(card, key)?);
     let below = file.strip_prefix(&folder).ok()?;
@@ -69,12 +70,32 @@ fn file_in_folder(card: &Value, key: &str, kinds: &[&str]) -> Option<PathBuf> {
     if !plain || !kinds.contains(&ext.as_str()) {
         return None;
     }
-    if let (Ok(real_folder), Ok(real)) = (folder.canonicalize(), file.canonicalize()) {
-        if !real.starts_with(real_folder) {
-            return None;
-        }
+    let real_folder = own_folder(&folder)?;
+    file.canonicalize().ok().filter(|real| real.starts_with(&real_folder)).map(|_| file)
+}
+
+/// Where a promo's folder may be: below the work folder (renders go to `work/promos`) or below a known project, the
+/// only places the promo tool writes (`rbxpaths.write_roots`).
+fn promo_roots() -> Vec<PathBuf> {
+    let mut roots = vec![paths::PATHS.work.clone()];
+    roots.extend(crate::projects::saved_paths().into_iter().map(PathBuf::from));
+    roots
+}
+
+/// The card's folder with links followed, when it is a promo's place: on this computer's own disks, below one of
+/// `promo_roots`, and not in a folder of the app's own (`paths::app_protected`: the card files, the sign-in stand-ins).
+fn own_folder(folder: &Path) -> Option<PathBuf> {
+    own_folder_in(folder, &promo_roots())
+}
+
+fn own_folder_in(folder: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
+    if !paths::on_local_disk(&folder.to_string_lossy()) {
+        return None;
     }
-    Some(file)
+    let real = folder.canonicalize().ok()?;
+    let real_roots = || roots.iter().filter(|r| paths::on_local_disk(&r.to_string_lossy())).filter_map(|r| r.canonicalize().ok());
+    let protected = paths::app_protected().into_iter().filter(|(_, dir)| *dir).filter_map(|(p, _)| p.canonicalize().ok()).any(|p| real.starts_with(p));
+    (!protected && real_roots().any(|r| real.starts_with(&r) && real != r)).then_some(real)
 }
 
 /// The file `/media/promo/<id>/<what>` may serve, and its type: only what the card names, in its own folder.
@@ -103,7 +124,9 @@ pub fn reveal_cmd(path: &str) -> (String, Vec<String>) {
     if cfg!(target_os = "macos") {
         ("open".into(), vec!["-R".into(), path.into()])
     } else if cfg!(windows) {
-        ("explorer".into(), vec![format!("/select,{path}")])
+        // the path in quotes and passed as written (`reveal_path`): Explorer splits its own words at commas, so a comma
+        // in a name would otherwise start another option or open the folder before it
+        ("explorer".into(), vec![format!("/select,\"{path}\"")])
     } else {
         let items = format!("['{}']", file_uri(path));
         let args = ["call", "--session", "--dest", "org.freedesktop.FileManager1", "--object-path", "/org/freedesktop/FileManager1", "--method", "org.freedesktop.FileManager1.ShowItems", &items, ""];
@@ -132,10 +155,20 @@ fn file_uri(path: &str) -> String {
     out
 }
 
-/// Show a file selected in the system's file browser (Finder, Explorer, or a Linux file manager).
+/// Show a file selected in the system's file browser (Finder, Explorer, or a Linux file manager). Only a file on this
+/// computer's own disks (`paths::on_local_disk`), and never one with a quote in its name (no Windows file has one).
 pub fn reveal_path(path: &str) -> bool {
+    if !paths::on_local_disk(path) || path.contains('"') {
+        return false;
+    }
     let (cmd, args) = reveal_cmd(path);
     let mut c = Command::new(cmd);
+    #[cfg(windows)]
+    for a in &args {
+        // as written: Rust's own quoting would wrap the whole `/select,"..."` in quotes again
+        std::os::windows::process::CommandExt::raw_arg(&mut c, a);
+    }
+    #[cfg(not(windows))]
     c.args(args);
     paths::quiet(&mut c);
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -164,9 +197,10 @@ fn copy_out(card: &Value, dest: &Path, extras: bool) -> Result<(), String> {
         if let Some(cover) = file_in_folder(card, "cover", &["jpg", "jpeg", "png", "webp"]).filter(|p| p.exists()) {
             fs::copy(cover, dest.with_extension("jpg")).map_err(|e| format!("Could not copy the cover: {e}"))?;
         }
-        if let Some(folder) = path_of(card, "folder") {
+        if let Some(folder) = path_of(card, "folder").and_then(|f| own_folder(&f)) {
+            // the caption itself, never a link in its place to some other file
             let caption = folder.join("caption.txt");
-            if caption.exists() {
+            if fs::symlink_metadata(&caption).is_ok_and(|m| m.is_file()) {
                 fs::copy(caption, dest.with_extension("txt")).map_err(|e| format!("Could not copy the caption: {e}"))?;
             }
         }
@@ -202,9 +236,13 @@ fn tmp_beside(path: &Path) -> PathBuf {
 /// Write `bytes` to `path` through a temporary file, so a reader never finds half of it.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> bool {
     let tmp = tmp_beside(path);
-    let ok = fs::write(&tmp, bytes).is_ok() && fs::rename(&tmp, path).is_ok();
+    // a new file of our own: never through something already there under that name
+    let made = fs::OpenOptions::new().write(true).create_new(true).open(&tmp).and_then(|mut f| std::io::Write::write_all(&mut f, bytes));
+    let ok = made.is_ok() && fs::rename(&tmp, path).is_ok();
     if !ok {
-        let _ = fs::remove_file(&tmp);
+        if made.is_ok() {
+            let _ = fs::remove_file(&tmp);
+        }
     }
     ok
 }
@@ -588,7 +626,8 @@ mod tests {
     use super::*;
 
     fn scratch(name: &str) -> PathBuf {
-        let d = crate::paths::test_dir(&format!("promo-{name}"));
+        // inside the work folder, where promos are rendered (`promo_roots`)
+        let d = crate::paths::work(&format!("promo-{name}"));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
@@ -608,7 +647,7 @@ mod tests {
         #[cfg(target_os = "macos")]
         assert_eq!((cmd.as_str(), args), ("open", vec!["-R".to_string(), "/x/y z/promo.mp4".to_string()]));
         #[cfg(windows)]
-        assert_eq!((cmd.as_str(), args), ("explorer", vec!["/select,/x/y z/promo.mp4".to_string()]));
+        assert_eq!((cmd.as_str(), args), ("explorer", vec!["/select,\"/x/y z/promo.mp4\"".to_string()]));
         #[cfg(all(unix, not(target_os = "macos")))]
         {
             assert_eq!(cmd, "gdbus");
@@ -634,18 +673,39 @@ mod tests {
     #[test]
     fn media_comes_only_from_the_card() {
         let d = scratch("media");
-        let card = json!({"id": "p1", "video": "/v/José clip/promo.mp4", "cover": "/v/cover.jpg", "folder": "/v"});
+        let v = d.join("v");
+        fs::create_dir_all(v.join("José clip")).unwrap();
+        fs::write(v.join("José clip").join("promo.mp4"), "m").unwrap();
+        fs::write(v.join("cover.jpg"), "c").unwrap();
+        let card = json!({"id": "p1", "video": v.join("José clip").join("promo.mp4"), "cover": v.join("cover.jpg"), "folder": v});
         fs::write(d.join("p1.json"), card.to_string()).unwrap();
-        assert_eq!(media_in(&d, "p1", "video"), Some((PathBuf::from("/v/José clip/promo.mp4"), "video/mp4")));
-        assert_eq!(media_in(&d, "p1", "cover"), Some((PathBuf::from("/v/cover.jpg"), "image/jpeg")));
+        assert_eq!(media_in(&d, "p1", "video"), Some((v.join("José clip").join("promo.mp4"), "video/mp4")));
+        assert_eq!(media_in(&d, "p1", "cover"), Some((v.join("cover.jpg"), "image/jpeg")));
         assert_eq!(media_in(&d, "p1", "sheet"), None);
         assert_eq!(media_in(&d, "../p1", "video"), None);
         assert_eq!(media_in(&d, "nope", "video"), None);
         // a card that names any other file serves nothing
-        for (video, folder) in [("/etc/passwd", "/v"), ("/v/../etc/promo.mp4", "/v"), ("/v/promo.txt", "/v"), ("/home/a/.ssh/id_rsa", "/home/a"), ("/v/promo.mp4", "v")] {
+        let vs = v.display().to_string();
+        let gone = v.join("gone.mp4").display().to_string();
+        for (video, folder) in [("/etc/passwd", vs.as_str()), (&format!("{vs}/../etc/promo.mp4"), vs.as_str()), (&format!("{vs}/promo.txt"), vs.as_str()), ("/home/a/.ssh/id_rsa", "/home/a"), ("v/promo.mp4", "v"), (gone.as_str(), vs.as_str())] {
             fs::write(d.join("p2.json"), json!({"id": "p2", "video": video, "folder": folder}).to_string()).unwrap();
             assert_eq!(media_in(&d, "p2", "video"), None, "{video} in {folder}");
         }
+        // a folder outside every promo's place, though the file is really in it
+        let outside = crate::paths::test_dir("promo-outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("promo.mp4"), "m").unwrap();
+        fs::write(d.join("p4.json"), json!({"id": "p4", "video": outside.join("promo.mp4"), "folder": outside}).to_string()).unwrap();
+        assert_eq!(media_in(&d, "p4", "video"), None, "not below the work folder or a project");
+        assert!(own_folder_in(&outside, &[outside.parent().unwrap().to_path_buf()]).is_some());
+        assert!(own_folder_in(&outside, std::slice::from_ref(&outside)).is_none(), "a project's own top folder is not a render's");
+        // nor one of the app's own folders inside the work folder
+        let stand_ins = crate::paths::work("no-browser");
+        fs::create_dir_all(&stand_ins).unwrap();
+        fs::write(stand_ins.join("promo.mp4"), "m").unwrap();
+        fs::write(d.join("p5.json"), json!({"id": "p5", "video": stand_ins.join("promo.mp4"), "folder": stand_ins}).to_string()).unwrap();
+        assert_eq!(media_in(&d, "p5", "video"), None);
+        let _ = fs::remove_file(stand_ins.join("promo.mp4"));
         #[cfg(unix)]
         {
             // a link in the folder that leads out of it
@@ -746,6 +806,15 @@ mod tests {
         copy_out(&card, &out.join("My Promo.mp4"), true).unwrap();
         assert_eq!(fs::read(out.join("My Promo.jpg")).unwrap(), b"cover");
         assert_eq!(fs::read(out.join("My Promo.txt")).unwrap(), b"caption");
+        #[cfg(unix)]
+        {
+            // a caption that is a link to some other file is not copied
+            fs::write(d.join("secret.txt"), b"secret").unwrap();
+            fs::remove_file(src.join("caption.txt")).unwrap();
+            std::os::unix::fs::symlink(d.join("secret.txt"), src.join("caption.txt")).unwrap();
+            copy_out(&card, &out.join("Linked.mp4"), true).unwrap();
+            assert!(!out.join("Linked.txt").exists());
+        }
         let _ = fs::remove_dir_all(&d);
     }
 

@@ -429,14 +429,10 @@ def games(root=None):
     return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, str)} if isinstance(data, dict) else {}
 
 
-def game_folder(project, name=None, root=None, save=True):
-    """The folder name a Roblox game's notes have under Knowledge/Roblox/Games: the one linked to its path, else its
-    name made safe (with the project folder's name added when another game has it), linked from now on."""
-    root = root or knowledge()
-    k = path_key(project)
-    have = games(root)
+def _pick_game_folder(have, k, project, name):
+    """(the folder name for this game, whether it was already linked)."""
     if k in have and have[k] and safe_name(have[k]) == unicodedata.normalize("NFC", have[k]):
-        return have[k]  # (as the app linked it: categories.rs makes the same name, without the NFC step)
+        return have[k], True  # (as the app linked it: categories.rs makes the same name, without the NFC step)
     taken = {v.casefold() for kk, v in have.items() if kk != k}
     want = safe_name(name or project_name(project)) or "Game"
     folder = want
@@ -445,10 +441,38 @@ def game_folder(project, name=None, root=None, save=True):
     n = 2
     while folder.casefold() in taken:
         folder, n = "%s %d" % (want, n), n + 1
-    if save:
-        have[k] = folder
-        os.makedirs(state_dir(root), exist_ok=True)
-        rbxpaths.write_json(os.path.join(state_dir(root), GAMES_FILE), have, indent=1, ensure_ascii=False)
+    return folder, False
+
+
+def game_folder(project, name=None, root=None, save=True):
+    """The folder name a Roblox game's notes have under Knowledge/Roblox/Games: the one linked to its path, else its
+    name made safe (with the project folder's name added when another game has it), linked from now on. The links are
+    read, changed and written back under a lock (the app's own, the same file), and never written over a file that is
+    there but cannot be read: the name is still given, only not kept."""
+    root = root or knowledge()
+    k = path_key(project)
+    folder, linked = _pick_game_folder(games(root), k, project, name)
+    if linked or not save:
+        return folder
+    path = os.path.join(state_dir(root), GAMES_FILE)
+    os.makedirs(state_dir(root), exist_ok=True)
+    try:
+        mine = rbxpaths.wait_lock(path + ".lock", 5.0, 30.0, OSError("busy"))
+    except OSError:
+        return folder
+    try:
+        data = rbxpaths.read_json(path)
+        if data is None and os.path.exists(path):
+            return folder       # there but unreadable: its links are not ours to lose
+        have = {kk: v for kk, v in data.items() if isinstance(kk, str) and isinstance(v, str)} if isinstance(data, dict) else {}
+        if data is not None and not isinstance(data, dict):
+            return folder
+        folder, linked = _pick_game_folder(have, k, project, name)     # looked at again: another may have linked it
+        if not linked:
+            have[k] = folder
+            rbxpaths.write_json(path, have, indent=1, ensure_ascii=False)
+    finally:
+        rbxpaths.free_lock(path + ".lock", mine)
     return folder
 
 

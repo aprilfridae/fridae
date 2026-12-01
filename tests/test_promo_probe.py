@@ -4,7 +4,7 @@ from unittest import mock
 import _paths  # noqa: F401  (python/ and packaging/ on the search path)
 from rbxpromo import engine
 
-READY = engine.status()["ready"]
+READY = engine.status()["ready"] and _paths.media_libs()
 if READY:
     from rbxpromo import probe
     from tests.promo_fixtures import make_clip, make_vfr

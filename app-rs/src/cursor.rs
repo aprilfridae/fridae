@@ -569,6 +569,55 @@ pub fn command_with(exe: &Path, first: &[std::ffi::OsString], workspace: &Path, 
     cmd
 }
 
+/// A one-off run that may use no tool at all (a side question, a hand-over's summary: `agents::own_writes`), in
+/// `workspace` (the writers' folder). It gets a settings folder of its own, made for the run and removed with the
+/// `Aside` (`CURSOR_CONFIG_DIR`), so the app's Cursor settings, which every chat's turn reads, are never written for
+/// it: there every read and write is denied, every command, web page and tool server, a web search is not accepted
+/// without asking (headless Cursor is never answered), and the sandbox is on. No `--approve-mcps`, no folder added.
+/// What Cursor keeps of its own (`KEPT`: the account's caches) is copied from the app's settings, read only.
+pub fn aside_command(exe: &Path, workspace: &Path, model: Option<&str>) -> (Command, Aside) {
+    let aside = Aside(store().join("asides").join(paths::random_hex(6)));
+    write_workspace(workspace, &json!({}));
+    write_disabled(workspace, &user_servers(&cursor_home()), &json!({}));
+    let old = fs::read_to_string(config_dir().join("cli-config.json")).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}));
+    let mut cfg = json!({"version": 1});
+    for k in KEPT {
+        if let Some(v) = old.get(k) {
+            cfg[k] = v.clone();
+        }
+    }
+    cfg["permissions"] = aside_permissions();
+    cfg["approvalMode"] = json!("allowlist");
+    cfg["autoAcceptWebSearch"] = json!(false);
+    cfg["sandbox"] = json!({"mode": "enabled"});
+    let _ = fs::create_dir_all(&aside.0);
+    let _ = fs::write(aside.0.join("cli-config.json"), serde_json::to_string_pretty(&cfg).unwrap_or_default());
+    let mut cmd = Command::new(exe);
+    cmd.args(["-p", "--output-format", "stream-json", "--trust", "--workspace"]).arg(workspace);
+    if let Some(m) = model.filter(|m| !m.is_empty()) {
+        cmd.args(["--model", m]);
+    }
+    cmd.args(["--sandbox", "enabled"]);
+    environment(&mut cmd);
+    cmd.env("CURSOR_CONFIG_DIR", &aside.0);
+    cmd.current_dir(workspace);
+    (cmd, aside)
+}
+
+/// What a run without tools may do (`aside_command`): nothing. Deny rules hold in every mode.
+fn aside_permissions() -> Value {
+    json!({"allow": [], "deny": ["Read(**)", "Read(/**)", "Write(**)", "Write(/**)", "Shell(*)", "WebFetch(*)", "Mcp(*:*)"]})
+}
+
+/// The settings folder of a run without tools (`aside_command`), removed when the run is over.
+pub struct Aside(PathBuf);
+
+impl Drop for Aside {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 /// The arguments of a process kept open for a chat: `cursor-agent --trust --approve-mcps --add-dir <kit> [--add-dir
 /// <game>] --sandbox disabled acp`, the per-message ones without the message's own (`-p`, the output format, the
 /// model, `--resume`, `--workspace`: the session is given its folder over the protocol). Always `--sandbox
@@ -785,6 +834,29 @@ pub fn explain(stderr: &str, got_result: bool) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_without_tools_has_a_settings_folder_of_its_own_and_never_writes_the_apps() {
+        let cfg = config_dir();
+        fs::create_dir_all(&cfg).unwrap();
+        let before = r#"{"version": 1, "authInfo": {"x": 1}, "permissions": {"allow": ["Mcp(rbxkit:*)", "Shell(git)"]}}"#;
+        fs::write(cfg.join("cli-config.json"), before).unwrap();
+        let ws = paths::test_dir("cursor-aside-ws");
+        let (cmd, aside) = aside_command(Path::new("/bin/cursor-agent"), &ws, Some("auto"));
+        assert_eq!(fs::read_to_string(cfg.join("cli-config.json")).unwrap(), before, "the app's settings, which every chat reads, are as they were");
+        let own = cmd.get_envs().find(|(k, _)| *k == "CURSOR_CONFIG_DIR").and_then(|(_, v)| v).map(PathBuf::from).unwrap();
+        assert_ne!(own, cfg);
+        let written: Value = serde_json::from_str(&fs::read_to_string(own.join("cli-config.json")).unwrap()).unwrap();
+        assert_eq!(written["permissions"]["allow"], json!([]));
+        for rule in ["Read(**)", "Write(**)", "Shell(*)", "WebFetch(*)", "Mcp(*:*)"] {
+            assert!(written["permissions"]["deny"].as_array().unwrap().iter().any(|r| r == rule), "{rule}");
+        }
+        assert_eq!((written["autoAcceptWebSearch"].clone(), written["sandbox"]["mode"].clone(), written["authInfo"].clone()), (json!(false), json!("enabled"), json!({"x": 1})));
+        let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect();
+        assert!(!args.iter().any(|a| a == "--approve-mcps" || a == "--add-dir" || a == "--force"), "{args:?}");
+        drop(aside);
+        assert!(!own.exists(), "removed with the run");
+    }
 
     /// Real lines from cursor-agent 2026.11.22 (long texts and picture data shortened).
     const INIT: &str = r#"{"type":"system","subtype":"init","apiKeySource":"login","cwd":"/tmp/ws","session_id":"ff455855-e83e-4480-9d3c-b80cfc773520","model":"Auto","permissionMode":"default"}"#;

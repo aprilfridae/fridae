@@ -18,8 +18,11 @@ from unittest import mock
 
 try:
     import numpy as np
+    HAS_NUMPY = True
 except ImportError:  # the index needs numpy: without it these tests are skipped, not failed
-    raise unittest.SkipTest("needs numpy")
+    HAS_NUMPY = False
+
+
 
 import _paths  # noqa: F401  (python/ and packaging/ on the search path)
 import rbxpaths
@@ -30,6 +33,8 @@ from tests.test_rag_engine import FakeEmbedders, write
 
 
 def setUpModule():
+    if not HAS_NUMPY:
+        raise unittest.SkipTest("needs numpy")
     # a query reads the notes home's superseded.json: never the real one
     global _HOME, _PATCH
     _HOME = tempfile.mkdtemp(prefix="rag serve home ")

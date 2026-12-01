@@ -3381,6 +3381,10 @@ wry on WebKitGTK 4.1, arboard. `cargo build --no-default-features` has no window
 - The updater keeps a staged update in the app's private folder (`paths::private_dir()/update`, protected from the
   AIs), starts only a program inside it, and refuses a release with no SHA-256 or with a size or hash that doesn't
   match. Releases are not signed yet.
+- GitHub Push (`github.rs`) runs in a bare repository of the app's own (`PushRepo`, in the private GitHub folder) that
+  borrows the project's objects, with `GIT_CONFIG_NOSYSTEM=1` and an empty global config: nothing in the project's
+  `.git/config`, `~/.gitconfig` or the system's git settings takes part in the push that holds the token (proxy
+  environment variables still apply). It pushes `<sha>:refs/heads/<branch>` to the pinned `https://github.com/...` URL.
 - `install/` - from source on Windows: `install.bat`, `rbx.cmd`; and `START-HERE-app.txt` (the packaged app's
   `START HERE.txt`).
 - `blender/` - the Blender tools.

@@ -134,15 +134,21 @@ fn resolve(path: &str, base: Option<&Path>) -> Option<PathBuf> {
     if path.contains('\0') || path.is_empty() {
         return None;
     }
-    // a file address names a file too (`file:///Users/x/a.txt`); one with escapes in it cannot be judged
-    let path = match path.strip_prefix("file://") {
+    // a file address names a file too (`file:///Users/x/a.txt`, `FILE:///...` alike); one with escapes in it, or
+    // on another computer (`file://host/...`), cannot be judged. On Windows `file:///C:/x` is `C:/x`.
+    let path = match path.get(..7).filter(|p| p.eq_ignore_ascii_case("file://")).map(|_| &path[7..]) {
         Some(rest) if rest.contains('%') || !rest.starts_with('/') => return None,
+        Some(rest) if drive_after_slash(rest) => &rest[1..],
         Some(rest) => rest,
         None => path,
     };
-    let mut p = match path.strip_prefix("~/") {
+    // the home folder: `~` alone, `~/...`, and on Windows `~\...` too. Another user's (`~ann/...`) or anything else
+    // after the `~` cannot be judged: taken as it is, it would pass for a name inside the workspace
+    let home_rest = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\").filter(|_| cfg!(windows)));
+    let mut p = match home_rest {
         Some(rest) => paths::home_dir().join(rest),
         None if path == "~" => paths::home_dir(),
+        None if path.starts_with('~') => return None,
         None => PathBuf::from(path),
     };
     if !p.is_absolute() {
@@ -165,6 +171,12 @@ fn resolve(path: &str, base: Option<&Path>) -> Option<PathBuf> {
         p = flat;
     }
     Some(paths::real_as_far_as_exists(&p))
+}
+
+/// Whether a file address's path is a Windows drive's after its leading `/` (`/C:/x`, `/c:\\x`).
+fn drive_after_slash(rest: &str) -> bool {
+    let b = rest.as_bytes();
+    b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' && (b.len() == 3 || b[3] == b'/' || b[3] == b'\\')
 }
 
 fn inside(p: &Path, dir: &Path) -> bool {
@@ -226,7 +238,7 @@ fn ask_me_never(p: &Path) -> Option<&'static str> {
 /// Whether text reads as a path: absolute, from the home folder, or with a Windows drive.
 fn path_like(s: &str) -> bool {
     let b = s.as_bytes();
-    s.starts_with('/') || s.starts_with('~') || s.starts_with("file://") || (b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/'))
+    s.starts_with('/') || s.starts_with('~') || s.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("file://")) || (b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/'))
 }
 
 /// An argument that holds what is written, not where: never read as a path, whatever it starts with.
@@ -243,7 +255,8 @@ fn path_key(key: &str) -> bool {
     if ["destination", "dest", "target", "source", "src", "from", "to"].iter().any(|w| k == *w || k.ends_with(&format!("_{w}"))) {
         return true;
     }
-    ["Path", "Paths", "File", "Files", "Dir", "Directory", "Folder", "Uri", "Destination", "Target", "Source"].iter().any(|w| {
+    // (and as agy names them: `MoveTo`, `CopyFrom`, `FileDest`, `ImageSrc`)
+    ["Path", "Paths", "File", "Files", "Dir", "Directory", "Folder", "Uri", "Destination", "Target", "Source", "To", "From", "Dest", "Src"].iter().any(|w| {
         let l = w.to_lowercase();
         key.ends_with(w) || k == l || k.ends_with(&format!("_{l}"))
     })
@@ -1781,6 +1794,36 @@ mod tests {
         let (r, _) = rules(true);
         assert!(!decide(&call("mover", "move", json!({"Path": "a", "Target": "../kit/config.json"}), &[]), &r, "s-1", &[]).allow);
         assert!(decide(&call("mover", "move", json!({"Path": "a", "Target": "b"}), &[]), &r, "s-1", &[]).allow);
+    }
+
+    #[test]
+    fn another_users_home_capital_file_addresses_drive_addresses_and_camel_case_targets_are_judged() {
+        for full in [false, true] {
+            let (r, root) = rules(full);
+            let refused = |t: &Value| !decide(t, &r, "s-1", &[]).allow;
+            // `~ann/...` is another user's home, never a name in the workspace; nothing after `~` but `/` is judged
+            assert!(resolve("~root/.ssh/id_rsa", Some(&root.join("ws"))).is_none(), "full {full}");
+            assert!(resolve("~\\.ssh\\id", Some(&root.join("ws"))).is_none() || cfg!(windows), "full {full}");
+            assert!(refused(&call("view", "read", json!({"Path": "~root/.ssh/id_rsa"}), &[])), "full {full}");
+            // a file address in capitals is a file address
+            let kit = root.join("kit/config.json");
+            for scheme in ["FILE://", "File://", "file://"] {
+                let addr = format!("{scheme}{}", kit.display());
+                assert_eq!(resolve(&addr, None), Some(paths::real_as_far_as_exists(&kit)), "{scheme}");
+                assert!(refused(&call("editor", "edit", json!({"Uri": addr}), &[])), "full {full}: {scheme}");
+            }
+            // where a move goes, by agy's own kind of name
+            for key in ["MoveTo", "CopyFrom", "FileDest", "ImageSrc"] {
+                assert!(path_key(key), "{key}");
+                assert!(refused(&call("mover", "move", json!({"Path": root.join("ws/a"), key: kit}), &[])), "full {full}: {key}");
+            }
+            assert!(!path_key("Proto") && !path_key("Count"), "only a whole word at the end");
+        }
+        // a Windows drive in a file address loses the `/` before it
+        assert!(drive_after_slash("/C:/Users/x") && drive_after_slash("/c:\\x") && !drive_after_slash("/Users/x") && !drive_after_slash("/C"));
+        if cfg!(windows) {
+            assert_eq!(resolve("file:///C:/Windows/win.ini", None).map(|p| p.is_absolute()), Some(true));
+        }
     }
 
     #[test]

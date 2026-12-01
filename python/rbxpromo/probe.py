@@ -13,6 +13,7 @@ import math
 import os
 import struct
 import subprocess
+import threading
 
 from rbxpromo import engine
 
@@ -28,6 +29,7 @@ MOTION_FPS = 4
 WINDOW = 1.0
 TOP = 10
 AUDIO_RATE = 8000
+AUDIO_TIMEOUT = 900          # seconds ffmpeg may take to hand over a clip's sound
 
 
 def _run_json(args):
@@ -103,6 +105,10 @@ def _loud_windows(path, warnings):
          "-c:a", "pcm_s16le", "-f", "wav", "-"],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err, env=engine.tool_env())
     out, size, finished = [], AUDIO_RATE * 2, False
+    # a stuck ffmpeg is ended after a while: the read below would wait on it for ever
+    stuck = threading.Timer(AUDIO_TIMEOUT, proc.kill)
+    stuck.daemon = True
+    stuck.start()
     try:
         head = proc.stdout.read(12)                     # RIFF....WAVE
         data_ok = False
@@ -136,6 +142,7 @@ def _loud_windows(path, warnings):
                 i += 1
         finished = True
     finally:
+        stuck.cancel()
         proc.stdout.close()
         if not finished:
             proc.kill()

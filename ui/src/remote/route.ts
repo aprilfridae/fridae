@@ -47,6 +47,9 @@ export function troubleSaid(m: string) {
 export const plainPath = (u: any): boolean =>
   typeof u === "string" && /^\/(?!\/)[\w\-./%~+=@!$'()*,;:]*$/.test(u)
   && !/(^|\/)(\.|%2e){1,2}(\/|$)/i.test(u) && !/%(2f|5c|00)/i.test(u);
+/* A picture's path: a plain path under what the server shows pictures from (/img/, /att/, /media/), on this computer
+   or through /m/<computer>/. The page's token goes only on these, never on a call such as /api/status. */
+export const mediaPath = (u: any): boolean => plainPath(u) && /^(\/m\/[^/]+)?\/(img|att|media)\/./.test(u);
 /* the path of a call to the app's server on that computer */
 export const at = (m: string, path: string) => (m ? "/m/" + encodeURIComponent(m) + path : path);
 
@@ -127,7 +130,9 @@ export function eventFrom(m: string, e: any, live: boolean): any {
      not followed by "/" (a browser reads "//" as another host), plain path characters only (no backslash, no space,
      no "?" or "#"), and no ".." step, which would climb out of /m/<machine>/ onto this computer's own server.
      Anything else (https://..., //host, /\host, /../api/..., javascript:...) is dropped, never shown. */
-  const urls = (list: any[]) => list.filter(plainPath).map((u: string) => at(m, u));
+  const urls = (list: any[]) => list.filter((u) => mediaPath(u) && !/^\/m\//.test(u)).map((u: string) => at(m, u));
+  if (Array.isArray(x.urls)) x.urls = urls(x.urls);
+  if (Array.isArray(x.images)) x.images = urls(x.images);
   if (x.item && typeof x.item.by_chat === "string" && x.item.by_chat) x.item = { ...x.item, by_chat: pre(x.item.by_chat) };
   return x;
 }

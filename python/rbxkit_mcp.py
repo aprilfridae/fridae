@@ -48,7 +48,7 @@ More tools, for when they fit:
   for their reports. Give each a full brief; they start knowing nothing.
 - Studio snippets (rbx_studio_snippet): `vet_asset` before trusting an inserted model, `perf_capture` for frame time and
   instance budgets, `session_recorder` to record what a playtest was like for the player, `sound_probe` to measure a sound.
-""".replace("{routing}", open(os.path.join(SRC, "routing.txt"), encoding="utf-8").read())
+""".replace("{routing}", rbxpaths.slurp(os.path.join(SRC, "routing.txt")))
 
 # What a chat whose project is not a Roblox one is told (RBXKIT_ROBLOX=0): the general tools only.
 GENERAL_INSTRUCTIONS = """rbxkit: Fridae's tools for any project. rbx_vault searches the user's knowledge vault and notes (search
@@ -607,7 +607,7 @@ def t_snippet(a):
                 first = f.readline().strip()
             lines.append("- %s%s" % (n, ": " + first.lstrip("- ").rstrip(".") if first.startswith("--") else ""))
         return result("Studio snippets:\n" + "\n".join(lines) + "\nCall rbx_studio_snippet with one of these names.", True, False)
-    src = open(os.path.join(folder, name + ".lua"), encoding="utf-8").read()
+    src = rbxpaths.slurp(os.path.join(folder, name + ".lua"))
     return result(src, True, False)
 
 
@@ -617,11 +617,11 @@ def t_blender(a):
         return result("Give 'code': Python to run in Blender. `bpy` and the `rbx` helpers are available; set `result = {...}` to return values.", False)
     args = ["blender", "--script", "-"]
     if a.get("file"):
-        args += ["--file", a["file"]]
+        args += ["--file=" + str(a["file"])]
     elif a.get("model"):
         if rbxpaths.plain_name(a["model"], "") != str(a["model"]):
             return result("'model' must be a plain model name, not a path.", False)
-        args += ["--model", a["model"]]
+        args += ["--model=" + str(a["model"])]
     if rbxpaths.truthy(a.get("nosave")):
         args.append("--nosave")
     ok, text = run_rbx(args, stdin=code, timeout=int(a.get("timeout") or 600))
@@ -638,7 +638,7 @@ def t_texture(a):
     try:
         args = ["tex", "--script", script]
         if a.get("folder"):
-            args += ["--folder", a["folder"]]
+            args += ["--folder=" + str(a["folder"])]
         if rbxpaths.truthy(a.get("no_preview")):
             args.append("--nopreview")
         ok, text = run_rbx(args, timeout=600)
@@ -651,19 +651,19 @@ def t_check_images(a):
     paths = a.get("paths") or []
     if not paths:
         return result("Give 'paths': a list of PNG files to check.", False)
-    ok, text = run_rbx(["sheet"] + list(paths) + (["--nopreview"] if rbxpaths.truthy(a.get("no_preview")) else []))
+    ok, text = run_rbx(["sheet"] + (["--nopreview"] if rbxpaths.truthy(a.get("no_preview")) else []) + ["--"] + [str(p) for p in paths])
     return result(text, ok)
 
 
 def t_icon(a):
     if not a.get("screenshot") or not a.get("name"):
         return result("Give 'screenshot' (the icon-booth capture file) and 'name'.", False)
-    args = ["icon", a["screenshot"], "--name", a["name"]]
+    args = ["icon", "--name=" + str(a["name"])]
     if a.get("folder"):
-        args += ["--folder", a["folder"]]
+        args += ["--folder=" + str(a["folder"])]
     if a.get("size"):
-        args += ["--size", str(int(a["size"]))]
-    ok, text = run_rbx(args)
+        args += ["--size=%d" % int(a["size"])]
+    ok, text = run_rbx(args + ["--", str(a["screenshot"])])
     return result(text, ok)
 
 
@@ -682,35 +682,35 @@ def t_video(a):
     if not a.get("path"):
         return result("Give 'path' to a video file.", False)
     action = a.get("action") or "frames"
-    args = ["video", action, a["path"]]
+    args = ["video", action]
     for k in ("start", "end", "count"):
         if a.get(k) is not None and action == "frames":
-            args += ["--" + k, str(a[k])]
-    ok, text = run_rbx(args)
+            args += ["--%s=%s" % (k, a[k])]
+    ok, text = run_rbx(args + ["--", str(a["path"])])
     return result(text, ok)
 
 
 def t_animation(a):
     if not a.get("json"):
         return result("Give 'json': the file written by rbx.bake_animation.", False)
-    ok, text = run_rbx(["anim", a["json"]])
+    ok, text = run_rbx(["anim", "--", str(a["json"])])
     return result(text, ok, False)
 
 
 def t_gen(a):
     if not a.get("prompt"):
         return result("Give 'prompt': what the texture shows.", False)
-    args = ["gen", a["prompt"], "--kind", a.get("kind") or "surface"]
+    args = ["gen", "--kind=" + str(a.get("kind") or "surface")]
     for k in ("name", "folder", "reference", "model"):
         if a.get(k):
-            args += ["--" + k, str(a[k])]
+            args += ["--%s=%s" % (k, a[k])]
     if a.get("from_image"):
-        args += ["--from-image", str(a["from_image"])]
+        args += ["--from-image=" + str(a["from_image"])]
     if a.get("size"):
-        args += ["--size", str(int(a["size"]))]
+        args += ["--size=%d" % int(a["size"])]
     if a.get("seamless") is not None:
-        args += ["--seamless", "yes" if rbxpaths.truthy(a["seamless"]) else "no"]
-    ok, text = run_rbx(args, timeout=720)
+        args += ["--seamless=" + ("yes" if rbxpaths.truthy(a["seamless"]) else "no")]
+    ok, text = run_rbx(args + ["--", str(a["prompt"])], timeout=720)
     return result(text, ok)
 
 
@@ -740,6 +740,18 @@ def t_lock(a):
             return None
         return None if time.time() - held["since"] > 900 else held
 
+    def may_go(p):
+        """A lock that is expired, or that has not read for 5 seconds (not one just made and not yet written)."""
+        try:
+            with open(p, encoding="utf-8") as f:
+                held = json.load(f)
+        except (OSError, ValueError):
+            try:
+                return time.time() - os.stat(p).st_mtime > 5
+            except OSError:
+                return False
+        return not isinstance(held, dict) or not isinstance(held.get("since"), (int, float)) or time.time() - held["since"] > 900
+
     action = (a.get("action") or "status").lower()
     held = held_now()
     if action == "acquire":
@@ -752,12 +764,13 @@ def t_lock(a):
                     rbxpaths.write_json(path, {"owner": me, "name": name, "since": time.time()})
                 else:
                     if os.path.exists(path):
-                        os.remove(path)         # a stale one (its holder stopped), or one that does not read
+                        rbxpaths.break_lock_if(path, may_go)
                     fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
                     with os.fdopen(fd, "w", encoding="utf-8") as f:
                         json.dump({"owner": me, "name": name, "since": time.time()}, f)
                 return result("ACQUIRED. Release it as soon as you finish.", True, False)
             except FileExistsError:     # another agent took it between our look and our write
+                time.sleep(0.1)
                 held = held_now()
         return result("BUSY: another agent is taking it. Try again in a moment.", True, False)
     if action == "release":
@@ -846,16 +859,16 @@ def t_codemap(a):
     if what != "report" and not text:
         return result("Give 'question' (query) or 'name' (explain, path, affected).", False)
     if not os.path.exists(os.path.join(out, "out", "graph.json")) and project and os.path.isdir(project):
-        ok, said = run_rbx(["codemap", "build", "--project", project, "--out", out], timeout=300)
+        ok, said = run_rbx(["codemap", "build", "--project=" + project, "--out=" + out], timeout=300)
         if not ok:
             return result("The code map could not be built, so search the files instead: " + said[-400:], False)
-    args = ["codemap", "ask", "--out", out, "--what", what, "--text", text]
+    args = ["codemap", "ask", "--out=" + out, "--what=" + what, "--text=" + text]
     if what == "path":
         if not (a.get("to") or "").strip():
             return result("path needs 'to': the second thing to connect 'name' with.", False)
-        args += ["--to", a["to"].strip()]
+        args += ["--to=" + a["to"].strip()]
     if a.get("budget"):
-        args += ["--budget", str(max(300, min(int(a["budget"]), 8000)))]
+        args += ["--budget=%d" % max(300, min(int(a["budget"]), 8000))]
     ok, said = run_rbx(args, timeout=120)
     return result(said, ok, False)
 
@@ -1936,22 +1949,49 @@ def _reply(msg, began=None, placed=None):
         return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": str(e)}}
 
 
-def _end_with_jobs(signum, frame):
-    """Told to end while jobs may run (only where calls have a budget): they go first, then the server as it would have."""
-    import signal
+_END_PIPE = None
 
-    def go():
-        try:
-            _drop_all()
-        finally:
-            signal.signal(signum, signal.SIG_DFL)
-            os.kill(os.getpid(), signum)
-    # A signal handler runs between two steps of whatever this thread was doing, maybe holding a lock the jobs need:
-    # it only hands the work to a thread of its own, and a timer ends the server should that work get stuck.
+
+def _end_with_jobs(signum, frame):
+    """Told to end while jobs may run: all this does is write the signal's number into a pipe. A thread that waits on
+    the pipe (_watch_for_end) does the real work, so nothing here can meet a lock the interrupted code holds."""
+    try:
+        os.write(_END_PIPE[1], bytes([signum]))
+    except (OSError, TypeError):
+        os._exit(128 + signum)
+
+
+def _watch_for_end(read_fd):
+    """Wait for the signal handler's note, then end the jobs first and the server after, with the exit code a process
+    killed by that signal would show. A timer ends the server anyway should the jobs get stuck."""
+    try:
+        data = os.read(read_fd, 1)
+    except OSError:
+        return
+    signum = data[0] if data else signal_number_default()
     killer = threading.Timer(KILL_GRACE * 20, os._exit, (1,))
     killer.daemon = True
     killer.start()
-    threading.Thread(target=go, daemon=True).start()
+    try:
+        _drop_all()
+    finally:
+        os._exit(128 + signum)
+
+
+def signal_number_default():
+    import signal
+    return int(signal.SIGTERM)
+
+
+def _install_end_handlers():
+    """Where calls have a budget: the signals that end the server go through _end_with_jobs. Main thread only."""
+    global _END_PIPE
+    import signal
+    _END_PIPE = os.pipe()
+    os.set_blocking(_END_PIPE[1], False)
+    threading.Thread(target=_watch_for_end, args=(_END_PIPE[0],), daemon=True).start()
+    for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(s, _end_with_jobs)
 
 
 def main():
@@ -1985,9 +2025,7 @@ def main():
     budgeted = _budget() is not None
     before = None
     if budgeted and os.name == "posix":
-        import signal
-        for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
-            signal.signal(s, _end_with_jobs)
+        _install_end_handlers()
     for raw in stdin:
         raw = raw.strip()
         if not raw:

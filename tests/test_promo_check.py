@@ -6,7 +6,17 @@ from rbxpromo import check as mod
 from rbxpromo import engine
 from rbxpromo.recipe import STYLES
 
-READY = engine.status()["ready"]
+try:
+    import numpy, cv2  # noqa: F401
+    HAVE_NUMPY, HAVE_CV2 = True, True
+except ImportError:
+    HAVE_CV2 = False
+    try:
+        import numpy  # noqa: F401
+        HAVE_NUMPY = True
+    except ImportError:
+        HAVE_NUMPY = False
+READY = engine.status()["ready"] and HAVE_CV2     # the media tests need the engine's numpy and cv2
 
 
 def box(frm, to, x, y, w, h, kind="caption"):
@@ -157,6 +167,7 @@ class SourceDirTests(unittest.TestCase):
                 self.assertEqual(mod._src_dir(), os.path.join(rbxpaths.KIT, "promo", "src"))
 
 
+@unittest.skipUnless(HAVE_NUMPY, "needs numpy")
 class LoudnessMathTests(unittest.TestCase):
     """BS.1770 reference: a stereo 1 kHz sine whose peak is -23 dBFS reads -23 LUFS (K-weighting adds
     +0.7 dB at 1 kHz, which the -0.691 offset cancels, and two channels add 3 dB to the mean square)."""
@@ -181,7 +192,7 @@ class LoudnessMathTests(unittest.TestCase):
             mod.integrated_loudness(_sine(1000, 1, -20, 1, rate=44100), rate=44100)
 
 
-@unittest.skipUnless(READY, "promo engine not installed")
+@unittest.skipUnless(READY, "promo engine (numpy and cv2) not installed")
 class MediaTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -272,7 +283,7 @@ class MediaTests(unittest.TestCase):
         self.assertLessEqual(m.call_count, mod.MAX_CONTRAST_BOXES)
 
 
-@unittest.skipUnless(READY, "promo engine not installed")
+@unittest.skipUnless(READY, "promo engine (numpy and cv2) not installed")
 class ShippedStyleTests(unittest.TestCase):
     """Render each shipped style through the real renderer and run the safe-zone check on its layout.json."""
 

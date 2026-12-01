@@ -318,7 +318,7 @@ export function send() {
   const said = text().trim();
   /* "/btw ..." is a side question, answered aside while the chat goes on (Btw.tsx); it never goes to the chat */
   const btw = /^\/btw(?:\s+([\s\S]*))?$/i.exec(said);
-  if (btw) { askBtw(p, (btw[1] || "").trim()); C.box!.value = ""; fit(); return; }
+  if (btw) { askBtw(p, (btw[1] || "").trim(), (q) => { if (cur() === p && !text().trim() && C.box) { C.box.value = "/btw " + q; fit(); } }); C.box!.value = ""; fit(); return; }
   if (p.busy && !said && !C.pending.some((a) => a.name)) { api("/api/stop", { agent: p.id }); return; }
   const ready = C.pending.filter((a) => a.name);
   if (!said && !ready.length) return;
@@ -331,7 +331,7 @@ export function send() {
   const first = idleDue(p) && !keeps(p);
   C.box!.value = ""; C.pending = []; fit();
   setKeep(p, false);
-  plainSend(p, said, names, first);
+  plainSend(p, said, ready, first);
 }
 /* the first message on an empty page makes the chat (tied to the project in front), then goes as usual */
 async function sendFromDraft() {
@@ -348,18 +348,23 @@ async function sendFromDraft() {
   if (H.current === id && H.agents.get(id)) send();
 }
 /* a message in the chosen ordinary mode (Full auto) */
-function plainSend(p: any, said: string, names: (string | null)[], compactFirst?: boolean) {
+function plainSend(p: any, said: string, ready: Att[], compactFirst?: boolean) {
+  const names = ready.map((a) => a.name);
   /* a chat started from a researched idea carries the idea's details with its first message */
   const full = p.seed ? said + "\n\n" + p.seed : said; p.seed = null;
   api("/api/send", Object.assign({ agent: p.id, text: full, selftest: C.selfTest, gemini: C.geminiMode, autopilot: C.autoPilot, overnight: C.overNight, full: C.fullAuto, model: modelOf(p) || null, effort: effortOf(p), attachments: names }, compactFirst ? { compact_first: true } : {}))
-    .catch(() => unsent(p, said, names));
+    .then((r) => { if (!r || !r.ok) unsent(p, said, ready); }, () => unsent(p, said, ready));
 }
-/* a message that did not get through (the app, or the other computer, did not answer): its words go back in the box
-   for another try, unless something new was typed meanwhile */
-function unsent(p: any, said: string, names: (string | null)[]) {
-  if (cur() !== p) { note("Your message to " + (p.name || "that chat") + " did not go through: " + said); return; }
-  if (!text().trim() && C.box) { C.box.value = said; fit(); }
-  note("Your message did not go through. The words are back in the box.");
+/* a message that did not get through (the app, or the other computer, did not answer, or answered that it could not
+   take it): its words and files go back in the box for another try. If something new was typed meanwhile, that stays
+   and the words are said in the note instead, so nothing is written over */
+function unsent(p: any, said: string, ready: Att[]) {
+  const files = ready.length ? " (" + ready.length + (ready.length > 1 ? " files" : " file") + " not sent)" : "";
+  if (cur() !== p) { note("Your message to " + (p.name || "that chat") + " did not go through: " + said + files); return; }
+  if (!C.pending.length) C.pending = ready;
+  else if (ready.length) C.pending = ready.concat(C.pending);
+  if (!text().trim() && C.box) { C.box.value = said; fit(); note("Your message did not go through. The words are back in the box."); }
+  else { fit(); note("Your message did not go through, and you have typed something new, so it is not in the box. It said: " + said); }
 }
 /* Studio: in the Lead's own chat a message goes to it in Studio mode; in another chat of a project with no run going,
    it starts one with this chat as the Lead and the message as the idea; while another chat leads, nothing is sent.
@@ -376,17 +381,17 @@ async function studioSend(p: any, said: string, ready: Att[], chosen: boolean) {
   };
   const pr = p.project;
   /* no project folder: this message goes in Full auto */
-  if (!pr) { plainSend(p, said, names); return; }
+  if (!pr) { plainSend(p, said, ready); return; }
   let r; try { r = await api("/api/review?path=" + encodeURIComponent(pr.path)); } catch (e) { r = null; }
   if (!r || !r.ok) return back((r && r.error) || "Could not reach the app.");
   H.rvAll[pr.path] = r;
   const full = p.seed ? said + "\n\n" + p.seed : said;
   if (H.runActive(r.run) && r.run.lead === p.id) {
     p.seed = null;
-    api("/api/send", { agent: p.id, text: full, studio: true, selftest: C.selfTest, gemini: C.geminiMode, autopilot: false, overnight: true, full: true, model: modelOf(p) || null, effort: effortOf(p), attachments: names }).catch(() => unsent(p, said, names));
+    api("/api/send", { agent: p.id, text: full, studio: true, selftest: C.selfTest, gemini: C.geminiMode, autopilot: false, overnight: true, full: true, model: modelOf(p) || null, effort: effortOf(p), attachments: names }).then((r: any) => { if (!r || !r.ok) unsent(p, said, ready); }, () => unsent(p, said, ready));
     return;
   }
-  if (!chosen) { poke(); plainSend(p, said, names); return; }
+  if (!chosen) { poke(); plainSend(p, said, ready); return; }
   if (H.runActive(r.run)) return back("This project's studio run is led by another chat.", pr.path);
   if (names.length) return back("Send files once the run has started: the message that starts it is words only.");
   if (!said) return back("Say what to make, then send.");

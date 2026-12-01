@@ -177,10 +177,10 @@ fn windows_style(home: &str) -> bool {
 
 fn mask_for_sharing_with(text: &str, home: &str, user: &str) -> String {
     static EMAIL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+").unwrap());
-    let masked = mask(text);
-    let mut out = EMAIL.replace_all(&masked, "[email]").to_string();
+    let mut out = text.to_string();
     let windows = windows_style(home);
-    // the home folder first, so `/Users/angela/x` is `~/x` and not `/Users/[user]/x`
+    // the home folder first, so `/Users/angela/x` is `~/x` and not `/Users/[user]/x`, and before the secrets: a
+    // second account's home (`.../accounts/gemini-2-1a663cb78c53`) is a long run the secret check would hide part of
     let home = home.trim_end_matches(['/', '\\']);
     if !home.is_empty() {
         let body = if windows {
@@ -193,6 +193,7 @@ fn mask_for_sharing_with(text: &str, home: &str, user: &str) -> String {
         let re = Regex::new(&format!(r"{body}(/|\\|[^A-Za-z0-9_.-]|$)")).unwrap();
         out = re.replace_all(&out, "~$1").to_string();
     }
+    let mut out = EMAIL.replace_all(&mask(&out), "[email]").to_string();
     let user = user.trim();
     if user.chars().count() >= 3 {
         let re = Regex::new(&format!(r"\b{}\b", regex::escape(user))).unwrap();
@@ -843,6 +844,12 @@ mod tests {
     fn sharing_masks_email_home_and_user() {
         let out = mask_for_sharing_with("see /Users/angela/x.txt, mail me at a.b@c.io, angela's build", "/Users/angela", "angela");
         assert_eq!(out, "see ~/x.txt, mail me at [email], [user]'s build");
+    }
+
+    #[test]
+    fn sharing_masks_a_second_accounts_home_whole() {
+        let home = "/Users/angela/Library/Application Support/Fridae Studios/accounts/gemini-2-1a663cb78c53";
+        assert_eq!(mask_for_sharing_with(&format!("notes in {home}/notes and {home}"), home, "angela"), "notes in ~/notes and ~");
     }
 
     #[test]

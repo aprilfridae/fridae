@@ -290,7 +290,16 @@ end
 -- rbxproject's COLLECT (path of names and sibling indexes, class, source), in pages of about `budget` bytes,
 -- so no single sync body grows too big. The list is made on the first page and kept for the rest.
 local SOURCE_SERVICES = SCRIPT_ROOTS
-local MAX_SOURCE = 900000
+-- the app refuses a sync body over 2 MB, and a script is sent JSON-escaped (every quote, backslash and new line
+-- grows), so what is measured is the encoded size, kept well under that limit
+local MAX_SOURCE = 1900000
+local function encodedSize(text)
+	local ok, encoded = pcall(function()
+		return HttpService:JSONEncode({ text })
+	end)
+	-- {"text"} is wrapped in [" and "]: 4 characters
+	return ok and #encoded - 4 or nil
+end
 local collected = nil
 local function collectScripts()
 	local index = {}
@@ -322,12 +331,18 @@ local function collectScripts()
 					table.insert(path, 1, { sname, 1 })
 					local item = { p = path, c = d.ClassName, k = #d:GetChildren() > 0 }
 					local src = scriptText(d)
-					if src and #src > MAX_SOURCE then
+					local size = src and encodedSize(src)
+					if src and not size then
+						item.unreadable = true
+					elseif size and size > MAX_SOURCE then
 						-- one page must stay under the app's 2 MB limit on a sync body, so a script this big is named but not sent
 						item.unreadable = true
-						item.too_large = #src
+						item.too_large = size
+						item.note = "too large to send to the app (" .. size .. " bytes once encoded, the limit is " .. MAX_SOURCE .. ")"
+						warn("Fridae: " .. d:GetFullName() .. " is " .. item.note .. "; its text is not saved before an undo")
 					elseif src then
 						item.s = src
+						item.enc = size
 					else
 						item.unreadable = true
 					end
@@ -356,7 +371,7 @@ local function sources(command)
 	end
 	local items, page, size, i = collected.items, {}, 0, from
 	while i <= #items do
-		local n = #(items[i].s or "") + 200
+		local n = (items[i].enc or #(items[i].s or "")) + 200
 		if #page > 0 and size + n > budget then
 			break
 		end
@@ -536,7 +551,9 @@ task.spawn(function()
 			end
 			wasConnected = connected
 		end
-		-- answers wait for the next sync quickly only while the app is answering; offline it keeps the slow pace
-		task.wait((#results > 0 and wasConnected) and 0.1 or wait)
+		-- answers wait for the next sync quickly only while the app is answering; offline it keeps the slow pace.
+		-- While connected in edit mode it asks every quarter second: a turn's "begin" is only seen at the next sync,
+		-- and the scripts are remembered then, so a slow pace leaves a long gap for the first edits to slip in before
+		task.wait((#results > 0 and wasConnected) and 0.1 or (EDIT and wasConnected and wait == 1) and 0.25 or wait)
 	end
 end)

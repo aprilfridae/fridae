@@ -98,31 +98,35 @@ pub fn start(ask: &[String]) -> Value {
         return json!({"ok": false, "error": "The installers need curl, which this computer doesn't have. Install curl, then try again."});
     }
     let (run, not) = plan(ask, |a| paths::find_ai(a).is_some(), cfg!(windows), paths::AIS);
-    let first = {
-        let mut j = jobs();
-        for ai in &run {
-            if j.now.as_deref() != Some(ai) && !j.waiting.contains(ai) {
-                j.done.remove(ai);
-                j.waiting.push_back(ai.clone());
-            }
-        }
-        j.now.is_none() && !j.waiting.is_empty()
-    };
-    if first {
-        std::thread::spawn(|| work(&JOBS, |ai| install(ai, LONGEST)));
+    if let Some(first) = queue(&JOBS, &run) {
+        std::thread::spawn(move || work(&JOBS, first, |ai| install(ai, LONGEST)));
     }
     json!({"ok": true, "started": run, "not_here": not, "install": state()})
 }
 
-/// One after another until none is waiting. Each result is kept and the next taken in one hold of the list, so
-/// "nothing installing" is only ever seen once this worker has stopped: `start` never starts a second one alongside.
-fn work(jobs: &Mutex<Jobs>, run: impl Fn(&str) -> (bool, String)) {
-    let mut ai = {
-        let mut j = jobs.lock().unwrap_or_else(|e| e.into_inner());
-        let next = j.waiting.pop_front();
-        j.now = next.clone();
-        next
-    };
+/// Add `run` to the waiting list; when nothing is installing, the first of the list is taken as installing now, in
+/// the same hold of the list, and returned for a new worker to start with. So two presses at once never start two
+/// workers: the second finds the first's installing already.
+fn queue(jobs: &Mutex<Jobs>, run: &[String]) -> Option<String> {
+    let mut j = jobs.lock().unwrap_or_else(|e| e.into_inner());
+    for ai in run {
+        if j.now.as_deref() != Some(ai) && !j.waiting.contains(ai) {
+            j.done.remove(ai);
+            j.waiting.push_back(ai.clone());
+        }
+    }
+    if j.now.is_some() {
+        return None;
+    }
+    j.now = j.waiting.pop_front();
+    j.now.clone()
+}
+
+/// One after another, from `first` (`queue` made it the one installing) until none is waiting. Each result is kept
+/// and the next taken in one hold of the list, so "nothing installing" is only ever seen once this worker has
+/// stopped: `start` never starts a second one alongside.
+fn work(jobs: &Mutex<Jobs>, first: String, run: impl Fn(&str) -> (bool, String)) {
+    let mut ai = Some(first);
     while let Some(this) = ai {
         let got = run(&this);
         let mut j = jobs.lock().unwrap_or_else(|e| e.into_inner());
@@ -285,13 +289,18 @@ mod tests {
 
     #[test]
     fn installers_run_one_after_another_and_each_result_is_kept() {
-        let jobs = Mutex::new(Jobs { waiting: ["claude", "opencode"].iter().map(|s| s.to_string()).collect(), ..Default::default() });
+        let jobs = Mutex::new(Jobs::default());
+        let both = ["claude".to_string(), "opencode".to_string()];
+        let first = queue(&jobs, &both).unwrap();
+        // pressed again before the worker has started: no second worker
+        assert_eq!(queue(&jobs, &both), None);
+        assert_eq!(queue(&jobs, &["cursor".to_string()]), None);
         let order = Mutex::new(Vec::new());
-        work(&jobs, |ai| {
+        work(&jobs, first, |ai| {
             order.lock().unwrap().push(ai.to_string());
             (ai == "claude", format!("{ai} went"))
         });
-        assert_eq!(*order.lock().unwrap(), ["claude", "opencode"]);
+        assert_eq!(*order.lock().unwrap(), ["claude", "opencode", "cursor"]);
         let j = jobs.lock().unwrap();
         assert!(j.now.is_none() && j.waiting.is_empty());
         assert_eq!(j.done["claude"], (true, "claude went".to_string()));

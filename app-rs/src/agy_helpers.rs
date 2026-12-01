@@ -19,13 +19,13 @@
 //! (`antigravity::Turn`). Only reading: nothing here writes to agy's folder or talks to agy.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     fs,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     thread,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use serde_json::Value;
@@ -38,7 +38,7 @@ pub struct Helper {
     pub conversation: String,
     pub role: String,
     pub kind: String,
-    /// still working: agy says so, or has not said it stopped
+    /// still working: agy says so
     pub working: bool,
     pub modified: SystemTime,
 }
@@ -52,19 +52,33 @@ pub enum Shown {
     Tool(String),
 }
 
-/// The helpers of conversation `dir` (`brain/<c>`), but the image helper: newest last.
+/// The most helper files of one conversation that are read, and the most of one that is read.
+const MOST_HELPERS: usize = 200;
+const HELPER_FILE_CAP: u64 = 256 * 1024;
+
+/// The helpers of conversation `dir` (`brain/<c>`), but the image helper: newest last. Only plain files in plain
+/// folders: a link in agy's folder is not followed (an agent may write in a conversation's folder).
 pub fn helpers_in(dir: &Path) -> Vec<Helper> {
-    let mut out: Vec<Helper> = fs::read_dir(dir.join(".system_generated").join("subagents"))
+    let subs = dir.join(".system_generated").join("subagents");
+    if !plain_below(&subs, dir.parent().unwrap_or(dir)) {
+        return Vec::new();
+    }
+    let mut out: Vec<Helper> = fs::read_dir(&subs)
         .into_iter()
         .flatten()
         .flatten()
+        .take(MOST_HELPERS)
         .filter_map(|e| {
             let p = e.path();
             if p.extension().and_then(|x| x.to_str()) != Some("json") {
                 return None;
             }
-            let modified = e.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
-            let v: Value = serde_json::from_str(&fs::read_to_string(&p).ok()?).ok()?;
+            // (the entry's own data, never what a link points at)
+            let meta = e.metadata().ok().filter(|m| m.is_file() && m.len() <= HELPER_FILE_CAP)?;
+            let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            let mut text = String::new();
+            fs::File::open(&p).ok()?.take(HELPER_FILE_CAP).read_to_string(&mut text).ok()?;
+            let v: Value = serde_json::from_str(&text).ok()?;
             helper_of(&v, modified)
         })
         .filter(|h| h.kind != "image-generator")
@@ -73,14 +87,30 @@ pub fn helpers_in(dir: &Path) -> Vec<Helper> {
     out
 }
 
+/// Whether `path` and every folder between it and `base` exist and none of them is a link.
+fn plain_below(path: &Path, base: &Path) -> bool {
+    let Ok(rest) = path.strip_prefix(base) else { return false };
+    let mut at = base.to_path_buf();
+    for c in rest.components() {
+        at.push(c);
+        match at.symlink_metadata() {
+            Ok(m) if !m.file_type().is_symlink() => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
 fn helper_of(v: &Value, modified: SystemTime) -> Option<Helper> {
     let conversation = v["conversationId"].as_str().filter(|c| plain(c))?.to_string();
     let d = &v["subagentDescriptor"];
     let kind = d["typeName"].as_str().unwrap_or("").to_string();
     let role = d["role"].as_str().map(str::trim).filter(|r| !r.is_empty()).map(str::to_string).unwrap_or_else(|| "Gemini's helper".to_string());
+    // working only while agy says so in words it is known to use; any other state (none, or one not seen yet) is not
+    // taken for work, so a watch never waits on it for good (a helper whose transcript still grows is shown working)
     let state = v["state"].as_str().unwrap_or("").to_ascii_uppercase();
-    let stopped = ["KILLED", "DONE", "COMPLETED", "FINISHED", "FAILED", "ERROR", "IDLE", "CANCELLED", "STOPPED"].iter().any(|s| state.ends_with(s));
-    Some(Helper { conversation, role, kind, working: !stopped, modified })
+    let working = ["RUNNING", "ACTIVE", "WORKING", "STARTING", "PENDING", "IN_PROGRESS", "QUEUED"].iter().any(|s| state.ends_with(s));
+    Some(Helper { conversation, role, kind, working, modified })
 }
 
 /// A conversation id as agy writes them: nothing that could lead out of its folder.
@@ -124,17 +154,58 @@ pub fn shown(step: &Value) -> Vec<Shown> {
     out
 }
 
-/// One helper being shown: its chat, and how far its transcript has been read.
+/// How far a helper's transcript has been read: the byte after the last whole line taken, and whether that is in the
+/// middle of a line too long to take (`STEP_CAP`), which is skipped to its end.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Reading {
+    pub at: u64,
+    pub skipping: bool,
+}
+
+/// One helper being shown: its chat, how far its transcript has been read, and when it last moved.
 struct Mirror {
     chat: Arc<Agent>,
-    read: u64,
+    read: Reading,
     working: bool,
+    moved: Instant,
 }
 
 /// The conversations being looked at now (one look per conversation however many turns ask).
 static WATCHED: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
-/// Every helper shown so far, by its conversation: a later turn of the same chat does not show it twice.
-static SHOWN: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+/// The helpers shown so far, by their conversation (oldest first, at most `MOST_SHOWN`): the chat each is shown in and
+/// how far its transcript was read, so a later turn of the same chat neither shows one twice nor misses its steps.
+static SHOWN: Mutex<VecDeque<(String, String, Reading)>> = Mutex::new(VecDeque::new());
+const MOST_SHOWN: usize = 500;
+
+/// A helper agy still says is working that has not moved for this long, while the chat that started it is idle, is
+/// taken to be over (agy was ended with it still marked working).
+const STALE: Duration = Duration::from_secs(600);
+
+fn shown_as(conversation: &str) -> Option<(String, Reading)> {
+    SHOWN.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(c, _, _)| c == conversation).map(|(_, id, r)| (id.clone(), *r))
+}
+
+fn note_shown(conversation: &str, chat: &str, read: Reading) {
+    let mut all = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+    match all.iter_mut().find(|(c, _, _)| c == conversation) {
+        Some(e) => (e.1, e.2) = (chat.to_string(), read),
+        None => {
+            all.push_back((conversation.to_string(), chat.to_string(), read));
+            while all.len() > MOST_SHOWN {
+                all.pop_front();
+            }
+        }
+    }
+}
+
+/// The conversation is taken off `WATCHED` however its look ends, a panic included.
+struct Watching(PathBuf);
+
+impl Drop for Watching {
+    fn drop(&mut self) {
+        WATCHED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashSet::new).remove(&self.0);
+    }
+}
 
 /// A Gemini chat's turn is in conversation `dir` (`brain/<c>`): show the helpers it starts, from `since` on (a
 /// helper started by an earlier turn is shown again only if the app had not shown it, and it is still working).
@@ -147,34 +218,37 @@ pub fn watch(chat: &Arc<Agent>, dir: PathBuf, since: SystemTime) {
     }
     let chat = chat.clone();
     thread::spawn(move || {
+        let _watching = Watching(dir.clone());
         let brain = dir.parent().map(Path::to_path_buf).unwrap_or_default();
         let mut mirrors: HashMap<String, Mirror> = HashMap::new();
         let mut quiet = 0u32;
         loop {
             let mut changed = false;
+            let busy = chat.busy();
             for h in helpers_in(&dir) {
                 if !mirrors.contains_key(&h.conversation) {
-                    let known = SHOWN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).get(&h.conversation).cloned();
+                    let known = shown_as(&h.conversation);
                     let fresh = h.modified >= since.checked_sub(Duration::from_secs(5)).unwrap_or(since);
-                    let helper_chat = match known.and_then(|id| agents::get(&id)) {
+                    let (helper_chat, read) = match known.and_then(|(id, read)| agents::get(&id).map(|c| (c, read))) {
+                        // shown by an earlier look: carried on from where that one stopped reading
                         Some(c) => c,
                         None if fresh || h.working => match agents::gemini_helper(&chat, &h.role) {
-                            Some(c) => c,
+                            Some(c) => (c, Reading::default()),
                             None => continue,
                         },
                         None => continue,
                     };
-                    SHOWN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(h.conversation.clone(), helper_chat.id.clone());
-                    let read = if known_read(&helper_chat) { u64::MAX } else { 0 };
-                    mirrors.insert(h.conversation.clone(), Mirror { chat: helper_chat, read, working: false });
+                    note_shown(&h.conversation, &helper_chat.id, read);
+                    mirrors.insert(h.conversation.clone(), Mirror { chat: helper_chat, read, working: false, moved: Instant::now() });
                 }
                 let m = mirrors.get_mut(&h.conversation).unwrap();
-                if m.read == u64::MAX {
-                    // shown already, by an earlier look: carry on from the transcript's end
-                    m.read = fs::metadata(transcript_of(&brain, &h.conversation)).map(|x| x.len()).unwrap_or(0);
+                let transcript = transcript_of(&brain, &h.conversation);
+                let (steps, read) = if plain_below(&transcript, &brain) { new_steps(&transcript, m.read) } else { (Vec::new(), m.read) };
+                if read != m.read {
+                    m.read = read;
+                    m.moved = Instant::now();
+                    note_shown(&h.conversation, &m.chat.id, read);
                 }
-                let (steps, read) = new_steps(&transcript_of(&brain, &h.conversation), m.read);
-                m.read = read;
                 for step in &steps {
                     for s in shown(step) {
                         changed = true;
@@ -185,18 +259,21 @@ pub fn watch(chat: &Arc<Agent>, dir: PathBuf, since: SystemTime) {
                         }
                     }
                 }
-                // working while agy says so, or while its transcript grows
-                let working = h.working || !steps.is_empty();
+                // working while agy says so, or while its transcript grows; one agy still calls working that has not
+                // moved for STALE while the chat is idle is over
+                let stale = !busy && m.moved.elapsed() >= STALE;
+                let working = (h.working && !stale) || !steps.is_empty();
                 if working != m.working {
                     m.working = working;
                     changed = true;
                     m.chat.mirror_working(working);
                 }
             }
-            // the look ends a minute after the chat's turn and all its helpers are over and nothing has moved
-            let anyone = chat.busy() || mirrors.values().any(|m| m.working);
+            // the look ends a minute after the chat's turn and all its helpers are over and nothing has moved, and at
+            // once when the chat is closed or the app is closing
+            let anyone = busy || mirrors.values().any(|m| m.working);
             quiet = if changed || anyone { 0 } else { quiet + 1 };
-            if quiet >= 60 || agents::get(&chat.id).is_none() {
+            if quiet >= 60 || agents::get(&chat.id).is_none() || agents::shutting() {
                 break;
             }
             thread::sleep(Duration::from_secs(1));
@@ -204,33 +281,48 @@ pub fn watch(chat: &Arc<Agent>, dir: PathBuf, since: SystemTime) {
         for m in mirrors.values().filter(|m| m.working) {
             m.chat.mirror_working(false);
         }
-        WATCHED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashSet::new).remove(&dir);
     });
 }
 
-/// A helper's chat the app made in an earlier look has its transcript shown already.
-fn known_read(chat: &Agent) -> bool {
-    chat.events_count() > 2
+/// The most of a transcript one look reads; a line longer than this (one step) is skipped.
+const STEP_CAP: u64 = 8 * 1024 * 1024;
+
+/// The whole lines added to a transcript after `from`: the steps in them, and how far is read now (a line still
+/// being written waits for the next look). A line longer than STEP_CAP is skipped to its end, never waited on.
+pub fn new_steps(path: &Path, from: Reading) -> (Vec<Value>, Reading) {
+    new_steps_capped(path, from, STEP_CAP)
 }
 
-/// The whole lines added to a transcript after byte `from`: the steps in them, and how far is read now (a line still
-/// being written waits for the next look).
-pub fn new_steps(path: &Path, from: u64) -> (Vec<Value>, u64) {
+fn new_steps_capped(path: &Path, from: Reading, cap: u64) -> (Vec<Value>, Reading) {
     let Ok(mut f) = fs::File::open(path) else { return (Vec::new(), from) };
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);
     // a file that got shorter was written anew: read it from the start
-    let from = if len < from { 0 } else { from };
-    if len == from || f.seek(SeekFrom::Start(from)).is_err() {
+    let from = if len < from.at { Reading::default() } else { from };
+    if len == from.at || f.seek(SeekFrom::Start(from.at)).is_err() {
         return (Vec::new(), from);
     }
     let mut buf = Vec::new();
-    // a step can be long (a whole file read); a look reads at most 8 MB and leaves the rest for the next
-    if f.take(8 * 1024 * 1024).read_to_end(&mut buf).is_err() {
+    // a step can be long (a whole file read); a look reads at most `cap` and leaves the rest for the next
+    if f.take(cap).read_to_end(&mut buf).is_err() {
         return (Vec::new(), from);
     }
-    let Some(end) = buf.iter().rposition(|b| *b == b'\n') else { return (Vec::new(), from) };
-    let steps = buf[..end].split(|b| *b == b'\n').filter_map(|l| serde_json::from_slice::<Value>(l).ok()).collect();
-    (steps, from + end as u64 + 1)
+    let full = buf.len() as u64 >= cap;
+    // the end of a line too long to take is looked for first
+    let start = if from.skipping {
+        match buf.iter().position(|b| *b == b'\n') {
+            Some(i) => i + 1,
+            // still inside it: what was read is passed over
+            None => return (Vec::new(), Reading { at: from.at + buf.len() as u64, skipping: true }),
+        }
+    } else {
+        0
+    };
+    let Some(end) = buf[start..].iter().rposition(|b| *b == b'\n').map(|e| start + e) else {
+        // no whole line: one longer than a look reads is skipped, a shorter one waits to be finished
+        return if full && start == 0 { (Vec::new(), Reading { at: from.at + buf.len() as u64, skipping: true }) } else { (Vec::new(), Reading { at: from.at + start as u64, skipping: false }) };
+    };
+    let steps = buf[start..end].split(|b| *b == b'\n').filter_map(|l| serde_json::from_slice::<Value>(l).ok()).collect();
+    (steps, Reading { at: from.at + end as u64 + 1, skipping: false })
 }
 
 #[cfg(test)]
@@ -274,13 +366,90 @@ mod tests {
         let _ = fs::create_dir_all(&dir);
         let p = dir.join("transcript.jsonl");
         fs::write(&p, "{\"step_index\":0}\n{\"step_index\":1}\n{\"step_in").unwrap();
-        let (steps, at) = new_steps(&p, 0);
+        let (steps, at) = new_steps(&p, Reading::default());
         assert_eq!(steps.len(), 2);
         assert_eq!(new_steps(&p, at).0.len(), 0, "the half-written line waits");
         fs::write(&p, "{\"step_index\":0}\n{\"step_index\":1}\n{\"step_index\":2}\n").unwrap();
         let (steps, at2) = new_steps(&p, at);
         assert_eq!((steps.len(), steps[0]["step_index"].as_i64()), (1, Some(2)));
-        assert_eq!(new_steps(&p, at2 + 100).0.len(), 3, "a file written anew is read from its start");
-        assert_eq!(new_steps(&dir.join("none"), 0).0.len(), 0);
+        assert_eq!(new_steps(&p, Reading { at: at2.at + 100, skipping: false }).0.len(), 3, "a file written anew is read from its start");
+        assert_eq!(new_steps(&dir.join("none"), Reading::default()).0.len(), 0);
+    }
+
+    #[test]
+    fn a_line_longer_than_a_look_reads_is_skipped_not_waited_on() {
+        let dir = crate::paths::test_dir("agy-helpers-long");
+        let _ = fs::create_dir_all(&dir);
+        let p = dir.join("transcript.jsonl");
+        // a step of 26 bytes against a look of 20: skipped, then the next step (17 bytes) is read
+        let long = format!("{{\"content\":\"{}\"}}", "x".repeat(12));
+        fs::write(&p, format!("{long}\n{{\"step_index\":7}}\n")).unwrap();
+        let mut read = Reading::default();
+        let mut got = Vec::new();
+        for _ in 0..8 {
+            let (steps, next) = new_steps_capped(&p, read, 20);
+            got.extend(steps);
+            read = next;
+        }
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0]["step_index"], 7);
+        assert_eq!(read, Reading { at: fs::metadata(&p).unwrap().len(), skipping: false }, "read to the end");
+        // still being written past the cap: passed over, not read again and again
+        fs::write(&p, "y".repeat(30)).unwrap();
+        let (_, r1) = new_steps_capped(&p, Reading::default(), 10);
+        assert_eq!(r1, Reading { at: 10, skipping: true });
+    }
+
+    #[test]
+    fn a_state_agy_is_not_known_to_use_is_not_work_and_links_are_not_followed() {
+        let root = crate::paths::test_dir("agy-helpers-states");
+        let _ = fs::remove_dir_all(&root);
+        let dir = root.join("brain").join("parent-2");
+        let subs = dir.join(".system_generated").join("subagents");
+        fs::create_dir_all(&subs).unwrap();
+        fs::write(subs.join("a.json"), r#"{"conversationId":"h-none", "subagentDescriptor":{"typeName":"research", "role":"A"}}"#).unwrap();
+        fs::write(subs.join("b.json"), r#"{"conversationId":"h-odd", "subagentDescriptor":{"typeName":"research", "role":"B"}, "state":"SUBAGENT_STATE_SOMETHING_NEW"}"#).unwrap();
+        fs::write(subs.join("c.json"), r#"{"conversationId":"h-run", "subagentDescriptor":{"typeName":"research", "role":"C"}, "state":"SUBAGENT_STATE_RUNNING"}"#).unwrap();
+        let mut got: Vec<(String, bool)> = helpers_in(&dir).into_iter().map(|h| (h.conversation, h.working)).collect();
+        got.sort();
+        assert_eq!(got, [("h-none".to_string(), false), ("h-odd".to_string(), false), ("h-run".to_string(), true)]);
+        // a helper file that is a link, and a conversation folder whose helper list is a link: neither is read
+        #[cfg(unix)]
+        {
+            let elsewhere = root.join("elsewhere");
+            fs::create_dir_all(&elsewhere).unwrap();
+            fs::write(elsewhere.join("x.json"), r#"{"conversationId":"h-link", "subagentDescriptor":{"role":"L"}, "state":"RUNNING"}"#).unwrap();
+            std::os::unix::fs::symlink(elsewhere.join("x.json"), subs.join("d.json")).unwrap();
+            assert!(!helpers_in(&dir).iter().any(|h| h.conversation == "h-link"));
+            let other = root.join("brain").join("parent-3").join(".system_generated");
+            fs::create_dir_all(&other).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, other.join("subagents")).unwrap();
+            assert!(helpers_in(&root.join("brain").join("parent-3")).is_empty());
+            assert!(!plain_below(&root.join("brain").join("parent-3").join(".system_generated").join("subagents").join("x.json"), &root.join("brain")));
+        }
+    }
+
+    #[test]
+    fn what_was_shown_is_bounded_and_remembers_how_far_it_was_read() {
+        note_shown("conv-keep", "c-keep", Reading { at: 42, skipping: false });
+        assert_eq!(shown_as("conv-keep"), Some(("c-keep".to_string(), Reading { at: 42, skipping: false })), "a later look carries on from there");
+        for n in 0..(MOST_SHOWN + 10) {
+            note_shown(&format!("conv-fill-{n}"), "c-x", Reading::default());
+        }
+        assert!(SHOWN.lock().unwrap().len() <= MOST_SHOWN);
+        assert_eq!(shown_as("conv-keep"), None, "the oldest went first");
+    }
+
+    #[test]
+    fn a_look_is_let_go_of_even_when_it_panics() {
+        let dir = PathBuf::from("/nowhere/brain/panicking");
+        WATCHED.lock().unwrap().get_or_insert_with(HashSet::new).insert(dir.clone());
+        let d = dir.clone();
+        let _ = thread::spawn(move || {
+            let _w = Watching(d);
+            panic!("a look that fails");
+        })
+        .join();
+        assert!(!WATCHED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().unwrap().contains(&dir));
     }
 }

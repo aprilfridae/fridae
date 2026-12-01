@@ -166,6 +166,22 @@ def is_inside(path, root):
         return False
 
 
+# what inside the work folder is the app's own, as the app lists it (paths.rs app_protected): no tool writes there
+APP_FILES = ("processes.json", "usage.jsonl", "limits.json", "team-models.json", "team-models.tmp")
+APP_FOLDERS = ("swarm", "processes", "chats", "team-requests", "stage-requests", "texture-requests", "team-results",
+               "team-nudge", "agent-tools", "before-undo", "tool-pictures", "tool-jobs", "antigravity", ".agents",
+               "promo-cards", "no-browser")
+
+
+def protected_places():
+    """The places inside the folders a tool may write in that it still may not: the app's own files and folders in the
+    work folder, and the .git folder of this chat's game project."""
+    places = [os.path.join(WORK, n) for n in APP_FILES + APP_FOLDERS]
+    for r in write_roots():
+        places.append(os.path.join(r, ".git"))
+    return places
+
+
 def confine(path, *roots):
     """The real path of `path` (a relative one is taken from the first root), only when it is inside one of `roots`.
     Raises KitError otherwise: every file a tool writes at a place an agent named goes through this."""
@@ -179,6 +195,10 @@ def confine(path, *roots):
     if not any(is_inside(full, r) for r in roots):
         raise KitError("\"%s\" is outside the folders this tool may write in (%s). Give a place inside one of them."
                        % (raw[:200], ", ".join(os.path.realpath(r) for r in roots)))
+    for place in protected_places():
+        if is_inside(full, place):
+            raise KitError("\"%s\" is a place the app keeps for itself (%s), so nothing is written there. Give another place."
+                           % (raw[:200], os.path.basename(place)))
     return os.path.realpath(full)
 
 
@@ -186,6 +206,15 @@ def write_roots():
     """The folders an agent may have a tool write in: the app's work folder and this chat's game project."""
     project = (os.environ.get("RBXKIT_PROJECT") or "").strip()
     return [WORK] + ([project] if project and os.path.isdir(project) else [])
+
+
+def slurp(path, binary=False, encoding="utf-8"):
+    """A whole file's text (or bytes), with the file closed again."""
+    if binary:
+        with open(path, "rb") as f:
+            return f.read()
+    with open(path, encoding=encoding) as f:
+        return f.read()
 
 
 def truthy(value):
@@ -413,28 +442,49 @@ def free_lock(path, mine):
             return
 
 
-def break_stale(path, stale):
-    """Clear away a stale lock without ever deleting a live one. The file is first moved to a name of its own: only one
-    waiter can move it, and what was moved is looked at again; if it turns out to be a live lock after all (its holder
-    took it a moment after we looked), it is put back."""
-    import secrets
-    grave = "%s.old.%d.%s" % (path, os.getpid(), secrets.token_hex(4))
+def break_lock_if(path, is_stale):
+    """Remove the lock file `path` when `is_stale(path)` says it may go, never a live one. Waiters take turns on a
+    side file (`path`.breaking), so only one looks and removes at a time; the file is looked at, judged, and read
+    again, and is only removed if it is still the very same one. Nothing is moved aside, so a lock a holder takes
+    meanwhile is never out of its place."""
+    side = path + ".breaking"
     try:
-        os.rename(path, grave)
-    except OSError:
-        return          # already gone, or someone else is clearing it
-    try:
-        if lock_is_stale(grave, stale):
-            return
+        fd = os.open(side, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
         try:
-            os.link(grave, path)    # fails when another lock is there already: that one is the holder now
+            if time.time() - os.stat(side).st_mtime > 10:     # a waiter that stopped halfway
+                os.remove(side)
         except OSError:
             pass
+        return False
+    except OSError:
+        return False
+    os.close(fd)
+    try:
+        def text():
+            try:
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    return f.read(200)
+            except OSError:
+                return None
+        before = text()
+        if before is None or not is_stale(path) or text() != before:
+            return False
+        try:
+            os.remove(path)
+        except OSError:
+            return False
+        return True
     finally:
         try:
-            os.remove(grave)
+            os.remove(side)
         except OSError:
             pass
+
+
+def break_stale(path, stale):
+    """Clear away a stale lock without ever deleting a live one (see break_lock_if)."""
+    return break_lock_if(path, lambda p: lock_is_stale(p, stale))
 
 
 def wait_lock(path, wait, stale, busy):

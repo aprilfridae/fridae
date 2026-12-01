@@ -15,10 +15,17 @@ const LINK = /`[^`]+`|\[((?:\\.|[^\]\\])*)\]\((?:<([^>\n]+)>|([^)\s]+))\)/g;
 /* `file:///Users/a/My%20Folder/x.rs#L3` -> `/Users/a/My Folder/x.rs`; `file:///C:/x` -> `C:/x`; "" for anything else */
 export function fileOf(url: string): string {
   let u = url;
-  if (/^file:/i.test(u)) u = u.replace(/^file:(\/\/[^/]*)?/i, "");
+  if (/^file:/i.test(u)) {
+    /* a file on another computer (file://host/share, file:////host/share) is never a file here: opening it would
+       reach out over the network */
+    const h = /^file:\/\/([^/]*)/i.exec(u);
+    if (h && h[1] && h[1].toLowerCase() !== "localhost") return "";
+    u = u.replace(/^file:(\/\/[^/]*)?/i, "");
+  }
   else if (!/^(\/|[A-Za-z]:[\\/])/.test(u) || /^\/\//.test(u)) return "";
   u = u.replace(/[?#].*$/, "");
   try { u = decodeURIComponent(u); } catch (e) { /* a stray % stays as it is */ }
+  if (/^[\\/]{2}/.test(u)) return "";   /* a network share (//host/share, \\host\share, /\host) */
   if (/^\/[A-Za-z]:[\\/]/.test(u)) u = u.slice(1);
   return u.length > 1 ? u : "";
 }

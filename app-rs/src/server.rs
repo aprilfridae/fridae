@@ -280,6 +280,10 @@ fn post(path: &str, body: Value) -> Reply {
     let target = agents::get(&text_of("agent"));
     match path {
         "/api/send" => {
+            // a chat that only mirrors one of Gemini's own helpers is never sent anything (`refuses_messages`)
+            if let Some(why) = target.as_ref().and_then(|a| a.refuses_messages()) {
+                return send_json(json!({"ok": false, "error": why}));
+            }
             let text = text_of("text").trim().to_string();
             let attachments: Vec<String> = body["attachments"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
             if let Some(agent) = target.clone().filter(|_| !text.is_empty() || !attachments.is_empty()) {
@@ -488,7 +492,10 @@ fn post(path: &str, body: Value) -> Reply {
         p if p.starts_with("/api/github/") => send_json(crate::github::post(p, &body)),
         "/api/rename" => send_json(json!({"ok": target.as_ref().is_some_and(|a| a.rename(&text_of("name")))})),
         // /btw: a side question, answered aside (`Agent::btw`)
-        "/api/btw" => send_json(match target.as_ref().and_then(|a| a.btw(&text_of("question"))) { Some(bid) => json!({"ok": true, "bid": bid}), None => json!({"ok": false}) }),
+        "/api/btw" => send_json(match target.as_ref().and_then(|a| a.refuses_messages()) {
+            Some(why) => json!({"ok": false, "error": why}),
+            None => match target.as_ref().and_then(|a| a.btw(&text_of("question"))) { Some(bid) => json!({"ok": true, "bid": bid}), None => json!({"ok": false}) },
+        }),
         // "Send now" on a waiting message (`Agent::send_now`)
         "/api/send-now" => send_json(json!({"ok": target.as_ref().is_some_and(|a| a.send_now(&text_of("qid")))})),
         "/api/unqueue" => send_json(json!({"ok": target.as_ref().is_some_and(|a| a.unqueue(&text_of("qid")))})),
@@ -736,7 +743,7 @@ fn post(path: &str, body: Value) -> Reply {
         "/api/open-url" => send_json(json!({"ok": web_link(&text_of("url")) && crate::paths::open_that(text_of("url")).is_ok()})),
         "/api/reveal" => {
             let p = text_of("path");
-            send_json(json!({"ok": !p.is_empty() && Path::new(&p).is_absolute() && Path::new(&p).exists() && crate::promo::reveal_path(&p)}))
+            send_json(json!({"ok": may_reveal(&p) && crate::promo::reveal_path(&p)}))
         }
         "/api/open" => {
             let _ = fs::create_dir_all(&PATHS.work);
@@ -749,6 +756,27 @@ fn post(path: &str, body: Value) -> Reply {
 
 /// A web page's address, as `/api/open-url` opens: `http:` or `https:` with a host, nothing that could be read as a
 /// command or a file.
+/// Whether `/api/reveal` may show `path`: a file or folder on this computer's own disks (looked at before anything
+/// touches it, `paths::on_local_disk`) that is there and, links followed, inside the user's home, a known project or
+/// one of the app's own folders. Anything else is not even looked up, so the page can't ask what exists elsewhere.
+fn may_reveal(path: &str) -> bool {
+    may_reveal_in(path, &reveal_roots())
+}
+
+fn reveal_roots() -> Vec<PathBuf> {
+    let mut roots = vec![crate::paths::home_dir(), PATHS.home.clone(), PATHS.work.clone(), crate::paths::private_dir()];
+    roots.extend(crate::projects::saved_paths().into_iter().filter(|p| crate::paths::on_local_disk(p)).map(PathBuf::from));
+    roots
+}
+
+fn may_reveal_in(path: &str, roots: &[PathBuf]) -> bool {
+    if !crate::paths::on_local_disk(path) {
+        return false;
+    }
+    let Ok(real) = Path::new(path).canonicalize() else { return false };
+    roots.iter().filter(|r| !r.as_os_str().is_empty()).filter_map(|r| r.canonicalize().ok()).any(|r| real.starts_with(r))
+}
+
 fn web_link(url: &str) -> bool {
     let u = url.trim();
     let rest = u.strip_prefix("https://").or_else(|| u.strip_prefix("http://"));
@@ -817,12 +845,22 @@ fn handle(mut req: Request, token: &str) {
     } else if *req.method() == Method::Get {
         get(&path, &url)
     } else if *req.method() == Method::Post {
-        let body = body_json(&mut req, 64_000_000);
+        let body = body_json(&mut req, body_limit(&path));
         post(&path, body)
     } else {
         not_found()
     };
     let _ = req.respond(resp);
+}
+
+/// The most a POST's body may be: room for a file only on the routes that take one (an attachment, a picture for a
+/// texture request, a piece of a project being copied, a chat moved here with its pictures); every other route takes
+/// settings and words, and reading more than that would only hold memory.
+fn body_limit(path: &str) -> u64 {
+    match path {
+        "/api/attach" | "/api/texture" | "/api/project-copy" | "/api/chat-move" => 64_000_000,
+        _ => 4_000_000,
+    }
 }
 
 /// Requests served at once, at most: far more than the page and every paired computer's long waits ever need.
@@ -908,6 +946,39 @@ mod tests {
         for bad in ["file:///etc/passwd", "javascript:alert(1)", "https://", "https:///x", " https://a.b", "https://a.b c", "/Users/x", "ftp://a.b", "https://a.b\n"] {
             assert!(!web_link(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn only_the_routes_that_take_a_file_take_a_big_body() {
+        assert_eq!(body_limit("/api/attach"), 64_000_000);
+        assert_eq!(body_limit("/api/project-copy"), 64_000_000);
+        assert_eq!(body_limit("/api/send"), 4_000_000);
+        assert_eq!(body_limit("/api/attach/x"), 4_000_000);
+    }
+
+    #[test]
+    fn reveal_shows_only_local_files_in_the_known_folders() {
+        let root = crate::paths::test_dir("reveal");
+        let (inside, outside) = (root.join("home"), root.join("elsewhere"));
+        fs::create_dir_all(&inside).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(inside.join("a,b.txt"), "x").unwrap();
+        fs::write(outside.join("b.txt"), "x").unwrap();
+        let roots = [inside.clone()];
+        let s = |p: PathBuf| p.display().to_string();
+        assert!(may_reveal_in(&s(inside.join("a,b.txt")), &roots));
+        assert!(!may_reveal_in(&s(outside.join("b.txt")), &roots), "outside every known folder");
+        assert!(!may_reveal_in(&s(inside.join("..").join("elsewhere").join("b.txt")), &roots), "climbing out");
+        assert!(!may_reveal_in(&s(inside.join("gone.txt")), &roots), "not there");
+        for net in [r"\\evil.example\share\a.exe", "//evil.example/share/a.exe", r"\\?\UNC\evil.example\share\a", r"/\evil.example\share", "relative/a.txt", ""] {
+            assert!(!crate::paths::on_local_disk(net) && !may_reveal_in(net, &roots), "{net}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.join("b.txt"), inside.join("link.txt")).unwrap();
+            assert!(!may_reveal_in(&s(inside.join("link.txt")), &roots), "a link out of the folder");
+        }
+        assert!(!crate::promo::reveal_path("//evil.example/share/a.exe"), "never handed to the file browser");
     }
 
     /// A local server on 127.0.0.1 answering as the app's does, with this page token; (its port, the server).

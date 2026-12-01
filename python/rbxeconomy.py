@@ -45,7 +45,7 @@ DROPS (mode "drops"):
 """
 import bisect, json, math, random, sys
 
-from rbxpaths import KitError
+from rbxpaths import KitError, slurp
 
 EXACT = 2.0 ** 53  # past this, whole numbers stop being exact in Luau
 PERCENTILES = (("p50", 0.5), ("p90", 0.9), ("p99", 0.99))
@@ -672,11 +672,13 @@ def run(cfg):
     if not isinstance(cfg, dict):
         raise EconomyError("The input must be one JSON object. Call with example true to see the shape.")
     mode = cfg.get("mode") or ("drops" if "items" in cfg and "upgrades" not in cfg else "progression")
-    if mode == "drops":
-        return report_drops(drops(cfg))
-    if mode != "progression":
+    if mode not in ("drops", "progression"):
         raise EconomyError("\"mode\" must be \"progression\" or \"drops\" (got %s)." % json.dumps(mode))
-    return report(simulate(cfg))
+    try:
+        return report_drops(drops(cfg)) if mode == "drops" else report(simulate(cfg))
+    except (OverflowError, ValueError, ZeroDivisionError):    # numbers too large or too small for the sums
+        raise EconomyError("A number in the input is too large or too small to work with (for example 1e308, or "
+                           "1e-308). Use sizes a game could really have.")
 
 
 # -------------------------------------------------------------- self-checks
@@ -795,7 +797,7 @@ def _cmd(a):
     if not a.file:
         sys.exit("give a JSON file (or - for stdin), --example or --self-check")
     try:
-        text = sys.stdin.read() if a.file == "-" else open(a.file, encoding="utf-8-sig").read()
+        text = sys.stdin.read() if a.file == "-" else slurp(a.file, encoding="utf-8-sig")
     except OSError as e:
         sys.exit("Could not read %s: %s" % (a.file, e))
     print(run(text))

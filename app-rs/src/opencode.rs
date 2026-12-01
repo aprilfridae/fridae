@@ -90,6 +90,9 @@ static WATCHING: AtomicBool = AtomicBool::new(false);
 const IDLE: Duration = Duration::from_secs(10 * 60);
 /// How long Stop waits for OpenCode to end a turn by itself before the server is ended (the same wait as every AI's).
 const STOP_WAIT: Duration = paths::STOP_WAIT;
+/// How long Stop keeps an eye on a turn that is still being set up (the server starting, the chat's settings being
+/// sent), for the moment the server takes its message (`stop`).
+const SETUP_WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
 /// The event stream sends a heartbeat every 10 to 15 seconds: this long without anything means it is stuck.
 const SILENCE: Duration = Duration::from_secs(45);
 /// The instructions entry the app keeps on each session.
@@ -2815,19 +2818,30 @@ pub fn stop(agent_id: &str, saved: Option<String>) {
     };
     me.cancelled.store(true, Ordering::SeqCst);
     let session = me.session.lock().unwrap().clone();
-    let until = Instant::now() + STOP_WAIT;
     // asked from a thread of its own, so a server that does not answer still gets only STOP_WAIT
     if let (Some(s), Some(conn)) = (session, current()) {
         std::thread::spawn(move || {
             let _ = request(&conn, "POST", &format!("/api/session/{}/interrupt", quote(&s)), None, Duration::from_secs(5));
         });
     }
-    while !me.done.load(Ordering::SeqCst) && Instant::now() < until {
+    // only a turn the server has taken and does not end is ended with the server (and every OpenCode turn on it): one
+    // still being set up (the server starting, the chat's settings being sent) ends by itself at its next check, and
+    // one whose message the server takes meanwhile is asked to stop then (`run`). So the STOP_WAIT it is given counts
+    // from when the server took its message, never from the press: a message taken a moment before the wait ran out
+    // gets its whole STOP_WAIT too. A turn still being set up is looked at for SETUP_WAIT at most.
+    let setup_until = Instant::now() + SETUP_WAIT;
+    let mut until: Option<Instant> = None;
+    while !me.done.load(Ordering::SeqCst) {
+        let now = Instant::now();
+        match until {
+            None if me.prompted.load(Ordering::SeqCst) => until = Some(now + STOP_WAIT),
+            None if now >= setup_until => break,
+            Some(u) if now >= u => break,
+            _ => {}
+        }
         std::thread::sleep(Duration::from_millis(100));
     }
-    // only a turn the server has taken and does not end is ended with the server (and every OpenCode turn on it): one
-    // still being set up (the server starting, the chat's settings being sent) ends by itself at its next check
-    if !me.done.load(Ordering::SeqCst) && me.prompted.load(Ordering::SeqCst) {
+    if !me.done.load(Ordering::SeqCst) && me.prompted.load(Ordering::SeqCst) && until.is_some_and(|u| Instant::now() >= u) {
         me.killed.store(true, Ordering::SeqCst);
         if let Some(auth) = me.server.lock().unwrap_or_else(|e| e.into_inner()).clone() {
             stop_server_of(&auth);
@@ -4875,6 +4889,29 @@ mod tests {
             // still being set up: it ends by itself at its next check, and every other chat's turn goes on
             assert_eq!(me.killed.load(Ordering::SeqCst), prompted, "prompted {prompted}");
         }
+    }
+
+    #[test]
+    fn stop_gives_a_turn_its_whole_wait_from_when_the_server_took_its_message() {
+        // Stop pressed while the turn is set up; the server takes the message just before STOP_WAIT has passed, and the
+        // turn ends a moment after: the server is not ended for it
+        let id = "stop-late-prompt".to_string();
+        let me = Arc::new(Active::default());
+        *me.server.lock().unwrap() = Some("not-the-running-server".into());
+        active().as_mut().unwrap().insert(id.clone(), me.clone());
+        let turn = {
+            let me = me.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(STOP_WAIT - Duration::from_millis(200));
+                me.prompted.store(true, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(800));
+                me.done.store(true, Ordering::SeqCst);
+            })
+        };
+        stop(&id, None);
+        turn.join().unwrap();
+        active().as_mut().unwrap().remove(&id);
+        assert!(!me.killed.load(Ordering::SeqCst), "it ended within its own wait");
     }
 
     #[test]

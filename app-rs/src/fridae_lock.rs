@@ -141,10 +141,20 @@ pub fn take(path: &Path) -> std::io::Result<Option<String>> {
     }
 }
 
-/// Remove the lock file only while it still holds our words: one taken over meanwhile is someone else's now.
+/// Remove the lock file only while it still holds our words: one taken over meanwhile is someone else's now. On
+/// Windows a lock file another waiter is reading at that moment (`is_stale`, Python's `lock_is_stale`) cannot be
+/// removed: it is retried for up to 2 seconds there, as `rbxpaths.free_lock` does, or the lock would outlive us and,
+/// our process still running, never be taken over.
 pub fn free(path: &Path, mine: &str) {
-    if read_head(path).is_some_and(|t| t.trim() == mine) {
-        let _ = fs::remove_file(path);
+    if !read_head(path).is_some_and(|t| t.trim() == mine) {
+        return;
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while let Err(e) = fs::remove_file(path) {
+        if !cfg!(windows) || e.kind() != std::io::ErrorKind::PermissionDenied || Instant::now() > deadline {
+            return;
+        }
+        thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -170,20 +180,30 @@ pub fn is_stale(path: &Path, stale: Duration) -> bool {
     age > UNREFRESHED
 }
 
-/// Clear away a stale lock without ever deleting a live one: it is first moved to a name of its own (only one waiter
-/// can move it) and looked at again there; if it turns out to be live after all (its holder took it a moment after we
-/// looked), it is put back, unless another lock is there already.
-pub fn break_stale(path: &Path, stale: Duration) {
-    let mut grave = path.as_os_str().to_owned();
-    grave.push(format!(".old.{}.{}", std::process::id(), crate::paths::random_hex(1)));
-    let grave = PathBuf::from(grave);
-    if fs::rename(path, &grave).is_err() {
-        return; // already gone, or someone else is clearing it
+/// A side file left by a waiter that stopped halfway through `break_stale` is cleared after this long (as in Python).
+const BREAKING_LEFT: Duration = Duration::from_secs(10);
+
+/// Clear away a stale lock without ever deleting a live one, the way `rbxpaths.break_lock_if` does in Python (the
+/// two take turns on the same side file): waiters take turns on `<lock>.breaking`, so only one looks and removes at
+/// a time; the lock is read, judged and read again, and removed only while it is still the very same file. Nothing
+/// is moved aside, so a lock its holder takes meanwhile is never out of its place. Whether it was removed.
+pub fn break_stale(path: &Path, stale: Duration) -> bool {
+    let mut side = path.as_os_str().to_owned();
+    side.push(".breaking");
+    let side = PathBuf::from(side);
+    match OpenOptions::new().write(true).create_new(true).open(&side) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            if fs::metadata(&side).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().unwrap_or_default() > BREAKING_LEFT) {
+                let _ = fs::remove_file(&side);
+            }
+            return false;
+        }
+        Err(_) => return false,
     }
-    if !is_stale(&grave, stale) {
-        let _ = fs::hard_link(&grave, path);
-    }
-    let _ = fs::remove_file(&grave);
+    let removed = read_head(path).is_some_and(|before| is_stale(path, stale) && read_head(path).as_ref() == Some(&before) && fs::remove_file(path).is_ok());
+    let _ = fs::remove_file(&side);
+    removed
 }
 
 pub fn acquire(project: &Path) -> Result<Guard, String> {
@@ -321,15 +341,36 @@ mod tests {
     }
 
     #[test]
-    fn clearing_a_lock_that_turned_out_live_puts_it_back() {
+    fn clearing_a_lock_that_turned_out_live_leaves_it_where_it_is() {
         let p = project("back");
         let path = lock_path(&p);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let mine = take(&path).unwrap().unwrap();
-        break_stale(&path, STALE);
+        assert!(!break_stale(&path, STALE));
         assert_eq!(read_head(&path).unwrap().trim(), mine, "the live lock is where it was");
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1, "nothing is left beside it");
         free(&path, &mine);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn only_one_waiter_clears_a_stale_lock_and_never_the_lock_taken_after_it() {
+        let p = project("turns");
+        let path = lock_path(&p);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, format!("{} abc", gone_pid())).unwrap();
+        // another waiter (Rust or Python) is clearing it right now: this one leaves it alone
+        let side = path.with_file_name(".lock.breaking");
+        fs::write(&side, "").unwrap();
+        assert!(!break_stale(&path, STALE) && path.exists());
+        // one that stopped halfway long ago is cleared, and the next try goes ahead
+        age(&side, 60);
+        assert!(!break_stale(&path, STALE) && !side.exists());
+        assert!(break_stale(&path, STALE) && !path.exists() && !side.exists());
+        // a lock taken right after: a waiter that judged the old one stale a moment ago never removes it
+        let mine = take(&path).unwrap().unwrap();
+        assert!(!break_stale(&path, STALE));
+        assert_eq!(read_head(&path).unwrap().trim(), mine);
+        free(&path, &mine);
     }
 }

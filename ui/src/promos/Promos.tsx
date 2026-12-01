@@ -2,8 +2,8 @@
    picked there: a finished promo (its video, caption, check and Download), one still being made (its chat's state),
    or New promo (one box for what it should show and its clips, as an email holds its attachments, then the style and
    length). `promos` is what the old page (ui/index.html) reaches it through, as fridae.promos. */
-import { useState } from "preact/hooks";
-import { api, TOKEN } from "../api";
+import { useRef, useState } from "preact/hooks";
+import { api, withToken } from "../api";
 import { host } from "../host";
 import { store, useStore } from "../store";
 import { isGame, baseName } from "../project/kind";
@@ -54,7 +54,7 @@ function Styles({ style }: { style: string }) {
     <div class="pr-styles" id="pr-styles">
       {tiles.map(([name, label, about, url]) => (
         <button class="pr-style" data-style={name} aria-pressed={name === style ? "true" : "false"} onClick={() => setForm({ style: name })}>
-          {url ? <img class="still" loading="lazy" alt="" src={url + (url.includes("?") ? "&" : "?") + "t=" + TOKEN} /> : <span class="still">Agent's choice</span>}
+          {url ? <img class="still" loading="lazy" alt="" src={withToken(url)} /> : <span class="still">Agent's choice</span>}
           <b>{name ? styleName(label) : label}</b><small>{about}</small>
         </button>
       ))}
@@ -173,19 +173,23 @@ function PromoPage({ c }: { c: Card }) {
   const when = promoWhen(c), ck = c.check || {}, notes: string[] = (ck.notes || []).filter(Boolean), problems: string[] = (ck.problems || []).filter(Boolean);
   const check = ck.passed ? "Checked: it fits the phone screen, it grabs attention early, and the sound is at the right level."
     : "Needs a look: " + (problems.join(" ") || "the check did not run.");
+  const textNow = useRef("");
   const caption = (text: string) => {
-    setSaved(""); clearTimeout(timer.t);
+    textNow.current = text; setSaved(""); clearTimeout(timer.t);
     timer.t = setTimeout(async () => {
-      const r = await api("/api/promo", { action: "caption", id: c.id, text });
-      if (r.ok) c.caption_text = text;
-      setSaved(r.ok ? "Caption saved" : "Could not save the caption.");
+      let r: any = null; try { r = await api("/api/promo", { action: "caption", id: c.id, text }); } catch (e) { /* said below */ }
+      if (r && r.ok) c.caption_text = text;
+      /* a newer edit has come since: its own answer says */
+      else if (!r || !r.ok) { setSaved("Could not save the caption."); return; }
+      if (textNow.current === text) setSaved("Caption saved");
     }, 600) as unknown as number;
   };
   const download = async () => {
+    if (saving) return;
     setSaving(true);
-    const r = await api("/api/promo", { action: "save", id: c.id, extras });
-    setSaving(false);
-    setSaved(r.ok ? "Saved to " + r.path : r.cancelled ? "" : r.error || "Could not save the promo.");
+    let r: any = null;
+    try { r = await api("/api/promo", { action: "save", id: c.id, extras }); } catch (e) { /* said below */ } finally { setSaving(false); }
+    setSaved(r && r.ok ? "Saved to " + r.path : r && r.cancelled ? "" : (r && r.error) || "Could not save the promo.");
   };
   const reveal = async () => { const r = await api("/api/promo", { action: "reveal", id: c.id }); if (!r.ok) setSaved(r.error || "The video is no longer there."); };
   const day = when ? new Date(when).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" }) + ", " + new Date(when).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";

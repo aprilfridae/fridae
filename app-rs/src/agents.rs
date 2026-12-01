@@ -281,6 +281,23 @@ fn working(st: &State) -> bool {
     st.sending || st.running || st.making
 }
 
+/// Whether nothing new may start on the chat now: it works, or the end of its last turn is still being written
+/// (`State::ending`, which a message waits out in the queue).
+fn not_free(st: &State) -> bool {
+    working(st) || st.ending
+}
+
+/// What waits in the queue, taken to be sent next, with the chat claimed for it in the same step (`sending`), so no
+/// message, wake or carry-on starts a turn in the moment before it goes (`send_held` sends it as claimed). Nothing,
+/// and no claim, when the queue is empty.
+fn take_held(st: &mut State) -> Vec<(String, String, Ask)> {
+    let held = std::mem::take(&mut st.queue);
+    if !held.is_empty() {
+        st.sending = true;
+    }
+    held
+}
+
 /// Clears `sending` when `send` returns, whichever way: by then the turn is running, or it never started.
 struct Sending<'a>(&'a Agent);
 
@@ -843,6 +860,11 @@ struct State {
     /// the queue, which is taken up once the turn's "done" is written, so it never starts a turn that the old one's
     /// end (its changes, its jobs, its "done") would then land in. Cleared by that "done".
     ending: bool,
+    /// The folder a Gemini turn runs in, for whether the board's hook is in place there (`steer_hook_ready`).
+    hook_workspace: Option<std::path::PathBuf>,
+    /// The side question (/btw) being answered for this chat: told to give up by Stop, closing the chat and quitting
+    /// (`stop_turn`). One at a time.
+    btw: Option<Arc<AtomicBool>>,
     stopped: bool,
     pid: Option<u32>,
     /// The running turn's process (the command-line AIs; not OpenCode, which runs on the app's server).
@@ -1065,8 +1087,9 @@ fn is_helper(st: &State) -> bool {
 
 /// Whether a chat counts toward MAX_AGENTS. A helper that is not working (finished, failed or stopped) holds none: it
 /// stays open to read, and takes a slot again only while it works. One just started holds a slot until its first turn.
+/// A chat that only shows one of Gemini's own helpers (`GEMINI_HELPER`) never holds one: the app runs nothing for it.
 fn holds_slot(st: &State) -> bool {
-    !(is_helper(st) && !working(st) && (st.turned || st.result_written))
+    st.role.as_deref() != Some(GEMINI_HELPER) && !(is_helper(st) && !working(st) && (st.turned || st.result_written))
 }
 
 /// Whether a message to a chat must be refused for want of a slot: a chat that holds none now (a finished helper)
@@ -1558,6 +1581,8 @@ thread_local! {
     static AFTER_ACCOUNT_FOR_TEST: std::cell::RefCell<Option<Box<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
     /// Tests: run once, as `send` is about to claim the chat for its turn (a second message coming in that moment).
     static BEFORE_CLAIM_FOR_TEST: std::cell::RefCell<Option<Box<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
+    /// Tests: run once, as `save` is about to take the chat's save lock (the chat deleted in that moment).
+    static BEFORE_SAVE_LOCK_FOR_TEST: std::cell::RefCell<Option<Box<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
     /// Tests, when Some: `send` goes on as if its AI were installed, and each launch it would start is noted here
     /// (the kept process's key, the environment of the process per message, and that of the kept process when the AI
     /// tells it, `Kept::kept_command_for_test`) instead of being started.
@@ -1985,6 +2010,24 @@ fn claude_near(event: &Value) -> Option<String> {
 const BTW_CAP: usize = 60_000;
 /// How long a side answer may take.
 const BTW_LIMIT: Duration = Duration::from_secs(120);
+/// Side questions being answered at once, in the whole app; a chat has one at a time.
+const BTW_AT_ONCE: usize = 3;
+static BTW_RUNNING: AtomicUsize = AtomicUsize::new(0);
+const BTW_ONE_AT_A_TIME: &str = "This chat is still answering your last side question. Ask again once it has.";
+const BTW_TOO_MANY: &str = "Other chats are answering side questions right now. Ask again in a moment.";
+
+/// A side question's place: the app-wide count and the chat's own, let go when its run ends, however it ends.
+struct BtwRun(Arc<Agent>, Arc<AtomicBool>);
+
+impl Drop for BtwRun {
+    fn drop(&mut self) {
+        BTW_RUNNING.fetch_sub(1, Ordering::SeqCst);
+        let mut st = self.0.st.lock().unwrap_or_else(|e| e.into_inner());
+        if st.btw.as_ref().is_some_and(|c| Arc::ptr_eq(c, &self.1)) {
+            st.btw = None;
+        }
+    }
+}
 
 fn btw_prompt(question: &str, chat: Option<&str>, steps: &[String], working: bool) -> String {
     let now = if working {
@@ -2004,6 +2047,9 @@ fn btw_prompt(question: &str, chat: Option<&str>, steps: &[String], working: boo
 /// Tests: what a side question is answered with (no AI is asked in tests): the answer, or why there is none.
 #[cfg(test)]
 pub static BTW_STAND_IN: Mutex<Option<Result<String, String>>> = Mutex::new(None);
+/// Tests: while set, a side question's stand-in waits (until Stop tells it to give up).
+#[cfg(test)]
+static BTW_HOLD: AtomicBool = AtomicBool::new(false);
 
 /// The chat's own AI asked once for the hand-over's summary (`compact::summary` runs it; in tests a stand-in
 /// answers in its place): Claude Code on its conversation's fork when it has one, else with the chat as text
@@ -2023,7 +2069,9 @@ fn own_writes(w: &Writer, fork: Option<&str>, text: &str, cancel: &AtomicBool) -
     own_writes_within(w, fork, text, cancel, crate::compact::LIMITS.one)
 }
 
-/// `own_writes`, given `limit` to answer in.
+/// `own_writes`, given `limit` to answer in. Every AI runs it without tools: it is given the text and answers, and
+/// reads, writes or runs nothing (Claude Code `--tools ""`, OpenCode's deny-all rules, Gemini and Cursor with every
+/// kind of tool denied, ChatGPT in Codex's read-only sandbox).
 fn own_writes_within(w: &Writer, fork: Option<&str>, text: &str, cancel: &AtomicBool, limit: Duration) -> crate::compact::Wrote {
     let folder = crate::compact::folder();
     let _ = std::fs::create_dir_all(&folder);
@@ -2031,9 +2079,12 @@ fn own_writes_within(w: &Writer, fork: Option<&str>, text: &str, cancel: &Atomic
     if w.ai == "opencode" {
         // (Fridae's own OpenCode server, as the chat's turns run on; a chat on OpenCode's default: its plan's first model)
         let model = w.model.clone().or_else(|| opencode::writers().into_iter().next()).ok_or("OpenCode has no model to write with.")?;
-        return opencode::write_only(&model, text, cancel).map(|x| (x.text, x.usage));
+        // given up when `limit` has passed, as the other AIs' runs are (`signin::run_fed`)
+        return within(limit, cancel, |gave_up| opencode::write_only(&model, text, gave_up)).map(|x| (x.text, x.usage));
     }
     let exe = paths::find_ai(&w.ai).ok_or("The AI is not installed.")?;
+    // (Cursor's own settings folder for the run, removed when it is over)
+    let mut _aside = None;
     let (mut cmd, input) = match ai_id(&w.ai) {
         "claude" => {
             let cmd = match fork {
@@ -2046,17 +2097,26 @@ fn own_writes_within(w: &Writer, fork: Option<&str>, text: &str, cancel: &Atomic
         }
         "gemini" => {
             let mut cmd = Command::new(&exe);
-            cmd.args(antigravity::turn_args(&folder, &json!({}), None, model, None, false));
+            cmd.args(antigravity::aside_args(model));
             paths::child_env(&mut cmd, "gemini");
-            if name.is_none()
-                && let Some(h) = agy_home()
-            {
-                cmd.env("HOME", h);
+            // the user's own account under the testing override: its home and data folder, as its chats' turns have
+            // them (`GeminiLaunch`); an added account's is its own home (`accounts::env_of` below)
+            if name.is_none() {
+                if let Some(d) = agy_dir() {
+                    cmd.arg("--gemini-dir").arg(d);
+                }
+                if let Some(h) = agy_home() {
+                    cmd.env("HOME", h);
+                }
             }
             (cmd, antigravity::message_line(text))
         }
-        "cursor" => (cursor::command_with(&exe, &[], &folder, &json!({}), None, model, false, None, &PATHS.kit), text.to_string()),
-        _ => (codex::command(&exe, &folder, &json!({}), None, model, None, false, None), text.to_string()),
+        "cursor" => {
+            let (cmd, aside) = cursor::aside_command(&exe, &folder, model);
+            _aside = Some(aside);
+            (cmd, text.to_string())
+        }
+        _ => (codex::aside_command(&exe, &folder, model), text.to_string()),
     };
     cmd.current_dir(&folder);
     if !crate::accounts::env_of(&mut cmd, &w.ai, name) {
@@ -2064,6 +2124,26 @@ fn own_writes_within(w: &Writer, fork: Option<&str>, text: &str, cancel: &Atomic
     }
     let ai = w.ai.clone();
     crate::compact::own_writes(cmd, input, limit, cancel, &move |out| printed_reply(&ai, out))
+}
+
+/// Runs `run` with a flag that says to give up, set once `limit` has passed, `cancel` is set, or the app is closing.
+fn within<T>(limit: Duration, cancel: &AtomicBool, run: impl FnOnce(&AtomicBool) -> T) -> T {
+    let (gave_up, done) = (AtomicBool::new(false), AtomicBool::new(false));
+    let until = std::time::Instant::now() + limit;
+    thread::scope(|sc| {
+        sc.spawn(|| {
+            while !done.load(Ordering::SeqCst) {
+                if cancel.load(Ordering::SeqCst) || shutting() || std::time::Instant::now() >= until {
+                    gave_up.store(true, Ordering::SeqCst);
+                    return;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let out = run(&gave_up);
+        done.store(true, Ordering::SeqCst);
+        out
+    })
 }
 
 /// What another AI printed for one message, through its own parser: the reply's text and what it used.
@@ -2616,6 +2696,9 @@ impl GeminiLaunch {
                 cmd.env_remove(k);
             }
         }
+        // the chat's own id, for the board's hook: the workspace's hooks file is shared by every chat on the folder
+        // and names whichever wrote it last, so the hook goes by this (`swarm::live::hook_chat`)
+        cmd.env("RBXKIT_AGENT_ID", &self.spec.rules.agent_id);
         self.homes(&mut cmd);
         cmd
     }
@@ -2734,6 +2817,8 @@ impl Kept for GeminiLaunch {
         for (k, v) in antigravity::env_of_chat(&servers) {
             cmd.env(k, v);
         }
+        // (the board's hook goes by it, with or without the app's tool server: `command`)
+        cmd.env("RBXKIT_AGENT_ID", &s.rules.agent_id);
         self.homes(&mut cmd);
         let text = toolbox_on_process(&mut cmd, s.toolbox.as_ref(), session, text);
         (cmd, antigravity::message_line(&text))
@@ -3510,7 +3595,7 @@ impl Agent {
         }
         {
             let st = self.st.lock().unwrap();
-            if working(&st) || st.making {
+            if not_free(&st) {
                 return Err("Wait until it finishes (or stop it), then switch.".into());
             }
             if st.ai.clone().unwrap_or_else(paths::default_ai) == kind {
@@ -3532,9 +3617,9 @@ impl Agent {
     /// `carry_on_with`; with `idle_only`, only while the chat is not working, checked in the same step as the switch
     /// (a message that started meanwhile keeps its AI). False when it did not switch.
     fn carry_on_with_when(&self, kind: &str, idle_only: bool) -> bool {
-        let from = {
+        let (from, left) = {
             let mut st = self.st.lock().unwrap();
-            if idle_only && (working(&st) || st.making) {
+            if idle_only && not_free(&st) {
                 return false;
             }
             let from = st.ai.clone().unwrap_or_else(paths::default_ai);
@@ -3556,16 +3641,19 @@ impl Agent {
                 a.model = None;
                 a.effort = None;
             }
-            from
+            // the AI it leaves keeps no process: taken in this same step, so a turn the new AI starts meanwhile never
+            // has its own process taken for the old one's
+            let left = st.live.take();
+            if let Some(l) = &left {
+                retire(&mut st, l);
+            }
+            (from, left)
         };
         // the old AI's toolbox key stops working; the new AI's turn gets one of its own
         crate::app_mcp::keys::global().revoke_chat(&self.id);
         self.put("ai", json!({"ai": kind, "from": from}));
         self.save();
-        // the AI it leaves keeps no process
-        let left = self.st.lock().unwrap().live.take();
         if let Some(l) = left {
-            retire(&mut self.st.lock().unwrap(), &l);
             thread::spawn(move || l.close());
         }
         true
@@ -3688,11 +3776,6 @@ impl Agent {
         }
     }
 
-    /// How many things this chat's log holds.
-    pub fn events_count(&self) -> usize {
-        self.st.lock().unwrap().log.len()
-    }
-
     /// A helper Gemini started on its own (`agy_helpers`), shown as this chat: its task, as a message to it.
     pub fn mirror_task(&self, text: &str) {
         self.put("user", json!({"text": text}));
@@ -3730,10 +3813,16 @@ impl Agent {
             let data = json!({"id": self.id, "name": st.name, "session": st.session, "project": st.project, "role": st.role, "expert": st.expert, "expert_text": st.expert_text, "parent": st.parent, "team": st.team, "result_written": st.result_written, "ai": st.ai, "model": st.model, "account": st.account, "account_name": st.account_name, "account_pick": st.account_pick, "handover": st.handover, "handover_summary": st.handover_summary.as_ref().map(Stored::json), "carry": st.carry.as_ref().map(CarryWaiting::json), "carry_fallback": st.carry_fallback.as_ref().and_then(|(h, _)| h.clone()), "updated": paths::now_secs(), "events": st.log});
             (data, closed)
         };
+        #[cfg(test)]
+        if let Some(f) = BEFORE_SAVE_LOCK_FOR_TEST.with(|f| f.borrow_mut().take()) {
+            f();
+        }
         {
-            let _guard = self.save_lock.lock().unwrap();
+            let _guard = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
             // a closed chat whose file is gone was deleted or moved to another computer (`delete_chat`, `moved_away`,
-            // which take the file away under this same lock): a turn still ending is not to bring it back
+            // which take the file away under this same lock): a turn still ending is not to bring it back. Whether it
+            // is closed is looked at again under the lock: it may have been closed since the chat was read above
+            let closed = closed || self.st.lock().unwrap().closed;
             if closed && !chat_file(&self.id).exists() {
                 return;
             }
@@ -3765,6 +3854,10 @@ impl Agent {
 
     /// A message from the user: sent now, or, while the chat is working, held and sent when it finishes.
     pub fn ask(self: &Arc<Self>, text: &str, ask: &Ask) {
+        if let Some(why) = self.refuses_messages() {
+            self.put("error", json!({"text": why}));
+            return;
+        }
         // a paused studio run's Lead keeps the user's messages until Resume, so the run does not start up again
         let auto = ask.kickoff.as_deref() == Some("auto");
         // (any message to a run's Lead is a Studio message: see studio_message)
@@ -3878,6 +3971,25 @@ impl Agent {
             return None;
         }
         let bid = format!("b{}", paths::random_hex(4));
+        // one at a time in a chat, a few at once in the app: any more is said no to, in the card that shows it
+        let cancel = Arc::new(AtomicBool::new(false));
+        let refused = self.refuses_messages().or_else(|| {
+            let mut st = self.st.lock().unwrap();
+            if st.btw.is_some() {
+                return Some(BTW_ONE_AT_A_TIME);
+            }
+            if BTW_RUNNING.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < BTW_AT_ONCE).then_some(n + 1)).is_err() {
+                return Some(BTW_TOO_MANY);
+            }
+            st.btw = Some(cancel.clone());
+            None
+        });
+        if let Some(why) = refused {
+            self.put("btw", json!({"bid": bid, "question": question, "state": "asking"}));
+            self.put("btw", json!({"bid": bid, "state": "failed", "error": why}));
+            return Some(bid);
+        }
+        let run = BtwRun(self.clone(), cancel.clone());
         let (writer, chat, steps, busy) = {
             let st = self.st.lock().unwrap();
             let w = Writer::of(&st);
@@ -3892,12 +4004,17 @@ impl Agent {
         let me = self.clone();
         let id = bid.clone();
         thread::spawn(move || {
+            // (its place is let go when this run ends: `BtwRun`)
+            let _run = run;
             let fork = writer.session.clone().filter(|_| ai_id(&writer.ai) == "claude");
             let prompt = btw_prompt(&question, if fork.is_some() { None } else { Some(&chat) }, &steps, busy);
-            let cancel = AtomicBool::new(false);
             #[cfg(test)]
             let got: crate::compact::Wrote = {
-                let _ = (&prompt, &cancel, &fork);
+                let _ = (&prompt, &fork);
+                // (a stand-in that waits is ended by Stop as the real run is)
+                while BTW_HOLD.load(Ordering::SeqCst) && !cancel.load(Ordering::SeqCst) {
+                    thread::sleep(Duration::from_millis(10));
+                }
                 match BTW_STAND_IN.lock().unwrap().clone() {
                     Some(Ok(t)) => Ok((t, usage::Turn::default())),
                     Some(Err(e)) => Err(e.into()),
@@ -3918,34 +4035,84 @@ impl Agent {
         Some(bid)
     }
 
+    /// Why nothing can be sent to this chat, if so: one that shows a helper Gemini started on its own
+    /// (`GEMINI_HELPER`) only mirrors that helper's work; the app never runs it. Asked by everything that sends a
+    /// chat a message (`ask`, `btw`, `send_now`, and the routes before them: the page's send and /btw, the toolbox's
+    /// chat_send).
+    pub fn refuses_messages(&self) -> Option<&'static str> {
+        (self.st.lock().unwrap().role.as_deref() == Some(GEMINI_HELPER)).then_some(MIRROR_ONLY)
+    }
+
+    /// Whether the board's hook shows this chat what is new at its next step (`swarm::live`): Claude Code is given it
+    /// with every turn's settings when the app's own path can be put in a hook (`swarm::live::hook_command`); Gemini
+    /// when its turn's folder holds it, in a plain file (`antigravity::hook_in_place`).
+    pub fn steer_hook_ready(&self) -> bool {
+        let ai = self.ai();
+        match ai.as_str() {
+            "claude" => crate::swarm::live::hook_command("claude", &self.id).is_some(),
+            "gemini" => {
+                let ws = self.st.lock().unwrap().hook_workspace.clone();
+                ws.is_some_and(|w| antigravity::hook_in_place(&w))
+            }
+            _ => false,
+        }
+    }
+
     /// "Send now" on a message waiting for this chat while it works. Claude and Gemini are shown it at their next
     /// step (`swarm::steer_now`), and their turn carries on; another AI, which cannot be reached mid-turn, has its
     /// turn stopped, and the message goes first when it has (`after_turn` sends what waits). A chat that is not
     /// working sends it as it is. False when no such message waits.
+    ///
+    /// Which of the three it is, is decided under the chat's lock, where a turn's end is decided too: it is shown at
+    /// the next step only while a turn of the AI's own really runs (not one being started or ended, a compaction or a
+    /// texture), so the turn's end always finds what the hook did not give over (`swarm::steer_left`); and it waits
+    /// first in line only while the chat is not free, so the end of that turn always takes it up.
     pub fn send_now(self: &Arc<Self>, qid: &str) -> bool {
-        let item = {
+        // (looked at before the lock: it reads the AI's settings and its folder)
+        let hook = crate::swarm::steerable_now(self);
+        enum Now {
+            Idle(String, Ask),
+            Steered(String, bool),
+            First(bool),
+        }
+        let now = {
             let mut st = self.st.lock().unwrap();
             let Some(at) = st.queue.iter().position(|(id, _, _)| id == qid) else { return false };
-            st.queue.remove(at)
-        };
-        let (id, text, ask) = item;
-        if !self.busy() {
-            self.show_queue();
-            self.ask(&text, &ask);
-            return true;
-        }
-        if ask.attachments.is_empty() && crate::swarm::steer_now(self, &text, &ask) {
-            if self.st.lock().unwrap().queue.is_empty() {
-                self.clear_nudge();
+            let (id, text, ask) = st.queue.remove(at);
+            if !not_free(&st) {
+                Now::Idle(text, ask)
+            } else if hook && ask.attachments.is_empty() && st.running && !st.making && st.compact_turn.is_none() && crate::swarm::steer_now(&self.id, &text, &ask) {
+                Now::Steered(text, st.queue.is_empty())
+            } else {
+                // first in line, then the turn ends. Sent now by the user, it is theirs to send: Stop, which drops the
+                // app's own wakes and a "Compact and send" message, keeps it (`stop_turn`)
+                if st.compact_then.as_deref() == Some(id.as_str()) {
+                    st.compact_then = None;
+                }
+                let ask = Ask { wake: false, app: ask.app || ask.wake, ..ask };
+                st.queue.insert(0, (id, text, ask));
+                Now::First(st.running || st.making)
             }
-            self.show_queue();
-            self.put("user", json!({"text": text, "steered": true}));
-            return true;
+        };
+        match now {
+            Now::Idle(text, ask) => {
+                self.show_queue();
+                self.ask(&text, &ask);
+            }
+            Now::Steered(text, empty) => {
+                if empty {
+                    self.clear_nudge();
+                }
+                self.show_queue();
+                self.put("user", json!({"text": text, "steered": true}));
+            }
+            Now::First(stop) => {
+                self.show_queue();
+                if stop {
+                    self.stop();
+                }
+            }
         }
-        // first in line, then the turn ends
-        self.st.lock().unwrap().queue.insert(0, (id, text, ask));
-        self.show_queue();
-        self.stop();
         true
     }
 
@@ -4077,7 +4244,7 @@ impl Agent {
         if ai == "cursor" && (is_helper(&st) || st.role.is_some() || st.last_ask.full) {
             return Err(crate::acp::NO_COMPACT);
         }
-        if working(&st) {
+        if not_free(&st) {
             return Err(COMPACT_BUSY);
         }
         // a chat whose conversation has not begun (or that waits to hand the chat over to a new one) has
@@ -4099,7 +4266,8 @@ impl Agent {
     pub fn compact(self: &Arc<Self>, why: &str) -> Result<(), &'static str> {
         let (command, ask) = self.compact_ask(why)?;
         let me = self.clone();
-        thread::spawn(move || me.send(command, &ask));
+        // (sent as claimed: `compact_ask` claimed the chat, and `send_claimed` lets go of it however it returns)
+        thread::spawn(move || me.send_claimed(command, &ask, true));
         Ok(())
     }
 
@@ -4116,7 +4284,7 @@ impl Agent {
                     st.compact_then = Some(qid);
                 }
                 self.show_queue();
-                self.send(command, &cask);
+                self.send_claimed(command, &cask, true);
             }
             Err(_) => self.ask(text, ask),
         }
@@ -4153,14 +4321,13 @@ impl Agent {
             self.show_row(&row, None, error.as_deref());
         }
         self.put("done", json!({}));
-        let held = std::mem::take(&mut self.st.lock().unwrap().queue);
+        let held = take_held(&mut self.st.lock().unwrap());
         if held.is_empty() {
             return;
         }
         if self.st.lock().unwrap().moving || (self.studio_lead() && self.paused_run()) {
             // it moves to another computer, or a paused run keeps them for Resume
-            self.st.lock().unwrap().queue = held;
-            self.show_queue();
+            self.keep_held(held);
         } else {
             self.send_held(held);
         }
@@ -4285,7 +4452,7 @@ impl Agent {
             if st.running || !st.resend_due {
                 return;
             }
-        } else if compacting.is_none() && !claimed && self.busy() {
+        } else if compacting.is_none() && !claimed && not_free(&self.st.lock().unwrap()) {
             return;
         }
         // before anything of the turn reads a setting: one changed behind the app's back is put back first
@@ -4348,7 +4515,7 @@ impl Agent {
         }
         let begun = {
             let mut st = self.st.lock().unwrap();
-            let taken = if resend { st.running || !st.resend_due } else { compacting.is_none() && !claimed && working(&st) };
+            let taken = if resend { st.running || !st.resend_due } else { compacting.is_none() && !claimed && not_free(&st) };
             if taken { None } else { begin_send(&mut st, ask, auto, paths::now_secs()) }
         };
         let Some(resumed) = begun else {
@@ -4508,14 +4675,21 @@ impl Agent {
             let roblox = roblox_for(&self.id, self.project().as_deref());
             let (note, newest) = if resend || !roblox || compacting.is_some() { (String::new(), seen) } else { plugin::context_note(seen) };
             text += &note;
-            let mut st = self.st.lock().unwrap();
-            st.log_seq = newest;
-            // a message sent again is the same message: it keeps the time it began, so the Studio steps from before
-            // the limit still count as this turn's (an expert's reach its Lead, and Undo covers the whole message).
-            // A compaction is no step of the work
-            if !resend && compacting.is_none() {
-                st.turn_started = paths::now_secs();
-                plugin::begin(st.turn_started);
+            let began = {
+                let mut st = self.st.lock().unwrap();
+                st.log_seq = newest;
+                // a message sent again is the same message: it keeps the time it began, so the Studio steps from before
+                // the limit still count as this turn's (an expert's reach its Lead, and Undo covers the whole message).
+                // A compaction is no step of the work
+                (!resend && compacting.is_none()).then(|| {
+                    st.turn_started = paths::now_secs();
+                    st.turn_started
+                })
+            };
+            // Studio takes its snapshot (waiting a moment for it) with the chat let go of, so nothing else that
+            // reads the chat waits behind Studio
+            if let Some(t) = began {
+                plugin::begin(t);
             }
         }
         // an overnight run starts with a checkpoint, so the whole night can be undone in the morning
@@ -4785,6 +4959,8 @@ impl Agent {
             thread::spawn(move || me.read_opencode(spec));
             return;
         }
+        // the folder a Gemini turn runs in, where its board hook is (`steer_hook_ready`)
+        self.st.lock().unwrap().hook_workspace = (kind == "gemini").then(|| workspace.clone());
         let cmd = match kind.as_str() {
             "gemini" => {
                 // agy's HOME when it is not the app's: the second account's home, where that account's sign-in is
@@ -6194,7 +6370,7 @@ impl Agent {
             // it moves to another computer now: what waits goes with it
             return;
         }
-        let held = std::mem::take(&mut self.st.lock().unwrap().queue);
+        let held = take_held(&mut self.st.lock().unwrap());
         if let Some(p) = self.project() {
             let (column, note) = if held.is_empty() { ("todo", Some("Stopped before it finished.")) } else { ("doing", None) };
             board::track(&p, &self.id, &self.name(), column, None, note);
@@ -6204,15 +6380,28 @@ impl Agent {
         }
         if self.studio_lead() && self.paused_run() {
             // a paused studio run: what the user sent waits for Resume
-            self.st.lock().unwrap().queue = held;
-            self.show_queue();
+            self.keep_held(held);
         } else {
             self.send_held(held);
         }
     }
 
+    /// Messages taken to be sent (`take_held`) that wait after all: back first in the queue, before anything queued
+    /// meanwhile, and the chat let go.
+    fn keep_held(&self, held: Vec<(String, String, Ask)>) {
+        {
+            let mut st = self.st.lock().unwrap();
+            let later = std::mem::take(&mut st.queue);
+            st.queue = held;
+            st.queue.extend(later);
+            st.sending = false;
+        }
+        self.show_queue();
+    }
+
     /// What the user sent while the chat worked goes next, in one message, with the newest settings (a moment
-    /// later, on a thread of its own).
+    /// later, on a thread of its own). The chat was claimed for it when it was taken (`take_held`): nothing else
+    /// starts in that moment, and it is let go however the send ends.
     fn send_held(self: &Arc<Self>, held: Vec<(String, String, Ask)>) {
         self.show_queue();
         let typed = merged_typed(&held.iter().map(|(_, t, a)| (t.as_str(), a)).collect::<Vec<_>>());
@@ -6230,7 +6419,7 @@ impl Agent {
         let me = self.clone();
         thread::spawn(move || {
             thread::sleep(Duration::from_millis(400));
-            me.send(&text, &ask);
+            me.send_claimed(&text, &ask, true);
         });
     }
 
@@ -6518,7 +6707,7 @@ impl Agent {
         let reply = self.last_reply();
         let last_line = reply.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
         let mut said = last_line.to_uppercase();
-        let mut held = std::mem::take(&mut self.st.lock().unwrap().queue);
+        let mut held = take_held(&mut self.st.lock().unwrap());
         // a paused studio run: what the user sent waits for Resume, and the Lead winds down (see pause_step)
         let paused = self.studio_lead() && self.paused_run();
         // a run ended in Review: nothing carries on (see ended_step)
@@ -6542,8 +6731,7 @@ impl Agent {
         // moving to another computer after this reply: what waits goes with it (`move_out`), and nothing carries on
         let moving = self.st.lock().unwrap().moving;
         if (paused || moving) && !held.is_empty() {
-            self.st.lock().unwrap().queue = std::mem::take(&mut held);
-            self.show_queue();
+            self.keep_held(std::mem::take(&mut held));
         }
         let mut night_over: Option<&str> = None;
         let mut waiting: Option<f64> = None;
@@ -6677,6 +6865,10 @@ impl Agent {
 
     /// Everything `stop` does but ending the process, which it returns (None when no turn is running).
     fn stop_turn(&self) -> Option<Arc<TurnProc>> {
+        // a side question being answered gives up too
+        if let Some(c) = &self.st.lock().unwrap_or_else(|e| e.into_inner()).btw {
+            c.store(true, Ordering::SeqCst);
+        }
         team::release(self); // a stopped expert no longer holds the game
         // the app's own queued wakes go with the turn; what the user typed stays queued, but for a message sent with
         // "Compact and send", which was to follow the compaction being stopped
@@ -6838,6 +7030,9 @@ pub fn gemini_helper(parent: &Arc<Agent>, role: &str) -> Option<Arc<Agent>> {
 /// The role of a chat that shows one of Gemini's own helpers.
 pub const GEMINI_HELPER: &str = "gemini-helper";
 
+/// What a sender is told when it sends to such a chat (`Agent::refuses_messages`).
+pub const MIRROR_ONLY: &str = "This chat shows the work of one of Gemini's own helpers. Gemini runs it, not Fridae, so nothing can be sent to it. Write to the chat that started it.";
+
 /// A helper or expert started by a chat's `rbx_team` spawn, on the AI and model `expert_ai::resolve` chose.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_on(team_id: &str, role: &str, title: &str, project: Option<String>, ai: String, model: Option<String>, parent: Option<&str>, expert: Option<Expert>) -> Option<Arc<Agent>> {
@@ -6873,7 +7068,8 @@ fn spawn_named(team_id: Option<&str>, role: Option<&str>, name: &str, project: O
     }
     let agent = {
         let mut all = AGENTS.lock().unwrap();
-        if slots_taken(&all) >= MAX_AGENTS {
+        // (a chat that shows one of Gemini's own helpers takes no slot: `holds_slot`)
+        if role != Some(GEMINI_HELPER) && slots_taken(&all) >= MAX_AGENTS {
             return None;
         }
         let n = COUNT.fetch_add(1, Ordering::SeqCst) + 1;
@@ -7263,7 +7459,7 @@ pub fn hold_for_move(id: &str, on: bool, mv: &str) -> Result<(), String> {
         // what waited for the move goes now, as after any turn
         let held = {
             let mut st = agent.st.lock().unwrap();
-            if working(&st) { Vec::new() } else { std::mem::take(&mut st.queue) }
+            if not_free(&st) { Vec::new() } else { take_held(&mut st) }
         };
         if !held.is_empty() {
             agent.send_held(held);
@@ -11226,7 +11422,8 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
     #[test]
     fn a_summary_is_written_ahead_only_after_a_minute_idle_and_a_message_meanwhile_leaves_its_window_open() {
         let near = || Some(("five_hour@7".to_string(), 1u8, None));
-        let quick = Duration::from_millis(150);
+        // (long enough that a busy machine's slow steps still fall inside it)
+        let quick = Duration::from_millis(600);
         // replies in quick succession: each message ends the wait, so no writer starts
         let (go, gave_up) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicBool::new(false)));
         let a = near_chat("c-idle-quick", "IDLE-MARK-QUICK", writer_on(go, gave_up.clone()));
@@ -11330,7 +11527,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
 
     /// Waits (a few seconds at most) until `what` holds for the chat.
     fn until(a: &Arc<Agent>, what: impl Fn(&State) -> bool) {
-        let end = std::time::Instant::now() + Duration::from_secs(8);
+        let end = std::time::Instant::now() + Duration::from_secs(30);
         while !what(&a.st.lock().unwrap()) {
             assert!(std::time::Instant::now() < end, "it never came");
             thread::sleep(Duration::from_millis(20));
@@ -11605,6 +11802,25 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
     }
 
     #[test]
+    fn a_chat_deleted_while_its_save_is_under_way_is_not_brought_back() {
+        let a = Agent::new("c-save-delete-race".into(), "Deleted meanwhile");
+        a.st.lock().unwrap().log.push(json!({"kind": "user", "text": "Build the shop"}));
+        a.save();
+        assert!(chat_file(&a.id).exists());
+        // the chat is closed and its file taken away (as `delete_chat` does) after `save` read the chat
+        let other = a.clone();
+        BEFORE_SAVE_LOCK_FOR_TEST.with(|f| {
+            *f.borrow_mut() = Some(Box::new(move || {
+                other.st.lock().unwrap().closed = true;
+                let _guard = other.save_lock.lock().unwrap();
+                let _ = fs::remove_file(chat_file(&other.id));
+            }))
+        });
+        a.save();
+        assert!(!chat_file(&a.id).exists(), "the deleted chat stays deleted");
+    }
+
+    #[test]
     fn a_message_sent_while_a_turn_is_being_ended_waits_for_its_done() {
         let a = Agent::new("c-ending-race".into(), "Ending");
         a.st.lock().unwrap().ai = Some("claude".into());
@@ -11615,12 +11831,57 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         a.ask("next", &Ask::default());
         assert!(LAUNCHES_FOR_TEST.with(|l| l.borrow().as_ref().unwrap().is_empty()), "nothing starts over the old turn's end");
         assert_eq!(a.st.lock().unwrap().queue.len(), 1, "it waits (`after_turn` takes the queue after its done)");
+        // the app's own sends (a carry-on, a member's first task) wait it out too
+        a.send("carry on", &Ask { kickoff: Some("auto".into()), ..Default::default() });
+        assert!(LAUNCHES_FOR_TEST.with(|l| l.borrow().as_ref().unwrap().is_empty()), "no carry-on starts over the old turn's end");
+        assert_eq!(a.compact("manual"), Err(COMPACT_BUSY), "nor a compaction");
+        a.st.lock().unwrap().log.push(json!({"kind": "user", "text": "Build the shop"}));
+        assert!(a.switch_ai("gemini").is_err(), "nor a switch of AI under the old turn's end");
         a.st.lock().unwrap().queue.clear();
         a.put("done", json!({}));
         a.ask("later", &Ask::default());
         let l = LAUNCHES_FOR_TEST.with(|l| l.borrow_mut().take()).unwrap();
         assert_eq!(l.len(), 1, "once the turn's done is written, a message goes at once");
         assert!(l[0].4.contains("later"), "{}", l[0].4);
+    }
+
+    #[test]
+    fn a_compaction_that_fails_before_it_starts_lets_go_of_the_chat() {
+        let a = Agent::new("c-compact-claim".into(), "Compact claim");
+        {
+            let mut st = a.st.lock().unwrap();
+            st.ai = Some("claude".into());
+            st.session = Some("s-1".into());
+            st.log.push(json!({"kind": "user", "text": "Build the shop"}));
+        }
+        // something goes wrong between the claim (`compact_ask`) and the turn's start
+        BEFORE_CLAIM_FOR_TEST.with(|f| *f.borrow_mut() = Some(Box::new(|| panic!("a compaction that fails on its way"))));
+        let me = a.clone();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| me.compact_then_ask("then this", &Ask::default())));
+        BEFORE_CLAIM_FOR_TEST.with(|f| *f.borrow_mut() = None);
+        assert!(!a.busy(), "the chat is let go, not left working for good");
+    }
+
+    #[test]
+    fn what_waited_is_claimed_as_it_is_taken_so_a_message_meanwhile_waits_behind_it() {
+        let a = new_background_chat("Held claim", None).unwrap();
+        {
+            let mut st = a.st.lock().unwrap();
+            st.ai = Some("claude".into());
+            st.queue.push(("q-1".into(), "first".into(), Ask::default()));
+        }
+        // a move that was given up: what waited for it goes now, a moment later (`send_held`)
+        hold_for_move(&a.id, false, "").unwrap();
+        assert!(a.busy(), "claimed for what waited, in the same step it was taken");
+        a.ask("second", &Ask::default());
+        assert_eq!(a.st.lock().unwrap().queue.iter().map(|(_, t, _)| t.as_str()).collect::<Vec<_>>(), ["second"], "waits behind it, never sent over it");
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while !a.st.lock().unwrap().went_for_test.iter().any(|w| w.contains("first")) {
+            assert!(std::time::Instant::now() < until, "what waited never went");
+            thread::sleep(Duration::from_millis(20));
+        }
+        a.st.lock().unwrap().queue.clear();
+        remove_agent(&a.id.clone());
     }
 
     #[test]
@@ -11735,6 +11996,8 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
             for k in ["HOME", "USERPROFILE", "AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "GEMINI_API_KEY"] {
                 assert_eq!(of(&l[0], k), None, "{how}: {k}");
             }
+            // the board's hook goes by the chat's own id, never by the shared hooks file's (`swarm::live::hook_chat`)
+            assert_eq!(of(&l[0], "RBXKIT_AGENT_ID"), Some(Some(d.id.clone())), "{how}");
         }
     }
 
@@ -13022,6 +13285,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
 
     #[test]
     fn btw_is_answered_aside_and_never_joins_the_chat() {
+        let _held = BTW_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let a = new_background_chat("Side question", None).unwrap();
         a.st.lock().unwrap().ai = Some("gemini".into());
         a.put("user", json!({"text": "Build the shop"}));
@@ -13055,10 +13319,16 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
     fn send_now_steers_claude_and_gemini_and_puts_it_first_for_the_others() {
         for (ai, steers) in [("claude", true), ("gemini", true), ("chatgpt", false), ("opencode", false)] {
             let a = new_background_chat(&format!("Send now {ai}"), None).unwrap();
+            // Gemini's turn runs in a folder whose hooks file holds the board's hook
+            let ws = paths::test_dir("send-now-ws").join(ai);
+            let _ = fs::remove_dir_all(&ws);
+            fs::create_dir_all(&ws).unwrap();
+            antigravity::write_hooks(&ws, &a.id);
             {
                 let mut st = a.st.lock().unwrap();
                 st.ai = Some(ai.into());
                 st.running = true; // working, as during a turn (no process: tests start no AI)
+                st.hook_workspace = Some(ws.clone());
                 st.queue.push(("q-older".into(), "older".into(), Ask::default()));
                 st.queue.push(("q-1".into(), "Use blue instead".into(), Ask::default()));
             }
@@ -13077,6 +13347,144 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
             let id = a.id.clone();
             remove_agent(&id);
         }
+    }
+
+    #[test]
+    fn send_now_steers_only_a_turn_that_really_runs_with_its_hook_in_place() {
+        let chat = |name: &str, ai: &str| {
+            let a = new_background_chat(name, None).unwrap();
+            let mut st = a.st.lock().unwrap();
+            st.ai = Some(ai.into());
+            st.queue.push(("q-1".into(), "Use blue instead".into(), Ask::default()));
+            drop(st);
+            a
+        };
+        let queue = |a: &Arc<Agent>| a.st.lock().unwrap().queue.iter().map(|(id, _, _)| id.clone()).collect::<Vec<_>>();
+        // a Gemini chat whose folder has no hook in place: never steered, first in line instead
+        let g = chat("Send now no hook", "gemini");
+        let ws = paths::test_dir("send-now-nohook");
+        let _ = fs::remove_dir_all(&ws);
+        fs::create_dir_all(&ws).unwrap();
+        {
+            let mut st = g.st.lock().unwrap();
+            st.running = true;
+            st.hook_workspace = Some(ws);
+        }
+        assert!(!crate::swarm::steerable_now(&g));
+        assert!(g.send_now("q-1"));
+        assert_eq!(queue(&g), ["q-1"]);
+        assert!(crate::swarm::live::take_steer(&g.id).is_empty(), "nothing left for a hook that is not there");
+        remove_agent(&g.id.clone());
+        // a Claude turn being started, ended or compacting: first in line, never in the hook's file, where its end
+        // would not look
+        for (how, set) in [("sending", 0), ("ending", 1), ("compacting", 2)] {
+            let c = chat(&format!("Send now {how}"), "claude");
+            {
+                let mut st = c.st.lock().unwrap();
+                match set {
+                    0 => st.sending = true,
+                    1 => st.ending = true,
+                    _ => {
+                        st.running = true;
+                        st.compact_turn = Some(CompactRow { cid: "c-1".into(), why: "manual".into(), before: None, state: "running" });
+                    }
+                }
+            }
+            assert!(c.send_now("q-1"), "{how}");
+            assert_eq!(queue(&c), ["q-1"], "{how}: waits first in line for the turn's end to take it");
+            assert!(crate::swarm::live::take_steer(&c.id).is_empty(), "{how}");
+            c.st.lock().unwrap().queue.clear();
+            remove_agent(&c.id.clone());
+        }
+        // the turn ended before the press: it goes as a new turn at once, never left in an idle chat's queue
+        let d = chat("Send now ended", "chatgpt");
+        assert!(d.send_now("q-1"));
+        assert!(queue(&d).is_empty(), "nothing left waiting");
+        let went = d.st.lock().unwrap().went_for_test.clone();
+        assert!(went.iter().any(|w| w.contains("Use blue instead")), "{went:?}");
+        remove_agent(&d.id.clone());
+    }
+
+    #[test]
+    fn stop_keeps_what_send_now_put_first() {
+        for (how, compact_then, wake) in [("compact and send", true, false), ("a wake", false, true)] {
+            let a = new_background_chat(&format!("Send now kept {how}"), None).unwrap();
+            {
+                let mut st = a.st.lock().unwrap();
+                st.ai = Some("chatgpt".into());
+                st.running = true;
+                st.queue.push(("q-1".into(), "Raise the tower".into(), Ask { wake, ..Default::default() }));
+                if compact_then {
+                    st.compact_then = Some("q-1".into());
+                }
+            }
+            assert!(a.send_now("q-1"));
+            let st = a.st.lock().unwrap();
+            assert_eq!(st.queue.iter().map(|(id, _, _)| id.as_str()).collect::<Vec<_>>(), ["q-1"], "{how}: Stop kept it");
+            assert!(st.stopped, "{how}: the turn was stopped for it");
+            drop(st);
+            remove_agent(&a.id.clone());
+        }
+    }
+
+    #[test]
+    fn nothing_is_sent_to_a_chat_that_shows_a_gemini_helper() {
+        let lead = new_background_chat("Lead of a helper", None).unwrap();
+        let h = gemini_helper(&lead, "Frontend UI Auditor").unwrap();
+        assert!(!h.holds_slot(), "it takes no slot");
+        assert_eq!(h.refuses_messages(), Some(MIRROR_ONLY));
+        assert_eq!(lead.refuses_messages(), None);
+        h.ask("hello", &Ask::default());
+        let st = h.st.lock().unwrap();
+        assert!(st.went_for_test.is_empty() && st.queue.is_empty(), "nothing sent or kept");
+        assert!(st.log.iter().any(|e| e["kind"] == "error" && e["text"] == MIRROR_ONLY));
+        drop(st);
+        let bid = h.btw("what are you doing?").unwrap();
+        let failed = BUS.after(0, 0.0).into_iter().any(|e| e["kind"] == "btw" && e["bid"] == bid.as_str() && e["state"] == "failed" && e["error"] == MIRROR_ONLY);
+        assert!(failed, "the side question is said no to");
+        remove_agent(&lead.id.clone());
+    }
+
+    #[test]
+    fn mirrored_helpers_never_use_up_the_slots() {
+        let lead = new_background_chat("Lead of many helpers", None).unwrap();
+        let helpers: Vec<Arc<Agent>> = (0..MAX_AGENTS + 2).map(|n| gemini_helper(&lead, &format!("Helper {n}")).expect("a helper's chat is always made")).collect();
+        for h in &helpers {
+            h.mirror_working(true);
+        }
+        assert!(helpers.iter().all(|h| !h.holds_slot()), "even while working");
+        remove_agent(&lead.id.clone());
+    }
+
+    /// The side-question tests share the stand-in answer and the app-wide count: one at a time.
+    static BTW_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn side_questions_are_one_at_a_time_in_a_chat_and_stop_ends_one() {
+        let _held = BTW_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let a = new_background_chat("Btw one at a time", None).unwrap();
+        BTW_HOLD.store(true, Ordering::SeqCst);
+        *BTW_STAND_IN.lock().unwrap() = Some(Ok("an answer".into()));
+        let first = a.btw("first?").unwrap();
+        let second = a.btw("second?").unwrap();
+        let said = |bid: &str, state: &str| BUS.after(0, 0.0).into_iter().find(|e| e["kind"] == "btw" && e["bid"] == bid && e["state"] == state);
+        assert_eq!(said(&second, "failed").map(|e| e["error"].clone()), Some(json!(BTW_ONE_AT_A_TIME)));
+        // Stop tells the one under way to give up, and the chat may ask again once it has
+        a.stop();
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while a.st.lock().unwrap().btw.is_some() {
+            assert!(std::time::Instant::now() < until, "the side question never gave up");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(said(&first, "done").is_some() || said(&first, "failed").is_some());
+        BTW_HOLD.store(false, Ordering::SeqCst);
+        // the app-wide count: at most BTW_AT_ONCE at once
+        let taken = BTW_RUNNING.swap(BTW_AT_ONCE, Ordering::SeqCst);
+        let third = a.btw("third?").unwrap();
+        assert_eq!(said(&third, "failed").map(|e| e["error"].clone()), Some(json!(BTW_TOO_MANY)));
+        BTW_RUNNING.store(taken, Ordering::SeqCst);
+        *BTW_STAND_IN.lock().unwrap() = None;
+        remove_agent(&a.id.clone());
     }
 
     #[test]

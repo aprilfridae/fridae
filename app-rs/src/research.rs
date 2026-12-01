@@ -31,6 +31,8 @@ pub fn refresh() {
     if REFRESHING.swap(true, Ordering::SeqCst) {
         return;
     }
+    // lowered however this ends, a panic too: never left up, refusing every refresh until the app restarts
+    let _lowers = paths::Lowers(&REFRESHING);
     let _ = fs::create_dir_all(dir());
     let out = dir().join("market.json");
     let result = paths::cli(&["research", "snapshot", "--out", &out.display().to_string()]).run_output();
@@ -40,7 +42,6 @@ pub fn refresh() {
         Err(e) => format!("Could not run the research tool: {e}"),
     };
     let _ = crate::promo::write_atomic(&dir().join("market-error.txt"), problem.as_bytes());
-    REFRESHING.store(false, Ordering::SeqCst);
 }
 
 /// The chat that is researching right now, if there is one.
@@ -91,7 +92,8 @@ pub fn finished(agent: &Agent) {
     if text.contains("\"ideas\"") {
         let _ = fs::create_dir_all(dir());
         let saved = json!({"when": paths::now_secs(), "name": agent.name(), "agent": agent.id, "text": text});
-        let _ = fs::write(dir().join("ideas.json"), saved.to_string());
+        // whole or not at all: the tab never reads half of it
+        let _ = crate::promo::write_atomic(&dir().join("ideas.json"), saved.to_string().as_bytes());
         // its ideas are stored, so the researcher closes itself once its turn has wound down (it holds no slot
         // meanwhile; its log stays saved)
         let id = agent.id.clone();

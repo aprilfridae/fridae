@@ -29,13 +29,26 @@ def board_file(project):
 
 
 def load(project):
+    """The board's cards. A board file that is there but does not read is copied to board.json.bad and refused, so a
+    change never writes an empty board over the cards that were in it."""
+    path = board_file(project)
     try:
-        with open(board_file(project), encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             data = json.load(f)
-        if isinstance(data, dict) and isinstance(data.get("cards"), list):
-            return data
+    except FileNotFoundError:
+        return {"cards": []}
     except (OSError, ValueError):
-        pass
+        data = None
+    if isinstance(data, dict) and isinstance(data.get("cards"), list):
+        return data
+    if os.path.exists(path):
+        try:
+            import shutil
+            shutil.copyfile(path, path + ".bad")
+        except OSError:
+            pass
+        raise KitError("The board file (%s) cannot be read, so it was left as it is (a copy is beside it as board.json.bad). "
+                       "Fix or delete it, then try again." % path)
     return {"cards": []}
 
 

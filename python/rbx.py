@@ -37,8 +37,21 @@ def load_config():
 
 def set_blender(path):
     """Write only the Blender path, into the settings as they are on disk right now (read just before the file is
-    replaced, so a change the app made meanwhile is kept). A settings file that exists but does not read is left
-    alone: nothing in it is lost."""
+    replaced, under a lock, so a change another Fridae tool made meanwhile is kept). A settings file that exists but
+    does not read is left alone: nothing in it is lost."""
+    os.makedirs(os.path.dirname(CONFIG), exist_ok=True)
+    try:
+        mine = rbxpaths.wait_lock(CONFIG + ".lock", 5.0, 30.0, OSError("busy"))
+    except OSError:
+        print("  config.json is being changed by something else, so the Blender path was not saved in it: run rbx doctor again.")
+        return
+    try:
+        _set_blender(path)
+    finally:
+        rbxpaths.free_lock(CONFIG + ".lock", mine)
+
+
+def _set_blender(path):
     try:
         with open(CONFIG, encoding="utf-8") as f:
             cfg = json.load(f)
@@ -262,7 +275,7 @@ def cmd_doctor(a):
     try:
         os.makedirs(WORK, exist_ok=True)
         probe = os.path.join(WORK, ".write_test")
-        open(probe, "w").close()
+        os.close(os.open(probe, os.O_CREAT | os.O_WRONLY))
         os.remove(probe)
         row(True, "Work folder", WORK)
     except OSError as e:

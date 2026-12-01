@@ -197,7 +197,7 @@ fn clean_note(note: &str) -> Result<String, String> {
 /// The user approves an item, or asks for a change (`approve` false, with a note). Only an item still waiting can be
 /// decided: checked and written under the lock. Returns the message for the Lead.
 #[cfg(test)]
-fn decide(project: &Path, id: &str, approve: bool, note: &str, seen: &mut HashMap<PathBuf, SystemTime>) -> Result<String, String> {
+fn decide<S: std::ops::DerefMut<Target = HashMap<PathBuf, SystemTime>>>(project: &Path, id: &str, approve: bool, note: &str, seen: impl FnOnce() -> S) -> Result<String, String> {
     decide_only(project, id, approve, note, seen).map(|d| d.land(project))
 }
 
@@ -219,8 +219,9 @@ impl Decided {
     }
 }
 
-/// `decide` without its landing, which the caller does once it has let go of `seen`.
-fn decide_only(project: &Path, id: &str, approve: bool, note: &str, seen: &mut HashMap<PathBuf, SystemTime>) -> Result<Decided, String> {
+/// `decide` without its landing, which the caller does once it has let go of `seen`. `seen` (the watcher's note of the
+/// files the app wrote, `SEEN`) is taken only once the project's lock is held: never held while that lock is waited for.
+fn decide_only<S: std::ops::DerefMut<Target = HashMap<PathBuf, SystemTime>>>(project: &Path, id: &str, approve: bool, note: &str, seen: impl FnOnce() -> S) -> Result<Decided, String> {
     if !valid_id(id) {
         return Err("That review item is gone.".into());
     }
@@ -230,6 +231,8 @@ fn decide_only(project: &Path, id: &str, approve: bool, note: &str, seen: &mut H
     }
     let path = review_dir(project).join(format!("{id}.json"));
     let _lock = fridae_lock::acquire(project)?;
+    let mut seen = seen();
+    let seen = &mut *seen;
     let Some(mut item) = read_obj(&path) else { return Err("That review item is gone.".into()) };
     if item["status"] != "waiting" {
         return Err("Already answered.".into());
@@ -264,8 +267,10 @@ fn supersede_older_changes(project: &Path, approved: &Value, seen: &mut HashMap<
 /// Approve the waiting items the user saw (`ids`, the ones on screen) that do not block the run. Returns how many.
 /// A swarm's merge item is left for its own approval: approving it merges the team's work (`decide`), which a
 /// sweep of many items must never do unseen, nor mark approved without merging.
-fn approve_all(project: &Path, ids: &[String], seen: &mut HashMap<PathBuf, SystemTime>) -> Result<usize, String> {
+fn approve_all<S: std::ops::DerefMut<Target = HashMap<PathBuf, SystemTime>>>(project: &Path, ids: &[String], seen: impl FnOnce() -> S) -> Result<usize, String> {
     let _lock = fridae_lock::acquire(project)?;
+    let mut seen = seen();
+    let seen = &mut *seen;
     let now = paths::now_secs();
     let mut n = 0;
     for (id, path) in item_files(project) {
@@ -677,13 +682,13 @@ pub fn review(body: &Value) -> Value {
     let text = match body["action"].as_str().unwrap_or("") {
         // (the list of written files is let go before a swarm's merge lands: the statement ends its borrow)
         "approve" | "change" => {
-            let decided = decide_only(dir, id, body["action"] == "approve", note, &mut SEEN.lock().unwrap_or_else(|e| e.into_inner()));
+            let decided = decide_only(dir, id, body["action"] == "approve", note, || SEEN.lock().unwrap_or_else(|e| e.into_inner()));
             decided.map(|d| d.land(dir))
         }
         "approve_all" => match body["ids"].as_array() {
             Some(list) => {
                 let ids: Vec<String> = list.iter().filter_map(Value::as_str).map(str::to_string).collect();
-                approve_all(dir, &ids, &mut SEEN.lock().unwrap())
+                approve_all(dir, &ids, || SEEN.lock().unwrap_or_else(|e| e.into_inner()))
                     .map(|n| if n == 0 { String::new() } else { format!("Review: {n} item{} approved", if n == 1 { "" } else { "s" }) })
             }
             None => Err("Say which items to approve.".into()),
@@ -794,11 +799,31 @@ mod tests {
     }
 
     #[test]
+    fn the_note_of_written_files_is_never_held_while_the_projects_lock_is_waited_for() {
+        let d = game("seen-after-lock");
+        put_item(&d, "aa", json!({"title": "Shop menu"}));
+        let held = fridae_lock::acquire(&d).unwrap();
+        let taken = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (d2, t2) = (d.clone(), taken.clone());
+        let waiter = std::thread::spawn(move || {
+            decide(&d2, "aa", true, "", || {
+                t2.store(true, std::sync::atomic::Ordering::SeqCst);
+                Box::new(HashMap::new())
+            })
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!taken.load(std::sync::atomic::Ordering::SeqCst), "the watcher's note is free while the lock is waited for");
+        drop(held);
+        assert!(waiter.join().unwrap().is_ok());
+        assert!(taken.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
     fn decide_once() {
         let d = game("once");
         put_item(&d, "aa", json!({"title": "Shop menu"}));
         let mut seen = HashMap::new();
-        let text = decide(&d, "aa", true, "", &mut seen).unwrap();
+        let text = decide(&d, "aa", true, "", || &mut seen).unwrap();
         assert_eq!(text, "Review: Shop menu \u{2014} approved");
         let it = item(&d, "aa");
         assert_eq!(it["status"], "approved");
@@ -807,11 +832,11 @@ mod tests {
         // the app's own write is noted, so the watcher does not report it
         let file = d.join(".fridae").join("review").join("aa.json");
         assert_eq!(seen.get(&file), fs::metadata(&file).and_then(|m| m.modified()).ok().as_ref());
-        assert_eq!(decide(&d, "aa", true, "", &mut seen).unwrap_err(), "Already answered.");
-        assert_eq!(decide(&d, "aa", false, "redo", &mut seen).unwrap_err(), "Already answered.");
+        assert_eq!(decide(&d, "aa", true, "", || &mut seen).unwrap_err(), "Already answered.");
+        assert_eq!(decide(&d, "aa", false, "redo", || &mut seen).unwrap_err(), "Already answered.");
         assert_eq!(item(&d, "aa")["status"], "approved");
-        assert!(decide(&d, "gone", true, "", &mut seen).is_err());
-        assert!(decide(&d, "../aa", true, "", &mut seen).is_err());
+        assert!(decide(&d, "gone", true, "", || &mut seen).is_err());
+        assert!(decide(&d, "../aa", true, "", || &mut seen).is_err());
         assert!(!crate::fridae_lock::lock_path(&d).exists(), "the lock is let go");
     }
 
@@ -820,10 +845,10 @@ mod tests {
         let d = game("note");
         put_item(&d, "aa", json!({"title": "Map"}));
         let mut seen = HashMap::new();
-        assert!(decide(&d, "aa", false, "   ", &mut seen).is_err());
-        assert!(decide(&d, "aa", false, &"x".repeat(601), &mut seen).is_err());
+        assert!(decide(&d, "aa", false, "   ", || &mut seen).is_err());
+        assert!(decide(&d, "aa", false, &"x".repeat(601), || &mut seen).is_err());
         assert_eq!(item(&d, "aa")["status"], "waiting");
-        let text = decide(&d, "aa", false, "  Make the lava brighter é ", &mut seen).unwrap();
+        let text = decide(&d, "aa", false, "  Make the lava brighter é ", || &mut seen).unwrap();
         assert_eq!(text, "Review: Map \u{2014} change: Make the lava brighter é");
         let it = item(&d, "aa");
         assert_eq!((it["status"].as_str(), it["note"].as_str()), (Some("changes"), Some("Make the lava brighter é")));
@@ -838,15 +863,15 @@ mod tests {
         put_item(&d, "dd", json!({}));
         let mut seen = HashMap::new();
         let all: Vec<String> = ["aa", "bb", "cc", "dd"].iter().map(|s| s.to_string()).collect();
-        assert_eq!(approve_all(&d, &all, &mut seen).unwrap(), 2);
+        assert_eq!(approve_all(&d, &all, || &mut seen).unwrap(), 2);
         assert_eq!(item(&d, "aa")["status"], "approved");
         assert_eq!(item(&d, "dd")["status"], "approved");
         assert_eq!(item(&d, "bb")["status"], "waiting");
         assert_eq!(item(&d, "cc")["status"], "changes");
-        assert_eq!(approve_all(&d, &all, &mut seen).unwrap(), 0);
+        assert_eq!(approve_all(&d, &all, || &mut seen).unwrap(), 0);
         // a swarm's merge item waits for its own yes, which merges the work
         put_item(&d, "ee", json!({"swarm": "r1", "branch": "fridae/swarm-r1"}));
-        assert_eq!(approve_all(&d, &["ee".to_string()], &mut seen).unwrap(), 0);
+        assert_eq!(approve_all(&d, &["ee".to_string()], || &mut seen).unwrap(), 0);
         assert_eq!(item(&d, "ee")["status"], "waiting");
     }
 
@@ -856,10 +881,10 @@ mod tests {
         put_item(&d, "aa", json!({}));
         put_item(&d, "ee", json!({})); // filed after the page drew the list
         let mut seen = HashMap::new();
-        assert_eq!(approve_all(&d, &["aa".to_string()], &mut seen).unwrap(), 1);
+        assert_eq!(approve_all(&d, &["aa".to_string()], || &mut seen).unwrap(), 1);
         assert_eq!(item(&d, "aa")["status"], "approved");
         assert_eq!(item(&d, "ee")["status"], "waiting", "an item the user has not seen waits for its own look");
-        assert_eq!(approve_all(&d, &[], &mut seen).unwrap(), 0);
+        assert_eq!(approve_all(&d, &[], || &mut seen).unwrap(), 0);
     }
 
     #[test]
@@ -871,7 +896,7 @@ mod tests {
         put_item(&d, "new", json!({"stage": "design", "blocking": true, "created": 5.0}));
         put_item(&d, "later", json!({"stage": "design", "blocking": true, "status": "changes", "created": 9.0}));
         let mut seen = HashMap::new();
-        decide(&d, "new", true, "", &mut seen).unwrap();
+        decide(&d, "new", true, "", || &mut seen).unwrap();
         let old = item(&d, "old");
         assert_eq!((old["status"].as_str(), old["superseded_by"].as_str()), (Some("superseded"), Some("new")));
         assert_eq!(old["extra_key"], 7, "unknown keys are kept");
@@ -1145,7 +1170,7 @@ mod tests {
         let run_ev = ev.iter().find(|(k, _)| *k == "studio_run").unwrap();
         assert_eq!(run_ev.1["run"]["stage"], "design");
         // the app's own decision is not reported; the half-written file is, once it is whole
-        decide(&d, "aa", true, "", &mut seen).unwrap();
+        decide(&d, "aa", true, "", || &mut seen).unwrap();
         put_item(&d, "cc", json!({}));
         let ev = changes(&[p.clone()], &mut seen, &mut looked);
         assert_eq!(ev.len(), 1);

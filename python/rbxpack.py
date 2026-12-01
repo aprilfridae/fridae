@@ -3,7 +3,7 @@ KeyframeSequence animations."""
 import json, os, sys
 from xml.sax.saxutils import escape
 
-from rbxpaths import KIT, WORK
+from rbxpaths import KIT, WORK, slurp
 HEAD = '<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4">\n'
 _ref = [0]
 
@@ -24,7 +24,7 @@ def build_vfx_package(out=None):
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     mods = ""
     for name in ("Emit", "Lightning"):
-        mods += _module(name, open(os.path.join(KIT, "studio", name + ".lua"), encoding="utf-8").read())
+        mods += _module(name, slurp(os.path.join(KIT, "studio", name + ".lua")))
     with open(out, "w", encoding="utf-8") as f:
         f.write(HEAD + _item("Folder", "VFX", "", mods) + "</roblox>\n")
     return out
@@ -100,8 +100,15 @@ def _cmd_package(a):
 
 
 def _cmd_anim(a):
-    data = json.load(open(a.json, encoding="utf-8"))
+    import rbxpaths
+    with open(a.json, encoding="utf-8") as f:
+        data = json.load(f)
     out = a.out or os.path.splitext(a.json)[0] + ".rbxmx"
+    try:
+        # only in the app's work folder or the game's project, as every other tool's output
+        out = rbxpaths.confine(out, *rbxpaths.write_roots())
+    except rbxpaths.KitError as e:
+        sys.exit(str(e))
     print(json.dumps({"animation": build_animation(data, out), "frames": len(data["frames"])}))
 
 

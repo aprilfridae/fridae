@@ -243,6 +243,8 @@ fn extract_office_text(raw: &[u8], ext: &str) -> Result<String, String> {
             let cell_re = Regex::new(r"(?s)<c([^>]*)>(.*?)</c>").unwrap();
             let v_re = Regex::new(r"<v>([^<]*)</v>").unwrap();
             let mut parts = Vec::new();
+            // a cell may name a shared string, and many cells the same long one: what comes out is counted too
+            let mut out_left = UNPACKED_MAX;
             for (k, n) in sheets.iter().enumerate() {
                 let xml = part(n)?;
                 let mut rows = Vec::new();
@@ -256,7 +258,9 @@ fn extract_office_text(raw: &[u8], ext: &str) -> Result<String, String> {
                                 val = s.clone();
                             }
                         }
-                        cells.push(unescape(&val));
+                        let val = unescape(&val);
+                        out_left = out_left.checked_sub(val.len() as u64 + 1).ok_or(TOO_BIG_UNPACKED)?;
+                        cells.push(val);
                     }
                     rows.push(cells.join("\t"));
                 }
@@ -288,6 +292,21 @@ mod tests {
         }
         z.write_all(b"</w:t></w:p>").unwrap();
         z.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn a_sheet_that_repeats_one_long_string_is_not_read_past_the_limit() {
+        let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let deflate = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        z.start_file("xl/sharedStrings.xml", deflate).unwrap();
+        // one shared string of 1 MB, named by 2000 rows of 120 cells: 240 GB if every copy were made
+        z.write_all(format!("<sst><si><t>{}</t></si></sst>", "b".repeat(1 << 20)).as_bytes()).unwrap();
+        z.start_file("xl/worksheets/sheet1.xml", deflate).unwrap();
+        let row = format!("<row>{}</row>", "<c t=\"s\"><v>0</v></c>".repeat(120));
+        z.write_all(format!("<worksheet><sheetData>{}</sheetData></worksheet>", row.repeat(2000)).as_bytes()).unwrap();
+        let xlsx = z.finish().unwrap().into_inner();
+        assert!(xlsx.len() < 1_000_000, "small packed");
+        assert_eq!(extract_office_text(&xlsx, ".xlsx").unwrap_err(), TOO_BIG_UNPACKED);
     }
 
     #[test]

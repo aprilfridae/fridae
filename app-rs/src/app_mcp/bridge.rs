@@ -258,6 +258,30 @@ impl Shared<'_> {
     }
 }
 
+/// One of `MOST_AT_ONCE` places in a pool (a count and the signal that one was freed): taken before a message's
+/// thread starts, waiting while all are taken, and given back when dropped (by a thread that panics too).
+struct Place<'a>(&'a (Mutex<usize>, Condvar));
+
+impl<'a> Place<'a> {
+    fn take(pool: &'a (Mutex<usize>, Condvar)) -> Place<'a> {
+        let (n, freed) = pool;
+        let mut n = n.lock().unwrap_or_else(|e| e.into_inner());
+        while *n >= MOST_AT_ONCE {
+            n = freed.wait(n).unwrap_or_else(|e| e.into_inner());
+        }
+        *n += 1;
+        Place(pool)
+    }
+}
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        let (n, freed) = self.0;
+        *n.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        freed.notify_one();
+    }
+}
+
 /// The bridge over `input` and `output`, sending with `send` ("POST" or "DELETE", the settings, the headers, the
 /// body). Session set-up (initialize, notifications/initialized) runs in order behind a barrier that later requests
 /// wait at; a client's answer to a server request never waits (it could be what the server is waiting for). Other
@@ -267,6 +291,9 @@ pub fn run(input: impl BufRead, output: Arc<Mutex<dyn Write + Send>>, cfg: &Brid
     let shared = Shared { cfg, send, output, session: Mutex::new(None), protocol: Mutex::new(None) };
     let shared = &shared;
     let at_once = &(Mutex::new(0usize), Condvar::new());
+    // answers to the server's own requests and the set-up steps have places of their own: they never wait behind
+    // requests (the server may be waiting for an answer to finish one), but are no more at once either
+    let replies = &(Mutex::new(0usize), Condvar::new());
     std::thread::scope(|scope| {
         let mut barrier: Option<Arc<Gate>> = None;
         let mut input = input;
@@ -312,12 +339,18 @@ pub fn run(input: impl BufRead, output: Arc<Mutex<dyn Write + Send>>, cfg: &Brid
             let is_response = id.is_some() && (parsed.get("result").is_some() || parsed.get("error").is_some());
             let handshake = matches!(method.as_deref(), Some("initialize") | Some("notifications/initialized"));
             if is_response {
-                scope.spawn(move || shared.forward(&line, id));
+                let place = Place::take(replies);
+                scope.spawn(move || {
+                    let _place = place;
+                    shared.forward(&line, id)
+                });
             } else if handshake {
+                let place = Place::take(replies);
                 let prior = barrier.take();
                 let gate = Gate::new();
                 barrier = Some(gate.clone());
                 scope.spawn(move || {
+                    let _place = place;
                     let _open = Releases(gate);
                     if let Some(p) = prior {
                         p.wait();
@@ -326,22 +359,13 @@ pub fn run(input: impl BufRead, output: Arc<Mutex<dyn Write + Send>>, cfg: &Brid
                 });
             } else {
                 let wait = barrier.clone();
-                {
-                    let (n, freed) = at_once;
-                    let mut n = n.lock().unwrap_or_else(|e| e.into_inner());
-                    while *n >= MOST_AT_ONCE {
-                        n = freed.wait(n).unwrap_or_else(|e| e.into_inner());
-                    }
-                    *n += 1;
-                }
+                let place = Place::take(at_once);
                 scope.spawn(move || {
+                    let _place = place;
                     if let Some(g) = wait {
                         g.wait();
                     }
                     shared.forward(&line, id);
-                    let (n, freed) = at_once;
-                    *n.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
-                    freed.notify_one();
                 });
             }
         }
@@ -514,6 +538,23 @@ mod tests {
         let (out, _, _) = bridge(&input, &cfg(None), reply);
         assert_eq!(*order.lock().unwrap(), vec!["answer", "init after answer"]);
         assert_eq!(out.len(), 1);
+    }
+
+    #[test]
+    fn a_place_is_given_back_even_by_a_thread_that_panics() {
+        let pool = (Mutex::new(0usize), Condvar::new());
+        for _ in 0..MOST_AT_ONCE {
+            std::thread::scope(|s| {
+                let place = Place::take(&pool);
+                let _ = s.spawn(move || {
+                    let _place = place;
+                    panic!("a request's thread fails");
+                }).join();
+            });
+        }
+        assert_eq!(*pool.0.lock().unwrap_or_else(|e| e.into_inner()), 0);
+        let _all: Vec<Place> = (0..MOST_AT_ONCE).map(|_| Place::take(&pool)).collect();
+        assert_eq!(*pool.0.lock().unwrap_or_else(|e| e.into_inner()), MOST_AT_ONCE);
     }
 
     #[test]

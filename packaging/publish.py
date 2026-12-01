@@ -45,9 +45,10 @@ def main():
         # is built until the bump is committed and pushed.
         sys.exit("VERSION in python/rbxpaths.py is now %s. Commit and push that, then run this again, so the "
                  "release's tag (and the Mac and Linux builds made from it) carries the same version." % version)
-    # the bump must be committed and on the remote before a tag is made from it
-    if git("status", "--porcelain", "--", path):
-        sys.exit("python/rbxpaths.py has changes that are not committed. Commit and push them, then run this again.")
+    # the whole tree must be committed and on the remote before a tag is made from it: the Mac and Linux builds
+    # are made from the tag, so anything left out would be in the Windows zip and not in theirs
+    if git("status", "--porcelain", "--untracked-files=no").strip():
+        sys.exit("There are changes that are not committed (git status shows them). Commit and push them, then run this again.")
     if git("rev-list", "@{u}..HEAD").strip():
         sys.exit("There are commits that are not pushed. Push them, then run this again, so the release's tag holds them.")
     head = git("rev-parse", "HEAD").strip()

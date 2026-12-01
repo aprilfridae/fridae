@@ -47,21 +47,28 @@ pub fn set(servers: &mut Value, budget: Option<u32>, notes: Option<&Path>) {
     }
 }
 
-/// The most of the notes file that is read: its lines are short and it is emptied after every turn.
+/// The most of the notes file that is read at a time: its lines are short and it is emptied after every turn.
 const READ_CAP: u64 = 256 * 1024;
 
-fn read(file: &Path) -> Option<String> {
-    read_from(file, 0)
-}
+/// The most of it that is read at a turn's end to find the jobs still open. A file larger than this was blown up by
+/// something else; a kept process's server is then told the turn is over whatever it holds (`end_turn`).
+const WHOLE_CAP: u64 = 4 * 1024 * 1024;
 
-/// As `read`, from `from` bytes into the file on.
-fn read_from(file: &Path, from: u64) -> Option<String> {
+/// As `read_from`, up to `cap`, and whether that was the whole file.
+fn read_capped(file: &Path, from: u64, cap: u64) -> Option<(String, u64, bool)> {
     use std::io::{Read, Seek, SeekFrom};
     let mut bytes = Vec::new();
     let mut f = fs::File::open(file).ok()?;
     f.seek(SeekFrom::Start(from)).ok()?;
-    f.take(READ_CAP).read_to_end(&mut bytes).ok()?;
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    f.by_ref().take(cap).read_to_end(&mut bytes).ok()?;
+    let whole = f.read(&mut [0u8; 1]).unwrap_or(0) == 0;
+    let n = bytes.len() as u64;
+    Some((String::from_utf8_lossy(&bytes).into_owned(), n, whole))
+}
+
+/// What the file holds from `from` bytes on (at most READ_CAP of it), and how many bytes that was.
+fn read_from(file: &Path, from: u64) -> Option<(String, u64)> {
+    read_capped(file, from, READ_CAP).map(|(t, n, _)| (t, n))
 }
 
 /// A tool's name as the chat is shown it: only a name of the app's own tools (`rbx_` and small letters). The file
@@ -116,15 +123,18 @@ fn only_our_line(text: &str) -> bool {
 /// server ended with the turn's process. The file is left empty; when a kept process's server did not answer in
 /// time, it is left holding only the app's line, which that server acts on as soon as it reads it.
 pub fn end_turn(file: &Path, wait: Option<Duration>) -> Vec<String> {
-    let Some(text) = read(file) else { return Vec::new() };
-    if text.is_empty() || only_our_line(&text) {
+    // the whole file (to WHOLE_CAP): a job noted after the first READ_CAP bytes is still one of this turn's
+    let Some((text, mut seen, whole)) = read_capped(file, 0, WHOLE_CAP) else { return Vec::new() };
+    if text.is_empty() || (whole && only_our_line(&text)) {
         return Vec::new();
     }
     let tools = outstanding(&text);
     let at = paths::now_secs();
     let ended = ended_line(at);
+    let answer = |l: &Value| l["dropped"].is_array() && l["at"].as_f64().is_some_and(|t| (t - at).abs() < 1e-3);
     let mut answered = true;
-    if let (false, Some(wait)) = (tools.is_empty(), wait) {
+    // a file too big to read whole may hide a job of this turn: the server is told all the same
+    if let (true, Some(wait)) = (!tools.is_empty() || !whole, wait) {
         // the server's answer comes after the app's line, so it is looked for from there on: a file grown past
         // READ_CAP before it would otherwise hide the answer, and the turn's end would wait out the whole `wait`
         let told = fs::OpenOptions::new().append(true).open(file).and_then(|mut f| {
@@ -133,13 +143,23 @@ pub fn end_turn(file: &Path, wait: Option<Duration>) -> Vec<String> {
         });
         let until = Instant::now() + wait;
         answered = false;
-        while told.is_ok() && !answered && Instant::now() < until {
+        while let Ok(from) = told {
+            if answered || Instant::now() >= until {
+                break;
+            }
             std::thread::sleep(Duration::from_millis(25));
-            let now = told.as_ref().ok().and_then(|&from| read_from(file, from)).unwrap_or_default();
-            answered = now.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).any(|l| l["dropped"].is_array() && l["at"].as_f64().is_some_and(|t| (t - at).abs() < 1e-3));
+            let (now, _) = read_from(file, from).unwrap_or_default();
+            // what comes after the app's own line is the server's, from here on
+            seen = from + ended.len() as u64;
+            answered = now.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).any(|l| answer(&l));
         }
     }
-    let _ = fs::write(file, if answered { "" } else { ended.as_str() });
+    // The file is left as the next turn needs it: empty, or the app's line for a server that has not answered. What
+    // the server wrote after the part read here, or after the app's line (a job of the next turn), is kept, never cut
+    // off: the server has no lock to share with the app. Only its job lines stay. A file not read whole is not kept.
+    let after = if whole { read_from(file, seen).map(|(t, _)| t).unwrap_or_default() } else { String::new() };
+    let kept: String = after.split_inclusive('\n').filter(|l| l.ends_with('\n') && serde_json::from_str::<Value>(l.trim_end()).is_ok_and(|v| v["job"].is_string())).collect();
+    let _ = fs::write(file, format!("{}{kept}", if answered { "" } else { ended.as_str() }));
     tools
 }
 
@@ -346,6 +366,43 @@ mod tests {
         assert!(answer.contains("No jobs are running"), "{answer}");
         drop(input);
         let _ = server.wait();
+    }
+
+    #[test]
+    fn a_job_noted_past_the_first_part_is_found_and_what_the_server_writes_meanwhile_is_kept() {
+        let f = notes("jobs-late-line");
+        // lines enough to pass READ_CAP before the one job still open
+        let mut text = String::new();
+        let mut n = 0;
+        while (text.len() as u64) < 2 * READ_CAP {
+            text.push_str(&format!("{}\n{}\n", json!({"job": format!("job-{n}"), "tool": "rbx_blender", "at": "started"}), json!({"job": format!("job-{n}"), "at": "collected"})));
+            n += 1;
+        }
+        text.push_str(&format!("{}\n", json!({"job": "job-late", "tool": "rbx_generate_texture", "at": "started"})));
+        fs::write(&f, &text).unwrap();
+        assert_eq!(end_turn(&f, None), ["rbx_generate_texture"], "the job noted last is still this turn's");
+        assert_eq!(fs::read_to_string(&f).unwrap(), "");
+        // a kept process's server answers, and notes a job of the next turn right after: that line stays
+        fs::write(&f, "{\"job\": \"job-a\", \"tool\": \"rbx_blender\", \"at\": \"started\"}\n").unwrap();
+        let next = json!({"job": "job-next", "tool": "rbx_blender", "at": "started"}).to_string();
+        let server = {
+            let (f, next) = (f.clone(), next.clone());
+            std::thread::spawn(move || {
+                let until = Instant::now() + Duration::from_secs(5);
+                while Instant::now() < until {
+                    let text = fs::read_to_string(&f).unwrap_or_default();
+                    if let Some(at) = text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|l| l["turn"] == "ended").map(|l| l["at"].clone()) {
+                        let mut file = fs::OpenOptions::new().append(true).open(&f).unwrap();
+                        std::io::Write::write_all(&mut file, format!("{}\n{next}\n", json!({"dropped": ["job-a"], "at": at})).as_bytes()).unwrap();
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            })
+        };
+        assert_eq!(end_turn(&f, Some(DROP_WAIT)), ["rbx_blender"]);
+        server.join().unwrap();
+        assert_eq!(fs::read_to_string(&f).unwrap(), format!("{next}\n"), "the next turn's job is not cut off");
     }
 
     #[test]

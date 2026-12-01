@@ -171,13 +171,13 @@ pub(crate) fn kit_json(args: &[&str]) -> Result<Value, String> {
 
 /// One unit a batch may hold: a skill of the user's library (`kind` "skill", `unit` `<Category>/Skills/<folder>`, the
 /// category the folder it sits in), a skill of the vault they edited ("vault skill", `unit` `<Category>/Skills/<vault
-/// name>`) or a guide or note they changed or added ("guide", `unit` its path, `<Category>/[<Section>/]<file>`).
+/// name>`) or a guide or note they changed or added ("guide", `unit` its path, `<Category>/[<Section>/]<file>`). (Its
+/// hash is the one the kit gives when the batch is packed, `prepare`, never the listing's.)
 #[derive(Clone)]
 struct Item {
     kind: &'static str,
     name: String,
     unit: String,
-    hash: String,
     new: bool,
 }
 
@@ -222,23 +222,24 @@ fn items(v: &Value) -> Vec<Item> {
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|e| Some((e, e["id"].as_str()?.to_string(), e["hash"].as_str().unwrap_or("").to_string())))
+        .filter_map(|e| Some((e, e["id"].as_str()?.to_string())))
         // a name that begins with "-" would be read as an option by the program
-        .filter(|(_, n, _)| !n.is_empty() && !n.starts_with('-'))
-        .map(|(e, name, hash)| Item { kind: "skill", unit: library_unit(e, &name), name, hash, new: false })
+        .filter(|(_, n)| !n.is_empty() && !n.starts_with('-'))
+        .map(|(e, name)| Item { kind: "skill", unit: library_unit(e, &name), name, new: false })
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
     let taken: Vec<String> = out.iter().map(|i| folder_of(&i.unit).to_lowercase()).collect();
     let open = knowledge_open() && knowledge_agreed();
     for e in v["knowledge"]["ready"].as_array().into_iter().flatten().filter(|_| open) {
-        let (Some(unit), Some(hash)) = (e["unit"].as_str(), e["hash"].as_str()) else { continue };
+        // (one with no hash is not ready to be shared)
+        let (Some(unit), Some(_)) = (e["unit"].as_str(), e["hash"].as_str()) else { continue };
         let kind = knowledge_kind(&e["kind"]);
         let path_ok = if kind == "guide" { vault_sync::skill_of(unit).is_none() && vault_sync::check_path(unit) } else { vault_sync::is_skill_unit(unit) };
         if !path_ok || unit.starts_with('-') || (kind != "guide" && taken.contains(&folder_of(unit).to_lowercase())) {
             continue;
         }
         let name = e["title"].as_str().unwrap_or(unit).to_string();
-        out.push(Item { kind, name, unit: unit.to_string(), hash: hash.to_string(), new: e["new"] == true });
+        out.push(Item { kind, name, unit: unit.to_string(), new: e["new"] == true });
     }
     out
 }

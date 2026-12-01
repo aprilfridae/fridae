@@ -310,10 +310,11 @@ class Docs(list):
 
     def part(self, key, keep):
         """The entries for which keep(entry) is true, as a Docs of its own (kept, so its statistics are too)."""
-        parts = self.__dict__.setdefault("_parts", {})
-        if key not in parts:
-            parts[key] = Docs(d for d in self if keep(d))
-        return parts[key]
+        with _STATS_LOCK:       # two searches at once make the part once
+            parts = self.__dict__.setdefault("_parts", {})
+            if key not in parts:
+                parts[key] = Docs(d for d in self if keep(d))
+            return parts[key]
 
 
 def _bm25f_kept(query_terms, docs, fields):
@@ -461,32 +462,38 @@ def tldr_parts(d):
 
 
 _API = None
+_API_LOCK = threading.Lock()
 
 
 def api_index():
     """name -> [(class or None, status)] from the dated API snapshot; status 0 = current, 1 = deprecated, str = replacement."""
     global _API
-    if _API is None:
-        _API = defaultdict(list)
-        try:
-            d = json.load(open(os.path.join(API_DIR, "roblox_api.json"), encoding="utf-8"))
-        except OSError:
-            return _API
-        for cls, info in d.get("classes", {}).items():
-            _API[cls].append((None, info.get("deprecated", 0)))
-            for m, st in info.get("members", {}).items():
-                _API[m].append((cls, st))
-        try:  # newer doc deprecations than the snapshot knows
-            over = json.load(open(os.path.join(API_DIR, "api_overrides.json"), encoding="utf-8"))
-        except OSError:
-            over = {}
-        for key, st in over.items():
-            if key.startswith("_") or "." not in key:
-                continue
-            cls, m = key.split(".", 1)
-            rows = _API[m]
-            rows[:] = [r for r in rows if r[0] != cls] + [(cls, st)]
-    return _API
+    with _API_LOCK:     # built whole by one caller and shown only when done: another search never sees it half made
+        if _API is None:
+            api = defaultdict(list)
+            try:
+                with open(os.path.join(API_DIR, "roblox_api.json"), encoding="utf-8") as f:
+                    d = json.load(f)
+            except (OSError, ValueError):
+                _API = api
+                return _API
+            for cls, info in d.get("classes", {}).items():
+                api[cls].append((None, info.get("deprecated", 0)))
+                for m, st in info.get("members", {}).items():
+                    api[m].append((cls, st))
+            try:  # newer doc deprecations than the snapshot knows
+                with open(os.path.join(API_DIR, "api_overrides.json"), encoding="utf-8") as f:
+                    over = json.load(f)
+            except (OSError, ValueError):
+                over = {}
+            for key, st in over.items():
+                if key.startswith("_") or "." not in key:
+                    continue
+                cls, m = key.split(".", 1)
+                rows = api[m]
+                rows[:] = [r for r in rows if r[0] != cls] + [(cls, st)]
+            _API = api
+        return _API
 
 
 def api_status(cls, mem):

@@ -77,19 +77,20 @@ class KeywordRanker:
         self.clock = clock or time.monotonic
         self.background = background
         self._lock = threading.Lock()
+        self._first = threading.Lock()  # the first load is made by one search, the others wait for it
         self._at = None
         self._refreshing = False
         self._idx = self._kit = None
         self._sig = None
         self._docs = {}  # project -> (signature of its own files, rbxvault.Docs)
 
-    def _vault(self):
+    def _vault(self, have_idx, have_sig):
         import rbxvault
         if not os.path.isdir(rbxvault.KB):
             return None, {"docs": rbxvault.Docs(), "symptoms": []}
         sig = rbxvault.signature(rbxvault.note_files())
-        if self._idx is not None and sig == self._sig:
-            return sig, self._idx
+        if have_idx is not None and sig == have_sig:
+            return sig, have_idx
         idx = rbxvault.load_index()
         return idx.get("sig", sig), dict(idx, docs=rbxvault.Docs(idx["docs"]))
 
@@ -119,14 +120,16 @@ class KeywordRanker:
         """Load everything again where the files changed (the work of a refresh, off the query path)."""
         import rbxvault
         try:
-            sig, idx = self._vault()
+            with self._lock:  # what is loaded now, taken in one go: a search may be changing it
+                have_idx, have_sig, have_kit, have_docs = self._idx, self._sig, self._kit, list(self._docs.items())
+            sig, idx = self._vault(have_idx, have_sig)
             kit = rbxvault.load_sections()
-            if self._kit is not None and kit == self._kit:
-                kit = self._kit  # the same entries: keep the object, so the sections built on it stay valid
+            if have_kit is not None and kit == have_kit:
+                kit = have_kit  # the same entries: keep the object, so the sections built on it stay valid
             docs = {}
-            for project, old in list(self._docs.items())[-4:]:
+            for project, old in have_docs[-4:]:
                 docs[project] = self._sections(project, kit, old)
-            if self.background and idx is not self._idx:
+            if self.background and idx is not have_idx:
                 self._warm(idx, docs)  # a new index is made ready before searches use it
             with self._lock:
                 self._sig, self._idx, self._kit, self._docs = sig, idx, kit, docs
@@ -163,12 +166,16 @@ class KeywordRanker:
         start = False
         with self._lock:
             first = self._idx is None
-            if not first and not self._refreshing and self.clock() - self._at >= self.every:
+            if not first and not self._refreshing and (self._at is None or self.clock() - self._at >= self.every):
                 self._refreshing = start = True
         if first:
-            with self._lock:
-                self._refreshing = True
-            self._refresh()
+            with self._first:
+                with self._lock:
+                    first = self._idx is None
+                    if first:
+                        self._refreshing = True
+                if first:
+                    self._refresh()
         elif start:
             if self.background:
                 threading.Thread(target=self._refresh, name="keyword-refresh", daemon=True).start()

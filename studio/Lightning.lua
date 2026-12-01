@@ -31,7 +31,14 @@ function Lightning.points(from, to, segments, jag, seed)
 	local rng = Random.new(seed or os.clock() * 1000)
 	local dir = b - a
 	local length = dir.Magnitude
-	if length < 0.001 then return { a, b } end
+	if length < 0.001 then
+		-- the ends are on the same spot: there is no line to wander off, so every point sits there. All segments + 1
+		-- points are still given, because the caller places one attachment on each
+		local same = {}
+		for i = 1, segments do same[i] = a end
+		same[segments + 1] = b
+		return same
+	end
 	local unit = dir / length
 	local side = unit:Cross(math.abs(unit.Y) > 0.95 and Vector3.xAxis or Vector3.yAxis).Unit
 	local up = unit:Cross(side).Unit

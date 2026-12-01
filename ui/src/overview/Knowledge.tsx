@@ -8,6 +8,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { cell, store } from "../store";
 import { md } from "../chat/md";
+import { wireChips } from "../chat/appTools";
 import { KnowledgeMap, linkKey, type Graph } from "./kmap";
 import { pointerMoved, useSlideOn } from "../ui/slide";
 import "../palette/palette.css";
@@ -59,7 +60,7 @@ function Panel({ map, i, go, close }: { map: KnowledgeMap; i: number; go(i: numb
     api("/api/knowledge-note?path=" + encodeURIComponent(note.path)).then((r) => { if (!live) return; if (r && r.ok) { targets.current = (r.targets && typeof r.targets === "object") ? r.targets : {}; setText(r.text || ""); } else setErr((r && r.error) || "That note could not be read."); }, () => live && setErr("That note could not be read."));
     return () => { live = false; };
   }, [note.path]);
-  useEffect(() => { if (body.current) { body.current.innerHTML = text === null ? "" : render(text, note.title, targets.current); (body.current.parentElement as HTMLElement).scrollTop = 0; } }, [text]);
+  useEffect(() => { if (body.current) { body.current.innerHTML = text === null ? "" : render(text, note.title, targets.current); wireChips(body.current, ""); (body.current.parentElement as HTMLElement).scrollTop = 0; } }, [text]);
   const click = (ev: MouseEvent) => {
     const a = (ev.target as HTMLElement).closest("a.kn-link") as HTMLElement | null;
     if (!a) return;
