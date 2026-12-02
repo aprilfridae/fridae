@@ -7,7 +7,7 @@ import { Waiting } from "../review/Waiting";
 import { pressOpenCode, pressSignIn } from "../ai";
 import { H } from "./host";
 import { askNight, drop, fresh, nightOpen, paintNightTag, partChanged, tlOf, touch, useChatStatusTick, useTick, type Part, type Row } from "./chatStore";
-import { copyText, sendApp } from "./compose";
+import { sendApp } from "./compose";
 import { extOf, md } from "./md";
 import { canRewind, forkFrom, resendFrom } from "./convo";
 import { keep } from "./keep";
@@ -33,12 +33,6 @@ const FOLD = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="cur
 /* a file as a small tile: its kind and its name */
 export function FileTile({ label }: { label: string }) { return <><span class="ext">{extOf(label)}</span><span class="fname">{label}</span></>; }
 
-/* "copy", there only under the pointer or the keyboard */
-function addCopy(node: Element, text: string) {
-  const b = document.createElement("button"); b.className = "copy"; b.textContent = "copy";
-  b.onclick = async (ev) => { ev.stopPropagation(); b.textContent = (await copyText(text)) ? "copied" : "failed"; setTimeout(() => (b.textContent = "copy"), 1400); };
-  node.appendChild(b);
-}
 /* the agent's words: markdown, made into markup when the words first come into view */
 function Prose({ pt, from }: { pt: Part; from: string }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -46,8 +40,6 @@ function Prose({ pt, from }: { pt: Part; from: string }) {
     const b = ref.current!;
     b.innerHTML = pt.html || (pt.html = md(pt.text));
     wireChips(b, from);
-    addCopy(b, pt.text);
-    b.querySelectorAll("pre").forEach((pre) => addCopy(pre, pre.textContent || ""));
   }, [pt]);
   return <div class={"prose" + en(pt)} ref={ref} />;
 }

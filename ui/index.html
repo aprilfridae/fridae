@@ -302,10 +302,6 @@ div.g-row { cursor: default; }
 .prose table { border-collapse: collapse; margin: 0 0 12px; font-size: 14px; font-variant-numeric: tabular-nums; }
 .prose th { text-align: left; font-weight: 500; color: var(--dim); }
 .prose th, .prose td { padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
-/* "copy" is there only under the pointer or the keyboard */
-.copy { position: absolute; top: -4px; right: -4px; height: 24px; padding: 0 8px; border-radius: 999px; font-size: 12px; color: var(--dim); background: var(--raised); border: 1px solid var(--line-strong); opacity: 0; pointer-events: none; transition: opacity 140ms ease; -webkit-user-select: none; user-select: none; }
-.prose:hover > .copy, .copy:focus-visible, .prose pre:hover > .copy { opacity: 1; pointer-events: auto; }
-.prose pre > .copy { top: 8px; right: 8px; }
 .err .pill { margin-left: 12px; vertical-align: baseline; }
 /* what went wrong: a small box in the theme's error tint (T3 Code's errorSurface and errorForeground) */
 .err { margin: 8px 0 12px; padding: 10px 14px; border: 1px solid color-mix(in srgb, var(--bad) 28%, transparent); background: var(--bad-bg); color: var(--bad-ink); border-radius: var(--r-s); font-size: 13px; line-height: 1.5; white-space: pre-wrap; }

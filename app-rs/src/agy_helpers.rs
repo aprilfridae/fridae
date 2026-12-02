@@ -38,8 +38,11 @@ pub struct Helper {
     pub conversation: String,
     pub role: String,
     pub kind: String,
-    /// still working: agy says so
+    /// still working: agy says so (agy 1.5 writes ALIVE for a helper from its start until it is stopped, finished or
+    /// not, so this is seldom true; whether a helper is done is read from its transcript: `ends_turn`)
     pub working: bool,
+    /// agy stopped it (KILLED): it does nothing more
+    pub stopped: bool,
     pub modified: SystemTime,
 }
 
@@ -110,7 +113,8 @@ fn helper_of(v: &Value, modified: SystemTime) -> Option<Helper> {
     // taken for work, so a watch never waits on it for good (a helper whose transcript still grows is shown working)
     let state = v["state"].as_str().unwrap_or("").to_ascii_uppercase();
     let working = ["RUNNING", "ACTIVE", "WORKING", "STARTING", "PENDING", "IN_PROGRESS", "QUEUED"].iter().any(|s| state.ends_with(s));
-    Some(Helper { conversation, role, kind, working, modified })
+    let stopped = ["KILLED", "STOPPED", "CANCELLED", "CANCELED", "FAILED", "ERROR", "DONE", "COMPLETED", "FINISHED"].iter().any(|s| state.ends_with(s));
+    Some(Helper { conversation, role, kind, working, stopped, modified })
 }
 
 /// A conversation id as agy writes them: nothing that could lead out of its folder.
@@ -121,6 +125,12 @@ fn plain(id: &str) -> bool {
 /// The helper's transcript, next to its conversation's in agy's `brain` folder.
 pub fn transcript_of(brain: &Path, helper: &str) -> PathBuf {
     brain.join(helper).join(".system_generated").join("logs").join("transcript.jsonl")
+}
+
+/// Whether a step of a helper's transcript ends its work: its own reply with no call left to make (one with calls
+/// waits for their results, which come back as more steps). Any other step means it is still at it.
+pub fn ends_turn(step: &Value) -> bool {
+    step["source"] == "MODEL" && step["type"] == "PLANNER_RESPONSE" && step["tool_calls"].as_array().is_none_or(|c| c.is_empty())
 }
 
 /// What a step of a helper's transcript shows.
@@ -162,11 +172,14 @@ pub struct Reading {
     pub skipping: bool,
 }
 
-/// One helper being shown: its chat, how far its transcript has been read, and when it last moved.
+/// One helper being shown: its chat (`None` while it is closed, its work done), how far its transcript has been read,
+/// whether its last step ended its work, and when it last moved.
 struct Mirror {
-    chat: Arc<Agent>,
+    chat: Option<Arc<Agent>>,
+    id: String,
     read: Reading,
     working: bool,
+    ended: bool,
     moved: Instant,
 }
 
@@ -177,11 +190,12 @@ static WATCHED: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
 static SHOWN: Mutex<VecDeque<(String, String, Reading)>> = Mutex::new(VecDeque::new());
 const MOST_SHOWN: usize = 500;
 
-/// A helper agy still says is working that has not moved for this long, while the chat that started it is idle, is
-/// taken to be over (agy was ended with it still marked working).
-const STALE: Duration = Duration::from_secs(600);
-/// Brief pause allowed between consecutive tool calls of one helper before marking its turn done and closing it.
-const IDLE_GRACE: Duration = Duration::from_secs(4);
+/// A helper still at work (its last step did not end it) that has not moved for this long while the chat that started
+/// it is idle is taken to be over: its helpers run inside that chat's agy, which has finished.
+const GONE: Duration = Duration::from_secs(60);
+/// How long a helper whose last step ended its work stays open, nothing more coming, before its chat closes: its last
+/// words are seen, and a reply that was not its last after all never closes it.
+const SETTLE: Duration = Duration::from_secs(5);
 
 fn shown_as(conversation: &str) -> Option<(String, Reading)> {
     SHOWN.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(c, _, _)| c == conversation).map(|(_, id, r)| (id.clone(), *r))
@@ -227,23 +241,26 @@ pub fn watch(chat: &Arc<Agent>, dir: PathBuf, since: SystemTime) {
         loop {
             let mut changed = false;
             let busy = chat.busy();
-            let mut finished = Vec::new();
             for h in helpers_in(&dir) {
                 if !mirrors.contains_key(&h.conversation) {
                     let known = shown_as(&h.conversation);
                     let fresh = h.modified >= since.checked_sub(Duration::from_secs(5)).unwrap_or(since);
-                    let (helper_chat, read) = match known.as_ref().and_then(|(id, read)| agents::get(id).map(|c| (c, *read))) {
-                        // shown by an earlier look: carried on from where that one stopped reading
-                        Some(c) => c,
-                        // never re-spawn a finished helper that was already shown and auto-closed
-                        None if (known.is_none() && fresh) || h.working => match agents::gemini_helper(&chat, &h.role) {
-                            Some(c) => (c, Reading::default()),
+                    let mirror = match known {
+                        // shown by an earlier look: carried on from where that one stopped reading, open or closed (a
+                        // closed one opens again only if it gets more to do, never as a second chat)
+                        Some((id, read)) => {
+                            let chat = agents::get(&id);
+                            let open = chat.is_some();
+                            Mirror { chat, id, read, working: false, ended: !open, moved: Instant::now() }
+                        }
+                        None if fresh || h.working => match agents::gemini_helper(&chat, &h.role) {
+                            Some(c) => Mirror { id: c.id.clone(), chat: Some(c), read: Reading::default(), working: false, ended: false, moved: Instant::now() },
                             None => continue,
                         },
                         None => continue,
                     };
-                    note_shown(&h.conversation, &helper_chat.id, read);
-                    mirrors.insert(h.conversation.clone(), Mirror { chat: helper_chat, read, working: false, moved: Instant::now() });
+                    note_shown(&h.conversation, &mirror.id, mirror.read);
+                    mirrors.insert(h.conversation.clone(), mirror);
                 }
                 let m = mirrors.get_mut(&h.conversation).unwrap();
                 let transcript = transcript_of(&brain, &h.conversation);
@@ -251,36 +268,45 @@ pub fn watch(chat: &Arc<Agent>, dir: PathBuf, since: SystemTime) {
                 if read != m.read {
                     m.read = read;
                     m.moved = Instant::now();
-                    note_shown(&h.conversation, &m.chat.id, read);
+                    note_shown(&h.conversation, &m.id, read);
                 }
-                for step in &steps {
-                    for s in shown(step) {
-                        changed = true;
-                        match s {
-                            Shown::Task(t) => m.chat.mirror_task(&t),
-                            Shown::Text(t) => m.chat.mirror_text(&t),
-                            Shown::Tool(t) => m.chat.mirror_tool(&t),
+                if let Some(last) = steps.last() {
+                    m.ended = ends_turn(last);
+                }
+                // a closed helper given more to do (the chat that started it wrote to it again) opens again as itself
+                if !steps.is_empty() && m.chat.is_none() {
+                    m.chat = agents::open_chat(&m.id);
+                    m.working = false;
+                }
+                if let Some(c) = &m.chat {
+                    for step in &steps {
+                        for s in shown(step) {
+                            changed = true;
+                            match s {
+                                Shown::Task(t) => c.mirror_task(&t),
+                                Shown::Text(t) => c.mirror_text(&t),
+                                Shown::Tool(t) => c.mirror_tool(&t),
+                            }
                         }
                     }
                 }
-                // working while agy says so, or while its transcript grows; one agy still calls working that has not
-                // moved for STALE while the chat is idle is over
-                let stale = !busy && m.moved.elapsed() >= STALE;
-                let working = (h.working && !stale) || !steps.is_empty() || (m.working && m.moved.elapsed() < IDLE_GRACE);
-                if working != m.working {
-                    m.working = working;
-                    changed = true;
-                    m.chat.mirror_working(working);
-                    if !working {
-                        finished.push(h.conversation.clone());
+                // working until it is really done: its last step (SETTLE ago) was its reply with no call left to make,
+                // agy stopped it, or it has not moved for a while since the chat that started it finished. A pause while it
+                // thinks or waits on a long call is still work.
+                let gone = !busy && m.moved.elapsed() >= GONE;
+                let working = !(h.stopped || (m.ended && m.moved.elapsed() >= SETTLE) || gone);
+                if let Some(c) = m.chat.clone() {
+                    if working != m.working {
+                        m.working = working;
+                        changed = true;
+                        c.mirror_working(working);
                     }
-                }
-            }
-            // auto-close finished helper chats so they free memory and collapse out of the sidebar immediately
-            for conv in finished {
-                if let Some(m) = mirrors.remove(&conv) {
-                    m.chat.save();
-                    agents::remove_agent(&m.chat.id);
+                    // done: its chat closes (saved, so it opens again from the sidebar), out of the way at once
+                    if !working {
+                        c.save();
+                        agents::remove_agent(&c.id);
+                        m.chat = None;
+                    }
                 }
             }
             // the look ends a minute after the chat's turn and all its helpers are over and nothing has moved, and at
@@ -293,11 +319,12 @@ pub fn watch(chat: &Arc<Agent>, dir: PathBuf, since: SystemTime) {
             thread::sleep(Duration::from_secs(1));
         }
         for (_, m) in mirrors {
+            let Some(c) = m.chat else { continue };
             if m.working {
-                m.chat.mirror_working(false);
+                c.mirror_working(false);
             }
-            m.chat.save();
-            agents::remove_agent(&m.chat.id);
+            c.save();
+            agents::remove_agent(&c.id);
         }
     });
 }
@@ -360,9 +387,13 @@ mod tests {
         fs::write(subs.join("c.json"), r#"{"conversationId":"img-1", "subagentDescriptor":{"typeName":"image-generator", "role":"Image Generator"}, "state":"SUBAGENT_STATE_RUNNING"}"#).unwrap();
         fs::write(subs.join("d.json"), r#"{"conversationId":"../../etc", "subagentDescriptor":{"typeName":"research", "role":"x"}}"#).unwrap();
         fs::write(subs.join("e.txt"), "not one").unwrap();
-        let mut got: Vec<(String, String, bool)> = helpers_in(&dir).into_iter().map(|h| (h.conversation, h.role, h.working)).collect();
+        let mut got: Vec<(String, String, bool, bool)> = helpers_in(&dir).into_iter().map(|h| (h.conversation, h.role, h.working, h.stopped)).collect();
         got.sort();
-        assert_eq!(got, [("17bb2bc5-067a-49d3-a971-c5a6fb354841".to_string(), "Rust AI Runners Auditor".to_string(), false), ("fc73f97c-d13a".to_string(), "Frontend UI Auditor".to_string(), true)]);
+        assert_eq!(got, [("17bb2bc5-067a-49d3-a971-c5a6fb354841".to_string(), "Rust AI Runners Auditor".to_string(), false, true), ("fc73f97c-d13a".to_string(), "Frontend UI Auditor".to_string(), true, false)]);
+        // ALIVE is what agy writes for every helper it has not stopped, finished or not: neither work nor stopped
+        fs::write(subs.join("b.json"), r#"{"conversationId":"fc73f97c-d13a", "subagentDescriptor":{"typeName":"research", "role":"Frontend UI Auditor"}, "state":"SUBAGENT_STATE_ALIVE"}"#).unwrap();
+        let alive = helpers_in(&dir).into_iter().find(|h| h.conversation == "fc73f97c-d13a").unwrap();
+        assert_eq!((alive.working, alive.stopped), (false, false));
         assert!(helpers_in(&dir.join("nowhere")).is_empty());
     }
 
@@ -376,6 +407,19 @@ mod tests {
         assert_eq!(shown(&plan), [Shown::Text("Area 1 audit complete.".into()), Shown::Tool("run_command".into()), Shown::Tool("rbx_texture".into())]);
         let result = json!({"source": "MODEL", "type": "GENERIC", "content": "Created At: …"});
         assert!(shown(&result).is_empty());
+    }
+
+    #[test]
+    fn a_helper_is_done_only_when_its_last_step_is_a_reply_with_no_call_left() {
+        // as agy 1.5 writes them (2026-12-02): a finished helper's last line, and the steps of one still at work
+        let last = json!({"step_index": 5, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "content": "Area 1 audit complete."});
+        assert!(ends_turn(&last));
+        assert!(ends_turn(&json!({"source": "MODEL", "type": "PLANNER_RESPONSE", "content": "Done.", "tool_calls": []})));
+        let calling = json!({"source": "MODEL", "type": "PLANNER_RESPONSE", "content": "Reading the file.", "tool_calls": [{"name": "view_file", "args": {}}]});
+        assert!(!ends_turn(&calling), "a reply that makes a call waits for its result");
+        assert!(!ends_turn(&json!({"source": "MODEL", "type": "GENERIC", "status": "DONE", "content": "Created At: …"})), "a call's result: it thinks on");
+        assert!(!ends_turn(&json!({"source": "SYSTEM", "type": "SYSTEM_MESSAGE", "content": "<SYSTEM_MESSAGE> content=Do this"})), "its task: it starts");
+        assert!(!ends_turn(&json!({"source": "MODEL", "type": "CHECKPOINT"})));
     }
 
     #[test]
