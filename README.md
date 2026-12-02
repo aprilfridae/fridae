@@ -205,7 +205,8 @@ Fridae's own folder and brought up to date after every turn, and every chat asks
   computer, AI and model, Ask me or Full auto) sit along its top, over where you type, and each one's menu grows
   straight up out of the middle of the box as quickly as the chat bar's drawers, settling without a bounce, and
   reshapes as you move from one to the next. The whole app is set in one font, code included.
-  While the AI works, a little 3D atom of stars, each trailing light, spins beside what it is doing now, with how long it has been at it; each
+  While the AI works, a little 3D atom of stars, each trailing light, spins beside what it is doing now (every few
+  seconds it melts into three bobbing dots, a turning cube or a double helix and back), with how long it has been at it; each
   step fades into the next, and the line fades away when its message comes. Hover
   the context meter for this chat's tokens and an estimated cost. Code in replies is coloured, and replies can quote,
   use italics and strike words out. Under the pointer, a reply offers **Retry** (the newest) and **Fork chat from

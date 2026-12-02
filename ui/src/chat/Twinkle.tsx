@@ -1,4 +1,5 @@
-/* While a chat works: a small atom of stars, drawn as if in 3D. A star in the middle (the Knowledge map's: a white-hot
+/* While a chat works: a small atom of stars, drawn as if in 3D, that every few seconds turns into another shape (three
+   dots bobbing in a line, a cube, a double helix) and back (see `PLAN`). A star in the middle (the Knowledge map's: a white-hot
    middle in a soft glow of the theme's accent, its glints turning) and three tiny stars going round it on tilted
    orbits, each leaving a fading trail. The whole atom turns slowly, so a star passing behind the middle one goes small
    and dim, and coming round in front, big and bright. Beside it: what the chat is doing now, a sheen of light running
@@ -8,7 +9,8 @@ import { useEffect, useRef, useState } from "preact/hooks";
 
 /* ---------- the atom ---------- */
 
-type Atom = { c: HTMLCanvasElement; size: number; run: boolean; vis: boolean; drawn: boolean };
+/* `born`: when it started (in seconds, the page's clock), so each one begins as the atom */
+type Atom = { c: HTMLCanvasElement; size: number; run: boolean; vis: boolean; drawn: boolean; born: number };
 const atoms = new Set<Atom>();
 let frame = 0, lastFrame = 0;
 const still = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -53,37 +55,115 @@ if (typeof window !== "undefined") {
   document.addEventListener("visibilitychange", () => { if (visible()) wake(); });
 }
 
-/* the three orbits: how far each plane leans, which way it faces, how fast its star goes and where it starts */
+/* The shapes it goes through, one into the next, round and round: the atom, three dots bobbing in a line, the atom
+   again, a turning cube, the atom again, a turning double helix. Eight stars make every shape; one that a shape does
+   not need is hidden where it will come from next (inside the atom's middle star, behind a dot). Where each star is
+   depends only on the time, so its trail is simply where it was a moment ago, and a change of shape is the stars
+   gliding from one to the other. */
+const ATOM = 0, DOTS = 1, CUBE = 2, HELIX = 3;
+/* besides where its stars are: how bright the middle star is, and how long the trails */
+const LOOK = [{ core: 1, trail: 1 }, { core: 0, trail: 0.15 }, { core: 0, trail: 0.35 }, { core: 0, trail: 0.45 }];
+/* the loop, and how long each shape holds before it changes */
+const PLAN: [number, number][] = [[ATOM, 3.6], [DOTS, 3.0], [ATOM, 3.6], [CUBE, 3.4], [ATOM, 3.6], [HELIX, 3.4]];
+const MOVE = 0.7;   /* how long a change of shape takes */
+
+/* an easing curve as CSS draws one, cubic-bezier(x1, y1, x2, y2): how far along at `x` of the way through */
+function bezier(x1: number, y1: number, x2: number, y2: number) {
+  const at = (p: number, q: number, t: number) => 3 * p * t * (1 - t) * (1 - t) + 3 * q * t * t * (1 - t) + t * t * t;
+  return (x: number) => {
+    let t = x;
+    for (let i = 0; i < 8; i++) {
+      const d = 3 * x1 * (1 - t) * (1 - t) + 6 * (x2 - x1) * t * (1 - t) + 3 * (1 - x2) * t * t;
+      if (Math.abs(d) < 1e-6) break;
+      t = Math.min(1, Math.max(0, t - (at(x1, x2, t) - x) / d));
+    }
+    return at(y1, y2, t);
+  };
+}
+/* motion with weight: a change of shape winds up a touch, goes fast, and overshoots a little as it lands; a turn
+   starts hard and settles */
+const SNAP = bezier(0.7, -0.12, 0.2, 1.14), TURN = bezier(0.6, 0, 0.15, 1.08);
+/* a count that goes up by one every `every` seconds, each step taken in `take` seconds along `ease` and then held */
+function stepped(t: number, every: number, take: number, ease: (x: number) => number) {
+  const n = Math.floor(t / every), f = (t - n * every) / take;
+  return n + (f < 1 ? ease(f) : 1);
+}
+const LOOP = PLAN.reduce((n, p) => n + p[1] + MOVE, 0);
+const K = 8, TRAIL = 24, DT = 0.028;   /* stars, pieces of a trail, and how far back in time each piece is */
+
+/* the atom's three orbits: how far each plane leans, which way it faces, how fast its star goes and where it starts */
 const ORBITS = [
   { tilt: 1.15, turn: 0, speed: 2.7, at: 0 },
   { tilt: 1.15, turn: (Math.PI * 2) / 3, speed: 3.3, at: 2.1 },
   { tilt: 1.15, turn: (Math.PI * 4) / 3, speed: 2.2, at: 4.2 },
 ];
-const TRAIL = 24, STEP = 0.075;   /* how many pieces a trail has, and how far back along the orbit each one is */
+/* the cube's edges and the helix's rungs, drawn faintly between stars while that shape is out */
+const EDGES: [number, number][] = [];
+for (let i = 0; i < 8; i++) for (const bit of [1, 2, 4]) if (!(i & bit)) EDGES.push([i, i | bit]);
+const RUNGS: [number, number][] = [[0, 1], [2, 3], [4, 5], [6, 7]];
 
-type Pt = { x: number; y: number; z: number; f: number };
-/* pre-allocated per-orbit point scratch ring + sort indices so draw() incurs zero heap/closure allocations per frame */
-const PTS: Pt[][] = ORBITS.map(() => Array.from({ length: TRAIL + 1 }, () => ({ x: 0, y: 0, z: 0, f: 1 })));
+type St = { a: number; b: number; w: number };
+/* which shapes are out at time `t` (in seconds since the atom started): `a` going, `b` coming, `w` how far along */
+function stage(t: number, out: St): St {
+  if (still()) { out.a = out.b = ATOM; out.w = 0; return out; }
+  let u = ((t % LOOP) + LOOP) % LOOP;
+  for (let i = 0; i < PLAN.length; i++) {
+    const [id, hold] = PLAN[i];
+    if (u < hold) { out.a = out.b = id; out.w = 0; return out; }
+    u -= hold;
+    if (u < MOVE) { out.a = id; out.b = PLAN[(i + 1) % PLAN.length][0]; out.w = SNAP(u / MOVE); return out; }
+    u -= MOVE;
+  }
+  out.a = out.b = ATOM; out.w = 0; return out;
+}
+
+type P = { x: number; y: number; z: number; a: number; s: number };
+/* where star `i` is in shape `id` at time `t`, on a ball of radius 1 (z towards the viewer), how much it shows and
+   how big it is */
+function form(id: number, i: number, t: number, o: P) {
+  o.a = 1; o.s = 1; o.z = 0;
+  if (id === ATOM) {
+    if (i >= 3) { o.x = 0; o.y = 0; o.a = 0; return; }
+    const ob = ORBITS[i], spin = t * 0.55, ang = ob.at + t * ob.speed;
+    let x = Math.cos(ang), y = Math.sin(ang) * Math.cos(ob.tilt), z = Math.sin(ang) * Math.sin(ob.tilt);
+    const r = ob.turn + spin * 0.35, cr = Math.cos(r), sr = Math.sin(r);
+    const x2 = x * cr - y * sr; y = x * sr + y * cr; x = x2;
+    const cs = Math.cos(spin), ss = Math.sin(spin);
+    o.x = x * cs + z * ss; o.y = y; o.z = -x * ss + z * cs;
+  } else if (id === DOTS) {
+    const j = i % 3;
+    /* each dot hops and falls as if thrown (a parabola: quick off the ground, hanging at the top, quick down), then
+       rests; one after another */
+    const period = 0.95, up = 0.42, u = (((t - j * 0.14) % period) + period) % period / up;
+    o.x = (j - 1) * 0.7; o.y = u < 1 ? -0.42 * 4 * u * (1 - u) : 0; o.y += 0.12; o.s = 1.45; o.a = i < 3 ? 1 : 0;
+  } else if (id === CUBE) {
+    const x = (i & 1 ? 0.58 : -0.58), y = (i & 2 ? 0.58 : -0.58), z = (i & 4 ? 0.58 : -0.58);
+    /* a quarter turn at a time, quick and settling, then a moment still */
+    const ay = 0.6 + stepped(t, 1.05, 0.5, TURN) * (Math.PI / 2), ax = 0.5, cy = Math.cos(ay), sy = Math.sin(ay), cx = Math.cos(ax), sx = Math.sin(ax);
+    const x1 = x * cy + z * sy, z1 = -x * sy + z * cy;
+    o.x = x1; o.y = y * cx - z1 * sx; o.z = y * sx + z1 * cx; o.s = 1;
+  } else {
+    const k = i >> 1, ang = stepped(t, 0.85, 0.42, TURN) * (Math.PI / 2) + k * 0.85 + (i & 1) * Math.PI;
+    o.x = 0.62 * Math.cos(ang); o.z = Math.sin(ang) * 0.9; o.y = (k - 1.5) * 0.44; o.s = 0.95;
+  }
+}
+
+/* every star at each moment of its trail (k = 0 now), with how far towards the viewer, and the shapes then */
+type Pt = { x: number; y: number; z: number; f: number; a: number; s: number };
+const PTS: Pt[][] = Array.from({ length: K }, () => Array.from({ length: TRAIL + 1 }, () => ({ x: 0, y: 0, z: 0, f: 1, a: 0, s: 1 })));
+const PA: P = { x: 0, y: 0, z: 0, a: 0, s: 1 }, PB: P = { x: 0, y: 0, z: 0, a: 0, s: 1 }, NOW: St = { a: 0, b: 0, w: 0 }, THEN: St = { a: 0, b: 0, w: 0 };
 type Item = { kind: 0 | 1 | 2; o: number; k: number; z: number };
 const ITEMS: Item[] = [];
-for (let o = 0; o < ORBITS.length; o++) {
+for (let o = 0; o < K; o++) {
   for (let k = TRAIL; k >= 1; k--) ITEMS.push({ kind: 0, o, k, z: 0 });
   ITEMS.push({ kind: 1, o, k: 0, z: 0 });
 }
 ITEMS.push({ kind: 2, o: 0, k: 0, z: 0 });
+const mix = (p: number, q: number, w: number) => p + (q - p) * w;
 
-/* where a star on orbit `o` is at angle `a`, writing into `out` */
-function placeInto(o: (typeof ORBITS)[number], a: number, ct: number, st: number, cr: number, sr: number, cs: number, ss: number, R: number, out: Pt) {
-  let x = R * Math.cos(a), y = R * Math.sin(a), z = 0;
-  let y2 = y * ct - z * st, z2 = y * st + z * ct; y = y2; z = z2;
-  let x2 = x * cr - y * sr; y2 = x * sr + y * cr; x = x2; y = y2;
-  x2 = x * cs + z * ss; z2 = -x * ss + z * cs; x = x2; z = z2;
-  const f = 1 + 0.22 * (z / R);
-  out.x = x * f; out.y = y * f; out.z = z / R; out.f = f;
-}
-
-function draw(a: Atom, t: number) {
+function draw(a: Atom, now: number) {
   if (!inkRead) readInk();
+  const t = now - a.born;
   const S = a.size, pr = Math.min(2, window.devicePixelRatio || 1), W = Math.round(S * pr);
   if (a.c.width !== W) { a.c.width = W; a.c.height = W; }
   const g = a.c.getContext("2d"); if (!g) return;
@@ -93,46 +173,63 @@ function draw(a: Atom, t: number) {
   const col = (al: number) => `rgba(${r},${gg},${b},${Math.max(0, Math.min(1, al))})`;
   const hot = (al: number) => (light ? col(al) : `rgba(255,255,255,${Math.max(0, Math.min(1, al))})`);
   g.globalCompositeOperation = light ? "source-over" : "lighter";
-  const c = S / 2, R = S * 0.33, spin = t * 0.55;
-  const cs = Math.cos(spin), ss = Math.sin(spin);
+  const c = S / 2, R = S * 0.33;
   const sprites = ensureGlows();
-  for (let oi = 0; oi < ORBITS.length; oi++) {
-    const o = ORBITS[oi], ct = Math.cos(o.tilt), st = Math.sin(o.tilt);
-    const cr = Math.cos(o.turn + spin * 0.35), sr = Math.sin(o.turn + spin * 0.35);
-    const head = o.at + t * o.speed, pts = PTS[oi];
-    for (let k = 0; k <= TRAIL; k++) placeInto(o, head - k * STEP, ct, st, cr, sr, cs, ss, R, pts[k]);
+  stage(t, NOW);
+  for (let k = 0; k <= TRAIL; k++) {
+    const st = k ? stage(t - k * DT, THEN) : NOW, tk = t - k * DT;
+    for (let i = 0; i < K; i++) {
+      form(st.a, i, tk, PA);
+      /* (while changing, `w` dips a little below 0 as it winds up and goes a little past 1 as it lands) */
+      if (st.a !== st.b) form(st.b, i, tk, PB);
+      const w = st.a !== st.b ? st.w : 0, p = PTS[i][k];
+      const z = w ? mix(PA.z, PB.z, w) : PA.z, f = 1 + 0.22 * z;
+      p.x = (w ? mix(PA.x, PB.x, w) : PA.x) * R * f; p.y = (w ? mix(PA.y, PB.y, w) : PA.y) * R * f; p.z = z; p.f = f;
+      p.a = Math.max(0, Math.min(1, w ? mix(PA.a, PB.a, w) : PA.a)); p.s = Math.max(0.3, w ? mix(PA.s, PB.s, w) : PA.s);
+    }
   }
+  const wc = Math.max(0, Math.min(1, NOW.w));
+  const trailW = mix(LOOK[NOW.a].trail, LOOK[NOW.b].trail, wc), coreW = mix(LOOK[NOW.a].core, LOOK[NOW.b].core, wc);
+  /* the cube's edges and the helix's rungs, behind everything */
+  const lines = (list: [number, number][], al: number) => {
+    if (al < 0.01) return;
+    g.lineWidth = 0.6;
+    for (const [p, q] of list) {
+      const P0 = PTS[p][0], Q0 = PTS[q][0];
+      g.strokeStyle = col(al * Math.min(P0.a, Q0.a) * (0.5 + 0.25 * (P0.z + Q0.z + 2) / 2));
+      g.beginPath(); g.moveTo(c + P0.x, c + P0.y); g.lineTo(c + Q0.x, c + Q0.y); g.stroke();
+    }
+  };
+  const shown = (id: number) => (NOW.a === id ? 1 - wc : 0) + (NOW.b === id && wc > 0 ? wc : 0);
+  lines(EDGES, shown(CUBE) * (light ? 0.35 : 0.28));
+  lines(RUNGS, shown(HELIX) * (light ? 0.3 : 0.24));
   for (let i = 0; i < ITEMS.length; i++) {
     const it = ITEMS[i];
-    if (it.kind === 0) {
-      const pts = PTS[it.o];
-      it.z = (pts[it.k].z + pts[it.k - 1].z) * 0.5;
-    } else if (it.kind === 1) {
-      it.z = PTS[it.o][0].z;
-    } else {
-      it.z = 0;
-    }
+    it.z = it.kind === 0 ? (PTS[it.o][it.k].z + PTS[it.o][it.k - 1].z) * 0.5 : it.kind === 1 ? PTS[it.o][0].z : 0;
   }
   ITEMS.sort((x, y) => x.z - y.z);
   g.lineCap = "round";
   for (let i = 0; i < ITEMS.length; i++) {
     const it = ITEMS[i];
     if (it.kind === 0) {
-      const p = PTS[it.o][it.k], q = PTS[it.o][it.k - 1];
+      const p = PTS[it.o][it.k], q = PTS[it.o][it.k - 1], shows = Math.min(p.a, q.a) * trailW;
+      if (shows < 0.01) continue;
       const fade = 1 - it.k / (TRAIL + 1), near = 0.45 + 0.55 * ((p.z + q.z) / 4 + 0.5);
-      g.strokeStyle = col(Math.pow(fade, 1.6) * near * (light ? 0.6 : 0.8));
-      g.lineWidth = (0.2 + 1.0 * fade) * p.f;
+      g.strokeStyle = col(Math.pow(fade, 1.6) * near * (light ? 0.6 : 0.8) * shows);
+      g.lineWidth = (0.2 + 1.0 * fade) * p.f * p.s;
       g.beginPath(); g.moveTo(c + p.x, c + p.y); g.lineTo(c + q.x, c + q.y); g.stroke();
     } else if (it.kind === 1) {
-      const p = PTS[it.o][0], near = (p.z + 1) / 2;
-      const rad = 0.95 * p.f + 0.3 * Math.max(0, p.z), al = 0.45 + 0.55 * near;
+      const p = PTS[it.o][0];
+      if (p.a < 0.01) continue;
+      const near = (p.z + 1) / 2, rad = (0.95 * p.f + 0.3 * Math.max(0, p.z)) * p.s, al = (0.45 + 0.55 * near) * p.a;
       const gr = rad * 2.2;
-      g.globalAlpha = al;
+      g.globalAlpha = Math.max(0, Math.min(1, al));
       g.drawImage(sprites.star, c + p.x - gr, c + p.y - gr, gr * 2, gr * 2);
       g.globalAlpha = 1;
       g.fillStyle = hot(al); g.beginPath(); g.arc(c + p.x, c + p.y, rad, 0, Math.PI * 2); g.fill();
-    } else {
-      const breathe = 1 + 0.12 * Math.sin(t * 2.3), rc = S * 0.1 * breathe, gr = rc * 2.4;
+    } else if (coreW > 0.01) {
+      const breathe = 1 + 0.12 * Math.sin(t * 2.3), rc = S * 0.1 * breathe * (0.35 + 0.65 * coreW), gr = rc * 2.4;
+      g.globalAlpha = coreW;
       g.drawImage(sprites.core, c - gr, c - gr, gr * 2, gr * 2);
       g.save(); g.translate(c, c); g.rotate(t * 0.6);
       const arm = rc * (2.1 + 0.4 * Math.sin(t * 1.7));
@@ -143,6 +240,7 @@ function draw(a: Atom, t: number) {
       }
       g.restore();
       g.fillStyle = hot(1); g.beginPath(); g.arc(c, c, rc * 0.62, 0, Math.PI * 2); g.fill();
+      g.globalAlpha = 1;
     }
   }
   a.drawn = true;
@@ -170,7 +268,7 @@ export function Stars({ run = true, size = 24 }: { run?: boolean; size?: number 
   const ref = useRef<HTMLCanvasElement>(null), me = useRef<Atom | null>(null);
   useEffect(() => {
     const el = ref.current!;
-    const a: Atom = { c: el, size, run, vis: true, drawn: false };
+    const a: Atom = { c: el, size, run, vis: true, drawn: false, born: performance.now() / 1000 };
     me.current = a; atoms.add(a);
     let io: IntersectionObserver | null = null;
     if (typeof IntersectionObserver === "function") {
