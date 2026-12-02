@@ -244,6 +244,8 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
 .you-acts > *, .turn-acts > * { position: relative; }
 .you > .you-acts { right: 6px; max-width: none; padding: 0; background: none; border-radius: 0; white-space: nowrap; }
 .turn-acts { left: 0; bottom: -20px; }
+/* a reply whose links stay out (it failed: Retry) keeps room for them, so what follows never sits on them */
+.turn:has(> .turn-acts.shown) { margin-bottom: 34px; }
 .you:hover > .you-acts, .you > .you-acts:focus-within, .turn:hover > .turn-acts, .turn-acts:focus-within, .turn-acts.shown { opacity: 1; visibility: visible; transition-delay: 0s; }
 .you-acts .linkish, .turn-acts .linkish { font-size: 12px; color: var(--faint); text-decoration: none; }
 .you-acts .linkish:hover, .turn-acts .linkish:hover, .turn-acts.shown .retry { color: var(--text); text-decoration: none; }

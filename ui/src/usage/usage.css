@@ -55,6 +55,8 @@ button.pname:hover { background: var(--hover); }
 .us-card-head span { margin-left: auto; font-size: 12px; color: var(--dim); white-space: nowrap; }
 .us-grid { display: grid; gap: 12px; }
 .us-acct h3 { display: flex; align-items: center; gap: 8px; }
+/* an account is named by its email, which may be long: it wraps rather than push the checked time off the card */
+.us-acct h3, .us-card-head h3 { min-width: 0; overflow-wrap: anywhere; }
 /* a limit as a ring: it empties as it is used */
 .us-rings { display: grid; grid-template-columns: repeat(auto-fill, minmax(152px, 1fr)); gap: 16px; }
 .ring { position: relative; display: flex; flex-direction: column; align-items: center; gap: 10px; margin: 0; padding: 8px 4px; border-radius: 10px; outline: none; }

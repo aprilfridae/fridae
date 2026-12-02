@@ -14,7 +14,10 @@ export type Answer = (id: string, said: string) => void;
 /* one thing on the page: finished work to approve (`item`) or a to-do only the user can do (`need`) */
 export type Thing = { key: string; id: string; path: string; item?: ReviewItem; need?: NeedCard; media: string[]; pics: string[]; said: string | null };
 
-const needCards = (r?: ReviewReply) => ((r && r.needs) || []).filter((c) => !LEAD_CARDS.includes(c.note || ""));
+/* a chat's own card whose turn failed (app-rs/src/agents.rs: "It stopped with an error: ..."; titled with the user's
+   last message) is not a to-do: the chat shows the error with Retry, and the card read as if the AI asked for it */
+const FAILED = "It stopped with an error";
+const needCards = (r?: ReviewReply) => ((r && r.needs) || []).filter((c) => !LEAD_CARDS.includes(c.note || "") && !(c.note || "").startsWith(FAILED));
 const shown = (done: Done, id: string) => !done[id] || !done[id].gone;
 export const isClip = (file: string) => /\.(mp4|mov)$/i.test(file);
 /* a project on another of the user's computers has its pictures there too (`via`: ui/src/remote/route.ts) */

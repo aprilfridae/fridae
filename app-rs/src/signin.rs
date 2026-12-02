@@ -225,10 +225,16 @@ pub fn second_ready(id: &str) -> bool {
     with(id, |e| matches!(e.known, Known::In(_)) && !e.by_key).unwrap_or(false) && !same_as_first(id)
 }
 
+/// Who the tool last said is signed in to a sign-in (an AI's own, or an added account's "<ai>:<folder>"), as it
+/// said it (an email for Claude Code and agy); None while that is not known or nobody is.
+pub fn who(id: &str) -> Option<String> {
+    with(id, |e| if let Known::In(Some(w)) = &e.known { Some(w.trim().to_string()) } else { None }).flatten().filter(|w| !w.is_empty())
+}
+
 /// Whether an added account's sign-in names the same account as the user's own, or as one added before it.
 pub fn same_as_first(id: &str) -> bool {
     let Some((ai, name)) = extra(id) else { return false };
-    let who = |id: &str| with(id, |e| if let Known::In(Some(w)) = &e.known { Some(w.trim().to_lowercase()) } else { None }).flatten();
+    let who = |id: &str| who(id).map(|w| w.to_lowercase());
     let Some(mine) = who(id) else { return false };
     let earlier: Vec<String> = crate::accounts::list(ai).into_iter().take_while(|n| n != name).map(|n| crate::accounts::id_of(ai, &n)).collect();
     who(ai).is_some_and(|w| w == mine) || earlier.iter().any(|e| who(e).is_some_and(|w| w == mine))

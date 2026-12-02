@@ -2,7 +2,8 @@
    fields are ui/index.html's (.rv-item, .rv-media, .rv-change there are shared with Settings' Skills cards): this is
    only the box's own look. Each thing is its pictures (press one to see it large), its title, and Approve or Ask for
    changes; a to-do only the user can do has Done. */
-.waiting { margin: 8px 0 16px; container-type: inline-size; }
+/* (room above it for the links that hang under the reply before it: Retry, Fork chat from here) */
+.waiting { margin: 34px 0 16px; container-type: inline-size; }
 .waiting h3 { margin: 0 0 8px; font-size: 14px; line-height: 20px; font-weight: 600; color: var(--text); }
 .waiting * { font-family: inherit; letter-spacing: 0; }
 /* Show more / Show fewer: a quiet line under the box */

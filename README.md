@@ -224,6 +224,8 @@ Fridae's own folder and brought up to date after every turn, and every chat asks
   at once. If a message can't be sent, its words and files come back. A chat compacts itself once it holds about
   400,000 tokens; change that, or leave it to the AI, in Settings, Chats, **Compact after**. A chat that moved to
   another of your accounts when one ran out goes back to the first once its usage resets.
+  The usage page names each account by the email signed in to it. A reply that failed keeps **Retry** and
+  **Fork chat from here** in sight under it, with room so nothing below covers them.
   When a turn changes files, **See changes?** peeks out of the chat's top bar for a few seconds; press it and it
   grows into the changes, file by file, coloured as code. Each file has **Ask about this change**, **Show in
   Finder** and **Revert this file** (which asks first, and can be put back). Press anywhere outside the changes or the small arrow tab under it to put
@@ -298,7 +300,7 @@ thing is its pictures or clip (press a picture to see it large), its title,
 and two buttons. Press **Approve**, or press **Ask for changes** and write a
 short note: a fresh expert of the same kind redoes the work with your note,
 and the new version replaces the old one. A to-do only you can do has
-**Done**. To tell the run something, write to the Lead in its chat.
+**Done**. A reply that failed is not a to-do: its chat shows the error, with Retry. To tell the run something, write to the Lead in its chat.
 
 **Pause and Resume.** Pause stops the Lead handing out new work; experts
 already working finish. While a run is paused, your messages to the Lead wait

@@ -471,7 +471,8 @@ pub fn near_in(store: &Map<String, Value>, ai: &str, account: &str, share: f64, 
         .next()
 }
 
-/// An account as the page names it, and where it sorts; None for an added account that is no longer there.
+/// An account as the page names it (by who is signed in to it, its email, once its tool has said; until then by
+/// its place), and where it sorts; None for an added account that is no longer there.
 fn place(ai: &str, account: &str) -> Option<(String, u8)> {
     let name = match ai {
         "claude" => "Claude",
@@ -480,7 +481,16 @@ fn place(ai: &str, account: &str) -> Option<(String, u8)> {
         _ => return None,
     };
     let n = if account == OWN { 1 } else { crate::accounts::position(ai, account)? };
-    Some((format!("{name} · Account {n}"), n))
+    let id = if account == OWN { ai.to_string() } else { crate::accounts::id_of(ai, account) };
+    Some((named(name, crate::signin::who(&id).as_deref(), n), n))
+}
+
+/// An account's name on the page: "Claude · me@example.com", or "Claude · Account 2" while who it is is not known.
+fn named(name: &str, who: Option<&str>, n: u8) -> String {
+    match who {
+        Some(w) => format!("{name} · {w}"),
+        None => format!("{name} · Account {n}"),
+    }
 }
 
 /// The page's shape: {"accounts": [{ai, account, label, checked, error?, windows: [{id, label, used, resets,
@@ -899,6 +909,12 @@ mod tests {
         assert!(s["codex:own"].get("error").is_none());
         apply(&mut s, "codex", OWN, Said::None, 1700.0);
         assert!(!s.contains_key("codex:own"));
+    }
+
+    #[test]
+    fn an_account_is_named_by_its_email_once_known() {
+        assert_eq!(named("Gemini", Some("someone@example.com"), 2), "Gemini · someone@example.com");
+        assert_eq!(named("Claude", None, 2), "Claude · Account 2", "until its tool says who, by its place");
     }
 
     #[test]
