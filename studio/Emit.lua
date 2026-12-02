@@ -363,7 +363,10 @@ local function syncHeartbeat()
 			local active = table.clone(Emit._active)
 			for _, inst in ipairs(active) do
 				if not inst.finished then
-					inst:_step(dt)
+					local ok, err = pcall(inst._step, inst, dt)
+					if not ok then
+						note("step error: %s", tostring(err))
+					end
 				end
 			end
 			if #Emit._active == 0 and sharedConn then

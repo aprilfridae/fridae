@@ -47,6 +47,8 @@ end)
 -- ------------------------------------------------------------------ output
 local logs = {}
 local OWN = "[Fridae]"
+local inLongPoll, wasConnectedNow, pushQueued = false, false, false
+local schedulePush
 connect(LogService.MessageOut, function(message, kind)
 	local level = kind == Enum.MessageType.MessageError and "error" or kind == Enum.MessageType.MessageWarning and "warning" or nil
 	if not level or string.find(message, OWN, 1, true) then
@@ -56,6 +58,9 @@ connect(LogService.MessageOut, function(message, kind)
 		table.remove(logs, 1)
 	end
 	table.insert(logs, { level = level, text = string.sub(message, 1, 600), t = os.time() })
+	if EDIT and schedulePush then
+		schedulePush()
+	end
 end)
 
 -- --------------------------------------------------------------- selection
@@ -87,6 +92,9 @@ end
 if EDIT then
 	connect(Selection.SelectionChanged, function()
 		selectionDirty = true
+		if schedulePush then
+			schedulePush()
+		end
 	end)
 end
 
@@ -581,6 +589,61 @@ local function sync(longWait)
 	return true, decoded or {}
 end
 
+local function pushDirtyNow()
+	if not alive or not EDIT or (#logs == 0 and not selectionDirty) then
+		return
+	end
+	local body = { dm = DM, version = VERSION, place = { name = game.Name, id = game.PlaceId }, logs = logs, results = {} }
+	local sentDirty = selectionDirty
+	if sentDirty then
+		selectionDirty = false
+		body.selection = describeSelection()
+	end
+	local sentLogs = logs
+	logs = {}
+	local okBody, encoded = pcall(function()
+		return HttpService:JSONEncode(body)
+	end)
+	if not okBody then
+		if sentDirty then
+			selectionDirty = true
+		end
+		return
+	end
+	local ok, response = pcall(function()
+		return HttpService:RequestAsync({
+			Url = URL .. "?push=1",
+			Method = "POST",
+			Headers = { ["Content-Type"] = "application/json", ["X-Fridae"] = TOKEN },
+			Body = encoded,
+		})
+	end)
+	if not ok or not response.Success then
+		for i = #sentLogs, 1, -1 do
+			table.insert(logs, 1, sentLogs[i])
+		end
+		while #logs > 100 do
+			table.remove(logs, 1)
+		end
+		if sentDirty then
+			selectionDirty = true
+		end
+	end
+end
+
+schedulePush = function()
+	if not alive or not EDIT or not inLongPoll or not wasConnectedNow or pushQueued then
+		return
+	end
+	pushQueued = true
+	task.delay(0.15, function()
+		pushQueued = false
+		if inLongPoll and wasConnectedNow then
+			pushDirtyNow()
+		end
+	end)
+end
+
 task.spawn(function()
 	local wasConnected = nil
 	while alive do
@@ -588,8 +651,10 @@ task.spawn(function()
 		local quiet = not EDIT and #logs == 0
 		local wait = 1
 		if not quiet then
-			local longWait = (EDIT and wasConnected and #results == 0 and #logs == 0 and not selectionDirty) and 15 or 0
+			local longWait = (EDIT and wasConnected and #results == 0 and #logs == 0 and not selectionDirty) and 5 or 0
+			inLongPoll = longWait > 0
 			local connected, reply = sync(longWait)
+			inLongPoll = false
 			if connected then
 				for _, command in ipairs(reply.commands or {}) do
 					local ok, result = pcall(handle, command)
@@ -607,6 +672,7 @@ task.spawn(function()
 				paint(connected, reply or {})
 			end
 			wasConnected = connected
+			wasConnectedNow = connected == true
 		end
 		if wait > 0 then
 			task.wait(wait)

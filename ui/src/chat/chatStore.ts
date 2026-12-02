@@ -11,6 +11,7 @@ import { changesPeek } from "../changes/Changes";
 import { btwEvent } from "./Btw";
 import { useEffect, useReducer } from "preact/hooks";
 import { H } from "./host";
+import { cap } from "./md";
 import { C } from "./compose";
 import { replyOver } from "../remote/move";
 import { accountWord } from "./AccountChip";
@@ -400,20 +401,27 @@ export function event(p: any, e: any): string | void {
     toLatest(tl);
   } else if (e.kind === "text") {
     /* The agent's last line "STATUS: <WORD>" is for the app, not the reader: it is never shown as written (the saved
-       chat keeps it). It still updates p.last so the sidebar, notifications, and Dock badge work, without floating
-       a status tag on the right side of the turn. */
+       chat keeps it). DONE, CONTINUE, and bare WAITING stay hidden from the turn body/tags, while NEEDS YOU and any
+       custom status word or reason ("WAITING: ...", "BLOCKED: ...") are shown as plain-word tags so nothing the agent
+       communicated is lost. */
     const said = /(?:^|\n)[ \t]*STATUS:[ \t]*(CONTINUE|DONE|NEEDS YOU[^\n]*)\s*$/i.exec(e.text) || /(?:^|\n)[ \t]*STATUS:[ \t]*([A-Z][A-Z _-]*(?::[^\n]*)?)\.?\s*$/.exec(e.text);
     const text = said ? e.text.slice(0, said.index).trimEnd() : e.text;
-    let body = text;
+    let plain = "";
     if (said) {
       const st = said[1].trim(), up = st.toUpperCase(), colon = st.indexOf(":");
       const word = (colon < 0 ? st : st.slice(0, colon)).trim().toUpperCase(), why = colon < 0 ? "" : st.slice(colon + 1).trim();
       const needs = /^NEEDS YOU/.test(up);
+      plain = needs ? st.replace(/^needs you:?\s*/i, "Needs you: ")
+        : (word === "DONE" || word === "CONTINUE") ? ""
+        : word === "WAITING" ? (why ? "Waiting: " + why : "")
+        : cap(word.toLowerCase()) + (why ? ": " + why : "");
       p.last = needs ? "Needs you" : word === "DONE" ? "Finished" : word === "CONTINUE" ? "Carrying on" : word === "WAITING" ? "Waiting for you" : p.last;
-      if (!body && needs && why) body = why;
     }
     /* a message that was only the STATUS line, with nothing to say in its place, starts no turn */
-    if (body) add(p, part("prose", { text: body }));
+    if (text || plain) {
+      if (text) add(p, part("prose", { text }));
+      if (plain) { const t = turnOf(p); t.parts.push(part("tag", { text: plain })); touch(t); }
+    }
     if (p.turn) { calmSteps(p.turn); touch(p.turn); }
     p.now = "Writing";
   } else if (e.kind === "images") {

@@ -335,16 +335,33 @@ pub fn apply(store: &mut Map<String, Value>, ai: &str, account: &str, said: Said
 static STORE_CACHE: Mutex<Option<(std::path::PathBuf, Option<(SystemTime, u64)>, Map<String, Value>)>> = Mutex::new(None);
 static WATCH_WAKE: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
 static WATCH_ACTIVE: AtomicBool = AtomicBool::new(true);
+static WATCH_FORCE: AtomicBool = AtomicBool::new(false);
+static WATCH_PARKED: AtomicBool = AtomicBool::new(false);
 static LAST_PROBE: Mutex<Option<Instant>> = Mutex::new(None);
 
+/// Explicit wake for usage refresh, account changes, sign-in/out, limit hits, or shutdown: probes right away.
 pub fn wake_watch() {
     WATCH_ACTIVE.store(true, Ordering::SeqCst);
+    WATCH_FORCE.store(true, Ordering::SeqCst);
     WATCH_WAKE.1.notify_all();
+}
+
+/// Turn-end activity signal: wakes `watch()` only if it is parked idle; never breaks the `EVERY` probe cooldown.
+pub fn note_activity() {
+    WATCH_ACTIVE.store(true, Ordering::SeqCst);
+    if WATCH_PARKED.load(Ordering::SeqCst) {
+        WATCH_WAKE.1.notify_all();
+    }
 }
 
 /// True when `probe_all` has not finished within `max_age`.
 pub fn stale(max_age: Duration) -> bool {
     LAST_PROBE.lock().unwrap_or_else(|e| e.into_inner()).is_none_or(|t| t.elapsed() >= max_age)
+}
+
+fn probe_remaining(max_age: Duration) -> Option<Duration> {
+    let elapsed = (*LAST_PROBE.lock().unwrap_or_else(|e| e.into_inner()))?.elapsed();
+    max_age.checked_sub(elapsed).filter(|d| !d.is_zero())
 }
 
 /// Latest `resets` timestamp (<= `now`) of a previously exhausted window (`used >= 0.99`) persisted for `(ai, account)`.
@@ -747,21 +764,28 @@ fn any_exhausted() -> bool {
     })
 }
 
-/// The background probe: at start, then every `EVERY` (`RETRY` after a failure) while chats are active or a limit
-/// cooldown is running. When all chats and accounts are idle, parks on `WATCH_WAKE` with zero subprocess spawns
-/// until woken by a chat turn, account change, or refresh.
+/// The background probe: at start, then at most once every `EVERY` (`RETRY` after a failure) while chats are active
+/// or a limit cooldown is running. Explicit refreshes (`wake_watch`) probe promptly; normal turn activity
+/// (`note_activity`) resumes the timer from idle sleep without spawning `probe_all()` after every turn.
 pub fn watch() {
     // Defer initial background probe by 12s after launch so startup prioritizes opening chats and UI responsiveness;
     // woken immediately if a turn runs or the user opens Usage/Settings (`wake_watch`).
     {
         let g = WATCH_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
-        if !WATCH_ACTIVE.swap(false, Ordering::SeqCst) && !crate::agents::shutting() {
+        if !WATCH_ACTIVE.swap(false, Ordering::SeqCst) && !WATCH_FORCE.load(Ordering::SeqCst) && !crate::agents::shutting() {
             drop(WATCH_WAKE.1.wait_timeout(g, Duration::from_secs(12)));
         }
     }
     let mut fails = 0u32;
+    let mut wait = EVERY;
     while !crate::agents::shutting() {
-        let wait = if probe_all() { fails = 0; EVERY } else { fails += 1; RETRY.saturating_mul(1 << (fails - 1).min(6)).min(EVERY) };
+        let forced = WATCH_FORCE.swap(false, Ordering::SeqCst);
+        if !forced && let Some(rem) = probe_remaining(wait) {
+            let g = WATCH_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
+            drop(WATCH_WAKE.1.wait_timeout(g, rem));
+            continue;
+        }
+        wait = if probe_all() { fails = 0; EVERY } else { fails += 1; RETRY.saturating_mul(1 << (fails - 1).min(6)).min(EVERY) };
         let g = WATCH_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
         let active_or_cooling = WATCH_ACTIVE.swap(false, Ordering::SeqCst)
             || crate::agents::agents().iter().any(|a| a.busy())
@@ -770,7 +794,11 @@ pub fn watch() {
         if active_or_cooling {
             drop(WATCH_WAKE.1.wait_timeout(g, wait));
         } else {
-            drop(WATCH_WAKE.1.wait(g));
+            WATCH_PARKED.store(true, Ordering::SeqCst);
+            if !WATCH_ACTIVE.load(Ordering::SeqCst) && !WATCH_FORCE.load(Ordering::SeqCst) && !crate::agents::shutting() {
+                drop(WATCH_WAKE.1.wait(g));
+            }
+            WATCH_PARKED.store(false, Ordering::SeqCst);
         }
     }
 }
@@ -935,6 +963,14 @@ mod tests {
         crate::accounts::mark_used_of("claude", Some("claude-2-rst"), exp);
         assert!(crate::accounts::used_until_of("claude", Some("claude-2-rst"), now).is_none());
         assert_eq!(crate::accounts::reset_at_of("claude", Some("claude-2-rst")), exp);
+
+        // note_activity() must not set WATCH_FORCE so turn ends never bypass the EVERY probe cooldown.
+        WATCH_FORCE.store(false, Ordering::SeqCst);
+        note_activity();
+        assert!(!WATCH_FORCE.load(Ordering::SeqCst));
+        *LAST_PROBE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        assert!(!stale(EVERY));
+        assert!(probe_remaining(EVERY).is_some());
     }
 
     #[test]

@@ -10,110 +10,57 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
-    time::{Duration, Instant},
 };
 #[cfg(not(test))]
 use std::{
     collections::HashMap,
     sync::{LazyLock, Mutex},
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 
 use serde_json::{Value, json};
 
 use crate::paths::{self, PATHS};
 
-/// Settings every git the app runs starts with: no hooks, no fsmonitor, no attribute filters, no external diff/pager,
-/// and no `ext::` transport helper.
+/// Settings every git the app runs starts with: no hooks, no fsmonitor, no auto-signing, no pager, and no `ext::`
+/// transport helper (without clearing credential helpers, SSH commands, or attribute filters such as Git LFS).
 pub const GIT_SAFE: &[&str] = &[
     "-c", "core.hooksPath=/dev/null",
     "-c", "core.fsmonitor=false",
     "-c", "commit.gpgsign=false",
-    "-c", "core.attributesFile=/dev/null",
     "-c", "core.pager=cat",
-    "-c", "diff.external=",
     "-c", "protocol.ext.allow=never",
 ];
 
 const GIT_READ_CAP: u64 = 4 * 1024 * 1024;
-const GIT_LOCAL_TIMEOUT: Duration = Duration::from_secs(15);
-const GIT_NET_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub fn git_installed() -> bool {
     paths::which("git").is_some()
 }
 
-/// Neutralises dangerous repo-local `.git/config` keys (filter/diff drivers and transport/credential commands)
-/// without breaking user-global config. Zero extra subprocesses.
-fn repo_local_safety_args(dir: &Path) -> Vec<String> {
-    let mut extra = Vec::new();
-    let cfg_path = dir.join(".git").join("config");
-    let Ok(meta) = fs::symlink_metadata(&cfg_path) else { return extra };
-    if !meta.is_file() || meta.len() > 1024 * 1024 {
-        return extra;
-    }
-    let Ok(cfg) = fs::read_to_string(&cfg_path) else { return extra };
-    let low = cfg.to_ascii_lowercase();
-    for (needle, key) in [
-        ("sshcommand", "core.sshCommand="),
-        ("askpass", "core.askPass="),
-        ("gitproxy", "core.gitProxy="),
-        ("helper", "credential.helper="),
-        ("textconv", "diff.external="),
-    ] {
-        if low.contains(needle) {
-            extra.push("-c".into());
-            extra.push(key.into());
-        }
-    }
-    for line in cfg.lines() {
-        let t = line.trim();
-        let Some(inner) = t.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else { continue };
-        let mut parts = inner.splitn(2, char::is_whitespace);
-        let kind = parts.next().unwrap_or("").trim().to_ascii_lowercase();
-        let name = parts.next().unwrap_or("").trim().trim_matches('"');
-        if name.is_empty() {
-            continue;
-        }
-        if kind == "filter" {
-            for k in ["clean", "smudge", "process"] {
-                extra.push("-c".into());
-                extra.push(format!("filter.{name}.{k}="));
-            }
-        } else if kind == "diff" {
-            for k in ["textconv", "command"] {
-                extra.push("-c".into());
-                extra.push(format!("diff.{name}.{k}="));
-            }
-        }
-    }
-    extra
-}
-
 fn read_capped(mut r: impl Read, cap: u64) -> Vec<u8> {
     let mut out = Vec::new();
     let _ = (&mut r).take(cap).read_to_end(&mut out);
+    // Drain excess output so long commands finish cleanly without filling the pipe or hitting SIGPIPE.
+    let _ = std::io::copy(&mut r, &mut std::io::sink());
     out
 }
 
-/// Run git in a folder with output and timeout bounds. Never runs the game's `.git` hooks, fsmonitor, attribute filters,
-/// or external drivers: an agent can write the game's `.git` folder, and checkpoints run outside any agent's rules.
+/// Run git in a folder. Never runs the game's hooks, fsmonitor, auto-signing, pager, or `ext::` transport helpers:
+/// checkpoints run outside any agent's hooks while leaving user SSH keys, keychains, and Git LFS working.
 fn run_git(dir: &Path, args: &[&str]) -> (bool, String) {
-    let net = matches!(args.first().copied(), Some("push" | "pull" | "fetch"));
-    run_git_bounded(dir, args, GIT_READ_CAP, if net { GIT_NET_TIMEOUT } else { GIT_LOCAL_TIMEOUT })
+    run_git_bounded(dir, args, GIT_READ_CAP)
 }
 
-fn run_git_bounded(dir: &Path, args: &[&str], cap: u64, timeout: Duration) -> (bool, String) {
+fn run_git_bounded(dir: &Path, args: &[&str], cap: u64) -> (bool, String) {
     let mut cmd = Command::new("git");
     cmd.args(GIT_SAFE)
-        .args(repo_local_safety_args(dir))
         .args(args)
         .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_ATTR_NOSYSTEM", "1");
+        .env("GIT_TERMINAL_PROMPT", "0");
     paths::quiet(&mut cmd);
     let mut child = match cmd.start() {
         Ok(c) => c,
@@ -121,19 +68,7 @@ fn run_git_bounded(dir: &Path, args: &[&str], cap: u64, timeout: Duration) -> (b
     };
     let out_h = child.stdout.take().map(|r| thread::spawn(move || read_capped(r, cap)));
     let err_h = child.stderr.take().map(|r| thread::spawn(move || read_capped(r, 64 * 1024)));
-    let until = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break Ok(s),
-            Ok(None) if Instant::now() < until => thread::sleep(Duration::from_millis(15)),
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break Err("Git took too long and was stopped.");
-            }
-            Err(e) => break Err(if e.kind() == std::io::ErrorKind::TimedOut { "Git took too long and was stopped." } else { "Git failed while running." }),
-        }
-    };
+    let status = child.wait();
     let stdout = out_h.and_then(|h| h.join().ok()).unwrap_or_default();
     let stderr = err_h.and_then(|h| h.join().ok()).unwrap_or_default();
     match status {
@@ -145,7 +80,7 @@ fn run_git_bounded(dir: &Path, args: &[&str], cap: u64, timeout: Duration) -> (b
             }
             (s.success(), text)
         }
-        Err(why) => (false, why.to_string()),
+        Err(e) => (false, format!("Git failed while running: {e}")),
     }
 }
 
@@ -965,7 +900,7 @@ const CHANGES_CAP: usize = 40_000;
 /// external diff, no text conversion), and nothing outside the folder is read (no links followed). Empty when nothing
 /// changed.
 fn changes_text(dir: &Path) -> String {
-    let (ok_z, status_z) = run_git_bounded(dir, &["status", "--porcelain=v1", "-uall", "-z"], 256 * 1024, GIT_LOCAL_TIMEOUT);
+    let (ok_z, status_z) = run_git_bounded(dir, &["status", "--porcelain=v1", "-uall", "-z"], 256 * 1024);
     if !ok_z || status_z.is_empty() {
         return String::new();
     }
@@ -988,11 +923,11 @@ fn changes_text(dir: &Path) -> String {
     let diff_cap = (CHANGES_CAP * 4) as u64;
     let has_head = run_git(dir, &["rev-parse", "--verify", "-q", "HEAD"]).0;
     let diff = if has_head {
-        run_git_bounded(dir, &[&DIFF[..], &["HEAD", "--"]].concat(), diff_cap, GIT_LOCAL_TIMEOUT).1
+        run_git_bounded(dir, &[&DIFF[..], &["HEAD", "--"]].concat(), diff_cap).1
     } else {
         [
-            run_git_bounded(dir, &[&DIFF[..], &["--cached", "--"]].concat(), diff_cap, GIT_LOCAL_TIMEOUT).1,
-            run_git_bounded(dir, &[&DIFF[..], &["--"]].concat(), diff_cap, GIT_LOCAL_TIMEOUT).1,
+            run_git_bounded(dir, &[&DIFF[..], &["--cached", "--"]].concat(), diff_cap).1,
+            run_git_bounded(dir, &[&DIFF[..], &["--"]].concat(), diff_cap).1,
         ]
         .join("\n")
     };

@@ -102,17 +102,17 @@ function draw(a: Atom, t: number) {
     const head = o.at + t * o.speed, pts = PTS[oi];
     for (let k = 0; k <= TRAIL; k++) placeInto(o, head - k * STEP, ct, st, cr, sr, cs, ss, R, pts[k]);
   }
-  let idx = 0;
-  for (let oi = 0; oi < ORBITS.length; oi++) {
-    const pts = PTS[oi];
-    for (let k = TRAIL; k >= 1; k--) {
-      const it = ITEMS[idx++];
-      it.z = (pts[k].z + pts[k - 1].z) * 0.5;
+  for (let i = 0; i < ITEMS.length; i++) {
+    const it = ITEMS[i];
+    if (it.kind === 0) {
+      const pts = PTS[it.o];
+      it.z = (pts[it.k].z + pts[it.k - 1].z) * 0.5;
+    } else if (it.kind === 1) {
+      it.z = PTS[it.o][0].z;
+    } else {
+      it.z = 0;
     }
-    const it = ITEMS[idx++];
-    it.z = pts[0].z;
   }
-  ITEMS[idx].z = 0;
   ITEMS.sort((x, y) => x.z - y.z);
   g.lineCap = "round";
   for (let i = 0; i < ITEMS.length; i++) {

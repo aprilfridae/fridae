@@ -200,8 +200,8 @@ div.g-row { cursor: default; }
 .app { height: 100%; display: grid; grid-template-columns: min(var(--side-w, 232px), 50vw) minmax(0, 1fr); }
 /* the logo at the top always turns; a new chat's sigil turns while anything works */
 @keyframes logo-turn { to { transform: rotate(360deg); } }
-body.working .brand img, body.working .sigil { animation: logo-turn 10s linear infinite; }
-@media (prefers-reduced-motion: reduce) { body.working .brand img, body.working .sigil { animation: none; } }
+.brand img, body.working .sigil { animation: logo-turn 10s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .brand img, body.working .sigil { animation: none; } }
 
 .nav .tab .n.strong { font-weight: 700; color: var(--text); }
 
@@ -1524,9 +1524,16 @@ function onEvent(e) {
     const p = agents.get(e.agent); if (!p) return;
     agents.delete(e.agent);
     /* a closed expert keeps its line in the chat that started it, and its row in the sidebar: either opens it again;
-       if the user is actively reading this helper's transcript when it auto-closes, leave it readable until they move on */
+       if the user was viewing that helper when it closed, return to its parent chat (or the project view) instead of a blank screen */
     fridae.chat.closed(p);
-    if (current === e.agent && !isHelper(p)) { current = null; if (bootMark !== Infinity && view === "chat" && curProj !== null) showProject(curProj, "chat"); }
+    if (current === e.agent) {
+      current = null;
+      if (bootMark !== Infinity && view === "chat") {
+        const par = isHelper(p) && p.parent && agents.has(p.parent) ? p.parent : null;
+        if (par) select(par);
+        else if (curProj !== null) showProject(curProj, "chat");
+      }
+    }
     if (p === researchPane) researchPane = null;
     sideToStore(); loadHistory(); refresh(); return;   /* refresh: New chat counts the freed slot at once */
   }

@@ -715,6 +715,7 @@ pub fn joined(p: &Prepared, agent: &Agent, role: &str, brief: &str) {
     let what = if p.tree.is_some() { "in its own copy" } else { "reading only" };
     post_in(run, "system", &[], "system", &format!("@{} joined as {role}, {what}.", p.name));
     write_index(&all);
+    drop(all);
     wake_watch();
 }
 
@@ -1278,13 +1279,17 @@ fn watch_run(run: &mut Run, now: f64) {
 }
 
 /// The watchdog's loop: sleeps on `WATCH_WAKE` with zero idle wakeups whenever no swarm run exists, and wakes every
-/// 3 s while a run is active.
+/// 3 s while a run is active. Never holds `WATCH_WAKE` and `RUNS` at the same time so `joined` + `watch` cannot deadlock.
 pub fn watch() {
     let (m, cv) = &*WATCH_WAKE;
     loop {
+        {
+            let mut g = m.lock().unwrap_or_else(|e| e.into_inner());
+            *g = false;
+        }
         if runs().is_empty() {
             let mut g = m.lock().unwrap_or_else(|e| e.into_inner());
-            while !*g && runs().is_empty() {
+            while !*g {
                 g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
             }
             *g = false;
@@ -1292,7 +1297,6 @@ pub fn watch() {
             let g = m.lock().unwrap_or_else(|e| e.into_inner());
             let (mut g, _) = cv.wait_timeout(g, Duration::from_secs(3)).unwrap_or_else(|e| e.into_inner());
             *g = false;
-            drop(g);
         }
         tick(paths::now_secs());
     }

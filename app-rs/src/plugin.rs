@@ -398,7 +398,7 @@ pub fn revert_within(since: f64, secs: u64, exact: bool) -> Value {
            "no_snapshot": r["result"]["no_snapshot"] == true, "text": text})
 }
 
-fn sync_wait(body: &Value, wait: Duration) -> Value {
+fn sync_wait(body: &Value, wait: Duration, push_only: bool) -> Value {
     let dm = body["dm"].as_str().unwrap_or("Edit").to_string();
     let is_edit = dm == "Edit";
     let (commands, chats) = {
@@ -429,7 +429,7 @@ fn sync_wait(body: &Value, wait: Duration) -> Value {
         if had_results {
             ANSWERED.notify_all();
         }
-        if is_edit && l.commands.is_empty() && !wait.is_zero() && !agents::shutting() {
+        if !push_only && is_edit && l.commands.is_empty() && !wait.is_zero() && !agents::shutting() {
             struct PollGuard;
             impl Drop for PollGuard {
                 fn drop(&mut self) {
@@ -456,7 +456,7 @@ fn sync_wait(body: &Value, wait: Duration) -> Value {
             l.seen.insert(dm, paths::now_secs());
             (std::mem::take(&mut l.commands), l.chats.clone())
         } else {
-            let commands = if is_edit { std::mem::take(&mut l.commands) } else { Vec::new() };
+            let commands = if !push_only && is_edit { std::mem::take(&mut l.commands) } else { Vec::new() };
             (commands, l.chats.clone())
         }
     };
@@ -467,7 +467,11 @@ fn sync_wait(body: &Value, wait: Duration) -> Value {
 
 #[cfg(test)]
 fn sync(body: &Value) -> Value {
-    sync_wait(body, Duration::ZERO)
+    sync_wait(body, Duration::ZERO, false)
+}
+
+fn sync_is_push(url: &str) -> bool {
+    url.split_once('?').is_some_and(|(_, q)| q.split('&').any(|pair| pair == "push=1" || pair == "push=true"))
 }
 
 fn sync_wait_secs(url: &str) -> Duration {
@@ -518,8 +522,9 @@ pub fn start() {
                 let allowed = is_local(&req) && secret.len() >= 32 && head(&req, "X-Fridae") == secret && *req.method() == Method::Post && path == "/plugin/sync";
                 let resp = if allowed {
                     let body = body_json(&mut req, BODY_MOST);
-                    let wait = sync_wait_secs(&url);
-                    send_json(sync_wait(&body, wait))
+                    let push_only = sync_is_push(&url);
+                    let wait = if push_only { Duration::ZERO } else { sync_wait_secs(&url) };
+                    send_json(sync_wait(&body, wait, push_only))
                 } else {
                     forbidden()
                 };
@@ -611,5 +616,25 @@ mod tests {
         fs::create_dir_all(&drive).unwrap();
         assert_eq!(plugin_file_for("linux", &home, None, "a"), Some(drive.join("users").join("a").join("AppData").join("Local").join("Roblox").join("Plugins").join(FILE_NAME)));
         assert_eq!(plugin_file_for("linux", &home, None, ""), None);
+    }
+
+    #[test]
+    fn push_only_sync_delivers_selection_and_logs_without_taking_commands() {
+        let mut g = LIVE.lock().unwrap();
+        let l = g.get_or_insert_with(Live::default);
+        l.commands.push(json!({"id": 77_001, "op": "ping"}));
+        drop(g);
+        let reply = sync_wait(
+            &json!({"dm": "Edit", "selection": {"count": 1, "items": [{"name": "Spawn", "class": "SpawnLocation", "path": "Workspace.Spawn"}]}, "logs": [{"level": "error", "text": "push err", "t": 1.0}]}),
+            Duration::from_secs(5),
+            true,
+        );
+        assert_eq!(reply["commands"], json!([]), "push=1 must not drain queued commands");
+        let (sel, has_cmd) = with(|l| (l.selection.clone(), l.commands.iter().any(|c| c["id"] == 77_001)));
+        assert_eq!(sel["count"], 1);
+        assert!(has_cmd, "queued command stays for the main poll loop");
+        with(|l| {
+            l.commands.retain(|c| c["id"] != 77_001);
+        });
     }
 }

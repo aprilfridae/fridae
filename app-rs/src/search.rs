@@ -258,34 +258,10 @@ pub fn search_in(dir: &Path, q: &str) -> Value {
         return json!({"results": []});
     }
     let files = list_files(dir);
-    let mut all = Vec::new();
-    let mut matched_hits = 0usize;
-    let mut cutoff_time: Option<SystemTime> = None;
-    for (idx, (path, time, len)) in files.into_iter().enumerate() {
-        // After inspecting at least 200 newest files and filling `MOST` hits, stop reading older cold files once
-        // file mtime moves strictly earlier than the oldest matching file window seen so far.
-        if let Some(cut) = cutoff_time {
-            if idx >= 200 && time < cut {
-                break;
-            }
-        }
-        let Some(d) = load_doc(&path, time, len) else { continue };
-        let mut doc_hits = usize::from(query.first_match(&d.lower_name).is_some());
-        for (_, _, _, l) in &d.msgs {
-            if doc_hits >= MOST_PER_CHAT + 1 {
-                break;
-            }
-            if query.first_match(l).is_some() {
-                doc_hits += 1;
-            }
-        }
-        if doc_hits > 0 {
-            matched_hits += doc_hits;
-            cutoff_time = Some(cutoff_time.map_or(time, |c| c.min(time)));
-        }
-        all.push(d);
-        if matched_hits >= MOST * 2 && idx >= 200 {
-            cutoff_time = cutoff_time.or(Some(time));
+    let mut all = Vec::with_capacity(files.len());
+    for (path, time, len) in files {
+        if let Some(d) = load_doc(&path, time, len) {
+            all.push(d);
         }
     }
     all.sort_by(|a, b| b.updated.total_cmp(&a.updated));
@@ -400,5 +376,24 @@ mod tests {
         fs::write(dir.join("new.json"), chat("new", "Lobby", 21.0, json!([{"kind": "user", "text": "nothing here"}])).to_string()).unwrap();
         let got = search_in(&dir, "lobby");
         assert_eq!(got["results"].as_array().unwrap().iter().map(|x| x["where"].as_str().unwrap()).collect::<Vec<_>>(), vec!["name"]);
+    }
+
+    #[test]
+    fn search_finds_old_chats_beyond_first_200_files() {
+        let dir = paths::test_dir("search-many-old");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let oldest = json!({"id": "oldest", "name": "Ancient Needle", "updated": 1.0, "events": [{"kind": "user", "text": "rareneedle"}]});
+        fs::write(dir.join("oldest.json"), oldest.to_string()).unwrap();
+        // Create 215 newer chats, some matching a different term or the same term, so idx >= 200 would skip oldest if cut off.
+        for i in 0..215 {
+            let c = json!({"id": format!("c-{i}"), "name": format!("Chat {i}"), "updated": 100.0 + i as f64, "events": [{"kind": "user", "text": "rareneedle"}]});
+            fs::write(dir.join(format!("c-{i}.json")), c.to_string()).unwrap();
+        }
+        let unique = search_in(&dir, "Ancient Needle");
+        let r = unique["results"].as_array().unwrap();
+        assert_eq!(r.len(), 1, "older chat >200 files back must still be found");
+        assert_eq!(r[0]["id"], "oldest");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

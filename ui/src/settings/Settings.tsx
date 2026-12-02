@@ -45,7 +45,7 @@ export function Settings() {
   const version = "version" in status || "ai" in status ? "Version " + (status.version || "") : "";
   const sec = (id: string, name: string, Page: () => any) => {
     const lede = PAGES.find((p) => p.id === id)?.lede;
-    return <section data-s={id} data-name={name} class={page === id ? "on" : ""}><div class="st-page">
+    return <section key={id} data-s={id} data-name={name} class={page === id ? "on" : ""}><div class="st-page">
       <header class="st-title"><h1>{name}</h1>{lede && <p>{lede}</p>}</header><Page /></div></section>;
   };
 

@@ -1493,7 +1493,9 @@ pub fn reset_at_of(ai: &str, account: Option<&str>) -> f64 {
         .unwrap_or(0.0)
 }
 
-/// First ready account (other than `current` or any account in `tried`) whose usage reset after `since`.
+/// First ready account (other than `current` or any account in `tried`) whose usage reset after `since`. When the
+/// chat's current account is still usable, only switches back to a higher-priority account (`n < current`) so a
+/// healthy chat on Account 1 is never pulled onto Account 2 just because Account 2 reset.
 pub fn freshly_reset(ai: &str, added: &[String], slots: &[bool], since: f64, current: u8, tried: &[String]) -> Option<u8> {
     let mut best: Option<(u8, f64)> = None;
     #[cfg(test)]
@@ -1501,9 +1503,10 @@ pub fn freshly_reset(ai: &str, added: &[String], slots: &[bool], since: f64, cur
     #[cfg(not(test))]
     let use_limits = true;
     let now = if use_limits { crate::paths::now_secs() } else { 0.0 };
+    let cur_usable = current >= 1 && slots.get(current as usize - 1).copied().unwrap_or(false);
     for (idx, usable) in slots.iter().copied().enumerate() {
         let Ok(n) = u8::try_from(idx + 1) else { continue };
-        if !usable || n == current {
+        if !usable || n == current || (cur_usable && n >= current) {
             continue;
         }
         let name: Option<&str> = if n >= 2 { added.get(idx - 1).map(String::as_str) } else { None };

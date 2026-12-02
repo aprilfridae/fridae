@@ -161,7 +161,7 @@ export class Space {
   /* px on the right covered by a panel: the view's middle (what the camera looks at) moves to the middle of the
      part left uncovered, easing there (`inset` now, `insetTo` where it goes) */
   private inset = 0; private insetTo = 0;
-  raf = 0; private tm = 0; private asked = false; private zoomGoal = 0; private then = 0; private lastInput = 0; frames = 0; drawn = 0; private last = 0; private down: null | { x: number; y: number; moved: boolean } = null; hovered = -1;
+  raf = 0; private tm = 0; private asked = false; private zoomGoal = 0; private then = 0; frames = 0; drawn = 0; private last = 0; private down: null | { x: number; y: number; moved: boolean } = null; hovered = -1;
   private off: (() => void)[] = [];
   private v = new Vector3();
 
@@ -521,7 +521,7 @@ export class Space {
   }
 
   /* Draw once more soon (something changed). Only while the view can be seen. */
-  need() { this.asked = true; this.lastInput = performance.now(); this.ask(); }
+  need() { this.asked = true; this.ask(); }
   /* (a frame soon, without saying anything changed: the view's own next step, or a twinkle) */
   private ask() {
     if (this.tm) { clearTimeout(this.tm); this.tm = 0; }
@@ -566,17 +566,12 @@ export class Space {
     const zooming = this.zoom(dt, still);
     const easing = this.follow() || this.slide();
     const turning = this.controls.update();
-    /* (the dark sky's stars twinkle while recently active, auto-pausing after 30s idle; pulses & spins keep going) */
-    const activePulse = this.hooks.pulsing() || this.icons.some((ic) => ic.spin);
+    /* (the dark sky's stars twinkle: drawn on, 25 times a second, while the view is seen) */
+    const pulsing = !still && (!light() || this.hooks.pulsing() || this.icons.some((ic) => ic.spin));
     const busy = moving || flying || easing || turning || zooming;
-    if (busy || asked) this.lastInput = now;
-    const idleTwinkleOnly = !busy && !asked && !activePulse && !light();
-    const idlePaused = idleTwinkleOnly && (now - this.lastInput > 30000);
-    const pulsing = !still && !idlePaused && (!light() || activePulse);
-    const interval = activePulse ? 36 : 80;
-    /* (a pure twinkle frame moves nothing, so labels are not re-laid out) */
-    if (busy || asked || !pulsing || now - this.last >= interval) { this.last = now; this.draw(now, busy || asked || !pulsing); }
-    if (busy) this.ask(); else if (pulsing) this.twinkle((activePulse ? 40 : 84) - (performance.now() - this.last));
+    /* (a frame only for the twinkle moves nothing, so the names are left where they are; a quarter second at most) */
+    if (busy || asked || !pulsing || now - this.last >= 36) { this.last = now; this.draw(now, busy || asked || !pulsing || now - this.placed > 250); }
+    if (busy) this.ask(); else if (pulsing) this.twinkle(40 - (performance.now() - this.last));
   }
 
   /* The wheel brings the camera nearer or farther smoothly: each turn of it moves where the camera is going
@@ -667,7 +662,6 @@ export class Space {
     on(this.canvas, "pointermove", (ev: PointerEvent) => {
       const p = where(ev);
       this.pointer = p;
-      this.lastInput = performance.now();
       if (this.down) { if (Math.hypot(p.x - this.down.x, p.y - this.down.y) > 4) this.down.moved = true; return; }
       if (ev.buttons) return;
       if (this.hooks.labels) this.needLabels();

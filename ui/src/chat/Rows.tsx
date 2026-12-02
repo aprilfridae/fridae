@@ -247,7 +247,7 @@ function EmptyTurn({ row }: { row: Row }) {
 function Turn({ row }: { row: Row }) {
   const p = row.p, u = row.undo;
   const hasVisible = row.parts.some((pt: Part) => pt.k !== "steps" && (pt.k !== "prose" || !!String(pt.text || "").trim()) && (pt.k !== "tag" || !!String(pt.text || "").trim()));
-  if (!u && !hasVisible) return <EmptyTurn row={row} />;
+  if (H.isHelper(p) && !u && !hasVisible) return <EmptyTurn row={row} />;
   const undo = async () => {
     if (u.said || u.working) return;   /* one undo at a time: a second press would undo the turn before too */
     u.working = true;
@@ -260,7 +260,7 @@ function Turn({ row }: { row: Row }) {
     <div class={"turn" + en(row)}>
       <div class="label">{row.label}{row.acct && <span class="acct">{" · " + row.acct}</span>}</div>
       {row.parts.map((pt: Part) => <PartView key={pt.id} pt={pt} row={row} v={pt.v} />)}
-      {p && p.busy && p.turn === row && <Working row={row} />}
+      {p && (p.turn === row || p.lastTurn === row) && <Working row={row} />}
       {u && <button class={"undo-turn" + (u.said ? " said" : "")} title="Undoes the changes agents made in Studio since this turn began, and puts scripts back as they were. It stops if your own edit is the newest step." onClick={undo}>{u.text}</button>}
       <TurnActs row={row} />
     </div>

@@ -66,7 +66,7 @@ export function Sprout({ open, id, cls, kind = "", children, onGone }: { open: b
   const kept = useRef<any>(children);
   if (open) kept.current = children;
   const [shown, setShown] = useState(open), [, redraw] = useState(0);
-  useLayoutEffect(() => { if (open && !shown) setShown(true); }, [open, shown]);
+  if (open && !shown) setShown(true);
   /* drawn from the render that opens it, so what it holds is there for whoever measures it in that same render */
   const drawn = open || shown;
   /* Once its outline has reached the size of what it now holds (crossed it, coming from a bigger one or from the edge),
@@ -90,10 +90,8 @@ export function Sprout({ open, id, cls, kind = "", children, onGone }: { open: b
     : { w: Math.min(TAB_W, goal.current.w || TAB_W), h: TAB_H, p: 0 };
 
   const draw = () => {
-    const lvNow = leaving.current;
-    if (lvNow && performance.now() - lvNow.at >= SWAP_FADE) leaving.current = null;
     const el = box.current, host = el && el.parentElement;
-    if (!el || !host || !goal.current.w) { leaving.current = null; return; }
+    if (!el || !host || !goal.current.w) return;
     const S = s.current, t = want();
     /* whole pixels, so its feet meet the box's line exactly where the line stops (see edgeGap) */
     const w = Math.round(Math.max(TAB_W * 0.6, S.w)), h = Math.max(1, Math.round(Math.max(TAB_H * 0.6, S.h))), out = Math.max(0, S.p);
@@ -165,10 +163,7 @@ export function Sprout({ open, id, cls, kind = "", children, onGone }: { open: b
       const done = Math.abs(t.w - S.w) < 0.3 && Math.abs(t.h - S.h) < 0.3 && Math.abs(S.vw) < 2 && Math.abs(S.vh) < 2 && Math.abs(t.p - S.p) < 0.01 && Math.abs(S.vp) < 0.1;
       if (done) { S.w = t.w; S.h = t.h; S.p = t.p; S.vw = S.vh = S.vp = 0; }
       drawRef.current();
-      if (!done || leaving.current) {
-        if (done && leaving.current && performance.now() - leaving.current.at >= SWAP_FADE) leaving.current = null;
-        if (!done || leaving.current) { raf.current = requestAnimationFrame(step); return; }
-      }
+      if (!done || leaving.current) { raf.current = requestAnimationFrame(step); return; }
       running.current = false;
       if (!live.current.open) gone();
     };
@@ -178,17 +173,14 @@ export function Sprout({ open, id, cls, kind = "", children, onGone }: { open: b
 
   /* its size: what it holds, laid out on its own, and a foot's room each side; watched, so it reshapes as that changes
      (fewer commands, another AI's models) and as the box's width does */
-  const measureRef = useRef(() => {}), lastRoom = useRef("");
+  const measureRef = useRef(() => {});
   useLayoutEffect(() => {
     const b = body.current;
     if (!b || !drawn) return;
     const measure = measureRef.current = () => {
       /* what it holds is never wider than the box leaves room for between its rounded ends (chat.css --sp-room) */
       const host = box.current && box.current.parentElement;
-      if (host) {
-        const nextRoom = Math.max(160, host.clientWidth - 2 * END - 2 * FOOT) + "px";
-        if (nextRoom !== lastRoom.current) { lastRoom.current = nextRoom; host.style.setProperty("--sp-room", nextRoom); }
-      }
+      if (host) host.style.setProperty("--sp-room", Math.max(160, host.clientWidth - 2 * END - 2 * FOOT) + "px");
       const bw = Math.ceil(b.offsetWidth), bh = Math.ceil(b.offsetHeight);
       if (!bw || !bh) return;
       bodyW.current = bw;
@@ -213,7 +205,7 @@ export function Sprout({ open, id, cls, kind = "", children, onGone }: { open: b
       <svg class="sp-shape" ref={svg} aria-hidden="true"><path class="s" ref={shape} /></svg>
       <div class="sp-clip" ref={clip}>
         <div class="sp-body" ref={body} inert={!open} aria-hidden={open ? undefined : "true"}>{open ? children : kept.current}</div>
-        {lv && <div class="sp-body sp-leaving" ref={(el) => { (leaveEl as any).current = el; if (el) el.querySelectorAll("[id]").forEach((n) => n.removeAttribute("id")); }} inert aria-hidden="true">{lv.node}</div>}
+        {lv && <div class="sp-body sp-leaving" ref={leaveEl} inert aria-hidden="true">{lv.node}</div>}
       </div>
     </div>
   );

@@ -863,23 +863,21 @@ static WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9]+").unw
 
 // ------------------------------------------------------------------- events
 /// Append-only event log the page long-polls.
-const BUS_CAP: usize = 10_000;
 const ERROR_RING_CAP: usize = 64;
 
 struct BusState {
-    items: VecDeque<Value>,
-    base_id: usize,
+    items: Vec<Value>,
     errors: VecDeque<String>,
 }
 
 impl BusState {
     const fn new() -> Self {
-        Self { items: VecDeque::new(), base_id: 0, errors: VecDeque::new() }
+        Self { items: Vec::new(), errors: VecDeque::new() }
     }
 
     fn push_event(&mut self, kind: &str, data: Value) {
         let mut ev = data.as_object().cloned().unwrap_or_default();
-        let next_id = self.base_id + self.items.len() + 1;
+        let next_id = self.items.len() + 1;
         if kind == "error" {
             if let Some(t) = ev.get("text").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
                 if self.errors.len() >= ERROR_RING_CAP {
@@ -890,16 +888,12 @@ impl BusState {
         }
         ev.insert("kind".into(), json!(kind));
         ev.insert("id".into(), json!(next_id));
-        if self.items.len() >= BUS_CAP {
-            self.items.pop_front();
-            self.base_id += 1;
-        }
-        self.items.push_back(Value::Object(ev));
+        self.items.push(Value::Object(ev));
     }
 }
 
-/// Every event for the window goes here with a sequential `id`. Bounded to `BUS_CAP` newest events with `base_id`
-/// tracking evicted ids so `after(n, wait)` slices monotonically, plus a `ERROR_RING_CAP` ring of recent error lines.
+/// Every event for the window goes here with a sequential `id` so page reloads and paired phones can replay from
+/// `after(0, ...)`, plus a `ERROR_RING_CAP` ring of recent error lines.
 pub struct Bus {
     state: Mutex<BusState>,
     cond: Condvar,
@@ -927,11 +921,10 @@ impl Bus {
 
     pub fn after(&self, n: usize, wait: f64) -> Vec<Value> {
         let mut state = self.state.lock().unwrap();
-        if state.base_id + state.items.len() <= n && wait > 0.0 {
+        if state.items.len() <= n && wait > 0.0 {
             state = self.cond.wait_timeout(state, Duration::from_secs_f64(wait.min(60.0))).unwrap().0;
         }
-        let offset = n.saturating_sub(state.base_id).min(state.items.len());
-        state.items.iter().skip(offset).cloned().collect()
+        state.items[n.min(state.items.len())..].to_vec()
     }
 
     pub fn recent_errors(&self) -> Vec<String> {
@@ -7126,7 +7119,7 @@ impl Agent {
             crate::limits::wake_watch();
             return;
         }
-        crate::limits::wake_watch();
+        crate::limits::note_activity();
         // it does not move: the chat is no longer held for it, and the tool's own line is said now
         if held {
             self.st.lock().unwrap().sending = false;
@@ -13373,9 +13366,10 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         assert_eq!(rolled.st.lock().unwrap().account, 1, "switched automatically back to freshly reset account 1");
         assert!(rolled.st.lock().unwrap().went_for_test.last().unwrap().contains("User: Make a door"));
         assert!(rolled.st.lock().unwrap().log.iter().any(|e| e["kind"] == "rollover" && e["text"].as_str().is_some_and(|t| t.contains("usage just reset"))));
-        // subsequent turn stays on account 1 without ping-ponging
+        // subsequent turn stays on account 1 without ping-ponging (even if account 2 later resets)
+        crate::accounts::mark_reset_of("claude", Some("claude-2-standin"), t0 + 5.0);
         rolled.send("Next turn", &Ask::default());
-        assert_eq!(rolled.st.lock().unwrap().account, 1);
+        assert_eq!(rolled.st.lock().unwrap().account, 1, "healthy chat on account 1 must never be pulled to account 2");
         // a chat on "b", which is signed out; the user's own is used up; "c" is ready
         crate::accounts::stand_in_many(&[("b", false), ("c", true)]);
         crate::accounts::STAND_IN.with(|s| s.borrow_mut().as_mut().unwrap().extras[0].out = true);
