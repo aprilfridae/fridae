@@ -5142,7 +5142,7 @@ impl Agent {
         }
         if let Some(p) = self.project().filter(|_| !resend && compacting.is_none()) {
             let task = if auto { None } else { Some(board::gist(text, 90)) };
-            board::track(&p, &self.id, &self.name(), "doing", task.as_deref(), if auto { None } else { Some("") });
+            board::track(&p, &self.id, &self.name(), "doing", task.as_deref(), if auto { None } else { Some("") }, self.in_a_run());
         }
         // each AI has its own models: Claude's four families, or whatever Antigravity, Codex or Cursor lists
         // each AI starts on a set model rather than whatever its own program defaults to
@@ -7046,7 +7046,7 @@ impl Agent {
         let Some(held) = self.put_then("done", json!({}), |st| (!st.moving).then(|| take_held(st))) else { return };
         if let Some(p) = self.project() {
             let (column, note) = if held.is_empty() { ("todo", Some("Stopped before it finished.")) } else { ("doing", None) };
-            board::track(&p, &self.id, &self.name(), column, None, note);
+            board::track(&p, &self.id, &self.name(), column, None, note, self.in_a_run());
         }
         if held.is_empty() {
             return;
@@ -7500,7 +7500,7 @@ impl Agent {
                 ("done", Some(first), Outcome::Done)
             };
             if let Some(p) = self.project() {
-                board::track(&p, &self.id, &self.name(), column, None, note.as_deref());
+                board::track(&p, &self.id, &self.name(), column, None, note.as_deref(), self.in_a_run());
             }
             // a helper's end goes to its Lead, not to the user; a chat moving to another computer alerts there
             if self.role().is_none() && !moving {
@@ -7656,6 +7656,12 @@ impl Agent {
     pub fn studio_lead_loop(&self) -> bool {
         let st = self.st.lock().unwrap();
         st.overnight_until > paths::now_secs() || st.last_ask.studio
+    }
+
+    /// Whether this chat's own board card is worth keeping: it works in a run (overnight or Studio), or helps a
+    /// chat that does. An ordinary chat already shows what it is doing, so it makes none (`board::track`).
+    fn in_a_run(&self) -> bool {
+        self.studio_lead_loop() || self.parent().and_then(|p| get(&p)).is_some_and(|l| l.studio_lead_loop())
     }
 
     /// The chat's log as it is now.

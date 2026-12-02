@@ -150,8 +150,9 @@ pub fn act(project: &str, body: &Value) -> Value {
     json!({"ok": ok, "board": get(project)})
 }
 
-/// The app's own card for a chat: created or updated, and moved to `column`.
-pub fn track(project: &str, chat: &str, chat_name: &str, column: &str, title: Option<&str>, note: Option<&str>) {
+/// The app's own card for a chat: created or updated, and moved to `column`. Only a chat in a run (Studio or
+/// overnight, `run`) gets one; outside a run an open card left from one is still moved, so it gets finished.
+pub fn track(project: &str, chat: &str, chat_name: &str, column: &str, title: Option<&str>, note: Option<&str>, run: bool) {
     if !std::path::Path::new(project).is_dir() {
         return;
     }
@@ -159,7 +160,9 @@ pub fn track(project: &str, chat: &str, chat_name: &str, column: &str, title: Op
     change(project, |cards| {
         let found = cards.iter().position(|c| c["auto"] == chat);
         let i = match found {
-            Some(i) => put_last(cards, i),
+            Some(i) if run || cards[i]["column"] != "done" => put_last(cards, i),
+            Some(_) => return,
+            None if !run => return,
             None => {
                 cards.push(json!({"id": paths::random_hex(1)[..6].to_string(), "auto": chat, "chat": chat, "by": chat_name, "created": now, "title": chat_name, "note": ""}));
                 cards.len() - 1
@@ -201,12 +204,26 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_gets_its_own_card_only_in_a_run_and_a_card_left_open_by_one_is_still_finished() {
+        let p = project("runs");
+        let cards = || get(&p)["cards"].as_array().cloned().unwrap_or_default();
+        track(&p, "c1", "Chat", "doing", Some("Say hello"), Some(""), false);
+        assert!(cards().is_empty(), "an ordinary chat makes no card");
+        track(&p, "c1", "Chat", "doing", Some("Build the shop"), Some(""), true);
+        assert_eq!(cards()[0]["column"], json!("doing"));
+        track(&p, "c1", "Chat", "done", None, Some("Built it"), false);
+        assert_eq!(cards()[0]["column"], json!("done"), "the run ended mid-turn: its card still gets finished");
+        track(&p, "c1", "Chat", "doing", Some("Say hello"), Some(""), false);
+        assert_eq!((cards().len(), cards()[0]["column"].clone(), cards()[0]["title"].clone()), (1, json!("done"), json!("Build the shop")), "a later ordinary turn leaves the finished card alone");
+    }
+
+    #[test]
     fn a_board_that_cannot_be_read_is_never_written_over() {
         let p = project("unreadable");
         fs::write(file(&p), "{\"cards\": [ half written").unwrap();
         let r = act(&p, &json!({"action": "add", "title": "New"}));
         assert_eq!(r["ok"], json!(false));
-        track(&p, "chat1", "Chat", "doing", Some("x"), None);
+        track(&p, "chat1", "Chat", "doing", Some("x"), None, true);
         assert_eq!(fs::read_to_string(file(&p)).unwrap(), "{\"cards\": [ half written", "the cards in it are kept");
     }
 

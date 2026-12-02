@@ -305,7 +305,9 @@ and two buttons. Press **Approve**, or press **Ask for changes** and write a
 short note: a fresh expert of the same kind redoes the work with your note,
 and the new version replaces the old one. A to-do only you can do has
 **Done**. A chat asking you something, or a reply that failed, is not a to-do: the chat itself asks, or
-shows the error with Retry. To tell the run something, write to the Lead in its chat.
+shows the error with Retry. A chat puts its own card on the project's board only during a Studio or
+overnight run, so the board shows which chat is on what; an ordinary chat makes none. To tell the run
+something, write to the Lead in its chat.
 
 **Pause and Resume.** Pause stops the Lead handing out new work; experts
 already working finish. While a run is paused, your messages to the Lead wait
