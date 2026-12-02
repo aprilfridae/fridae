@@ -68,7 +68,7 @@ pub fn body_json(req: &mut Request, limit: u64) -> Value {
     serde_json::from_slice(&raw).unwrap_or_else(|_| json!({}))
 }
 
-fn send_file(path: PathBuf) -> Reply {
+fn send_file(path: PathBuf, if_none_match: &str, cache_ctl: &str) -> Reply {
     let ctype = match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase().as_str() {
         "html" => "text/html; charset=utf-8",
         "js" => "text/javascript; charset=utf-8",
@@ -79,8 +79,26 @@ fn send_file(path: PathBuf) -> Reply {
         "svg" => "image/svg+xml",
         _ => "application/octet-stream",
     };
+    let etag = fs::metadata(&path).ok().map(|m| {
+        let secs = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
+        format!("\"{secs:x}-{:x}\"", m.len())
+    });
+    if let Some(ref tag) = etag {
+        if !if_none_match.is_empty() && if_none_match.split(',').any(|p| p.trim() == tag) {
+            return Response::from_data(Vec::new())
+                .with_status_code(304)
+                .with_header(header("ETag", tag))
+                .with_header(header("Cache-Control", cache_ctl));
+        }
+    }
     match fs::read(&path) {
-        Ok(bytes) => reply(200, bytes, ctype),
+        Ok(bytes) => {
+            let mut resp = Response::from_data(bytes).with_status_code(200).with_header(header("Content-Type", ctype)).with_header(header("Cache-Control", cache_ctl));
+            if let Some(tag) = etag {
+                resp = resp.with_header(header("ETag", &tag));
+            }
+            resp
+        }
         Err(_) => not_found(),
     }
 }
@@ -182,23 +200,23 @@ fn status() -> Value {
     })
 }
 
-fn get(path: &str, url: &str) -> Reply {
+fn get(path: &str, url: &str, if_none_match: &str) -> Reply {
     let ui = PATHS.kit.join("ui");
     let name = paths::base_name(path);
     if path == "/" {
-        send_file(ui.join("index.html"))
+        send_file(ui.join("index.html"), if_none_match, "no-cache")
     } else if path.starts_with("/fonts/") {
-        send_file(ui.join("fonts").join(name))
+        send_file(ui.join("fonts").join(name), if_none_match, "public, max-age=3600")
     } else if path == "/logo.png" {
-        send_file(ui.join("logo.png"))
+        send_file(ui.join("logo.png"), if_none_match, "public, max-age=3600")
     } else if path == "/app.js" || path == "/app.css" || path == "/graph3d.js" {
         // the screens that have moved to ui/src, bundled by ui/build.py (graph3d.js: Overview's 3D views and
         // Three.js, loaded the first time one opens)
-        send_file(ui.join(name))
+        send_file(ui.join(name), if_none_match, "no-cache")
     } else if path.starts_with("/img/") {
-        send_file(paths::work("chat-images").join(name))
+        send_file(paths::work("chat-images").join(name), if_none_match, "public, max-age=3600")
     } else if path.starts_with("/att/") {
-        send_file(paths::work("attachments").join(name))
+        send_file(paths::work("attachments").join(name), if_none_match, "public, max-age=3600")
     } else if path == "/api/events" {
         let after = query(url, "after").and_then(|v| v.parse().ok()).unwrap_or(0);
         let wait = query(url, "wait").and_then(|v| v.parse().ok()).unwrap_or(20.0);
@@ -950,7 +968,8 @@ fn handle(mut req: Request, token: &str) {
     let resp = if !allowed {
         forbidden()
     } else if *req.method() == Method::Get {
-        get(&path, &url)
+        let inm = head(&req, "If-None-Match");
+        get(&path, &url, &inm)
     } else if *req.method() == Method::Post {
         let body = body_json(&mut req, body_limit(&path));
         post(&path, body)
@@ -1023,9 +1042,28 @@ pub fn start(token: String) -> String {
     thread::spawn(crate::skills::sort_at_start);
     plugin::start();
     crate::signin::start(); // who is signed in to Claude Code, Cursor and Gemini (Gemini's answer is its model list)
-    codex::load_models();
-    cursor::load_models();
-    opencode::load_models();
+    let default_ai = paths::default_ai();
+    match default_ai.as_str() {
+        "chatgpt" => codex::load_models(),
+        "cursor" => cursor::load_models(),
+        "opencode" => opencode::load_models(),
+        _ => {}
+    }
+    thread::spawn(move || {
+        thread::sleep(Duration::from_secs(10));
+        if crate::agents::shutting() {
+            return;
+        }
+        if default_ai != "chatgpt" {
+            codex::load_models();
+        }
+        if default_ai != "cursor" {
+            cursor::load_models();
+        }
+        if default_ai != "opencode" {
+            opencode::load_models();
+        }
+    });
     thread::spawn(move || {
         // one thread per request, so a waiting long-poll never holds up anything else; at most `MOST_AT_ONCE` at
         // once, so a program on this computer that opens connections without end cannot run the app out of threads

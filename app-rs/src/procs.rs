@@ -160,6 +160,9 @@ fn reap_in(dir: &std::path::Path) -> usize {
         files.push(crate::paths::PATHS.work.join("processes.json"));
         files.into_iter().filter_map(|file| fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|raw| (file, raw))).collect()
     };
+    if ledgers.is_empty() {
+        return 0;
+    }
     let mut groups: Vec<u32> = Vec::new();
     let here = me();
     for (file, raw) in ledgers {

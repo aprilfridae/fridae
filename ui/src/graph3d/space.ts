@@ -6,7 +6,12 @@
    twinkle (25 times a second, on a timer between, and not at all with less motion asked for). Nothing turns by itself. With nothing to do no frame is asked for at all (`raf` 0), and with the view out
    of sight (`seen()` false) none is asked for even then.
    Every point is in one geometry and every line in another, so 1,500 notes and their links are two draws. */
-import * as THREE from "three";
+import {
+  AdditiveBlending, BufferAttribute, BufferGeometry, Color, DynamicDrawUsage,
+  Euler, LineSegments, Matrix4, NormalBlending, PerspectiveCamera, Points,
+  SRGBColorSpace, Scene, ShaderMaterial, Sprite, SpriteMaterial, Texture,
+  TextureLoader, Vector3, WebGLRenderer,
+} from "three";
 import { OrbitControls } from "../../vendor/three/addons/OrbitControls.js";
 import { cloudTexture, glowTexture, light, type RGB } from "./look";
 
@@ -127,38 +132,38 @@ const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 
 
 export class Space {
   host: HTMLElement; canvas: HTMLCanvasElement; hooks: Hooks;
-  renderer: THREE.WebGLRenderer; scene = new THREE.Scene(); camera: THREE.PerspectiveCamera; controls: any;
+  renderer: WebGLRenderer; scene = new Scene(); camera: PerspectiveCamera; controls: any;
   /* the points: their places (the layout's own array), colours, sizes, brightness and effects (pulse, ring) */
   n = 0; pos = new Float32Array(0); col = new Float32Array(0); size = new Float32Array(0); alpha = new Float32Array(0); fx = new Float32Array(0); shape = new Float32Array(0); seed = new Float32Array(0);
   pairs = new Uint32Array(0); lcol = new Float32Array(0); private lpos = new Float32Array(0);
   /* only the lines that can be seen are drawn (most of a big vault's links are left out at rest): which ones (`vis`,
      `nvis` of them), and their colours as drawn */
   private vis = new Uint32Array(0); private nvis = 0; private dcol = new Float32Array(0);
-  private pgeo = new THREE.BufferGeometry(); private lgeo = new THREE.BufferGeometry(); private sgeo = new THREE.BufferGeometry();
-  private glow = glowTexture(); private pmat: THREE.ShaderMaterial; private lmat: THREE.ShaderMaterial; private smat: THREE.ShaderMaterial;
-  private points: THREE.Points; private lines: THREE.LineSegments; private stars: THREE.Points;
-  private icons: { i: number; sprite: THREE.Sprite; spin: boolean; scale: number }[] = [];
+  private pgeo = new BufferGeometry(); private lgeo = new BufferGeometry(); private sgeo = new BufferGeometry();
+  private glow = glowTexture(); private pmat: ShaderMaterial; private lmat: ShaderMaterial; private smat: ShaderMaterial;
+  private points: Points; private lines: LineSegments; private stars: Points;
+  private icons: { i: number; sprite: Sprite; spin: boolean; scale: number }[] = [];
   /* the nebulas (dark theme): a few soft wisps of coloured gas round each group of points, a category of the Knowledge
      map or a project of the Chats graph, following its points as they settle. `cloudOf`: each point's group (-1:
      none); each wisp's place and size are in units of how far its group's points reach round their middle. */
-  private clouds: { g: number; core: THREE.Sprite; wisps: { s: THREE.Sprite; i: number; at: [number, number, number]; k: number; op: number; r: number }[] }[] = [];
+  private clouds: { g: number; core: Sprite; wisps: { s: Sprite; i: number; at: [number, number, number]; k: number; op: number; r: number }[] }[] = [];
   private cloudMine: Int32Array[] = []; private cloudSized = 0; private cloudD = new Float64Array(0); private wasMoving = false;
-  private cloudOf = new Int32Array(0); private cloudSig = ""; private cloudTex: THREE.Texture[] = [];
+  private cloudOf = new Int32Array(0); private cloudSig = ""; private cloudTex: Texture[] = [];
   /* the sky's stars as drawn on the dark theme: their colours and brightness (the light theme draws fewer, in one ink) */
   private starCol = new Float32Array(0); private starA = new Float32Array(0);
-  private iconTex: THREE.Texture | null = null; private gone = false;   /* gone: dispose() has run */
+  private iconTex: Texture | null = null; private gone = false;   /* gone: dispose() has run */
   private overlay: HTMLDivElement; private labels: Label[] = []; private tags = new Map<string, HTMLDivElement>();
   /* where the pointer is over the view (page px), or null; and a frame that only moves the names */
   pointer: { x: number; y: number } | null = null; private lraf = 0; private hraf = 0;
   /* the camera easing somewhere (a fit, or a flight to a point), and whether the user has moved it themselves */
-  private anim: null | { t0: number; dur: number; t: [THREE.Vector3, THREE.Vector3]; p: [THREE.Vector3, THREE.Vector3] } = null;
+  private anim: null | { t0: number; dur: number; t: [Vector3, Vector3]; p: [Vector3, Vector3] } = null;
   mine = false;
   /* px on the right covered by a panel: the view's middle (what the camera looks at) moves to the middle of the
      part left uncovered, easing there (`inset` now, `insetTo` where it goes) */
   private inset = 0; private insetTo = 0;
   raf = 0; private tm = 0; private asked = false; private zoomGoal = 0; private then = 0; private lastInput = 0; frames = 0; drawn = 0; private last = 0; private down: null | { x: number; y: number; moved: boolean } = null; hovered = -1;
   private off: (() => void)[] = [];
-  private v = new THREE.Vector3();
+  private v = new Vector3();
 
   constructor(host: HTMLElement, hooks: Hooks) {
     this.host = host; this.hooks = hooks;
@@ -168,18 +173,18 @@ export class Space {
     host.prepend(this.overlay); host.prepend(this.canvas);
     /* (smoothed edges only on a coarse screen: a sharp one's pixels are already too small to see steps, and smoothing
        there costs four times the drawing) */
-    try { this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: (window.devicePixelRatio || 1) < 2, alpha: true, powerPreference: "low-power" }); }
+    try { this.renderer = new WebGLRenderer({ canvas: this.canvas, antialias: (window.devicePixelRatio || 1) < 2, alpha: true, powerPreference: "low-power" }); }
     catch (e) { this.canvas.remove(); this.overlay.remove(); throw e; }   /* this window cannot draw in 3D */
     this.renderer.setClearColor(0x000000, 0);
-    this.camera = new THREE.PerspectiveCamera(50, 1, 1, 40000);
+    this.camera = new PerspectiveCamera(50, 1, 1, 40000);
     this.camera.position.set(0, 0, 600);
     const lit = light();
-    this.pmat = new THREE.ShaderMaterial({ vertexShader: VERT, fragmentShader: FRAG, transparent: true, depthWrite: false, depthTest: false,
+    this.pmat = new ShaderMaterial({ vertexShader: VERT, fragmentShader: FRAG, transparent: true, depthWrite: false, depthTest: false,
       uniforms: { uMap: { value: this.glow }, uTime: { value: 0 }, uScale: { value: 300 }, uStill: { value: 0 }, uPr: { value: 1 }, uLight: { value: lit ? 1 : 0 }, uTw: { value: 0 } } });
-    this.lmat = new THREE.ShaderMaterial({ vertexShader: LVERT, fragmentShader: LFRAG, transparent: true, depthWrite: false, depthTest: false });
-    this.smat = new THREE.ShaderMaterial({ vertexShader: SVERT, fragmentShader: SFRAG, transparent: true, depthWrite: false, depthTest: false,
+    this.lmat = new ShaderMaterial({ vertexShader: LVERT, fragmentShader: LFRAG, transparent: true, depthWrite: false, depthTest: false });
+    this.smat = new ShaderMaterial({ vertexShader: SVERT, fragmentShader: SFRAG, transparent: true, depthWrite: false, depthTest: false,
       uniforms: { uMap: { value: this.glow }, uTime: { value: 0 }, uScale: { value: 300 }, uStill: { value: 1 }, uPr: { value: 1 }, uLight: { value: lit ? 1 : 0 }, uTw: { value: 0 } } });
-    this.points = new THREE.Points(this.pgeo, this.pmat); this.lines = new THREE.LineSegments(this.lgeo, this.lmat); this.stars = new THREE.Points(this.sgeo, this.smat);
+    this.points = new Points(this.pgeo, this.pmat); this.lines = new LineSegments(this.lgeo, this.lmat); this.stars = new Points(this.sgeo, this.smat);
     for (const o of [this.points, this.lines, this.stars]) o.frustumCulled = false;
     this.lines.renderOrder = 0; this.stars.renderOrder = -1; this.points.renderOrder = 1;
     this.scene.add(this.stars, this.lines, this.points);
@@ -204,7 +209,7 @@ export class Space {
     let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
     const gauss = () => { let u = 0; while (!u) u = rnd(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(6.2832 * rnd()); };
     /* the band's tilt across the sky */
-    const tilt = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(0.42, 0, 0.6)), v = new THREE.Vector3();
+    const tilt = new Matrix4().makeRotationFromEuler(new Euler(0.42, 0, 0.6)), v = new Vector3();
     for (let i = 0; i < n; i++) {
       const band = i >= few && rnd() < 0.4, r = 9000 + rnd() * 9000;
       if (band) { const a = rnd() * 6.2832, lat = gauss() * 0.12; v.set(Math.cos(a) * Math.cos(lat), Math.sin(lat), Math.sin(a) * Math.cos(lat)).applyMatrix4(tilt); }
@@ -216,9 +221,9 @@ export class Space {
       const w = rnd(), c = w < 0.06 ? [1, 0.78, 0.6] : w < 0.2 ? [1, 0.92, 0.8] : w < 0.28 ? [0.82, 0.88, 1] : [1, 0.98, 0.95];
       this.starCol.set(c, i * 3); ph[i] = rnd();
     }
-    this.sgeo.setAttribute("position", new THREE.BufferAttribute(p, 3)); this.sgeo.setAttribute("color", new THREE.BufferAttribute(col, 3));
-    this.sgeo.setAttribute("size", new THREE.BufferAttribute(size, 1)); this.sgeo.setAttribute("alpha", new THREE.BufferAttribute(alpha, 1)); this.sgeo.setAttribute("fx", new THREE.BufferAttribute(fx, 2));
-    this.sgeo.setAttribute("ph", new THREE.BufferAttribute(ph, 1));
+    this.sgeo.setAttribute("position", new BufferAttribute(p, 3)); this.sgeo.setAttribute("color", new BufferAttribute(col, 3));
+    this.sgeo.setAttribute("size", new BufferAttribute(size, 1)); this.sgeo.setAttribute("alpha", new BufferAttribute(alpha, 1)); this.sgeo.setAttribute("fx", new BufferAttribute(fx, 2));
+    this.sgeo.setAttribute("ph", new BufferAttribute(ph, 1));
   }
   /* how many of the sky's stars the light theme draws */
   static FEW = 700;
@@ -226,11 +231,11 @@ export class Space {
      paint on the light one; the points are laid on like paint on both, so a crowd of them keeps its own colour
      instead of burning to white */
   theme() {
-    const lit = light(), blend = lit ? THREE.NormalBlending : THREE.AdditiveBlending;
+    const lit = light(), blend = lit ? NormalBlending : AdditiveBlending;
     for (const m of [this.smat, this.lmat]) { m.blending = blend; m.needsUpdate = true; }
-    this.pmat.blending = THREE.NormalBlending; this.pmat.needsUpdate = true;
+    this.pmat.blending = NormalBlending; this.pmat.needsUpdate = true;
     this.pmat.uniforms.uLight.value = this.smat.uniforms.uLight.value = lit ? 1 : 0;
-    const sc = this.sgeo.getAttribute("color") as THREE.BufferAttribute, sa = this.sgeo.getAttribute("alpha") as THREE.BufferAttribute;
+    const sc = this.sgeo.getAttribute("color") as BufferAttribute, sa = this.sgeo.getAttribute("alpha") as BufferAttribute;
     for (let i = 0; i < sc.count; i++) {
       if (lit) sc.setXYZ(i, 0.35, 0.38, 0.5); else sc.setXYZ(i, this.starCol[i * 3], this.starCol[i * 3 + 1], this.starCol[i * 3 + 2]);
       sa.setX(i, lit && i >= Space.FEW ? 0 : this.starA[i]);
@@ -238,7 +243,7 @@ export class Space {
     sc.needsUpdate = true; sa.needsUpdate = true;
     this.smat.uniforms.uTw.value = this.pmat.uniforms.uTw.value = lit ? 0 : 1;
     /* (the notes are stars there too: their light added, as the sky's) */
-    this.pmat.blending = lit ? THREE.NormalBlending : THREE.AdditiveBlending; this.pmat.needsUpdate = true;
+    this.pmat.blending = lit ? NormalBlending : AdditiveBlending; this.pmat.needsUpdate = true;
     this.stars.visible = true;
     /* the dark theme's black of space behind it all; the nebulas only there */
     this.host.classList.toggle("g3-space", !lit);
@@ -251,11 +256,11 @@ export class Space {
     this.n = n; this.pos = pos;
     if (this.col.length !== n * 3) { this.col = new Float32Array(n * 3); this.size = new Float32Array(n).fill(4); this.alpha = new Float32Array(n).fill(1); this.fx = new Float32Array(n * 2); this.shape = new Float32Array(n); }
     const g = this.pgeo;
-    g.setAttribute("position", new THREE.BufferAttribute(pos, 3)); g.setAttribute("color", new THREE.BufferAttribute(this.col, 3));
-    g.setAttribute("size", new THREE.BufferAttribute(this.size, 1)); g.setAttribute("alpha", new THREE.BufferAttribute(this.alpha, 1)); g.setAttribute("fx", new THREE.BufferAttribute(this.fx, 2));
-    g.setAttribute("shape", new THREE.BufferAttribute(this.shape, 1));
+    g.setAttribute("position", new BufferAttribute(pos, 3)); g.setAttribute("color", new BufferAttribute(this.col, 3));
+    g.setAttribute("size", new BufferAttribute(this.size, 1)); g.setAttribute("alpha", new BufferAttribute(this.alpha, 1)); g.setAttribute("fx", new BufferAttribute(this.fx, 2));
+    g.setAttribute("shape", new BufferAttribute(this.shape, 1));
     if (this.seed.length !== n) { this.seed = new Float32Array(n); for (let i = 0; i < n; i++) { const x = Math.sin(i * 12.9898 + 4.1414) * 43758.5453; this.seed[i] = x - Math.floor(x); } }
-    g.setAttribute("seed", new THREE.BufferAttribute(this.seed, 1));
+    g.setAttribute("seed", new BufferAttribute(this.seed, 1));
     g.setDrawRange(0, n);
     this.hovered = -1;
   }
@@ -264,8 +269,8 @@ export class Space {
     this.pairs = Uint32Array.from(pairs as ArrayLike<number>);
     const m = this.pairs.length / 2;
     this.lpos = new Float32Array(m * 6); this.lcol = new Float32Array(m * 8); this.dcol = new Float32Array(m * 8); this.vis = new Uint32Array(m); this.nvis = 0;
-    this.lgeo.setAttribute("position", new THREE.BufferAttribute(this.lpos, 3).setUsage(THREE.DynamicDrawUsage));
-    this.lgeo.setAttribute("color", new THREE.BufferAttribute(this.dcol, 4).setUsage(THREE.DynamicDrawUsage));
+    this.lgeo.setAttribute("position", new BufferAttribute(this.lpos, 3).setUsage(DynamicDrawUsage));
+    this.lgeo.setAttribute("color", new BufferAttribute(this.dcol, 4).setUsage(DynamicDrawUsage));
     this.lgeo.setDrawRange(0, 0);
     this.moved();
   }
@@ -276,7 +281,7 @@ export class Space {
       const e = V[k], a = L[e * 2] * 3, b = L[e * 2 + 1] * 3, o = k * 6;
       lp[o] = p[a]; lp[o + 1] = p[a + 1]; lp[o + 2] = p[a + 2]; lp[o + 3] = p[b]; lp[o + 4] = p[b + 1]; lp[o + 5] = p[b + 2];
     }
-    const pa = this.pgeo.getAttribute("position"), la = this.lgeo.getAttribute("position") as THREE.BufferAttribute;
+    const pa = this.pgeo.getAttribute("position"), la = this.lgeo.getAttribute("position") as BufferAttribute;
     if (pa) pa.needsUpdate = true;
     if (la && this.nvis) { la.clearUpdateRanges(); la.addUpdateRange(0, this.nvis * 6); la.needsUpdate = true; }
     for (const ic of this.icons) ic.sprite.position.set(p[ic.i * 3], p[ic.i * 3 + 1], p[ic.i * 3 + 2]);
@@ -298,8 +303,8 @@ export class Space {
       for (const c of this.clouds) { this.scene.remove(c.core); c.core.material.dispose(); for (const w of c.wisps) { this.scene.remove(w.s); w.s.material.dispose(); } }
       this.clouds = [];
       if (!this.cloudTex.length) this.cloudTex = [0, 1, 2, 3].map((k) => cloudTexture(k + 1));
-      const lit = light(), sprite = (map: THREE.Texture, op: number) => {
-        const s = new THREE.Sprite(new THREE.SpriteMaterial({ map, transparent: true, opacity: op, blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false }));
+      const lit = light(), sprite = (map: Texture, op: number) => {
+        const s = new Sprite(new SpriteMaterial({ map, transparent: true, opacity: op, blending: AdditiveBlending, depthWrite: false, depthTest: false }));
         s.renderOrder = -0.5; s.visible = !lit; this.scene.add(s); return s;
       };
       const members: number[][] = count.map(() => []);
@@ -323,7 +328,7 @@ export class Space {
     for (const c of this.clouds) {
       /* (the gas a little richer in colour than the stars, so light heaped up keeps its hue instead of going grey) */
       const g = colors[c.g] || [1, 1, 1], l = (g[0] + g[1] + g[2]) / 3, rich = (v: number) => Math.max(0, Math.min(1, l + (v - l) * 1.6));
-      const col = new THREE.Color(rich(g[0]), rich(g[1]), rich(g[2]));
+      const col = new Color(rich(g[0]), rich(g[1]), rich(g[2]));
       c.core.material.color.copy(col); for (const w of c.wisps) w.s.material.color.copy(col);
     }
     if (!same || fresh) this.placeClouds(true);
@@ -333,7 +338,7 @@ export class Space {
      fog: it is fully there only from about its own size away. */
   private thin() {
     if (!this.clouds.length || light()) return;
-    const cam = this.camera.position, fade = (s: THREE.Sprite) => Math.max(0, Math.min(1, (cam.distanceTo(s.position) - s.scale.x * 0.12) / (s.scale.x * 0.5)));
+    const cam = this.camera.position, fade = (s: Sprite) => Math.max(0, Math.min(1, (cam.distanceTo(s.position) - s.scale.x * 0.12) / (s.scale.x * 0.5)));
     for (const c of this.clouds) {
       /* (one faded right out is not drawn at all: up close, a wisp round the camera would cover the whole view) */
       const f = fade(c.core); c.core.material.opacity = 0.07 * f; c.core.visible = f > 0.01;
@@ -395,17 +400,17 @@ export class Space {
       V[k] = e; for (let j = 0; j < 8; j++) D[k * 8 + j] = C[e * 8 + j]; k++;
     }
     this.nvis = k; this.lgeo.setDrawRange(0, k * 2);
-    const lc = this.lgeo.getAttribute("color") as THREE.BufferAttribute;
+    const lc = this.lgeo.getAttribute("color") as BufferAttribute;
     if (lc && k) { lc.clearUpdateRanges(); lc.addUpdateRange(0, k * 8); lc.needsUpdate = true; }
     this.moved();
     this.need();
   }
   /* pictures drawn on some points (Overview's projects wear the logo); `spin`: it turns slowly */
   setIcons(list: { i: number; spin: boolean; scale: number; alpha: number }[], src: string) {
-    if (!this.iconTex) { this.iconTex = new THREE.TextureLoader().load(src, () => { if (!this.gone) this.need(); }); this.iconTex.colorSpace = THREE.SRGBColorSpace; }
+    if (!this.iconTex) { this.iconTex = new TextureLoader().load(src, () => { if (!this.gone) this.need(); }); this.iconTex.colorSpace = SRGBColorSpace; }
     while (this.icons.length > list.length) { const ic = this.icons.pop()!; this.scene.remove(ic.sprite); ic.sprite.material.dispose(); }
     while (this.icons.length < list.length) {
-      const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.iconTex, transparent: true, depthWrite: false, depthTest: false }));
+      const sprite = new Sprite(new SpriteMaterial({ map: this.iconTex, transparent: true, depthWrite: false, depthTest: false }));
       sprite.renderOrder = 2; this.scene.add(sprite); this.icons.push({ i: 0, sprite, spin: false, scale: 1 });
     }
     list.forEach((x, k) => { const ic = this.icons[k]; ic.i = x.i; ic.spin = x.spin; ic.scale = x.scale; ic.sprite.scale.set(x.scale, x.scale, 1); ic.sprite.material.opacity = x.alpha; if (!x.spin) ic.sprite.material.rotation = 0; });
@@ -457,13 +462,13 @@ export class Space {
   bounds() {
     const p = this.pos, n = this.n; let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
     for (let i = 0; i < n; i++) { const x = p[i * 3], y = p[i * 3 + 1], z = p[i * 3 + 2]; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; if (z < z0) z0 = z; if (z > z1) z1 = z; }
-    if (!n) return { c: new THREE.Vector3(), r: 100 };
-    const c = new THREE.Vector3((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
+    if (!n) return { c: new Vector3(), r: 100 };
+    const c = new Vector3((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
     let r = 0; for (let i = 0; i < n; i++) r = Math.max(r, Math.hypot(p[i * 3] - c.x, p[i * 3 + 1] - c.y, p[i * 3 + 2] - c.z) + this.size[i] * 0.3);
     return { c, r: Math.max(r, 20) };
   }
   /* ease the camera to look at `t` from `dist` away (straight there with less motion) */
-  private go(t: THREE.Vector3, dist: number, ms: number) {
+  private go(t: Vector3, dist: number, ms: number) {
     const c = this.controls, dir = this.camera.position.clone().sub(c.target);
     this.zoomGoal = 0;   /* (a glide of the wheel's stops: the camera goes here instead) */
     if (dir.lengthSq() < 1e-6) dir.set(0, 0, 1);
@@ -476,14 +481,14 @@ export class Space {
   /* everything in view (double-click; and while the user has not moved the camera, as the layout settles) */
   fit(ms = 700) { const b = this.bounds(); this.mine = false; this.go(b.c, this.distFor(b.r), ms); }
   /* look at the place (x, y, z) with a ball of radius r round it in view, easing there */
-  frameAt(c: ArrayLike<number>, r: number, ms = 800) { this.mine = true; this.go(new THREE.Vector3(c[0], c[1], c[2]), this.distFor(r), ms); }
+  frameAt(c: ArrayLike<number>, r: number, ms = 800) { this.mine = true; this.go(new Vector3(c[0], c[1], c[2]), this.distFor(r), ms); }
   /* what the camera looks at, and from how far */
   orbit() { const t = this.controls.target; return { t: [t.x, t.y, t.z], d: this.camera.position.distanceTo(t), cam: [this.camera.position.x, this.camera.position.y, this.camera.position.z] }; }
   /* fly to point i and look at it from near */
   flyTo(i: number, ms = 900) {
     if (i < 0 || i >= this.n) return;
     this.mine = true;
-    const t = new THREE.Vector3(this.pos[i * 3], this.pos[i * 3 + 1], this.pos[i * 3 + 2]);
+    const t = new Vector3(this.pos[i * 3], this.pos[i * 3 + 1], this.pos[i * 3 + 2]);
     const now = this.camera.position.distanceTo(this.controls.target), near = Math.max(40, Math.min(now, this.distFor(this.bounds().r) * 0.28));
     this.go(t, near, ms);
   }

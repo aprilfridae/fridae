@@ -1833,6 +1833,9 @@ fn end_server(mut s: Server) {
 /// OpenCode's terminal helper runs from the app's own OpenCode folder: any left (the server was killed) is ended.
 fn sweep_helpers() {
     let prefix = store().join("cache").join("opencode").join("bin").join("opencode-pty");
+    if !prefix.exists() {
+        return;
+    }
     let groups: Vec<u32> = procs::orphans_under(&prefix.display().to_string()).into_iter().map(|(pid, pgid)| if pgid == pid { pgid } else { pid }).collect();
     if !groups.is_empty() {
         paths::end_trees(&groups);

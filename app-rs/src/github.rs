@@ -337,13 +337,16 @@ fn now() -> u64 {
 
 pub(crate) fn http() -> ureq::Agent {
     use ureq::tls::{TlsConfig, TlsProvider};
-    ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(30)))
-        .http_status_as_error(false)
-        .proxy(None)
-        .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).build())
-        .build()
-        .into()
+    static AGENT: std::sync::LazyLock<ureq::Agent> = std::sync::LazyLock::new(|| {
+        ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(30)))
+            .http_status_as_error(false)
+            .proxy(None)
+            .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).build())
+            .build()
+            .into()
+    });
+    AGENT.clone()
 }
 
 pub(crate) fn answer(resp: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<(u16, Value), String> {

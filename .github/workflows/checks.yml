@@ -31,6 +31,10 @@ jobs:
       - name: Rust with clippy
         run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
 
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app-rs
+
       # -A clippy::all turns every clippy lint off, then -D clippy::disallowed_methods turns back on the one that reads
       # clippy.toml, as an error. Nothing else clippy says can fail this step.
       - name: Clippy, the spawn-lock ban only (the window build)
@@ -56,6 +60,10 @@ jobs:
       - name: Rust
         run: rustup toolchain install stable --profile minimal && rustup default stable
 
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app-rs
+
       - name: The app's tests
         working-directory: app-rs
         run: cargo test
@@ -78,6 +86,10 @@ jobs:
       - name: Rust
         run: rustup toolchain install stable --profile minimal && rustup default stable
 
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app-rs
+
       - name: The Windows build compiles
         working-directory: app-rs
         run: cargo check
@@ -90,6 +102,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-${{ hashFiles('.github/workflows/checks.yml') }}
+          restore-keys: ${{ runner.os }}-pip-
 
       - name: Python libraries the tests use (the build's list; a test skips itself when its library is missing)
         run: |

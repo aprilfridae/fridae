@@ -62,6 +62,17 @@ for pkg in ["graphify", "networkx", "rapidfuzz", "yaml"] + sorted(m.name for m i
     hidden += h
 datas += copy_metadata("graphifyy")
 
+# Trim test suites, type stubs, and bytecode caches from collected third-party packages.
+def _keep_collected(item):
+    src = item[0].replace("/", os.sep).replace("\\", os.sep)
+    if src.endswith((".pyi", ".pyc")):
+        return False
+    parts = set(src.split(os.sep))
+    return "tests" not in parts and "__pycache__" not in parts
+
+datas = [x for x in datas if _keep_collected(x)]
+binaries = [x for x in binaries if _keep_collected(x)]
+
 a = Analysis([os.path.join(SRC, "cli_main.py")], pathex=[SRC], datas=datas, binaries=binaries, hiddenimports=hidden,
              excludes=["tkinter", "matplotlib", "scipy", "pandas", "IPython", "pytest", "torch", "tensorflow", "webview", "clr",
                        "onnxruntime.training", "onnxruntime.quantization", "onnxruntime.transformers", "onnxruntime.tools", "onnx", "sympy"])

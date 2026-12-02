@@ -5,7 +5,7 @@
    graph) takes one; a section inside a category only steps its colour a little lighter or darker, never to another
    hue. The dark theme's colours are lighter so they glow on the night sky; the light theme's are deeper so they read
    on a pale one. Past the eighth, a colour comes round again a step lighter or darker. */
-import * as THREE from "three";
+import { CanvasTexture, Color } from "three";
 
 /* the window shows the light theme (index.html's applyTheme marks the page) */
 export const light = () => document.documentElement.dataset.appearance === "light";
@@ -55,7 +55,7 @@ export function paletteOf(categories: string[]) {
 }
 /* the text colour as r, g, b from 0 to 1 */
 export function inkColor(): RGB {
-  const c = new THREE.Color(getComputedStyle(document.documentElement).getPropertyValue("--text").trim() || "#ececed");
+  const c = new Color(getComputedStyle(document.documentElement).getPropertyValue("--text").trim() || "#ececed");
   return [c.r, c.g, c.b];
 }
 
@@ -90,7 +90,7 @@ export function cloudTexture(seed: number) {
   const m = c.createRadialGradient(s / 2, s / 2, s * 0.15, s / 2, s / 2, s / 2);
   m.addColorStop(0, "rgba(0,0,0,1)"); m.addColorStop(1, "rgba(0,0,0,0)");
   c.fillStyle = m; c.fillRect(0, 0, s, s);
-  const t = new THREE.CanvasTexture(cv); t.needsUpdate = true;
+  const t = new CanvasTexture(cv); t.needsUpdate = true;
   return t;
 }
 
@@ -101,6 +101,6 @@ export function glowTexture() {
   g.addColorStop(0, "rgba(255,255,255,1)"); g.addColorStop(0.18, "rgba(255,255,255,0.85)"); g.addColorStop(0.42, "rgba(255,255,255,0.28)");
   g.addColorStop(0.7, "rgba(255,255,255,0.07)"); g.addColorStop(1, "rgba(255,255,255,0)");
   c.fillStyle = g; c.fillRect(0, 0, s, s);
-  const t = new THREE.CanvasTexture(cv); t.needsUpdate = true;
+  const t = new CanvasTexture(cv); t.needsUpdate = true;
   return t;
 }

@@ -948,9 +948,18 @@ fn probe(now: Instant) {
 
 // ------------------------------------------------------------------------------------------- talking to it
 
+fn agent_for(limit: Duration) -> ureq::Agent {
+    static AGENTS: LazyLock<Mutex<HashMap<u64, ureq::Agent>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+    let ms = limit.as_millis().min(u64::MAX as u128) as u64;
+    let mut map = AGENTS.lock().unwrap_or_else(|e| e.into_inner());
+    map.entry(ms)
+        .or_insert_with(|| ureq::Agent::config_builder().timeout_global(Some(limit)).http_status_as_error(false).proxy(None).build().into())
+        .clone()
+}
+
 /// A request to a local service: (status, JSON body; Null when empty or not JSON). No proxy, ever.
 fn call(url: &str, token: &str, method: &str, path: &str, body: Option<&Value>, limit: Duration) -> Result<(u16, Value), String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(limit)).http_status_as_error(false).proxy(None).build().into();
+    let agent = agent_for(limit);
     let address = format!("{url}{path}");
     let bearer = format!("Bearer {token}");
     let resp = match method {

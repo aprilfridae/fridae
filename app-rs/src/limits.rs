@@ -751,6 +751,14 @@ fn any_exhausted() -> bool {
 /// cooldown is running. When all chats and accounts are idle, parks on `WATCH_WAKE` with zero subprocess spawns
 /// until woken by a chat turn, account change, or refresh.
 pub fn watch() {
+    // Defer initial background probe by 12s after launch so startup prioritizes opening chats and UI responsiveness;
+    // woken immediately if a turn runs or the user opens Usage/Settings (`wake_watch`).
+    {
+        let g = WATCH_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
+        if !WATCH_ACTIVE.swap(false, Ordering::SeqCst) && !crate::agents::shutting() {
+            drop(WATCH_WAKE.1.wait_timeout(g, Duration::from_secs(12)));
+        }
+    }
     let mut fails = 0u32;
     while !crate::agents::shutting() {
         let wait = if probe_all() { fails = 0; EVERY } else { fails += 1; RETRY.saturating_mul(1 << (fails - 1).min(6)).min(EVERY) };

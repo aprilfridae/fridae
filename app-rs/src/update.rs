@@ -175,12 +175,19 @@ pub fn pick_asset<'a>(assets: &'a [Value], build: Build, arch: &str) -> Option<&
 }
 
 fn http(seconds: u64) -> ureq::Agent {
+    use std::{collections::HashMap, sync::{LazyLock, Mutex}};
     use ureq::tls::{TlsConfig, TlsProvider};
-    ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(seconds)))
-        .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).build())
-        .build()
-        .into()
+    static AGENTS: LazyLock<Mutex<HashMap<u64, ureq::Agent>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+    let mut map = AGENTS.lock().unwrap_or_else(|e| e.into_inner());
+    map.entry(seconds)
+        .or_insert_with(|| {
+            ureq::Agent::config_builder()
+                .timeout_global(Some(Duration::from_secs(seconds)))
+                .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).build())
+                .build()
+                .into()
+        })
+        .clone()
 }
 
 struct Release {

@@ -599,9 +599,34 @@ pub mod cert {
         if let Some((_, identity)) = read.iter().find(|(w, _)| *w == which) {
             return Ok(Cert { identity: identity.clone(), fp });
         }
+        #[cfg(not(test))]
+        {
+            let cache_dir = crate::paths::private_dir().join("p12-cache");
+            let p12_file = cache_dir.join("host-id.p12");
+            let meta_file = cache_dir.join("host-id.pass");
+            if let (Ok(meta), Ok(p12)) = (fs::read_to_string(&meta_file), fs::read(&p12_file)) {
+                if let Some((saved_which, pass)) = meta.split_once('\n') {
+                    if saved_which == which {
+                        if let Ok(identity) = Identity::from_pkcs12(&p12, pass.trim()) {
+                            read.push((which, identity.clone()));
+                            return Ok(Cert { identity, fp });
+                        }
+                    }
+                }
+            }
+        }
         let pass = rc::random_hex(24);
         let p12 = pkcs12(dir, der, key, &pass)?;
         let identity = Identity::from_pkcs12(&p12, &pass).map_err(|e| io::Error::other(e.to_string()))?;
+        #[cfg(not(test))]
+        {
+            let cache_dir = crate::paths::private_dir().join("p12-cache");
+            if fs::create_dir_all(&cache_dir).is_ok() {
+                let _ = fs::set_permissions(&cache_dir, std::os::unix::fs::PermissionsExt::from_mode(0o700));
+                let _ = rc::write_private(&cache_dir.join("host-id.p12"), &p12);
+                let _ = rc::write_private(&cache_dir.join("host-id.pass"), format!("{which}\n{pass}").as_bytes());
+            }
+        }
         read.push((which, identity.clone()));
         Ok(Cert { identity, fp })
     }

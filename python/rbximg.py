@@ -3,8 +3,6 @@
   rbx.py icon <screenshot.jpg> --name Sword [--size 512] [--folder icons/Weapons]
 """
 import json, os, sys
-import numpy as np
-from PIL import Image
 
 import rbxpaths
 from rbxpaths import KIT, WORK
@@ -13,6 +11,8 @@ MIN_SIZE, MAX_SIZE = 16, 4096   # pixels a side an icon may be made at
 
 
 def cut_icon(src, out, size=512, pad=0.04):
+    import numpy as np
+    from PIL import Image
     size = int(size)
     if not MIN_SIZE <= size <= MAX_SIZE:
         sys.exit("size must be between %d and %d pixels" % (MIN_SIZE, MAX_SIZE))
