@@ -6,6 +6,7 @@ import { H } from "./host";
 import { poke } from "./chatStore";
 import { HERE, at, troubleOf, troubleSaid } from "../remote/route";
 import { openPair } from "../remote/Pair";
+import { dropChipNote, sayChip } from "../remote/notice";
 import { boxMachine } from "../remote/remote";
 import { compactNow, idleDue, keeps, setKeep } from "./compact";
 import { askBtw } from "./Btw";
@@ -73,7 +74,7 @@ export const note = (text: string) => H.say(text);
 
 /* ---------- the three menus in the message box: one open at a time ---------- */
 export function closePops(but?: string) { if (C.pop && C.pop !== but) { C.pop = ""; poke(); } }
-export function togglePop(name: string) { C.pop = C.pop === name ? "" : name; poke(); return C.pop === name; }
+export function togglePop(name: string) { C.pop = C.pop === name ? "" : name; if (C.pop) dropChipNote(); poke(); return C.pop === name; }
 
 /* ---------- the AI's model and effort ---------- */
 /* Each AI has its own models: Claude's are fixed, Gemini's, ChatGPT's, Cursor's and OpenCode's are whatever their tools list on this computer. */
@@ -388,11 +389,9 @@ function offline() {
   const m = boxMachine(), t = troubleOf(m);
   if (!t) return false;
   const x = store.get().machines.find((y) => y.id === m);
-  if (x && (t === "unpaired" || t === "changed")) {
-    const b = document.createElement("button"); b.className = "linkish"; b.textContent = "Pair again";
-    b.onclick = () => { if (b.parentElement) b.parentElement.classList.remove("on"); openPair(x); };
-    H.say(troubleSaid(m) + " ", b);
-  } else note(troubleSaid(m));
+  /* (said over the computer chip, out of the box's left end: remote/notice.ts) */
+  if (x && (t === "unpaired" || t === "changed")) sayChip(troubleSaid(m), { label: "Pair again", run: () => openPair(x) });
+  else sayChip(troubleSaid(m));
   return true;
 }
 export function send(overrideSteer?: boolean) {

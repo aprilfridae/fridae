@@ -13,7 +13,7 @@
 import { api } from "../api";
 import { H } from "../chat/host";
 import { poke } from "../chat/chatStore";
-import { note } from "../chat/compose";
+import { sayChip } from "./notice";
 import { at, bare, machineOf, nameOf, withM } from "./route";
 
 /* "wait": for the reply to be over; "copy": the project's files are going; "go": the chat is going */
@@ -50,10 +50,10 @@ export async function moveChat(id: string, to: string) {
     : !ok.installed ? "No AI is installed on " + nameOf(to) + ". Install one there in Settings, Connections, first."
     : ok.signed_out ? (ok.name || "Its AI") + " isn't signed in on " + nameOf(to) + ". Sign in there in Settings, Connections, first."
     : "";
-  if (why) { cut(id); note(why + " The chat stays where it is."); return; }
+  if (why) { cut(id); sayChip(why + " The chat stays where it is."); return; }
   const r = await call(from, { action: "hold", agent: bare(id), on: true, move: want.move });
   if (pending[id] !== want) return;
-  if (!r || !r.ok) { cut(id); note((r && r.error) || "Couldn't reach " + nameOf(from) + ". The chat stays where it is."); return; }
+  if (!r || !r.ok) { cut(id); sayChip((r && r.error) || "Couldn't reach " + nameOf(from) + ". The chat stays where it is."); return; }
   want.held = true;   /* only now may the end of a reply set it off */
   if (!p.busy) await go(id);
 }
@@ -98,7 +98,7 @@ async function go(id: string, tries = 0) {
     if (pending[id] !== want) return;   /* taken back meanwhile */
     if (!c || !c.ok) {
       await release(id); poke();
-      note(((c && c.error) || "Couldn't copy the project's files to " + nameOf(to) + ".") + " The chat stays on " + nameOf(from) + ".");
+      sayChip(((c && c.error) || "Couldn't copy the project's files to " + nameOf(to) + ".") + " The chat stays on " + nameOf(from) + ".");
       return;
     }
     there = c.path; replaced = c.replaced || 0;
@@ -110,7 +110,7 @@ async function go(id: string, tries = 0) {
     /* the turn is ending as this is asked: once more in a moment */
     if (out && /still working/.test(out.error || "") && tries < 30) { want.stage = "wait"; want.going = false; setTimeout(() => go(id, tries + 1), 1000); return; }
     await release(id); poke();
-    note((out && out.error) || "Couldn't reach " + nameOf(from) + ". The chat stays where it is.");
+    sayChip((out && out.error) || "Couldn't reach " + nameOf(from) + ". The chat stays where it is.");
     return;
   }
   /* (so its AI is told that some of that computer's own files were replaced, and kept) */
@@ -120,13 +120,13 @@ async function go(id: string, tries = 0) {
   if (!inn) inn = await call(to, { action: "in", chat: out.chat, project: there, move: want.move });
   if (!inn || !inn.ok) {
     await release(id); poke();
-    note((inn && inn.error) || "Couldn't reach " + nameOf(to) + ". The chat stays where it is.");
+    sayChip((inn && inn.error) || "Couldn't reach " + nameOf(to) + ". The chat stays where it is.");
     return;
   }
   /* the other computer has it: it is put away here (a failure leaves two copies, never none) */
   const away = await call(from, { action: "away", agent: bare(id), move: want.move });
   delete pending[id];
-  if (!away || !away.ok) note("The chat runs on " + nameOf(to) + " now, but " + nameOf(from) + " couldn't put its old copy away. You can delete that one.");
+  if (!away || !away.ok) sayChip("The chat runs on " + nameOf(to) + " now, but " + nameOf(from) + " couldn't put its old copy away. You can delete that one.");
   /* a project made there for the copy is in the list at once, so the chat stays under its project */
   if (there && H.loadProjects) await Promise.resolve(H.loadProjects()).catch(() => {});
   /* (api() already gives ids of another computer's answer in the page's names) */

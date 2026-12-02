@@ -13,6 +13,7 @@ import { keep } from "./keep";
 import { C, EFFORT_NAMES, SLASH, addClips, addFile, closePops, editNewestQueued, effortChoice, effortOf, fit, fuzzy, typed, wayName, mentionAt, mentionsFor, modeRows, modelOf, modelParts, modelRows,
   pickRow, projectOf, putMention, rowOf, removeAtt, send, setGeminiMode, setRunMode, setSelfTest, setText, skillsFor, steerOldestQueued, switchAi, tellPick, text, togglePop } from "./compose";
 import { FileTile } from "./Rows";
+import { chipNote, dropChipNote } from "../remote/notice";
 import { relayout } from "./Timeline";
 import { pointerMoved, useSlideOn } from "../ui/slide";
 import { MachineChip, MachineMenu } from "../remote/Machines";
@@ -236,6 +237,8 @@ export function Dock() {
     }
     /* Esc also closes /btw's card (as do its close button and a press outside the box) */
     if (e.key === "Escape" && closeBtw(p)) { e.preventDefault(); e.stopPropagation(); return; }
+    /* and the computer chip's note (remote/notice.ts) */
+    if (e.key === "Escape" && dropChipNote()) { e.preventDefault(); e.stopPropagation(); return; }
     const mod = MAC ? e.metaKey : e.ctrlKey;
     /* T3 Code shortcuts: Cmd/Ctrl+Shift+Enter steers oldest queued; Alt+Up edits newest queued; Cmd/Ctrl+Enter does opposite follow-up */
     if (e.key === "Enter" && mod && e.shiftKey && !e.altKey && !e.isComposing && p && p.q && p.q.items && p.q.items.length && !p.q.paused) {
@@ -255,6 +258,7 @@ export function Dock() {
   /* The open menu grows out of the middle of the box's top edge (Sprout.tsx), just over the buttons, and going from
      one button's menu to another's reshapes it there. It makes way while "/" or "@" offers its list in the same place. */
   const popOn = !!C.pop && C.pop !== "account" && !hits.length;
+  const cn = chipNote();
   const menu = (which: string) => {
     if (which === "add") return (
       <div class="menu" id="add-menu" role="menu" aria-label="Add files">
@@ -349,6 +353,11 @@ export function Dock() {
         {/* the menus of the buttons under the words grow out of the box too, one at a time, reshaping from one to the next */}
         <Sprout open={popOn} id="pop-wrap" cls="pop" kind={C.pop}>
           {popOn && <div class="pop-in" key={C.pop}>{menu(C.pop)}</div>}
+        </Sprout>
+        {/* what the computer chip has to say (a chat that couldn't move, a computer that can't be reached) grows out of
+            the box's left end, over the chip, in the same shape; it makes way for the menus and the "/" list */}
+        <Sprout open={!!cn && !popOn && !hits.length} id="chip-note" cls="chip-note" align="left" kind={cn ? "n" + cn.n : ""}>
+          {cn && <div class="cn-in" role="status">{cn.text}{cn.act && <button class="linkish" onClick={() => { const a = cn.act!; dropChipNote(); a.run(); }}>{cn.act.label}</button>}</div>}
         </Sprout>
       </div>
       <p class="aigap" id="ai-gap" hidden={!gap}>{gap}</p>

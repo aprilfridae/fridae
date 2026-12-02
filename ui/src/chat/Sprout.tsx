@@ -4,7 +4,8 @@
    (PullBar.tsx), as quickly: it rises out of the middle of the box's edge as a small tab-sized bump, widening and
    growing taller at once into its full shape (settling straight onto it, never past it and back), with a hollow curve at each foot where it
    joins the edge (tab.tsx drawerPaths, standing up), and it shrinks back into the edge the same way when it goes.
-   It always stands in the middle of the box, so it widens evenly to both sides. What it holds stays still where it
+   It stands in the middle of the box, so it widens evenly to both sides; or, with `align="left"`, at the box's left
+   end (just past its rounded corner, over the computer chip), widening to the right. What it holds stays still where it
    will be (on the box's edge, in the middle) and the growing outline uncovers it; it shows once the shape has mostly
    grown. While it is up, something else in its place (another button's menu) makes the same outline reshape to the new
    size on the spring, what it held fading out as the new comes in, as the top bar's drawers do.
@@ -52,7 +53,7 @@ function dropGap(el: HTMLElement | null) {
 }
 
 /* `kind`: which thing it holds (a menu's name); another kind in its place fades in over the last as the shape reshapes */
-export function Sprout({ open, id, cls, kind = "", children, onGone }: { open: boolean; id?: string; cls?: string; kind?: string; children: any; onGone?(): void }) {
+export function Sprout({ open, id, cls, kind = "", align = "center", children, onGone }: { open: boolean; id?: string; cls?: string; kind?: string; align?: "center" | "left"; children: any; onGone?(): void }) {
   const box = useRef<HTMLDivElement>(null), body = useRef<HTMLDivElement>(null), glass = useRef<HTMLDivElement>(null), clip = useRef<HTMLDivElement>(null);
   const shape = useRef<SVGPathElement>(null), svg = useRef<SVGSVGElement>(null), leaveEl = useRef<HTMLDivElement>(null);
   /* the outline now (w, h; p: how far out of the edge it stands, 0 flat to 1 out) and how fast each is changing */
@@ -60,8 +61,8 @@ export function Sprout({ open, id, cls, kind = "", children, onGone }: { open: b
   /* the size of what it holds, a foot's room each side; `peak`: the height it grew to (shrinking away, what it holds
      fades against that) */
   const goal = useRef({ w: 0, h: 0 }), peak = useRef(TAB_H + 1);
-  const live = useRef({ open, kind, onGone }), placed = useRef<HTMLDivElement | null>(null);
-  live.current = { open, kind, onGone };
+  const live = useRef({ open, kind, align, onGone }), placed = useRef<HTMLDivElement | null>(null);
+  live.current = { open, kind, align, onGone };
   /* what it holds, kept while it shrinks away after `open` went false */
   const kept = useRef<any>(children);
   if (open) kept.current = children;
@@ -95,7 +96,7 @@ export function Sprout({ open, id, cls, kind = "", children, onGone }: { open: b
     const S = s.current, t = want();
     /* whole pixels, so its feet meet the box's line exactly where the line stops (see edgeGap) */
     const w = Math.round(Math.max(TAB_W * 0.6, S.w)), h = Math.max(1, Math.round(Math.max(TAB_H * 0.6, S.h))), out = Math.max(0, S.p);
-    const room = host.clientWidth, x = Math.round((room - w) / 2);
+    const left = live.current.align === "left", room = host.clientWidth, x = left ? END : Math.round((room - w) / 2);
     el.style.width = w + "px"; el.style.height = h + "px"; el.style.left = x + "px";
     svg.current!.setAttribute("viewBox", `0 0 ${w} ${h}`);
     svg.current!.setAttribute("width", String(w)); svg.current!.setAttribute("height", String(h));
@@ -124,7 +125,7 @@ export function Sprout({ open, id, cls, kind = "", children, onGone }: { open: b
     const op = there ? 1 : Math.max(0, live.current.open && swapped.current ? near : Math.min((k - 0.55) / 0.45, live.current.open ? 1 - Math.max(0, S.h - t.h) / 40 : 1)) * Math.min(1, out);
     /* what it holds stands still in the middle of the box: placed from the box, not from the outline (each rounded on
        its own, the two would disagree by a pixel from frame to frame, and the words would shiver as it grows) */
-    const b = body.current!, bw = goal.current.w - 2 * FOOT, mid = (v: number) => Math.round((room - v) / 2) - x;
+    const b = body.current!, bw = goal.current.w - 2 * FOOT, mid = (v: number) => (left ? FOOT : Math.round((room - v) / 2) - x);
     b.style.left = mid(bw) + "px"; b.style.opacity = String(op); opNow.current = op;
     /* (shrinking onto a smaller menu, the last one fades out where it stood, in the middle) */
     const lv = leaving.current, gone = lv ? Math.max(0, 1 - (performance.now() - lv.at) / SWAP_FADE) : 0;

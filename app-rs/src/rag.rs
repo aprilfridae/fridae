@@ -1496,8 +1496,13 @@ mod tests {
         assert!(call(&closed, "t0k", "GET", "/status", None, Duration::from_secs(3)).is_err());
     }
 
+    /// Taken by the tests that start processes through `spawn`: each notes its children in the one `STATE`
+    /// (`starting_pids`), so one running beside another would see the other's (CI, 2026-12-02).
+    static SPAWNS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn the_service_is_given_a_pipe_it_ends_with() {
+        let _one = SPAWNS.lock().unwrap_or_else(|e| e.into_inner());
         // the service ends when its stdin closes, which the OS does when the app ends however it ends: so the app
         // keeps the write end for as long as the service runs, and only the service (the listener) gets one
         let quick = || {
@@ -1541,6 +1546,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_mode_switch_stops_the_old_processes_first() {
+        let _one = SPAWNS.lock().unwrap_or_else(|e| e.into_inner());
         lock(&STATE).failures = 0;
         // one stub plays Qdrant's readiness and the service's /status (ready); the stand-ins say they listen on it
         let (url, seen) = stub(json!({"ready": true}));
