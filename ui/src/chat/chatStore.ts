@@ -324,6 +324,10 @@ export function event(p: any, e: any): string | void {
     /* one of the AI's two accounts ran out of usage and the chat carries on with the other: the app's one line about
        it. The same message goes again there, so what follows is a turn of its own */
     put(tl, mk("tag", { cls: "tag ai-tag", text: e.text || "" })); p.turn = null;
+  } else if (e.kind === "woke") {
+    /* the AI's tasks left running in the background ended and it carries on by itself to say what came of them
+       (agents.rs Agent::woke): the app's one line about why it is working again with no message of the user's */
+    put(tl, mk("tag", { cls: "tag ai-tag", text: e.text || "" })); p.turn = null;
   } else if (e.kind === "btw") {
     btwEvent(p, e);
   } else if (e.kind === "queued") {
@@ -472,7 +476,7 @@ export function event(p: any, e: any): string | void {
   /* an expert: the dot on its line in the chat that started it */
   if (H.isHelper(p)) paintExpert(p);
   if (p.nightRow) paintNightTag(p);   /* where its undo is depends on its project, and on whether it is at work */
-  if (e.kind === "busy" || e.kind === "done" || e.kind === "user" || e.kind === "compact" || e.kind === "moved" || e.kind === "rollover" || e.kind === "account" || e.kind === "handed_back" || e.kind === "rewound" || e.kind === "error" || e.kind === "agent_new") statusTick(p);
+  if (e.kind === "busy" || e.kind === "done" || e.kind === "user" || e.kind === "compact" || e.kind === "moved" || e.kind === "rollover" || e.kind === "woke" || e.kind === "account" || e.kind === "handed_back" || e.kind === "rewound" || e.kind === "error" || e.kind === "agent_new") statusTick(p);
   if (e.agent === H.current) { poke(); if (e.kind === "user" || e.kind === "queued") toLatest(tl); }
 }
 /* an expert's line stays in the chat that started it when the expert's chat is closed: its dot goes plain */

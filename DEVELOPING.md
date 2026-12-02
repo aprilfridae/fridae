@@ -614,12 +614,19 @@ stdin, with an id of the app's own. The old way, a process per turn with `--resu
   to be left over from the turn before (a failed result always ends the turn).
 - **Claude Code starts turns by itself.** Measured (`tests/fixtures/claude/live-background.ndjson`): a turn started
   a shell task with `run_in_background` and ended; seven seconds later, with nothing sent, the task finished and
-  Claude Code ran a whole turn of its own (`init`, an answer, a `result`). Nobody asked for such a turn, the chat
-  shows none of it and Stop would not find it, so it is never left to run: a turn that ends with a background task
-  still open (`background_tasks_changed` with tasks, or `task_started` with `is_backgrounded`) has its process
-  closed at once, and the reading thread ends the process, tree and all, at the first `init` or `assistant` line
-  that comes while the app has no turn on it (`Live::strayed`; not counted as a failure). The next message starts
-  a process that resumes, which is what a process per turn always did.
+  Claude Code ran a whole turn of its own (`init`, an answer, a `result`). That turn is the AI reporting what came of
+  the task (what an agent means by "I'll report back when the checks finish"), so the chat takes it as a turn of its
+  own: a turn that ends with a background task still open (`background_tasks_changed` with tasks, or `task_started`
+  with `is_backgrounded`) keeps its process (`Kept::wakes`), the idle closing leaves it alone for up to two hours
+  (`Live::awaits_own_turn`), and the first `init` or `assistant` line that comes while the app has no turn on it is
+  handed to the chat (`Live::adopt_strays`, `Agent::woke`), which shows "A background task finished", works,
+  can be stopped, notes the turn's changes and carries on by its own way of working (Autopilot's STATUS line), as
+  for any message. A task that ends just as its turn does waits for that hand-over (`Live::expect_adoption`, 30 s).
+  When the chat cannot take it (closed, its process replaced, an expert's or helper's, no room for another working
+  chat) the reading thread ends the process, tree and all, as before (`Live::strayed`; not counted as a failure),
+  and the next message starts a process that resumes. A message the user sends meanwhile goes on the same process.
+  Until 2026-12-02 every such process was closed at the turn's end, which also ended the background task itself:
+  an agent that said it would report back never could.
 - **Mode, model, effort, allowed programs, house rules, project, tool servers** are start arguments. Every message
   builds them as a per-turn process would get them (`ClaudeLaunch`); a kept process started with anything else is
   closed and a new one started with `--resume`. Nothing can go stale inside a kept process.

@@ -5,9 +5,9 @@
 //! `agents.rs`, the same code that reads a per-turn process, and the per-turn path stays there as the fallback.
 //!
 //! Claude Code can start a turn by itself: measured, seven seconds after a turn that left a shell task in the
-//! background, when the task finished (`tests/fixtures/claude/live-background.ndjson`). Such a turn is ended where it
-//! begins (`turn_line`, `Live::strayed`), and a turn that leaves a background task has its process closed at once
-//! (`Agent::read_live`).
+//! background, when the task finished (`tests/fixtures/claude/live-background.ndjson`). A turn that leaves a background
+//! task keeps its process, and that turn is the chat's own (`Agent::woke`); any other turn it begins by itself is ended
+//! where it begins (`turn_line`, `Live::strayed`).
 
 #[cfg(test)]
 use crate::paths::Start;

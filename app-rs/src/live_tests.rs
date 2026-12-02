@@ -166,7 +166,7 @@ fn recorded_turn_that_leaves_a_background_task_and_the_turn_claude_code_then_sta
     let mut lines = recorded("live-background");
     let r = turn(&a, &mut lines, M1, true, &marks, false);
     assert_eq!(said(&r.events, "text"), ["started"]);
-    assert!(r.background_left, "so `read_live` closes the process before that turn can begin");
+    assert!(r.background_left, "so `read_live` keeps the process for the turn it begins by itself (`Agent::woke`)");
     assert!(!r.ended);
     let rest: Vec<Value> = lines.flatten().filter_map(|l| serde_json::from_slice(&l).ok()).collect();
     assert!(rest.iter().any(|e| e["type"] == "system" && e["subtype"] == "init"), "the turn nobody asked for");
@@ -203,6 +203,81 @@ fn a_kept_process_playing_that_recording_is_ended_when_the_turn_nobody_asked_for
     live.set_in_turn(false);
     assert!(!live.strayed());
     assert!(paths::leader_exited(live.pid, Duration::from_secs(8)), "ended at its `init` line");
+    assert!(live.strayed());
+    live.close();
+}
+
+#[test]
+fn the_turn_claude_code_starts_by_itself_read_as_the_chats_own_says_what_came_of_the_task() {
+    // what `Woken` reads once the chat has taken that turn (`Agent::woke`): everything after the asked-for turn's
+    // result, with no message id to wait for, is this turn's (the user said the AI would report on the task)
+    let a = Agent::detached_for_test("live-background-woke", None);
+    let mut all = recorded("live-background");
+    all.by_ref().position(|l| l.is_some_and(|l| String::from_utf8_lossy(&l).contains("\"type\":\"result\""))).unwrap();
+    let r = turn(&a, &mut all, "", true, &AtomicBool::new(true), false);
+    let text = said(&r.events, "text");
+    assert!(text.len() == 1 && text[0].starts_with("The background command finished with exit code 0."), "{:?}", r.events);
+    assert!(!r.ended && r.began, "a whole turn, to its result");
+    assert!(!r.background_left, "its task is over: nothing waits on it any more");
+    assert_eq!(kinds(&r.events).last(), Some(&"done"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_kept_process_the_chat_waits_on_hands_over_the_turn_it_begins_by_itself() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures").join("claude").join("live-background.ndjson");
+    let own = fs::read_to_string(&file).unwrap().lines().position(|l| l.contains("\"type\":\"result\"")).unwrap() + 1;
+    let mut cmd = Command::new("/bin/sh");
+    cmd.args(["-c", &format!("read -r l; head -n {own} \"$1\"; sleep 1; tail -n +{} \"$1\"; sleep 300", own + 1), "sh"]).arg(&file);
+    paths::own_group(&mut cmd);
+    let live = Live::start(cmd, "k".into()).unwrap();
+    live.set_in_turn(true);
+    live.say(M1, "go").unwrap();
+    loop {
+        let line = live.lines().recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        if String::from_utf8_lossy(&line).contains("\"type\":\"result\"") {
+            break;
+        }
+    }
+    // as `read_live` does: the hand-over is said before the turn lets go, and what takes the turn only once the chat
+    // has finished with the last one (here after the turn nobody asked for has begun: it waits, rather than end)
+    live.expect_adoption();
+    live.set_in_turn(false);
+    assert!(live.awaits_own_turn(), "the idle closing leaves it alone");
+    thread::sleep(Duration::from_millis(1500));
+    assert!(!live.strayed() && !live.exited(), "not ended while the chat hands over");
+    let (tx, rx) = std::sync::mpsc::channel();
+    live.adopt_strays(move || {
+        let _ = tx.send(());
+    });
+    rx.recv_timeout(Duration::from_secs(5)).expect("the turn is given to the chat");
+    assert!(!live.awaits_own_turn(), "taken: nothing waits any more");
+    // all of that turn is there for the chat to read: its `init`, the answer, its result
+    let mut seen = String::new();
+    loop {
+        let line = String::from_utf8_lossy(&live.lines().recv_timeout(Duration::from_secs(5)).unwrap().unwrap()).to_string();
+        seen.push_str(&line);
+        if line.contains("\"type\":\"result\"") {
+            break;
+        }
+    }
+    assert!(seen.contains("\"subtype\":\"init\"") && seen.contains("The background command finished"), "{seen}");
+    assert!(!live.strayed() && !live.exited());
+    live.close();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_turn_begun_by_itself_after_the_chat_let_go_of_the_wait_is_ended_as_before() {
+    let mut cmd = Command::new("/bin/sh");
+    cmd.args(["-c", r#"read -r l; sleep 0.5; echo '{"type":"system","subtype":"init"}'; sleep 300"#]);
+    paths::own_group(&mut cmd);
+    let live = Live::start(cmd, "k".into()).unwrap();
+    live.adopt_strays(|| panic!("never taken once let go"));
+    live.stop_adopting();
+    assert!(!live.awaits_own_turn());
+    live.say("a", "hi").unwrap();
+    assert!(paths::leader_exited(live.pid, Duration::from_secs(8)), "ended at the first line of the turn");
     assert!(live.strayed());
     live.close();
 }
@@ -302,6 +377,9 @@ while read -r line; do
     *out-of-usage*) echo "$init"
        echo '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":4102444800,"rateLimitType":"five_hour"}}'
        echo '{"type":"result","is_error":true,"result":"You have hit your 5-hour limit, resets 12:50am","session_id":"S1"}';;
+    *bg-wakes*) echo "$init"; echo '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1"}]}'; say "started"; echo "$ok"
+       ( sleep 1; echo '{"type":"system","subtype":"task_notification","task_id":"b1","status":"completed"}'
+         echo '{"type":"system","subtype":"background_tasks_changed","tasks":[]}'; echo "$init"; say "the task finished"; echo "$ok" ) &;;
     *background*) echo "$init"; echo '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1"}]}'; say "started"; echo "$ok";;
     *meter*) echo "$init"
        echo '{"type":"assistant","message":{"content":[{"type":"text","text":"big"}],"usage":{"input_tokens":5,"cache_creation_input_tokens":1000,"cache_read_input_tokens":240000,"output_tokens":100,"cache_creation":{"ephemeral_1h_input_tokens":1000,"ephemeral_5m_input_tokens":0}}}}'
@@ -766,7 +844,7 @@ done
     }
 
     #[test]
-    fn a_failed_turn_and_a_turn_that_left_a_background_task_keep_no_process() {
+    fn a_failed_turn_keeps_no_process_and_one_that_left_a_background_task_keeps_it_for_the_turn_it_begins() {
         let c = Chat::new("signed-out");
         assert!(c.send("signed-out"));
         // Claude Code's own "Not logged in" is said in the app's words, and the line carries the AI for its Sign in
@@ -778,14 +856,44 @@ done
         assert_eq!((c.fails(), c.pid()), (0, None), "a new process gets to find the sign-in");
         assert!(c.send("again"));
         assert_eq!(c.starts().len(), 2);
+        // a turn that left a task in the background keeps its process: Claude Code begins a turn by itself when the
+        // task ends, and the chat takes that turn (`Agent::woke`); a message sent meanwhile goes on the same process
         let b = Chat::new("background");
         assert!(b.send("background"));
         let first = b.starts().len();
         assert_eq!(b.said("text"), ["started"]);
-        assert_eq!((b.fails(), b.pid()), (0, None), "Claude Code would begin a turn by itself when the task ends");
+        let kept = b.pid();
+        assert!(kept.is_some() && b.fails() == 0, "kept for the turn it begins by itself");
+        assert!(b.a.st.lock().unwrap().live.as_ref().unwrap().awaits_own_turn());
         assert!(b.send("again"));
-        assert_eq!(b.starts().len(), first + 1);
-        assert!(b.starts()[first].ends_with("--resume S1"));
+        assert_eq!((b.starts().len(), b.pid()), (first, kept), "the same process");
+    }
+
+    #[test]
+    fn the_turn_a_kept_process_begins_when_its_background_task_ends_is_the_chats_own() {
+        let c = Chat::new("bg-wakes");
+        assert!(c.send("bg-wakes"));
+        let kept = c.pid();
+        assert!(kept.is_some());
+        // a second later, with nothing sent, it carries on by itself: shown in the chat, as any turn, to its "done"
+        let done = || c.a.st.lock().unwrap().log.iter().filter(|e| e["kind"] == "done").count();
+        let until = std::time::Instant::now() + Duration::from_secs(15);
+        while done() < 2 {
+            assert!(std::time::Instant::now() < until, "never taken: {:?}", c.a.st.lock().unwrap().log);
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(c.said("text"), ["started", "the task finished"]);
+        assert_eq!(c.said("woke"), ["A background task finished"]);
+        let log = c.a.st.lock().unwrap().log.clone();
+        let at = log.iter().position(|e| e["kind"] == "woke").unwrap();
+        // (the page is told it works with a "busy", which goes to the page alone, not into the saved chat)
+        assert_eq!(kinds(&log[at..]).iter().filter(|k| ["text", "done"].contains(k)).copied().collect::<Vec<_>>(), ["text", "done"]);
+        // the process lives on for the next message, and waits on nothing any more
+        assert_eq!((c.pid(), c.fails()), (kept, 0));
+        assert!(!c.a.st.lock().unwrap().live.as_ref().unwrap().awaits_own_turn());
+        assert!(!c.a.st.lock().unwrap().live.as_ref().unwrap().strayed());
+        assert!(c.send("again"));
+        assert_eq!(c.said("text").last().map(String::as_str), Some("reply 1"));
     }
 
     #[test]

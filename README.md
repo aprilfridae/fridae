@@ -233,6 +233,9 @@ Fridae's own folder and brought up to date after every turn, and every chat asks
   (then the button queues instead); a queued message you typed is still there if you close the chat and open it again. If a message can't be sent, its words and files come back. A chat compacts itself once it holds about
   400,000 tokens; change that, or leave it to the AI, in Settings, Chats, **Compact after**. A chat that moved to
   another of your accounts when one ran out goes back to the first once its usage resets.
+  When Claude leaves a job running in the background (a long build, a test run, the checks on a push) and says it
+  will report back, it does: when the job ends, the chat starts working again by itself, under a line saying a
+  background task finished, and that turn can be stopped like any other.
   Turn on Settings, General, **Keep running in the tray when closed** and closing the window hides Fridae to
   the tray or menu bar, so working chats and Studio stay connected.
   The usage page names each account by the email signed in to it, and shows the last 7, 14 or 30 days: new

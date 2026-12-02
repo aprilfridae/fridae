@@ -11,6 +11,10 @@
 //! would not find it, so it is never left to run: the reading thread ends the process, tree and all, at the first such
 //! line that comes while the app has no turn on it (`strayed`; each protocol says which lines those are). The next
 //! message starts a process that resumes the conversation, as a process per turn always did.
+//!
+//! Unless the chat said it will take that work as a turn of its own (`adopt_strays`: a Claude Code turn that left a
+//! task running in the background, whose end the AI said it would report): then the first such line hands the
+//! process to the chat instead (`Agent::woke`), and the turn is shown, stoppable, as any other.
 
 use crate::paths::Start;
 use std::{
@@ -43,6 +47,24 @@ pub type Line = Option<Vec<u8>>;
 const LINES_HELD: usize = 4096;
 
 /// Ends the trees of `groups` unless the process has been reaped (`Live::ending`), holding that lock meanwhile.
+/// The reading thread's side of `adopt_strays`: what takes the turn the process began by itself, if the chat said it
+/// would. During a hand-over (`expect_adoption`, the turn that left the tasks still ending) it waits for the chat to
+/// say, up to `HAND_OVER`; the lines wait in the pipe meanwhile.
+fn take_waker(waker: &Mutex<Option<Waker>>, adopting: &Mutex<Option<Instant>>) -> Option<Waker> {
+    loop {
+        if let Some(w) = waker.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            // (a wait past `ADOPT_FOR` is over: the turn is ended as a stray one)
+            let since = adopting.lock().unwrap_or_else(|e| e.into_inner()).take();
+            return since.is_some_and(|t| t.elapsed() < ADOPT_FOR).then_some(w);
+        }
+        let since = *adopting.lock().unwrap_or_else(|e| e.into_inner());
+        match since {
+            Some(t) if t.elapsed() < HAND_OVER => thread::sleep(Duration::from_millis(50)),
+            _ => return None,
+        }
+    }
+}
+
 fn end_unless_reaped(ending: &Mutex<bool>, groups: impl FnOnce() -> Vec<u32>) {
     let reaped = ending.lock().unwrap_or_else(|e| e.into_inner());
     if !*reaped {
@@ -51,6 +73,13 @@ fn end_unless_reaped(ending: &Mutex<bool>, groups: impl FnOnce() -> Vec<u32>) {
 }
 
 type Stopper = Box<dyn Fn() -> bool + Send + Sync>;
+/// What takes a turn the process began by itself (`adopt_strays`).
+type Waker = Box<dyn FnOnce() + Send>;
+/// How long a chat waits for a turn the process will begin by itself once its background tasks end: a hand-over
+/// (`expect_adoption`) lasts while the turn that left them finishes, the wait itself (`adopt_strays`) as long as a
+/// background job may sensibly run. Past either, such a turn is ended as any stray one is.
+const HAND_OVER: Duration = Duration::from_secs(30);
+pub const ADOPT_FOR: Duration = Duration::from_secs(2 * 60 * 60);
 type State = Arc<dyn std::any::Any + Send + Sync>;
 
 pub struct Live {
@@ -77,6 +106,9 @@ pub struct Live {
     in_turn: Arc<AtomicBool>,
     /// It began work nobody asked for and was ended for it.
     strayed: Arc<AtomicBool>,
+    /// The chat takes such work as a turn of its own (`adopt_strays`), and since when it has waited for it.
+    waker: Arc<Mutex<Option<Waker>>>,
+    adopting: Arc<Mutex<Option<Instant>>>,
     stopper: Mutex<Option<Stopper>>,
     state: Mutex<Option<State>>,
     /// It does not exit when its stdin is closed (`cursor-agent acp`: measured), so closing it ends its tree at once.
@@ -123,19 +155,30 @@ impl Live {
         let (tx, rx) = mpsc::sync_channel(LINES_HELD);
         let (in_turn, strayed) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         let ending = Arc::new(Mutex::new(false));
+        let (waker, adopting): (Arc<Mutex<Option<Waker>>>, Arc<Mutex<Option<Instant>>>) = Default::default();
         let tap = tap_for(owner, pid);
         if let Some(out) = child.stdout.take() {
             let (in_turn, strayed, tap, ending) = (in_turn.clone(), strayed.clone(), tap.clone(), ending.clone());
+            let (waker, adopting) = (waker.clone(), adopting.clone());
             thread::spawn(move || {
                 for line in paths::CappedLines::new(BufReader::new(out), paths::LINE_CAP) {
                     if let Some(l) = &line {
                         tapped(&tap, "< ", l);
                     }
-                    // work nobody asked for: ended where it begins (while it is unreaped, so the pid is still its own)
+                    // work nobody asked for: taken by the chat as a turn of its own when it said it would, else ended
+                    // where it begins (while it is unreaped, so the pid is still its own)
                     if !in_turn.load(Ordering::SeqCst) && !strayed.load(Ordering::SeqCst) && line.as_deref().is_some_and(stray) {
-                        strayed.store(true, Ordering::SeqCst);
-                        let ending = ending.clone();
-                        thread::spawn(move || end_unless_reaped(&ending, || procs::tree_groups(pid)));
+                        match take_waker(&waker, &adopting) {
+                            Some(wake) => {
+                                in_turn.store(true, Ordering::SeqCst);
+                                thread::spawn(wake);
+                            }
+                            None => {
+                                strayed.store(true, Ordering::SeqCst);
+                                let ending = ending.clone();
+                                thread::spawn(move || end_unless_reaped(&ending, || procs::tree_groups(pid)));
+                            }
+                        }
                     }
                     if tx.send(line).is_err() {
                         break;
@@ -166,6 +209,8 @@ impl Live {
             requests: AtomicU32::new(0),
             in_turn,
             strayed,
+            waker,
+            adopting,
             stopper: Mutex::new(None),
             state: Mutex::new(None),
             stays: AtomicBool::new(false),
@@ -220,6 +265,40 @@ impl Live {
     /// It began work nobody asked for and was ended for it (not a failure of keeping a process).
     pub fn strayed(&self) -> bool {
         self.strayed.load(Ordering::SeqCst)
+    }
+
+    /// The turn on it is ending with tasks left in the background, and the chat will say what takes the turn the
+    /// process begins when they end (`adopt_strays`): such a turn waits for that (up to `HAND_OVER`) rather than
+    /// being ended at once. Call while the app still has its turn on it.
+    pub fn expect_adoption(&self) {
+        *self.adopting.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    }
+
+    /// The next turn the process begins by itself is given to `wake` (once), not ended: for up to `ADOPT_FOR`.
+    pub fn adopt_strays(&self, wake: impl FnOnce() + Send + 'static) {
+        *self.waker.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(wake));
+        *self.adopting.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    }
+
+    /// No turn it begins by itself is wanted any more: the next is ended, as any stray one.
+    pub fn stop_adopting(&self) {
+        self.waker.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.adopting.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+
+    /// Whether it is kept for a turn it will begin by itself (its tasks still running in the background), which the
+    /// idle closing leaves alone until `ADOPT_FOR`.
+    pub fn awaits_own_turn(&self) -> bool {
+        self.adopting.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| t.elapsed() < ADOPT_FOR)
+    }
+
+    /// The turn it began by itself was not taken after all (the chat closed, or had no room): it is ended, as any
+    /// stray turn is, and the next message starts a process that resumes the conversation.
+    pub fn end_strayed(&self) {
+        self.strayed.store(true, Ordering::SeqCst);
+        self.in_turn.store(false, Ordering::SeqCst);
+        let pid = self.pid;
+        end_unless_reaped(&self.ending, || procs::tree_groups(pid));
     }
 
     /// Closes its stdin (it then exits by itself: measured, in about a second for Claude Code, under half a second for

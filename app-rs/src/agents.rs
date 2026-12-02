@@ -1517,7 +1517,7 @@ fn typed_by_user(e: &Value) -> bool {
 /// What a fork of a chat keeps of its log: the conversation itself (messages, replies, steps, pictures, errors, the
 /// AI switches its hand-over reads), never the cards, undo lines, checkpoints or changes that belong to the chat it
 /// came from.
-const FORK_KEEPS: &[&str] = &["user", "text", "images", "error", "tool", "tool_out", "ai", "rollover", "moved"];
+const FORK_KEEPS: &[&str] = &["user", "text", "images", "error", "tool", "tool_out", "ai", "rollover", "moved", "woke"];
 
 /// The most of a step's detail or output tail a chat keeps (characters).
 const STEP_DETAIL_MOST: usize = 400;
@@ -1958,7 +1958,7 @@ struct TurnEnd {
     /// a kept process's output ended before the turn's `result` came (it died, or was ended)
     ended: bool,
     /// a kept process's turn ended with a task of its own still running in the background: Claude Code starts a turn
-    /// by itself when such a task finishes (measured), so the process is not kept
+    /// by itself when such a task finishes (measured), which the chat takes as its own (`Kept::wakes`, `Agent::woke`)
     background_left: bool,
     /// the kept process cannot serve this message as a process per turn would (an ACP agent that does not offer the
     /// model or effort asked for): it was ended, and the message goes to a process of its own, with no failure counted
@@ -3025,11 +3025,69 @@ trait Kept: Clone + Send + 'static {
         let session = a.st.lock().unwrap().session.clone();
         Some(self.per_turn(session.as_deref(), text))
     }
+    /// What takes the turn the kept process begins by itself once the tasks a turn left in the background end
+    /// (`Agent::woke`): None for an AI whose kept process is never left to do that (it is closed, as before).
+    fn wakes(&self) -> Option<Woken> {
+        None
+    }
+    /// Whether this is such a turn (nothing was written for it, so there is nothing to send again).
+    fn woken(&self) -> bool {
+        false
+    }
+}
+
+/// The turn a kept Claude Code process began by itself when the tasks its last turn left in the background ended
+/// (measured: `tests/fixtures/claude/live-background.ndjson`): taken by the chat as a turn of its own (`Agent::woke`),
+/// so what the AI then says (the result it said it would report) is shown, and Stop and the chat's way of carrying on
+/// work as for any turn. Nothing is written to the process for it, and everything it says from here is this turn's.
+#[derive(Clone)]
+struct Woken(ClaudeLaunch);
+
+impl Kept for Woken {
+    fn ai(&self) -> &'static str {
+        "claude"
+    }
+
+    fn key(&self) -> String {
+        self.0.key()
+    }
+
+    fn start(&self, session: Option<&str>, key: String) -> std::io::Result<Arc<Live>> {
+        Kept::start(&self.0, session, key)
+    }
+
+    fn per_turn(&self, session: Option<&str>, text: &str) -> (Command, String) {
+        Kept::per_turn(&self.0, session, text)
+    }
+
+    fn turn(&self, a: &Arc<Agent>, live: &Arc<Live>, tp: &Arc<TurnProc>, _text: &str, last: &Mutex<(std::time::Instant, bool, bool)>, _first: bool) -> TurnEnd {
+        tp.taken(); // it has begun: what is in its group now is not this turn's work (`stop_live`)
+        let rx = live.lines();
+        let mut lines = std::iter::from_fn(|| rx.recv().ok());
+        // (`first`: nothing read from here is left over from an earlier turn; no message id is waited for)
+        a.consume_lines(&mut lines, "claude", last, || {}, Some(LiveTurn { tp, message: "", first: true, marks: &live.marks_turns }))
+    }
+
+    fn fall_back(&self, _a: &Arc<Agent>, _text: &str) -> Option<(Command, String)> {
+        None
+    }
+
+    fn wakes(&self) -> Option<Woken> {
+        Some(self.clone())
+    }
+
+    fn woken(&self) -> bool {
+        true
+    }
 }
 
 impl Kept for ClaudeLaunch {
     fn ai(&self) -> &'static str {
         "claude"
+    }
+
+    fn wakes(&self) -> Option<Woken> {
+        Some(Woken(self.clone()))
     }
 
     fn key(&self) -> String {
@@ -3769,7 +3827,12 @@ fn close_idle_lives(chats: Vec<Arc<Agent>>, idle: Duration, keep: usize) -> usiz
                 let st = a.st.lock().unwrap();
                 st.live.clone().filter(|_| !matches!(st.phase, TurnPhase::Running | TurnPhase::Preparing))
             }?;
-            Some((live.idle_for(), live.exited(), a))
+            let dead = live.exited();
+            // one waiting for the turn it begins when its background tasks end is kept for that (`Live::ADOPT_FOR`)
+            if !dead && live.awaits_own_turn() {
+                return None;
+            }
+            Some((live.idle_for(), dead, a))
         })
         .collect();
     open.sort_by(|a, b| b.0.cmp(&a.0)); // longest idle first
@@ -6143,8 +6206,9 @@ impl Agent {
     ///
     /// The process then stays for the next message, unless something says it must not be used again: the turn failed
     /// (a Claude Code that is signed out, or cannot resume, is not asked twice), Stop landed in a tool call, the turn
-    /// left a task running in the background, the chat is an expert's or helper's (it holds nothing between jobs) or
-    /// was closed. Then it is closed, and the next message starts one that resumes.
+    /// left a task running in the background on an AI whose kept process is not woken for it (Claude Code's is:
+    /// `Kept::wakes`), the chat is an expert's or helper's (it holds nothing between jobs) or was closed. Then it is
+    /// closed, and the next message starts one that resumes.
     ///
     /// When its output ends before the `result` it has died or been ended: it is reaped as a per-turn process is. A
     /// turn that had shown nothing yet and was not stopped is sent again to a process of its own, so the user gets
@@ -6167,6 +6231,16 @@ impl Agent {
         }
         live.set_in_turn(true);
         let mut t = launch.turn(self, &live, &tp, text, &last, first);
+        // tasks of the turn's left running in the background: Claude Code begins a turn by itself when they end, and
+        // the chat takes it as a turn of its own (`woke`), so the AI can report what it said it would. Said before the
+        // app lets go of the process, so a task that ends this very moment waits for the chat (`Live::expect_adoption`)
+        let wakes = launch.wakes().filter(|_| {
+            let st = self.st.lock().unwrap();
+            t.background_left && !t.ended && !t.result_error && !is_helper(&st) && !st.closed && !shutting() && !tp.killed.load(Ordering::SeqCst) && !tp.discard.load(Ordering::SeqCst)
+        });
+        if wakes.is_some() {
+            live.expect_adoption();
+        }
         live.set_in_turn(false);
         {
             // under the gate the stall guard decides under, so a turn that ends now is never called stalled
@@ -6187,7 +6261,7 @@ impl Agent {
             let killed = tp.killed.load(Ordering::SeqCst);
             let drop_it = {
                 let mut st = self.st.lock().unwrap();
-                let drop_it = is_helper(&st) || shutting() || st.closed || killed || t.background_left || tp.discard.load(Ordering::SeqCst);
+                let drop_it = is_helper(&st) || shutting() || st.closed || killed || (t.background_left && wakes.is_none()) || tp.discard.load(Ordering::SeqCst);
                 if drop_it && mine(&st) {
                     st.live = None;
                 }
@@ -6196,6 +6270,9 @@ impl Agent {
                 }
                 drop_it
             };
+            if drop_it {
+                live.stop_adopting();
+            }
             let stopped = self.turn_over_at(kind, &t);
             if killed {
                 self.put("error", json!({"text": paths::killed_message(ai_label(kind))}));
@@ -6203,6 +6280,14 @@ impl Agent {
             self.after_turn(kind, t, "", Some((true, 0)), stopped);
             if drop_it {
                 live.close(); // after the turn is over for the chat: an expert reports without waiting for the exit
+            } else if let Some(w) = wakes {
+                // (weak both ways: the process holds this until it fires, and must not keep the chat or itself alive)
+                let (me, l) = (Arc::downgrade(self), Arc::downgrade(&live));
+                live.adopt_strays(move || match (me.upgrade(), l.upgrade()) {
+                    (Some(a), Some(l)) => a.woke(l, w),
+                    (None, Some(l)) => l.end_strayed(),
+                    _ => {}
+                });
             }
             return;
         }
@@ -6231,7 +6316,7 @@ impl Agent {
         // lost: it went without a result, and not by Stop, the stall guard, quitting, a turn it began by itself, or
         // to say the conversation is gone
         let stopped_now = asked_to_stop || self.st.lock().unwrap().stopped;
-        let lost = !t.got_result && !stopped_now && !killed && !stalled && !shutting() && !live.strayed() && !err.contains("No conversation found");
+        let lost = !t.got_result && !stopped_now && !killed && !stalled && !shutting() && !live.strayed() && !launch.woken() && !err.contains("No conversation found");
         if lost {
             // a message the kept process could not serve at all is no failure of keeping one
             if !silent && !t.unfit {
@@ -6266,6 +6351,55 @@ impl Agent {
         // a failed result is the turn's end even though the process was then closed by the app (its exit says nothing)
         let exit = if t.got_result { Some((true, 0)) } else { status };
         self.after_turn(kind, t, &err, exit, stopped);
+    }
+
+    /// The chat's kept Claude Code process has begun a turn by itself: the tasks its last turn left in the background
+    /// have ended (`Kept::wakes`). The chat takes it as a turn of its own, as a message would start one: working,
+    /// shown, stoppable, its changes noted, and carried on from by the chat's own way of working (Autopilot's STATUS
+    /// line). It is ended instead, as any stray turn is, when the chat cannot take it: closed, its process replaced,
+    /// or no room for one more working chat. A message of the user's that got there first runs as usual, and what the
+    /// process says before that message's own lines is left over, as always.
+    fn woke(self: &Arc<Self>, live: Arc<Live>, launch: Woken) {
+        // the turn that left the tasks may still be ending (its "done" not yet written)
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        while self.st.lock().unwrap().phase == TurnPhase::Ending && std::time::Instant::now() < until {
+            thread::sleep(Duration::from_millis(50));
+        }
+        let tp = TurnProc::on(&live);
+        let taken = {
+            let all = AGENTS.lock().unwrap();
+            let other_taken = all.iter().filter(|a| a.id != self.id && holds_slot(&a.st.lock().unwrap())).count();
+            let mut st = self.st.lock().unwrap();
+            let mine = st.live.as_ref().is_some_and(|l| Arc::ptr_eq(l, &live));
+            if mine && (working(&st) || st.phase == TurnPhase::Ending) {
+                return;
+            }
+            if !mine || st.closed || shutting() || is_helper(&st) || (!holds_slot(&st) && other_taken >= MAX_AGENTS) {
+                false
+            } else {
+                now_running(&mut st);
+                st.stopped = false;
+                st.pid = Some(live.pid);
+                st.proc_ = Some(tp.clone());
+                st.start_phase = None;
+                // nothing was sent for it: a usage limit that ends it sends nothing again on the other account
+                st.sent = None;
+                true
+            }
+        };
+        if !taken {
+            live.end_strayed();
+            return;
+        }
+        // one line in the chat says why it is working again with no message of the user's
+        self.put("woke", json!({"text": "A background task finished"}));
+        self.put("busy", json!({"value": true}));
+        crate::orchestrator::EFFECTS.await_pending(&self.id);
+        let n = crate::turns::next_turn(&self.st.lock().unwrap().log);
+        crate::turns::begin(&self.id, self.project().as_deref(), n);
+        keep_lives();
+        let me = self.clone();
+        thread::spawn(move || me.read_live(live, tp, launch, ""));
     }
 
     /// Closes the chat's kept Claude Code process, when it has one and no turn is running on it. Blocks for as long
