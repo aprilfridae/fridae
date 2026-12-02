@@ -441,16 +441,20 @@ fn prepare_in() -> Result<Value, String> {
         let mut hashes = Map::new();
         if !library.is_empty() {
             let out = dir.display().to_string();
-            let mut args = vec!["pack", "--out", out.as_str(), "--login", login.as_str()];
+            // the names before the options: Python before 3.12 or so takes no names after them ("unrecognized arguments")
+            let mut args = vec!["pack"];
             args.extend(library.iter().map(|i| i.name.as_str()));
+            args.extend(["--out", out.as_str(), "--login", login.as_str()]);
             hashes.extend(kit_json(&args)?.as_object().cloned().unwrap_or_default());
         }
         if !known.is_empty() {
             let kdir = dir.join(KNOWN);
             vault_sync::real_dir(&kdir).map_err(|_| NO_ROOM.to_string())?;
             let out = kdir.display().to_string();
-            let mut args = vec!["pack-knowledge", "--out", out.as_str()];
-            args.extend(known.iter().map(|i| i.unit.as_str()));
+            // (the units first, as above; one that begins with "-" would be read as an option, and none is a real path)
+            let mut args = vec!["pack-knowledge"];
+            args.extend(known.iter().map(|i| i.unit.as_str()).filter(|u| !u.starts_with('-')));
+            args.extend(["--out", out.as_str()]);
             hashes.extend(kit_json(&args)?.as_object().cloned().unwrap_or_default());
         }
         let mut skills = Vec::new();
