@@ -824,7 +824,7 @@ fn interrupt(call: &Call, args: &Map<String, Value>) -> Outcome {
         }
     }
     // as the window's Stop: a studio run's Lead is paused too
-    target.stop();
+    target.stop_with_helpers();
     crate::studio_undo::pause_if_lead(&target);
     Ok(json!({"chatId": target.id, "runId": current, "status": "interrupt_requested"}))
 }

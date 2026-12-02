@@ -668,7 +668,8 @@ pub fn paused_lead(project: &str, id: &str) -> bool {
 /// Stop pressed on a studio run's Lead: the run is paused (Review shows Paused, not Working).
 pub fn pause_if_lead(agent: &Agent) {
     let Some(project) = agent.project() else { return };
-    crate::orchestrator::LIMIT_RECOVERY.cancel(&project);
+    // (only the Lead's own run stops waiting for its limit: Stop on another chat of the game leaves it)
+    crate::orchestrator::LIMIT_RECOVERY.cancel_for_lead(&agent.id);
     let dir = Path::new(&project);
     if !studio_run::run_file(dir).is_file() {
         return;
@@ -753,6 +754,22 @@ mod tests {
                 None => json!({"id": s, "status": "todo", "started": 0, "ended": 0}),
             })
             .collect()
+    }
+
+    #[test]
+    fn stop_on_another_chat_of_the_game_leaves_the_runs_auto_resume_alone() {
+        let g = game("recovery");
+        let p = g.display().to_string();
+        let rec = &crate::orchestrator::LIMIT_RECOVERY;
+        let now = crate::paths::now_secs();
+        assert!(rec.arm(&p, "lead-recovery-1", now + 600.0, now));
+        let other = crate::agents::Agent::detached_for_test("chat-recovery-2", Some(&p));
+        pause_if_lead(&other);
+        assert!(rec.cancel_for_lead("lead-recovery-1"), "the Lead's auto-resume was still there");
+        assert!(rec.arm(&p, "lead-recovery-1", now + 600.0, now));
+        let lead = crate::agents::Agent::detached_for_test("lead-recovery-1", Some(&p));
+        pause_if_lead(&lead);
+        assert!(!rec.cancel_for_lead("lead-recovery-1"), "Stop on the Lead cancels it");
     }
 
     fn saved(commit: Option<&str>, studio: bool, at: f64) -> Saved {

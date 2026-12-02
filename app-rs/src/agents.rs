@@ -5139,6 +5139,8 @@ impl Agent {
     fn send_claimed(self: &Arc<Self>, text: &str, ask: &Ask, claimed: bool) {
         // (let go however this returns, unless the turn started and holds the chat itself)
         let _claim = claimed.then(|| Sending::new(self));
+        // the last turn's changes go in the chat before this message does, so they show under that turn's message
+        crate::orchestrator::EFFECTS.await_pending(&self.id);
         #[cfg(test)]
         self.accounts_here();
         // a compaction: the AI's own command alone, with the chat's settings as they were. `compact_ask` claimed the
@@ -7685,10 +7687,6 @@ impl Agent {
     pub fn stop(&self) {
         // (a summary being written ahead goes too: closing, deleting and moving a chat all stop it)
         self.cancel_ahead();
-        let cascade_children = !self.studio_lead() && {
-            let st = self.st.lock().unwrap();
-            st.role.is_none() && !st.last_ask.studio
-        };
         // OpenCode: the server is asked to end the turn, and ended itself if it does not (see `opencode::stop`)
         if self.ai() == "opencode" {
             let saved = self.st.lock().unwrap().session.clone();
@@ -7702,9 +7700,18 @@ impl Agent {
             #[cfg(not(windows))]
             thread::spawn(move || tp.stop());
         }
-        // Propagate Stop to active child helpers for non-Studio parent chats; Studio Leads intentionally pause
-        // alone while letting running Studio experts finish (`studio_undo::pause_if_lead`).
-        if cascade_children {
+    }
+
+    /// The Stop button (and the AI's `interrupt`): the turn stops, and so do the helpers it started, unless it leads
+    /// a Studio run, whose experts finish (`studio_undo::pause_if_lead`). "Send now", a restart and a removed account
+    /// stop the turn alone (`stop`): the helpers are still wanted.
+    pub fn stop_with_helpers(&self) {
+        let helpers_too = !self.studio_lead() && {
+            let st = self.st.lock().unwrap();
+            st.role.is_none() && !st.last_ask.studio
+        };
+        self.stop();
+        if helpers_too {
             for child in working_helpers_of(&self.id) {
                 child.stop();
             }
@@ -10531,6 +10538,21 @@ mod tests {
         assert!(!a.busy());
         a.send("Hello", &Ask::default());
         assert_eq!(a.last_user_text_for_test().as_deref(), Some("Hello"), "and starts again once it is not");
+    }
+
+    #[test]
+    fn the_last_turns_changes_land_before_the_next_message_so_they_show_under_their_own_turn() {
+        let a = Agent::detached_for_test("changes-order", None);
+        let b = a.clone();
+        crate::orchestrator::EFFECTS.enqueue_capture(&a.id, move || {
+            thread::sleep(Duration::from_millis(200));
+            b.put("changes", json!({"turn": 1, "files": []}));
+        });
+        a.send("And the lobby", &Ask::default());
+        let log = a.log_snapshot();
+        let at = |k: &str| log.iter().position(|e| e["kind"] == k);
+        assert!(at("changes").is_some() && at("user").is_some(), "{log:?}");
+        assert!(at("changes") < at("user"), "the earlier turn's changes come first: {log:?}");
     }
 
     #[test]
@@ -15031,6 +15053,8 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
             st.stopped = false;
         }
         parent.stop();
+        assert!(!helper.st.lock().unwrap().stopped, "a plain stop (Send now, a restart) leaves the helpers working");
+        parent.stop_with_helpers();
         let helper_stopped = helper.st.lock().unwrap().stopped;
         crate::app_mcp::drop_chat(&helper);
         crate::app_mcp::drop_chat(&parent);
@@ -15045,7 +15069,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
             st.phase = TurnPhase::Running;
             st.stopped = false;
         }
-        studio_parent.stop();
+        studio_parent.stop_with_helpers();
         let expert_stopped = expert.st.lock().unwrap().stopped;
         crate::app_mcp::drop_chat(&expert);
         crate::app_mcp::drop_chat(&studio_parent);

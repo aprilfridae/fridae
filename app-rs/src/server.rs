@@ -485,7 +485,7 @@ fn post(path: &str, body: Value) -> Reply {
             let agent_key = target.as_ref().map(|a| a.id.as_str()).unwrap_or("");
             send_json(crate::orchestrator::RECEIPTS.check_or_record(req_id, agent_key, "stop", || {
                 if let Some(a) = target.clone() {
-                    a.stop();
+                    a.stop_with_helpers();
                     crate::studio_undo::pause_if_lead(&a); // Stop on a studio run's Lead pauses the run
                 }
                 json!({"ok": true})

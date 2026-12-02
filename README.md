@@ -213,7 +213,8 @@ Fridae's own folder and brought up to date after every turn, and every chat asks
   here**, and your own messages **Edit and resend**; the chat's menu and <kbd>⌘</kbd> <kbd>K</kbd> can **Export as
   Markdown** to your Downloads. Experts a
   Lead starts are chats of their own, listed under the Lead's chat in the sidebar; press one to read that
-  expert's work, or stop it. Gemini's own helpers show there too, each as a chat under the one that started it
+  expert's work, or stop it. Stop on an ordinary chat stops the helpers it started too (a Studio Lead's experts
+  finish their work). Gemini's own helpers show there too, each as a chat under the one that started it
   (to read only: they take no messages, and don't count toward the chats open at once). Finished helpers fold away;
   the arrow beside the chat brings them back, and if you are reading one when it finishes you go back to the chat
   that started it. When the AI ends by saying what it is waiting for or needs from you, that shows as a quiet line
@@ -223,7 +224,7 @@ Fridae's own folder and brought up to date after every turn, and every chat asks
   the AI works: it answers in a card above the box, with no tools, and the question never joins the chat
   or stops the work (one at a time in a chat; Stop or <kbd>Esc</kbd> ends it; not on ChatGPT chats, whose AI can't
   run without its shell). A message you queue while the AI is busy has **Send now** under it, which hands it over
-  at once. If a message can't be sent, its words and files come back. A chat compacts itself once it holds about
+  at once; a queued message you typed is still there if you close the chat and open it again. If a message can't be sent, its words and files come back. A chat compacts itself once it holds about
   400,000 tokens; change that, or leave it to the AI, in Settings, Chats, **Compact after**. A chat that moved to
   another of your accounts when one ran out goes back to the first once its usage resets.
   Turn on Settings, General, **Keep running in the tray when closed** and closing the window hides Fridae to
@@ -311,7 +312,9 @@ something, write to the Lead in its chat.
 
 **Pause and Resume.** Pause stops the Lead handing out new work; experts
 already working finish. While a run is paused, your messages to the Lead wait
-until you press Resume. If you quit the app, the run comes back as Paused.
+until you press Resume. If you quit the app, the run comes back as Paused. A run
+that pauses on a usage limit with a known reset time resumes by itself once the
+limit resets (while the app stays open); Stop, Resume or End this run cancels that.
 
 **End this run.** In the run's menu, End this run stops the run for
 good: the Lead starts nothing new, and the game's files, review items and
