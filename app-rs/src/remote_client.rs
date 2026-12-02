@@ -246,8 +246,11 @@ pub(crate) fn book() -> &'static Book {
     BOOK.get_or_init(|| {
         thread::spawn(|| {
             loop {
-                check_all(book());
-                offer_all(book());
+                let b = book();
+                if !b.list.lock().unwrap().is_empty() {
+                    check_all(b);
+                    offer_all(b);
+                }
                 thread::sleep(CHECK_EVERY);
             }
         });

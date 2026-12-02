@@ -52,8 +52,8 @@ use serde_json::{Map, Value, json};
 
 use crate::{antigravity::Out, paths};
 
-/// The models Cursor offers, and when the list was last asked for.
-static MODELS: Mutex<(Vec<(String, String)>, Option<Instant>)> = Mutex::new((Vec::new(), None));
+/// The models Cursor offers, when the list was last asked for, and consecutive empty/failed probe count.
+static MODELS: Mutex<(Vec<(String, String)>, Option<Instant>, u32)> = Mutex::new((Vec::new(), None, 0));
 static LOADING: AtomicBool = AtomicBool::new(false);
 
 /// How long `cursor-agent models` is given to answer before it is ended.
@@ -64,7 +64,7 @@ pub const DEFAULT_MODEL: &str = "auto";
 
 /// Ask Cursor which models this account may use (`cursor-agent models` prints "id - Name" lines), in the background
 /// because it goes to the network. An empty answer (signed out, offline, not installed yet) leaves the list empty, and
-/// `refresh_models` asks again later.
+/// `refresh_models` asks again later with exponential backoff.
 pub fn load_models() {
     if LOADING.swap(true, Ordering::SeqCst) {
         return;
@@ -84,18 +84,23 @@ pub fn load_models() {
             })
             .map(|(out, _)| parse_models(&out))
             .unwrap_or_default();
+        let mut m = MODELS.lock().unwrap();
         if !list.is_empty() {
-            MODELS.lock().unwrap().0 = list;
+            m.0 = list;
+            m.2 = 0;
+        } else {
+            m.2 = m.2.saturating_add(1);
         }
         LOADING.store(false, Ordering::SeqCst);
     });
 }
 
-/// While the list is empty, ask again at most once a minute (the page's status calls this).
+/// While the list is empty, ask again with exponential backoff (60s -> 120s -> ... -> 32m max).
 pub fn refresh_models() {
     let due = {
         let m = MODELS.lock().unwrap();
-        m.0.is_empty() && m.1.is_none_or(|t| t.elapsed().as_secs() >= 60)
+        let wait = 60u64.saturating_mul(1u64 << m.2.min(5));
+        m.0.is_empty() && m.1.is_none_or(|t| t.elapsed().as_secs() >= wait)
     };
     if due {
         load_models();

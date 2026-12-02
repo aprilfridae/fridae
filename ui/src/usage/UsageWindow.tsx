@@ -46,6 +46,7 @@ export function UsageWindow() {
   const here = pick !== "all" && list.includes(pick) ? pick : "all";
   /* opened: the keyboard is on the page in the list */
   useEffect(() => { if (open) host.panelOpened(document.querySelector("#us-list button.on") as HTMLElement); }, [open]);
+  if (!open) return null;
   const again = async () => { setBusy(true); try { await Promise.all([host.refresh(), loadUsage()]); } finally { setBusy(false); } };
   const row = (id: string, name: string, icon: any, note: string, low?: boolean) => (
     <li><button data-u={id} class={here === id ? "on" : ""} aria-current={here === id ? "page" : undefined} onClick={() => usagePick.set(id)}>

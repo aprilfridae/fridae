@@ -17,7 +17,7 @@
 .g3-canvas.over { cursor: pointer; }
 .g3-labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
 .g3-l { position: absolute; left: 0; top: 0; width: max-content; white-space: nowrap; font-size: 12px; line-height: 16px; color: color-mix(in srgb, var(--text) 72%, transparent);
-  text-shadow: 0 0 3px var(--bg), 0 0 6px var(--bg), 0 0 10px var(--bg); will-change: transform, opacity; transition: opacity 180ms ease; }
+  text-shadow: 0 0 3px var(--bg), 0 0 6px var(--bg), 0 0 10px var(--bg); transition: opacity 180ms ease; }
 @media (prefers-reduced-motion: reduce) { .g3-l { transition: none; } }
 /* a name that can be pressed (a category's or a section's on the Knowledge map) */
 .g3-hit { pointer-events: auto; cursor: pointer; border-radius: 999px; }

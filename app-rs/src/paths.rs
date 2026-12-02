@@ -275,15 +275,32 @@ pub fn leader_exited(pid: u32, limit: std::time::Duration) -> bool {
     #[cfg(unix)]
     {
         let until = std::time::Instant::now() + limit;
+        let has_exited = || -> bool {
+            // SAFETY: `siginfo_t` is POD and zeroed before `waitid` fills `si_pid`.
+            let mut si: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let rc = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut si, libc::WEXITED | libc::WNOWAIT | libc::WNOHANG) };
+            if rc == 0 {
+                #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
+                let exited = si.si_pid != 0;
+                #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly")))]
+                #[allow(unused_unsafe)]
+                let exited = unsafe { si.si_pid() } != 0;
+                return exited;
+            }
+            if std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD) {
+                let k = unsafe { libc::kill(pid as libc::pid_t, 0) };
+                return k != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+            }
+            false
+        };
         loop {
-            let state = Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).run_output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
-            if state.is_empty() || state.starts_with('Z') {
+            if has_exited() {
                 return true;
             }
             if std::time::Instant::now() >= until {
                 return false;
             }
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
     }
     #[cfg(not(unix))]
@@ -788,12 +805,32 @@ pub const ASK_ME_NEVER_UNDER: &[&str] = &[".git"];
 /// replaced whole, never written in place).
 static CONFIG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+static CONFIG_CACHE: std::sync::Mutex<Option<(PathBuf, Option<(std::time::SystemTime, u64)>, Map<String, Value>)>> = std::sync::Mutex::new(None);
+
+fn config_sig(path: &Path) -> Option<(std::time::SystemTime, u64)> {
+    let m = fs::metadata(path).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
 pub fn load_config() -> Map<String, Value> {
-    fs::read_to_string(config_file())
+    let path = config_file();
+    let sig = config_sig(&path);
+    #[cfg(not(test))]
+    if let Some(cached) = CONFIG_CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+        && cached.0 == path
+        && cached.1 == sig
+        && sig.is_some()
+    {
+        return cached.2.clone();
+    }
+    let map = fs::read_to_string(&path)
         .ok()
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
         .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let mut cache = CONFIG_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    *cache = Some((path, sig, map.clone()));
+    map
 }
 
 /// Change the settings: read, change and write back under the one lock, the file replaced whole (a temporary file
@@ -1301,7 +1338,10 @@ impl Drop for CopyLock {
 /// A guarded setting's value as the app knows it (Null when unset). Every decision reads them here, never the file.
 pub fn setting(key: &str) -> Value {
     debug_assert!(GUARDED.contains(&key));
-    known().get(key).cloned().unwrap_or(Value::Null)
+    if GUARD.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+        start_settings();
+    }
+    GUARD.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|g| g.known.get(key).cloned()).unwrap_or(Value::Null)
 }
 
 /// All guarded settings as the app knows them, as a settings map (for code that takes one).
@@ -1420,6 +1460,7 @@ fn write_config(path: &Path, cfg: &Map<String, Value>) {
         // Windows refuses a rename over a file another program has open for a moment (a virus scanner): tried again
         for attempt in 0..5 {
             if fs::rename(&tmp, path).is_ok() {
+                *CONFIG_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((path.to_path_buf(), config_sig(path), cfg.clone()));
                 return;
             }
             if attempt < 4 {
@@ -1431,18 +1472,71 @@ fn write_config(path: &Path, cfg: &Map<String, Value>) {
 }
 
 // --------------------------------------------------------------- environment
-/// Look a program up on PATH, trying the usual Windows extensions.
+#[cfg(not(test))]
+static WHICH_CACHE: std::sync::Mutex<Option<(std::ffi::OsString, std::collections::HashMap<String, (std::time::Instant, Option<PathBuf>)>)>> = std::sync::Mutex::new(None);
+
+/// Drop cached `PATH` lookups (call after installing a CLI tool).
+pub fn clear_which_cache() {
+    #[cfg(not(test))]
+    if let Some((_, map)) = WHICH_CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        map.clear();
+    }
+}
+
+/// Look a program up on PATH, trying the usual Windows extensions on Windows only, cached briefly.
 pub fn which(name: &str) -> Option<PathBuf> {
     let path = env::var_os("PATH")?;
-    for dir in env::split_paths(&path) {
-        for ext in ["", ".exe", ".cmd", ".bat"] {
-            let p = dir.join(format!("{name}{ext}"));
-            if p.is_file() {
-                return Some(p);
+    #[cfg(windows)]
+    const EXTS: &[&str] = &["", ".exe", ".cmd", ".bat"];
+    #[cfg(not(windows))]
+    const EXTS: &[&str] = &[""];
+    #[cfg(not(test))]
+    {
+        use std::collections::HashMap;
+        use std::time::{Duration, Instant};
+        const TTL: Duration = Duration::from_secs(30);
+        if let Some(hit) = {
+            let mut g = WHICH_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((cached_path, map)) = g.as_mut() {
+                if *cached_path != path {
+                    *cached_path = path.clone();
+                    map.clear();
+                    None
+                } else {
+                    map.get(name).filter(|(at, _)| at.elapsed() < TTL).map(|(_, p)| p.clone())
+                }
+            } else {
+                None
+            }
+        } {
+            return hit;
+        }
+        let found = env::split_paths(&path).find_map(|dir| {
+            EXTS.iter().find_map(|ext| {
+                let p = dir.join(format!("{name}{ext}"));
+                p.is_file().then_some(p)
+            })
+        });
+        let mut g = WHICH_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let (_, map) = g.get_or_insert_with(|| (path, HashMap::new()));
+        if map.len() >= 256 {
+            map.clear();
+        }
+        map.insert(name.to_string(), (Instant::now(), found.clone()));
+        return found;
+    }
+    #[cfg(test)]
+    {
+        for dir in env::split_paths(&path) {
+            for ext in EXTS {
+                let p = dir.join(format!("{name}{ext}"));
+                if p.is_file() {
+                    return Some(p);
+                }
             }
         }
+        None
     }
-    None
 }
 
 /// Chromium browsers that can show the page as an app window (`--app=`) when the system web view is missing, by the

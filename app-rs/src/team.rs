@@ -443,8 +443,8 @@ pub fn watch() {
     let mut wrote: Option<std::time::Instant> = None;
     loop {
         thread::sleep(crate::agents::watch_nap());
-        // about every five seconds (a model list arrives a while after the app starts, and a sign-in changes it)
-        if wrote.is_none_or(|t| t.elapsed() >= Duration::from_secs(5)) {
+        let pace = if crate::agents::agents().iter().any(|a| a.busy()) { Duration::from_secs(5) } else { Duration::from_secs(30) };
+        if wrote.is_none_or(|t| t.elapsed() >= pace) {
             write_models(&paths::work("team-models.json"), &expert_ai::for_lead());
             wrote = Some(std::time::Instant::now());
         }

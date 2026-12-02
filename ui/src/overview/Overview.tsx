@@ -1,7 +1,7 @@
 /* Overview: the live graph of every project, its chats and its experts, in 3D over the whole page. Behind a tab at
    its top (the same pull-down bar as a chat's) is how much is going, each project in a few words, and the way to stop
    it all. Knowledge in the sidebar's list (OvNav.tsx, mode.tsx) turns the page to the Knowledge map instead (Knowledge.tsx). */
-import { useEffect, useRef } from "preact/hooks";
+import { useEffect, useMemo, useRef } from "preact/hooks";
 import { api } from "../api";
 import { store, useStore, type State } from "../store";
 import { runActive } from "../review/model";
@@ -42,8 +42,8 @@ function OvBar() {
   /* Find a note grows out of the tab while the Knowledge map is in front (once its notes are in) */
   const nfOpen = noteFind.use().open, mode = ovMode.use(), ready = useNoteMap(), nf = nfOpen && mode === "knowledge" && ready;
   const text = useStore(totals), working = useStore((s) => s.nav.view === "all" && s.chats.some((p) => p.busy)), n = skillsWaiting.use(), last = useRef("");
-  /* read as one string, so the bar is painted again only when what it says changes */
-  const list: ReturnType<typeof projects> = JSON.parse(useStore((st) => JSON.stringify(projects(st))));
+  const view = useStore((s) => s.nav.view), proj = useStore((s) => s.projects), chats = useStore((s) => s.chats), rev = useStore((s) => s.review);
+  const list = useMemo(() => projects(store.get()), [view, proj, chats, rev]);
   if (text) last.current = text;
   const stop = () => { for (const p of store.get().chats) if (p.busy) api("/api/stop", { agent: p.id }); };
   return (

@@ -60,8 +60,8 @@ use sha2::{Digest, Sha256};
 
 use crate::{antigravity::Out, paths, procs};
 
-/// The models Fridae's OpenCode offers, as (id, name), and when the list was last asked for.
-static MODELS: Mutex<(Vec<(String, String)>, Option<Instant>)> = Mutex::new((Vec::new(), None));
+/// The models Fridae's OpenCode offers, as (id, name), when the list was last asked for, and consecutive failure count.
+static MODELS: Mutex<(Vec<(String, String)>, Option<Instant>, u32)> = Mutex::new((Vec::new(), None, 0));
 static LOADING: AtomicBool = AtomicBool::new(false);
 /// The integrations Fridae's OpenCode is signed in to, by name (`opencode auth list`).
 static SIGNED_IN: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -280,7 +280,9 @@ pub fn load_models() {
             };
             let list = parse_models(&run(&["models"]).0);
             if !list.is_empty() {
-                MODELS.lock().unwrap().0 = list;
+                let mut m = MODELS.lock().unwrap();
+                m.0 = list;
+                m.2 = 0;
             }
             // an answer only: a command that failed says nothing about the sign-in (measured, 2.3.2: signed in to
             // nothing, it prints "No authenticated integrations" and ends well)
@@ -289,7 +291,14 @@ pub fn load_models() {
                 *SIGNED_IN.lock().unwrap() = parse_auth_list(&auth);
                 AUTH_KNOWN.store(true, Ordering::SeqCst);
             }
+            if !ok || MODELS.lock().unwrap().0.is_empty() {
+                let mut m = MODELS.lock().unwrap();
+                m.2 = m.2.saturating_add(1);
+            }
             AUTH_TRIED.store(true, Ordering::SeqCst);
+        } else {
+            let mut m = MODELS.lock().unwrap();
+            m.2 = m.2.saturating_add(1);
         }
         LOADING.store(false, Ordering::SeqCst);
     });
@@ -351,7 +360,11 @@ fn reload_models() {
         }
         std::thread::sleep(Duration::from_millis(250));
     }
-    MODELS.lock().unwrap().0.clear();
+    {
+        let mut m = MODELS.lock().unwrap();
+        m.0.clear();
+        m.2 = 0;
+    }
     AUTH_KNOWN.store(false, Ordering::SeqCst);
     load_models();
 }
@@ -359,15 +372,21 @@ fn reload_models() {
 /// Whether the list and the sign-in should be asked for again now: while the list is empty or the sign-in is not
 /// known (one failed `opencode auth list` must not leave the app saying nothing for the whole run), at most once a
 /// minute, and not while a sign-in waits for the restart (the list from before it is the one to choose from).
+#[cfg(test)]
 fn refresh_due(listed: bool, known: bool, pending: bool, asked_secs_ago: Option<u64>) -> bool {
-    (!listed || !known) && !pending && asked_secs_ago.is_none_or(|s| s >= 60)
+    refresh_due_backoff(listed, known, pending, asked_secs_ago, 0)
 }
 
-/// Asks again when `refresh_due` (the page's status calls this).
+fn refresh_due_backoff(listed: bool, known: bool, pending: bool, asked_secs_ago: Option<u64>, fails: u32) -> bool {
+    let wait = 60u64.saturating_mul(1u64 << fails.min(5));
+    (!listed || !known) && !pending && asked_secs_ago.is_none_or(|s| s >= wait)
+}
+
+/// Asks again when `refresh_due_backoff` (the page's status calls this).
 pub fn refresh_models() {
     let due = {
         let m = MODELS.lock().unwrap();
-        refresh_due(!m.0.is_empty(), AUTH_KNOWN.load(Ordering::SeqCst), RESTART.load(Ordering::SeqCst), m.1.map(|t| t.elapsed().as_secs()))
+        refresh_due_backoff(!m.0.is_empty(), AUTH_KNOWN.load(Ordering::SeqCst), RESTART.load(Ordering::SeqCst), m.1.map(|t| t.elapsed().as_secs()), m.2)
     };
     if due {
         load_models();
@@ -1712,11 +1731,20 @@ fn active() -> std::sync::MutexGuard<'static, Option<HashMap<String, Arc<Active>
     g
 }
 
-/// Stops the server once it has gone IDLE without a turn.
+/// Stops the server once it has gone IDLE without a turn, then exits so idle runs have no waking thread;
+/// `ensure` spawns a fresh watch when a new server starts.
 fn watch_idle() {
     loop {
         std::thread::sleep(Duration::from_secs(30));
-        stop_if_idle(IDLE);
+        if stop_if_idle(IDLE) {
+            let a = active();
+            let g = SERVER.lock().unwrap();
+            let no_turn = a.as_ref().is_none_or(|a| a.is_empty());
+            if no_turn && g.is_none() {
+                WATCHING.store(false, Ordering::SeqCst);
+                return;
+            }
+        }
     }
 }
 

@@ -429,6 +429,8 @@ end
 
 -- -------------------------------------------------------------- the panel
 local statusLine, agentLines, widget
+local lastConnectedState, lastReplyData = false, {}
+local paint
 if EDIT then
 	local toolbar = plugin:CreateToolbar("Fridae")
 	local button = toolbar:CreateButton("Fridae", "Show what the Fridae app is doing", "")
@@ -464,11 +466,15 @@ if EDIT then
 	statusLine.Text = "Looking for the app..."
 	connect(button.Click, function()
 		widget.Enabled = not widget.Enabled
+		if widget.Enabled then
+			paint(lastConnectedState, lastReplyData)
+		end
 	end)
 end
 
-local function paint(connected, reply)
-	if not statusLine then
+paint = function(connected, reply)
+	lastConnectedState, lastReplyData = connected, reply
+	if not statusLine or (widget and not widget.Enabled) then
 		return
 	end
 	if not connected then
@@ -488,7 +494,7 @@ end
 -- ------------------------------------------------------------------ the link
 local results = {}
 local MAX_RESULTS = 200
-local function sync()
+local function sync(longWait)
 	local body = { dm = DM, version = VERSION, place = { name = game.Name, id = game.PlaceId }, logs = logs, results = results }
 	if EDIT then
 		if selectionDirty then
@@ -510,9 +516,10 @@ local function sync()
 		end
 		return false, nil
 	end
+	local targetUrl = (longWait and longWait > 0) and (URL .. "?wait=" .. tostring(longWait)) or URL
 	local ok, response = pcall(function()
 		return HttpService:RequestAsync({
-			Url = URL,
+			Url = targetUrl,
 			Method = "POST",
 			Headers = { ["Content-Type"] = "application/json", ["X-Fridae"] = TOKEN },
 			Body = encoded,
@@ -549,26 +556,28 @@ task.spawn(function()
 		local quiet = not EDIT and #logs == 0
 		local wait = 1
 		if not quiet then
-			local connected, reply = sync()
+			local longWait = (EDIT and wasConnected and #results == 0 and #logs == 0 and not selectionDirty) and 15 or 0
+			local connected, reply = sync(longWait)
 			if connected then
 				for _, command in ipairs(reply.commands or {}) do
 					local ok, result = pcall(handle, command)
 					table.insert(results, { id = command.id, ok = ok, result = ok and result or { error = tostring(result) } })
 				end
-				if selectionDirty and EDIT then
-					wait = 0.2
+				if #results > 0 or selectionDirty or #logs > 0 then
+					wait = 0
+				elseif EDIT then
+					wait = 0.05
 				end
 			else
 				wait = 4
 			end
-			if connected ~= wasConnected or EDIT then
+			if connected ~= wasConnected or (EDIT and widget and widget.Enabled) then
 				paint(connected, reply or {})
 			end
 			wasConnected = connected
 		end
-		-- answers wait for the next sync quickly only while the app is answering; offline it keeps the slow pace.
-		-- While connected in edit mode it asks every quarter second: a turn's "begin" is only seen at the next sync,
-		-- and the scripts are remembered then, so a slow pace leaves a long gap for the first edits to slip in before
-		task.wait((#results > 0 and wasConnected) and 0.1 or (EDIT and wasConnected and wait == 1) and 0.25 or wait)
+		if wait > 0 then
+			task.wait(wait)
+		end
 	end
 end)

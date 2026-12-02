@@ -321,7 +321,11 @@ pub fn add(ai: &str) -> Result<String, String> {
         return Err("Fridae could not make the account's folder.".to_string());
     }
     // (Gemini: with its keychain, so the sign-in that follows finds one and the Mac asks nothing)
-    ready_of(ai, &name).map(|_| name).ok_or_else(|| "Fridae could not make a keychain for the account.".to_string())
+    let res = ready_of(ai, &name).map(|_| name).ok_or_else(|| "Fridae could not make a keychain for the account.".to_string());
+    if res.is_ok() {
+        crate::limits::wake_watch();
+    }
+    res
 }
 
 /// One AI's list of added accounts changed in the guarded setting (only names the app could have made, as read).
@@ -377,6 +381,7 @@ pub fn remove(ai: &str, name: &str) -> Option<PathBuf> {
     let dir = dir.filter(|d| d.parent() == Some(base().as_path()) && real_folder(&base()))?;
     let gone = remove_folder(&dir);
     note_left(ai, (!gone).then(|| dir.clone()));
+    crate::limits::wake_watch();
     if cfg!(not(test)) {
         let (ai, name, again) = (ai.to_string(), name.to_string(), dir.clone());
         std::thread::spawn(move || {
@@ -693,10 +698,36 @@ pub fn ready_of_until(ai: &str, name: &str, stop: &dyn Fn() -> bool) -> Option<P
     (ai != "gemini" || keychain_open(&dir, stop)).then_some(dir)
 }
 
-/// Whether the app uses an added account's folder at all, as far as it knows without running anything: it is a
-/// folder of its own (`prepare_of`), and its keychain did not fail to open when that was last tried.
+/// Whether the app uses an added account's folder at all, read-only (safe for frequent 4s `/api/status` polls:
+/// checks folder integrity without creating directories, symlinks, or permissions on every poll; `prepare_of`
+/// still performs the full setup before every command run).
 fn usable_of(ai: &str, name: &str) -> bool {
-    prepare_of(ai, name).is_some_and(|dir| !KEYCHAIN_FAILED.lock().unwrap_or_else(|e| e.into_inner()).contains(&dir))
+    let Some(dir) = folder_of(ai, name).filter(|d| in_accounts(d)) else { return false };
+    let Some(base) = dir.parent() else { return false };
+    if fs::symlink_metadata(base).is_ok() && !real_folder(base) {
+        return false;
+    }
+    let dir_exists = fs::symlink_metadata(&dir).is_ok();
+    if dir_exists && !real_folder(&dir) {
+        return false;
+    }
+    if ai == "gemini" && dir_exists {
+        if !gemini_data_its_own(&dir) || keychain_changed_in(&dir) {
+            return false;
+        }
+        if keychain_used() {
+            let library = dir.join("Library");
+            for sub in [&library, &library.join("Keychains"), &library.join("Preferences")] {
+                if fs::symlink_metadata(sub).is_ok() && !real_folder(sub) {
+                    return false;
+                }
+            }
+            if list_file(&dir) == ListFile::Changed {
+                return false;
+            }
+        }
+    }
+    !KEYCHAIN_FAILED.lock().unwrap_or_else(|e| e.into_inner()).contains(&dir)
 }
 
 /// Whether an added Gemini account's keychain was changed from outside the app: what its home has for a keychain
@@ -1465,6 +1496,11 @@ pub fn reset_at_of(ai: &str, account: Option<&str>) -> f64 {
 /// First ready account (other than `current` or any account in `tried`) whose usage reset after `since`.
 pub fn freshly_reset(ai: &str, added: &[String], slots: &[bool], since: f64, current: u8, tried: &[String]) -> Option<u8> {
     let mut best: Option<(u8, f64)> = None;
+    #[cfg(test)]
+    let use_limits = STAND_IN.with(|s| s.borrow().is_none());
+    #[cfg(not(test))]
+    let use_limits = true;
+    let now = if use_limits { crate::paths::now_secs() } else { 0.0 };
     for (idx, usable) in slots.iter().copied().enumerate() {
         let Ok(n) = u8::try_from(idx + 1) else { continue };
         if !usable || n == current {
@@ -1475,7 +1511,10 @@ pub fn freshly_reset(ai: &str, added: &[String], slots: &[bool], since: f64, cur
         if tried.iter().any(|t| t == key_name) {
             continue;
         }
-        let at = reset_at_of(ai, name);
+        let mut at = reset_at_of(ai, name);
+        if use_limits {
+            at = at.max(crate::limits::recently_reset_at(ai, name, now));
+        }
         if at > since && best.is_none_or(|(_, bt)| at > bt) {
             best = Some((n, at));
         }
@@ -1491,6 +1530,7 @@ pub fn mark_used_of(ai: &str, account: Option<&str>, until: f64) {
         return;
     }
     USED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(key, until);
+    crate::limits::wake_watch();
 }
 
 /// When the account is back, if it is used up now. By its name (None: the user's own).
@@ -1498,12 +1538,7 @@ pub fn mark_used_of(ai: &str, account: Option<&str>, until: f64) {
 pub fn used_until_of(ai: &str, account: Option<&str>, now: f64) -> Option<f64> {
     let key = used_key(ai, account);
     #[cfg(test)]
-    if let Some(until) = STAND_IN.with(|s| {
-        s.borrow().as_ref().map(|s| {
-            let u = s.used.lock().unwrap();
-            u.get(&key).copied()
-        })
-    }) {
+    if let Some(until) = STAND_IN.with(|s| s.borrow().as_ref().map(|s| s.used.lock().unwrap().get(&key).copied())) {
         if let Some(t) = until {
             if t > now {
                 return Some(t);
@@ -1514,10 +1549,7 @@ pub fn used_until_of(ai: &str, account: Option<&str>, now: f64) -> Option<f64> {
         }
         return None;
     }
-    let got = {
-        let guard = USED.lock().unwrap_or_else(|e| e.into_inner());
-        guard.as_ref().and_then(|m| m.get(&key).copied())
-    };
+    let got = USED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&key).copied());
     if let Some(t) = got {
         if t > now {
             return Some(t);

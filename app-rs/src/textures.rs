@@ -189,7 +189,7 @@ pub fn watch() {
     let mut known: HashMap<String, Value> = HashMap::new();
     let mut baseline: Option<String> = None;
     loop {
-        thread::sleep(Duration::from_secs(1));
+        thread::sleep(if known.is_empty() { crate::agents::watch_nap() } else { Duration::from_secs(1) });
         let live: Vec<(String, Value)> = pending().into_iter().map(|r| (r["id"].as_str().unwrap_or("").to_string(), r)).collect();
         for (rid, r) in &live {
             if known.contains_key(rid) {

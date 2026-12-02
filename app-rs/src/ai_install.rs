@@ -150,6 +150,7 @@ fn install(ai: &str, limit: Duration) -> (bool, String) {
     let mut cmd = Command::new(program);
     cmd.args(args).current_dir(paths::home_dir());
     let (status, last) = run_for(cmd, limit);
+    paths::clear_which_cache();
     if paths::find_ai(ai).is_some() {
         return (true, "Installed. Sign in to it next.".into());
     }

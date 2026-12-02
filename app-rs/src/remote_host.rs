@@ -1105,6 +1105,7 @@ impl Entry {
 /// off, and turning network access off (or removing a computer) ends what is open at once.
 pub struct Conns {
     list: Mutex<std::collections::HashMap<u64, Entry>>,
+    wake: std::sync::Condvar,
     next: AtomicU64,
     closed: AtomicBool,
     read_limit: Duration,
@@ -1112,7 +1113,7 @@ pub struct Conns {
 
 impl Conns {
     pub fn new(read_limit: Duration) -> Arc<Conns> {
-        Arc::new(Conns { list: Mutex::new(Default::default()), next: AtomicU64::new(0), closed: AtomicBool::new(false), read_limit })
+        Arc::new(Conns { list: Mutex::new(Default::default()), wake: std::sync::Condvar::new(), next: AtomicU64::new(0), closed: AtomicBool::new(false), read_limit })
     }
 
     fn list(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<u64, Entry>> {
@@ -1128,6 +1129,7 @@ impl Conns {
         }
         let (id, cut) = (self.next.fetch_add(1, Ordering::SeqCst), Arc::new(AtomicBool::new(false)));
         list.insert(id, Entry { peer, stream, until: Some(Instant::now() + self.read_limit), device: None, cut: cut.clone() });
+        self.wake.notify_all();
         Some(Slot { conns: self.clone(), id, cut })
     }
 
@@ -1136,10 +1138,16 @@ impl Conns {
         self.list().values_mut().filter(|e| e.until.is_some_and(|u| u <= now)).for_each(Entry::shut);
     }
 
+    /// Next deadline among open entries, if any.
+    fn next_deadline(&self) -> Option<Instant> {
+        self.list().values().filter_map(|e| e.until).min()
+    }
+
     /// Network access is off: end every connection, and admit none.
     fn shut_all(&self) {
         self.closed.store(true, Ordering::SeqCst);
         self.list().values_mut().for_each(Entry::shut);
+        self.wake.notify_all();
     }
 
     /// A computer was removed: end what it has open.
@@ -1304,6 +1312,12 @@ impl Drop for Listener {
         if let Ok(addr) = format!("{}:{}", self.wake.0, self.wake.1).parse() {
             let _ = TcpStream::connect_timeout(&addr, Duration::from_secs(1));
         }
+        if let Some(dp) = self.discover_port
+            && let Ok(sock) = UdpSocket::bind("127.0.0.1:0")
+        {
+            let wake_ip = if self.wake.0 == "0.0.0.0" { "127.0.0.1" } else { &self.wake.0 };
+            let _ = sock.send_to(&[0u8], (wake_ip, dp));
+        }
         for t in std::mem::take(&mut self.threads) {
             let _ = t.join();
         }
@@ -1380,12 +1394,33 @@ pub fn listen(ctx: Arc<Ctx>, cert: &cert::Cert, ip: &str, ports: std::ops::Range
         }
     }
     let conns = Conns::new(ctx.read_limit);
-    // requests too slow to arrive are cut off, a few times a second
+    // requests too slow to arrive are cut off on deadline without idle polling
     let (watched, stopped) = (conns.clone(), stop.clone());
     threads.push(thread::spawn(move || {
         while !stopped.load(Ordering::SeqCst) {
-            thread::sleep(Duration::from_millis(200));
-            watched.expire(Instant::now());
+            let deadline = watched.next_deadline();
+            let now = Instant::now();
+            match deadline {
+                Some(u) if u <= now => {
+                    watched.expire(now);
+                    let g = watched.list();
+                    if !stopped.load(Ordering::SeqCst) && g.values().filter_map(|e| e.until).min().is_none_or(|d| d > now) {
+                        drop(watched.wake.wait_timeout(g, Duration::from_millis(200)));
+                    }
+                }
+                Some(u) => {
+                    let g = watched.list();
+                    if !stopped.load(Ordering::SeqCst) {
+                        drop(watched.wake.wait_timeout(g, u.saturating_duration_since(now)));
+                    }
+                }
+                None => {
+                    let g = watched.list();
+                    if !stopped.load(Ordering::SeqCst) && g.values().all(|e| e.until.is_none()) {
+                        drop(watched.wake.wait(g));
+                    }
+                }
+            }
         }
     }));
     let (stopped, admitted) = (stop.clone(), conns.clone());
@@ -1447,12 +1482,14 @@ fn serve_secure(acceptor: &Tls, ctx: &Ctx, slot: &Slot, conn: Watched) {
     }
 }
 
-/// Answer each "who is there" with this host's line (`reply`), until stopped (checked twice a second).
+/// Answer each "who is there" with this host's line (`reply`), until stopped (blocking on socket until woken on close).
 fn discovery(udp: UdpSocket, reply: impl Fn() -> String, stop: Arc<AtomicBool>) {
-    let _ = udp.set_read_timeout(Some(Duration::from_millis(500)));
     let mut buf = [0u8; 64];
     while !stop.load(Ordering::SeqCst) {
         if let Ok((n, from)) = udp.recv_from(&mut buf) {
+            if stop.load(Ordering::SeqCst) {
+                break;
+            }
             if &buf[..n] == DISCOVER_ASK {
                 let _ = udp.send_to(reply().as_bytes(), from);
             }

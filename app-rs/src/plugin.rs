@@ -47,10 +47,17 @@ struct Live {
     waiting: std::collections::HashSet<u64>,
     /// The chats the plugin shows, as of the last answer (`chats_now`, looked at after each answer is sent).
     chats: Value,
+    /// Number of Studio Edit long-poll requests currently parked waiting for commands.
+    poll_waiting: usize,
 }
 
 static LIVE: Mutex<Option<Live>> = Mutex::new(None);
 static ANSWERED: Condvar = Condvar::new();
+static SYNC_WAKE: Condvar = Condvar::new();
+
+pub fn wake_sync() {
+    SYNC_WAKE.notify_all();
+}
 
 fn with<T>(f: impl FnOnce(&mut Live) -> T) -> T {
     f(LIVE.lock().unwrap().get_or_insert_with(Live::default))
@@ -101,12 +108,33 @@ pub fn studio_here() -> bool {
 }
 
 fn installed_version() -> Option<String> {
-    let text = fs::read_to_string(plugin_file()?).ok()?;
-    let rest = text.split("local VERSION = \"").nth(1)?;
-    Some(rest.split('"').next()?.to_string())
+    let path = plugin_file()?;
+    let sig = fs::metadata(&path).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
+    #[cfg(not(test))]
+    {
+        type Cache = (PathBuf, Option<(std::time::SystemTime, u64)>, Option<String>);
+        static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
+        if let Some(c) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+            && c.0 == path
+            && c.1 == sig
+            && sig.is_some()
+        {
+            return c.2.clone();
+        }
+        let ver = fs::read_to_string(&path).ok().and_then(|t| t.split("local VERSION = \"").nth(1).and_then(|r| r.split('"').next()).map(str::to_string));
+        *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((path, sig, ver.clone()));
+        return ver;
+    }
+    #[cfg(test)]
+    {
+        let _ = sig;
+        let text = fs::read_to_string(&path).ok()?;
+        let rest = text.split("local VERSION = \"").nth(1)?;
+        Some(rest.split('"').next()?.to_string())
+    }
 }
 
-/// Studio's edit session has spoken to us in the last few seconds.
+/// Studio's edit session has spoken to us in the last few seconds (or is currently holding a long-poll).
 pub fn connected() -> bool {
     // FRIDAE_NO_STUDIO: this copy of the app leaves any open Studio alone, its plugin included
     if std::env::var_os("FRIDAE_NO_STUDIO").is_some_and(|v| !v.is_empty()) {
@@ -117,7 +145,7 @@ pub fn connected() -> bool {
     if !TEST_STUDIO.with(|s| s.get()) {
         return false;
     }
-    with(|l| l.seen.get("Edit").is_some_and(|t| paths::now_secs() - t < 6.0))
+    with(|l| l.poll_waiting > 0 || l.seen.get("Edit").is_some_and(|t| paths::now_secs() - t < 6.0))
 }
 
 #[cfg(test)]
@@ -149,13 +177,23 @@ pub fn status() -> Value {
 }
 
 fn studio_running() -> bool {
-    // asked every few seconds while the window is open: a look at the running programs is kept for 15 seconds
-    static CACHE: std::sync::Mutex<Option<(std::time::Instant, bool)>> = std::sync::Mutex::new(None);
-    let mut c = CACHE.lock().unwrap();
-    if let Some((at, yes)) = *c { if at.elapsed().as_secs() < 15 { return yes; } }
-    let yes = studio_running_now();
-    *c = Some((std::time::Instant::now(), yes));
-    yes
+    // asked every few seconds while the window is open: keep for 60 seconds and refresh off the HTTP handler
+    static CACHE: std::sync::Mutex<(Option<std::time::Instant>, bool, bool)> = std::sync::Mutex::new((None, false, false));
+    let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let fresh = c.0.is_some_and(|at| at.elapsed().as_secs() < 60);
+    let val = c.1;
+    if !fresh && !c.2 {
+        c.2 = true;
+        drop(c);
+        thread::spawn(|| {
+            let yes = studio_running_now();
+            let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            c.0 = Some(Instant::now());
+            c.1 = yes;
+            c.2 = false;
+        });
+    }
+    val
 }
 
 fn studio_running_now() -> bool {
@@ -264,6 +302,7 @@ fn request_for(mut command: Value, wait: Duration) -> Result<Value, String> {
         l.waiting.insert(id);
         id
     });
+    SYNC_WAKE.notify_all();
     let deadline = Instant::now() + wait;
     let mut guard = LIVE.lock().unwrap();
     loop {
@@ -359,11 +398,14 @@ pub fn revert_within(since: f64, secs: u64, exact: bool) -> Value {
            "no_snapshot": r["result"]["no_snapshot"] == true, "text": text})
 }
 
-fn sync(body: &Value) -> Value {
+fn sync_wait(body: &Value, wait: Duration) -> Value {
     let dm = body["dm"].as_str().unwrap_or("Edit").to_string();
-    let commands = with(|l| {
+    let is_edit = dm == "Edit";
+    let (commands, chats) = {
+        let mut g = LIVE.lock().unwrap();
+        let l = g.get_or_insert_with(Live::default);
         l.seen.insert(dm.clone(), paths::now_secs());
-        if dm == "Edit" {
+        if is_edit {
             l.place = body["place"].clone();
             l.version = body["version"].as_str().unwrap_or("").to_string();
             if body["selection"].is_object() {
@@ -377,19 +419,69 @@ fn sync(body: &Value) -> Value {
         }
         let extra = l.logs.len().saturating_sub(400);
         l.logs.drain(..extra);
+        let mut had_results = false;
         for r in body["results"].as_array().into_iter().flatten() {
             if let Some(id) = r["id"].as_u64().filter(|id| l.waiting.contains(id)) {
                 l.results.insert(id, r.clone());
+                had_results = true;
             }
         }
-        let commands = if dm == "Edit" { std::mem::take(&mut l.commands) } else { Vec::new() };
-        (commands, l.chats.clone())
-    });
-    ANSWERED.notify_all();
+        if had_results {
+            ANSWERED.notify_all();
+        }
+        if is_edit && l.commands.is_empty() && !wait.is_zero() && !agents::shutting() {
+            struct PollGuard;
+            impl Drop for PollGuard {
+                fn drop(&mut self) {
+                    if let Ok(mut g) = LIVE.lock()
+                        && let Some(l) = g.as_mut()
+                    {
+                        l.poll_waiting = l.poll_waiting.saturating_sub(1);
+                    }
+                }
+            }
+            l.poll_waiting += 1;
+            drop(g);
+            let _pg = PollGuard;
+            let deadline = Instant::now() + wait;
+            let mut g = LIVE.lock().unwrap();
+            while g.as_ref().is_some_and(|l| l.commands.is_empty()) && !agents::shutting() {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                g = SYNC_WAKE.wait_timeout(g, left).unwrap().0;
+            }
+            let l = g.get_or_insert_with(Live::default);
+            l.seen.insert(dm, paths::now_secs());
+            (std::mem::take(&mut l.commands), l.chats.clone())
+        } else {
+            let commands = if is_edit { std::mem::take(&mut l.commands) } else { Vec::new() };
+            (commands, l.chats.clone())
+        }
+    };
     // the chats as of the last answer, not read now: a turn that is beginning holds its chat while it waits for
     // Studio's answer to `begin`, and that answer must not wait behind the chat (`chats_now` reads them afterwards)
-    let (commands, chats) = commands;
     json!({"commands": commands, "agents": if chats.is_array() { chats } else { json!([]) }})
+}
+
+#[cfg(test)]
+fn sync(body: &Value) -> Value {
+    sync_wait(body, Duration::ZERO)
+}
+
+fn sync_wait_secs(url: &str) -> Duration {
+    let Some((_, q)) = url.split_once('?') else { return Duration::ZERO };
+    for pair in q.split('&') {
+        if let Some(v) = pair.strip_prefix("wait=")
+            && let Ok(secs) = v.parse::<f64>()
+            && secs.is_finite()
+            && secs > 0.0
+        {
+            return Duration::from_secs_f64(secs.min(15.0));
+        }
+    }
+    Duration::ZERO
 }
 
 /// Read the chats the plugin shows, for its next answer: after an answer has gone, never while one is made.
@@ -409,36 +501,42 @@ pub fn start() {
     let Ok(server) = Server::http(("127.0.0.1", PORT)) else { return };
     with(|l| l.listening = true);
     let server = Arc::new(server);
-    // requests answered at once, each on a thread of its own; past that many the rest wait their turn
-    const MOST_AT_ONCE: usize = 16;
-    static SERVING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    thread::spawn(move || {
-        while let Ok(mut req) = server.recv() {
-            while SERVING.load(std::sync::atomic::Ordering::SeqCst) >= MOST_AT_ONCE {
-                thread::sleep(Duration::from_millis(5));
-            }
-            SERVING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            thread::spawn(move || {
-                let _done = Served(&SERVING);
+    // Fixed small worker pool so long-poll & log syncs incur zero thread spawns per request.
+    const WORKERS: usize = 8;
+    let (tx, rx) = std::sync::mpsc::sync_channel::<tiny_http::Request>(32);
+    let rx = Arc::new(Mutex::new(rx));
+    for _ in 0..WORKERS {
+        let rx = rx.clone();
+        thread::spawn(move || {
+            while let Ok(mut req) = {
+                let r = rx.lock().unwrap();
+                r.recv()
+            } {
                 let secret = token();
-                let allowed = is_local(&req) && secret.len() >= 32 && head(&req, "X-Fridae") == secret && *req.method() == Method::Post && req.url() == "/plugin/sync";
-                let resp = if allowed { send_json(sync(&body_json(&mut req, BODY_MOST))) } else { forbidden() };
+                let url = req.url().to_string();
+                let path = url.split('?').next().unwrap_or("");
+                let allowed = is_local(&req) && secret.len() >= 32 && head(&req, "X-Fridae") == secret && *req.method() == Method::Post && path == "/plugin/sync";
+                let resp = if allowed {
+                    let body = body_json(&mut req, BODY_MOST);
+                    let wait = sync_wait_secs(&url);
+                    send_json(sync_wait(&body, wait))
+                } else {
+                    forbidden()
+                };
                 let _ = req.respond(resp);
                 if allowed {
                     chats_now();
                 }
-            });
+            }
+        });
+    }
+    thread::spawn(move || {
+        while let Ok(req) = server.recv() {
+            if tx.send(req).is_err() {
+                break;
+            }
         }
     });
-}
-
-/// One request answered: its place is freed however the answer ends.
-struct Served(&'static std::sync::atomic::AtomicUsize);
-
-impl Drop for Served {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-    }
 }
 
 #[cfg(test)]

@@ -149,14 +149,14 @@ export class Space {
   private iconTex: THREE.Texture | null = null; private gone = false;   /* gone: dispose() has run */
   private overlay: HTMLDivElement; private labels: Label[] = []; private tags = new Map<string, HTMLDivElement>();
   /* where the pointer is over the view (page px), or null; and a frame that only moves the names */
-  pointer: { x: number; y: number } | null = null; private lraf = 0;
+  pointer: { x: number; y: number } | null = null; private lraf = 0; private hraf = 0;
   /* the camera easing somewhere (a fit, or a flight to a point), and whether the user has moved it themselves */
   private anim: null | { t0: number; dur: number; t: [THREE.Vector3, THREE.Vector3]; p: [THREE.Vector3, THREE.Vector3] } = null;
   mine = false;
   /* px on the right covered by a panel: the view's middle (what the camera looks at) moves to the middle of the
      part left uncovered, easing there (`inset` now, `insetTo` where it goes) */
   private inset = 0; private insetTo = 0;
-  raf = 0; private tm = 0; private asked = false; private zoomGoal = 0; private then = 0; frames = 0; drawn = 0; private last = 0; private down: null | { x: number; y: number; moved: boolean } = null; hovered = -1;
+  raf = 0; private tm = 0; private asked = false; private zoomGoal = 0; private then = 0; private lastInput = 0; frames = 0; drawn = 0; private last = 0; private down: null | { x: number; y: number; moved: boolean } = null; hovered = -1;
   private off: (() => void)[] = [];
   private v = new THREE.Vector3();
 
@@ -184,6 +184,7 @@ export class Space {
     this.lines.renderOrder = 0; this.stars.renderOrder = -1; this.points.renderOrder = 1;
     this.scene.add(this.stars, this.lines, this.points);
     this.makeStars(); this.theme();
+    this.lastInput = performance.now();
     /* the camera: drag turns it round the middle, the right button slides it, the wheel brings it nearer */
     const c = this.controls = new OrbitControls(this.camera, this.canvas);
     c.enableDamping = !hooks.still(); c.enableZoom = false; c.dampingFactor = 0.12; c.rotateSpeed = 0.7; c.zoomSpeed = 0.9; c.minDistance = 4; c.maxDistance = 30000;
@@ -515,7 +516,7 @@ export class Space {
   }
 
   /* Draw once more soon (something changed). Only while the view can be seen. */
-  need() { this.asked = true; this.ask(); }
+  need() { this.asked = true; this.lastInput = performance.now(); this.ask(); }
   /* (a frame soon, without saying anything changed: the view's own next step, or a twinkle) */
   private ask() {
     if (this.tm) { clearTimeout(this.tm); this.tm = 0; }
@@ -535,7 +536,7 @@ export class Space {
   /* a frame (or the next twinkle) is waiting to be drawn */
   get waiting() { return !!(this.raf || this.tm); }
   /* the view went out of sight: no frame is waiting */
-  sleep() { if (this.tm) clearTimeout(this.tm); this.tm = 0; if (this.raf) cancelAnimationFrame(this.raf); this.raf = 0; if (this.lraf) cancelAnimationFrame(this.lraf); this.lraf = 0; }
+  sleep() { if (this.tm) clearTimeout(this.tm); this.tm = 0; if (this.raf) cancelAnimationFrame(this.raf); this.raf = 0; if (this.lraf) cancelAnimationFrame(this.lraf); this.lraf = 0; if (this.hraf) cancelAnimationFrame(this.hraf); this.hraf = 0; }
 
   private frame(now: number) {
     this.raf = 0; this.frames++;
@@ -560,13 +561,17 @@ export class Space {
     const zooming = this.zoom(dt, still);
     const easing = this.follow() || this.slide();
     const turning = this.controls.update();
-    /* (the dark sky's stars twinkle: drawn on, 25 times a second, while the view is seen) */
-    const pulsing = !still && (!light() || this.hooks.pulsing() || this.icons.some((ic) => ic.spin));
-    /* a pulse or a twinkle alone needs no more than 25 frames a second */
+    /* (the dark sky's stars twinkle while recently active, auto-pausing after 30s idle; pulses & spins keep going) */
+    const activePulse = this.hooks.pulsing() || this.icons.some((ic) => ic.spin);
     const busy = moving || flying || easing || turning || zooming;
-    /* (a frame only for the twinkle moves nothing, so the names are left where they are; a quarter second at most) */
-    if (busy || asked || !pulsing || now - this.last >= 36) { this.last = now; this.draw(now, busy || asked || !pulsing || now - this.placed > 250); }
-    if (busy) this.ask(); else if (pulsing) this.twinkle(40 - (performance.now() - this.last));
+    if (busy || asked) this.lastInput = now;
+    const idleTwinkleOnly = !busy && !asked && !activePulse && !light();
+    const idlePaused = idleTwinkleOnly && (now - this.lastInput > 30000);
+    const pulsing = !still && !idlePaused && (!light() || activePulse);
+    const interval = activePulse ? 36 : 80;
+    /* (a pure twinkle frame moves nothing, so labels are not re-laid out) */
+    if (busy || asked || !pulsing || now - this.last >= interval) { this.last = now; this.draw(now, busy || asked || !pulsing); }
+    if (busy) this.ask(); else if (pulsing) this.twinkle((activePulse ? 40 : 84) - (performance.now() - this.last));
   }
 
   /* The wheel brings the camera nearer or farther smoothly: each turn of it moves where the camera is going
@@ -597,6 +602,8 @@ export class Space {
     this.camera.updateMatrixWorld();
     const more = this.hooks.labels ? this.hooks.labels() : [];
     const all = more.length ? this.labels.concat(more).sort((a, b) => a.rank - b.rank) : this.labels;
+    type Prep = { l: Label; key: string; a: { x: number; y: number; depth: number; r?: number }; o: number; tag: HTMLDivElement };
+    const prep: Prep[] = [], needSize: HTMLDivElement[] = [];
     for (const l of all) {
       const o = l.o === undefined ? 1 : l.o;
       if (o < 0.02 || (!l.p && l.i >= this.n)) continue;
@@ -606,42 +613,41 @@ export class Space {
       if (!a || a.x < -200 || a.x > W + 200 || a.y < -100 || a.y > H + 100) continue;
       let tag = this.tags.get(key);
       if (!tag) { tag = document.createElement("div"); tag.style.opacity = "0"; tag.setAttribute("aria-hidden", "true"); this.overlay.appendChild(tag); this.tags.set(key, tag); }
-      /* its kinds (proj, hover, near, sel, hub, cat, sec) as l-proj and so on, clear of the page's own classes; one
-         that can be pressed is g3-hit */
       const cls = "g3-l " + l.cls.split(" ").map((c) => "l-" + c).join(" ") + (l.key && this.hooks.label ? " g3-hit" : "");
       const said = l.text + (l.sub ? "\n" + l.sub : "");
       if (tag.dataset.said !== said || tag.className !== cls) {
         tag.textContent = l.text; tag.dataset.said = said; tag.className = cls; tag.dataset.w = ""; if (l.key) tag.dataset.key = l.key; if (l.title) tag.title = l.title;
-        /* (a second, smaller line under it: how many notes a category holds) */
         if (l.sub) { const sm = document.createElement("small"); sm.textContent = l.sub; tag.appendChild(sm); }
-        /* a name that can be pressed is a button the keyboard reaches: Tab to it, Enter (or Space) flies there */
         if (l.key && this.hooks.label) { tag.tabIndex = 0; tag.setAttribute("role", "button"); tag.removeAttribute("aria-hidden"); tag.setAttribute("aria-label", l.title || l.text); }
       }
-      if (!tag.dataset.w) { tag.dataset.w = String(tag.offsetWidth); tag.dataset.h = String(tag.offsetHeight); }
+      if (!tag.dataset.w) needSize.push(tag);
+      seen.add(key); if (!l.p) named.add(l.i);
+      prep.push({ l, key, a, o, tag });
+    }
+    /* batch all offsetWidth/offsetHeight reads before any transform/opacity writes (zero interleaved forced reflows) */
+    for (const tag of needSize) { tag.dataset.w = String(tag.offsetWidth); tag.dataset.h = String(tag.offsetHeight); }
+    const shown = new Set<string>();
+    for (const { l, key, a, o, tag } of prep) {
       const w = +tag.dataset.w!, h = +tag.dataset.h!, x0 = a.x - w / 2;
       const up = l.p && l.pr ? l.pr * f / a.depth : 0;
       const y0 = l.p ? (up && up < H * 0.28 ? a.y - up - h - 2 : a.y - h / 2) : a.y + Math.min(40, Math.max(3, (a as any).r)) + 4;
-      /* a name that would lie across one already placed (a more important one: the bigger section wins) is left out;
-         every name shown keeps its room, however faint, so none is ever drawn across another */
       if (l.rank > 0 && taken.some((t) => x0 < t[2] && x0 + w > t[0] && y0 < t[3] && y0 + h > t[1])) continue;
       taken.push([x0 - 8, y0 - 5, x0 + w + 8, y0 + h + 5]);
       tag.style.transform = "translate(" + Math.round(x0) + "px," + Math.round(y0) + "px)";
       if ((tag.style.color || "") !== (l.color || "")) tag.style.color = l.color || "";
       const op = String(Math.round(o * 100) / 100);
       if (tag.style.opacity !== op) tag.style.opacity = op;
-      seen.add(key); if (!l.p) named.add(l.i);
+      shown.add(key);
     }
-    /* a name with the keyboard's focus that is no longer shown stays, unseen and taking no room, until the focus moves
-       on, so Tab goes on from where it was */
     for (const [key, tag] of this.tags) {
-      if (seen.has(key)) continue;
+      if (shown.has(key)) continue;
       if (tag === document.activeElement) { if (tag.style.opacity !== "0") tag.style.opacity = "0"; continue; }
       tag.remove(); this.tags.delete(key);
     }
   }
 
   private resize() {
-    const w = Math.max(1, this.host.clientWidth), h = Math.max(1, this.host.clientHeight), pr = Math.min(3, this.hooks.density());
+    const w = Math.max(1, this.host.clientWidth), h = Math.max(1, this.host.clientHeight), pr = Math.min(2, this.hooks.density());
     this.renderer.setPixelRatio(pr); this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h; this.view();
     const scale = h * pr / (2 * Math.tan(this.camera.fov * Math.PI / 360));
@@ -656,11 +662,19 @@ export class Space {
     on(this.canvas, "pointermove", (ev: PointerEvent) => {
       const p = where(ev);
       this.pointer = p;
+      this.lastInput = performance.now();
       if (this.down) { if (Math.hypot(p.x - this.down.x, p.y - this.down.y) > 4) this.down.moved = true; return; }
       if (ev.buttons) return;
       if (this.hooks.labels) this.needLabels();
-      const i = this.hit(p.x, p.y);
-      if (i !== this.hovered) { this.hovered = i; this.canvas.classList.toggle("over", i >= 0); this.hooks.hover(i); this.need(); }
+      if (!this.hraf) {
+        this.hraf = requestAnimationFrame(() => {
+          this.hraf = 0;
+          const pt = this.pointer;
+          if (!pt || this.down || this.gone) return;
+          const i = this.hit(pt.x, pt.y);
+          if (i !== this.hovered) { this.hovered = i; this.canvas.classList.toggle("over", i >= 0); this.hooks.hover(i); this.need(); }
+        });
+      }
     });
     on(window, "pointerup", (ev: PointerEvent) => {
       const d = this.down; this.down = null;

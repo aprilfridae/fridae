@@ -246,7 +246,8 @@ function EmptyTurn({ row }: { row: Row }) {
 /* the agent's turn: who answered, then its steps, words and cards in the order they came */
 function Turn({ row }: { row: Row }) {
   const p = row.p, u = row.undo;
-  if (!u && !row.parts.some((pt: Part) => pt.k !== "steps")) return <EmptyTurn row={row} />;
+  const hasVisible = row.parts.some((pt: Part) => pt.k !== "steps" && (pt.k !== "prose" || !!String(pt.text || "").trim()) && (pt.k !== "tag" || !!String(pt.text || "").trim()));
+  if (!u && !hasVisible) return <EmptyTurn row={row} />;
   const undo = async () => {
     if (u.said || u.working) return;   /* one undo at a time: a second press would undo the turn before too */
     u.working = true;

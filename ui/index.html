@@ -201,8 +201,8 @@ div.g-row { cursor: default; }
 .app { height: 100%; display: grid; grid-template-columns: min(var(--side-w, 232px), 50vw) minmax(0, 1fr); }
 /* the logo at the top always turns; a new chat's sigil turns while anything works */
 @keyframes logo-turn { to { transform: rotate(360deg); } }
-.brand img, body.working .sigil { animation: logo-turn 10s linear infinite; }
-@media (prefers-reduced-motion: reduce) { .brand img, body.working .sigil { animation: none; } }
+body.working .brand img, body.working .sigil { animation: logo-turn 10s linear infinite; }
+@media (prefers-reduced-motion: reduce) { body.working .brand img, body.working .sigil { animation: none; } }
 
 .nav .tab .n.strong { font-weight: 700; color: var(--text); }
 
@@ -2206,10 +2206,10 @@ function paintSettingsNote() {
   document.body.appendChild(card);
 }
 /* Saved chats (Settings, Chats deletes one and puts one back: ui/src/settings/Chats.tsx) */
-async function reloadSaved() { try { saved = await readSaved(); } catch (e) {} savedToStore(); loadHistory(); }
+async function reloadSaved() { clearTimeout(histTimer); try { saved = await readSaved(); } catch (e) {} savedToStore(); }
 /* The app's status. Calls that come close together share one ask (each caller still waits for it), and when nothing
-   in it changed only the count of asks moves: nothing is painted again for nothing (every eighth time it is anyway). */
-let refreshing = null, refreshAgain = false, statusRaw = "", refreshN = 0;
+   in it changed only the count of asks moves: nothing is painted again for nothing. */
+let refreshing = null, refreshAgain = false, statusRaw = "";
 function refresh() {
   if (refreshing) { refreshAgain = true; return refreshing; }
   refreshing = (async () => {
@@ -2219,7 +2219,7 @@ function refresh() {
   return refreshing;
 }
 async function refreshOnce() { try { const raw = await api("/api/status"); const j = JSON.stringify(raw);
-  const same = j === statusRaw && ++refreshN % 8 !== 0;
+  const same = j === statusRaw;
   statusRaw = j; status = raw;
   const offered = (status.ai || {}).offered; if (Array.isArray(offered)) AIS = ALL_AIS.filter((a) => offered.includes(a[0]));
   statusToStore(true);

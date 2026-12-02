@@ -24,14 +24,15 @@ import { About } from "./About";
 import { Brand } from "../ui/Brand";
 
 export function Settings() {
-  const { page, n } = useStore((s) => s.settings), status = useStore((s) => s.status);
+  const { open, page, n } = useStore((s) => s.settings), status = useStore((s) => s.status);
   const waiting = skillsWaiting.use();
   const body = useRef<HTMLDivElement>(null), nav = useRef<HTMLDivElement>(null);
   const here = PAGES.find((p) => p.id === page) || PAGES[0];
 
   useEffect(() => whenPageChanges(() => { if (body.current) body.current.scrollTop = 0; }), []);
   /* opened: the keyboard is on the page's button in the list */
-  useEffect(() => { if (n) host.panelOpened(nav.current && nav.current.querySelector("button.on")); }, [n]);
+  useEffect(() => { if (open && n) host.panelOpened(nav.current && nav.current.querySelector("button.on")); }, [open, n]);
+  if (!open) return null;
   /* the arrow keys walk the list of pages without opening them */
   const navKey = (e: KeyboardEvent) => {
     const t = e.target;
@@ -71,19 +72,11 @@ export function Settings() {
           <nav aria-label="Settings breadcrumb"><ol class="st-crumb"><li>Settings</li><li aria-hidden="true" class="st-sep">{Chevron}</li><li id="st-here" aria-current="page">{here.name}</li></ol></nav>
         </header>
         <div class="su-body" data-settings-page-scroll="" ref={body}>
-          {sec("general", "General", General)}
-          {sec("appearance", "Appearance", Appearance)}
-          {sec("chats", "Chats", Chats)}
-          {sec("connections", "Connections", Connections)}
-          {sec("experts", "Experts", Experts)}
-          {sec("permissions", "Permissions", Permissions)}
-          {sec("images", "Images", Images)}
-          {sec("remote", "Other computers", Remote)}
-          {sec("tools", "Tools", Tools)}
-          {sec("skills", "Skills", Skills)}
-          {sec("knowledge", "Knowledge", Knowledge)}
-          {sec("guide", "Guide", Guide)}
-          {sec("about", "About", About)}
+          {sec(here.id, here.name, ({
+            general: General, appearance: Appearance, chats: Chats, connections: Connections,
+            experts: Experts, permissions: Permissions, images: Images, remote: Remote,
+            tools: Tools, skills: Skills, knowledge: Knowledge, guide: Guide, about: About,
+          } as Record<string, () => any>)[here.id] || General)}
         </div>
       </div>
     </>

@@ -703,6 +703,15 @@ fn told_from_log(log: &[Value]) -> (Option<String>, Vec<String>) {
 /// Added to the hand-over when the turn that hit the limit had already used tools: its steps are not in the chat so far.
 const CUT_OFF_NOTE: &str = "[The message that follows was begun once already and cut off part-way, when the account ran out of usage. Some of its work may be done: look before you do it again.]\n\n";
 
+fn reset_switch_line(kind: &str, to: u8) -> String {
+    let name = ai_label(kind);
+    if to >= 2 {
+        format!("Switched to {name} account {to} because its usage just reset.")
+    } else {
+        format!("Switched to your own {name} account because its usage just reset.")
+    }
+}
+
 /// The chat's line at a rollover: which account ran out, when it is back if the tool said, which one carries on
 /// (the user's own is "your account", an added one goes by its place in Setup's list; `from` None: an added account
 /// that was removed while its turn ran, which has no place any more).
@@ -4141,6 +4150,9 @@ impl Agent {
 
     /// … its words.
     pub fn mirror_text(&self, text: &str) {
+        if text.trim().is_empty() {
+            return;
+        }
         self.put("text", json!({"text": text}));
     }
 
@@ -4168,7 +4180,7 @@ impl Agent {
                 return;
             }
             let closed = st.closed;
-            let data = json!({"id": self.id, "name": st.name, "session": st.session, "project": st.project, "role": st.role, "expert": st.expert, "expert_text": st.expert_text, "parent": st.parent, "team": st.team, "result_written": st.result_written, "ai": st.ai, "model": st.model, "account": st.account, "account_name": st.account_name, "account_pick": st.account_pick, "handover": st.handover, "handover_summary": st.handover_summary.as_ref().map(Stored::json), "carry": st.carry.as_ref().map(CarryWaiting::json), "carry_fallback": st.carry_fallback.as_ref().and_then(|(h, _)| h.clone()), "pinned": st.pinned, "archived": st.archived, "updated": paths::now_secs(), "events": st.log});
+            let data = json!({"id": self.id, "name": st.name, "session": st.session, "project": st.project, "role": st.role, "expert": st.expert, "expert_text": st.expert_text, "parent": st.parent, "team": st.team, "result_written": st.result_written, "ai": st.ai, "model": st.model, "account": st.account, "account_name": st.account_name, "account_at": st.account_at, "account_pinned": st.account_pinned, "account_pick": st.account_pick, "handover": st.handover, "handover_summary": st.handover_summary.as_ref().map(Stored::json), "carry": st.carry.as_ref().map(CarryWaiting::json), "carry_fallback": st.carry_fallback.as_ref().and_then(|(h, _)| h.clone()), "pinned": st.pinned, "archived": st.archived, "updated": paths::now_secs(), "events": st.log});
             (data, closed)
         };
         #[cfg(test)]
@@ -4818,6 +4830,7 @@ impl Agent {
         }
         // before anything of the turn reads a setting: one changed behind the app's back is put back first
         self.check_settings();
+        crate::rag::wake();
         let has_project = self.project().is_some_and(|p| std::path::Path::new(&p).is_dir());
         // the Lead of a running studio run: what reaches it is a Studio message, and the run's start checkpoint is kept
         let run = match self.project().filter(|_| has_project && self.role().is_none()) {
@@ -6504,7 +6517,7 @@ impl Agent {
         let now = paths::now_secs();
         let slots = crate::accounts::slots(kind, &list, now);
         let place = |i: usize| u8::try_from(i + 2).unwrap_or(u8::MAX);
-        let (account, name, was, picked) = {
+        let (account, name, was, picked, reset_switched) = {
             let mut st = self.st.lock().unwrap();
             let was = st.account;
             // where the chat's account is now: by its name (a chat saved before names were kept: by its place)
@@ -6530,6 +6543,7 @@ impl Agent {
                 .then(|| crate::accounts::freshly_reset(kind, &list, &slots, st.account_at, cur, &st.tried))
                 .flatten();
             let account = picked.unwrap_or_else(|| account_for(was, here, signed_out, st.session.is_some(), &slots, reset_to, st.account_pinned));
+            let reset_switched = reset_to == Some(account) && account != was;
             if picked.is_some() {
                 st.account_pinned = true;
                 st.account_at = now;
@@ -6558,13 +6572,16 @@ impl Agent {
             }
             st.account = account;
             st.account_name = (account >= 2).then(|| list.get(account as usize - 2).cloned()).flatten();
-            (account, st.account_name.clone(), was, pick.is_some())
+            (account, st.account_name.clone(), was, pick.is_some(), reset_switched)
         };
         if picked {
             // (always, so the window lets go of the pick it showed, whatever came of it)
             self.put("account", json!({"account": account, "picked": was >= 1 && account != was}));
         } else if account != was && (!list.is_empty() || account >= 2 || was >= 2) {
             self.put("account", json!({"account": account}));
+            if reset_switched {
+                self.put("rollover", json!({"text": reset_switch_line(kind, account), "from": was, "to": account}));
+            }
         }
         (account, name)
     }
@@ -7041,8 +7058,10 @@ impl Agent {
         if !stopped && result_error && account_limit_of(kind, &result_text) && self.roll_over(kind, &result_text, limit_reset, held) {
             // what waits behind the message that goes again still ends a Lead's wait early
             self.nudge();
+            crate::limits::wake_watch();
             return;
         }
+        crate::limits::wake_watch();
         // it does not move: the chat is no longer held for it, and the tool's own line is said now
         if held {
             self.st.lock().unwrap().sending = false;
@@ -7836,6 +7855,8 @@ pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
         st.account_name = d["account_name"].as_str().map(str::to_string);
         // (any place an added account can have: a chat on account 3 or later stays on it after a restart)
         st.account = d["account"].as_u64().filter(|a| *a <= crate::accounts::MOST as u64 + 1).unwrap_or(0) as u8;
+        st.account_at = d["account_at"].as_f64().filter(|t| *t > 0.0).unwrap_or_else(|| if st.account >= 1 { d["updated"].as_f64().filter(|t| *t > 0.0).unwrap_or_else(paths::now_secs) } else { 0.0 });
+        st.account_pinned = d["account_pinned"].as_bool().unwrap_or(false);
         st.account_pick = d["account_pick"].as_str().map(str::to_string);
         // (not `archived`: a chat that is opened again is out of the archive)
         st.pinned = d["pinned"].as_bool().unwrap_or(false);
@@ -8455,6 +8476,8 @@ fn agents_and_closing() -> Vec<Arc<Agent>> {
 /// Stop every agent and save every chat: called when the window closes.
 pub fn shut_down() {
     set_shutting(true); // first: a turn ended below must not send its held messages as a new agent
+    crate::limits::wake_watch();
+    crate::plugin::wake_sync();
     crate::promo::stop_install();
     crate::rag::shut_down(); // a setup step, the knowledge index's service and its Qdrant (never the user's Ollama)
     // every running agent is ended, and the app waits for them (at most the stop grace), so none outlives it: a chat
@@ -13201,6 +13224,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         rolled.send("Carry on after reset", &Ask::default());
         assert_eq!(rolled.st.lock().unwrap().account, 1, "switched automatically back to freshly reset account 1");
         assert!(rolled.st.lock().unwrap().went_for_test.last().unwrap().contains("User: Make a door"));
+        assert!(rolled.st.lock().unwrap().log.iter().any(|e| e["kind"] == "rollover" && e["text"].as_str().is_some_and(|t| t.contains("usage just reset"))));
         // subsequent turn stays on account 1 without ping-ponging
         rolled.send("Next turn", &Ask::default());
         assert_eq!(rolled.st.lock().unwrap().account, 1);

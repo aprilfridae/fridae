@@ -203,10 +203,12 @@ class LightEmbedders(_FastembedParts):
             return self._sparse_obj
 
     def release(self):
-        """Give back the dense model's working memory (onnxruntime keeps its peak); the next use loads it again."""
+        """Give back the model working memory (onnxruntime keeps its peak); the next use loads it again."""
         if self._cache_dir is not None:
             with self._load:
                 self._dense_obj = None
+                self._sparse_obj = None
+                self._reranker_obj = None
             import gc
             gc.collect()
 
@@ -330,27 +332,38 @@ class HeavyEmbedders(_FastembedParts):
         self.model = "heavy:ollama/%s+%s" % (HEAVY["dense"], HEAVY["sparse"])
         self._ollama = OllamaDense(ollama_url, HEAVY["dense"], timeout)
         self._cache_dir = cache_dir
+        self._load = threading.Lock()
         self._sparse_obj, self._reranker_obj = sparse, reranker
         self.count_tokens = make_token_counter(None)
         if cache_dir is not None and reranker is None:  # loaded now so a missing model shows at start, not mid-query
             self._reranker_obj = load_fastembed("rerank", HEAVY["rerank"], cache_dir)
-        if cache_dir is not None and sparse is None:
-            self._sparse_obj = load_fastembed("sparse", HEAVY["sparse"], cache_dir)
+        # Sparse BM25 is unused under PLANS["heavy"] (sparse=False); lazy-load on first sparse query.
         if self._reranker_obj is not None:
             # chunks are counted with the reranker's tokenizer: the reranker reads every candidate whole
             self.count_tokens = make_token_counter(_tokenizer_json(self._reranker_obj))
 
     @property
     def _sparse(self):
-        if self._sparse_obj is None:
-            self._sparse_obj = load_fastembed("sparse", HEAVY["sparse"], self._cache_dir)
-        return self._sparse_obj
+        with self._load:
+            if self._sparse_obj is None:
+                self._sparse_obj = load_fastembed("sparse", HEAVY["sparse"], self._cache_dir)
+            return self._sparse_obj
 
     @property
     def _reranker(self):
-        if self._reranker_obj is None:
-            self._reranker_obj = load_fastembed("rerank", HEAVY["rerank"], self._cache_dir)
-        return self._reranker_obj
+        with self._load:
+            if self._reranker_obj is None:
+                self._reranker_obj = load_fastembed("rerank", HEAVY["rerank"], self._cache_dir)
+            return self._reranker_obj
+
+    def release(self):
+        """Release ONNX sparse/reranker sessions when idle; reloaded transparently on next query."""
+        if self._cache_dir is not None:
+            with self._load:
+                self._sparse_obj = None
+                self._reranker_obj = None
+            import gc
+            gc.collect()
 
     def dense(self, texts):
         return self._ollama.embed(texts)

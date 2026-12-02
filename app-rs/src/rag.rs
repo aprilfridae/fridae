@@ -30,7 +30,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
-        Arc, LazyLock, Mutex, MutexGuard,
+        Arc, Condvar, LazyLock, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -389,12 +389,54 @@ struct State {
     failures: u32,
     /// when the watch last looked whether a mode that is not serving has become ready to start (`probe`)
     probed: Option<Instant>,
+    /// auto-slept after `IDLE_SLEEP` without queries or busy chats; wakes lazily on next query or turn
+    asleep: bool,
+    /// last query, build, or turn activity timestamp
+    last_used: Option<Instant>,
     /// the app is closing: nothing more is started
     stopping: bool,
 }
 
-static STATE: Mutex<State> =
-    Mutex::new(State { running: None, starting: None, starting_pids: Vec::new(), last_start: None, error: String::new(), restart: None, failures: 0, probed: None, stopping: false });
+static STATE: Mutex<State> = Mutex::new(State {
+    running: None,
+    starting: None,
+    starting_pids: Vec::new(),
+    last_start: None,
+    error: String::new(),
+    restart: None,
+    failures: 0,
+    probed: None,
+    asleep: false,
+    last_used: None,
+    stopping: false,
+});
+
+static WATCH_WAKE: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
+
+fn wake_watch() {
+    WATCH_WAKE.1.notify_all();
+}
+
+/// Auto-sleep the Python RAG service (and Qdrant in Heavy) after 20m with no queries or busy chats.
+const IDLE_SLEEP: Duration = Duration::from_secs(20 * 60);
+
+/// Wake the RAG service lazily if it was auto-slept due to idle timeout.
+pub fn wake() {
+    if paths::rag_mode() == "off" {
+        return;
+    }
+    let should_wake = {
+        let mut s = lock(&STATE);
+        s.last_used = Some(Instant::now());
+        std::mem::take(&mut s.asleep)
+    };
+    if should_wake {
+        wake_watch();
+        if LAUNCHED.load(Ordering::SeqCst) {
+            thread::spawn(apply_chosen);
+        }
+    }
+}
 
 /// Held for a whole stop-and-start, so two never interleave.
 static APPLY: Mutex<()> = Mutex::new(());
@@ -680,6 +722,8 @@ fn apply_locked(mode: &str, retry: bool, launch: impl FnOnce(&str) -> Result<Opt
     {
         let mut s = lock(&STATE);
         s.restart = None;
+        s.asleep = false;
+        s.last_used = Some(Instant::now());
         // a start again after the service exited keeps why it exited until it works; a start the user asked for (a
         // new mode, a setup step, Build) begins afresh
         if !retry {
@@ -703,7 +747,11 @@ fn apply_locked(mode: &str, retry: bool, launch: impl FnOnce(&str) -> Result<Opt
         }
         Ok(Some(r)) => {
             s.running = Some(r);
+            s.asleep = false;
+            s.last_used = Some(Instant::now());
             s.error.clear();
+            drop(s);
+            wake_watch();
             true
         }
         Ok(None) => false,
@@ -766,7 +814,13 @@ fn apply_chosen() {
 
 /// The user acted (chose a mode, pressed Build, ran a setup step): starts that failed before may be tried again.
 fn user_acted() {
-    lock(&STATE).failures = 0;
+    {
+        let mut s = lock(&STATE);
+        s.failures = 0;
+        s.asleep = false;
+        s.last_used = Some(Instant::now());
+    }
+    wake_watch();
 }
 
 /// The guarded setting changed outside Setup's route: taken from another Fridae window, or from the settings file at
@@ -790,17 +844,52 @@ pub fn start_on_launch() {
     LAUNCHED.store(true, Ordering::SeqCst);
     thread::spawn(|| {
         apply_chosen();
-        loop {
-            thread::sleep(Duration::from_secs(2));
+        while !crate::agents::shutting() {
+            let sleep_for = {
+                let s = lock(&STATE);
+                if s.stopping {
+                    break;
+                }
+                let chosen = paths::rag_mode();
+                if (chosen == "off" || s.asleep) && s.running.is_none() && s.restart.is_none() {
+                    None
+                } else if s.running.is_some() || s.restart.is_some() {
+                    Some(Duration::from_secs(2))
+                } else {
+                    Some(PROBE_EVERY)
+                }
+            };
+            let g = WATCH_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
+            match sleep_for {
+                Some(d) => drop(WATCH_WAKE.1.wait_timeout(g, d)),
+                None => drop(WATCH_WAKE.1.wait(g)),
+            }
+            if crate::agents::shutting() || lock(&STATE).stopping {
+                break;
+            }
             tick(Instant::now());
         }
     });
 }
 
-/// The watch, every two seconds: a service that exited is noted (its last words kept for the status) and started
-/// again at most every 30 s while its mode is still chosen, up to `GIVE_UP_AFTER` tries in a row; a mode that does
-/// not serve is looked at every 30 s and started once its setup is complete; one not yet ready is asked whether it is.
+/// The watch: a service that exited is noted (its last words kept for the status) and started again at most every
+/// 30 s while its mode is still chosen, up to `GIVE_UP_AFTER` tries in a row; an idle service auto-sleeps after
+/// `IDLE_SLEEP` when no chats are working; a mode that does not serve is looked at every 30 s and started once its
+/// setup is complete; one not yet ready is asked whether it is.
 fn tick(now: Instant) {
+    let idle_sleep = {
+        let s = lock(&STATE);
+        !s.stopping
+            && s.running.is_some()
+            && !s.asleep
+            && s.last_used.is_some_and(|t| now.saturating_duration_since(t) >= IDLE_SLEEP)
+            && !crate::agents::agents().iter().any(|a| a.busy())
+    };
+    if idle_sleep {
+        stop_service();
+        lock(&STATE).asleep = true;
+        return;
+    }
     let died = {
         let mut s = lock(&STATE);
         if s.stopping {
@@ -847,7 +936,7 @@ fn probe(now: Instant) {
     }
     {
         let mut s = lock(&STATE);
-        if s.stopping || s.restart.is_some() || s.failures >= GIVE_UP_AFTER || s.probed.is_some_and(|t| now.saturating_duration_since(t) < PROBE_EVERY) {
+        if s.stopping || s.asleep || s.restart.is_some() || s.failures >= GIVE_UP_AFTER || s.probed.is_some_and(|t| now.saturating_duration_since(t) < PROBE_EVERY) {
             return;
         }
         s.probed = Some(now);
@@ -891,7 +980,16 @@ fn call(url: &str, token: &str, method: &str, path: &str, body: Option<&Value>, 
 /// (`skills::suggest` then scores keywords itself).
 #[cfg_attr(test, allow(dead_code))]
 pub fn suggest(q: &str, kind: &str, k: usize, limit: Duration) -> Option<(String, Vec<(String, f64)>)> {
-    let (url, token) = lock(&STATE).running.as_ref().filter(|r| r.ready).map(|r| (r.url.clone(), r.token.clone()))?;
+    let (ep, asleep) = {
+        let mut s = lock(&STATE);
+        s.last_used = Some(Instant::now());
+        (s.running.as_ref().filter(|r| r.ready).map(|r| (r.url.clone(), r.token.clone())), s.asleep)
+    };
+    if asleep {
+        wake();
+        return None;
+    }
+    let (url, token) = ep?;
     match call(&url, &token, "POST", "/suggest", Some(&json!({"q": q, "kind": kind, "k": k})), limit) {
         Ok((200, v)) => {
             let hits = v["hits"].as_array()?.iter().filter_map(|h| Some((h["id"].as_str()?.to_string(), h["score"].as_f64()?))).collect();
@@ -925,7 +1023,7 @@ pub fn status(asked: Option<&str>) -> Value {
     let process = {
         let s = lock(&STATE);
         json!({"running": s.running.is_some(), "mode": s.running.as_ref().map(|r| r.mode.clone()), "starting": s.starting, "ready": s.running.as_ref().is_some_and(|r| r.ready),
-               "error": s.error, "restarting": s.restart.is_some(), "gave_up": s.failures >= GIVE_UP_AFTER})
+               "sleeping": s.asleep, "error": s.error, "restarting": s.restart.is_some(), "gave_up": s.failures >= GIVE_UP_AFTER})
     };
     json!({"mode": mode, "check": check, "service": service, "setup": setup_state(), "windows": cfg!(windows), "heavy_supported": HEAVY_HERE, "process": process})
 }
@@ -1186,9 +1284,11 @@ pub fn shut_down() {
     let starting = {
         let mut s = lock(&STATE);
         s.stopping = true;
+        s.asleep = false;
         s.restart = None;
         std::mem::take(&mut s.starting_pids)
     };
+    wake_watch();
     stop_service();
     if !starting.is_empty() {
         paths::end_trees(&starting);

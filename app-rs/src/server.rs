@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use serde_json::{Value, json};
@@ -159,9 +159,10 @@ fn status() -> Value {
     cursor::refresh_models(); // asks Cursor again while its list is empty (signed out or offline when the app started)
     opencode::refresh_models();
     crate::signin::refresh(); // who is signed in to Claude Code, Cursor and Gemini: asked again every few minutes at most
+    let default_ai = paths::default_ai();
     json!({
-        "agent": paths::find_ai(&paths::default_ai()).is_some(),
-        "ai": {"default": paths::default_ai(), "installed": {"claude": paths::find_agent().is_some(), "gemini": paths::find_antigravity().is_some(), "chatgpt": paths::find_codex().is_some(), "cursor": paths::find_cursor().is_some(), "opencode": paths::find_opencode().is_some()}, "install": crate::ai_install::state(),
+        "agent": paths::find_ai(&default_ai).is_some(),
+        "ai": {"default": default_ai, "installed": {"claude": paths::find_agent().is_some(), "gemini": paths::find_antigravity().is_some(), "chatgpt": paths::find_codex().is_some(), "cursor": paths::find_cursor().is_some(), "opencode": paths::find_opencode().is_some()}, "install": crate::ai_install::state(),
                "offered": paths::AIS,
                "gaps": {"cursor": cursor::gaps(), "opencode": opencode::gaps()},
                "caps": crate::caps::table(),
@@ -366,7 +367,12 @@ fn post(path: &str, body: Value) -> Reply {
             Some(a) => send_json(a.undo_night(body["files_only"].as_bool().unwrap_or(false))),
             None => send_json(json!({"ok": false, "text": "That chat is gone."})),
         },
-        "/api/usage" => send_json(json!({"ok": true, "records": usage::since(body["since"].as_f64().unwrap_or(0.0))})),
+        "/api/usage" => {
+            if crate::limits::stale(Duration::from_secs(60)) {
+                crate::limits::wake_watch();
+            }
+            send_json(json!({"ok": true, "records": usage::since(body["since"].as_f64().unwrap_or(0.0))}))
+        }
         "/api/stop" => {
             if let Some(a) = target {
                 a.stop();
@@ -506,16 +512,23 @@ fn post(path: &str, body: Value) -> Reply {
                 // `sure`: pressed again on the line that says what a new sign-in does to one that is there;
                 // `elsewhere`: pressed on another computer's page (through /m/<this one>/), so the tool prints a
                 // link for that page to open instead of opening a browser here
-                "login" => send_json(crate::signin::login_start(&ai, body["sure"] == true, body["elsewhere"] == true)),
+                "login" => {
+                    crate::limits::wake_watch();
+                    send_json(crate::signin::login_start(&ai, body["sure"] == true, body["elsewhere"] == true))
+                }
                 // what the user pasted from the sign-in's page, for the tool that waits for it (the link way)
-                "paste" => send_json(crate::signin::login_paste(&ai, &text_of("text"))),
-                "logout" => send_json(crate::signin::logout(&ai)),
+                "paste" => {
+                    crate::limits::wake_watch();
+                    send_json(crate::signin::login_paste(&ai, &text_of("text")))
+                }
+                "logout" => { crate::limits::wake_watch(); send_json(crate::signin::logout(&ai)) }
                 "cancel" => {
                     crate::signin::login_cancel(&ai);
                     send_json(crate::signin::login_state(&ai))
                 }
                 "check" => {
                     crate::signin::check(&ai, true);
+                    crate::limits::wake_watch();
                     send_json(crate::signin::login_state(&ai))
                 }
                 _ => send_json(crate::signin::login_state(&ai)),

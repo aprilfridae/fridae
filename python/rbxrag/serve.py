@@ -34,12 +34,13 @@ class NotReady(Exception):
 
 
 class Service:
-    def __init__(self, mode, factory, clock=time.monotonic, throttle=THROTTLE, big=BIG_CHANGE):
+    def __init__(self, mode, factory, clock=time.monotonic, throttle=THROTTLE, big=BIG_CHANGE, idle_unload=480.0):
         self.mode = mode
         self.factory = factory  # () -> rbxrag.engine.Engine; loads the models and opens the index
         self.clock = clock
         self.throttle = throttle
         self.big = big  # a refresh with more chunks to embed than this runs in the background
+        self.idle_unload = idle_unload
         self.engine = None
         self.ready = False
         self.building = False
@@ -48,9 +49,34 @@ class Service:
         self.error = ""
         self.last_stats = None
         self._last_sync = None
+        self._last_use = clock()
+        self._idle_timer = None
         self._state = threading.Lock()
         self._quick = threading.Lock()
         self._bg = False
+
+    def _touch(self):
+        self._last_use = self.clock()
+        if not self.idle_unload or self.idle_unload <= 0:
+            return
+        with self._state:
+            if self._idle_timer is not None:
+                self._idle_timer.cancel()
+            t = threading.Timer(self.idle_unload, self._maybe_unload)
+            t.daemon = True
+            t.start()
+            self._idle_timer = t
+
+    def _maybe_unload(self):
+        with self._state:
+            self._idle_timer = None
+            if self.building or self._bg or self.engine is None:
+                return
+            if self.clock() - self._last_use < self.idle_unload:
+                return
+            emb = getattr(self.engine, "emb", None)
+        if emb is not None and hasattr(emb, "release"):
+            emb.release()
 
     # ------------------------------------------------------------ building
     def start(self, full=False):
@@ -82,6 +108,7 @@ class Service:
             print(json.dumps({"error": self.error}), file=sys.stderr, flush=True)
         finally:
             self.building = False
+            self._touch()
 
     def _background(self, project):
         """A big refresh, run while searches keep using the index as it is."""
@@ -131,6 +158,7 @@ class Service:
     def query(self, q, shelves, k, project, filters=None):
         if not self.ready or self.engine is None:
             raise NotReady()
+        self._touch()
         eng = self.engine
         due = self._last_sync is None or self.clock() - self._last_sync >= self.throttle
         if due or (project and project not in eng.synced_projects):  # a game is indexed on its first query
@@ -141,6 +169,7 @@ class Service:
         """(the dense model's name, [{id, score}]): Engine.suggest over the index as it is."""
         if not self.ready or self.engine is None:
             raise NotReady()
+        self._touch()
         eng = self.engine
         return str(getattr(eng.emb, "model", "") or ""), eng.suggest(q, kind, k)
 
