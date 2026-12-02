@@ -191,7 +191,8 @@ An amber dot at the bottom left of the window shows while one of them is missing
 ## Finding your way
 
 The left side lists your projects, with **Overview** and **New project** at the top. **Overview** is one page for
-every project, drawn as a night sky: the chats and the experts each Lead started (press one to open it, drag to
+every project, drawn as a night sky (a project on more than one of your computers is one star, with every
+computer's chats round it): the chats and the experts each Lead started (press one to open it, drag to
 turn, scroll to zoom, double-click to fit), and around each project its **code map**: its files, tied where one
 uses another, and in a Roblox game which script requires which module and who fires and answers each remote. The
 map is built from the code alone (no AI, no tokens) by [Graphify](https://github.com/Graphify-Labs/graphify), kept in

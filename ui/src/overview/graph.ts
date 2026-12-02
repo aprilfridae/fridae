@@ -11,11 +11,11 @@
    Around each project hangs its code map (codemap.rs, /api/codemap): its files as small dim points, tied where one
    uses another (a require, an import, a call), and in a Roblox game each remote, tied to the scripts that fire and
    answer it. A file's name shows when the pointer is on it or on a neighbour. */
-import { store } from "../store";
+import { store, type Project } from "../store";
 import { host } from "../host";
 import { cssZoom } from "../util";
 import { xpOld } from "../sidebar/fold";
-import { isChat } from "../sidebar/model";
+import { isChat, nameKey } from "../sidebar/model";
 import { bornAt, memberOf, splitExpert } from "../sidebar/team";
 import { g3, load3d } from "./load3d";
 import { ovMode } from "./mode";
@@ -79,6 +79,13 @@ function wanted() {
   const openIds = new Set(open.map((p) => p.id));
   const savedChats = saved.filter((c: any) => !byId.has(c.id) && xpShown(c.id, c.parent, false)).slice(0, 60);
   const isLeadName = (name: string) => /^lead\b/i.test(name || "");
+  /* a project on more than one of the user's computers (a chat moved there took it along) is one star, as it is one
+     row in the side list: this computer's copy, else the first, and every copy's chats hang from it */
+  const first = new Map<string, Project>(), home = new Map<string, string>();
+  for (const x of s.projects) { const n = nameKey(x), f = first.get(n); if (!f || (f.machine && !x.machine)) first.set(n, x); }
+  for (const x of s.projects) home.set(x.path, first.get(nameKey(x))!.path);
+  const pk = (path: string) => "proj:" + (home.get(path) ?? path);
+  const stars = [...first.values()];
   for (const x of s.projects) {
     const r: any = s.review[x.path], run = r && r.run && r.run.lead;
     const cands = open.filter((p) => !p.helper && p.project === x.path).map((p) => ({ id: p.id, name: p.name, at: bornAt(p.id) }))
@@ -86,12 +93,13 @@ function wanted() {
     const lead = cands.find((c) => c.id === run) || cands.filter((c) => isLeadName(c.name)).sort((a, b) => b.at - a.at)[0];
     if (!lead) continue;
     leadOf.set(x.path, lead.id);
-    alias.set("chat:" + lead.id, "proj:" + x.path); alias.set("saved:" + lead.id, "proj:" + x.path);
+    alias.set("chat:" + lead.id, pk(x.path)); alias.set("saved:" + lead.id, pk(x.path));
   }
   const steps = (id: string) => (s.steps[id] ? s.steps[id].n : 0);
-  for (const x of s.projects) {
-    const lid = leadOf.get(x.path), lp = lid && byId.get(lid);
-    add("proj:" + x.path, "project", x.name, { path: x.path, lead: lid || null, busy: open.some((p) => p.busy && p.project === x.path), weight: lp ? Math.min(6, steps(lp.id) / 3) : 0 });
+  for (const x of stars) {
+    const copies = s.projects.filter((y) => home.get(y.path) === x.path).map((y) => y.path);
+    const lid = leadOf.get(x.path) || copies.map((c) => leadOf.get(c)).find(Boolean), lp = lid && byId.get(lid);
+    add("proj:" + x.path, "project", x.name, { path: x.path, lead: lid || null, busy: open.some((p) => p.busy && copies.includes(p.project || "")), weight: lp ? Math.min(6, steps(lp.id) / 3) : 0 });
   }
   /* No project, once for each computer with such chats open ("m1~" for another computer's, as in the side list) */
   const loose = open.filter((p) => isChat(p) && !p.own);
@@ -107,16 +115,16 @@ function wanted() {
   for (const c of savedChats) add("saved:" + c.id, "saved", c.name, { chat: c.id, weight: Math.min(6, (c.messages || 1) / 2) });
   for (const p of open) {
     if (p.helper && want.has(as("chat:" + p.parent))) link("chat:" + p.parent, "chat:" + p.id);
-    else link("proj:" + p.project, "chat:" + p.id);
+    else link(pk(p.project || ""), "chat:" + p.id);
     if (p.busy) ((s.steps[p.id] || { recent: [] }).recent || []).filter((r) => Date.now() - r.t < 45000).forEach((r, i, all) => { const id = "step:" + p.id + ":" + r.t; add(id, "step", r.label, { born: r.t, of: as("chat:" + p.id), newest: i === all.length - 1 }); links.push([as("chat:" + p.id), id]); });
   }
   for (const c of savedChats) {
     if (c.parent && (openIds.has(c.parent) || want.has(as("saved:" + c.parent)))) link(openIds.has(c.parent) ? "chat:" + c.parent : "saved:" + c.parent, "saved:" + c.id);
-    else link("proj:" + (c.project || ""), "saved:" + c.id);
+    else link(pk(c.project || ""), "saved:" + c.id);
   }
   /* each project's code map: its files and remotes, tied where one uses another; each separate cluster (and a file
      tied to nothing) hangs from the project by its best-connected file */
-  for (const x of s.projects) {
+  for (const x of stars) {
     const m = maps.get(x.path), pid = "proj:" + x.path;
     if (!m || !want.has(pid) || !m.files.length) continue;
     const files = m.files.filter((f) => f.kind !== "remote").slice(0, CODE_MAX).concat(m.files.filter((f) => f.kind === "remote"));
