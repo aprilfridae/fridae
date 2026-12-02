@@ -191,6 +191,8 @@ pub struct StandIn {
     /// by AI and by the account's name ("" for the user's own); shared by every thread the test's chat works on
     /// (`stand_in_here`)
     pub used: std::sync::Arc<Mutex<HashMap<(String, String), f64>>>,
+    /// when an account's usage most recently reset (seconds since 1970)
+    pub reset_at: std::sync::Arc<Mutex<HashMap<(String, String), f64>>>,
 }
 
 /// Tests: one added account of a stand-in.
@@ -226,7 +228,7 @@ pub fn stand_in_tagged(tag: &'static str) {
 #[cfg(test)]
 pub fn stand_in_many(extras: &[(&'static str, bool)]) {
     let extras = extras.iter().map(|(tag, signed_in)| Extra { tag, signed_in: *signed_in, out: false }).collect();
-    STAND_IN.with(|s| *s.borrow_mut() = Some(StandIn { extras, used: Default::default() }));
+    STAND_IN.with(|s| *s.borrow_mut() = Some(StandIn { extras, ..Default::default() }));
 }
 
 /// Tests: every added account's tool says that nobody is signed in (or not known, again).
@@ -1384,6 +1386,8 @@ pub fn point(cmd: &mut std::process::Command, dir: &Path) {
 /// Accounts that hit their usage limit, with when each is back (seconds since 1970). In memory: after a restart the
 /// first turn finds out again.
 static USED: Mutex<Option<HashMap<(String, String), f64>>> = Mutex::new(None);
+/// Accounts whose usage limit recently reset (by reset timestamp, seconds since 1970).
+static RESET_AT: Mutex<Option<HashMap<(String, String), f64>>> = Mutex::new(None);
 
 /// When nothing says when a limit resets, the account is tried again after this long.
 pub const TRY_AGAIN: f64 = 3600.0;
@@ -1392,6 +1396,91 @@ pub const TRY_AGAIN: f64 = 3600.0;
 /// the user's own).
 fn used_key(ai: &str, account: Option<&str>) -> (String, String) {
     (ai.to_string(), account.unwrap_or_default().to_string())
+}
+
+fn note_reset_at(key: (String, String), at: f64) {
+    if at <= 0.0 {
+        return;
+    }
+    #[cfg(test)]
+    if STAND_IN
+        .with(|s| {
+            s.borrow()
+                .as_ref()
+                .map(|s| {
+                    s.reset_at.lock().unwrap().entry(key.clone()).and_modify(|t| *t = t.max(at)).or_insert(at);
+                })
+                .is_some()
+        })
+    {
+        return;
+    }
+    RESET_AT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .entry(key)
+        .and_modify(|t| *t = t.max(at))
+        .or_insert(at);
+}
+
+/// Record that `(ai, account)`'s usage just reset at `now`, clearing any active used-up marker.
+pub fn mark_reset_of(ai: &str, account: Option<&str>, now: f64) {
+    let key = used_key(ai, account);
+    #[cfg(test)]
+    if STAND_IN
+        .with(|s| {
+            s.borrow()
+                .as_ref()
+                .map(|s| {
+                    s.used.lock().unwrap().remove(&key);
+                })
+                .is_some()
+        })
+    {
+        note_reset_at(key, now);
+        return;
+    }
+    if let Some(m) = USED.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        m.remove(&key);
+    }
+    note_reset_at(key, now);
+}
+
+/// Timestamp when `(ai, account)` most recently had its usage reset, or `0.0`.
+pub fn reset_at_of(ai: &str, account: Option<&str>) -> f64 {
+    let key = used_key(ai, account);
+    #[cfg(test)]
+    if let Some(at) = STAND_IN.with(|s| s.borrow().as_ref().map(|s| s.reset_at.lock().unwrap().get(&key).copied().unwrap_or(0.0))) {
+        return at;
+    }
+    RESET_AT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|m| m.get(&key).copied())
+        .unwrap_or(0.0)
+}
+
+/// First ready account (other than `current` or any account in `tried`) whose usage reset after `since`.
+pub fn freshly_reset(ai: &str, added: &[String], slots: &[bool], since: f64, current: u8, tried: &[String]) -> Option<u8> {
+    let mut best: Option<(u8, f64)> = None;
+    for (idx, usable) in slots.iter().copied().enumerate() {
+        let Ok(n) = u8::try_from(idx + 1) else { continue };
+        if !usable || n == current {
+            continue;
+        }
+        let name: Option<&str> = if n >= 2 { added.get(idx - 1).map(String::as_str) } else { None };
+        let key_name = name.unwrap_or_default();
+        if tried.iter().any(|t| t == key_name) {
+            continue;
+        }
+        let at = reset_at_of(ai, name);
+        if at > since && best.is_none_or(|(_, bt)| at > bt) {
+            best = Some((n, at));
+        }
+    }
+    best.map(|(n, _)| n)
 }
 
 /// An account hit its usage limit: used up until `until`. By its name (None: the user's own).
@@ -1405,13 +1494,39 @@ pub fn mark_used_of(ai: &str, account: Option<&str>, until: f64) {
 }
 
 /// When the account is back, if it is used up now. By its name (None: the user's own).
+/// If an active `used_until` deadline has now passed (`until > 0 && until <= now`), clears it and notes the reset.
 pub fn used_until_of(ai: &str, account: Option<&str>, now: f64) -> Option<f64> {
     let key = used_key(ai, account);
     #[cfg(test)]
-    if let Some(until) = STAND_IN.with(|s| s.borrow().as_ref().map(|s| s.used.lock().unwrap().get(&key).copied())) {
-        return until.filter(|until| *until > now);
+    if let Some(until) = STAND_IN.with(|s| {
+        s.borrow().as_ref().map(|s| {
+            let u = s.used.lock().unwrap();
+            u.get(&key).copied()
+        })
+    }) {
+        if let Some(t) = until {
+            if t > now {
+                return Some(t);
+            }
+            if t > 0.0 {
+                note_reset_at(key, t);
+            }
+        }
+        return None;
     }
-    USED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&key).copied()).filter(|until| *until > now)
+    let got = {
+        let guard = USED.lock().unwrap_or_else(|e| e.into_inner());
+        guard.as_ref().and_then(|m| m.get(&key).copied())
+    };
+    if let Some(t) = got {
+        if t > now {
+            return Some(t);
+        }
+        if t > 0.0 {
+            note_reset_at(key, t);
+        }
+    }
+    None
 }
 
 /// Tests: the same by the account's place today.

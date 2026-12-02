@@ -137,7 +137,7 @@ export function FindBar() {
     const sc = document.getElementById("scroll");
     if (sc) sc.addEventListener("scroll", paint, { passive: true });
     return () => { clearTimeout(t); cancelAnimationFrame(raf); if (sc) sc.removeEventListener("scroll", paint); };
-  });
+  }, [f.open, q, cur, v]);
   useEffect(() => () => unmark(), []);
 
   if (!f.open || !H.current) return null;

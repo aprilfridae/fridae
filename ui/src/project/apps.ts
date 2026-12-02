@@ -15,4 +15,4 @@ export async function loadApps() {
 /* the file browser's own name here */
 export const filesName = /mac/i.test(navigator.platform || navigator.userAgent) ? "Finder" : /win/i.test(navigator.platform || navigator.userAgent) ? "Explorer" : "";
 export const folderLabel = filesName ? "Open in " + filesName : "Open folder";
-export const openIn = (path: string, what: string) => api("/api/project", { action: "open", path, what });
+export const openIn = (path: string, what: string) => api("/api/project", { action: "open", path, what }).catch(() => null);

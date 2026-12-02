@@ -316,7 +316,7 @@ export function Dock() {
         <BtwCard key={p ? p.id : ""} p={p} hide={hits.length > 0 || popOn} />
         {/* the commands and skills for "/", the files and notes for "@", grow up out of the box's top edge (Sprout.tsx) */}
         <Sprout open={hits.length > 0} id="slash-wrap" kind={SLASH.test(text()) ? "slash" : "at"}>
-          <div class="slash on" role="listbox" aria-label={SLASH.test(text()) ? "Commands and skills" : "Files and notes"}>
+          <div class="slash on" role="listbox" aria-label={SLASH.test(text()) ? "Commands and skills" : "Files and notes"} onMouseDown={(ev) => ev.preventDefault()}>
             <div class="sl-list" ref={slashList}>
               <div class="slide-hi" ref={slashPill} aria-hidden="true" />
               {hits.map((h, i) => <Fragment key={h.key}>

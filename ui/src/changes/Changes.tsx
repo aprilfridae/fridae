@@ -105,7 +105,10 @@ export function quoteOf(path: string, status: string, lines: Line[], at: number)
   const neu = body.map((l) => l.neu).filter((n): n is number => n !== undefined);
   const nums = neu.length ? neu : body.map((l) => l.old).filter((n): n is number => n !== undefined);
   const where = nums.length ? (Math.min(...nums) === Math.max(...nums) ? ", line " + nums[0] : ", lines " + Math.min(...nums) + "–" + Math.max(...nums)) : "";
-  return "About this change in " + path + where + ":\n```diff\n" + body.map((l) => l.t + l.text).join("\n") + (cut ? "\n…" : "") + "\n```\n\n";
+  const bodyText = body.map((l) => l.t + l.text).join("\n") + (cut ? "\n…" : "");
+  let fence = "```";
+  while (bodyText.includes(fence)) fence += "`";
+  return "About this change in " + path + where + ":\n" + fence + "diff\n" + bodyText + "\n" + fence + "\n\n";
 }
 /* the quote goes after whatever is already in the box, the sheet tucks away, and the box has the caret, ready to type */
 function askAbout(q: string) {
@@ -113,34 +116,41 @@ function askAbout(q: string) {
   requestAnimationFrame(() => { const was = text().replace(/\s+$/, ""); setText(was ? was + "\n\n" + q : q, true); });
 }
 
-/* "Revert this file": the button, which grows into its confirmation and, once done, into "Put it back" */
+/* "Revert this file": the button, which grows into its confirmation and, once done, into "Put it back" (kept per file across sheet reopen) */
 type Rv = { k: "idle" } | { k: "ask" } | { k: "busy" } | { k: "done"; undo: string } | { k: "undoing"; undo: string };
+const rvKept = new Map<string, Rv>();
 const askWord: Record<string, string> = { A: "Remove this new file?", D: "Bring this file back?", R: "Give it its old name back?", M: "Undo what changed in it?" };
 function Revert({ f, r, rv, setRv }: { f: FileDiff; r: Range; rv: Rv; setRv(x: Rv): void }) {
-  const me = useRef<HTMLDivElement>(null), was = useRef(0);
+  const me = useRef<HTMLDivElement>(null), was = useRef(0), busy = useRef(false);
   /* it grows (or shrinks) from the width it had to the width of what it now holds, a little past and back */
   useLayoutEffect(() => {
     const el = me.current; if (!el) return;
     const to = el.offsetWidth, from = was.current; was.current = to;
     if (from && from !== to && !matchMedia("(prefers-reduced-motion: reduce)").matches)
       el.animate([{ width: from + "px" }, { width: to + "px" }], { duration: 260, easing: "cubic-bezier(.34,1.36,.5,1)" });
-    /* the keyboard stays with it: on the answer it now offers, or back on the button once it is a button again */
+    /* the keyboard stays with it: on safe "Keep it" when confirming, on "Put it back" when reverted */
     const lost = !document.activeElement || document.activeElement === document.body;
-    const sel = rv.k === "ask" || rv.k === "done" ? ".cd-yes" : rv.k === "idle" && lost && from ? ".cd-rvb" : "";
+    const sel = rv.k === "ask" ? ".cd-keep" : rv.k === "done" ? ".cd-yes" : rv.k === "idle" && lost && from ? ".cd-rvb" : "";
     const b = sel ? el.querySelector<HTMLButtonElement>(sel) : null;
     if (b) b.focus();
   }, [rv.k]);
   const go = () => {
+    if (busy.current) return;
+    busy.current = true;
     setRv({ k: "busy" });
     api("/api/changes/revert", { chat: r.chat, before: r.before, after: r.after, path: f.path, old: f.status === "R" ? f.old || "" : "" })
       .then((x) => { if (x && x.ok) setRv({ k: "done", undo: x.undo }); else { setRv({ k: "idle" }); H.say && H.say((x && x.error) || "That file couldn't be reverted."); } })
-      .catch(() => { setRv({ k: "idle" }); H.say && H.say("The app didn't answer, so nothing was changed."); });
+      .catch(() => { setRv({ k: "idle" }); H.say && H.say("The app didn't answer, so nothing was changed."); })
+      .finally(() => { busy.current = false; });
   };
   const back = (undo: string) => {
+    if (busy.current) return;
+    busy.current = true;
     setRv({ k: "undoing", undo });
     api("/api/changes/put-back", { chat: r.chat, undo })
       .then((x) => { if (x && x.ok) setRv({ k: "idle" }); else { setRv({ k: "done", undo }); H.say && H.say((x && x.error) || "That couldn't be put back."); } })
-      .catch(() => { setRv({ k: "done", undo }); H.say && H.say("The app didn't answer, so nothing was put back."); });
+      .catch(() => { setRv({ k: "done", undo }); H.say && H.say("The app didn't answer, so nothing was put back."); })
+      .finally(() => { busy.current = false; });
   };
   /* Escape takes the question back into the button (and not the whole sheet away) */
   const esc = (e: KeyboardEvent) => {
@@ -154,7 +164,7 @@ function Revert({ f, r, rv, setRv }: { f: FileDiff; r: Range; rv: Rv; setRv(x: R
         : rv.k === "ask" || rv.k === "busy" ? <>
             <span class="cd-q">{askWord[f.status] || askWord.M}</span>
             <button class="cd-act cd-yes" disabled={rv.k === "busy"} onClick={go}>{rv.k === "busy" ? "Reverting…" : "Revert it"}</button>
-            <button class="cd-act" disabled={rv.k === "busy"} onClick={() => setRv({ k: "idle" })}>Keep it</button>
+            <button class="cd-act cd-keep" disabled={rv.k === "busy"} onClick={() => setRv({ k: "idle" })}>Keep it</button>
           </>
         : <>
             <span class="cd-q">Reverted.</span>
@@ -165,13 +175,16 @@ function Revert({ f, r, rv, setRv }: { f: FileDiff; r: Range; rv: Rv; setRv(x: R
 }
 
 function FileFold({ f, open, toggle, id, r, where }: { f: FileDiff; open: boolean; toggle(): void; id: string; r: Range; where: string }) {
-  const [all, setAll] = useState(false), [rv, setRv] = useState<Rv>({ k: "idle" });
+  const rvKey = `${r.chat}|${r.before}|${r.after}|${f.path}`;
+  const [all, setAll] = useState(false), [rv, setRvState] = useState<Rv>(() => rvKept.get(rvKey) || { k: "idle" });
+  const setRv = (x: Rv) => { if (x.k === "idle") rvKept.delete(rvKey); else rvKept.set(rvKey, x); setRvState(x); };
+  useEffect(() => { setRvState(rvKept.get(rvKey) || { k: "idle" }); }, [rvKey]);
   const lines = useMemo(() => parse(f.diff), [f.diff]);
   const html = useMemo(() => { const lang = langOf(f.path); return lines.map((l) => (l.t === "\\" ? "" : highlight(l.text || " ", lang))); }, [lines, f.path]);
   const shown = all ? lines : lines.slice(0, SHOW);
   const name = f.path.split("/").pop() || f.path, dir = f.path.slice(0, f.path.length - name.length);
   const held = rv.k !== "idle", reverted = rv.k === "done" || rv.k === "undoing";
-  const reveal = () => api("/api/reveal", { path: where + "/" + f.path }).then((x) => { if (!x || !x.ok) H.say && H.say("That file isn't there any more, or can't be shown here."); }, () => {});
+  const reveal = () => api("/api/reveal", { path: where + "/" + f.path }).then((x) => { if (!x || !x.ok) H.say && H.say("That file isn't there any more, or can't be shown here."); }, () => { H.say && H.say("Could not reach the app."); });
   return (
     <section class={"cd-file" + (open ? " open" : "") + (reverted ? " reverted" : "")} id={id}>
       <div class={"cd-fhw" + (held ? " held" : "")}>

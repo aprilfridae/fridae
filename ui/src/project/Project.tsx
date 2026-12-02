@@ -28,9 +28,11 @@ let gitAsked = 0, gitShown = 0;
 async function git(action: string, extra?: Record<string, unknown>) {
   const pr = frontProj(); if (!pr) return null;
   const mine = ++gitAsked;
-  const r = await api("/api/git", Object.assign({ path: pr.path, action }, extra || {}));
+  let r: any = null;
+  try { r = await api("/api/git", Object.assign({ path: pr.path, action }, extra || {})); } catch (e) { r = null; }
   /* the panel was closed or shows another project by now: that project's answer is not for it */
   if (!pd.get().open || pd.get().path !== pr.path) return r;
+  if (!r) { if (action !== "status") set({ out: "Could not reach the app.", warn: true }); return null; }
   const patch: any = {};
   if (r.state && mine > gitShown) { patch.git = r.state; gitShown = mine; }
   if (action !== "status" && r.text !== undefined) { patch.out = r.text; patch.warn = !r.ok; }
@@ -106,9 +108,13 @@ function BranchPart({ st }: { st: Git }) {
   const toggle = (what: "switch" | "new") => { set({ br: p.br === what ? "" : what }); if (what === "new" && p.br !== "new") setTimeout(() => name.current?.focus(), 0); };
   const go = async (action: string, extra: Record<string, unknown>) => {
     set({ brBusy: true });
-    const r = await git(action, extra);
-    set({ brBusy: false, br: r && r.ok ? "" : pd.get().br });
-    if (r && r.ok && name.current) name.current.value = "";
+    let r: any = null;
+    try {
+      r = await git(action, extra);
+      if (r && r.ok && name.current) name.current.value = "";
+    } finally {
+      set({ brBusy: false, br: r && r.ok ? "" : pd.get().br });
+    }
   };
   const make = () => go("branch", { name: (name.current?.value || "").trim() });
   return (
@@ -148,14 +154,28 @@ function GitPart({ st, hidden }: { st: Git; hidden: boolean }) {
   /* the address box shows what git has, unless you are typing in it */
   useEffect(() => { const r = remote.current; if (r && document.activeElement !== r) r.value = st.remote || ""; });
   const n = st.changes.length, ab = aheadBehind(st);
-  const commit = async () => { const r = await git("commit", { message: msg.current!.value }); if (r && r.ok) { msg.current!.value = ""; fit(msg.current); } };
+  const committing = useRef(false);
+  const commit = async () => {
+    if (committing.current) return;
+    committing.current = true;
+    try {
+      const r = await git("commit", { message: msg.current!.value });
+      if (r && r.ok && msg.current) { msg.current.value = ""; fit(msg.current); }
+    } finally { committing.current = false; }
+  };
   /* Write a commit message: the app's quick writer reads the changes and the message fills the box; nothing is
      committed until Commit is pressed */
   const write = async () => {
+    const forPath = pd.get().path;
     set({ writing: true, out: "Writing a commit message from your changes...", warn: false });
-    const r = await git("message");
-    set({ writing: false });
-    if (r && r.ok && r.message && msg.current) { msg.current.value = r.message; fit(msg.current); msg.current.focus(); }
+    try {
+      const r = await git("message");
+      if (r && r.ok && r.message && msg.current && pd.get().open && pd.get().path === forPath) {
+        msg.current.value = r.message; fit(msg.current); msg.current.focus();
+      }
+    } finally {
+      set({ writing: false });
+    }
   };
   return (
     <div id="pd-repo" hidden={hidden}>

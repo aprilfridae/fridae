@@ -2,33 +2,64 @@
 //! empty start. It is decided once, the first time the app can tell: a brand-new install (no AI signed in, no project
 //! and no chat) gets the card, and any other install never does. The answer is kept in the settings file
 //! (`first_run`: "open" while the card shows, "done" once it is finished or skipped), so the card goes away for good.
+use std::{
+    fs,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
 use serde_json::{Value, json};
 
 use crate::{agents, opencode, paths, projects};
 
 const KEY: &str = "first_run";
+static DONE: AtomicBool = AtomicBool::new(false);
+
+/// How many real chats already exist on this install: persisted chat logs plus any live chat that has messages.
+/// The empty bootstrap slot created at startup does not count as an existing chat.
+fn existing_chats() -> usize {
+    let saved = fs::read_dir(paths::work("chats"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .count();
+    let live = agents::agents().iter().filter(|a| a.has_messages()).count();
+    saved + live
+}
 
 /// Whether the welcome card shows now (the page's status, `first_run`).
 pub fn open() -> bool {
+    if !cfg!(test) && DONE.load(Ordering::Relaxed) {
+        return false;
+    }
     match paths::load_config().get(KEY).and_then(Value::as_str) {
         // a project made or opened anywhere (the card, the sidebar's New project) ends the card too
         Some("open") if !projects::saved_paths().is_empty() => {
             finish();
             false
         }
+        Some("done") => {
+            DONE.store(true, Ordering::Relaxed);
+            false
+        }
         Some(kept) => kept == "open",
         None => {
             let installed: Vec<&str> = paths::AIS.iter().copied().chain(["chatgpt"]).filter(|a| paths::find_ai(a).is_some()).collect();
-            let seen = Seen { sign_in: crate::signin::state(), installed, opencode_in: !opencode::signed_in().is_empty(), projects: projects::saved_paths().len(), chats: agents::agents().len() };
+            let seen = Seen { sign_in: crate::signin::state(), installed, opencode_in: !opencode::signed_in().is_empty(), projects: projects::saved_paths().len(), chats: existing_chats() };
             // not known yet (a sign-in still being asked about): no card for now, and asked again with the next status
             let Some(new) = brand_new(&seen) else { return false };
-            paths::update_config(|cfg| cfg.entry(KEY).or_insert(json!(if new { "open" } else { "done" })).as_str() == Some("open"))
+            let is_open = paths::update_config(|cfg| cfg.entry(KEY).or_insert(json!(if new { "open" } else { "done" })).as_str() == Some("open"));
+            if !is_open {
+                DONE.store(true, Ordering::Relaxed);
+            }
+            is_open
         }
     }
 }
 
 /// POST /api/first-run: the card was finished or skipped (or a project was made). It never shows again.
 pub fn finish() -> Value {
+    DONE.store(true, Ordering::Relaxed);
     paths::update_config(|cfg| cfg.insert(KEY.into(), json!("done")));
     json!({"ok": true})
 }

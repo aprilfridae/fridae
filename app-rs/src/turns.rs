@@ -478,9 +478,15 @@ struct Undo {
     files: Vec<(String, Option<Kept>)>,
 }
 
-/// The newest reverts' undos, by their token. Only kept while the app runs: "Put it back" is offered right after.
+/// The newest reverts' undos, by their token. Only kept while the app runs: "Put it back" is offered right after,
+/// bounded both by entry count and total retained bytes so large reverted files cannot pin gigabytes of RAM.
 static UNDOS: LazyLock<Mutex<Vec<(String, Undo)>>> = LazyLock::new(|| Mutex::new(Vec::new()));
 const UNDOS_KEPT: usize = 20;
+const UNDOS_MAX_BYTES: usize = 128 * 1024 * 1024;
+
+fn undo_bytes(u: &Undo) -> usize {
+    u.files.iter().map(|(_, k)| k.as_ref().map_or(0, |x| x.bytes.len())).sum()
+}
 
 /// A path as the changes name it: relative to the project, each part a plain name (no `..`, no root, no drive).
 fn plain_rel(rel: &str) -> bool {
@@ -561,6 +567,11 @@ fn write_kept(at: &Path, what: Option<&Kept>) -> Result<(), String> {
             _ => Ok(()),
         };
     };
+    if let Ok(meta) = fs::symlink_metadata(at) {
+        if meta.file_type().is_symlink() {
+            return Err("Refusing to follow a link inside the project.".into());
+        }
+    }
     let dir = at.parent().ok_or("no folder")?;
     fs::create_dir_all(dir).map_err(|e| format!("The file's folder couldn't be made: {e}"))?;
     let name = at.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -570,7 +581,7 @@ fn write_kept(at: &Path, what: Option<&Kept>) -> Result<(), String> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(at).map(|m| m.permissions().mode() & 0o777).unwrap_or(0o644);
+            let mode = fs::symlink_metadata(at).map(|m| m.permissions().mode() & 0o777).unwrap_or(0o644);
             let mode = if k.exec { mode | 0o111 } else { mode & !0o111 };
             fs::set_permissions(&tmp, fs::Permissions::from_mode(mode))?;
         }
@@ -650,6 +661,10 @@ fn revert_in(root: &Path, project: Option<&str>, before: &str, after: &str, path
     undos.push((token.clone(), Undo { project, files: was }));
     let over = undos.len().saturating_sub(UNDOS_KEPT);
     undos.drain(..over);
+    let mut total: usize = undos.iter().map(|(_, u)| undo_bytes(u)).sum();
+    while undos.len() > 1 && total > UNDOS_MAX_BYTES {
+        total -= undo_bytes(&undos.remove(0).1);
+    }
     json!({"ok": true, "undo": token})
 }
 
@@ -657,24 +672,29 @@ fn revert_in(root: &Path, project: Option<&str>, before: &str, after: &str, path
 /// own project folder (`project`), and with the same checks as the revert.
 pub fn put_back(project: Option<&str>, token: &str) -> Value {
     let fail = |why: &str| json!({"ok": false, "error": why});
-    let mut undos = UNDOS.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(at) = undos.iter().position(|(t, _)| !token.is_empty() && t == token) else { return fail("That can't be put back any more.") };
-    let same = |a: &Path, b: &str| a.canonicalize().ok().is_some_and(|a| Path::new(b).canonicalize().is_ok_and(|b| a == b));
-    if !project.is_some_and(|p| same(&undos[at].1.project, p)) {
-        return fail("That can't be put back any more.");
-    }
-    let undo = &undos[at].1;
+    let taken = {
+        let mut undos = UNDOS.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(at) = undos.iter().position(|(t, _)| !token.is_empty() && t == token) else { return fail("That can't be put back any more.") };
+        let same = |a: &Path, b: &str| a.canonicalize().ok().is_some_and(|a| Path::new(b).canonicalize().ok().is_some_and(|b| a == b));
+        if !project.is_some_and(|p| same(&undos[at].1.project, p)) {
+            return fail("That can't be put back any more.");
+        }
+        undos.remove(at)
+    };
     let mut now = Vec::new();
-    for (rel, _) in &undo.files {
-        match inside(&undo.project, rel).and_then(|at| kept_now(&at)) {
+    for (rel, _) in &taken.1.files {
+        match inside(&taken.1.project, rel).and_then(|at| kept_now(&at)) {
             Ok(k) => now.push((rel.clone(), k)),
-            Err(why) => return fail(&why),
+            Err(why) => {
+                UNDOS.lock().unwrap_or_else(|e| e.into_inner()).push(taken);
+                return fail(&why);
+            }
         }
     }
-    if let Err(why) = write_all(&undo.project, &undo.files, &now) {
+    if let Err(why) = write_all(&taken.1.project, &taken.1.files, &now) {
+        UNDOS.lock().unwrap_or_else(|e| e.into_inner()).push(taken);
         return fail(&why);
     }
-    undos.remove(at);
     json!({"ok": true})
 }
 

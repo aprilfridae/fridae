@@ -22,6 +22,8 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
 
       - name: Build packages (WebKitGTK, GTK, libsoup, OpenSSL) and what the AppImage tools and the smoke test need
         run: |

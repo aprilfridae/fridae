@@ -49,7 +49,7 @@ def main():
     # are made from the tag, so anything left out would be in the Windows zip and not in theirs
     # a new file in the code folders counts too (it would be in the Windows zip and not in the tag); untracked files
     # elsewhere, and ignored ones, do not
-    new_files = git("ls-files", "--others", "--exclude-standard", "--", "app-rs/src", "ui/src", "python", "studio", "packaging")
+    new_files = git("ls-files", "--others", "--exclude-standard", "--", "app-rs/src", "ui/src", "python", "studio", "packaging", "blender", "agents", "rigs", "vault", "promo", "ui")
     if git("status", "--porcelain", "--untracked-files=no").strip() or new_files.strip():
         sys.exit("There are changes that are not committed (git status shows them). Commit and push them, then run this again.")
     if git("rev-list", "@{u}..HEAD").strip():

@@ -138,11 +138,14 @@ pub fn mask(text: &str) -> String {
     mask_with(text, &known_secrets())
 }
 
-fn known_secrets() -> Vec<String> {
+pub(crate) fn known_secrets() -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let config = paths::load_config();
     for key in ["gemini_key", "plugin_token"] {
         out.extend(config.get(key).and_then(Value::as_str).map(str::to_string));
+    }
+    if let Some(tok) = crate::github::read_token() {
+        out.push(tok);
     }
     let named = ["claude", "cursor", "gemini", "chatgpt", "opencode"].iter().flat_map(|ai| paths::plan_keys(ai).iter().copied()).chain(["GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY", "OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD"]);
     for name in named {

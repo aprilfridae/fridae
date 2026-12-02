@@ -240,8 +240,18 @@ pub fn view(project: &str) -> Value {
 const SKIP_DIRS: &[&str] = &[
     ".git", ".hg", ".svn", "node_modules", "target", ".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache",
     ".ruff_cache", "dist", "build", ".next", ".nuxt", ".cache", ".parcel-cache", ".turbo", ".gradle", ".idea", ".vscode",
-    "Pods", "DerivedData", ".fridae", ".claude", ".DS_Store",
+    "Pods", "DerivedData", ".fridae", ".claude", ".DS_Store", "vendor", "obj", "bin", "Library", "Intermediate", "Saved",
+    "coverage", "out",
 ];
+
+fn is_secret_file(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    low == ".env"
+        || low.starts_with(".env.")
+        || matches!(low.as_str(), ".npmrc" | ".netrc" | ".pypirc")
+        || low.ends_with(".pem")
+        || low.ends_with(".key")
+}
 /// How far down a file list goes, how many entries it looks at, and how many files it gives at most.
 const LIST_DEPTH: usize = 12;
 const LIST_LOOKED: usize = 40_000;
@@ -272,14 +282,14 @@ pub fn files(project: &str, most: usize) -> Vec<String> {
                 let name = e.file_name().to_string_lossy().to_string();
                 let Ok(kind) = e.file_type() else { continue };
                 let path = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
-                if kind.is_symlink() || SKIP_DIRS.contains(&name.as_str()) {
+                if kind.is_symlink() || SKIP_DIRS.iter().any(|d| d.eq_ignore_ascii_case(&name)) {
                     continue;
                 }
                 if kind.is_dir() {
                     if !name.starts_with('.') {
                         next.push((e.path(), path));
                     }
-                } else if kind.is_file() {
+                } else if kind.is_file() && !is_secret_file(&name) {
                     out.push(path);
                 }
             }
@@ -303,12 +313,12 @@ mod tests {
         for d in ["src/ui", "node_modules/pkg", ".git/objects", "target/debug", ".hidden"] {
             std::fs::create_dir_all(project.join(d)).unwrap();
         }
-        for f in ["README.md", "src/main.rs", "src/ui/menu.tsx", "node_modules/pkg/index.js", ".git/HEAD", "target/debug/app", ".hidden/x", ".env"] {
+        for f in ["README.md", "src/main.rs", "src/ui/menu.tsx", "node_modules/pkg/index.js", ".git/HEAD", "target/debug/app", ".hidden/x", ".env", ".env.local", "cert.pem"] {
             std::fs::write(project.join(f), "x").unwrap();
         }
         let p = project.display().to_string();
         let all = files(&p, LIST_MOST);
-        assert_eq!(all, vec![".env", "README.md", "src/main.rs", "src/ui/menu.tsx"], "shallow first, packages, build output and hidden folders left out");
+        assert_eq!(all, vec!["README.md", "src/main.rs", "src/ui/menu.tsx"], "shallow first, packages, build output, hidden folders and secret files left out");
         assert_eq!(files(&p, 2).len(), 2, "capped");
         assert!(files("", 10).is_empty() && files("/no/such/folder/anywhere", 10).is_empty());
     }

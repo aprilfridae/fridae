@@ -229,9 +229,24 @@ const PartView = keep(function PartView({ pt, row }: { pt: Part; row: Row; v: nu
   return null;
 }, (a, b) => a.pt === b.pt && a.v === b.v);
 
+/* When a turn has no visible output yet (only collapsed "steps" and no undo), render its header only while that
+   turn is actively working; once finished, empty turns collapse out so helper chats never stack repeated "Gemini" labels. */
+function EmptyTurn({ row }: { row: Row }) {
+  useTick();
+  const p = row.p;
+  if (!p || !p.busy || p.turn !== row) return null;
+  return (
+    <div class={"turn" + en(row)}>
+      <div class="label">{row.label}{row.acct && <span class="acct">{" · " + row.acct}</span>}</div>
+      <Working row={row} />
+    </div>
+  );
+}
+
 /* the agent's turn: who answered, then its steps, words and cards in the order they came */
 function Turn({ row }: { row: Row }) {
   const p = row.p, u = row.undo;
+  if (!u && !row.parts.some((pt: Part) => pt.k !== "steps")) return <EmptyTurn row={row} />;
   const undo = async () => {
     if (u.said || u.working) return;   /* one undo at a time: a second press would undo the turn before too */
     u.working = true;
@@ -303,7 +318,7 @@ function You({ row }: { row: Row }) {
     if (!t || going) return;
     setGoing(true);
     const ok = await resendFrom(p, row.n, row.text, t);
-    setGoing(false); if (!ok) setEdit(false);   /* once it went, the chat is drawn again without this row */
+    setGoing(false); if (ok) setEdit(false);   /* once it went, the chat is drawn again without this row; keep draft if it failed */
   };
   return (
     <div class={"you" + en(row) + (edit ? " editing" : "")}>

@@ -147,7 +147,7 @@ input[type=checkbox]:focus-visible { outline: 2px solid var(--focus); outline-of
 .dot.live { background: var(--text); box-shadow: none; animation: pulse 1.1s ease-in-out infinite; }
 .dot.miss { background: var(--warn); box-shadow: none; }
 .dot.bad { background: var(--bad); box-shadow: none; }
-.tag { display: block; text-align: right; font-family: var(--mono); font-size: 12px; letter-spacing: 0.01em; color: var(--faint); margin: 4px 4px 0 0; }
+.tag { display: block; text-align: center; font-family: var(--mono); font-size: 12px; letter-spacing: 0.01em; color: var(--faint); margin: 8px 0 4px; }
 .tag .linkish { font: inherit; letter-spacing: inherit; margin-left: 8px; color: var(--dim); border-radius: 4px; }
 .tag .linkish:hover { color: var(--text); }
 /* a plain-words box: an AI's suggestion in plain English (Settings, the skill vault) */
@@ -1524,9 +1524,10 @@ function onEvent(e) {
   if (e.kind === "agent_removed") {
     const p = agents.get(e.agent); if (!p) return;
     agents.delete(e.agent);
-    /* a closed expert keeps its line in the chat that started it, and its row in the sidebar: either opens it again */
+    /* a closed expert keeps its line in the chat that started it, and its row in the sidebar: either opens it again;
+       if the user is actively reading this helper's transcript when it auto-closes, leave it readable until they move on */
     fridae.chat.closed(p);
-    if (current === e.agent) { current = null; if (bootMark !== Infinity && view === "chat" && curProj !== null) showProject(curProj, "chat"); }
+    if (current === e.agent && !isHelper(p)) { current = null; if (bootMark !== Infinity && view === "chat" && curProj !== null) showProject(curProj, "chat"); }
     if (p === researchPane) researchPane = null;
     sideToStore(); loadHistory(); refresh(); return;   /* refresh: New chat counts the freed slot at once */
   }

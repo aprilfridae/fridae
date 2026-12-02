@@ -901,7 +901,22 @@ fn told(line: &str) {
 /// so a link in a chat opened here or a file shown here (`/api/open-url`, `/api/reveal`).
 fn kept_from_devices(path: &str) -> bool {
     let p = path.to_ascii_lowercase();
-    if ["/api/open-link", "/api/open-url", "/api/reveal"].iter().any(|r| p == *r || p.starts_with(&format!("{r}?"))) {
+    if [
+        "/api/open-link",
+        "/api/open-url",
+        "/api/reveal",
+        "/api/open",
+        "/api/notes-open",
+        "/api/knowledge-open",
+        "/api/vault/reveal",
+        "/api/pick-files",
+        "/api/copy",
+        "/api/github/open",
+        "/api/export-chat",
+    ]
+    .iter()
+    .any(|r| p == *r || p.starts_with(&format!("{r}?")))
+    {
         return true;
     }
     // (but for answering a computer that asks to connect here: a paired computer may let another in, as the page here
@@ -910,6 +925,18 @@ fn kept_from_devices(path: &str) -> bool {
         return false;
     }
     p.starts_with("/api/remote") || p.starts_with("/remote/") || p == "/m" || p.starts_with("/m/") || p == "/mcp" || p.starts_with("/mcp?")
+}
+
+fn kept_action_from_devices(path: &str, body: &[u8]) -> bool {
+    let p = path.to_ascii_lowercase();
+    let v = || serde_json::from_slice::<Value>(body).unwrap_or(Value::Null);
+    if p == "/api/project" {
+        return matches!(v()["action"].as_str(), Some("open" | "pick"));
+    }
+    if p == "/api/promo" {
+        return matches!(v()["action"].as_str(), Some("reveal" | "save"));
+    }
+    false
 }
 
 /// One request on a connection (which is then closed): the hello and pairing need no token; everything else needs a
@@ -1030,16 +1057,21 @@ fn serve<S: Read + Write>(ctx: &Ctx, slot: &Slot, s: &mut S) {
                 return;
             }
             match body {
-                Ok(body) => match forward(ctx, &head, &body) {
-                    // the answer copied back as it comes: status, headers and body unchanged
-                    Ok(local) => {
-                        // long enough for the page's long wait for events (`/api/events?wait=20`)
-                        let mut local = slot.watch(local, ANSWER_IDLE);
-                        let _ = io::copy(&mut local, c.s);
-                        let _ = c.s.flush();
+                Ok(body) => {
+                    if kept_action_from_devices(&path, &body) {
+                        return answer(c.s, 403, &json!({"error": "not allowed from another computer"}));
                     }
-                    Err(_) => answer(c.s, 502, &json!({"error": "Fridae on that computer did not answer."})),
-                },
+                    match forward(ctx, &head, &body) {
+                        // the answer copied back as it comes: status, headers and body unchanged
+                        Ok(local) => {
+                            // long enough for the page's long wait for events (`/api/events?wait=20`)
+                            let mut local = slot.watch(local, ANSWER_IDLE);
+                            let _ = io::copy(&mut local, c.s);
+                            let _ = c.s.flush();
+                        }
+                        Err(_) => answer(c.s, 502, &json!({"error": "Fridae on that computer did not answer."})),
+                    }
+                }
                 Err(code) => answer(c.s, code, &json!({"error": "bad request"})),
             }
         }
@@ -1728,6 +1760,9 @@ mod tests {
         assert!(!kept_from_devices("/api/remote/answer") && !kept_from_devices("/api/remote/asks"));
         assert!(kept_from_devices("/api/remote/host") && kept_from_devices("/api/remote/pair"));
         assert!(kept_from_devices("/api/open-link") && kept_from_devices("/api/open-url") && kept_from_devices("/api/reveal") && !kept_from_devices("/api/signin") && !kept_from_devices("/api/opencode"));
+        assert!(kept_from_devices("/api/open") && kept_from_devices("/api/export-chat") && kept_from_devices("/api/copy") && kept_from_devices("/api/notes-open") && kept_from_devices("/api/knowledge-open") && kept_from_devices("/api/vault/reveal") && kept_from_devices("/api/pick-files") && kept_from_devices("/api/github/open"));
+        assert!(kept_action_from_devices("/api/project", br#"{"action":"open"}"#) && kept_action_from_devices("/api/project", br#"{"action":"pick"}"#) && !kept_action_from_devices("/api/project", br#"{"action":"list"}"#));
+        assert!(kept_action_from_devices("/api/promo", br#"{"action":"reveal"}"#) && kept_action_from_devices("/api/promo", br#"{"action":"save"}"#) && !kept_action_from_devices("/api/promo", br#"{"action":"status"}"#));
         // a paired computer's page may add and remove an account of an AI here (the user's own computer, allowed when
         // paired; `/api/accounts` takes only the AIs and folder names `accounts` makes), but never reach the toolbox
         assert!(!kept_from_devices("/api/accounts") && kept_from_devices("/mcp") && kept_from_devices("/MCP?x=1"));

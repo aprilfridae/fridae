@@ -180,6 +180,8 @@ const MOST_SHOWN: usize = 500;
 /// A helper agy still says is working that has not moved for this long, while the chat that started it is idle, is
 /// taken to be over (agy was ended with it still marked working).
 const STALE: Duration = Duration::from_secs(600);
+/// Brief pause allowed between consecutive tool calls of one helper before marking its turn done and closing it.
+const IDLE_GRACE: Duration = Duration::from_secs(4);
 
 fn shown_as(conversation: &str) -> Option<(String, Reading)> {
     SHOWN.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(c, _, _)| c == conversation).map(|(_, id, r)| (id.clone(), *r))
@@ -225,14 +227,16 @@ pub fn watch(chat: &Arc<Agent>, dir: PathBuf, since: SystemTime) {
         loop {
             let mut changed = false;
             let busy = chat.busy();
+            let mut finished = Vec::new();
             for h in helpers_in(&dir) {
                 if !mirrors.contains_key(&h.conversation) {
                     let known = shown_as(&h.conversation);
                     let fresh = h.modified >= since.checked_sub(Duration::from_secs(5)).unwrap_or(since);
-                    let (helper_chat, read) = match known.and_then(|(id, read)| agents::get(&id).map(|c| (c, read))) {
+                    let (helper_chat, read) = match known.as_ref().and_then(|(id, read)| agents::get(id).map(|c| (c, *read))) {
                         // shown by an earlier look: carried on from where that one stopped reading
                         Some(c) => c,
-                        None if fresh || h.working => match agents::gemini_helper(&chat, &h.role) {
+                        // never re-spawn a finished helper that was already shown and auto-closed
+                        None if (known.is_none() && fresh) || h.working => match agents::gemini_helper(&chat, &h.role) {
                             Some(c) => (c, Reading::default()),
                             None => continue,
                         },
@@ -262,11 +266,21 @@ pub fn watch(chat: &Arc<Agent>, dir: PathBuf, since: SystemTime) {
                 // working while agy says so, or while its transcript grows; one agy still calls working that has not
                 // moved for STALE while the chat is idle is over
                 let stale = !busy && m.moved.elapsed() >= STALE;
-                let working = (h.working && !stale) || !steps.is_empty();
+                let working = (h.working && !stale) || !steps.is_empty() || (m.working && m.moved.elapsed() < IDLE_GRACE);
                 if working != m.working {
                     m.working = working;
                     changed = true;
                     m.chat.mirror_working(working);
+                    if !working {
+                        finished.push(h.conversation.clone());
+                    }
+                }
+            }
+            // auto-close finished helper chats so they free memory and collapse out of the sidebar immediately
+            for conv in finished {
+                if let Some(m) = mirrors.remove(&conv) {
+                    m.chat.save();
+                    agents::remove_agent(&m.chat.id);
                 }
             }
             // the look ends a minute after the chat's turn and all its helpers are over and nothing has moved, and at
@@ -278,8 +292,12 @@ pub fn watch(chat: &Arc<Agent>, dir: PathBuf, since: SystemTime) {
             }
             thread::sleep(Duration::from_secs(1));
         }
-        for m in mirrors.values().filter(|m| m.working) {
-            m.chat.mirror_working(false);
+        for (_, m) in mirrors {
+            if m.working {
+                m.chat.mirror_working(false);
+            }
+            m.chat.save();
+            agents::remove_agent(&m.chat.id);
         }
     });
 }

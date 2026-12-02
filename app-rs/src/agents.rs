@@ -783,7 +783,10 @@ const REMOVE_WAIT: Duration = if cfg!(test) { Duration::from_millis(300) } else 
 /// - Its account is gone (removed, or removed and added again): the user's own.
 /// - Its account's sign-in is gone: the first account that can take a chat, the user's own before any added one;
 ///   when none can (all used up or signed out too), it stays, and the turn says to sign in.
-fn account_for(was: u8, here: Option<u8>, signed_out: bool, has_conversation: bool, slots: &[bool]) -> u8 {
+fn account_for(was: u8, here: Option<u8>, signed_out: bool, has_conversation: bool, slots: &[bool], reset_to: Option<u8>, pinned: bool) -> u8 {
+    if !pinned && let Some(to) = reset_to && slots.get(to as usize - 1).copied().unwrap_or(false) {
+        return to;
+    }
     match (was, here) {
         (2.., Some(now)) if !signed_out => now,
         (2.., Some(now)) => {
@@ -985,8 +988,13 @@ struct State {
     #[cfg(test)]
     went_for_test: Vec<String>,
     /// Which of its AI's accounts this chat runs on (`accounts`): 0 not decided yet (a chat that has not run), 1 the
-    /// user's own, 2 the second. Decided at the chat's first turn and kept until that account runs out.
+    /// user's own, 2 the second. Decided at the chat's first turn and kept until that account runs out or another
+    /// account's usage resets.
     account: u8,
+    /// When this chat switched onto or started on its current account (used to detect newer usage resets), and
+    /// whether the user manually pinned this account via `pick_account`.
+    account_at: f64,
+    account_pinned: bool,
     /// When the current (or latest) turn began, and the newest Studio output line the agent has been shown.
     turn_started: f64,
     log_seq: u64,
@@ -1245,7 +1253,7 @@ fn step_detail(input: &Value) -> Option<String> {
         Value::Array(words) if !words.is_empty() && words.iter().all(Value::is_string) => Some(words.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")),
         _ => None,
     })?;
-    Some(clip_start(&text, STEP_DETAIL_MOST))
+    Some(clip_start(&crate::compact::mask(&text), STEP_DETAIL_MOST))
 }
 
 /// The end of what a step printed, for the window: its last few lines, at most `STEP_TAIL_MOST` characters. Claude's
@@ -1260,8 +1268,9 @@ fn output_tail(content: &Value) -> Option<String> {
     if text.trim().is_empty() {
         return None;
     }
-    let lines: Vec<&str> = text.lines().collect();
-    let tail = lines[lines.len().saturating_sub(STEP_TAIL_LINES)..].join("\n");
+    let mut picked: Vec<&str> = text.rsplit('\n').take(STEP_TAIL_LINES).collect();
+    picked.reverse();
+    let tail = crate::compact::mask(&picked.join("\n"));
     let chars = tail.chars().count();
     Some(if chars > STEP_TAIL_MOST { format!("…{}", tail.chars().skip(chars - STEP_TAIL_MOST).collect::<String>()) } else { tail })
 }
@@ -1275,12 +1284,12 @@ fn clip_start(text: &str, most: usize) -> String {
 /// turn's steps as a short list (with the command or file when the step says one), errors as quotes. Cards, meters
 /// and the app's own bookkeeping are left out.
 fn chat_markdown(name: &str, ai: &str, project: Option<&str>, log: &[Value], when: &str) -> String {
+    static STATUS_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"(?m)\n?[ \t]*STATUS:[^\n]*\s*$").unwrap());
     let mut about = vec![format!("Exported from Fridae on {when}"), format!("AI: {}", ai_label(ai))];
     if let Some(p) = project.filter(|p| !p.is_empty()) {
         about.push(format!("Project: {}", std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| p.to_string())));
     }
     let mut md = Md { out: format!("# {}\n\n{}\n", name.trim(), about.join(" · ")), heading: None, steps: Vec::new() };
-    let status = Regex::new(r"(?m)\n?[ \t]*STATUS:[^\n]*\s*$").ok();
     let mut who = ai_label(log.iter().find(|e| e["kind"] == "ai" && e["from"].is_string()).and_then(|e| e["from"].as_str()).unwrap_or(ai)).to_string();
     for e in log {
         let text = e["text"].as_str().unwrap_or("").trim();
@@ -1298,15 +1307,15 @@ fn chat_markdown(name: &str, ai: &str, project: Option<&str>, log: &[Value], whe
             }
             "text" if !text.is_empty() => {
                 // the loop's own status line is for the app, not the reader
-                let body = status.as_ref().map(|re| re.replace(text, "").to_string()).unwrap_or_else(|| text.to_string());
+                let body = STATUS_RE.replace(text, "").to_string();
                 if !body.trim().is_empty() {
-                    md.say(&who, &body);
+                    md.say(&who, &crate::compact::mask(&body));
                 }
             }
             "tool" => {
                 if let Some(label) = e["label"].as_str() {
                     md.head(&who);
-                    let detail = e["detail"].as_str().and_then(|d| d.lines().next()).map(|d| format!(": `{}`", d.replace('`', "'"))).unwrap_or_default();
+                    let detail = e["detail"].as_str().and_then(|d| d.lines().next()).map(|d| format!(": `{}`", crate::compact::mask(d).replace('`', "'"))).unwrap_or_default();
                     md.steps.push(format!("{label}{detail}"));
                 }
             }
@@ -1316,12 +1325,12 @@ fn chat_markdown(name: &str, ai: &str, project: Option<&str>, log: &[Value], whe
                     md.say(&who, &format!("*({n} {})*", if n == 1 { "picture" } else { "pictures" }));
                 }
             }
-            "error" if !text.is_empty() => md.say(&who, &text.lines().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n")),
+            "error" if !text.is_empty() => md.say(&who, &crate::compact::mask(text).lines().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n")),
             _ => {}
         }
     }
     md.flush();
-    md.out
+    crate::compact::mask(&md.out)
 }
 
 /// The Markdown of an export as it is written (`chat_markdown`): who speaks now, and the steps not yet listed.
@@ -3724,8 +3733,13 @@ impl Agent {
             st.compact = None;
             st.carry = None;
             st.carry_fallback = None;
-            st.handover_summary = st.handover_summary.take().filter(|s| s.upto <= at);
             st.session = None;
+            st.loaded_skills.clear();
+            st.skill_calls.clear();
+            st.tools.clear();
+            st.notes.clear();
+            st.queue.clear();
+            st.handover_summary = st.handover_summary.take().filter(|s| s.upto <= at);
             if st.log.iter().any(is_user) {
                 let from = ai_label(&st.ai.clone().unwrap_or_else(paths::default_ai));
                 hand_over(&mut st, at, from, true);
@@ -3822,14 +3836,23 @@ impl Agent {
         let base = crate::categories::safe_name(&name);
         let base = if base.is_empty() { "Chat".to_string() } else { base };
         fs::create_dir_all(dir).map_err(|e| format!("Could not make the folder: {e}"))?;
-        let mut file = dir.join(format!("{base} {stamp}.md"));
-        let mut n = 2;
-        while file.exists() {
-            file = dir.join(format!("{base} {stamp} {n}.md"));
-            n += 1;
+        let mut n = 1u32;
+        loop {
+            let file = if n == 1 {
+                dir.join(format!("{base} {stamp}.md"))
+            } else {
+                dir.join(format!("{base} {stamp} {n}.md"))
+            };
+            match fs::OpenOptions::new().write(true).create_new(true).open(&file) {
+                Ok(mut f) => {
+                    use std::io::Write;
+                    f.write_all(text.as_bytes()).map_err(|e| format!("Could not write the file: {e}"))?;
+                    return Ok(file);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 10_000 => n += 1,
+                Err(e) => return Err(format!("Could not write the file: {e}")),
+            }
         }
-        fs::write(&file, text).map_err(|e| format!("Could not write the file: {e}"))?;
-        Ok(file)
     }
 
     /// When this chat's latest turn began (seconds since 1970), or 0 if it has not had one.
@@ -4056,7 +4079,8 @@ impl Agent {
         self.st.lock().unwrap().queue.insert(0, (qid, text.to_string(), ask));
     }
 
-    fn has_messages(&self) -> bool {
+    /// True once at least one message has been added to this chat.
+    pub(crate) fn has_messages(&self) -> bool {
         self.st.lock().unwrap().log.iter().any(is_user)
     }
 
@@ -6477,7 +6501,8 @@ impl Agent {
             return (1, None);
         }
         let list = crate::accounts::list(kind);
-        let slots = crate::accounts::slots(kind, &list, paths::now_secs());
+        let now = paths::now_secs();
+        let slots = crate::accounts::slots(kind, &list, now);
         let place = |i: usize| u8::try_from(i + 2).unwrap_or(u8::MAX);
         let (account, name, was, picked) = {
             let mut st = self.st.lock().unwrap();
@@ -6496,7 +6521,24 @@ impl Agent {
                 "" => Some(1),
                 name => list.iter().position(|n| n == name).map(place).filter(|_| crate::accounts::ready(kind, name)),
             });
-            let account = picked.unwrap_or_else(|| account_for(was, here, signed_out, st.session.is_some(), &slots));
+            let cur = match (was, here) {
+                (2.., Some(n)) => n,
+                (1, _) => 1,
+                _ => 0,
+            };
+            let reset_to = (cur > 0 && picked.is_none() && !st.account_pinned)
+                .then(|| crate::accounts::freshly_reset(kind, &list, &slots, st.account_at, cur, &st.tried))
+                .flatten();
+            let account = picked.unwrap_or_else(|| account_for(was, here, signed_out, st.session.is_some(), &slots, reset_to, st.account_pinned));
+            if picked.is_some() {
+                st.account_pinned = true;
+                st.account_at = now;
+            } else if account != was || st.account_at == 0.0 {
+                st.account_at = now;
+                if account != was {
+                    st.account_pinned = false;
+                }
+            }
             // whose the chat's conversation is: its added account (0 when that is gone), the user's own, or nobody's
             // yet (a chat that has not run; one from before there were accounts, with a conversation, is the user's)
             let owner: Option<u8> = match was {
@@ -6868,6 +6910,8 @@ impl Agent {
             st.session = None;
             st.tried.push(from_name.clone().unwrap_or_default());
             st.account = to;
+            st.account_at = now;
+            st.account_pinned = false;
             st.account_name = (to >= 2).then(|| list.get(to as usize - 2).cloned()).flatten();
             // working from here until the message is under way again: what the user types now is held behind it
             st.sending = true;
@@ -7637,8 +7681,12 @@ fn mark_saved(chat_id: &str, key: &str, value: Value) -> bool {
         return false;
     }
     d[key] = value;
-    let tmp = file.with_extension("tmp");
-    fs::write(&tmp, d.to_string()).is_ok() && fs::rename(&tmp, &file).is_ok()
+    let tmp = file.with_extension(format!("tmp.{}", paths::random_hex(4)));
+    let ok = fs::write(&tmp, d.to_string()).is_ok() && fs::rename(&tmp, &file).is_ok();
+    if !ok {
+        let _ = fs::remove_file(&tmp);
+    }
+    ok
 }
 
 /// Pin a chat to the top of its project in the sidebar, or unpin it. Kept with the chat, open or saved.
@@ -7660,11 +7708,11 @@ pub fn set_pinned(chat_id: &str, on: bool) -> bool {
 pub fn archive_chat(chat_id: &str) -> Result<(), String> {
     let chat_id = paths::base_name(chat_id);
     if let Some(a) = get(&chat_id) {
-        if a.busy() {
-            return Err("It is still working. Stop it or let it finish, then archive it.".into());
-        }
         {
             let mut st = a.st.lock().unwrap();
+            if not_free(&st) {
+                return Err("It is still working. Stop it or let it finish, then archive it.".into());
+            }
             if !st.log.iter().any(is_user) {
                 return Err("This chat is empty, so there is nothing to archive. Close it instead.".into());
             }
@@ -10985,19 +11033,23 @@ mod tests {
     fn a_chat_keeps_its_account_and_a_new_one_starts_on_the_first_that_is_not_used_up() {
         let (free, first_out) = ([true, true], [false, true]);
         // a new chat or a new expert: the user's own account, or an added one while the user's own is used up
-        assert_eq!(account_for(0, None, false, false, &free), 1);
-        assert_eq!(account_for(0, None, false, false, &first_out), 2);
-        assert_eq!(account_for(0, None, false, false, &[false, false, true]), 3, "the first that can take a chat");
-        assert_eq!(account_for(0, None, false, false, &[false]), 1, "no added account: as before");
+        assert_eq!(account_for(0, None, false, false, &free, None, false), 1);
+        assert_eq!(account_for(0, None, false, false, &first_out, None, false), 2);
+        assert_eq!(account_for(0, None, false, false, &[false, false, true], None, false), 3, "the first that can take a chat");
+        assert_eq!(account_for(0, None, false, false, &[false], None, false), 1, "no added account: as before");
         // a chat from before there were accounts has a conversation on the user's own
-        assert_eq!(account_for(0, None, false, true, &first_out), 1);
-        // a running chat stays where it is: no switching back when the first account has reset, none away on a guess
-        assert_eq!(account_for(2, Some(2), false, true, &free), 2);
-        assert_eq!(account_for(1, None, false, true, &first_out), 1, "only a limit it hits itself moves it");
+        assert_eq!(account_for(0, None, false, true, &first_out, None, false), 1);
+        // when no usage reset occurred and current account is healthy, a running chat stays where it is
+        assert_eq!(account_for(2, Some(2), false, true, &free, None, false), 2);
+        // when another account's usage has just reset, switch to it automatically (unless manually pinned)
+        assert_eq!(account_for(2, Some(2), false, true, &free, Some(1), false), 1);
+        assert_eq!(account_for(2, Some(2), false, true, &free, Some(1), true), 2, "manual pick stays pinned");
+        // when no usage reset occurred, a chat on account 1 stays on account 1 even if slot 1 is busy/unavailable
+        assert_eq!(account_for(1, None, false, true, &first_out, None, false), 1);
         // its account has moved up a place (one before it was removed): the same account, at its new place
-        assert_eq!(account_for(3, Some(2), false, true, &free), 2);
+        assert_eq!(account_for(3, Some(2), false, true, &free, None, false), 2);
         // its added account was removed in Setup: back to the user's own
-        assert_eq!(account_for(2, None, false, true, &free), 1);
+        assert_eq!(account_for(2, None, false, true, &free, None, false), 1);
         // the launch: the second account's folder is given to the tool, and is part of the kept process's key
         let servers = json!({});
         let with = |dir: Option<&'static str>| ClaudeLaunch::new(&ClaudeSettings { exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &[], full: false, prompt: "p", prompt_file: std::path::Path::new("/work/agent-tools/c1.prompt.md"), kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, config_dir: dir.map(std::path::Path::new), settings: None });
@@ -13131,10 +13183,27 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
     #[test]
     fn a_chat_on_an_account_whose_sign_in_is_gone_goes_to_the_first_that_can_take_it() {
         // pure: where it goes
-        assert_eq!(account_for(2, Some(2), true, true, &[true, false, true]), 1, "the user's own, when it has usage");
-        assert_eq!(account_for(2, Some(2), true, true, &[false, false, true]), 3, "else the next added one that is ready");
-        assert_eq!(account_for(2, Some(2), true, true, &[false, false, false]), 2, "nobody can take it: it stays, and the turn says to sign in");
-        assert_eq!(account_for(3, Some(3), false, true, &[true, true, false]), 3, "signed in, or not known yet: it stays");
+        assert_eq!(account_for(2, Some(2), true, true, &[true, false, true], None, false), 1, "the user's own, when it has usage");
+        assert_eq!(account_for(2, Some(2), true, true, &[false, false, true], None, false), 3, "else the next added one that is ready");
+        assert_eq!(account_for(2, Some(2), true, true, &[false, false, false], None, false), 2, "nobody can take it: it stays, and the turn says to sign in");
+        assert_eq!(account_for(3, Some(3), false, true, &[true, true, false], None, false), 3, "signed in, or not known yet: it stays");
+        // automatic switch back to an account whose usage has just reset (and no ping-pong afterwards)
+        crate::accounts::stand_in(true, true);
+        let t0 = paths::now_secs();
+        let rolled = chat_on_first("c-auto-reset");
+        {
+            let mut st = rolled.st.lock().unwrap();
+            st.account = 2;
+            st.account_name = Some("claude-2-standin".into());
+            st.account_at = t0 - 10.0;
+        }
+        crate::accounts::mark_reset_of("claude", None, t0);
+        rolled.send("Carry on after reset", &Ask::default());
+        assert_eq!(rolled.st.lock().unwrap().account, 1, "switched automatically back to freshly reset account 1");
+        assert!(rolled.st.lock().unwrap().went_for_test.last().unwrap().contains("User: Make a door"));
+        // subsequent turn stays on account 1 without ping-ponging
+        rolled.send("Next turn", &Ask::default());
+        assert_eq!(rolled.st.lock().unwrap().account, 1);
         // a chat on "b", which is signed out; the user's own is used up; "c" is ready
         crate::accounts::stand_in_many(&[("b", false), ("c", true)]);
         crate::accounts::STAND_IN.with(|s| s.borrow_mut().as_mut().unwrap().extras[0].out = true);

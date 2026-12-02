@@ -6,37 +6,140 @@
 use crate::paths::Start;
 use std::{
     fs,
+    io::Read,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
 
 use serde_json::{Value, json};
 
 use crate::paths::{self, PATHS};
 
-/// Settings every git the app runs starts with: no hooks, no fsmonitor program.
-pub const GIT_SAFE: [&str; 6] = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "commit.gpgsign=false"];
+/// Settings every git the app runs starts with: no hooks, no fsmonitor, no attribute filters, no external diff/pager,
+/// and no `ext::` transport helper.
+pub const GIT_SAFE: &[&str] = &[
+    "-c", "core.hooksPath=/dev/null",
+    "-c", "core.fsmonitor=false",
+    "-c", "commit.gpgsign=false",
+    "-c", "core.attributesFile=/dev/null",
+    "-c", "core.pager=cat",
+    "-c", "diff.external=",
+    "-c", "protocol.ext.allow=never",
+];
+
+const GIT_READ_CAP: u64 = 4 * 1024 * 1024;
+const GIT_LOCAL_TIMEOUT: Duration = Duration::from_secs(15);
+const GIT_NET_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub fn git_installed() -> bool {
     paths::which("git").is_some()
 }
 
-/// Run git in a folder. Returns whether it succeeded and what it printed. The game's own hooks and fsmonitor program
-/// are never run: an agent can write the game's `.git` folder, and these checkpoints run outside any agent's rules.
+/// Neutralises dangerous repo-local `.git/config` keys (filter/diff drivers and transport/credential commands)
+/// without breaking user-global config. Zero extra subprocesses.
+fn repo_local_safety_args(dir: &Path) -> Vec<String> {
+    let mut extra = Vec::new();
+    let cfg_path = dir.join(".git").join("config");
+    let Ok(meta) = fs::symlink_metadata(&cfg_path) else { return extra };
+    if !meta.is_file() || meta.len() > 1024 * 1024 {
+        return extra;
+    }
+    let Ok(cfg) = fs::read_to_string(&cfg_path) else { return extra };
+    let low = cfg.to_ascii_lowercase();
+    for (needle, key) in [
+        ("sshcommand", "core.sshCommand="),
+        ("askpass", "core.askPass="),
+        ("gitproxy", "core.gitProxy="),
+        ("helper", "credential.helper="),
+        ("textconv", "diff.external="),
+    ] {
+        if low.contains(needle) {
+            extra.push("-c".into());
+            extra.push(key.into());
+        }
+    }
+    for line in cfg.lines() {
+        let t = line.trim();
+        let Some(inner) = t.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else { continue };
+        let mut parts = inner.splitn(2, char::is_whitespace);
+        let kind = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+        let name = parts.next().unwrap_or("").trim().trim_matches('"');
+        if name.is_empty() {
+            continue;
+        }
+        if kind == "filter" {
+            for k in ["clean", "smudge", "process"] {
+                extra.push("-c".into());
+                extra.push(format!("filter.{name}.{k}="));
+            }
+        } else if kind == "diff" {
+            for k in ["textconv", "command"] {
+                extra.push("-c".into());
+                extra.push(format!("diff.{name}.{k}="));
+            }
+        }
+    }
+    extra
+}
+
+fn read_capped(mut r: impl Read, cap: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    let _ = (&mut r).take(cap).read_to_end(&mut out);
+    out
+}
+
+/// Run git in a folder with output and timeout bounds. Never runs the game's `.git` hooks, fsmonitor, attribute filters,
+/// or external drivers: an agent can write the game's `.git` folder, and checkpoints run outside any agent's rules.
 fn run_git(dir: &Path, args: &[&str]) -> (bool, String) {
+    let net = matches!(args.first().copied(), Some("push" | "pull" | "fetch"));
+    run_git_bounded(dir, args, GIT_READ_CAP, if net { GIT_NET_TIMEOUT } else { GIT_LOCAL_TIMEOUT })
+}
+
+fn run_git_bounded(dir: &Path, args: &[&str], cap: u64, timeout: Duration) -> (bool, String) {
     let mut cmd = Command::new("git");
-    cmd.args(GIT_SAFE).args(args).current_dir(dir).stdin(Stdio::null()).env("GIT_TERMINAL_PROMPT", "0");
+    cmd.args(GIT_SAFE)
+        .args(repo_local_safety_args(dir))
+        .args(args)
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_ATTR_NOSYSTEM", "1");
     paths::quiet(&mut cmd);
-    match cmd.run_output() {
-        Ok(o) => {
-            let mut text = String::from_utf8_lossy(&o.stdout).trim_end().to_string();
-            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+    let mut child = match cmd.start() {
+        Ok(c) => c,
+        Err(e) => return (false, format!("Could not run git: {e}")),
+    };
+    let out_h = child.stdout.take().map(|r| thread::spawn(move || read_capped(r, cap)));
+    let err_h = child.stderr.take().map(|r| thread::spawn(move || read_capped(r, 64 * 1024)));
+    let until = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Ok(s),
+            Ok(None) if Instant::now() < until => thread::sleep(Duration::from_millis(15)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err("Git took too long and was stopped.");
+            }
+            Err(e) => break Err(if e.kind() == std::io::ErrorKind::TimedOut { "Git took too long and was stopped." } else { "Git failed while running." }),
+        }
+    };
+    let stdout = out_h.and_then(|h| h.join().ok()).unwrap_or_default();
+    let stderr = err_h.and_then(|h| h.join().ok()).unwrap_or_default();
+    match status {
+        Ok(s) => {
+            let mut text = String::from_utf8_lossy(&stdout).trim_end().to_string();
+            let err = String::from_utf8_lossy(&stderr).trim().to_string();
             if !err.is_empty() {
                 text = if text.is_empty() { err } else { format!("{text}\n{err}") };
             }
-            (o.status.success(), text)
+            (s.success(), text)
         }
-        Err(e) => (false, format!("Could not run git: {e}")),
+        Err(why) => (false, why.to_string()),
     }
 }
 
@@ -530,8 +633,8 @@ pub fn open(path: &str, what: &str) -> bool {
         return false;
     }
     let dir = PathBuf::from(path);
-    if let Some(app) = opener(what) {
-        return dir.is_dir() && open_in(&app, &dir);
+    if !what.is_empty() && what != "folder" && what != "bible" {
+        return opener(what).is_some_and(|app| dir.is_dir() && open_in(&app, &dir));
     }
     let target = if what == "bible" { adopt_bible(&dir); bible_path(&dir).unwrap_or_else(|| dir.join(BIBLE)) } else { dir };
     target.exists() && crate::paths::open_that(target).is_ok()
@@ -717,6 +820,9 @@ fn branches(dir: &Path) -> Vec<String> {
 /// Switch to another of the project's own branches, never with work that is not committed: it is refused, and
 /// nothing is thrown away.
 fn switch_branch(dir: &Path, name: &str) -> (bool, String) {
+    if name.is_empty() || name.starts_with('-') {
+        return (false, "That branch name is not valid.".to_string());
+    }
     let (_, status) = run_git(dir, &["status", "--porcelain=v1"]);
     if !branches(dir).iter().any(|b| b == name) {
         (false, "That branch is not in this project. Pick one from the list.".to_string())
@@ -755,22 +861,42 @@ const CHANGES_CAP: usize = 40_000;
 /// external diff, no text conversion), and nothing outside the folder is read (no links followed). Empty when nothing
 /// changed.
 fn changes_text(dir: &Path) -> String {
-    let (_, status) = run_git(dir, &["status", "--porcelain=v1", "-uall"]);
-    if status.trim().is_empty() {
+    let (ok_z, status_z) = run_git_bounded(dir, &["status", "--porcelain=v1", "-uall", "-z"], 256 * 1024, GIT_LOCAL_TIMEOUT);
+    if !ok_z || status_z.is_empty() {
         return String::new();
     }
+    // Parse NUL-separated porcelain entries so untracked paths with spaces/Unicode/quotes aren't broken by C-quoting.
+    let mut status_lines = Vec::new();
+    let mut untracked = Vec::new();
+    let mut entries = status_z.split('\0').filter(|s| !s.is_empty());
+    while let Some(entry) = entries.next() {
+        status_lines.push(entry.to_string());
+        if let Some(name) = entry.strip_prefix("?? ") {
+            if untracked.len() < 8 {
+                untracked.push(name.to_string());
+            }
+        } else if entry.starts_with('R') || entry.starts_with('C') {
+            let _ = entries.next();
+        }
+    }
+    let status = status_lines.join("\n");
     const DIFF: [&str; 5] = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "-M"];
+    let diff_cap = (CHANGES_CAP * 4) as u64;
     let has_head = run_git(dir, &["rev-parse", "--verify", "-q", "HEAD"]).0;
     let diff = if has_head {
-        run_git(dir, &[&DIFF[..], &["HEAD", "--"]].concat()).1
+        run_git_bounded(dir, &[&DIFF[..], &["HEAD", "--"]].concat(), diff_cap, GIT_LOCAL_TIMEOUT).1
     } else {
-        [run_git(dir, &[&DIFF[..], &["--cached", "--"]].concat()).1, run_git(dir, &[&DIFF[..], &["--"]].concat()).1].join("\n")
+        [
+            run_git_bounded(dir, &[&DIFF[..], &["--cached", "--"]].concat(), diff_cap, GIT_LOCAL_TIMEOUT).1,
+            run_git_bounded(dir, &[&DIFF[..], &["--"]].concat(), diff_cap, GIT_LOCAL_TIMEOUT).1,
+        ]
+        .join("\n")
     };
     let mut text = format!("Changed files (git status):\n{status}\n\nThe changes (git diff):\n{diff}\n");
     // new files have no diff yet: the start of a few small ones
     let root = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    for name in status.lines().filter_map(|l| l.strip_prefix("?? ")).take(8) {
-        let file = dir.join(name.trim_matches('"'));
+    for name in untracked {
+        let file = dir.join(&name);
         let plain = fs::symlink_metadata(&file).is_ok_and(|m| m.is_file() && m.len() < 200_000);
         let inside = fs::canonicalize(&file).is_ok_and(|f| f.starts_with(&root));
         let Some(body) = (plain && inside).then(|| fs::read_to_string(&file).ok()).flatten() else { continue };

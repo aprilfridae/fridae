@@ -28,24 +28,32 @@ export function StartCard({ p }: { p: any }) {
   const go = (step: string, msg?: string) => { st.step = step; st.msg = msg || ""; st.paint(); };
   async function realize() { if (!p.draft) return p; const id = await H.ensureChat(p.key); return id ? H.agents.get(id) : null; }
   async function use(body: any) {
-    const q = await realize(); if (!q) return;
-    const r = await api("/api/project", Object.assign({ agent: q.id }, body));
-    if (!r.ok) { if (q.start) { q.start.msg = r.error || "That did not work."; q.start.paint(); } return go(st.step, r.error || "That did not work."); }
-    q.project = r.project; H.paintProject(); H.loadProjects();
-    if (store.get().status.first_run) finish();   /* the first project: the welcome card has done its work */
-    if (q !== p) { if (q.start) { q.start.step = H.startStep(r.project); q.start.msg = r.project.note || ""; q.start.paint(); } return; }
-    go(H.startStep(r.project), r.project.note || "");
+    if (st.busy) return;
+    st.busy = true; st.paint();
+    try {
+      const q = await realize(); if (!q) return;
+      const r = await api("/api/project", Object.assign({ agent: q.id }, body));
+      if (!r.ok) { if (q.start) { q.start.msg = r.error || "That did not work."; q.start.paint(); } return go(st.step, r.error || "That did not work."); }
+      q.project = r.project; H.paintProject(); H.loadProjects();
+      if (store.get().status.first_run) finish();   /* the first project: the welcome card has done its work */
+      if (q !== p) { if (q.start) { q.start.step = H.startStep(r.project); q.start.msg = r.project.note || ""; q.start.paint(); } return; }
+      go(H.startStep(r.project), r.project.note || "");
+    } catch (e) {
+      go(st.step, "Could not reach the app.");
+    } finally {
+      st.busy = false; st.paint();
+    }
   }
-  const kickoff = async (kind: string) => { const q = await realize(); if (q) kickoffChat(q, kind); };
+  const kickoff = async (kind: string) => { if (st.busy) return; st.busy = true; st.paint(); try { const q = await realize(); if (q) kickoffChat(q, kind); } catch (e) {} finally { st.busy = false; st.paint(); } };
   const create = () => use({ action: "create", name: st.name, parent: st.parent || null, git: st.git && hasGit, kind: st.kind });
   const acts: Record<string, () => void> = {
     new: () => { st.focus = true; go("new"); },
     back: () => go("folder"),
     skip: () => { p.start = null; st.paint(); focusBox(); },
     git: () => { st.git = !st.git; st.paint(); },
-    pick: async () => { const r = await api("/api/project", { action: "pick" }); if (r.path) use({ action: "add", path: r.path }); },
-    where: async () => { const r = await api("/api/project", { action: "pick" }); if (r.path) { st.parent = r.path; st.paint(); } },
-    kp: async () => { const q = await realize(); if (q) api("/api/send", { agent: q.id, text: "Read through this project and get up to speed: what it is, how it is built and run, and its tests.", model: modelOf(q) || null, effort: effortOf(q), selftest: false, gemini: false, attachments: [] }); },
+    pick: async () => { if (st.busy) return; try { const r = await api("/api/project", { action: "pick" }); if (r && r.path) await use({ action: "add", path: r.path }); } catch (e) {} },
+    where: async () => { try { const r = await api("/api/project", { action: "pick" }); if (r && r.path) { st.parent = r.path; st.paint(); } } catch (e) {} },
+    kp: async () => { if (st.busy) return; st.busy = true; st.paint(); try { const q = await realize(); if (q) await api("/api/send", { agent: q.id, text: "Read through this project and get up to speed: what it is, how it is built and run, and its tests.", model: modelOf(q) || null, effort: effortOf(q), selftest: false, gemini: false, attachments: [] }); } catch (e) {} finally { st.busy = false; st.paint(); } },
     kn: () => kickoff("new"),
     ke: () => kickoff("existing"),
   };
@@ -113,7 +121,7 @@ function Step({ n, title, done, open, line, optional, children }: { n: number; t
       <div class="ob-text">
         <b>{title}{optional && <span class="ob-opt">Optional</span>}{done && <span class="ob-said"> (done)</span>}</b>
         <small>{line}</small>
-        <div class="ob-body"><div class="ob-body-in"><div class="act">{children}</div></div></div>
+        <div class="ob-body" inert={!open}><div class="ob-body-in"><div class="act">{children}</div></div></div>
       </div>
     </li>
   );

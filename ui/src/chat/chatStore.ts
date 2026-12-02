@@ -11,7 +11,6 @@ import { changesPeek } from "../changes/Changes";
 import { btwEvent } from "./Btw";
 import { useEffect, useReducer } from "preact/hooks";
 import { H } from "./host";
-import { cap } from "./md";
 import { C } from "./compose";
 import { replyOver } from "../remote/move";
 import { accountWord } from "./AccountChip";
@@ -325,8 +324,6 @@ export function event(p: any, e: any): string | void {
     p.studio = !!e.studio; studioWaitLine(p, !!e.studio_waiting);
     p.carried = e.auto ? (p.carried || 0) + 1 : 0;
     if (e.auto) {
-      const left = p.overnight ? Math.max(0, p.overnight - Date.now() / 1000) : 0;
-      put(tl, mk("tag", { text: p.overnight ? (p.studio ? "Studio" : "Overnight") + " · turn " + p.carried + " · " + Math.floor(left / 3600) + "h " + Math.floor((left % 3600) / 60) + "m left" : "Full auto · carrying on by itself (" + p.carried + " of 12)" }));
       if (e.agent === H.current) poke();
       return "auto";
     }
@@ -380,27 +377,20 @@ export function event(p: any, e: any): string | void {
     toLatest(tl);
   } else if (e.kind === "text") {
     /* The agent's last line "STATUS: <WORD>" is for the app, not the reader: it is never shown as written (the saved
-       chat keeps it). CONTINUE, DONE and NEEDS YOU are said in plain words; WAITING alone shows as the "Waiting for
-       you" line; any other word, or a reason after one, is shown as it is, so nothing the agent said is lost. The
-       line must be a line of its own: a sentence that ends "...the build status: done" is left as it was written. */
+       chat keeps it). It still updates p.last so the sidebar, notifications, and Dock badge work, without floating
+       a status tag on the right side of the turn. */
     const said = /(?:^|\n)[ \t]*STATUS:[ \t]*(CONTINUE|DONE|NEEDS YOU[^\n]*)\s*$/i.exec(e.text) || /(?:^|\n)[ \t]*STATUS:[ \t]*([A-Z][A-Z _-]*(?::[^\n]*)?)\.?\s*$/.exec(e.text);
     const text = said ? e.text.slice(0, said.index).trimEnd() : e.text;
-    let plain = "";
+    let body = text;
     if (said) {
       const st = said[1].trim(), up = st.toUpperCase(), colon = st.indexOf(":");
       const word = (colon < 0 ? st : st.slice(0, colon)).trim().toUpperCase(), why = colon < 0 ? "" : st.slice(colon + 1).trim();
       const needs = /^NEEDS YOU/.test(up);
-      plain = needs ? st.replace(/^needs you:?\s*/i, "Needs you: ")
-        /* (finished says nothing the reply has not: no line for it) */
-        : word === "DONE" ? ""
-        : (word === "CONTINUE" ? "Autopilot · more to do" : word === "WAITING" ? (why ? "Waiting" : "") : cap(word.toLowerCase())) + (why ? ": " + why : "");
       p.last = needs ? "Needs you" : word === "DONE" ? "Finished" : word === "CONTINUE" ? "Carrying on" : word === "WAITING" ? "Waiting for you" : p.last;
+      if (!body && needs && why) body = why;
     }
     /* a message that was only the STATUS line, with nothing to say in its place, starts no turn */
-    if (text || plain) {
-      if (text) add(p, part("prose", { text }));
-      if (plain) { const t = turnOf(p); t.parts.push(part("tag", { text: plain })); touch(t); }
-    }
+    if (body) add(p, part("prose", { text: body }));
     if (p.turn) { calmSteps(p.turn); touch(p.turn); }
     p.now = "Writing";
   } else if (e.kind === "images") {

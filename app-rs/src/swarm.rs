@@ -30,10 +30,18 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     process::Command,
-    sync::{Arc, Mutex},
+    sync::{Arc, Condvar, LazyLock, Mutex},
     thread,
     time::Duration,
 };
+
+static WATCH_WAKE: LazyLock<(Mutex<bool>, Condvar)> = LazyLock::new(|| (Mutex::new(false), Condvar::new()));
+
+fn wake_watch() {
+    let (m, cv) = &*WATCH_WAKE;
+    *m.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    cv.notify_one();
+}
 
 use serde_json::{Value, json};
 
@@ -707,6 +715,7 @@ pub fn joined(p: &Prepared, agent: &Agent, role: &str, brief: &str) {
     let what = if p.tree.is_some() { "in its own copy" } else { "reading only" };
     post_in(run, "system", &[], "system", &format!("@{} joined as {role}, {what}.", p.name));
     write_index(&all);
+    wake_watch();
 }
 
 /// The member's chat could not start: its place and copy go.
@@ -1268,10 +1277,23 @@ fn watch_run(run: &mut Run, now: f64) {
     }
 }
 
-/// The watchdog's loop.
+/// The watchdog's loop: sleeps on `WATCH_WAKE` with zero idle wakeups whenever no swarm run exists, and wakes every
+/// 3 s while a run is active.
 pub fn watch() {
+    let (m, cv) = &*WATCH_WAKE;
     loop {
-        thread::sleep(Duration::from_secs(3));
+        if runs().is_empty() {
+            let mut g = m.lock().unwrap_or_else(|e| e.into_inner());
+            while !*g && runs().is_empty() {
+                g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
+            }
+            *g = false;
+        } else {
+            let g = m.lock().unwrap_or_else(|e| e.into_inner());
+            let (mut g, _) = cv.wait_timeout(g, Duration::from_secs(3)).unwrap_or_else(|e| e.into_inner());
+            *g = false;
+            drop(g);
+        }
         tick(paths::now_secs());
     }
 }

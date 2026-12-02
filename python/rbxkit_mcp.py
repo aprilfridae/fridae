@@ -1133,32 +1133,52 @@ def _note_job(line):
         pass
 
 
-def _turn_lines(path):
-    """The app's lines in that file: [{"turn": "ended", "at": <its clock>}]. The file is small and read whole."""
+def _read_turn_events(path, offset=0):
+    """Read newly appended complete JSON turn-ended events from `offset` onward; resets on truncation."""
     try:
         with open(path, "rb") as f:
+            size = os.fstat(f.fileno()).st_size
+            if size < offset:
+                offset = 0
+            if size == offset:
+                return [], offset
+            f.seek(offset)
             data = f.read(1 << 20)
     except OSError:
-        return []
+        return [], offset
+    end = data.rfind(b"\n")
+    if end < 0:
+        return [], offset
+    chunk = data[:end + 1]
     out = []
-    for raw in data[:data.rfind(b"\n") + 1].splitlines():
+    for raw in chunk.splitlines():
         try:
             line = json.loads(raw.decode("utf-8"))
         except ValueError:
             continue
         if isinstance(line, dict) and line.get("turn") == "ended" and isinstance(line.get("at"), (int, float)):
             out.append(line["at"])
-    return out
+    return out, offset + len(chunk)
+
+
+def _turn_lines(path):
+    """Compat wrapper returning all recorded turn-ended timestamps in `path`."""
+    return _read_turn_events(path, 0)[0]
 
 
 def _watch_turns(path):
     """The app's side of that file: a line {"turn": "ended", "at": t} means a turn is over, so every job noted up to
-    then goes, with its result (answered with {"dropped": [names], "at": t}). A job started after `t` belongs to a
-    later turn and stays, however late the line is read. Lines already there when the first job began are old."""
-    seen = set(_turn_lines(path))
+    then goes, with its result (answered with {"dropped": [names], "at": t}). Parks on `_LANE_TURN` with zero idle
+    disk polling whenever `_LONG` has no in-flight jobs."""
+    seen_vals, offset = _read_turn_events(path, 0)
+    seen = set(seen_vals)
     while True:
-        time.sleep(0.2)
-        for at in _turn_lines(path):
+        with _LANE_TURN:
+            while not _LONG:
+                _LANE_TURN.wait()
+            _LANE_TURN.wait(timeout=0.2)
+        evs, offset = _read_turn_events(path, offset)
+        for at in evs:
             if at in seen:
                 continue
             seen.add(at)
@@ -1364,6 +1384,7 @@ def _start_job(tool, args):
             _WATCHING = True
             threading.Thread(target=_watch_turns, args=(notes,), daemon=True).start()
         _LONG[job.name] = job
+        _LANE_TURN.notify_all()
     _note_job({"job": job.name, "tool": job.tool, "at": "started"})
     threading.Thread(target=_run_job, args=(job,), daemon=True).start()
     return job
@@ -2044,38 +2065,45 @@ def main():
                 placed.set()
         if reply is not None:
             with writing:
-                out.write((json.dumps(reply) + "\n").encode("utf-8"))
-                out.flush()
+                try:
+                    out.write((json.dumps(reply) + "\n").encode("utf-8"))
+                    out.flush()
+                except (BrokenPipeError, OSError):
+                    return
 
     budgeted = _budget() is not None
     before = None
     if budgeted and os.name == "posix":
         _install_end_handlers()
-    for raw in stdin:
-        raw = raw.strip()
-        if not raw:
-            continue
-        try:
-            msg = json.loads(raw.decode("utf-8"))
-        except ValueError:
-            continue
-        if not isinstance(msg, dict) or isinstance(msg.get("id"), (dict, list, bool, float)):
-            continue            # not a message of the protocol: nothing to answer
-        if budgeted and msg.get("method") == "notifications/cancelled":
-            asked = msg.get("params")
-            gone = asked.get("requestId") if isinstance(asked, dict) else None
-            if isinstance(gone, (str, int)):
-                _GIVEN_UP.add(gone)     # its waiting call answers nothing and takes no result
-            continue
-        if budgeted and msg.get("method") == "tools/call" and msg.get("id") is not None:
-            # each call on a thread of its own, timed from here: a wait never holds another call up
-            placed = threading.Event()
-            threading.Thread(target=answer, args=(msg, time.monotonic(), before, placed), daemon=True).start()
-            before = placed
-            continue
-        answer(msg)
-    if budgeted:
-        _drop_all()     # the client is gone: nothing of this server's runs on
+    try:
+        for raw in stdin:
+            raw = raw.strip()
+            if not raw:
+                continue
+            try:
+                msg = json.loads(raw.decode("utf-8"))
+            except ValueError:
+                continue
+            if not isinstance(msg, dict) or isinstance(msg.get("id"), (dict, list, bool, float)):
+                continue            # not a message of the protocol: nothing to answer
+            if budgeted and msg.get("method") == "notifications/cancelled":
+                asked = msg.get("params")
+                gone = asked.get("requestId") if isinstance(asked, dict) else None
+                if isinstance(gone, (str, int)):
+                    _GIVEN_UP.add(gone)     # its waiting call answers nothing and takes no result
+                continue
+            if budgeted and msg.get("method") == "tools/call" and msg.get("id") is not None:
+                # each call on a thread of its own, timed from here: a wait never holds another call up
+                placed = threading.Event()
+                threading.Thread(target=answer, args=(msg, time.monotonic(), before, placed), daemon=True).start()
+                before = placed
+                continue
+            answer(msg)
+    except (BrokenPipeError, OSError):
+        pass
+    finally:
+        if budgeted:
+            _drop_all()     # the client is gone: nothing of this server's runs on
 
 
 if __name__ == "__main__":

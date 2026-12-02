@@ -353,6 +353,9 @@ fn post(path: &str, body: Value) -> Reply {
                 return send_json(json!({"ok": false, "error": "Wait until this chat has finished its turn."}));
             }
             let project = live.and_then(|a| a.project()).or_else(|| crate::turns::saved_project(&chat));
+            if project.as_deref().is_some_and(|p| agents::agents().iter().any(|a| a.busy() && a.project().as_deref() == Some(p))) {
+                return send_json(json!({"ok": false, "error": "Wait until every chat on this project has finished its turn."}));
+            }
             if path == "/api/changes/put-back" {
                 return send_json(crate::turns::put_back(project.as_deref(), &text_of("undo")));
             }
@@ -996,6 +999,7 @@ pub fn start(token: String) -> String {
     let url = format!("http://127.0.0.1:{port}/?t={token}");
     thread::spawn(textures::watch);
     thread::spawn(team::watch);
+    thread::spawn(crate::swarm::watch);
     thread::spawn(promo::watch);
     thread::spawn(crate::limits::watch); // each account's usage limits, asked every five minutes (no tokens)
     thread::spawn(studio_watch::watch);

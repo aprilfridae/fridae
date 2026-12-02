@@ -8,10 +8,12 @@ export const redraw = cell(0);
 /* whether a chat's experts are shown under it: shown until the arrow hides them, and the choice is kept per chat */
 let xpFold: Record<string, boolean> = {};
 try { const f = JSON.parse(localStorage.getItem("experts-shown") || "{}"); if (f && typeof f === "object") xpFold = f; } catch (e) {}
-export const xpOpen = (id: string) => xpFold[id] !== false;
-export function setXpOpen(id: string, on: boolean) {
-  if (xpOpen(id) === !!on) return;
-  if (on) { delete xpFold[id]; grow.add("k:" + id); } else xpFold[id] = false;
+export const xpOpen = (id: string, active = false) => (active ? xpFold[id] !== false : xpFold[id] === true);
+export function setXpOpen(id: string, on: boolean, active = false) {
+  if (xpOpen(id, active) === !!on) return;
+  if (!!on === !!active) delete xpFold[id];
+  else xpFold[id] = !!on;
+  if (on) grow.add("k:" + id);
   try { localStorage.setItem("experts-shown", JSON.stringify(xpFold)); } catch (e) {}
 }
 /* Whether a project's chats show under it, kept per computer by the project's name key (T3 Code's

@@ -341,12 +341,34 @@ fn write(store: &Map<String, Value>) {
     let _ = crate::promo::write_atomic(&file(), &serde_json::to_vec(&json!({"accounts": store})).unwrap_or_default());
 }
 
-/// What was said about one account, kept.
+/// What was said about one account, kept. Also clears any stale `accounts` cooldown and records a usage reset
+/// whenever a fresh probe/event shows previously exhausted limits have cleared.
 pub fn note(ai: &str, account: &str, said: Said) {
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut store = read();
-    apply(&mut store, ai, account, said, paths::now_secs());
-    write(&store);
+    let now = paths::now_secs();
+    let acct_opt = (account != OWN).then_some(account);
+    let was_used_up = crate::accounts::used_until_of(ai, acct_opt, now).is_some();
+    let had_exhausted_window;
+    let now_clear;
+    {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut store = read();
+        let k = key(ai, account);
+        had_exhausted_window = store
+            .get(&k)
+            .and_then(|e| e["windows"].as_array())
+            .is_some_and(|ws| ws.iter().any(|w| w["used"].as_f64().is_some_and(|u| u >= 0.99)));
+        let check_reset = matches!(said, Said::Probed(_) | Said::Event(_));
+        apply(&mut store, ai, account, said, now);
+        write(&store);
+        now_clear = check_reset
+            && store
+                .get(&k)
+                .and_then(|e| e["windows"].as_array())
+                .is_some_and(|ws| !ws.is_empty() && ws.iter().all(|w| w["used"].as_f64().is_some_and(|u| u < 0.95)));
+    }
+    if (was_used_up || had_exhausted_window) && now_clear {
+        crate::accounts::mark_reset_of(ai, acct_opt, now);
+    }
 }
 
 /// A Claude turn reported its limits: kept for the account it ran on (`account`: an added account's folder name,

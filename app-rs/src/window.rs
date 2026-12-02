@@ -70,14 +70,31 @@ fn place_text(p: &Place) -> String {
 }
 
 /// Whether enough of the window's top is on one of the screens (`x, y, w, h` each, in the same units) to reach its
-/// bar and move it: at least 100 wide (or the whole window, if narrower) and 20 tall of its top 40. A screen that
-/// was unplugged, or moved, leaves the window off every screen: then it opens where it would have the first time.
+/// bar and move it, and its top edge isn't buried off-top behind the macOS menu bar.
+#[cfg(test)]
 fn on_a_screen(p: &Place, screens: &[(f64, f64, f64, f64)]) -> bool {
-    screens.iter().any(|&(sx, sy, sw, sh)| {
+    matched_screen(p, screens).is_some()
+}
+
+fn matched_screen(p: &Place, screens: &[(f64, f64, f64, f64)]) -> Option<(f64, f64, f64, f64)> {
+    screens.iter().copied().find(|&(sx, sy, sw, sh)| {
         let wide = (p.x + p.w).min(sx + sw) - p.x.max(sx);
         let tall = (p.y + 40.0).min(sy + sh) - p.y.max(sy);
-        wide >= p.w.min(100.0) && tall >= 20.0
+        p.y >= sy - 10.0 && wide >= p.w.min(100.0) && tall >= 20.0
     })
+}
+
+/// Clamps restored place and size to the matched monitor so unplugging an external display never leaves an
+/// oversized window or unreachable titlebar.
+fn fit_to_screen(p: Place, screens: &[(f64, f64, f64, f64)]) -> Option<Place> {
+    let (sx, sy, sw, sh) = matched_screen(&p, screens)?;
+    let top = if cfg!(target_os = "macos") && sy == 0.0 { sy + 24.0 } else { sy };
+    let usable_h = (sh - (top - sy)).max(480.0);
+    let w = p.w.min(sw).max(520.0_f64.min(sw));
+    let h = p.h.min(usable_h).max(480.0_f64.min(usable_h));
+    let x = p.x.clamp(sx, (sx + sw - w).max(sx));
+    let y = p.y.clamp(top, (sy + sh - h).max(top));
+    Some(Place { x, y, w, h, max: p.max })
 }
 
 /// The screens as `x, y, w, h`, in the units a place is kept in.
@@ -104,7 +121,7 @@ fn place_now(window: &Window) -> Option<Place> {
 /// Keep where the window is, as the app closes: its last ordinary place, and whether it is maximised now.
 fn keep_place(window: &Window, normal: Option<Place>) {
     if let Some(p) = place_now(window).or(normal) {
-        let _ = fs::write(place_file(), place_text(&Place { max: window.is_maximized(), ..p }));
+        let _ = crate::promo::write_atomic(&place_file(), place_text(&Place { max: window.is_maximized(), ..p }).as_bytes());
     }
 }
 
@@ -160,8 +177,9 @@ pub fn run(url: String) {
         .with_min_inner_size(LogicalSize::new(520.0, 480.0))
         .with_theme(Some(Theme::Dark))
         .with_window_icon(icon);
-    // where the window was left last time, if that is still on a screen; else the first time's size, centred
-    let kept = fs::read_to_string(place_file()).ok().and_then(|t| place_from(&t)).filter(|p| on_a_screen(p, &screens_of(event_loop.available_monitors())));
+    // where the window was left last time, clamped onto an active screen; else the first time's size, centred
+    let screens = screens_of(event_loop.available_monitors());
+    let kept = fs::read_to_string(place_file()).ok().and_then(|t| place_from(&t)).and_then(|p| fit_to_screen(p, &screens));
     let builder = match kept {
         Some(p) if IN_POINTS => builder.with_inner_size(LogicalSize::new(p.w, p.h)).with_position(LogicalPosition::new(p.x, p.y)).with_maximized(p.max),
         Some(p) => builder.with_inner_size(PhysicalSize::new(p.w, p.h)).with_position(PhysicalPosition::new(p.x, p.y)).with_maximized(p.max),
@@ -567,6 +585,12 @@ mod tests {
         assert!(!on_a_screen(&at(1450.0, 50.0), &screens), "only 62 of its bar is on the screen");
         assert!(!on_a_screen(&at(-3200.0, 0.0), &screens), "where an unplugged screen was");
         assert!(!on_a_screen(&at(100.0, 975.0), &screens), "its bar below the bottom");
+        assert!(!on_a_screen(&at(100.0, -30.0), &screens), "hidden off top");
         assert!(!on_a_screen(&at(100.0, 50.0), &[]));
+        // an oversized window from an unplugged large monitor clamps cleanly to the smaller display
+        let huge = Place { x: 1200.0, y: 0.0, w: 2400.0, h: 1300.0, max: false };
+        let fitted = fit_to_screen(huge, &screens).unwrap();
+        assert_eq!(fitted.w, 1512.0);
+        assert!(fitted.h <= 982.0 && fitted.x >= 0.0 && fitted.y >= 0.0);
     }
 }

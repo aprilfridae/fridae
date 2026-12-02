@@ -28,7 +28,7 @@ export function usageLine(u: any): string {
   const counted = u.turns - (u.unreported || 0), parts = [tokens(u.input) + " new", tokens(u.output) + " written"];
   if (u.cache_read) parts.push(tokens(u.cache_read) + " read again from the cache");
   const line = counted > 0 ? "This chat so far: " + tokens(u.total) + " tokens over " + counted + (counted === 1 ? " turn" : " turns") + " (" + parts.join(", ") + ")." : "This chat's AI has not reported its tokens.";
-  const cost = u.costed > 0 ? " About $" + Number(u.cost).toFixed(2) + " at API prices" + (u.costed < counted ? " for the turns that reported a cost." : ".") : counted > 0 ? " Its AI does not report a cost." : "";
+  const cost = u.costed > 0 ? " About " + (Number(u.cost) > 0 && Number(u.cost) < 0.01 ? "<$0.01" : "$" + Number(u.cost).toFixed(2)) + " at API prices" + (u.costed < counted ? " for the turns that reported a cost." : ".") : counted > 0 ? " Its AI does not report a cost." : "";
   return line + cost;
 }
 
@@ -36,7 +36,8 @@ export function usageLine(u: any): string {
    hover also says what the chat has used in all (usageLine). */
 function Meter({ p, label }: { p: any; label?: boolean }) {
   const c = ctxOf(p), id = p && !p.draft ? String(p.id || "") : "";
-  const all = usageLine(chatUsage(id, 30_000));
+  useEffect(() => { if (c && id) chatUsage(id, 30_000); }, [id, !!c]);
+  const all = usageLine(id && used[id] ? used[id].v : null);
   if (!c) return null;
   const m = meterOf(c);
   return (
@@ -72,7 +73,7 @@ export function ContextTop({ p }: { p: any }) {
 export function CompactToggle({ p }: { p: any }) {
   const due = idleDue(p), c = ctxOf(p);
   /* the send button changes by itself the moment the cache runs out */
-  useEffect(() => wakeAtExpiry(p));
+  useEffect(() => wakeAtExpiry(p), [p?.id, c?.cache_until, due]);
   if (!due || !c) return null;
   const n = tokens(c.used), keep = keeps(p);
   return (

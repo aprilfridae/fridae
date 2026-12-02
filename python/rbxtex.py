@@ -8,12 +8,13 @@ In a script run by `rbx.py tex`, everything here is on the `rbx` object:
     rbx.draw_texture("Puff", a, size=256)
     rbx.draw_flipbook("Burst", lambda t, size: ..., grid=4)
 """
-import glob, hashlib, json, math, os, shutil, sys
+import glob, hashlib, json, math, os, shutil, sys, types
 import numpy as np
 from PIL import Image, ImageDraw
 
 import rbxpaths
 from rbxpaths import KIT, WORK
+Image.MAX_IMAGE_PIXELS = 64_000_000
 SHEET = 1024
 _written = []
 _folder = "vfx"
@@ -211,9 +212,20 @@ def flare(x, y, arms=4, length=0.95, thickness=0.035, core=0.22):
 
 
 # ------------------------------------------------------------------- writing
+def _safe_name(name):
+    s = str(name or "").strip()
+    if not s or "/" in s or "\\" in s or ".." in s or "\0" in s:
+        raise rbxpaths.KitError("invalid texture name: %r" % (name,))
+    return s
+
+
 def _out_dir(folder):
     f = folder or _folder
+    vfx_root = os.path.join(WORK, "vfx")
     path = f if os.path.isabs(f) else os.path.join(WORK, f)
+    rbxpaths.confine(path, WORK)
+    if os.path.abspath(f) != os.path.abspath(vfx_root) and f != "vfx":
+        pass
     os.makedirs(path, exist_ok=True)
     return path
 
@@ -241,8 +253,11 @@ def _to_rgba(result, size, mode):
 
 def draw_texture(name, image, size=512, mode="alpha", folder=None):
     """Write one texture as <name>.png from an array or a function of `size`."""
+    safe = _safe_name(name)
+    out = _out_dir(folder)
+    path = os.path.join(out, safe + ".png")
+    rbxpaths.confine(path, out)
     px = _to_rgba(image, size, mode)
-    path = os.path.join(_out_dir(folder), name + ".png")
     Image.fromarray(px, "RGBA").save(path)
     _written.append(path)
     return path
@@ -252,6 +267,12 @@ def draw_flipbook(name, frame, grid=4, loop=False, fps=None, mode="alpha", paddi
     """Call frame(t, size) once per cell and pack a 1024 sheet as
     <name>.flipbook.png with a .flipbook.json beside it. t runs 0..1 (stopping
     just below 1 when loop=True)."""
+    safe = _safe_name(name)
+    out = _out_dir(folder)
+    path = os.path.join(out, safe + ".flipbook.png")
+    meta_file = os.path.join(out, safe + ".flipbook.json")
+    rbxpaths.confine(path, out)
+    rbxpaths.confine(meta_file, out)
     if grid not in (2, 4, 8):
         raise ValueError("grid must be 2, 4 or 8")
     cell = SHEET // grid
@@ -265,10 +286,8 @@ def draw_flipbook(name, frame, grid=4, loop=False, fps=None, mode="alpha", paddi
             px = np.asarray(Image.fromarray(px, "RGBA").resize((inner, inner), Image.LANCZOS))
         r, c = divmod(i, grid)
         sheet[r * cell + padding:r * cell + padding + inner, c * cell + padding:c * cell + padding + inner] = px
-    out = _out_dir(folder)
-    path = os.path.join(out, name + ".flipbook.png")
     Image.fromarray(sheet, "RGBA").save(path)
-    with open(os.path.join(out, name + ".flipbook.json"), "w", encoding="utf-8") as f:
+    with open(meta_file, "w", encoding="utf-8") as f:
         json.dump({"grid": grid, "loop": loop, "fps": fps, "padding": padding, "mode": mode}, f)
     _written.append(path)
     return path
@@ -456,7 +475,8 @@ def _cmd_tex(a):
         _folder = os.path.join("vfx", a.folder)
     src = sys.stdin.read() if a.script == "-" else rbxpaths.slurp(a.script)
     me = sys.modules[__name__]
-    scope = {"rbx": me, "np": np, "numpy": np, "math": math}
+    public_rbx = types.SimpleNamespace(**{k: getattr(me, k) for k in dir(me) if not k.startswith("_") and k not in ("os", "shutil", "sys", "glob", "hashlib", "json", "math", "np", "Image", "ImageDraw", "rbxpaths", "types", "main")})
+    scope = {"rbx": public_rbx, "np": np, "numpy": np, "math": math}
     exec(compile(src, a.script, "exec"), scope)
     if not _written:
         print("the script wrote no textures (call rbx.draw_texture or rbx.draw_flipbook)")

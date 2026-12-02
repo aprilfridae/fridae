@@ -8,6 +8,7 @@ import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
 import { Switch } from "../ui/Switch";
 import { Press } from "../ui/Press";
+import { copyText } from "../chat/compose";
 
 /* "Copy diagnostic report": the app writes it (POST /api/diagnostic: the version, the system, each AI's program and
    version, Studio's plugin and recent errors, with keys, emails, home folders and names taken out) and it goes on the
@@ -16,7 +17,7 @@ function Diagnostic() {
   const [said, setSaid] = useState(""), [text, setText] = useState(""), [shown, setShown] = useState(false);
   const copy = async () => {
     let r: any = null, ok = false;
-    try { r = await api("/api/diagnostic", {}); if (r && r.text) ok = !!(await api("/api/copy", { text: r.text })).ok; } catch (e) {}
+    try { r = await api("/api/diagnostic", {}); if (r && r.text) ok = await copyText(r.text); } catch (e) {}
     setText((r && r.text) || "");
     setSaid(!r || !r.text ? "Could not make the report. Try again." : ok ? "Copied. Paste it into your bug report or message." : "Could not copy it. Select the report below and copy it yourself.");
     if (r && r.text && !ok) setShown(true);

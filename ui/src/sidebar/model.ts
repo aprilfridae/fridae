@@ -51,8 +51,8 @@ export function expertsOf(s: Slice, p: Chat): Expert[] {
   for (const x of all.values()) x.when = xpWhen.get(x.id) || (x.pane && !x.pane.replay ? pageStart : 0);
   return [...all.values()].sort((a, b) => (bornAt(b.id) - bornAt(a.id)) || ((b.at || 0) - (a.at || 0)));
 }
-/* at work now, at work within the last half hour, the chat in front, or a member of a team's run that is going */
-const xpRecent = (x: Expert, now: number, front: string | null) => !!(x.pane && x.pane.busy) || !!x.member || x.id === front || now - x.when < XP_IDLE;
+/* at work now, the chat in front, or a member of a team's run that is going */
+const xpRecent = (x: Expert, front: string | null) => !!(x.pane && x.pane.busy) || !!x.member || x.id === front;
 /* an expert's state in a few words, and the class of its dot */
 export function xpState(h: Chat): [string, string] {
   const words = h.busy ? "working · " + (h.now || "starting") : h.last === "Stopped" ? "stopped" : h.last === "Needs attention" ? "stopped with an error" : h.last === "Needs you" ? "waiting for an answer" : h.started ? "finished" : "starting";
@@ -70,7 +70,7 @@ export type Row =
   | { t: "cat"; key: string; box: string; label: string; shut: boolean; n: number }
   /* `where`: in a project on more than one computer, the other computer a chat runs on ("" on this one) */
   /* `pinned`: kept at the top of its project's chats (Pin to top in its menu) */
-  | { t: "chat"; key: string; id: string; name: string; on: boolean; live: boolean; count: number; open: boolean; tip: string; ai: string; where: string; pinned: boolean }
+  | { t: "chat"; key: string; id: string; name: string; on: boolean; live: boolean; count: number; open: boolean; active: boolean; tip: string; ai: string; where: string; pinned: boolean }
   | { t: "none"; key: string; path: string; cls: string; busy: boolean; ais: string; where: string; off: boolean; open: boolean; fold: string; front: boolean }
   /* a project with its chats (the one in front), in a box of its own */
   | { t: "pbox"; key: string; path: string; on: boolean; off: boolean; rows: Row[]; box?: string; fold?: string }
@@ -122,14 +122,14 @@ export function rowsOf(s: Slice, now: number): Row[] {
     const mine = keys.flatMap((k) => projectChats(s, k)), many = keys.length > 1;
     mine.sort((a, b) => (+pins.has(b.id) - +pins.has(a.id)) || bornAt(bare(b.id)) - bornAt(bare(a.id)));
     for (const p of mine) {
-      const xs = expertsOf(s, p), open = xs.length > 0 && xpOpen(p.id), at = xs.filter((x) => x.pane && x.pane.busy).length, on = p.id === front;
+      const xs = expertsOf(s, p), active = xs.some((x) => xpRecent(x, front)), open = xs.length > 0 && xpOpen(p.id, active), at = xs.filter((x) => x.pane && x.pane.busy).length, on = p.id === front;
       const state = p.busy ? p.now || "Working" : p.last, kids = "k:" + p.id, xsMany = xs.length === 1 ? "expert" : xs.length + " experts";
       const runsOn = machineOf(p.id), where = many && runsOn ? (machine(runsOn) || { name: "" }).name : "";
-      rows.push({ t: "chat", key: "c:" + p.id, id: p.id, name: p.name, on, live: p.busy || at > 0, count: xs.length, open, ai: chatAi(p), where, pinned: pins.has(p.id),
+      rows.push({ t: "chat", key: "c:" + p.id, id: p.id, name: p.name, on, live: p.busy || at > 0, count: xs.length, open, active, ai: chatAi(p), where, pinned: pins.has(p.id),
         tip: [p.name, pins.has(p.id) ? "pinned to the top" : "", aiName(chatAi(p)), state, xs.length ? (xs.length === 1 ? "1 expert" : xsMany) + (at ? ", " + at + " working" : "") : "", where ? "runs on " + where : ""].filter(Boolean).join(" · ") });
       if (!open && !shrink.has(kids)) continue;
-      /* those at work or lately at work, then one line for the rest, which opens to them */
-      const recent = xs.filter((x) => xpRecent(x, now, nav.chat)), old = xs.filter((x) => !xpRecent(x, now, nav.chat)), olds = "o:" + p.id, showOld = old.length > 0 && xpOld.has(p.id);
+      /* those at work now, then one line for finished/earlier experts, which opens on demand */
+      const recent = xs.filter((x) => xpRecent(x, nav.chat)), old = xs.filter((x) => !xpRecent(x, nav.chat)), olds = "o:" + p.id, showOld = old.length > 0 && xpOld.has(p.id);
       const shown = recent.concat(showOld ? old : []).map((x) => "x:" + x.id), kept = xpTab.get(p.id) || "";
       const tab = shown.includes(kept) ? kept : shown.includes("x:" + nav.chat) ? "x:" + nav.chat : shown[0];
       const inside: Row[] = recent.map((x) => expert(x, p, tab));

@@ -152,8 +152,21 @@ fn version_in_path(path: &Path) -> Option<String> {
 
 /// The report's text with nothing private left in it.
 pub fn clean(text: &str) -> String {
-    let user = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_default();
-    clean_with(text, &paths::home_dir().to_string_lossy(), &user)
+    let home = paths::home_dir();
+    let user = std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .ok()
+        .filter(|u| !u.trim().is_empty())
+        .or_else(|| home.file_name().and_then(|n| n.to_str()).map(str::to_string))
+        .unwrap_or_default();
+    let secrets = crate::compact::known_secrets();
+    let mut out = clean_with(text, &home.to_string_lossy(), &user);
+    for secret in secrets {
+        if out.contains(&secret) {
+            out = out.replace(&secret, "[secret]");
+        }
+    }
+    out
 }
 
 /// Rules applied in order: a found secret is replaced by its kind in brackets, and a home folder by "~".
@@ -161,12 +174,18 @@ static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
     [
         // anyone's home folder: /Users/name, /home/name, C:\Users\name (either slash)
         (r"(?i)(?:\b[a-z]:)?[\\/](?:users|home)[\\/][^\\/\s:;,'`\x22)\]]+", "~"),
-        // keys and tokens by their look: Anthropic and OpenAI (sk-), Google (AIza, ya29.), GitHub, Slack, and JWTs
+        // URL credentials: https://user:pass@host
+        (r"(https?://)[^/\s:@]+:[^/\s@]+@", "${1}[secret]@"),
+        // keys and tokens by their look: Anthropic and OpenAI (sk-), Stripe (sk_live_), AWS (AKIA), Google (AIza, ya29.), GitHub, Slack, Roblox cookies, PEM, JWTs
+        (r"\b(?:sk|rk|pk)[-_](?:live|test)_[A-Za-z0-9]{16,}", "[secret]"),
         (r"\b(?:sk|rk|pk)-[A-Za-z0-9_\-]{12,}", "[secret]"),
+        (r"\bAKIA[0-9A-Z]{16}\b", "[secret]"),
         (r"\bAIza[0-9A-Za-z_\-]{20,}", "[secret]"),
         (r"\bya29\.[0-9A-Za-z_\-]{10,}", "[secret]"),
         (r"\b(?:gh[pousr]|github_pat)_[A-Za-z0-9_]{16,}", "[secret]"),
         (r"\bxox[abposr]-[A-Za-z0-9\-]{10,}", "[secret]"),
+        (r"_\|WARNING:-DO-NOT-SHARE-THIS[^\s\x22']+", "[secret]"),
+        (r"-----BEGIN [A-Z0-9 ]+-----", "[secret]"),
         (r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}", "[secret]"),
         // a header's credential: "Bearer abc...", "Basic abc..."
         (r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=\-]{8,}", "$1 [secret]"),
@@ -193,10 +212,18 @@ fn clean_with(text: &str, home: &str, user: &str) -> String {
     for (re, to) in RULES.iter() {
         s = re.replace_all(&s, *to).into_owned();
     }
-    // anything long and opaque that is left (a key with no name beside it): 32 or more letters and digits in a row,
-    // with both in it, so a long plain word or a path stays readable
-    static OPAQUE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9_+\-]{32,}={0,2}").unwrap());
-    s = OPAQUE.replace_all(&s, |c: &regex::Captures| if c[0].chars().any(|ch| ch.is_ascii_digit()) && c[0].chars().any(|ch| ch.is_ascii_alphabetic()) { "[secret]".to_string() } else { c[0].to_string() }).into_owned();
+    // anything long and opaque that is left (a key with no name beside it): 32+ base64/hex/token chars including '/'
+    // for AWS/OAuth secrets, while preserving normal slash-separated filesystem paths.
+    static OPAQUE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9_+\-/]{32,}={0,2}").unwrap());
+    s = OPAQUE
+        .replace_all(&s, |c: &regex::Captures| {
+            let tok = &c[0];
+            let has_digit = tok.chars().any(|ch| ch.is_ascii_digit());
+            let has_alpha = tok.chars().any(|ch| ch.is_ascii_alphabetic());
+            let looks_like_path = tok.starts_with('/') || (tok.contains('/') && tok.contains('.') && tok.matches('/').count() >= 3);
+            if has_digit && has_alpha && !looks_like_path { "[secret]".to_string() } else { tok.to_string() }
+        })
+        .into_owned();
     // the user's name wherever it is left (a computer's name, a folder outside the home one)
     if user.chars().count() >= 3 {
         if let Ok(re) = Regex::new(&format!(r"(?i)\b{}\b", regex::escape(user))) {
@@ -227,11 +254,16 @@ mod tests {
             ("opened http://127.0.0.1:4100/?t=abcdef&x=1", "opened http://127.0.0.1:4100/?t=[secret]&x=1"),
             ("jwt eyJhbGciOiJIUzI1.eyJzdWIiOiIxMjM0.SflKxwRJSMeKKF2QT4", "jwt [secret]"),
             ("a hex 0123456789abcdef0123456789abcdef01 left", "a hex [secret] left"),
+            ("aws AKIAIOSFODNN7EXAMPLE and secret wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "aws [secret] and secret [secret]"),
+            ("https://alice:s3cr!t@git.example.com/repo", "https://[secret]@git.example.com/repo"),
+            ("cookie _|WARNING:-DO-NOT-SHARE-THIS.abc123def456", "cookie [secret]"),
             ("robin's laptop went to sleep", "[user]'s laptop went to sleep"),
         ];
         for (from, to) in cases {
             assert_eq!(clean_with(from, home, "robin"), to, "{from}");
         }
+        let stripe_case = format!("stripe {}_{}_{} and https://alice:s3cr!t@git.example.com/repo", "sk", "live", "51AbCdEfGhIjKlMnOpQrStUvWx");
+        assert_eq!(clean_with(&stripe_case, home, "robin"), "stripe [secret] and https://[secret]@git.example.com/repo");
         // plain words, versions and short names stay as they were
         let plain = "Claude Code: found, version 2.1.40, signed in. A_very_long_function_name_without_digits_in_it stays.";
         assert_eq!(clean_with(plain, home, "robin"), plain);

@@ -1,7 +1,7 @@
 /* The sidebar's list: New project, the boxes (Games, Programs, Websites) with each project, the chats and experts of the one in front, No project and New
    project. It is one list that scrolls as a whole. Rows keep their elements from one draw to the next (keys), so the
    keyboard stays on the row it was on, and only the rows whose values changed are drawn again (rows.tsx). */
-import { useEffect, useLayoutEffect, useReducer, useRef } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { useStore } from "../store";
 import { drawn, endEase, foldProj, sideCalm } from "./ease";
 import { grow, redraw, setXpOpen, xpTab } from "./fold";
@@ -14,7 +14,7 @@ function draw(r: Row, menuAt: string): any {
   switch (r.t) {
     case "proj": return <ProjectRow key={r.key} path={r.path} name={r.name} game={r.game} cls={r.cls} n={r.n} strong={r.strong} working={r.working} menu={menuAt === r.path} ais={r.ais} where={r.where} open={r.open} fold={r.fold} front={r.front} xp={r.xp} />;
     case "cat": return <CatRow key={r.key} box={r.box} label={r.label} shut={r.shut} n={r.n} />;
-    case "chat": return <ChatRow key={r.key} id={r.id} name={r.name} on={r.on} live={r.live} count={r.count} open={r.open} tip={r.tip} ai={r.ai} where={r.where} pinned={r.pinned} />;
+    case "chat": return <ChatRow key={r.key} id={r.id} name={r.name} on={r.on} live={r.live} count={r.count} open={r.open} active={r.active} tip={r.tip} ai={r.ai} where={r.where} pinned={r.pinned} />;
     case "none": return <NoneRow key={r.key} path={r.path} cls={r.cls} busy={r.busy} ais={r.ais} where={r.where} open={r.open} fold={r.fold} front={r.front} />;
     /* a project and, the one in front, its chats: a box of its own */
     case "pbox": return <div key={r.key} class={"pbox" + (r.on ? " on" : "") + (r.off ? " off" : "")} data-box={r.path} data-cat={r.box} data-fold={r.fold}>{r.rows.map((x) => draw(x, menuAt))}</div>;
@@ -29,14 +29,12 @@ function draw(r: Row, menuAt: string): any {
 export function List() {
   const nav = useStore((s) => s.nav), chats = useStore((s) => s.chats), projects = useStore((s) => s.projects), review = useStore((s) => s.review), reviewDone = useStore((s) => s.reviewDone);
   const saved = useStore((s) => s.saved), teams = useStore((s) => s.teams), ais = useStore((s) => s.ais), machines = useStore((s) => s.machines), defaultAi = useStore((s) => { const d = ((s.status || {}).ai || {}).default; return s.ais.some((a) => a[0] === d) ? d : "claude"; });
-  const m = menu.use(), [, tick] = useReducer((n: number) => n + 1, 0), list = useRef<HTMLElement>(null), front = useRef<string | null>(null), addWas = useRef<number | null>(null);
+  const m = menu.use(), list = useRef<HTMLElement>(null), front = useRef<string | null>(null), addWas = useRef<number | null>(null);
   redraw.use();
-  /* an expert leaves the list half an hour after its last work, with nothing else happening: looked at twice a minute */
-  useEffect(() => { const t = setInterval(() => { if (!document.hidden) tick(0); }, 30000); return () => clearInterval(t); }, []);
   /* an expert in front is shown in the sidebar, under its chat */
   useEffect(() => {
     const p = chats.find((x) => x.id === nav.chat);
-    if (p && p.helper && p.parent && nav.view === "chat") { setXpOpen(p.parent, true); if (grow.size) redraw.poke(); }
+    if (p && p.helper && p.parent && nav.view === "chat") { setXpOpen(p.parent, true, true); if (grow.size) redraw.poke(); }
   }, [nav.chat]);
   /* a list is about to open: an ease still going ends first, and where New project is now is noted (it is pinned,
      so it goes its own way) */

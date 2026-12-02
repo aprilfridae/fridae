@@ -65,19 +65,28 @@ export function chatOf(id: string): { id: string; name: string; busy: boolean; o
 function closeChat(id: string) { api("/api/remove", { agent: id }); }
 /* the chats pinned to the top of their project (GET /api/history's `pinned`, kept with each chat: agents.rs) */
 export const pinnedIds = (): string[] => (store.get().saved as any).pinned || [];
+const busyPin = new Set<string>(), busyArchive = new Set<string>();
 /* Pin to top / Unpin: saved with the chat, then the list is asked for again */
 async function pinChat(id: string, on: boolean) {
-  let r; try { r = await api("/api/chat-pin", { id, on }); } catch (e) { r = null; }
-  if (!r || !r.ok) { host.say(on ? "Could not pin the chat." : "Could not unpin the chat."); return; }
-  await host.reloadSaved();
+  if (busyPin.has(id)) return;
+  busyPin.add(id);
+  try {
+    let r; try { r = await api("/api/chat-pin", { id, on }); } catch (e) { r = null; }
+    if (!r || !r.ok) { host.say(on ? "Could not pin the chat." : "Could not unpin the chat."); return; }
+    await host.reloadSaved();
+  } finally { busyPin.delete(id); }
 }
 /* Archive: a finished chat closes and leaves the sidebar and the chat list, without being deleted. Settings › Chats
    lists it, to open or put back. */
 async function archiveChat(id: string, name: string) {
-  let r; try { r = await api("/api/chat-archive", { id }); } catch (e) { r = null; }
-  if (!r || !r.ok) { host.say((r && r.error) || "Could not archive the chat."); return; }
-  await host.reloadSaved();
-  host.say("“" + name + "” is archived. To open it again or put it back, go to Settings › Chats.");
+  if (busyArchive.has(id)) return;
+  busyArchive.add(id);
+  try {
+    let r; try { r = await api("/api/chat-archive", { id }); } catch (e) { r = null; }
+    if (!r || !r.ok) { host.say((r && r.error) || "Could not archive the chat."); return; }
+    await host.reloadSaved();
+    host.say("“" + name + "” is archived. To open it again or put it back, go to Settings › Chats.");
+  } finally { busyArchive.delete(id); }
 }
 
 /* "Move to Games / Programs / Websites": saved on the project where it lives, then the list is asked for again */

@@ -14,7 +14,7 @@
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 /* a fence's tag (```rust, ```ts title) or a file's name or path (src/main.rs, .zshrc) -> the language it is written in */
-const LANGS: Record<string, string> = {
+const LANGS: Record<string, string> = Object.assign(Object.create(null), {
   luau: "luau", lua: "luau", rbxl: "", roblox: "luau",
   rust: "rust", rs: "rust",
   ts: "ts", tsx: "ts", mts: "ts", cts: "ts", typescript: "ts",
@@ -24,15 +24,15 @@ const LANGS: Record<string, string> = {
   css: "css", scss: "css", less: "css",
   sh: "sh", bash: "sh", zsh: "sh", shell: "sh", console: "sh", shellsession: "sh", fish: "sh", ksh: "sh", command: "sh",
   bashrc: "sh", zshrc: "sh", profile: "sh", zprofile: "sh", bash_profile: "sh", envrc: "sh",
-};
+});
 export function langOf(pathOrFence: string): string {
   let s = String(pathOrFence || "").trim().toLowerCase();
   if (!s) return "";
   s = s.replace(/^[`~]+/, "").split(/[\s{,]/)[0];   /* ```ts title="x" -> ts */
-  if (s in LANGS) return LANGS[s];
+  if (Object.prototype.hasOwnProperty.call(LANGS, s)) return LANGS[s];
   const name = s.replace(/[?#].*$/, "").split(/[\\/]/).pop() || "";
   const dot = name.lastIndexOf(".");
-  if (dot >= 0) { const ext = name.slice(dot + 1); if (ext in LANGS) return LANGS[ext]; }
+  if (dot >= 0) { const ext = name.slice(dot + 1); if (Object.prototype.hasOwnProperty.call(LANGS, ext)) return LANGS[ext]; }
   return "";
 }
 
@@ -60,7 +60,7 @@ const SPACE = R("\\s+");
 
 const JS_KW = "break case catch class const continue debugger default delete do else export extends finally for function if import in instanceof let new return super switch this throw try typeof var void while with yield async await of static get set from as null undefined true false NaN Infinity";
 const JS_TY = "Array Promise Object String Number Boolean Map Set WeakMap Date Error RegExp JSON Math Symbol BigInt console window document globalThis process require module exports";
-const LANG: Record<string, Lang> = {
+const LANG: Record<string, Lang> = Object.assign(Object.create(null), {
   rust: {
     kw: words("as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while yield macro_rules union"),
     ty: words("i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize f32 f64 bool char str"),
@@ -139,7 +139,7 @@ const LANG: Record<string, Lang> = {
       ["hl-f", R("(?:(?<=^|[|;&(`]|&&|\\|\\||\\$\\()[ \\t]*|(?<=^[ \\t]*(?:sudo|exec|time|nohup)[ \\t]+)|(?<=^[ \\t]*[$%][ \\t]*))[A-Za-z_./~][\\w./~+-]*", "m")],
     ],
   },
-};
+});
 
 function classify(lang: Lang, w: string, rest: string, prev: string): string | null {
   if (lang.kw.has(w)) return "hl-k";

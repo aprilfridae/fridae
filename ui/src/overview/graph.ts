@@ -14,7 +14,7 @@
 import { store } from "../store";
 import { host } from "../host";
 import { cssZoom } from "../util";
-import { XP_IDLE, pageStart, xpOld, xpWhen } from "../sidebar/fold";
+import { xpOld } from "../sidebar/fold";
 import { isChat } from "../sidebar/model";
 import { bornAt, memberOf, splitExpert } from "../sidebar/team";
 import { g3, load3d } from "./load3d";
@@ -72,13 +72,12 @@ function wanted() {
   const as = (id: string) => alias.get(id) || id;
   const add = (id: string, kind: string, label: string, extra?: any) => { if (alias.has(id)) return; want.set(id, Object.assign({ id, kind, label }, extra || {})); };
   const link = (a: string, b: string) => { a = as(a); b = as(b); if (a !== b && want.has(a) && want.has(b)) links.push([a, b]); };
-  /* an expert idle for longer than XP_IDLE is left out, as in the side list, unless the side list shows its chat's
+  /* a finished expert leaves the graph immediately, as in the side list, unless the side list shows its chat's
      earlier experts */
-  const now = Date.now();
-  const xpShown = (id: string, parent: string, busy: boolean, when: number) => !parent || busy || id === current || now - when < XP_IDLE || xpOld.has(parent);
-  const open = chats.filter((p) => (p.started || p.busy) && (!p.helper || xpShown(p.id, p.parent || p.id, p.busy, xpWhen.get(p.id) || p.when || (p.replay ? 0 : pageStart))));
+  const xpShown = (id: string, parent: string, busy: boolean) => !parent || busy || id === current || xpOld.has(parent);
+  const open = chats.filter((p) => (p.started || p.busy) && (!p.helper || xpShown(p.id, p.parent || p.id, p.busy)));
   const openIds = new Set(open.map((p) => p.id));
-  const savedChats = saved.filter((c: any) => !byId.has(c.id) && xpShown(c.id, c.parent, false, xpWhen.get(c.id) || (c.updated || 0) * 1000)).slice(0, 60);
+  const savedChats = saved.filter((c: any) => !byId.has(c.id) && xpShown(c.id, c.parent, false)).slice(0, 60);
   const isLeadName = (name: string) => /^lead\b/i.test(name || "");
   for (const x of s.projects) {
     const r: any = s.review[x.path], run = r && r.run && r.run.lead;

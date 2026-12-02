@@ -435,6 +435,9 @@ fn prepare_in() -> Result<Value, String> {
     let made = (|| {
         vault_sync::real_dir(&outbox()).map_err(|_| NO_ROOM.to_string())?;
         vault_sync::real_dir(&dir).map_err(|_| NO_ROOM.to_string())?;
+        if batch.iter().any(|i| i.name.starts_with('-') || i.unit.starts_with('-')) {
+            return Err("A skill or note name cannot start with '-'.".to_string());
+        }
         // the library's skills at their unit (<Category>/Skills/<folder>), what of Knowledge goes under knowledge/ at
         // its vault path
         let (library, known): (Vec<&Item>, Vec<&Item>) = batch.iter().partition(|i| i.kind == "skill");
@@ -451,9 +454,9 @@ fn prepare_in() -> Result<Value, String> {
             let kdir = dir.join(KNOWN);
             vault_sync::real_dir(&kdir).map_err(|_| NO_ROOM.to_string())?;
             let out = kdir.display().to_string();
-            // (the units first, as above; one that begins with "-" would be read as an option, and none is a real path)
+            // (the units first, as above)
             let mut args = vec!["pack-knowledge"];
-            args.extend(known.iter().map(|i| i.unit.as_str()).filter(|u| !u.starts_with('-')));
+            args.extend(known.iter().map(|i| i.unit.as_str()));
             args.extend(["--out", out.as_str()]);
             hashes.extend(kit_json(&args)?.as_object().cloned().unwrap_or_default());
         }
