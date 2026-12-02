@@ -41,6 +41,7 @@ export type State = {
   setupOut: string;                          /* what Run a full check printed */
   scale: number; sideW: number;              /* text size (%) and the sidebar's width (px) */
   theme: { id: string; mode: string };       /* the colour theme in use */
+  followUp: FollowUp;                        /* default follow-up action when sending while busy: queue or steer */
   /* what the sidebar and Overview show: written by the old page (its `sideToStore`) until the chat has moved too */
   nav: Nav;                                  /* the page, the project and the chat in front */
   chats: Chat[];                             /* every open chat, expert and helper; an unchanged one is the same object */
@@ -73,16 +74,18 @@ export type Member = { id: string; name?: string; role?: string; status?: string
 export type Team = { run: string | null; members: Member[] };
 /* an AI a chat can run on: [id, name, the program behind it, how to get it] */
 export type Ai = [string, string, string, string];
-export type Sum = { total: number; input: number; output: number; cached: number; cost: number; turns: number; quiet: number };
-/* `today`: each AI's sum for today; `days`: the last 14 days, oldest first, each day's new tokens by AI */
-export type UsageDay = { at: number; by: Record<string, number> };
-export type UsageToday = { all: Sum; first: boolean; rows: [string, Sum, string, string][]; today: Record<string, Sum>; days: UsageDay[] };
+export type FollowUp = "queue" | "steer";
+export type Sum = { total: number; input: number; output: number; cached: number; cacheWrite: number; cost: number; turns: number; quiet: number };
+/* `today`: each AI's sum for today; `days`: up to 30 days, oldest first, each day's full totals by AI */
+export type UsageDay = { at: number; by: Record<string, Sum> };
+export type UsageToday = { all: Sum; first: boolean; rows: [string, Sum, string, string][]; today: Record<string, Sum>; days: UsageDay[]; records: any[] };
 /* `text` is Settings' longer words, `short` the Promos tab's */
 export type EngineRow = { text: string; short: string; button: string; error: string; bar: number; ready: boolean; running: boolean; title: string };
 
 let state: State = { projects: [], projReply: { projects: [] }, review: {}, reviewDone: {}, reviewJump: null, light: null,
   status: {}, polls: 0, ais: [], curProj: "", settings: { open: false, page: "general", n: 0 }, usageOpen: false, usage: null, gh: null, ghNote: "", ghBusy: false,
   engine: null, saved: { chats: [], deleted: [] }, setupOut: "", scale: 100, sideW: 232, theme: { id: "fridae", mode: "dark" },
+  followUp: (() => { try { return localStorage.getItem("followup") === "steer" ? "steer" : "queue"; } catch { return "queue"; } })() as FollowUp,
   nav: { view: "chat", proj: null, chat: null, home: null }, chats: [], steps: {}, teams: {}, notConnected: null, machines: [], here: "" };
 const subs = new Set<() => void>();
 

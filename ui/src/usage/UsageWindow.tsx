@@ -1,36 +1,53 @@
-/* Usage, laid out as Settings is: the sidebar turns into a list (every AI together, then each AI: its logo, its name
-   and how much of its tightest limit is left), with a way back at its top, and the page takes the chat's place.
-   Every AI together: each account's limits as bars, the last 14 days added up, and today in numbers. One AI:
-   each of its limits as a ring, its last 14 days, and its day in numbers. The old page shows and hides it. */
+/* Usage: each AI's plan limits, hero KPI strip, interactive 7d/14d/30d activity chart, token-mix / AI / project
+   breakdowns, and today's snapshot. Everything stays truthful to actual numbers recorded in work/usage.jsonl. */
 import { useEffect, useState } from "preact/hooks";
 import { useStore, type Sum } from "../store";
 import { host } from "../host";
 import { aiName, caps } from "../ai";
 import { More } from "../ui/More";
 import { AiLogo } from "../ui/AiLogo";
+import { Segmented } from "../ui/Segmented";
 import { Chevron } from "../ui/icons";
 import { ago, fmtTokens } from "../util";
 import { LimitWindows, useNow } from "./Bars";
-import { Days, Ring } from "./Charts";
+import { aiColor, Days, Ring, ShareBar, type ShareSeg } from "./Charts";
 import { checkedLine, limitAccounts, remainingPercent, type Account } from "./limits";
-import { DAYS, loadUsage, usageAis, usageId, usagePick } from "./usage";
+import {
+  emptySum, formatMetric, loadUsage, newTokens, setUsageMetric, setUsageWindow,
+  summarizeWindow, usageAis, usageId, usageMetric, usagePick, usageWindow,
+  type UsageMetric, type WindowDays,
+} from "./usage";
 import { Brand } from "../ui/Brand";
 
-const NONE: Sum = { total: 0, input: 0, output: 0, cached: 0, cost: 0, turns: 0, quiet: 0 };
 const ALL_ICON = <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M3 13.5V9M8 13.5V3M13 13.5V6.5" /></svg>;
 
-const metric = (label: string, value: string) => <div><dt>{label}</dt><dd>{value}</dd></div>;
+const metricTile = (label: string, value: string, sub?: string) => (
+  <div class="us-tile">
+    <dt>{label}</dt>
+    <dd>{value}</dd>
+    {sub && <span class="us-tile-sub">{sub}</span>}
+  </div>
+);
+
 function Today({ s, first }: { s: Sum; first?: boolean }) {
+  const newTok = first ? "…" : fmtTokens(newTokens(s));
   return (
-    <>
+    <div class="us-card">
       <dl class="us-metrics">
-        {metric("New tokens", first ? "…" : fmtTokens(s.total - s.cached))}{metric("Read", fmtTokens(s.input))}{metric("Written", fmtTokens(s.output))}
-        {metric("Read from cache", fmtTokens(s.cached))}{metric("About, at API prices", s.cost ? "$" + s.cost.toFixed(2) : "–")}
+        {metricTile("New tokens", newTok)}
+        {metricTile("Fresh input", fmtTokens(s.input))}
+        {metricTile("Written", fmtTokens(s.output))}
+        {metricTile("Cache write", fmtTokens(s.cacheWrite))}
+        {metricTile("Read from cache", fmtTokens(s.cached))}
+        {metricTile("About, at API prices", s.cost ? "$" + s.cost.toFixed(2) : "–")}
       </dl>
-      <p class="us-note">{s.turns + (s.turns === 1 ? " turn" : " turns") + (s.quiet ? " · " + s.quiet + " not reported" : "") + ". New tokens, as each AI reports them: a guide, not a bill."}</p>
-    </>
+      <p class="us-note us-today-note">
+        {s.turns + (s.turns === 1 ? " turn" : " turns") + (s.quiet ? " · " + s.quiet + " not reported" : "") + ". New tokens, as each AI reports them: a guide, not a bill."}
+      </p>
+    </div>
   );
 }
+
 /* the tightest limit an AI has left, over all its accounts */
 function tightest(accounts: Account[], id: string) {
   const ws = accounts.filter((a) => usageId(a.ai) === id).flatMap((a) => a.windows);
@@ -38,21 +55,46 @@ function tightest(accounts: Account[], id: string) {
 }
 
 export function UsageWindow() {
-  const status = useStore((s) => s.status), ais = useStore((s) => s.ais), usage = useStore((s) => s.usage), open = useStore((s) => s.usageOpen), now = useNow(open);
-  const pick = usagePick.use(), [busy, setBusy] = useState(false);
+  const status = useStore((s) => s.status), ais = useStore((s) => s.ais), usage = useStore((s) => s.usage), projects = useStore((s) => s.projects), open = useStore((s) => s.usageOpen), now = useNow(open);
+  const pick = usagePick.use(), winDays = usageWindow.use(), metric = usageMetric.use(), [busy, setBusy] = useState(false);
   const accounts = limitAccounts(status), newest = Math.max(0, ...accounts.map((a) => a.checked));
-  const days = usage ? usage.days : [], today = usage ? usage.today : {};
-  const list = usageAis(ais.map((a) => a[0]), accounts.map((a) => a.ai), days.flatMap((d) => Object.keys(d.by)));
+  const records = usage ? usage.records : [];
+  const today = usage ? usage.today : {};
+  const list = usageAis(ais.map((a) => a[0]), accounts.map((a) => a.ai), (usage ? usage.days : []).flatMap((d) => Object.keys(d.by)));
   const here = pick !== "all" && list.includes(pick) ? pick : "all";
   /* opened: the keyboard is on the page in the list */
   useEffect(() => { if (open) host.panelOpened(document.querySelector("#us-list button.on") as HTMLElement); }, [open]);
   if (!open) return null;
+
   const again = async () => { setBusy(true); try { await Promise.all([host.refresh(), loadUsage()]); } finally { setBusy(false); } };
   const row = (id: string, name: string, icon: any, note: string, low?: boolean) => (
     <li><button data-u={id} class={here === id ? "on" : ""} aria-current={here === id ? "page" : undefined} onClick={() => usagePick.set(id)}>
       {icon}<span>{name}</span>{note && <small class={"us-left" + (low ? " low" : "")}>{note}</small>}</button></li>
   );
-  const sum14 = (id: string) => days.reduce((a, d) => a + (d.by[id] || 0), 0);
+
+  const win = summarizeWindow(records, winDays, projects, here);
+  const avgDailyNew = newTokens(win.all) / Math.max(win.activeDays || 1, 1);
+  const todaySum = here === "all" ? (usage ? usage.all : emptySum()) : (today[here] || emptySum());
+  const cachePct = win.cacheHitRate !== null ? Math.round(win.cacheHitRate * 100) + "%" : "–";
+
+  const chartAis = here === "all" ? win.byAi.map(([id]) => id) : [here];
+  const chartTotal = win.byAi.reduce((acc, [, s]) => acc + (metric === "new" ? newTokens(s) : metric === "total" ? s.total : metric === "turns" ? s.turns : s.cost), 0);
+
+  const tokenMix: ShareSeg[] = [
+    { label: "Fresh input", value: win.all.input, color: "var(--accent)" },
+    { label: "Written output", value: win.all.output, color: "oklch(0.70 0.145 156)" },
+    { label: "Cache write", value: win.all.cacheWrite, color: "oklch(0.72 0.145 72)" },
+    { label: "Read from cache", value: win.all.cached, color: "color-mix(in srgb, var(--dim) 55%, transparent)" },
+  ];
+
+  const aiShare: ShareSeg[] = win.byAi.map(([id, s]) => ({
+    id,
+    label: aiName(id),
+    value: newTokens(s),
+    color: aiColor(id),
+  }));
+
+  const maxProjTokens = Math.max(...win.projects.map((p) => newTokens(p.sum)), 1);
 
   return (
     <>
@@ -72,18 +114,95 @@ export function UsageWindow() {
           <nav aria-label="Usage breadcrumb"><ol class="st-crumb"><li>Usage</li><li aria-hidden="true" class="st-sep">{Chevron}</li><li aria-current="page">{here === "all" ? "Every AI" : aiName(here)}</li></ol></nav>
           <span class="st-head-note" id="us-checked">{newest ? "Limits checked " + ago(newest) : ""}</span>
           <span class="grow"></span>
+          <Segmented<WindowDays> id="us-win-seg" cls="us-win-seg" label="Time window" pressed value={winDays} onPick={setUsageWindow}
+            options={[{ value: 7, label: "7d" }, { value: 14, label: "14d" }, { value: 30, label: "30d" }]} />
           <button class={"icon" + (busy ? " busy" : "")} id="us-refresh" aria-label="Check again" title="Check again" onClick={again}><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9" /><path d="M13.5 2.5v3h-3" /></svg></button>
         </header>
         <div class="su-body" id="us-body"><div class="st-page wide us-page" key={here}>
           {here === "all" ? <Every accounts={accounts} list={list} now={now} /> : <One id={here} accounts={accounts.filter((a) => usageId(a.ai) === here)} now={now} />}
-          <section class="us-sec" aria-labelledby="us-h-days">
-            <header class="us-sec-head"><h2 id="us-h-days">Last {DAYS} days</h2><span class="us-big-n">{fmtTokens(here === "all" ? list.reduce((a, id) => a + sum14(id), 0) : sum14(here))}<small> new tokens</small></span></header>
-            <div class="us-card"><Days days={days} ais={here === "all" ? list.filter((id) => sum14(id) > 0) : [here]} label={"New tokens each day" + (here === "all" ? "" : ", " + aiName(here))} /></div>
+
+          {/* Hero KPI summary strip for the selected time window */}
+          <section class="us-sec" aria-label={`Last ${winDays} days overview`}>
+            <div class="us-kpis">
+              <div class="us-kpi">
+                <span class="us-kpi-lbl">New tokens · {winDays}d</span>
+                <strong class="us-kpi-val">{fmtTokens(newTokens(win.all))}</strong>
+                <span class="us-kpi-sub">{win.activeDays ? fmtTokens(Math.round(avgDailyNew)) + " / active day" : "No activity yet"}</span>
+              </div>
+              <div class="us-kpi">
+                <span class="us-kpi-lbl">Turns &amp; chats</span>
+                <strong class="us-kpi-val">{win.all.turns}</strong>
+                <span class="us-kpi-sub">{win.chats ? win.chats + (win.chats === 1 ? " chat · " : " chats · ") : ""}{win.activeDays}/{winDays} active days</span>
+              </div>
+              <div class="us-kpi">
+                <span class="us-kpi-lbl">Cache efficiency</span>
+                <strong class="us-kpi-val">{cachePct}</strong>
+                <span class="us-kpi-sub">{win.all.cached ? fmtTokens(win.all.cached) + " read from cache" : "No cached reads yet"}</span>
+              </div>
+              <div class="us-kpi">
+                <span class="us-kpi-lbl">Est. API value</span>
+                <strong class="us-kpi-val">{win.all.cost > 0 ? "$" + win.all.cost.toFixed(2) : "–"}</strong>
+                <span class="us-kpi-sub">{todaySum.cost > 0 ? "Today $" + todaySum.cost.toFixed(2) : win.all.quiet ? win.all.quiet + " turns unreported" : "Estimated from reported cost"}</span>
+              </div>
+            </div>
           </section>
+
+          {/* Daily activity chart with metric switcher */}
+          <section class="us-sec" aria-labelledby="us-h-days">
+            <header class="us-sec-head">
+              <h2 id="us-h-days">Last {winDays} days</h2>
+              <Segmented<UsageMetric> id="us-metric-seg" cls="us-metric-seg" label="Chart metric" pressed value={metric} onPick={setUsageMetric}
+                options={[{ value: "new", label: "New tokens" }, { value: "total", label: "Total" }, { value: "turns", label: "Turns" }, { value: "cost", label: "API est." }]} />
+              <span class="us-big-n">{formatMetric(chartTotal, metric)}<small>{metric === "cost" ? " est." : metric === "turns" ? " turns" : metric === "total" ? " total" : " new tokens"}</small></span>
+            </header>
+            <div class="us-card">
+              <Days days={win.days} ais={chartAis} metric={metric} label={(metric === "cost" ? "Estimated cost" : metric === "turns" ? "Turns" : "Tokens") + " each day" + (here === "all" ? "" : ", " + aiName(here))} />
+            </div>
+          </section>
+
+          {/* Proportional Breakdowns: Token Mix, AI Share (on Every AI), and Top Projects */}
+          {(win.all.total > 0 || win.projects.length > 0) && (
+            <section class="us-sec" aria-label="Usage breakdowns">
+              <div class="us-split">
+                {win.all.total > 0 && (
+                  <div class="us-card">
+                    <ShareBar label="Token mix" aside={fmtTokens(win.all.total) + " total"} segments={tokenMix} format={fmtTokens} />
+                  </div>
+                )}
+                {here === "all" && aiShare.length > 0 && (
+                  <div class="us-card">
+                    <ShareBar label="By AI" aside={win.byAi.length + (win.byAi.length === 1 ? " active AI" : " AIs")} segments={aiShare} format={fmtTokens} onPick={(id) => usagePick.set(id)} />
+                  </div>
+                )}
+              </div>
+              {win.projects.length > 0 && (
+                <div class="us-card us-proj-card">
+                  <div class="us-share-head"><h3>Top projects · {winDays}d</h3><span>{win.projects.length} {win.projects.length === 1 ? "project" : "projects"}</span></div>
+                  <ul class="us-proj-list">
+                    {win.projects.map((pr) => {
+                      const val = newTokens(pr.sum);
+                      const pct = Math.max(2, Math.round((val / maxProjTokens) * 100));
+                      return (
+                        <li class="us-proj-row" title={pr.path || "No project assigned"}>
+                          <div class="us-proj-info">
+                            <span class="us-proj-name">{pr.name}</span>
+                            <span class="us-proj-meta">{pr.sum.turns} {pr.sum.turns === 1 ? "turn" : "turns"}{pr.sum.cost > 0 ? " · $" + pr.sum.cost.toFixed(2) : ""}</span>
+                            <strong class="us-proj-val">{fmtTokens(val)}</strong>
+                          </div>
+                          <div class="us-proj-track" aria-hidden="true"><div class="us-proj-fill" style={{ width: pct + "%" }} /></div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
+            </section>
+          )}
+
           <section class="us-sec" aria-labelledby="us-h-today">
             <h2 id="us-h-today">Today</h2>
-            {here === "all" ? <Today s={usage ? usage.all : NONE} first={usage ? usage.first : false} /> : <Today s={today[here] || NONE} />}
-            {here === "all" && <More>Tokens read, written and stored in cache are counted after every turn. Re-reads from cache are listed but not counted: they cost a fraction. Plans are limited by their own rules.</More>}
+            <Today s={todaySum} first={here === "all" && usage ? usage.first : false} />
+            {here === "all" && <More>Tokens read, written and stored in cache are counted after every turn. Re-reads from cache are listed separately so your active prompt volume stands out. Cost is summed only where the AI reports it.</More>}
           </section>
         </div></div>
       </div>

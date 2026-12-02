@@ -26,6 +26,9 @@ export const SHORTCUTS: Shortcut[] = [
 ];
 /* the ones already there before this list, shown with it so it is the whole story */
 export const OLDER: { keys: string; what: string }[] = [
+  { keys: "mod+enter", what: "Steer or queue (opposite of default while busy)" },
+  { keys: "mod+shift+enter", what: "Steer the oldest queued message" },
+  { keys: "alt+↑", what: "Edit the newest queued message" },
   { keys: "mod+=", what: "Bigger text" }, { keys: "mod+-", what: "Smaller text" }, { keys: "mod+0", what: "Text back to normal size" },
   { keys: "esc", what: "Close what is open" },
 ];

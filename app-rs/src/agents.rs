@@ -147,6 +147,9 @@ pub struct Ask {
     /// The turn is a compaction of the AI's context, and why ("manual", "auto", "before_send", "idle"): the AI's own
     /// command alone (`compact_command`), with nothing added to it, shown as one compaction row, not as a message.
     pub compact: Option<String>,
+    /// Explicit follow-up intent when sent while the chat is busy: `Some(true)` steers immediately (hook injection
+    /// when supported, else stop-and-prioritize), `Some(false)` always queues, `None` preserves Studio Lead default.
+    pub steer: Option<bool>,
 }
 
 /// Messages that go out as one turn: when typed ones and the app's own are mixed, the typed part (see `Ask::typed`).
@@ -4536,25 +4539,43 @@ impl Agent {
         let auto = ask.kickoff.as_deref() == Some("auto");
         // (any message to a run's Lead is a Studio message: see studio_message)
         let hold = !auto && !self.busy() && self.paused_run();
-        // the user's own words to a run's Lead at work reach it at its next step, not after its turn (`swarm::steer`)
+        // Default behavior (`steer: None`) preserves Studio Lead auto-steering via `--board-hook`.
         let typed = !auto && !ask.wake && !ask.app && ask.resend.is_none() && ask.attachments.is_empty();
-        if typed && !hold && self.busy() && self.holds_slot() && crate::swarm::steer(self, text, ask) {
+        if ask.steer.is_none() && typed && !hold && self.busy() && self.holds_slot() && crate::swarm::steer(self, text, ask) {
             on_accept();
             self.put("user", json!({"text": text, "steered": true}));
             return true;
         }
-        let (refused, queued, held) = {
+        let want_steer = ask.steer == Some(true) && !hold && !auto && ask.resend.is_none() && ask.compact.is_none();
+        let hook_ready = want_steer && crate::swarm::steerable_now(self);
+        enum Outcome {
+            Refused,
+            SteeredHook,
+            Queued { stop_running: bool },
+            Claimed(Vec<(String, String, Ask)>),
+        }
+        let outcome = {
             let all = AGENTS.lock().unwrap();
             let other_taken = all.iter().filter(|a| a.id != self.id && holds_slot(&a.st.lock().unwrap())).count();
             let mut st = self.st.lock().unwrap();
             if !holds_slot(&st) && other_taken >= MAX_AGENTS {
-                (true, false, Vec::new())
+                Outcome::Refused
             } else if working(&st) || st.phase == TurnPhase::Ending || hold || (st.moving && paths::now_secs() < st.move_until) {
-                let qid = paths::random_hex(1)[..8].to_string();
-                // what the user typed goes before the app's own messages (wakes, carry-ons) waiting there
-                let at = if typed { st.queue.iter().position(|(_, _, a)| a.wake || a.app || a.kickoff.as_deref() == Some("auto")).unwrap_or(st.queue.len()) } else { st.queue.len() };
-                st.queue.insert(at, (qid, text.to_string(), ask.clone()));
-                (false, true, Vec::new())
+                if want_steer && hook_ready && ask.attachments.is_empty() && st.phase == TurnPhase::Running && st.compact_turn.is_none() && crate::swarm::steer_now(&self.id, text, ask) {
+                    Outcome::SteeredHook
+                } else {
+                    let qid = paths::random_hex(1)[..8].to_string();
+                    let (at, stop_running) = if want_steer {
+                        (0, matches!(st.phase, TurnPhase::Running | TurnPhase::Making))
+                    } else {
+                        // what the user typed goes before the app's own messages (wakes, carry-ons) waiting there
+                        let pos = if typed { st.queue.iter().position(|(_, _, a)| a.wake || a.app || a.kickoff.as_deref() == Some("auto")).unwrap_or(st.queue.len()) } else { st.queue.len() };
+                        (pos, false)
+                    };
+                    let queued_ask = if want_steer { Ask { wake: false, ..ask.clone() } } else { ask.clone() };
+                    st.queue.insert(at, (qid, text.to_string(), queued_ask));
+                    Outcome::Queued { stop_running }
+                }
             } else {
                 // messages kept while the run was paused (or for a move to another computer that the window gave up
                 // on: its hold lapsed) go first, in the same turn
@@ -4563,22 +4584,36 @@ impl Agent {
                 // the chat is this message's from now on: a second message, a wake or a carry-on that comes before
                 // its turn has started finds it working and waits (`send_claimed` lets go if the turn never starts)
                 claim(&mut st);
-                (false, false, std::mem::take(&mut st.queue))
+                Outcome::Claimed(std::mem::take(&mut st.queue))
             }
         };
-        if refused {
-            self.put("error", json!({"text": crate::team::NO_SLOT}));
-            return false;
-        }
-        on_accept();
-        if queued {
-            self.show_queue();
-            if typed {
-                self.save();
+        let held = match outcome {
+            Outcome::Refused => {
+                self.put("error", json!({"text": crate::team::NO_SLOT}));
+                return false;
             }
-            self.nudge();
-            return true;
-        }
+            Outcome::SteeredHook => {
+                on_accept();
+                self.put("user", json!({"text": text, "steered": true}));
+                return true;
+            }
+            Outcome::Queued { stop_running } => {
+                on_accept();
+                self.show_queue();
+                if typed {
+                    self.save();
+                }
+                self.nudge();
+                if stop_running {
+                    self.stop();
+                }
+                return true;
+            }
+            Outcome::Claimed(held) => {
+                on_accept();
+                held
+            }
+        };
         if held.is_empty() {
             self.send_claimed(text, ask, true);
             return true;
@@ -15074,5 +15109,28 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         crate::app_mcp::drop_chat(&expert);
         crate::app_mcp::drop_chat(&studio_parent);
         assert!(!expert_stopped, "Studio parent stop must leave running expert intact");
+    }
+
+    #[test]
+    fn explicit_steer_prioritizes_queue_and_stops_non_hook_busy_chat() {
+        let _serial = crate::app_mcp::tools::testing::serial();
+        let a = crate::app_mcp::test_chat("cursor");
+        a.put("user", json!({"text": "initial"}));
+        {
+            let mut st = a.st.lock().unwrap();
+            st.phase = TurnPhase::Running;
+            st.stopped = false;
+        }
+        // Explicit queue appends in order without stopping the running turn.
+        a.ask("queued one", &Ask { steer: Some(false), ..Default::default() });
+        a.ask("queued two", &Ask { steer: Some(false), ..Default::default() });
+        assert!(!a.st.lock().unwrap().stopped);
+        assert_eq!(a.queue_items().iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>(), ["queued one", "queued two"]);
+
+        // Explicit steer on an AI without steering hooks places it at index 0 and stops the running turn.
+        a.ask("steer me first", &Ask { steer: Some(true), ..Default::default() });
+        assert!(a.st.lock().unwrap().stopped, "steered non-hook turn must stop to pick up front of queue");
+        assert_eq!(a.queue_items().iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>(), ["steer me first", "queued one", "queued two"]);
+        crate::app_mcp::drop_chat(&a);
     }
 }

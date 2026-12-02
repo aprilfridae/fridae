@@ -8,7 +8,20 @@ use serde_json::{Map, Value, json};
 use crate::agents::BUS;
 
 /// Fridae's built-in themes (ids as the page's `THEME_ORDER` in ui/index.html, and their names).
-pub const THEMES: [(&str, &str); 6] = [("fridae", "Fridae"), ("graphite", "Graphite"), ("moss", "Moss"), ("tide", "Tide"), ("clay", "Clay"), ("lilac", "Lilac")];
+pub const THEMES: [(&str, &str); 12] = [
+    ("fridae", "Fridae"),
+    ("graphite", "Graphite"),
+    ("moss", "Moss"),
+    ("tide", "Tide"),
+    ("clay", "Clay"),
+    ("lilac", "Lilac"),
+    ("rose", "Rose"),
+    ("amber", "Amber"),
+    ("teal", "Teal"),
+    ("indigo", "Indigo"),
+    ("crimson", "Crimson"),
+    ("slate", "Slate"),
+];
 /// The appearance modes.
 pub const MODES: [&str; 3] = ["light", "dark", "system"];
 
@@ -85,7 +98,9 @@ mod tests {
         assert_eq!(report_theme(&json!({"id": "tide", "mode": "dim"})), json!({"ok": false}));
         assert_eq!(report_theme(&json!({})), json!({"ok": false}));
         assert_eq!(theme_now(), Some(("moss".to_string(), "dark".to_string())), "unchanged");
-        assert_eq!(THEMES.map(|(id, _)| id), ["fridae", "graphite", "moss", "tide", "clay", "lilac"]);
+        assert_eq!(THEMES.map(|(id, _)| id), ["fridae", "graphite", "moss", "tide", "clay", "lilac", "rose", "amber", "teal", "indigo", "crimson", "slate"]);
+        assert_eq!(report_theme(&json!({"id": "rose", "mode": "light"})), json!({"ok": true}));
+        assert_eq!(report_theme(&json!({"id": "indigo", "mode": "dark"})), json!({"ok": true}));
         assert_eq!(MODES, ["light", "dark", "system"]);
     }
 }

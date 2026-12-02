@@ -402,6 +402,7 @@ fn build_ask(body: &Value) -> agents::Ask {
         resend: None,
         shown: false,
         compact: None,
+        steer: body["steer"].as_bool(),
     }
 }
 

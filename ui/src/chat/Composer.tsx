@@ -5,11 +5,13 @@ import { Fragment } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { noticeOf, pressOpenCode, pressSignIn } from "../ai";
+import { MAC } from "../palette/keys";
+import { useStore } from "../store";
 import { H } from "./host";
 import { poke, useTick } from "./chatStore";
 import { keep } from "./keep";
-import { C, EFFORT_NAMES, SLASH, addClips, addFile, closePops, effortChoice, effortOf, fit, fuzzy, typed, wayName, mentionAt, mentionsFor, modeRows, modelOf, modelParts, modelRows,
-  pickRow, projectOf, putMention, rowOf, removeAtt, send, setGeminiMode, setRunMode, setSelfTest, setText, skillsFor, switchAi, tellPick, text, togglePop } from "./compose";
+import { C, EFFORT_NAMES, SLASH, addClips, addFile, closePops, editNewestQueued, effortChoice, effortOf, fit, fuzzy, typed, wayName, mentionAt, mentionsFor, modeRows, modelOf, modelParts, modelRows,
+  pickRow, projectOf, putMention, rowOf, removeAtt, send, setGeminiMode, setRunMode, setSelfTest, setText, skillsFor, steerOldestQueued, switchAi, tellPick, text, togglePop } from "./compose";
 import { FileTile } from "./Rows";
 import { relayout } from "./Timeline";
 import { pointerMoved, useSlideOn } from "../ui/slide";
@@ -180,6 +182,7 @@ function showRow(list: Element | null, row: Element | null) {
 
 export function Dock() {
   useTick();
+  const followUp = useStore((s) => s.followUp);
   const p = H.agents.get(H.current), busy = !!(p && p.busy), helper = H.isHelper(p), st = H.status;
   const dock = useRef<HTMLDivElement>(null), box = useRef<HTMLTextAreaElement>(null), file = useRef<HTMLInputElement>(null);
   /* the message box floats over the chat: the chat keeps as much room at its end as the box is tall */
@@ -233,7 +236,18 @@ export function Dock() {
     }
     /* Esc also closes /btw's card (as do its close button and a press outside the box) */
     if (e.key === "Escape" && closeBtw(p)) { e.preventDefault(); e.stopPropagation(); return; }
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+    const mod = MAC ? e.metaKey : e.ctrlKey;
+    /* T3 Code shortcuts: Cmd/Ctrl+Shift+Enter steers oldest queued; Alt+Up edits newest queued; Cmd/Ctrl+Enter does opposite follow-up */
+    if (e.key === "Enter" && mod && e.shiftKey && !e.altKey && !e.isComposing && p && p.q && p.q.items && p.q.items.length && !p.q.paused) {
+      e.preventDefault(); steerOldestQueued(p); return;
+    }
+    if (e.key === "ArrowUp" && e.altKey && !mod && !e.shiftKey && !e.isComposing && box.current && box.current.selectionStart === 0 && box.current.selectionEnd === 0 && p && p.q && p.q.items && p.q.items.length) {
+      e.preventDefault(); editNewestQueued(p); return;
+    }
+    if (e.key === "Enter" && mod && !e.shiftKey && !e.altKey && !e.isComposing && busy && something) {
+      e.preventDefault(); send(followUp !== "steer"); return;
+    }
+    if (e.key === "Enter" && !e.shiftKey && !mod && !e.isComposing) { e.preventDefault(); send(); }
   };
   const pop = (name: string) => (ev: Event) => { ev.stopPropagation(); togglePop(name); };
   /* a choice closes the menu and hands the keyboard back to its button */
@@ -304,9 +318,14 @@ export function Dock() {
         <input type="file" id="file" ref={file} multiple hidden onChange={(e) => { [...(e.currentTarget.files || [])].forEach(addFile); e.currentTarget.value = ""; }} />
         {/* the words, and Send beside them */}
         <div class="c-write">
-          <textarea id="box" ref={box} rows={1} placeholder={busy ? "Add to it while it works. Sent the moment it finishes." : "Ask anything."} autofocus
+          <textarea id="box" ref={box} rows={1} placeholder={busy ? (followUp === "steer" ? "Steer it while it works (" + (MAC ? "⌘↵" : "Ctrl+Enter") + " to queue)." : "Add to it while it works (" + (MAC ? "⌘↵" : "Ctrl+Enter") + " to steer).") : "Ask anything."} autofocus
             onInput={() => { slash.on = true; slash.sel = 0; typed(true); }} onKeyUp={(e) => { if (slash.on && /^(ArrowLeft|ArrowRight|Home|End)$/.test(e.key)) typed(true); }} onClick={() => { if (slash.on) typed(true); }} onBlur={() => { if (slash.on) { slash.on = false; poke(); } }} onKeyDown={onKey} />
-          <button class={"send" + (stop ? " stop" : "")} id="send" aria-label={stop ? "Stop" : busy ? "Send when it finishes" : cs ? cs.label : "Send"} title={stop ? "Stop" : busy ? "Send. It waits until the agent finishes, then goes straight to it." : cs ? cs.tip : ""} disabled={!busy && !something} onClick={() => send()}>
+          {busy && something && !/^\/(compact$|btw\b)/i.test(text().trim()) && (
+            <button class="c-alt-send" type="button" title={(followUp === "steer" ? "Queue for next turn" : "Steer right now") + " (" + (MAC ? "⌘↵" : "Ctrl+Enter") + ")"} onClick={() => send(followUp !== "steer")}>
+              {followUp === "steer" ? "Queue" : "Steer"}
+            </button>
+          )}
+          <button class={"send" + (stop ? " stop" : busy && followUp === "steer" ? " steer" : "")} id="send" aria-label={stop ? "Stop" : busy ? (followUp === "steer" ? "Steer now" : "Send when it finishes") : cs ? cs.label : "Send"} title={stop ? "Stop" : busy ? (followUp === "steer" ? "Steer right now (Enter). " + (MAC ? "⌘↵" : "Ctrl+Enter") + " queues instead." : "Queue until it finishes (Enter). " + (MAC ? "⌘↵" : "Ctrl+Enter") + " steers now.") : cs ? cs.tip : ""} disabled={!busy && !something} onClick={() => send()}>
             <span class="stars" aria-hidden="true"></span>
             <svg class="i-send" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" /></svg>
             <svg class="i-stop" width="12" height="12" viewBox="0 0 12 12"><rect width="12" height="12" rx="2.5" fill="currentColor" /></svg>

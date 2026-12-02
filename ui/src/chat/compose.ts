@@ -1,11 +1,11 @@
 /* What the message box knows and does: the AI's model and effort, how it works (Full auto or
    Studio and the two extras), the files waiting to go with the next message, and sending. */
 import { api, reqId, TOKEN } from "../api";
+import { store, type FollowUp } from "../store";
 import { H } from "./host";
 import { poke } from "./chatStore";
 import { HERE, at, troubleOf, troubleSaid } from "../remote/route";
 import { openPair } from "../remote/Pair";
-import { store } from "../store";
 import { boxMachine } from "../remote/remote";
 import { compactNow, idleDue, keeps, setKeep } from "./compact";
 import { askBtw } from "./Btw";
@@ -34,6 +34,7 @@ export const C = {
   pop: "",               /* the menu of the message box that is open: "add", "model", "account", "mode" or none */
   draftAccount: null as { ai: string; name: string } | null,   /* the account picked on the empty page (AccountChip) */
   startingRun: "",       /* the chat a studio run is being started from, until its first event or an error */
+  followUp: (get("followup") === "steer" ? "steer" : "queue") as FollowUp,
   box: null as HTMLTextAreaElement | null,
 };
 /* only Full auto and Studio are left: a saved Ask me or Overnight is Full auto now */
@@ -44,6 +45,28 @@ applyMode();
 export function setRunMode(id: string) { C.runMode = id; applyMode(); keep("runmode", id); }
 export function setSelfTest(v: boolean) { C.selfTest = v; keep("selftest", v ? "1" : "0"); poke(); }
 export function setGeminiMode(v: boolean) { C.geminiMode = !!v; keep("gemini", C.geminiMode ? "1" : "0"); poke(); }
+export function setFollowUp(mode: FollowUp) { C.followUp = mode; keep("followup", mode); store.set({ followUp: mode }); poke(); }
+export async function steerOldestQueued(p: any): Promise<boolean> {
+  if (!p || !p.q || !Array.isArray(p.q.items) || !p.q.items.length || p.q.paused) return false;
+  try {
+    const r = await api("/api/send-now", { agent: p.id, qid: p.q.items[0].qid });
+    if (r && !r.ok) note("Could not steer that queued message.");
+    return !!(r && r.ok);
+  } catch (e) { note("Could not reach the app."); return false; }
+}
+export async function editNewestQueued(p: any): Promise<boolean> {
+  if (!p || !p.q || !Array.isArray(p.q.items) || !p.q.items.length || !C.box) return false;
+  const last = p.q.items[p.q.items.length - 1];
+  try {
+    const r = await api("/api/unqueue", { agent: p.id, qid: last.qid });
+    if (r && r.ok) {
+      const curText = text().trim();
+      setText(curText ? last.text + "\n\n" + curText : last.text, true);
+      return true;
+    }
+    return false;
+  } catch (e) { return false; }
+}
 export const MAX_ATTACH = 10, MAX_BYTES = 30 * 1024 * 1024;
 const cur = () => H.agents.get(H.current);
 export const note = (text: string) => H.say(text);
@@ -372,7 +395,7 @@ function offline() {
   } else note(troubleSaid(m));
   return true;
 }
-export function send() {
+export function send(overrideSteer?: boolean) {
   const p = cur();
   if (offline()) return;
   if (!p) { sendFromDraft(); return; }
@@ -388,12 +411,15 @@ export function send() {
   const names = ready.map((a) => a.name);
   /* "/compact" alone compacts the chat, as the button beside the meter does (compact.ts); the words stay if it can't */
   if (said === "/compact" && !ready.length) { compactNow(p).then((ok) => { if (ok && text().trim() === "/compact") { C.box!.value = ""; fit(); } }); return; }
-  if (C.runMode === "studio" || H.leadsRun(p)) { studioSend(p, said, ready, C.runMode === "studio"); return; }
+  /* an explicit intent only when the user asked for one (the Steer setting, or ⌘↵ / the second button): with the
+     default Queue nothing is sent, so a plain chat queues and a studio run's Lead still reads it at its next step */
+  const steer = !p.busy ? undefined : overrideSteer !== undefined ? overrideSteer : C.followUp === "steer" ? true : undefined;
+  if (C.runMode === "studio" || H.leadsRun(p)) { studioSend(p, said, ready, C.runMode === "studio", steer); return; }
   /* When you return: a long chat whose cache has run out is compacted first, unless Keep was pressed */
   const first = idleDue(p) && !keeps(p);
   C.box!.value = ""; C.pending = []; fit();
   setKeep(p, false);
-  plainSend(p, said, ready, first);
+  plainSend(p, said, ready, first, steer);
 }
 /* the first message on an empty page makes the chat (tied to the project in front), then goes as usual */
 async function sendFromDraft() {
@@ -410,11 +436,11 @@ async function sendFromDraft() {
   if (H.current === id && H.agents.get(id)) send();
 }
 /* a message in the chosen ordinary mode (Full auto) */
-function plainSend(p: any, said: string, ready: Att[], compactFirst?: boolean) {
+function plainSend(p: any, said: string, ready: Att[], compactFirst?: boolean, steer?: boolean) {
   const names = ready.map((a) => a.name);
   /* a chat started from a researched idea carries the idea's details with its first message */
   const full = p.seed ? said + "\n\n" + p.seed : said; p.seed = null;
-  api("/api/send", Object.assign({ agent: p.id, text: full, selftest: C.selfTest, gemini: C.geminiMode, autopilot: C.autoPilot, overnight: C.overNight, full: C.fullAuto, model: modelOf(p) || null, effort: effortOf(p), attachments: names, client_request_id: reqId() }, compactFirst ? { compact_first: true } : {}))
+  api("/api/send", Object.assign({ agent: p.id, text: full, selftest: C.selfTest, gemini: C.geminiMode, autopilot: C.autoPilot, overnight: C.overNight, full: C.fullAuto, model: modelOf(p) || null, effort: effortOf(p), attachments: names, client_request_id: reqId() }, compactFirst ? { compact_first: true } : {}, typeof steer === "boolean" ? { steer } : {}))
     .then((r) => { if (!r || !r.ok) unsent(p, said, ready); }, () => unsent(p, said, ready));
 }
 /* a message that did not get through (the app, or the other computer, did not answer, or answered that it could not
@@ -432,7 +458,7 @@ function unsent(p: any, said: string, ready: Att[]) {
    it starts one with this chat as the Lead and the message as the idea; while another chat leads, nothing is sent.
    `chosen`: Studio is the mode picked under the box. Only then may a message start a run: a chat that only looked like
    the Lead (a run ended a moment ago) sends in the chosen ordinary mode once the fresh run says it leads nothing. */
-async function studioSend(p: any, said: string, ready: Att[], chosen: boolean) {
+async function studioSend(p: any, said: string, ready: Att[], chosen: boolean, steer?: boolean) {
   const names = ready.map((a) => a.name);
   C.box!.value = ""; C.pending = []; fit();
   const back = (why: string, link?: string) => {
@@ -443,17 +469,17 @@ async function studioSend(p: any, said: string, ready: Att[], chosen: boolean) {
   };
   const pr = p.project;
   /* no project folder: this message goes in Full auto */
-  if (!pr) { plainSend(p, said, ready); return; }
+  if (!pr) { plainSend(p, said, ready, false, steer); return; }
   let r; try { r = await api("/api/review?path=" + encodeURIComponent(pr.path)); } catch (e) { r = null; }
   if (!r || !r.ok) return back((r && r.error) || "Could not reach the app.");
   H.rvAll[pr.path] = r;
   const full = p.seed ? said + "\n\n" + p.seed : said;
   if (H.runActive(r.run) && r.run.lead === p.id) {
     p.seed = null;
-    api("/api/send", { agent: p.id, text: full, studio: true, selftest: C.selfTest, gemini: C.geminiMode, autopilot: false, overnight: true, full: true, model: modelOf(p) || null, effort: effortOf(p), attachments: names, client_request_id: reqId() }).then((r: any) => { if (!r || !r.ok) unsent(p, said, ready); }, () => unsent(p, said, ready));
+    api("/api/send", Object.assign({ agent: p.id, text: full, studio: true, selftest: C.selfTest, gemini: C.geminiMode, autopilot: false, overnight: true, full: true, model: modelOf(p) || null, effort: effortOf(p), attachments: names, client_request_id: reqId() }, typeof steer === "boolean" ? { steer } : {})).then((r: any) => { if (!r || !r.ok) unsent(p, said, ready); }, () => unsent(p, said, ready));
     return;
   }
-  if (!chosen) { poke(); plainSend(p, said, ready); return; }
+  if (!chosen) { poke(); plainSend(p, said, ready, false, steer); return; }
   if (H.runActive(r.run)) return back("This project's studio run is led by another chat.", pr.path);
   if (names.length) return back("Send files once the run has started: the message that starts it is words only.");
   if (!said) return back("Say what to make, then send.");

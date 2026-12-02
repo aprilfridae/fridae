@@ -6,7 +6,9 @@ import { defaultAi } from "../ai";
 import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
 import { Press } from "../ui/Press";
+import { Segmented } from "../ui/Segmented";
 import { Switch } from "../ui/Switch";
+import { setFollowUp } from "../chat/compose";
 import { whenOpened } from "./state";
 
 /* Your notes: counts for everything and for the project in front */
@@ -25,12 +27,17 @@ whenOpened(loadNotes);
 export function General() {
   const ais = useStore((s) => s.ais), n = notes.use();
   const st = useStore((s) => s.status) || {};
+  const followUp = useStore((s) => s.followUp);
   const start = defaultAi();
   return (
     <>
       <Group id="set-chats-start" title="New chats">
         <SettingsRow id="set-default-ai" title="New chats start on" desc="A chat's AI can be changed at any time from its message box."
           ctl={<div class="r-pills" id="ai-default">{ais.map(([id, name]) => <Press cls={"pill" + (start === id ? " on" : "")} pressed={start === id} onPress={async () => { await api("/api/ai", { choice: id }); await host.refresh(); }}>{name}</Press>)}</div>} />
+        <SettingsRow id="set-followup" find="steer queue follow-up busy interrupt" title="When sending while a chat works"
+          desc="Queue waits for the current turn to finish; Steer injects at the next step (or interrupts if the AI has no steering hook). Press Cmd/Ctrl+Enter for the opposite."
+          ctl={<Segmented id="followup-seg" label="Follow-up behavior" pressed value={followUp} onPick={setFollowUp}
+            options={[{ value: "queue", label: "Queue" }, { value: "steer", label: "Steer" }]} />} />
       </Group>
       <Group id="set-alerts" title="Alerts">
         <SettingsRow id="set-alert" find="notifications notify finished needs you badge" title="Tell me when a chat finishes or needs me"

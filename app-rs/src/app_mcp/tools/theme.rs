@@ -98,11 +98,11 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn theme_read_lists_six() {
+    fn theme_read_lists_built_ins() {
         let _serial = serial();
         let a = caller(false);
         let got = ok(&call(&a, "theme_read", json!({})));
-        assert_eq!(got["builtIn"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>(), ["Fridae", "Graphite", "Moss", "Tide", "Clay", "Lilac"]);
+        assert_eq!(got["builtIn"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>(), ["Fridae", "Graphite", "Moss", "Tide", "Clay", "Lilac", "Rose", "Amber", "Teal", "Indigo", "Crimson", "Slate"]);
         assert_eq!(got["builtIn"][2], json!({"id": "moss", "name": "Moss"}));
         assert_eq!(got["appearances"], json!(["light", "dark", "system"]));
         assert!(got.get("current").is_some(), "current is there (null before the window has said)");

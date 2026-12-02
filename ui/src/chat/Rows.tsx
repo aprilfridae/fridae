@@ -4,7 +4,7 @@ import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api, withToken } from "../api";
 import { zoom } from "../review/Lightbox";
 import { Waiting } from "../review/Waiting";
-import { pressOpenCode, pressSignIn } from "../ai";
+import { caps, pressOpenCode, pressSignIn } from "../ai";
 import { H } from "./host";
 import { askNight, drop, fresh, nightOpen, paintNightTag, partChanged, tlOf, touch, useChatStatusTick, useTick, type Part, type Row } from "./chatStore";
 import { sendApp } from "./compose";
@@ -407,12 +407,17 @@ export function RowBody({ row }: { row: Row }) {
     case "wait": return <div class={"wait-row" + en(row)}><Waiting path={row.path} /></div>;
     case "queue": return (
       <div class="qbox">
-        {row.items.map((q: any) => (
+        {row.items.map((q: any) => {
+          const hook = !!caps(H.chatAi(p)).steerable_hooks;
+          const act = p.busy && hook ? "Steer now" : "Send now";
+          const tip = p.busy ? (hook ? "Give it this now. It reads it at its next step and carries on." : "Stop what it's doing and send this now.") : "Send this now.";
+          return (
           <div class={"you queued" + en(row)} key={q.qid}>
             <div>{q.text}</div>
-            <span class="qmeta">{row.paused ? "Held while the studio run is paused. Sent when you press Resume." : row.kept ? "Kept. Sent with your next message." : "Waiting. Sent the moment it finishes."} {!row.paused && <button title={p.busy ? (/^(claude|gemini)$/.test(H.chatAi(p)) ? "Give it this now. It reads it at its next step and carries on." : "Stop what it's doing and send this now.") : "Send this now."} onClick={(ev) => queueCall(ev, "/api/send-now", p.id, q.qid, "Send now")}>Send now</button>} <button onClick={(ev) => queueCall(ev, "/api/unqueue", p.id, q.qid, "Remove")}>Remove</button></span>
+            <span class="qmeta">{row.paused ? "Held while the studio run is paused. Sent when you press Resume." : row.kept ? "Kept. Sent with your next message." : "Waiting. Sent the moment it finishes."} {!row.paused && <button title={tip} onClick={(ev) => queueCall(ev, "/api/send-now", p.id, q.qid, act)}>{act}</button>} <button onClick={(ev) => queueCall(ev, "/api/unqueue", p.id, q.qid, "Remove")}>Remove</button></span>
           </div>
-        ))}
+          );
+        })}
       </div>
     );
   }

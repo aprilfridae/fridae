@@ -46,7 +46,7 @@ ps. this shit is completely vibe coded
     <td width="50%"><img src="docs/screenshots/chat-light.png" alt="A chat in the light theme" /></td>
   </tr>
   <tr>
-    <td><b>Settings.</b> Six colour themes, light or dark, and every AI's account on each of your computers in one place.</td>
+    <td><b>Settings.</b> Twelve colour themes, light or dark, and every AI's account on each of your computers in one place.</td>
     <td><b>Light or dark,</b> with the text size you like.</td>
   </tr>
   <tr>
@@ -223,13 +223,19 @@ Fridae's own folder and brought up to date after every turn, and every chat asks
   <kbd>@</kbd> to pick a file of the project or a Knowledge note. **/btw** asks a side question while
   the AI works: it answers in a card above the box, with no tools, and the question never joins the chat
   or stops the work (one at a time in a chat; Stop or <kbd>Esc</kbd> ends it; not on ChatGPT chats, whose AI can't
-  run without its shell). A message you queue while the AI is busy has **Send now** under it, which hands it over
-  at once; a queued message you typed is still there if you close the chat and open it again. If a message can't be sent, its words and files come back. A chat compacts itself once it holds about
+  run without its shell). A message you queue while the AI is busy has **Send now** under it (**Steer now** on Claude
+  and Gemini), which hands it over at once. While a chat works, a **Steer** button beside Send gives it your message
+  at its next step (other AIs stop and take it first); <kbd>Cmd</kbd>+<kbd>Enter</kbd> does the same,
+  <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> steers the oldest queued message and <kbd>Option</kbd>+<kbd>↑</kbd> takes the newest
+  back into the box to edit. Settings, General, **When sending while a chat works** makes Steer the default
+  (then the button queues instead); a queued message you typed is still there if you close the chat and open it again. If a message can't be sent, its words and files come back. A chat compacts itself once it holds about
   400,000 tokens; change that, or leave it to the AI, in Settings, Chats, **Compact after**. A chat that moved to
   another of your accounts when one ran out goes back to the first once its usage resets.
   Turn on Settings, General, **Keep running in the tray when closed** and closing the window hides Fridae to
   the tray or menu bar, so working chats and Studio stay connected.
-  The usage page names each account by the email signed in to it. A reply that failed keeps **Retry** and
+  The usage page names each account by the email signed in to it, and shows the last 7, 14 or 30 days: new
+  tokens, turns, cache reads and the API-price estimate, a daily chart by AI (or by turns, total tokens or cost)
+  with its average, the token mix, each AI's share and the projects that used the most. A reply that failed keeps **Retry** and
   **Fork chat from here** in sight under it, with room so nothing below covers them.
   When a turn changes files, **See changes?** peeks out of the chat's top bar for a few seconds; press it and it
   grows into the changes, file by file, coloured as code. Each file has **Ask about this change**, **Show in
