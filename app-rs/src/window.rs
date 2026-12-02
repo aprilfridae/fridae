@@ -237,6 +237,9 @@ pub fn run(url: String) {
                 crate::remote_host::stop_for_exit();
                 agents::shut_down();
             }
+            // the Mac's menu bar, once the app has started (before then it has no application to hang it on)
+            #[cfg(target_os = "macos")]
+            Event::NewEvents(tao::event::StartCause::Init) => mac_menu(),
             Event::UserEvent(Ui::Drag) => {
                 let _ = window.drag_window();
             }
@@ -287,6 +290,48 @@ pub fn run(url: String) {
             _ => {}
         }
     });
+}
+
+/// The Mac's menu bar: Fridae's own menu (Hide, Quit) and Edit. The Mac sends Cmd+C, Cmd+V, Cmd+X, Cmd+A, Cmd+Z and
+/// Shift+Cmd+Z to the menu bar first, and the page only copies or pastes when an Edit menu item hands the key on, so
+/// without this menu those keys do nothing. Each item has no target, so it goes to whatever has the keyboard (a box in
+/// the page, or the page itself). Quit ends the app the way quitting from the Dock does (`Event::LoopDestroyed`).
+#[cfg(target_os = "macos")]
+fn mac_menu() {
+    use objc2::{MainThreadMarker, MainThreadOnly, sel};
+    use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem};
+    use objc2_foundation::NSString;
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    // an item: its name, what it does, and its key with Cmd (a capital letter adds Shift)
+    let item = |title: &str, action: objc2::runtime::Sel, key: &str| {
+        // SAFETY: each action is a selector AppKit's own responders answer (copy:, paste:, terminate: ...)
+        unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &NSString::from_str(title), Some(action), &NSString::from_str(key)) }
+    };
+    let menu = |title: &str, items: &[objc2::rc::Retained<NSMenuItem>]| {
+        let m = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(title));
+        for i in items {
+            m.addItem(i);
+        }
+        let top = NSMenuItem::new(mtm);
+        top.setSubmenu(Some(&m));
+        top
+    };
+    let bar = NSMenu::new(mtm);
+    // the first menu is always the app's own, whatever its title says
+    bar.addItem(&menu(APP, &[item(&format!("Hide {APP}"), sel!(hide:), "h"), NSMenuItem::separatorItem(mtm), item(&format!("Quit {APP}"), sel!(terminate:), "q")]));
+    bar.addItem(&menu(
+        "Edit",
+        &[
+            item("Undo", sel!(undo:), "z"),
+            item("Redo", sel!(redo:), "Z"),
+            NSMenuItem::separatorItem(mtm),
+            item("Cut", sel!(cut:), "x"),
+            item("Copy", sel!(copy:), "c"),
+            item("Paste", sel!(paste:), "v"),
+            item("Select All", sel!(selectAll:), "a"),
+        ],
+    ));
+    NSApplication::sharedApplication(mtm).setMainMenu(Some(&bar));
 }
 
 /// The Mac's own close, minimise and full screen buttons, in the page's 48 px top bar: the close button 16 px from the

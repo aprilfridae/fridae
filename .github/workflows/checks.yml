@@ -1,6 +1,7 @@
 # Quality gates, run on every push to main and on every pull request:
 #   * clippy, failing only on what app-rs/clippy.toml forbids (starting a process without the spawn lock, paths::Start)
 #   * the app's own tests (cargo test) on Linux, and the server build (no window) compiling
+#   * the Windows build compiling (cargo check on Windows)
 #   * the Python unit tests
 # Left out on purpose: tsc (the UI is built by esbuild, which does not type-check, and nobody has yet checked that the
 # UI's types pass, so a tsc step could fail on old code) and clippy's other lints (about the code's style, not its behaviour; turning them on
@@ -66,6 +67,20 @@ jobs:
       - name: The server build (no window) compiles
         working-directory: app-rs
         run: cargo check --no-default-features
+
+  # the Windows-only code (the app's own calls into Windows, such as the session-end watcher in headless.rs) compiles
+  # nowhere else, so it is checked on Windows on every push rather than first at release time
+  rust-check-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: The Windows build compiles
+        working-directory: app-rs
+        run: cargo check
 
   python-tests:
     runs-on: ubuntu-22.04

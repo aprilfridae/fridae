@@ -207,6 +207,8 @@ export function effortChoice(ai: string, model: string, effort: string): { level
     return { levels: ways.map((w) => [w, wayName(w)] as [string, string]), on: levelOf(model), pick: (id) => chooseModel(ai, r.levels![id], id) };
   }
   if (H.caps(ai).effort === false) return null;
+  /* Gemini's orchestrators think as hard as they choose: no effort is picked for them (antigravity.rs takes_effort) */
+  if (ai === "gemini" && /orchestrator/i.test(model)) return null;
   return { levels: EFFORTS, on: effort, pick: (id) => pickEffort(ai, id) };
 }
 /* OpenCode's models come from several providers ("OpenCode Go · glm-5.3"): [the provider, the model], or ["", name] */

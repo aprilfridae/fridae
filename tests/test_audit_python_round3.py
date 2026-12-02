@@ -162,6 +162,15 @@ class GitProgramSettings(Tmp):
         with self.assertRaises(rbxproject.ProjectError):
             rbxproject.git(["status"], self.tmp)
 
+    def test_worktree_settings_on_with_no_file_of_their_own_still_run_git(self):
+        # what git sparse-checkout leaves: the setting on, and no config.worktree yet
+        self.add("[extensions]\n\tworktreeConfig = true\n")
+        self.assertEqual(rbxproject._program_settings(self.tmp), [])
+        self.assertEqual(rbxproject.git(["status", "--porcelain"], self.tmp)[0], 0)
+        # an empty one is nothing to run either
+        open(os.path.join(self.tmp, ".git", "config.worktree"), "w").close()
+        self.assertEqual(rbxproject._program_settings(self.tmp), [])
+
     def test_git_that_cannot_be_asked_is_not_run(self):
         with mock.patch.object(rbxproject.subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 30)):
             with self.assertRaises(rbxproject.ProjectError):

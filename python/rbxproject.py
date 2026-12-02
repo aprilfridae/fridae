@@ -69,6 +69,22 @@ def _config_names(cwd, scope):
     return p.stdout.decode("utf-8", "replace").split("\0")
 
 
+def _worktree_config_exists(cwd):
+    """Whether this worktree has its own settings file (config.worktree). git turns worktree settings on without making
+    the file (git sparse-checkout does), and then refuses to list a file that is not there; with no file there is
+    nothing in it to run. When git cannot say where the file would be, it counts as there, so it is asked about and
+    git is not run if that fails too."""
+    try:
+        p = subprocess.run(["git"] + SAFE_GIT + ["rev-parse", "--git-path", "config.worktree"], cwd=cwd,
+                           capture_output=True, creationflags=no_window(), timeout=30)
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return True
+    where = p.stdout.decode("utf-8", "replace").strip()
+    if p.returncode != 0 or not where:
+        return True
+    return os.path.lexists(os.path.join(cwd, where))
+
+
 def _program_settings(cwd):
     """Extra `-c` settings that make every filter and diff program the project's own git settings name do nothing, in
     its .git/config, in any file that config includes and in a worktree's own config. A filter becomes `cat` (the
@@ -92,9 +108,9 @@ def _program_settings(cwd):
                             cwd=cwd, capture_output=True, creationflags=no_window(), timeout=30)
     except subprocess.TimeoutExpired:
         raise ProjectError("git did not answer, so Fridae does not run git here.")
-    if wt.stdout.strip() == b"true":
+    if wt.stdout.strip() == b"true" and _worktree_config_exists(cwd):
         more = _config_names(cwd, "--worktree")
-        if not more:
+        if more is None or more is False:
             raise ProjectError("git would not say what programs this project's worktree settings run, so Fridae does not "
                                "run git here.")
         names += more

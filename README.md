@@ -197,7 +197,8 @@ Fridae's own folder and brought up to date after every turn, and every chat asks
 **Knowledge** switch shows the map of your notes and skills instead. Pick a project and it has its tabs:
 
 - **Chat**: the project's conversation. In the message box, the button that names the AI and model
-  ("Claude · Opus") switches between **Claude**, **Gemini**, **Cursor** and **OpenCode** at any time. Experts a
+  ("Claude · Opus") switches between **Claude**, **Gemini**, **Cursor** and **OpenCode** at any time. Effort sits
+  beside the models; Gemini's orchestrators pick their own, so they show none. Experts a
   Lead starts are chats of their own, listed under the Lead's chat in the sidebar; press one to read that
   expert's work, or stop it. Gemini's own helpers show there too, each as a chat under the one that started it
   (to read only: they take no messages, and don't count toward the chats open at once).
@@ -215,7 +216,8 @@ Fridae's own folder and brought up to date after every turn, and every chat asks
 
 **New project** makes a project folder (or adds one you have) and, for a game, finds ideas from Roblox's live
 charts. Chats made without a project sit under **No project**. <kbd>⌘</kbd> <kbd>K</kbd> (<kbd>Ctrl</kbd> <kbd>K</kbd>
-on Windows) opens the palette, and <kbd>⌘</kbd> <kbd>/</kbd> lists every shortcut.
+on Windows) opens the palette, and <kbd>⌘</kbd> <kbd>/</kbd> lists every shortcut. On a Mac the menu bar has Edit (copy, paste,
+undo) and Quit (<kbd>⌘</kbd> <kbd>Q</kbd>).
 
 ## Studio mode
 

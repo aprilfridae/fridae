@@ -301,6 +301,8 @@ fn watch_session_end() {
         time: u32,
         pt_x: i32,
         pt_y: i32,
+        // (lPrivate, in the SDK's MSG since Windows 10: the same size either way, named so it is plain)
+        private: u32,
     }
     #[link(name = "kernel32", kind = "raw-dylib")]
     unsafe extern "system" {

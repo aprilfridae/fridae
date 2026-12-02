@@ -211,6 +211,12 @@ pub fn names_its_level(id: &str) -> bool {
     id.rsplit_once('-').is_some_and(|(_, last)| matches!(last, "low" | "medium" | "high" | "xhigh" | "max"))
 }
 
+/// Whether agy is given the effort setting with this model: never for one that names its own level, nor for an
+/// orchestrator (`gemini-pro-orchestrator-neon`), whose effort is its own and not chosen.
+pub fn takes_effort(id: &str) -> bool {
+    !names_its_level(id) && !id.contains("orchestrator")
+}
+
 /// A model's name for showing, from its id.
 pub fn model_name(id: &str) -> String {
     models().iter().find(|(known, _)| known == id).map(|(_, name)| name.clone()).unwrap_or_else(|| id.to_string())
@@ -991,6 +997,11 @@ mod tests {
         for id in ["gemini-pro-orchestrator", "gemini-pro-orchestrator-neon", "gemini-pro-orchestrator-argon", "high", ""] {
             assert!(!names_its_level(id), "{id}");
         }
+        // neither kind is given an effort: an orchestrator's is its own
+        for id in ["gemini-4-neon-high", "gemini-pro-orchestrator", "gemini-pro-orchestrator-neon", "gemini-pro-orchestrator-argon"] {
+            assert!(!takes_effort(id), "{id}");
+        }
+        assert!(takes_effort("gemini-4-neon"), "a model without a level of its own takes the setting");
     }
 
     fn settings(args: &[String]) -> Value {
