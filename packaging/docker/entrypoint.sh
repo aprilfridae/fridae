@@ -11,7 +11,11 @@ case "$PGID" in
     ''|*[!0-9]*) echo "PGID must be a number (it is '$PGID')." >&2; exit 1 ;;
 esac
 # 0, 00, 000 ... are all root, so compare as numbers; expr reads 007 as 7 (the shell's own arithmetic would read it as octal)
-PUID="$(expr "$PUID" + 0)"; PGID="$(expr "$PGID" + 0)"
+# (expr exits 1 when its answer is 0, which set -e would turn into a silent stop, hence the || true)
+PUID="$(expr "$PUID" + 0 || true)"; PGID="$(expr "$PGID" + 0 || true)"
+if [ -z "$PUID" ] || [ -z "$PGID" ]; then
+    echo "PUID and PGID must be plain numbers (they are '$PUID' and '$PGID')." >&2; exit 1
+fi
 if [ "$PUID" -eq 0 ]; then
     echo "PUID=0 would run Fridae and the AIs it starts as root. Use another user id (Unraid: 99)." >&2; exit 1
 fi

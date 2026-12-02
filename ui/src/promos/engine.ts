@@ -49,6 +49,7 @@ export async function engineInstall() {
   job = { running: true }; paint();
   let r: any = null;
   try { r = await api("/api/promo-engine", { action: "install" }); } catch (e) { job = { running: false, error: "Could not reach the app." }; paint(); return; }
+  if (r && r.ok === false) { job = { running: false, error: r.error || "The install could not start." }; paint(); return; }
   if (r && r.install) { job = r.install; paint(); }
 }
 export const engineReady = () => !!(engine && engine.ready);

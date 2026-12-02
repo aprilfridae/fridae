@@ -88,18 +88,24 @@ struct GamesLock(PathBuf, String);
 
 impl GamesLock {
     fn take(know: &Path) -> Option<GamesLock> {
+        GamesLock::take_within(know, crate::fridae_lock::WAIT)
+    }
+
+    fn take_within(know: &Path, wait: std::time::Duration) -> Option<GamesLock> {
         let lock = games_file(know).with_extension("json.lock");
         std::fs::create_dir_all(lock.parent()?).ok()?;
-        let until = std::time::Instant::now() + crate::fridae_lock::WAIT;
+        let until = std::time::Instant::now() + wait;
         loop {
             if let Ok(Some(mine)) = crate::fridae_lock::take(&lock) {
                 return Some(GamesLock(lock, mine));
             }
-            if crate::fridae_lock::is_stale(&lock, crate::fridae_lock::STALE) {
-                crate::fridae_lock::break_stale(&lock, crate::fridae_lock::STALE);
-            } else if std::time::Instant::now() > until {
+            // a stale lock just cleared is tried for again at once; one that could not be cleared (another waiter is
+            // clearing it, or it cannot be removed) is waited for like a held one, never spun on
+            let cleared = crate::fridae_lock::is_stale(&lock, crate::fridae_lock::STALE) && crate::fridae_lock::break_stale(&lock, crate::fridae_lock::STALE);
+            if std::time::Instant::now() > until {
                 return None;
-            } else {
+            }
+            if !cleared {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
         }
@@ -117,11 +123,12 @@ impl Drop for GamesLock {
 pub fn game_folder(know: &Path, project: &str, name: &str) -> String {
     // one change of the games file at a time in this app and across processes (the Python side's too); read once, so
     // what is written is what was read, and one that cannot be read is never written over (it would lose every
-    // game's link)
+    // game's link). The file's lock is waited for first, with this app's lock not yet held, so a wait for it never
+    // holds up the app's other callers; only then is this app's lock taken, which is never held across a wait
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let key = path_key(project);
     let held = GamesLock::take(know);
+    let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let read = read_games(know);
     let readable = held.is_some() && read.is_some();
     let mut have = read.unwrap_or_default();
@@ -246,6 +253,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_stale_games_lock_that_cannot_be_cleared_is_waited_for_until_the_deadline_without_spinning() {
+        let know = tmp("games-stuck-lock");
+        let lock = games_file(&know).with_extension("json.lock");
+        std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+        // a lock naming no process, long untouched: stale
+        std::fs::write(&lock, "").unwrap();
+        let f = std::fs::OpenOptions::new().write(true).open(&lock).unwrap();
+        f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(120)).unwrap();
+        // but another waiter is clearing it right now (its side file is fresh), so this one can never clear it
+        std::fs::write(lock.with_extension("lock.breaking"), "").unwrap();
+        crate::fridae_lock::TRIES.with(|t| t.set(0));
+        let t = std::time::Instant::now();
+        assert!(GamesLock::take_within(&know, std::time::Duration::from_millis(300)).is_none());
+        let (took, tries) = (t.elapsed(), crate::fridae_lock::TRIES.with(|t| t.get()));
+        assert!(took >= std::time::Duration::from_millis(300) && took < std::time::Duration::from_secs(3), "ends at its deadline: {took:?}");
+        assert!(tries <= 30, "it waits between tries, never spins: {tries} tries");
     }
 
     #[test]

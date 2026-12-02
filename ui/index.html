@@ -1270,6 +1270,7 @@ async function ensureChat(key, fresh) {
    message is sent (or a start button is pressed), so looking around never takes an agent slot. */
 let draftOn = false;   /* the empty page is showing (ui/src/chat draws it: the welcome and the start card) */
 function showDraft(key) {
+  openSeq++;   /* a saved chat still being opened must not take the page back from this one */
   current = null; draftOn = true;
   const pr = (projects.projects || []).find((x) => x.path === key);
   fridaeDo((f) => f.chat.draft(key, pr));

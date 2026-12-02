@@ -15,10 +15,10 @@
 //!   (`FRIDAE_GIT_ASKPASS`): the helper trades that code, once, with the app over 127.0.0.1 for the token, and only
 //!   while that push runs (`Trade`). That push runs in a repository of the app's own (`PushRepo`), which borrows the
 //!   project's commits and nothing else, with neither the system's nor the user's git settings
-//!   (`GIT_CONFIG_NOSYSTEM`, an empty `GIT_CONFIG_GLOBAL`) and `GIT_TERMINAL_PROMPT=0`: no credential helper is asked
-//!   or written, nothing waits at a prompt, and no setting of the project's (which an agent can change at any moment,
-//!   even after it was checked) takes part. The user's `~/.gitconfig`, keychain and `gh` sign-in are never changed.
-//!   The push goes to the repository's address itself, never to a remote's name.
+//!   (`GIT_CONFIG_NOSYSTEM`, an empty `GIT_CONFIG_GLOBAL` and an empty home of its own) and `GIT_TERMINAL_PROMPT=0`:
+//!   no credential helper is asked or written, nothing waits at a prompt, and no setting of the project's (which an
+//!   agent can change at any moment, even after it was checked) takes part. The user's `~/.gitconfig`, keychain and
+//!   `gh` sign-in are never changed. The push goes to the repository's address itself, never to a remote's name.
 //!
 //! Creating a repository or pushing happens only from the two buttons in Project details (`put`, `push`): agents
 //! have no tool for either. A push goes only to the repository Put on GitHub made for that project (`targets.json`
@@ -592,30 +592,47 @@ fn reply(ok: bool) -> Value {
 /// asking the user's credential helpers or a terminal; with `askpass` (a `Trade`'s "<port>:<code>"), the app answers
 /// git's prompts. Ended after `PUSH_WAIT`.
 fn git(dir: &Path, args: &[&str], askpass: Option<&str>) -> (bool, String) {
+    let (ok, out, err) = git_parts(dir, args, askpass);
+    let text = [out.trim(), err.trim()].iter().filter(|t| !t.is_empty()).copied().collect::<Vec<_>>().join("\n");
+    (ok, text)
+}
+
+/// What git printed for a question it answers (`rev-parse`): its own output alone, never a warning beside it.
+fn git_out(dir: &Path, args: &[&str]) -> (bool, String) {
+    let (ok, out, _) = git_parts(dir, args, None);
+    (ok, out)
+}
+
+/// `git`, with what git printed and what it said went wrong kept apart: (whether it worked, its output, its errors).
+fn git_parts(dir: &Path, args: &[&str], askpass: Option<&str>) -> (bool, String, String) {
     let mut cmd = Command::new("git");
     cmd.args(crate::projects::GIT_SAFE).args(["-c", "credential.helper=", "-c", "core.askPass="]).args(args).current_dir(dir).stdin(Stdio::null());
     cmd.env("GIT_TERMINAL_PROMPT", "0").env_remove("SSH_ASKPASS").env_remove(ASKPASS_ENV).env_remove("GIT_ASKPASS");
     #[cfg(test)]
     tests::isolate(&mut cmd);
     if let Some(spec) = askpass {
-        let Some(helper) = askpass_program() else { return (false, "Fridae could not find its own program to hand git the sign-in.".to_string()) };
+        let Some(helper) = askpass_program() else { return (false, String::new(), "Fridae could not find its own program to hand git the sign-in.".to_string()) };
         // the sign-in is only ever handed to git in the app's own repository (`PushRepo`, `dir`), with no settings but
-        // its own: none of the system's, none of the user's (an agent can write `~/.gitconfig` too)
-        let empty = folder().join("empty.gitconfig");
-        if fs::write(&empty, "").is_err() {
-            return (false, "Fridae could not get ready to hand git the sign-in.".to_string());
+        // its own: none of the system's, none of the user's (an agent can write `~/.gitconfig` too). Its home is an
+        // empty folder of that repository's own, with an empty settings file of its own: a git too old to know
+        // `GIT_CONFIG_GLOBAL` (before 2.32) reads the settings in its home, and two pushes never share the file
+        let home = dir.join(PUSH_HOME);
+        let empty = home.join("gitconfig");
+        if fs::create_dir_all(&home).is_err() || fs::write(&empty, "").is_err() {
+            return (false, String::new(), "Fridae could not get ready to hand git the sign-in.".to_string());
         }
         cmd.env("GIT_DIR", dir).env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", &empty).env_remove("GIT_CONFIG_PARAMETERS").env_remove("GIT_CONFIG_COUNT");
+        cmd.env("HOME", &home).env("XDG_CONFIG_HOME", &home);
         cmd.env("GIT_ASKPASS", helper).env(ASKPASS_ENV, spec);
     }
     match crate::signin::run_fed(cmd, PUSH_WAIT, None, "github", &|| false) {
-        Some((out, err, ok)) => {
-            let text = [out.trim(), err.trim()].iter().filter(|t| !t.is_empty()).copied().collect::<Vec<_>>().join("\n");
-            (ok, text)
-        }
-        None => (false, "Git did not finish in time.".to_string()),
+        Some((out, err, ok)) => (ok, out, err),
+        None => (false, String::new(), "Git did not finish in time.".to_string()),
     }
 }
+
+/// The empty home folder inside the app's own repository that a push runs git with (`git_parts`).
+const PUSH_HOME: &str = "fridae-home";
 
 /// "owner/name" as GitHub names a repository, when `repo` is one.
 fn repo_ok(repo: &str) -> bool {
@@ -675,7 +692,7 @@ fn ready(path: &str) -> Result<(PathBuf, String), String> {
     if !git(&dir, &["rev-parse", "--verify", "--quiet", "HEAD"], None).0 {
         return Err("Commit your files first, then send them to GitHub.".to_string());
     }
-    let (ok, branch) = git(&dir, &["symbolic-ref", "--quiet", "--short", "HEAD"], None);
+    let (ok, branch) = git_out(&dir, &["symbolic-ref", "--quiet", "--short", "HEAD"]);
     let branch = branch.trim().to_string();
     if !ok || branch.is_empty() {
         return Err("The project is not on a branch right now. Switch to a branch, then try again.".to_string());
@@ -692,7 +709,7 @@ fn ready(path: &str) -> Result<(PathBuf, String), String> {
 /// sign-in (any `credential.*`, `core.sshCommand`, `core.gitProxy`, any `protocol.*`). The user's own global settings
 /// are theirs and are not judged (and none of them, nor these, take part in the push itself: `PushRepo`).
 fn config_problem(dir: &Path, remote: &str) -> Option<String> {
-    let (ok, out) = git(dir, &["config", "--includes", "--list", "--show-scope"], None);
+    let (ok, out) = git_out(dir, &["config", "--includes", "--list", "--show-scope"]);
     if !ok {
         return Some("Fridae could not read this project's git settings.".to_string());
     }
@@ -733,7 +750,7 @@ fn check_target(dir: &Path, repo: &str, remote: &str) -> Result<(), String> {
     if let Some(why) = config_problem(dir, remote) {
         return Err(why);
     }
-    let (ok, url) = git(dir, &["remote", "get-url", "--push", "--all", remote], None);
+    let (ok, url) = git_out(dir, &["remote", "get-url", "--push", "--all", remote]);
     let want = format!("{}/{repo}", web_base());
     let lines: Vec<&str> = url.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     if !ok || lines.len() != 1 || !(lines[0] == want || lines[0] == format!("{want}.git")) {
@@ -755,7 +772,7 @@ impl Drop for PushRepo {
 }
 
 fn push_repo(dir: &Path, sha: &str) -> Option<PushRepo> {
-    let (ok, common) = git(dir, &["rev-parse", "--git-common-dir"], None);
+    let (ok, common) = git_out(dir, &["rev-parse", "--git-common-dir"]);
     let common = dir.join(common.trim());
     let objects = common.join("objects");
     let text = objects.to_string_lossy().to_string();
@@ -769,17 +786,35 @@ fn push_repo(dir: &Path, sha: &str) -> Option<PushRepo> {
     fs::write(repo.0.join("config"), format).ok()?;
     fs::write(repo.0.join("HEAD"), "ref: refs/heads/main\n").ok()?;
     fs::write(repo.0.join("objects").join("info").join("alternates"), format!("{text}\n")).ok()?;
-    // a shallow copy's history stops where it says
-    if common.join("shallow").is_file() {
-        fs::copy(common.join("shallow"), repo.0.join("shallow")).ok()?;
+    // a shallow copy's history stops where it says: copied only when it is a plain file (never one it points to)
+    // that is small and holds nothing but commit ids, so no other file's words reach git's errors or the page
+    match fs::symlink_metadata(common.join("shallow")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return None,
+        Ok(m) => fs::write(repo.0.join("shallow"), shallow_text(&common.join("shallow"), &m)?).ok()?,
     }
     Some(repo)
+}
+
+/// The most a `.git/shallow` file is read of (each line is one commit id).
+const SHALLOW_MAX: u64 = 1 << 20;
+
+/// What a project's `.git/shallow` holds, when it is a plain file of at most `SHALLOW_MAX` whose every line is a
+/// commit id (40 or 64 hex digits).
+fn shallow_text(path: &Path, meta: &fs::Metadata) -> Option<String> {
+    if !meta.file_type().is_file() || meta.len() > SHALLOW_MAX {
+        return None;
+    }
+    let mut text = String::new();
+    fs::File::open(path).ok()?.take(SHALLOW_MAX + 1).read_to_string(&mut text).ok()?;
+    let ok = text.len() as u64 <= SHALLOW_MAX && text.lines().all(|l| matches!(l.len(), 40 | 64) && l.bytes().all(|b| b.is_ascii_hexdigit()));
+    ok.then_some(text)
 }
 
 /// Push the current branch to a GitHub repository ("owner/name") with the app's sign-in, to the repository's own
 /// address, then note it as pushed to `remote` (as `push -u` would). The line to show, and whether it worked.
 fn push_branch(dir: &Path, repo: &str, remote: &str, branch: &str, token: String) -> (bool, String) {
-    let (ok, sha) = git(dir, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}^{{commit}}")], None);
+    let (ok, sha) = git_out(dir, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}^{{commit}}")]);
     let sha = sha.trim().to_string();
     if !ok || sha.len() < 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
         return (false, "Fridae could not read the branch to send.".to_string());
@@ -886,7 +921,7 @@ fn put_now(path: &str, dir: &Path, branch: &str, name: &str, private: bool, toke
     if !repo_ok(&full) || v["clone_url"].as_str() != Some(clone.as_str()) {
         return (false, "GitHub's answer did not name the new repository in a way Fridae could check.".to_string());
     }
-    let (has_origin, origin) = git(dir, &["remote", "get-url", "origin"], None);
+    let (has_origin, origin) = git_out(dir, &["remote", "get-url", "origin"]);
     let remote = if !has_origin {
         let (ok, out) = git(dir, &["remote", "add", "origin", &clone], None);
         if !ok {
@@ -1509,6 +1544,61 @@ pub(crate) mod tests {
         let bare = s.repos.join("tester").join("late.git");
         assert_eq!(sh_git(&bare, &["rev-parse", "main"]), sh_git(dir, &["rev-parse", "HEAD"]));
         assert!(!fs::read_dir(folder()).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("push-")), "the app's own repository is gone");
+    }
+
+    #[test]
+    fn a_shallow_file_is_copied_only_when_it_is_a_small_plain_list_of_commit_ids() {
+        let (_held, s) = setup(&[], vec![]);
+        let path = project(&s);
+        let dir = Path::new(&path);
+        let sha = sh_git(dir, &["rev-parse", "HEAD"]);
+        let shallow = dir.join(".git").join("shallow");
+        // none: nothing to copy
+        assert!(!push_repo(dir, &sha).unwrap().0.join("shallow").exists());
+        // commit ids: copied as they are
+        fs::write(&shallow, format!("{sha}\n{}\n", "a".repeat(64))).unwrap();
+        let own = push_repo(dir, &sha).unwrap();
+        assert_eq!(fs::read_to_string(own.0.join("shallow")).unwrap(), fs::read_to_string(&shallow).unwrap());
+        drop(own);
+        // another file's words (a secret) never reach git's errors; nor does a huge file
+        fs::write(&shallow, format!("{sha}\ngho_secret\n")).unwrap();
+        assert!(push_repo(dir, &sha).is_none());
+        fs::write(&shallow, format!("{sha}\n").repeat((SHALLOW_MAX / 41 + 2) as usize)).unwrap();
+        assert!(push_repo(dir, &sha).is_none());
+        // a link to another file, even one that holds only commit ids, is never followed
+        #[cfg(unix)]
+        {
+            let elsewhere = dir.join("ids.txt");
+            fs::write(&elsewhere, format!("{sha}\n")).unwrap();
+            fs::remove_file(&shallow).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, &shallow).unwrap();
+            assert!(push_repo(dir, &sha).is_none());
+            fs::remove_file(&shallow).unwrap();
+            std::os::unix::fs::symlink("/dev/zero", &shallow).unwrap();
+            assert!(push_repo(dir, &sha).is_none());
+        }
+        let _ = fs::remove_file(&shallow);
+    }
+
+    #[test]
+    fn the_push_runs_with_an_empty_home_and_settings_file_of_its_own() {
+        let (_held, s) = setup(&[], vec![]);
+        let path = project(&s);
+        let dir = Path::new(&path);
+        let sha = sh_git(dir, &["rev-parse", "HEAD"]);
+        let (one, two) = (push_repo(dir, &sha).unwrap(), push_repo(dir, &sha).unwrap());
+        // `~` in a setting is the home git runs with: the push's own empty folder (a git before 2.32 reads its
+        // settings from there), never the user's
+        let mut config = fs::read_to_string(one.0.join("config")).unwrap();
+        config.push_str("[x]\n\ty = ~/z\n");
+        fs::write(one.0.join("config"), config).unwrap();
+        let (ok, out, _) = git_parts(&one.0, &["config", "--path", "--get", "x.y"], Some("1:00"));
+        assert!(ok, "{out}");
+        assert_eq!(Path::new(out.trim()), one.0.join(PUSH_HOME).join("z"));
+        let (_, out, _) = git_parts(&one.0, &["config", "--global", "--list", "--show-origin"], Some("1:00"));
+        assert!(out.trim().is_empty(), "nothing global: {out}");
+        git_parts(&two.0, &["config", "--global", "--list"], Some("1:00"));
+        assert!(one.0.join(PUSH_HOME).join("gitconfig").is_file() && two.0.join(PUSH_HOME).join("gitconfig").is_file(), "a settings file for each push");
     }
 
     #[test]

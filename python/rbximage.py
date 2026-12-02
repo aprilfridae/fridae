@@ -662,9 +662,9 @@ def source_file(source):
     raw = os.path.expanduser(raw)
     if not os.path.isabs(raw):
         raw = os.path.join(_project() or os.getcwd(), raw)
-    if not raw.lower().endswith(rbxgen.IMAGE_ENDINGS):
+    real = os.path.realpath(raw)   # first where it really is: a link named .png may lead to any file
+    if not real.lower().endswith(rbxgen.IMAGE_ENDINGS):
         raise ImageError("Only an image file can be kept (.png, .jpg, .jpeg or .webp); \"%s\" is not one." % os.path.basename(raw)[:80])
-    real = os.path.realpath(raw)
     if not (any(_inside(real, root) for root in _own_folders()) or _generated_by_agy(real)):
         raise ImageError("The source must be an image inside the game's project folder, this chat's own folder, the app's "
                          "images, icons, textures, shots, attachments or chat pictures, or the file your own generate_image "
@@ -673,6 +673,13 @@ def source_file(source):
         raise ImageError("There is no such file: %s" % raw[:300])
     if os.path.getsize(real) > MAX_SOURCE:
         raise ImageError("That file is over %d MB, which is too large to keep as an image." % (MAX_SOURCE // (1024 * 1024)))
+    try:
+        with open(real, "rb") as f:
+            head = f.read(12)
+    except OSError:
+        raise ImageError("That file could not be read: %s" % raw[:300])
+    if not (head.startswith(b"\x89PNG\r\n\x1a\n") or head.startswith(b"\xff\xd8\xff") or (head[:4] == b"RIFF" and head[8:12] == b"WEBP")):
+        raise ImageError("\"%s\" is not an image: it does not open as a PNG, JPEG or WebP, so it was not read." % os.path.basename(real)[:80])
     return real
 
 

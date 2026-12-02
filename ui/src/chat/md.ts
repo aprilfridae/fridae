@@ -27,6 +27,8 @@ export function fileOf(url: string): string {
   try { u = decodeURIComponent(u); } catch (e) { /* a stray % stays as it is */ }
   if (/^[\\/]{2}/.test(u)) return "";   /* a network share (//host/share, \\host\share, /\host) */
   if (/^\/[A-Za-z]:[\\/]/.test(u)) u = u.slice(1);
+  /* only a path from the root counts: `file:relative/x` is nothing here */
+  if (!/^(\/|[A-Za-z]:[\\/])/.test(u)) return "";
   return u.length > 1 ? u : "";
 }
 /* bold, then: text already escaped */

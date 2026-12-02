@@ -58,6 +58,15 @@ class EconomyError(KitError):
     pass
 
 
+def _dump(data):
+    """The JSON for a result. A number that is not a real number (NaN, infinity) is refused in words, never written."""
+    try:
+        return json.dumps(data, separators=(",", ":"), allow_nan=False)
+    except ValueError:
+        raise EconomyError("A number in this economy grew past what can be written (infinite or not a number). "
+                           "Use smaller prices, growth or incomes.")
+
+
 def _num(d, key, where, default=None, low=None, high=None, whole=False):
     v = d.get(key, default) if isinstance(d, dict) else default
     if v is None:
@@ -136,7 +145,7 @@ def _upgrades(cfg):
         names.add(name)
         costs = u.get("costs")
         if costs is not None:
-            if not isinstance(costs, list) or not costs or any(isinstance(c, bool) or not isinstance(c, (int, float)) or c < 0 for c in costs):
+            if not isinstance(costs, list) or not costs or any(isinstance(c, bool) or not isinstance(c, (int, float)) or c < 0 or c != c or c == float("inf") for c in costs):
                 raise EconomyError("%s: \"costs\" must be a list of prices, zero or more each." % where)
             max_level, g, base = len(costs), {"type": "list"}, 0.0
         else:
@@ -487,7 +496,7 @@ def report(res):
     slim["timeline"] = [{"n": e["n"], "time": round(e["time"], 2), "wait": round(e["wait"], 2), "bought": e["what"], "level": e["level"],
                          "cost": float("%.6g" % e["cost"]), "income_after": float("%.6g" % e["income"])} for e in ev]
     slim["timeline_sampled"] = sampled
-    lines += ["", "JSON:", json.dumps(slim, separators=(",", ":"))]
+    lines += ["", "JSON:", _dump(slim)]
     return "\n".join(lines)
 
 
@@ -645,7 +654,7 @@ def report_drops(res):
                   "  simulated over %d trials: p50 %d, p90 %d, p99 %d" % (res["trials"], s["p50"], s["p90"], s["p99"])]
     if res.get("note"):
         lines.append(res["note"])
-    lines += ["", "JSON:", json.dumps(res, separators=(",", ":"))]
+    lines += ["", "JSON:", _dump(res)]
     return "\n".join(lines)
 
 

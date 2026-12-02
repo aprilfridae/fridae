@@ -249,8 +249,8 @@ def _caption_text(recipe):
 
 
 def _write_caption(path, text):
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(text)
+    # renamed into place: a link left at the caption's place is replaced, never written through to what it points at
+    rbxpaths.write_atomic(path, text)
 
 
 def card_id(folder):

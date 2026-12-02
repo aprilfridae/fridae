@@ -23,7 +23,7 @@ STATUS = {"ok": True, "version": "1.2.3", "studio": True, "blender": True, "swar
                              "gemini": {"offered": True, "state": "in", "who": "personal@example.com"}, "cursor": {"offered": True, "state": "out"}},
                  "accounts": {"claude": {"offered": True, "accounts": [{"id": "claude:work", "name": "work", "n": 2}], "most": 20}},
                  "opencode": {"signed_in": ["OpenCode Go"], "known": True}},
-          "compact_idle": "on_return", "compact_after": None}
+          "compact_idle": "on_return", "compact_after": 400000}
 # what the other computer installs when asked (Settings, Connections), and its status while it does
 INSTALLING = ["gemini", "cursor"]
 # the AIs whose own account Sign out signs out (their tools have a sign-out; agy has none)

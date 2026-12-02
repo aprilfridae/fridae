@@ -294,7 +294,11 @@ fn the_watchdog_wakes_the_lead_and_stops_a_silent_member() {
     assert_eq!(state(&lead.id, "beta"), "stopped");
     assert!(sent_to(&ba.id).contains(&"<stopped>".to_string()));
     assert!(ba.writer().is_none(), "its Studio turn is released");
-    assert!(!b.tree.unwrap().exists(), "its copy is released");
+    let tree = b.tree.unwrap();
+    assert!(tree.is_dir(), "its copy stays while the stopped turn is still ending, never removed from under its process");
+    ba.set_running_for_test(false);
+    turn_ended(&ba, true);
+    assert!(!tree.exists(), "its copy is released once its turn is over");
     assert!(read_board(&run_of(&lead.id)).iter().any(|p| p["text"].as_str().unwrap().contains("@beta was silent")));
     let _ = a;
     done(&lead.id);
@@ -317,6 +321,37 @@ fn a_ceiling_of_one_works_one_at_a_time() {
     assert_eq!(sent_to(&b.id).len(), 1, "resumed once alpha is parked");
     TEST_CEILING.with(|c| c.set(None));
     done(&lead.id);
+}
+
+#[test]
+fn a_member_whose_short_turn_ended_holds_no_place_under_the_ceiling() {
+    let _s = serial();
+    TEST_CEILING.with(|c| c.set(Some(1)));
+    let d = repo("short-turn");
+    let lead = lead_of(&d, "short-turn");
+    let (_, a) = member(&lead, "alpha", false);
+    let (_, b) = member(&lead, "beta", false);
+    // alpha is resumed and its turn is over in a moment, well inside STARTING_FOR
+    post_from(&lead.id, &["@alpha".into()], "msg", "look at the map").unwrap();
+    assert_eq!(sent_to(&a.id).len(), 1);
+    turn_ended(&a, false);
+    let cleared = with_run(&lead.id, |r| r.members.iter().find(|m| m.name == "alpha").unwrap().woken_at.is_none());
+    post_from(&lead.id, &["@beta".into()], "msg", "start on the shop").unwrap();
+    let beta_sent = sent_to(&b.id).len();
+    // gamma is resumed and its turn takes its slot: from then on the slot counts it, not its wake
+    let (_, c) = member(&lead, "gamma", false);
+    turn_ended(&b, false);
+    post_from(&lead.id, &["@gamma".into()], "msg", "check the lighting").unwrap();
+    assert_eq!(sent_to(&c.id).len(), 1);
+    c.set_running_for_test(true);
+    with_run(&lead.id, |r| pump(r));
+    let slot_cleared = with_run(&lead.id, |r| r.members.iter().find(|m| m.name == "gamma").unwrap().woken_at.is_none());
+    c.set_running_for_test(false);
+    TEST_CEILING.with(|c| c.set(None));
+    done(&lead.id);
+    assert!(cleared, "a turn that ended no longer counts as about to start");
+    assert_eq!(beta_sent, 1, "beta takes the place alpha's ended turn left");
+    assert!(slot_cleared, "a member holding its slot is counted by the slot alone");
 }
 
 #[test]

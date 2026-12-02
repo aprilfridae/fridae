@@ -42,8 +42,7 @@ def _file_key(path):
 
 def _atomic_copy(src, dst):
     os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
-    shutil.copyfile(src, dst + ".tmp")
-    rbxpaths.replace(dst + ".tmp", dst)
+    rbxpaths.copy_atomic(src, dst)
 
 
 def _run_node(script, *args):

@@ -30,7 +30,7 @@ export function run(cmd: Cmd, n?: number) {
     /* in a chat, Find in it; on Overview, Find a note (on the Knowledge map, shown first if need be) */
     case "find":
       if (H.view === "chat" && H.current) { leaveWindows(); findOpen(); }   /* over Settings or Usage, they are put away first */
-      else if (store.get().nav.view === "all" && !document.body.classList.contains("setup") && !document.body.classList.contains("usage")) { if (ovMode.get() !== "knowledge") setMode("knowledge"); noteFindOpen(); }
+      else if (store.get().nav.view === "all") { leaveWindows(); if (ovMode.get() !== "knowledge") setMode("knowledge"); noteFindOpen(); }
       return;
     case "changes": if (H.view === "chat") { leaveWindows(); changesToggle(); } return;
     case "newChat": host.newChat(H.curProj || ""); return;

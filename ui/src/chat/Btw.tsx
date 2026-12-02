@@ -1,10 +1,11 @@
 /* /btw: a side question while a chat works, answered aside (app-rs Agent::btw, as Claude Code's /btw): the answer
    grows out of the message box (Sprout.tsx) and never joins the chat, and the work goes on. Each question stays in
    the card, newest last, until Clear. The card closes with its close button, a press anywhere outside the message
-   box, or Esc; "/btw" alone opens it again. */
+   box, or Esc anywhere in the chat; "/btw" alone opens it again. */
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { api } from "../api";
 import { H } from "./host";
+import { C } from "./compose";
 import { poke } from "./chatStore";
 import { md } from "./md";
 import { wireChips } from "./appTools";
@@ -53,13 +54,18 @@ export function BtwCard({ p, hide }: { p: any; hide: boolean }) {
     document.addEventListener("mousedown", away, true);
     return () => document.removeEventListener("mousedown", away, true);
   }, [open, p && p.id]);
-  /* Esc, from anywhere in the message box's area, closes it */
+  /* Esc, from anywhere in the chat, closes it; but a menu, the commands or a window that is open has the key first,
+     and a field being typed in (rename, find) keeps it. This looks before the page's own Escape closes any menu, so
+     one press never closes both. */
   useEffect(() => {
     if (!open) return;
     const esc = (ev: KeyboardEvent) => {
-      if (ev.key !== "Escape" || ev.isComposing) return;
-      const c = document.querySelector(".composer");
-      if (c && ev.composedPath().includes(c) && closeBtw(p)) { ev.preventDefault(); ev.stopPropagation(); }
+      if (ev.key !== "Escape" || ev.isComposing || ev.defaultPrevented) return;
+      const b = document.body.classList, t = ev.target as Element | null, c = document.querySelector(".composer");
+      if (b.contains("setup") || b.contains("usage") || b.contains("pd-open")) return;
+      if (C.pop || document.querySelector("#slash-wrap .slash, .menu.on")) return;
+      if (t && t.closest && t.closest("input, select, [contenteditable]") && !(c && c.contains(t))) return;
+      if (closeBtw(p)) { ev.preventDefault(); ev.stopPropagation(); }
     };
     document.addEventListener("keydown", esc, true);
     return () => document.removeEventListener("keydown", esc, true);

@@ -13,6 +13,7 @@ They are searched as rbx_vault shelves `yours` and `game` (indexed fresh each ti
 rules files to every agent's instructions. Nothing here reads or writes outside those places.
 """
 import contextlib
+import errno
 import json
 import os
 import re
@@ -298,7 +299,13 @@ def migrate_lessons():
     if os.path.isfile(old) and not os.path.exists(new):
         try:
             os.makedirs(home_notes(), exist_ok=True)
-            rbxpaths.replace(old, new)
+            try:
+                rbxpaths.replace(old, new)
+            except OSError as e:
+                if e.errno != errno.EXDEV:   # the two folders are on different disks: copy, then remove the old one
+                    raise
+                rbxpaths.copy_atomic(old, new)
+                os.remove(old)
         except OSError:
             pass
 

@@ -135,14 +135,19 @@ def replace(src, dst, wait=2.0):
             time.sleep(0.01)
 
 
-def write_json(path, data, **options):
-    """Write JSON beside the file and rename it into place, so a reader never finds half a file. The temporary file
-    has a name of its own, so two writers at once never share (and spoil) one."""
+def write_atomic(path, data):
+    """Write text (str) or bytes beside the file and rename it into place, so a reader never finds half a file and a
+    link at `path` is replaced by the new file, never written through. The temporary file has a name of its own, so
+    two writers at once never share (and spoil) one."""
     import secrets
     tmp = "%s.%d.%s.tmp" % (path, os.getpid(), secrets.token_hex(4))
     try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, **options)
+        if isinstance(data, bytes):
+            with open(tmp, "wb") as f:
+                f.write(data)
+        else:
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(data)
         replace(tmp, path)
     except BaseException:
         try:
@@ -152,15 +157,45 @@ def write_json(path, data, **options):
         raise
 
 
+def copy_atomic(src, dst):
+    """Copy a file to `dst` through a temporary file of its own and rename it into place (see write_atomic)."""
+    import secrets, shutil
+    tmp = "%s.%d.%s.tmp" % (dst, os.getpid(), secrets.token_hex(4))
+    try:
+        shutil.copyfile(src, tmp)
+        replace(tmp, dst)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def write_json(path, data, **options):
+    """Write JSON beside the file and rename it into place (see write_atomic)."""
+    write_atomic(path, json.dumps(data, **options))
+
+
 # ------------------------------------------------------------------ where a tool may write
+CASE_BLIND = sys.platform in ("win32", "darwin")  # the usual disks there ignore case: NO-BROWSER is no-browser
+
+
+def _folded(path):
+    """Where `path` really is (links followed), written so that two spellings of one place on a disk that ignores case
+    come out the same."""
+    p = os.path.normcase(os.path.realpath(path))
+    return p.casefold() if CASE_BLIND else p
+
+
 def is_inside(path, root):
     """Whether `path` is `root` or lies inside it, judged by where both really are (links followed, case folded on
-    Windows). A different Windows drive, or anything that cannot be compared, is not inside."""
+    Windows and macOS). A different Windows drive, or anything that cannot be compared, is not inside."""
     if not path or not root or "\0" in str(path):
         return False
     try:
-        p = os.path.normcase(os.path.realpath(path))
-        r = os.path.normcase(os.path.realpath(root))
+        p = _folded(path)
+        r = _folded(root)
         return os.path.commonpath([p, r]) == r
     except (ValueError, OSError):
         return False
@@ -173,12 +208,17 @@ APP_FOLDERS = ("swarm", "processes", "chats", "team-requests", "stage-requests",
                "promo-cards", "no-browser")
 
 
+PROJECT_PROTECTED = (".git", ".agents", ".claude", ".cursor", ".codex", ".opencode", ".mcp.json", "opencode.json")
+
+
 def protected_places():
     """The places inside the folders a tool may write in that it still may not: the app's own files and folders in the
     work folder, and the .git folder of this chat's game project."""
     places = [os.path.join(WORK, n) for n in APP_FILES + APP_FOLDERS]
+    places.append(os.path.join(WORK, "studio.lock"))
     for r in write_roots():
-        places.append(os.path.join(r, ".git"))
+        # the git folder, the folders and files that set up the AIs working in the project, and the MCP settings
+        places += [os.path.join(r, n) for n in PROJECT_PROTECTED]
     return places
 
 
@@ -195,6 +235,12 @@ def confine(path, *roots):
     if not any(is_inside(full, r) for r in roots):
         raise KitError("\"%s\" is outside the folders this tool may write in (%s). Give a place inside one of them."
                        % (raw[:200], ", ".join(os.path.realpath(r) for r in roots)))
+    # a .git folder (or file) anywhere below a root is git's own, however deep
+    f = _folded(full)
+    for r in roots:
+        if is_inside(full, r) and ".git" in os.path.relpath(f, _folded(r)).split(os.sep):
+            raise KitError("\"%s\" is inside a .git folder, which git keeps for itself, so nothing is written there. "
+                           "Give another place." % raw[:200])
     for place in protected_places():
         if is_inside(full, place):
             raise KitError("\"%s\" is a place the app keeps for itself (%s), so nothing is written there. Give another place."
@@ -442,8 +488,9 @@ def free_lock(path, mine):
             return
 
 
-def break_lock_if(path, is_stale):
-    """Remove the lock file `path` when `is_stale(path)` says it may go, never a live one. Waiters take turns on a
+def break_lock_if(path, is_stale, rewrite=None):
+    """Remove the lock file `path` when `is_stale(path)` says it may go, never a live one (or, when `rewrite` is given,
+    replace its text with `rewrite` instead: a holder refreshing its own lock goes through the same turns). Waiters take turns on a
     side file (`path`.breaking), so only one looks and removes at a time; the file is looked at, judged, and read
     again, and is only removed if it is still the very same one. Nothing is moved aside, so a lock a holder takes
     meanwhile is never out of its place."""
@@ -471,7 +518,10 @@ def break_lock_if(path, is_stale):
         if before is None or not is_stale(path) or text() != before:
             return False
         try:
-            os.remove(path)
+            if rewrite is None:
+                os.remove(path)
+            else:
+                write_atomic(path, rewrite)
         except OSError:
             return False
         return True
@@ -495,8 +545,7 @@ def wait_lock(path, wait, stale, busy):
         mine = take_lock(path)
         if mine:
             return mine
-        if lock_is_stale(path, stale):
-            break_stale(path, stale)
+        if lock_is_stale(path, stale) and break_stale(path, stale):
             continue
         if time.time() > deadline:
             raise busy

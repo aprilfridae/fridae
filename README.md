@@ -202,9 +202,11 @@ Fridae's own folder and brought up to date after every turn, and every chat asks
   expert's work, or stop it. Gemini's own helpers show there too, each as a chat under the one that started it
   (to read only: they take no messages, and don't count toward the chats open at once).
   Type <kbd>/</kbd> for the commands, which grow up out of the message box. **/btw** asks a side question while
-  the AI works: it answers in a card above the box, with no tools on any AI, and the question never joins the chat
-  or stops the work (one at a time in a chat; Stop ends it). A message you queue while the AI is busy has
-  **Send now** under it, which hands it over at once. If a message can't be sent, its words and files come back.
+  the AI works: it answers in a card above the box, with no tools, and the question never joins the chat
+  or stops the work (one at a time in a chat; Stop or <kbd>Esc</kbd> ends it; not on ChatGPT chats, whose AI can't
+  run without its shell). A message you queue while the AI is busy has **Send now** under it, which hands it over
+  at once. If a message can't be sent, its words and files come back. A chat compacts itself once it holds about
+  400,000 tokens; change that, or leave it to the AI, in Settings, Chats, **Compact after**.
   When a turn changes files, **See changes?** peeks out of the chat's top bar for a few seconds; press it and it
   grows into the changes, file by file. Press anywhere outside the changes or the small arrow tab under it to put
   it away; Find stays open while you click or select in the chat. Links in a chat open: web pages in your browser,
@@ -238,7 +240,7 @@ make now and then, and the run keeps going.
   stops after three failed turns.
 - Keep Roblox Studio open on the game, with the Fridae plugin connected (Setup,
   Connections says whether it is), for as long as the run builds.
-- Update the plugin to 2.8.0: in Setup, Connections, press **Update plugin**,
+- Update the plugin to 2.9.3: in Setup, Connections, press **Update plugin**,
   then restart Studio. An older plugin now blocks the Studio part of undo, for Overnight's
   Undo the night as well as for Undo this run (the files can still go back).
 

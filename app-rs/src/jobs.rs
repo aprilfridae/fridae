@@ -16,6 +16,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -154,13 +155,43 @@ pub fn end_turn(file: &Path, wait: Option<Duration>) -> Vec<String> {
             answered = now.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).any(|l| answer(&l));
         }
     }
-    // The file is left as the next turn needs it: empty, or the app's line for a server that has not answered. What
-    // the server wrote after the part read here, or after the app's line (a job of the next turn), is kept, never cut
-    // off: the server has no lock to share with the app. Only its job lines stay. A file not read whole is not kept.
-    let after = if whole { read_from(file, seen).map(|(t, _)| t).unwrap_or_default() } else { String::new() };
-    let kept: String = after.split_inclusive('\n').filter(|l| l.ends_with('\n') && serde_json::from_str::<Value>(l.trim_end()).is_ok_and(|v| v["job"].is_string())).collect();
-    let _ = fs::write(file, format!("{}{kept}", if answered { "" } else { ended.as_str() }));
+    leave(file, seen, whole, if answered { "" } else { ended.as_str() });
     tools
+}
+
+/// One rewrite of a notes file at a time in the app (`leave`).
+static REWRITING: Mutex<()> = Mutex::new(());
+
+/// Tests: run just before a notes file is read for the last time and rewritten (`leave`), for that file only: what a
+/// server writes at that moment.
+#[cfg(test)]
+static BEFORE_LEAVING: Mutex<Option<(PathBuf, Box<dyn Fn() + Send>)>> = Mutex::new(None);
+
+/// The file is left as the next turn needs it: `ours` (empty, or the app's line for a server that has not answered)
+/// and what the server wrote after the `seen` bytes already read (a job of the next turn), kept, never cut off. Only
+/// its job lines stay; a file not read `whole` keeps none. That last part is read and the file rewritten through one
+/// handle with nothing in between, so a line the server adds meanwhile is either read and kept or comes after the
+/// rewrite. The handle holds the file's own lock while it does (a Mac and Linux: a tool server that takes it as it
+/// writes waits for it; Windows' lock would make that server's write fail instead, so none is taken there).
+fn leave(file: &Path, seen: u64, whole: bool, ours: &str) {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    #[cfg(test)]
+    if let Some((f, hook)) = BEFORE_LEAVING.lock().unwrap().as_ref()
+        && f == file
+    {
+        hook();
+    }
+    let _one = REWRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(mut f) = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(file) else { return };
+    #[cfg(unix)]
+    let _ = f.lock();
+    let mut after = Vec::new();
+    if whole {
+        let _ = f.seek(SeekFrom::Start(seen)).and_then(|_| (&mut f).take(READ_CAP).read_to_end(&mut after));
+    }
+    let after = String::from_utf8_lossy(&after);
+    let kept: String = after.split_inclusive('\n').filter(|l| l.ends_with('\n') && serde_json::from_str::<Value>(l.trim_end()).is_ok_and(|v| v["job"].is_string())).collect();
+    let _ = f.set_len(0).and_then(|_| f.seek(SeekFrom::Start(0))).and_then(|_| f.write_all(format!("{ours}{kept}").as_bytes()));
 }
 
 /// The one line the chat gets when a turn ended with tool work thrown away.
@@ -402,6 +433,26 @@ mod tests {
         };
         assert_eq!(end_turn(&f, Some(DROP_WAIT)), ["rbx_blender"]);
         server.join().unwrap();
+        assert_eq!(fs::read_to_string(&f).unwrap(), format!("{next}\n"), "the next turn's job is not cut off");
+    }
+
+    #[test]
+    fn a_line_the_server_writes_as_the_file_is_rewritten_is_kept() {
+        let f = notes("jobs-rewrite-race");
+        fs::write(&f, format!("{}\n", json!({"job": "job-a", "tool": "rbx_blender", "at": "started"}))).unwrap();
+        // the server notes a job of the next turn in the very moment the app rewrites the file
+        let next = json!({"job": "job-next", "tool": "rbx_blender", "at": "started"}).to_string();
+        let line = format!("{next}\n");
+        let target = f.clone();
+        *BEFORE_LEAVING.lock().unwrap() = Some((
+            f.clone(),
+            Box::new(move || {
+                let mut file = fs::OpenOptions::new().append(true).open(&target).unwrap();
+                std::io::Write::write_all(&mut file, line.as_bytes()).unwrap();
+            }),
+        ));
+        assert_eq!(end_turn(&f, None), ["rbx_blender"]);
+        *BEFORE_LEAVING.lock().unwrap() = None;
         assert_eq!(fs::read_to_string(&f).unwrap(), format!("{next}\n"), "the next turn's job is not cut off");
     }
 

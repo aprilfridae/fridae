@@ -47,8 +47,9 @@ const DOWN = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="cur
    with an arrow hangs from its foot (one outline with it) that closes it too, for whoever doesn't think of Escape. */
 export type Drawer = { w: number; h: number | "fit"; body: any; most?: number; fill?: boolean; dim?: boolean; dismiss?(): void; stay?: string } | null;
 /* how far down the window an open drawer reaches once grown (0: none), so what it would cover is brought below it */
-let reach = 0;
-export const drawerReach = () => reach;
+const reaches = new Map<HTMLElement, number>();
+/* (two bars can be on the page, the chat's and the Overview's: only the one in view answers) */
+export const drawerReach = () => { let r = 0; reaches.forEach((v, el) => { if (el.offsetParent) r = Math.max(r, v); }); return r; };
 /* a name held a moment by the tab of the bar kept under `keep` */
 const said = cell<{ keep: string; text: string; n: number } | null>(null);
 let sayN = 0;
@@ -94,7 +95,7 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
   /* p: how far out of the line the tab (or the drawer it grew into) stands, 0 flat to 1 out */
   const size = useRef({ w: TAB_W, h: TAB_H, vw: 0, vh: 0, p: noHover() || out ? 1 : 0, vp: 0 }), raf = useRef(0), running = useRef(false), peak = useRef(TAB_H + 1);
   /* whether the pointer is on the top bar (hov), and the keyboard on the tab (keys) */
-  const hov = useRef(false), keys = useRef(false), leaveT = useRef(0);
+  const foldT = useRef(0), hov = useRef(false), keys = useRef(false), leaveT = useRef(0);
   const [shown, setShown] = useState<Drawer>(null);
   const live = useRef<Drawer>(null); live.current = drawer || null;
   /* one drawer taking another's place (the palette closing onto Jump to latest, say): what the old one held stays as it
@@ -166,6 +167,8 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
       st.left = (x + (dw - FOOT_W) / 2) + "px"; st.top = `calc(100% + ${(oh - 1.5).toFixed(2)}px)`; st.height = (FOOT_H * f).toFixed(2) + "px";
       st.opacity = String(Math.max(0, (f - 0.4) / 0.6)); st.pointerEvents = f > 0.6 ? "" : "none";
       foot.current.tabIndex = f > 0.6 ? 0 : -1;
+      /* while it is not there, it is not for the keyboard or a screen reader either */
+      const hidden = f <= 0.6; foot.current.toggleAttribute("inert", hidden); foot.current.setAttribute("aria-hidden", hidden ? "true" : "false");
     }
     if (box.current) {
       /* (shrinking onto a smaller drawer, what it holds comes only as the outline nears its size) */
@@ -186,7 +189,7 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
     const dimOp = live.current && live.current.dim ? k : lv && lv.d.dim ? lv.dim * gone : k;
     if (dimEl.current) { dimEl.current.style.opacity = String(dimOp); dimEl.current.classList.toggle("on", !!(live.current && live.current.dim)); }
     dimNow.current = dimOp;
-    reach = live.current ? b.bottom - 1 + t.h : 0;
+    if (live.current) reaches.set(el, b.bottom - 1 + t.h); else reaches.delete(el);
   };
   const drawRef = useRef(draw); drawRef.current = draw;
 
@@ -229,7 +232,7 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
   useLayoutEffect(() => {
     drawRef.current();
     const ro = new ResizeObserver(() => { drawRef.current(); if (live.current) runRef.current(); }); ro.observe(me.current!);
-    return () => { ro.disconnect(); cancelAnimationFrame(raf.current); running.current = false; reach = 0; };
+    return () => { ro.disconnect(); cancelAnimationFrame(raf.current); running.current = false; if (me.current) reaches.delete(me.current); clearTimeout(foldT.current); };
   }, []);
 
   /* the tab comes out while the pointer is on the top bar, the bar it brings down, or the tab itself, and goes back
@@ -294,7 +297,7 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
   /* the bar out or tucked away: the tab stands out with it, or lies back in the line once the pointer has gone */
   useEffect(() => { runRef.current(); }, [out]);
   const fold = () => {
-    const v = !out; outRef.current = v; setOut(v); setMoving(true); setTimeout(() => setMoving(false), 320);
+    const v = !out; outRef.current = v; setOut(v); setMoving(true); clearTimeout(foldT.current); foldT.current = window.setTimeout(() => setMoving(false), 320);
     if (!v && onTuck) onTuck();
     try { localStorage.setItem(keep, v ? "1" : "0"); } catch (e) {}
   };
@@ -312,7 +315,7 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
       <svg class="hf-edge" aria-hidden="true"><path ref={edge} /></svg>
       <div class="hf-in" inert={!out}><div class={bar}>{children}</div></div>
       <button class="hf-tab" ref={tab} aria-expanded={out ? "true" : "false"} aria-label={(out ? "Tuck away " : "Show ") + what} title={(out ? "Tuck away " : "Show ") + what} onClick={fold} onFocus={() => onKeys(true)} onBlur={() => onKeys(false)}><TabShape w={TAB_W} h={TAB_H} />{DOWN}<span class="hf-say" ref={sayEl} aria-live="polite">{say ? say.text : ""}</span></button>
-      <button class="hf-foot" ref={foot} tabIndex={-1} aria-label="Close" title="Close" onClick={() => { const d = live.current; if (d && d.dismiss) d.dismiss(); }}>{UP}</button>
+      <button class="hf-foot" ref={foot} tabIndex={-1} inert aria-hidden="true" aria-label="Close" title="Close" onClick={() => { const d = live.current; if (d && d.dismiss) d.dismiss(); }}>{UP}</button>
       {lv && <div key={bodyKey(lv.d.body.type)} class={"hf-drawer" + (lv.d.fill ? " fill" : "")} ref={leaveBox} inert>{lv.d.body}</div>}
       {body && <div key={bodyKey(body.type)} class={"hf-drawer" + (now && now.fill ? " fill" : "")} ref={box}>{body}</div>}
     </div>

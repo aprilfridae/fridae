@@ -217,6 +217,8 @@ pub fn run(url: String) {
     let mut zoom = 1.0f64;
     #[cfg(target_os = "macos")]
     place_mac_buttons(&window, zoom);
+    // closing has been done (every agent stopped): never twice
+    let mut closed = false;
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
@@ -224,7 +226,16 @@ pub fn run(url: String) {
                 // no other computer is served while the app goes (nor a handshake signed with a key about to be gone)
                 crate::remote_host::stop_for_exit();
                 agents::shut_down();
+                closed = true;
                 *control_flow = ControlFlow::Exit;
+            }
+            // the app ended another way: on Windows the user signing out or the computer shutting down (tao sends
+            // this on WM_ENDSESSION and ends the process right after it), on a Mac quitting from the Dock. Closed as
+            // quitting does, here and now
+            Event::LoopDestroyed if !closed => {
+                closed = true;
+                crate::remote_host::stop_for_exit();
+                agents::shut_down();
             }
             Event::UserEvent(Ui::Drag) => {
                 let _ = window.drag_window();

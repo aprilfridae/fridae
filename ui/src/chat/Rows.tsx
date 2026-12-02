@@ -16,6 +16,16 @@ import { counted, known, openLink, wireChips, type Link } from "./appTools";
 import { compactWords } from "./compact";
 import { ChangedLine } from "../changes/Changes";
 
+/* a waiting message's Send now or Remove: the button is off while the call runs (a second press would send or remove
+   it twice), and a call that failed says so */
+function queueCall(ev: Event, path: string, agent: string, qid: string, what: string) {
+  const b = ev.currentTarget as HTMLButtonElement;
+  if (b.disabled) return;
+  b.disabled = true;
+  const failed = (why?: string) => H.say(what + " didn't work" + (why ? ": " + why : ".") + " Try again.");
+  api(path, { agent, qid }).then((r: any) => { if (r && r.ok === false) failed(typeof r.error === "string" ? r.error : ""); }, () => failed()).then(() => { b.disabled = false; });
+}
+
 const en = (x: { born: number }) => (fresh(x.born) ? " enter" : "");
 const FOLD = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 1.5l3 3-3 3" /></svg>;
 
@@ -326,7 +336,7 @@ export function RowBody({ row }: { row: Row }) {
         {row.items.map((q: any) => (
           <div class={"you queued" + en(row)} key={q.qid}>
             <div>{q.text}</div>
-            <span class="qmeta">{row.paused ? "Held while the studio run is paused. Sent when you press Resume." : row.kept ? "Kept. Sent with your next message." : "Waiting. Sent the moment it finishes."} {!row.paused && <button title={p.busy ? (/^(claude|gemini)$/.test(H.chatAi(p)) ? "Give it this now. It reads it at its next step and carries on." : "Stop what it's doing and send this now.") : "Send this now."} onClick={() => api("/api/send-now", { agent: p.id, qid: q.qid })}>Send now</button>} <button onClick={() => api("/api/unqueue", { agent: p.id, qid: q.qid })}>Remove</button></span>
+            <span class="qmeta">{row.paused ? "Held while the studio run is paused. Sent when you press Resume." : row.kept ? "Kept. Sent with your next message." : "Waiting. Sent the moment it finishes."} {!row.paused && <button title={p.busy ? (/^(claude|gemini)$/.test(H.chatAi(p)) ? "Give it this now. It reads it at its next step and carries on." : "Stop what it's doing and send this now.") : "Send this now."} onClick={(ev) => queueCall(ev, "/api/send-now", p.id, q.qid, "Send now")}>Send now</button>} <button onClick={(ev) => queueCall(ev, "/api/unqueue", p.id, q.qid, "Remove")}>Remove</button></span>
           </div>
         ))}
       </div>

@@ -752,6 +752,27 @@ def t_lock(a):
                 return False
         return not isinstance(held, dict) or not isinstance(held.get("since"), (int, float)) or time.time() - held["since"] > 900
 
+    def ours(p):
+        try:
+            with open(p, encoding="utf-8") as f:
+                held = json.load(f)
+        except (OSError, ValueError):
+            return False
+        return isinstance(held, dict) and held.get("owner") == me
+
+    def turn(is_ours, rewrite=None):
+        """Look at the lock and remove it (or rewrite it) only if it is still ours, taking turns with anyone breaking
+        it (see rbxpaths.break_lock_if); tried again for a moment when someone else has the turn."""
+        for _ in range(20):
+            if not os.path.exists(path):
+                return False
+            if rbxpaths.break_lock_if(path, is_ours, rewrite):
+                return True
+            if not ours(path):
+                return False
+            time.sleep(0.05)
+        return False
+
     action = (a.get("action") or "status").lower()
     held = held_now()
     if action == "acquire":
@@ -760,8 +781,10 @@ def t_lock(a):
                 return result("BUSY: held by \"%s\" for %d seconds. Do work that does not need Studio's playtest or camera, then try again."
                               % (held.get("name"), time.time() - held["since"]), True, False)
             try:
-                if held:        # ours already: written again to refresh the time
-                    rbxpaths.write_json(path, {"owner": me, "name": name, "since": time.time()})
+                if held:        # ours already: written again to refresh the time, only while the file is still ours
+                    if not turn(lambda p: ours(p), json.dumps({"owner": me, "name": name, "since": time.time()})):
+                        held = held_now()
+                        continue
                 else:
                     if os.path.exists(path):
                         rbxpaths.break_lock_if(path, may_go)
@@ -775,10 +798,7 @@ def t_lock(a):
         return result("BUSY: another agent is taking it. Try again in a moment.", True, False)
     if action == "release":
         if held and held.get("owner") == me:
-            try:
-                os.remove(path)
-            except OSError:
-                pass
+            turn(ours)
             return result("RELEASED.", True, False)
         return result("You did not hold the lock.", True, False)
     return result("FREE." if not held else "Held by \"%s\" for %d seconds." % (held.get("name"), time.time() - held["since"]), True, False)
@@ -1103,6 +1123,11 @@ def _note_job(line):
         with _NOTES_LOCK:
             os.makedirs(os.path.dirname(where), exist_ok=True)
             with open(where, "a", encoding="utf-8") as f:
+                # the app rewrites this file under the same lock (Mac and Linux), so a line is never lost between its
+                # read and its rewrite
+                if os.name != "nt":
+                    import fcntl
+                    fcntl.flock(f.fileno(), fcntl.LOCK_EX)
                 f.write(json.dumps(line) + "\n")
     except OSError:
         pass

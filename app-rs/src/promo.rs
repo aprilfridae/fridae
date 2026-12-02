@@ -126,12 +126,26 @@ pub fn reveal_cmd(path: &str) -> (String, Vec<String>) {
     } else if cfg!(windows) {
         // the path in quotes and passed as written (`reveal_path`): Explorer splits its own words at commas, so a comma
         // in a name would otherwise start another option or open the folder before it
-        ("explorer".into(), vec![format!("/select,\"{path}\"")])
+        ("explorer".into(), vec![select_arg(path)])
     } else {
         let items = format!("['{}']", file_uri(path));
         let args = ["call", "--session", "--dest", "org.freedesktop.FileManager1", "--object-path", "/org/freedesktop/FileManager1", "--method", "org.freedesktop.FileManager1.ShowItems", &items, ""];
         ("gdbus".into(), args.iter().map(|a| a.to_string()).collect())
     }
+}
+
+/// Explorer's `/select,"<path>"` for a path, with Windows' own backslashes (Explorer does not take `C:/x/y`, which
+/// the page may send), and no backslash left at its end, where it would turn the closing quote into part of the name
+/// (a drive's own folder keeps one, doubled, so the quote still closes).
+fn select_arg(path: &str) -> String {
+    let mut p = path.replace('/', "\\");
+    while p.ends_with('\\') {
+        p.pop();
+    }
+    if p.ends_with(':') {
+        p.push_str("\\\\");
+    }
+    format!("/select,\"{p}\"")
 }
 
 /// Linux, when no file manager answers the D-Bus call: the file's folder opened, with nothing selected.
@@ -647,13 +661,18 @@ mod tests {
         #[cfg(target_os = "macos")]
         assert_eq!((cmd.as_str(), args), ("open", vec!["-R".to_string(), "/x/y z/promo.mp4".to_string()]));
         #[cfg(windows)]
-        assert_eq!((cmd.as_str(), args), ("explorer", vec!["/select,\"/x/y z/promo.mp4\"".to_string()]));
+        assert_eq!((cmd.as_str(), args), ("explorer", vec!["/select,\"\\x\\y z\\promo.mp4\"".to_string()]));
         #[cfg(all(unix, not(target_os = "macos")))]
         {
             assert_eq!(cmd, "gdbus");
             assert_eq!(args[args.len() - 2], "['file:///x/y%20z/promo.mp4']");
         }
         assert_eq!(reveal_fallback("/x/y z/promo.mp4"), ("xdg-open".to_string(), vec!["/x/y z".to_string()]), "Linux: the folder when no file manager answers");
+        // Windows: backslashes, and none at the end to turn the closing quote into part of the name
+        assert_eq!(select_arg("C:/Users/a b/promo.mp4"), r#"/select,"C:\Users\a b\promo.mp4""#);
+        assert_eq!(select_arg(r"C:\Games\My Obby\"), r#"/select,"C:\Games\My Obby""#);
+        assert_eq!(select_arg("C:/Games/"), r#"/select,"C:\Games""#);
+        assert_eq!(select_arg(r"D:\"), r#"/select,"D:\\""#, "a drive's own folder: doubled, so the quote still closes");
     }
 
     #[test]

@@ -79,7 +79,7 @@ IMAGE_PATH = re.compile(r"[A-Za-z]:[\\/][^\r\n\"<>|?*]+?\.(?:png|jpe?g|webp)|/[^
 IMAGE_ENDINGS = (".png", ".jpg", ".jpeg", ".webp")
 MODELS_KEPT = 24 * 3600     # seconds the cheapest model's name is remembered before agy is asked again
 LEVELS = ("-minimal", "-low", "", "-medium", "-high", "-xhigh", "-max")
-MODEL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")      # never anything agy could read as a flag
+MODEL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\Z")      # never anything agy could read as a flag
 CONVERSATION_ID = re.compile(r"^[A-Za-z0-9-]{1,80}$")
 MAX_MADE = 40 * 1024 * 1024  # bytes: the largest file taken as a generated picture (agy's are under a megabyte)
 # What the wrapper turn may not do, whatever the prompt says: run a command, or write a file with its file tools.
@@ -536,7 +536,10 @@ def request_image(prompt, key, model=None, reference=None):
     """Ask Gemini for one image. Returns (png_or_jpeg_bytes, model_used)."""
     if model is not None and not (isinstance(model, str) and len(model) <= 80 and MODEL_ID.match(model)):
         raise ValueError("model must be a plain model id (letters, digits, dot, dash and underscore).")
-    models = [model] if model else ([_config().get("gemini_model")] if _config().get("gemini_model") else []) + DEFAULT_MODELS
+    chosen = _config().get("gemini_model")
+    if not (isinstance(chosen, str) and len(chosen) <= 80 and MODEL_ID.match(chosen)):
+        chosen = None   # a model name in the settings that is not a plain id is ignored, as one an agent gave would be refused
+    models = [model] if model else ([chosen] if chosen else []) + DEFAULT_MODELS
     parts = [{"type": "text", "text": prompt}]
     if reference:
         real = _own_image(reference, MAX_REFERENCE)     # only a picture of this game or the app's own folders leaves the computer

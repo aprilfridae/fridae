@@ -434,6 +434,8 @@ def review(paths, preview=True):
                 raise rbxpaths.KitError("a link")
         except rbxpaths.KitError:
             beside = os.path.join(WORK, "checks")
+            if os.path.islink(beside):  # a link there could lead anywhere: it goes, and the folder is made afresh
+                os.remove(beside)
             os.makedirs(beside, exist_ok=True)
             if os.path.islink(os.path.join(beside, "_check.png")):
                 os.remove(os.path.join(beside, "_check.png"))

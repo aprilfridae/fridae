@@ -99,6 +99,8 @@ local function now()
 	return DateTime.now().UnixTimestampMillis / 1000
 end
 local reverting = false
+-- steps taken off the list by Ctrl+Z, newest last, so Ctrl+Y can put one back with the time it first had
+local undoneSteps = {}
 local function topUndo()
 	local can, name = ChangeHistoryService:GetCanUndo()
 	return can and name or nil
@@ -114,18 +116,32 @@ if EDIT then
 				if #steps > 6000 then
 					table.remove(steps, 1)
 				end
+				-- a new step ends any redo
+				table.clear(undoneSteps)
 			end
 		end)
 	end)
 	connect(ChangeHistoryService.OnUndo, function(name)
 		if not reverting and steps[#steps] and steps[#steps].name == name then
-			table.remove(steps)
+			table.insert(undoneSteps, table.remove(steps))
+			if #undoneSteps > 200 then
+				table.remove(undoneSteps, 1)
+			end
 		end
 	end)
 	-- Ctrl+Y after Ctrl+Z puts the step back in Studio's history, so it goes back in the list too
 	connect(ChangeHistoryService.OnRedo, function(name)
 		if not reverting and type(name) == "string" and string.sub(name, 1, 10) == "Assistant " then
-			table.insert(steps, { name = name, t = now() })
+			local back = undoneSteps[#undoneSteps]
+			if back and back.name == name then
+				table.remove(undoneSteps)
+			else
+				back = { name = name, t = now() }
+			end
+			table.insert(steps, back)
+			if #steps > 6000 then
+				table.remove(steps, 1)
+			end
 		end
 	end)
 end
@@ -218,9 +234,8 @@ local function restoreScripts(since, snap)
 	local restored = 0
 	for inst, src in pairs(snap.sources) do
 		if inst:IsDescendantOf(game) then
-			local ok, now = pcall(function()
-				return inst.Source
-			end)
+			-- the text as the editor holds it, the same as what the snapshot took, so an open unsaved edit is compared fairly
+			local ok, now = pcall(scriptText, inst)
 			if ok and now ~= src then
 				local done = pcall(function()
 					ScriptEditorService:UpdateSourceAsync(inst, function()

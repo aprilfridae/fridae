@@ -13,8 +13,9 @@ import { ListRow } from "../ui/Row";
 import { post } from "../util";
 
 /* T3 Code's two compaction settings (MIT; see THIRD_PARTY.md), for every AI: when an idle chat over 200,000 tokens is
-   compacted, and how full a chat gets before it compacts by itself. Saved in the app's config (compact_idle,
-   compact_after) with /api/compact-settings, read back from the app's status. */
+   compacted, and how full a chat gets before it compacts by itself (400,000 tokens until changed; empty for the AI's
+   own default). Saved in the app's config (compact_idle, compact_after) with /api/compact-settings, read back from
+   the app's status. */
 const IDLE: [string, string][] = [["on_return", "When you return"], ["before_cache_expires", "Before the cache expires (beta)"], ["off", "Never"]];
 const AFTER_MIN = 100000, AFTER_MAX = 1000000;
 const commas = (n: number) => n.toLocaleString("en-US");
@@ -56,11 +57,11 @@ function LongChats() {
       <SettingsRow id="set-compact-after" title="Compact after" labelFor="compact-after"
         desc="Compact sooner to use fewer tokens on long chats. The AI keeps a summary of what came before, so it may forget small details."
         ctl={<input class="field ca-in" id="compact-after" type="text" inputMode="numeric" autocomplete="off" spellcheck={false} placeholder="AI's default" disabled={!known}
-          title="Empty: the AI's default. Or 100,000 to 1,000,000 tokens." value={text}
+          title="400,000 unless you change it. Empty: the AI's default. Or 100,000 to 1,000,000 tokens." value={text}
           onInput={(e) => { setText((e.target as HTMLInputElement).value); if (note) setNote(""); }}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); saveAfter(); } }}
           onBlur={saveAfter} />}>
-        <p class="sr-status" id="compact-after-note" role="status">{note || "Empty: the AI's default. Or 100,000 to 1,000,000 tokens."}</p>
+        <p class="sr-status" id="compact-after-note" role="status">{note || "400,000 unless you change it. Empty: the AI's default. Or 100,000 to 1,000,000 tokens."}</p>
       </SettingsRow>
     </Group>
   );

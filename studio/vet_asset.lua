@@ -36,7 +36,7 @@ local CHECKS = {
 	{ "require(<asset id>): loads code from outside the place", "dangerous",
 		-- require followed by a number in any spelling (123, 0x7B, 0b1111011, +123, ((123))) or by tonumber(...).
 		-- A name such as ___Module does not start with a digit, so it is not caught.
-		{ "require%s*%(+[%s%(%+%-]*%d", "require%s*%(.-tonumber",
+		{ "require%s*%(+[%s%(%+%-]*%d", "require%s*%([^%)\n]*tonumber",
 			"pcall%s*%(%s*require", "task%.spawn%s*%(%s*require", "spawn%s*%(%s*require" } },
 	{ "loadstring: runs code built at run time", "dangerous", { "loadstring" } },
 	{ "getfenv: reaches into the script environment", "review", { "getfenv" } },
@@ -56,68 +56,120 @@ local ODD_PARENTS = { "JointInstance", "Constraint", "WeldConstraint", "Attachme
 	"ValueBase", "ParticleEmitter", "Light", "Fire", "Smoke", "Sparkles", "Humanoid", "Beam", "Trail" }
 local HEX_RUN = string.rep("%x", 120)
 
--- The source with its comments taken out. Quotes and long strings are walked over, so a "--" inside a string does not
--- start a comment. A comment is replaced by one space, so `require --[[x]] (1)` still reads as require (1).
-local function withoutComments(src)
-	local out, i, n = {}, 1, #src
-	while i <= n do
-		local at = string.find(src, "[\"'`%[%-]", i)
-		if not at then
-			table.insert(out, string.sub(src, i))
-			break
-		end
-		if at > i then table.insert(out, string.sub(src, i, at - 1)) end
-		local c = string.sub(src, at, at)
-		if c == "-" then
-			if string.sub(src, at, at + 1) == "--" then
-				local eq = string.match(src, "^%[(=*)%[", at + 2)
-				local stop
+-- The source with its comments taken out, in one pass that knows "...", '...', [[...]], [=[...]=] and `...` (a `...` string
+-- may hold {code}, which is walked as code). A comment is replaced by one space, so `require --[[x]] (1)` still reads
+-- as require (1). With blank set, what is inside each string is dropped too (its quotes stay), so the words in a
+-- string are never mistaken for code.
+local function withoutComments(src, blank)
+	local n = #src
+	local function run(i, inBraces)
+		local out, depth = {}, 0
+		while i <= n do
+			local at = string.find(src, inBraces and "[\"'`%[%-{}]" or "[\"'`%[%-]", i)
+			if not at then
+				table.insert(out, string.sub(src, i))
+				i = n + 1
+				break
+			end
+			if at > i then table.insert(out, string.sub(src, i, at - 1)) end
+			local c = string.sub(src, at, at)
+			if c == "-" then
+				if string.sub(src, at, at + 1) == "--" then
+					local eq = string.match(src, "^%[(=*)%[", at + 2)
+					local stop
+					if eq then
+						local _, close = string.find(src, "]" .. eq .. "]", at + 4 + #eq, true)
+						stop = close or n
+					else
+						stop = (string.find(src, "\n", at, true) or (n + 1)) - 1
+					end
+					table.insert(out, " ")
+					i = stop + 1
+				else
+					table.insert(out, "-")
+					i = at + 1
+				end
+			elseif c == "{" or c == "}" then
+				if c == "}" and depth == 0 then return table.concat(out), at end
+				depth += (c == "{") and 1 or -1
+				table.insert(out, c)
+				i = at + 1
+			elseif c == "[" then
+				local eq = string.match(src, "^%[(=*)%[", at)
 				if eq then
-					local _, close = string.find(src, "]" .. eq .. "]", at + 4, true)
-					stop = close or n
+					local _, close = string.find(src, "]" .. eq .. "]", at + #eq + 2, true)
+					local stop = close or n
+					if blank then
+						table.insert(out, "[" .. eq .. "[]" .. eq .. "]")
+					else
+						table.insert(out, string.sub(src, at, stop))
+					end
+					i = stop + 1
 				else
-					stop = (string.find(src, "\n", at, true) or (n + 1)) - 1
+					table.insert(out, "[")
+					i = at + 1
 				end
-				table.insert(out, " ")
-				i = stop + 1
+			elseif c == "`" then
+				table.insert(out, "`")
+				local j = at + 1
+				while j <= n do
+					local d = string.sub(src, j, j)
+					if d == "\\" then
+						if not blank then table.insert(out, string.sub(src, j, j + 1)) end
+						j += 2
+					elseif d == "`" then
+						break
+					elseif d == "{" then
+						local inner, close = run(j + 1, true)
+						table.insert(out, "{" .. inner .. "}")
+						j = close + 1
+					else
+						if not blank then table.insert(out, d) end
+						j += 1
+					end
+				end
+				table.insert(out, "`")
+				i = j + 1
 			else
-				table.insert(out, "-")
-				i = at + 1
-			end
-		elseif c == "[" then
-			local eq = string.match(src, "^%[(=*)%[", at)
-			if eq then
-				local _, close = string.find(src, "]" .. eq .. "]", at + #eq + 2, true)
-				local stop = close or n
-				table.insert(out, string.sub(src, at, stop))
-				i = stop + 1
-			else
-				table.insert(out, "[")
-				i = at + 1
-			end
-		else
-			-- a quoted string: up to the same quote that is not escaped (or the end of the line)
-			local j = at + 1
-			while j <= n do
-				local d = string.sub(src, j, j)
-				if d == "\\" then
-					j += 2
-				elseif d == c or (d == "\n" and c ~= "`") then
-					break
+				-- a quoted string: up to the same quote that is not escaped (or the end of the line)
+				local j = at + 1
+				while j <= n do
+					local d = string.sub(src, j, j)
+					if d == "\\" then
+						j += 2
+					elseif d == c or d == "\n" then
+						break
+					else
+						j += 1
+					end
+				end
+				if blank then
+					table.insert(out, c .. c)
 				else
-					j += 1
+					table.insert(out, string.sub(src, at, math.min(j, n)))
 				end
+				i = j + 1
 			end
-			table.insert(out, string.sub(src, at, math.min(j, n)))
-			i = j + 1
 		end
+		return table.concat(out), n + 1
 	end
-	return table.concat(out)
+	return (run(1, false))
 end
 
--- Strings joined with .. put together, so "Http".."Service" and ("Http")..("Service") both become "HttpService".
+-- Strings joined with .. put together, so "Http".."Service", ("Http")..("Service") and [[Http]]..[[Service]] all
+-- become HttpService. Every closing mark is tried against every opening mark.
+local CLOSERS, OPENERS = { '"', "'" }, { '"', "'" }
+for _, eq in ipairs({ "", "=", "==", "===" }) do
+	table.insert(CLOSERS, "%]" .. eq .. "%]")
+	table.insert(OPENERS, "%[" .. eq .. "%[")
+end
 local function joinStrings(src)
-	return (string.gsub(src, "[\"'][%s%)]*%.%.[%s%(]*[\"']", ""))
+	for _, close in ipairs(CLOSERS) do
+		for _, open in ipairs(OPENERS) do
+			src = string.gsub(src, close .. "[%s%)]*%.%.[%s%(]*" .. open, "")
+		end
+	end
+	return src
 end
 
 -- Comments out, strings joined, runs of spaces made one and spaces beside punctuation dropped.
@@ -129,10 +181,21 @@ local function tidy(src)
 end
 
 -- require used as a value (xpcall(require, ...), task.defer(require, ...), coroutine.wrap(require), local r = require)
--- rather than called straight away: it can then be run with an asset id the other patterns never see.
-local function requireAsValue(text)
-	local rest = string.gsub(text, "%f[%w_]require%s*%(", "")
-	return string.find(rest, "%f[%w_]require%f[^%w_]") ~= nil
+-- rather than called straight away: it can then be run with an asset id the other patterns never see. Looked for in the
+-- source with comments and the insides of strings taken out, and a name after a dot or colon (x.require) is not it.
+local function requireAsValue(src)
+	local text = string.gsub(withoutComments(src, true), "%s+", " ")
+	local from = 1
+	while true do
+		local s, e = string.find(text, "%f[%w_]require%f[^%w_]", from)
+		if not s then return false end
+		from = e + 1
+		local before = string.match(string.sub(text, 1, s - 1), "(%S) *$")
+		local beforeThat = string.match(string.sub(text, 1, s - 1), "(%S) *%S *$")
+		local property = before == ":" or (before == "." and beforeThat ~= ".")
+		-- a call: require(...), or Lua's call forms require "x", require [[x]], require {x} and require `x`
+		if not property and not string.find(text, '^ *[%("\'%[{`]', e + 1) then return true end
+	end
 end
 
 local function obfuscation(src, longest)
@@ -209,7 +272,7 @@ for n, d in ipairs(all) do
 					raise(check[2], check[1] .. " (" .. item.path .. ")")
 				end
 			end
-			if requireAsValue(tidied) then
+			if requireAsValue(src) then
 				local text = "require handed over as a value, so it can be called later with an asset id"
 				table.insert(item.flags, text)
 				raise("dangerous", text .. " (" .. item.path .. ")")

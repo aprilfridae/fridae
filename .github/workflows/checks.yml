@@ -59,6 +59,10 @@ jobs:
         working-directory: app-rs
         run: cargo test
 
+      - name: The app's tests, server build (no window)
+        working-directory: app-rs
+        run: cargo test --no-default-features
+
       - name: The server build (no window) compiles
         working-directory: app-rs
         run: cargo check --no-default-features

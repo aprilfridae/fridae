@@ -155,13 +155,14 @@ def integrated_loudness(samples, rate=_RATE):
     return float(-0.691 + 10 * np.log10(z.mean())) if len(z) else float("-inf")
 
 
-MAX_AUDIO_SECONDS = 900      # loudness is measured over the first quarter hour of a video
+MAX_AUDIO_SECONDS = 300      # loudness is measured over the first five minutes of a video (a promo is far shorter)
 
 
 def _decode_audio(video):
     """(float samples in -1..1 shaped (frames, channels) at 48 kHz, or None when the file has no audio track)."""
     import numpy as np
-    # at most the first MAX_AUDIO_SECONDS are read: the whole sound is held in memory, several times over
+    # at most the first MAX_AUDIO_SECONDS are read: the whole sound is held in memory, several times over (kept in its own
+    # channels, since mixing them down would change the loudness of a wide stereo mix)
     r = subprocess.run([engine.ffmpeg(), "-nostdin", "-v", "error", "-i", video, "-vn", "-t", str(MAX_AUDIO_SECONDS),
                         "-ar", str(_RATE), "-c:a", "pcm_s24le", "-f", "wav", "-"],
                        env=engine.tool_env(), stdin=subprocess.DEVNULL, capture_output=True, timeout=600)
@@ -193,7 +194,9 @@ def _decode_audio(video):
 def measure_loudness(video):
     """Integrated LUFS of the video's audio, or None when it has no audio track."""
     samples = _decode_audio(video)
-    return None if samples is None or not len(samples) else integrated_loudness(samples)
+    if samples is None or not len(samples):
+        return None
+    return integrated_loudness(samples)
 
 
 def _loudness_result(video):

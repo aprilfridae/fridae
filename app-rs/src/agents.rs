@@ -289,17 +289,45 @@ fn not_free(st: &State) -> bool {
 
 /// What waits in the queue, taken to be sent next, with the chat claimed for it in the same step (`sending`), so no
 /// message, wake or carry-on starts a turn in the moment before it goes (`send_held` sends it as claimed). Nothing,
-/// and no claim, when the queue is empty.
+/// and no claim, when the queue is empty, and nothing either while the chat works: a message that got the chat
+/// first has it, and what waits goes after its turn.
 fn take_held(st: &mut State) -> Vec<(String, String, Ask)> {
+    if working(st) {
+        return Vec::new();
+    }
     let held = std::mem::take(&mut st.queue);
     if !held.is_empty() {
-        st.sending = true;
+        claim(st);
     }
     held
 }
 
-/// Clears `sending` when `send` returns, whichever way: by then the turn is running, or it never started.
-struct Sending<'a>(&'a Agent);
+/// The chat, found free, is taken for a message (`ask`, `take_held`): a guard of an earlier send that has not
+/// returned yet no longer lets go of it (`State::claim`).
+fn claim(st: &mut State) {
+    st.sending = true;
+    st.claim += 1;
+}
+
+/// The turn runs: `running` holds the chat from here, and the claim its send took is spent. The send's guards
+/// (`Sending`) let go of nothing any more, so a send that returns after its turn has already ended never frees the
+/// chat under what was sent next.
+fn now_running(st: &mut State) {
+    st.running = true;
+    st.sending = false;
+    st.claim += 1;
+}
+
+/// Clears `sending` when `send` returns, whichever way: by then the turn is running, or it never started. Only the
+/// claim it was made under (`State::claim`): one the chat was given over to meanwhile is not this one's to let go.
+struct Sending<'a>(&'a Agent, u64);
+
+impl<'a> Sending<'a> {
+    fn new(agent: &'a Agent) -> Sending<'a> {
+        let claim = agent.st.lock().unwrap().claim;
+        Sending(agent, claim)
+    }
+}
 
 impl Drop for Sending<'_> {
     fn drop(&mut self) {
@@ -307,7 +335,7 @@ impl Drop for Sending<'_> {
         // and `roll_over`: that hold is not this one's to let go)
         // (never a second panic while one unwinds: a lock left poisoned by it is still taken)
         let mut st = self.0.st.lock().unwrap_or_else(|e| e.into_inner());
-        if !st.roll_hold && !st.resend_due {
+        if st.claim == self.1 && !st.roll_hold && !st.resend_due {
             st.sending = false;
         }
     }
@@ -966,6 +994,10 @@ struct State {
     halted: bool,
     /// A turn is being sent: `begin_send` has run and the AI is not running yet (see `working`).
     sending: bool,
+    /// Counts up each time the chat is claimed anew (`claim`) or a send's claim is given up before that send has
+    /// returned (`now_running`, `Agent::end_send`). A send's guard (`Sending`) lets go only of the claim it was made
+    /// under, so a send that returns late never frees the chat under what was sent after it.
+    claim: u64,
     overnight_fails: u32,
     overnight_done: u32,
     /// Studio mode stopped at a gate (STATUS: WAITING): no carry-on until the user answers, and the clock is stopped
@@ -1967,6 +1999,14 @@ impl Writer {
         !self.ai.is_empty() && crate::accounts::used_until_of(&self.ai, self.account_name.as_deref(), paths::now_secs()).is_none()
     }
 
+    /// Whether this AI can be run with no tools at all, as a side question and a summary are. Codex cannot: it never
+    /// runs without its shell, and its read-only sandbox only keeps that shell from changing files, not from reading
+    /// any the user can (a sign-in, a key). So ChatGPT answers no side question and writes no summary: another AI
+    /// writes it, or nobody does and the hand-over goes without one.
+    fn runs_without_tools(&self) -> bool {
+        ai_id(&self.ai) != "chatgpt"
+    }
+
     fn same_place(&self, other: &Writer) -> bool {
         self.ai == other.ai && self.account == other.account
     }
@@ -2015,6 +2055,8 @@ const BTW_AT_ONCE: usize = 3;
 static BTW_RUNNING: AtomicUsize = AtomicUsize::new(0);
 const BTW_ONE_AT_A_TIME: &str = "This chat is still answering your last side question. Ask again once it has.";
 const BTW_TOO_MANY: &str = "Other chats are answering side questions right now. Ask again in a moment.";
+/// Why a ChatGPT chat answers no side question (`Writer::runs_without_tools`).
+const BTW_NOT_ON_CHATGPT: &str = "Side questions aren't available on ChatGPT chats.";
 
 /// A side question's place: the app-wide count and the chat's own, let go when its run ends, however it ends.
 struct BtwRun(Arc<Agent>, Arc<AtomicBool>);
@@ -2071,7 +2113,7 @@ fn own_writes(w: &Writer, fork: Option<&str>, text: &str, cancel: &AtomicBool) -
 
 /// `own_writes`, given `limit` to answer in. Every AI runs it without tools: it is given the text and answers, and
 /// reads, writes or runs nothing (Claude Code `--tools ""`, OpenCode's deny-all rules, Gemini and Cursor with every
-/// kind of tool denied, ChatGPT in Codex's read-only sandbox).
+/// kind of tool denied). ChatGPT is never asked (`Writer::runs_without_tools`).
 fn own_writes_within(w: &Writer, fork: Option<&str>, text: &str, cancel: &AtomicBool, limit: Duration) -> crate::compact::Wrote {
     let folder = crate::compact::folder();
     let _ = std::fs::create_dir_all(&folder);
@@ -2116,7 +2158,8 @@ fn own_writes_within(w: &Writer, fork: Option<&str>, text: &str, cancel: &Atomic
             _aside = Some(aside);
             (cmd, text.to_string())
         }
-        _ => (codex::aside_command(&exe, &folder, model), text.to_string()),
+        // (Codex has no run without tools: `Writer::runs_without_tools`)
+        _ => return Err("ChatGPT cannot be run without its tools.".into()),
     };
     cmd.current_dir(&folder);
     if !crate::accounts::env_of(&mut cmd, &w.ai, name) {
@@ -3740,19 +3783,32 @@ impl Agent {
         self.st.lock().unwrap().log.iter().any(is_user)
     }
 
-    pub fn put(&self, kind: &str, mut data: Value) {
+    pub fn put(&self, kind: &str, data: Value) {
+        self.put_then(kind, data, |_| ());
+    }
+
+    /// The turn's "done", and what waits in the queue taken to go next (`take_held`), in the one step in which the
+    /// chat stops counting as ending: a message that comes meanwhile finds the chat ending (it waits in the queue and
+    /// is taken here) or claimed for what was taken (it waits for that turn), never free beside it.
+    fn done_take_held(&self) -> Vec<(String, String, Ask)> {
+        self.put_then("done", json!({}), take_held)
+    }
+
+    /// `put`, and `then` done under the same lock in which the event is kept ("done" clears `State::ending` there).
+    fn put_then<R>(&self, kind: &str, mut data: Value, then: impl FnOnce(&mut State) -> R) -> R {
         // no toolbox key in anything a chat shows or keeps (an agent's shell can print its environment)
         crate::app_mcp::keys::global().redact_value(&mut data);
         let mut ev = data.as_object().cloned().unwrap_or_default();
         let mut shown = ev.clone();
         shown.insert("agent".into(), json!(self.id));
         BUS.put(kind, Value::Object(shown));
-        let stale = {
+        let (stale, out) = {
             let mut st = self.st.lock().unwrap();
             st.last_event = paths::now_secs();
             if kind == "done" {
                 st.ending = false;
             }
+            let out = then(&mut st);
             if !matches!(kind, "agent_new" | "agent_removed" | "busy" | "model" | "queued" | "starting" | "btw") {
                 // the meter keeps its newest reading only, and a compaction row its newest state, in the place it
                 // began: one of each in the log, which is what a reopened chat shows
@@ -3768,12 +3824,13 @@ impl Agent {
                     None => st.log.push(Value::Object(ev)),
                 }
             }
-            paths::now_secs() - st.saved_at > 3.0
+            (paths::now_secs() - st.saved_at > 3.0, out)
         };
         // saved as the chat goes, so nothing is lost if the window is closed or the app is killed
         if matches!(kind, "user" | "text" | "images" | "error" | "done" | "renamed" | "texdone" | "night" | "night_undone" | "studio_waiting" | "helper_steps" | "run_undone" | "rollover" | "moved" | "compact" | "changes") || (matches!(kind, "tool" | "context") && stale) {
             self.save();
         }
+        out
     }
 
     /// A helper Gemini started on its own (`agy_helpers`), shown as this chat: its task, as a message to it.
@@ -3889,7 +3946,7 @@ impl Agent {
                 st.move_id = None;
                 // the chat is this message's from now on: a second message, a wake or a carry-on that comes before
                 // its turn has started finds it working and waits (`send_claimed` lets go if the turn never starts)
-                st.sending = true;
+                claim(&mut st);
                 (false, std::mem::take(&mut st.queue))
             }
         };
@@ -3975,6 +4032,9 @@ impl Agent {
         let cancel = Arc::new(AtomicBool::new(false));
         let refused = self.refuses_messages().or_else(|| {
             let mut st = self.st.lock().unwrap();
+            if !Writer::of(&st).runs_without_tools() {
+                return Some(BTW_NOT_ON_CHATGPT);
+            }
             if st.btw.is_some() {
                 return Some(BTW_ONE_AT_A_TIME);
             }
@@ -4256,7 +4316,7 @@ impl Agent {
         // the chat is claimed for the compaction under the lock it was found free under, so nothing else (the
         // automatic compaction after a reply, the idle sweep, a message, a second click) starts a turn beside it.
         // `send` lets go of it, whichever way the turn goes
-        st.sending = true;
+        claim(&mut st);
         Ok((command, ask))
     }
 
@@ -4294,6 +4354,7 @@ impl Agent {
     /// "done", and then the message sent with "Compact and send" and what the user typed meanwhile. Nothing carries
     /// on by itself after a compaction, and nobody waiting on this chat is handed a result for it.
     fn end_compact_turn(self: &Arc<Self>, stopped: bool, failure: Option<String>) {
+        self.end_send();
         let (row, echo, then) = {
             let mut st = self.st.lock().unwrap();
             st.compact_turn = None;
@@ -4320,8 +4381,7 @@ impl Agent {
             };
             self.show_row(&row, None, error.as_deref());
         }
-        self.put("done", json!({}));
-        let held = take_held(&mut self.st.lock().unwrap());
+        let held = self.done_take_held();
         if held.is_empty() {
             return;
         }
@@ -4432,7 +4492,7 @@ impl Agent {
     /// messages that come at once never both start a turn.
     fn send_claimed(self: &Arc<Self>, text: &str, ask: &Ask, claimed: bool) {
         // (let go however this returns, unless the turn started and holds the chat itself)
-        let _claim = claimed.then(|| Sending(self));
+        let _claim = claimed.then(|| Sending::new(self));
         #[cfg(test)]
         self.accounts_here();
         // a compaction: the AI's own command alone, with the chat's settings as they were. `compact_ask` claimed the
@@ -4521,7 +4581,7 @@ impl Agent {
         let Some(resumed) = begun else {
             return;
         };
-        let _sending = Sending(self);
+        let _sending = Sending::new(self);
         // (a compaction that some way of ending a turn left open is over by now: it never takes this turn as its own)
         if compacting.is_none() {
             let left = {
@@ -4938,7 +4998,7 @@ impl Agent {
         if kind == "opencode" {
             {
                 let mut st = self.st.lock().unwrap();
-                st.running = true;
+                now_running(&mut st);
                 st.stopped = false;
                 st.pid = None;
             }
@@ -5185,6 +5245,11 @@ impl Agent {
     /// would not start): the reason in the chat, and "done". A compaction's ends as a compaction turn does
     /// (`end_compact_turn`), with the reason on its row alone, so it never stays open into the next turn.
     fn ended_early(self: &Arc<Self>, reason: &str, stopped: bool) {
+        // what the user wrote to the chat for its next step (`swarm::steer`, Send now) and the hook never gave over
+        // is back first in the queue: no AI is left to give it to
+        let before = self.queued();
+        crate::swarm::steer_left(self);
+        let steered_back = self.queued() > before;
         if self.st.lock().unwrap().compact_turn.is_some() {
             team::release(self);
             return self.end_compact_turn(stopped, (!stopped).then(|| reason.to_string()));
@@ -5193,6 +5258,9 @@ impl Agent {
         self.put("error", json!({"text": reason}));
         self.put("done", json!({}));
         team::release(self);
+        if steered_back {
+            self.show_queue();
+        }
     }
 
     /// Starts a command-line AI's process for one turn, hands it the message and reads it to its end on a thread of
@@ -5213,7 +5281,16 @@ impl Agent {
         let mut child = match spawned {
             Ok(c) => c,
             Err(e) => {
-                self.st.lock().unwrap().turned = true;
+                {
+                    // the turn is over (a kept process's turn that was to go on here ran until now) and ends as one
+                    // that never started: ending until its "done", so no message starts a turn that this end lands in
+                    let mut st = self.st.lock().unwrap();
+                    st.turned = true;
+                    st.running = false;
+                    st.ending = true;
+                    st.pid = None;
+                    st.proc_ = None;
+                }
                 self.ended_early(&format!("Could not start the agent: {e}"), false);
                 return false;
             }
@@ -5228,7 +5305,7 @@ impl Agent {
         {
             let mut st = self.st.lock().unwrap();
             st.start_requested = false; // a new process: its first request is still to come
-            st.running = true;
+            now_running(&mut st);
             st.stopped = false;
             st.pid = Some(child.id());
             st.proc_ = Some(tp.clone());
@@ -5328,7 +5405,7 @@ impl Agent {
                 return true;
             }
             // from here Stop finds the turn; the message is written by the turn's own thread
-            st.running = true;
+            now_running(&mut st);
             st.stopped = false;
             st.pid = Some(live.pid);
             st.proc_ = Some(tp.clone());
@@ -5438,21 +5515,21 @@ impl Agent {
             if !silent && !t.unfit {
                 self.st.lock().unwrap().live_fails += 1;
             }
+            // (each way it ends here, the chat counts as ending until the "done", so nothing gets in before it)
             if !t.began && self.compacts_kept_only() {
                 // a compaction is not sent again to a process per message, which has no such command
-                self.turn_over();
+                self.turn_over_with(true);
                 return self.ended_early(COMPACT_LOST, false);
             }
             if !t.began {
                 match launch.fall_back(self, text) {
+                    // (one that cannot be started ends the turn itself, `spawn_turn`)
                     Some((cmd, input)) => {
-                        if !self.spawn_turn(cmd, kind, &input) {
-                            self.turn_over();
-                        }
+                        self.spawn_turn(cmd, kind, &input);
                     }
                     // Stop, while the hand-over's summary was written: the turn is over, and nothing is started
                     None => {
-                        self.turn_over();
+                        self.turn_over_with(true);
                         self.stopped_before_start();
                     }
                 }
@@ -5910,7 +5987,7 @@ impl Agent {
         }
     }
 
-    /// `turn_over` for a turn whose end is known: when it ended on the account's usage limit and may move to the
+    /// `turn_over_with` for a turn whose end is known: when it ended on the account's usage limit and may move to the
     /// other account, the chat goes on counting as working (`roll_hold`) in the same breath in which the turn stops
     /// counting as running, so a message arriving now is held behind the one that goes again, not sent before it.
     fn turn_over_at(&self, kind: &str, t: &TurnEnd) -> bool {
@@ -5933,12 +6010,15 @@ impl Agent {
         stopped
     }
 
-    /// The chat's turn has ended: it is no longer running. Returns whether Stop ended it.
+    /// Tests: the turn has ended, with nothing of its end to follow (`turn_over_with`).
+    #[cfg(test)]
     fn turn_over(&self) -> bool {
         self.turn_over_with(false)
     }
 
-    /// `turn_over`; `ending`: `after_turn` follows, and the chat counts as busy until its "done" (`State::ending`).
+    /// The chat's turn has ended: it is no longer running. Returns whether Stop ended it. `ending`: its end follows
+    /// (`after_turn`, `ended_early`, `stopped_before_start`), and the chat counts as busy until its "done"
+    /// (`State::ending`).
     fn turn_over_with(&self, ending: bool) -> bool {
         let (stopped, project) = {
             let mut st = self.st.lock().unwrap();
@@ -6183,10 +6263,10 @@ impl Agent {
         // the step names each writer as its turn comes; nobody to write: no step at all
         let step = |writer: &str| self.put("tool", json!({"label": summary_step(writer), "app": true}));
         let mut writers: Vec<Writer> = Vec::new();
-        if due.leaving.can() {
+        if due.leaving.can() && due.leaving.runs_without_tools() {
             writers.push(due.leaving.clone());
         }
-        if !writers.iter().any(|w| w.same_place(&target)) {
+        if target.runs_without_tools() && !writers.iter().any(|w| w.same_place(&target)) {
             writers.push(target);
         }
         let tries = writers.iter().map(|w| own_writer(w, &due.older)).collect();
@@ -6237,6 +6317,9 @@ impl Agent {
         let (writer, window, older, upto, cancel) = {
             let mut st = self.st.lock().unwrap();
             let writer = Writer::of(&st);
+            if !writer.runs_without_tools() {
+                return;
+            }
             // (only for the account the chat is still on)
             let near = st.near_window.clone().filter(|(_, account, name)| *account == writer.account && *name == writer.account_name).map(|(w, ..)| w);
             // nothing while the chat is busy, has a message about to go, is closing or moving
@@ -6357,6 +6440,7 @@ impl Agent {
     /// any other turn.
     fn stopped_before_start(self: &Arc<Self>) {
         self.st.lock().unwrap().resend_due = false;
+        self.end_send();
         if self.st.lock().unwrap().compact_turn.is_some() {
             return self.end_compact_turn(true, None);
         }
@@ -6365,12 +6449,8 @@ impl Agent {
         team::finished(self, true);
         self.st.lock().unwrap().jobs_lost = None;
         research::finished(self);
-        self.put("done", json!({}));
-        if self.st.lock().unwrap().moving {
-            // it moves to another computer now: what waits goes with it
-            return;
-        }
-        let held = take_held(&mut self.st.lock().unwrap());
+        // (it moves to another computer now: what waits goes with it)
+        let Some(held) = self.put_then("done", json!({}), |st| (!st.moving).then(|| take_held(st))) else { return };
         if let Some(p) = self.project() {
             let (column, note) = if held.is_empty() { ("todo", Some("Stopped before it finished.")) } else { ("doing", None) };
             board::track(&p, &self.id, &self.name(), column, None, note);
@@ -6386,8 +6466,21 @@ impl Agent {
         }
     }
 
+    /// A turn that ends before its AI ran (`stopped_before_start`, `end_compact_turn`): the chat counts as ending
+    /// (`State::ending`) until its "done" (`done_take_held`), in the same step in which the claim of the send that
+    /// was under way (`sending`) is let go, so nothing gets in between; and that send's guards let go of nothing
+    /// after it, when what waited has the chat by then. Called after the turn's end as well, where the chat is
+    /// already ending and nobody can have claimed it.
+    fn end_send(&self) {
+        let mut st = self.st.lock().unwrap();
+        st.sending = false;
+        st.ending = true;
+        st.claim += 1;
+    }
+
     /// Messages taken to be sent (`take_held`) that wait after all: back first in the queue, before anything queued
-    /// meanwhile, and the chat let go.
+    /// meanwhile, and the chat let go. Only ever given what `take_held` took, which claimed the chat for it from
+    /// free: nobody else can have claimed it since, so the claim let go of here is that one.
     fn keep_held(&self, held: Vec<(String, String, Ask)>) {
         {
             let mut st = self.st.lock().unwrap();
@@ -6517,7 +6610,9 @@ impl Agent {
             let mut st = self.st.lock().unwrap();
             let never = std::mem::take(&mut st.resend_due);
             if never {
+                // (ending until the stopped turn's "done", `end_send`)
                 st.sending = false;
+                st.ending = true;
             }
             never
         };
@@ -6702,12 +6797,11 @@ impl Agent {
         if let Some(changes) = crate::turns::end(&self.id) {
             self.put("changes", changes);
         }
-        self.put("done", json!({}));
+        let mut held = self.done_take_held();
         // autopilot: the agent ends each reply by saying whether there is more it can do alone; if so, it is told to carry on
         let reply = self.last_reply();
         let last_line = reply.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
         let mut said = last_line.to_uppercase();
-        let mut held = take_held(&mut self.st.lock().unwrap());
         // a paused studio run: what the user sent waits for Resume, and the Lead winds down (see pause_step)
         let paused = self.studio_lead() && self.paused_run();
         // a run ended in Review: nothing carries on (see ended_step)
@@ -10126,7 +10220,7 @@ mod tests {
         // a carry-on that got through begin_send is busy from then on, before the AI runs: halt cannot drop it any more,
         // so undo's busy check must refuse
         assert_eq!(begin_send(&mut a.st.lock().unwrap(), &carry_on, true, 1.0), Some(false));
-        let sending = Sending(&a);
+        let sending = Sending::new(&a);
         assert!(a.busy(), "between begin_send and the turn running");
         a.halt();
         assert!(!a.st.lock().unwrap().halted, "halt does not linger for a turn already under way");
@@ -10139,6 +10233,77 @@ mod tests {
         a.halt();
         assert_eq!(begin_send(&mut a.st.lock().unwrap(), &carry_on, true, 2.0), None);
         assert!(!a.busy());
+    }
+
+    #[test]
+    fn a_message_that_comes_as_a_turn_ends_never_makes_a_second_turn() {
+        let a = Agent::new("c-done-take-test".into(), "Lead");
+        let waiting = |a: &Agent| a.st.lock().unwrap().queue.iter().map(|(id, _, _)| id.clone()).collect::<Vec<_>>();
+        // the turn's end is being written, and a message waits for it
+        {
+            let mut st = a.st.lock().unwrap();
+            st.ending = true;
+            st.queue.push(("q-1".into(), "first".into(), Ask::default()));
+        }
+        // its "done" and the taking of what waits are one step: taken with the chat claimed for it, no longer ending
+        assert_eq!(a.done_take_held().len(), 1);
+        {
+            let st = a.st.lock().unwrap();
+            assert!(st.sending && !st.ending && st.queue.is_empty());
+        }
+        // a message that comes now waits for that turn; it starts none beside it
+        a.ask("second", &Ask::default());
+        assert_eq!(a.st.lock().unwrap().queue.len(), 1);
+        assert!(a.st.lock().unwrap().went_for_test.is_empty(), "nothing was sent");
+        // a message that got the chat first (it found it free and claimed it, as `ask` does) keeps it: the end of a
+        // turn takes nothing beside it, and lets go of nothing
+        for how in ["sending", "running", "making"] {
+            {
+                let mut st = a.st.lock().unwrap();
+                st.queue = vec![("q-3".into(), "third".into(), Ask::default())];
+                (st.sending, st.running, st.making) = (how == "sending", how == "running", how == "making");
+            }
+            assert!(take_held(&mut a.st.lock().unwrap()).is_empty(), "{how}");
+            assert!(a.done_take_held().is_empty(), "{how}");
+            assert_eq!(waiting(&a), ["q-3"], "{how}: it waits for that turn's end");
+            let st = a.st.lock().unwrap();
+            assert_eq!((st.sending, st.running, st.making), (how == "sending", how == "running", how == "making"), "{how}");
+        }
+    }
+
+    #[test]
+    fn a_send_that_returns_after_its_turn_ended_does_not_free_the_chat_under_what_went_next() {
+        let a = Agent::new("c-late-send-test".into(), "Lead");
+        assert_eq!(begin_send(&mut a.st.lock().unwrap(), &Ask::default(), false, 1.0), Some(false));
+        let guard = Sending::new(&a);
+        // the turn runs: its send's claim is spent
+        now_running(&mut a.st.lock().unwrap());
+        assert!(!a.st.lock().unwrap().sending && a.busy());
+        // it ends before its send has returned, and what waited is taken to go next
+        {
+            let mut st = a.st.lock().unwrap();
+            st.running = false;
+            st.ending = true;
+            st.queue.push(("q-1".into(), "next".into(), Ask::default()));
+        }
+        assert_eq!(a.done_take_held().len(), 1);
+        drop(guard);
+        assert!(a.st.lock().unwrap().sending, "still claimed for what was taken");
+        // a send that ends its turn before any AI ran gives the chat over the same way (`end_send`)
+        let b = Agent::new("c-stopped-send-test".into(), "Lead");
+        assert_eq!(begin_send(&mut b.st.lock().unwrap(), &Ask::default(), false, 1.0), Some(false));
+        let guard = Sending::new(&b);
+        b.end_send();
+        assert!(!b.st.lock().unwrap().sending && b.st.lock().unwrap().ending, "ending until its done, never free");
+        b.st.lock().unwrap().queue.push(("q-1".into(), "next".into(), Ask::default()));
+        assert_eq!(b.done_take_held().len(), 1);
+        drop(guard);
+        assert!(b.st.lock().unwrap().sending);
+        // an ordinary send that never got as far lets go as it did
+        let c = Agent::new("c-plain-send-test".into(), "Lead");
+        assert_eq!(begin_send(&mut c.st.lock().unwrap(), &Ask::default(), false, 1.0), Some(false));
+        drop(Sending::new(&c));
+        assert!(!c.busy());
     }
 
     #[test]
@@ -11259,6 +11424,42 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
     }
 
     #[test]
+    fn chatgpt_writes_no_summary_and_answers_no_side_question() {
+        crate::accounts::stand_in(false, true);
+        let switched = |id: &str, from: &str, to: &str| {
+            let a = Agent::detached_for_test(id, None);
+            {
+                let mut st = a.st.lock().unwrap();
+                st.log = long_chat();
+                st.ai = Some(from.into());
+                st.session = Some(format!("s-{from}"));
+            }
+            assert_eq!(a.switch_ai(to), Ok(true));
+            a
+        };
+        // Codex never runs without its shell, which can read any file: a chat that leaves ChatGPT has its summary
+        // written by the AI it goes to
+        let a = switched("c-codex-leaving", "chatgpt", "claude");
+        let asked = stand_in_writer(Some("- Doors, from Claude."));
+        a.send("Now add a lock", &Ask::default());
+        assert_eq!(*asked.lock().unwrap(), ["text"], "one writer was asked");
+        let steps: Vec<Value> = a.st.lock().unwrap().log.iter().filter(|e| is_step(e)).map(|e| e["label"].clone()).collect();
+        assert_eq!(steps, ["Summarising the earlier chat with Claude"], "Claude, never ChatGPT");
+        assert!(a.st.lock().unwrap().went_for_test.last().unwrap().contains("- Doors, from Claude."));
+        // nor is it asked to write one ahead, or to write as the AI a chat goes to
+        assert!(!Writer { ai: "chatgpt".into(), ..Writer::default() }.runs_without_tools());
+        assert!(["claude", "gemini", "cursor", "opencode"].iter().all(|ai| Writer { ai: ai.to_string(), ..Writer::default() }.runs_without_tools()));
+        // a side question to a ChatGPT chat is said no to in its card, and takes no place
+        let _held = BTW_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let c = Agent::detached_for_test("c-codex-btw", None);
+        c.st.lock().unwrap().ai = Some("chatgpt".into());
+        let bid = c.btw("what are you doing?").unwrap();
+        let said = BUS.after(0, 0.0).into_iter().find(|e| e["kind"] == "btw" && e["bid"] == bid.as_str() && e["state"] == "failed").expect("said no");
+        assert_eq!(said["error"], BTW_NOT_ON_CHATGPT);
+        assert!(c.st.lock().unwrap().btw.is_none());
+    }
+
+    #[test]
     fn near_its_limit_a_long_chat_gets_its_summary_written_ahead_once_per_window_and_a_hand_over_uses_it() {
         let a = Agent::detached_for_test("c-ahead", None);
         {
@@ -12273,7 +12474,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
                 st.roll_hold = hold;
                 st.resend_due = due;
             }
-            drop(Sending(&a));
+            drop(Sending::new(&a));
             let mut st = a.st.lock().unwrap();
             let still = st.sending;
             st.sending = false;
@@ -13403,6 +13604,25 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         let went = d.st.lock().unwrap().went_for_test.clone();
         assert!(went.iter().any(|w| w.contains("Use blue instead")), "{went:?}");
         remove_agent(&d.id.clone());
+    }
+
+    #[test]
+    fn what_was_kept_for_the_next_step_comes_back_when_the_turn_ends_before_its_ai_ran() {
+        // a kept process died before it began, and the process per message that was to take over would not start
+        // (`spawn_turn` ends it early): what Send now had kept for the hook is back first in the queue
+        let a = new_background_chat("Steered then ended early", None).unwrap();
+        a.st.lock().unwrap().ai = Some("claude".into());
+        assert!(crate::swarm::steer_now(&a.id, "Use blue instead", &Ask::default()));
+        a.st.lock().unwrap().queue.push(("q-older".into(), "older".into(), Ask::default()));
+        assert!(!a.spawn_turn(Command::new("/nonexistent/fridae-no-such-ai"), "claude", "hello"));
+        {
+            let st = a.st.lock().unwrap();
+            let queue: Vec<(&str, bool)> = st.queue.iter().map(|(_, t, ask)| (t.as_str(), ask.shown)).collect();
+            assert_eq!(queue, [("Use blue instead", true), ("older", false)], "first, and not shown in the chat again");
+            assert!(!st.running && !st.ending && !st.sending, "the chat is free");
+        }
+        assert!(crate::swarm::live::take_steer(&a.id).is_empty(), "nothing left for a hook");
+        remove_agent(&a.id.clone());
     }
 
     #[test]

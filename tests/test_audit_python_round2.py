@@ -203,11 +203,15 @@ class WhereToolsMayWrite(Tmp):
             f.write("keep")
         png = os.path.join(work, "no-browser", "t.png")
         Image.new("RGBA", (16, 16), (255, 255, 255, 255)).save(png)
+        # links to the victim, where the sheet would go and in the folder it falls back to
+        os.makedirs(os.path.join(work, "checks"))
+        os.symlink(elsewhere, os.path.join(work, "no-browser", "_check.png"))
+        os.symlink(elsewhere, os.path.join(work, "checks", "_check.png"))
         with mock.patch.object(rbxpaths, "WORK", work), mock.patch.object(rbxtex, "WORK", work), \
                 mock.patch.dict(os.environ, {"RBXKIT_PROJECT": ""}):
             out = rbxtex.review([png], preview=False)
         self.assertEqual(os.path.dirname(out["look_at"]), os.path.join(work, "checks"))
-        self.assertFalse(os.path.exists(os.path.join(work, "no-browser", "_check.png")))
+        self.assertFalse(os.path.islink(os.path.join(work, "checks", "_check.png")))
         with open(elsewhere) as f:
             self.assertEqual(f.read(), "keep")
 

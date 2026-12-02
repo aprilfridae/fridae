@@ -278,8 +278,14 @@ pub fn aside_args(model: Option<&str>) -> Vec<String> {
     args
 }
 
-/// What a one-off run without tools is refused (`aside_args`): any file read or written, any command.
-const ASIDE_DENIED: [&str; 3] = [READ_ANY, "write_file(*)", COMMANDS_REFUSED];
+/// What a one-off run without tools is refused (`aside_args`): everything, by every kind of rule agy has (its own
+/// guide names six: `command`, `read_file`, `write_file`, `mcp`, `read_url`, `execute_url`; a rule of a kind it
+/// does not know is skipped, so a bare `*` would deny nothing): any file read or written, any command, any tool on
+/// a server, any page fetched or opened. Anything else that asks for approval is refused as well, since nobody
+/// answers a run without its own interface. No rule names the built-in tools that need no approval
+/// (`generate_image`; whether `search_web` and `invoke_subagent` ask, and whether a helper keeps these rules, is not
+/// measured).
+const ASIDE_DENIED: [&str; 6] = [READ_ANY, "write_file(*)", COMMANDS_REFUSED, "mcp(*)", "read_url(*)", "execute_url(*)"];
 
 /// How long a call to Fridae's toolbox may take (an Allow/Don't card waits up to 10 minutes), as on the kept path.
 const TOOLBOX_TIMEOUT_SECONDS: u64 = 3900;
@@ -902,7 +908,8 @@ mod tests {
         let at = args.iter().position(|a| a == "--settings").unwrap();
         let settings: Value = serde_json::from_str(&args[at + 1]).unwrap();
         assert_eq!(settings["permissions"]["allow"], json!([]), "nothing allowed, not even reading");
-        for rule in ["read_file(*)", "write_file(*)", "command(*)"] {
+        // every kind of rule agy has, each for everything: files, commands, tool servers, pages
+        for rule in ["read_file(*)", "write_file(*)", "command(*)", "mcp(*)", "read_url(*)", "execute_url(*)"] {
             assert!(settings["permissions"]["deny"].as_array().unwrap().iter().any(|r| r == rule), "{rule}");
         }
         assert_eq!(&args[args.len() - 2..], ["--model", "gemini-3.8-flash-low"]);

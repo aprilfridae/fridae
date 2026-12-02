@@ -46,27 +46,65 @@ def project(required=True):
 # Settings the game's own .git/config may use to make git run a program: the hooks, the file system monitor, the pager,
 # the ssh command are switched off here; a filter's or a diff driver's program is replaced (below) or refused.
 SAFE_GIT = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "commit.gpgsign=false",
-            "-c", "core.pager=cat", "-c", "core.sshCommand=false", "-c", "core.editor=true"]
+            "-c", "core.pager=cat", "-c", "core.sshCommand=false", "-c", "core.editor=true",
+            "-c", "log.showSignature=false", "-c", "gpg.program=false", "-c", "gpg.openpgp.program=false",
+            "-c", "gpg.x509.program=false", "-c", "gpg.ssh.program=false", "-c", "core.gitProxy=false",
+            "-c", "core.askPass=false"]
 PROGRAM_KEYS = re.compile(r"^(filter|diff)\..*\.(clean|smudge|process|textconv|command)$|^diff\.external$", re.I | re.S)
+
+
+def _config_names(cwd, scope):
+    """The names of every setting in one part of this project's git settings (`scope` is "--local" or "--worktree"),
+    includes followed. Refuses when git cannot say."""
+    try:
+        p = subprocess.run(["git"] + SAFE_GIT + ["config", scope, "--includes", "--list", "--name-only", "-z"], cwd=cwd,
+                           capture_output=True, creationflags=no_window(), timeout=30)
+    except FileNotFoundError:
+        return None
+    except subprocess.TimeoutExpired:
+        raise ProjectError("git did not answer when Fridae asked it what programs this project's settings run, so Fridae "
+                           "does not run git here.")
+    if p.returncode != 0 and (p.returncode != 1 or p.stdout):
+        return False
+    return p.stdout.decode("utf-8", "replace").split("\0")
 
 
 def _program_settings(cwd):
     """Extra `-c` settings that make every filter and diff program the project's own git settings name do nothing, in
-    its .git/config and in any file that config includes. A filter becomes `cat` (the file is kept as it is) and so
-    does a diff driver's textconv; a long-running `process` filter, a diff driver's `command` and `diff.external`
-    cannot be made harmless, so git is not run at all while one is set."""
+    its .git/config, in any file that config includes and in a worktree's own config. A filter becomes `cat` (the
+    file is kept as it is) and so does a diff driver's textconv; a long-running `process` filter, a diff driver's
+    `command`, `diff.external` and any such setting whose name has an `=` in it cannot be made harmless, so git is not
+    run at all while one is set. When git cannot be asked, or does not answer, git is not run either."""
+    names = _config_names(cwd, "--local")
+    if names is None:
+        return []  # git is not installed: git() says so
+    if names is False:
+        try:
+            outside = subprocess.run(["git", "rev-parse", "--git-dir"], cwd=cwd, capture_output=True,
+                                     creationflags=no_window(), timeout=30).returncode != 0
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            outside = False
+        if outside:
+            return []  # not a git folder: there are no project settings to run anything
+        raise ProjectError("git would not say what programs this project's settings run, so Fridae does not run git here.")
     try:
-        p = subprocess.run(["git"] + SAFE_GIT + ["config", "--local", "--includes", "--list", "--name-only", "-z"], cwd=cwd,
-                           capture_output=True, creationflags=no_window(), timeout=30)
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        return []
+        wt = subprocess.run(["git"] + SAFE_GIT + ["config", "--local", "--type=bool", "--get", "extensions.worktreeConfig"],
+                            cwd=cwd, capture_output=True, creationflags=no_window(), timeout=30)
+    except subprocess.TimeoutExpired:
+        raise ProjectError("git did not answer, so Fridae does not run git here.")
+    if wt.stdout.strip() == b"true":
+        more = _config_names(cwd, "--worktree")
+        if not more:
+            raise ProjectError("git would not say what programs this project's worktree settings run, so Fridae does not "
+                               "run git here.")
+        names += more
     out = []
     # the names are split at the NUL bytes, so a space in a filter's own name does not break one in two
-    for name in p.stdout.decode("utf-8", "replace").split("\0"):
+    for name in names:
         if not PROGRAM_KEYS.match(name):
             continue
         low = name.lower()
-        if low.endswith((".process", ".command")) or low == "diff.external":
+        if low.endswith((".process", ".command")) or low == "diff.external" or "=" in name:
             raise ProjectError("This project's git settings name a program (%s) that git would run on its files, so Fridae "
                                "does not run git here. Remove it from .git/config, or ask the user to." % name[:80])
         out += ["-c", "%s=cat" % name]

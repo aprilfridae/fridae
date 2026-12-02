@@ -592,6 +592,16 @@ fn stop_agent(agent: &Arc<Agent>) {
     agent.stop();
 }
 
+/// Stop a member's turn and wait (a bounded while) for it to be over, so its copy is never removed while its process
+/// still works in it: on Unix the stop is carried out off this thread, given STOP_WAIT to end and then killed.
+fn stop_and_wait(agent: &Arc<Agent>) {
+    stop_agent(agent);
+    let until = std::time::Instant::now() + paths::STOP_WAIT + paths::STOP_GRACE + Duration::from_secs(1);
+    while agent.busy() && std::time::Instant::now() < until {
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
 fn busy(m: &Member) -> bool {
     !m.id.is_empty() && agents::get(&m.id).is_some_and(|a| a.busy())
 }
@@ -959,9 +969,9 @@ fn finish_member(run: &mut Run, i: usize, state: &'static str) {
     m.pending.clear();
     if let Some(tree) = m.tree.take() {
         commit_tree(&tree, &format!("@{}: work in progress (kept when stopped)", m.name));
-        // a member still at work (it posted done mid-turn) is never pulled out of its folder: that waits for its turn's
-        // end (a stopped one was stopped first)
-        if state == "merged" && busy(m) {
+        // a member still at work (it posted done mid-turn, or its stop is still ending its process) is never pulled
+        // out of its folder: that waits for its turn's end (`turn_ended`)
+        if busy(m) {
             m.leftover = Some(tree);
         } else {
             remove_tree(&run.project, &tree);
@@ -1027,6 +1037,11 @@ pub fn turn_ended(agent: &Agent, stopped: bool) {
     steer_left(agent);
     let mut all = runs();
     let Some(run) = all.iter_mut().find(|r| r.members.iter().any(|m| m.id == agent.id)) else { return };
+    // its turn is over: it no longer counts as about to take a slot (a turn shorter than STARTING_FOR would else
+    // hold a place under the ceiling it does not use)
+    if let Some(m) = run.members.iter_mut().find(|m| m.id == agent.id) {
+        m.woken_at = None;
+    }
     if let Some(vi) = run.members.iter().position(|m| m.id == agent.id && m.verifies.is_some() && m.state == "active") {
         on_verdict(run, vi, &agent.last_reply(), stopped);
     }
@@ -1046,6 +1061,10 @@ pub fn turn_ended(agent: &Agent, stopped: bool) {
 /// the next ones alike.
 fn pump(run: &mut Run) {
     let ceiling = ceiling();
+    // a member whose turn has taken its slot is counted by the slot from now on, not as about to take one
+    for m in run.members.iter_mut().filter(|m| m.woken_at.is_some() && holds(m)) {
+        m.woken_at = None;
+    }
     for i in 0..run.members.len() {
         let m = &run.members[i];
         // the verifier works in the writer's copy: never while the writer is still in it (it posted done mid-turn)
@@ -1182,7 +1201,7 @@ pub fn tick(now: f64) {
             for j in 0..run.members.len() {
                 // a member still at work is stopped first: its copy is never pulled out from under it
                 if let Some(agent) = agents::get(&run.members[j].id).filter(|a| a.busy()) {
-                    stop_agent(&agent);
+                    stop_and_wait(&agent);
                 }
                 if run.members[j].tree.is_some() {
                     finish_member(&mut run, j, "stopped");

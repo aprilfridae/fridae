@@ -47,7 +47,10 @@ def main():
                  "release's tag (and the Mac and Linux builds made from it) carries the same version." % version)
     # the whole tree must be committed and on the remote before a tag is made from it: the Mac and Linux builds
     # are made from the tag, so anything left out would be in the Windows zip and not in theirs
-    if git("status", "--porcelain", "--untracked-files=no").strip():
+    # a new file in the code folders counts too (it would be in the Windows zip and not in the tag); untracked files
+    # elsewhere, and ignored ones, do not
+    new_files = git("ls-files", "--others", "--exclude-standard", "--", "app-rs/src", "ui/src", "python", "studio", "packaging")
+    if git("status", "--porcelain", "--untracked-files=no").strip() or new_files.strip():
         sys.exit("There are changes that are not committed (git status shows them). Commit and push them, then run this again.")
     if git("rev-list", "@{u}..HEAD").strip():
         sys.exit("There are commits that are not pushed. Push them, then run this again, so the release's tag holds them.")

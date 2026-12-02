@@ -121,4 +121,5 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           case "$RELEASE_TAG" in *[!A-Za-z0-9._-]*) echo "::error::the release tag has characters a tag does not use"; exit 1 ;; esac
-          gh release upload -- "$RELEASE_TAG" build-out/Fridae-linux-x86_64.AppImage build-out/Fridae-linux-x86_64.tar.gz --clobber --repo "$REPO"
+          case "$RELEASE_TAG" in -*|"") echo "::error::the release tag is empty or starts with a dash"; exit 1 ;; esac
+          gh release upload --clobber --repo "$REPO" -- "$RELEASE_TAG" build-out/Fridae-linux-x86_64.AppImage build-out/Fridae-linux-x86_64.tar.gz

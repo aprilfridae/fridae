@@ -236,6 +236,11 @@ pub(crate) fn sleep_until_stopped() {
 /// Windows: Ctrl+C or Ctrl+Break in its console, the console closed, the user signing out or the computer shutting
 /// down (`SetConsoleCtrlHandler`) end it as quitting the app does. Windows ends the process as soon as the handler of
 /// the last three returns, so the handler waits (a few seconds at most, all Windows gives) for `stopped`.
+///
+/// The app's release build is a windowed program (`windows_subsystem` in main.rs), `--headless` included: it has no
+/// console, so none of those reach it. Windows tells such a program through its windows instead, so a hidden window
+/// of its own (`watch_session_end`) hears signing out and shutting down, and a plain `taskkill` (its close), the same
+/// way.
 #[cfg(windows)]
 pub(crate) fn sleep_until_stopped() {
     use std::sync::atomic::Ordering;
@@ -260,8 +265,103 @@ pub(crate) fn sleep_until_stopped() {
     unsafe {
         SetConsoleCtrlHandler(Some(on_event), 1);
     }
+    thread::spawn(watch_session_end);
     while !STOP.load(Ordering::SeqCst) {
         thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// Windows: a hidden window on a thread of its own, for a copy with no console (`sleep_until_stopped`). Signing out
+/// or shutting down (`WM_ENDSESSION`) and being asked to close (`WM_CLOSE`, as a plain `taskkill` asks) tell it to
+/// stop; for the first, Windows ends the process as soon as the window answers, so it waits (a few seconds at most)
+/// for `stopped`. Unbuilt here: written for Windows from its documented calls, and to be tried on Windows.
+#[cfg(windows)]
+fn watch_session_end() {
+    use std::sync::atomic::Ordering;
+    type WndProc = extern "system" fn(isize, u32, usize, isize) -> isize;
+    #[repr(C)]
+    struct WndClassW {
+        style: u32,
+        wnd_proc: Option<WndProc>,
+        cls_extra: i32,
+        wnd_extra: i32,
+        instance: isize,
+        icon: isize,
+        cursor: isize,
+        background: isize,
+        menu_name: *const u16,
+        class_name: *const u16,
+    }
+    #[repr(C)]
+    struct Msg {
+        hwnd: isize,
+        message: u32,
+        wparam: usize,
+        lparam: isize,
+        time: u32,
+        pt_x: i32,
+        pt_y: i32,
+    }
+    #[link(name = "kernel32", kind = "raw-dylib")]
+    unsafe extern "system" {
+        fn GetModuleHandleW(name: *const u16) -> isize;
+    }
+    #[link(name = "user32", kind = "raw-dylib")]
+    unsafe extern "system" {
+        fn RegisterClassW(class: *const WndClassW) -> u16;
+        fn CreateWindowExW(ex_style: u32, class: *const u16, name: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: isize, menu: isize, instance: isize, param: *const std::ffi::c_void) -> isize;
+        fn DefWindowProcW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize;
+        fn GetMessageW(msg: *mut Msg, hwnd: isize, min: u32, max: u32) -> i32;
+        fn TranslateMessage(msg: *const Msg) -> i32;
+        fn DispatchMessageW(msg: *const Msg) -> isize;
+    }
+    const WM_CLOSE: u32 = 0x0010;
+    const WM_QUERYENDSESSION: u32 = 0x0011;
+    const WM_ENDSESSION: u32 = 0x0016;
+    extern "system" fn on_message(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize {
+        match msg {
+            // yes, the session may end
+            WM_QUERYENDSESSION => 1,
+            WM_ENDSESSION => {
+                if wparam != 0 {
+                    STOP.store(true, Ordering::SeqCst);
+                    for _ in 0..200 {
+                        if DONE.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(50));
+                    }
+                }
+                0
+            }
+            // asked to close: stopped as quitting does, the window itself kept until the process ends
+            WM_CLOSE => {
+                STOP.store(true, Ordering::SeqCst);
+                0
+            }
+            // SAFETY: the system's own handling of every other message, for the window it was sent to
+            _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+        }
+    }
+    let class: Vec<u16> = "FridaeSessionEnd\0".encode_utf16().collect();
+    // SAFETY: the class and its name outlive the window (this thread pumps it until the process ends); every pointer
+    // handed over is to memory owned here, and `msg` is written by GetMessageW before it is read
+    unsafe {
+        let instance = GetModuleHandleW(std::ptr::null());
+        let wc = WndClassW { style: 0, wnd_proc: Some(on_message), cls_extra: 0, wnd_extra: 0, instance, icon: 0, cursor: 0, background: 0, menu_name: std::ptr::null(), class_name: class.as_ptr() };
+        if RegisterClassW(&wc) == 0 {
+            return;
+        }
+        // a top-level window that is never shown (a message-only one is not told when the session ends)
+        let hwnd = CreateWindowExW(0, class.as_ptr(), class.as_ptr(), 0, 0, 0, 0, 0, 0, 0, instance, std::ptr::null());
+        if hwnd == 0 {
+            return;
+        }
+        let mut msg: Msg = std::mem::zeroed();
+        while GetMessageW(&mut msg, 0, 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
     }
 }
 

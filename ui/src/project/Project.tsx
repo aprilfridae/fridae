@@ -36,7 +36,7 @@ export function openProject() {
   const pr = frontProj(); if (!pr || isPage(store.get().nav.view)) return;
   closeSetup();
   setPanelPath(pr.path);
-  set({ open: true, path: pr.path, name: pr.name, out: "", warn: false, git: null, n: pd.get().n + 1 });
+  set({ open: true, path: pr.path, name: pr.name, out: "", warn: false, git: null, del: false, delOut: "", delBusy: false, n: pd.get().n + 1 });
   body().add("pd-open"); host.panelOpened(document.getElementById("pd-close")); git("status");
   host.loadProjects();   /* whether PROJECT.md is there now */
 }

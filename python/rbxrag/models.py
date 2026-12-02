@@ -162,9 +162,13 @@ class _FastembedParts:
         return [float(s) for s in self._reranker.rerank(query, texts)]
 
     def _cutter(self):
-        if getattr(self, "_cut", None) is None:
-            self._cut = make_cutter(_tokenizer_json(self._reranker))
-        return self._cut
+        with _CUTTER_LOCK:   # two searches at once build the cutter once
+            if getattr(self, "_cut", None) is None:
+                self._cut = make_cutter(_tokenizer_json(self._reranker))
+            return self._cut
+
+
+_CUTTER_LOCK = threading.Lock()
 
 
 class LightEmbedders(_FastembedParts):

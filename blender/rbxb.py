@@ -471,7 +471,6 @@ def import_rig(path, lift=True):
     col.objects.link(arm)
     arm["rbx_rig"] = json.dumps({"root": root, "tree": {j["part1"]: j["part0"] for j in rig["joints"]}})
     bpy.context.view_layer.objects.active = arm
-    bpy.ops.object.mode_set(mode="EDIT")
     made = {}
 
     def joint_world(part):
@@ -501,10 +500,14 @@ def import_rig(path, lift=True):
         made[part] = eb
         return eb
 
-    make(root)
-    for p in parts:
-        make(p)
-    bpy.ops.object.mode_set(mode="OBJECT")
+    # back to Object mode even when a bad rig stops the building half way, so Blender is not left stuck in Edit mode
+    bpy.ops.object.mode_set(mode="EDIT")
+    try:
+        make(root)
+        for p in parts:
+            make(p)
+    finally:
+        bpy.ops.object.mode_set(mode="OBJECT")
 
     for pname, p in parts.items():
         bpy.ops.mesh.primitive_cube_add(size=1)

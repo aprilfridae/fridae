@@ -369,7 +369,7 @@ def _step_node(progress):
     _download(f"{base}/{name}.{ext}", archive, lambda f: progress("node", 0.8 * f))
     verify_sha256(archive, expected)
     progress("node", 0.85)
-    stage = _p("node.tmp")
+    stage = _p("node.%d.tmp" % os.getpid())
     shutil.rmtree(stage, ignore_errors=True)
     if ext == "zip":
         with zipfile.ZipFile(archive) as z:
@@ -378,7 +378,7 @@ def _step_node(progress):
         with tarfile.open(archive) as t:
             _extract_tar(t, stage)
     shutil.rmtree(_p("node"), ignore_errors=True)
-    os.replace(os.path.join(stage, name), _p("node"))
+    rbxpaths.replace(os.path.join(stage, name), _p("node"))
     shutil.rmtree(stage, ignore_errors=True)
     os.remove(archive)
 
@@ -477,7 +477,7 @@ def _take_lock():
                 except OSError:
                     continue
                 held = {}
-            if _pid_alive(held.get("pid")) and held.get("pid") != os.getpid():
+            if _lock_is_live(held):
                 started = time.strftime("%H:%M", time.localtime(held.get("started") or 0))
                 raise EngineError(f"The promo engine is already being installed (process {held['pid']}, started {started}). "
                                   "Wait for that install to finish, then check again.")
@@ -491,12 +491,28 @@ def _take_lock():
     raise EngineError(f"Could not claim {path} for the install. Try again.")
 
 
+def _lock_is_live(held):
+    """Whether the lock's contents name an install that is still running: this very install (the token says so, so
+    another thread of this process is told apart from it) or another process that is alive."""
+    if not isinstance(held, dict):
+        return False
+    if held.get("pid") == os.getpid():
+        return bool(_LOCK_MINE) and held.get("token") == _LOCK_MINE
+    return _pid_alive(held.get("pid"))
+
+
 def _break_lock(path):
-    """Remove a lock whose process is gone, never a live one another install made in the meantime (the check and the
-    removal are done together, see rbxpaths.break_lock_if)."""
+    """Remove a lock whose process is gone, never a live one another install made in the meantime, and never one so
+    new that its owner has not written it yet (the check and the removal are done together, see
+    rbxpaths.break_lock_if)."""
     def gone(p):
         held = rbxpaths.read_json(p)
-        return not (isinstance(held, dict) and _pid_alive(held.get("pid")) and held.get("pid") != os.getpid())
+        if not isinstance(held, dict):
+            try:
+                return time.time() - os.stat(p).st_mtime > 5
+            except OSError:
+                return False
+        return not _lock_is_live(held)
     rbxpaths.break_lock_if(path, gone)
 
 

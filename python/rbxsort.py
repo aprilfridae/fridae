@@ -207,7 +207,7 @@ class _Journal:
     def _rewrite(self):
         if self._f:
             self._f.close()
-        tmp = self.path + ".tmp"
+        tmp = "%s.%d.tmp" % (self.path, os.getpid())
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(json.dumps({"op": "begin", "backup": self.backup, "at": _now()}, ensure_ascii=False) + "\n")
             for rec in self.ops:
@@ -356,7 +356,8 @@ class _Journal:
     def done(self):
         """The move is finished (or wholly put back): the journal and the kept-aside contents go."""
         self.close()
-        for p in (self.path, self.path + ".tmp"):
+        import glob
+        for p in [self.path] + glob.glob(glob.escape(self.path) + ".*tmp"):
             if os.path.lexists(p):
                 os.remove(p)
         shutil.rmtree(self.aside, ignore_errors=True)

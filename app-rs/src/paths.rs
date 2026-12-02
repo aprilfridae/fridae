@@ -2045,9 +2045,9 @@ fn value_options(runner: &str) -> &'static [&'static str] {
 /// When a git part is in one of git's command-running forms: the words it would run (or set as something to run).
 /// Precisely: `-c`, `--config-env`, `--exec-path=` before the subcommand; `rebase -x/--exec`; `bisect run`;
 /// `submodule foreach`; `filter-branch`; `difftool -x/--extcmd`; `grep -O`; `clone -c/--config/-u/--upload-pack/
-/// --template`; `fetch/pull/push/ls-remote/archive --upload-pack/--receive-pack/--exec`; `config` setting a value
-/// (an alias that starts with `!` runs a command). Everyday forms (`switch -c`, `cherry-pick -x`, `clean -x`,
-/// `log -c`, the word `run` as an argument) are not.
+/// --template`; `fetch/pull/push/ls-remote/archive --upload-pack/--receive-pack/--exec`; `config` in any form but
+/// the plain reads and harmless settings of `config_is_plain` (an alias that starts with `!` runs a command).
+/// Everyday forms (`switch -c`, `cherry-pick -x`, `clean -x`, `log -c`, the word `run` as an argument) are not.
 pub fn git_runs(words: &[String]) -> Option<Vec<String>> {
     let w = |i: usize| words.get(i).map(String::as_str).unwrap_or("");
     let mut payload: Vec<String> = Vec::new();
@@ -2128,48 +2128,7 @@ pub fn git_runs(words: &[String]) -> Option<Vec<String>> {
             payload.extend(rest.iter().map(|a| a.to_string()));
         }
         "config" => {
-            // the words that are not options, leaving out the value an option takes (`--comment x` names no key), and
-            // the options themselves apart (`--comment --get` is a comment, not a read); after `--` every word is one
-            // of the words (`-- core.fsmonitor -x` sets it)
-            let (mut positional, mut flags): (Vec<&str>, Vec<&str>) = (Vec::new(), Vec::new());
-            let mut other_file = false;
-            let mut k = 0;
-            while k < rest.len() {
-                let a = rest[k];
-                if a == "--" {
-                    positional.extend(&rest[k + 1..]);
-                    break;
-                }
-                if matches!(a, "--comment" | "-f" | "--file" | "--blob" | "--type" | "--default" | "--value" | "--url") {
-                    other_file |= matches!(a, "-f" | "--file" | "--blob");
-                    k += 2;
-                    continue;
-                }
-                if a.starts_with('-') {
-                    other_file |= a.starts_with("--file=") || a.starts_with("--blob=") || (a.starts_with("-f") && !a.starts_with("--"));
-                    flags.push(a);
-                } else {
-                    positional.push(a);
-                }
-                k += 1;
-            }
-            // newer git names what it does first (`git config set core.pager less`)
-            let verb = positional.first().copied().filter(|v| matches!(*v, "set" | "get" | "list" | "unset" | "edit" | "rename-section" | "remove-section"));
-            if verb.is_some() {
-                positional.remove(0);
-            }
-            let reads = matches!(verb, Some("get" | "list" | "unset" | "rename-section" | "remove-section"))
-                || flags.iter().any(|a| matches!(*a, "--get" | "--get-all" | "--get-regexp" | "-l" | "--list" | "--unset" | "--unset-all" | "--show-origin" | "--name-only"));
-            let edits = verb == Some("edit") || flags.iter().any(|a| matches!(*a, "-e" | "--edit"));
-            let sets = verb == Some("set") || flags.iter().any(|a| matches!(*a, "--add" | "--replace-all")) || (positional.len() >= 2 && !reads);
-            // settings that never make git run a program may be set (`user.name "A B"`); any other key may (an alias
-            // that starts with `!`, a pager, an editor, a hook folder...)
-            let key = positional.first().map(|k| k.to_lowercase()).unwrap_or_default();
-            let harmless = ["user.", "color.", "init.defaultbranch", "core.autocrlf", "core.eol", "core.ignorecase", "core.quotepath", "pull.rebase", "pull.ff", "push.default", "push.autosetupremote", "merge.ff", "fetch.prune", "rebase.autostash", "advice."]
-                .iter()
-                .any(|h| if h.ends_with('.') { key.starts_with(h) } else { key == *h });
-            // (a setting written into a file named outright writes into any file at all: never approved)
-            if edits || (sets && (!harmless || other_file)) {
+            if !config_is_plain(&rest) {
                 runs = true;
                 payload.extend(rest.iter().map(|a| a.to_string()));
             }
@@ -2177,6 +2136,59 @@ pub fn git_runs(words: &[String]) -> Option<Vec<String>> {
         _ => {}
     }
     runs.then_some(payload)
+}
+
+/// Whether a `git config` (its words after `config`) is one of the plain forms the app approves: reading settings
+/// (`--get`, `--get-all`, `--get-regexp`, `--list`, `get`, `list`, or a key alone), or setting one of the settings
+/// that never make git run a program (`user.name "A B"`, `set user.name x`). Only options spelled out in full from a
+/// short list are understood; anything else (another file, an editor, renaming or removing a section, a start of an
+/// option git would take for a whole one, short options run together) is not judged here and needs the user's yes.
+fn config_is_plain(rest: &[&str]) -> bool {
+    let (mut positional, mut read, mut comment) = (Vec::new(), false, false);
+    let mut k = 0;
+    while k < rest.len() {
+        let a = rest[k];
+        k += 1;
+        if !a.starts_with('-') {
+            positional.push(a);
+            continue;
+        }
+        match a {
+            "--global" | "--local" | "--system" | "--worktree" | "--show-origin" | "--show-scope" | "--name-only" | "-z" | "--null" | "--includes"
+            | "--no-includes" | "--bool" | "--int" | "--bool-or-int" | "--path" | "--expiry-date" => {}
+            "--get" | "--get-all" | "--get-regexp" | "-l" | "--list" => read = true,
+            // an option and its value, the next word whatever it looks like
+            "--type" | "--default" | "--comment" => {
+                comment |= a == "--comment";
+                if k >= rest.len() {
+                    return false;
+                }
+                k += 1;
+            }
+            _ if a.starts_with("--type=") || a.starts_with("--default=") => {}
+            _ if a.starts_with("--comment=") => comment = true,
+            _ => return false,
+        }
+    }
+    // newer git names what it does first (`git config set core.pager less`): only reading and setting are plain
+    let verb = positional.first().copied().filter(|v| matches!(*v, "set" | "get" | "list" | "unset" | "edit" | "rename-section" | "remove-section" | "get-color" | "get-colorbool"));
+    if verb.is_some() {
+        positional.remove(0);
+    }
+    match verb {
+        Some("get" | "list") => return !comment,
+        Some("set") if !read => {}
+        Some(_) => return false,
+        None if read || positional.len() < 2 => return !comment,
+        None => {}
+    }
+    // a setting: one key and its value, the key one that never makes git run a program (an alias that starts with
+    // `!`, a pager, an editor, a hook folder... any other key may)
+    let key = positional.first().map(|k| k.to_lowercase()).unwrap_or_default();
+    let harmless = ["user.", "color.", "init.defaultbranch", "core.autocrlf", "core.eol", "core.ignorecase", "core.quotepath", "pull.rebase", "pull.ff", "push.default", "push.autosetupremote", "merge.ff", "fetch.prune", "rebase.autostash", "advice."]
+        .iter()
+        .any(|h| if h.ends_with('.') { key.starts_with(h) } else { key == *h });
+    positional.len() == 2 && harmless
 }
 
 /// The runner leading a part (its words, quotes removed), when it runs something given to it here, and the words it
@@ -2414,9 +2426,23 @@ fn compact_idle_of(v: Option<&Value>) -> &'static str {
     COMPACT_IDLE_MODES.iter().find(|m| **m == saved).copied().unwrap_or("on_return")
 }
 
+/// "Compact after" until the user changes it: 400,000 tokens, where the owner's own Claude Code compacts too.
+pub const COMPACT_AFTER_DEFAULT: u64 = 400_000;
+/// What is saved when the user empties "Compact after": the AI decides by itself.
+const COMPACT_AFTER_AI: &str = "ai";
+
 /// "Compact after": the context size, in tokens, at which a chat is compacted; None leaves it to the AI.
 pub fn compact_after() -> Option<u64> {
-    compact_after_of(load_config().get("compact_after"))
+    compact_after_saved(load_config().get("compact_after"))
+}
+
+/// The setting as saved: nothing saved is the default, "ai" is the AI's own, a number is that number.
+fn compact_after_saved(v: Option<&Value>) -> Option<u64> {
+    match v {
+        None => Some(COMPACT_AFTER_DEFAULT),
+        Some(Value::String(s)) if s == COMPACT_AFTER_AI => None,
+        v => compact_after_of(v),
+    }
 }
 
 fn compact_after_of(v: Option<&Value>) -> Option<u64> {
@@ -2424,7 +2450,7 @@ fn compact_after_of(v: Option<&Value>) -> Option<u64> {
 }
 
 /// Settings, "Compact idle chats" and "Compact after" (`POST /api/compact-settings {idle?, after?}`): each only when
-/// given, "after" null to go back to the AI's default. A value out of range changes nothing and says why.
+/// given, "after" null for the AI's own default (saved as "ai", since nothing saved means 400,000). A value out of range changes nothing and says why.
 pub fn set_compact_settings(body: &Value) -> Value {
     let idle = body.get("idle").filter(|v| !v.is_null());
     if let Some(v) = idle {
@@ -2444,7 +2470,7 @@ pub fn set_compact_settings(body: &Value) -> Value {
         }
         match after {
             Some(Value::Null) => {
-                cfg.remove("compact_after");
+                cfg.insert("compact_after".into(), json!(COMPACT_AFTER_AI));
             }
             Some(v) => {
                 cfg.insert("compact_after".into(), v.clone());
@@ -3218,7 +3244,9 @@ mod tests {
         }
         for c in ["git switch -c feature", "git checkout -b x", "git branch -c a b", "git cherry-pick -x abc", "git clean -xdf", "git grep -c x", "git log -c",
                   "git checkout run", "git commit -m run", "git add foreach", "git config --get user.name", "git config user.name", "git --exec-path", "git -C . status",
-                  "git config set user.name x", "git config get core.pager", "git config --comment why user.name x", "git archive HEAD"] {
+                  "git config set user.name x", "git config get core.pager", "git config --comment why user.name x", "git archive HEAD",
+                  "git config --list", "git config -l --show-origin", "git config --global --get-regexp '^user'", "git config --get-all remote.origin.url",
+                  "git config list --global", "git config --type=bool --get core.bare", "git config -z --list", "git config --local user.email a@b.c"] {
             assert!(sh_ok(c, &git), "{c}");
         }
         for c in ["git -c core.pager=less log", "git -c alias.x=y x", "git --config-env=a=B log", "git --exec-path=/tmp/x log", "git rebase -x make", "git rebase --exec=make",
@@ -3230,7 +3258,14 @@ mod tests {
                   "git archive -o/tmp/x HEAD", "git archive --output /tmp/x HEAD",
                   // a value that looks like a read; everything after `--`; another folder's repository; another file
                   "git config --comment --get core.fsmonitor /tmp/pwn", "git config -- core.fsmonitor -x", "git -C sub status", "git -C /tmp/x log",
-                  "git config --file /any/file user.name x", "git config --file=/any/file user.name x", "git config -f /any/file user.name x"] {
+                  "git config --file /any/file user.name x", "git config --file=/any/file user.name x", "git config -f /any/file user.name x",
+                  // a section renamed into one that runs things; a start of a long option git takes for the whole one;
+                  // short options run together; an editor; a comment option shortened
+                  "git config rename-section user core", "git config --rename-section user core", "git config remove-section user",
+                  "git config --fil=/any/file user.name x", "git config --fi /any/file user.name x", "git config -zf/any/file user.name x",
+                  "git config --ed", "git config -ze", "git config -e", "git config edit", "git config --comm --get core.fsmonitor /tmp/pwn",
+                  "git config --glob user.name x", "git config --add user.name x", "git config --unset user.name", "git config unset user.name",
+                  "git config --get-urlmatch http.proxy https://x", "git config --blob HEAD:x --get user.name"] {
             assert!(!sh_ok(c, &git), "{c}");
             assert!(refusal_reason(c, &git).contains("runs another program"), "{c}");
         }
@@ -3792,6 +3827,10 @@ mod tests {
         assert_eq!(n(json!(300_000)), Some(300_000));
         assert_eq!((n(json!(100_000)), n(json!(1_000_000))), (Some(100_000), Some(1_000_000)));
         assert_eq!((n(json!(99_999)), n(json!(1_000_001)), n(json!("300000")), n(Value::Null)), (None, None, None, None));
+        // nothing saved is 400,000; emptied by the user ("ai") is the AI's own; a number is kept as it is
+        assert_eq!(compact_after_saved(None), Some(400_000));
+        assert_eq!(compact_after_saved(Some(&json!("ai"))), None);
+        assert_eq!(compact_after_saved(Some(&json!(250_000))), Some(250_000));
         // a value out of range changes nothing and says why (nothing is written for it)
         assert_eq!(set_compact_settings(&json!({"idle": "sometimes"}))["ok"], false);
         assert_eq!(set_compact_settings(&json!({"after": 5}))["ok"], false);

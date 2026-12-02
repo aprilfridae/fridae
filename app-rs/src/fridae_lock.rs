@@ -180,6 +180,12 @@ pub fn is_stale(path: &Path, stale: Duration) -> bool {
     age > UNREFRESHED
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests: how many times this thread has tried to clear a stale lock (a wait that spins tries thousands of times).
+    pub(crate) static TRIES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// A side file left by a waiter that stopped halfway through `break_stale` is cleared after this long (as in Python).
 const BREAKING_LEFT: Duration = Duration::from_secs(10);
 
@@ -188,6 +194,8 @@ const BREAKING_LEFT: Duration = Duration::from_secs(10);
 /// a time; the lock is read, judged and read again, and removed only while it is still the very same file. Nothing
 /// is moved aside, so a lock its holder takes meanwhile is never out of its place. Whether it was removed.
 pub fn break_stale(path: &Path, stale: Duration) -> bool {
+    #[cfg(test)]
+    TRIES.with(|t| t.set(t.get() + 1));
     let mut side = path.as_os_str().to_owned();
     side.push(".breaking");
     let side = PathBuf::from(side);
@@ -225,11 +233,10 @@ pub fn acquire_with(project: &Path, wait: Duration, stale: Duration) -> Result<G
                 if !path.exists() && Instant::now() > deadline {
                     return Err("Could not lock the project's studio run files: the .fridae folder cannot be written".into());
                 }
-                if is_stale(&path, stale) {
-                    break_stale(&path, stale);
-                    if Instant::now() <= deadline {
-                        continue;
-                    }
+                // a stale lock just cleared is tried for again at once; one that could not be cleared (another
+                // waiter is clearing it, or it cannot be removed) is waited for like a held one, never spun on
+                if is_stale(&path, stale) && break_stale(&path, stale) && Instant::now() <= deadline {
+                    continue;
                 }
                 if Instant::now() > deadline {
                     return Err("Another Fridae process is updating this project's studio run files. Try again in a moment.".into());
@@ -351,6 +358,22 @@ mod tests {
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1, "nothing is left beside it");
         free(&path, &mine);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_stale_lock_that_cannot_be_cleared_is_waited_for_until_the_deadline_without_spinning() {
+        let p = project("stuck");
+        let path = lock_path(&p);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, format!("{} abc", gone_pid())).unwrap();
+        // another waiter is clearing it right now (its side file is fresh), so this one can never clear it
+        fs::write(path.with_file_name(".lock.breaking"), "").unwrap();
+        TRIES.with(|t| t.set(0));
+        let t = Instant::now();
+        assert!(acquire_with(&p, Duration::from_millis(300), STALE).is_err());
+        let (took, tries) = (t.elapsed(), TRIES.with(|t| t.get()));
+        assert!(took >= Duration::from_millis(300) && took < Duration::from_secs(3), "ends at its deadline: {took:?}");
+        assert!(tries <= 30, "it waits between tries, never spins: {tries} tries");
     }
 
     #[test]
