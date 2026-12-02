@@ -14,10 +14,11 @@ export type Answer = (id: string, said: string) => void;
 /* one thing on the page: finished work to approve (`item`) or a to-do only the user can do (`need`) */
 export type Thing = { key: string; id: string; path: string; item?: ReviewItem; need?: NeedCard; media: string[]; pics: string[]; said: string | null };
 
-/* a chat's own card whose turn failed (app-rs/src/agents.rs: "It stopped with an error: ..."; titled with the user's
-   last message) is not a to-do: the chat shows the error with Retry, and the card read as if the AI asked for it */
-const FAILED = "It stopped with an error";
-const needCards = (r?: ReviewReply) => ((r && r.needs) || []).filter((c) => !LEAD_CARDS.includes(c.note || "") && !(c.note || "").startsWith(FAILED));
+/* A chat's own card (`auto`: the one the app moves as the chat works, app-rs/src/board.rs track) is never a to-do: it
+   is titled with the user's own last message, and when it goes to needs (the reply ended "STATUS: NEEDS YOU: ...", or
+   the turn failed) the chat itself already asks, or shows the error with Retry. Only cards put on the board on purpose
+   (by an AI with rbx_board, or by the user) are to-dos. */
+const needCards = (r?: ReviewReply) => ((r && r.needs) || []).filter((c) => !c.auto && !LEAD_CARDS.includes(c.note || ""));
 const shown = (done: Done, id: string) => !done[id] || !done[id].gone;
 export const isClip = (file: string) => /\.(mp4|mov)$/i.test(file);
 /* a project on another of the user's computers has its pictures there too (`via`: ui/src/remote/route.ts) */

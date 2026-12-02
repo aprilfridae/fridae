@@ -11,7 +11,8 @@ export type Machine = { id: string; name: string; addr: string; port: number; fp
 /* GET /api/projects as a whole: where new projects go and whether git is there, beside the list */
 export type ProjReply = { projects: Project[]; default_parent?: string; default_parent_plain?: string; git?: boolean };
 export type ReviewItem = { id: string; title?: string; summary?: string; status: string; blocking?: boolean; created?: number; media?: string[] };
-export type NeedCard = { id: string; title?: string; note?: string };
+/* `auto`: the chat's own card (its id), which the app moves as the chat works */
+export type NeedCard = { id: string; title?: string; note?: string; auto?: string };
 /* a project's GET /api/review reply: what waits for the user there, and its run */
 export type ReviewReply = { project: string; key: string; items?: ReviewItem[]; needs?: NeedCard[]; via?: string };
 /* something answered on the page: it stays as one line (`said`) until `gone` */
