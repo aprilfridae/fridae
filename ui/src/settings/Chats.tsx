@@ -1,5 +1,6 @@
-/* Settings, Chats: long chats (when they are compacted: ui/src/chat/compact.ts), and saved chats. Deleting is behind a
-   typed word, and it can be undone. */
+/* Settings, Chats: long chats (when they are compacted: ui/src/chat/compact.ts), saved chats and archived chats.
+   Deleting is behind a typed word, and it can be undone. An archived chat (Archive in a chat's right-click menu in
+   the sidebar) is kept here, out of the sidebar and the chat list, to open again or put back. */
 import { useEffect, useState } from "preact/hooks";
 import { api } from "../api";
 import { useStore } from "../store";
@@ -11,6 +12,7 @@ import { SettingsRow } from "../ui/SettingsRow";
 import { Field } from "../ui/Field";
 import { ListRow } from "../ui/Row";
 import { post } from "../util";
+import { closeSetup } from "../windows";
 
 /* T3 Code's two compaction settings (MIT; see THIRD_PARTY.md), for every AI: when an idle chat over 200,000 tokens is
    compacted, and how full a chat gets before it compacts by itself (400,000 tokens until changed; empty for the AI's
@@ -67,6 +69,34 @@ function LongChats() {
   );
 }
 
+/* Open (it comes back to the sidebar, out of the archive) or Put back (among the saved chats, under Earlier) */
+let unarchiving = false;
+export async function unarchive(id: string, open: boolean) {
+  if (unarchiving) return; unarchiving = true;
+  try {
+    let r; try { r = await api("/api/chat-archive", { id, action: "put_back" }); } catch (e) { r = null; }
+    if (!r || !r.ok) { host.say("Could not take the chat out of the archive. It may be gone."); return; }
+    await host.reloadSaved();
+    if (open) { closeSetup(); host.openChatById(id); }
+  } finally { unarchiving = false; }
+}
+function Archived() {
+  const saved = useStore((s) => s.saved), list: any[] = (saved as any).archived || [];
+  useStore((s) => s.ais);
+  return (
+    <Group id="set-archived" find="archive archived pin hidden restore put back" title="Archived chats">
+      <SettingsRow id="set-archived-list" title="Archived chats" descId="archived-state"
+        desc={list.length ? list.length + (list.length === 1 ? " archived chat. It is kept, out of the sidebar and the chat list." : " archived chats. They are kept, out of the sidebar and the chat list.") : "None yet. To archive a finished chat, right-click it in the sidebar and choose Archive."}
+        after={list.length ? <div id="archived-list">{list.map((c) => (
+          <ListRow name={c.name} line={aiName(c.ai || "claude") + " · " + ago(c.updated) + " · " + c.messages + (c.messages === 1 ? " message" : " messages")}>
+            {/* both buttons in the row's one place for a control */}
+            <span style={{ display: "flex", gap: "8px", gridRow: "1 / span 2", gridColumn: 2 }}><button class="pill sm" aria-label={"Open " + c.name} title="Open it again. It comes back to the sidebar." onClick={() => unarchive(c.id, true)}>Open</button>
+            <button class="pill sm" aria-label={"Put back " + c.name} title="Put it back among your saved chats, under Earlier in the chat list." onClick={() => unarchive(c.id, false)}>Put back</button></span>
+          </ListRow>))}</div> : undefined} />
+    </Group>
+  );
+}
+
 let deleting = false;
 export function Chats() {
   const saved = useStore((s) => s.saved), [open, setOpen] = useState(false), [word, setWord] = useState("");
@@ -99,6 +129,7 @@ export function Chats() {
           <div id="saved-gone">{gone.map((c) => row(c, "Put back", async () => { await api("/api/restore-chat", { id: c.id }); await host.reloadSaved(); }))}</div>
         </div>} />
     </Group>
+    <Archived />
     </>
   );
 }

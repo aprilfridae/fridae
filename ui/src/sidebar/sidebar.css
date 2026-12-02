@@ -102,6 +102,8 @@ body.p-dragging, body.p-dragging * { cursor: grabbing !important; -webkit-user-s
 .s-chat > .s-row:hover b { color: var(--side-ink); }
 .s-chat > .s-row.on b { color: var(--side-ink); font-weight: 500; }
 .s-row .s-now { flex: none; font-size: 12px; font-weight: 500; color: var(--text); }
+/* a pinned chat: a small pin after its name (it is listed at the top of its project's chats) */
+.s-row .s-pin { flex: none; display: grid; place-items: center; color: var(--dim); }
 /* the arrow is 21px wide, so its point is on the half px that the 1px guide line under it is centred on */
 .s-tw { width: 21px; height: 20px; display: grid; place-items: center; border-radius: 4px; color: var(--faint); transition: background-color 140ms ease, color 140ms ease; }
 .s-tw:hover { background: var(--hover); color: var(--text); }

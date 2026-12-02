@@ -279,9 +279,69 @@ export function typed(slashOn: boolean) {
   const b = C.box; if (!b) return;
   const before = b.style.height;
   b.style.height = "auto"; const h = Math.min(b.scrollHeight, 168) + "px"; b.style.height = h;
-  const v = b.value, key = h + "|" + (v.trim() ? 1 : 0) + "|" + (slashOn && /^\/[a-z]*$/i.test(v) ? v.toLowerCase() : "");
+  const v = b.value, at = slashOn ? mentionAt() : null;
+  const key = h + "|" + (v.trim() ? 1 : 0) + "|" + (slashOn && SLASH.test(v) ? v.toLowerCase() : "") + "|" + (at ? at.from + ":" + at.q : "");
   if (key !== typedWas || before !== h) { typedWas = key; poke(); }
 }
+/* ---------- the "/" and "@" lists ---------- */
+/* the words typed are a command being chosen: "/" and its name so far ("/rev", "/roblox-dev:ui") */
+export const SLASH = /^\/[\w:.-]*$/i;
+/* "@" and what follows it up to the caret, when it starts a word: where it starts and what is typed after it */
+export function mentionAt(): { from: number; q: string } | null {
+  const b = C.box;
+  if (!b || b.selectionStart !== b.selectionEnd) return null;
+  const m = /(^|\s)@([^\s@"]*)$/.exec(b.value.slice(0, b.selectionStart));
+  return m ? { from: m.index + m[1].length, q: m[2] } : null;
+}
+/* How well `q` fits `s`: its letters in order, best when they run together, start words or the file's own name;
+   -1 when they are not all there. Empty `q` fits everything a little. */
+export function fuzzy(q: string, s: string): number {
+  q = q.toLowerCase(); const t = s.toLowerCase();
+  if (!q) return 0;
+  let score = 0, at = 0, prev = -2;
+  for (const ch of q) {
+    const i = t.indexOf(ch, at);
+    if (i < 0) return -1;
+    score += 1 + (i === prev + 1 ? 3 : 0) + (i === 0 || /[\/\s_.:-]/.test(t[i - 1]) ? 2 : 0);
+    prev = i; at = i + 1;
+  }
+  const base = t.slice(t.lastIndexOf("/") + 1);
+  if (base.startsWith(q)) score += 12; else if (base.includes(q)) score += 8; else if (t.includes(q)) score += 5;
+  return score - t.length * 0.02;
+}
+/* A file or note as the message names it: "@src/main.rs", or in quotes when it has a space in it */
+export const mentionOf = (path: string) => "@" + (/[\s"]/.test(path) ? '"' + path.replace(/"/g, "") + '"' : path);
+/* the "@" typed so far is replaced with the reference, and the caret goes after it */
+export function putMention(from: number, path: string) {
+  const b = C.box; if (!b) return;
+  const end = b.selectionStart, ins = mentionOf(path) + " ";
+  b.value = b.value.slice(0, from) + ins + b.value.slice(end);
+  fit(); b.focus(); b.setSelectionRange(from + ins.length, from + ins.length);
+}
+/* What the lists are made from, asked of the app (of the computer the chat runs on: api() routes it), kept a while
+   and asked again behind: the user's skills, and a project's files and the Knowledge notes. */
+const kept: Record<string, { at: number; v: any; asking: boolean }> = {};
+function keptAnswer(key: string, url: string, fresh: (v: any) => number) {
+  const k = kept[key];
+  if (!k || (!k.asking && Date.now() - k.at > fresh(k.v))) {
+    kept[key] = { at: k ? k.at : 0, v: k ? k.v : null, asking: true };
+    api(url).then((r) => { kept[key] = { at: Date.now(), v: r, asking: false }; poke(); }, () => { kept[key] = { at: Date.now(), v: k ? k.v : null, asking: false }; });
+  }
+  return kept[key].v;
+}
+export type Skill = { id: string; description: string; applies?: string; native?: boolean };
+/* (the app makes its skill list behind the first time: an empty answer is asked again soon) */
+export function skillsFor(project: string): Skill[] {
+  const r = keptAnswer("s|" + project, "/api/skill-list?path=" + encodeURIComponent(project), (v) => (v && v.skills && v.skills.length ? 60_000 : 3_000));
+  return (r && Array.isArray(r.skills)) ? r.skills : [];
+}
+export function mentionsFor(project: string): { files: string[]; notes: { title: string; path: string; category?: string }[] } {
+  const r = keptAnswer("m|" + project, "/api/mentions?path=" + encodeURIComponent(project), () => 20_000);
+  return { files: (r && r.files) || [], notes: (r && r.notes) || [] };
+}
+/* the chat's project folder ("" for none): the chat's own, else the project in front on the empty page */
+export const projectOf = (p: any) => (p ? (p.project && p.project.path) || "" : typeof H.curProj === "string" ? H.curProj : "");
+
 export function setText(v: string, caretAtEnd?: boolean) { const b = C.box; if (!b) return; b.value = v; fit(); if (caretAtEnd) { b.focus(); b.setSelectionRange(v.length, v.length); } }
 export function focusBox() { if (C.box) C.box.focus(); }
 

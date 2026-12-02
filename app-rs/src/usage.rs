@@ -202,6 +202,35 @@ pub fn since(since: f64) -> Vec<Value> {
         .collect()
 }
 
+/// One chat's turns added up, for the hover on its context meter (`/api/chat-usage`): `{turns, input, output,
+/// cache_read, cache_write, total, cost, costed, unreported}`. `cost` is the sum of the turns that reported one (only
+/// Claude Code does), with `costed` saying how many did; `unreported` counts turns that ran and reported nothing. The
+/// log keeps two months, so an older chat counts from then.
+pub fn chat_total(chat: &str) -> Value {
+    let _guard = LOCK.lock().unwrap();
+    let text = fs::read_to_string(file()).unwrap_or_default();
+    total_of(text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()), chat)
+}
+
+fn total_of(lines: impl Iterator<Item = Value>, chat: &str) -> Value {
+    let (mut turns, mut costed, mut unreported) = (0u64, 0u64, 0u64);
+    let (mut input, mut output, mut cache_read, mut cache_write, mut cost) = (0u64, 0u64, 0u64, 0u64, 0f64);
+    for v in lines.filter(|v| !chat.is_empty() && v["chat"].as_str() == Some(chat)) {
+        let n = |k: &str| v[k].as_u64().unwrap_or(0);
+        turns += 1;
+        (input, output, cache_read, cache_write) = (input + n("input"), output + n("output"), cache_read + n("cache_read"), cache_write + n("cache_write"));
+        if let Some(c) = v["cost"].as_f64() {
+            cost += c;
+            costed += 1;
+        }
+        if v["unreported"] == true {
+            unreported += 1;
+        }
+    }
+    json!({"turns": turns, "input": input, "output": output, "cache_read": cache_read, "cache_write": cache_write,
+           "total": input + output + cache_read + cache_write, "cost": cost, "costed": costed, "unreported": unreported})
+}
+
 /// Drop lines older than two months. Called once at start.
 pub fn tidy() {
     let _guard = LOCK.lock().unwrap();
@@ -232,6 +261,22 @@ mod tests {
         assert!((turns[1] - 0.70).abs() < 1e-9);
         // a lower total is a new session: counted in full
         assert!((cost_delta(Some(1.25), 0.10) - 0.10).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_chats_turns_add_up_and_others_are_left_out() {
+        let t = |chat: &str, turn: Turn| line("claude", (1, None), chat, None, &turn, None, 1.0);
+        let lines = vec![
+            t("c1", Turn { input: 100, output: 20, cache_read: 1000, cost: Some(0.5), ..Default::default() }),
+            t("c2", Turn { input: 7, cost: Some(9.0), ..Default::default() }),
+            t("c1", Turn { input: 50, output: 5, cache_write: 10, ..Default::default() }),
+            t("c1", Turn::not_reported()),
+        ];
+        let v = total_of(lines.clone().into_iter(), "c1");
+        assert_eq!((v["turns"].as_u64(), v["input"].as_u64(), v["output"].as_u64(), v["total"].as_u64()), (Some(3), Some(150), Some(25), Some(1185)));
+        assert_eq!((v["costed"].as_u64(), v["unreported"].as_u64()), (Some(1), Some(1)), "only the turn with a cost counts as costed");
+        assert!((v["cost"].as_f64().unwrap() - 0.5).abs() < 1e-9, "another chat's cost is not added");
+        assert_eq!(total_of(lines.into_iter(), "")["turns"], 0, "no chat, no turns");
     }
 
     #[test]

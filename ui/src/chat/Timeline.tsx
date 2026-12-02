@@ -28,7 +28,7 @@ const RowView = keep(function RowView({ row }: { row: Row }) {
 function tall(row: Row): number {
   if (row.h !== undefined) return row.h;
   if (row.k === "you") return 82 + 24 * Math.floor((row.text || "").length / 70) + (row.images ? 100 : 0);
-  if (row.k === "turn") { let n = 52; for (const pt of row.parts) n += pt.k === "prose" ? 34 + 0.34 * pt.text.length : pt.k === "steps" ? 26 : 64; return n; }
+  if (row.k === "turn") { let n = 52; for (const pt of row.parts) n += pt.k === "prose" ? 34 + 0.34 * pt.text.length : pt.k === "steps" ? 0 : 64; return n; }
   return row.k === "tag" || row.k === "night" ? 22 : row.k === "hello" ? 320 : row.k === "queue" ? 60 * row.items.length : 44;
 }
 

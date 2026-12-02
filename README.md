@@ -70,8 +70,10 @@ ps. this shit is completely vibe coded
   Agents look things up there instead of reading whole manuals, and only read the part they need.
 - **Your other computers too.** Pair another computer on your network and its projects and chats show up here;
   start new projects on it, and move a chat from one to the other, with its files and the AI's own memory of it.
-- **Right-click anything in the sidebar.** Projects, chats and experts each have a menu: rename, close, delete.
-  A deleted chat can be put back.
+- **Fold any project.** Its arrow, or pressing the project you are in, folds its chats away and opens them again.
+- **Right-click anything in the sidebar.** Projects, chats and experts each have a menu: rename, close, delete,
+  pin a chat to the top of its project, or archive a finished one out of the list (Settings, Chats, **Archived
+  chats**, or find it with <kbd>⌘</kbd> <kbd>K</kbd>). A deleted chat can be put back.
 - **Windows, macOS and Linux.** A Linux server with no screen can run Fridae too, driven from your other computers.
 - **Nothing happens behind your back.** Fridae never publishes, spends money or deletes your work without asking.
 - **Light on your computer.** Its background checks slow down while no AI is working and pause while the window
@@ -198,26 +200,46 @@ Fridae's own folder and brought up to date after every turn, and every chat asks
 
 - **Chat**: the project's conversation. In the message box, the button that names the AI and model
   ("Claude · Opus") switches between **Claude**, **Gemini**, **Cursor** and **OpenCode** at any time. Effort sits
-  beside the models; Gemini's orchestrators pick their own, so they show none. Experts a
+  beside the models; Gemini's orchestrators pick their own, so they show none. The message box's buttons (add,
+  computer, AI and model, Ask me or Full auto) sit along its top, over where you type, and each one's menu grows
+  straight up out of the middle of the box as quickly as the chat bar's drawers, settling without a bounce, and
+  reshapes as you move from one to the next. The whole app is set in one font, code included.
+  While the AI works, a little 3D atom of stars, each trailing light, spins beside what it is doing now, with how long it has been at it; each
+  step fades into the next, and the line fades away when its message comes. Hover
+  the context meter for this chat's tokens and an estimated cost. Code in replies is coloured, and replies can quote,
+  use italics and strike words out. Under the pointer, a reply offers **Retry** (the newest) and **Fork chat from
+  here**, and your own messages **Edit and resend**; the chat's menu and <kbd>⌘</kbd> <kbd>K</kbd> can **Export as
+  Markdown** to your Downloads. Experts a
   Lead starts are chats of their own, listed under the Lead's chat in the sidebar; press one to read that
   expert's work, or stop it. Gemini's own helpers show there too, each as a chat under the one that started it
   (to read only: they take no messages, and don't count toward the chats open at once).
-  Type <kbd>/</kbd> for the commands, which grow up out of the message box. **/btw** asks a side question while
+  Type <kbd>/</kbd> for the commands and your installed skills, which grow up out of the message box, and
+  <kbd>@</kbd> to pick a file of the project or a Knowledge note. **/btw** asks a side question while
   the AI works: it answers in a card above the box, with no tools, and the question never joins the chat
   or stops the work (one at a time in a chat; Stop or <kbd>Esc</kbd> ends it; not on ChatGPT chats, whose AI can't
   run without its shell). A message you queue while the AI is busy has **Send now** under it, which hands it over
   at once. If a message can't be sent, its words and files come back. A chat compacts itself once it holds about
   400,000 tokens; change that, or leave it to the AI, in Settings, Chats, **Compact after**.
   When a turn changes files, **See changes?** peeks out of the chat's top bar for a few seconds; press it and it
-  grows into the changes, file by file. Press anywhere outside the changes or the small arrow tab under it to put
+  grows into the changes, file by file, coloured as code. Each file has **Ask about this change**, **Show in
+  Finder** and **Revert this file** (which asks first, and can be put back). Press anywhere outside the changes or the small arrow tab under it to put
   it away; Find stays open while you click or select in the chat. Links in a chat open: web pages in your browser,
   files in Finder or Explorer (files on this computer, in your home folder, a project or Fridae's own folders).
 - **Promos**: promo videos from your clips (Roblox games).
 
+A project's own panel (its name at the top) shows its git branch, where you can switch branches or start a new one,
+how far it is ahead of or behind its online copy beside Push and Pull, **Write a commit message** (an AI reads what
+changed and fills the box; nothing is committed until you press Commit), and buttons to open the folder in VS Code,
+Cursor or a terminal when they're installed.
+
 **New project** makes a project folder (or adds one you have) and, for a game, finds ideas from Roblox's live
 charts. Chats made without a project sit under **No project**. <kbd>⌘</kbd> <kbd>K</kbd> (<kbd>Ctrl</kbd> <kbd>K</kbd>
 on Windows) opens the palette, and <kbd>⌘</kbd> <kbd>/</kbd> lists every shortcut. On a Mac the menu bar has Edit (copy, paste,
-undo) and Quit (<kbd>⌘</kbd> <kbd>Q</kbd>).
+undo), View (zoom in and out), Window (minimize, zoom) and Quit (<kbd>⌘</kbd> <kbd>Q</kbd>). Fridae opens where you
+left it, at the same size. The first time you open it, a welcome card walks you through signing in to an AI,
+checking Studio and Blender, and making your first project. If something goes wrong, Settings, About, **Copy
+diagnostic report** copies what to send (versions and recent errors, with keys, emails and your home folder taken
+out).
 
 ## Studio mode
 

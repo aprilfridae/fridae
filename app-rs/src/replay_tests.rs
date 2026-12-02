@@ -57,7 +57,7 @@ fn claude_plain_reply_with_its_rate_limit_event() {
 #[test]
 fn claude_resumed_session_with_two_commands() {
     let (ev, session) = replay("claude", "resumed-with-tools", Some(C1), (true, 0));
-    assert_eq!(kinds(&ev), ["context", "tool", "tool", "text", "usage", "done"], "same conversation: no note");
+    assert_eq!(kinds(&ev), ["context", "tool", "tool_out", "tool", "tool_out", "text", "usage", "done"], "same conversation: no note");
     assert_eq!(said(&ev, "tool"), ["Running a command", "Running a command"]);
     assert_eq!(session.as_deref(), Some(C1));
 }

@@ -121,7 +121,8 @@ fn what_an_earlier_turn_left_behind_is_not_taken_for_this_turns_answer() {
 fn recorded_tool_call() {
     let a = Agent::detached_for_test("live-tool", None);
     let r = turn(&a, &mut recorded("live-tool"), M1, true, &AtomicBool::new(false), false);
-    assert_eq!(kinds(&r.events), ["context", "tool", "text", "usage", "done"]);
+    // each step, then the end of what it printed (for the window's opened step)
+    assert_eq!(kinds(&r.events), ["context", "tool", "tool_out", "text", "usage", "done"]);
     assert_eq!(said(&r.events, "tool"), ["Running a command"]);
     assert_eq!(said(&r.events, "text"), ["done"]);
 }

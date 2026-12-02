@@ -236,9 +236,82 @@ pub fn view(project: &str) -> Value {
     })
 }
 
+/// Folders a file list never goes into: version control, installed packages, build output, caches and editors' own.
+const SKIP_DIRS: &[&str] = &[
+    ".git", ".hg", ".svn", "node_modules", "target", ".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache",
+    ".ruff_cache", "dist", "build", ".next", ".nuxt", ".cache", ".parcel-cache", ".turbo", ".gradle", ".idea", ".vscode",
+    "Pods", "DerivedData", ".fridae", ".claude", ".DS_Store",
+];
+/// How far down a file list goes, how many entries it looks at, and how many files it gives at most.
+const LIST_DEPTH: usize = 12;
+const LIST_LOOKED: usize = 40_000;
+pub const LIST_MOST: usize = 5000;
+
+/// The message box's `@` list (`/api/mentions`): the project's files as paths inside it ("src/main.rs", always with
+/// "/"), shallow ones first, each folder's in name order. Folders in `SKIP_DIRS`, hidden folders and links are left
+/// out; at most `most` files, and the walk stops after `LIST_LOOKED` entries, so a huge folder still answers at once.
+pub fn files(project: &str, most: usize) -> Vec<String> {
+    let root = Path::new(project.trim());
+    if !mappable(project) {
+        return Vec::new();
+    }
+    let (mut out, mut looked) = (Vec::new(), 0usize);
+    // breadth first: a capped list keeps the files near the top of the project
+    let mut level: Vec<(PathBuf, String)> = vec![(root.to_path_buf(), String::new())];
+    for _ in 0..=LIST_DEPTH {
+        let mut next = Vec::new();
+        for (dir, rel) in level {
+            let Ok(read) = std::fs::read_dir(&dir) else { continue };
+            let mut entries: Vec<_> = read.flatten().collect();
+            entries.sort_by_key(|e| e.file_name());
+            for e in entries {
+                looked += 1;
+                if looked > LIST_LOOKED || out.len() >= most {
+                    return out;
+                }
+                let name = e.file_name().to_string_lossy().to_string();
+                let Ok(kind) = e.file_type() else { continue };
+                let path = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+                if kind.is_symlink() || SKIP_DIRS.contains(&name.as_str()) {
+                    continue;
+                }
+                if kind.is_dir() {
+                    if !name.starts_with('.') {
+                        next.push((e.path(), path));
+                    }
+                } else if kind.is_file() {
+                    out.push(path);
+                }
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        level = next;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_list_skips_packages_and_build_output_and_stops_at_its_cap() {
+        let project = paths::test_dir("codemap-files");
+        let _ = std::fs::remove_dir_all(&project);
+        for d in ["src/ui", "node_modules/pkg", ".git/objects", "target/debug", ".hidden"] {
+            std::fs::create_dir_all(project.join(d)).unwrap();
+        }
+        for f in ["README.md", "src/main.rs", "src/ui/menu.tsx", "node_modules/pkg/index.js", ".git/HEAD", "target/debug/app", ".hidden/x", ".env"] {
+            std::fs::write(project.join(f), "x").unwrap();
+        }
+        let p = project.display().to_string();
+        let all = files(&p, LIST_MOST);
+        assert_eq!(all, vec![".env", "README.md", "src/main.rs", "src/ui/menu.tsx"], "shallow first, packages, build output and hidden folders left out");
+        assert_eq!(files(&p, 2).len(), 2, "capped");
+        assert!(files("", 10).is_empty() && files("/no/such/folder/anywhere", 10).is_empty());
+    }
 
     #[test]
     fn one_folder_per_project_outside_it() {

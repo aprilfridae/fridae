@@ -9,12 +9,13 @@ import { H } from "./host";
 import { askNight, drop, fresh, nightOpen, paintNightTag, partChanged, tlOf, touch, useTick, type Part, type Row } from "./chatStore";
 import { copyText, sendApp } from "./compose";
 import { extOf, md } from "./md";
+import { canRewind, forkFrom, resendFrom } from "./convo";
 import { keep } from "./keep";
 import { StartCard } from "./StartCard";
 import { AppCard } from "./AppCard";
 import { counted, known, openLink, wireChips, type Link } from "./appTools";
 import { compactWords } from "./compact";
-import { ChangedLine } from "../changes/Changes";
+import { NowLine } from "./Twinkle";
 
 /* a waiting message's Send now or Remove: the button is off while the call runs (a second press would send or remove
    it twice), and a call that failed says so */
@@ -49,17 +50,6 @@ function Prose({ pt, from }: { pt: Part; from: string }) {
     b.querySelectorAll("pre").forEach((pre) => addCopy(pre, pre.textContent || ""));
   }, [pt]);
   return <div class={"prose" + en(pt)} ref={ref} />;
-}
-/* the steps of a turn: a list while it works, one line to open them once it is done (the steps of a finished turn
-   are only in the page while they are open) */
-function Steps({ pt, row }: { pt: Part; row: Row }) {
-  const n = pt.list.length, shown = !pt.done || pt.open;
-  return (
-    <div class={"steps" + (pt.done ? " done" : "") + (pt.open ? " open" : "")}>
-      <button class="fold" onClick={() => { pt.open = !pt.open; partChanged(row, pt); }}>{FOLD}<span>{pt.done ? n + (n === 1 ? " step" : " steps") : ""}</span></button>
-      {shown && pt.list.map((s: { t: string; born: number }, i: number) => <div class={"step" + (pt.live && i === n - 1 ? " live" : "") + en(s)}>{s.t}</div>)}
-    </div>
-  );
 }
 /* A chat or project an app toolbox call named: a chip that opens it, or its name in plain words when the page does
    not know it (the same element md.ts makes for links in the agent's words) */
@@ -215,8 +205,7 @@ function CompactLine({ c }: { c: any }) {
 const PartView = keep(function PartView({ pt, row }: { pt: Part; row: Row; v: number }) {
   const p = row.p;
   switch (pt.k) {
-    case "steps": return <Steps pt={pt} row={row} />;
-    case "changes": return <ChangedLine p={p} t={pt.t} />;
+    case "steps": return null;   /* the steps show only as the line at the turn's foot (Working), one at a time */
     case "prose": return <Prose pt={pt} from={p.id || ""} />;
     case "appcard": return <AppCard pt={pt} row={row} p={p} />;
     case "apptool": return <AppTool pt={pt} from={p.id || ""} />;
@@ -255,7 +244,80 @@ function Turn({ row }: { row: Row }) {
     <div class={"turn" + en(row)}>
       <div class="label">{row.label}{row.acct && <span class="acct">{" · " + row.acct}</span>}</div>
       {row.parts.map((pt: Part) => <PartView key={pt.id} pt={pt} row={row} v={pt.v} />)}
+      <Working row={row} />
       {u && <button class={"undo-turn" + (u.said ? " said" : "")} title="Undoes the changes agents made in Studio since this turn began, and puts scripts back as they were. It stops if your own edit is the newest step." onClick={undo}>{u.text}</button>}
+      <TurnActs row={row} />
+    </div>
+  );
+}
+/* the newest turn while its chat works and its message has not come: the stars at its foot with what it is doing
+   (the step it is on, else "Thinking"), each step fading into the next, and the line fading away as the message
+   comes. The steps themselves are not listed. */
+function Working({ row }: { row: Row }) {
+  useTick();
+  const p = row.p, last = row.parts[row.parts.length - 1];
+  const on = !!p && !!p.busy && p.turn === row && !(last && last.k === "prose");
+  const step = last && last.k === "steps" && last.live && last.list.length ? last.list[last.list.length - 1].t : "";
+  const text = step || (p && p.now && p.now !== "Writing" && p.now !== "Working" ? p.now : "Thinking");
+  return <NowLine on={on} text={text} since={(p && p.since) || 0} />;
+}
+/* Under the pointer, at the foot of a reply: Retry on the newest one (always in sight when it failed), and Fork chat
+   from here on any. Neither while the chat works. */
+/* Retry sends again the message this reply answers: only the newest reply, and only to a message the user typed */
+function retryable(row: Row): Row | null {
+  const p = row.p, you = p && (p.lastYou as Row | null);
+  const last = p && tlOf(p).rows.filter((r) => r.k === "turn").pop() === row;
+  return last && you && you.typed && row.nUser === you.n + 1 ? you : null;
+}
+function TurnActs({ row }: { row: Row }) {
+  useTick();   /* drawn again as the chat starts and stops working, and as newer replies come */
+  const p = row.p;
+  if (!canRewind(p) || !p.lastYou) return null;
+  const you = retryable(row), failed = !!you && row.parts.some((x: Part) => x.k === "err");
+  const retry = () => { const y = retryable(row); if (y) resendFrom(p, y.n, y.text, y.text); };
+  return (
+    <div class={"turn-acts" + (failed ? " shown" : "")}>
+      {you && <button class="linkish retry" title="Go back to your last message and send it again. The AI starts a fresh conversation with the chat up to there." onClick={retry}>Retry</button>}
+      <button class="linkish" title="Start a new chat with this conversation up to here. This chat stays as it is." onClick={() => forkFrom(p, row.nUser)}>Fork chat from here</button>
+    </div>
+  );
+}
+/* Edit and resend under your message, while the chat is not working (drawn again as that changes) */
+function YouActs({ row, edit }: { row: Row; edit(): void }) {
+  useTick();
+  if (!row.typed || typeof row.n !== "number" || !canRewind(row.p)) return null;
+  return <div class="you-acts"><button class="linkish" title="Change this message and send it again from here" onClick={edit}>Edit and resend</button></div>;
+}
+/* Your message. One you typed can be edited and sent again: the chat goes back to it, and the words open for editing
+   in the same bubble. */
+function You({ row }: { row: Row }) {
+  const p = row.p, [edit, setEdit] = useState(false), box = useRef<HTMLTextAreaElement>(null), [going, setGoing] = useState(false);
+  useLayoutEffect(() => {
+    const b = box.current; if (!edit || !b) return;
+    b.value = row.text || ""; b.style.height = "auto"; b.style.height = Math.min(b.scrollHeight, 320) + "px";
+    b.focus(); b.setSelectionRange(b.value.length, b.value.length);
+  }, [edit]);
+  const fit = () => { const b = box.current; if (b) { b.style.height = "auto"; b.style.height = Math.min(b.scrollHeight, 320) + "px"; } };
+  const go = async () => {
+    const t = (box.current ? box.current.value : "").trim();
+    if (!t || going) return;
+    setGoing(true);
+    const ok = await resendFrom(p, row.n, row.text, t);
+    setGoing(false); if (!ok) setEdit(false);   /* once it went, the chat is drawn again without this row */
+  };
+  return (
+    <div class={"you" + en(row) + (edit ? " editing" : "")}>
+      {row.images && <div class="pics">{row.images.filter((src: string) => withToken(src)).map((src: string) => <img loading="lazy" decoding="async" src={withToken(src)} alt="Attached image" onClick={(ev) => zoom((ev.currentTarget as HTMLImageElement).src)} />)}</div>}
+      {row.files && <div class="docs">{row.files.map((label: string) => <span class="d"><FileTile label={label} /></span>)}</div>}
+      {edit
+        ? <div class="you-edit">
+            <textarea ref={box} rows={1} aria-label="Your message, to send again" onInput={fit}
+              onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); go(); } else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setEdit(false); } }} />
+            <p class="you-note">The chat goes back to here and starts a fresh conversation with what came before. Files changed after this message stay as they are.</p>
+            <div class="act"><button class="pill" disabled={going} onClick={() => setEdit(false)}>Cancel</button><button class="pill main" disabled={going} onClick={go}>{going ? "Sending..." : "Resend from here"}</button></div>
+          </div>
+        : <div>{row.text}</div>}
+      {!edit && <YouActs row={row} edit={() => setEdit(true)} />}
     </div>
   );
 }
@@ -316,13 +378,7 @@ export function RowBody({ row }: { row: Row }) {
   const p = row.p;
   switch (row.k) {
     case "turn": return <Turn row={row} />;
-    case "you": return (
-      <div class={"you" + en(row)}>
-        {row.images && <div class="pics">{row.images.filter((src: string) => withToken(src)).map((src: string) => <img loading="lazy" decoding="async" src={withToken(src)} alt="Attached image" onClick={(ev) => zoom((ev.currentTarget as HTMLImageElement).src)} />)}</div>}
-        {row.files && <div class="docs">{row.files.map((label: string) => <span class="d"><FileTile label={label} /></span>)}</div>}
-        <div>{row.text}</div>
-      </div>
-    );
+    case "you": return <You row={row} />;
     case "tag": return <span class={(row.cls || "tag") + en(row)}>{row.text}</span>;
     case "hello": return <Hello row={row} />;
     case "xp": return <XpLink x={row.x} />;

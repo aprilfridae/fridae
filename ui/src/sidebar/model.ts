@@ -69,8 +69,9 @@ export type Row =
   /* a box's heading: Games, Programs or Websites, with how many projects are in it */
   | { t: "cat"; key: string; box: string; label: string; shut: boolean; n: number }
   /* `where`: in a project on more than one computer, the other computer a chat runs on ("" on this one) */
-  | { t: "chat"; key: string; id: string; name: string; on: boolean; live: boolean; count: number; open: boolean; tip: string; ai: string; where: string }
-  | { t: "none"; key: string; path: string; cls: string; busy: boolean; ais: string; where: string; off: boolean }
+  /* `pinned`: kept at the top of its project's chats (Pin to top in its menu) */
+  | { t: "chat"; key: string; id: string; name: string; on: boolean; live: boolean; count: number; open: boolean; tip: string; ai: string; where: string; pinned: boolean }
+  | { t: "none"; key: string; path: string; cls: string; busy: boolean; ais: string; where: string; off: boolean; open: boolean; fold: string; front: boolean }
   /* a project with its chats (the one in front), in a box of its own */
   | { t: "pbox"; key: string; path: string; on: boolean; off: boolean; rows: Row[]; box?: string; fold?: string }
   | { t: "add"; key: string; on: boolean }
@@ -115,18 +116,17 @@ export function rowsOf(s: Slice, now: number): Row[] {
   /* the chats of the project in front, each with its experts under it: of each computer's copy of it, newest first,
      so a new chat sits at the top as in T3 Code's sidebar (by when it was started, so a chat keeps its place while it
      works or when it runs on another computer) */
-  /* `only`: a folded project lists just the chat in front (or the chat whose expert is in front), as T3 Code's closed
-     folder still lists the open thread */
-  const chatsOf = (keys: string[], only?: string | null) => {
+  /* the chats pinned to the top: first, newest first among themselves too (GET /api/history's `pinned`) */
+  const pins = new Set<string>((s.saved as any).pinned || []);
+  const chatsOf = (keys: string[]) => {
     const mine = keys.flatMap((k) => projectChats(s, k)), many = keys.length > 1;
-    mine.sort((a, b) => bornAt(bare(b.id)) - bornAt(bare(a.id)));
+    mine.sort((a, b) => (+pins.has(b.id) - +pins.has(a.id)) || bornAt(bare(b.id)) - bornAt(bare(a.id)));
     for (const p of mine) {
       const xs = expertsOf(s, p), open = xs.length > 0 && xpOpen(p.id), at = xs.filter((x) => x.pane && x.pane.busy).length, on = p.id === front;
-      if (only !== undefined && p.id !== only && !xs.some((x) => x.id === only)) continue;
       const state = p.busy ? p.now || "Working" : p.last, kids = "k:" + p.id, xsMany = xs.length === 1 ? "expert" : xs.length + " experts";
       const runsOn = machineOf(p.id), where = many && runsOn ? (machine(runsOn) || { name: "" }).name : "";
-      rows.push({ t: "chat", key: "c:" + p.id, id: p.id, name: p.name, on, live: p.busy || at > 0, count: xs.length, open, ai: chatAi(p), where,
-        tip: [p.name, aiName(chatAi(p)), state, xs.length ? (xs.length === 1 ? "1 expert" : xsMany) + (at ? ", " + at + " working" : "") : "", where ? "runs on " + where : ""].filter(Boolean).join(" · ") });
+      rows.push({ t: "chat", key: "c:" + p.id, id: p.id, name: p.name, on, live: p.busy || at > 0, count: xs.length, open, ai: chatAi(p), where, pinned: pins.has(p.id),
+        tip: [p.name, pins.has(p.id) ? "pinned to the top" : "", aiName(chatAi(p)), state, xs.length ? (xs.length === 1 ? "1 expert" : xsMany) + (at ? ", " + at + " working" : "") : "", where ? "runs on " + where : ""].filter(Boolean).join(" · ") });
       if (!open && !shrink.has(kids)) continue;
       /* those at work or lately at work, then one line for the rest, which opens to them */
       const recent = xs.filter((x) => xpRecent(x, now, nav.chat)), old = xs.filter((x) => !xpRecent(x, now, nav.chat)), olds = "o:" + p.id, showOld = old.length > 0 && xpOld.has(p.id);
@@ -141,30 +141,25 @@ export function rowsOf(s: Slice, now: number): Row[] {
       rows.push({ t: "box", key: kids, id: p.id, domId: "kids-" + p.id, cls: "s-kids tree", label: "Experts of " + p.name, inert: !open, rows: inside });
     }
     /* an expert that is open while the chat that started it is closed */
-    for (const h of chats) if (h.helper && !byId.has(h.parent) && keys.includes(h.project) && (only === undefined || h.id === only)) rows.push(expert({ id: h.id, name: h.name, expert: h.expert, runsOn: h.runsOn, pane: h, when: 0 }, null, ""));
+    for (const h of chats) if (h.helper && !byId.has(h.parent) && keys.includes(h.project)) rows.push(expert({ id: h.id, name: h.name, expert: h.expert, runsOn: h.runsOn, pane: h, when: 0 }, null, ""));
   };
 
   /* New project at the top, above every project: never a long scroll away (Overview is in the bottom switch) */
   top.push({ t: "add", key: "add", on: view === "newproj" });
   /* the AIs a project's open chats run on, in the order first used ("claude gemini") */
   const aisOf = (keys: string[]) => [...new Set(keys.flatMap((k) => projectChats(s, k)).filter((p) => p.started || p.busy).map(chatAi))].join(" ");
-  /* a project's box: its row, then its chats while it is open (several may be); folded, only the chat in front */
+  /* a project's box: its row, then its chats while it is open (several may be); folded, none of them, the chat in
+     front too (folding the project you are in folds it away; the project's row stays marked as the one in front) */
   const boxed = (keys: string[], head: Row, off: boolean, open = inFront(keys), extra: { box?: string; fold?: string } = {}) => {
     const inner: Row[] = [head]; rows = inner;
-    const fold = extra.fold, kept = front && inFront(keys) ? front : null;
-    /* A project's chats that fold away are in windows (.p-seg) between the ones that stay (the chat in front), which
-       ease open and shut (ease.ts, foldProj); while one eases shut it is kept, inert. */
+    const fold = extra.fold;
+    /* A project's chats fold away in a window (.p-seg), which eases open and shut (ease.ts, foldProj); while it eases
+       shut it is kept, inert. */
     if (fold !== undefined && (open || shrink.has("p:" + fold))) {
       const all: Row[] = []; rows = all; chatsOf(keys);
-      const stay: Row[] = []; if (kept) { rows = stay; chatsOf(keys, kept); }
-      const staying = new Set(stay.map((r) => r.key));
-      let seg: Row[] = [];
-      const flush = () => { if (!seg.length) return; inner.push({ t: "box", key: "ps:" + seg[0].key, id: fold, domId: "", cls: "p-seg", label: "Chats", inert: !open, rows: seg }); seg = []; };
-      for (const r of all) { if (staying.has(r.key)) { flush(); inner.push(r); } else seg.push(r); }
-      flush();
+      if (all.length) inner.push({ t: "box", key: "ps:" + all[0].key, id: fold, domId: "", cls: "p-seg", label: "Chats", inert: !open, rows: all });
     }
     else if (open) chatsOf(keys);
-    else if (kept) chatsOf(keys, kept);
     rows = top;
     top.push({ t: "pbox", key: "pb:" + keys[0], path: keys[0], on: inFront(keys), off, rows: inner, ...extra });
   };
@@ -199,7 +194,9 @@ export function rowsOf(s: Slice, now: number): Row[] {
   if (homes.length) {
     const loose = chats.filter((p) => isChat(p) && homes.includes(p.project) && !p.own && !p.want && (p.started || p.busy)), m = homes[0] ? homes[0].slice(0, -1) : "";
     const lone = homes.length === 1 && !!m;
-    boxed(homes, { t: "none", key: homes[0] ? "none:" + m : "none", path: homes[0], cls: marked(homes), busy: loose.some((p) => p.busy), ais: aisOf(homes), where: lone ? where(m) : "", off: lone && off(m) }, lone && off(m));
+    /* (it folds like a project, under a key of its own) */
+    const nf = "~no project~", nOpen = projOpen(nf, inFront(homes));
+    boxed(homes, { t: "none", key: homes[0] ? "none:" + m : "none", path: homes[0], cls: marked(homes), busy: loose.some((p) => p.busy), ais: aisOf(homes), where: lone ? where(m) : "", off: lone && off(m), open: nOpen, fold: nf, front: inFront(homes) }, lone && off(m), nOpen, { fold: nf });
   }
   return top;
 }

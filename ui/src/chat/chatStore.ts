@@ -12,9 +12,7 @@ import { btwEvent } from "./Btw";
 import { useEffect, useReducer } from "preact/hooks";
 import { H } from "./host";
 import { cap } from "./md";
-import { C, modelsFor } from "./compose";
-/* a Go model's name says who makes it ("GLM · GLM 5.3"): the model's own name says it already */
-const ocName = (name: string) => { const [g, r] = name.split(" · "); return r && (r.startsWith(g) || g === "Other") ? r : name; };
+import { C } from "./compose";
 import { replyOver } from "../remote/move";
 import { accountWord } from "./AccountChip";
 import { foldAppTools } from "./appTools";
@@ -93,7 +91,8 @@ export function frontTl(): Timeline | null { const p = H.agents.get(H.current); 
 /* ---------- a turn and what goes into it ---------- */
 function newTurn(p: any) {
   /* which account the reply runs on, named only for a chat whose AI has more than one (the app says "account" then) */
-  p.turn = put(tlOf(p), mk("turn", { p, label: p.model || H.aiName(H.chatAi(p)), acct: p.account ? accountWord(p.account) : "", parts: [] as Part[], steps: null, undo: null }));
+  /* nUser: how many messages came before it, so Retry and Fork know which of the chat's messages it answers */
+  p.turn = put(tlOf(p), mk("turn", { p, label: p.model || H.aiName(H.chatAi(p)), acct: p.account ? accountWord(p.account) : "", parts: [] as Part[], steps: null, undo: null, nUser: p.userN || 0 }));
   return p.turn as Row;
 }
 const turnOf = (p: any): Row => p.turn || newTurn(p);
@@ -238,6 +237,9 @@ export function leadLine(p: any, text: string, go: string, press: () => void) {
    Returns "auto" for a message the app sent itself (the page then repaints the sidebar and nothing else). ---------- */
 export function event(p: any, e: any): string | void {
   const tl = tlOf(p), live = e.id > H.bootMark;
+  /* every message counts, as the app counts them in the chat's log (agents.rs user_at): Edit and resend, Retry and
+     Fork name a message by its place */
+  if (e.kind === "user") p.userN = (p.userN || 0) + 1;
   if (C.startingRun && e.agent === C.startingRun && ["user", "busy", "error", "done"].includes(e.kind)) C.startingRun = "";
   if (e.kind === "agent_new") {
     if (e.restored) p.replay = true;   /* put back from a saved chat: what follows is its log, until it works again */
@@ -276,9 +278,9 @@ export function event(p: any, e: any): string | void {
     studioWaitLine(p, !!e.value);
   } else if (e.kind === "changes") {
     /* the files this turn changed (the app's copies of the project before and after it): kept on the chat for the
-       Changes sheet, and one line at the end of the turn (changes/Changes.tsx) */
+       Changes sheet, which the top bar's "See changes?" opens; nothing is added to the conversation itself */
     const t = { turn: e.turn, before: e.before, after: e.after, files: Array.isArray(e.files) ? e.files : [], more: e.more || 0, ask: p.lastAsk || "" };
-    if (t.files.length && /^[0-9a-f]{40}$/.test(t.before || "") && /^[0-9a-f]{40}$/.test(t.after || "")) { (p.changes = p.changes || []).push(t); add(p, part("changes", { t })); if (live && !p.replay) changesPeek(p.id); }
+    if (t.files.length && /^[0-9a-f]{40}$/.test(t.before || "") && /^[0-9a-f]{40}$/.test(t.after || "")) { (p.changes = p.changes || []).push(t); if (live && !p.replay) changesPeek(p.id); }
   } else if (e.kind === "renamed") {
     p.name = e.name;
   } else if (e.kind === "account") {
@@ -329,11 +331,10 @@ export function event(p: any, e: any): string | void {
       return "auto";
     }
     p.lastAsk = e.text || "";   /* what the next turn's changes are named by */
-    put(tl, mk("you", { text: e.text, images: e.images && e.images.length ? e.images : null, files: e.files && e.files.length ? e.files : null }));
-    /* an OpenCode model by its name, as the picker shows it ("GLM 5.3 Flash", "OpenCode Zen · big-pickle") */
-    const ran = e.model && H.chatAi(p) === "opencode" ? ocName((modelsFor("opencode").find((m) => m[0] === e.model) || [])[1] || e.model) : e.model;
-    const tags = [ran, e.selftest ? "self-test on" : "", e.gemini ? "gemini textures" : "", e.full && !e.studio ? "full auto" : "", e.studio ? "Studio" : e.overnight ? "overnight, 24 hours" : e.autopilot && !e.full ? "autopilot" : ""].filter(Boolean).join("  ·  ");
-    if (tags) put(tl, mk("tag", { text: cap(tags) }));
+    /* n: its place among the chat's messages; only one the user typed can be edited and sent again */
+    const you = put(tl, mk("you", { p, n: p.userN - 1, typed: !e.app, text: e.text, images: e.images && e.images.length ? e.images : null, files: e.files && e.files.length ? e.files : null }));
+    p.lastYou = you;
+    /* (no line of what model and mode it went with under each message: the reply's own label names the model) */
     if (e.fallback) put(tl, mk("tag", { text: e.fallback }));
     /* which model ran and why, when that is not what was set (from the app: one line, two short sentences at most) */
     if (e.model_note) put(tl, mk("tag", { text: e.model_note }));
@@ -359,8 +360,24 @@ export function event(p: any, e: any): string | void {
     if (e.status === "running") p.now = e.label || p.now;
   } else if (e.kind === "tool") {
     const s = steps(p), t = p.turn as Row;
-    s.list.push({ t: e.label, born: performance.now() }); s.live = true; s.v++; touch(t);
+    /* d: what the step was asked (a command, a file), call: the AI's id for it, which its output (tool_out) names */
+    s.list.push({ t: e.label, born: performance.now(), d: e.detail || "", call: e.call || "", out: "", open: false }); s.live = true; s.v++; touch(t);
     p.now = e.label; p.appNow = e.app === true ? e.label : "";   /* the app's own step: a start step that follows replaces it */
+  } else if (e.kind === "tool_out") {
+    /* the end of what a step printed: kept on the step, shown when it is opened */
+    const t = p.turn as Row | null;
+    for (const s of t ? t.parts : []) {
+      const it = s.k === "steps" && e.call ? s.list.find((x: any) => x.call === e.call) : null;
+      if (it) { it.out = e.tail || ""; it.bad = !!e.error; partChanged(t, s); break; }
+    }
+  } else if (e.kind === "rewound") {
+    /* The chat went back to one of its messages (Edit and resend, Retry): everything is drawn again from its log,
+       which the app sends next, as for a chat opened again. What waits at its end is put back by its own events. */
+    const kept = tl.rows.filter((r) => r.k === "queue" || r.k === "wait");
+    tl.rows.splice(0, tl.rows.length, ...kept);
+    p.turn = null; p.userN = 0; p.lastYou = null; p.changes = []; p.compacts = {}; p.asks = {}; p.appCalls = {};
+    p.nightRow = null; p.undoRow = null; p.replay = true;
+    toLatest(tl);
   } else if (e.kind === "text") {
     /* The agent's last line "STATUS: <WORD>" is for the app, not the reader: it is never shown as written (the saved
        chat keeps it). CONTINUE, DONE and NEEDS YOU are said in plain words; WAITING alone shows as the "Waiting for
@@ -374,7 +391,9 @@ export function event(p: any, e: any): string | void {
       const word = (colon < 0 ? st : st.slice(0, colon)).trim().toUpperCase(), why = colon < 0 ? "" : st.slice(colon + 1).trim();
       const needs = /^NEEDS YOU/.test(up);
       plain = needs ? st.replace(/^needs you:?\s*/i, "Needs you: ")
-        : (word === "CONTINUE" ? "Autopilot · more to do" : word === "DONE" ? "Finished and checked" : word === "WAITING" ? (why ? "Waiting" : "") : cap(word.toLowerCase())) + (why ? ": " + why : "");
+        /* (finished says nothing the reply has not: no line for it) */
+        : word === "DONE" ? ""
+        : (word === "CONTINUE" ? "Autopilot · more to do" : word === "WAITING" ? (why ? "Waiting" : "") : cap(word.toLowerCase())) + (why ? ": " + why : "");
       p.last = needs ? "Needs you" : word === "DONE" ? "Finished" : word === "CONTINUE" ? "Carrying on" : word === "WAITING" ? "Waiting for you" : p.last;
     }
     /* a message that was only the STATUS line, with nothing to say in its place, starts no turn */

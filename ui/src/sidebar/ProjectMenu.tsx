@@ -1,4 +1,5 @@
-/* The sidebar's right-click menu. A project's: Rename, Open folder, its box, Delete. A chat's: Rename, Close, Delete;
+/* The sidebar's right-click menu. A project's: Rename, Open folder, Open in (VS Code, Cursor, Terminal: those installed),
+   its box, Delete. A chat's: Rename, Pin to top, Close, Archive, Delete;
    an expert's: Close, Delete; No project's: New chat. It opens at the pointer on a right-click (or Control-click on a
    Mac), under a project's ... button, or beside the row for Shift+F10 and the Menu key. The arrow keys move in it,
    Escape closes it, and the keyboard goes back to the row. */
@@ -12,6 +13,7 @@ import { askDeleteChat } from "./DeleteChat";
 import { renameChat, renameProject } from "./Rename";
 import { machineOf } from "../remote/route";
 import { BOXES, boxOfProject } from "./model";
+import { apps, loadApps, openIn } from "../project/apps";
 
 type At = Element | { x: number; y: number };
 /* whose menu: a project ("p", `path` its folder), a chat ("c") or an expert ("x") (`path` its id), or No project
@@ -36,7 +38,7 @@ export function closeMenu(refocus: boolean) {
 export function openMenu(path: string, at: At) {
   const pr = store.get().projects.find((x) => x.path === path);
   if (!pr) return;
-  closeMenu(false); host.closePops();
+  closeMenu(false); host.closePops(); loadApps();
   menu.set({ kind: "p", path, name: pr.name, at, on: true, n: menu.get().n + 1 });
 }
 /* a sidebar row's data-k ("p:", "c:", "x:", "none"), as the right-click finds it; false when it has no menu */
@@ -61,6 +63,22 @@ export function chatOf(id: string): { id: string; name: string; busy: boolean; o
 }
 /* Close: as the chat list over a conversation closes it (it stays among the saved chats, under Earlier) */
 function closeChat(id: string) { api("/api/remove", { agent: id }); }
+/* the chats pinned to the top of their project (GET /api/history's `pinned`, kept with each chat: agents.rs) */
+export const pinnedIds = (): string[] => (store.get().saved as any).pinned || [];
+/* Pin to top / Unpin: saved with the chat, then the list is asked for again */
+async function pinChat(id: string, on: boolean) {
+  let r; try { r = await api("/api/chat-pin", { id, on }); } catch (e) { r = null; }
+  if (!r || !r.ok) { host.say(on ? "Could not pin the chat." : "Could not unpin the chat."); return; }
+  await host.reloadSaved();
+}
+/* Archive: a finished chat closes and leaves the sidebar and the chat list, without being deleted. Settings › Chats
+   lists it, to open or put back. */
+async function archiveChat(id: string, name: string) {
+  let r; try { r = await api("/api/chat-archive", { id }); } catch (e) { r = null; }
+  if (!r || !r.ok) { host.say((r && r.error) || "Could not archive the chat."); return; }
+  await host.reloadSaved();
+  host.say("“" + name + "” is archived. To open it again or put it back, go to Settings › Chats.");
+}
 
 /* "Move to Games / Programs / Websites": saved on the project where it lives, then the list is asked for again */
 async function moveToBox(path: string, box: string, label: string) {
@@ -71,7 +89,7 @@ async function moveToBox(path: string, box: string, label: string) {
 }
 
 export function ProjectMenu() {
-  const m = menu.use(), ref = useRef<HTMLDivElement>(null);
+  const m = menu.use(), ref = useRef<HTMLDivElement>(null), openWith = apps.use();
   /* where: the pointer, or under what opened it; kept inside the window */
   useLayoutEffect(() => {
     const el = ref.current; if (!el || !m.on) return;
@@ -98,13 +116,18 @@ export function ProjectMenu() {
   const path = m.path, item = (text: string, run: () => void, cls?: string) => <button role="menuitem" class={cls} tabIndex={-1} onClick={() => { closeMenu(false); run(); }}>{text}</button>;
   if (m.kind !== "p") {
     const c = m.kind === "none" ? null : chatOf(path), back = () => { const row = rowOf(keyOf(m.kind, path)); if (row) row.focus(); };
+    /* pinned and archived are kept by this computer's chats (another computer's chat has its own menu there) */
+    const mine = !!c && m.kind === "c" && c.open && !machineOf(path), pinned = mine && pinnedIds().includes(path);
     return (
       <div class={"menu ctx" + (m.on ? " on" : "")} id="proj-menu" ref={ref} role="menu" aria-label={m.name} onKeyDown={keys}>
         {m.kind === "none" && item("New chat", () => host.newChat(path))}
         {c && item("Open", () => host.openChatById(path))}
         {c && m.kind === "c" && c.open && item("Rename", () => renameChat(path))}
+        {mine && item(pinned ? "Unpin from top" : "Pin to top", () => { pinChat(path, !pinned); back(); })}
         {/* closing stops it if it is working; it stays among the saved chats */}
         {c && c.open && item(c.busy ? "Stop and close" : "Close", () => { closeChat(path); back(); })}
+        {/* a finished chat only: one at work is stopped or let finish first */}
+        {mine && !c!.busy && item("Archive", () => archiveChat(path, c!.name))}
         {c && <hr />}
         {c && item(m.kind === "x" ? "Delete expert…" : "Delete chat…", () => askDeleteChat(path), "danger")}
       </div>
@@ -116,6 +139,7 @@ export function ProjectMenu() {
       {path !== "" && item("Rename", () => renameProject(path))}
       {/* a project on another computer would open on that computer's screen, where nobody is looking */}
       {path !== "" && !machineOf(path) && item("Open folder", () => { api("/api/project", { action: "open", path, what: "folder" }); const row = projRow(path); if (row) row.focus(); })}
+      {path !== "" && !machineOf(path) && openWith.map((a) => item("Open in " + a.name, () => { openIn(path, a.id); const row = projRow(path); if (row) row.focus(); }))}
       {/* the sidebar's box it is listed in, when the guess from its files is wrong (only the row moves) */}
       {path !== "" && <hr />}
       {path !== "" && BOXES.filter(([b]) => b !== here).map(([b, label]) => item("Move to " + label, () => moveToBox(path, b, label)))}

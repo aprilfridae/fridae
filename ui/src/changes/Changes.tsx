@@ -1,17 +1,23 @@
 /* What a chat changed in its project's files: grown out of the chat bar's tab over the conversation (never in from
-   the side), opened by Command+D, by a turn's "Changed 3 files" line, or from the palette. Each turn that changed
+   the side), opened by Command+D, by the tab's "See changes?" after a turn, or from the palette. Each turn that changed
    something is one choice (named by the message that asked for it), and so is the whole chat. Each file is a fold:
-   its name with how many lines were added and taken out, and under it the changes, in one column or side by side.
+   its name with how many lines were added and taken out, and under it the changes, in one column.
+   A file's header also offers, when pointed at or reached by Tab: asking the chat about the change (a short quote of
+   it put in the message box), showing the file in Finder or Explorer, and reverting it to how it was before (a
+   confirmation that grows out of the button, then "Put it back" to undo).
    After T3 Code's diff panel (MIT; see THIRD_PARTY.md: DiffPanel.tsx): the app keeps a copy of the project before and
    after every turn (app-rs: the turn snapshots), and this asks it for the difference (/api/changes). */
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { cell } from "../store";
 import { api } from "../api";
 import { H } from "../chat/host";
 import { useTick } from "../chat/chatStore";
-import { labelOf } from "../palette/keys";
+import { labelOf, MAC } from "../palette/keys";
+import { setText, text } from "../chat/compose";
+import { machineOf } from "../remote/route";
 import { findClose } from "../chat/Find";
-import { parse, pairs, type Line } from "./diff";
+import { parse, type Line } from "./diff";
+import { highlight, langOf } from "../chat/highlight";
 import "./changes.css";
 
 /* one turn's changes, as the chat's `changes` event said (chatStore.ts keeps them on the chat as p.changes) */
@@ -72,35 +78,119 @@ const quote = (s: string) => { const t = (s || "").replace(/\s+/g, " ").trim(); 
 const SHOW = 400;   /* lines of one file drawn at first; the rest behind a button */
 
 function Num({ n }: { n?: number }) { return <span class="cd-n">{n === undefined ? "" : n}</span>; }
-function Stacked({ lines }: { lines: Line[] }) {
+/* the turn (or turns) the sheet shows, and where its chat's project is: what a file's actions need */
+type Range = { chat: string; before: string; after: string; whole: boolean };
+
+/* `html`: each line's code coloured by its language (highlight.ts escapes it all, so it goes in as it is) */
+function Stacked({ lines, html, ask }: { lines: Line[]; html: string[]; ask(at: number): void }) {
   return <div class="cd-rows">{lines.map((ln, i) => ln.t === "@"
-    ? <div class="cd-hunk" key={i}>{ln.text || "⋯"}</div>
-    : <div class={"cd-l t" + (ln.t === "+" ? "a" : ln.t === "-" ? "d" : ln.t === "\\" ? "x" : "c")} key={i}><Num n={ln.old} /><Num n={ln.neu} /><span class="cd-s">{ln.t === "\\" ? "" : ln.t}</span><code>{ln.text || " "}</code></div>)}</div>;
-}
-function Split({ lines }: { lines: Line[] }) {
-  const ps = pairs(lines);
-  const side = (ln: Line | null, which: "l" | "r") => !ln ? <div class="cd-l te"><Num /><span class="cd-s" /><code> </code></div>
-    : <div class={"cd-l t" + (ln.t === "+" ? "a" : ln.t === "-" ? "d" : ln.t === "\\" ? "x" : "c")}><Num n={which === "l" ? ln.old : ln.neu} /><span class="cd-s">{ln.t === " " || ln.t === "\\" ? "" : ln.t}</span><code>{ln.text || " "}</code></div>;
-  return <div class="cd-rows split">{ps.map((p, i) => p.hunk !== undefined ? <div class="cd-hunk" key={i}>{p.hunk || "⋯"}</div> : <div class="cd-pair" key={i}>{side(p.l, "l")}{side(p.r, "r")}</div>)}</div>;
+    ? <div class="cd-hunk" key={i}><span dangerouslySetInnerHTML={{ __html: ln.text ? html[i] : "⋯" }} /><button class="cd-hask" onClick={() => ask(i)}>Ask about this part</button></div>
+    : ln.t === "\\" ? <div class="cd-l tx" key={i}><Num /><Num /><span class="cd-s" /><code>{ln.text}</code></div>
+    : <div class={"cd-l t" + (ln.t === "+" ? "a" : ln.t === "-" ? "d" : "c")} key={i}><Num n={ln.old} /><Num n={ln.neu} /><span class="cd-s">{ln.t}</span><code dangerouslySetInnerHTML={{ __html: html[i] || " " }} /></div>)}</div>;
 }
 
-function FileFold({ f, split, open, toggle, id }: { f: FileDiff; split: boolean; open: boolean; toggle(): void; id: string }) {
-  const [all, setAll] = useState(false);
+/* "Ask about this change": a short quote of one part of a file's changes (the hunk starting at `at`, or the first),
+   with a line of unchanged code each side at most and no more than 14 lines, for the message box */
+const QUOTE_LINES = 14;
+export function quoteOf(path: string, status: string, lines: Line[], at: number): string {
+  const start = at >= 0 && lines[at] && lines[at].t === "@" ? at : lines.findIndex((l) => l.t === "@");
+  if (start < 0) return "About " + path + " (" + (statusWord[status] || "changed").toLowerCase() + " in this chat):\n\n";
+  const part: Line[] = [];
+  for (let j = start + 1; j < lines.length && lines[j].t !== "@"; j++) if (lines[j].t !== "\\") part.push(lines[j]);
+  const first = part.findIndex((l) => l.t !== " "), last = part.length - 1 - [...part].reverse().findIndex((l) => l.t !== " ");
+  let body = first < 0 ? part : part.slice(Math.max(0, first - 1), Math.min(part.length, last + 2));
+  const cut = body.length > QUOTE_LINES;
+  if (cut) body = body.slice(0, QUOTE_LINES);
+  /* where it is now: the new file's line numbers (the old file's only when every line was taken out) */
+  const neu = body.map((l) => l.neu).filter((n): n is number => n !== undefined);
+  const nums = neu.length ? neu : body.map((l) => l.old).filter((n): n is number => n !== undefined);
+  const where = nums.length ? (Math.min(...nums) === Math.max(...nums) ? ", line " + nums[0] : ", lines " + Math.min(...nums) + "–" + Math.max(...nums)) : "";
+  return "About this change in " + path + where + ":\n```diff\n" + body.map((l) => l.t + l.text).join("\n") + (cut ? "\n…" : "") + "\n```\n\n";
+}
+/* the quote goes after whatever is already in the box, the sheet tucks away, and the box has the caret, ready to type */
+function askAbout(q: string) {
+  changesClose();
+  requestAnimationFrame(() => { const was = text().replace(/\s+$/, ""); setText(was ? was + "\n\n" + q : q, true); });
+}
+
+/* "Revert this file": the button, which grows into its confirmation and, once done, into "Put it back" */
+type Rv = { k: "idle" } | { k: "ask" } | { k: "busy" } | { k: "done"; undo: string } | { k: "undoing"; undo: string };
+const askWord: Record<string, string> = { A: "Remove this new file?", D: "Bring this file back?", R: "Give it its old name back?", M: "Undo what changed in it?" };
+function Revert({ f, r, rv, setRv }: { f: FileDiff; r: Range; rv: Rv; setRv(x: Rv): void }) {
+  const me = useRef<HTMLDivElement>(null), was = useRef(0);
+  /* it grows (or shrinks) from the width it had to the width of what it now holds, a little past and back */
+  useLayoutEffect(() => {
+    const el = me.current; if (!el) return;
+    const to = el.offsetWidth, from = was.current; was.current = to;
+    if (from && from !== to && !matchMedia("(prefers-reduced-motion: reduce)").matches)
+      el.animate([{ width: from + "px" }, { width: to + "px" }], { duration: 260, easing: "cubic-bezier(.34,1.36,.5,1)" });
+    /* the keyboard stays with it: on the answer it now offers, or back on the button once it is a button again */
+    const lost = !document.activeElement || document.activeElement === document.body;
+    const sel = rv.k === "ask" || rv.k === "done" ? ".cd-yes" : rv.k === "idle" && lost && from ? ".cd-rvb" : "";
+    const b = sel ? el.querySelector<HTMLButtonElement>(sel) : null;
+    if (b) b.focus();
+  }, [rv.k]);
+  const go = () => {
+    setRv({ k: "busy" });
+    api("/api/changes/revert", { chat: r.chat, before: r.before, after: r.after, path: f.path, old: f.status === "R" ? f.old || "" : "" })
+      .then((x) => { if (x && x.ok) setRv({ k: "done", undo: x.undo }); else { setRv({ k: "idle" }); H.say && H.say((x && x.error) || "That file couldn't be reverted."); } })
+      .catch(() => { setRv({ k: "idle" }); H.say && H.say("The app didn't answer, so nothing was changed."); });
+  };
+  const back = (undo: string) => {
+    setRv({ k: "undoing", undo });
+    api("/api/changes/put-back", { chat: r.chat, undo })
+      .then((x) => { if (x && x.ok) setRv({ k: "idle" }); else { setRv({ k: "done", undo }); H.say && H.say((x && x.error) || "That couldn't be put back."); } })
+      .catch(() => { setRv({ k: "done", undo }); H.say && H.say("The app didn't answer, so nothing was put back."); });
+  };
+  /* Escape takes the question back into the button (and not the whole sheet away) */
+  const esc = (e: KeyboardEvent) => {
+    if (e.key !== "Escape" || rv.k !== "ask") return;
+    e.preventDefault(); e.stopPropagation(); setRv({ k: "idle" });
+    requestAnimationFrame(() => { const b = me.current && me.current.querySelector<HTMLButtonElement>(".cd-rvb"); if (b) b.focus(); });
+  };
+  return (
+    <div class={"cd-rv k-" + rv.k} ref={me} onKeyDown={esc}>
+      {rv.k === "idle" ? <button class="cd-act cd-rvb" onClick={() => setRv({ k: "ask" })} title={r.whole ? "Put it back as it was before this chat" : "Put it back as it was before this turn"}>Revert this file</button>
+        : rv.k === "ask" || rv.k === "busy" ? <>
+            <span class="cd-q">{askWord[f.status] || askWord.M}</span>
+            <button class="cd-act cd-yes" disabled={rv.k === "busy"} onClick={go}>{rv.k === "busy" ? "Reverting…" : "Revert it"}</button>
+            <button class="cd-act" disabled={rv.k === "busy"} onClick={() => setRv({ k: "idle" })}>Keep it</button>
+          </>
+        : <>
+            <span class="cd-q">Reverted.</span>
+            <button class="cd-act cd-yes" disabled={rv.k === "undoing"} onClick={() => back(rv.undo)} title="Put back what was there before the revert">{rv.k === "undoing" ? "Putting it back…" : "Put it back"}</button>
+          </>}
+    </div>
+  );
+}
+
+function FileFold({ f, open, toggle, id, r, where }: { f: FileDiff; open: boolean; toggle(): void; id: string; r: Range; where: string }) {
+  const [all, setAll] = useState(false), [rv, setRv] = useState<Rv>({ k: "idle" });
   const lines = useMemo(() => parse(f.diff), [f.diff]);
+  const html = useMemo(() => { const lang = langOf(f.path); return lines.map((l) => (l.t === "\\" ? "" : highlight(l.text || " ", lang))); }, [lines, f.path]);
   const shown = all ? lines : lines.slice(0, SHOW);
   const name = f.path.split("/").pop() || f.path, dir = f.path.slice(0, f.path.length - name.length);
+  const held = rv.k !== "idle", reverted = rv.k === "done" || rv.k === "undoing";
+  const reveal = () => api("/api/reveal", { path: where + "/" + f.path }).then((x) => { if (!x || !x.ok) H.say && H.say("That file isn't there any more, or can't be shown here."); }, () => {});
   return (
-    <section class={"cd-file" + (open ? " open" : "")} id={id}>
-      <button class="cd-fh" aria-expanded={open ? "true" : "false"} onClick={toggle} title={f.old ? f.old + " → " + f.path : f.path}>
-        <svg class="cd-chev" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 2 6.5 5l-3 3" /></svg>
-        <span class={"cd-st s" + f.status} title={statusWord[f.status] || f.status}>{f.status}</span>
-        <span class="cd-path">{f.old && <span class="cd-dir">{f.old} → </span>}<span class="cd-dir">{dir}</span><b>{name}</b></span>
-        <span class="cd-pm">{f.add !== null && <i class="a">+{f.add}</i>}{f.del !== null && <i class="d">−{f.del}</i>}{f.add === null && <i>picture or other file</i>}</span>
-      </button>
+    <section class={"cd-file" + (open ? " open" : "") + (reverted ? " reverted" : "")} id={id}>
+      <div class={"cd-fhw" + (held ? " held" : "")}>
+        <button class="cd-fh" aria-expanded={open ? "true" : "false"} onClick={toggle} title={f.old ? f.old + " → " + f.path : f.path}>
+          <svg class="cd-chev" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 2 6.5 5l-3 3" /></svg>
+          <span class={"cd-st s" + f.status} title={statusWord[f.status] || f.status}>{f.status}</span>
+          <span class="cd-path">{f.old && <span class="cd-dir">{f.old} → </span>}<span class="cd-dir">{dir}</span><b>{name}</b></span>
+          <span class="cd-pm">{f.add !== null && <i class="a">+{f.add}</i>}{f.del !== null && <i class="d">−{f.del}</i>}{f.add === null && <i>picture or other file</i>}</span>
+        </button>
+        <div class="cd-acts" role="group" aria-label={"What to do with " + name}>
+          {!held && <button class="cd-act" onClick={() => askAbout(quoteOf(f.path, f.status, lines, -1))} title="Put a short quote of this change in the message box">Ask about this change</button>}
+          {!held && where && f.status !== "D" && <button class="cd-act" onClick={reveal}>{MAC ? "Show in Finder" : "Show in folder"}</button>}
+          <Revert f={f} r={r} rv={rv} setRv={setRv} />
+        </div>
+      </div>
       {open && (f.binary || f.add === null ? <p class="cd-note">This isn't a text file, so there are no lines to show.</p>
         : f.big ? <p class="cd-note">Too big to show here ({(f.add || 0) + (f.del || 0)} lines changed). Open the file in your editor to see it.</p>
         : !lines.length ? <p class="cd-note">{f.status === "D" ? "The file was deleted." : f.status === "R" ? "Only its name changed." : "Nothing to show."}</p>
-        : <div class="cd-body">{split ? <Split lines={shown} /> : <Stacked lines={shown} />}
+        : <div class="cd-body"><Stacked lines={shown} html={html} ask={(at) => askAbout(quoteOf(f.path, f.status, lines, at))} />
             {lines.length > SHOW && !all && <button class="linkish cd-all" onClick={() => setAll(true)}>Show the other {lines.length - SHOW} lines</button>}</div>)}
     </section>
   );
@@ -109,7 +199,6 @@ function FileFold({ f, split, open, toggle, id }: { f: FileDiff; split: boolean;
 export function ChangesSheet() {
   useTick();
   const s = sheet.use(), list = listOf(s.chat), on = changesShown(s);
-  const [split, setSplit] = useState(() => { try { return localStorage.getItem("cd-split") === "1"; } catch (e) { return false; } });
   const [files, setFiles] = useState<FileDiff[] | null>(null), [err, setErr] = useState(""), [shut, setShut] = useState<Record<string, boolean>>({});
   const body = useRef<HTMLDivElement>(null), me = useRef<HTMLDivElement>(null);
   const pick = s.pick >= list.length ? list.length - 1 : s.pick;
@@ -124,13 +213,15 @@ export function ChangesSheet() {
     return () => { live = false; };
   }, [on, range && range.before, range && range.after, s.chat]);
   useEffect(() => { if (on && me.current) me.current.focus(); }, [s.n]);
-  useEffect(() => { try { localStorage.setItem("cd-split", split ? "1" : "0"); } catch (e) {} }, [split]);
   if (!on) return null;
 
   const stats = pick < 0 ? (files || []) as FileStat[] : list[pick].files, sum = sumOf(stats);
   /* fewer files open at first when there are many: the first few, the rest folded */
   const isOpen = (f: FileDiff, i: number) => (f.path in shut ? !shut[f.path] : i < 8);
   const allOpen = !!files && files.every((f, i) => isOpen(f, i));
+  const r: Range = { chat: s.chat, before: range ? range.before : "", after: range ? range.after : "", whole: pick < 0 };
+  /* the project's folder, for "Show in Finder": only for a chat on this computer (another's files are there, not here) */
+  const pc = H.agents && H.agents.get(s.chat), where = !machineOf(s.chat) && pc && pc.project && pc.project.path ? String(pc.project.path).replace(/[\\/]+$/, "") : "";
   const goFile = (i: number) => { const f = files && files[i]; if (!f) return; setShut((x) => ({ ...x, [f.path]: false })); requestAnimationFrame(() => { const el = document.getElementById("cd-f" + i); if (el && body.current) body.current.scrollTop = el.offsetTop - 4; }); };
   return (
     <div class="cd-sheet" role="region" aria-label="What this chat changed" tabIndex={-1} ref={me}
@@ -146,10 +237,6 @@ export function ChangesSheet() {
         </label>
         <span class="cd-sum">{files || pick >= 0 ? <><i class="a">+{sum.add}</i> <i class="d">−{sum.del}</i></> : ""}</span>
         <span class="grow" />
-        <div class="seg cd-seg" role="group" aria-label="How to show the lines">
-          <button class={split ? "" : "on"} aria-pressed={split ? "false" : "true"} onClick={() => setSplit(false)}>One column</button>
-          <button class={split ? "on" : ""} aria-pressed={split ? "true" : "false"} onClick={() => setSplit(true)}>Side by side</button>
-        </div>
         {files && files.length > 1 && <button class="linkish cd-fold" onClick={() => setShut(Object.fromEntries(files.map((f) => [f.path, allOpen])))}>{allOpen ? "Fold all" : "Open all"}</button>}
         <button class="cd-x" title={"Close (" + labelOf("changes") + ")"} aria-label="Close changes" onClick={changesClose}>
           <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2 2l6 6M8 2l-6 6" /></svg>
@@ -164,23 +251,9 @@ export function ChangesSheet() {
         {err ? <p class="cd-note">{err}</p>
           : !files ? <p class="cd-note cd-wait">Reading the changes…</p>
           : !files.length ? <p class="cd-note">No files changed here.</p>
-          : files.map((f, i) => <FileFold key={f.path} id={"cd-f" + i} f={f} split={split} open={isOpen(f, i)} toggle={() => setShut((x) => ({ ...x, [f.path]: isOpen(f, i) }))} />)}
+          : files.map((f, i) => <FileFold key={f.path} id={"cd-f" + i} f={f} r={r} where={where} open={isOpen(f, i)} toggle={() => setShut((x) => ({ ...x, [f.path]: isOpen(f, i) }))} />)}
         {pick >= 0 && list[pick].more ? <p class="cd-note">And {list[pick].more} more files.</p> : null}
       </div>
-    </div>
-  );
-}
-
-/* the line at the end of a turn that changed files: how many, and the way to see them */
-export function ChangedLine({ p, t }: { p: any; t: TurnChanges }) {
-  const sum = sumOf(t.files), n = t.files.length + (t.more || 0);
-  const go = () => { const i = (p.changes || []).indexOf(t); changesOpen(p.id, i < 0 ? undefined : i); };
-  return (
-    <div class="cd-line">
-      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2.5h5.5L13 6v7.5H4z" /><path d="M9.5 2.5V6H13" /></svg>
-      <span>Changed {n} {n === 1 ? "file" : "files"}</span>
-      <span class="cd-sum"><i class="a">+{sum.add}</i> <i class="d">−{sum.del}</i></span>
-      <button class="linkish" data-opens-drawer onClick={go}>Show changes</button>
     </div>
   );
 }

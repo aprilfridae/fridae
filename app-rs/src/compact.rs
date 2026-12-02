@@ -759,6 +759,25 @@ pub fn skill_advice(prompt: &str, stop: &dyn Fn() -> bool) -> Outcome {
     out
 }
 
+// ------------------------------------------------------- commit messages
+
+/// The budget for a commit message (the project panel's Write a commit message): the user waits for it, so a minute
+/// in all, one model at most 30 seconds of it, and the last 20 kept back for Claude's fall-back when it has one.
+#[cfg_attr(test, allow(dead_code))]
+pub const COMMIT_LIMITS: Limits = Limits { all: Duration::from_secs(60), one: Duration::from_secs(30), reserve: Duration::from_secs(20) };
+
+/// A commit message from `prompt` (made and masked by `projects::commit_prompt`), written once with no tools the way
+/// a skill recommendation is: the user's OpenCode plan first, then, when Claude is the user's main AI, Claude Code's
+/// cheapest model. The answer is kept whole (`projects::tidy_message` cleans it).
+pub fn commit_message(prompt: &str, stop: &dyn Fn() -> bool) -> Outcome {
+    #[cfg(test)]
+    let (means, limits) = STAND_IN.with(|s| s.borrow_mut().take()).unwrap_or_else(|| (Means::none(), LIMITS));
+    #[cfg(not(test))]
+    let (means, limits) = (means(), COMMIT_LIMITS);
+    let tries = tries(&paths::default_ai(), (1, None), prompt, &means, &limits);
+    first_kept(tries, &limits, stop, &|_| {}, &|text| text.trim().to_string())
+}
+
 /// `prompt` written once by the first of the plan's models that answers within `limits` (a test's stand-in in tests).
 #[cfg_attr(test, allow(unused_variables))]
 fn opencode_once(prompt: &str, limits: &Limits, stop: &dyn Fn() -> bool, what: &str) -> Outcome {

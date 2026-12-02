@@ -3,10 +3,10 @@
 use super::*;
 
 use tao::{
-    dpi::LogicalSize,
+    dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize},
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder},
-    window::{Icon, ResizeDirection, Theme, WindowBuilder},
+    window::{Icon, ResizeDirection, Theme, Window, WindowBuilder},
 };
 use wry::{WebContext, WebViewBuilder};
 
@@ -28,6 +28,84 @@ enum Ui {
     Attention,
     /// a desktop alert was clicked: the window comes to the front
     Front,
+    /// the Mac's View menu: the page's text size one step bigger (10) or smaller (-10), or back to 100% (0), through
+    /// the page's own setting, as Cmd+= and Cmd+- in the page do
+    ScaleBy(i32),
+}
+
+/* ---------- where the window was: its place, size and whether it filled the screen, kept across restarts ---------- */
+
+/// The window as it was last left: its top-left corner and its size in the system's own units (points on a Mac,
+/// pixels elsewhere, as tao gives them there), and whether it was maximised. The place and size are the window's
+/// ordinary ones, from before it was maximised, so un-maximising after a restart goes back to them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Place {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    max: bool,
+}
+
+/// On a Mac tao's positions are points (its pixels are points times the screen's scale); elsewhere pixels are the
+/// system's own.
+const IN_POINTS: bool = cfg!(target_os = "macos");
+
+/// window.json, beside the web view's own data (`run`)
+fn place_file() -> std::path::PathBuf {
+    if paths::packaged() { PATHS.home.join("window.json") } else { paths::work("window.json") }
+}
+
+/// The kept place, if there is one that makes sense (a size no smaller than the window allows, numbers that are numbers).
+fn place_from(text: &str) -> Option<Place> {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    let p = Place { x: v["x"].as_f64()?, y: v["y"].as_f64()?, w: v["w"].as_f64()?, h: v["h"].as_f64()?, max: v["max"].as_bool().unwrap_or(false) };
+    let place = |n: f64| n.is_finite() && n.abs() <= 100_000.0;
+    let size = |n: f64| n.is_finite() && (300.0..=100_000.0).contains(&n);
+    (place(p.x) && place(p.y) && size(p.w) && size(p.h)).then_some(p)
+}
+
+fn place_text(p: &Place) -> String {
+    serde_json::json!({"x": p.x, "y": p.y, "w": p.w, "h": p.h, "max": p.max}).to_string()
+}
+
+/// Whether enough of the window's top is on one of the screens (`x, y, w, h` each, in the same units) to reach its
+/// bar and move it: at least 100 wide (or the whole window, if narrower) and 20 tall of its top 40. A screen that
+/// was unplugged, or moved, leaves the window off every screen: then it opens where it would have the first time.
+fn on_a_screen(p: &Place, screens: &[(f64, f64, f64, f64)]) -> bool {
+    screens.iter().any(|&(sx, sy, sw, sh)| {
+        let wide = (p.x + p.w).min(sx + sw) - p.x.max(sx);
+        let tall = (p.y + 40.0).min(sy + sh) - p.y.max(sy);
+        wide >= p.w.min(100.0) && tall >= 20.0
+    })
+}
+
+/// The screens as `x, y, w, h`, in the units a place is kept in.
+fn screens_of(monitors: impl Iterator<Item = tao::monitor::MonitorHandle>) -> Vec<(f64, f64, f64, f64)> {
+    monitors
+        .map(|m| {
+            let (pos, size, k) = (m.position(), m.size(), if IN_POINTS { m.scale_factor() } else { 1.0 });
+            (pos.x as f64 / k, pos.y as f64 / k, size.width as f64 / k, size.height as f64 / k)
+        })
+        .collect()
+}
+
+/// The window's ordinary place and size now; None while it is maximised, full screen or minimised (its place then is
+/// not one to come back to).
+fn place_now(window: &Window) -> Option<Place> {
+    if window.is_maximized() || window.is_minimized() || window.fullscreen().is_some() {
+        return None;
+    }
+    let (pos, size) = (window.outer_position().ok()?, window.inner_size());
+    let k = if IN_POINTS { window.scale_factor() } else { 1.0 };
+    Some(Place { x: pos.x as f64 / k, y: pos.y as f64 / k, w: size.width as f64 / k, h: size.height as f64 / k, max: false })
+}
+
+/// Keep where the window is, as the app closes: its last ordinary place, and whether it is maximised now.
+fn keep_place(window: &Window, normal: Option<Place>) {
+    if let Some(p) = place_now(window).or(normal) {
+        let _ = fs::write(place_file(), place_text(&Place { max: window.is_maximized(), ..p }));
+    }
 }
 
 /// "win:zoom|1.3" -> 1.3, kept to the setting's own range (70% to 200%)
@@ -82,6 +160,13 @@ pub fn run(url: String) {
         .with_min_inner_size(LogicalSize::new(520.0, 480.0))
         .with_theme(Some(Theme::Dark))
         .with_window_icon(icon);
+    // where the window was left last time, if that is still on a screen; else the first time's size, centred
+    let kept = fs::read_to_string(place_file()).ok().and_then(|t| place_from(&t)).filter(|p| on_a_screen(p, &screens_of(event_loop.available_monitors())));
+    let builder = match kept {
+        Some(p) if IN_POINTS => builder.with_inner_size(LogicalSize::new(p.w, p.h)).with_position(LogicalPosition::new(p.x, p.y)).with_maximized(p.max),
+        Some(p) => builder.with_inner_size(PhysicalSize::new(p.w, p.h)).with_position(PhysicalPosition::new(p.x, p.y)).with_maximized(p.max),
+        None => builder,
+    };
     // On Windows the page's own top bar is the window's: no system title bar over it (the page draws minimise,
     // maximise and close, and its empty parts move the window). The frame stays, unseen, for resizing and the shadow.
     #[cfg(windows)]
@@ -217,12 +302,17 @@ pub fn run(url: String) {
     let mut zoom = 1.0f64;
     #[cfg(target_os = "macos")]
     place_mac_buttons(&window, zoom);
+    // the window's last ordinary place (kept as the app closes), and what the Mac's View menu sends
+    let mut normal = place_now(&window).or(kept);
+    #[cfg(target_os = "macos")]
+    let menu_proxy = event_loop.create_proxy();
     // closing has been done (every agent stopped): never twice
     let mut closed = false;
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } | Event::UserEvent(Ui::Quit | Ui::Close) => {
+                keep_place(&window, normal);
                 // no other computer is served while the app goes (nor a handshake signed with a key about to be gone)
                 crate::remote_host::stop_for_exit();
                 agents::shut_down();
@@ -234,12 +324,13 @@ pub fn run(url: String) {
             // quitting does, here and now
             Event::LoopDestroyed if !closed => {
                 closed = true;
+                keep_place(&window, normal);
                 crate::remote_host::stop_for_exit();
                 agents::shut_down();
             }
             // the Mac's menu bar, once the app has started (before then it has no application to hang it on)
             #[cfg(target_os = "macos")]
-            Event::NewEvents(tao::event::StartCause::Init) => mac_menu(),
+            Event::NewEvents(tao::event::StartCause::Init) => mac_menu(menu_proxy.clone()),
             Event::UserEvent(Ui::Drag) => {
                 let _ = window.drag_window();
             }
@@ -247,6 +338,12 @@ pub fn run(url: String) {
                 let full = window.fullscreen().is_some();
                 window.set_fullscreen(if full { None } else { Some(tao::window::Fullscreen::Borderless(None)) });
             }
+            // the View menu: the page changes its own text size setting (ui/index.html, setScale), which then zooms
+            // the web view through "win:zoom" as the setting always does
+            Event::UserEvent(Ui::ScaleBy(step)) => {
+                let _ = _webview.evaluate_script(&format!("typeof setScale === 'function' && typeof scale === 'number' && setScale({step} === 0 ? 100 : scale + {step})"));
+            }
+            Event::WindowEvent { event: WindowEvent::Moved(_), .. } => normal = place_now(&window).or(normal),
             Event::UserEvent(Ui::Zoom(z)) => {
                 let _ = _webview.zoom(z);
                 zoom = z;
@@ -273,6 +370,7 @@ pub fn run(url: String) {
             }
             // the page's maximise button shows restore while the window fills the screen
             Event::WindowEvent { event: WindowEvent::Resized(_), .. } => {
+                normal = place_now(&window).or(normal);
                 #[cfg(target_os = "macos")]
                 place_mac_buttons(&window, zoom);
                 let max = window.is_maximized();
@@ -292,19 +390,21 @@ pub fn run(url: String) {
     });
 }
 
-/// The Mac's menu bar: Fridae's own menu (Hide, Quit) and Edit. The Mac sends Cmd+C, Cmd+V, Cmd+X, Cmd+A, Cmd+Z and
-/// Shift+Cmd+Z to the menu bar first, and the page only copies or pastes when an Edit menu item hands the key on, so
-/// without this menu those keys do nothing. Each item has no target, so it goes to whatever has the keyboard (a box in
-/// the page, or the page itself). Quit ends the app the way quitting from the Dock does (`Event::LoopDestroyed`).
+/// The Mac's menu bar: Fridae's own menu (Hide, Quit), Edit, View and Window. The Mac sends Cmd+C, Cmd+V, Cmd+X,
+/// Cmd+A, Cmd+Z and Shift+Cmd+Z to the menu bar first, and the page only copies or pastes when an Edit menu item hands
+/// the key on, so without this menu those keys do nothing. Each Edit and Window item has no target, so it goes to
+/// whatever has the keyboard (a box in the page, the page itself, or the window). View's items change the page's text
+/// size setting, through `MenuTarget`. Quit ends the app the way quitting from the Dock does (`Event::LoopDestroyed`).
 #[cfg(target_os = "macos")]
-fn mac_menu() {
+fn mac_menu(proxy: tao::event_loop::EventLoopProxy<Ui>) {
     use objc2::{MainThreadMarker, MainThreadOnly, sel};
     use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem};
     use objc2_foundation::NSString;
     let Some(mtm) = MainThreadMarker::new() else { return };
-    // an item: its name, what it does, and its key with Cmd (a capital letter adds Shift)
+    // an item: its name, what it does, and its key with Cmd (a capital letter adds Shift; "" for no key)
     let item = |title: &str, action: objc2::runtime::Sel, key: &str| {
-        // SAFETY: each action is a selector AppKit's own responders answer (copy:, paste:, terminate: ...)
+        // SAFETY: each action is a selector AppKit's own responders answer (copy:, paste:, terminate: ...), or one
+        // `MenuTarget` answers
         unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &NSString::from_str(title), Some(action), &NSString::from_str(key)) }
     };
     let menu = |title: &str, items: &[objc2::rc::Retained<NSMenuItem>]| {
@@ -331,7 +431,64 @@ fn mac_menu() {
             item("Select All", sel!(selectAll:), "a"),
         ],
     ));
-    NSApplication::sharedApplication(mtm).setMainMenu(Some(&bar));
+    // View: the text size, as Settings › Appearance and Cmd+= / Cmd+- / Cmd+0 in the page change it. The page
+    // answers those keys itself first; the menu shows them and works when the page has not taken them.
+    let target = MenuTarget::new(mtm, proxy);
+    let view = [item("Zoom In", sel!(fridaeZoomIn:), "="), item("Zoom Out", sel!(fridaeZoomOut:), "-"), item("Actual Size", sel!(fridaeActualSize:), "0")];
+    for i in &view {
+        // SAFETY: the target is kept for as long as the app runs (below): a menu item does not keep its target
+        unsafe { i.setTarget(Some(&target)) };
+    }
+    bar.addItem(&menu("View", &view));
+    // Window: the system's own. Close has no Cmd+W: closing the window quits Fridae and stops every chat, which one
+    // stray key should not do (the window's red button and Quit still close it)
+    let window = menu("Window", &[item("Minimize", sel!(performMiniaturize:), "m"), item("Zoom", sel!(performZoom:), ""), NSMenuItem::separatorItem(mtm), item("Close", sel!(performClose:), "")]);
+    bar.addItem(&window);
+    let app = NSApplication::sharedApplication(mtm);
+    app.setMainMenu(Some(&bar));
+    // the system lists the open windows at the end of the Window menu, as every Mac app's does
+    if let Some(list) = window.submenu() {
+        app.setWindowsMenu(Some(&list));
+    }
+    std::mem::forget(target);
+}
+
+#[cfg(target_os = "macos")]
+objc2::define_class!(
+    /// What the View menu's items call: each sends its step of the text size to the event loop (`Ui::ScaleBy`),
+    /// which hands it to the page.
+    // SAFETY: NSObject has no subclassing requirements, and this class does not implement Drop
+    #[unsafe(super(objc2::runtime::NSObject))]
+    #[thread_kind = objc2::MainThreadOnly]
+    #[ivars = tao::event_loop::EventLoopProxy<Ui>]
+    struct MenuTarget;
+
+    impl MenuTarget {
+        #[unsafe(method(fridaeZoomIn:))]
+        fn zoom_in(&self, _sender: Option<&objc2::runtime::AnyObject>) {
+            let _ = objc2::DefinedClass::ivars(self).send_event(Ui::ScaleBy(10));
+        }
+
+        #[unsafe(method(fridaeZoomOut:))]
+        fn zoom_out(&self, _sender: Option<&objc2::runtime::AnyObject>) {
+            let _ = objc2::DefinedClass::ivars(self).send_event(Ui::ScaleBy(-10));
+        }
+
+        #[unsafe(method(fridaeActualSize:))]
+        fn actual_size(&self, _sender: Option<&objc2::runtime::AnyObject>) {
+            let _ = objc2::DefinedClass::ivars(self).send_event(Ui::ScaleBy(0));
+        }
+    }
+);
+
+#[cfg(target_os = "macos")]
+impl MenuTarget {
+    fn new(mtm: objc2::MainThreadMarker, proxy: tao::event_loop::EventLoopProxy<Ui>) -> objc2::rc::Retained<Self> {
+        use objc2::MainThreadOnly;
+        let this = Self::alloc(mtm).set_ivars(proxy);
+        // SAFETY: NSObject's own init, on a freshly allocated object
+        unsafe { objc2::msg_send![super(this), init] }
+    }
 }
 
 /// The Mac's own close, minimise and full screen buttons, in the page's 48 px top bar: the close button 16 px from the
@@ -382,5 +539,34 @@ fn place_mac_buttons(window: &tao::window::Window, z: f64) {
             o.y = (h - big.height) / 2.0;
             b.setFrameOrigin(o);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_kept_place_is_read_back_only_when_it_makes_sense() {
+        let p = Place { x: -1200.0, y: 40.0, w: 1180.0, h: 820.0, max: true };
+        assert_eq!(place_from(&place_text(&p)), Some(p));
+        assert_eq!(place_from(r#"{"x": 10, "y": 20, "w": 900, "h": 700}"#), Some(Place { x: 10.0, y: 20.0, w: 900.0, h: 700.0, max: false }));
+        for bad in ["", "not json", r#"{"x": 10, "y": 20, "w": 900}"#, r#"{"x": 10, "y": 20, "w": 12, "h": 700}"#, r#"{"x": 1e9, "y": 20, "w": 900, "h": 700}"#] {
+            assert_eq!(place_from(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_window_off_every_screen_opens_in_the_usual_place() {
+        // a laptop's screen, and a second one to its left
+        let screens = [(0.0, 0.0, 1512.0, 982.0), (-1920.0, -100.0, 1920.0, 1080.0)];
+        let at = |x: f64, y: f64| Place { x, y, w: 1180.0, h: 820.0, max: false };
+        assert!(on_a_screen(&at(100.0, 50.0), &screens));
+        assert!(on_a_screen(&at(-1500.0, 0.0), &screens), "on the second screen");
+        assert!(on_a_screen(&at(1400.0, 50.0), &screens), "mostly off to the right, but 112 of its bar is reachable");
+        assert!(!on_a_screen(&at(1450.0, 50.0), &screens), "only 62 of its bar is on the screen");
+        assert!(!on_a_screen(&at(-3200.0, 0.0), &screens), "where an unplugged screen was");
+        assert!(!on_a_screen(&at(100.0, 975.0), &screens), "its bar below the bottom");
+        assert!(!on_a_screen(&at(100.0, 50.0), &[]));
     }
 }

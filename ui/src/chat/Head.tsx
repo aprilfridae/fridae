@@ -16,6 +16,8 @@ import { ovMode } from "../overview/mode";
 import { lib, promoPick, promoTitle } from "../promos/lib";
 import { Chevron } from "../ui/icons";
 import { askDeleteChat } from "../sidebar/DeleteChat";
+import { exportChat } from "./convo";
+import { Stars } from "./Twinkle";
 
 const DOWN = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3.5l2.5 2.5L7 3.5" /></svg>;
 const CLOSE = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M1.5 1.5l6 6M7.5 1.5l-6 6" /></svg>;
@@ -99,7 +101,7 @@ function ConvMenu({ close, rename }: { close(): void; rename(): void }) {
         ))}
       </details>
     )}
-    {cur && <div class="cv-foot">{!H.isHelper(cur) && <button class="linkish" onClick={rename}>Rename this chat</button>}<button class="linkish" onClick={() => { close(); askDeleteChat(cur.id); }}>{H.isHelper(cur) ? "Delete this expert" : "Delete this chat"}</button></div>}
+    {cur && <div class="cv-foot">{!H.isHelper(cur) && <button class="linkish" onClick={rename}>Rename this chat</button>}{cur.started && <button class="linkish" title="Save this conversation as a Markdown file in your Downloads folder" onClick={() => { close(); exportChat(cur); }}>Export as Markdown</button>}<button class="linkish" onClick={() => { close(); askDeleteChat(cur.id); }}>{H.isHelper(cur) ? "Delete this expert" : "Delete this chat"}</button></div>}
   </>;
 }
 
@@ -149,14 +151,14 @@ function RunPlay({ path }: { path: string }) {
 }
 
 /* Jump to latest, grown out of the chat bar's tab while the reader is scrolled up. While the chat is still writing it
-   is three dots going up and down; when it finishes, the dots draw together into the arrow and "Jump to latest" opens
+   is the atom of stars (Twinkle.tsx's); when it finishes, the atom shrinks into the arrow and "Jump to latest" opens
    out beside it (chat.css). Pressed either way, it goes to the newest message. */
 const ARROW = <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 1.5v7M1.5 5.5 5 9l3.5-3.5" /></svg>;
 function Latest({ busy }: { busy: boolean }) {
   return (
     <div class={"hf-latest" + (busy ? " busy" : "")}>
       <button class="jl" title={busy ? "Still writing. Go to the newest message" : "Go to the newest message"} aria-label={busy ? "Jump to latest (still writing)" : "Jump to latest"} onClick={jumpToLatest}>
-        <span class="jl-mark" aria-hidden="true"><span class="jl-dots"><i /><i /><i /></span><span class="jl-arrow">{ARROW}</span></span>
+        <span class="jl-mark" aria-hidden="true"><span class="jl-dots"><Stars run={busy} /></span><span class="jl-arrow">{ARROW}</span></span>
         <span class="jl-text">Jump to latest</span>
       </button>
     </div>

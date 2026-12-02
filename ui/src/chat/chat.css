@@ -16,35 +16,30 @@
 .hf-latest button { display: inline-flex; align-items: center; justify-content: center; height: 24px; color: var(--dim); background: none; transition: color var(--t-fast) ease; }
 .hf-latest button:hover, .hf-latest button:active { color: var(--text); background: none; }
 .hf-latest .jl { flex: 1; font: 500 12px/1 var(--sans); white-space: nowrap; }
-/* while the chat writes: three dots going up and down, one after another, where the arrow will be, and no words (the
-   drawer narrows round them). When it finishes, the dots draw together and fade into the arrow as it comes up, and
-   the words open out beside it, so the dots become "Jump to latest". Going back to writing plays it backwards. */
+/* while the chat writes: the atom of stars (Twinkle.tsx), where the arrow will be, and no words (the drawer narrows
+   round it). When it finishes, the atom shrinks into the arrow as it comes up, and the words open out beside it, so
+   it becomes "Jump to latest". Going back to writing plays it backwards. */
 .jl-mark { position: relative; display: grid; place-items: center; width: 10px; height: 10px; flex: none; }
-.jl-dots { position: absolute; left: 50%; top: 50%; display: flex; gap: 4px; transform: translate(-50%, -50%); }
-.jl-dots i { position: relative; width: 5px; height: 5px; opacity: 0; transform: scale(0.4);
-  transition: transform 220ms var(--ease), opacity 180ms ease; }
-/* the going up and down is the dot's inside, so the dot itself can still draw in towards the arrow as it stops: it
-   holds where it was (paused) rather than jumping back */
-.jl-dots i::before { content: ""; position: absolute; inset: 0; border-radius: 50%; background: currentColor;
-  animation: jl-bob 1.1s ease-in-out infinite paused; }
-.jl-dots i:nth-child(2)::before { animation-delay: 0.15s; }
-.jl-dots i:nth-child(3)::before { animation-delay: 0.3s; }
-.jl-dots i:nth-child(1) { transform: translateX(9px) scale(0.4); }
-.jl-dots i:nth-child(3) { transform: translateX(-9px) scale(0.4); }
+.jl-dots { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%) scale(0.3); opacity: 0;
+  transition: transform 260ms var(--ease), opacity 180ms ease; }
 .jl-arrow { display: grid; transition: transform 300ms var(--ease) 90ms, opacity 200ms ease 90ms; }
 .jl-text { display: inline-block; overflow: hidden; max-width: 110px; margin-left: 7px; opacity: 1;
   transition: max-width 360ms var(--ease) 40ms, margin-left 360ms var(--ease) 40ms, opacity 240ms ease 140ms; }
 .hf-latest.busy .jl { color: var(--text); }
-.hf-latest.busy .jl-dots i { opacity: 0.85; transform: none; transition-delay: 0s; }
-.hf-latest.busy .jl-dots i::before { animation-play-state: running; }
+.hf-latest.busy .jl-dots { opacity: 1; transform: translate(-50%, -50%) scale(0.86); transition-delay: 0s; }
 .hf-latest.busy .jl-arrow { opacity: 0; transform: scale(0.4) translateY(-3px); transition-delay: 0s; }
 .hf-latest.busy .jl-text { max-width: 0; margin-left: 0; opacity: 0; transition-delay: 0s; transition-duration: 260ms, 260ms, 120ms; }
-@keyframes jl-bob { 0%, 60%, 100% { transform: translateY(1.5px); } 30% { transform: translateY(-2.5px); } }
-@media (prefers-reduced-motion: reduce) { .jl-dots i::before { animation: none; } .jl-dots i, .jl-arrow, .jl-text { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .jl-dots, .jl-arrow, .jl-text { transition: none; } }
 /* the box's glass covers its (see-through) outline row too; its outline is drawn over it */
-.composer { border-color: transparent; }
+.composer { border-color: transparent; --gap1l: calc(100% + 2px); --gap1r: calc(100% + 2px); --gap2l: calc(100% + 2px); --gap2r: calc(100% + 2px); }
 .composer::before { inset: -1px; border-radius: inherit; }
-.composer::after { content: ""; position: absolute; inset: -1px; border-radius: inherit; border: 1px solid var(--cm-line); pointer-events: none; transition: border-color 160ms ease; }
+.composer::after { content: ""; position: absolute; inset: -1px; border-radius: inherit; border: 1px solid var(--cm-line); pointer-events: none; transition: border-color 160ms ease;
+  /* where something grows out of the box (Sprout.tsx), its top line is left out and the grown shape's outline carries
+     it on: up to two stretches, --gap1l to --gap1r and --gap2l to --gap2r, set by the shapes themselves */
+  -webkit-mask: linear-gradient(to right, #000 var(--gap1l), transparent var(--gap1l) var(--gap1r), #000 var(--gap1r) var(--gap2l), transparent var(--gap2l) var(--gap2r), #000 var(--gap2r)) 0 0 / 100% 1px no-repeat,
+    linear-gradient(#000, #000) 0 1px / 100% calc(100% - 1px) no-repeat;
+  mask: linear-gradient(to right, #000 var(--gap1l), transparent var(--gap1l) var(--gap1r), #000 var(--gap1r) var(--gap2l), transparent var(--gap2l) var(--gap2r), #000 var(--gap2r)) 0 0 / 100% 1px no-repeat,
+    linear-gradient(#000, #000) 0 1px / 100% calc(100% - 1px) no-repeat; }
 /* the AI's logo on the model chip, so it is known at a glance (the picker's rail is in ui/index.html) */
 #model .ai-logo { margin-left: -2px; }
 #model #model-name { overflow: hidden; text-overflow: ellipsis; }
@@ -139,14 +134,17 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
 
 /* something growing up out of the message box's top edge (Sprout.tsx): the box's glass cut to the outline, the box's
    line drawn round it, and the stretch of the box's edge under it covered so the two are one shape */
-.sprout { position: absolute; left: var(--r-l); bottom: calc(100% - 1px); z-index: 5; pointer-events: none; }
+.sprout { position: absolute; left: var(--r-l); bottom: 100%; z-index: 5; pointer-events: none; }
 .sprout.on { pointer-events: auto; }
-.sprout .sp-glass { position: absolute; inset: 0 0 -1px; background: color-mix(in srgb, var(--panel) var(--glass-opacity), transparent);
+.sprout .sp-glass { position: absolute; inset: 0; background: color-mix(in srgb, var(--panel) var(--glass-opacity), transparent);
   -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation)); backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation)); }
 .sprout .sp-shape { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
-.sprout .sp-shape .f { fill: var(--panel); }
 .sprout .sp-shape .s { fill: none; stroke: var(--cm-line, var(--line-strong)); stroke-width: 1; transition: stroke 160ms ease; }
-.sprout .sp-body { position: absolute; left: 12px; top: 0; will-change: transform, opacity; }
+/* what it holds is cut to the outline with the glass; it stands on the box's edge, in the middle (Sprout.tsx sets its
+   left), as wide as it needs, never as wide as the outline happens to be while it reshapes */
+.sprout .sp-clip { position: absolute; inset: 0; }
+.sprout .sp-body { position: absolute; left: 0; bottom: 0; width: max-content; opacity: 0; will-change: opacity; }
+.sprout .sp-leaving { pointer-events: none; }
 
 /* /btw's answers (Btw.tsx), in the shape that grows out of the message box */
 .btw-card { width: min(560px, calc(100vw - 120px)); padding: 10px 8px 8px; }
@@ -164,3 +162,121 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
 .btw-a.wait { color: var(--faint); }
 .btw-a.wait .dots::after { content: ""; animation: dots 1.2s steps(4) infinite; }
 .btw-a.err { color: var(--warn); font-size: 13px; }
+/* Code colours (highlight.ts), for code in the chat and lines in the changes sheet. Each is a hue mixed with the
+   theme's own text colour, so it comes out light on a dark theme and deep on a light one and keeps its contrast in both;
+   comments are the quiet text colour. */
+:root {
+  --hl-k: color-mix(in oklab, #b083f0 68%, var(--text));
+  --hl-s: color-mix(in oklab, #4fae78 68%, var(--text));
+  --hl-c: var(--faint);
+  --hl-n: color-mix(in oklab, #e08a4f 70%, var(--text));
+  --hl-f: color-mix(in oklab, #4f9de8 68%, var(--text));
+  --hl-t: color-mix(in oklab, #d0a33c 66%, var(--text));
+}
+:root[data-appearance="light"] {
+  --hl-k: color-mix(in oklab, #8a4fd6 82%, var(--text));
+  --hl-s: color-mix(in oklab, #2f8a55 82%, var(--text));
+  --hl-n: color-mix(in oklab, #b8602a 82%, var(--text));
+  --hl-f: color-mix(in oklab, #2a72c0 82%, var(--text));
+  --hl-t: color-mix(in oklab, #96700f 84%, var(--text));
+}
+.hl-k { color: var(--hl-k); }
+.hl-s { color: var(--hl-s); }
+.hl-c { color: var(--hl-c); font-style: italic; }
+.hl-n { color: var(--hl-n); }
+.hl-f { color: var(--hl-f); }
+.hl-t { color: var(--hl-t); }
+/* a code block's language, small in its top corner; it makes way for the copy button under the pointer */
+.prose pre code[data-lang]::before { content: attr(data-lang); position: absolute; top: 9px; right: 12px; font: 500 10.5px/1 var(--mono);
+  letter-spacing: 0.02em; color: var(--faint); pointer-events: none; user-select: none; transition: opacity var(--t-fast) ease; }
+.prose pre:hover code[data-lang]::before { opacity: 0; }
+.prose pre { tab-size: 4; }
+/* a quote, italics and struck-out words in the agent's words, a side answer and a note */
+.prose blockquote, .btw-a blockquote { margin: 0 0 10px; padding: 1px 0 1px 14px; border-left: 2px solid var(--line-strong); color: var(--dim); }
+.prose blockquote > :last-child, .btw-a blockquote > :last-child { margin-bottom: 0; }
+.prose em, .btw-a em { font-style: italic; }
+.prose del, .btw-a del { color: var(--faint); text-decoration-color: color-mix(in srgb, var(--faint) 70%, transparent); }
+
+/* The message box's menus (what to add, which computer, which AI and model, how it works: Composer.tsx), grown out
+   of the middle of the box's top edge in the same shape as the commands (Sprout.tsx #pop-wrap). Inside it a menu is no
+   longer a card of its own: no border, shadow or glass (the shape has the box's), and it is simply there; a menu
+   taking another's place fades in as the shape reshapes round it, the last fading out. */
+#pop-wrap .menu { position: relative; left: auto; bottom: auto; z-index: auto; opacity: 1; transform: none; visibility: visible; pointer-events: auto;
+  background: none; border: 0; border-radius: 0; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; transition: none; }
+#pop-wrap .menu:not(.picker) { padding: 8px 4px 6px; }
+/* never wider than the box has room for between its rounded ends (Sprout.tsx sets --sp-room on the box) */
+.composer .sprout .sp-body > *, #pop-wrap .pop-in > .menu { max-width: var(--sp-room, none); }
+/* the picker in the shape: its columns on the shape's own glass (no tints of their own), and its dividers ending short
+   of the top edge and of the feet */
+#pop-wrap .picker { padding: 8px 0; }
+#pop-wrap .pk-ais, #pop-wrap .pk-models, #pop-wrap .pk-effort { background: none; }
+
+/* the "/" and "@" lists: one column for the names, as wide as the longest (within reason), and the words after
+   them; a short heading where the commands give way to the user's skills, or the files to the notes. A long list
+   scrolls in its own box, the hint staying under it. */
+.slash .sl-list { position: relative; display: grid; grid-template-columns: minmax(84px, max-content) minmax(0, 1fr); max-height: min(40vh, 360px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.slash .sl-list > button { grid-column: 1 / -1; grid-template-columns: subgrid; }
+.slash .sl-list code.nt { font-family: inherit; font-size: 13px; }
+.slash .sl-list code { min-width: 0; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.slash .sl-list button > span { min-width: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.slash .sl-h { grid-column: 1 / -1; margin: 0; padding: 8px 12px 2px; font-size: 12px; font-weight: 500; color: var(--faint); }
+.slash .slide-hi + .sl-h { padding-top: 2px; }
+/* A step that knows what it ran: its words are a button that opens a small look at the command or file, and at the
+   end of what it printed (Rows.tsx Step). Closed until pressed. */
+.step-t { display: inline-flex; align-items: center; gap: 5px; font: inherit; color: inherit; text-align: left; border-radius: 4px; }
+.step-t:hover { color: var(--text); }
+.step-t svg { flex: none; opacity: 0; transition: opacity var(--t-fast) ease, transform 180ms var(--ease); }
+.step-t:hover svg, .step-t:focus-visible svg, .step.open .step-t svg { opacity: 1; }
+.step.open .step-t svg { transform: rotate(90deg); }
+.step-more { margin: 4px 0 6px; display: grid; gap: 4px; animation: arrive var(--t-mid) var(--ease) backwards; }
+.step-d, .step-out { margin: 0; padding: 6px 10px; border-radius: var(--r-s); background: var(--code-bg); border: 1px solid var(--line);
+  font: 12px/1.5 var(--mono); color: var(--dim); white-space: pre-wrap; word-break: break-word; max-height: 168px; overflow: auto; }
+.step-out { color: var(--faint); }
+.step-out.bad { border-color: color-mix(in srgb, var(--bad) 35%, transparent); color: color-mix(in srgb, var(--bad) 55%, var(--text)); }
+/* A message's and a reply's own controls, quiet words that come under the pointer (Rows.tsx You and TurnActs): they sit
+   in the space between rows, so nothing moves when they show */
+.you, .turn { position: relative; }
+/* (drawn over the row after, which starts in that space; and kept a moment after the pointer leaves the row, with a
+   little more room round it, so the pointer can always get from the message down onto them) */
+.you > .you-acts, .turn-acts { position: absolute; z-index: 2; bottom: -22px; display: flex; gap: 14px; height: 20px; align-items: center;
+  opacity: 0; visibility: hidden; transition: opacity var(--t-fast) ease, visibility 0s linear 300ms; }
+.you > .you-acts::before, .turn-acts::before { content: ""; position: absolute; inset: -6px -10px -4px; }
+.you-acts > *, .turn-acts > * { position: relative; }
+.you > .you-acts { right: 6px; max-width: none; padding: 0; background: none; border-radius: 0; white-space: nowrap; }
+.turn-acts { left: 0; bottom: -20px; }
+.you:hover > .you-acts, .you > .you-acts:focus-within, .turn:hover > .turn-acts, .turn-acts:focus-within, .turn-acts.shown { opacity: 1; visibility: visible; transition-delay: 0s; }
+.you-acts .linkish, .turn-acts .linkish { font-size: 12px; color: var(--faint); text-decoration: none; }
+.you-acts .linkish:hover, .turn-acts .linkish:hover, .turn-acts.shown .retry { color: var(--text); text-decoration: none; }
+/* the bubble opened for editing: the same bubble, grown to take the words, with what will happen said under it */
+.you > .you-edit { width: min(80%, 680px); max-width: 80%; padding: 0; background: none; border-radius: 0; white-space: normal; animation: arrive var(--t-mid) var(--ease) backwards; }
+.you-edit textarea { display: block; width: 100%; min-height: 44px; padding: 10px 16px; border-radius: var(--r-l); border: 1px solid var(--line-strong);
+  background: var(--msg-bg); color: var(--msg-ink); font: inherit; line-height: 1.6; resize: none; outline: none; transition: border-color var(--t-fast) ease; }
+.you-edit textarea:focus { border-color: color-mix(in srgb, var(--text) 35%, transparent); }
+.you-note { margin: 6px 4px 0; font-size: 12px; line-height: 1.5; color: var(--faint); text-align: right; }
+.you-edit .act { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+
+/* The atom (Twinkle.tsx) is drawn on a small canvas of its own. */
+.stars { display: inline-block; flex: none; }
+
+/* the line while a chat works (Twinkle.tsx): the atom, what it is doing with a sheen of light running over the words
+   (each new step fading in over the last), and how long. It fades in, and fades away as the message comes. */
+.now-line { display: flex; align-items: center; gap: 9px; margin: 2px 0 10px; font-size: 13px; color: var(--dim); max-width: 100%;
+  animation: now-in 300ms var(--ease) backwards; }
+.now-line.leaving { animation: now-out 300ms ease forwards; pointer-events: none; }
+@keyframes now-in { from { opacity: 0; } }
+@keyframes now-out { from { opacity: 1; max-height: 30px; } to { opacity: 0; max-height: 0; margin: 0; } }
+.now-words { display: inline-grid; min-width: 0; }
+.now-words > .now-t { grid-area: 1 / 1; }
+.now-line .now-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: transparent;
+  background: linear-gradient(90deg, var(--faint) 0%, var(--faint) 35%, var(--text) 50%, var(--faint) 65%, var(--faint) 100%) 0 0 / 250% 100%;
+  -webkit-background-clip: text; background-clip: text; animation: cl-shimmer 2.2s linear infinite; }
+.now-line .now-t.in { animation: cl-shimmer 2.2s linear infinite, now-t-in 300ms var(--ease) both; }
+.now-line .now-t.out { animation: cl-shimmer 2.2s linear infinite, now-t-out 300ms ease both; }
+@keyframes now-t-in { from { opacity: 0; transform: translateY(4px); } }
+@keyframes now-t-out { to { opacity: 0; transform: translateY(-4px); } }
+.now-line .now-time { flex: none; color: var(--faint); font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: reduce) {
+  .now-line, .now-line .now-t { animation: none; }
+  .now-line .now-t { color: var(--dim); background: none; }
+  .now-line .now-t.out { display: none; }
+}

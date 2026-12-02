@@ -9,9 +9,16 @@ import { cell, store, useStore } from "../store";
 import { closeSetup, openSetup } from "../windows";
 import { frontProj, isGame, isPage, projOf } from "./kind";
 import { ghAct, ghProj, loadGithub, setPanelPath } from "./github";
+import { apps, folderLabel, loadApps, openIn } from "./apps";
+import { machineOf } from "../remote/route";
+import "./project.css";
 
-type Git = { installed: boolean; repo: boolean; branch?: string; changes: string[]; commits: { hash: string; when: string; subject: string }[]; identity?: boolean; remote?: string };
-const pd = cell({ open: false, path: "", name: "Project", out: "", warn: false, git: null as Git | null, del: false, delOut: "", delBusy: false, n: 0 });
+/* `ahead_by`, `behind_by`: commits not yet on the branch's online copy (`upstream`) and commits only there, as git
+   last saw it (nothing is fetched for them); `branches`: the project's own branches */
+type Git = { installed: boolean; repo: boolean; branch?: string; changes: string[]; commits: { hash: string; when: string; subject: string }[]; identity?: boolean; remote?: string;
+  ahead_by?: number; behind_by?: number; upstream?: string; branches?: string[] };
+/* `writing`: a commit message is being written; `br`: what is grown open under the branch line ("switch", "new") */
+const pd = cell({ open: false, path: "", name: "Project", out: "", warn: false, git: null as Git | null, del: false, delOut: "", delBusy: false, n: 0, writing: false, br: "" as "" | "switch" | "new", brBusy: false });
 const set = (patch: Partial<ReturnType<typeof pd.get>>) => pd.set({ ...pd.get(), ...patch });
 /* a refusal from the last press of Put on GitHub or Push now, per project; the name typed for GitHub, per project */
 const ghLine: Record<string, { ok: boolean; text: string } | undefined> = {}, ghName: Record<string, string> = {};
@@ -36,7 +43,8 @@ export function openProject() {
   const pr = frontProj(); if (!pr || isPage(store.get().nav.view)) return;
   closeSetup();
   setPanelPath(pr.path);
-  set({ open: true, path: pr.path, name: pr.name, out: "", warn: false, git: null, del: false, delOut: "", delBusy: false, n: pd.get().n + 1 });
+  set({ open: true, path: pr.path, name: pr.name, out: "", warn: false, git: null, del: false, delOut: "", delBusy: false, n: pd.get().n + 1, writing: false, br: "", brBusy: false });
+  loadApps();
   body().add("pd-open"); host.panelOpened(document.getElementById("pd-close")); git("status");
   host.loadProjects();   /* whether PROJECT.md is there now */
 }
@@ -88,16 +96,74 @@ function GitHubBox({ st }: { st: Git }) {
 }
 
 const BLANK: Git = { installed: true, repo: false, changes: [], commits: [], identity: true, remote: "" };
+
+/* Switch branch and New branch, under the line that says the branch you are on. Each grows open where it is pressed.
+   A switch is refused while any file has changes that are not committed (the app refuses it too): nothing is ever
+   thrown away. A new branch starts from where the project is now, and uncommitted changes come along. */
+function BranchPart({ st }: { st: Git }) {
+  const p = pd.use(), name = useRef<HTMLInputElement>(null);
+  const others = (st.branches || []).filter((b) => b !== st.branch), dirty = st.changes.length > 0;
+  const toggle = (what: "switch" | "new") => { set({ br: p.br === what ? "" : what }); if (what === "new" && p.br !== "new") setTimeout(() => name.current?.focus(), 0); };
+  const go = async (action: string, extra: Record<string, unknown>) => {
+    set({ brBusy: true });
+    const r = await git(action, extra);
+    set({ brBusy: false, br: r && r.ok ? "" : pd.get().br });
+    if (r && r.ok && name.current) name.current.value = "";
+  };
+  const make = () => go("branch", { name: (name.current?.value || "").trim() });
+  return (
+    <div id="pd-branch">
+      <div class="act">
+        <button class={"pill" + (p.br === "switch" ? " on" : "")} id="pd-switch" aria-expanded={p.br === "switch" ? "true" : "false"} aria-controls="pd-branches" disabled={!others.length}
+          title={others.length ? "Go to another of this project's branches" : "This project has only this branch. Make another with New branch."} onClick={() => toggle("switch")}>Switch branch</button>
+        <button class={"pill" + (p.br === "new" ? " on" : "")} id="pd-new-branch" aria-expanded={p.br === "new" ? "true" : "false"} aria-controls="pd-branch-new" onClick={() => toggle("new")}>New branch</button>
+      </div>
+      <div class={"pd-grow" + (p.br === "switch" ? " open" : "")} id="pd-branches" inert={p.br !== "switch"}><div class="pd-in">
+        {dirty && <p class="sub" id="pd-br-dirty">Commit your changes first. Fridae doesn't switch branches over work that isn't saved in a commit.</p>}
+        <div class="pd-brs" role="group" aria-label="Branches">{others.map((b) => <button class="pill sm" title={"Switch to " + b} aria-label={"Switch to " + b} disabled={dirty || p.brBusy} onClick={() => go("switch", { branch: b })}>{b}</button>)}</div>
+      </div></div>
+      <div class={"pd-grow" + (p.br === "new" ? " open" : "")} id="pd-branch-new" inert={p.br !== "new"}><div class="pd-in">
+        <p class="sub">{"It starts from where " + (st.branch || "the project") + " is now" + (dirty ? ", and your uncommitted changes come along." : ".")}</p>
+        <div class="keyrow"><input type="text" id="pd-br-name" ref={name} placeholder="fix-the-menu" autocomplete="off" spellcheck={false} aria-label="New branch name" onKeyDown={(e) => { if (e.key === "Enter" && !e.isComposing) make(); else if (e.key === "Escape") { e.stopPropagation(); set({ br: "" }); } }} />
+          <button class="pill" id="pd-br-make" disabled={p.brBusy} onClick={make}>Make branch</button></div>
+      </div></div>
+    </div>
+  );
+}
+
+/* "2 ahead · 1 behind" beside Push and Pull: from the branch's tracking copy as git last saw it ("" when the branch
+   has no online copy) */
+function aheadBehind(st: Git) {
+  if (!st.upstream) return "";
+  const a = st.ahead_by || 0, b = st.behind_by || 0;
+  return a || b ? [a ? a + " ahead" : "", b ? b + " behind" : ""].filter(Boolean).join(" · ") : "Up to date";
+}
+
+/* the commit box grows with what is in it (a written message may have a few lines) */
+const fit = (el: HTMLTextAreaElement | null) => { if (!el) return; el.style.height = "auto"; el.style.height = Math.min(el.scrollHeight + 2, 180) + "px"; };
+
 function GitPart({ st, hidden }: { st: Git; hidden: boolean }) {
-  const remote = useRef<HTMLInputElement>(null), msg = useRef<HTMLInputElement>(null), uname = useRef<HTMLInputElement>(null), email = useRef<HTMLInputElement>(null);
+  const remote = useRef<HTMLInputElement>(null), msg = useRef<HTMLTextAreaElement>(null), uname = useRef<HTMLInputElement>(null), email = useRef<HTMLInputElement>(null);
+  const writing = pd.use().writing;
   /* the address box shows what git has, unless you are typing in it */
   useEffect(() => { const r = remote.current; if (r && document.activeElement !== r) r.value = st.remote || ""; });
-  const n = st.changes.length;
-  const commit = async () => { const r = await git("commit", { message: msg.current!.value }); if (r && r.ok) msg.current!.value = ""; };
+  const n = st.changes.length, ab = aheadBehind(st);
+  const commit = async () => { const r = await git("commit", { message: msg.current!.value }); if (r && r.ok) { msg.current!.value = ""; fit(msg.current); } };
+  /* Write a commit message: the app's quick writer reads the changes and the message fills the box; nothing is
+     committed until Commit is pressed */
+  const write = async () => {
+    set({ writing: true, out: "Writing a commit message from your changes...", warn: false });
+    const r = await git("message");
+    set({ writing: false });
+    if (r && r.ok && r.message && msg.current) { msg.current.value = r.message; fit(msg.current); msg.current.focus(); }
+  };
   return (
     <div id="pd-repo" hidden={hidden}>
       <pre id="pd-changes">{st.changes.slice(0, 40).join("\n") + (n > 40 ? "\n... and " + (n - 40) + " more" : "")}</pre>
-      <div class="keyrow"><input type="text" id="pd-msg" ref={msg} placeholder="What changed?" autocomplete="off" aria-label="What changed" onKeyDown={(e) => { if (e.key === "Enter") commit(); }} /><button class="pill" id="pd-commit" onClick={commit}>Commit</button></div>
+      <div class="keyrow"><textarea id="pd-msg" class="field" ref={msg} rows={1} placeholder="What changed?" autocomplete="off" aria-label="What changed" onInput={(e) => fit(e.currentTarget)}
+        onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); commit(); } }} /></div>
+      <div class="act"><button class="pill" id="pd-write" disabled={!n || writing} title={n ? "An AI reads your changes and writes the message into the box. Nothing is committed until you press Commit." : "Nothing has changed since the last commit."} onClick={write}>{writing ? "Writing..." : "Write a commit message"}</button>
+        <button class="pill" id="pd-commit" onClick={commit}>Commit</button></div>
       <div id="pd-ident" hidden={!!st.identity}>
         <p class="sub">Git needs a name and email for your commits. They are saved for this project only.</p>
         <div class="keyrow"><input type="text" id="pd-uname" ref={uname} placeholder="Your name" autocomplete="off" aria-label="Your name" /></div>
@@ -111,7 +177,8 @@ function GitPart({ st, hidden }: { st: Git; hidden: boolean }) {
       <GitHubBox st={st} />
       <p class="sub">Paste a repository's address (an empty one on GitHub, say) to keep a copy online.</p>
       <div class="keyrow"><input type="text" id="pd-remote" ref={remote} placeholder="https://github.com/you/project.git" autocomplete="off" spellcheck={false} aria-label="Repository address" /><button class="pill" id="pd-remote-save" onClick={() => git("remote", { url: remote.current!.value })}>Save</button></div>
-      <div class="act"><button class="pill" id="pd-push" title="Uploads this project's files to the online copy" disabled={!st.remote} onClick={() => { set({ out: "Pushing...", warn: false }); git("push"); }}>Push</button><button class="pill" id="pd-pull" disabled={!st.remote} onClick={() => { set({ out: "Pulling...", warn: false }); git("pull"); }}>Pull</button></div>
+      <div class="act"><button class="pill" id="pd-push" title="Uploads this project's files to the online copy" disabled={!st.remote} onClick={() => { set({ out: "Pushing...", warn: false }); git("push"); }}>Push</button><button class="pill" id="pd-pull" disabled={!st.remote} onClick={() => { set({ out: "Pulling...", warn: false }); git("pull"); }}>Pull</button>
+        {ab && <span class="sub" id="pd-ab" title={"Compared with " + st.upstream + " as git last saw it. Fridae doesn't check online by itself: Pull brings in what is there, Push sends what is here."}>{ab}</span>}</div>
     </div>
   );
 }
@@ -127,7 +194,7 @@ function gitLine(st: Git | null) {
 }
 
 export function ProjectPanel() {
-  const p = pd.use();
+  const p = pd.use(), openWith = apps.use();
   useStore((s) => s.projects);
   const pr = projOf(p.path) || { path: p.path, name: p.name };
   const plain = !isGame(pr), st = p.git;
@@ -161,11 +228,14 @@ export function ProjectPanel() {
         })}
       </div>
       <div class="act">
-        <button class="pill" id="pd-folder" onClick={() => api("/api/project", { action: "open", path: p.path, what: "folder" })}>Open folder</button>
+        <button class="pill" id="pd-folder" onClick={() => openIn(p.path, "folder")}>{folderLabel}</button>
+        {/* Open in VS Code, Cursor, Terminal: those installed here (apps.ts); never for a project on another computer */}
+        {!machineOf(p.path) && openWith.map((a) => <button class="pill" data-app={a.id} onClick={() => openIn(p.path, a.id)}>{"Open in " + a.name}</button>)}
         <button class="pill" id="pd-bible" hidden={!pr.bible} onClick={() => api("/api/project", { action: "open", path: p.path, what: "bible" })}>Open PROJECT.md</button>
       </div>
       <h3>Git</h3>
       <p class="sub" id="pd-git">{gitLine(st)}</p>
+      {st && st.repo && <BranchPart st={st} />}
       <div class="act" id="pd-norepo" hidden={!(st && st.installed && !st.repo)}><button class="pill" id="pd-init" onClick={() => git("init")}>Start a git repository</button></div>
       <GitPart st={st && st.repo ? st : BLANK} hidden={!(st && st.repo)} />
       <h3>Delete</h3>

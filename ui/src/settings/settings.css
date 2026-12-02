@@ -340,3 +340,6 @@
 
 /* Other computers: this computer's name */
 #remote-name { width: 220px; }
+/* Settings › About: the diagnostic report as it was copied, below its row */
+.diag-text { margin: 4px 0 0; padding: 10px 12px; max-height: 260px; overflow: auto; border-radius: var(--r-s); background: var(--muted-bg); border: 1px solid var(--line);
+  font: 12px/1.55 var(--mono); color: var(--dim); white-space: pre-wrap; word-break: break-word; user-select: text; }

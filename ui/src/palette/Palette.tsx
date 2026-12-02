@@ -17,12 +17,13 @@ import { openSetup } from "../windows";
 import { PAGES } from "../settings/nav";
 import { OLDER, SHORTCUTS, label, labelOf, type Cmd } from "./keys";
 import { pal, palView, closePalette, openPalette, type Mode } from "./state";
-import { leaveWindows, run } from "./commands";
+import { exportCurrent, leaveWindows, run } from "./commands";
 import { marks, score } from "./score";
 import { findClose, findOpen } from "../chat/Find";
 import { chatHasChanges, changesClose } from "../changes/Changes";
 import { sayInTab } from "../chat/PullBar";
 import { ProjectIcon, isGame } from "../ui/projectIcon";
+import { unarchive } from "../settings/Chats";
 import "./palette.css";
 
 /* `say`: the name the tab holds a moment once it is picked (a chat, a project: what the page then shows) */
@@ -40,6 +41,7 @@ const I = {
   usage: svg(<path d="M2.5 13.5h11M4.5 11V8M8 11V4.5M11.5 11V6.5" />),
   gear: svg(<><circle cx="8" cy="8" r="2" /><path d="M8 1.8v1.7M8 12.5v1.7M1.8 8h1.7M12.5 8h1.7M3.6 3.6l1.2 1.2M11.2 11.2l1.2 1.2M3.6 12.4l1.2-1.2M11.2 4.8l1.2-1.2" /></>),
   keys: svg(<><rect x="1.5" y="4" width="13" height="8" rx="1.5" /><path d="M4 6.5h.01M6.5 6.5h.01M9 6.5h.01M11.5 6.5h.01M5 9.5h6" /></>),
+  download: svg(<><path d="M8 2.5v8M4.5 7 8 10.5 11.5 7" /><path d="M2.5 12.5v1h11v-1" /></>),
   quote: svg(<><path d="M3 9.5c0-2.5 1-4 3-4.5M3 9.5h2.5V12H3zM9 9.5c0-2.5 1-4 3-4.5M9 9.5h2.5V12H9z" /></>),
 };
 
@@ -52,6 +54,7 @@ function actions(): Item[] {
     a("newProject", "New project", I.folder, "create game folder"),
     chat ? a("find", "Find in this chat", I.find, "search look") : H.view === "all" ? a("find", "Find a note", I.find, "search look knowledge map") : null,
     chat && chatHasChanges(H.current) ? a("changes", "Show what this chat changed", I.changes, "diff files edits code") : null,
+    chat && H.agents.get(H.current) && H.agents.get(H.current).started ? { key: "a:export", group: "Actions", title: "Export this chat as Markdown", icon: I.download, also: "save download md markdown file share bug report handoff", sub: "Saved in your Downloads folder", go: exportCurrent } : null,
     a("searchAll", "Search every chat", I.quote, "messages words find"),
     a("overview", "Overview", I.overview, "graph all projects"),
     a("usage", "Usage", I.usage, "tokens limits cost"),
@@ -100,6 +103,9 @@ function build(mode: Mode, q: string, hits: Hit[]): { group: string; items: Item
   const acts = actions().map((x: any) => ({ ...x, score: score(x.title, typed, x.also) })).filter((x) => x.score > 0);
   const named = chats().map((c) => chatItem(c, score(c.name, typed, projName(c.project)))).filter((x) => x.score > 0);
   const projs: Item[] = store.get().projects.map((p) => ({ key: "p:" + p.path, group: "Projects", title: p.name, icon: <ProjectIcon game={isGame(p)} w={1.5} />, sub: p.machine ? "On another computer" : "Project", score: score(p.name, typed), say: p.name, go: () => { leaveWindows(); host.showProject(p.path, "chat"); } })).filter((x) => x.score > 0);
+  /* archived chats are found by name only: choosing one takes it out of the archive and opens it */
+  const kept: Item[] = (((store.get().saved as any).archived || []) as any[]).map((c) => ({ key: "r:" + c.id, group: "Archived chats", title: "Archived: " + (c.name || "Chat"), icon: I.chat, say: c.name || "Chat",
+    sub: projName(c.project || "") + (c.updated ? " · " + ago(c.updated) : "") + " · Opens it and puts it back in the sidebar", score: score(c.name || "", typed), go: () => { leaveWindows(); unarchive(c.id, true); } })).filter((x) => x.score > 0);
   const pages: Item[] = PAGES.map((p) => ({ key: "s:" + p.id, group: "Settings", title: p.name, icon: p.icon, sub: "Settings", score: score(p.name, typed, "settings"), go: () => openSetup(p.id) })).filter((x) => x.score > 0);
   const best = (xs: Item[]) => xs.sort((a, b) => b.score - a.score);
   /* while chats match, the other kinds show only their best few (T3 Code's rule): the chat is usually what is wanted */
@@ -109,6 +115,7 @@ function build(mode: Mode, q: string, hits: Hit[]): { group: string; items: Item
     { group: "Chats", items: best(named).slice(0, 20) },
     { group: "Projects", items: best(projs).slice(0, few) },
     { group: "Settings", items: best(pages).slice(0, few) },
+    { group: "Archived chats", items: best(kept).slice(0, few) },
   ].filter((g) => g.items.length).sort((a, b) => b.items[0].score - a.items[0].score);
   return groups.concat(said.length ? [{ group: "In messages", items: said }] : []);
 }

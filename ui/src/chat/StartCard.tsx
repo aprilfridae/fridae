@@ -1,9 +1,16 @@
 /* A new chat's setup: a folder and repository for the project, then (a Roblox game) new game or existing. Its state
    is the chat's own `p.start` ({ step, name, parent, git, kind, msg, paint }), which the page also sets when the chat
-   is tied to a project. On an empty page (`p.draft`) the chat is made first; its own card then carries on. */
+   is tied to a project. On an empty page (`p.draft`) the chat is made first; its own card then carries on.
+   On a brand-new install (the app's status says `first_run`) the first step is the welcome card instead (`Welcome`). */
+import { useEffect, useState } from "preact/hooks";
 import { KIND_NOTE } from "../project/NewProject";
 import { api } from "../api";
+import { host } from "../host";
+import { store, useStore } from "../store";
+import { aiName } from "../ai";
+import { openSetup } from "../windows";
 import { H } from "./host";
+import "./onboard.css";
 import { effortOf, focusBox, kickoffChat, modelOf } from "./compose";
 import { at, machineOf, nameOf } from "../remote/route";
 
@@ -25,6 +32,7 @@ export function StartCard({ p }: { p: any }) {
     const r = await api("/api/project", Object.assign({ agent: q.id }, body));
     if (!r.ok) { if (q.start) { q.start.msg = r.error || "That did not work."; q.start.paint(); } return go(st.step, r.error || "That did not work."); }
     q.project = r.project; H.paintProject(); H.loadProjects();
+    if (store.get().status.first_run) finish();   /* the first project: the welcome card has done its work */
     if (q !== p) { if (q.start) { q.start.step = H.startStep(r.project); q.start.msg = r.project.note || ""; q.start.paint(); } return; }
     go(H.startStep(r.project), r.project.note || "");
   }
@@ -75,5 +83,91 @@ export function StartCard({ p }: { p: any }) {
       {game ? <div class="act"><button class="pill" onClick={acts.ke}>Read through the game again</button></div> : <div class="act"><button class="pill" onClick={acts.kp}>Read through the project</button></div>}
     </>;
   }
-  return <div class="ask start">{body}{st.msg && <p class="sub warn">{st.msg}</p>}</div>;
+  const card = <div class="ask start">{body}{st.msg && <p class="sub warn">{st.msg}</p>}</div>;
+  /* this computer's first step on a brand-new install: the welcome card */
+  if (st.step === "folder" && !m) return <FirstRun card={card} welcome={<Welcome newFolder={acts.new} pick={acts.pick} skip={acts.skip} msg={st.msg} />} />;
+  return card;
+}
+
+/* ---------- the welcome card: a brand-new install's first screen ----------
+   Three steps, each done through the app's own screens: sign in to an AI (Settings, Connections), check Roblox
+   Studio and Blender (Settings, Tools; only for Roblox games, so it can be passed over), and open or make the first
+   project (this card's own New folder and Existing folder). Each step is ticked from the app's status as it becomes
+   true, and the step to do next is open. The card goes for good (POST /api/first-run) once there is a project, or
+   when it is skipped. */
+const ROBLOX_LATER = "ob-no-roblox";
+const said = (k: string) => { try { return localStorage.getItem(k) === "1"; } catch (e) { return false; } };
+const keep = (k: string) => { try { localStorage.setItem(k, "1"); } catch (e) {} };
+let finishing = false;
+async function finish() {
+  if (finishing) return;
+  finishing = true;
+  try { await api("/api/first-run", {}); await host.refresh(); } finally { finishing = false; }
+}
+
+/* one step: its number (a tick once done), its name, one line, and what can be pressed while it is the open one */
+function Step({ n, title, done, open, line, optional, children }: { n: number; title: string; done: boolean; open: boolean; line: string; optional?: boolean; children?: any }) {
+  return (
+    <li class={"ob-step" + (done ? " done" : "") + (open ? " ob-now" : "")} aria-current={open ? "step" : undefined}>
+      <span class="ob-mark" aria-hidden="true">{done ? <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.2l2.3 2.3 4.7-5" /></svg> : n}</span>
+      <div class="ob-text">
+        <b>{title}{optional && <span class="ob-opt">Optional</span>}{done && <span class="ob-said"> (done)</span>}</b>
+        <small>{line}</small>
+        <div class="ob-body"><div class="ob-body-in"><div class="act">{children}</div></div></div>
+      </div>
+    </li>
+  );
+}
+
+/* the welcome card while the app's status says this is a brand-new install, else the usual card */
+function FirstRun({ card, welcome }: { card: any; welcome: any }) {
+  const on = useStore((s) => !!(s.status && s.status.first_run));
+  return on ? welcome : card;
+}
+
+function Welcome({ newFolder, pick, skip, msg }: { newFolder: () => void; pick: () => void; skip: () => void; msg: string }) {
+  const status = useStore((s) => s.status), projects = useStore((s) => s.projects);
+  const [noRoblox, setNoRoblox] = useState(() => said(ROBLOX_LATER));
+  const ai = status.ai || {}, si = ai.sign_in || {}, have = ai.installed || {};
+  /* signed in: an AI's own sign-in, or Fridae's OpenCode account. Where no sign-in is offered (Windows) an installed AI is enough. */
+  const signed = Object.keys(si).filter((id) => !id.includes(":") && si[id] && si[id].offered && si[id].state === "in");
+  if (((ai.opencode || {}).signed_in || []).length && !signed.includes("opencode")) signed.push("opencode");
+  const offers = Object.keys(si).some((id) => si[id] && si[id].offered);
+  const installed = Object.keys(have).filter((id) => have[id]);
+  const aiDone = signed.length > 0 || (!offers && installed.length > 0);
+  const tools = !!status.studio && !!status.blender, toolsDone = tools || noRoblox;
+  const projDone = projects.some((x) => !x.machine);
+  /* a project now: the card has done its work */
+  useEffect(() => { if (projDone) finish(); }, [projDone]);
+  const now = !aiDone ? 1 : !toolsDone ? 2 : 3;
+  const names = (ids: string[]) => ids.map(aiName).join(" and ");
+  const aiLine = signed.length ? "Signed in to " + names(signed.slice(0, 2)) + ". New chats start on " + aiName(ai.default || signed[0]) + "."
+    : aiDone ? names(installed.slice(0, 2)) + " is ready."
+    : installed.length ? names(installed.slice(0, 2)) + (installed.length > 1 ? " are" : " is") + " on this computer. Sign in to one so it can work for you."
+    : "Fridae works through an AI on your computer: Claude, Gemini, Cursor or OpenCode. Settings shows how to install one and sign in.";
+  const toolsLine = tools ? "Roblox Studio and Blender are both ready."
+    : noRoblox ? "Passed over. You can check them any time in Settings, Tools."
+    : "Only for Roblox games. Studio lets agents build in your place, and Blender makes 3D models. " + (status.studio ? "Studio is ready; Blender was not found." : status.blender ? "Blender is ready; Studio's MCP server is not on yet." : "Neither is set up yet.");
+  return (
+    <div class="ask start ob" role="group" aria-labelledby="ob-title">
+      <h4 id="ob-title">Welcome to Fridae</h4>
+      <p>Three steps and you are ready to build. Skip any of them.</p>
+      <ol class="ob-steps">
+        <Step n={1} title="Pick an AI and sign in" done={aiDone} open={now === 1} line={aiLine}>
+          <button class="pill main" onClick={() => openSetup("connections")}>Choose and sign in to an AI</button>
+        </Step>
+        <Step n={2} title="Check Roblox Studio and Blender" optional done={toolsDone} open={now === 2} line={toolsLine}>
+          <button class="pill main" onClick={() => openSetup("tools")}>Check Studio and Blender</button>
+          <button class="pill" onClick={() => { keep(ROBLOX_LATER); setNoRoblox(true); }}>Not making Roblox games</button>
+        </Step>
+        <Step n={3} title="Open or create your first project" done={projDone} open={now === 3} line="A project is a folder for one game or piece of work. Its notes, files and history stay together there.">
+          <button class="pill main" onClick={newFolder}>New project folder</button>
+          <button class="pill" onClick={pick}>Open an existing folder</button>
+        </Step>
+      </ol>
+      {now !== 3 && <p class="sub ob-jump">Ready already? <button class="linkish" onClick={newFolder}>Start a project now</button></p>}
+      {msg && <p class="sub warn">{msg}</p>}
+      <div class="ob-foot"><button class="linkish" onClick={() => { finish(); skip(); }}>Skip the welcome, just chat</button></div>
+    </div>
+  );
 }

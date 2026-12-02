@@ -1,18 +1,19 @@
 /* The message box: the words on top; under them, what to add, which AI and model, how it works, and Send. An
    expert's chat is read only: one line takes the box's place there. */
 import { AiLogo } from "../ui/AiLogo";
+import { Fragment } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { noticeOf, pressOpenCode, pressSignIn } from "../ai";
 import { H } from "./host";
 import { poke, useTick } from "./chatStore";
 import { keep } from "./keep";
-import { C, EFFORT_NAMES, addClips, addFile, closePops, effortChoice, effortOf, fit, typed, wayName, modeRows, modelOf, modelParts, modelRows, pickRow, rowOf,
-  removeAtt, send, setGeminiMode, setRunMode, setSelfTest, setText, switchAi, tellPick, text, togglePop } from "./compose";
+import { C, EFFORT_NAMES, SLASH, addClips, addFile, closePops, effortChoice, effortOf, fit, fuzzy, typed, wayName, mentionAt, mentionsFor, modeRows, modelOf, modelParts, modelRows,
+  pickRow, projectOf, putMention, rowOf, removeAtt, send, setGeminiMode, setRunMode, setSelfTest, setText, skillsFor, switchAi, tellPick, text, togglePop } from "./compose";
 import { FileTile } from "./Rows";
 import { relayout } from "./Timeline";
 import { pointerMoved, useSlideOn } from "../ui/slide";
-import { MachineChip } from "../remote/Machines";
+import { MachineChip, MachineMenu } from "../remote/Machines";
 import { AccountSection, accountChoice } from "./AccountChip";
 import { boxMachine } from "../remote/remote";
 import { HERE } from "../remote/route";
@@ -20,7 +21,6 @@ import { CompactToggle, compactSend } from "./Context";
 import { Sprout } from "./Sprout";
 import { BtwCard, closeBtw } from "./Btw";
 
-const DOWN = <svg class="down" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg>;
 /* the chosen row of a menu */
 const TICK = <span class="tick"><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 5.5l2.5 2.5 4.5-5.5" /></svg></span>;
 const byId = (id: string) => document.getElementById(id);
@@ -34,7 +34,7 @@ const wayTip = (way: string) => {
     .filter(Boolean).join(", ").replace(/^./, (c) => c.toUpperCase());
 };
 
-/* typing "/" offers the commands */
+/* typing "/" offers the commands, then the user's own skills (compose.ts skillsFor) */
 const COMMANDS = [
   ["/texture", "A surface material that tiles: stone, wood, metal"],
   ["/particle", "A white shape on clear, for particle effects"],
@@ -45,8 +45,40 @@ const COMMANDS = [
 /* a command that is done as it is typed, with nothing after it; the picture ones ask what the picture shows */
 const WHOLE = new Set(["/compact"]);
 const PICTURE = new Set(["/texture", "/particle", "/decal"]);
+/* the list grown out of the box while a command or an "@" is typed: on until Esc or the box loses the keyboard; sel:
+   the row the keyboard is on */
 const slash = { on: false, sel: 0 };
-const slashHits = () => { const v = text(); return /^\/[a-z]*$/i.test(v) ? COMMANDS.filter((c) => c[0].startsWith(v.toLowerCase())) : []; };
+/* one row: what it shows in its first column and after it, the heading it goes under, and what picking it does */
+type Hit = { key: string; code: string; what: string; group: string; tip?: string; note?: boolean; pick(): void };
+/* the most rows the list offers at once (typing more narrows it) */
+const MOST = 40;
+function slashHits(p: any): Hit[] {
+  const v = text(), project = projectOf(p);
+  if (SLASH.test(v)) {
+    const q = v.slice(1).toLowerCase();
+    const cmds: Hit[] = COMMANDS.filter((c) => c[0].startsWith(v.toLowerCase())).map(([cmd, what]) => ({ key: cmd, code: cmd, group: "Commands",
+      what: PICTURE.has(cmd) ? what + ". Then say what it shows." : what, pick: () => setText(WHOLE.has(cmd) ? cmd : cmd + " ", true) }));
+    /* a skill Claude Code lists itself is asked for its own way ("/name") in a Claude chat; any other is asked for in
+       words, which every AI follows (its skill tool loads it) */
+    const ai = H.chatAi(p), game = !!project && H.isGameProj(project);
+    const skills = skillsFor(project).filter((k) => !COMMANDS.some((c) => c[0] === "/" + k.id.toLowerCase()) && !(k.applies === "game" && !game) && !(k.applies === "plain" && game))
+      .map((k) => ({ k, s: q ? fuzzy(q, k.id) : 0 })).filter((x) => x.s >= 0).sort((a, b) => b.s - a.s || a.k.id.localeCompare(b.k.id))
+      .map(({ k }): Hit => {
+        const own = ai === "claude" && !!k.native, said = own ? "/" + k.id + " " : "Use my " + k.id + " skill. ";
+        return { key: "skill:" + k.id, code: "/" + k.id, what: k.description || "One of your skills", group: "Your skills", tip: "Puts “" + said.trim() + "” in the message", pick: () => setText(said, true) };
+      });
+    return cmds.concat(skills).slice(0, MOST);
+  }
+  const at = mentionAt();
+  if (!at) return [];
+  const { files, notes } = mentionsFor(project), q = at.q;
+  const dirOf = (f: string) => { const i = f.lastIndexOf("/"); return i < 0 ? "" : f.slice(0, i + 1); };
+  const fileHits = files.map((f) => ({ f, s: fuzzy(q, f) })).filter((x) => x.s >= 0).sort((a, b) => b.s - a.s).slice(0, q ? 24 : 10)
+    .map(({ f }): Hit => ({ key: "f:" + f, code: f.slice(f.lastIndexOf("/") + 1), what: dirOf(f) || "In the project's folder", group: "Files", tip: f, pick: () => putMention(at.from, f) }));
+  const noteHits = notes.map((n) => ({ n, s: fuzzy(q, n.title) })).filter((x) => x.s >= 0).sort((a, b) => b.s - a.s).slice(0, q ? 12 : 6)
+    .map(({ n }): Hit => ({ key: "n:" + n.path, code: n.title, what: n.category ? "Note in " + n.category : "Note", group: "Knowledge notes", note: true, tip: n.path, pick: () => putMention(at.from, n.path) }));
+  return fileHits.concat(noteHits).slice(0, MOST);
+}
 
 /* An expert's chat is its own log, read only: where the message box would be, one line says so, with Stop while it
    works, the way to the chat that started it, and Close. */
@@ -82,8 +114,7 @@ function NoticeButton({ ai, label, action }: { ai: string; label: string; action
 }
 
 /* The picker: the AIs down the left, the chosen AI's models on the right, effort under them. It is painted only while
-   it is open (and stays as it was while it fades out). */
-let pickerOpened = false;
+   it is open (and stays as it was while it sinks back into the box). */
 const Picker = keep(PickerBody, () => C.pop !== "model");
 function PickerBody({ p }: { p: any }) {
   const ai = H.chatAi(p), list = modelRows(ai), chosen = modelOf(p), effort = effortOf(p), have = (H.status.ai || {}).installed || {};
@@ -139,6 +170,14 @@ function PickerBody({ p }: { p: any }) {
   </>;
 }
 
+/* bring a row of a list into view by scrolling that list alone (scrollIntoView would scroll the page too, for a
+   frame, while the menu holding it is still growing out of the box) */
+function showRow(list: Element | null, row: Element | null) {
+  if (!list || !row) return;
+  const l = list.getBoundingClientRect(), r = row.getBoundingClientRect();
+  if (r.top < l.top) list.scrollTop += r.top - l.top; else if (r.bottom > l.bottom) list.scrollTop += r.bottom - l.bottom;
+}
+
 export function Dock() {
   useTick();
   const p = H.agents.get(H.current), busy = !!(p && p.busy), helper = H.isHelper(p), st = H.status;
@@ -149,28 +188,13 @@ export function Dock() {
     const d = dock.current!, ro = new ResizeObserver(() => { (d.parentNode as HTMLElement).style.setProperty("--dock-h", d.offsetHeight + "px"); relayout(); });
     ro.observe(d); fit();
     /* a press anywhere else closes the menus (the path of the press, not where its target is now: a press inside a
-       menu may repaint the row it landed on) */
-    const out = (ev: MouseEvent) => { if (!ev.composedPath().some((n: any) => n.classList && n.classList.contains("pick"))) closePops(); };
+       menu may repaint the row it landed on); the menus grow out of the box in #pop-wrap */
+    const out = (ev: MouseEvent) => { if (!ev.composedPath().some((n: any) => n.classList && (n.classList.contains("pick") || n.id === "pop-wrap"))) closePops(); };
     document.addEventListener("click", out);
     return () => { ro.disconnect(); document.removeEventListener("click", out); };
   }, []);
-  /* a menu that opens from a chip far along the row (the model's, after the computer's) would run past the message box's
-     right edge, off the window: it is moved left just enough to end there, and again if the window is resized */
-  useLayoutEffect(() => {
-    const place = () => {
-      const m = dock.current && dock.current.querySelector<HTMLElement>(".menu.on"), from = m && (m.offsetParent as HTMLElement | null);
-      if (!m || !from) return;
-      m.style.left = "";
-      const cm = dock.current!.querySelector<HTMLElement>(".composer"), right = from.getBoundingClientRect().left + m.offsetLeft + m.offsetWidth;
-      const edge = Math.min(cm ? cm.getBoundingClientRect().right : innerWidth, innerWidth - 8);
-      if (right > edge) m.style.left = Math.round(m.offsetLeft - (right - edge)) + "px";
-    };
-    place(); addEventListener("resize", place);
-    return () => removeEventListener("resize", place);
-  }, [C.pop]);
   /* the picker opens on the chosen model */
-  useEffect(() => { if (C.pop === "model") { const on = byId("model-menu")!.querySelector('.mlist [aria-selected="true"]'); if (on) on.scrollIntoView({ block: "nearest" }); } }, [C.pop]);
-  if (C.pop === "model") pickerOpened = true;
+  useEffect(() => { const m = C.pop === "model" && byId("model-menu"); if (m) showRow(m.querySelector(".mlist"), m.querySelector('.mlist [aria-selected="true"]')); }, [C.pop]);
 
   const ai = H.chatAi(p), chosen = modelOf(p), effort = effortOf(p), cur = rowOf(ai, chosen), eff = effortChoice(ai, chosen, effort);
   const something = !!text().trim() || C.pending.some((a) => a.name);
@@ -192,17 +216,19 @@ export function Dock() {
       now = <span class="sel" title="The agent is told what you have selected in Studio.">{"Selected in Studio: " + first + (pl.selection.count > 1 ? " +" + (pl.selection.count - 1) : "")}</span>;
     }
   }
-  const hits = slash.on ? slashHits() : [];
-  /* the "/" command the keyboard is on: the same sliding highlight as Command+K's (ui/slide.ts) */
+  const hits = slash.on ? slashHits(p) : [];
+  if (slash.sel >= hits.length) slash.sel = 0;
+  /* the row the keyboard is on: the same sliding highlight as Command+K's (ui/slide.ts), kept in view */
   const slashList = useRef<HTMLDivElement>(null), slashPill = useRef<HTMLDivElement>(null);
-  useSlideOn(slashList, slashPill, "button.sel", slash.sel, hits.map((h) => h[0]).join(" "));
+  useSlideOn(slashList, slashPill, "button.sel", slash.sel, hits.map((h) => h.key).join(" "));
+  useEffect(() => { const l = slashList.current; if (l) showRow(l, l.querySelector("button.sel")); }, [slash.sel, hits.length]);
   const cs = compactSend(p);   /* When you return: the next message compacts the chat first */
-  const pickSlash = (cmd: string) => { setText(WHOLE.has(cmd) ? cmd : cmd + " "); box.current!.focus(); slash.on = false; };
+  const pickSlash = (h: Hit) => { h.pick(); box.current!.focus(); slash.on = false; poke(); };
   const onKey = (e: KeyboardEvent) => {
     /* while the commands are offered these keys never reach "Enter sends the message" */
     if (slash.on && hits.length && !e.isComposing) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); slash.sel = (slash.sel + (e.key === "ArrowDown" ? 1 : -1) + hits.length) % hits.length; poke(); return; }
-      if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); pickSlash(hits[slash.sel][0]); return; }
+      if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); pickSlash(hits[slash.sel]); return; }
       if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); slash.on = false; poke(); return; }
     }
     /* Esc also closes /btw's card (as do its close button and a press outside the box) */
@@ -211,11 +237,62 @@ export function Dock() {
   };
   const pop = (name: string) => (ev: Event) => { ev.stopPropagation(); togglePop(name); };
   /* a choice closes the menu and hands the keyboard back to its button */
-  const chose = (btn: string) => { closePops(); byId(btn)!.focus(); };
+  const chose = (btn: string) => { closePops(); const b = byId(btn); if (b) b.focus(); };
+  /* The open menu grows out of the middle of the box's top edge (Sprout.tsx), just over the buttons, and going from
+     one button's menu to another's reshapes it there. It makes way while "/" or "@" offers its list in the same place. */
+  const popOn = !!C.pop && C.pop !== "account" && !hits.length;
+  const menu = (which: string) => {
+    if (which === "add") return (
+      <div class="menu" id="add-menu" role="menu" aria-label="Add files">
+        <button class="opt" id="attach" role="menuitem" onClick={() => { chose("add"); file.current!.click(); }}><span class="tick" /><span><b>Images or documents</b></span></button>
+        {/* clips are used where they are, on this computer: not for a chat on another one (ui/src/remote) */}
+        <button class="opt" id="add-clips" role="menuitem" disabled={!!boxMachine()} onClick={async () => { chose("add"); const r = await api("/api/pick-files", { kind: "clips" }); addClips(r.paths || []); }}><span class="tick" /><span><b>Video clips</b><small>{boxMachine() ? "Only for chats on this " + HERE + "." : "Used where they are, not copied."}</small></span></button>
+      </div>
+    );
+    if (which === "machine") return <MachineMenu p={p} />;
+    if (which === "model") return <div class={"menu picker" + (!eff && !accountChoice(p, ai) ? " own" : "")} id="settings-panel" role="dialog" aria-label="AI and model"><Picker p={p} /></div>;
+    if (which === "mode") return (
+      <div class="menu" id="mode-menu" role="menu" aria-label="How it works">
+        <div id="run-mode" role="radiogroup" aria-label="How it works">
+          {rows.map((r) => <button class="opt" role="radio" aria-checked={r.on ? "true" : "false"} title={r.title} disabled={r.off} onClick={() => { setRunMode(r.id); chose("mode"); poke(); }}>{TICK}<span><b>{r.name}</b><small>{r.line}</small></span></button>)}
+        </div>
+        <h5 class="rule">More</h5>
+        <button class="switch" id="selftest" role="switch" aria-checked={C.selfTest ? "true" : "false"} title="It checks its work with screenshots and playtests and fixes what it finds, up to five rounds." onClick={() => setSelfTest(!C.selfTest)}><span class="track"><span class="knob" /></span><span><span class="swl">Self-test</span><small>Checks its own work and fixes it.</small></span></button>
+        <button class="switch" id="gemini" role="switch" aria-checked={C.geminiMode ? "true" : "false"} title="For each texture it shows you a prompt to run in Gemini and waits for the image, instead of drawing its own." onClick={() => setGeminiMode(!C.geminiMode)}><span class="track"><span class="knob" /></span><span><span class="swl">Gemini textures</span><small>Asks you for each texture through Gemini.</small></span></button>
+      </div>
+    );
+    return null;
+  };
   return (
     <div class="dock" ref={dock}>
       <ExpertBar h={p} />
       <div class="composer" hidden={helper}>
+        {/* along the top: the buttons, what it is doing now, and Compact */}
+        <div class="c-bar">
+          {/* the buttons; each one's menu grows up out of the middle of the box */}
+          <span class="c-picks">
+            <span class="pick">
+              <button class="c-add" id="add" aria-haspopup="menu" aria-expanded={C.pop === "add" ? "true" : "false"} aria-controls={C.pop === "add" ? "add-menu" : undefined} aria-label="Add files" title="Add images, documents or video clips. You can also paste them or drop them on the window." onClick={pop("add")}><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9" /></svg></button>
+            </span>
+            {/* which computer it runs on (ui/src/remote) */}
+            <MachineChip p={p} />
+            <span class="pick">
+              <button class="chip" id="model" aria-haspopup="dialog" aria-expanded={C.pop === "model" ? "true" : "false"} aria-controls={C.pop === "model" ? "settings-panel" : undefined} onClick={pop("model")}
+                title={[H.aiName(ai), cur ? cur.name : "", eff && eff.on ? EFFORT_NAMES[eff.on] || wayName(eff.on) : ""].filter(Boolean).join(" · ") + ". Press to change the AI, its model or the effort, from your next message."}>
+                <AiLogo ai={ai} size={16} /><span id="model-name">{cur ? modelParts(ai, cur.name)[1] : H.aiName(ai)}</span>{eff && eff.on && <span class="m-eff">{effortWord(eff.on)}</span>}</button>
+            </span>
+            <span class="pick">
+              <button class="chip" id="mode" aria-haspopup="menu" aria-expanded={C.pop === "mode" ? "true" : "false"} aria-controls={C.pop === "mode" ? "mode-menu" : undefined} onClick={pop("mode")}
+                title={mode.name + ": " + mode.line + (C.runMode === "studio" && noGame && !lead ? " Studio is chosen, but it needs a project folder, so a message here goes in Full auto." : "") + (extras.length ? " Also on: " + extras.join(", ") + "." : "") + " Press to change how it works."}>
+                <span id="mode-name">{mode.name}</span>{extras.length > 0 && <span class="extra">{"+" + extras.length}</span>}</button>
+            </span>
+          </span>
+          <span id="now" title={busy ? p.now || "" : ""}>{now}</span>
+          <span class="c-end">
+            {/* When you return: whether the next message compacts first (Context.tsx) */}
+            <CompactToggle p={p} />
+          </span>
+        </div>
         <div class={"atts" + (C.pending.length ? " has" : "")} id="atts">
           {C.pending.map((a) => (
             <div class={"att" + (a.image ? "" : " doc") + (a.name ? "" : " wait")} title={a.label}>
@@ -225,42 +302,10 @@ export function Dock() {
           ))}
         </div>
         <input type="file" id="file" ref={file} multiple hidden onChange={(e) => { [...(e.currentTarget.files || [])].forEach(addFile); e.currentTarget.value = ""; }} />
-        <textarea id="box" ref={box} rows={1} placeholder={busy ? "Add to it while it works. Sent the moment it finishes." : "Ask anything."} autofocus
-          onInput={() => { slash.on = true; slash.sel = 0; typed(true); }} onBlur={() => { if (slash.on) { slash.on = false; poke(); } }} onKeyDown={onKey} />
-        <div class="c-bar">
-          <span class="pick">
-            <button class="c-add" id="add" aria-haspopup="menu" aria-expanded={C.pop === "add" ? "true" : "false"} aria-label="Add files" title="Add images, documents or video clips. You can also paste them or drop them on the window." onClick={pop("add")}><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9" /></svg></button>
-            <div class={"menu" + (C.pop === "add" ? " on" : "")} id="add-menu" role="menu">
-              <button class="opt" id="attach" role="menuitem" onClick={() => { chose("add"); file.current!.click(); }}><span class="tick" /><span><b>Images or documents</b></span></button>
-              {/* clips are used where they are, on this computer: not for a chat on another one (ui/src/remote) */}
-              <button class="opt" id="add-clips" role="menuitem" disabled={!!boxMachine()} onClick={async () => { chose("add"); const r = await api("/api/pick-files", { kind: "clips" }); addClips(r.paths || []); }}><span class="tick" /><span><b>Video clips</b><small>{boxMachine() ? "Only for chats on this " + HERE + "." : "Used where they are, not copied."}</small></span></button>
-            </div>
-          </span>
-          {/* which computer it runs on (ui/src/remote) */}
-          <MachineChip p={p} />
-          <span class="pick">
-            <button class="chip" id="model" aria-haspopup="dialog" aria-expanded={C.pop === "model" ? "true" : "false"} onClick={pop("model")}
-              title={[H.aiName(ai), cur ? cur.name : "", eff && eff.on ? EFFORT_NAMES[eff.on] || wayName(eff.on) : ""].filter(Boolean).join(" · ") + ". Press to change the AI, its model or the effort, from your next message."}>
-              <AiLogo ai={ai} size={16} /><span id="model-name">{cur ? modelParts(ai, cur.name)[1] : H.aiName(ai)}</span>{eff && eff.on && <span class="m-eff">{effortWord(eff.on)}</span>}{DOWN}</button>
-            {/* the picker behind the button is only painted once it has been opened */}
-            <div class={"menu picker" + (!eff && !accountChoice(p, ai) ? " own" : "") + (C.pop === "model" ? " on" : "")} id="settings-panel" role="dialog" aria-label="AI and model">{pickerOpened && <Picker p={p} />}</div>
-          </span>
-          <span class="pick">
-            <button class="chip" id="mode" aria-haspopup="menu" aria-expanded={C.pop === "mode" ? "true" : "false"} onClick={pop("mode")}
-              title={mode.name + ": " + mode.line + (C.runMode === "studio" && noGame && !lead ? " Studio is chosen, but it needs a project folder, so a message here goes in Full auto." : "") + (extras.length ? " Also on: " + extras.join(", ") + "." : "") + " Press to change how it works."}>
-              <span id="mode-name">{mode.name}</span>{extras.length > 0 && <span class="extra">{"+" + extras.length}</span>}{DOWN}</button>
-            <div class={"menu" + (C.pop === "mode" ? " on" : "")} id="mode-menu" role="menu" aria-label="How it works">
-              <div id="run-mode" role="radiogroup" aria-label="How it works">
-                {rows.map((r) => <button class="opt" role="radio" aria-checked={r.on ? "true" : "false"} title={r.title} disabled={r.off} onClick={() => { setRunMode(r.id); chose("mode"); poke(); }}>{TICK}<span><b>{r.name}</b><small>{r.line}</small></span></button>)}
-              </div>
-              <h5 class="rule">More</h5>
-              <button class="switch" id="selftest" role="switch" aria-checked={C.selfTest ? "true" : "false"} title="It checks its work with screenshots and playtests and fixes what it finds, up to five rounds." onClick={() => setSelfTest(!C.selfTest)}><span class="track"><span class="knob" /></span><span><span class="swl">Self-test</span><small>Checks its own work and fixes it.</small></span></button>
-              <button class="switch" id="gemini" role="switch" aria-checked={C.geminiMode ? "true" : "false"} title="For each texture it shows you a prompt to run in Gemini and waits for the image, instead of drawing its own." onClick={() => setGeminiMode(!C.geminiMode)}><span class="track"><span class="knob" /></span><span><span class="swl">Gemini textures</span><small>Asks you for each texture through Gemini.</small></span></button>
-            </div>
-          </span>
-          <span id="now" title={busy ? p.now || "" : ""}>{now}</span>
-          {/* When you return: whether the next message compacts first (Context.tsx) */}
-          <CompactToggle p={p} />
+        {/* the words, and Send beside them */}
+        <div class="c-write">
+          <textarea id="box" ref={box} rows={1} placeholder={busy ? "Add to it while it works. Sent the moment it finishes." : "Ask anything."} autofocus
+            onInput={() => { slash.on = true; slash.sel = 0; typed(true); }} onKeyUp={(e) => { if (slash.on && /^(ArrowLeft|ArrowRight|Home|End)$/.test(e.key)) typed(true); }} onClick={() => { if (slash.on) typed(true); }} onBlur={() => { if (slash.on) { slash.on = false; poke(); } }} onKeyDown={onKey} />
           <button class={"send" + (stop ? " stop" : "")} id="send" aria-label={stop ? "Stop" : busy ? "Send when it finishes" : cs ? cs.label : "Send"} title={stop ? "Stop" : busy ? "Send. It waits until the agent finishes, then goes straight to it." : cs ? cs.tip : ""} disabled={!busy && !something} onClick={() => send()}>
             <span class="stars" aria-hidden="true"></span>
             <svg class="i-send" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" /></svg>
@@ -268,14 +313,23 @@ export function Dock() {
           </button>
         </div>
         {/* /btw's answers grow out of the box too (Btw.tsx), under the commands while they are offered */}
-        <BtwCard key={p ? p.id : ""} p={p} hide={hits.length > 0} />
-        {/* the commands grow up out of the box's top edge (Sprout.tsx) */}
-        <Sprout open={hits.length > 0} id="slash-wrap">
-          <div class="slash on" ref={slashList} role="listbox" aria-label="Commands">
-            <div class="slide-hi" ref={slashPill} aria-hidden="true" />
-            {hits.map(([cmd, what], i) => <button class={i === slash.sel ? "sel" : ""} role="option" aria-selected={i === slash.sel ? "true" : "false"} tabIndex={-1} onMouseDown={(ev) => ev.preventDefault()} onClick={() => pickSlash(cmd)} onMouseMove={(ev) => { if (pointerMoved(ev) && slash.sel !== i) { slash.sel = i; poke(); } }}><code>{cmd}</code><span>{PICTURE.has(cmd) ? what + ". Then say what it shows." : what}</span></button>)}
+        <BtwCard key={p ? p.id : ""} p={p} hide={hits.length > 0 || popOn} />
+        {/* the commands and skills for "/", the files and notes for "@", grow up out of the box's top edge (Sprout.tsx) */}
+        <Sprout open={hits.length > 0} id="slash-wrap" kind={SLASH.test(text()) ? "slash" : "at"}>
+          <div class="slash on" role="listbox" aria-label={SLASH.test(text()) ? "Commands and skills" : "Files and notes"}>
+            <div class="sl-list" ref={slashList}>
+              <div class="slide-hi" ref={slashPill} aria-hidden="true" />
+              {hits.map((h, i) => <Fragment key={h.key}>
+                {(i === 0 ? hits.some((x) => x.group !== h.group) : hits[i - 1].group !== h.group) && <p class="sl-h" aria-hidden="true">{h.group}</p>}
+                <button class={i === slash.sel ? "sel" : ""} role="option" aria-selected={i === slash.sel ? "true" : "false"} tabIndex={-1} title={h.tip} onMouseDown={(ev) => ev.preventDefault()} onClick={() => pickSlash(h)} onMouseMove={(ev) => { if (pointerMoved(ev) && slash.sel !== i) { slash.sel = i; poke(); } }}><code class={h.note ? "nt" : undefined}>{h.code}</code><span>{h.what}</span></button>
+              </Fragment>)}
+            </div>
             <div class="how">Up and Down to choose · Enter to pick · Esc to close</div>
           </div>
+        </Sprout>
+        {/* the menus of the buttons under the words grow out of the box too, one at a time, reshaping from one to the next */}
+        <Sprout open={popOn} id="pop-wrap" cls="pop" kind={C.pop}>
+          {popOn && <div class="pop-in" key={C.pop}>{menu(C.pop)}</div>}
         </Sprout>
       </div>
       <p class="aigap" id="ai-gap" hidden={!gap}>{gap}</p>

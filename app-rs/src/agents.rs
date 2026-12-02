@@ -962,6 +962,11 @@ struct State {
     /// use: its folder's name, "" for the user's own. The chat's next turn moves to it (`turn_account`), and from
     /// then on it is simply the chat's account. Saved with the chat.
     account_pick: Option<String>,
+    /// Pinned in the sidebar: listed at the top of its project's chats (`set_pinned`). Saved with the chat.
+    pinned: bool,
+    /// Archived (`archive_chat`): out of the sidebar and the chat list, kept in Settings › Chats. Saved with the
+    /// chat; reopening it puts it back, so it is never read back in.
+    archived: bool,
     /// The added account this chat has been told about (`keychain_warning`): the line is said once to a chat.
     keychain_warned: Option<String>,
     /// The turn ended on the usage limit and may move to the other account: the chat was kept counting as working
@@ -1209,6 +1214,153 @@ pub fn get(id: &str) -> Option<Arc<Agent>> {
 
 fn is_user(e: &Value) -> bool {
     e["kind"] == "user"
+}
+
+/// Where a chat's `n`th message is in its log (every message counts, from 0, as the window counts them).
+fn user_at(log: &[Value], n: usize) -> Option<usize> {
+    log.iter().enumerate().filter(|(_, e)| is_user(e)).nth(n).map(|(i, _)| i)
+}
+
+/// A message the user typed themselves: not the loop's carry-on, the app's own, or one given to a Lead mid-turn.
+fn typed_by_user(e: &Value) -> bool {
+    is_user(e) && e["auto"] != true && e["app"] != true && e["steered"] != true
+}
+
+/// What a fork of a chat keeps of its log: the conversation itself (messages, replies, steps, pictures, errors, the
+/// AI switches its hand-over reads), never the cards, undo lines, checkpoints or changes that belong to the chat it
+/// came from.
+const FORK_KEEPS: &[&str] = &["user", "text", "images", "error", "tool", "tool_out", "ai", "rollover", "moved"];
+
+/// The most of a step's detail or output tail a chat keeps (characters).
+const STEP_DETAIL_MOST: usize = 400;
+const STEP_TAIL_MOST: usize = 600;
+const STEP_TAIL_LINES: usize = 8;
+
+/// What a step was asked, for the line under it when it is opened in the window: the command it ran, the file it read
+/// or wrote, what it searched for or the page it fetched. None for a step that says none of these.
+fn step_detail(input: &Value) -> Option<String> {
+    let text = ["command", "cmd", "file_path", "filePath", "notebook_path", "path", "url", "query", "pattern"].iter().find_map(|k| match &input[*k] {
+        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        // a command given as its words (["git", "status"])
+        Value::Array(words) if !words.is_empty() && words.iter().all(Value::is_string) => Some(words.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")),
+        _ => None,
+    })?;
+    Some(clip_start(&text, STEP_DETAIL_MOST))
+}
+
+/// The end of what a step printed, for the window: its last few lines, at most `STEP_TAIL_MOST` characters. Claude's
+/// tool result is text, or a list of parts of which the text ones count. None when it printed nothing.
+fn output_tail(content: &Value) -> Option<String> {
+    let text = match content {
+        Value::String(s) => s.clone(),
+        Value::Array(parts) => parts.iter().filter(|p| p["type"] == "text").filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n"),
+        _ => return None,
+    };
+    let text = text.trim_end();
+    if text.trim().is_empty() {
+        return None;
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    let tail = lines[lines.len().saturating_sub(STEP_TAIL_LINES)..].join("\n");
+    let chars = tail.chars().count();
+    Some(if chars > STEP_TAIL_MOST { format!("…{}", tail.chars().skip(chars - STEP_TAIL_MOST).collect::<String>()) } else { tail })
+}
+
+/// The start of a text, at most `most` characters, with "…" where it was cut.
+fn clip_start(text: &str, most: usize) -> String {
+    if text.chars().count() <= most { text.to_string() } else { format!("{}…", text.chars().take(most).collect::<String>()) }
+}
+
+/// A chat as Markdown, for Export chat: its name, then each message and reply under a heading of who said it, each
+/// turn's steps as a short list (with the command or file when the step says one), errors as quotes. Cards, meters
+/// and the app's own bookkeeping are left out.
+fn chat_markdown(name: &str, ai: &str, project: Option<&str>, log: &[Value], when: &str) -> String {
+    let mut about = vec![format!("Exported from Fridae on {when}"), format!("AI: {}", ai_label(ai))];
+    if let Some(p) = project.filter(|p| !p.is_empty()) {
+        about.push(format!("Project: {}", std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| p.to_string())));
+    }
+    let mut md = Md { out: format!("# {}\n\n{}\n", name.trim(), about.join(" · ")), heading: None, steps: Vec::new() };
+    let status = Regex::new(r"(?m)\n?[ \t]*STATUS:[^\n]*\s*$").ok();
+    let mut who = ai_label(log.iter().find(|e| e["kind"] == "ai" && e["from"].is_string()).and_then(|e| e["from"].as_str()).unwrap_or(ai)).to_string();
+    for e in log {
+        let text = e["text"].as_str().unwrap_or("").trim();
+        match e["kind"].as_str().unwrap_or("") {
+            "ai" if e["from"].is_string() => {
+                who = ai_label(e["ai"].as_str().unwrap_or("")).to_string();
+                md.say("Fridae", &format!("*Switched to {who}.*"));
+            }
+            "user" if e["auto"] == true => md.say("Fridae", "*Carried on by itself.*"),
+            "user" => {
+                let shown = e["typed"].as_str().map(str::trim).filter(|t| !t.is_empty()).unwrap_or(text);
+                // a new message is always a section of its own, even right after another
+                md.heading = None;
+                md.say(if e["app"] == true { "You (sent by Fridae)" } else { "You" }, shown);
+            }
+            "text" if !text.is_empty() => {
+                // the loop's own status line is for the app, not the reader
+                let body = status.as_ref().map(|re| re.replace(text, "").to_string()).unwrap_or_else(|| text.to_string());
+                if !body.trim().is_empty() {
+                    md.say(&who, &body);
+                }
+            }
+            "tool" => {
+                if let Some(label) = e["label"].as_str() {
+                    md.head(&who);
+                    let detail = e["detail"].as_str().and_then(|d| d.lines().next()).map(|d| format!(": `{}`", d.replace('`', "'"))).unwrap_or_default();
+                    md.steps.push(format!("{label}{detail}"));
+                }
+            }
+            "images" => {
+                let n = e["urls"].as_array().map(Vec::len).unwrap_or(0);
+                if n > 0 {
+                    md.say(&who, &format!("*({n} {})*", if n == 1 { "picture" } else { "pictures" }));
+                }
+            }
+            "error" if !text.is_empty() => md.say(&who, &text.lines().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n")),
+            _ => {}
+        }
+    }
+    md.flush();
+    md.out
+}
+
+/// The Markdown of an export as it is written (`chat_markdown`): who speaks now, and the steps not yet listed.
+struct Md {
+    out: String,
+    heading: Option<String>,
+    steps: Vec<String>,
+}
+
+impl Md {
+    /// The steps waiting, as a short list (the first 30, and how many more).
+    fn flush(&mut self) {
+        if self.steps.is_empty() {
+            return;
+        }
+        self.out += "\n**Steps**\n\n";
+        for s in self.steps.iter().take(30) {
+            self.out += &format!("- {s}\n");
+        }
+        if self.steps.len() > 30 {
+            self.out += &format!("- …and {} more\n", self.steps.len() - 30);
+        }
+        self.steps.clear();
+    }
+
+    /// A heading for who speaks, once for each run of their parts.
+    fn head(&mut self, who: &str) {
+        if self.heading.as_deref() != Some(who) {
+            self.flush();
+            self.out += &format!("\n## {who}\n");
+            self.heading = Some(who.to_string());
+        }
+    }
+
+    fn say(&mut self, who: &str, body: &str) {
+        self.head(who);
+        self.flush();
+        self.out += &format!("\n{}\n", body.trim_end());
+    }
 }
 
 /// A running turn's process, for the command-line AIs (Claude Code, Antigravity, Cursor, Codex): its pid, which is
@@ -3555,6 +3707,131 @@ impl Agent {
         if text.is_empty() { pick("error") } else { text }
     }
 
+    /// Edit and resend, and Retry: the chat goes back to just before its `n`th message (every message counts, from
+    /// 0, as the window counts them), which must be one the user typed and still read `text`. That message and all
+    /// after it leave the chat. The AI's own conversation is left behind as well (it would still remember what was
+    /// taken out), so the next message starts a new one, handed the chat up to there as text, as a switch of AI is.
+    /// Files the AI changed after that point stay as they are. Refused while the chat works.
+    pub fn rewind(&self, n: usize, text: &str) -> Result<(), String> {
+        let (kept, left) = {
+            let mut st = self.st.lock().unwrap();
+            if not_free(&st) {
+                return Err("Wait until it finishes (or stop it), then try again.".into());
+            }
+            let at = user_at(&st.log, n).filter(|&i| typed_by_user(&st.log[i]) && st.log[i]["text"].as_str() == Some(text)).ok_or("That message is no longer in this chat.")?;
+            st.log.truncate(at);
+            st.handover = None;
+            st.compact = None;
+            st.carry = None;
+            st.carry_fallback = None;
+            st.handover_summary = st.handover_summary.take().filter(|s| s.upto <= at);
+            st.session = None;
+            if st.log.iter().any(is_user) {
+                let from = ai_label(&st.ai.clone().unwrap_or_else(paths::default_ai));
+                hand_over(&mut st, at, from, true);
+            }
+            st.ctx = context_from_log(&st.log);
+            (st.swap_told, st.told) = told_from_log(&st.log);
+            // a summary written ahead was of the chat as it was
+            st.ahead_gen += 1;
+            if let Some(c) = st.ahead_cancel.take() {
+                c.store(true, Ordering::SeqCst);
+            }
+            // the AI's process holds the conversation that was left behind
+            let left = st.live.take();
+            if let Some(l) = &left {
+                retire(&mut st, l);
+            }
+            (st.log.clone(), left)
+        };
+        // the window draws the chat again from what is left: "rewound", then the log as a reopened chat sends it
+        BUS.put("rewound", json!({"agent": self.id}));
+        for e in &kept {
+            let Some(kind) = e["kind"].as_str() else { continue };
+            let mut shown = e.as_object().cloned().unwrap_or_default();
+            shown.remove("kind");
+            shown.insert("agent".into(), json!(self.id));
+            BUS.put(kind, Value::Object(shown));
+        }
+        if kept.last().is_some_and(|e| e["kind"] != "done") {
+            BUS.put("done", json!({"agent": self.id}));
+        }
+        self.save();
+        if let Some(l) = left {
+            thread::spawn(move || l.close());
+        }
+        Ok(())
+    }
+
+    /// Fork chat from here: a new chat in the same project, on the same AI and model, with this chat's conversation
+    /// up to its `upto`th message (not that message: every message counts, from 0; past the end, all of it). It
+    /// starts a conversation of its own, handed that history as text with its first message. This chat is left as it is.
+    pub fn fork(&self, upto: usize) -> Result<Arc<Agent>, String> {
+        let (name, ai, model, project, kept) = {
+            let st = self.st.lock().unwrap();
+            let end = user_at(&st.log, upto).unwrap_or(st.log.len());
+            let kept: Vec<Value> = st.log[..end].iter().filter(|e| e["kind"].as_str().is_some_and(|k| FORK_KEEPS.contains(&k))).cloned().collect();
+            (st.name.clone(), st.ai.clone().unwrap_or_else(paths::default_ai), st.model.clone(), st.project.clone(), kept)
+        };
+        if !kept.iter().any(is_user) {
+            return Err("There is nothing to fork yet.".into());
+        }
+        let chat = new_agent(Some(&ai)).ok_or("Too many chats are open. Close one, then fork.")?;
+        let named = format!("{} (fork)", name.trim_end_matches(" (fork)"));
+        {
+            let mut st = chat.st.lock().unwrap();
+            st.name = named.clone();
+            st.named = true;
+            st.model = model;
+            st.log = kept.clone();
+            hand_over(&mut st, kept.len(), ai_label(&ai), true);
+            st.turned = true;
+        }
+        if let Some(p) = &project {
+            chat.set_project(p);
+        }
+        chat.put("renamed", json!({"name": named}));
+        for e in &kept {
+            let Some(kind) = e["kind"].as_str() else { continue };
+            let mut shown = e.as_object().cloned().unwrap_or_default();
+            shown.remove("kind");
+            shown.insert("agent".into(), json!(chat.id));
+            BUS.put(kind, Value::Object(shown));
+        }
+        BUS.put("done", json!({"agent": chat.id}));
+        chat.save();
+        Ok(chat)
+    }
+
+    /// Export chat: the conversation as Markdown (`chat_markdown`), written into `dir` as "<chat name> <time>.md".
+    /// Returns the file written.
+    pub fn export_markdown(&self, dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
+        let (name, ai, project, log) = {
+            let st = self.st.lock().unwrap();
+            (st.name.clone(), st.ai.clone().unwrap_or_else(paths::default_ai), st.project.clone(), st.log.clone())
+        };
+        if !log.iter().any(is_user) {
+            return Err("There is nothing in this chat to export yet.".into());
+        }
+        let stamp = paths::stamp();
+        let when = match (stamp.get(0..4), stamp.get(4..6), stamp.get(6..8), stamp.get(9..11), stamp.get(11..13)) {
+            (Some(y), Some(mo), Some(d), Some(h), Some(mi)) => format!("{y}-{mo}-{d} {h}:{mi}"),
+            _ => stamp.clone(),
+        };
+        let text = chat_markdown(&name, &ai, project.as_deref(), &log, &when);
+        let base = crate::categories::safe_name(&name);
+        let base = if base.is_empty() { "Chat".to_string() } else { base };
+        fs::create_dir_all(dir).map_err(|e| format!("Could not make the folder: {e}"))?;
+        let mut file = dir.join(format!("{base} {stamp}.md"));
+        let mut n = 2;
+        while file.exists() {
+            file = dir.join(format!("{base} {stamp} {n}.md"));
+            n += 1;
+        }
+        fs::write(&file, text).map_err(|e| format!("Could not write the file: {e}"))?;
+        Ok(file)
+    }
+
     /// When this chat's latest turn began (seconds since 1970), or 0 if it has not had one.
     pub fn turn_started(&self) -> f64 {
         self.st.lock().unwrap().turn_started
@@ -3867,7 +4144,7 @@ impl Agent {
                 return;
             }
             let closed = st.closed;
-            let data = json!({"id": self.id, "name": st.name, "session": st.session, "project": st.project, "role": st.role, "expert": st.expert, "expert_text": st.expert_text, "parent": st.parent, "team": st.team, "result_written": st.result_written, "ai": st.ai, "model": st.model, "account": st.account, "account_name": st.account_name, "account_pick": st.account_pick, "handover": st.handover, "handover_summary": st.handover_summary.as_ref().map(Stored::json), "carry": st.carry.as_ref().map(CarryWaiting::json), "carry_fallback": st.carry_fallback.as_ref().and_then(|(h, _)| h.clone()), "updated": paths::now_secs(), "events": st.log});
+            let data = json!({"id": self.id, "name": st.name, "session": st.session, "project": st.project, "role": st.role, "expert": st.expert, "expert_text": st.expert_text, "parent": st.parent, "team": st.team, "result_written": st.result_written, "ai": st.ai, "model": st.model, "account": st.account, "account_name": st.account_name, "account_pick": st.account_pick, "handover": st.handover, "handover_summary": st.handover_summary.as_ref().map(Stored::json), "carry": st.carry.as_ref().map(CarryWaiting::json), "carry_fallback": st.carry_fallback.as_ref().and_then(|(h, _)| h.clone()), "pinned": st.pinned, "archived": st.archived, "updated": paths::now_secs(), "events": st.log});
             (data, closed)
         };
         #[cfg(test)]
@@ -5586,6 +5863,12 @@ impl Agent {
     /// The label shown while a tool runs: a plain phrase for the tools we know, the tool's own name otherwise.
     /// A tool from Roblox Studio's connector is noted with its time, for a studio run's undo log (`run_log`).
     fn show_tool(&self, name: &str, studio: bool) {
+        self.show_step(name, studio, &Value::Null, None);
+    }
+
+    /// `show_tool`, with what the tool was asked (the command, the file: `step_detail`) and the AI's own id for the call,
+    /// so the window can open the step to them and to the end of what it printed (`tool_out`).
+    fn show_step(&self, name: &str, studio: bool, input: &Value, call: Option<&str>) {
         {
             let mut st = self.st.lock().unwrap();
             st.turn_tools += 1; // the no-progress guard counts every tool call, shown or not
@@ -5599,7 +5882,14 @@ impl Agent {
         // a Studio step is always noted, even one whose label the window hides
         let label = label.filter(|l| !l.is_empty()).or_else(|| studio.then(|| name.replace('_', " ")));
         if let Some(label) = label {
-            self.put("tool", if studio { json!({"label": label, "studio": true, "t": paths::now_secs()}) } else { json!({"label": label}) });
+            let mut ev = if studio { json!({"label": label, "studio": true, "t": paths::now_secs()}) } else { json!({"label": label}) };
+            if let Some(d) = step_detail(input) {
+                ev["detail"] = json!(d);
+            }
+            if let Some(c) = call.filter(|c| !c.is_empty()) {
+                ev["call"] = json!(c);
+            }
+            self.put("tool", ev);
         }
     }
 
@@ -5840,7 +6130,7 @@ impl Agent {
                                         self.st.lock().unwrap().turn_progress = true;
                                     }
                                     if !self.toolbox_step(full) {
-                                        self.show_tool(&short, studio_tool(full));
+                                        self.show_step(&short, studio_tool(full), &b["input"], b["id"].as_str());
                                     }
                                 }
                                 _ => {}
@@ -5852,6 +6142,10 @@ impl Agent {
                             if b["type"] == "tool_result" {
                                 if let Some(id) = b["tool_use_id"].as_str() {
                                     loaded_if_ok(&mut self.st.lock().unwrap(), id, b["is_error"] == true);
+                                    // the end of what the step printed, for the window's opened step
+                                    if let Some(tail) = output_tail(&b["content"]) {
+                                        self.put("tool_out", json!({"call": id, "tail": tail, "error": b["is_error"] == true}));
+                                    }
                                 }
                             }
                             let Some(parts) = b["content"].as_array().filter(|_| b["type"] == "tool_result") else { continue };
@@ -6078,7 +6372,7 @@ impl Agent {
                     return;
                 }
                 let short = name.rsplit("__").next().unwrap_or(&name).to_string();
-                self.show_tool(&short, studio_tool(&name))
+                self.show_step(&short, studio_tool(&name), &input, None)
             }
             Out::Text(text) => self.put("text", json!({"text": text})),
             Out::Pictures(paths) => {
@@ -7309,10 +7603,95 @@ fn chat_file(chat_id: &str) -> std::path::PathBuf {
     paths::work("chats").join(format!("{}.json", paths::base_name(chat_id)))
 }
 
-/// Saved chats that are not open right now, newest first.
+/// Saved chats that are not open right now, newest first (archived ones too: each says whether it is).
 pub fn history() -> Vec<Value> {
     let open: Vec<String> = agents().iter().map(|a| a.id.clone()).collect();
-    saved_in(&paths::work("chats"), &open)
+    saved_in(&paths::work("chats"), &open, None)
+}
+
+/// The saved chats the window lists (under Earlier, in Command+K): those not open and not archived, newest first.
+pub fn listed() -> Vec<Value> {
+    let open: Vec<String> = agents().iter().map(|a| a.id.clone()).collect();
+    saved_in(&paths::work("chats"), &open, Some(false))
+}
+
+/// Archived chats (`archive_chat`), newest first: Settings › Chats lists them, to open or put back.
+pub fn archived() -> Vec<Value> {
+    let open: Vec<String> = agents().iter().map(|a| a.id.clone()).collect();
+    saved_in(&paths::work("chats"), &open, Some(true))
+}
+
+/// The chats pinned to the top of their project in the sidebar: the open ones, and the saved ones (they come back
+/// pinned when they are opened again).
+pub fn pinned(saved: &[Value]) -> Vec<String> {
+    let open = agents().into_iter().filter(|a| a.st.lock().unwrap().pinned).map(|a| a.id.clone());
+    open.chain(saved.iter().filter(|c| c["pinned"] == true).filter_map(|c| c["id"].as_str().map(str::to_string))).collect()
+}
+
+/// A saved chat's file with `key` set to `value`, written whole (as `Agent::save` writes it). Only for a chat that is
+/// not open: an open one keeps its own state and saves it itself.
+fn mark_saved(chat_id: &str, key: &str, value: Value) -> bool {
+    let file = chat_file(chat_id);
+    let Some(mut d) = fs::read_to_string(&file).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()) else { return false };
+    if !d.is_object() {
+        return false;
+    }
+    d[key] = value;
+    let tmp = file.with_extension("tmp");
+    fs::write(&tmp, d.to_string()).is_ok() && fs::rename(&tmp, &file).is_ok()
+}
+
+/// Pin a chat to the top of its project in the sidebar, or unpin it. Kept with the chat, open or saved.
+pub fn set_pinned(chat_id: &str, on: bool) -> bool {
+    let chat_id = paths::base_name(chat_id);
+    match get(&chat_id) {
+        Some(a) => {
+            a.st.lock().unwrap().pinned = on;
+            // (an empty chat is not saved yet: it keeps the pin until its first message saves it)
+            a.save();
+            true
+        }
+        None => mark_saved(&chat_id, "pinned", json!(on)),
+    }
+}
+
+/// Archive a finished chat: it closes (as Close in the sidebar closes it) and leaves the sidebar and the chat list,
+/// without being deleted. Settings › Chats lists it, to open or put back. Never while it is working.
+pub fn archive_chat(chat_id: &str) -> Result<(), String> {
+    let chat_id = paths::base_name(chat_id);
+    if let Some(a) = get(&chat_id) {
+        if a.busy() {
+            return Err("It is still working. Stop it or let it finish, then archive it.".into());
+        }
+        {
+            let mut st = a.st.lock().unwrap();
+            if !st.log.iter().any(is_user) {
+                return Err("This chat is empty, so there is nothing to archive. Close it instead.".into());
+            }
+            st.archived = true;
+        }
+        // closing saves it, archived (and a later save of the closed chat keeps it so)
+        remove_agent(&chat_id);
+        return if chat_file(&chat_id).exists() { Ok(()) } else { Err("The chat could not be saved, so it was not archived.".into()) };
+    }
+    if !chat_file(&chat_id).exists() {
+        return Err("That chat is gone.".into());
+    }
+    if mark_saved(&chat_id, "archived", json!(true)) { Ok(()) } else { Err("The chat could not be archived.".into()) }
+}
+
+/// Take a chat out of the archive: it is among the saved chats again (under Earlier in the chat list).
+pub fn unarchive_chat(chat_id: &str) -> bool {
+    let chat_id = paths::base_name(chat_id);
+    match get(&chat_id) {
+        // opened meanwhile: opening it already took it out of the archive
+        Some(a) => {
+            a.st.lock().unwrap().archived = false;
+            a.save();
+            true
+        }
+        None => mark_saved(&chat_id, "archived", json!(false)),
+    }
 }
 
 /// Where deleted chats are kept. Deleting only moves a chat here, so it can be put back.
@@ -7322,10 +7701,11 @@ fn deleted_dir() -> std::path::PathBuf {
 
 /// Chats that were deleted and can still be put back, newest first.
 pub fn deleted() -> Vec<Value> {
-    saved_in(&deleted_dir(), &[])
+    saved_in(&deleted_dir(), &[], None)
 }
 
-fn saved_in(dir: &std::path::Path, open: &[String]) -> Vec<Value> {
+/// The chats saved in `dir` that are not open, newest first; with `archived`, only those archived (true) or not.
+fn saved_in(dir: &std::path::Path, open: &[String], archived: Option<bool>) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
@@ -7334,7 +7714,11 @@ fn saved_in(dir: &std::path::Path, open: &[String]) -> Vec<Value> {
             continue;
         }
         let Some(d) = fs::read_to_string(entry.path()).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()) else { continue };
+        if archived.is_some_and(|want| want != (d["archived"] == true)) {
+            continue;
+        }
         out.push(json!({
+            "pinned": d["pinned"] == true, "archived": d["archived"] == true,
             "id": d["id"].as_str().unwrap_or(stem),
             "name": d["name"].as_str().filter(|s| !s.is_empty()).unwrap_or("Chat"),
             "updated": d["updated"].as_f64().unwrap_or(0.0),
@@ -7405,6 +7789,8 @@ pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
         // (any place an added account can have: a chat on account 3 or later stays on it after a restart)
         st.account = d["account"].as_u64().filter(|a| *a <= crate::accounts::MOST as u64 + 1).unwrap_or(0) as u8;
         st.account_pick = d["account_pick"].as_str().map(str::to_string);
+        // (not `archived`: a chat that is opened again is out of the archive)
+        st.pinned = d["pinned"].as_bool().unwrap_or(false);
         st.log = events.iter().filter(|e| e["kind"].is_string()).cloned().collect();
         (st.swap_told, st.told) = told_from_log(&st.log);
         st.ctx = context_from_log(&st.log);
@@ -8406,6 +8792,141 @@ mod cursor_live_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A short chat: two messages of the user's, each with its reply and a step.
+    fn two_turns() -> Vec<Value> {
+        vec![
+            json!({"kind": "user", "text": "Make a door"}),
+            json!({"kind": "tool", "label": "Running a command", "detail": "cargo test", "call": "t1"}),
+            json!({"kind": "tool_out", "call": "t1", "tail": "ok"}),
+            json!({"kind": "text", "text": "Door made.\nSTATUS: DONE"}),
+            json!({"kind": "done"}),
+            json!({"kind": "user", "text": "Now paint it"}),
+            json!({"kind": "error", "text": "Something broke."}),
+            json!({"kind": "done"}),
+        ]
+    }
+
+    #[test]
+    fn a_step_says_what_it_was_asked_and_the_end_of_what_it_printed() {
+        assert_eq!(step_detail(&json!({"command": "  git status  ", "description": "x"})).as_deref(), Some("git status"));
+        assert_eq!(step_detail(&json!({"file_path": "/a/b.rs"})).as_deref(), Some("/a/b.rs"));
+        assert_eq!(step_detail(&json!({"command": ["git", "log"]})).as_deref(), Some("git log"));
+        assert_eq!(step_detail(&json!({"todos": []})), None);
+        assert_eq!(step_detail(&Value::Null), None);
+        let long = "x".repeat(STEP_DETAIL_MOST + 50);
+        assert_eq!(step_detail(&json!({"command": long})).unwrap().chars().count(), STEP_DETAIL_MOST + 1, "cut, with …");
+        let printed: String = (1..=20).map(|i| format!("line {i}\n")).collect();
+        assert_eq!(output_tail(&json!(printed)).as_deref(), Some("line 13\nline 14\nline 15\nline 16\nline 17\nline 18\nline 19\nline 20"));
+        assert_eq!(output_tail(&json!([{"type": "text", "text": "a"}, {"type": "image"}, {"type": "text", "text": "b"}])).as_deref(), Some("a\nb"));
+        assert_eq!(output_tail(&json!("  \n ")), None);
+        let wide = "é".repeat(STEP_TAIL_MOST * 2);
+        assert_eq!(output_tail(&json!(wide)).unwrap().chars().count(), STEP_TAIL_MOST + 1, "its end, by characters");
+        // Claude's own stream: the step carries the command and the call's id, and the result comes as tool_out
+        let a = Agent::detached_for_test("c-step-detail", None);
+        let lines = [
+            json!({"type": "assistant", "parent_tool_use_id": null, "message": {"content": [{"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"command": "ls -la"}}]}}),
+            json!({"type": "user", "parent_tool_use_id": null, "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "a\nb\n"}]}}),
+        ];
+        let bytes = lines.iter().map(Value::to_string).collect::<Vec<_>>().join("\n") + "\n";
+        a.consume(bytes.as_bytes(), "claude", &Mutex::new((std::time::Instant::now(), false, false)), || {});
+        let log = a.st.lock().unwrap().log.clone();
+        let step = log.iter().find(|e| e["kind"] == "tool").expect("the step");
+        assert_eq!((step["label"].as_str(), step["detail"].as_str(), step["call"].as_str()), (Some("Running a command"), Some("ls -la"), Some("toolu_1")));
+        let out = log.iter().find(|e| e["kind"] == "tool_out").expect("its output");
+        assert_eq!((out["call"].as_str(), out["tail"].as_str(), out["error"].as_bool()), (Some("toolu_1"), Some("a\nb"), Some(false)));
+    }
+
+    #[test]
+    fn a_chat_goes_back_to_a_message_and_starts_a_new_conversation_that_knows_the_chat_up_to_there() {
+        let a = Agent::detached_for_test("c-rewind", None);
+        {
+            let mut st = a.st.lock().unwrap();
+            st.log = two_turns();
+            st.session = Some("s1".into());
+            st.ai = Some("claude".into());
+        }
+        // the message must still be there, as it was, and typed by the user
+        assert!(a.rewind(1, "Now paint it red").is_err());
+        assert!(a.rewind(5, "Now paint it").is_err());
+        a.st.lock().unwrap().running = true;
+        assert_eq!(a.rewind(1, "Now paint it"), Err("Wait until it finishes (or stop it), then try again.".into()));
+        a.st.lock().unwrap().running = false;
+        assert_eq!(a.rewind(1, "Now paint it"), Ok(()));
+        let st = a.st.lock().unwrap();
+        assert_eq!(st.log, two_turns()[..5].to_vec(), "the message and all after it are gone");
+        assert_eq!(st.session, None, "the AI's own conversation remembers what was cut: a new one starts");
+        let handed = st.handover.clone().expect("the chat so far goes with the next message");
+        assert!(handed.starts_with("[This chat carries on here in a new conversation"), "{handed}");
+        assert!(handed.contains("User: Make a door") && handed.contains("Claude: Door made.") && !handed.contains("paint"), "{handed}");
+        drop(st);
+        // the first message: nothing is left to hand over
+        assert_eq!(a.rewind(0, "Make a door"), Ok(()));
+        let st = a.st.lock().unwrap();
+        assert!(st.log.is_empty() && st.handover.is_none());
+        drop(st);
+        // only what the user typed is offered
+        let b = Agent::detached_for_test("c-rewind-auto", None);
+        b.st.lock().unwrap().log = vec![json!({"kind": "user", "text": "carry on", "auto": true})];
+        assert!(b.rewind(0, "carry on").is_err());
+    }
+
+    #[test]
+    fn a_fork_is_a_new_chat_with_the_conversation_up_to_there_and_the_chat_it_came_from_is_left_alone() {
+        let a = new_agent(Some("claude")).unwrap();
+        {
+            let mut st = a.st.lock().unwrap();
+            st.name = "Doors".into();
+            st.log = two_turns();
+            st.log.insert(4, json!({"kind": "changes", "turn": 1, "files": []}));
+            st.session = Some("s1".into());
+        }
+        let f = a.fork(1).unwrap();
+        {
+            let st = f.st.lock().unwrap();
+            assert_eq!(st.name, "Doors (fork)");
+            assert_eq!(st.session, None);
+            let kinds: Vec<&str> = st.log.iter().filter_map(|e| e["kind"].as_str()).collect();
+            assert_eq!(kinds, ["user", "tool", "tool_out", "text", "renamed"], "up to the second message, without what belongs to the first chat");
+            let handed = st.handover.clone().unwrap();
+            assert!(handed.contains("User: Make a door") && !handed.contains("paint"), "{handed}");
+        }
+        assert_eq!(a.st.lock().unwrap().log.len(), 9, "the chat it came from is as it was");
+        assert_eq!(a.st.lock().unwrap().session.as_deref(), Some("s1"));
+        // past the end: all of it; and a fork of a fork is not "(fork) (fork)"
+        let g = f.fork(99).unwrap();
+        assert_eq!(g.name(), "Doors (fork)");
+        let e = new_agent(None).unwrap();
+        assert!(e.fork(0).is_err(), "nothing to fork yet");
+        for x in [&a, &f, &g, &e] {
+            remove_agent(&x.id);
+        }
+    }
+
+    #[test]
+    fn an_exported_chat_is_clean_markdown_of_who_said_what() {
+        let md = chat_markdown("Doors", "claude", Some("/p/Lake"), &two_turns(), "2026-12-01 10:00");
+        assert!(md.starts_with("# Doors\n\nExported from Fridae on 2026-12-01 10:00 · AI: Claude · Project: Lake\n"), "{md}");
+        assert!(md.contains("\n## You\n\nMake a door\n"), "{md}");
+        assert!(md.contains("\n## Claude\n\n**Steps**\n\n- Running a command: `cargo test`\n\nDoor made.\n"), "{md}");
+        assert!(!md.contains("STATUS"), "the app's own status line is left out");
+        assert!(md.contains("\n## You\n\nNow paint it\n\n## Claude\n\n> Something broke.\n"), "{md}");
+        // written as a file of its own, never over another
+        let a = Agent::detached_for_test("c-export", None);
+        let dir = paths::test_dir("chat-export");
+        assert!(a.export_markdown(&dir).is_err(), "nothing to export yet");
+        {
+            let mut st = a.st.lock().unwrap();
+            st.name = "Doors: v2?".into();
+            st.log = two_turns();
+        }
+        let one = a.export_markdown(&dir).unwrap();
+        let two = a.export_markdown(&dir).unwrap();
+        assert_ne!(one, two);
+        let name = one.file_name().unwrap().to_string_lossy().to_string();
+        assert!(name.starts_with("Doors v2 ") && name.ends_with(".md"), "{name}");
+        assert!(fs::read_to_string(&one).unwrap().starts_with("# Doors: v2?\n"));
+    }
 
     #[test]
     fn only_a_roblox_project_gets_the_roblox_part() {
@@ -12000,6 +12521,50 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         a.st.lock().unwrap().log.push(json!({"kind": "done"}));
         a.save();
         assert!(fs::read_to_string(chat_file(&a.id)).unwrap().contains("\"done\""));
+        let _ = fs::remove_file(chat_file(&a.id));
+    }
+
+    #[test]
+    fn pinned_and_archived_chats_keep_it_in_their_saved_state() {
+        let a = Agent::new(format!("c-pin-archive-{}", std::process::id()), "Shop");
+        a.st.lock().unwrap().log.push(json!({"kind": "user", "text": "Build the shop"}));
+        AGENTS.lock().unwrap().push(a.clone());
+        a.save();
+        let listed = |id: &str| listed().iter().any(|c| c["id"] == id);
+        let is_archived = |id: &str| archived().iter().any(|c| c["id"] == id);
+        // pinned while open: listed as pinned, and saved so
+        assert!(set_pinned(&a.id, true));
+        assert!(pinned(&[]).contains(&a.id));
+        let file = || serde_json::from_str::<Value>(&fs::read_to_string(chat_file(&a.id)).unwrap()).unwrap();
+        assert_eq!(file()["pinned"], true);
+        // archiving a working chat is refused; a finished one closes and leaves the lists, without being deleted
+        a.st.lock().unwrap().running = true;
+        assert!(archive_chat(&a.id).is_err_and(|e| e.contains("still working")));
+        a.st.lock().unwrap().running = false;
+        assert!(archive_chat(&a.id).is_ok());
+        assert!(get(&a.id).is_none(), "it closed");
+        assert!(chat_file(&a.id).exists(), "it is still saved");
+        assert!(!listed(&a.id) && is_archived(&a.id), "out of the list, in the archive");
+        assert!(history().iter().any(|c| c["id"] == a.id.as_str() && c["archived"] == true), "the app toolbox still finds it");
+        // a late save of the closed chat (its turn's end) keeps it archived
+        a.save();
+        assert!(is_archived(&a.id));
+        // a saved chat can be unpinned, and put back
+        assert!(set_pinned(&a.id, false) && file()["pinned"] == false);
+        assert!(unarchive_chat(&a.id));
+        assert!(listed(&a.id) && !is_archived(&a.id));
+        // opened again: it comes back with its pin, never archived
+        assert!(set_pinned(&a.id, true) && archive_chat(&a.id).is_ok());
+        let again = open_chat(&a.id).unwrap();
+        assert!(again.st.lock().unwrap().pinned && !again.st.lock().unwrap().archived);
+        remove_agent(&a.id);
+        assert!(listed(&a.id), "opening it took it out of the archive");
+        // an empty chat has nothing to archive; a chat that is gone says so
+        let empty = Agent::new(format!("c-archive-empty-{}", std::process::id()), "Empty");
+        AGENTS.lock().unwrap().push(empty.clone());
+        assert!(archive_chat(&empty.id).is_err_and(|e| e.contains("empty")) && get(&empty.id).is_some());
+        remove_agent(&empty.id);
+        assert!(archive_chat("c-no-such-chat").is_err());
         let _ = fs::remove_file(chat_file(&a.id));
     }
 

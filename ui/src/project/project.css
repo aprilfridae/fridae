@@ -1,0 +1,13 @@
+/* The project panel's git: the branch list and the new branch's name grow open under the buttons that open them and
+   fold back into them; the commit box grows with its message; "2 ahead · 1 behind" sits beside Push and Pull. */
+.pd-grow { display: grid; grid-template-rows: 0fr; opacity: 0; transform: translateY(-4px);
+  transition: grid-template-rows 300ms cubic-bezier(0.32, 0.72, 0, 1), opacity 200ms ease, transform 300ms cubic-bezier(0.32, 0.72, 0, 1); }
+.pd-grow.open { grid-template-rows: 1fr; opacity: 1; transform: none; }
+.pd-grow > .pd-in { min-height: 0; overflow: hidden; }
+.pd-grow .pd-in > :first-child { margin-top: 4px; }
+.pd-brs { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 4px; }
+.pd-brs .pill { font-family: var(--mono); }
+#pd-branch > .act { margin-top: 10px; }
+#pd-msg { display: block; width: 100%; height: var(--h-m); min-height: var(--h-m); padding: 8px 12px; line-height: 1.4; resize: none; overflow-y: auto; font-family: inherit; }
+#pd-ab { margin: 0 0 0 4px; font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: reduce) { .pd-grow { transition: none; transform: none; } }

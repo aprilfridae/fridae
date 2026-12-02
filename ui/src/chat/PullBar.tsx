@@ -71,8 +71,11 @@ const bodyKeys = new WeakMap<object, string>();
 let bodyN = 0;
 const bodyKey = (t: any) => { if (!t || (typeof t !== "object" && typeof t !== "function")) return "b:" + String(t); let k = bodyKeys.get(t); if (!k) { k = "b" + ++bodyN; bodyKeys.set(t, k); } return k; };
 
-/* the spring the drawer grows and shrinks on: a little past, then back (stiffness, damping, unit mass) */
-const STIFF = 380, DAMP = 30;
+/* the spring the drawer grows and shrinks on: a little past, then back (stiffness, damping, unit mass). What grows out
+   of the message box (Sprout.tsx) moves on the same one, so the two feel alike. */
+export const STIFF = 380, DAMP = 30;
+/* how long what a drawer held takes to fade out under another's */
+export const SWAP_FADE = 140;
 const still = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 /* a screen with no pointer to hover with (a phone): the tab stays out, or there would be no way to it */
 const noHover = () => typeof matchMedia === "function" && matchMedia("(hover: none)").matches;
@@ -178,7 +181,7 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
       if (kid && live.current) kid.style.maxHeight = live.current.h === "fit" && !live.current.fill ? room() + "px" : "";
     }
     /* what the drawer it took the place of held, fading out in the same shape */
-    const lv = leavingRef.current, gone = lv ? Math.max(0, 1 - (performance.now() - lv.at) / 140) : 0;
+    const lv = leavingRef.current, gone = lv ? Math.max(0, 1 - (performance.now() - lv.at) / SWAP_FADE) : 0;
     if (lv && leaveBox.current) { const st = leaveBox.current.style; st.left = x + "px"; st.width = dw + "px"; st.height = oh + "px"; st.opacity = String(lv.op * gone); }
     if (lv && !gone) { leavingRef.current = null; redraw((n) => n + 1); }
     if (tab.current) {

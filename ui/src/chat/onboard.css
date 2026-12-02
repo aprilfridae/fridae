@@ -1,0 +1,34 @@
+/* The welcome card on a brand-new install (StartCard.tsx, Welcome): three numbered steps joined by a thin line, a
+   tick on each one done, and the step to do next open below its name. Opening and closing grow out of the step and
+   sink back into it. */
+.ob { max-width: 62ch; padding: 20px 20px 16px; animation: rise var(--t-slow) var(--ease) both; }
+.ob > h4 { font-size: 15px; margin: 0 0 4px; }
+.ob > p { margin: 0 0 16px; }
+.ob-steps { list-style: none; margin: 0; padding: 0; }
+.ob-step { position: relative; display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 14px; padding: 0 0 16px; }
+/* the line from one step's mark down to the next */
+.ob-step:not(:last-child)::before { content: ""; position: absolute; left: 11.5px; top: 28px; bottom: 4px; width: 1px; background: var(--line-strong); }
+.ob-step.done:not(:last-child)::before { background: color-mix(in srgb, var(--text) 40%, transparent); }
+.ob-mark { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; font: 600 12px/1 var(--sans); color: var(--faint);
+  box-shadow: inset 0 0 0 1.5px var(--quiet); transition: background-color var(--t-mid) ease, color var(--t-mid) ease, box-shadow var(--t-mid) ease; }
+.ob-step.ob-now .ob-mark { color: var(--text); box-shadow: inset 0 0 0 1.5px var(--text), 0 0 0 4px color-mix(in srgb, var(--text) 10%, transparent); }
+.ob-step.done .ob-mark { background: var(--text); color: var(--ink); box-shadow: none; }
+.ob-text { min-width: 0; padding-top: 2px; }
+.ob-text b { display: flex; align-items: center; gap: 8px; font-weight: 500; font-size: 14px; line-height: 20px; }
+.ob-step:not(.ob-now):not(.done) .ob-text b { color: var(--dim); }
+.ob-text small { display: block; margin-top: 2px; color: var(--dim); font-size: 13px; line-height: 1.5; }
+.ob-opt { padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line-strong); color: var(--faint); font-size: 11px; font-weight: 500; line-height: 16px; }
+/* "(done)" for a screen reader; the tick says it on screen */
+.ob-said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* the open step's buttons grow out of it, and sink back when the step is done */
+.ob-body { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows var(--t-slow) var(--ease), opacity var(--t-mid) ease; }
+.ob-body-in { min-height: 0; overflow: hidden; }
+.ob-step.ob-now .ob-body { grid-template-rows: 1fr; opacity: 1; }
+.ob-body .act { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 0 2px; }
+.ob-step:not(.ob-now) .ob-body { visibility: hidden; transition: grid-template-rows var(--t-slow) var(--ease), opacity var(--t-mid) ease, visibility 0s linear var(--t-slow); }
+.ob .ob-jump { margin: 0 0 4px 38px; }
+.ob .ob-jump .linkish { margin-left: 4px; }
+.ob-foot { display: flex; justify-content: flex-end; margin-top: 4px; padding-top: 12px; border-top: 1px solid var(--line); }
+.ob-foot .linkish { color: var(--dim); }
+.ob-foot .linkish:hover { color: var(--text); }
+@media (prefers-reduced-motion: reduce) { .ob, .ob-body, .ob-mark { animation: none; transition: none; } }

@@ -21,6 +21,10 @@ use crate::{
     plugin, projects, promo, promo_tab, research, studio_run, studio_watch, team, textures, update, usage,
 };
 
+// the diagnostic report (Settings › About) and the first run's welcome card
+mod diag;
+mod first_run;
+
 type Reply = Response<Cursor<Vec<u8>>>;
 
 fn header(name: &str, value: &str) -> Header {
@@ -172,6 +176,8 @@ fn status() -> Value {
         "studio": paths::studio_mcp().is_some(), "blender": blender_found(),
         "busy": agents::agents().iter().any(|a| a.busy()), "max_agents": MAX_AGENTS, "slots_used": agents::slots_used(), "models": MODELS,
         "limits": crate::limits::state(), "plugin": plugin::status(), "git": projects::git_installed(), "gemini": !paths::gemini_key().is_empty(), "gemini_api": paths::gemini_api_on(), "gemini_images": paths::gemini_images_on(), "strong_lead": paths::strong_lead_on(), "compact_idle": paths::compact_idle(), "compact_after": paths::compact_after(), "swarm_ceiling": crate::swarm::ceiling(), "env_keys": paths::env_keys_on(), "settings_put_back": paths::put_back_at_start(), "alerts": crate::alerts::on(), "version": VERSION, "update": update::state(), "commands": paths::allowed_commands(), "remote_asks": crate::remote_host::asks_waiting(),
+        // a brand-new install: the empty start shows the three-step welcome card (server/first_run.rs)
+        "first_run": first_run::open(),
     })
 }
 
@@ -200,7 +206,9 @@ fn get(path: &str, url: &str) -> Reply {
         static BOOT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| crate::remote_common::random_hex(8));
         send_json(json!({"events": BUS.after(after, wait), "boot": *BOOT}))
     } else if path == "/api/history" {
-        send_json(json!({"chats": agents::history(), "deleted": agents::deleted()}))
+        // `archived`: Settings › Chats' archived chats; `pinned`: the chats pinned to the top of their project
+        let chats = agents::listed();
+        send_json(json!({"pinned": agents::pinned(&chats), "chats": chats, "deleted": agents::deleted(), "archived": agents::archived()}))
     } else if path == "/api/search" {
         // search across chats: their names and what the user and the AI wrote (search.rs)
         send_json(crate::search::search(&unescape(&query(url, "q").unwrap_or_default().replace('+', " "))))
@@ -220,6 +228,16 @@ fn get(path: &str, url: &str) -> Reply {
     } else if path == "/api/codemap" {
         // Overview's Chats map: a project's code map (`codemap`), started in the background when it has none yet
         send_json(crate::codemap::view(&unescape(&query(url, "path").unwrap_or_default())))
+    } else if path == "/api/mentions" {
+        // the message box's "@" list: a saved project's files (`codemap::files`) and the Knowledge notes
+        send_json(mentions(&unescape(&query(url, "path").unwrap_or_default())))
+    } else if path == "/api/skill-list" {
+        // the message box's "/" list: the user's skills (`skills::names`)
+        let project = unescape(&query(url, "path").unwrap_or_default());
+        send_json(json!({"skills": crate::skills::names(Some(project.as_str()).filter(|p| !p.is_empty() && projects::known(p)))}))
+    } else if path == "/api/chat-usage" {
+        // the hover on a chat's context meter: the chat's tokens and cost so far (`usage::chat_total`)
+        send_json(usage::chat_total(&unescape(&query(url, "chat").unwrap_or_default())))
     } else if path == "/api/knowledge-graph" {
         // Overview's Knowledge map: every note on the librarian's shelves and the [[links]] between them
         send_json(crate::knowledge_graph::graph())
@@ -265,6 +283,16 @@ fn get(path: &str, url: &str) -> Reply {
     } else {
         not_found()
     }
+}
+
+/// The message box's "@" list: `{files, notes}`. Files only for a project the app knows (never any folder a page
+/// names), as paths inside it; notes as `{title, path, category}` from the Knowledge map.
+fn mentions(project: &str) -> Value {
+    let files = if !project.is_empty() && projects::known(project) { crate::codemap::files(project, crate::codemap::LIST_MOST) } else { Vec::new() };
+    let graph = crate::knowledge_graph::graph();
+    let notes: Vec<Value> = graph["notes"].as_array().into_iter().flatten().filter(|n| n["kind"] != "skill")
+        .map(|n| json!({"title": n["title"], "path": n["path"], "category": n["category"]})).collect();
+    json!({"files": files, "notes": notes})
 }
 
 /// Close the app and let the updater script swap the new version in.
@@ -316,6 +344,21 @@ fn post(path: &str, body: Value) -> Reply {
         "/api/compact-settings" => send_json(paths::set_compact_settings(&body)),
         "/api/notes-open" => send_json(json!({"ok": crate::notes::open(&text_of("scope"), &text_of("path"))})),
         "/api/knowledge-open" => send_json(crate::knowledge_graph::open(&text_of("path"))),
+        // the changes view's "Revert this file" and its "Put it back" (turns.rs): in the chat's own project folder only,
+        // and not while its AI is working there
+        "/api/changes/revert" | "/api/changes/put-back" => {
+            let chat = text_of("chat");
+            let live = agents::get(&chat);
+            if live.as_ref().is_some_and(|a| a.busy()) {
+                return send_json(json!({"ok": false, "error": "Wait until this chat has finished its turn."}));
+            }
+            let project = live.and_then(|a| a.project()).or_else(|| crate::turns::saved_project(&chat));
+            if path == "/api/changes/put-back" {
+                return send_json(crate::turns::put_back(project.as_deref(), &text_of("undo")));
+            }
+            let files: Vec<String> = [text_of("old"), text_of("path")].into_iter().filter(|p| !p.is_empty()).collect();
+            send_json(crate::turns::revert(project.as_deref(), &text_of("before"), &text_of("after"), &files))
+        }
         "/api/undo-night" => match target {
             Some(a) => send_json(a.undo_night(body["files_only"].as_bool().unwrap_or(false))),
             None => send_json(json!({"ok": false, "text": "That chat is gone."})),
@@ -351,6 +394,8 @@ fn post(path: &str, body: Value) -> Reply {
                 "rename" => done(projects::rename(&path, &text_of("name"))),
                 "pick" => send_json(json!({"ok": true, "path": projects::pick_folder()})),
                 "open" => send_json(json!({"ok": projects::open(&path, &text_of("what"))})),
+                // the apps Open in... offers (VS Code, Cursor, Terminal): those installed here
+                "apps" => send_json(json!({"ok": true, "apps": projects::open_with()})),
                 "forget" => {
                     projects::forget(&path);
                     send_json(json!({"ok": true}))
@@ -643,6 +688,15 @@ fn post(path: &str, body: Value) -> Reply {
         // a project's files copied to another of the user's computers, when a chat moves there (project_copy.rs)
         "/api/project-copy" => send_json(crate::project_copy::api(&body)),
         "/api/restore-chat" => send_json(json!({"ok": agents::restore_chat(&text_of("id"))})),
+        // the sidebar's Pin to top and Archive (agents.rs `set_pinned`, `archive_chat`); Put back undoes Archive
+        "/api/chat-pin" => send_json(json!({"ok": agents::set_pinned(&text_of("id"), body["on"].as_bool().unwrap_or(true))})),
+        "/api/chat-archive" => send_json(match text_of("action").as_str() {
+            "put_back" => json!({"ok": agents::unarchive_chat(&text_of("id"))}),
+            _ => match agents::archive_chat(&text_of("id")) {
+                Ok(()) => json!({"ok": true}),
+                Err(e) => json!({"ok": false, "error": e}),
+            },
+        }),
         // moving a chat to another of the user's computers, which the page drives (ui/src/remote/move.ts): "hold" (it
         // moves once its reply is over), "out" (the chat as it goes), "in" (on the computer it goes to) and "away"
         // (it is there now: it closes here)
@@ -701,6 +755,9 @@ fn post(path: &str, body: Value) -> Reply {
         }
         // Settings: desktop alerts when a chat finishes or needs the user (alerts.rs), and one to see what they look like
         "/api/alerts" => send_json(crate::alerts::set(&body)),
+        // the welcome card was finished or skipped; Settings › About copies the diagnostic report (server/diag.rs)
+        "/api/first-run" => send_json(first_run::finish()),
+        "/api/diagnostic" => send_json(diag::report()),
         "/api/alert-test" => {
             let chat = target.as_ref().map(|a| a.id.clone()).or_else(|| agents::agents().first().map(|a| a.id.clone())).unwrap_or_default();
             send_json(crate::alerts::test(&chat))
@@ -741,6 +798,40 @@ fn post(path: &str, body: Value) -> Reply {
         // a link in an AI's words (ui/src/chat/md.ts): a web page opens in this computer's browser, and a file or
         // folder is shown in Finder or Explorer (shown, never opened or run)
         "/api/open-url" => send_json(json!({"ok": web_link(&text_of("url")) && crate::paths::open_that(text_of("url")).is_ok()})),
+        // a chat's own controls (ui/src/chat/Rows.tsx): Edit and resend and Retry take the chat back to one of its
+        // messages (`Agent::rewind`); the window sends the message again itself
+        "/api/rewind" => match (target, body["n"].as_u64()) {
+            (Some(a), Some(n)) => match a.rewind(n as usize, &text_of("text")) {
+                Ok(()) => send_json(json!({"ok": true})),
+                Err(e) => send_json(json!({"ok": false, "error": e})),
+            },
+            _ => send_json(json!({"ok": false, "error": "That chat is gone."})),
+        },
+        // Fork chat from here: a new chat with the conversation up to that point (`Agent::fork`)
+        "/api/fork" => match target {
+            Some(a) => match a.fork(body["upto"].as_u64().unwrap_or(u64::MAX) as usize) {
+                Ok(chat) => send_json(json!({"ok": true, "agent": chat.id})),
+                Err(e) => send_json(json!({"ok": false, "error": e})),
+            },
+            None => send_json(json!({"ok": false, "error": "That chat is gone."})),
+        },
+        // Export chat: the conversation as a Markdown file in the Downloads folder, shown in Finder or Explorer
+        "/api/export-chat" => match target {
+            Some(a) => {
+                let home = crate::paths::home_dir();
+                let downloads = home.join("Downloads");
+                let dir = if downloads.is_dir() { downloads } else { home };
+                match a.export_markdown(&dir) {
+                    Ok(file) => {
+                        let path = file.display().to_string();
+                        crate::promo::reveal_path(&path);
+                        send_json(json!({"ok": true, "path": path}))
+                    }
+                    Err(e) => send_json(json!({"ok": false, "error": e})),
+                }
+            }
+            None => send_json(json!({"ok": false, "error": "That chat is gone."})),
+        },
         "/api/reveal" => {
             let p = text_of("path");
             send_json(json!({"ok": may_reveal(&p) && crate::promo::reveal_path(&p)}))

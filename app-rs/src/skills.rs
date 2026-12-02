@@ -546,6 +546,16 @@ pub fn warm(project: Option<&str>) {
     let _ = index_for(project, None);
 }
 
+/// The message box's `/` list (`/api/skill-list`): each library skill's id, description, which kind of project it is
+/// for and whether Claude Code lists it itself, from the kept suggestion index. Never waited for: empty while the
+/// index is first made (that starts it).
+pub fn names(project: Option<&str>) -> Vec<Value> {
+    let project = project.filter(|p| Path::new(p).is_dir());
+    index_for(project, None)
+        .map(|ix| ix.entries.iter().map(|e| json!({"id": e.id, "description": e.description, "applies": e.applies, "native": e.native})).collect())
+        .unwrap_or_default()
+}
+
 /// The keyword fallback: [(index of the entry, score)] best first, over the skills `keep` lets through.
 fn keyword_hits(index: &Index, query: &HashSet<String>, keep: &dyn Fn(&Entry) -> bool) -> Vec<(usize, f64)> {
     let total: f64 = query.iter().map(|w| index.idf(w)).sum();

@@ -67,9 +67,16 @@ export const ProjectRow = memo(function ProjectRow({ path, name, game, cls, n, s
   );
 });
 
-/* `path`: "" for this computer's chats of no project, "<machine>~" for another computer's */
-export const NoneRow = memo(function NoneRow({ path, cls, busy, ais, where }: { path: string; cls: string; busy: boolean; ais: string; where: string }) {
-  return <button class={"proj none" + cls + (cls.includes(" on") ? " open" : "")} title={where ? "Chats on " + where.split(" · ")[0] + " that belong to no project" : "Chats that belong to no project"} data-k={path ? "none:" + path.slice(0, -1) : "none"} onClick={() => host.showProject(path)}><span class="p-ico">{LOOSE}</span><span class="p-name"><b>No project</b><Where where={where} /></span><span class="state"><NewChat path={path} name="No project" />{busy && <span class="dot live"></span>}</span><span class="p-fold">{FOLD}</span></button>;
+/* `path`: "" for this computer's chats of no project, "<machine>~" for another computer's. Pressed while in front, its
+   chats fold away or open again, as a project's do. */
+export const NoneRow = memo(function NoneRow({ path, cls, busy, ais, where, open, fold, front }: { path: string; cls: string; busy: boolean; ais: string; where: string; open: boolean; fold: string; front: boolean }) {
+  const press = () => {
+    if (front) { foldProj(fold, !open); return; }
+    if (!open) foldProj(fold, true);
+    host.showProject(path);
+  };
+  return <button class={"proj none" + cls + (open ? " open" : "")} title={where ? "Chats on " + where.split(" · ")[0] + " that belong to no project" : "Chats that belong to no project"} data-k={path ? "none:" + path.slice(0, -1) : "none"} data-fold={fold} aria-expanded={open ? "true" : "false"} onClick={press}><span class="p-ico">{LOOSE}</span><span class="p-name"><b>No project</b><Where where={where} /></span><span class="state"><NewChat path={path} name="No project" />{busy && <span class="dot live"></span>}</span>
+    <span class="p-fold" aria-hidden="true" title={open ? "Fold away its chats" : "Show its chats"} onClick={(ev) => { ev.stopPropagation(); foldProj(fold, !open); }}>{FOLD}</span></button>;
 });
 
 export const AddRow = memo(function AddRow({ on }: { on: boolean }) {
@@ -80,15 +87,17 @@ export const AddRow = memo(function AddRow({ on }: { on: boolean }) {
   );
 });
 
-type ChatProps = { id: string; name: string; on: boolean; live: boolean; count: number; open: boolean; tip: string; ai: string; where: string };
-export const ChatRow = memo(function ChatRow({ id, name, on, live, count, open, tip, ai, where }: ChatProps) {
+/* a pinned chat's small pin, after its name (Pin to top in its right-click menu) */
+const PIN = <svg aria-hidden="true" width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M7.6 1.5l2.9 2.9-1.6.6-1.9 1.9.2 2.2-1 1-2.1-2.1-2.4 2.4M3 6.9 1.9 5.9l1-1 2.2.2 1.9-1.9z" /></svg>;
+type ChatProps = { id: string; name: string; on: boolean; live: boolean; count: number; open: boolean; tip: string; ai: string; where: string; pinned: boolean };
+export const ChatRow = memo(function ChatRow({ id, name, on, live, count, open, tip, ai, where, pinned }: ChatProps) {
   const many = count === 1 ? "expert" : count + " experts";
   return (
     <div class="s-chat">
       {count > 0 && <button class="s-tw" data-k={"t:" + id} aria-controls={"kids-" + id} aria-expanded={open ? "true" : "false"} aria-label={(open ? "Hide the " : "Show the ") + many + " of " + name} title={(open ? "Hide" : "Show") + " the experts this chat started"}
         onClick={() => foldSide("k:" + id, xpOpen(id), () => setXpOpen(id, !xpOpen(id)))}>{CHEVRON}</button>}
       <button class={"s-row" + (on ? " on" : "")} data-k={"c:" + id} title={tip} aria-current={on ? "true" : undefined} onClick={() => host.openChat(id)}>
-        <b>{name}</b>{live && <span class="s-now">Working</span>}{where && <span class="s-where">{where}</span>}<span class={"s-ai" + (live ? " live" : "")} title={AI_NAME[ai] || ai}><AiLogo ai={ai} size={12} /></span>
+        <b>{name}</b>{pinned && <span class="s-pin" title="Pinned to the top of the project's chats">{PIN}</span>}{live && <span class="s-now">Working</span>}{where && <span class="s-where">{where}</span>}<span class={"s-ai" + (live ? " live" : "")} title={AI_NAME[ai] || ai}><AiLogo ai={ai} size={12} /></span>
       </button>
     </div>
   );

@@ -24,7 +24,7 @@ export const NAV: { title: string; pages: Page[] }[] = [
   ] },
   { title: "Help", pages: [
     { id: "guide", name: "Guide", icon: svg(<><circle cx="8" cy="8" r="5.5" /><path d="M6.3 6.300a1.8 1.8 0 1 1 2.5 1.700c-.500.3-.800.6-.800 1.200M8 11.300v.100" /></>), lede: "What Fridae can do. Pick one to put an example in the message box." },
-    { id: "about", name: "About", icon: svg(<><circle cx="8" cy="8" r="5.5" /><path d="M8 7.500V11M8 5v.100" /></>), lede: "Fridae's version and updates." },
+    { id: "about", name: "About", icon: svg(<><circle cx="8" cy="8" r="5.5" /><path d="M8 7.500V11M8 5v.100" /></>), lede: "Fridae's version, updates, and a report to send with a problem." },
   ] },
 ];
 export const PAGES: Page[] = NAV.flatMap((g) => g.pages);

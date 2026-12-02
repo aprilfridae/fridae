@@ -10,6 +10,14 @@ import { findOpen } from "../chat/Find";
 import { changesToggle } from "../changes/Changes";
 import { ovMode, setMode } from "../overview/mode";
 import { noteFindOpen } from "../overview/Knowledge";
+import { exportChat } from "../chat/convo";
+
+/* Export this chat (the palette's row, and the chat menu's): the chat in front, as a Markdown file in Downloads */
+export function exportCurrent() {
+  closePalette();
+  const p = H.view === "chat" && H.current ? H.agents.get(H.current) : null;
+  exportChat(p);
+}
 
 /* the chats of the project in front, as its list has them: where previous, next and Command+1 to 9 go */
 export function projectChats(): { id: string; name: string }[] {

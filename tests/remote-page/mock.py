@@ -149,6 +149,17 @@ if ACCOUNTS:
         if ":" not in _x: _v["sign_out"] = _x in SIGNS_OUT
     STATUS["ai"]["install"] = {"can": ["claude", "gemini", "chatgpt", "cursor", "opencode"], "now": None, "waiting": [], "done": {}}
 
+# MOCK_NEW_INSTALL=1: a brand-new install (server/first_run.rs): no project, no chat, no paired computer, Claude
+# installed but signed out, nothing else, so the empty start shows the welcome card. POST /mock/status merges into the
+# status, to walk through its steps (e.g. {"ai": {...}} with Claude signed in, or {"studio": true, "blender": true}).
+NEW_INSTALL = bool(os.environ.get("MOCK_NEW_INSTALL"))
+if NEW_INSTALL:
+    STATUS.update({"first_run": True, "studio": False, "blender": False})
+    STATUS["ai"]["installed"] = {"claude": True, "gemini": False, "cursor": False, "opencode": False}
+    STATUS["ai"]["sign_in"] = {"claude": {"offered": True, "state": "out", "checked": True}, "gemini": {"offered": True, "state": "unknown"}, "cursor": {"offered": True, "state": "unknown"}}
+    STATUS["ai"]["accounts"] = {}
+    STATUS["ai"]["opencode"] = {"signed_in": [], "known": True}
+
 if os.environ.get("MOCK_DEMO"):   # the README's pictures show the app's real version, not the tests' made-up one
     import re as _re
     _v = _re.search(r'^VERSION = "([^"]+)"', open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python", "rbxpaths.py")).read(), _re.M)
@@ -160,6 +171,7 @@ def local0():
     if os.environ.get("MOCK_DEMO"):   # the README's screenshots: made-up projects and chats (demo.py)
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import demo
         return demo.local(NOW)
+    if NEW_INSTALL: return {"projects": [], "events": [], "history": {"chats": [], "deleted": []}, "next": 1}
     return {"projects": [{"path": A, "name": "Obby Rush", "type": "game", "bible": True}],
             "events": [{"id": 1, "kind": "agent_new", "agent": "a1", "name": "Lava stage", "ai": "claude"},
                        {"id": 2, "kind": "project", "agent": "a1", "path": A, "name": "Obby Rush", "type": "game", "bible": True},
@@ -187,6 +199,7 @@ def remote0(mid):
 
 FP1, FP2 = "a1" * 32, "b2" * 32
 def machines0():
+    if NEW_INSTALL: return {}
     ms = {"m1": {"id": "m1", "name": "Desktop", "addr": "192.168.1.20", "port": 47530, "fp": FP1, "online": True, "last_seen": NOW}}
     if ACCOUNTS:
         ms["m3"] = {"id": "m3", "name": "dockert1", "addr": "192.168.1.40", "port": 47530, "fp": "c3" * 32, "online": True, "last_seen": NOW}
@@ -387,6 +400,18 @@ def compacted(st, aid, why, cid=None):
     push(st["events"], {"kind": "compact", "agent": aid, "cid": cid, "state": "done", "why": why, "before": before, "after": after, "error": None})
     if ctx: push(st["events"], dict(ctx[-1], used=after, at=time.time()))
 
+# what /api/changes answers: a turn that changed a Luau script, a Rust file and a stylesheet, added one and deleted one
+CHANGES = [
+    {"path": "src/server/Shop.server.lua", "status": "M", "add": 6, "del": 2, "binary": False, "big": False, "diff":
+     "@@ -12,9 +12,13 @@ local Shop = {}\n local Players = game:GetService(\"Players\")\n local Remotes = require(script.Parent.Remotes)\n \n-local PRICE = 100\n-function Shop.buy(player, item)\n+local PRICE = 120 -- the new price\n+function Shop.buy(player: Player, item: string): boolean\n+\tlocal coins = player:GetAttribute(\"Coins\") or 0\n+\tif coins < PRICE then\n+\t\treturn false\n+\tend\n \tplayer:SetAttribute(\"Coins\", coins - PRICE)\n \treturn true\n end\n@@ -40,3 +44,3 @@ function Shop.init()\n \tRemotes.Buy.OnServerInvoke = Shop.buy\n-\tprint(\"shop ready\")\n+\tprint(\"Shop ready\")\n end"},
+    {"path": "app-rs/src/turns.rs", "status": "M", "add": 3, "del": 1, "binary": False, "big": False, "diff":
+     "@@ -101,6 +101,8 @@ fn safe_id(chat: &str) -> String {\n /// The snapshot repository of a project folder.\n pub fn repo_for(root: &Path, project: &Path) -> PathBuf {\n-    let canon = project.to_path_buf();\n+    // links followed, so one folder has one repository\n+    let canon = project.canonicalize().unwrap_or_else(|_| project.to_path_buf());\n+    let hash = Sha256::digest(canon.to_string_lossy().as_bytes());\n     root.join(format!(\"{key}.git\"))\n }"},
+    {"path": "ui/src/shop.css", "status": "A", "add": 4, "del": 0, "binary": False, "big": False, "diff":
+     "@@ -0,0 +1,4 @@\n+.shop { display: grid; gap: 8px; }\n+.shop button { border-radius: 10px; }\n+.shop .price { color: #e5a23c; font-weight: 600; }\n+/* sold out */"},
+    {"path": "notes/old-plan.md", "status": "D", "add": 0, "del": 2, "binary": False, "big": False, "diff":
+     "@@ -1,2 +0,0 @@\n-# The old plan\n-Sell hats first."},
+]
+
 def chat_api(st, p, q, body, prefix):
     """What both this computer and a fake remote answer for a chat: new, send, ai, project, history, review."""
     if p == "/api/new":
@@ -417,6 +442,14 @@ def chat_api(st, p, q, body, prefix):
             with COND: push(st["events"], {"kind": "btw", "agent": aid, "bid": bid, "state": "done", "answer": "I'm **reading** the shop's script, then I'll add the buy button."}); COND.notify_all()
         threading.Timer(1.2, answer).start()
         return {"ok": True, "bid": bid}
+    # the changes view (app-rs turns.rs): a sample turn's files with real diffs, and Revert / Put it back
+    if p == "/api/changes": return {"ok": True, "files": CHANGES}
+    if p == "/api/changes/revert":
+        if (body.get("path") or "").startswith("/") or ".." in (body.get("path") or "").split("/"):
+            return {"ok": False, "error": "That file is outside the project."}
+        return {"ok": True, "undo": "u" + str(int(time.time() * 1000))}
+    if p == "/api/changes/put-back":
+        return {"ok": True} if (body.get("undo") or "").startswith("u") else {"ok": False, "error": "That can't be put back any more."}
     if p == "/api/compact":
         aid = body.get("agent")
         with COND:
@@ -517,6 +550,32 @@ def chat_api(st, p, q, body, prefix):
             if not there:
                 there = dict(src, path="H:/games/" + src["name"]); dst["projects"].append(there)
         return {"ok": True, "path": there["path"], "files": 3, "bytes": 1200}
+    if p in ("/api/rewind", "/api/fork"):   # agents.rs rewind and fork: a chat drawn again (or a new one) from its log up to a message
+        aid = body.get("agent")
+        with COND:
+            mine = [e for e in st["events"] if e.get("agent") == aid]
+            back = max((i for i, e in enumerate(mine) if e["kind"] == "rewound"), default=-1)
+            log = [e for e in mine[back + 1:] if e["kind"] not in ("agent_new", "busy", "starting", "queued", "model")]
+            users = [i for i, e in enumerate(log) if e["kind"] == "user"]
+            if p == "/api/rewind":
+                n = body.get("n")
+                if not isinstance(n, int) or n >= len(users) or log[users[n]].get("text") != body.get("text"):
+                    return {"ok": False, "error": "That message is no longer in this chat."}
+                push(st["events"], {"kind": "rewound", "agent": aid}); to = aid
+                kept = log[:users[n]]
+            else:
+                upto = body.get("upto", 10 ** 9)
+                kept = [e for e in log[:users[upto] if upto < len(users) else len(log)] if e["kind"] in ("user", "text", "images", "error", "tool", "tool_out", "ai")]
+                if not any(e["kind"] == "user" for e in kept): return {"ok": False, "error": "There is nothing to fork yet."}
+                to = prefix + str(100 + st["next"]); st["next"] += 1
+                name = next((e.get("name") for e in reversed(mine) if e["kind"] in ("agent_new", "renamed") and e.get("name")), "Chat")
+                push(st["events"], {"kind": "agent_new", "agent": to, "name": name + " (fork)", "ai": "claude"})
+            for e in kept:
+                push(st["events"], {k: v for k, v in dict(e, agent=to).items() if k != "id"})
+            push(st["events"], {"kind": "done", "agent": to}); COND.notify_all()
+        return {"ok": True, "agent": to} if p == "/api/fork" else {"ok": True}
+    if p == "/api/export-chat":   # agents.rs export_markdown: written into Downloads and shown in Finder
+        return {"ok": True, "path": "/Users/you/Downloads/" + "Shop chat 20261201-101500.md"}
     if p == "/api/open-chat":
         with COND:
             aid = prefix + "o" + str(st["next"]); st["next"] += 1
@@ -545,6 +604,72 @@ def codemap_of(path):
     return {"state": {"ok": True}, "building": False, "files": files, "links": links, "total_files": len(files)}
 
 
+# ---- the project panel's git (app-rs projects.rs git) and the sidebar's Pin to top and Archive (agents.rs) ----
+def git0():
+    """A project's repository as projects.rs git_state says it: two branches, ahead and behind its online copy as the
+    local tracking branch last saw it, and two files changed (so switching branches is refused until they're committed)."""
+    return {"installed": True, "repo": True, "branch": "main", "branches": ["main", "shop-menu"], "ahead": True, "ahead_by": 2, "behind_by": 1,
+            "upstream": "origin/main", "changes": [" M src/server/Shop.server.luau", "?? src/shared/Coins.luau"],
+            "commits": [{"hash": "4f2a9c1", "when": "2 hours ago", "subject": "Add the lava stage"}, {"hash": "b81e0d3", "when": "yesterday", "subject": "First version of the obby"}],
+            "remote": "https://github.com/you/obby-rush.git", "identity": True}
+
+def git_and_pins(st, p, body):
+    g = st.setdefault("git", git0()); h = st["history"]
+    h.setdefault("pinned", []); h.setdefault("archived", [{"id": "s20", "name": "Old shop prices", "project": A, "ai": "claude", "updated": NOW - 3 * 86400, "messages": 6, "archived": True}])
+    if p == "/api/history": return h
+    if p == "/api/project" and body and body.get("action") == "apps":   # Open in...: the apps installed here
+        return {"ok": True, "apps": [{"id": "vscode", "name": "VS Code"}, {"id": "cursor", "name": "Cursor"}, {"id": "terminal", "name": "Terminal"}]}
+    if p == "/api/project" and body and body.get("action") == "open": return {"ok": True}
+    if p == "/api/git":
+        act = body.get("action")
+        if act == "switch":
+            if (body.get("branch") or "") not in g["branches"]: return {"ok": False, "text": "That branch is not in this project. Pick one from the list.", "state": g}
+            if g["changes"]: return {"ok": False, "text": "Some files have changes that are not committed. Commit them first, then switch: Fridae never switches branches over work that is not saved in a commit.", "state": g}
+            g["branch"] = body["branch"]; g["ahead_by"] = g["behind_by"] = 0 if g["branch"] != "main" else g["ahead_by"]
+            return {"ok": True, "text": "Switched to branch '" + g["branch"] + "'", "state": g}
+        if act == "branch":
+            name = (body.get("name") or "").strip()
+            if not name: return {"ok": False, "text": "Type a name for the new branch first.", "state": g}
+            if name.startswith("-") or " " in name: return {"ok": False, "text": "A branch name cannot start with a dash or have spaces in it. Try something like fix-the-menu.", "state": g}
+            if name in g["branches"]: return {"ok": False, "text": "There is already a branch called " + name + ". Pick it from the list to switch to it.", "state": g}
+            g["branches"] = sorted(g["branches"] + [name]); g["branch"] = name; g["upstream"] = ""; g["ahead_by"] = g["behind_by"] = 0
+            return {"ok": True, "text": "Switched to a new branch '" + name + "'", "state": g}
+        if act == "message":
+            time.sleep(1.2)
+            if not g["changes"]: return {"ok": False, "text": "Nothing has changed since the last commit, so there is nothing to describe.", "state": g}
+            return {"ok": True, "message": "Raise the shop's prices and add a coins module\n\nShop.server.luau charges 120 coins; Coins.luau keeps each player's balance.", "text": "Written by DeepSeek 4.1 Flash. Read it over, then press Commit.", "state": g}
+        if act == "commit":
+            if not (body.get("message") or "").strip(): return {"ok": False, "text": "Write a short note about what changed first.", "state": g}
+            g["commits"].insert(0, {"hash": "9c0ffee", "when": "just now", "subject": body["message"].split("\n")[0]}); g["changes"] = []
+            if g["upstream"]: g["ahead_by"] += 1
+            return {"ok": True, "text": "[" + g["branch"] + " 9c0ffee] " + body["message"].split("\n")[0], "state": g}
+        if act in ("push", "pull"):
+            if act == "push": g["ahead_by"] = 0
+            else: g["behind_by"] = 0
+            return {"ok": True, "text": "Done.", "state": g}
+        return {"ok": True, "text": "", "state": g}
+    if p == "/api/chat-pin":
+        i = body.get("id"); h["pinned"] = [x for x in h["pinned"] if x != i] + ([i] if body.get("on", True) else [])
+        return {"ok": True}
+    if p == "/api/chat-archive":
+        i = body.get("id")
+        if body.get("action") == "put_back":
+            c = next((x for x in h["archived"] if x["id"] == i), None)
+            if not c: return {"ok": False}
+            h["archived"].remove(c); h["chats"].insert(0, dict(c, archived=False)); return {"ok": True}
+        with COND:
+            ev = [e for e in st["events"] if e.get("agent") == i]
+            if not any(e["kind"] == "user" for e in ev): return {"ok": False, "error": "This chat is empty, so there is nothing to archive. Close it instead."}
+            flags = [e for e in ev if e["kind"] in ("busy", "done")]
+            if flags and flags[-1]["kind"] == "busy" and flags[-1].get("value"): return {"ok": False, "error": "It is still working. Stop it or let it finish, then archive it."}
+            name = next((e["name"] for e in reversed(ev) if e["kind"] in ("agent_new", "renamed")), "Chat")
+            proj = next((e.get("path") for e in reversed(ev) if e["kind"] == "project"), "")
+            push(st["events"], {"kind": "agent_removed", "agent": i}); COND.notify_all()
+        h["archived"].insert(0, {"id": i, "name": name, "project": proj, "ai": "claude", "updated": time.time(), "messages": sum(1 for e in ev if e["kind"] == "user"), "archived": True, "pinned": i in h["pinned"]})
+        return {"ok": True}
+    return None
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def send(self, obj, code=200, ctype="application/json"):
@@ -568,6 +693,9 @@ class H(BaseHTTPRequestHandler):
         if p in ("/", "/index.html"): return self.send(open(UI + "/index.html", "rb").read(), ctype="text/html; charset=utf-8")
         # ---- the harness's own ----
         if p == "/mock/reset": reset(); return self.send({"ok": True})
+        if p == "/mock/status":   # merged into this computer's status (MOCK_NEW_INSTALL's steps)
+            for k, v in (body or {}).items(): STATUS[k] = dict(STATUS.get(k) or {}, **v) if isinstance(v, dict) else v
+            return self.send({"ok": True})
         if p == "/mock/posts": return self.send(POSTS)
         if p == "/mock/push":
             with COND: push(S["local"]["events"], body); COND.notify_all()
@@ -673,6 +801,16 @@ class H(BaseHTTPRequestHandler):
             return self.send({"on": True, "port": 47530, "id": "me", "name": HERE["given"] or "Laptop", "system_name": "Laptop", "fp": "c3" * 32, "devices": [], "code": None, "error": None})
         if p == "/api/notes": return self.send({"all": {"notes": 0, "rules": 0}})
         if p == "/api/codemap": return self.send(codemap_of(q.get("path", [""])[0]))
+        # the message box's "@" list (a project's files and the Knowledge notes), its "/" skills, and a chat's usage
+        if p == "/api/mentions":
+            files = ["README.md", "default.project.json", "src/client/DoubleJump.client.luau", "src/client/Ui/ShopMenu.client.luau", "src/server/Lava.server.luau", "src/shared/Config.luau", "docs/game bible.md"] if q.get("path", [""])[0] else []
+            return self.send({"files": files, "notes": [{"title": n["title"], "path": n["path"], "category": n["category"]} for n in KN["notes"] if n["kind"] != "skill"]})
+        if p == "/api/skill-list":
+            return self.send({"skills": [{"id": "review", "description": "Review the changes for bugs before they ship.", "applies": "both", "native": True},
+                                         {"id": "roblox-ui", "description": "Roblox UI and visual effects patterns: scaling, tweens, juicy game feel.", "applies": "game", "native": False},
+                                         {"id": "test-plan", "description": "Write a test plan for a feature.", "applies": "both", "native": False}]})
+        if p == "/api/chat-usage":
+            return self.send({"turns": 6, "input": 18400, "output": 9200, "cache_read": 1203000, "cache_write": 64000, "total": 1294600, "cost": 2.41, "costed": 6, "unreported": 0})
         if p == "/api/knowledge-graph": return self.send({"notes": KN["notes"], "links": [list(l) for l in KN["links"]], "categories": KN["categories"]})
         # Setup's skills: the library (one entry per skill on the map, with its category) and, once, the line saying
         # how the skills and notes were sorted into categories; {action: "sorted_seen"} says it was shown
@@ -720,6 +858,10 @@ class H(BaseHTTPRequestHandler):
                 STATUS["ai"]["sign_in"][x] = {"offered": True, "state": "out", "sign_out": True, "login": {"state": "", "message": ""}}
                 return self.send({"ok": True})
             return self.send(dict(cur, ok=True))
+        # the welcome card finished or skipped, and Settings › About's diagnostic report (made up, already cleaned)
+        if p == "/api/first-run": STATUS["first_run"] = False; return self.send({"ok": True})
+        if p == "/api/diagnostic":
+            return self.send({"ok": True, "text": "Fridae " + STATUS["version"] + "\nSystem: macOS 15.2 (aarch64)\n\nAIs\n- Claude Code: found, version 2.1.40, signed in (new chats start on it)\n- Gemini (Antigravity): not found\n- Cursor: found, version 2025.11.25-d5b3271, signed out\n- OpenCode: found, version 1.4.0\n- ChatGPT (Codex): not found\n\nTools\n- Roblox Studio's MCP server: on\n- Studio plugin: version 7 installed, this app's is 7, connected\n- Blender: found\n- Git: found\n- Updates: current\n\nRecent errors (the last 2 since the app started, newest last)\n- Could not read ~/Documents/Obby Rush/src/a.lua: no such file\n- Claude is not signed in. Sign in, then send your message again."})
         if p == "/api/status":
             if os.environ.get("MOCK_DEMO"):   # the README's screenshots: plan limits (demo.py)
                 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import demo
@@ -744,6 +886,8 @@ class H(BaseHTTPRequestHandler):
                 if a is not None and not (isinstance(a, int) and 100000 <= a <= 1000000): return self.send({"error": "Use a number from 100,000 to 1,000,000, or leave it empty."})
                 STATUS["compact_after"] = a
             return self.send({"ok": True})
+        r = git_and_pins(S["local"], p, body)
+        if r is not None: return self.send(r)
         r = chat_api(S["local"], p, q, body, "a")
         if r is not None: return self.send(r)
         return self.send({"ok": True, "events": [], "projects": [], "cards": [], "records": [], "chats": [], "items": [], "skills": [], "accounts": []})

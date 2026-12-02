@@ -1,4 +1,5 @@
 /* A small, safe markdown renderer: everything is escaped first. */
+import { highlight, langOf } from "./highlight";
 export const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 /* Links, as the AIs write them in markdown, `[title](address)` (a `[`, `]` or `\` in the title written with a `\`
    before it). Applied to the raw text, before anything is escaped; never inside `code`.
@@ -31,8 +32,11 @@ export function fileOf(url: string): string {
   if (!/^(\/|[A-Za-z]:[\\/])/.test(u)) return "";
   return u.length > 1 ? u : "";
 }
-/* bold, then: text already escaped */
-const bold = (s: string) => s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+/* **bold**, *italics* and ~~struck out~~, on text already escaped. A star with a space on its inside (2 * 3 * 4) or
+   inside a word stays a star. */
+const bold = (s: string) => s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+  .replace(/(^|[^*\w])\*(?=[^\s*])([^*\n]*?[^\s*])\*(?![*\w])/g, "$1<em>$2</em>")
+  .replace(/~~(?=\S)([^~\n]*?\S)~~/g, "<del>$1</del>");
 /* a link's title: its own `code` and **bold** kept */
 const titled = (t: string) => esc(t).split(/(`[^`]+`)/).map((x, i) => (i % 2 ? "<code>" + x.slice(1, -1) + "</code>" : bold(x))).join("");
 function link(title: string, url: string) {
@@ -56,7 +60,22 @@ export function md(src: string) {
   const lines = src.replace(/\r/g, "").split("\n"); let out = "", i = 0;
   while (i < lines.length) {
     const line = lines[i];
-    if (/^```/.test(line.trim())) { const code: string[] = []; i++; while (i < lines.length && !/^```/.test(lines[i].trim())) code.push(lines[i++]); i++; out += "<pre><code>" + esc(code.join("\n")) + "</code></pre>"; continue; }
+    /* a fenced code block, coloured when its language is known; its tag (```rust) is shown small in its corner. The
+       tag sits on the code, not the <pre>: Knowledge.tsx finds code blocks by a bare <pre>. */
+    if (/^```/.test(line.trim())) {
+      const tag = line.trim().slice(3).trim().split(/\s/)[0].toLowerCase().slice(0, 20), code: string[] = []; i++;
+      while (i < lines.length && !/^```/.test(lines[i].trim())) code.push(lines[i++]);
+      i++;
+      const lang = langOf(tag), text = code.join("\n");
+      out += "<pre><code" + (tag ? ' data-lang="' + esc(tag) + '"' : "") + ">" + (lang ? highlight(text, lang) : esc(text)) + "</code></pre>";
+      continue;
+    }
+    /* a quote: its lines without their > are markdown of their own */
+    if (/^\s*>/.test(line)) {
+      const q: string[] = [];
+      while (i < lines.length && /^\s*>/.test(lines[i])) q.push(lines[i++].replace(/^\s*>\s?/, ""));
+      out += "<blockquote>" + md(q.join("\n")) + "</blockquote>"; continue;
+    }
     if (/^#{1,4}\s/.test(line)) { out += "<h3>" + inline(line.replace(/^#{1,4}\s+/, "")) + "</h3>"; i++; continue; }
     if (/^\s*\|.*\|\s*$/.test(line) && i + 1 < lines.length && /^\s*\|[\s:|-]+\|\s*$/.test(lines[i + 1])) {
       const cells = (l: string) => l.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
@@ -72,7 +91,7 @@ export function md(src: string) {
     }
     if (!line.trim()) { i++; continue; }
     const para = [line]; i++;
-    while (i < lines.length && lines[i].trim() && !/^(```|#{1,4}\s|\s*[-*•]\s+|\s*\d+[.)]\s+|\s*\|)/.test(lines[i])) para.push(lines[i++]);
+    while (i < lines.length && lines[i].trim() && !/^(```|#{1,4}\s|\s*[-*•]\s+|\s*\d+[.)]\s+|\s*\||\s*>)/.test(lines[i])) para.push(lines[i++]);
     out += "<p>" + inline(para.join(" ")) + "</p>";
   }
   return out;

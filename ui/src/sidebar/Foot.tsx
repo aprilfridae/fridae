@@ -36,6 +36,8 @@ function Update() {
 }
 
 export function Foot() {
+  /* on a brand-new install the welcome card walks through signing in, so the dot waits until that card is done */
+  const welcome = useStore((s) => !!(s.status && (s.status as any).first_run));
   const off = useStore((s) => s.notConnected), usage = useStore((s) => s.usageOpen), setup = useStore((s) => s.settings.open);
   const view = useStore((s) => s.nav.view), game = useStore((s) => isGameProj(s.nav.proj ?? s.nav.home));
   const said = off ? "Not connected: " + off.join(", ") + ". Press to see how to fix it." : undefined;
@@ -73,7 +75,7 @@ export function Foot() {
             <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path fill-rule="evenodd" d="M3.5 2h9A2.5 2.5 0 0 1 15 4.5v7a2.5 2.5 0 0 1-2.5 2.5h-9A2.5 2.5 0 0 1 1 11.5v-7A2.5 2.5 0 0 1 3.5 2zm3 3.2v5.6c0 .4.45.65.8.43l4.3-2.8a.5.5 0 0 0 0-.86l-4.3-2.8a.5.5 0 0 0-.8.43z" /></svg>
           </button>
         </nav>
-        <button class="conn" id="b-conn" hidden={!off || !off.length} title={said} aria-label={said} onClick={() => openSetup(off && off.every((x) => x === "Roblox Studio" || x === "Blender") ? "tools" : "connections")}><span class="dot miss"></span></button>
+        <button class="conn" id="b-conn" hidden={welcome || !off || !off.length} title={said} aria-label={said} onClick={() => openSetup(off && off.every((x) => x === "Roblox Studio" || x === "Blender") ? "tools" : "connections")}><span class="dot miss"></span></button>
       </div>
     </div>
   );

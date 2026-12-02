@@ -464,6 +464,220 @@ pub fn saved_project(chat: &str) -> Option<String> {
     d["project"].as_str().map(str::to_string)
 }
 
+/// One file's bytes as a revert found or left it, and whether it could be run (git's 100755).
+#[derive(Clone, Debug, PartialEq)]
+struct Kept {
+    bytes: Vec<u8>,
+    exec: bool,
+}
+
+/// What a revert replaced, so "Put it back" can write it again: the project, and each file it wrote with what was
+/// there before (None: there was no such file).
+struct Undo {
+    project: PathBuf,
+    files: Vec<(String, Option<Kept>)>,
+}
+
+/// The newest reverts' undos, by their token. Only kept while the app runs: "Put it back" is offered right after.
+static UNDOS: LazyLock<Mutex<Vec<(String, Undo)>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+const UNDOS_KEPT: usize = 20;
+
+/// A path as the changes name it: relative to the project, each part a plain name (no `..`, no root, no drive).
+fn plain_rel(rel: &str) -> bool {
+    !rel.is_empty() && rel.len() < 4096 && !rel.contains('\0') && Path::new(rel).components().all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
+/// Where `rel` is inside `project`, refused when it climbs out, passes through a link, or is a link or a folder itself.
+/// The folders above it that are not there yet are fine: a revert may bring back a file in a folder that was deleted.
+fn inside(project: &Path, rel: &str) -> Result<PathBuf, String> {
+    if !plain_rel(rel) {
+        return Err("That file is outside the project.".into());
+    }
+    let root = project.canonicalize().map_err(|_| "The project's folder isn't there any more.".to_string())?;
+    let mut at = root.clone();
+    let parts: Vec<_> = Path::new(rel).components().collect();
+    for (i, part) in parts.iter().enumerate() {
+        at.push(part.as_os_str());
+        let Ok(meta) = fs::symlink_metadata(&at) else { continue };
+        if meta.file_type().is_symlink() {
+            return Err("That file is reached through a link, so it isn't changed here.".into());
+        }
+        if i + 1 < parts.len() && !meta.is_dir() {
+            return Err("That file's folder is a file now.".into());
+        }
+        if i + 1 == parts.len() && meta.is_dir() {
+            return Err("That is a folder now, not a file.".into());
+        }
+    }
+    if !at.starts_with(&root) {
+        return Err("That file is outside the project.".into());
+    }
+    Ok(at)
+}
+
+/// The file at `at` as it is now (None when it isn't there).
+fn kept_now(at: &Path) -> Result<Option<Kept>, String> {
+    match fs::symlink_metadata(at) {
+        Err(_) => Ok(None),
+        Ok(m) if !m.is_file() => Err("That isn't a plain file, so it isn't changed here.".into()),
+        Ok(m) => {
+            #[cfg(unix)]
+            let exec = std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0;
+            #[cfg(not(unix))]
+            let exec = { let _ = &m; false };
+            if m.len() > MOST_READ {
+                return Err("That file is too big to put back from here.".into());
+            }
+            Ok(Some(Kept { bytes: fs::read(at).map_err(|e| format!("The file couldn't be read: {e}"))?, exec }))
+        }
+    }
+}
+
+/// The file `rel` in a picture (None when the picture has no such file). A link or a submodule in it is refused.
+fn kept_in(repo: &Path, commit: &str, rel: &str) -> Result<Option<Kept>, String> {
+    let limit = Some(Duration::from_secs(20));
+    let row = git(repo, None, None, &["--literal-pathspecs", "ls-tree", "-z", commit, "--", rel], limit).map_err(|_| "The changes from this chat are no longer kept on this computer.".to_string())?;
+    // "mode type sha\tpath"
+    let Some(row) = fields(&row).into_iter().find(|r| r.split_once('\t').is_some_and(|(_, p)| p == rel)) else { return Ok(None) };
+    let mut head = row.split('\t').next().unwrap_or("").split(' ');
+    let (mode, kind, sha) = (head.next().unwrap_or(""), head.next().unwrap_or(""), head.next().unwrap_or(""));
+    if kind != "blob" || !matches!(mode, "100644" | "100755") || !is_sha(sha) {
+        return Err("That file was a link or another project, so it isn't put back.".into());
+    }
+    let size: u64 = text(git(repo, None, None, &["cat-file", "-s", sha], limit)?).parse().unwrap_or(u64::MAX);
+    if size > MOST_READ {
+        return Err("That file is too big to put back from here.".into());
+    }
+    let bytes = git(repo, None, None, &["cat-file", "blob", sha], limit)?;
+    Ok(Some(Kept { bytes, exec: mode == "100755" }))
+}
+
+/// Writes `what` at `at` (or deletes the file, for None): through a new file beside it that then takes its place, so
+/// a link put there meanwhile is replaced, never followed.
+fn write_kept(at: &Path, what: Option<&Kept>) -> Result<(), String> {
+    let Some(k) = what else {
+        return match fs::remove_file(at) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("The file couldn't be removed: {e}")),
+            _ => Ok(()),
+        };
+    };
+    let dir = at.parent().ok_or("no folder")?;
+    fs::create_dir_all(dir).map_err(|e| format!("The file's folder couldn't be made: {e}"))?;
+    let name = at.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = dir.join(format!(".{name}.fridae-{}", crate::remote_common::random_hex(4)));
+    let wrote = (|| {
+        fs::write(&tmp, &k.bytes)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(at).map(|m| m.permissions().mode() & 0o777).unwrap_or(0o644);
+            let mode = if k.exec { mode | 0o111 } else { mode & !0o111 };
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(mode))?;
+        }
+        fs::rename(&tmp, at)
+    })();
+    if let Err(e) = wrote {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("The file couldn't be written: {e}"));
+    }
+    Ok(())
+}
+
+/// Writes each file, and when one fails, puts the ones already written back as they were.
+fn write_all(project: &Path, files: &[(String, Option<Kept>)], was: &[(String, Option<Kept>)]) -> Result<(), String> {
+    for (i, (rel, what)) in files.iter().enumerate() {
+        let done = inside(project, rel).and_then(|at| write_kept(&at, what.as_ref()));
+        if let Err(why) = done {
+            for (rel, old) in was.iter().take(i) {
+                if let Ok(at) = inside(project, rel) {
+                    let _ = write_kept(&at, old.as_ref());
+                }
+            }
+            return Err(why);
+        }
+    }
+    Ok(())
+}
+
+/// POST /api/changes/revert: the file `paths` (one, or a renamed file's old name and new) put back as it was in the
+/// picture `before`, in the chat's project folder only. The file must be one that differs between `before` and
+/// `after`, so only a file the chat changed is ever written or removed. What was there is kept: the answer's `undo`
+/// is the token "Put it back" sends.
+pub fn revert(project: Option<&str>, before: &str, after: &str, paths: &[String]) -> Value {
+    revert_in(&root(), project, before, after, paths)
+}
+
+fn revert_in(root: &Path, project: Option<&str>, before: &str, after: &str, paths: &[String]) -> Value {
+    let fail = |why: &str| json!({"ok": false, "error": why});
+    if !is_sha(before) || !is_sha(after) || paths.is_empty() || paths.len() > 2 {
+        return fail("Those changes could not be found.");
+    }
+    let Some(project) = project.map(PathBuf::from).filter(|p| p.is_dir()) else { return fail("This chat's project folder isn't there any more.") };
+    if paths.iter().any(|p| !plain_rel(p)) {
+        return fail("That file is outside the project.");
+    }
+    let (before, after) = (before.to_ascii_lowercase(), after.to_ascii_lowercase());
+    let Some(repo) = find_repo(root, project.to_str(), &before, &after) else { return fail("The changes from this chat are no longer kept on this computer.") };
+    // only a file that differs between the two pictures (renames as a removed file and an added one)
+    let mut args = vec!["--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", &before, &after, "--"];
+    args.extend(paths.iter().map(String::as_str));
+    let changed = match git(&repo, None, None, &args, Some(Duration::from_secs(30))) {
+        Ok(out) => fields(&out),
+        Err(_) => return fail("The changes could not be read."),
+    };
+    if let Some(p) = paths.iter().find(|p| !changed.contains(p)) {
+        return fail(&format!("{p} wasn't changed here, so there is nothing to put back."));
+    }
+    let mut was = Vec::new();
+    let mut then = Vec::new();
+    for rel in paths {
+        let now = match inside(&project, rel).and_then(|at| kept_now(&at)) {
+            Ok(k) => k,
+            Err(why) => return fail(&why),
+        };
+        let old = match kept_in(&repo, &before, rel) {
+            Ok(k) => k,
+            Err(why) => return fail(&why),
+        };
+        was.push((rel.clone(), now));
+        then.push((rel.clone(), old));
+    }
+    if let Err(why) = write_all(&project, &then, &was) {
+        return fail(&why);
+    }
+    let token = crate::remote_common::random_hex(12);
+    let mut undos = UNDOS.lock().unwrap_or_else(|e| e.into_inner());
+    undos.push((token.clone(), Undo { project, files: was }));
+    let over = undos.len().saturating_sub(UNDOS_KEPT);
+    undos.drain(..over);
+    json!({"ok": true, "undo": token})
+}
+
+/// POST /api/changes/put-back: undoes the revert with that token, writing back what it replaced. Only in the chat's
+/// own project folder (`project`), and with the same checks as the revert.
+pub fn put_back(project: Option<&str>, token: &str) -> Value {
+    let fail = |why: &str| json!({"ok": false, "error": why});
+    let mut undos = UNDOS.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(at) = undos.iter().position(|(t, _)| !token.is_empty() && t == token) else { return fail("That can't be put back any more.") };
+    let same = |a: &Path, b: &str| a.canonicalize().ok().is_some_and(|a| Path::new(b).canonicalize().is_ok_and(|b| a == b));
+    if !project.is_some_and(|p| same(&undos[at].1.project, p)) {
+        return fail("That can't be put back any more.");
+    }
+    let undo = &undos[at].1;
+    let mut now = Vec::new();
+    for (rel, _) in &undo.files {
+        match inside(&undo.project, rel).and_then(|at| kept_now(&at)) {
+            Ok(k) => now.push((rel.clone(), k)),
+            Err(why) => return fail(&why),
+        }
+    }
+    if let Err(why) = write_all(&undo.project, &undo.files, &now) {
+        return fail(&why);
+    }
+    undos.remove(at);
+    json!({"ok": true})
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -699,6 +913,101 @@ mod tests {
         assert_eq!(missing["ok"], false);
         assert!(missing["error"].as_str().unwrap().contains("no longer kept"));
         assert!(is_sha(&"aB".repeat(20)) && !is_sha("abc"));
+    }
+
+    /// A project with a turn's two pictures: a.lua changed, new.txt added, gone.txt deleted, old.lua renamed.
+    fn reverted_project(name: &str) -> (PathBuf, PathBuf, Snap, Snap) {
+        let base = fresh(name);
+        let (root, proj) = (base.join("turns"), base.join("proj"));
+        fs::create_dir_all(proj.join("src")).unwrap();
+        fs::write(proj.join("src/a.lua"), "one\ntwo\n").unwrap();
+        fs::write(proj.join("gone.txt"), "bye\n").unwrap();
+        fs::write(proj.join("old.lua"), "local x = 1\nlocal y = 2\nreturn x + y\n").unwrap();
+        fs::write(proj.join("same.txt"), "untouched\n").unwrap();
+        let before = snapshot(&root, &proj, "c", 1, None).unwrap();
+        fs::write(proj.join("src/a.lua"), "one\n2\nthree\n").unwrap();
+        fs::write(proj.join("new.txt"), "hello\n").unwrap();
+        fs::remove_file(proj.join("gone.txt")).unwrap();
+        fs::rename(proj.join("old.lua"), proj.join("new.lua")).unwrap();
+        let after = snapshot(&root, &proj, "c", 1, Some(&before.commit)).unwrap();
+        (root, proj, before, after)
+    }
+
+    fn rv(root: &Path, proj: &Path, b: &Snap, a: &Snap, paths: &[&str]) -> Value {
+        revert_in(root, proj.to_str(), &b.commit, &a.commit, &paths.iter().map(|p| p.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn a_file_is_reverted_to_its_turns_before_and_put_back() {
+        if !crate::projects::git_installed() {
+            return;
+        }
+        let (root, proj, b, a) = reverted_project("revert");
+        let p = proj.to_str();
+        // a changed file: as it was before the turn, and put back as the turn left it
+        fs::write(proj.join("src/a.lua"), "one\n2\nthree\nand the user's own line\n").unwrap();
+        let got = rv(&root, &proj, &b, &a, &["src/a.lua"]);
+        assert_eq!(got["ok"], true, "{got}");
+        assert_eq!(fs::read_to_string(proj.join("src/a.lua")).unwrap(), "one\ntwo\n");
+        assert_eq!(put_back(p, got["undo"].as_str().unwrap())["ok"], true);
+        assert_eq!(fs::read_to_string(proj.join("src/a.lua")).unwrap(), "one\n2\nthree\nand the user's own line\n");
+        assert_eq!(put_back(p, got["undo"].as_str().unwrap())["ok"], false, "an undo is used once");
+
+        // a new file is removed, and put back
+        let got = rv(&root, &proj, &b, &a, &["new.txt"]);
+        assert_eq!(got["ok"], true, "{got}");
+        assert!(!proj.join("new.txt").exists());
+        assert_eq!(put_back(p, got["undo"].as_str().unwrap())["ok"], true);
+        assert_eq!(fs::read_to_string(proj.join("new.txt")).unwrap(), "hello\n");
+
+        // a deleted file comes back; a renamed one gets its old name back
+        assert_eq!(rv(&root, &proj, &b, &a, &["gone.txt"])["ok"], true);
+        assert_eq!(fs::read_to_string(proj.join("gone.txt")).unwrap(), "bye\n");
+        let got = rv(&root, &proj, &b, &a, &["old.lua", "new.lua"]);
+        assert_eq!(got["ok"], true, "{got}");
+        assert!(proj.join("old.lua").is_file() && !proj.join("new.lua").exists());
+        assert_eq!(put_back(p, got["undo"].as_str().unwrap())["ok"], true);
+        assert!(!proj.join("old.lua").exists() && proj.join("new.lua").is_file());
+
+        // an undo is for its own project only
+        let got = rv(&root, &proj, &b, &a, &["src/a.lua"]);
+        assert_eq!(put_back(Some("/somewhere/else"), got["undo"].as_str().unwrap())["ok"], false);
+        assert_eq!(put_back(p, "")["ok"], false);
+    }
+
+    #[test]
+    fn a_revert_never_reaches_outside_the_project_or_through_a_link() {
+        if !crate::projects::git_installed() {
+            return;
+        }
+        let (root, proj, b, a) = reverted_project("revert-escape");
+        let outside = proj.parent().unwrap().join("outside.txt");
+        fs::write(&outside, "keep me\n").unwrap();
+        for bad in ["../outside.txt", "/etc/hosts", "src/../../outside.txt", "", "./src/a.lua"] {
+            let got = rv(&root, &proj, &b, &a, &[bad]);
+            assert_eq!(got["ok"], false, "{bad}: {got}");
+        }
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "keep me\n");
+        // a file the turn didn't change is never written, even inside the project
+        assert_eq!(rv(&root, &proj, &b, &a, &["same.txt"])["ok"], false);
+        // nor one in a picture of another project's
+        let other = fresh("revert-other").join("proj");
+        fs::create_dir_all(&other).unwrap();
+        assert_eq!(revert_in(&root, other.to_str(), &b.commit, &a.commit, &["src/a.lua".into()])["ok"], true, "a moved project still finds its pictures");
+        assert!(other.join("src/a.lua").is_file(), "written in the project it was asked for, never in another");
+        #[cfg(unix)]
+        {
+            // the file, or a folder above it, swapped for a link out of the project
+            fs::remove_file(proj.join("src/a.lua")).unwrap();
+            std::os::unix::fs::symlink(&outside, proj.join("src/a.lua")).unwrap();
+            assert_eq!(rv(&root, &proj, &b, &a, &["src/a.lua"])["ok"], false);
+            fs::remove_file(proj.join("src/a.lua")).unwrap();
+            fs::rename(proj.join("src"), proj.join("src-real")).unwrap();
+            std::os::unix::fs::symlink(proj.parent().unwrap(), proj.join("src")).unwrap();
+            assert_eq!(rv(&root, &proj, &b, &a, &["src/a.lua"])["ok"], false);
+            assert!(!proj.parent().unwrap().join("a.lua").exists(), "nothing written through the link");
+            assert_eq!(fs::read_to_string(&outside).unwrap(), "keep me\n");
+        }
     }
 
     #[test]
