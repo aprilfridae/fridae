@@ -212,14 +212,18 @@ Fridae's own folder and brought up to date after every turn, and every chat asks
   Markdown** to your Downloads. Experts a
   Lead starts are chats of their own, listed under the Lead's chat in the sidebar; press one to read that
   expert's work, or stop it. Gemini's own helpers show there too, each as a chat under the one that started it
-  (to read only: they take no messages, and don't count toward the chats open at once).
+  (to read only: they take no messages, and don't count toward the chats open at once). Finished helpers fold away;
+  the arrow beside the chat brings them back, and if you are reading one when it finishes you go back to the chat
+  that started it. When the AI ends by saying what it is waiting for or needs from you, that shows as a quiet line
+  under its reply.
   Type <kbd>/</kbd> for the commands and your installed skills, which grow up out of the message box, and
   <kbd>@</kbd> to pick a file of the project or a Knowledge note. **/btw** asks a side question while
   the AI works: it answers in a card above the box, with no tools, and the question never joins the chat
   or stops the work (one at a time in a chat; Stop or <kbd>Esc</kbd> ends it; not on ChatGPT chats, whose AI can't
   run without its shell). A message you queue while the AI is busy has **Send now** under it, which hands it over
   at once. If a message can't be sent, its words and files come back. A chat compacts itself once it holds about
-  400,000 tokens; change that, or leave it to the AI, in Settings, Chats, **Compact after**.
+  400,000 tokens; change that, or leave it to the AI, in Settings, Chats, **Compact after**. A chat that moved to
+  another of your accounts when one ran out goes back to the first once its usage resets.
   When a turn changes files, **See changes?** peeks out of the chat's top bar for a few seconds; press it and it
   grows into the changes, file by file, coloured as code. Each file has **Ask about this change**, **Show in
   Finder** and **Revert this file** (which asks first, and can be put back). Press anywhere outside the changes or the small arrow tab under it to put

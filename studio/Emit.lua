@@ -363,9 +363,15 @@ local function syncHeartbeat()
 			local active = table.clone(Emit._active)
 			for _, inst in ipairs(active) do
 				if not inst.finished then
+					-- an effect that breaks says so once and stops, instead of warning every frame while the rest run on
 					local ok, err = pcall(inst._step, inst, dt)
 					if not ok then
-						note("step error: %s", tostring(err))
+						note("step error, stopping this effect: %s", tostring(err))
+						if not pcall(inst.stop, inst) then
+							inst.finished = true
+							local idx = table.find(Emit._active, inst)
+							if idx then table.remove(Emit._active, idx) end
+						end
 					end
 				end
 			end

@@ -248,12 +248,6 @@ Both were checked against the npm registry's sha512 when they were added (2026-1
   Overview's 3D views (`ui/src/graph3d`) into `ui/graph3d.js`, which ships with the app and is loaded the first time
   a 3D view opens.
 
-## JetBrains Mono
-
-`ui/fonts/JetBrainsMono-Variable.woff2` is JetBrains Mono (https://github.com/JetBrains/JetBrainsMono), the app's
-monospace font, under the SIL Open Font License 1.1 (`licenses/JetBrainsMono-OFL.txt`). It is the Latin variable
-cut (weights 100 to 800) published by Fontsource as `@fontsource-variable/jetbrains-mono` 5.1.1, unchanged.
-
 ## Icons from the Noun Project
 
 Three icons in the sidebar's foot (`ui/src/sidebar/Foot.tsx`) are from the Noun Project (https://thenounproject.com),

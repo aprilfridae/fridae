@@ -636,7 +636,7 @@ schedulePush = function()
 		return
 	end
 	pushQueued = true
-	task.delay(0.15, function()
+	task.delay(0.25, function()
 		pushQueued = false
 		if inLongPoll and wasConnectedNow then
 			pushDirtyNow()
@@ -653,17 +653,25 @@ task.spawn(function()
 		if not quiet then
 			local longWait = (EDIT and wasConnected and #results == 0 and #logs == 0 and not selectionDirty) and 5 or 0
 			inLongPoll = longWait > 0
+			local asked = os.clock()
 			local connected, reply = sync(longWait)
 			inLongPoll = false
 			if connected then
-				for _, command in ipairs(reply.commands or {}) do
+				local commands = reply.commands or {}
+				for _, command in ipairs(commands) do
 					local ok, result = pcall(handle, command)
 					table.insert(results, { id = command.id, ok = ok, result = ok and result or { error = tostring(result) } })
 				end
-				if #results > 0 or selectionDirty or #logs > 0 then
+				-- answers and a new selection go back at once; output waits a moment (a playtest a second, as before),
+				-- so a script spamming errors never runs past Roblox's limit on web requests
+				if #results > 0 or (EDIT and selectionDirty) then
 					wait = 0
+				elseif #logs > 0 then
+					wait = EDIT and 0.2 or 1
 				elseif EDIT then
-					wait = 0.05
+					-- a wait that came back at once with nothing (the app closing, or an older app that never holds the
+					-- request) keeps the old quarter-second pace instead of asking again straight away
+					wait = (longWait > 0 and #commands == 0 and os.clock() - asked < 1) and 0.25 or 0.05
 				end
 			else
 				wait = 4

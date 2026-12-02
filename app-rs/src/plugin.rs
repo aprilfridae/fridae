@@ -548,8 +548,16 @@ pub fn start() {
 mod tests {
     use super::*;
 
+    /* the tests that sync share Studio's one live state (its queued commands): they take turns, or one drains what
+       another queued */
+    static TURN: Mutex<()> = Mutex::new(());
+    fn my_turn() -> std::sync::MutexGuard<'static, ()> {
+        TURN.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     #[test]
     fn only_answers_someone_waits_for_are_kept() {
+        let _turn = my_turn();
         with(|l| {
             l.waiting.insert(424_242);
         });
@@ -564,6 +572,7 @@ mod tests {
 
     #[test]
     fn a_turn_waits_for_studio_to_take_its_snapshot_but_never_long() {
+        let _turn = my_turn();
         // no Studio: at once
         let began = Instant::now();
         begin(1.0);
@@ -620,6 +629,7 @@ mod tests {
 
     #[test]
     fn push_only_sync_delivers_selection_and_logs_without_taking_commands() {
+        let _turn = my_turn();
         let mut g = LIVE.lock().unwrap();
         let l = g.get_or_insert_with(Live::default);
         l.commands.push(json!({"id": 77_001, "op": "ping"}));
