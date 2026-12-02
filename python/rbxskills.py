@@ -295,11 +295,31 @@ def meta(fm, folder, default_owner):
             "supersedes": _list(fm.get("supersedes")), "updated": text("updated"), "credit": text("credit")}
 
 
-def _entry(d, origin, default_owner, kit=False, patch=None):
+_SKILL_FM_CACHE = {}  # skill_md_path -> ((mtime_ns, size), fm_dict)
+
+
+def _cached_front(d):
+    skill_md = os.path.join(d, "SKILL.md")
     try:
-        fm, _ = front(_read(os.path.join(d, "SKILL.md"), 8000))
+        st = os.stat(skill_md)
+        sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return {}
+    hit = _SKILL_FM_CACHE.get(skill_md)
+    if hit and hit[0] == sig:
+        return hit[1]
+    try:
+        fm, _ = front(_read(skill_md, 8000))
     except (OSError, ValueError):
         fm = {}
+    if len(_SKILL_FM_CACHE) >= 2048:
+        _SKILL_FM_CACHE.clear()
+    _SKILL_FM_CACHE[skill_md] = (sig, fm)
+    return fm
+
+
+def _entry(d, origin, default_owner, kit=False, patch=None):
+    fm = _cached_front(d)
     m = meta(fm, d, default_owner)
     if m["owner"] == "app" and not kit:
         m["owner"] = default_owner  # only the app's own skills are app-owned

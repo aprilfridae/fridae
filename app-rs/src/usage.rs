@@ -8,8 +8,10 @@
 use std::{
     collections::HashMap,
     fs,
-    io::Write,
-    sync::Mutex,
+    io::{BufRead, BufReader, Write},
+    path::PathBuf,
+    sync::{LazyLock, Mutex},
+    time::SystemTime,
 };
 
 use serde_json::{Value, json};
@@ -19,6 +21,53 @@ use crate::paths;
 static LOCK: Mutex<()> = Mutex::new(());
 /// Each Claude Code session's running cost total as last seen, to turn it into per-turn costs.
 static SESSION_COST: Mutex<Option<HashMap<String, f64>>> = Mutex::new(None);
+/// Cached per-chat totals keyed by `(path, mtime, len)` so repeated `/api/chat-usage` hovers are O(1).
+static CHAT_TOTALS: LazyLock<Mutex<Option<CachedChatTotals>>> = LazyLock::new(|| Mutex::new(None));
+
+#[derive(Default, Clone, Copy)]
+struct Totals {
+    turns: u64,
+    input: u64,
+    output: u64,
+    cache_read: u64,
+    cache_write: u64,
+    cost: f64,
+    costed: u64,
+    unreported: u64,
+}
+
+impl Totals {
+    fn add_value(&mut self, v: &Value) {
+        let n = |k: &str| v[k].as_u64().unwrap_or(0);
+        self.turns += 1;
+        self.input += n("input");
+        self.output += n("output");
+        self.cache_read += n("cache_read");
+        self.cache_write += n("cache_write");
+        if let Some(c) = v["cost"].as_f64() {
+            self.cost += c;
+            self.costed += 1;
+        }
+        if v["unreported"] == true {
+            self.unreported += 1;
+        }
+    }
+
+    fn json(&self) -> Value {
+        json!({
+            "turns": self.turns, "input": self.input, "output": self.output,
+            "cache_read": self.cache_read, "cache_write": self.cache_write,
+            "total": self.input + self.output + self.cache_read + self.cache_write,
+            "cost": self.cost, "costed": self.costed, "unreported": self.unreported
+        })
+    }
+}
+
+struct CachedChatTotals {
+    path: PathBuf,
+    sig: (SystemTime, u64),
+    per_chat: HashMap<String, Totals>,
+}
 /// Lines older than this are dropped when the file is next tidied.
 const KEEP_SECS: f64 = 62.0 * 24.0 * 3600.0;
 
@@ -185,19 +234,39 @@ pub fn record(ai: &str, account: (u8, Option<&str>), chat: &str, project: Option
         return;
     }
     let _guard = LOCK.lock().unwrap();
+    let path = file();
     let line = line(ai, account, chat, project, turn, session, paths::now_secs());
-    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(file()) {
-        let _ = writeln!(f, "{line}");
+    let wrote = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .ok()
+        .is_some_and(|mut f| writeln!(f, "{line}").is_ok() && f.metadata().ok().is_some_and(|m| {
+            let mut cache = CHAT_TOTALS.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(c) = cache.as_mut() {
+                if c.path == path {
+                    if !chat.is_empty() {
+                        c.per_chat.entry(chat.to_string()).or_default().add_value(&line);
+                    }
+                    c.sig = (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len());
+                    return true;
+                }
+            }
+            false
+        }));
+    if !wrote {
+        *CHAT_TOTALS.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 }
 
 /// Every turn since `since` (seconds), oldest first.
 pub fn since(since: f64) -> Vec<Value> {
     let _guard = LOCK.lock().unwrap();
-    fs::read_to_string(file())
-        .unwrap_or_default()
+    let Ok(f) = fs::File::open(file()) else { return Vec::new() };
+    BufReader::new(f)
         .lines()
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .map_while(Result::ok)
+        .filter_map(|l| serde_json::from_str::<Value>(&l).ok())
         .filter(|v| v["t"].as_f64().unwrap_or(0.0) >= since)
         .collect()
 }
@@ -207,34 +276,55 @@ pub fn since(since: f64) -> Vec<Value> {
 /// Claude Code does), with `costed` saying how many did; `unreported` counts turns that ran and reported nothing. The
 /// log keeps two months, so an older chat counts from then.
 pub fn chat_total(chat: &str) -> Value {
+    if chat.is_empty() {
+        return Totals::default().json();
+    }
     let _guard = LOCK.lock().unwrap();
-    let text = fs::read_to_string(file()).unwrap_or_default();
-    total_of(text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()), chat)
+    let path = file();
+    #[cfg(not(test))]
+    let sig = fs::metadata(&path).ok().map(|m| (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len()));
+    #[cfg(test)]
+    let sig: Option<(SystemTime, u64)> = None;
+
+    if let Some(s) = sig {
+        let mut cache = CHAT_TOTALS.lock().unwrap_or_else(|e| e.into_inner());
+        let hit = cache.as_ref().is_some_and(|c| c.path == path && c.sig == s);
+        if hit {
+            return cache.as_ref().unwrap().per_chat.get(chat).cloned().unwrap_or_default().json();
+        }
+        let mut per_chat: HashMap<String, Totals> = HashMap::new();
+        if let Ok(f) = fs::File::open(&path) {
+            for l in BufReader::new(f).lines().map_while(Result::ok) {
+                if let Ok(v) = serde_json::from_str::<Value>(&l) {
+                    if let Some(c) = v["chat"].as_str().filter(|c| !c.is_empty()) {
+                        per_chat.entry(c.to_string()).or_default().add_value(&v);
+                    }
+                }
+            }
+        }
+        let out = per_chat.get(chat).cloned().unwrap_or_default().json();
+        *cache = Some(CachedChatTotals { path, sig: s, per_chat });
+        return out;
+    }
+
+    let Ok(f) = fs::File::open(&path) else { return Totals::default().json() };
+    total_of(BufReader::new(f).lines().map_while(Result::ok).filter_map(|l| serde_json::from_str::<Value>(&l).ok()), chat)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn total_of(lines: impl Iterator<Item = Value>, chat: &str) -> Value {
-    let (mut turns, mut costed, mut unreported) = (0u64, 0u64, 0u64);
-    let (mut input, mut output, mut cache_read, mut cache_write, mut cost) = (0u64, 0u64, 0u64, 0u64, 0f64);
+    let mut totals = Totals::default();
     for v in lines.filter(|v| !chat.is_empty() && v["chat"].as_str() == Some(chat)) {
-        let n = |k: &str| v[k].as_u64().unwrap_or(0);
-        turns += 1;
-        (input, output, cache_read, cache_write) = (input + n("input"), output + n("output"), cache_read + n("cache_read"), cache_write + n("cache_write"));
-        if let Some(c) = v["cost"].as_f64() {
-            cost += c;
-            costed += 1;
-        }
-        if v["unreported"] == true {
-            unreported += 1;
-        }
+        totals.add_value(&v);
     }
-    json!({"turns": turns, "input": input, "output": output, "cache_read": cache_read, "cache_write": cache_write,
-           "total": input + output + cache_read + cache_write, "cost": cost, "costed": costed, "unreported": unreported})
+    totals.json()
 }
 
 /// Drop lines older than two months. Called once at start.
 pub fn tidy() {
     let _guard = LOCK.lock().unwrap();
-    let Ok(text) = fs::read_to_string(file()) else { return };
+    let path = file();
+    let Ok(text) = fs::read_to_string(&path) else { return };
     let cutoff = paths::now_secs() - KEEP_SECS;
     let kept: Vec<&str> = text
         .lines()
@@ -242,7 +332,8 @@ pub fn tidy() {
         .collect();
     if kept.len() < text.lines().count() {
         // whole or not at all: a write cut short never loses the months kept
-        let _ = crate::promo::write_atomic(&file(), (kept.join("\n") + if kept.is_empty() { "" } else { "\n" }).as_bytes());
+        let _ = crate::promo::write_atomic(&path, (kept.join("\n") + if kept.is_empty() { "" } else { "\n" }).as_bytes());
+        *CHAT_TOTALS.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 }
 

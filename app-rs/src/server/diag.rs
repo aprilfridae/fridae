@@ -60,8 +60,8 @@ fn text() -> String {
         format!("- Updates: {}{}", update["status"].as_str().filter(|s| !s.is_empty()).unwrap_or("not checked"), update["error"].as_str().map(|e| format!(" ({e})")).unwrap_or_default()),
         String::new(),
     ]);
-    // the errors chats showed since the app started, newest last
-    let errors: Vec<String> = BUS.after(0, 0.0).iter().filter(|e| e["kind"] == "error").filter_map(|e| e["text"].as_str()).map(one_line).collect();
+    // the recent errors chats showed since the app started, newest last
+    let errors: Vec<String> = BUS.recent_errors().into_iter().map(|s| one_line(&s)).collect();
     let studio_errors = p["recent_errors"].as_u64().unwrap_or(0);
     if errors.is_empty() {
         out.push("Recent errors: none since the app started".into());

@@ -356,10 +356,30 @@ function Handle:_step(dt, first)
 	if not first and t >= self.duration and #self._pending == 0 then self:stop() end
 end
 
+local sharedConn = nil
+local function syncHeartbeat()
+	if #Emit._active > 0 and not sharedConn then
+		sharedConn = RunService.Heartbeat:Connect(function(dt)
+			local active = table.clone(Emit._active)
+			for _, inst in ipairs(active) do
+				if not inst.finished then
+					inst:_step(dt)
+				end
+			end
+			if #Emit._active == 0 and sharedConn then
+				sharedConn:Disconnect()
+				sharedConn = nil
+			end
+		end)
+	elseif #Emit._active == 0 and sharedConn then
+		sharedConn:Disconnect()
+		sharedConn = nil
+	end
+end
+
 function Handle:stop()
 	if self.finished then return end
 	self.finished = true
-	if self._conn then self._conn:Disconnect() self._conn = nil end
 	for _, child in ipairs(self._children) do child:stop() end
 	if self._owned then
 		if self.root then self.root:Destroy() end
@@ -382,6 +402,7 @@ function Handle:stop()
 	end
 	local idx = table.find(Emit._active, self)
 	if idx then table.remove(Emit._active, idx) end
+	syncHeartbeat()
 	for _, fn in ipairs(self._done) do
 		local ok, err = pcall(fn)
 		if not ok then note("onDone error: %s", tostring(err)) end
@@ -420,7 +441,7 @@ local function start(root, owned, options)
 	self:setTimeScale(options.timeScale or options.speed or 1)
 	if not options._driven then
 		table.insert(Emit._active, self)
-		self._conn = RunService.Heartbeat:Connect(function(dt) self:_step(dt) end)
+		syncHeartbeat()
 	end
 	self:_step(0, true)
 	return self

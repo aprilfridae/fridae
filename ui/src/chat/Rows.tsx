@@ -6,7 +6,7 @@ import { zoom } from "../review/Lightbox";
 import { Waiting } from "../review/Waiting";
 import { pressOpenCode, pressSignIn } from "../ai";
 import { H } from "./host";
-import { askNight, drop, fresh, nightOpen, paintNightTag, partChanged, tlOf, touch, useTick, type Part, type Row } from "./chatStore";
+import { askNight, drop, fresh, nightOpen, paintNightTag, partChanged, tlOf, touch, useChatStatusTick, useTick, type Part, type Row } from "./chatStore";
 import { copyText, sendApp } from "./compose";
 import { extOf, md } from "./md";
 import { canRewind, forkFrom, resendFrom } from "./convo";
@@ -232,7 +232,7 @@ const PartView = keep(function PartView({ pt, row }: { pt: Part; row: Row; v: nu
 /* When a turn has no visible output yet (only collapsed "steps" and no undo), render its header only while that
    turn is actively working; once finished, empty turns collapse out so helper chats never stack repeated "Gemini" labels. */
 function EmptyTurn({ row }: { row: Row }) {
-  useTick();
+  useChatStatusTick(row.p);
   const p = row.p;
   if (!p || !p.busy || p.turn !== row) return null;
   return (
@@ -260,7 +260,7 @@ function Turn({ row }: { row: Row }) {
     <div class={"turn" + en(row)}>
       <div class="label">{row.label}{row.acct && <span class="acct">{" · " + row.acct}</span>}</div>
       {row.parts.map((pt: Part) => <PartView key={pt.id} pt={pt} row={row} v={pt.v} />)}
-      <Working row={row} />
+      {p && p.busy && p.turn === row && <Working row={row} />}
       {u && <button class={"undo-turn" + (u.said ? " said" : "")} title="Undoes the changes agents made in Studio since this turn began, and puts scripts back as they were. It stops if your own edit is the newest step." onClick={undo}>{u.text}</button>}
       <TurnActs row={row} />
     </div>
@@ -282,11 +282,11 @@ function Working({ row }: { row: Row }) {
 /* Retry sends again the message this reply answers: only the newest reply, and only to a message the user typed */
 function retryable(row: Row): Row | null {
   const p = row.p, you = p && (p.lastYou as Row | null);
-  const last = p && tlOf(p).rows.filter((r) => r.k === "turn").pop() === row;
+  const last = p && p.lastTurn === row;
   return last && you && you.typed && row.nUser === you.n + 1 ? you : null;
 }
 function TurnActs({ row }: { row: Row }) {
-  useTick();   /* drawn again as the chat starts and stops working, and as newer replies come */
+  useChatStatusTick(row.p);   /* drawn again as the chat starts and stops working, and as newer replies come */
   const p = row.p;
   if (!canRewind(p) || !p.lastYou) return null;
   const you = retryable(row), failed = !!you && row.parts.some((x: Part) => x.k === "err");
@@ -300,7 +300,7 @@ function TurnActs({ row }: { row: Row }) {
 }
 /* Edit and resend under your message, while the chat is not working (drawn again as that changes) */
 function YouActs({ row, edit }: { row: Row; edit(): void }) {
-  useTick();
+  useChatStatusTick(row.p);
   if (!row.typed || typeof row.n !== "number" || !canRewind(row.p)) return null;
   return <div class="you-acts"><button class="linkish" title="Change this message and send it again from here" onClick={edit}>Edit and resend</button></div>;
 }

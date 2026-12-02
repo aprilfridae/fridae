@@ -214,7 +214,7 @@ pub fn names_its_level(id: &str) -> bool {
 /// Whether agy is given the effort setting with this model: never for one that names its own level, nor for an
 /// orchestrator (`gemini-pro-orchestrator-neon`), whose effort is its own and not chosen.
 pub fn takes_effort(id: &str) -> bool {
-    !names_its_level(id) && !id.contains("orchestrator")
+    !names_its_level(id) && !id.to_ascii_lowercase().contains("orchestrator")
 }
 
 /// A model's name for showing, from its id.

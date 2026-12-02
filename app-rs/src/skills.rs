@@ -468,8 +468,9 @@ impl IndexCache {
     /// The kept index for `key` (None when there is none yet), at once; a new one is made behind when it is missing,
     /// older than `KEEP` or its print changed. The print is taken again after the load.
     fn get(self: &Arc<Self>, key: IndexKey, print: PrintOf, load: IndexLoad) -> Option<Arc<Index>> {
+        let cur = print();
         let (hit, fresh) = match self.kept.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
-            Some(k) => (Some(k.index.clone()), k.made.elapsed() < KEEP && k.print == print()),
+            Some(k) => (Some(k.index.clone()), k.made.elapsed() < KEEP && k.print == cur),
             None => (None, false),
         };
         if !fresh {

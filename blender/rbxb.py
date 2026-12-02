@@ -51,6 +51,28 @@ def meshes(collection=None, objects=None):
 
 
 # ------------------------------------------------------------------- bounds
+def _eval_mesh_bounds(obj):
+    dg = bpy.context.evaluated_depsgraph_get()
+    ev = obj.evaluated_get(dg)
+    me = ev.to_mesh()
+    n = len(me.vertices)
+    if n == 0:
+        ev.to_mesh_clear()
+        return None
+    mw = obj.matrix_world
+    try:
+        import numpy as np
+        coords = np.empty(n * 3, dtype=np.float32)
+        me.vertices.foreach_get("co", coords)
+        m = np.array(mw, dtype=np.float32)
+        pts = coords.reshape(n, 3) @ m[:3, :3].T + m[:3, 3]
+        lo = Vector(pts.min(axis=0).tolist())
+        hi = Vector(pts.max(axis=0).tolist())
+    finally:
+        ev.to_mesh_clear()
+    return lo, hi
+
+
 def _eval_mesh_points(obj):
     dg = bpy.context.evaluated_depsgraph_get()
     ev = obj.evaluated_get(dg)
@@ -67,10 +89,13 @@ def bounds(obj_or_list):
     lo = Vector((1e18,) * 3)
     hi = Vector((-1e18,) * 3)
     for o in objs:
-        for p in _eval_mesh_points(o):
-            for i in range(3):
-                lo[i] = min(lo[i], p[i])
-                hi[i] = max(hi[i], p[i])
+        b = _eval_mesh_bounds(o)
+        if not b:
+            continue
+        olo, ohi = b
+        for i in range(3):
+            lo[i] = min(lo[i], olo[i])
+            hi[i] = max(hi[i], ohi[i])
     if lo[0] > hi[0]:
         # nothing to measure (an empty mesh): a point at the origin, not the placeholder extremes
         return Vector((0, 0, 0)), Vector((0, 0, 0))
@@ -88,11 +113,9 @@ def _islands(obj, limit=60000):
         ev.to_mesh_clear()
         return out
     if len(me.vertices) > limit:
-        pts = [mw @ v.co for v in me.vertices]
         ev.to_mesh_clear()
-        lo = Vector([min(p[i] for p in pts) for i in range(3)])
-        hi = Vector([max(p[i] for p in pts) for i in range(3)])
-        return [(obj.name, lo, hi)]
+        b = _eval_mesh_bounds(obj)
+        return [(obj.name, b[0], b[1])] if b else out
     bm = bmesh.new()
     bm.from_mesh(me)
     ev.to_mesh_clear()
@@ -256,6 +279,30 @@ def _workbench(scene, size, background, transparent):
         pass
 
 
+def _save_render(scene):
+    r, sh = scene.render, scene.display.shading
+    return {
+        "engine": r.engine, "rx": r.resolution_x, "ry": r.resolution_y, "rp": r.resolution_percentage,
+        "trans": r.film_transparent, "fp": r.filepath, "ff": r.image_settings.file_format,
+        "cm": r.image_settings.color_mode, "light": sh.light, "ct": sh.color_type,
+        "cav": sh.show_cavity, "ct_type": sh.cavity_type, "out": sh.show_object_outline,
+        "shad": sh.show_shadows, "vt": scene.view_settings.view_transform,
+    }
+
+
+def _restore_render(scene, saved):
+    r, sh = scene.render, scene.display.shading
+    r.engine, r.resolution_x, r.resolution_y = saved["engine"], saved["rx"], saved["ry"]
+    r.resolution_percentage, r.film_transparent, r.filepath = saved["rp"], saved["trans"], saved["fp"]
+    r.image_settings.file_format, r.image_settings.color_mode = saved["ff"], saved["cm"]
+    sh.light, sh.color_type, sh.show_cavity = saved["light"], saved["ct"], saved["cav"]
+    sh.cavity_type, sh.show_object_outline, sh.show_shadows = saved["ct_type"], saved["out"], saved["shad"]
+    try:
+        scene.view_settings.view_transform = saved["vt"]
+    except Exception:
+        pass
+
+
 def shot(collection=None, objects=None, views=("iso", "iso_back"), out_dir=None, name=None,
          size=768, background=(0.32, 0.34, 0.38), ortho=False, frame=None):
     """Render a model on its own from several views (fast Workbench shading with
@@ -271,6 +318,7 @@ def shot(collection=None, objects=None, views=("iso", "iso_back"), out_dir=None,
     if not objs:
         raise ValueError("nothing to render: no mesh objects in %r" % (collection or objects))
     show = meshes(collection) if (collection and objects) else objs
+    saved_render = _save_render(scene)
     restore = _isolate(show)
     paths = []
     # everything after _isolate is inside the try, so a failure puts the scene back as it was
@@ -289,6 +337,7 @@ def shot(collection=None, objects=None, views=("iso", "iso_back"), out_dir=None,
             paths.append(path)
     finally:
         restore()
+        _restore_render(scene, saved_render)
     return paths
 
 
@@ -298,24 +347,28 @@ def render_icons(collections, out_dir, size=512, view="iso", ortho=True, transpa
     each framed to fill the image. Writes renders.json listing the files."""
     scene = bpy.context.scene
     os.makedirs(out_dir, exist_ok=True)
-    _workbench(scene, size, background, transparent)
-    scene.display.shading.show_shadows = False
-    cam = _camera()
+    saved_render = _save_render(scene)
     done = []
-    for cname in collections:
-        objs = meshes(cname)
-        if not objs:
-            continue
-        restore = _isolate(objs)
-        try:
-            lo, hi = bounds(objs)
-            _aim(cam, lo, hi, view, ortho=ortho, margin=margin, aspect=_aspect(size))
-            path = os.path.join(out_dir, "%s.png" % cname)
-            scene.render.filepath = path
-            bpy.ops.render.render(write_still=True)
-        finally:
-            restore()
-        done.append({"name": cname, "file": path})
+    try:
+        _workbench(scene, size, background, transparent)
+        scene.display.shading.show_shadows = False
+        cam = _camera()
+        for cname in collections:
+            objs = meshes(cname)
+            if not objs:
+                continue
+            restore = _isolate(objs)
+            try:
+                lo, hi = bounds(objs)
+                _aim(cam, lo, hi, view, ortho=ortho, margin=margin, aspect=_aspect(size))
+                path = os.path.join(out_dir, "%s.png" % cname)
+                scene.render.filepath = path
+                bpy.ops.render.render(write_still=True)
+            finally:
+                restore()
+            done.append({"name": cname, "file": path})
+    finally:
+        _restore_render(scene, saved_render)
     with open(os.path.join(out_dir, "renders.json"), "w", encoding="utf-8") as f:
         json.dump(done, f, indent=1)
     return done

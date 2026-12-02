@@ -5,7 +5,7 @@ use std::{
     fs,
     io::{Cursor, Read},
     sync::{
-        Mutex,
+        LazyLock, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -133,7 +133,8 @@ fn save_raw(raw: Vec<u8>, filename: Option<&str>) -> Option<Value> {
         }
     }
 
-    let safe: String = Regex::new(r"[^A-Za-z0-9._ -]+").unwrap().replace_all(&label, "_").to_string();
+    static SAFE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^A-Za-z0-9._ -]+").unwrap());
+    let safe: String = SAFE_RE.replace_all(&label, "_").to_string();
     let safe: String = safe.chars().rev().take(80).collect::<Vec<_>>().into_iter().rev().collect();
     let name = format!("{stamp}-{}", if safe.is_empty() { "file" } else { &safe });
     let path = dir.join(&name);
@@ -164,44 +165,60 @@ fn save_raw(raw: Vec<u8>, filename: Option<&str>) -> Option<Value> {
 }
 
 // ------------------------------------------------------------ office files
+static UNESCAPE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);").unwrap());
+static LAST_NUM_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+").unwrap());
+static DOCX_PARA_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"</(?:w:p)>").unwrap());
+static DOCX_TEXT_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<(?:w:t)(?:\s[^>]*)?>([^<]*)").unwrap());
+static ODT_PARA_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"</(?:text:p|text:h)>").unwrap());
+static ODT_TEXT_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<(?:text:p|text:h|text:span)(?:\s[^>]*)?>([^<]*)").unwrap());
+static PPTX_PARA_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"</(?:a:p)>").unwrap());
+static PPTX_TEXT_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<(?:a:t)(?:\s[^>]*)?>([^<]*)").unwrap());
+static RTF_PARD_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\pard?\b").unwrap());
+static RTF_HEX_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\'[0-9a-f]{2}").unwrap());
+static RTF_CTRL_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\[a-zA-Z]+-?\d* ?").unwrap());
+static SLIDE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^ppt/slides/slide\d+\.xml$").unwrap());
+static XLSX_T_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<t[^>]*>([^<]*)</t>").unwrap());
+static XLSX_SI_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<si>(.*?)</si>").unwrap());
+static XLSX_SHEET_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^xl/worksheets/sheet\d+\.xml$").unwrap());
+static XLSX_ROW_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<row[^>]*>(.*?)</row>").unwrap());
+static XLSX_CELL_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<c([^>]*)>(.*?)</c>").unwrap());
+static XLSX_V_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<v>([^<]*)</v>").unwrap());
+
 fn unescape(s: &str) -> String {
-    let re = Regex::new(r"&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);").unwrap();
-    re.replace_all(s, |c: &regex::Captures| {
-        let e = &c[1];
-        let ch = match e {
-            "amp" => Some('&'),
-            "lt" => Some('<'),
-            "gt" => Some('>'),
-            "quot" => Some('"'),
-            "apos" => Some('\''),
-            _ if e.starts_with("#x") => u32::from_str_radix(&e[2..], 16).ok().and_then(char::from_u32),
-            _ => e[1..].parse::<u32>().ok().and_then(char::from_u32),
-        };
-        ch.map(String::from).unwrap_or_else(|| c[0].to_string())
-    })
-    .to_string()
+    UNESCAPE_RE
+        .replace_all(s, |c: &regex::Captures| {
+            let e = &c[1];
+            let ch = match e {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                _ if e.starts_with("#x") => u32::from_str_radix(&e[2..], 16).ok().and_then(char::from_u32),
+                _ => e[1..].parse::<u32>().ok().and_then(char::from_u32),
+            };
+            ch.map(String::from).unwrap_or_else(|| c[0].to_string())
+        })
+        .to_string()
 }
 
 /// Pull readable text out of an Office XML part, one line per paragraph.
-fn xml_text(xml: &str, para_tags: &[&str], text_tags: &[&str]) -> String {
-    let join = |tags: &[&str]| tags.iter().map(|t| regex::escape(t)).collect::<Vec<_>>().join("|");
-    let para = Regex::new(&format!("</(?:{})>", join(para_tags))).unwrap();
-    let text = Regex::new(&format!(r"<(?:{})(?:\s[^>]*)?>([^<]*)", join(text_tags))).unwrap();
+fn xml_text_re(xml: &str, para: &Regex, text: &Regex) -> String {
     let lines: Vec<String> = para.split(xml).map(|p| text.captures_iter(p).map(|c| c[1].to_string()).collect::<String>()).collect();
     unescape(&lines.join("\n"))
 }
 
 fn last_number(s: &str) -> u32 {
-    Regex::new(r"\d+").unwrap().find_iter(s).last().and_then(|m| m.as_str().parse().ok()).unwrap_or(0)
+    LAST_NUM_RE.find_iter(s).last().and_then(|m| m.as_str().parse().ok()).unwrap_or(0)
 }
 
 /// Plain text from .docx, .pptx, .xlsx, .odt or .rtf.
 fn extract_office_text(raw: &[u8], ext: &str) -> Result<String, String> {
     if ext == ".rtf" {
         let text: String = raw.iter().map(|&b| b as char).collect();
-        let text = Regex::new(r"\\pard?\b").unwrap().replace_all(&text, "\n");
-        let text = Regex::new(r"\\'[0-9a-f]{2}").unwrap().replace_all(&text, "");
-        let text = Regex::new(r"\\[a-zA-Z]+-?\d* ?").unwrap().replace_all(&text, "");
+        let text = RTF_PARD_RE.replace_all(&text, "\n");
+        let text = RTF_HEX_RE.replace_all(&text, "");
+        let text = RTF_CTRL_RE.replace_all(&text, "");
         return Ok(text.replace(['{', '}'], "").trim().to_string());
     }
     let mut zip = zip::ZipArchive::new(Cursor::new(raw)).map_err(|e| e.to_string())?;
@@ -215,44 +232,38 @@ fn extract_office_text(raw: &[u8], ext: &str) -> Result<String, String> {
         Ok(String::from_utf8_lossy(&bytes).to_string())
     };
     match ext {
-        ".docx" => Ok(xml_text(&part("word/document.xml")?, &["w:p"], &["w:t"])),
-        ".odt" => Ok(xml_text(&part("content.xml")?, &["text:p", "text:h"], &["text:p", "text:h", "text:span"])),
+        ".docx" => Ok(xml_text_re(&part("word/document.xml")?, &DOCX_PARA_RE, &DOCX_TEXT_RE)),
+        ".odt" => Ok(xml_text_re(&part("content.xml")?, &ODT_PARA_RE, &ODT_TEXT_RE)),
         ".pptx" => {
-            let is_slide = Regex::new(r"^ppt/slides/slide\d+\.xml$").unwrap();
-            let mut slides: Vec<&String> = names.iter().filter(|n| is_slide.is_match(n)).collect();
+            let mut slides: Vec<&String> = names.iter().filter(|n| SLIDE_RE.is_match(n)).collect();
             slides.sort_by_key(|n| last_number(n));
             let mut parts = Vec::new();
             for (k, n) in slides.iter().enumerate() {
-                parts.push(format!("--- Slide {} ---\n{}", k + 1, xml_text(&part(n)?, &["a:p"], &["a:t"])));
+                parts.push(format!("--- Slide {} ---\n{}", k + 1, xml_text_re(&part(n)?, &PPTX_PARA_RE, &PPTX_TEXT_RE)));
             }
             Ok(parts.join("\n\n"))
         }
         ".xlsx" => {
-            let t = Regex::new(r"<t[^>]*>([^<]*)</t>").unwrap();
             let mut shared: Vec<String> = Vec::new();
             if names.iter().any(|n| n == "xl/sharedStrings.xml") {
                 let xml = part("xl/sharedStrings.xml")?;
-                for si in Regex::new(r"(?s)<si>(.*?)</si>").unwrap().captures_iter(&xml) {
-                    shared.push(unescape(&t.captures_iter(&si[1]).map(|c| c[1].to_string()).collect::<String>()));
+                for si in XLSX_SI_RE.captures_iter(&xml) {
+                    shared.push(unescape(&XLSX_T_RE.captures_iter(&si[1]).map(|c| c[1].to_string()).collect::<String>()));
                 }
             }
-            let is_sheet = Regex::new(r"^xl/worksheets/sheet\d+\.xml$").unwrap();
-            let mut sheets: Vec<&String> = names.iter().filter(|n| is_sheet.is_match(n)).collect();
+            let mut sheets: Vec<&String> = names.iter().filter(|n| XLSX_SHEET_RE.is_match(n)).collect();
             sheets.sort();
-            let row_re = Regex::new(r"(?s)<row[^>]*>(.*?)</row>").unwrap();
-            let cell_re = Regex::new(r"(?s)<c([^>]*)>(.*?)</c>").unwrap();
-            let v_re = Regex::new(r"<v>([^<]*)</v>").unwrap();
             let mut parts = Vec::new();
             // a cell may name a shared string, and many cells the same long one: what comes out is counted too
             let mut out_left = UNPACKED_MAX;
             for (k, n) in sheets.iter().enumerate() {
                 let xml = part(n)?;
                 let mut rows = Vec::new();
-                for row in row_re.captures_iter(&xml).take(2000) {
+                for row in XLSX_ROW_RE.captures_iter(&xml).take(2000) {
                     let mut cells = Vec::new();
-                    for c in cell_re.captures_iter(&row[1]) {
+                    for c in XLSX_CELL_RE.captures_iter(&row[1]) {
                         let (attrs, inner) = (&c[1], &c[2]);
-                        let mut val = v_re.captures(inner).or_else(|| t.captures(inner)).map(|m| m[1].to_string()).unwrap_or_default();
+                        let mut val = XLSX_V_RE.captures(inner).or_else(|| XLSX_T_RE.captures(inner)).map(|m| m[1].to_string()).unwrap_or_default();
                         if attrs.contains("t=\"s\"") {
                             if let Some(s) = val.parse::<usize>().ok().and_then(|i| shared.get(i)) {
                                 val = s.clone();

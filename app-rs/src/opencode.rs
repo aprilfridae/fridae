@@ -2552,6 +2552,7 @@ pub const ADVICE_WRITERS: [&str; 2] = ["opencode-go/glm-5.3-flash#low", "opencod
 
 /// The writers for a skill recommendation, in order: `ADVICE_WRITERS` that OpenCode lists, then `writers` (each model
 /// once). Empty when the plan cannot be used (as `writers`).
+#[allow(dead_code)]
 pub fn advice_writers() -> Vec<String> {
     let general = writers();
     if general.is_empty() {
@@ -2914,11 +2915,28 @@ static ONCE: Mutex<Option<HashMap<String, std::collections::HashSet<String>>>> =
 
 pub fn note_refused(agent_id: &str, refused: &[Value]) {
     let mut g = REFUSED.lock().unwrap_or_else(|e| e.into_inner());
-    let set = g.get_or_insert_with(HashMap::new).entry(agent_id.to_string()).or_default();
+    let map = g.get_or_insert_with(HashMap::new);
+    if map.len() >= 64 && !map.contains_key(agent_id) {
+        map.clear();
+    }
+    let set = map.entry(agent_id.to_string()).or_default();
     for r in refused.iter().filter(|r| r["once"] == true) {
+        if set.len() >= 64 {
+            break;
+        }
         if let Some(c) = r["command"].as_str() {
             set.insert(c.to_string());
         }
+    }
+}
+
+/// Drop cached refusal/once entries when a chat closes.
+pub fn clear_once(agent_id: &str) {
+    if let Some(m) = REFUSED.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        m.remove(agent_id);
+    }
+    if let Some(m) = ONCE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        m.remove(agent_id);
     }
 }
 
@@ -2929,7 +2947,16 @@ pub fn approve_once(agent_id: &str, command: &str) -> bool {
     if !shown || paths::reads_other_env(command) {
         return false;
     }
-    ONCE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).entry(agent_id.to_string()).or_default().insert(command.to_string());
+    let mut g = ONCE.lock().unwrap_or_else(|e| e.into_inner());
+    let map = g.get_or_insert_with(HashMap::new);
+    if map.len() >= 64 && !map.contains_key(agent_id) {
+        map.clear();
+    }
+    let set = map.entry(agent_id.to_string()).or_default();
+    if set.len() >= 64 {
+        return false;
+    }
+    set.insert(command.to_string());
     true
 }
 

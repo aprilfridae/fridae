@@ -122,7 +122,7 @@ const LANG: Record<string, Lang> = Object.assign(Object.create(null), {
       ["hl-k", R("@[\\w-]+")], ["hl-k", R("!important\\b")],
       ["hl-n", R("#[\\da-fA-F]{3,8}\\b(?![\\w-])")],
       ["hl-t", R("--[\\w-]+")],                                                               /* a custom property */
-      ["hl-t", R("[A-Za-z-][\\w-]*(?=\\s*:(?![^;{}\\n]*\\{)(?!:))")],                         /* a property: not a:hover { */
+      ["hl-t", R("[A-Za-z-][\\w-]*(?=\\s*:(?![^;{}\\n]{0,120}\\{)(?!:))")],                         /* a property: not a:hover { */
       ["hl-n", R("-?(?:\\d+\\.?\\d*|\\.\\d+)(?:%|[a-zA-Z]+)?")],
       ["hl-f", R("[A-Za-z-][\\w-]*(?=\\()")],
       [null, R("[.#&:]+[A-Za-z_-][\\w-]*")],                                                 /* a selector stays plain */
@@ -136,7 +136,7 @@ const LANG: Record<string, Lang> = Object.assign(Object.create(null), {
       ["hl-s", R("'[^']*(?:'|$)")], ["hl-s", R('"(?:\\\\[\\s\\S]|[^"\\\\])*(?:"|$)')],
       ["hl-t", R("\\$(?:\\{[^}\\n]*\\}?|[A-Za-z_]\\w*|[0-9#?@*$!-])")],
       ["hl-n", R("\\b\\d+\\b")],
-      ["hl-f", R("(?:(?<=^|[|;&(`]|&&|\\|\\||\\$\\()[ \\t]*|(?<=^[ \\t]*(?:sudo|exec|time|nohup)[ \\t]+)|(?<=^[ \\t]*[$%][ \\t]*))[A-Za-z_./~][\\w./~+-]*", "m")],
+      ["hl-f", R("(?:(?<=^|[|;&(`]|&&|\\|\\||\\$\\()[ \\t]*|(?<=^[ \\t]{0,32}(?:sudo|exec|time|nohup)[ \\t]{1,32})|(?<=^[ \\t]{0,32}[$%][ \\t]{0,32}))[A-Za-z_./~][\\w./~+-]*", "m")],
     ],
   },
 });
@@ -167,7 +167,7 @@ function midComment(code: string, lang: Lang): number {
 export function highlight(code: string, lang: string): string {
   const L = LANG[lang] || LANG[langOf(lang)];
   code = String(code ?? "");
-  if (!L) return esc(code);
+  if (!L || code.length > 50_000) return esc(code);
   let out = "", i = midComment(code, L), plain = "", prev = "";
   if (i) out += span("hl-c", code.slice(0, i));
   const flush = () => { if (plain) { out += esc(plain); plain = ""; } };

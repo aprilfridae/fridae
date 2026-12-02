@@ -156,21 +156,53 @@ local ScriptEditorService = game:GetService("ScriptEditorService")
 local SCRIPT_ROOTS = { "Workspace", "ReplicatedFirst", "ReplicatedStorage", "ServerScriptService", "ServerStorage", "StarterGui",
 	"StarterPack", "StarterPlayer", "Lighting", "SoundService", "Teams", "Chat", "TextChatService",
 	"LocalizationService", "MaterialService", "TestService" }
--- what the script editor shows (text being typed included), else the saved source
+-- what the script editor shows (text being typed included via FindScriptDocument fast path), else the saved source
 local function scriptText(d)
-	local okS, src = pcall(function()
-		return ScriptEditorService:GetEditorSource(d)
+	local okDoc, doc = pcall(function()
+		return ScriptEditorService:FindScriptDocument(d)
 	end)
-	if not (okS and type(src) == "string") then
-		okS, src = pcall(function()
-			return d.Source
+	if okDoc and doc then
+		local okT, text = pcall(function()
+			return doc:GetText()
 		end)
+		if okT and type(text) == "string" then
+			return text
+		end
 	end
+	local okS, src = pcall(function()
+		return d.Source
+	end)
 	if okS and type(src) == "string" then
 		return src
 	end
 	return nil
 end
+
+-- Incremental LuaSourceContainer registry per root service (avoids full GetDescendants() scans over large Workspace trees)
+local knownScripts = {}
+local function getScripts(root)
+	local bucket = knownScripts[root]
+	if bucket then
+		return bucket
+	end
+	bucket = {}
+	knownScripts[root] = bucket
+	for _, d in ipairs(root:GetDescendants()) do
+		if d:IsA("LuaSourceContainer") then
+			bucket[d] = true
+		end
+	end
+	connect(root.DescendantAdded, function(d)
+		if d:IsA("LuaSourceContainer") then
+			bucket[d] = true
+		end
+	end)
+	connect(root.DescendantRemoving, function(d)
+		bucket[d] = nil
+	end)
+	return bucket
+end
+
 local snapshots = {}
 local pins = {}
 local MAX_PINS = 24
@@ -181,8 +213,8 @@ local function snapshot(since, pin)
 			return game:FindService(name)
 		end)
 		if okR and root then
-			for _, d in ipairs(root:GetDescendants()) do
-				if d:IsA("LuaSourceContainer") then
+			for d in pairs(getScripts(root)) do
+				if d:IsDescendantOf(root) then
 					local src = scriptText(d)
 					if src then
 						sources[d] = src
@@ -336,8 +368,8 @@ local function collectScripts()
 			return game:FindService(sname)
 		end)
 		if ok and svc then
-			for _, d in ipairs(svc:GetDescendants()) do
-				if d:IsA("LuaSourceContainer") then
+			for d in pairs(getScripts(svc)) do
+				if d:IsDescendantOf(svc) then
 					local path, cur = {}, d
 					while cur ~= svc do
 						table.insert(path, 1, { cur.Name, sibling(cur) })

@@ -58,12 +58,34 @@ let calmAt = 0;
 export function calm() { calmAt = performance.now(); }
 export const fresh = (born: number) => born > calmAt && performance.now() - born < 320;
 
-/* the bar over the chat, the message box and the bar over the tabs are drawn again */
+/* the bar over the chat, the message box and the bar over the tabs are drawn again (coalesced per microtask) */
 const ticks = new Set<() => void>();
-export function poke() { ticks.forEach((f) => f()); }
+let pokeQueued = false;
+export function poke() {
+  if (pokeQueued) return;
+  pokeQueued = true;
+  queueMicrotask(() => {
+    pokeQueued = false;
+    ticks.forEach((f) => f());
+  });
+}
 export function useTick() {
   const again = useReducer((n: number) => n + 1, 0)[1] as unknown as () => void;
   useEffect(() => { ticks.add(again); return () => { ticks.delete(again); }; }, []);
+}
+/* targeted per-chat status subscribers (EmptyTurn, TurnActs, YouActs) notified only when turn/busy status changes */
+function statusTick(p: any) {
+  const subs: Set<() => void> | undefined = p && p._statusSubs;
+  if (subs) subs.forEach((f) => f());
+}
+export function useChatStatusTick(p: any) {
+  const again = useReducer((n: number) => n + 1, 0)[1] as unknown as () => void;
+  useEffect(() => {
+    if (!p) return;
+    const subs: Set<() => void> = p._statusSubs || (p._statusSubs = new Set());
+    subs.add(again);
+    return () => { subs.delete(again); };
+  }, [p]);
 }
 
 /* ---------- a chat is made: its welcome and its start card ---------- */
@@ -92,6 +114,7 @@ function newTurn(p: any) {
   /* which account the reply runs on, named only for a chat whose AI has more than one (the app says "account" then) */
   /* nUser: how many messages came before it, so Retry and Fork know which of the chat's messages it answers */
   p.turn = put(tlOf(p), mk("turn", { p, label: p.model || H.aiName(H.chatAi(p)), acct: p.account ? accountWord(p.account) : "", parts: [] as Part[], steps: null, undo: null, nUser: p.userN || 0 }));
+  p.lastTurn = p.turn;
   return p.turn as Row;
 }
 const turnOf = (p: any): Row => p.turn || newTurn(p);
@@ -372,7 +395,7 @@ export function event(p: any, e: any): string | void {
        which the app sends next, as for a chat opened again. What waits at its end is put back by its own events. */
     const kept = tl.rows.filter((r) => r.k === "queue" || r.k === "wait");
     tl.rows.splice(0, tl.rows.length, ...kept);
-    p.turn = null; p.userN = 0; p.lastYou = null; p.changes = []; p.compacts = {}; p.asks = {}; p.appCalls = {};
+    p.turn = null; p.lastTurn = null; p.userN = 0; p.lastYou = null; p.changes = []; p.compacts = {}; p.asks = {}; p.appCalls = {};
     p.nightRow = null; p.undoRow = null; p.replay = true;
     toLatest(tl);
   } else if (e.kind === "text") {
@@ -432,11 +455,13 @@ export function event(p: any, e: any): string | void {
     }
     if (t) { const folded = foldAppTools(t.parts, part); if (folded.length !== t.parts.length) { t.parts = folded; t.steps = null; } }
     settle(p); p.busy = false; p.now = ""; p.turn = null; p.appCalls = {}; p.compacting = false;
+    if (t) touch(t);
   }
   if (p.q && p.q.items.length && tl.rows[tl.rows.length - 1] !== p.q) toEnd(tl, p.q);   /* waiting messages stay last */
   /* an expert: the dot on its line in the chat that started it */
   if (H.isHelper(p)) paintExpert(p);
   if (p.nightRow) paintNightTag(p);   /* where its undo is depends on its project, and on whether it is at work */
+  if (e.kind === "busy" || e.kind === "done" || e.kind === "user" || e.kind === "compact" || e.kind === "moved" || e.kind === "rollover" || e.kind === "account" || e.kind === "handed_back" || e.kind === "rewound" || e.kind === "error" || e.kind === "agent_new") statusTick(p);
   if (e.agent === H.current) { poke(); if (e.kind === "user" || e.kind === "queued") toLatest(tl); }
 }
 /* an expert's line stays in the chat that started it when the expert's chat is closed: its dot goes plain */

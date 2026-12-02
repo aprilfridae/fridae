@@ -56,7 +56,18 @@ static RESTING: LazyLock<Mutex<HashMap<PathBuf, Instant>>> = LazyLock::new(|| Mu
 static TAKEN: AtomicU32 = AtomicU32::new(0);
 /// One lock per chat's index: a chat's pictures are taken one at a time (a turn's "after" and the next turn's
 /// "before" can meet), so one never takes away the other's git lock file or reads its index half written.
-static INDEXES: LazyLock<Mutex<HashMap<PathBuf, std::sync::Arc<Mutex<()>>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static INDEXES: LazyLock<Mutex<HashMap<PathBuf, std::sync::Weak<Mutex<()>>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn index_lock(index: &PathBuf) -> std::sync::Arc<Mutex<()>> {
+    let mut map = INDEXES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(arc) = map.get(index).and_then(|w| w.upgrade()) {
+        return arc;
+    }
+    map.retain(|_, w| w.strong_count() > 0);
+    let arc = std::sync::Arc::new(Mutex::new(()));
+    map.insert(index.clone(), std::sync::Arc::downgrade(&arc));
+    arc
+}
 
 /// One picture: the commit in the snapshot repository and the tree it holds (two pictures with one tree are the same
 /// files, whatever their commits).
@@ -225,7 +236,7 @@ pub fn snapshot(root: &Path, project: &Path, chat: &str, n: u64, parent: Option<
     let chat = safe_id(chat);
     let index = repo.join(format!("index-{chat}"));
     let lock = repo.join(format!("index-{chat}.lock"));
-    let one_at_a_time = INDEXES.lock().unwrap_or_else(|e| e.into_inner()).entry(index.clone()).or_default().clone();
+    let one_at_a_time = index_lock(&index);
     let _turn = one_at_a_time.lock().unwrap_or_else(|e| e.into_inner());
     // a git ended mid-picture leaves its lock behind; only this chat's pictures use this index, one at a time
     let _ = fs::remove_file(&lock);

@@ -18,6 +18,7 @@ import { machineOf } from "../remote/route";
 import { findClose } from "../chat/Find";
 import { parse, type Line } from "./diff";
 import { highlight, langOf } from "../chat/highlight";
+import { esc as escHtml } from "../chat/md";
 import "./changes.css";
 
 /* one turn's changes, as the chat's `changes` event said (chatStore.ts keeps them on the chat as p.changes) */
@@ -179,9 +180,14 @@ function FileFold({ f, open, toggle, id, r, where }: { f: FileDiff; open: boolea
   const [all, setAll] = useState(false), [rv, setRvState] = useState<Rv>(() => rvKept.get(rvKey) || { k: "idle" });
   const setRv = (x: Rv) => { if (x.k === "idle") rvKept.delete(rvKey); else rvKept.set(rvKey, x); setRvState(x); };
   useEffect(() => { setRvState(rvKept.get(rvKey) || { k: "idle" }); }, [rvKey]);
-  const lines = useMemo(() => parse(f.diff), [f.diff]);
-  const html = useMemo(() => { const lang = langOf(f.path); return lines.map((l) => (l.t === "\\" ? "" : highlight(l.text || " ", lang))); }, [lines, f.path]);
+  const lines = useMemo(() => (open ? parse(f.diff) : []), [open, f.diff]);
   const shown = all ? lines : lines.slice(0, SHOW);
+  const html = useMemo(() => {
+    if (!open) return [];
+    if (shown.length > 400) return shown.map((l) => (l.t === "\\" ? "" : escHtml(l.text || " ")));
+    const lang = langOf(f.path);
+    return shown.map((l) => (l.t === "\\" ? "" : highlight(l.text || " ", lang)));
+  }, [open, shown, f.path]);
   const name = f.path.split("/").pop() || f.path, dir = f.path.slice(0, f.path.length - name.length);
   const held = rv.k !== "idle", reverted = rv.k === "done" || rv.k === "undoing";
   const reveal = () => api("/api/reveal", { path: where + "/" + f.path }).then((x) => { if (!x || !x.ok) H.say && H.say("That file isn't there any more, or can't be shown here."); }, () => { H.say && H.say("Could not reach the app."); });
@@ -195,7 +201,7 @@ function FileFold({ f, open, toggle, id, r, where }: { f: FileDiff; open: boolea
           <span class="cd-pm">{f.add !== null && <i class="a">+{f.add}</i>}{f.del !== null && <i class="d">−{f.del}</i>}{f.add === null && <i>picture or other file</i>}</span>
         </button>
         <div class="cd-acts" role="group" aria-label={"What to do with " + name}>
-          {!held && <button class="cd-act" onClick={() => askAbout(quoteOf(f.path, f.status, lines, -1))} title="Put a short quote of this change in the message box">Ask about this change</button>}
+          {!held && <button class="cd-act" onClick={() => askAbout(quoteOf(f.path, f.status, lines.length ? lines : parse(f.diff), -1))} title="Put a short quote of this change in the message box">Ask about this change</button>}
           {!held && where && f.status !== "D" && <button class="cd-act" onClick={reveal}>{MAC ? "Show in Finder" : "Show in folder"}</button>}
           <Revert f={f} r={r} rv={rv} setRv={setRv} />
         </div>

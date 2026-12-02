@@ -3,9 +3,9 @@
 
 use crate::paths::Start;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     fs,
-    io::{BufReader, Write},
+    io::{BufReader, BufWriter, Write},
     process::{Command, Stdio},
     sync::{
         Arc, Condvar, LazyLock, Mutex,
@@ -14,6 +14,8 @@ use std::{
     thread,
     time::Duration,
 };
+#[cfg(not(test))]
+use std::{path::PathBuf, time::SystemTime};
 
 use regex::Regex;
 use serde_json::{Map, Value, json};
@@ -861,29 +863,79 @@ static WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9]+").unw
 
 // ------------------------------------------------------------------- events
 /// Append-only event log the page long-polls.
+const BUS_CAP: usize = 10_000;
+const ERROR_RING_CAP: usize = 64;
+
+struct BusState {
+    items: VecDeque<Value>,
+    base_id: usize,
+    errors: VecDeque<String>,
+}
+
+impl BusState {
+    const fn new() -> Self {
+        Self { items: VecDeque::new(), base_id: 0, errors: VecDeque::new() }
+    }
+
+    fn push_event(&mut self, kind: &str, data: Value) {
+        let mut ev = data.as_object().cloned().unwrap_or_default();
+        let next_id = self.base_id + self.items.len() + 1;
+        if kind == "error" {
+            if let Some(t) = ev.get("text").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                if self.errors.len() >= ERROR_RING_CAP {
+                    self.errors.pop_front();
+                }
+                self.errors.push_back(t.to_string());
+            }
+        }
+        ev.insert("kind".into(), json!(kind));
+        ev.insert("id".into(), json!(next_id));
+        if self.items.len() >= BUS_CAP {
+            self.items.pop_front();
+            self.base_id += 1;
+        }
+        self.items.push_back(Value::Object(ev));
+    }
+}
+
+/// Every event for the window goes here with a sequential `id`. Bounded to `BUS_CAP` newest events with `base_id`
+/// tracking evicted ids so `after(n, wait)` slices monotonically, plus a `ERROR_RING_CAP` ring of recent error lines.
 pub struct Bus {
-    items: Mutex<Vec<Value>>,
+    state: Mutex<BusState>,
     cond: Condvar,
 }
 
-pub static BUS: Bus = Bus { items: Mutex::new(Vec::new()), cond: Condvar::new() };
+pub static BUS: Bus = Bus { state: Mutex::new(BusState::new()), cond: Condvar::new() };
 
 impl Bus {
     pub fn put(&self, kind: &str, data: Value) {
-        let mut ev = data.as_object().cloned().unwrap_or_default();
-        let mut items = self.items.lock().unwrap();
-        ev.insert("kind".into(), json!(kind));
-        ev.insert("id".into(), json!(items.len() + 1));
-        items.push(Value::Object(ev));
+        let mut state = self.state.lock().unwrap();
+        state.push_event(kind, data);
+        self.cond.notify_all();
+    }
+
+    pub fn put_batch(&self, events: Vec<(String, Value)>) {
+        if events.is_empty() {
+            return;
+        }
+        let mut state = self.state.lock().unwrap();
+        for (kind, data) in events {
+            state.push_event(&kind, data);
+        }
         self.cond.notify_all();
     }
 
     pub fn after(&self, n: usize, wait: f64) -> Vec<Value> {
-        let mut items = self.items.lock().unwrap();
-        if items.len() <= n && wait > 0.0 {
-            items = self.cond.wait_timeout(items, Duration::from_secs_f64(wait.min(60.0))).unwrap().0;
+        let mut state = self.state.lock().unwrap();
+        if state.base_id + state.items.len() <= n && wait > 0.0 {
+            state = self.cond.wait_timeout(state, Duration::from_secs_f64(wait.min(60.0))).unwrap().0;
         }
-        items[n.min(items.len())..].to_vec()
+        let offset = n.saturating_sub(state.base_id).min(state.items.len());
+        state.items.iter().skip(offset).cloned().collect()
+    }
+
+    pub fn recent_errors(&self) -> Vec<String> {
+        self.state.lock().unwrap().errors.iter().cloned().collect()
     }
 }
 
@@ -2219,6 +2271,7 @@ fn claude_near(event: &Value) -> Option<String> {
 /// steps of the turn under way.
 const BTW_CAP: usize = 60_000;
 /// How long a side answer may take.
+#[cfg(not(test))]
 const BTW_LIMIT: Duration = Duration::from_secs(120);
 /// Side questions being answered at once, in the whole app; a chat has one at a time.
 const BTW_AT_ONCE: usize = 3;
@@ -4112,12 +4165,13 @@ impl Agent {
         let mut shown = ev.clone();
         shown.insert("agent".into(), json!(self.id));
         BUS.put(kind, Value::Object(shown));
-        let (stale, out) = {
+        let (stale, first_user, out) = {
             let mut st = self.st.lock().unwrap();
             st.last_event = paths::now_secs();
             if kind == "done" {
                 st.ending = false;
             }
+            let first_user = kind == "user" && !st.log.iter().any(is_user);
             let out = then(&mut st);
             if !matches!(kind, "agent_new" | "agent_removed" | "busy" | "model" | "queued" | "starting" | "btw") {
                 // the meter keeps its newest reading only, and a compaction row its newest state, in the place it
@@ -4134,11 +4188,15 @@ impl Agent {
                     None => st.log.push(Value::Object(ev)),
                 }
             }
-            (paths::now_secs() - st.saved_at > 3.0, out)
+            (paths::now_secs() - st.saved_at > 3.0, first_user, out)
         };
-        // saved as the chat goes, so nothing is lost if the window is closed or the app is killed
-        if matches!(kind, "user" | "text" | "images" | "error" | "done" | "renamed" | "texdone" | "night" | "night_undone" | "studio_waiting" | "helper_steps" | "run_undone" | "rollover" | "moved" | "compact" | "changes") || (matches!(kind, "tool" | "context") && stale) {
+        // saved as the chat goes, so nothing is lost if the window is closed or the app is killed; high-frequency
+        // streaming text, tool, and context events coalesce to once every 3s while turn boundaries flush immediately
+        if matches!(kind, "user" | "images" | "error" | "done" | "renamed" | "texdone" | "night" | "night_undone" | "studio_waiting" | "helper_steps" | "run_undone" | "rollover" | "moved" | "compact" | "changes") || (matches!(kind, "text" | "tool" | "context") && stale) {
             self.save();
+            if first_user {
+                remember_open();
+            }
         }
         out
     }
@@ -4199,12 +4257,17 @@ impl Agent {
             let dir = paths::work("chats");
             let _ = fs::create_dir_all(&dir);
             let tmp = dir.join(format!("{}.tmp", self.id));
-            if fs::write(&tmp, data.to_string()).is_ok() {
+            let wrote = fs::File::create(&tmp).ok().is_some_and(|f| {
+                let mut w = BufWriter::new(f);
+                serde_json::to_writer(&mut w, &data).is_ok() && w.flush().is_ok()
+            });
+            if wrote {
                 let _ = fs::rename(&tmp, dir.join(format!("{}.json", self.id)));
+            } else {
+                let _ = fs::remove_file(&tmp);
             }
             self.st.lock().unwrap().saved_at = paths::now_secs();
         }
-        remember_open();
     }
 
     /// The user's own name for this chat. It is kept, and no longer replaced by one made from the first message.
@@ -4363,16 +4426,16 @@ impl Agent {
             return Some(bid);
         }
         let run = BtwRun(self.clone(), cancel.clone());
-        let (writer, chat, steps, busy) = {
+        let (writer, lines, steps, busy) = {
             let st = self.st.lock().unwrap();
             let w = Writer::of(&st);
             let lines = handover_lines(&st.log, ai_label(&w.ai));
-            let chat = crate::compact::mask(&newest_lines(&lines, BTW_CAP).kept.join("\n\n"));
             let since = st.log.iter().rposition(|e| e["kind"] == "user" && e["auto"] != true).map(|i| i + 1).unwrap_or(0);
             let steps: Vec<String> = st.log[since.min(st.log.len())..].iter().filter(|e| e["kind"] == "tool").filter_map(|e| e["label"].as_str().map(str::to_string)).collect();
             let steps = steps[steps.len().saturating_sub(25)..].to_vec();
-            (w, chat, steps, working(&st))
+            (w, lines, steps, working(&st))
         };
+        let chat = crate::compact::mask(&newest_lines(&lines, BTW_CAP).kept.join("\n\n"));
         self.put("btw", json!({"bid": bid, "question": question, "state": "asking"}));
         let me = self.clone();
         let id = bid.clone();
@@ -6156,7 +6219,9 @@ impl Agent {
                                     let short = full.rsplit("__").next().unwrap_or("").to_string();
                                     if let Some(id) = b["id"].as_str() {
                                         let mut st = self.st.lock().unwrap();
-                                        st.tools.insert(id.to_string(), short.clone());
+                                        if st.tools.len() < 1024 {
+                                            st.tools.insert(id.to_string(), short.clone());
+                                        }
                                         // a skill load counts once its result is no error (below)
                                         let loads = crate::skills::skill_loads(full, &b["input"]);
                                         if !loads.is_empty() {
@@ -7673,15 +7738,33 @@ pub fn history() -> Vec<Value> {
 }
 
 /// The saved chats the window lists (under Earlier, in Command+K): those not open and not archived, newest first.
+/// A summary of a saved chat file cached by `(mtime, len)` so repeated `/api/history` listings avoid re-reading
+/// unchanged `.json` files.
+#[cfg(not(test))]
+#[derive(Clone)]
+struct SavedSummary {
+    archived: bool,
+    value: Value,
+}
+
+#[cfg(not(test))]
+static SAVED_SUMMARIES: LazyLock<Mutex<HashMap<PathBuf, (SystemTime, u64, SavedSummary)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn listed() -> Vec<Value> {
+    listed_and_archived().0
+}
+
+/// Both non-archived (`listed`) and archived (`archived`) saved chats, read in a single pass over `chats/`.
+pub fn listed_and_archived() -> (Vec<Value>, Vec<Value>) {
     let open: Vec<String> = agents().iter().map(|a| a.id.clone()).collect();
-    saved_in(&paths::work("chats"), &open, Some(false))
+    saved_in_split(&paths::work("chats"), &open)
 }
 
 /// Archived chats (`archive_chat`), newest first: Settings › Chats lists them, to open or put back.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn archived() -> Vec<Value> {
-    let open: Vec<String> = agents().iter().map(|a| a.id.clone()).collect();
-    saved_in(&paths::work("chats"), &open, Some(true))
+    listed_and_archived().1
 }
 
 /// The chats pinned to the top of their project in the sidebar: the open ones, and the saved ones (they come back
@@ -7771,6 +7854,78 @@ pub fn deleted() -> Vec<Value> {
     saved_in(&deleted_dir(), &[], None)
 }
 
+/// Parse one saved chat summary, returning `(archived, summary_json)`.
+fn parse_saved_summary(path: &std::path::Path, stem: &str) -> Option<(bool, Value)> {
+    let f = fs::File::open(path).ok()?;
+    let d: Value = serde_json::from_reader(BufReader::new(f)).ok()?;
+    let archived = d["archived"] == true;
+    let summary = json!({
+        "pinned": d["pinned"] == true, "archived": archived,
+        "id": d["id"].as_str().unwrap_or(stem),
+        "name": d["name"].as_str().filter(|s| !s.is_empty()).unwrap_or("Chat"),
+        "updated": d["updated"].as_f64().unwrap_or(0.0),
+        "messages": d["events"].as_array().map(|e| e.iter().filter(|e| is_user(e)).count()).unwrap_or(0),
+        "ai": d["ai"].as_str().unwrap_or("claude"),
+        // the window lists a game's earlier chats under the game, and never an expert's
+        "project": d["project"], "role": d["role"], "parent": d["parent"],
+        // an expert's request and name, so a review item that names only the request can still say who made it
+        "team": d["team"],
+        "expert": if d["expert"].is_string() { json!(d["name"].as_str().unwrap_or("").split(':').next().unwrap_or("").trim()) } else { Value::Null },
+    });
+    Some((archived, summary))
+}
+
+fn load_saved_summary(entry: &fs::DirEntry, stem: &str) -> Option<(bool, Value)> {
+    let path = entry.path();
+    #[cfg(not(test))]
+    {
+        if let Ok(meta) = entry.metadata() {
+            let sig = (meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len());
+            if let Some((t, l, cached)) = SAVED_SUMMARIES.lock().unwrap_or_else(|e| e.into_inner()).get(&path).cloned() {
+                if t == sig.0 && l == sig.1 {
+                    return Some((cached.archived, cached.value));
+                }
+            }
+            let parsed = parse_saved_summary(&path, stem)?;
+            let mut cache = SAVED_SUMMARIES.lock().unwrap_or_else(|e| e.into_inner());
+            if cache.len() >= 4096 && !cache.contains_key(&path) {
+                cache.clear();
+            }
+            cache.insert(path, (sig.0, sig.1, SavedSummary { archived: parsed.0, value: parsed.1.clone() }));
+            return Some(parsed);
+        }
+    }
+    #[cfg(test)]
+    let _ = entry;
+    parse_saved_summary(&path, stem)
+}
+
+fn finish_saved(mut list: Vec<Value>) -> Vec<Value> {
+    list.sort_by(|a, b| b["updated"].as_f64().partial_cmp(&a["updated"].as_f64()).unwrap_or(std::cmp::Ordering::Equal));
+    list.truncate(200);
+    list
+}
+
+/// Single-pass listing over `dir`, returning `(non_archived, archived)` newest first (each truncated to 200).
+fn saved_in_split(dir: &std::path::Path, open: &[String]) -> (Vec<Value>, Vec<Value>) {
+    let mut listed: Vec<Value> = Vec::new();
+    let mut archived_out: Vec<Value> = Vec::new();
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Some(stem) = name.strip_suffix(".json") else { continue };
+        if open.iter().any(|id| id == stem) {
+            continue;
+        }
+        let Some((is_arch, summary)) = load_saved_summary(&entry, stem) else { continue };
+        if is_arch {
+            archived_out.push(summary);
+        } else {
+            listed.push(summary);
+        }
+    }
+    (finish_saved(listed), finish_saved(archived_out))
+}
+
 /// The chats saved in `dir` that are not open, newest first; with `archived`, only those archived (true) or not.
 fn saved_in(dir: &std::path::Path, open: &[String], archived: Option<bool>) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
@@ -7780,27 +7935,13 @@ fn saved_in(dir: &std::path::Path, open: &[String], archived: Option<bool>) -> V
         if open.iter().any(|id| id == stem) {
             continue;
         }
-        let Some(d) = fs::read_to_string(entry.path()).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()) else { continue };
-        if archived.is_some_and(|want| want != (d["archived"] == true)) {
+        let Some((is_arch, summary)) = load_saved_summary(&entry, stem) else { continue };
+        if archived.is_some_and(|want| want != is_arch) {
             continue;
         }
-        out.push(json!({
-            "pinned": d["pinned"] == true, "archived": d["archived"] == true,
-            "id": d["id"].as_str().unwrap_or(stem),
-            "name": d["name"].as_str().filter(|s| !s.is_empty()).unwrap_or("Chat"),
-            "updated": d["updated"].as_f64().unwrap_or(0.0),
-            "messages": d["events"].as_array().map(|e| e.iter().filter(|e| is_user(e)).count()).unwrap_or(0),
-            "ai": d["ai"].as_str().unwrap_or("claude"),
-            // the window lists a game's earlier chats under the game, and never an expert's
-            "project": d["project"], "role": d["role"], "parent": d["parent"],
-            // an expert's request and name, so a review item that names only the request can still say who made it
-            "team": d["team"],
-            "expert": if d["expert"].is_string() { json!(d["name"].as_str().unwrap_or("").split(':').next().unwrap_or("").trim()) } else { Value::Null },
-        }));
+        out.push(summary);
     }
-    out.sort_by(|a, b| b["updated"].as_f64().partial_cmp(&a["updated"].as_f64()).unwrap_or(std::cmp::Ordering::Equal));
-    out.truncate(200);
-    out
+    finish_saved(out)
 }
 
 /// The `agent_new` event for a reopened chat: its name and AI, and for a helper its role, the chat that started it,
@@ -7878,20 +8019,25 @@ pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
         all.push(agent.clone());
     }
     // with who started it, so the window folds an expert's chat under its Lead's
-    BUS.put("agent_new", restored_event(&agent.id, &agent.name(), &d));
+    let mut batch: Vec<(String, Value)> = Vec::with_capacity(events.len() + 2);
+    batch.push(("agent_new".into(), restored_event(&agent.id, &agent.name(), &d)));
     for e in &events {
         let Some(kind) = e["kind"].as_str() else { continue };
         let mut shown = e.as_object().cloned().unwrap_or_default();
         shown.remove("kind");
         shown.insert("agent".into(), json!(agent.id));
-        BUS.put(kind, Value::Object(shown));
+        batch.push((kind.into(), Value::Object(shown)));
     }
     let settled = events.last().map(|e| e["kind"] == "done").unwrap_or(false);
     if !settled {
-        BUS.put("done", json!({"agent": agent.id})); // it was closed mid-reply: settle the view
+        batch.push(("done".into(), json!({"agent": agent.id}))); // it was closed mid-reply: settle the view
     }
+    BUS.put_batch(batch);
     if agent.role().is_none() {
         crate::skills::warm(agent.project().as_deref()); // a reopened chat's skill index, made behind
+    }
+    if agent.has_messages() && !is_helper(&agent.st.lock().unwrap()) {
+        remember_open();
     }
     // an idle fresh chat that was only a placeholder makes way for the reopened one: never a chat the app started with
     // a name (a studio run's Lead or a helper that has not said anything yet: removing it here, bypassing
@@ -8434,6 +8580,7 @@ pub fn remove_agent(agent_id: &str) {
             thread::spawn(move || a.close_live());
         }
         team::release(&agent);
+        opencode::clear_once(agent_id);
         agent.save();
         BUS.put("agent_removed", json!({"agent": agent.id}));
         // closing a Lead (or any chat) closes the experts it started: none is left holding a slot unseen
@@ -8507,6 +8654,7 @@ pub fn shut_down() {
     for a in agents() {
         a.save();
     }
+    remember_open();
 }
 
 /// The Lead's instructions for a Studio run: the game's own `.fridae/team/experts/lead.md` when it has one, else the

@@ -164,6 +164,7 @@ for _, eq in ipairs({ "", "=", "==", "===" }) do
 	table.insert(OPENERS, "%[" .. eq .. "%[")
 end
 local function joinStrings(src)
+	if not string.find(src, "..", 1, true) then return src end
 	for _, close in ipairs(CLOSERS) do
 		for _, open in ipairs(OPENERS) do
 			src = string.gsub(src, close .. "[%s%)]*%.%.[%s%(]*" .. open, "")
@@ -190,8 +191,9 @@ local function requireAsValue(src)
 		local s, e = string.find(text, "%f[%w_]require%f[^%w_]", from)
 		if not s then return false end
 		from = e + 1
-		local before = string.match(string.sub(text, 1, s - 1), "(%S) *$")
-		local beforeThat = string.match(string.sub(text, 1, s - 1), "(%S) *%S *$")
+		local tail = string.sub(text, math.max(1, s - 32), s - 1)
+		local before = string.match(tail, "(%S) *$")
+		local beforeThat = string.match(tail, "(%S) *%S *$")
 		local property = before == ":" or (before == "." and beforeThat ~= ".")
 		-- a call: require(...), or Lua's call forms require "x", require [[x]], require {x} and require `x`
 		if not property and not string.find(text, '^ *[%("\'%[{`]', e + 1) then return true end

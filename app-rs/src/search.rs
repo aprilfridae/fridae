@@ -3,8 +3,9 @@
 //! the name). Letter case never counts.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
+    io::BufReader,
     path::{Path, PathBuf},
     sync::{LazyLock, Mutex},
     time::SystemTime,
@@ -35,31 +36,74 @@ struct Doc {
     msgs: Vec<(usize, &'static str, String, String)>,
 }
 
-/// Chats read before, by file, with the file's time and size when read: a file is read again only when it changed.
-type Cached = (SystemTime, u64, std::sync::Arc<Doc>);
-static CACHE: LazyLock<Mutex<HashMap<PathBuf, Cached>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-/// The most text the cache holds: past it, further chats are read from their files each search instead of kept.
+/// Chats read before, by file, with the file's time, size, and last-used sequence for LRU eviction.
+struct CacheEntry {
+    time: SystemTime,
+    len: u64,
+    bytes: usize,
+    last_used: u64,
+    doc: std::sync::Arc<Doc>,
+}
+
+struct SearchCache {
+    map: HashMap<PathBuf, CacheEntry>,
+    held: usize,
+    seq: u64,
+}
+
+impl SearchCache {
+    fn new() -> Self {
+        Self { map: HashMap::new(), held: 0, seq: 0 }
+    }
+
+    fn get(&mut self, path: &Path, time: SystemTime, len: u64) -> Option<std::sync::Arc<Doc>> {
+        let entry = self.map.get_mut(path)?;
+        if entry.time == time && entry.len == len {
+            self.seq += 1;
+            entry.last_used = self.seq;
+            Some(entry.doc.clone())
+        } else {
+            None
+        }
+    }
+
+    fn insert(&mut self, path: PathBuf, time: SystemTime, len: u64, doc: std::sync::Arc<Doc>) {
+        if let Some(old) = self.map.remove(&path) {
+            self.held = self.held.saturating_sub(old.bytes);
+        }
+        let size = doc_bytes(&doc);
+        if size > CACHE_MAX {
+            return;
+        }
+        while self.held + size > CACHE_MAX {
+            let Some(victim) = self.map.iter().min_by_key(|(_, e)| e.last_used).map(|(p, _)| p.clone()) else { break };
+            if let Some(removed) = self.map.remove(&victim) {
+                self.held = self.held.saturating_sub(removed.bytes);
+            }
+        }
+        self.seq += 1;
+        self.held += size;
+        self.map.insert(path, CacheEntry { time, len, bytes: size, last_used: self.seq, doc });
+    }
+
+    fn retain_dir(&mut self, dir: &Path, seen: &HashSet<PathBuf>) {
+        self.map.retain(|p, e| {
+            let stays = !p.starts_with(dir) || seen.contains(p);
+            if !stays {
+                self.held = self.held.saturating_sub(e.bytes);
+            }
+            stays
+        });
+    }
+}
+
+static CACHE: LazyLock<Mutex<SearchCache>> = LazyLock::new(|| Mutex::new(SearchCache::new()));
+/// The most text the cache holds: past it, least-recently-used entries are evicted.
 const CACHE_MAX: usize = 256 * 1024 * 1024;
 
 /// About how much memory a read chat takes.
 fn doc_bytes(d: &Doc) -> usize {
     d.msgs.iter().map(|m| m.2.len() + m.3.len()).sum::<usize>() + d.name.len() + d.lower_name.len()
-}
-
-/// How much the cache holds now (`doc_bytes` of each), changed only under the cache's lock.
-static HELD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// Keep a read chat in the cache while the cache has room for it. Call under the cache's lock.
-fn keep(cache: &mut HashMap<PathBuf, Cached>, path: PathBuf, entry: Cached) {
-    use std::sync::atomic::Ordering::SeqCst;
-    if let Some(old) = cache.remove(&path) {
-        HELD.fetch_sub(doc_bytes(&old.2), SeqCst);
-    }
-    let size = doc_bytes(&entry.2);
-    if HELD.load(SeqCst) + size <= CACHE_MAX {
-        cache.insert(path, entry);
-        HELD.fetch_add(size, SeqCst);
-    }
 }
 
 /// Lower case, one letter for one letter, so a place in the lower-case text is the same place in the text.
@@ -117,23 +161,33 @@ pub fn snippet(text: &str, lower_text: &str, at: usize) -> String {
 
 /// About `len` characters of `text` around byte `at` of its lower-case copy, with … where cut.
 fn around(text: &str, lower_text: &str, at: usize, len: usize) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    let pos = lower_text.get(..at).map(|s| s.chars().count()).unwrap_or(0).min(chars.len());
+    let total = text.chars().count();
+    let pos = lower_text.get(..at).map(|s| s.chars().count()).unwrap_or(0).min(total);
     let start = pos.saturating_sub(len / 3);
-    let end = (start + len).min(chars.len());
+    let end = (start + len).min(total);
     let start = end.saturating_sub(len).min(start);
-    let mut s: String = chars[start..end].iter().collect();
-    if start > 0 {
-        s = format!("…{}", s.trim_start());
+    let mut start_byte = text.len();
+    let mut end_byte = text.len();
+    for (idx, (b, _)) in text.char_indices().enumerate() {
+        if idx == start {
+            start_byte = b;
+        }
+        if idx == end {
+            end_byte = b;
+            break;
+        }
     }
-    if end < chars.len() {
+    let slice = &text[start_byte..end_byte];
+    let mut s = if start > 0 { format!("…{}", slice.trim_start()) } else { slice.to_string() };
+    if end < total {
         s = format!("{}…", s.trim_end());
     }
     s
 }
 
 fn read_doc(path: &Path) -> Option<Doc> {
-    let d: Value = serde_json::from_str(&fs::read_to_string(path).ok()?).ok()?;
+    let f = fs::File::open(path).ok()?;
+    let d: Value = serde_json::from_reader(BufReader::new(f)).ok()?;
     let stem = path.file_stem()?.to_string_lossy().to_string();
     let name = d["name"].as_str().filter(|s| !s.is_empty()).unwrap_or("Chat").to_string();
     let msgs = d["events"]
@@ -165,11 +219,10 @@ fn read_doc(path: &Path) -> Option<Doc> {
     })
 }
 
-/// Every saved chat in `dir` (not the deleted or moved ones, which are in folders of their own), from the cache when
-/// its file has not changed since it was read.
-fn docs(dir: &Path) -> Vec<std::sync::Arc<Doc>> {
-    let mut seen = Vec::new();
-    let mut out = Vec::new();
+/// List saved chats in `dir` sorted newest-mtime first and prune deleted/moved entries from `CACHE`.
+fn list_files(dir: &Path) -> Vec<(PathBuf, SystemTime, u64)> {
+    let mut seen = HashSet::new();
+    let mut files = Vec::new();
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let path = entry.path();
         if path.extension().is_none_or(|x| x != "json") {
@@ -177,28 +230,21 @@ fn docs(dir: &Path) -> Vec<std::sync::Arc<Doc>> {
         }
         let Ok(meta) = entry.metadata() else { continue };
         let (time, len) = (meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len());
-        seen.push(path.clone());
-        let cached = CACHE.lock().unwrap().get(&path).filter(|(t, l, _)| *t == time && *l == len).map(|(_, _, d)| d.clone());
-        let doc = match cached {
-            Some(d) => d,
-            None => {
-                let Some(d) = read_doc(&path) else { continue };
-                let d = std::sync::Arc::new(d);
-                keep(&mut CACHE.lock().unwrap_or_else(|e| e.into_inner()), path, (time, len, d.clone()));
-                d
-            }
-        };
-        out.push(doc);
+        seen.insert(path.clone());
+        files.push((path, time, len));
     }
-    // chats deleted or moved since are no longer kept
-    CACHE.lock().unwrap_or_else(|e| e.into_inner()).retain(|p, c| {
-        let stays = !p.starts_with(dir) || seen.contains(p);
-        if !stays {
-            HELD.fetch_sub(doc_bytes(&c.2), std::sync::atomic::Ordering::SeqCst);
-        }
-        stays
-    });
-    out
+    CACHE.lock().unwrap_or_else(|e| e.into_inner()).retain_dir(dir, &seen);
+    files.sort_by(|a, b| b.1.cmp(&a.1));
+    files
+}
+
+fn load_doc(path: &Path, time: SystemTime, len: u64) -> Option<std::sync::Arc<Doc>> {
+    if let Some(d) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(path, time, len) {
+        return Some(d);
+    }
+    let d = std::sync::Arc::new(read_doc(path)?);
+    CACHE.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf(), time, len, d.clone());
+    Some(d)
 }
 
 /// GET /api/search?q=: the chats whose name or messages match, newest chats first.
@@ -211,7 +257,37 @@ pub fn search_in(dir: &Path, q: &str) -> Value {
     if query.is_empty() {
         return json!({"results": []});
     }
-    let mut all = docs(dir);
+    let files = list_files(dir);
+    let mut all = Vec::new();
+    let mut matched_hits = 0usize;
+    let mut cutoff_time: Option<SystemTime> = None;
+    for (idx, (path, time, len)) in files.into_iter().enumerate() {
+        // After inspecting at least 200 newest files and filling `MOST` hits, stop reading older cold files once
+        // file mtime moves strictly earlier than the oldest matching file window seen so far.
+        if let Some(cut) = cutoff_time {
+            if idx >= 200 && time < cut {
+                break;
+            }
+        }
+        let Some(d) = load_doc(&path, time, len) else { continue };
+        let mut doc_hits = usize::from(query.first_match(&d.lower_name).is_some());
+        for (_, _, _, l) in &d.msgs {
+            if doc_hits >= MOST_PER_CHAT + 1 {
+                break;
+            }
+            if query.first_match(l).is_some() {
+                doc_hits += 1;
+            }
+        }
+        if doc_hits > 0 {
+            matched_hits += doc_hits;
+            cutoff_time = Some(cutoff_time.map_or(time, |c| c.min(time)));
+        }
+        all.push(d);
+        if matched_hits >= MOST * 2 && idx >= 200 {
+            cutoff_time = cutoff_time.or(Some(time));
+        }
+    }
     all.sort_by(|a, b| b.updated.total_cmp(&a.updated));
     let mut results = Vec::new();
     for d in all {

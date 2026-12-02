@@ -203,14 +203,22 @@ def signature(files):
     return h.hexdigest()
 
 
+_INDEX_RAM = None  # ((KB, CACHE, sig), idx)
+_SECTIONS_RAM = None  # ((KIT, TEAM, path, sig), docs)
+
+
 def load_index():
+    global _INDEX_RAM
     files = note_files()
     sig = signature(files)
     CACHE = cache_path()
+    if _INDEX_RAM and _INDEX_RAM[0] == (KB, CACHE, sig):
+        return _INDEX_RAM[1]
     if os.path.exists(CACHE):
         try:
             idx = json.loads(read(CACHE))
             if idx.get("sig") == sig:
+                _INDEX_RAM = ((KB, CACHE, sig), idx)
                 return idx
         except (OSError, ValueError):
             pass
@@ -233,6 +241,7 @@ def load_index():
         rbxpaths.write_json(CACHE, idx)     # written whole or not at all, by a temporary file of its own
     except OSError:
         pass
+    _INDEX_RAM = ((KB, CACHE, sig), idx)
     return idx
 
 
@@ -1402,6 +1411,7 @@ def _kit_files():
 
 def load_sections():
     """The cached part of the section index (guides and the kit's team files), rebuilt when any file changes."""
+    global _SECTIONS_RAM
     files = _kit_files()
     h = hashlib.sha1(("%s|%s" % (INDEX_FORMAT, rbxpaths.VERSION)).encode())
     # this file is stat'ed only when it exists: in the packaged app it lives inside the program's archive;
@@ -1411,10 +1421,15 @@ def load_sections():
             st = os.stat(p)
             h.update(f"{t}|{p}|{st.st_mtime_ns}|{st.st_size}".encode())
     sig, path = h.hexdigest(), cache_path(GUIDES_CACHE_NAME)
+    ram_key = (KIT, TEAM, path, sig)
+    if _SECTIONS_RAM and _SECTIONS_RAM[0] == ram_key:
+        return _SECTIONS_RAM[1]
     try:
         idx = json.loads(read(path))
         if idx.get("sig") == sig:
-            return idx["docs"]
+            docs = idx["docs"]
+            _SECTIONS_RAM = (ram_key, docs)
+            return docs
     except (OSError, ValueError):
         pass
     docs = []
@@ -1438,6 +1453,7 @@ def load_sections():
                 os.remove(tmp)
             except OSError:
                 pass
+    _SECTIONS_RAM = (ram_key, docs)
     return docs
 
 
@@ -1445,9 +1461,9 @@ def section_corpus(project=None, kit=None):
     """Every section doc: the cached kit part, with the yours shelf, a game's team overrides and the game shelf added
     on the fly. project: the game's folder ("" for none; None: RBXKIT_PROJECT). kit: load_sections() when the caller
     keeps it loaded."""
-    docs = load_sections() if kit is None else list(kit)  # never added to in place: the caller keeps kit
+    docs = list(load_sections()) if kit is None else list(kit)  # never added to in place: the caller keeps kit
     for t, p in yours_files():
-        docs = docs + _section_docs("yours", t, p, p)
+        docs.extend(_section_docs("yours", t, p, p))
     project = project_dir() if project is None else (project if project and os.path.isdir(project) else None)
     if not project:
         return docs

@@ -111,19 +111,28 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
      what it holds would vanish a moment and come back. `watch`: the kind of thing it holds now; `arrived`: whether that
      has; `side`: which side of its size the outline was on last */
   const watch = useRef<any>(null), arrived = useRef(false), side = useRef(0);
+  /* cached layout bounds updated on ResizeObserver / window resize so pointermove and rAF never force reflow */
+  const layout = useRef({ left: 0, right: 0, top: 0, bottom: 0, width: 800, height: 0, dockTop: 0, ready: false });
+  const measureLayout = () => {
+    const el = me.current, main = el && el.parentElement;
+    if (!el || !main) return;
+    const b = el.getBoundingClientRect();
+    const dock = main.querySelector(":scope > .dock") as HTMLElement | null;
+    const bottom = dock ? dock.getBoundingClientRect().top : main.getBoundingClientRect().bottom;
+    layout.current = { left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width || 800, height: b.height, dockTop: bottom, ready: true };
+  };
   /* the room under the bar, above the message box (the chat's dock), with a little air */
   const room = () => {
-    const el = me.current, main = el && el.parentElement;
-    if (!el || !main) return 400;
-    const dock = main.querySelector(":scope > .dock") as HTMLElement | null;
-    const top = el.getBoundingClientRect().bottom - 1, bottom = dock ? dock.getBoundingClientRect().top : main.getBoundingClientRect().bottom;
+    if (!layout.current.ready) measureLayout();
+    const top = layout.current.bottom - 1, bottom = layout.current.dockTop;
     return Math.max(120, bottom - top - 14);
   };
   /* the size wanted now: the drawer asked for (what it holds measured, for "fit"), or the tab; and whether it stands
      out of the line (a drawer or a name held always do, and the tab while its bar is out; else while pointed at or on
      the keyboard) */
   const want = () => {
-    const d = live.current, W = me.current ? me.current.getBoundingClientRect().width : 800;
+    if (!layout.current.ready) measureLayout();
+    const d = live.current, W = layout.current.width || 800;
     const p = d || sayRef.current || outRef.current || hov.current || keys.current || noHover() ? 1 : 0;
     if (!d) return sayRef.current && sayEl.current ? { w: Math.max(TAB_W, Math.min(W - 32, sayEl.current.offsetWidth + 44)), h: TAB_H, p } : { w: TAB_W, h: TAB_H, p };
     let h = d.h as number;
@@ -139,7 +148,8 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
   const draw = () => {
     const el = me.current, g = glass.current;
     if (!el || !g) return;
-    const b = el.getBoundingClientRect(), w = b.width, h = b.height, s = size.current;
+    if (!layout.current.ready) measureLayout();
+    const b = layout.current, w = b.width, h = b.height, s = size.current;
     const dw = Math.max(TAB_W * 0.6, s.w), dh = Math.max(TAB_H * 0.6, s.h), x = +((w - dw) / 2).toFixed(2);
     /* how far out of the line it stands (flat while the top bar is not pointed at), and so how tall it is now */
     const out = Math.max(0, s.p), oh = dh * out;
@@ -233,9 +243,16 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
   const runRef = useRef(run); runRef.current = run;
 
   useLayoutEffect(() => {
+    measureLayout();
     drawRef.current();
-    const ro = new ResizeObserver(() => { drawRef.current(); if (live.current) runRef.current(); }); ro.observe(me.current!);
-    return () => { ro.disconnect(); cancelAnimationFrame(raf.current); running.current = false; if (me.current) reaches.delete(me.current); clearTimeout(foldT.current); };
+    const onResize = () => { measureLayout(); drawRef.current(); if (live.current) runRef.current(); };
+    const ro = new ResizeObserver(onResize);
+    const el = me.current!, main = el.parentElement, dock = main && main.querySelector(":scope > .dock");
+    ro.observe(el);
+    if (main) ro.observe(main);
+    if (dock) ro.observe(dock);
+    window.addEventListener("resize", onResize, { passive: true });
+    return () => { ro.disconnect(); window.removeEventListener("resize", onResize); cancelAnimationFrame(raf.current); running.current = false; if (me.current) reaches.delete(me.current); clearTimeout(foldT.current); };
   }, []);
 
   /* the tab comes out while the pointer is on the top bar, the bar it brings down, or the tab itself, and goes back
@@ -250,7 +267,8 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
     const move = (ev: PointerEvent) => {
       const el = me.current;
       if (!el || !el.offsetParent) { set(false); return; }
-      const b = el.getBoundingClientRect(), s = size.current;
+      if (!layout.current.ready) measureLayout();
+      const b = layout.current, s = size.current;
       /* the tab hanging under the bar counts while it is out */
       const foot = b.bottom + (s.p > 0.3 ? Math.max(TAB_H, s.h) * s.p + 4 : 0);
       set(ev.clientX >= b.left && ev.clientX <= b.right && ev.clientY >= b.top - TOP && ev.clientY <= foot);

@@ -170,7 +170,9 @@ def flipbook(name, grid=4, mode="alpha", start=None, end=None, loop=False, paddi
             scene.frame_set(frame)
             bpy.ops.render.render(write_still=True)
             img = bpy.data.images.load(tmp, check_existing=False)
-            px = np.array(img.pixels[:], dtype=np.float32).reshape(inner, inner, 4)[::-1]
+            px = np.empty(inner * inner * 4, dtype=np.float32)
+            img.pixels.foreach_get(px)
+            px = px.reshape(inner, inner, 4)[::-1]
             bpy.data.images.remove(img)
             if mode == "additive":
                 px[..., :3] *= px[..., 3:4]
@@ -186,7 +188,7 @@ def flipbook(name, grid=4, mode="alpha", start=None, end=None, loop=False, paddi
         if os.path.exists(tmp):
             os.remove(tmp)
     out = bpy.data.images.new(name + "_sheet", 1024, 1024, alpha=True)
-    out.pixels = sheet[::-1].ravel()
+    out.pixels.foreach_set(sheet[::-1].ravel())
     path = os.path.join(out_dir, name + ".flipbook.png")
     out.filepath_raw = path
     out.file_format = "PNG"

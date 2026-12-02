@@ -56,7 +56,7 @@ export function inline(s: string) {
   }
   return out + bold(esc(s.slice(at)));
 }
-export function md(src: string) {
+export function md(src: string, depth = 0) {
   const lines = src.replace(/\r/g, "").split("\n"); let out = "", i = 0;
   while (i < lines.length) {
     const line = lines[i];
@@ -70,11 +70,11 @@ export function md(src: string) {
       out += "<pre><code" + (tag ? ' data-lang="' + esc(tag) + '"' : "") + ">" + (lang ? highlight(text, lang) : esc(text)) + "</code></pre>";
       continue;
     }
-    /* a quote: its lines without their > are markdown of their own */
+    /* a quote: its lines without their > are markdown of their own (bounded recursion depth) */
     if (/^\s*>/.test(line)) {
       const q: string[] = [];
       while (i < lines.length && /^\s*>/.test(lines[i])) q.push(lines[i++].replace(/^\s*>\s?/, ""));
-      out += "<blockquote>" + md(q.join("\n")) + "</blockquote>"; continue;
+      out += "<blockquote>" + (depth >= 12 ? "<p>" + inline(q.join(" ")) + "</p>" : md(q.join("\n"), depth + 1)) + "</blockquote>"; continue;
     }
     if (/^#{1,4}\s/.test(line)) { out += "<h3>" + inline(line.replace(/^#{1,4}\s+/, "")) + "</h3>"; i++; continue; }
     if (/^\s*\|.*\|\s*$/.test(line) && i + 1 < lines.length && /^\s*\|[\s:|-]+\|\s*$/.test(lines[i + 1])) {

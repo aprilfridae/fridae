@@ -12,6 +12,12 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+#[cfg(not(test))]
+use std::{
+    collections::HashMap,
+    sync::{LazyLock, Mutex},
+    time::SystemTime,
+};
 
 use serde_json::{Value, json};
 
@@ -212,20 +218,79 @@ fn box_of(entry: &Value) -> &'static str {
 }
 
 /// "game" for a Roblox project (`kind`) or a Godot, Unity or Unreal one; "website" for a folder with a page or a web
+/// Per-project detection cache (`looks_roblox`, `detected_box`) keyed by directory path and mtime with 30s TTL.
+#[cfg(not(test))]
+struct DetectCache {
+    mtime: Option<SystemTime>,
+    at: Instant,
+    roblox: Option<bool>,
+    box_kind: Option<&'static str>,
+}
+
+#[cfg(not(test))]
+static DETECT_CACHE: LazyLock<Mutex<HashMap<PathBuf, DetectCache>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+#[cfg(not(test))]
+fn dir_mtime(dir: &Path) -> Option<SystemTime> {
+    fs::metadata(dir).ok().and_then(|m| m.modified().ok())
+}
+
+/// Read `package.json` once for both desktop and web framework checks.
+fn read_pkg(file: &Path) -> Option<Value> {
+    let text = fs::read_to_string(file).ok()?;
+    serde_json::from_str::<Value>(&text).ok()
+}
+
+fn pkg_has_any(v: &Value, these: &[&str]) -> bool {
+    ["dependencies", "devDependencies"].iter().filter_map(|k| v[*k].as_object()).any(|deps| these.iter().any(|w| deps.contains_key(*w)))
+}
+
+/// How the folder's top places it in the sidebar's boxes: "game" for Roblox/Godot/Unreal/Unity, "website" for web
+/// sites and web-app frameworks unless it is a desktop app (Electron or Tauri), or a React/Vue/Svelte/Next/etc.
 /// framework at its top; else "program". Looks only at the folder's top (and Unity's ProjectSettings), so it is cheap
 /// enough for every listing.
 fn detected_box(dir: &Path, kind: &str) -> &'static str {
     if kind == "game" {
         return "game";
     }
+    #[cfg(not(test))]
+    {
+        let mtime = dir_mtime(dir);
+        let cache = DETECT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = cache.get(dir) {
+            if c.at.elapsed() < Duration::from_secs(30) && c.mtime == mtime {
+                if let Some(b) = c.box_kind {
+                    return b;
+                }
+            }
+        }
+    }
+    let computed = compute_detected_box(dir);
+    #[cfg(not(test))]
+    {
+        let mtime = dir_mtime(dir);
+        let mut cache = DETECT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = cache.entry(dir.to_path_buf()).or_insert_with(|| DetectCache { mtime, at: Instant::now(), roblox: None, box_kind: None });
+        if entry.mtime != mtime || entry.at.elapsed() >= Duration::from_secs(30) {
+            entry.mtime = mtime;
+            entry.at = Instant::now();
+            entry.roblox = None;
+        }
+        entry.box_kind = Some(computed);
+    }
+    computed
+}
+
+fn compute_detected_box(dir: &Path) -> &'static str {
     let names: Vec<String> = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().to_ascii_lowercase()).collect();
     let has = |n: &str| names.iter().any(|x| x == n);
     let starts = |n: &str| names.iter().any(|x| x.starts_with(n));
     if has("project.godot") || names.iter().any(|x| x.ends_with(".uproject")) || dir.join("ProjectSettings").join("ProjectVersion.txt").is_file() {
         return "game";
     }
+    let pkg = has("package.json").then(|| read_pkg(&dir.join("package.json"))).flatten();
     /* an Electron or Tauri app is a program, though it is made of web pages (and has their files) */
-    if has("src-tauri") || (has("package.json") && names_dependency(&dir.join("package.json"), &["electron", "@tauri-apps/api", "@tauri-apps/cli"])) {
+    if has("src-tauri") || pkg.as_ref().is_some_and(|v| pkg_has_any(v, &["electron", "@tauri-apps/api", "@tauri-apps/cli"])) {
         return "program";
     }
     const CONFIGS: [&str; 6] = ["vite.config.", "next.config.", "astro.config.", "svelte.config.", "nuxt.config.", "gatsby-config."];
@@ -233,23 +298,45 @@ fn detected_box(dir: &Path, kind: &str) -> &'static str {
         return "website";
     }
     const WEB: [&str; 13] = ["react", "vue", "svelte", "next", "nuxt", "astro", "vite", "preact", "solid-js", "gatsby", "@angular/core", "@sveltejs/kit", "@remix-run/react"];
-    if has("package.json") && names_dependency(&dir.join("package.json"), &WEB) {
+    if pkg.as_ref().is_some_and(|v| pkg_has_any(v, &WEB)) {
         return "website";
     }
     "program"
-}
-
-/// Whether a package.json's dependencies (or dev dependencies) name any of `these`.
-fn names_dependency(file: &Path, these: &[&str]) -> bool {
-    let Ok(text) = fs::read_to_string(file) else { return false };
-    let Ok(v) = serde_json::from_str::<Value>(&text) else { return false };
-    ["dependencies", "devDependencies"].iter().filter_map(|k| v[*k].as_object()).any(|deps| these.iter().any(|w| deps.contains_key(*w)))
 }
 
 /// Whether a folder looks like a Roblox project: a place or model file (.rbxl, .rbxlx), a Rojo project
 /// (default.project.json or any *.project.json), Wally, Rokit or Aftman (wally.toml, rokit.toml, aftman.toml), Luau
 /// sources in `src` (a few folders down), or the place's scripts the app exported there (src/.manifest.json).
 pub fn looks_roblox(dir: &Path) -> bool {
+    #[cfg(not(test))]
+    {
+        let mtime = dir_mtime(dir);
+        let cache = DETECT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = cache.get(dir) {
+            if c.at.elapsed() < Duration::from_secs(30) && c.mtime == mtime {
+                if let Some(r) = c.roblox {
+                    return r;
+                }
+            }
+        }
+    }
+    let computed = compute_looks_roblox(dir);
+    #[cfg(not(test))]
+    {
+        let mtime = dir_mtime(dir);
+        let mut cache = DETECT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = cache.entry(dir.to_path_buf()).or_insert_with(|| DetectCache { mtime, at: Instant::now(), roblox: None, box_kind: None });
+        if entry.mtime != mtime || entry.at.elapsed() >= Duration::from_secs(30) {
+            entry.mtime = mtime;
+            entry.at = Instant::now();
+            entry.box_kind = None;
+        }
+        entry.roblox = Some(computed);
+    }
+    computed
+}
+
+fn compute_looks_roblox(dir: &Path) -> bool {
     const MARKERS: [&str; 4] = ["default.project.json", "wally.toml", "rokit.toml", "aftman.toml"];
     let place = |name: &str| {
         let n = name.to_ascii_lowercase();
@@ -330,12 +417,17 @@ pub fn known(path: &str) -> bool {
 
 /// What the window shows about a project.
 pub fn describe(path: &str) -> Value {
+    let saved_list = saved();
+    describe_with(path, &saved_list)
+}
+
+fn describe_with(path: &str, saved_list: &[Value]) -> Value {
     let dir = PathBuf::from(path);
-    let entry = saved().into_iter().find(|p| same(p["path"].as_str().unwrap_or(""), path));
-    let name = entry.as_ref().and_then(|p| p["name"].as_str().map(str::to_string)).unwrap_or_else(|| paths::base_name(path));
-    let set = entry.as_ref().and_then(|p| kind_word(p["kind"].as_str()));
+    let entry = saved_list.iter().find(|p| same(p["path"].as_str().unwrap_or(""), path));
+    let name = entry.and_then(|p| p["name"].as_str().map(str::to_string)).unwrap_or_else(|| paths::base_name(path));
+    let set = entry.and_then(|p| kind_word(p["kind"].as_str()));
     let kind = set.unwrap_or_else(|| detected_kind(&dir));
-    let box_set = entry.as_ref().and_then(|p| box_word(p["box"].as_str()));
+    let box_set = entry.and_then(|p| box_word(p["box"].as_str()));
     let place = box_set.unwrap_or_else(|| detected_box(&dir, kind));
     // `type` too: an agent's "project" event puts its own `kind` over this one. `roblox`: the same as kind "game";
     // `kind_set`: the user chose it (else the folder decided)
@@ -361,7 +453,8 @@ pub fn saved_paths() -> Vec<String> {
 
 /// Known projects, most recently used first.
 pub fn list() -> Vec<Value> {
-    saved().iter().filter_map(|p| p["path"].as_str()).map(describe).filter(|p| p["exists"] == true).collect()
+    let saved_list = saved();
+    saved_list.iter().filter_map(|p| p["path"].as_str()).map(|p| describe_with(p, &saved_list)).filter(|p| p["exists"] == true).collect()
 }
 
 /// Put a project at the top of the list. Without a `kind`, a project already on the list keeps its own, and a new one
@@ -775,14 +868,25 @@ pub fn git_state(path: &str) -> Value {
     } else {
         Vec::new()
     };
-    let (has_remote, remote) = run_git(&dir, &["remote", "get-url", "origin"]);
-    let (has_name, _) = run_git(&dir, &["config", "user.name"]);
+    let (ok_cfg, cfg_out) = run_git(&dir, &["config", "--get-regexp", r"^(remote\.origin\.url|user\.name)$"]);
+    let mut remote = String::new();
+    let mut has_name = false;
+    if ok_cfg {
+        for line in cfg_out.lines() {
+            let (k, v) = line.split_once(' ').unwrap_or((line, ""));
+            if k == "remote.origin.url" {
+                remote = v.to_string();
+            } else if k == "user.name" && !v.trim().is_empty() {
+                has_name = true;
+            }
+        }
+    }
     // `ahead_by`, `behind_by`: commits not on the branch's online copy and commits only there, as git last saw it
     // (from the local tracking branch: nothing is fetched for them); `branches`: the local ones, to switch to
     json!({
         "installed": true, "repo": true, "branch": track.branch, "ahead": track.ahead > 0, "ahead_by": track.ahead, "behind_by": track.behind,
         "upstream": track.upstream, "branches": branches(&dir), "changes": changes, "commits": commits,
-        "remote": if has_remote { remote } else { String::new() }, "identity": has_name,
+        "remote": remote, "identity": has_name,
     })
 }
 

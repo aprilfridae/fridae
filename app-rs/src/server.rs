@@ -208,8 +208,8 @@ fn get(path: &str, url: &str) -> Reply {
         send_json(json!({"events": BUS.after(after, wait), "boot": *BOOT}))
     } else if path == "/api/history" {
         // `archived`: Settings › Chats' archived chats; `pinned`: the chats pinned to the top of their project
-        let chats = agents::listed();
-        send_json(json!({"pinned": agents::pinned(&chats), "chats": chats, "deleted": agents::deleted(), "archived": agents::archived()}))
+        let (chats, archived) = agents::listed_and_archived();
+        send_json(json!({"pinned": agents::pinned(&chats), "chats": chats, "deleted": agents::deleted(), "archived": archived}))
     } else if path == "/api/search" {
         // search across chats: their names and what the user and the AI wrote (search.rs)
         send_json(crate::search::search(&unescape(&query(url, "q").unwrap_or_default().replace('+', " "))))
