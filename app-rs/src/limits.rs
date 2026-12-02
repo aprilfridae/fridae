@@ -356,6 +356,21 @@ pub fn note_activity() {
     }
 }
 
+/// Wake `watch()` so its scheduled usage-limit recovery deadline is recalculated without forcing a probe.
+pub fn wake_recovery() {
+    let _g = WATCH_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
+    WATCH_WAKE.1.notify_all();
+}
+
+fn run_due_recoveries() {
+    let due = crate::orchestrator::LIMIT_RECOVERY.take_due(paths::now_secs());
+    for (project, _lead) in due {
+        std::thread::spawn(move || {
+            let _ = crate::studio_run::resume_from_recovery(&project);
+        });
+    }
+}
+
 /// True when `probe_all` has not finished within `max_age`.
 pub fn stale(max_age: Duration) -> bool {
     LAST_PROBE.lock().unwrap_or_else(|e| e.into_inner()).is_none_or(|t| t.elapsed() >= max_age)
@@ -807,20 +822,34 @@ pub fn watch() {
     let mut fails = 0u32;
     let mut wait = EVERY;
     while !crate::agents::shutting() {
+        run_due_recoveries();
         let forced = WATCH_FORCE.swap(false, Ordering::SeqCst);
+        let rec_hint = crate::orchestrator::LIMIT_RECOVERY.next_delay(paths::now_secs());
         if !forced && let Some(rem) = probe_remaining(wait) {
-            let g = WATCH_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
-            drop(WATCH_WAKE.1.wait_timeout(g, rem));
+            let sleep_for = rec_hint.map_or(rem, |d| rem.min(d));
+            if !sleep_for.is_zero() {
+                let g = WATCH_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
+                drop(WATCH_WAKE.1.wait_timeout(g, sleep_for));
+            }
             continue;
         }
         wait = if probe_all() { fails = 0; EVERY } else { fails += 1; RETRY.saturating_mul(1 << (fails - 1).min(6)).min(EVERY) };
+        run_due_recoveries();
+        let rec_hint = crate::orchestrator::LIMIT_RECOVERY.next_delay(paths::now_secs());
         let g = WATCH_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
         let active_or_cooling = WATCH_ACTIVE.swap(false, Ordering::SeqCst)
             || crate::agents::agents().iter().any(|a| a.busy())
             || any_exhausted()
             || fails > 0;
         if active_or_cooling {
-            drop(WATCH_WAKE.1.wait_timeout(g, wait));
+            let sleep_for = rec_hint.map_or(wait, |d| wait.min(d));
+            if !sleep_for.is_zero() {
+                drop(WATCH_WAKE.1.wait_timeout(g, sleep_for));
+            }
+        } else if let Some(d) = rec_hint {
+            if !d.is_zero() {
+                drop(WATCH_WAKE.1.wait_timeout(g, d));
+            }
         } else {
             WATCH_PARKED.store(true, Ordering::SeqCst);
             if !WATCH_ACTIVE.load(Ordering::SeqCst) && !WATCH_FORCE.load(Ordering::SeqCst) && !crate::agents::shutting() {

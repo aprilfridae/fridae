@@ -241,6 +241,69 @@ fn remove_tree(project: &str, tree: &Path) {
     let _ = git(Path::new(project), &["worktree", "prune"]);
 }
 
+/// Active swarm project roots, integration worktrees, and live member worktrees for restore-isolation checks.
+pub fn active_worktrees() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for run in runs().iter() {
+        out.push(PathBuf::from(&run.project));
+        out.push(run.int_tree.clone());
+        for m in &run.members {
+            if let Some(tree) = &m.tree {
+                out.push(tree.clone());
+            }
+            if let Some(left) = &m.leftover {
+                out.push(left.clone());
+            }
+        }
+    }
+    out
+}
+
+/// Reconcile orphaned swarm worktree checkouts left behind by an unexpected exit: removes only clean git
+/// worktrees whose parent repository exists and prunes stale git worktree metadata, leaving dirty checkouts and
+/// committed `fridae/swarm-*` branches intact so no user work is ever lost.
+pub fn reconcile_on_startup() {
+    reconcile_dir(&trees());
+}
+
+fn reconcile_dir(root: &Path) {
+    let Ok(entries) = fs::read_dir(root) else { return };
+    let mut repos: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    for entry in entries.flatten() {
+        let run_dir = entry.path();
+        if !run_dir.is_dir() {
+            continue;
+        }
+        let Ok(children) = fs::read_dir(&run_dir) else { continue };
+        for child in children.flatten() {
+            let tree = child.path();
+            if !tree.is_dir() || !tree.join(".git").exists() {
+                continue;
+            }
+            let (ok_common, common) = git(&tree, &["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+            let repo = ok_common
+                .then(|| PathBuf::from(common.trim()))
+                .and_then(|p| p.parent().map(Path::to_path_buf))
+                .filter(|r| r.is_dir());
+            let Some(repo) = repo else { continue };
+            let (ok_status, status) = git(&tree, &["status", "--porcelain"]);
+            if ok_status && status.trim().is_empty() {
+                let _ = git(&repo, &["worktree", "remove", "--force", &tree.display().to_string()]);
+                if tree.exists() {
+                    let _ = fs::remove_dir_all(&tree);
+                }
+            }
+            repos.insert(repo);
+        }
+        if fs::read_dir(&run_dir).ok().is_some_and(|mut it| it.next().is_none()) {
+            let _ = fs::remove_dir(&run_dir);
+        }
+    }
+    for repo in repos {
+        let _ = git(&repo, &["worktree", "prune"]);
+    }
+}
+
 /// Commits on `branch` that `onto` does not have.
 fn ahead(dir: &Path, onto: &str, branch: &str) -> usize {
     git(dir, &["rev-list", "--count", &format!("{onto}..{branch}")]).1.trim().parse().unwrap_or(0)
@@ -1127,8 +1190,9 @@ fn resume(run_id: &str, agent: &Arc<Agent>, text: &str, lines: Vec<(f64, String)
                 put_back(&run_id, &a.id, lines);
                 return;
             }
-            live::mark_seen(&run_id, &a.id, last);
-            a.ask(&t, &Ask { app: true, ..Default::default() });
+            if !a.try_ask_with(&t, &Ask { app: true, ..Default::default() }, || live::mark_seen(&run_id, &a.id, last)) {
+                put_back(&run_id, &a.id, lines);
+            }
         });
     }
 }
@@ -1415,7 +1479,7 @@ static STEERED: Mutex<Vec<(String, String, Ask)>> = Mutex::new(Vec::new());
 
 /// Whether a chat is shown what is new at its next step (the hook: Claude Code and Gemini, `live`).
 pub fn steerable(agent: &Agent) -> bool {
-    matches!(agent.ai().as_str(), "claude" | "gemini") && leads(&agent.id)
+    crate::caps::of(&agent.ai()).steerable_hooks && leads(&agent.id)
 }
 
 /// The user wrote to a run's Lead while it works: kept for its next step, where the hook shows it as the user's (the
@@ -1432,7 +1496,7 @@ pub fn steer(agent: &Agent, text: &str, ask: &Ask) -> bool {
 /// (`live::claude_settings`, `antigravity::write_hooks`), not only a run's Lead, when it is really in place for this
 /// chat (`Agent::steer_hook_ready`: the app's path can be put in a hook, and Gemini's folder holds it).
 pub fn steerable_now(agent: &Agent) -> bool {
-    matches!(agent.ai().as_str(), "claude" | "gemini") && agent.steer_hook_ready()
+    crate::caps::of(&agent.ai()).steerable_hooks && agent.steer_hook_ready()
 }
 
 /// "Send now" on a message waiting for a busy chat: kept for its next step, as `steer` keeps what the user writes to a

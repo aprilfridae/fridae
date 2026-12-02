@@ -376,6 +376,38 @@ pub fn begin(chat: &str, project: Option<&str>, n: u64) {
     }
 }
 
+/// Whether a chat currently has an in-flight turn snapshot waiting for `end()`.
+pub fn has_pending(chat: &str) -> bool {
+    PENDING.lock().unwrap().contains_key(chat)
+}
+
+/// Canonicalize `p` if possible, falling back to normalized components when the folder does not yet exist.
+fn norm_dir(p: &Path) -> PathBuf {
+    p.canonicalize().unwrap_or_else(|_| {
+        let mut out = PathBuf::new();
+        for c in p.components() {
+            match c {
+                std::path::Component::ParentDir => {
+                    out.pop();
+                }
+                std::path::Component::CurDir => {}
+                other => out.push(other),
+            }
+        }
+        out
+    })
+}
+
+/// Whether restoring files in `project` is isolated from every directory in `active_dirs` (no containment overlap
+/// in either direction, preventing restore operations from clobbering active sibling/child worktrees or vice versa).
+pub fn is_restore_isolated(project: &Path, active_dirs: &[PathBuf]) -> bool {
+    let target = norm_dir(project);
+    !active_dirs.iter().any(|dir| {
+        let active = norm_dir(dir);
+        target.starts_with(&active) || active.starts_with(&target)
+    })
+}
+
 /// A turn of chat `chat` ended: its "after" picture, and the `changes` event when files changed.
 pub fn end(chat: &str) -> Option<Value> {
     let Pending { project, n, before } = PENDING.lock().unwrap().remove(chat)?;
@@ -1069,5 +1101,19 @@ mod tests {
         assert!(too_wide(Path::new("/")));
         assert!(!too_wide(&paths::test_dir("turns-narrow")));
         assert_eq!(safe_id("ab/../c d"), "abcd");
+    }
+
+    #[test]
+    fn restore_isolation_blocks_overlaps_and_allows_siblings() {
+        let base = fresh("restore-iso");
+        let (root, child, sibling) = (base.join("proj"), base.join("proj").join("sub"), base.join("proj-two"));
+        fs::create_dir_all(&child).unwrap();
+        fs::create_dir_all(&sibling).unwrap();
+
+        assert!(is_restore_isolated(&root, &[]));
+        assert!(is_restore_isolated(&root, std::slice::from_ref(&sibling)));
+        assert!(!is_restore_isolated(&root, std::slice::from_ref(&root)), "exact match is not isolated");
+        assert!(!is_restore_isolated(&root, std::slice::from_ref(&child)), "active child blocks parent restore");
+        assert!(!is_restore_isolated(&child, std::slice::from_ref(&root)), "active parent blocks child restore");
     }
 }

@@ -380,6 +380,31 @@ fn restart_into_update() {
     }
 }
 
+fn build_ask(body: &Value) -> agents::Ask {
+    let attachments: Vec<String> = body["attachments"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+    // Studio mode implies full auto and overnight's loop
+    let studio = body["studio"].as_bool().unwrap_or(false);
+    let overnight = studio || body["overnight"].as_bool().unwrap_or(false);
+    agents::Ask {
+        selftest: body["selftest"].as_bool().unwrap_or(false),
+        gemini: body["gemini"].as_bool().unwrap_or(false),
+        autopilot: body["autopilot"].as_bool().unwrap_or(false),
+        overnight,
+        full: overnight || body["full"].as_bool().unwrap_or(false),
+        model: body["model"].as_str().map(str::to_string),
+        effort: body["effort"].as_str().map(str::to_string),
+        attachments,
+        kickoff: body["kickoff"].as_str().map(str::to_string),
+        studio,
+        wake: false,
+        app: body["app"].as_bool().unwrap_or(false),
+        typed: None,
+        resend: None,
+        shown: false,
+        compact: None,
+    }
+}
+
 fn post(path: &str, body: Value) -> Reply {
     let text_of = |key: &str| body[key].as_str().unwrap_or("").to_string();
     let target = agents::get(&text_of("agent"));
@@ -389,25 +414,22 @@ fn post(path: &str, body: Value) -> Reply {
             if let Some(why) = target.as_ref().and_then(|a| a.refuses_messages()) {
                 return send_json(json!({"ok": false, "error": why}));
             }
-            let text = text_of("text").trim().to_string();
-            let attachments: Vec<String> = body["attachments"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
-            if let Some(agent) = target.clone().filter(|_| !text.is_empty() || !attachments.is_empty()) {
-                let text = if text.is_empty() { "Look at what I attached.".to_string() } else { text };
-                let (selftest, gemini, model) = (body["selftest"].as_bool().unwrap_or(false), body["gemini"].as_bool().unwrap_or(false), body["model"].as_str().map(str::to_string));
-                let kickoff = body["kickoff"].as_str().map(str::to_string);
-                let effort = body["effort"].as_str().map(str::to_string);
-                // Studio mode implies full auto and overnight's loop
-                let studio = body["studio"].as_bool().unwrap_or(false);
-                let overnight = studio || body["overnight"].as_bool().unwrap_or(false);
-                let ask = agents::Ask { selftest, gemini, autopilot: body["autopilot"].as_bool().unwrap_or(false), overnight, full: overnight || body["full"].as_bool().unwrap_or(false), model, effort, attachments, kickoff, studio, wake: false, app: body["app"].as_bool().unwrap_or(false), typed: None, resend: None, shown: false, compact: None };
-                // "Compact and send": the chat is compacted first, then the message goes
-                if body["compact_first"].as_bool().unwrap_or(false) {
-                    thread::spawn(move || agent.compact_then_ask(&text, &ask));
-                } else {
-                    thread::spawn(move || agent.ask(&text, &ask));
+            let req_id = body["client_request_id"].as_str();
+            let agent_key = target.as_ref().map(|a| a.id.as_str()).unwrap_or("");
+            send_json(crate::orchestrator::RECEIPTS.check_or_record(req_id, agent_key, "send", || {
+                let text = text_of("text").trim().to_string();
+                let ask = build_ask(&body);
+                if let Some(agent) = target.clone().filter(|_| !text.is_empty() || !ask.attachments.is_empty()) {
+                    let text = if text.is_empty() { "Look at what I attached.".to_string() } else { text };
+                    // "Compact and send": the chat is compacted first, then the message goes
+                    if body["compact_first"].as_bool().unwrap_or(false) {
+                        thread::spawn(move || agent.compact_then_ask(&text, &ask));
+                    } else {
+                        thread::spawn(move || agent.ask(&text, &ask));
+                    }
                 }
-            }
-            send_json(json!({"ok": target.is_some()}))
+                json!({"ok": target.is_some()})
+            }))
         }
         // Compact (the button beside the meter, or `/compact` typed alone): the chat's AI compacts its context
         "/api/compact" => match target {
@@ -425,13 +447,22 @@ fn post(path: &str, body: Value) -> Reply {
         // and not while its AI is working there
         "/api/changes/revert" | "/api/changes/put-back" => {
             let chat = text_of("chat");
+            crate::orchestrator::EFFECTS.await_pending(&chat);
             let live = agents::get(&chat);
             if live.as_ref().is_some_and(|a| a.busy()) {
                 return send_json(json!({"ok": false, "error": "Wait until this chat has finished its turn."}));
             }
             let project = live.and_then(|a| a.project()).or_else(|| crate::turns::saved_project(&chat));
-            if project.as_deref().is_some_and(|p| agents::agents().iter().any(|a| a.busy() && a.project().as_deref() == Some(p))) {
-                return send_json(json!({"ok": false, "error": "Wait until every chat on this project has finished its turn."}));
+            if let Some(p) = project.as_deref() {
+                let mut active: Vec<PathBuf> = agents::agents()
+                    .into_iter()
+                    .filter(|a| a.busy())
+                    .filter_map(|a| a.project().map(PathBuf::from))
+                    .collect();
+                active.extend(crate::swarm::active_worktrees());
+                if !crate::turns::is_restore_isolated(Path::new(p), &active) {
+                    return send_json(json!({"ok": false, "error": "Wait until every chat or swarm worktree on this project has finished."}));
+                }
             }
             if path == "/api/changes/put-back" {
                 return send_json(crate::turns::put_back(project.as_deref(), &text_of("undo")));
@@ -450,11 +481,15 @@ fn post(path: &str, body: Value) -> Reply {
             send_json(json!({"ok": true, "records": usage::since(body["since"].as_f64().unwrap_or(0.0))}))
         }
         "/api/stop" => {
-            if let Some(a) = target {
-                a.stop();
-                crate::studio_undo::pause_if_lead(&a); // Stop on a studio run's Lead pauses the run
-            }
-            send_json(json!({"ok": true}))
+            let req_id = body["client_request_id"].as_str();
+            let agent_key = target.as_ref().map(|a| a.id.as_str()).unwrap_or("");
+            send_json(crate::orchestrator::RECEIPTS.check_or_record(req_id, agent_key, "stop", || {
+                if let Some(a) = target.clone() {
+                    a.stop();
+                    crate::studio_undo::pause_if_lead(&a); // Stop on a studio run's Lead pauses the run
+                }
+                json!({"ok": true})
+            }))
         }
         "/api/new" => {
             let agent = agents::new_agent(body["ai"].as_str());
@@ -898,20 +933,42 @@ fn post(path: &str, body: Value) -> Reply {
         // folder is shown in Finder or Explorer (shown, never opened or run)
         "/api/open-url" => send_json(json!({"ok": web_link(&text_of("url")) && crate::paths::open_that(text_of("url")).is_ok()})),
         // a chat's own controls (ui/src/chat/Rows.tsx): Edit and resend and Retry take the chat back to one of its
-        // messages (`Agent::rewind`); the window sends the message again itself
+        // messages (`Agent::rewind` or atomic `Agent::rewind_and_send` when `resend_text` is sent).
         "/api/rewind" => match (target, body["n"].as_u64()) {
-            (Some(a), Some(n)) => match a.rewind(n as usize, &text_of("text")) {
-                Ok(()) => send_json(json!({"ok": true})),
-                Err(e) => send_json(json!({"ok": false, "error": e})),
-            },
+            (Some(a), Some(n)) => {
+                let req_id = body["client_request_id"].as_str();
+                let was = text_of("text");
+                if let Some(resend) = body["resend_text"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string) {
+                    let ask = build_ask(&body);
+                    send_json(crate::orchestrator::RECEIPTS.check_or_record(req_id, &a.id, "rewind_send", || {
+                        match a.rewind_and_send(n as usize, &was, &resend, &ask) {
+                            Ok(()) => json!({"ok": true}),
+                            Err(e) => json!({"ok": false, "error": e}),
+                        }
+                    }))
+                } else {
+                    send_json(crate::orchestrator::RECEIPTS.check_or_record(req_id, &a.id, "rewind", || {
+                        match a.rewind(n as usize, &was) {
+                            Ok(()) => json!({"ok": true}),
+                            Err(e) => json!({"ok": false, "error": e}),
+                        }
+                    }))
+                }
+            }
             _ => send_json(json!({"ok": false, "error": "That chat is gone."})),
         },
         // Fork chat from here: a new chat with the conversation up to that point (`Agent::fork`)
         "/api/fork" => match target {
-            Some(a) => match a.fork(body["upto"].as_u64().unwrap_or(u64::MAX) as usize) {
-                Ok(chat) => send_json(json!({"ok": true, "agent": chat.id})),
-                Err(e) => send_json(json!({"ok": false, "error": e})),
-            },
+            Some(a) => {
+                let req_id = body["client_request_id"].as_str();
+                let upto = body["upto"].as_u64().unwrap_or(u64::MAX) as usize;
+                send_json(crate::orchestrator::RECEIPTS.check_or_record(req_id, &a.id, "fork", || {
+                    match a.fork(upto) {
+                        Ok(chat) => json!({"ok": true, "agent": chat.id}),
+                        Err(e) => json!({"ok": false, "error": e}),
+                    }
+                }))
+            }
             None => send_json(json!({"ok": false, "error": "That chat is gone."})),
         },
         // Export chat: the conversation as a Markdown file in the Downloads folder, shown in Finder or Explorer
@@ -1256,5 +1313,31 @@ mod tests {
         assert_eq!(head("Content-Security-Policy").as_deref(), Some("sandbox"));
         assert_eq!(head("X-Content-Type-Options").as_deref(), Some("nosniff"));
         assert!(head("Content-Disposition").is_some_and(|v| v.starts_with("attachment;")));
+    }
+
+    #[test]
+    fn post_rewind_with_resend_deduplicates_via_client_request_id() {
+        let a = crate::app_mcp::test_chat("claude");
+        let rid = format!("test-rewind-{}", crate::paths::random_hex(4));
+        let payload = json!({
+            "agent": a.id,
+            "n": 0,
+            "text": "nonexistent",
+            "resend_text": "replacement",
+            "client_request_id": rid,
+        });
+        let parse = |resp: Reply| -> Value {
+            let mut buf = Vec::new();
+            let mut reader = resp.into_reader();
+            std::io::Read::read_to_end(&mut reader, &mut buf).unwrap();
+            serde_json::from_slice(&buf).unwrap()
+        };
+        let first = parse(post("/api/rewind", payload.clone()));
+        assert_eq!(first["ok"], false);
+        let second = parse(post("/api/rewind", payload));
+        assert_eq!(second["deduplicated"], true);
+        let conflict = parse(post("/api/fork", json!({"agent": a.id, "upto": 0, "client_request_id": rid})));
+        assert_eq!(conflict["conflict"], true);
+        crate::app_mcp::drop_chat(&a);
     }
 }

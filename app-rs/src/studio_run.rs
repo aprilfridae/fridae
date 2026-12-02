@@ -521,6 +521,7 @@ fn claim_lead(project: &Path, expected: &str, new_lead: Option<&str>) -> Result<
 }
 
 fn resume(project: &str) -> Result<Value, String> {
+    crate::orchestrator::LIMIT_RECOVERY.cancel(project);
     let dir = Path::new(project);
     let run = read_run(dir).filter(running).ok_or(NO_RUN)?;
     let expected = run["lead"].as_str().unwrap_or("").to_string();
@@ -553,6 +554,19 @@ fn resume(project: &str) -> Result<Value, String> {
     Ok(json!({"ok": true, "agent": id}))
 }
 
+/// Auto-resume a Studio run after a usage-limit reset only when it is still active, paused, and still holds a
+/// `"limit:"` pause note (never overrides a user Stop, manual Resume, or Ended run).
+pub(crate) fn resume_from_recovery(project: &str) -> Result<Value, String> {
+    let dir = Path::new(project);
+    let can_auto = read_run(dir).is_some_and(|r| {
+        running(&r) && r["paused"] == true && r["note"].as_str().is_some_and(|n| n.starts_with("limit:"))
+    });
+    if !can_auto {
+        return Err("Run is no longer paused on a usage limit.".into());
+    }
+    resume(project)
+}
+
 const NO_RUN_TO_END: &str = "This project has no studio run going to end.";
 
 /// Under the lock: a run that is going is switched off with its end time ("on": false, "ended"); its stages, files,
@@ -574,6 +588,7 @@ fn end_run(project: &Path) -> Result<String, String> {
 /// carries on, and a new run may start (it archives this one's review items as usual). The run is marked ended first,
 /// so a stopped turn's ending already sees it: no carry-on, and held messages go as ordinary ones.
 fn end(project: &str) -> Result<Value, String> {
+    crate::orchestrator::LIMIT_RECOVERY.cancel(project);
     let lead = end_run(Path::new(project))?;
     // the experts are stopped and closed even when the Lead's chat is closed: they would go on spending without it,
     // and a stopped one left open would only clutter the Lead's chat
@@ -1176,5 +1191,18 @@ mod tests {
         assert_eq!(ev.len(), 1);
         assert_eq!(ev[0].1["item"]["id"], "cc");
         assert!(changes(&[p], &mut seen, &mut looked).is_empty());
+    }
+
+    #[test]
+    fn limit_recovery_refuses_manual_pause_or_ended_runs() {
+        let d = game("limit-rec");
+        let p = d.display().to_string();
+        // Manually paused run (no limit: note): recovery must refuse.
+        put_run(&d, json!({"on": true, "lead": "c-missing", "paused": true}));
+        assert!(resume_from_recovery(&p).is_err());
+
+        // Ended run even with a limit: note: recovery must refuse.
+        put_run(&d, json!({"on": false, "lead": "c-missing", "paused": true, "note": "limit: 5h"}));
+        assert!(resume_from_recovery(&p).is_err());
     }
 }

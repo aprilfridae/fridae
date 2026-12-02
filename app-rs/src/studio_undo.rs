@@ -668,6 +668,7 @@ pub fn paused_lead(project: &str, id: &str) -> bool {
 /// Stop pressed on a studio run's Lead: the run is paused (Review shows Paused, not Working).
 pub fn pause_if_lead(agent: &Agent) {
     let Some(project) = agent.project() else { return };
+    crate::orchestrator::LIMIT_RECOVERY.cancel(&project);
     let dir = Path::new(&project);
     if !studio_run::run_file(dir).is_file() {
         return;

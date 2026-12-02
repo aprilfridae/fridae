@@ -1,6 +1,6 @@
 /* What the message box knows and does: the AI's model and effort, how it works (Full auto or
    Studio and the two extras), the files waiting to go with the next message, and sending. */
-import { api, TOKEN } from "../api";
+import { api, reqId, TOKEN } from "../api";
 import { H } from "./host";
 import { poke } from "./chatStore";
 import { HERE, at, troubleOf, troubleSaid } from "../remote/route";
@@ -352,12 +352,12 @@ export function kickoffChat(p: any, kind: string) {
   const said = kind === "new" && p.seed ? "This is a new game, starting from this idea out of market research:\n\n" + p.seed + "\n\nInterview me to sharpen it before building anything."
     : kind === "new" ? "This is a new game. Interview me about the idea before building anything."
     : "This is a game I am already working on. Read through it and get up to speed.";
-  api("/api/send", { agent: p.id, text: said, kickoff: kind, model: modelOf(p) || null, effort: effortOf(p), selftest: false, gemini: false, attachments: [] });
+  api("/api/send", { agent: p.id, text: said, kickoff: kind, model: modelOf(p) || null, effort: effortOf(p), selftest: false, gemini: false, attachments: [], client_request_id: reqId() });
   p.seed = null;
 }
 /* a message the app writes for the user after a card's press ("You may now run git..."), in the chat's own mode */
 export function sendApp(p: any, said: string) {
-  api("/api/send", { agent: p.id, text: said, app: true, studio: !!p.studio, selftest: C.selfTest, gemini: C.geminiMode, autopilot: C.autoPilot, overnight: C.overNight || !!p.studio, full: C.fullAuto || !!p.studio, model: modelOf(p) || null, effort: effortOf(p), attachments: [] });
+  api("/api/send", { agent: p.id, text: said, app: true, studio: !!p.studio, selftest: C.selfTest, gemini: C.geminiMode, autopilot: C.autoPilot, overnight: C.overNight || !!p.studio, full: C.fullAuto || !!p.studio, model: modelOf(p) || null, effort: effortOf(p), attachments: [], client_request_id: reqId() });
 }
 /* a computer that cannot be reached, or needs pairing again, gets nothing: the words stay in the box, and one line
    says why (with the way to pair it again when that is what it needs) */
@@ -414,7 +414,7 @@ function plainSend(p: any, said: string, ready: Att[], compactFirst?: boolean) {
   const names = ready.map((a) => a.name);
   /* a chat started from a researched idea carries the idea's details with its first message */
   const full = p.seed ? said + "\n\n" + p.seed : said; p.seed = null;
-  api("/api/send", Object.assign({ agent: p.id, text: full, selftest: C.selfTest, gemini: C.geminiMode, autopilot: C.autoPilot, overnight: C.overNight, full: C.fullAuto, model: modelOf(p) || null, effort: effortOf(p), attachments: names }, compactFirst ? { compact_first: true } : {}))
+  api("/api/send", Object.assign({ agent: p.id, text: full, selftest: C.selfTest, gemini: C.geminiMode, autopilot: C.autoPilot, overnight: C.overNight, full: C.fullAuto, model: modelOf(p) || null, effort: effortOf(p), attachments: names, client_request_id: reqId() }, compactFirst ? { compact_first: true } : {}))
     .then((r) => { if (!r || !r.ok) unsent(p, said, ready); }, () => unsent(p, said, ready));
 }
 /* a message that did not get through (the app, or the other computer, did not answer, or answered that it could not
@@ -450,7 +450,7 @@ async function studioSend(p: any, said: string, ready: Att[], chosen: boolean) {
   const full = p.seed ? said + "\n\n" + p.seed : said;
   if (H.runActive(r.run) && r.run.lead === p.id) {
     p.seed = null;
-    api("/api/send", { agent: p.id, text: full, studio: true, selftest: C.selfTest, gemini: C.geminiMode, autopilot: false, overnight: true, full: true, model: modelOf(p) || null, effort: effortOf(p), attachments: names }).then((r: any) => { if (!r || !r.ok) unsent(p, said, ready); }, () => unsent(p, said, ready));
+    api("/api/send", { agent: p.id, text: full, studio: true, selftest: C.selfTest, gemini: C.geminiMode, autopilot: false, overnight: true, full: true, model: modelOf(p) || null, effort: effortOf(p), attachments: names, client_request_id: reqId() }).then((r: any) => { if (!r || !r.ok) unsent(p, said, ready); }, () => unsent(p, said, ready));
     return;
   }
   if (!chosen) { poke(); plainSend(p, said, ready); return; }

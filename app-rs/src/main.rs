@@ -39,6 +39,7 @@ mod notes;
 mod accounts;
 mod compact;
 mod opencode;
+mod orchestrator;
 mod signin;
 mod skills;
 mod paths;
@@ -133,6 +134,7 @@ fn app_start() -> Option<String> {
     procs::reap_orphans();
     paths::start_settings(); // the guarded settings: the copy outside the AIs' folders wins (paths::GUARDED)
     opencode::reap();
+    thread::spawn(swarm::reconcile_on_startup);
     let testing = env::var("RBXKIT_SELFTEST").ok().filter(|v| !v.is_empty());
     agents::new_agent(None);
     agents::keep_awake();

@@ -84,7 +84,7 @@ pub(crate) fn accounts_of(ai: &str) -> Vec<Value> {
 /// What a chat on `ai` cannot do, in a few words each.
 fn constraints(ai: &str) -> Vec<&'static str> {
     let mut out = vec!["A chat cannot run with broader modes than the chat that starts or changes it."];
-    if !matches!(ai, "claude" | "chatgpt") {
+    if !crate::caps::of(ai).effort {
         out.push("No effort setting: the AI decides.");
     }
     if !crate::accounts::AIS.contains(&ai) {
@@ -102,7 +102,7 @@ fn handler(_call: &Call, args: &Map<String, Value>) -> Outcome {
         .iter()
         .map(|ai| {
             let (models, omitted) = short_list(&catalog(ai), search.as_deref());
-            let efforts: &[&str] = if matches!(*ai, "claude" | "chatgpt") { &crate::agents::EFFORTS } else { &[] };
+            let efforts: &[&str] = if crate::caps::of(ai).effort { &crate::agents::EFFORTS } else { &[] };
             let mut entry = json!({"ai": ai, "displayName": ai_name(ai), "installed": paths::find_ai(ai).is_some(), "models": models,
                 "efforts": efforts, "accounts": accounts_of(ai), "runtimeModes": ["approval-required", "full-access"], "constraints": constraints(ai)});
             if omitted > 0 {
@@ -142,7 +142,10 @@ mod tests {
         assert_eq!(claude["runtimeModes"], json!(["approval-required", "full-access"]));
         assert_eq!(claude["accounts"][0]["account"], "", "the user's own account first");
         let gemini = ais.iter().find(|x| x["ai"] == "gemini").unwrap();
-        assert_eq!(gemini["efforts"], json!([]));
+        assert_eq!(gemini["efforts"], json!(crate::agents::EFFORTS));
+        if let Some(cursor) = ais.iter().find(|x| x["ai"] == "cursor") {
+            assert_eq!(cursor["efforts"], json!([]));
+        }
         assert!(ais.iter().all(|x| x["models"].as_array().unwrap().len() <= 12));
         let found = ok(&call(&a, "fridae_capabilities", json!({"search": "sonn"})));
         assert_eq!(found["ais"][0]["models"], json!([{"id": "sonnet", "label": "Sonnet"}]));

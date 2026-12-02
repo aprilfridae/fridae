@@ -6,6 +6,12 @@ import { back, markReply, mediaPath, route } from "./remote/route";
 
 export const TOKEN = new URLSearchParams(location.search).get("t") || "";
 
+export function reqId(): string {
+  const c = (globalThis as any).crypto;
+  if (c && typeof c.randomUUID === "function") return c.randomUUID();
+  return Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+}
+
 /* A picture's address with the page's token after it. The token goes only on a picture path of this app's own server
    (/img/, /att/, /media/); any other address (another site, an /api/ call, a path that climbs out with "..") gets no token and comes back as "". */
 export const withToken = (u: unknown): string => (mediaPath(u) ? (u as string) + "?t=" + TOKEN : "");

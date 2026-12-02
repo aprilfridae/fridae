@@ -40,6 +40,8 @@ pub struct Caps {
     pub live_permissions: bool,
     /// Takes the app's effort setting (Cursor's and OpenCode's model ids carry their own).
     pub effort: bool,
+    /// Supports mid-turn steering hooks (`--board-hook` via Claude Code / Gemini).
+    pub steerable_hooks: bool,
     /// Its model menu is grouped by provider ("OpenCode Go · glm-5.3").
     pub grouped_models: bool,
     /// Keeps one process open per chat and takes messages and Stop over its own protocol (Claude Code's stream-json
@@ -68,14 +70,14 @@ const ASK_ONLY: Modes = Modes { ask: true, full: false, studio: false };
 /// answering each of its permission requests (`acp::decide`); a mode one cannot keep to is set false here and is
 /// then not offered.
 pub const TABLE: [Caps; 5] = [
-    Caps { id: "claude", experts: true, pickable: true, resume: true, usage: true, limits: true, images: true, sandbox: false, live_permissions: false, effort: true, grouped_models: false, live: true, tool_call_limit: None, tool_call_limit_kept: None, modes: ALL_MODES },
-    Caps { id: "gemini", experts: true, pickable: true, resume: true, usage: true, limits: true, images: true, sandbox: false, live_permissions: false, effort: true, grouped_models: false, live: true, tool_call_limit: None, tool_call_limit_kept: Some(180), modes: ALL_MODES },
+    Caps { id: "claude", experts: true, pickable: true, resume: true, usage: true, limits: true, images: true, sandbox: false, live_permissions: false, effort: true, steerable_hooks: true, grouped_models: false, live: true, tool_call_limit: None, tool_call_limit_kept: None, modes: ALL_MODES },
+    Caps { id: "gemini", experts: true, pickable: true, resume: true, usage: true, limits: true, images: true, sandbox: false, live_permissions: false, effort: true, steerable_hooks: true, grouped_models: false, live: true, tool_call_limit: None, tool_call_limit_kept: Some(180), modes: ALL_MODES },
     // Codex: Ask me only. Its bypass flag (Full auto) lifts every rule, and none of its own options keeps a file tool
     // or a command from reading the app's sign-ins or writing its files, so a message in Full auto or Studio goes as
     // Ask me, in its sandbox (`codex::command`)
-    Caps { id: "chatgpt", experts: true, pickable: false, resume: true, usage: true, limits: true, images: true, sandbox: true, live_permissions: false, effort: true, grouped_models: false, live: false, tool_call_limit: None, tool_call_limit_kept: None, modes: ASK_ONLY },
-    Caps { id: "cursor", experts: true, pickable: true, resume: true, usage: true, limits: false, images: true, sandbox: true, live_permissions: false, effort: false, grouped_models: false, live: true, tool_call_limit: Some(60), tool_call_limit_kept: Some(60), modes: ALL_MODES },
-    Caps { id: "opencode", experts: true, pickable: true, resume: true, usage: true, limits: false, images: true, sandbox: false, live_permissions: true, effort: false, grouped_models: true, live: false, tool_call_limit: None, tool_call_limit_kept: None, modes: ALL_MODES },
+    Caps { id: "chatgpt", experts: true, pickable: false, resume: true, usage: true, limits: true, images: true, sandbox: true, live_permissions: false, effort: true, steerable_hooks: false, grouped_models: false, live: false, tool_call_limit: None, tool_call_limit_kept: None, modes: ASK_ONLY },
+    Caps { id: "cursor", experts: true, pickable: true, resume: true, usage: true, limits: false, images: true, sandbox: true, live_permissions: false, effort: false, steerable_hooks: false, grouped_models: false, live: true, tool_call_limit: Some(60), tool_call_limit_kept: Some(60), modes: ALL_MODES },
+    Caps { id: "opencode", experts: true, pickable: true, resume: true, usage: true, limits: false, images: true, sandbox: false, live_permissions: true, effort: false, steerable_hooks: false, grouped_models: true, live: false, tool_call_limit: None, tool_call_limit_kept: None, modes: ALL_MODES },
 ];
 
 /// An AI's entry (Claude's for an unknown id: chats saved before there was a choice were all Claude's).
@@ -112,7 +114,7 @@ pub fn table() -> Value {
         out.insert(
             c.id.into(),
             json!({"experts": c.experts, "pickable": c.pickable, "resume": c.resume, "usage": c.usage, "limits": c.limits, "images": c.images,
-                   "sandbox": c.sandbox, "live_permissions": c.live_permissions, "effort": c.effort, "grouped_models": c.grouped_models, "live": c.live,
+                   "sandbox": c.sandbox, "live_permissions": c.live_permissions, "effort": c.effort, "steerable_hooks": c.steerable_hooks, "grouped_models": c.grouped_models, "live": c.live,
                    "tool_call_limit": c.tool_call_limit, "tool_call_limit_kept": c.tool_call_limit_kept,
                    "modes": {"ask": c.modes.ask, "full": c.modes.full, "studio": c.modes.studio}, "available": available(c.id)}),
         );
@@ -164,6 +166,8 @@ mod tests {
         assert_eq!(limits("chatgpt"), (None, None));
         assert_eq!(limits("cursor"), (Some(60), Some(60)));
         assert_eq!(limits("opencode"), (None, None));
+        assert!(of("claude").steerable_hooks && of("gemini").steerable_hooks);
+        assert!(!of("chatgpt").steerable_hooks && !of("cursor").steerable_hooks && !of("opencode").steerable_hooks);
     }
 
     #[test]

@@ -593,3 +593,37 @@ fn the_board_hook_reads_the_chat_from_its_environment_first() {
     assert_eq!(live::hook_chat(Some(String::new()), "c1abc"), "c1abc", "an empty value is none");
     assert_eq!(live::hook_chat(Some("../x".into()), "c1abc"), "c1abc", "only a plain chat id");
 }
+
+#[test]
+fn reconcile_dir_removes_clean_orphan_worktrees_and_preserves_dirty_ones() {
+    if !crate::projects::git_installed() {
+        return;
+    }
+    let base = crate::paths::test_dir("swarm-reconcile");
+    let _ = fs::remove_dir_all(&base);
+    let repo = base.join("repo");
+    let trees_root = base.join("swarm-trees");
+    let run_dir = trees_root.join("oldrun");
+    let clean_wt = run_dir.join("alpha");
+    let dirty_wt = run_dir.join("beta");
+    fs::create_dir_all(&repo).unwrap();
+    fs::create_dir_all(&run_dir).unwrap();
+
+    assert!(git(&repo, &["init", "-q"]).0);
+    fs::write(repo.join("seed.txt"), "seed\n").unwrap();
+    assert!(git(&repo, &["add", "seed.txt"]).0);
+    assert!(git_id(&repo, &["commit", "-q", "-m", "seed"]).0);
+    assert!(git(&repo, &["worktree", "add", "-q", "-b", "fridae/swarm-oldrun-alpha", &clean_wt.display().to_string(), "HEAD"]).0);
+    assert!(git(&repo, &["worktree", "add", "-q", "-b", "fridae/swarm-oldrun-beta", &dirty_wt.display().to_string(), "HEAD"]).0);
+    fs::write(dirty_wt.join("wip.txt"), "keep dirty work\n").unwrap();
+
+    reconcile_dir(&trees_root);
+    assert!(!clean_wt.exists(), "clean orphan worktree removed");
+    assert!(dirty_wt.exists(), "dirty orphan worktree must be preserved");
+    assert!(git(&repo, &["rev-parse", "--verify", "fridae/swarm-oldrun-alpha"]).0, "branch ref preserved");
+
+    // Clean up dirty worktree now and re-run to ensure run_dir is pruned cleanly.
+    fs::remove_file(dirty_wt.join("wip.txt")).unwrap();
+    reconcile_dir(&trees_root);
+    assert!(!run_dir.exists(), "empty run folder pruned once all trees are clean");
+}
