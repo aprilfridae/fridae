@@ -15248,7 +15248,8 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
     #[test]
     fn explicit_steer_prioritizes_queue_and_stops_non_hook_busy_chat() {
         let _serial = crate::app_mcp::tools::testing::serial();
-        let a = crate::app_mcp::test_chat("cursor");
+        // (OpenCode: offered on every computer, Windows too, and with no steering hook)
+        let a = crate::app_mcp::test_chat("opencode");
         a.put("user", json!({"text": "initial"}));
         {
             let mut st = a.st.lock().unwrap();

@@ -759,7 +759,8 @@ mod tests {
             assert_eq!(download_ok(want, size, want, size), Err(NO_CHECKSUM), "{want:?} {size}: no checksum, never installed");
             assert!(!has_checksum(want, size));
         }
-        assert!(TAR.iter().all(|t| Path::new(t).is_absolute()), "tar is never looked up on PATH");
+        // (a Unix path: written out from the root, which Windows would not call absolute without a drive)
+        assert!(TAR.iter().all(|t| t.starts_with('/')), "tar is never looked up on PATH");
     }
 
     #[test]
