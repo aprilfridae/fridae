@@ -128,14 +128,16 @@ export function rowsOf(s: Slice, now: number): Row[] {
       rows.push({ t: "chat", key: "c:" + p.id, id: p.id, name: p.name, on, live: p.busy || at > 0, count: xs.length, open, active, ai: chatAi(p), where, pinned: pins.has(p.id),
         tip: [p.name, pins.has(p.id) ? "pinned to the top" : "", aiName(chatAi(p)), state, xs.length ? (xs.length === 1 ? "1 expert" : xsMany) + (at ? ", " + at + " working" : "") : "", where ? "runs on " + where : ""].filter(Boolean).join(" · ") });
       if (!open && !shrink.has(kids)) continue;
-      /* those at work now, then one line for finished/earlier experts, which opens on demand */
-      const recent = xs.filter((x) => xpRecent(x, nav.chat)), old = xs.filter((x) => !xpRecent(x, nav.chat)), olds = "o:" + p.id, showOld = old.length > 0 && xpOld.has(p.id);
-      const shown = recent.concat(showOld ? old : []).map((x) => "x:" + x.id), kept = xpTab.get(p.id) || "";
+      /* those at work now, then finished experts directly when none are active or behind a single toggle when some are */
+      const recent = xs.filter((x) => xpRecent(x, nav.chat)), old = xs.filter((x) => !xpRecent(x, nav.chat)), olds = "o:" + p.id;
+      const showOld = recent.length > 0 && old.length > 0 && xpOld.has(p.id);
+      const flat = recent.length === 0 ? old : recent.concat(showOld ? old : []);
+      const shown = flat.map((x) => "x:" + x.id), kept = xpTab.get(p.id) || "";
       const tab = shown.includes(kept) ? kept : shown.includes("x:" + nav.chat) ? "x:" + nav.chat : shown[0];
-      const inside: Row[] = recent.map((x) => expert(x, p, tab));
-      if (old.length) {
-        inside.push({ t: "more", key: "m:" + p.id, id: p.id, open: showOld, text: old.length + (recent.length ? " earlier" : old.length === 1 ? " earlier expert" : " earlier experts"),
-          tip: (old.length === 1 ? "One expert that has" : old.length + " experts that have") + " not worked for half an hour or more. Press to " + (showOld ? "hide" : "show") + (old.length === 1 ? " it." : " them.") });
+      const inside: Row[] = (recent.length ? recent : old).map((x) => expert(x, p, tab));
+      if (recent.length > 0 && old.length > 0) {
+        inside.push({ t: "more", key: "m:" + p.id, id: p.id, open: showOld, text: old.length + " earlier",
+          tip: (old.length === 1 ? "One finished expert" : old.length + " finished experts") + ". Press to " + (showOld ? "hide" : "show") + (old.length === 1 ? " it." : " them.") });
         if (showOld || shrink.has(olds)) inside.push({ t: "box", key: olds, id: p.id, domId: "old-" + p.id, cls: "s-kids", label: "Earlier experts of " + p.name, inert: !showOld, rows: old.map((x) => expert(x, p, tab)) });
       }
       rows.push({ t: "box", key: kids, id: p.id, domId: "kids-" + p.id, cls: "s-kids tree", label: "Experts of " + p.name, inert: !open, rows: inside });

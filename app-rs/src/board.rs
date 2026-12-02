@@ -91,7 +91,7 @@ fn change<T>(project: &str, f: impl FnOnce(&mut Vec<Value>) -> T) -> Option<T> {
 
 /// The whole board of a project, for the window.
 pub fn get(project: &str) -> Value {
-    if !std::path::Path::new(project).is_dir() {
+    if !paths::on_local_disk(project) || !std::path::Path::new(project).is_dir() {
         return json!({"ok": false, "cards": []});
     }
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -109,7 +109,7 @@ fn put_last(cards: &mut Vec<Value>, i: usize) -> usize {
 
 /// What the user does on the board: add, move, edit or remove a card.
 pub fn act(project: &str, body: &Value) -> Value {
-    if !std::path::Path::new(project).is_dir() {
+    if !paths::on_local_disk(project) || !std::path::Path::new(project).is_dir() {
         return json!({"ok": false});
     }
     let text = |k: &str, max: usize| body[k].as_str().map(|s| s.trim().chars().take(max).collect::<String>());

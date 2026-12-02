@@ -63,7 +63,8 @@ pub fn dir(project: &str) -> PathBuf {
 
 /// Only a folder on this computer gets a map (a project on another computer, or none, does not).
 fn mappable(project: &str) -> bool {
-    !project.trim().is_empty() && Path::new(project.trim()).is_dir()
+    let p = project.trim();
+    !p.is_empty() && paths::on_local_disk(p) && Path::new(p).is_dir()
 }
 
 #[derive(Default)]

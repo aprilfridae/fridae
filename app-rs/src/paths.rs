@@ -2580,6 +2580,22 @@ pub fn rag_mode() -> String {
     crate::rag::mode_of(&setting("rag_mode")).to_string()
 }
 
+/// "Keep Fridae running in the tray when closed" (Settings, General): off by default.
+pub const BACKGROUND_KEY: &str = "background_mode";
+
+pub fn background_mode_on() -> bool {
+    load_config().get(BACKGROUND_KEY).and_then(Value::as_bool).unwrap_or(false)
+}
+
+pub fn set_background_mode(body: &Value) -> Value {
+    if let Some(on) = body["on"].as_bool() {
+        update_config(|cfg| cfg.insert(BACKGROUND_KEY.into(), json!(on)));
+        #[cfg(feature = "window")]
+        crate::window::sync_background_mode(on);
+    }
+    json!({"ok": true, "background_mode": background_mode_on()})
+}
+
 /// A file name with any folder part removed, so requests cannot reach outside a folder.
 pub fn base_name(s: &str) -> String {
     s.rsplit(['/', '\\']).next().unwrap_or("").to_string()

@@ -256,6 +256,8 @@ def _workbench(scene, size, background, transparent):
     scene.render.resolution_x, scene.render.resolution_y = size if isinstance(size, (tuple, list)) else (size, size)
     scene.render.resolution_percentage = 100
     scene.render.film_transparent = transparent
+    if hasattr(scene.render.image_settings, "media_type"):
+        scene.render.image_settings.media_type = "IMAGE"
     scene.render.image_settings.file_format = "PNG"
     scene.render.image_settings.color_mode = "RGBA"
     sh = scene.display.shading
@@ -283,10 +285,13 @@ def _save_render(scene):
     r, sh = scene.render, scene.display.shading
     return {
         "engine": r.engine, "rx": r.resolution_x, "ry": r.resolution_y, "rp": r.resolution_percentage,
-        "trans": r.film_transparent, "fp": r.filepath, "ff": r.image_settings.file_format,
-        "cm": r.image_settings.color_mode, "light": sh.light, "ct": sh.color_type,
+        "trans": r.film_transparent, "fp": r.filepath, "mt": getattr(r.image_settings, "media_type", None),
+        "ff": r.image_settings.file_format, "cm": r.image_settings.color_mode, "light": sh.light, "ct": sh.color_type,
         "cav": sh.show_cavity, "ct_type": sh.cavity_type, "out": sh.show_object_outline,
         "shad": sh.show_shadows, "vt": scene.view_settings.view_transform,
+        "cam": scene.camera, "world": scene.world,
+        "world_color": tuple(scene.world.color) if scene.world is not None else None,
+        "render_aa": getattr(scene.display, "render_aa", None),
     }
 
 
@@ -294,9 +299,23 @@ def _restore_render(scene, saved):
     r, sh = scene.render, scene.display.shading
     r.engine, r.resolution_x, r.resolution_y = saved["engine"], saved["rx"], saved["ry"]
     r.resolution_percentage, r.film_transparent, r.filepath = saved["rp"], saved["trans"], saved["fp"]
+    if saved.get("mt") is not None and hasattr(r.image_settings, "media_type"):
+        try:
+            r.image_settings.media_type = saved["mt"]
+        except Exception:
+            pass
     r.image_settings.file_format, r.image_settings.color_mode = saved["ff"], saved["cm"]
     sh.light, sh.color_type, sh.show_cavity = saved["light"], saved["ct"], saved["cav"]
     sh.cavity_type, sh.show_object_outline, sh.show_shadows = saved["ct_type"], saved["out"], saved["shad"]
+    scene.camera = saved["cam"]
+    scene.world = saved["world"]
+    if scene.world is not None and saved.get("world_color") is not None:
+        scene.world.color = saved["world_color"]
+    if saved.get("render_aa") is not None:
+        try:
+            scene.display.render_aa = saved["render_aa"]
+        except Exception:
+            pass
     try:
         scene.view_settings.view_transform = saved["vt"]
     except Exception:

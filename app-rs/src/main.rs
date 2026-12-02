@@ -73,6 +73,8 @@ mod vault_inbox;
 mod vault_sync;
 mod usage;
 #[cfg(feature = "window")]
+mod tray;
+#[cfg(feature = "window")]
 mod window;
 
 use crate::paths::Start;

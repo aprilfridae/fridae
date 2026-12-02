@@ -54,6 +54,7 @@ class Service:
         self._state = threading.Lock()
         self._quick = threading.Lock()
         self._bg = False
+        self._inflight = 0
 
     def _touch(self):
         self._last_use = self.clock()
@@ -70,7 +71,12 @@ class Service:
     def _maybe_unload(self):
         with self._state:
             self._idle_timer = None
-            if self.building or self._bg or self.engine is None:
+            if self.building or self._bg or self._inflight > 0 or self.engine is None:
+                if (self._inflight > 0 or self.building or self._bg) and self.idle_unload and self.idle_unload > 0:
+                    t = threading.Timer(self.idle_unload, self._maybe_unload)
+                    t.daemon = True
+                    t.start()
+                    self._idle_timer = t
                 return
             if self.clock() - self._last_use < self.idle_unload:
                 return
@@ -125,7 +131,9 @@ class Service:
             except Exception as e:
                 self.error = "refresh failed: %s" % (str(e) or type(e).__name__)
             finally:
-                self._bg = False
+                with self._state:
+                    self._bg = False
+                self._touch()
         threading.Thread(target=run, daemon=True, name="rag-refresh").start()
 
     def status(self):
@@ -156,22 +164,36 @@ class Service:
             self._quick.release()
 
     def query(self, q, shelves, k, project, filters=None):
-        if not self.ready or self.engine is None:
-            raise NotReady()
-        self._touch()
-        eng = self.engine
-        due = self._last_sync is None or self.clock() - self._last_sync >= self.throttle
-        if due or (project and project not in eng.synced_projects):  # a game is indexed on its first query
-            self._refresh(project)
-        return eng.query(q, shelves, k, project, filters) if filters else eng.query(q, shelves, k, project)
+        with self._state:
+            if not self.ready or self.engine is None:
+                raise NotReady()
+            self._inflight += 1
+        try:
+            self._touch()
+            eng = self.engine
+            due = self._last_sync is None or self.clock() - self._last_sync >= self.throttle
+            if due or (project and project not in eng.synced_projects):  # a game is indexed on its first query
+                self._refresh(project)
+            return eng.query(q, shelves, k, project, filters) if filters else eng.query(q, shelves, k, project)
+        finally:
+            with self._state:
+                self._inflight = max(0, self._inflight - 1)
+            self._touch()
 
     def suggest(self, q, kind, k):
         """(the dense model's name, [{id, score}]): Engine.suggest over the index as it is."""
-        if not self.ready or self.engine is None:
-            raise NotReady()
-        self._touch()
-        eng = self.engine
-        return str(getattr(eng.emb, "model", "") or ""), eng.suggest(q, kind, k)
+        with self._state:
+            if not self.ready or self.engine is None:
+                raise NotReady()
+            self._inflight += 1
+        try:
+            self._touch()
+            eng = self.engine
+            return str(getattr(eng.emb, "model", "") or ""), eng.suggest(q, kind, k)
+        finally:
+            with self._state:
+                self._inflight = max(0, self._inflight - 1)
+            self._touch()
 
 
 def _project_arg(p):

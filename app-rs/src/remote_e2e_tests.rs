@@ -13,7 +13,7 @@
 
 use std::{
     io::{Read, Write},
-    net::{SocketAddr, TcpStream},
+    net::{SocketAddr, TcpListener, TcpStream},
     sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
@@ -493,4 +493,31 @@ fn remote_e2e_turning_network_access_off_shows_offline() {
     assert_eq!(book.find(HOST_ID).unwrap()["online"], false);
     // nothing listens any more
     assert!(TcpStream::connect(("127.0.0.1", h.port)).is_err());
+}
+
+#[test]
+fn remote_e2e_keepalive_pools_tls_and_rediscovers_moved_port() {
+    let h1 = host("pool-1");
+    let book = client_book("pool-1");
+    find_and_pair(&h1, &book, &rc::identity());
+    let port = client_local(book.clone());
+    let m = format!("/m/{HOST_ID}");
+
+    // Multiple sequential calls succeed and return their pinned TLS connection to the pool for reuse.
+    for i in 0..4 {
+        let r = page(port, "POST", &format!("{m}/api/echo?n={i}"), &[], b"ping");
+        assert_eq!(r.status, 200);
+        assert_eq!(r.json()["body"], "ping");
+    }
+    assert!(remote_client::pool_len_for_test("127.0.0.1", h1.port, &h1.fp) >= 1, "pooled TLS socket should be retained after keep-alive calls");
+
+    // Simulate DHCP / port change: point the saved route at a dead port, then run rediscovery against the live UDP responder.
+    let dead_port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    book.set_port(HOST_ID, dead_port);
+    let target = SocketAddr::from(([127, 0, 0, 1], h1.discover));
+    remote_client::check_all_with_rediscover(&book, "client-rediscover", Duration::from_secs(2), Duration::from_millis(600), &[target], true);
+    let now = book.find(HOST_ID).unwrap();
+    assert_eq!(now["port"], h1.port);
+    assert_eq!(now["online"], true);
+    assert_eq!(page(port, "GET", &format!("{m}/api/echo"), &[], b"").status, 200);
 }

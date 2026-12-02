@@ -260,14 +260,24 @@ function Turn({ row }: { row: Row }) {
 }
 /* the newest turn while its chat works and its message has not come: the stars at its foot with what it is doing
    (the step it is on, else "Thinking"), each step fading into the next, and the line fading away as the message
-   comes. The steps themselves are not listed. */
+   comes. Live tool details and the latest output tail show right inside the sheen text. */
 function Working({ row }: { row: Row }) {
   useTick();
   const p = row.p, last = row.parts[row.parts.length - 1];
   const on = !!p && !!p.busy && p.turn === row && !(last && last.k === "prose");
-  const step = last && last.k === "steps" && last.live && last.list.length ? last.list[last.list.length - 1].t : "";
-  const text = step || (p && p.now && p.now !== "Writing" && p.now !== "Working" ? p.now : "Thinking");
-  return <NowLine on={on} text={text} since={(p && p.since) || 0} />;
+  const stepItem = last && last.k === "steps" && last.live && last.list.length ? last.list[last.list.length - 1] : null;
+  let text = p && p.now && p.now !== "Writing" && p.now !== "Working" ? p.now : "Thinking";
+  let tip = text;
+  if (stepItem) {
+    const base = String(stepItem.t || "").trim();
+    const tail = String(stepItem.out || "").split(/\r?\n/).map((l: string) => l.trim()).filter(Boolean).pop() || "";
+    const detail = String(stepItem.d || "").replace(/\s+/g, " ").trim();
+    const extra = tail || detail;
+    const shownExtra = extra.length > 72 ? extra.slice(0, 71) + "…" : extra;
+    text = base ? (shownExtra ? `${base} — ${shownExtra}` : base) : (shownExtra || text);
+    tip = [base, detail, tail].filter(Boolean).join("\n") || text;
+  }
+  return <NowLine on={on} text={text} tip={tip} since={(p && p.since) || 0} />;
 }
 /* Under the pointer, at the foot of a reply: Retry on the newest one (always in sight when it failed), and Fork chat
    from here on any. Neither while the chat works. */

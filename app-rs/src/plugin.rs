@@ -29,7 +29,7 @@ pub const PORT: u16 = 34931;
 const FILE_NAME: &str = "FridaeStudios.rbxmx";
 /// The plugin's own version. Raise it only when studio/plugin/FridaeStudios.lua changes: that is what asks
 /// people to update the plugin and restart Studio, so it must not move with every app release.
-const PLUGIN_VERSION: &str = "2.9.3";
+const PLUGIN_VERSION: &str = "2.9.4";
 
 #[derive(Default)]
 struct Live {
@@ -49,6 +49,8 @@ struct Live {
     chats: Value,
     /// Number of Studio Edit long-poll requests currently parked waiting for commands.
     poll_waiting: usize,
+    /// Generation of the newest Edit long-poll so superseded polls wake and exit without stealing commands.
+    poll_gen: u64,
 }
 
 static LIVE: Mutex<Option<Live>> = Mutex::new(None);
@@ -440,12 +442,15 @@ fn sync_wait(body: &Value, wait: Duration, push_only: bool) -> Value {
                     }
                 }
             }
+            l.poll_gen = l.poll_gen.wrapping_add(1);
+            let my_gen = l.poll_gen;
             l.poll_waiting += 1;
+            SYNC_WAKE.notify_all();
             drop(g);
             let _pg = PollGuard;
             let deadline = Instant::now() + wait;
             let mut g = LIVE.lock().unwrap();
-            while g.as_ref().is_some_and(|l| l.commands.is_empty()) && !agents::shutting() {
+            while g.as_ref().is_some_and(|l| l.commands.is_empty() && l.poll_gen == my_gen) && !agents::shutting() {
                 let left = deadline.saturating_duration_since(Instant::now());
                 if left.is_zero() {
                     break;
@@ -454,9 +459,16 @@ fn sync_wait(body: &Value, wait: Duration, push_only: bool) -> Value {
             }
             let l = g.get_or_insert_with(Live::default);
             l.seen.insert(dm, paths::now_secs());
-            (std::mem::take(&mut l.commands), l.chats.clone())
+            let cmds = if l.poll_gen == my_gen { std::mem::take(&mut l.commands) } else { Vec::new() };
+            (cmds, l.chats.clone())
         } else {
-            let commands = if !push_only && is_edit { std::mem::take(&mut l.commands) } else { Vec::new() };
+            let commands = if !push_only && is_edit {
+                l.poll_gen = l.poll_gen.wrapping_add(1);
+                SYNC_WAKE.notify_all();
+                std::mem::take(&mut l.commands)
+            } else {
+                Vec::new()
+            };
             (commands, l.chats.clone())
         }
     };

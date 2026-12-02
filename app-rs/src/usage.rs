@@ -235,6 +235,7 @@ pub fn record(ai: &str, account: (u8, Option<&str>), chat: &str, project: Option
     }
     let _guard = LOCK.lock().unwrap();
     let path = file();
+    let pre_sig = fs::metadata(&path).ok().map(|m| (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len()));
     let line = line(ai, account, chat, project, turn, session, paths::now_secs());
     let wrote = fs::OpenOptions::new()
         .create(true)
@@ -244,7 +245,7 @@ pub fn record(ai: &str, account: (u8, Option<&str>), chat: &str, project: Option
         .is_some_and(|mut f| writeln!(f, "{line}").is_ok() && f.metadata().ok().is_some_and(|m| {
             let mut cache = CHAT_TOTALS.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(c) = cache.as_mut() {
-                if c.path == path {
+                if c.path == path && pre_sig == Some(c.sig) {
                     if !chat.is_empty() {
                         c.per_chat.entry(chat.to_string()).or_default().add_value(&line);
                     }

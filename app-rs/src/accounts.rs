@@ -372,6 +372,7 @@ pub fn remove(ai: &str, name: &str) -> Option<PathBuf> {
     if let Some(used) = USED.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         used.remove(&(ai.to_string(), name.to_string()));
     }
+    crate::limits::forget(ai, name);
     if let Some(d) = &dir {
         KEYCHAIN_FAILED.lock().unwrap_or_else(|e| e.into_inner()).retain(|f| f != d);
         KEYCHAIN_CHANGED.lock().unwrap_or_else(|e| e.into_inner()).retain(|f| f != d);

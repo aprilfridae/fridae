@@ -30,15 +30,18 @@ export function StartCard({ p }: { p: any }) {
   async function use(body: any) {
     if (st.busy) return;
     st.busy = true; st.paint();
+    let q: any = null;
     try {
-      const q = await realize(); if (!q) return;
+      q = await realize(); if (!q) return;
+      if (q !== p && q.start) Object.assign(q.start, { step: st.step, name: st.name, parent: st.parent, git: st.git, kind: st.kind, msg: st.msg });
       const r = await api("/api/project", Object.assign({ agent: q.id }, body));
-      if (!r.ok) { if (q.start) { q.start.msg = r.error || "That did not work."; q.start.paint(); } return go(st.step, r.error || "That did not work."); }
+      if (!r.ok) { if (q.start) { q.start.step = st.step; q.start.msg = r.error || "That did not work."; q.start.paint(); } return go(st.step, r.error || "That did not work."); }
       q.project = r.project; H.paintProject(); H.loadProjects();
       if (store.get().status.first_run) finish();   /* the first project: the welcome card has done its work */
       if (q !== p) { if (q.start) { q.start.step = H.startStep(r.project); q.start.msg = r.project.note || ""; q.start.paint(); } return; }
       go(H.startStep(r.project), r.project.note || "");
     } catch (e) {
+      if (q && q !== p && q.start) { q.start.step = st.step; q.start.msg = "Could not reach the app."; q.start.paint(); }
       go(st.step, "Could not reach the app.");
     } finally {
       st.busy = false; st.paint();

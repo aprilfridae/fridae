@@ -38,6 +38,9 @@ export function General() {
           more="Only for a chat's last turn: a run that carries on by itself doesn't alert after every step. The first time, your Mac asks whether Fridae may send alerts; if you said no, turn them on for Fridae in System Settings, Notifications. When a chat needs you, Fridae's icon also bounces in the Dock (the taskbar button flashes on Windows)."
           ctl={<><button class="pill" id="alert-try" title="Sends one alert now, even with Fridae in front" onClick={() => api("/api/alert-test", {})}>Show an example alert</button>
             <Switch id="alerts-on" on={st.alerts !== false} onChange={async (on) => { await api("/api/alerts", { on }); await host.refresh(); }} /></>} />
+        <SettingsRow id="set-background" find="tray menu bar hide close background quit" title="Keep running in the tray when closed"
+          desc="Closing the window hides Fridae to your tray or menu bar instead of quitting active chats or Studio connections."
+          ctl={<Switch id="background-on" on={!!st.background_mode} onChange={async (on) => { await api("/api/background-mode", { on }); await host.refresh(); }} />} />
       </Group>
       <Group id="set-files" title="Files and notes">
         <SettingsRow id="set-output" title="Output folder" desc="Models, textures, icons and renders are saved in one folder."

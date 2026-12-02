@@ -22,7 +22,7 @@ fn replay(ai: &str, case: &str, resume: Option<&str>, exit: (bool, i32)) -> (Vec
         let mut st = a.st.lock().unwrap();
         st.ai = Some(ai.to_string());
         st.session = resume.map(str::to_string);
-        st.running = true;
+        st.phase = TurnPhase::Running;
     }
     let last = Mutex::new((std::time::Instant::now(), false, false));
     let t = a.consume(&out[..], ai, &last, || {});
@@ -140,7 +140,7 @@ fn gemini_command_refused_by_the_apps_rule_carries_on_and_the_picture_it_generat
     {
         let mut st = a.st.lock().unwrap();
         st.ai = Some("gemini".to_string());
-        st.running = true;
+        st.phase = TurnPhase::Running;
     }
     let last = Mutex::new((std::time::Instant::now(), false, false));
     let t = a.consume(std::io::BufReader::with_capacity(64, staged), "gemini", &last, || {});
@@ -225,7 +225,7 @@ fn a_gemini_turn_that_changed_its_own_list_of_tool_servers_has_it_put_back_and_t
         cmd.arg("-c").arg(format!("cat >/dev/null; {script}; echo '{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"c-1\",\"status\":\"SUCCESS\",\"response\":\"done\"}}}}'")).current_dir(&ws);
         assert!(a.spawn_turn(cmd, "gemini", "the message\n"));
         let until = std::time::Instant::now() + std::time::Duration::from_secs(25);
-        while a.st.lock().unwrap().running {
+        while a.st.lock().unwrap().phase == TurnPhase::Running {
             assert!(std::time::Instant::now() < until, "the turn never ended");
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
@@ -369,7 +369,7 @@ fn full_auto_deny_rules_as_claude_and_antigravity_kept_them() {
 /// A Gemini process per message, from its output to the turn's end, as `read` and `finish_turn` run them: the reader
 /// (`consume`), the limit looked for in the error output, the turn over, `after_turn`.
 fn gemini_per_message(a: &Arc<Agent>, out: &str, err: &str, exit: (bool, i32)) {
-    a.st.lock().unwrap().running = true;
+    a.st.lock().unwrap().phase = TurnPhase::Running;
     let last = Mutex::new((std::time::Instant::now(), false, false));
     let mut t = a.consume(out.as_bytes(), "gemini", &last, || {});
     limit_in_error_output("gemini", &mut t, err);

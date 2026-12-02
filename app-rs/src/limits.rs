@@ -334,13 +334,14 @@ pub fn apply(store: &mut Map<String, Value>, ai: &str, account: &str, said: Said
 
 static STORE_CACHE: Mutex<Option<(std::path::PathBuf, Option<(SystemTime, u64)>, Map<String, Value>)>> = Mutex::new(None);
 static WATCH_WAKE: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
-static WATCH_ACTIVE: AtomicBool = AtomicBool::new(true);
+static WATCH_ACTIVE: AtomicBool = AtomicBool::new(false);
 static WATCH_FORCE: AtomicBool = AtomicBool::new(false);
 static WATCH_PARKED: AtomicBool = AtomicBool::new(false);
 static LAST_PROBE: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// Explicit wake for usage refresh, account changes, sign-in/out, limit hits, or shutdown: probes right away.
 pub fn wake_watch() {
+    let _g = WATCH_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
     WATCH_ACTIVE.store(true, Ordering::SeqCst);
     WATCH_FORCE.store(true, Ordering::SeqCst);
     WATCH_WAKE.1.notify_all();
@@ -348,6 +349,7 @@ pub fn wake_watch() {
 
 /// Turn-end activity signal: wakes `watch()` only if it is parked idle; never breaks the `EVERY` probe cooldown.
 pub fn note_activity() {
+    let _g = WATCH_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
     WATCH_ACTIVE.store(true, Ordering::SeqCst);
     if WATCH_PARKED.load(Ordering::SeqCst) {
         WATCH_WAKE.1.notify_all();
@@ -365,13 +367,19 @@ fn probe_remaining(max_age: Duration) -> Option<Duration> {
 }
 
 /// Latest `resets` timestamp (<= `now`) of a previously exhausted window (`used >= 0.99`) persisted for `(ai, account)`.
+/// Returns `0.0` if any other window on that account is still exhausted (`used >= 0.99`) and not yet past its reset.
 pub fn recently_reset_at(ai: &str, account: Option<&str>, now: f64) -> f64 {
     let k = key(ai, account.unwrap_or(OWN));
-    read()
-        .get(&k)
-        .and_then(|e| e["windows"].as_array())
-        .into_iter()
-        .flatten()
+    let store = read();
+    let Some(ws) = store.get(&k).and_then(|e| e["windows"].as_array()) else { return 0.0 };
+    let still_blocked = ws.iter().any(|w| {
+        w["used"].as_f64().is_some_and(|u| u >= 0.99)
+            && w["resets"].as_f64().is_none_or(|r| r <= 0.0 || r > now)
+    });
+    if still_blocked {
+        return 0.0;
+    }
+    ws.iter()
         .filter(|w| w["used"].as_f64().is_some_and(|u| u >= 0.99) && w["resets"].as_f64().is_some_and(|r| r > 0.0 && r <= now))
         .filter_map(|w| w["resets"].as_f64())
         .fold(0.0, f64::max)
@@ -432,12 +440,7 @@ pub fn note(ai: &str, account: &str, said: Said) {
         write(&store);
         now_clear = check_reset
             && store.get(&k).and_then(|e| e["windows"].as_array()).is_some_and(|ws| {
-                !ws.is_empty()
-                    && (ws.iter().all(|w| w["used"].as_f64().is_some_and(|u| u < 0.95))
-                        || prev_exhausted.iter().any(|pid| !pid.is_empty() && ws.iter().any(|w| w["id"].as_str() == Some(pid.as_str()) && w["used"].as_f64().is_some_and(|u| u < 0.95)))
-                        || (had_exhausted_window
-                            && ws.iter().filter(|w| w["used"].as_f64().is_some_and(|u| u >= 0.99)).count() < prev_exhausted.len()
-                            && ws.iter().any(|w| w["used"].as_f64().is_some_and(|u| u < 0.95))))
+                !ws.is_empty() && ws.iter().all(|w| w["used"].as_f64().is_some_and(|u| u < 0.95))
             });
     }
     if (was_used_up || had_exhausted_window) && now_clear {
@@ -757,17 +760,32 @@ pub fn probe_all() -> bool {
     ok
 }
 
-/// Any account still has an active cooldown (`used_until`) or `limits.json` window >= 0.99?
+/// Remove any stored limit windows for a removed account so stale exhausted entries never keep background polling awake.
+pub fn forget(ai: &str, account: &str) {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut store = read();
+    if store.remove(&key(ai, account)).is_some() {
+        write(&store);
+    }
+}
+
+/// Any active account still has an active cooldown (`used_until`) or `limits.json` window >= 0.99?
 fn any_exhausted() -> bool {
     let now = paths::now_secs();
+    let mut active_accounts: std::collections::HashSet<String> = std::collections::HashSet::new();
     for ai in crate::accounts::AIS {
-        if crate::accounts::used_until_of(ai, None, now).is_some()
-            || crate::accounts::list(ai).iter().any(|name| crate::accounts::used_until_of(ai, Some(name), now).is_some())
-        {
+        active_accounts.insert(key(ai, OWN));
+        if crate::accounts::used_until_of(ai, None, now).is_some() {
             return true;
         }
+        for name in crate::accounts::list(ai) {
+            if crate::accounts::used_until_of(ai, Some(&name), now).is_some() {
+                return true;
+            }
+            active_accounts.insert(key(ai, &name));
+        }
     }
-    read().values().any(|e| {
+    read().iter().filter(|(k, _)| active_accounts.contains(*k)).any(|(_, e)| {
         e["windows"]
             .as_array()
             .is_some_and(|ws| ws.iter().any(|w| w["used"].as_f64().is_some_and(|u| u >= 0.99)))
@@ -968,10 +986,13 @@ mod tests {
         let _g = crate::accounts::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::accounts::stand_in_tagged("rst");
         let now = paths::now_secs();
-        // Two windows exhausted, then one resets while the other remains exhausted -> still records reset.
+        // Two windows exhausted, then one resets while the other remains exhausted -> must NOT record reset (prevents thrashing).
         note("gemini", "gemini-2-rst", Said::Probed(vec![window("five_hour", "Session", 1.0, now + 60.0, SESSION), window("seven_day_sonnet", "Weekly · Sonnet", 1.0, now + 600.0, WEEK)]));
         assert_eq!(crate::accounts::reset_at_of("gemini", Some("gemini-2-rst")), 0.0);
         note("gemini", "gemini-2-rst", Said::Probed(vec![window("five_hour", "Session", 0.0, now + 18_000.0, SESSION), window("seven_day_sonnet", "Weekly · Sonnet", 1.0, now + 600.0, WEEK)]));
+        assert_eq!(crate::accounts::reset_at_of("gemini", Some("gemini-2-rst")), 0.0);
+        // Once all windows clear (< 0.95), reset is recorded.
+        note("gemini", "gemini-2-rst", Said::Probed(vec![window("five_hour", "Session", 0.0, now + 18_000.0, SESSION), window("seven_day_sonnet", "Weekly · Sonnet", 0.0, now + 604_800.0, WEEK)]));
         assert!(crate::accounts::reset_at_of("gemini", Some("gemini-2-rst")) > 0.0);
 
         // Expired used_until_of cleans up and notes reset timestamp.

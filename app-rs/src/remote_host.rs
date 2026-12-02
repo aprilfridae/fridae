@@ -8,7 +8,7 @@
 
 use std::{
     fs,
-    io::{self, Read, Write},
+    io::{self, BufRead, Read, Write},
     net::{IpAddr, Shutdown, TcpListener, TcpStream, UdpSocket},
     path::{Path, PathBuf},
     sync::{
@@ -601,7 +601,11 @@ pub mod cert {
         }
         #[cfg(not(test))]
         {
-            let cache_dir = crate::paths::private_dir().join("p12-cache");
+            let cache_dir = crate::remote_common::folder().join("p12-cache");
+            let legacy_dir = crate::paths::private_dir().join("p12-cache");
+            if legacy_dir.exists() {
+                let _ = fs::remove_dir_all(&legacy_dir);
+            }
             let p12_file = cache_dir.join("host-id.p12");
             let meta_file = cache_dir.join("host-id.pass");
             if let (Ok(meta), Ok(p12)) = (fs::read_to_string(&meta_file), fs::read(&p12_file)) {
@@ -620,7 +624,7 @@ pub mod cert {
         let identity = Identity::from_pkcs12(&p12, &pass).map_err(|e| io::Error::other(e.to_string()))?;
         #[cfg(not(test))]
         {
-            let cache_dir = crate::paths::private_dir().join("p12-cache");
+            let cache_dir = crate::remote_common::folder().join("p12-cache");
             if fs::create_dir_all(&cache_dir).is_ok() {
                 let _ = fs::set_permissions(&cache_dir, std::os::unix::fs::PermissionsExt::from_mode(0o700));
                 let _ = rc::write_private(&cache_dir.join("host-id.p12"), &p12);
@@ -751,6 +755,12 @@ struct Conn<'a, S> {
     buf: Vec<u8>,
 }
 
+enum HeadRead {
+    Ok(Head),
+    IdleClosed,
+    Bad,
+}
+
 impl<S: Read + Write> Conn<'_, S> {
     fn more(&mut self) -> bool {
         let mut chunk = [0u8; 16 * 1024];
@@ -785,25 +795,32 @@ impl<S: Read + Write> Conn<'_, S> {
         Some(self.buf.drain(..n).collect())
     }
 
-    fn head(&mut self) -> Option<Head> {
-        let first = self.line()?;
+    fn head_or_idle(&mut self, idle_ok: bool) -> HeadRead {
+        if idle_ok && self.buf.is_empty() && !self.more() {
+            return HeadRead::IdleClosed;
+        }
+        let Some(first) = self.line() else { return HeadRead::Bad };
         let mut parts = first.split(' ');
-        let (method, target, version) = (parts.next()?.to_string(), parts.next()?.to_string(), parts.next()?);
+        let (Some(method), Some(target), Some(version)) = (parts.next(), parts.next(), parts.next()) else {
+            return HeadRead::Bad;
+        };
+        let method = method.to_string();
+        let target = target.to_string();
         let method_ok = (1..=16).contains(&method.len()) && method.bytes().all(|b| b.is_ascii_uppercase());
         if !method_ok || !target.starts_with('/') || target.bytes().any(|b| b <= b' ' || b == 0x7f) || !version.starts_with("HTTP/1.") || parts.next().is_some() {
-            return None;
+            return HeadRead::Bad;
         }
         let mut headers = Vec::new();
         loop {
-            let line = self.line()?;
+            let Some(line) = self.line() else { return HeadRead::Bad };
             if line.is_empty() {
-                return Some(Head { method, target, headers });
+                return HeadRead::Ok(Head { method, target, headers });
             }
-            let (k, v) = line.split_once(':')?;
+            let Some((k, v)) = line.split_once(':') else { return HeadRead::Bad };
             // a value is passed on to the local server, so it carries no line break or other control character
             let value_ok = !v.bytes().any(|b| (b < b' ' && b != b'\t') || b == 0x7f);
             if headers.len() >= 100 || k.is_empty() || !value_ok || !k.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_!#$%&'*+.^`|~".contains(&b)) {
-                return None;
+                return HeadRead::Bad;
             }
             headers.push((k.to_string(), v.trim().to_string()));
         }
@@ -844,9 +861,20 @@ impl<S: Read + Write> Conn<'_, S> {
         }
         self.take(len).ok_or(400)
     }
+
+    fn json_body(&mut self, head: &Head, limit: usize) -> (bool, Value) {
+        match self.body(head, limit) {
+            Ok(b) => (true, serde_json::from_slice(&b).ok().unwrap_or(Value::Null)),
+            Err(_) => (false, Value::Null),
+        }
+    }
 }
 
 fn answer<W: Write>(w: &mut W, code: u16, v: &Value) {
+    answer_ka(w, code, v, false);
+}
+
+fn answer_ka<W: Write>(w: &mut W, code: u16, v: &Value, keep_alive: bool) {
     let reason = match code {
         200 => "OK",
         400 => "Bad Request",
@@ -855,9 +883,104 @@ fn answer<W: Write>(w: &mut W, code: u16, v: &Value) {
         413 => "Payload Too Large",
         _ => "Bad Gateway",
     };
+    let conn = if keep_alive && code == 200 { "keep-alive" } else { "close" };
     let body = v.to_string();
-    let _ = write!(w, "HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}", body.len());
+    let _ = write!(w, "HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: {conn}\r\n\r\n{body}", body.len());
     let _ = w.flush();
+}
+
+fn wants_keep_alive(head: &Head) -> bool {
+    !head.get("Connection").split(',').any(|t| t.trim().eq_ignore_ascii_case("close"))
+}
+
+fn read_local_line<R: io::BufRead>(r: &mut R) -> io::Result<String> {
+    let mut raw = Vec::new();
+    r.take(8 * 1024).read_until(b'\n', &mut raw)?;
+    match raw.last() {
+        Some(b'\n') => Ok(String::from_utf8_lossy(&raw).trim_end_matches(['\r', '\n']).to_string()),
+        None => Err(io::ErrorKind::UnexpectedEof.into()),
+        Some(_) => Err(io::ErrorKind::InvalidData.into()),
+    }
+}
+
+/// Stream a local server HTTP/1.1 response back to the paired client, rewriting `Connection` when framing allows reuse.
+/// Returns `Ok(true)` if the response had clean explicit framing and keep-alive can continue on `out`.
+fn forward_reply<S: Read + Write>(local: Watched, req_method: &str, out: &mut S, keep_alive: bool) -> io::Result<bool> {
+    let mut r = io::BufReader::new(local);
+    let status_line = read_local_line(&mut r)?;
+    let status: u16 = status_line.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(502);
+    let mut heads = Vec::new();
+    loop {
+        let line = read_local_line(&mut r)?;
+        if line.is_empty() {
+            break;
+        }
+        if heads.len() >= 100 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        if let Some((k, v)) = line.split_once(':') {
+            heads.push((k.trim().to_string(), v.trim().to_string()));
+        }
+    }
+    let chunked = heads.iter().any(|(k, v)| k.eq_ignore_ascii_case("Transfer-Encoding") && v.to_ascii_lowercase().contains("chunked"));
+    let content_len = heads.iter().find(|(k, _)| k.eq_ignore_ascii_case("Content-Length")).and_then(|(_, v)| v.parse::<u64>().ok());
+    let no_body = req_method == "HEAD" || status == 204 || status == 304 || (100..200).contains(&status);
+    let can_keep = keep_alive && (no_body || chunked || content_len.is_some());
+
+    let mut head_bytes = format!("{status_line}\r\n");
+    for (k, v) in &heads {
+        if k.eq_ignore_ascii_case("Connection") || k.eq_ignore_ascii_case("Keep-Alive") {
+            continue;
+        }
+        head_bytes.push_str(&format!("{k}: {v}\r\n"));
+    }
+    head_bytes.push_str(if can_keep { "Connection: keep-alive\r\n\r\n" } else { "Connection: close\r\n\r\n" });
+    out.write_all(head_bytes.as_bytes())?;
+
+    if no_body {
+        out.flush()?;
+        return Ok(can_keep);
+    }
+    if chunked && can_keep {
+        loop {
+            let size_line = read_local_line(&mut r)?;
+            out.write_all(size_line.as_bytes())?;
+            out.write_all(b"\r\n")?;
+            let size = u64::from_str_radix(size_line.split(';').next().unwrap_or("").trim(), 16).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+            if size == 0 {
+                let mut lines = 0usize;
+                loop {
+                    let t = read_local_line(&mut r)?;
+                    out.write_all(t.as_bytes())?;
+                    out.write_all(b"\r\n")?;
+                    if t.is_empty() {
+                        break;
+                    }
+                    lines += 1;
+                    if lines > 100 {
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
+                }
+                out.flush()?;
+                return Ok(true);
+            }
+            let copied = io::copy(&mut r.by_ref().take(size), out)?;
+            if copied != size {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            let mut crlf = [0u8; 2];
+            r.read_exact(&mut crlf)?;
+            out.write_all(&crlf)?;
+        }
+    }
+    if let Some(n) = content_len {
+        let copied = io::copy(&mut r.by_ref().take(n), out)?;
+        out.flush()?;
+        return Ok(can_keep && copied == n);
+    }
+    io::copy(&mut r, out)?;
+    out.flush()?;
+    Ok(false)
 }
 
 /// Headers never passed to the local server: who the request is for and how the connection is kept are its own, and
@@ -920,12 +1043,34 @@ fn told(line: &str) {
     }
 }
 
+/// Collapse repeated slashes in a URL path so `/api/github//api/github/open` cannot slip past prefix/route checks.
+fn clean_device_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    let mut prev_slash = false;
+    for ch in path.chars() {
+        let lower = ch.to_ascii_lowercase();
+        if lower == '/' {
+            if !prev_slash {
+                out.push('/');
+            }
+            prev_slash = true;
+        } else {
+            prev_slash = false;
+            out.push(lower);
+        }
+    }
+    out
+}
+
 /// Whether a path is remote control's own, which a paired device may not use: managing this host's network access
 /// (`/api/remote/...`) and reaching the computers this one paired with (`/m/...`); the AIs' toolbox (`/mcp`); and
 /// opening a sign-in's link in this computer's browser (`/api/open-link`: only this computer's own page asks that), and
 /// so a link in a chat opened here or a file shown here (`/api/open-url`, `/api/reveal`).
 fn kept_from_devices(path: &str) -> bool {
-    let p = path.to_ascii_lowercase();
+    if path.contains("//") {
+        return true;
+    }
+    let p = clean_device_path(path);
     if [
         "/api/open-link",
         "/api/open-url",
@@ -953,7 +1098,7 @@ fn kept_from_devices(path: &str) -> bool {
 }
 
 fn kept_action_from_devices(path: &str, body: &[u8]) -> bool {
-    let p = path.to_ascii_lowercase();
+    let p = clean_device_path(path);
     let v = || serde_json::from_slice::<Value>(body).unwrap_or(Value::Null);
     if p == "/api/project" {
         return matches!(v()["action"].as_str(), Some("open" | "pick"));
@@ -961,144 +1106,185 @@ fn kept_action_from_devices(path: &str, body: &[u8]) -> bool {
     if p == "/api/promo" {
         return matches!(v()["action"].as_str(), Some("reveal" | "save"));
     }
+    if p == "/api/texture" {
+        return matches!(v()["action"].as_str(), Some("open" | "copy"));
+    }
+    if p == "/api/update" {
+        return matches!(v()["action"].as_str(), Some("page"));
+    }
+    if p == "/api/opencode" {
+        return matches!(v()["action"].as_str(), Some("open"));
+    }
     false
 }
 
-/// One request on a connection (which is then closed): the hello and pairing need no token; everything else needs a
-/// paired device's token and is passed to the local server.
+const MAX_KEEPALIVE_REQUESTS: usize = 100;
+
+/// Serve one or more HTTP/1.1 requests on a connection (keep-alive when the client asks and the response has explicit framing).
 fn serve<S: Read + Write>(ctx: &Ctx, slot: &Slot, s: &mut S) {
     let mut c = Conn { s, buf: Vec::new() };
-    let Some(head) = c.head() else { return answer(c.s, 400, &json!({"error": "bad request"})) };
-    let path = head.target.split('?').next().unwrap_or("").to_string();
-    match (head.method.as_str(), path.as_str()) {
-        ("GET", "/remote/hello") => {
-            slot.read();
-            let pairing = ctx.pairing.lock().unwrap_or_else(|e| e.into_inner()).live_code(now()).is_some();
-            answer(c.s, 200, &json!({"fridae": 1, "id": ctx.id, "name": (ctx.name)(), "version": crate::paths::VERSION, "pairing": pairing}));
-        }
-        ("POST", "/remote/pair") => {
-            let v: Value = c.body(&head, 16 * 1024).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
-            slot.read();
+    for req_idx in 0..MAX_KEEPALIVE_REQUESTS {
+        if req_idx > 0 {
             if !slot.live() {
                 return;
             }
-            let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
-            // the slow proof is worked out with the lock let go: every other remote call (and the page's) needs it
-            let (device, proof) = (text("device_id"), text("proof"));
-            let code = (id_ok(&device) && proof.len() == 64).then(|| ctx.pairing.lock().unwrap_or_else(|e| e.into_inner()).code_text()).flatten();
-            let made = code.map(|c| {
-                let p = rc::proof(&c, &ctx.fp, &device);
-                (c, p)
-            });
-            let paired = ctx.pairing.lock().unwrap_or_else(|e| e.into_inner()).pair_made(&device, &text("device_name"), &proof, made.as_ref().map(|(c, p)| (c.as_str(), p)), now());
-            match paired {
-                Ok((token, confirm)) => answer(c.s, 200, &json!({"ok": true, "token": token, "host_id": ctx.id, "confirm": confirm})),
-                Err(e) => answer(c.s, 200, &json!({"ok": false, "error": e})),
-            }
+            slot.arm(ctx.read_limit);
         }
-        ("POST", "/remote/ask") => {
-            let v: Value = c.body(&head, 16 * 1024).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
-            slot.read();
-            if !slot.live() {
-                return;
+        let head = match c.head_or_idle(req_idx > 0) {
+            HeadRead::Ok(h) => h,
+            HeadRead::IdleClosed => return,
+            HeadRead::Bad => return answer(c.s, 400, &json!({"error": "bad request"})),
+        };
+        let keep_alive = req_idx + 1 < MAX_KEEPALIVE_REQUESTS && wants_keep_alive(&head);
+        let path = head.target.split('?').next().unwrap_or("").to_string();
+        match (head.method.as_str(), path.as_str()) {
+            ("GET", "/remote/hello") => {
+                slot.read();
+                let pairing = ctx.pairing.lock().unwrap_or_else(|e| e.into_inner()).live_code(now()).is_some();
+                answer_ka(c.s, 200, &json!({"fridae": 1, "id": ctx.id, "name": (ctx.name)(), "version": crate::paths::VERSION, "pairing": pairing}), keep_alive);
             }
-            let Some(peer) = slot.peer().filter(|ip| home_network(*ip)) else { return answer(c.s, 403, &json!({"ok": false, "error": NOT_HOME})) };
-            let addr = plain_ip(peer);
-            let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
-            let asked = ctx.pairing.lock().unwrap_or_else(|e| e.into_inner()).ask(&text("device_id"), &text("device_name"), &addr, now(), headless());
-            let name = shown_name(&text("device_name"));
-            match asked {
-                Ok(Asked { req, key }) => {
-                    told(&format!("{name} ({addr}) asks to connect. Allow it from a computer already paired with this one."));
-                    answer(c.s, 200, &json!({"ok": false, "waiting": true, "req": req, "key": key, "life": ASK_LIFE}))
+            ("POST", "/remote/pair") => {
+                let (body_ok, v) = c.json_body(&head, 16 * 1024);
+                slot.read();
+                if !slot.live() {
+                    return;
                 }
-                Err(e) => {
-                    if e == NEEDS_CODE {
-                        told(&format!("{name} ({addr}) asked to connect without a code. Pair the first computer with the pairing code instead (fridae-headless --pair prints a new one)."));
+                let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
+                // the slow proof is worked out with the lock let go: every other remote call (and the page's) needs it
+                let (device, proof) = (text("device_id"), text("proof"));
+                let code = (id_ok(&device) && proof.len() == 64).then(|| ctx.pairing.lock().unwrap_or_else(|e| e.into_inner()).code_text()).flatten();
+                let made = code.map(|c| {
+                    let p = rc::proof(&c, &ctx.fp, &device);
+                    (c, p)
+                });
+                let paired = ctx.pairing.lock().unwrap_or_else(|e| e.into_inner()).pair_made(&device, &text("device_name"), &proof, made.as_ref().map(|(c, p)| (c.as_str(), p)), now());
+                let ka = keep_alive && body_ok;
+                match paired {
+                    Ok((token, confirm)) => answer_ka(c.s, 200, &json!({"ok": true, "token": token, "host_id": ctx.id, "confirm": confirm}), ka),
+                    Err(e) => answer_ka(c.s, 200, &json!({"ok": false, "error": e}), ka),
+                }
+                if !body_ok {
+                    return;
+                }
+            }
+            ("POST", "/remote/ask") => {
+                let (body_ok, v) = c.json_body(&head, 16 * 1024);
+                slot.read();
+                if !slot.live() {
+                    return;
+                }
+                let Some(peer) = slot.peer().filter(|ip| home_network(*ip)) else { return answer(c.s, 403, &json!({"ok": false, "error": NOT_HOME})) };
+                let addr = plain_ip(peer);
+                let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
+                let asked = ctx.pairing.lock().unwrap_or_else(|e| e.into_inner()).ask(&text("device_id"), &text("device_name"), &addr, now(), headless());
+                let name = shown_name(&text("device_name"));
+                let ka = keep_alive && body_ok;
+                match asked {
+                    Ok(Asked { req, key }) => {
+                        told(&format!("{name} ({addr}) asks to connect. Allow it from a computer already paired with this one."));
+                        answer_ka(c.s, 200, &json!({"ok": false, "waiting": true, "req": req, "key": key, "life": ASK_LIFE}), ka)
                     }
-                    answer(c.s, 200, &json!({"ok": false, "error": e}))
-                }
-            }
-        }
-        ("POST", "/remote/ask/wait") => {
-            let v: Value = c.body(&head, 4 * 1024).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
-            slot.read();
-            if !slot.live() {
-                return;
-            }
-            let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
-            let state = ctx.pairing.lock().unwrap_or_else(|e| e.into_inner()).ask_state(&text("req"), &text("key"), now());
-            answer(c.s, 200, &state);
-        }
-        ("POST", "/remote/offer") => {
-            let token = head.get("Authorization").strip_prefix("Bearer ").map(str::trim).unwrap_or("");
-            let device = (!token.is_empty()).then(|| ctx.pairing.lock().unwrap_or_else(|e| e.into_inner()).device_of(token, now())).flatten();
-            let Some(device) = device else {
-                let _ = c.body(&head, REFUSED_BODY);
-                return answer(c.s, 401, &json!({"error": "not paired"}));
-            };
-            slot.device(&device);
-            let v: Value = c.body(&head, 16 * 1024).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
-            slot.read();
-            if !slot.live() {
-                return;
-            }
-            let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
-            let hex = |t: &str, most: usize| (1..=most).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_hexdigit());
-            let port = v["port"].as_u64().and_then(|p| u16::try_from(p).ok()).filter(|p| *p > 0);
-            let addr = slot.peer().map(|ip| match ip {
-                IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip.to_string(), |v4| v4.to_string()),
-                IpAddr::V4(_) => ip.to_string(),
-            });
-            let kept = match (port, addr) {
-                (Some(port), Some(addr)) if hex(&text("fp"), 128) && hex(&text("token"), 128) => {
-                    let name: String = text("name").chars().filter(|c| !c.is_control()).take(80).collect::<String>().trim().to_string();
-                    (ctx.offered)(&Offer { id: device, name, addr, port, fp: text("fp").to_ascii_lowercase(), token: text("token") })
-                }
-                _ => false,
-            };
-            answer(c.s, 200, &json!({"ok": kept}));
-        }
-        _ => {
-            let token = head.get("Authorization").strip_prefix("Bearer ").map(str::trim).unwrap_or("");
-            let device = (!token.is_empty()).then(|| ctx.pairing.lock().unwrap_or_else(|e| e.into_inner()).device_of(token, now())).flatten();
-            let Some(device) = device else {
-                // a small body is read first: a connection closed with bytes unread is reset, and on a Mac the reset
-                // can reach the other computer before the answer does
-                let _ = c.body(&head, REFUSED_BODY);
-                return answer(c.s, 401, &json!({"error": "not paired"}));
-            };
-            slot.device(&device);
-            // a paired computer's body (a large attachment over Wi-Fi) may take longer than the deadline: from here
-            // it only has to keep coming (`BODY_IDLE`)
-            slot.read();
-            if kept_from_devices(&path) {
-                let _ = c.body(&head, REFUSED_BODY);
-                return answer(c.s, 403, &json!({"error": "not allowed from another computer"}));
-            }
-            let body = c.body(&head, BODY_LIMIT);
-            // turned off (or this computer removed) while the request was arriving: nothing is passed on
-            if !slot.live() {
-                return;
-            }
-            match body {
-                Ok(body) => {
-                    if kept_action_from_devices(&path, &body) {
-                        return answer(c.s, 403, &json!({"error": "not allowed from another computer"}));
-                    }
-                    match forward(ctx, &head, &body) {
-                        // the answer copied back as it comes: status, headers and body unchanged
-                        Ok(local) => {
-                            // long enough for the page's long wait for events (`/api/events?wait=20`)
-                            let mut local = slot.watch(local, ANSWER_IDLE);
-                            let _ = io::copy(&mut local, c.s);
-                            let _ = c.s.flush();
+                    Err(e) => {
+                        if e == NEEDS_CODE {
+                            told(&format!("{name} ({addr}) asked to connect without a code. Pair the first computer with the pairing code instead (fridae-headless --pair prints a new one)."));
                         }
-                        Err(_) => answer(c.s, 502, &json!({"error": "Fridae on that computer did not answer."})),
+                        answer_ka(c.s, 200, &json!({"ok": false, "error": e}), ka)
                     }
                 }
-                Err(code) => answer(c.s, code, &json!({"error": "bad request"})),
+                if !body_ok {
+                    return;
+                }
             }
+            ("POST", "/remote/ask/wait") => {
+                let (body_ok, v) = c.json_body(&head, 4 * 1024);
+                slot.read();
+                if !slot.live() {
+                    return;
+                }
+                let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
+                let state = ctx.pairing.lock().unwrap_or_else(|e| e.into_inner()).ask_state(&text("req"), &text("key"), now());
+                answer_ka(c.s, 200, &state, keep_alive && body_ok);
+                if !body_ok {
+                    return;
+                }
+            }
+            ("POST", "/remote/offer") => {
+                let token = head.get("Authorization").strip_prefix("Bearer ").map(str::trim).unwrap_or("");
+                let device = (!token.is_empty()).then(|| ctx.pairing.lock().unwrap_or_else(|e| e.into_inner()).device_of(token, now())).flatten();
+                let Some(device) = device else {
+                    let _ = c.body(&head, REFUSED_BODY);
+                    return answer(c.s, 401, &json!({"error": "not paired"}));
+                };
+                slot.device(&device);
+                let (body_ok, v) = c.json_body(&head, 16 * 1024);
+                slot.read();
+                if !slot.live() {
+                    return;
+                }
+                let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
+                let hex = |t: &str, most: usize| (1..=most).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_hexdigit());
+                let port = v["port"].as_u64().and_then(|p| u16::try_from(p).ok()).filter(|p| *p > 0);
+                let addr = slot.peer().map(|ip| match ip {
+                    IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip.to_string(), |v4| v4.to_string()),
+                    IpAddr::V4(_) => ip.to_string(),
+                });
+                let kept = match (port, addr) {
+                    (Some(port), Some(addr)) if hex(&text("fp"), 128) && hex(&text("token"), 128) => {
+                        let name: String = text("name").chars().filter(|c| !c.is_control()).take(80).collect::<String>().trim().to_string();
+                        (ctx.offered)(&Offer { id: device, name, addr, port, fp: text("fp").to_ascii_lowercase(), token: text("token") })
+                    }
+                    _ => false,
+                };
+                answer_ka(c.s, 200, &json!({"ok": kept}), keep_alive && body_ok);
+                if !body_ok {
+                    return;
+                }
+            }
+            _ => {
+                let token = head.get("Authorization").strip_prefix("Bearer ").map(str::trim).unwrap_or("");
+                let device = (!token.is_empty()).then(|| ctx.pairing.lock().unwrap_or_else(|e| e.into_inner()).device_of(token, now())).flatten();
+                let Some(device) = device else {
+                    // a small body is read first: a connection closed with bytes unread is reset, and on a Mac the reset
+                    // can reach the other computer before the answer does
+                    let _ = c.body(&head, REFUSED_BODY);
+                    return answer(c.s, 401, &json!({"error": "not paired"}));
+                };
+                slot.device(&device);
+                // a paired computer's body (a large attachment over Wi-Fi) may take longer than the deadline: from here
+                // it only has to keep coming (`BODY_IDLE`)
+                slot.read();
+                if kept_from_devices(&path) {
+                    let _ = c.body(&head, REFUSED_BODY);
+                    return answer(c.s, 403, &json!({"error": "not allowed from another computer"}));
+                }
+                let body = c.body(&head, BODY_LIMIT);
+                // turned off (or this computer removed) while the request was arriving: nothing is passed on
+                if !slot.live() {
+                    return;
+                }
+                match body {
+                    Ok(body) => {
+                        if kept_action_from_devices(&path, &body) {
+                            return answer(c.s, 403, &json!({"error": "not allowed from another computer"}));
+                        }
+                        match forward(ctx, &head, &body) {
+                            Ok(local) => {
+                                // long enough for the page's long wait for events (`/api/events?wait=20`)
+                                let local = slot.watch(local, ANSWER_IDLE);
+                                if !forward_reply(local, &head.method, c.s, keep_alive).unwrap_or(false) {
+                                    return;
+                                }
+                                continue;
+                            }
+                            Err(_) => return answer(c.s, 502, &json!({"error": "Fridae on that computer did not answer."})),
+                        }
+                    }
+                    Err(code) => return answer(c.s, code, &json!({"error": "bad request"})),
+                }
+            }
+        }
+        if !keep_alive {
+            return;
         }
     }
 }
@@ -1119,6 +1305,7 @@ struct Entry {
 
 impl Entry {
     fn shut(&mut self) {
+        self.until = None;
         self.cut.store(true, Ordering::SeqCst);
         if let Some(s) = &self.stream {
             let _ = s.shutdown(Shutdown::Both);
@@ -1198,6 +1385,12 @@ impl Slot {
     /// The whole request has arrived: no deadline from now on.
     fn read(&self) {
         self.with(|e| e.until = None);
+    }
+
+    /// Re-arm the request-header deadline for the next keep-alive request on this socket.
+    fn arm(&self, limit: Duration) {
+        self.with(|e| e.until = Some(Instant::now() + limit));
+        self.conns.wake.notify_all();
     }
 
     /// The address the connection came from.
@@ -1823,8 +2016,12 @@ mod tests {
         assert!(kept_from_devices("/api/remote/host") && kept_from_devices("/api/remote/pair"));
         assert!(kept_from_devices("/api/open-link") && kept_from_devices("/api/open-url") && kept_from_devices("/api/reveal") && !kept_from_devices("/api/signin") && !kept_from_devices("/api/opencode"));
         assert!(kept_from_devices("/api/open") && kept_from_devices("/api/export-chat") && kept_from_devices("/api/copy") && kept_from_devices("/api/notes-open") && kept_from_devices("/api/knowledge-open") && kept_from_devices("/api/vault/reveal") && kept_from_devices("/api/pick-files") && kept_from_devices("/api/github/open"));
+        assert!(kept_from_devices("/api/github//api/github/open"));
         assert!(kept_action_from_devices("/api/project", br#"{"action":"open"}"#) && kept_action_from_devices("/api/project", br#"{"action":"pick"}"#) && !kept_action_from_devices("/api/project", br#"{"action":"list"}"#));
         assert!(kept_action_from_devices("/api/promo", br#"{"action":"reveal"}"#) && kept_action_from_devices("/api/promo", br#"{"action":"save"}"#) && !kept_action_from_devices("/api/promo", br#"{"action":"status"}"#));
+        assert!(kept_action_from_devices("/api/texture", br#"{"action":"open"}"#) && kept_action_from_devices("/api/texture", br#"{"action":"copy"}"#) && !kept_action_from_devices("/api/texture", br#"{"action":"skip"}"#));
+        assert!(kept_action_from_devices("/api/update", br#"{"action":"page"}"#) && !kept_action_from_devices("/api/update", br#"{"action":"status"}"#));
+        assert!(kept_action_from_devices("/api/opencode", br#"{"action":"open"}"#) && !kept_action_from_devices("/api/opencode", br#"{"action":"model"}"#));
         // a paired computer's page may add and remove an account of an AI here (the user's own computer, allowed when
         // paired; `/api/accounts` takes only the AIs and folder names `accounts` makes), but never reach the toolbox
         assert!(!kept_from_devices("/api/accounts") && kept_from_devices("/mcp") && kept_from_devices("/MCP?x=1"));
@@ -2433,5 +2630,15 @@ mod tests {
         l.close();
         assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err(), "turned off, nothing listens");
         drop(key);
+    }
+
+    #[test]
+    fn expired_entries_clear_their_deadline_so_watcher_never_spins() {
+        let conns = Conns::new(Duration::from_millis(50));
+        let slot = conns.admit("127.0.0.1".parse().unwrap(), None).unwrap();
+        assert!(conns.next_deadline().is_some());
+        conns.expire(Instant::now() + Duration::from_secs(1));
+        assert!(conns.next_deadline().is_none());
+        assert!(!slot.live());
     }
 }

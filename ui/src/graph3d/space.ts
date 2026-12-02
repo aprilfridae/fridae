@@ -189,9 +189,8 @@ export class Space {
     this.lines.renderOrder = 0; this.stars.renderOrder = -1; this.points.renderOrder = 1;
     this.scene.add(this.stars, this.lines, this.points);
     this.makeStars(); this.theme();
-    this.lastInput = performance.now();
     /* the camera: drag turns it round the middle, the right button slides it, the wheel brings it nearer */
-    const c = this.controls = new OrbitControls(this.camera, this.canvas);
+    const c: any = this.controls = new OrbitControls(this.camera, this.canvas);
     c.enableDamping = !hooks.still(); c.enableZoom = false; c.dampingFactor = 0.12; c.rotateSpeed = 0.7; c.zoomSpeed = 0.9; c.minDistance = 4; c.maxDistance = 30000;
     c.addEventListener("change", () => this.need());
     c.addEventListener("start", () => { this.mine = true; this.anim = null; });
@@ -252,7 +251,7 @@ export class Space {
   }
 
   /* The points from now on: `pos` is the layout's array (x, y, z each), the rest are made here to fill in. */
-  setNodes(pos: Float32Array, n: number) {
+  setNodes(pos: any, n: number) {
     this.n = n; this.pos = pos;
     if (this.col.length !== n * 3) { this.col = new Float32Array(n * 3); this.size = new Float32Array(n).fill(4); this.alpha = new Float32Array(n).fill(1); this.fx = new Float32Array(n * 2); this.shape = new Float32Array(n); }
     const g = this.pgeo;

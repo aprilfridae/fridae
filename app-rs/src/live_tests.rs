@@ -38,7 +38,7 @@ fn turn(a: &Arc<Agent>, lines: &mut dyn Iterator<Item = claude_live::Line>, mess
     let before = {
         let mut st = a.st.lock().unwrap();
         st.ai = Some("claude".into());
-        st.running = true;
+        st.phase = TurnPhase::Running;
         st.stopped = stop;
         st.log.len()
     };
@@ -369,7 +369,7 @@ done
 
         fn wait(&self) {
             let until = std::time::Instant::now() + Duration::from_secs(20);
-            while self.a.st.lock().unwrap().running {
+            while self.a.st.lock().unwrap().phase == TurnPhase::Running {
                 assert!(std::time::Instant::now() < until, "the turn never ended: {:?}", self.a.st.lock().unwrap().log);
                 thread::sleep(Duration::from_millis(20));
             }
@@ -652,10 +652,10 @@ done
         assert_eq!(chats.iter().map(|c| c.pid()).collect::<Vec<_>>(), [None, Some(pids[1]), Some(pids[2])]);
         assert!(gone(pids[0]));
         // a chat with a turn running is left alone, whatever the clock says
-        chats[1].a.st.lock().unwrap().running = true;
+        chats[1].a.st.lock().unwrap().phase = TurnPhase::Running;
         assert_eq!(close_idle_lives(all(), Duration::ZERO, 3), 1, "idle past the limit");
         assert_eq!(chats.iter().map(|c| c.pid()).collect::<Vec<_>>(), [None, Some(pids[1]), None]);
-        chats[1].a.st.lock().unwrap().running = false;
+        chats[1].a.st.lock().unwrap().phase = TurnPhase::Idle;
         // the closed chat's next message starts a process that resumes
         assert!(chats[0].send("back"));
         assert!(chats[0].starts()[1].ends_with("--resume S1"));
@@ -823,7 +823,7 @@ done
             assert!(std::time::Instant::now() < until, "the first account's process is still there");
             thread::sleep(Duration::from_millis(20));
         }
-        c.a.st.lock().unwrap().sending = false;
+        c.a.st.lock().unwrap().phase = TurnPhase::Idle;
         let second = ClaudeLaunch { config_dir: Some("/app/accounts/claude-2-standin".into()), ..c.launch(&[]) };
         assert_ne!(second.key(), c.launch(&[]).key());
         assert!(c.a.live_allowed() && c.a.live_turn(&second, "hello again"));

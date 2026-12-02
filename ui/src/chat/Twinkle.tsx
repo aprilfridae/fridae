@@ -199,7 +199,7 @@ const FADE = 300;
 
 /* the line. `on`: while the chat works and its message has not come; when it turns off the line fades away. A new
    `text` fades in over the old one as that fades out. */
-export function NowLine({ on, text, since }: { on: boolean; text: string; since: number }) {
+export function NowLine({ on, text, tip, since }: { on: boolean; text: string; tip?: string; since: number }) {
   const [gone, setGone] = useState(!on), [, again] = useState(0);
   const words = useRef<{ t: string; k: number }[]>([]), n = useRef(0);
   /* (words change only while it is on: as it fades away it keeps what it said) */
@@ -231,7 +231,7 @@ export function NowLine({ on, text, since }: { on: boolean; text: string; since:
   if (gone && !on) return null;
   const now = words.current;
   return (
-    <div class={"now-line" + (on ? "" : " leaving")} role="status" aria-live="polite">
+    <div class={"now-line" + (on ? "" : " leaving")} role="status" aria-live="polite" title={tip || text}>
       <Stars run={on} />
       <span class="now-words">{now.map((w, i) => <span key={w.k} class={"now-t" + (i < now.length - 1 ? " out" : now.length > 1 ? " in" : "")}>{w.t}</span>)}</span>
       {since > 0 && <span class="now-time">{took(since)}</span>}

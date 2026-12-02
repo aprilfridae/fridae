@@ -12,7 +12,7 @@ use wry::{WebContext, WebViewBuilder};
 
 /* What reaches the event loop from elsewhere: the end (a developer's timer), or a press on the window's own bar,
    which the page draws on Windows in place of the system's title bar (`window.ipc.postMessage("win:...")`). */
-enum Ui {
+pub(crate) enum Ui {
     Quit,
     Drag,
     Minimize,
@@ -30,7 +30,20 @@ enum Ui {
     Front,
     /// the Mac's View menu: the page's text size one step bigger (10) or smaller (-10), or back to 100% (0), through
     /// the page's own setting, as Cmd+= and Cmd+- in the page do
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     ScaleBy(i32),
+    SyncTray(bool),
+}
+
+static UI_PROXY: std::sync::OnceLock<std::sync::Mutex<Option<tao::event_loop::EventLoopProxy<Ui>>>> = std::sync::OnceLock::new();
+
+pub fn sync_background_mode(on: bool) {
+    if let Some(lock) = UI_PROXY.get()
+        && let Ok(guard) = lock.lock()
+        && let Some(proxy) = guard.as_ref()
+    {
+        let _ = proxy.send_event(Ui::SyncTray(on));
+    }
 }
 
 /* ---------- where the window was: its place, size and whether it filled the screen, kept across restarts ---------- */
@@ -45,6 +58,7 @@ struct Place {
     w: f64,
     h: f64,
     max: bool,
+    has_pos: bool,
 }
 
 /// On a Mac tao's positions are points (its pixels are points times the screen's scale); elsewhere pixels are the
@@ -57,16 +71,37 @@ fn place_file() -> std::path::PathBuf {
 }
 
 /// The kept place, if there is one that makes sense (a size no smaller than the window allows, numbers that are numbers).
+/// Missing/null `x`/`y` (e.g. Wayland where global coordinates are unavailable) restores size and maximised state only.
 fn place_from(text: &str) -> Option<Place> {
     let v: serde_json::Value = serde_json::from_str(text).ok()?;
-    let p = Place { x: v["x"].as_f64()?, y: v["y"].as_f64()?, w: v["w"].as_f64()?, h: v["h"].as_f64()?, max: v["max"].as_bool().unwrap_or(false) };
+    let w = v["w"].as_f64()?;
+    let h = v["h"].as_f64()?;
+    let max = v["max"].as_bool().unwrap_or(false);
     let place = |n: f64| n.is_finite() && n.abs() <= 100_000.0;
     let size = |n: f64| n.is_finite() && (300.0..=100_000.0).contains(&n);
-    (place(p.x) && place(p.y) && size(p.w) && size(p.h)).then_some(p)
+    if !size(w) || !size(h) {
+        return None;
+    }
+    let (x, y, has_pos) = match (v.get("x"), v.get("y")) {
+        (None | Some(serde_json::Value::Null), None | Some(serde_json::Value::Null)) => (0.0, 0.0, false),
+        (Some(vx), Some(vy)) => {
+            let (x, y) = (vx.as_f64()?, vy.as_f64()?);
+            if !place(x) || !place(y) {
+                return None;
+            }
+            (x, y, true)
+        }
+        _ => return None,
+    };
+    Some(Place { x, y, w, h, max, has_pos })
 }
 
 fn place_text(p: &Place) -> String {
-    serde_json::json!({"x": p.x, "y": p.y, "w": p.w, "h": p.h, "max": p.max}).to_string()
+    if p.has_pos {
+        serde_json::json!({"x": p.x, "y": p.y, "w": p.w, "h": p.h, "max": p.max}).to_string()
+    } else {
+        serde_json::json!({"w": p.w, "h": p.h, "max": p.max}).to_string()
+    }
 }
 
 /// Whether enough of the window's top is on one of the screens (`x, y, w, h` each, in the same units) to reach its
@@ -87,6 +122,14 @@ fn matched_screen(p: &Place, screens: &[(f64, f64, f64, f64)]) -> Option<(f64, f
 /// Clamps restored place and size to the matched monitor so unplugging an external display never leaves an
 /// oversized window or unreachable titlebar.
 fn fit_to_screen(p: Place, screens: &[(f64, f64, f64, f64)]) -> Option<Place> {
+    if !p.has_pos {
+        let &(_, sy, sw, sh) = screens.first()?;
+        let top = if cfg!(target_os = "macos") && sy == 0.0 { sy + 24.0 } else { sy };
+        let usable_h = (sh - (top - sy)).max(480.0);
+        let w = p.w.min(sw).max(520.0_f64.min(sw));
+        let h = p.h.min(usable_h).max(480.0_f64.min(usable_h));
+        return Some(Place { x: 0.0, y: 0.0, w, h, max: p.max, has_pos: false });
+    }
     let (sx, sy, sw, sh) = matched_screen(&p, screens)?;
     let top = if cfg!(target_os = "macos") && sy == 0.0 { sy + 24.0 } else { sy };
     let usable_h = (sh - (top - sy)).max(480.0);
@@ -94,7 +137,7 @@ fn fit_to_screen(p: Place, screens: &[(f64, f64, f64, f64)]) -> Option<Place> {
     let h = p.h.min(usable_h).max(480.0_f64.min(usable_h));
     let x = p.x.clamp(sx, (sx + sw - w).max(sx));
     let y = p.y.clamp(top, (sy + sh - h).max(top));
-    Some(Place { x, y, w, h, max: p.max })
+    Some(Place { x, y, w, h, max: p.max, has_pos: true })
 }
 
 /// The screens as `x, y, w, h`, in the units a place is kept in.
@@ -113,9 +156,17 @@ fn place_now(window: &Window) -> Option<Place> {
     if window.is_maximized() || window.is_minimized() || window.fullscreen().is_some() {
         return None;
     }
-    let (pos, size) = (window.outer_position().ok()?, window.inner_size());
+    let pos = window.outer_position().ok();
+    let size = window.inner_size();
     let k = if IN_POINTS { window.scale_factor() } else { 1.0 };
-    Some(Place { x: pos.x as f64 / k, y: pos.y as f64 / k, w: size.width as f64 / k, h: size.height as f64 / k, max: false })
+    Some(Place {
+        x: pos.map_or(0.0, |p| p.x as f64 / k),
+        y: pos.map_or(0.0, |p| p.y as f64 / k),
+        w: size.width as f64 / k,
+        h: size.height as f64 / k,
+        max: false,
+        has_pos: pos.is_some(),
+    })
 }
 
 /// Keep where the window is, as the app closes: its last ordinary place, and whether it is maximised now.
@@ -181,10 +232,17 @@ pub fn run(url: String) {
     let screens = screens_of(event_loop.available_monitors());
     let kept = fs::read_to_string(place_file()).ok().and_then(|t| place_from(&t)).and_then(|p| fit_to_screen(p, &screens));
     let builder = match kept {
-        Some(p) if IN_POINTS => builder.with_inner_size(LogicalSize::new(p.w, p.h)).with_position(LogicalPosition::new(p.x, p.y)).with_maximized(p.max),
-        Some(p) => builder.with_inner_size(PhysicalSize::new(p.w, p.h)).with_position(PhysicalPosition::new(p.x, p.y)).with_maximized(p.max),
+        Some(p) if IN_POINTS => {
+            let b = builder.with_inner_size(LogicalSize::new(p.w, p.h)).with_maximized(p.max);
+            if p.has_pos { b.with_position(LogicalPosition::new(p.x, p.y)) } else { b }
+        }
+        Some(p) => {
+            let b = builder.with_inner_size(PhysicalSize::new(p.w, p.h)).with_maximized(p.max);
+            if p.has_pos { b.with_position(PhysicalPosition::new(p.x, p.y)) } else { b }
+        }
         None => builder,
     };
+    let init_max = kept.is_some_and(|p| p.max);
     // On Windows the page's own top bar is the window's: no system title bar over it (the page draws minimise,
     // maximise and close, and its empty parts move the window). The frame stays, unseen, for resizing and the shadow.
     #[cfg(windows)]
@@ -219,14 +277,14 @@ pub fn run(url: String) {
         let proxy = event_loop.create_proxy();
         // __fridaeZoom: this window zooms the page for the text-size setting (ui/index.html, setScale)
         let frame = if cfg!(windows) {
-            "window.__fridaeFrame = true; window.__fridaeZoom = true;"
+            format!("window.__fridaeFrame = true; window.__fridaeZoom = true; window.__fridaeMax = {init_max};")
         } else if cfg!(target_os = "macos") {
-            "window.__fridaeFrame = 'mac'; window.__fridaeZoom = true;"
+            format!("window.__fridaeFrame = 'mac'; window.__fridaeZoom = true; window.__fridaeMax = {init_max};")
         } else {
-            "window.__fridaeZoom = true;"
+            format!("window.__fridaeZoom = true; window.__fridaeMax = {init_max};")
         };
         builder
-            .with_initialization_script(frame)
+            .with_initialization_script(&frame)
             .with_ipc_handler(move |req: wry::http::Request<String>| {
                 let ui = match req.body().as_str() {
                     "win:drag" => Ui::Drag,
@@ -313,10 +371,13 @@ pub fn run(url: String) {
             });
         });
     }
-    let mut was_max = false;
-    let mut was_full = false;
+    let mut was_max = window.is_maximized();
+    let mut was_full = window.fullscreen().is_some();
+    *UI_PROXY.get_or_init(|| std::sync::Mutex::new(None)).lock().unwrap_or_else(|e| e.into_inner()) = Some(event_loop.create_proxy());
+    let mut tray = crate::tray::Tray::new(event_loop.create_proxy());
+    let mut tray_inited = false;
     // the page's text size, which the Mac's window buttons follow
-    #[cfg_attr(not(target_os = "macos"), allow(unused_assignments, unused_variables))]
+    #[cfg_attr(not(target_os = "macos"), allow(unused_assignments, unused_variables, unused_mut))]
     let mut zoom = 1.0f64;
     #[cfg(target_os = "macos")]
     place_mac_buttons(&window, zoom);
@@ -329,7 +390,22 @@ pub fn run(url: String) {
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
-            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } | Event::UserEvent(Ui::Quit | Ui::Close) => {
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } | Event::UserEvent(Ui::Close) => {
+                if paths::background_mode_on() && (cfg!(target_os = "macos") || tray.active()) {
+                    keep_place(&window, normal);
+                    alerts::FOCUSED.store(false, std::sync::atomic::Ordering::Relaxed);
+                    window.set_visible(false);
+                } else {
+                    tray.sync(false);
+                    keep_place(&window, normal);
+                    crate::remote_host::stop_for_exit();
+                    agents::shut_down();
+                    closed = true;
+                    *control_flow = ControlFlow::Exit;
+                }
+            }
+            Event::UserEvent(Ui::Quit) => {
+                tray.sync(false);
                 keep_place(&window, normal);
                 // no other computer is served while the app goes (nor a handshake signed with a key about to be gone)
                 crate::remote_host::stop_for_exit();
@@ -337,18 +413,32 @@ pub fn run(url: String) {
                 closed = true;
                 *control_flow = ControlFlow::Exit;
             }
+            Event::Reopen { .. } => {
+                window.set_visible(true);
+                window.set_minimized(false);
+                window.set_focus();
+            }
+            Event::UserEvent(Ui::SyncTray(on)) => {
+                tray.sync(on);
+            }
             // the app ended another way: on Windows the user signing out or the computer shutting down (tao sends
             // this on WM_ENDSESSION and ends the process right after it), on a Mac quitting from the Dock. Closed as
             // quitting does, here and now
             Event::LoopDestroyed if !closed => {
                 closed = true;
+                tray.sync(false);
                 keep_place(&window, normal);
                 crate::remote_host::stop_for_exit();
                 agents::shut_down();
             }
-            // the Mac's menu bar, once the app has started (before then it has no application to hang it on)
-            #[cfg(target_os = "macos")]
-            Event::NewEvents(tao::event::StartCause::Init) => mac_menu(menu_proxy.clone()),
+            Event::NewEvents(tao::event::StartCause::Init) => {
+                if !tray_inited {
+                    tray_inited = true;
+                    tray.sync(paths::background_mode_on());
+                }
+                #[cfg(target_os = "macos")]
+                mac_menu(menu_proxy.clone());
+            }
             Event::UserEvent(Ui::Drag) => {
                 let _ = window.drag_window();
             }
@@ -364,9 +454,11 @@ pub fn run(url: String) {
             Event::WindowEvent { event: WindowEvent::Moved(_), .. } => normal = place_now(&window).or(normal),
             Event::UserEvent(Ui::Zoom(z)) => {
                 let _ = _webview.zoom(z);
-                zoom = z;
                 #[cfg(target_os = "macos")]
-                place_mac_buttons(&window, zoom);
+                {
+                    zoom = z;
+                    place_mac_buttons(&window, zoom);
+                }
             }
             Event::UserEvent(Ui::Attention) => window.request_user_attention(Some(tao::window::UserAttentionType::Informational)),
             Event::UserEvent(Ui::Front) => {
@@ -566,10 +658,12 @@ mod tests {
 
     #[test]
     fn a_kept_place_is_read_back_only_when_it_makes_sense() {
-        let p = Place { x: -1200.0, y: 40.0, w: 1180.0, h: 820.0, max: true };
+        let p = Place { x: -1200.0, y: 40.0, w: 1180.0, h: 820.0, max: true, has_pos: true };
         assert_eq!(place_from(&place_text(&p)), Some(p));
-        assert_eq!(place_from(r#"{"x": 10, "y": 20, "w": 900, "h": 700}"#), Some(Place { x: 10.0, y: 20.0, w: 900.0, h: 700.0, max: false }));
-        for bad in ["", "not json", r#"{"x": 10, "y": 20, "w": 900}"#, r#"{"x": 10, "y": 20, "w": 12, "h": 700}"#, r#"{"x": 1e9, "y": 20, "w": 900, "h": 700}"#] {
+        assert_eq!(place_from(r#"{"x": 10, "y": 20, "w": 900, "h": 700}"#), Some(Place { x: 10.0, y: 20.0, w: 900.0, h: 700.0, max: false, has_pos: true }));
+        let size_only = Place { x: 0.0, y: 0.0, w: 900.0, h: 700.0, max: true, has_pos: false };
+        assert_eq!(place_from(&place_text(&size_only)), Some(size_only));
+        for bad in ["", "not json", r#"{"x": 10, "y": 20, "w": 900}"#, r#"{"x": 10, "y": "nope", "w": 900, "h": 700}"#, r#"{"x": 10, "w": 900, "h": 700}"#, r#"{"x": 10, "y": 20, "w": 12, "h": 700}"#, r#"{"x": 1e9, "y": 20, "w": 900, "h": 700}"#] {
             assert_eq!(place_from(bad), None, "{bad}");
         }
     }
@@ -578,7 +672,7 @@ mod tests {
     fn a_window_off_every_screen_opens_in_the_usual_place() {
         // a laptop's screen, and a second one to its left
         let screens = [(0.0, 0.0, 1512.0, 982.0), (-1920.0, -100.0, 1920.0, 1080.0)];
-        let at = |x: f64, y: f64| Place { x, y, w: 1180.0, h: 820.0, max: false };
+        let at = |x: f64, y: f64| Place { x, y, w: 1180.0, h: 820.0, max: false, has_pos: true };
         assert!(on_a_screen(&at(100.0, 50.0), &screens));
         assert!(on_a_screen(&at(-1500.0, 0.0), &screens), "on the second screen");
         assert!(on_a_screen(&at(1400.0, 50.0), &screens), "mostly off to the right, but 112 of its bar is reachable");
@@ -588,9 +682,13 @@ mod tests {
         assert!(!on_a_screen(&at(100.0, -30.0), &screens), "hidden off top");
         assert!(!on_a_screen(&at(100.0, 50.0), &[]));
         // an oversized window from an unplugged large monitor clamps cleanly to the smaller display
-        let huge = Place { x: 1200.0, y: 0.0, w: 2400.0, h: 1300.0, max: false };
+        let huge = Place { x: 1200.0, y: 0.0, w: 2400.0, h: 1300.0, max: false, has_pos: true };
         let fitted = fit_to_screen(huge, &screens).unwrap();
         assert_eq!(fitted.w, 1512.0);
         assert!(fitted.h <= 982.0 && fitted.x >= 0.0 && fitted.y >= 0.0);
+        // Wayland size-only place clamps without a position
+        let wl = Place { x: 0.0, y: 0.0, w: 2400.0, h: 1300.0, max: false, has_pos: false };
+        let wl_fitted = fit_to_screen(wl, &screens).unwrap();
+        assert!(!wl_fitted.has_pos && wl_fitted.w == 1512.0 && wl_fitted.h <= 982.0);
     }
 }

@@ -1011,7 +1011,7 @@ fn open(body: &Value) -> Value {
 /// POST /api/github/<action>.
 pub fn post(path: &str, body: &Value) -> Value {
     let project = body["project"].as_str().unwrap_or("");
-    match path.trim_start_matches("/api/github/") {
+    match path.strip_prefix("/api/github/").unwrap_or("") {
         "connect" => connect(),
         "cancel" => cancel(),
         "disconnect" => disconnect(),

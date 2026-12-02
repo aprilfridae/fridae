@@ -411,9 +411,11 @@ static STATE: Mutex<State> = Mutex::new(State {
     stopping: false,
 });
 
-static WATCH_WAKE: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
+static WATCH_WAKE: (Mutex<u64>, Condvar) = (Mutex::new(0), Condvar::new());
 
 fn wake_watch() {
+    let mut g = WATCH_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
+    *g = g.wrapping_add(1);
     WATCH_WAKE.1.notify_all();
 }
 
@@ -845,6 +847,7 @@ pub fn start_on_launch() {
     thread::spawn(|| {
         apply_chosen();
         while !crate::agents::shutting() {
+            let wake_gen = *WATCH_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
             let sleep_for = {
                 let s = lock(&STATE);
                 if s.stopping {
@@ -860,9 +863,13 @@ pub fn start_on_launch() {
                 }
             };
             let g = WATCH_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
-            match sleep_for {
-                Some(d) => drop(WATCH_WAKE.1.wait_timeout(g, d)),
-                None => drop(WATCH_WAKE.1.wait(g)),
+            if *g == wake_gen && !crate::agents::shutting() && !lock(&STATE).stopping {
+                match sleep_for {
+                    Some(d) => drop(WATCH_WAKE.1.wait_timeout(g, d)),
+                    None => drop(WATCH_WAKE.1.wait(g)),
+                }
+            } else {
+                drop(g);
             }
             if crate::agents::shutting() || lock(&STATE).stopping {
                 break;
@@ -877,7 +884,7 @@ pub fn start_on_launch() {
 /// `IDLE_SLEEP` when no chats are working; a mode that does not serve is looked at every 30 s and started once its
 /// setup is complete; one not yet ready is asked whether it is.
 fn tick(now: Instant) {
-    let idle_sleep = {
+    let maybe_idle = {
         let s = lock(&STATE);
         !s.stopping
             && s.running.is_some()
@@ -885,10 +892,39 @@ fn tick(now: Instant) {
             && s.last_used.is_some_and(|t| now.saturating_duration_since(t) >= IDLE_SLEEP)
             && !crate::agents::agents().iter().any(|a| a.busy())
     };
-    if idle_sleep {
-        stop_service();
-        lock(&STATE).asleep = true;
-        return;
+    if maybe_idle {
+        let _one = lock(&APPLY);
+        let due_at = {
+            let s = lock(&STATE);
+            if !s.stopping
+                && s.running.is_some()
+                && !s.asleep
+                && s.last_used.is_some_and(|t| now.saturating_duration_since(t) >= IDLE_SLEEP)
+                && !crate::agents::agents().iter().any(|a| a.busy())
+            {
+                s.last_used
+            } else {
+                None
+            }
+        };
+        if let Some(at) = due_at {
+            stop_service();
+            let woke_meanwhile = {
+                let mut s = lock(&STATE);
+                if s.last_used == Some(at) && !s.stopping {
+                    s.asleep = true;
+                    false
+                } else {
+                    s.asleep = false;
+                    !s.stopping && paths::rag_mode() != "off"
+                }
+            };
+            if woke_meanwhile {
+                let chosen = paths::rag_mode();
+                apply_locked(&chosen, false, launch_for);
+            }
+            return;
+        }
     }
     let died = {
         let mut s = lock(&STATE);

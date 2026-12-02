@@ -18,7 +18,7 @@ export function limitName(key: any) {
 }
 export function limitAccounts(status: any): Account[] {
   const L = (status && status.limits) || {};
-  const one = (w, id) => ({ id: String(w.id || id || ""), label: String(w.label || limitName(w.id || id || "")), used: Math.max(0, Math.min(1, Number(w.used) || 0)), resets: Number(w.resets) || 0, length: Number(w.length) || 0 });
+  const one = (w: any, id = "") => ({ id: String(w.id || id || ""), label: String(w.label || limitName(w.id || id || "")), used: Math.max(0, Math.min(1, Number(w.used) || 0)), resets: Number(w.resets) || 0, length: Number(w.length) || 0 });
   if (Array.isArray(L.accounts)) return L.accounts.filter((a) => a && typeof a === "object").map((a) => ({ ai: String(a.ai || ""), account: String(a.account || ""), label: String(a.label || a.ai || "Account"), checked: Number(a.checked) || 0, error: a.error ? String(a.error) : "", windows: (Array.isArray(a.windows) ? a.windows : []).filter((w) => w && typeof w === "object").map((w) => one(w)) }));
   const old = L.claude && typeof L.claude === "object" ? L.claude : L;
   const keys = Object.keys(old).filter((k) => old[k] && typeof old[k] === "object" && typeof old[k].used === "number");
@@ -54,7 +54,7 @@ export function formatResetsIn(w: Win, now: number) {
 export function formatResetsAt(w: Win, now: number) {
   if (!w.resets) return "";
   const d = new Date(w.resets * 1000), t = new Date(now * 1000), time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  const days = Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()) - new Date(t.getFullYear(), t.getMonth(), t.getDate())) / 86400000);
+  const days = Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() - new Date(t.getFullYear(), t.getMonth(), t.getDate()).getTime()) / 86400000);
   return days <= 0 ? time : days === 1 ? "tomorrow at " + time : d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" }) + " " + time;
 }
 /* the pace marks: [what it says, the icon's path] */

@@ -62,9 +62,11 @@ export function md(src: string, depth = 0) {
     const line = lines[i];
     /* a fenced code block, coloured when its language is known; its tag (```rust) is shown small in its corner. The
        tag sits on the code, not the <pre>: Knowledge.tsx finds code blocks by a bare <pre>. */
-    if (/^```/.test(line.trim())) {
-      const tag = line.trim().slice(3).trim().split(/\s/)[0].toLowerCase().slice(0, 20), code: string[] = []; i++;
-      while (i < lines.length && !/^```/.test(lines[i].trim())) code.push(lines[i++]);
+    const fm = line.trim().match(/^(`{3,})(.*)$/);
+    if (fm) {
+      const fence = fm[1], tag = fm[2].trim().split(/\s/)[0].toLowerCase().slice(0, 20), code: string[] = []; i++;
+      const closeRe = new RegExp("^`{" + fence.length + ",}\\s*$");
+      while (i < lines.length && !closeRe.test(lines[i].trim())) code.push(lines[i++]);
       i++;
       const lang = langOf(tag), text = code.join("\n");
       out += "<pre><code" + (tag ? ' data-lang="' + esc(tag) + '"' : "") + ">" + (lang ? highlight(text, lang) : esc(text)) + "</code></pre>";
@@ -91,7 +93,7 @@ export function md(src: string, depth = 0) {
     }
     if (!line.trim()) { i++; continue; }
     const para = [line]; i++;
-    while (i < lines.length && lines[i].trim() && !/^(```|#{1,4}\s|\s*[-*•]\s+|\s*\d+[.)]\s+|\s*\||\s*>)/.test(lines[i])) para.push(lines[i++]);
+    while (i < lines.length && lines[i].trim() && !/^(`{3,}|#{1,4}\s|\s*[-*•]\s+|\s*\d+[.)]\s+|\s*\||\s*>)/.test(lines[i])) para.push(lines[i++]);
     out += "<p>" + inline(para.join(" ")) + "</p>";
   }
   return out;

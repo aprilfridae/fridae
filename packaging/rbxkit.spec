@@ -58,9 +58,10 @@ for dist in ("fastembed", "qdrant-client", "onnxruntime", "tokenizers", "hugging
 # (never filter project datas such as vault/Roblox/Skills/lihfolk-systems/tests/).
 def _keep_collected(item):
     src = item[0].replace("/", os.sep).replace("\\", os.sep)
-    if src.endswith((".pyi", ".pyc")):
+    dst = item[1].replace("/", os.sep).replace("\\", os.sep)
+    if src.endswith((".pyi", ".pyc")) or dst.endswith((".pyi", ".pyc")):
         return False
-    parts = set(src.split(os.sep))
+    parts = set(src.split(os.sep)) | set(dst.split(os.sep))
     return "tests" not in parts and "__pycache__" not in parts
 
 import pkgutil

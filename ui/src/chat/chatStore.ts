@@ -114,6 +114,8 @@ export function frontTl(): Timeline | null { const p = H.agents.get(H.current); 
 function newTurn(p: any) {
   /* which account the reply runs on, named only for a chat whose AI has more than one (the app says "account" then) */
   /* nUser: how many messages came before it, so Retry and Fork know which of the chat's messages it answers */
+  const prev = p.lastTurn;
+  if (prev) touch(prev);
   p.turn = put(tlOf(p), mk("turn", { p, label: p.model || H.aiName(H.chatAi(p)), acct: p.account ? accountWord(p.account) : "", parts: [] as Part[], steps: null, undo: null, nUser: p.userN || 0 }));
   p.lastTurn = p.turn;
   return p.turn as Row;
@@ -208,7 +210,7 @@ function studioWaitLine(p: any, on: boolean) {
 /* ---------- what waits for the user on a project: one box (ui/src/review/Waiting.tsx) at the end of one chat ---------- */
 /* the chat that holds it: the project's Lead, else the chat that filed the first thing, else its latest chat */
 function waitingChat(path: string): any {
-  const r = store.get().review[path], lead = r && r.run && (r.run as any).lead;
+  const r = store.get().review[path], lead = r && (r as any).run && (r as any).run.lead;
   if (lead && H.agents.has(lead)) return H.agents.get(lead);
   for (const it of (r && r.items) || []) { const by = (it as any).by_chat; if (it.status === "waiting" && by && H.agents.has(by)) return H.agents.get(by); }
   const chats = H.projectChats(path) as any[];
@@ -394,9 +396,10 @@ export function event(p: any, e: any): string | void {
   } else if (e.kind === "rewound") {
     /* The chat went back to one of its messages (Edit and resend, Retry): everything is drawn again from its log,
        which the app sends next, as for a chat opened again. What waits at its end is put back by its own events. */
-    const kept = tl.rows.filter((r) => r.k === "queue" || r.k === "wait");
+    const kept = tl.rows.filter((r) => r.k === "wait");
     tl.rows.splice(0, tl.rows.length, ...kept);
     p.turn = null; p.lastTurn = null; p.userN = 0; p.lastYou = null; p.changes = []; p.compacts = {}; p.asks = {}; p.appCalls = {};
+    p.q = null; p.ctx = null; p.xps = {}; p.keepHistory = false; p.compacting = false;
     p.nightRow = null; p.undoRow = null; p.replay = true;
     toLatest(tl);
   } else if (e.kind === "text") {

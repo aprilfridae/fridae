@@ -77,22 +77,63 @@ jobs:
         run: cargo check --no-default-features
 
   # the Windows-only code (the app's own calls into Windows, such as the session-end watcher in headless.rs) compiles
-  # nowhere else, so it is checked on Windows on every push rather than first at release time
+  # and runs its unit tests on Windows on every push rather than first at release time
   rust-check-windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
       - name: Rust
-        run: rustup toolchain install stable --profile minimal && rustup default stable
+        run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: app-rs
 
-      - name: The Windows build compiles
+      - name: Windows clippy & tests
         working-directory: app-rs
-        run: cargo check
+        run: |
+          cargo clippy -- -A clippy::all -D clippy::disallowed_methods
+          cargo test
+
+  rust-check-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app-rs
+
+      - name: macOS check & clippy
+        working-directory: app-rs
+        run: |
+          cargo check
+          cargo clippy -- -A clippy::all -D clippy::disallowed_methods
+
+  ui-checks:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install TypeScript and esbuild (outside repo)
+        run: npm install --prefix /tmp/ui-tools --no-save typescript esbuild
+
+      - name: Type-check UI (tsc --noEmit) & build bundles
+        run: |
+          /tmp/ui-tools/node_modules/.bin/tsc -p ui/tsconfig.json --noEmit
+          PATH="/tmp/ui-tools/node_modules/.bin:$PATH" python3 ui/build.py
 
   python-tests:
     runs-on: ubuntu-22.04

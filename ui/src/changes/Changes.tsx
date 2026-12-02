@@ -178,15 +178,14 @@ function Revert({ f, r, rv, setRv }: { f: FileDiff; r: Range; rv: Rv; setRv(x: R
 function FileFold({ f, open, toggle, id, r, where }: { f: FileDiff; open: boolean; toggle(): void; id: string; r: Range; where: string }) {
   const rvKey = `${r.chat}|${r.before}|${r.after}|${f.path}`;
   const [all, setAll] = useState(false), [rv, setRvState] = useState<Rv>(() => rvKept.get(rvKey) || { k: "idle" });
-  const setRv = (x: Rv) => { if (x.k === "idle") rvKept.delete(rvKey); else rvKept.set(rvKey, x); setRvState(x); };
+  const setRv = (x: Rv) => { if (x.k === "idle" || x.k === "ask") rvKept.delete(rvKey); else rvKept.set(rvKey, x); setRvState(x); };
   useEffect(() => { setRvState(rvKept.get(rvKey) || { k: "idle" }); }, [rvKey]);
   const lines = useMemo(() => (open ? parse(f.diff) : []), [open, f.diff]);
   const shown = all ? lines : lines.slice(0, SHOW);
   const html = useMemo(() => {
     if (!open) return [];
-    if (shown.length > 400) return shown.map((l) => (l.t === "\\" ? "" : escHtml(l.text || " ")));
     const lang = langOf(f.path);
-    return shown.map((l) => (l.t === "\\" ? "" : highlight(l.text || " ", lang)));
+    return shown.map((l, idx) => (l.t === "\\" ? "" : idx < SHOW ? highlight(l.text || " ", lang) : escHtml(l.text || " ")));
   }, [open, shown, f.path]);
   const name = f.path.split("/").pop() || f.path, dir = f.path.slice(0, f.path.length - name.length);
   const held = rv.k !== "idle", reverted = rv.k === "done" || rv.k === "undoing";

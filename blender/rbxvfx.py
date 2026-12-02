@@ -142,7 +142,7 @@ def flipbook(name, grid=4, mode="alpha", start=None, end=None, loop=False, paddi
     r = scene.render
     saved = (r.resolution_x, r.resolution_y, r.resolution_percentage, r.film_transparent, r.filepath,
              r.image_settings.file_format, r.image_settings.color_mode, scene.frame_current, scene.view_settings.view_transform,
-             r.use_overwrite)
+             r.use_overwrite, getattr(r.image_settings, "media_type", None), scene.camera)
     base = folder or "vfx"
     out_dir = base if os.path.isabs(base) else os.path.join(work or os.path.dirname(bpy.data.filepath) or os.getcwd(), base)
     os.makedirs(out_dir, exist_ok=True)
@@ -156,6 +156,8 @@ def flipbook(name, grid=4, mode="alpha", start=None, end=None, loop=False, paddi
         r.resolution_x = r.resolution_y = inner
         r.resolution_percentage = 100
         r.film_transparent = True  # additive is composited onto black below
+        if hasattr(r.image_settings, "media_type"):
+            r.image_settings.media_type = "IMAGE"
         r.image_settings.file_format = "PNG"
         r.image_settings.color_mode = "RGBA"
         scene.view_settings.view_transform = "Standard"
@@ -180,11 +182,17 @@ def flipbook(name, grid=4, mode="alpha", start=None, end=None, loop=False, paddi
             row, col = divmod(i, grid)
             sheet[row * cell + padding:row * cell + padding + inner, col * cell + padding:col * cell + padding + inner] = px
     finally:
+        if saved[10] is not None and hasattr(r.image_settings, "media_type"):
+            try:
+                r.image_settings.media_type = saved[10]
+            except Exception:
+                pass
         (r.resolution_x, r.resolution_y, r.resolution_percentage, r.film_transparent, r.filepath,
          r.image_settings.file_format, r.image_settings.color_mode) = saved[:7]
         scene.frame_set(saved[7])
         scene.view_settings.view_transform = saved[8]
         r.use_overwrite = saved[9]
+        scene.camera = saved[11]
         if os.path.exists(tmp):
             os.remove(tmp)
     out = bpy.data.images.new(name + "_sheet", 1024, 1024, alpha=True)

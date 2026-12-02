@@ -600,16 +600,6 @@ fn stop_agent(agent: &Arc<Agent>) {
     agent.stop();
 }
 
-/// Stop a member's turn and wait (a bounded while) for it to be over, so its copy is never removed while its process
-/// still works in it: on Unix the stop is carried out off this thread, given STOP_WAIT to end and then killed.
-fn stop_and_wait(agent: &Arc<Agent>) {
-    stop_agent(agent);
-    let until = std::time::Instant::now() + paths::STOP_WAIT + paths::STOP_GRACE + Duration::from_secs(1);
-    while agent.busy() && std::time::Instant::now() < until {
-        thread::sleep(Duration::from_millis(100));
-    }
-}
-
 fn busy(m: &Member) -> bool {
     !m.id.is_empty() && agents::get(&m.id).is_some_and(|a| a.busy())
 }
@@ -1200,30 +1190,60 @@ fn start_librarian(run: &mut Run, i: usize, text: &str) -> bool {
     true
 }
 
+static DRAINING: Mutex<Vec<Run>> = Mutex::new(Vec::new());
+
+fn stop_run_members(run: &mut Run) -> bool {
+    let mut busy_agents = Vec::new();
+    for m in &run.members {
+        if let Some(agent) = agents::get(&m.id).filter(|a| a.busy()) {
+            stop_agent(&agent);
+            busy_agents.push(agent);
+        }
+    }
+    if !busy_agents.is_empty() {
+        let until = std::time::Instant::now() + paths::STOP_WAIT + paths::STOP_GRACE + Duration::from_secs(1);
+        while std::time::Instant::now() < until && busy_agents.iter().any(|a| a.busy()) {
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+    for j in 0..run.members.len() {
+        if run.members[j].tree.is_some() {
+            finish_member(run, j, "stopped");
+        }
+    }
+    let any_left = run.members.iter().any(|m| m.leftover.is_some() || busy(m));
+    if !any_left {
+        remove_tree(&run.project, &run.int_tree);
+    }
+    !any_left
+}
+
 /// One look by the watchdog at every run (`now` in seconds). App code only: it costs no tokens.
 pub fn tick(now: f64) {
-    let mut all = runs();
-    let mut i = 0;
-    while i < all.len() {
-        // a Lead that was closed takes its run with it: copies go (their work kept on their branches)
-        if agents::get(&all[i].lead).is_none() {
-            let mut run = all.remove(i);
-            for j in 0..run.members.len() {
-                // a member still at work is stopped first: its copy is never pulled out from under it
-                if let Some(agent) = agents::get(&run.members[j].id).filter(|a| a.busy()) {
-                    stop_and_wait(&agent);
-                }
-                if run.members[j].tree.is_some() {
-                    finish_member(&mut run, j, "stopped");
-                }
+    let mut dead = std::mem::take(&mut *DRAINING.lock().unwrap_or_else(|e| e.into_inner()));
+    {
+        let mut all = runs();
+        let mut i = 0;
+        while i < all.len() {
+            // a Lead that was closed takes its run with it: copies go (their work kept on their branches)
+            if agents::get(&all[i].lead).is_none() {
+                dead.push(all.remove(i));
+                continue;
             }
-            remove_tree(&run.project, &run.int_tree);
-            continue;
+            watch_run(&mut all[i], now);
+            i += 1;
         }
-        watch_run(&mut all[i], now);
-        i += 1;
+        write_index(&all);
     }
-    write_index(&all);
+    let mut still_draining = Vec::new();
+    for mut run in dead {
+        if !stop_run_members(&mut run) {
+            still_draining.push(run);
+        }
+    }
+    if !still_draining.is_empty() {
+        DRAINING.lock().unwrap_or_else(|e| e.into_inner()).extend(still_draining);
+    }
 }
 
 fn watch_run(run: &mut Run, now: f64) {

@@ -216,7 +216,7 @@ impl Chat {
         loop {
             {
                 let st = self.a.st.lock().unwrap();
-                if !st.running && st.log.last().is_some_and(|e| e["kind"] == "done") {
+                if st.phase != TurnPhase::Running && st.log.last().is_some_and(|e| e["kind"] == "done") {
                     return;
                 }
                 assert!(std::time::Instant::now() < until, "the turn never ended: {:?}", st.log);

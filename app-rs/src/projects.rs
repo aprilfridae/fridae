@@ -498,18 +498,25 @@ pub fn forget(path: &str) {
 }
 
 /// Why a folder may not go to the Trash, if it may not: it is (or holds) the user's home, the app's own folders or
-/// the folder new games go in, or it holds another of the user's projects.
-fn trash_refusal(dir: &Path, protected: &[PathBuf], others: &[PathBuf]) -> Option<String> {
+/// the folder new games go in, is inside Fridae's internal folders, or holds another of the user's projects.
+/// `allowed`: the folders new projects go in (inside the internal ones when packaged), whose projects may go.
+fn trash_refusal_with(dir: &Path, protected: &[PathBuf], internal: &[PathBuf], allowed: &[PathBuf], others: &[PathBuf]) -> Option<String> {
     if dir.parent().is_none() || dir.components().count() < 3 {
         return Some("That folder is too close to the top of the disk to move to the Trash.".into());
     }
-    if protected.iter().any(|p| p.starts_with(dir)) {
+    let a_project = allowed.iter().any(|a| dir != a && dir.starts_with(a));
+    if protected.iter().any(|p| p.starts_with(dir)) || (internal.iter().any(|p| dir.starts_with(p)) && !a_project) {
         return Some("That folder holds your home folder or Fridae's own folders, so it stays. Remove it from Fridae instead.".into());
     }
     if others.iter().any(|p| p != dir && p.starts_with(dir)) {
         return Some("That folder holds another of your projects, so it stays. Remove it from Fridae instead.".into());
     }
     None
+}
+
+#[cfg(test)]
+fn trash_refusal(dir: &Path, protected: &[PathBuf], others: &[PathBuf]) -> Option<String> {
+    trash_refusal_with(dir, protected, &[], &[], others)
 }
 
 /// Take a project off Fridae's list. With `trash`, its folder first goes to the Trash (macOS) or Recycle Bin
@@ -520,17 +527,33 @@ pub fn delete(path: &str, trash: bool) -> Result<(), String> {
         return Err("That is not one of your projects.".into());
     }
     if trash {
-        let dir = fs::canonicalize(path).map_err(|_| "That folder is no longer there. Remove it from Fridae instead.".to_string())?;
+        let meta = fs::symlink_metadata(path).map_err(|_| "That folder is no longer there. Remove it from Fridae instead.".to_string())?;
         let canon = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-        let mut protected = vec![canon(&PATHS.home), canon(&PATHS.kit), canon(&PATHS.work), canon(&PATHS.install), canon(&default_parent()), canon(&default_parent_plain())];
-        if let Some(h) = std::env::var_os("HOME") {
-            protected.push(canon(Path::new(&h)));
+        let mut protected = vec![canon(&PATHS.home), canon(&PATHS.kit), canon(&PATHS.work), canon(&PATHS.install), canon(&paths::private_dir()), canon(&default_parent()), canon(&default_parent_plain())];
+        let home = paths::home_dir();
+        if !home.as_os_str().is_empty() {
+            protected.push(canon(&home));
         }
+        let internal = [canon(&PATHS.home), canon(&PATHS.kit), canon(&PATHS.work), canon(&PATHS.install), canon(&paths::private_dir())];
+        let allowed = [canon(&default_parent()), canon(&default_parent_plain())];
         let others: Vec<PathBuf> = saved().iter().filter_map(|p| p["path"].as_str()).filter(|p| !same(p, path)).map(|p| canon(Path::new(p))).collect();
-        if let Some(why) = trash_refusal(&dir, &protected, &others) {
-            return Err(why);
-        }
-        to_trash(&dir)?;
+        let target = if meta.file_type().is_symlink() {
+            // a symlinked project path must never trick us into trashing the link's target instead of the link
+            let raw = PathBuf::from(path);
+            if let Ok(resolved) = fs::canonicalize(&raw) {
+                if let Some(why) = trash_refusal_with(&resolved, &protected, &internal, &allowed, &others) {
+                    return Err(why);
+                }
+            }
+            raw
+        } else {
+            let dir = fs::canonicalize(path).map_err(|_| "That folder is no longer there. Remove it from Fridae instead.".to_string())?;
+            if let Some(why) = trash_refusal_with(&dir, &protected, &internal, &allowed, &others) {
+                return Err(why);
+            }
+            dir
+        };
+        to_trash(&target)?;
     }
     forget(path);
     Ok(())
@@ -1257,6 +1280,19 @@ mod tests {
         // the new name outlives the project being used again: only its place in the list moves
         let used = remembered(out, "Lake of Fire", "/g/Lake", None);
         assert_eq!(used[0], json!({"name": "Lake of Fire", "path": "/g/Lake", "kind": "game"}));
+    }
+
+    #[test]
+    fn a_project_in_the_usual_folders_can_go_to_the_trash_but_fridaes_own_folders_cannot() {
+        let home = PathBuf::from("/Users/me/Documents/Fridae Studios");
+        let internal = [home.clone(), PathBuf::from("/Users/me/Library/Application Support/Fridae Studios")];
+        let allowed = [home.join("games"), home.join("projects")];
+        let protected = [home.clone(), home.join("games"), home.join("projects")];
+        assert_eq!(trash_refusal_with(&home.join("games/Lake"), &protected, &internal, &allowed, &[]), None);
+        assert_eq!(trash_refusal_with(&home.join("projects/FRIDAE DEBUG"), &protected, &internal, &allowed, &[]), None);
+        assert!(trash_refusal_with(&home.join("Knowledge"), &protected, &internal, &allowed, &[]).is_some());
+        assert!(trash_refusal_with(&home.join("games"), &protected, &internal, &allowed, &[]).is_some(), "the games folder itself stays");
+        assert!(trash_refusal_with(Path::new("/Users/me/Library/Application Support/Fridae Studios/kit"), &[], &internal, &allowed, &[]).is_some());
     }
 
     #[test]

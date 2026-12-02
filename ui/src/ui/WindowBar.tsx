@@ -14,7 +14,7 @@ const send = (what: string) => { if (framed()) w.ipc.postMessage("win:" + what);
 /* what may not start a drag: anything that is pressed, typed in or chosen */
 const ACTIVE = "button, input, textarea, select, a, label, summary, [role=button], [role=tab], [contenteditable], .chip, .menu, .grip, .side-grip";
 
-let maxed = false;
+let maxed = !!(w.__fridaeMax);
 const subs = new Set<(m: boolean) => void>();
 w.fridaeFull = (f: boolean) => { document.body.classList.toggle("win-full", f); };
 w.fridaeMax = (m: boolean) => { maxed = m; document.body.classList.toggle("win-max", m); subs.forEach((f) => f(m)); };
@@ -22,6 +22,7 @@ w.fridaeMax = (m: boolean) => { maxed = m; document.body.classList.toggle("win-m
 export function setUpFrame() {
   if (!framed()) return;
   document.body.classList.add(mac() ? "mac-frame" : "framed");
+  document.body.classList.toggle("win-max", maxed);
   document.addEventListener("mousedown", (e) => {
     if (e.button !== 0) return;
     const t = e.target as Element;

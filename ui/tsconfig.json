@@ -1,0 +1,23 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "jsxImportSource": "preact",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "paths": {
+      "preact": ["./vendor/preact/src/index.d.ts"],
+      "preact/hooks": ["./vendor/preact/hooks/src/index.d.ts"],
+      "preact/jsx-runtime": ["./vendor/preact/jsx-runtime/src/index.d.ts"],
+      "three": ["./src/types/three.d.ts"],
+      "three/*": ["./src/types/three.d.ts"]
+    },
+    "strict": false,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    "allowJs": true
+  },
+  "include": ["src/**/*.ts", "src/**/*.tsx", "src/**/*.d.ts"]
+}

@@ -15,11 +15,12 @@
 //! app signed as Fridae is (ad hoc, not with an Apple Developer ID).
 
 use std::{
+    collections::HashMap,
     fs,
     io::{self, BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket},
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{LazyLock, Mutex, OnceLock},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -199,11 +200,16 @@ impl Book {
     }
 
     fn unpaired(&self, id: &str) {
+        let mut drop_route = None;
         self.change(|list| {
             if let Some(m) = list.iter_mut().find(|m| m.id == id) {
                 m.token = None;
+                drop_route = Some((m.addr.clone(), m.port, m.fp.clone()));
             }
         });
+        if let Some((addr, port, fp)) = drop_route {
+            pool_evict(&addr, port, &fp);
+        }
     }
 
     /// A computer renamed there: its hello says so, and it is kept here under that name.
@@ -231,7 +237,16 @@ impl Book {
     }
 
     fn forget(&self, id: &str) {
-        self.change(|list| list.retain(|m| m.id != id));
+        let mut drop_route = None;
+        self.change(|list| {
+            if let Some(m) = list.iter().find(|m| m.id == id) {
+                drop_route = Some((m.addr.clone(), m.port, m.fp.clone()));
+            }
+            list.retain(|m| m.id != id);
+        });
+        if let Some((addr, port, fp)) = drop_route {
+            pool_evict(&addr, port, &fp);
+        }
     }
 }
 
@@ -505,22 +520,125 @@ impl Answer {
     }
 }
 
+const POOL_IDLE_TTL: Duration = Duration::from_secs(10);
+const POOL_MAX_PER_HOST: usize = 4;
+const REDISCOVER_COOLDOWN: Duration = Duration::from_secs(45);
+
+type PoolKey = (String, u16, String);
+static TLS_POOL: LazyLock<Mutex<HashMap<PoolKey, Vec<(BufReader<TlsStream<Timed>>, Instant)>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static LAST_REDISCOVER: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn pool_take(key: &PoolKey) -> Option<BufReader<TlsStream<Timed>>> {
+    let mut pool = TLS_POOL.lock().unwrap_or_else(|e| e.into_inner());
+    let list = pool.get_mut(key)?;
+    let now = Instant::now();
+    list.retain(|(_, at)| now.saturating_duration_since(*at) < POOL_IDLE_TTL);
+    let item = list.pop().map(|(r, _)| r);
+    if list.is_empty() {
+        pool.remove(key);
+    }
+    item
+}
+
+fn pool_put(key: PoolKey, mut r: BufReader<TlsStream<Timed>>) {
+    if !r.buffer().is_empty() {
+        return;
+    }
+    r.get_mut().get_mut().end = None;
+    let mut pool = TLS_POOL.lock().unwrap_or_else(|e| e.into_inner());
+    let list = pool.entry(key).or_default();
+    let now = Instant::now();
+    list.retain(|(_, at)| now.saturating_duration_since(*at) < POOL_IDLE_TTL);
+    if list.len() < POOL_MAX_PER_HOST {
+        list.push((r, now));
+    }
+}
+
+fn pool_evict(addr: &str, port: u16, fp: &str) {
+    let key = (addr.to_string(), port, fp.to_ascii_lowercase());
+    TLS_POOL.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+}
+
+#[cfg(test)]
+pub(crate) fn pool_len_for_test(addr: &str, port: u16, fp: &str) -> usize {
+    let key = (addr.to_string(), port, fp.to_ascii_lowercase());
+    TLS_POOL.lock().unwrap_or_else(|e| e.into_inner()).get(&key).map_or(0, Vec::len)
+}
+
+/// Fixed-length response reader that returns its TLS stream to `TLS_POOL` once all `left` bytes have been read.
+struct PooledTake {
+    inner: Option<BufReader<TlsStream<Timed>>>,
+    left: u64,
+    key: Option<PoolKey>,
+}
+
+impl PooledTake {
+    fn finish(&mut self) {
+        if self.left == 0
+            && let (Some(key), Some(r)) = (self.key.take(), self.inner.take())
+        {
+            pool_put(key, r);
+        }
+    }
+}
+
+impl Read for PooledTake {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.left == 0 {
+            self.finish();
+            return Ok(0);
+        }
+        let Some(inner) = self.inner.as_mut() else { return Ok(0) };
+        let want = buf.len().min(usize::try_from(self.left).unwrap_or(usize::MAX));
+        let n = inner.read(&mut buf[..want])?;
+        if n == 0 {
+            self.key = None;
+            self.inner = None;
+            return Ok(0);
+        }
+        self.left -= n as u64;
+        if self.left == 0 {
+            self.finish();
+        }
+        Ok(n)
+    }
+}
+
+impl Drop for PooledTake {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
 /// A body sent with `Transfer-Encoding: chunked`, read back as plain bytes.
 struct Chunked<R> {
-    inner: R,
+    inner: Option<R>,
     left: u64,
     done: bool,
+    on_done: Option<Box<dyn FnOnce(R) + Send>>,
+}
+
+impl<R> Chunked<R> {
+    fn finish(&mut self) {
+        if self.done
+            && let (Some(cb), Some(inner)) = (self.on_done.take(), self.inner.take())
+        {
+            cb(inner);
+        }
+    }
 }
 
 impl<R: BufRead> Chunked<R> {
     fn line(&mut self) -> io::Result<String> {
-        read_line(&mut self.inner)
+        let inner = self.inner.as_mut().ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
+        read_line(inner)
     }
 }
 
 impl<R: BufRead> Read for Chunked<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.done || buf.is_empty() {
+            self.finish();
             return Ok(0);
         }
         if self.left == 0 {
@@ -537,11 +655,13 @@ impl<R: BufRead> Read for Chunked<R> {
                     }
                 }
                 self.done = true;
+                self.finish();
                 return Ok(0);
             }
         }
         let want = buf.len().min(usize::try_from(self.left).unwrap_or(usize::MAX));
-        let n = self.inner.read(&mut buf[..want])?;
+        let inner = self.inner.as_mut().ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
+        let n = inner.read(&mut buf[..want])?;
         if n == 0 {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
@@ -553,14 +673,19 @@ impl<R: BufRead> Read for Chunked<R> {
     }
 }
 
-/// One request over a fresh pinned connection (`Connection: close`); returns the answer and the fingerprint seen.
-/// Connecting, sending and the answer's status and headers must all happen within `wait`; with `whole`, reading the
-/// body too, else the body only has `READ_WAIT` for each read.
+impl<R> Drop for Chunked<R> {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+/// One request over a pinned connection (reusing a pooled keep-alive TLS socket when `pin` is set, falling back once
+/// to a fresh connection if the pooled socket was closed by the host).
 #[allow(clippy::too_many_arguments)]
 fn request(addr: &str, port: u16, pin: Option<&str>, method: &str, target: &str, headers: &[(String, String)], body: &[u8], wait: Duration, whole: bool) -> Result<(Answer, String), Fail> {
-    let (mut tls, fp) = connect(addr, port, pin, Instant::now() + wait)?;
     let host = if addr.contains(':') { format!("[{addr}]:{port}") } else { format!("{addr}:{port}") };
-    let mut head = format!("{method} {target} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n");
+    let conn_hdr = if pin.is_some() { "keep-alive" } else { "close" };
+    let mut head = format!("{method} {target} HTTP/1.1\r\nHost: {host}\r\nConnection: {conn_hdr}\r\n");
     for (k, v) in headers {
         head.push_str(&format!("{k}: {v}\r\n"));
     }
@@ -568,15 +693,56 @@ fn request(addr: &str, port: u16, pin: Option<&str>, method: &str, target: &str,
         head.push_str(&format!("Content-Length: {}\r\n", body.len()));
     }
     head.push_str("\r\n");
-    tls.write_all(head.as_bytes()).and_then(|_| tls.write_all(body)).and_then(|_| tls.flush()).map_err(|_| Fail::Offline)?;
 
-    let mut r = BufReader::new(tls);
-    // nothing at all by the deadline: the other computer took the call and is still at it
-    match r.fill_buf() {
-        Ok(b) if !b.is_empty() => {}
-        Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => return Err(Fail::Slow),
-        _ => return Err(Fail::Offline),
-    }
+    let pool_key = pin.map(|p| (addr.to_string(), port, p.to_ascii_lowercase()));
+    let end = Instant::now() + wait;
+
+    // only a call that is safe to make twice rides a pooled connection: a pooled socket the host has quietly closed
+    // is found out only after the call is sent, and is then sent again. A call that changes something (a POST: a
+    // rebuild, a git step) always gets a fresh connection, so it is never made twice.
+    let again_ok = matches!(method, "GET" | "HEAD");
+    let (mut r, fp) = if again_ok
+        && let Some(ref key) = pool_key
+        && let Some(mut pooled) = pool_take(key)
+    {
+        pooled.get_mut().get_mut().end = Some(end);
+        let sent = pooled
+            .get_mut()
+            .write_all(head.as_bytes())
+            .and_then(|_| pooled.get_mut().write_all(body))
+            .and_then(|_| pooled.get_mut().flush());
+        let first_byte = sent.and_then(|_| pooled.fill_buf().map(|b| !b.is_empty()));
+        match first_byte {
+            Ok(true) => (pooled, key.2.clone()),
+            // the host took the call and is still at it: never sent again, whatever it is
+            Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => return Err(Fail::Slow),
+            _ => {
+                // stale pooled connection: transparently retry once on a fresh TLS connection
+                drop(pooled);
+                let (mut tls, fp) = connect(addr, port, pin, Instant::now() + wait)?;
+                tls.write_all(head.as_bytes()).and_then(|_| tls.write_all(body)).and_then(|_| tls.flush()).map_err(|_| Fail::Offline)?;
+                let mut fresh = BufReader::new(tls);
+                match fresh.fill_buf() {
+                    Ok(b) if !b.is_empty() => {}
+                    Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => return Err(Fail::Slow),
+                    _ => return Err(Fail::Offline),
+                }
+                (fresh, fp)
+            }
+        }
+    } else {
+        let (mut tls, fp) = connect(addr, port, pin, end)?;
+        tls.write_all(head.as_bytes()).and_then(|_| tls.write_all(body)).and_then(|_| tls.flush()).map_err(|_| Fail::Offline)?;
+        let mut fresh = BufReader::new(tls);
+        // nothing at all by the deadline: the other computer took the call and is still at it
+        match fresh.fill_buf() {
+            Ok(b) if !b.is_empty() => {}
+            Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => return Err(Fail::Slow),
+            _ => return Err(Fail::Offline),
+        }
+        (fresh, fp)
+    };
+
     let line = read_line(&mut r).map_err(|_| Fail::Offline)?;
     let status: u16 = line.split_whitespace().nth(1).and_then(|s| s.parse().ok()).ok_or(Fail::Offline)?;
     let mut heads = Vec::new();
@@ -595,16 +761,31 @@ fn request(addr: &str, port: u16, pin: Option<&str>, method: &str, target: &str,
     if !whole {
         r.get_mut().get_mut().end = None;
     }
+    let host_close = heads.iter().any(|(k, v)| k.eq_ignore_ascii_case("Connection") && v.split(',').any(|t| t.trim().eq_ignore_ascii_case("close")));
+    let reuse_key = pool_key.filter(|_| !host_close);
     let mut answer = Answer { status, headers: heads, body: Box::new(io::empty()), len: Some(0) };
     let chunked = answer.header("Transfer-Encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
     let length = answer.header("Content-Length").and_then(|v| v.parse::<u64>().ok());
     if method == "HEAD" || status == 204 || status == 304 || (100..200).contains(&status) {
-        // no body follows
+        if let Some(key) = reuse_key {
+            pool_put(key, r);
+        }
     } else if chunked {
-        answer.body = Box::new(Chunked { inner: r, left: 0, done: false });
+        let on_done: Option<Box<dyn FnOnce(BufReader<TlsStream<Timed>>) + Send>> = reuse_key.map(|key| {
+            let f: Box<dyn FnOnce(BufReader<TlsStream<Timed>>) + Send> = Box::new(move |stream| pool_put(key, stream));
+            f
+        });
+        answer.body = Box::new(Chunked { inner: Some(r), left: 0, done: false, on_done });
         answer.len = None;
     } else if let Some(n) = length {
-        answer.body = Box::new(r.take(n));
+        if n == 0 {
+            if let Some(key) = reuse_key {
+                pool_put(key, r);
+            }
+            answer.body = Box::new(io::empty());
+        } else {
+            answer.body = Box::new(PooledTake { inner: Some(r), left: n, key: reuse_key });
+        }
         answer.len = Some(n);
     } else {
         // neither: the body runs until the host closes the connection
@@ -951,9 +1132,49 @@ pub(crate) fn forward_within(book: &Book, id: &str, method: &str, target: &str, 
     }
 }
 
-/// Ask every saved computer whether it is there (its hello, pinned to its certificate).
+/// Ask every saved computer whether it is there (its hello, pinned to its certificate), and if any offline
+/// machine is reachable via UDP LAN rediscovery (DHCP IP change), update its address and re-check.
 pub fn check_all(book: &Book) {
-    check_all_within(book, QUICK_WAIT)
+    let me = remote_common::identity();
+    let me_id = me["id"].as_str().unwrap_or("");
+    check_all_with_rediscover(book, me_id, QUICK_WAIT, FIND_WAIT, &broadcast_targets(), false);
+}
+
+pub(crate) fn check_all_with_rediscover(book: &Book, me_id: &str, wait: Duration, find_wait: Duration, targets: &[SocketAddr], force_rediscover: bool) {
+    check_all_within(book, wait);
+    if !remote_common::SUPPORTED || targets.is_empty() {
+        return;
+    }
+    let any_offline = book.all().into_iter().any(|m| m["online"] != true);
+    if !any_offline {
+        return;
+    }
+    let due = {
+        let mut last = LAST_REDISCOVER.lock().unwrap_or_else(|e| e.into_inner());
+        let ok = force_rediscover || last.is_none_or(|t| t.elapsed() >= REDISCOVER_COOLDOWN);
+        if ok {
+            *last = Some(Instant::now());
+        }
+        ok
+    };
+    if !due {
+        return;
+    }
+    let before: Vec<(String, String, u64)> = book
+        .all()
+        .into_iter()
+        .map(|m| (m["id"].as_str().unwrap_or("").to_string(), m["addr"].as_str().unwrap_or("").to_string(), m["port"].as_u64().unwrap_or(0)))
+        .collect();
+    let _ = discover_on(book, me_id, "0.0.0.0:0", targets, find_wait);
+    let moved = book.all().into_iter().any(|m| {
+        let id = m["id"].as_str().unwrap_or("");
+        let addr = m["addr"].as_str().unwrap_or("");
+        let port = m["port"].as_u64().unwrap_or(0);
+        before.iter().any(|(bid, baddr, bport)| bid == id && (baddr != addr || *bport != port))
+    });
+    if moved {
+        check_all_within(book, wait);
+    }
 }
 
 /// Each computer is asked on its own thread, within `wait`, so one slow computer cannot hold up the others or the
@@ -1044,12 +1265,17 @@ pub fn discover_on(book: &Book, me_id: &str, bind: &str, targets: &[SocketAddr],
         let chosen = all.iter().find(|c| mine["addr"] == c.addr.as_str() && mine["port"] == c.port).copied().or_else(|| shows_certificate(&all));
         let Some(c) = chosen else { continue };
         if mine["addr"] != c.addr.as_str() || mine["port"] != c.port {
+            let old_addr = mine["addr"].as_str().unwrap_or("").to_string();
+            let old_port = mine["port"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(0);
             book.change(|list| {
                 if let Some(m) = list.iter_mut().find(|m| m.id == c.id && m.fp == c.fp) {
                     m.addr = c.addr.clone();
                     m.port = c.port;
                 }
             });
+            if !old_addr.is_empty() && old_port > 0 {
+                pool_evict(&old_addr, old_port, &c.fp);
+            }
         }
         found.push(row(c, mine["paired"] == true));
     }

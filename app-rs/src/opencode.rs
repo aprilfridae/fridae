@@ -1590,14 +1590,24 @@ static STARTING: Mutex<()> = Mutex::new(());
 
 /// The running server, started if need be. Any caller waits while it starts (a second or two).
 fn ensure() -> Result<Conn, String> {
+    if crate::agents::shutting() {
+        return Err("Fridae is closing.".into());
+    }
     if let Some(c) = running_conn() {
         return Ok(c);
     }
     let _one = STARTING.lock().unwrap_or_else(|e| e.into_inner());
+    if crate::agents::shutting() {
+        return Err("Fridae is closing.".into());
+    }
     if let Some(c) = running_conn() {
         return Ok(c);
     }
     let server = start_server()?;
+    if crate::agents::shutting() {
+        end_server(server);
+        return Err("Fridae is closing.".into());
+    }
     let conn = Conn { port: server.port, auth: server.auth.clone() };
     *SERVER.lock().unwrap() = Some(server);
     note_costs(conn.clone()); // which of its models cost nothing and which is its own default, for the app's default
@@ -1850,6 +1860,9 @@ pub fn reap() {
 /// When the app quits: no sign-in waits, and the server and all it started end.
 pub fn shut_down() {
     login_cancel();
+    stop_server();
+    // wait for any in-flight start_server() to observe shutting() and exit cleanly
+    let _one = STARTING.lock().unwrap_or_else(|e| e.into_inner());
     stop_server();
 }
 

@@ -225,6 +225,8 @@ Fridae's own folder and brought up to date after every turn, and every chat asks
   at once. If a message can't be sent, its words and files come back. A chat compacts itself once it holds about
   400,000 tokens; change that, or leave it to the AI, in Settings, Chats, **Compact after**. A chat that moved to
   another of your accounts when one ran out goes back to the first once its usage resets.
+  Turn on Settings, General, **Keep running in the tray when closed** and closing the window hides Fridae to
+  the tray or menu bar, so working chats and Studio stay connected.
   The usage page names each account by the email signed in to it. A reply that failed keeps **Retry** and
   **Fork chat from here** in sight under it, with room so nothing below covers them.
   When a turn changes files, **See changes?** peeks out of the chat's top bar for a few seconds; press it and it

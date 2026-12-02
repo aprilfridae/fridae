@@ -20,7 +20,7 @@ function Library() {
   const list = words.length ? all.filter((s) => { const h = hay(s); return words.every((w) => h.includes(w)); }) : all;
   return (
     <Group id="set-your-skills" find="library pinned" titleCls="sk-h" title={<>Your skills <span id="sk-n">{sk.data ? (list.length === all.length ? String(all.length) : list.length + " of " + all.length) : ""}</span></>}
-      act={<button class="pill sm" id="sk-fold" aria-expanded={String(open)} aria-controls="sk-body" onClick={fold}>{open ? "Hide" : "Show"}</button>} boxId="sk-body" boxHidden={!open}>
+      act={<button class="pill sm" id="sk-fold" aria-expanded={open} aria-controls="sk-body" onClick={fold}>{open ? "Hide" : "Show"}</button>} boxId="sk-body" boxHidden={!open}>
       <div class="sr"><div class="keyrow"><input type="text" id="sk-filter" value={filter} onInput={(e) => setFilter((e.target as HTMLInputElement).value)} placeholder="Filter: a name, a word, yours, pinned, roblox" autocomplete="off" spellcheck={false} aria-label="Filter your skills" /></div></div>
       <div class="sk-list sg-list" id="sk-list">
         {!sk.data ? <p class="sub">Loading...</p>

@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tiny_http::{Header, Method, Request, Response, Server};
 
 use crate::{
-    agents::{self, BUS, MAX_AGENTS, MODELS},
+    agents::{self, MAX_AGENTS, MODELS},
     antigravity,
     attach, board, codex, cursor, expert_ai, media, opencode,
     paths::{self, PATHS, VERSION},
@@ -68,17 +68,46 @@ pub fn body_json(req: &mut Request, limit: u64) -> Value {
     serde_json::from_slice(&raw).unwrap_or_else(|_| json!({}))
 }
 
-fn send_file(path: PathBuf, if_none_match: &str, cache_ctl: &str) -> Reply {
+fn safe_segment(raw: &str) -> Option<String> {
+    let seg = raw.rsplit(['/', '\\']).next().unwrap_or("");
+    let decoded = unescape(seg);
+    if decoded.is_empty() || decoded == "." || decoded == ".." || decoded.contains(['/', '\\', '\0']) {
+        return None;
+    }
+    if paths::base_name(&decoded) != decoded {
+        return None;
+    }
+    Some(decoded)
+}
+
+fn is_scriptable_type(ctype: &str) -> bool {
+    let base = ctype.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    matches!(
+        base.as_str(),
+        "text/html" | "application/xhtml+xml" | "image/svg+xml" | "text/javascript" | "application/javascript" | "text/xml" | "application/xml" | "text/ecmascript"
+    ) || base.ends_with("+xml")
+        || base.contains("script")
+}
+
+fn send_file_with(path: PathBuf, if_none_match: &str, cache_ctl: &str, sandbox: bool, as_attachment: bool) -> Reply {
     let ctype = match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase().as_str() {
-        "html" => "text/html; charset=utf-8",
-        "js" => "text/javascript; charset=utf-8",
+        "html" | "htm" => "text/html; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
         "css" => "text/css; charset=utf-8",
         "woff2" => "font/woff2",
         "png" => "image/png",
-        "jpg" => "image/jpeg",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
         "svg" => "image/svg+xml",
+        "xml" => "application/xml; charset=utf-8",
+        "txt" | "md" | "log" | "json" | "csv" => "text/plain; charset=utf-8",
         _ => "application/octet-stream",
     };
+    let scriptable = sandbox && is_scriptable_type(ctype);
+    let effective_ctype = if scriptable { "text/plain; charset=utf-8" } else { ctype };
     let etag = fs::metadata(&path).ok().map(|m| {
         let secs = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
         format!("\"{secs:x}-{:x}\"", m.len())
@@ -93,14 +122,32 @@ fn send_file(path: PathBuf, if_none_match: &str, cache_ctl: &str) -> Reply {
     }
     match fs::read(&path) {
         Ok(bytes) => {
-            let mut resp = Response::from_data(bytes).with_status_code(200).with_header(header("Content-Type", ctype)).with_header(header("Cache-Control", cache_ctl));
+            let mut resp = Response::from_data(bytes).with_status_code(200).with_header(header("Content-Type", effective_ctype)).with_header(header("Cache-Control", cache_ctl));
             if let Some(tag) = etag {
                 resp = resp.with_header(header("ETag", &tag));
+            }
+            if sandbox {
+                resp = resp.with_header(header("Content-Security-Policy", "sandbox")).with_header(header("X-Content-Type-Options", "nosniff"));
+                if as_attachment && scriptable {
+                    let fname = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy())
+                        .unwrap_or_default()
+                        .chars()
+                        .filter(|c| !c.is_control() && *c != '"' && *c != '\\' && *c != ';')
+                        .collect::<String>();
+                    let fname = if fname.is_empty() { "attachment".to_string() } else { fname };
+                    resp = resp.with_header(header("Content-Disposition", &format!("attachment; filename=\"{fname}\"")));
+                }
             }
             resp
         }
         Err(_) => not_found(),
     }
+}
+
+fn send_file(path: PathBuf, if_none_match: &str, cache_ctl: &str) -> Reply {
+    send_file_with(path, if_none_match, cache_ctl, false, false)
 }
 
 fn same(a: &str, b: &str) -> bool {
@@ -129,7 +176,7 @@ fn unescape(s: &str) -> String {
 
 /// GET /media/promo/<card id>/<video|cover>: only the file the card names, streamed with byte ranges.
 fn promo_media(path: &str, range: &str) -> media::Streamed {
-    let mut parts = path.trim_start_matches("/media/promo/").splitn(2, '/');
+    let mut parts = path.strip_prefix("/media/promo/").unwrap_or("").splitn(2, '/');
     let (id, what) = (unescape(parts.next().unwrap_or("")), parts.next().unwrap_or(""));
     match promo::media(&id, what) {
         Some((file, ctype)) => media::serve(&file, ctype, range),
@@ -139,7 +186,7 @@ fn promo_media(path: &str, range: &str) -> media::Streamed {
 
 /// GET /media/promo-style/<name>: a style's still from the tool's cache, for a known style name only.
 fn style_media(path: &str, range: &str) -> media::Streamed {
-    match promo_tab::style_still(&unescape(path.trim_start_matches("/media/promo-style/"))) {
+    match promo_tab::style_still(&unescape(path.strip_prefix("/media/promo-style/").unwrap_or(""))) {
         Some(file) => media::serve(&file, "image/jpeg", range),
         None => media::missing(),
     }
@@ -147,7 +194,7 @@ fn style_media(path: &str, range: &str) -> media::Streamed {
 
 /// GET /media/review/<project key>/<item id>/<file>: only a picture or clip the review item lists, from its folder.
 fn review_media(path: &str, range: &str) -> media::Streamed {
-    let mut parts = path.trim_start_matches("/media/review/").splitn(3, '/');
+    let mut parts = path.strip_prefix("/media/review/").unwrap_or("").splitn(3, '/');
     let (key, id, file) = (unescape(parts.next().unwrap_or("")), unescape(parts.next().unwrap_or("")), unescape(parts.next().unwrap_or("")));
     match studio_run::media(&key, &id, &file) {
         Some((file, ctype)) => media::serve(&file, ctype, range),
@@ -194,7 +241,7 @@ fn status() -> Value {
                "default_models": {"claude": "opus", "gemini": antigravity::default_model(), "chatgpt": codex::default_model(), "cursor": cursor::default_model(), "opencode": opencode::default_model()}},
         "studio": paths::studio_mcp().is_some(), "blender": blender_found(),
         "busy": agents::agents().iter().any(|a| a.busy()), "max_agents": MAX_AGENTS, "slots_used": agents::slots_used(), "models": MODELS,
-        "limits": crate::limits::state(), "plugin": plugin::status(), "git": projects::git_installed(), "gemini": !paths::gemini_key().is_empty(), "gemini_api": paths::gemini_api_on(), "gemini_images": paths::gemini_images_on(), "strong_lead": paths::strong_lead_on(), "compact_idle": paths::compact_idle(), "compact_after": paths::compact_after(), "swarm_ceiling": crate::swarm::ceiling(), "env_keys": paths::env_keys_on(), "settings_put_back": paths::put_back_at_start(), "alerts": crate::alerts::on(), "version": VERSION, "update": update::state(), "commands": paths::allowed_commands(), "remote_asks": crate::remote_host::asks_waiting(),
+        "limits": crate::limits::state(), "plugin": plugin::status(), "git": projects::git_installed(), "gemini": !paths::gemini_key().is_empty(), "gemini_api": paths::gemini_api_on(), "gemini_images": paths::gemini_images_on(), "strong_lead": paths::strong_lead_on(), "compact_idle": paths::compact_idle(), "compact_after": paths::compact_after(), "swarm_ceiling": crate::swarm::ceiling(), "env_keys": paths::env_keys_on(), "settings_put_back": paths::put_back_at_start(), "alerts": crate::alerts::on(), "background_mode": paths::background_mode_on(), "version": VERSION, "update": update::state(), "commands": paths::allowed_commands(), "remote_asks": crate::remote_host::asks_waiting(),
         // a brand-new install: the empty start shows the three-step welcome card (server/first_run.rs)
         "first_run": first_run::open(),
     })
@@ -213,17 +260,23 @@ fn get(path: &str, url: &str, if_none_match: &str) -> Reply {
         // the screens that have moved to ui/src, bundled by ui/build.py (graph3d.js: Overview's 3D views and
         // Three.js, loaded the first time one opens)
         send_file(ui.join(name), if_none_match, "no-cache")
-    } else if path.starts_with("/img/") {
-        send_file(paths::work("chat-images").join(name), if_none_match, "public, max-age=3600")
-    } else if path.starts_with("/att/") {
-        send_file(paths::work("attachments").join(name), if_none_match, "public, max-age=3600")
+    } else if let Some(rest) = path.strip_prefix("/img/") {
+        match safe_segment(rest) {
+            Some(seg) => send_file_with(paths::work("chat-images").join(seg), if_none_match, "public, max-age=3600", true, false),
+            None => not_found(),
+        }
+    } else if let Some(rest) = path.strip_prefix("/att/") {
+        match safe_segment(rest) {
+            Some(seg) => send_file_with(paths::work("attachments").join(seg), if_none_match, "public, max-age=3600", true, true),
+            None => not_found(),
+        }
     } else if path == "/api/events" {
         let after = query(url, "after").and_then(|v| v.parse().ok()).unwrap_or(0);
         let wait = query(url, "wait").and_then(|v| v.parse().ok()).unwrap_or(20.0);
         // `boot`: made once per run of the app, so a page that follows this computer from another one can tell
         // it was started again (its events are then numbered from 1 again)
         static BOOT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| crate::remote_common::random_hex(8));
-        send_json(json!({"events": BUS.after(after, wait), "boot": *BOOT}))
+        send_json(json!({"events": agents::events_after(after, wait), "boot": *BOOT}))
     } else if path == "/api/history" {
         // `archived`: Settings › Chats' archived chats; `pinned`: the chats pinned to the top of their project
         let (chats, archived) = agents::listed_and_archived();
@@ -246,7 +299,12 @@ fn get(path: &str, url: &str, if_none_match: &str) -> Reply {
         send_json(promo_tab::list())
     } else if path == "/api/codemap" {
         // Overview's Chats map: a project's code map (`codemap`), started in the background when it has none yet
-        send_json(crate::codemap::view(&unescape(&query(url, "path").unwrap_or_default())))
+        let project = unescape(&query(url, "path").unwrap_or_default());
+        if project.is_empty() || !paths::on_local_disk(&project) || !projects::known(&project) {
+            send_json(json!({"none": true, "ok": false, "error": "Unknown project."}))
+        } else {
+            send_json(crate::codemap::view(&project))
+        }
     } else if path == "/api/mentions" {
         // the message box's "@" list: a saved project's files (`codemap::files`) and the Knowledge notes
         send_json(mentions(&unescape(&query(url, "path").unwrap_or_default())))
@@ -585,7 +643,13 @@ fn post(path: &str, body: Value) -> Reply {
         "/api/board" => {
             // with an action, the user changes the board; without, it is read
             let project = text_of("path");
-            if body["action"].is_string() { send_json(board::act(&project, &body)) } else { send_json(board::get(&project)) }
+            if project.is_empty() || !paths::on_local_disk(&project) || !projects::known(&project) {
+                send_json(json!({"ok": false, "cards": [], "error": "Unknown project."}))
+            } else if body["action"].is_string() {
+                send_json(board::act(&project, &body))
+            } else {
+                send_json(board::get(&project))
+            }
         }
         "/api/swarm" => send_json(crate::swarm::api_post(&body)),
         // Setup › Skills, on the user's click only: decide one, accept all recommendations, or import now
@@ -789,6 +853,7 @@ fn post(path: &str, body: Value) -> Reply {
         }
         // Settings: desktop alerts when a chat finishes or needs the user (alerts.rs), and one to see what they look like
         "/api/alerts" => send_json(crate::alerts::set(&body)),
+        "/api/background-mode" => send_json(paths::set_background_mode(&body)),
         // the welcome card was finished or skipped; Settings › About copies the diagnostic report (server/diag.rs)
         "/api/first-run" => send_json(first_run::finish()),
         "/api/diagnostic" => send_json(diag::report()),
@@ -1173,5 +1238,23 @@ mod tests {
         assert_eq!(status_of(&agent, "POST", &format!("http://127.0.0.1:{port}/mcp?t=page-token"), None), 401);
         server.unblock();
         crate::app_mcp::drop_chat(&a);
+    }
+
+    #[test]
+    fn attachments_decode_spaces_reject_traversal_and_sandbox_scripts() {
+        assert_eq!(safe_segment("my%20file%201.png").as_deref(), Some("my file 1.png"));
+        for bad in ["", ".", "..", "%2e%2e", "a%2fb.png", "a%5cb.png", "a%00b.png"] {
+            assert_eq!(safe_segment(bad), None, "{bad}");
+        }
+        let dir = crate::paths::test_dir("att-sandbox");
+        fs::create_dir_all(&dir).unwrap();
+        let html = dir.join("evil.html");
+        fs::write(&html, "<script>alert(1)</script>").unwrap();
+        let resp = send_file_with(html, "", "no-cache", true, true);
+        let head = |k: &str| resp.headers().iter().find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(k)).map(|h| h.value.as_str().to_string());
+        assert_eq!(head("Content-Type").as_deref(), Some("text/plain; charset=utf-8"));
+        assert_eq!(head("Content-Security-Policy").as_deref(), Some("sandbox"));
+        assert_eq!(head("X-Content-Type-Options").as_deref(), Some("nosniff"));
+        assert!(head("Content-Disposition").is_some_and(|v| v.starts_with("attachment;")));
     }
 }

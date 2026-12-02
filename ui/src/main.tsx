@@ -3,6 +3,7 @@
    with fridae.setHost. What the old page still needs of a moved screen is here too (windows, settings, usage, ai, skills). */
 import { Asks } from "./remote/Pair";
 import { render, type ComponentType } from "preact";
+import { bootApp } from "./app/events";
 import { store } from "./store";
 import { setHost } from "./host";
 import * as ai from "./ai";
@@ -65,6 +66,7 @@ setUpFrame();
 /* a computer asking to connect is asked about on every screen, not only beside the chats */
 { const box = document.createElement("div"); box.id = "asks-host"; document.body.appendChild(box); render(<Asks />, box); }
 installCopyClean();  /* what is copied from the window never carries its token (copyClean.ts) */
+bootApp();
 /* the old page ran first: whatever it kept for the new screens is handed over now */
 if (typeof w.fridaeReady === "function") w.fridaeReady();
 loadUsage(); setInterval(() => { if (!document.hidden) loadUsage(); }, 60000);

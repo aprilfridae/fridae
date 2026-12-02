@@ -241,7 +241,9 @@ pub fn watch(chat: &Arc<Agent>, dir: PathBuf, since: SystemTime) {
         loop {
             let mut changed = false;
             let busy = chat.busy();
+            let mut seen = HashSet::new();
             for h in helpers_in(&dir) {
+                seen.insert(h.conversation.clone());
                 if !mirrors.contains_key(&h.conversation) {
                     let known = shown_as(&h.conversation);
                     let fresh = h.modified >= since.checked_sub(Duration::from_secs(5)).unwrap_or(since);
@@ -307,6 +309,21 @@ pub fn watch(chat: &Arc<Agent>, dir: PathBuf, since: SystemTime) {
                         agents::remove_agent(&c.id);
                         m.chat = None;
                     }
+                }
+            }
+            // a helper whose file agy took away never says it is done (from Neon): once it has been missing and still for
+            // GONE it is over and its chat closes. Not at once: a file caught half-written reads as missing for a moment
+            for (_, m) in mirrors.iter_mut().filter(|(conv, m)| !seen.contains(*conv) && m.moved.elapsed() >= GONE) {
+                if let Some(c) = m.chat.take() {
+                    if m.working {
+                        c.mirror_working(false);
+                    }
+                    c.save();
+                    agents::remove_agent(&c.id);
+                }
+                if m.working {
+                    m.working = false;
+                    changed = true;
                 }
             }
             // the look ends a minute after the chat's turn and all its helpers are over and nothing has moved, and at

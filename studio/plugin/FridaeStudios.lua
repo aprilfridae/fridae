@@ -164,7 +164,7 @@ local ScriptEditorService = game:GetService("ScriptEditorService")
 local SCRIPT_ROOTS = { "Workspace", "ReplicatedFirst", "ReplicatedStorage", "ServerScriptService", "ServerStorage", "StarterGui",
 	"StarterPack", "StarterPlayer", "Lighting", "SoundService", "Teams", "Chat", "TextChatService",
 	"LocalizationService", "MaterialService", "TestService" }
--- what the script editor shows (text being typed included via FindScriptDocument fast path), else the saved source
+-- what the script editor shows (text being typed included via FindScriptDocument / GetEditorSource), else the saved source
 local function scriptText(d)
 	local okDoc, doc = pcall(function()
 		return ScriptEditorService:FindScriptDocument(d)
@@ -176,6 +176,12 @@ local function scriptText(d)
 		if okT and type(text) == "string" then
 			return text
 		end
+	end
+	local okEd, edSrc = pcall(function()
+		return ScriptEditorService:GetEditorSource(d)
+	end)
+	if okEd and type(edSrc) == "string" then
+		return edSrc
 	end
 	local okS, src = pcall(function()
 		return d.Source
@@ -534,7 +540,20 @@ end
 -- ------------------------------------------------------------------ the link
 local results = {}
 local MAX_RESULTS = 200
+local syncSeq = 0
+local pushInFlight = false
+local function restoreLogs(sentLogs)
+	for i = #sentLogs, 1, -1 do
+		table.insert(logs, 1, sentLogs[i])
+	end
+	while #logs > 100 do
+		table.remove(logs, 1)
+	end
+end
+
 local function sync(longWait)
+	syncSeq += 1
+	local mySeq = syncSeq
 	local body = { dm = DM, version = VERSION, place = { name = game.Name, id = game.PlaceId }, logs = logs, results = results }
 	if EDIT then
 		if selectionDirty then
@@ -549,8 +568,7 @@ local function sync(longWait)
 		return HttpService:JSONEncode(body)
 	end)
 	if not okBody then
-		-- Something in the body cannot be encoded. Sending it again would fail the same way forever, so the logs are
-		-- dropped and each answer is replaced by an error the app can read.
+		-- Something in the body cannot be encoded. Drop unencodable logs and replace results with an error the app can read.
 		for _, r in ipairs(sentResults) do
 			table.insert(results, { id = r.id, ok = false, result = { error = "the answer could not be encoded" } })
 		end
@@ -567,20 +585,20 @@ local function sync(longWait)
 	end)
 	if not ok or not response.Success then
 		-- keep what was not delivered, so nothing is lost while the app is closed
-		for i = #sentLogs, 1, -1 do
-			table.insert(logs, 1, sentLogs[i])
-		end
-		while #logs > 100 do
-			table.remove(logs, 1)
-		end
+		restoreLogs(sentLogs)
 		for i = #sentResults, 1, -1 do
 			table.insert(results, 1, sentResults[i])
 		end
 		while #results > MAX_RESULTS do
 			table.remove(results, 1)
 		end
-		selectionDirty = true
+		if mySeq == syncSeq then
+			selectionDirty = true
+		end
 		return false, nil
+	end
+	if mySeq ~= syncSeq then
+		return true, {}
 	end
 	local decoded
 	pcall(function()
@@ -590,9 +608,11 @@ local function sync(longWait)
 end
 
 local function pushDirtyNow()
-	if not alive or not EDIT or (#logs == 0 and not selectionDirty) then
+	if pushInFlight or not alive or not EDIT or (#logs == 0 and not selectionDirty) then
 		return
 	end
+	pushInFlight = true
+	local mySeq = syncSeq
 	local body = { dm = DM, version = VERSION, place = { name = game.Name, id = game.PlaceId }, logs = logs, results = {} }
 	local sentDirty = selectionDirty
 	if sentDirty then
@@ -605,9 +625,11 @@ local function pushDirtyNow()
 		return HttpService:JSONEncode(body)
 	end)
 	if not okBody then
-		if sentDirty then
+		restoreLogs(sentLogs)
+		if sentDirty and mySeq == syncSeq then
 			selectionDirty = true
 		end
+		pushInFlight = false
 		return
 	end
 	local ok, response = pcall(function()
@@ -618,14 +640,10 @@ local function pushDirtyNow()
 			Body = encoded,
 		})
 	end)
+	pushInFlight = false
 	if not ok or not response.Success then
-		for i = #sentLogs, 1, -1 do
-			table.insert(logs, 1, sentLogs[i])
-		end
-		while #logs > 100 do
-			table.remove(logs, 1)
-		end
-		if sentDirty then
+		restoreLogs(sentLogs)
+		if sentDirty and mySeq == syncSeq then
 			selectionDirty = true
 		end
 	end

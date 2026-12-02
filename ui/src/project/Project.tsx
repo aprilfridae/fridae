@@ -255,9 +255,9 @@ export function ProjectPanel() {
       </div>
       <h3>Git</h3>
       <p class="sub" id="pd-git">{gitLine(st)}</p>
-      {st && st.repo && <BranchPart st={st} />}
+      {st && st.repo && <BranchPart key={p.path} st={st} />}
       <div class="act" id="pd-norepo" hidden={!(st && st.installed && !st.repo)}><button class="pill" id="pd-init" onClick={() => git("init")}>Start a git repository</button></div>
-      <GitPart st={st && st.repo ? st : BLANK} hidden={!(st && st.repo)} />
+      <GitPart key={p.path} st={st && st.repo ? st : BLANK} hidden={!(st && st.repo)} />
       <h3>Delete</h3>
       <div class="act" id="pd-del-start" hidden={p.del}><button class="pill" id="pd-del" ref={del} onClick={() => ask(true)}>Delete project…</button></div>
       <div id="pd-del-ask" hidden={!p.del}>

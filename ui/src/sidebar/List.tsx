@@ -4,7 +4,7 @@
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { useStore } from "../store";
 import { drawn, endEase, foldProj, sideCalm } from "./ease";
-import { grow, redraw, setXpOpen, xpTab } from "./fold";
+import { autoXpOpen, grow, redraw, xpTab } from "./fold";
 import { rowsOf, type Row } from "./model";
 import { closeMenu, menu, openRowMenu } from "./ProjectMenu";
 import { keyMove, startDrag } from "./drag";
@@ -31,10 +31,10 @@ export function List() {
   const saved = useStore((s) => s.saved), teams = useStore((s) => s.teams), ais = useStore((s) => s.ais), machines = useStore((s) => s.machines), defaultAi = useStore((s) => { const d = ((s.status || {}).ai || {}).default; return s.ais.some((a) => a[0] === d) ? d : "claude"; });
   const m = menu.use(), list = useRef<HTMLElement>(null), front = useRef<string | null>(null), addWas = useRef<number | null>(null);
   redraw.use();
-  /* an expert in front is shown in the sidebar, under its chat */
+  /* an expert in front is shown in the sidebar transiently under its chat (without persisting xpFold) */
   useEffect(() => {
     const p = chats.find((x) => x.id === nav.chat);
-    if (p && p.helper && p.parent && nav.view === "chat") { setXpOpen(p.parent, true, true); if (grow.size) redraw.poke(); }
+    if (p && p.helper && p.parent && nav.view === "chat") autoXpOpen(p.parent);
   }, [nav.chat]);
   /* a list is about to open: an ease still going ends first, and where New project is now is noted (it is pinned,
      so it goes its own way) */
@@ -93,5 +93,5 @@ export function List() {
     const lead = b.dataset.of.slice(2);
     if (xpTab.get(lead) !== b.dataset.k) { xpTab.set(lead, b.dataset.k!); redraw.poke(); }
   };
-  return <nav class="side-list" id="proj-list" ref={list} onKeyDown={keys} onPointerDown={(ev) => startDrag(ev as PointerEvent, list.current!)} onContextMenu={context} onScroll={() => closeMenu(false)} onfocusin={focused}>{rows.map((r) => draw(r, m.on && m.kind === "p" ? m.path : ""))}</nav>;
+  return <nav class="side-list" id="proj-list" ref={list} onKeyDown={keys} onPointerDown={(ev) => startDrag(ev as PointerEvent, list.current!)} onContextMenu={context} onScroll={() => closeMenu(false)} onFocusIn={focused}>{rows.map((r) => draw(r, m.on && m.kind === "p" ? m.path : ""))}</nav>;
 }

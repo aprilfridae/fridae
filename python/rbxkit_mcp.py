@@ -10,6 +10,10 @@ animation and video tools, the Luau snippets to run in Studio, and the guides
 that say how to use it all.
 """
 import base64, json, os, re, subprocess, sys, tempfile, threading, time, uuid
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rbxpaths
@@ -1134,16 +1138,28 @@ def _note_job(line):
 
 
 def _read_turn_events(path, offset=0):
-    """Read newly appended complete JSON turn-ended events from `offset` onward; resets on truncation."""
+    """Read complete JSON turn-ended events from byte 0 (capped at 1 MB) under LOCK_SH; callers dedup with `seen`."""
     try:
         with open(path, "rb") as f:
-            size = os.fstat(f.fileno()).st_size
-            if size < offset:
-                offset = 0
-            if size == offset:
-                return [], offset
-            f.seek(offset)
-            data = f.read(1 << 20)
+            locked = False
+            if fcntl is not None:
+                try:
+                    fcntl.flock(f.fileno(), fcntl.LOCK_SH)
+                    locked = True
+                except OSError:
+                    pass
+            try:
+                size = os.fstat(f.fileno()).st_size
+                if size == 0:
+                    return [], 0
+                f.seek(0)
+                data = f.read(1 << 20)
+            finally:
+                if locked:
+                    try:
+                        fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+                    except OSError:
+                        pass
     except OSError:
         return [], offset
     end = data.rfind(b"\n")
@@ -1158,7 +1174,7 @@ def _read_turn_events(path, offset=0):
             continue
         if isinstance(line, dict) and line.get("turn") == "ended" and isinstance(line.get("at"), (int, float)):
             out.append(line["at"])
-    return out, offset + len(chunk)
+    return out, len(chunk)
 
 
 def _turn_lines(path):

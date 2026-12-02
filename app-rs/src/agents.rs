@@ -249,7 +249,7 @@ fn begin_send(st: &mut State, ask: &Ask, auto: bool, now: f64) -> Option<bool> {
         st.turn_tools = 0;
         st.job_polls = None;
         st.turn_progress = false;
-        st.sending = true;
+        st.phase = TurnPhase::Preparing;
         return Some(waiting);
     }
     // (a message sent again after a rollover is the same message: its allowance and its clock are not started anew)
@@ -267,7 +267,7 @@ fn begin_send(st: &mut State, ask: &Ask, auto: bool, now: f64) -> Option<bool> {
     st.turn_tools = 0;
     st.job_polls = None;
     st.turn_progress = false;
-    st.sending = true;
+    st.phase = TurnPhase::Preparing;
     Some(waiting)
 }
 
@@ -276,20 +276,20 @@ fn begin_send(st: &mut State, ask: &Ask, auto: bool, now: f64) -> Option<bool> {
 /// The queue as the page shows it, and whether the chat is idle (messages kept while it is are held for later).
 fn queue_shown(st: &State) -> (Vec<Value>, bool) {
     // (a "Compact and send" message waits for a compaction that may not be running yet: not kept for later)
-    (st.queue.iter().map(|(id, text, _)| json!({"qid": id, "text": text})).collect(), !(st.running || st.making || st.compact_then.is_some()))
+    (st.queue.iter().map(|(id, text, _)| json!({"qid": id, "text": text})).collect(), !(matches!(st.phase, TurnPhase::Running | TurnPhase::Making) || st.compact_then.is_some()))
 }
 
 fn working(st: &State) -> bool {
-    st.sending || st.running || st.making
+    matches!(st.phase, TurnPhase::Preparing | TurnPhase::Running | TurnPhase::Making)
 }
 
 /// Whether nothing new may start on the chat now: it works, or the end of its last turn is still being written
-/// (`State::ending`, which a message waits out in the queue).
+/// (`TurnPhase::Ending`, which a message waits out in the queue).
 fn not_free(st: &State) -> bool {
-    working(st) || st.ending
+    st.phase != TurnPhase::Idle
 }
 
-/// What waits in the queue, taken to be sent next, with the chat claimed for it in the same step (`sending`), so no
+/// What waits in the queue, taken to be sent next, with the chat claimed for it in the same step (`Preparing`), so no
 /// message, wake or carry-on starts a turn in the moment before it goes (`send_held` sends it as claimed). Nothing,
 /// and no claim, when the queue is empty, and nothing either while the chat works: a message that got the chat
 /// first has it, and what waits goes after its turn.
@@ -307,20 +307,19 @@ fn take_held(st: &mut State) -> Vec<(String, String, Ask)> {
 /// The chat, found free, is taken for a message (`ask`, `take_held`): a guard of an earlier send that has not
 /// returned yet no longer lets go of it (`State::claim`).
 fn claim(st: &mut State) {
-    st.sending = true;
+    st.phase = TurnPhase::Preparing;
     st.claim += 1;
 }
 
-/// The turn runs: `running` holds the chat from here, and the claim its send took is spent. The send's guards
+/// The turn runs: `Running` holds the chat from here, and the claim its send took is spent. The send's guards
 /// (`Sending`) let go of nothing any more, so a send that returns after its turn has already ended never frees the
 /// chat under what was sent next.
 fn now_running(st: &mut State) {
-    st.running = true;
-    st.sending = false;
+    st.phase = TurnPhase::Running;
     st.claim += 1;
 }
 
-/// Clears `sending` when `send` returns, whichever way: by then the turn is running, or it never started. Only the
+/// Clears `Preparing` when `send` returns, whichever way: by then the turn is running, or it never started. Only the
 /// claim it was made under (`State::claim`): one the chat was given over to meanwhile is not this one's to let go.
 struct Sending<'a>(&'a Agent, u64);
 
@@ -337,8 +336,8 @@ impl Drop for Sending<'_> {
         // and `roll_over`: that hold is not this one's to let go)
         // (never a second panic while one unwinds: a lock left poisoned by it is still taken)
         let mut st = self.0.st.lock().unwrap_or_else(|e| e.into_inner());
-        if st.claim == self.1 && !st.roll_hold && !st.resend_due {
-            st.sending = false;
+        if st.claim == self.1 && !st.roll_hold && !st.resend_due && st.phase == TurnPhase::Preparing {
+            st.phase = TurnPhase::Idle;
         }
     }
 }
@@ -764,7 +763,7 @@ pub fn account_removed(ai: &str, name: &str) {
         let (on_it, working, live) = {
             let mut st = a.st.lock().unwrap();
             let on_it = st.account_name.as_deref() == Some(name) && st.ai.as_deref().unwrap_or("claude") == ai;
-            (on_it, working(&st), if on_it && !st.running { st.live.take() } else { None })
+            (on_it, working(&st), if on_it && st.phase != TurnPhase::Running { st.live.take() } else { None })
         };
         if on_it && working {
             a.stop();
@@ -776,7 +775,7 @@ pub fn account_removed(ai: &str, name: &str) {
         }
     }
     let until = std::time::Instant::now() + REMOVE_WAIT;
-    while stopped.iter().any(|a| a.st.lock().unwrap().running) && std::time::Instant::now() < until {
+    while stopped.iter().any(|a| a.st.lock().unwrap().phase == TurnPhase::Running) && std::time::Instant::now() < until {
         thread::sleep(Duration::from_millis(50));
     }
 }
@@ -862,22 +861,26 @@ static TEXTURE_COMMAND: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)^/(
 static WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9]+").unwrap());
 
 // ------------------------------------------------------------------- events
-/// Append-only event log the page long-polls.
+/// Bounded event ring buffer the page long-polls, paired with live agent snapshot hydration when `after=0` arrives after eviction.
+const BUS_CAP: usize = 16_384;
 const ERROR_RING_CAP: usize = 64;
 
 struct BusState {
-    items: Vec<Value>,
+    items: VecDeque<Value>,
+    base_id: usize,
+    next_id: usize,
     errors: VecDeque<String>,
 }
 
 impl BusState {
     const fn new() -> Self {
-        Self { items: Vec::new(), errors: VecDeque::new() }
+        Self { items: VecDeque::new(), base_id: 0, next_id: 1, errors: VecDeque::new() }
     }
 
     fn push_event(&mut self, kind: &str, data: Value) {
         let mut ev = data.as_object().cloned().unwrap_or_default();
-        let next_id = self.items.len() + 1;
+        let id = self.next_id;
+        self.next_id += 1;
         if kind == "error" {
             if let Some(t) = ev.get("text").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
                 if self.errors.len() >= ERROR_RING_CAP {
@@ -887,13 +890,17 @@ impl BusState {
             }
         }
         ev.insert("kind".into(), json!(kind));
-        ev.insert("id".into(), json!(next_id));
-        self.items.push(Value::Object(ev));
+        ev.insert("id".into(), json!(id));
+        self.items.push_back(Value::Object(ev));
+        while self.items.len() > BUS_CAP {
+            self.items.pop_front();
+            self.base_id += 1;
+        }
     }
 }
 
-/// Every event for the window goes here with a sequential `id` so page reloads and paired phones can replay from
-/// `after(0, ...)`, plus a `ERROR_RING_CAP` ring of recent error lines.
+/// Every event for the window goes here with a sequential `id` up to `BUS_CAP` items; `events_after(0, ...)` reconstructs
+/// live chats from `AGENTS` + `st.log` when older events have rolled off the ring, plus a `ERROR_RING_CAP` ring of recent error lines.
 pub struct Bus {
     state: Mutex<BusState>,
     cond: Condvar,
@@ -921,15 +928,142 @@ impl Bus {
 
     pub fn after(&self, n: usize, wait: f64) -> Vec<Value> {
         let mut state = self.state.lock().unwrap();
-        if state.items.len() <= n && wait > 0.0 {
+        if state.next_id.saturating_sub(1) <= n && wait > 0.0 {
             state = self.cond.wait_timeout(state, Duration::from_secs_f64(wait.min(60.0))).unwrap().0;
         }
-        state.items[n.min(state.items.len())..].to_vec()
+        let start = n.saturating_sub(state.base_id);
+        state.items.iter().skip(start).cloned().collect()
     }
 
     pub fn recent_errors(&self) -> Vec<String> {
         self.state.lock().unwrap().errors.iter().cloned().collect()
     }
+}
+
+/// Long-poll endpoint helper: serves from `BUS` when no required events were evicted, or builds a lossless snapshot
+/// from live `AGENTS` + sanitized `st.log` + non-agent ring events so reloads and phones stay in sync indefinitely.
+pub fn events_after(after: usize, wait: f64) -> Vec<Value> {
+    events_after_with(&BUS, &agents(), after, wait)
+}
+
+fn events_after_with(bus: &Bus, live_agents: &[Arc<Agent>], after: usize, wait: f64) -> Vec<Value> {
+    let (last_id, globals) = {
+        let state = bus.state.lock().unwrap();
+        if state.base_id == 0 || after >= state.base_id {
+            drop(state);
+            return bus.after(after, wait);
+        }
+        let last_id = state.next_id.saturating_sub(1);
+        let globals: Vec<Value> = state.items.iter().filter(|e| e["agent"].is_null()).cloned().collect();
+        (last_id, globals)
+    };
+    let mut out: Vec<Value> = Vec::new();
+    for agent in live_agents {
+        let (name, ai, role, parent, team, expert, expert_id, project, model, account, mut log, busy, queue, waiting, left) = {
+            let st = agent.st.lock().unwrap();
+            let (items, kept) = queue_shown(&st);
+            let q = (!items.is_empty()).then_some(json!({"agent": agent.id, "kind": "queued", "items": items, "paused": false, "kept": kept}));
+            (
+                st.name.clone(),
+                st.ai.clone().unwrap_or_else(paths::default_ai),
+                st.role.clone(),
+                st.parent.clone(),
+                st.team.clone(),
+                st.expert.as_ref().map(|_| st.name.split(':').next().unwrap_or(&st.name).trim().to_string()),
+                st.expert.clone(),
+                st.project.clone(),
+                st.model.clone(),
+                st.account,
+                st.log.clone(),
+                working(&st) || st.phase == TurnPhase::Ending,
+                q,
+                st.studio_waiting,
+                st.overnight_left,
+            )
+        };
+        if !busy {
+            stop_open_rows(&mut log);
+        }
+        let mut new_ev = json!({"agent": agent.id, "kind": "agent_new", "name": name, "restored": true, "ai": ai});
+        if let Some(r) = role.filter(|s| !s.is_empty()) {
+            new_ev["role"] = json!(r);
+        }
+        if let Some(p) = parent.filter(|s| !s.is_empty()) {
+            new_ev["parent"] = json!(p);
+        }
+        if let Some(t) = team.filter(|s| !s.is_empty()) {
+            new_ev["team"] = json!(t);
+        }
+        if let Some(x) = expert.filter(|s| !s.is_empty()) {
+            new_ev["expert"] = json!(x);
+        }
+        if let Some(xid) = expert_id.filter(|s| !s.is_empty()) {
+            new_ev["expert_id"] = json!(xid);
+        }
+        out.push(new_ev);
+        if let Some(p) = project.filter(|p| !p.is_empty()) {
+            let mut pe = projects::describe(&p);
+            if let Some(o) = pe.as_object_mut() {
+                o.insert("agent".into(), json!(agent.id));
+                o.insert("kind".into(), json!("project"));
+            }
+            out.push(pe);
+        }
+        if let Some(m) = model.filter(|m| !m.is_empty()) {
+            out.push(json!({"agent": agent.id, "kind": "model", "name": m}));
+        }
+        if account > 0 {
+            out.push(json!({"agent": agent.id, "kind": "account", "account": account}));
+        }
+        let settled = log.last().is_some_and(|e| e["kind"] == "done");
+        for e in log {
+            let mut ev = e.as_object().cloned().unwrap_or_default();
+            ev.insert("agent".into(), json!(agent.id));
+            out.push(Value::Object(ev));
+        }
+        if busy {
+            out.push(json!({"agent": agent.id, "kind": "busy", "value": true}));
+        } else if !settled {
+            out.push(json!({"agent": agent.id, "kind": "done"}));
+        }
+        if let Some(q) = queue {
+            out.push(q);
+        }
+        if waiting {
+            out.push(json!({"agent": agent.id, "kind": "studio_waiting", "value": true, "left": left.round()}));
+        }
+    }
+    out.extend(globals);
+    // nothing to catch up on (no chat open, no note left in the ring): the page waits for what comes next, as any poll
+    // does, instead of getting nothing back at once and asking again from the same place for ever
+    if out.is_empty() {
+        return bus.after(last_id, wait);
+    }
+    let total = out.len();
+    if total > 0 {
+        let cap = last_id.max(1);
+        for (idx, ev) in out.iter_mut().enumerate() {
+            let id = ((idx + 1) * cap / total).max(1);
+            if let Some(o) = ev.as_object_mut() {
+                o.insert("id".into(), json!(id));
+            }
+        }
+    }
+    out
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum TurnPhase {
+    #[default]
+    Idle,
+    /// A turn is being prepared (`begin_send` / `claim` / rollover resend): not yet handed to a live runner.
+    Preparing,
+    /// The AI process or OpenCode turn is running.
+    Running,
+    /// A local `/texture` generation is running.
+    Making,
+    /// The turn's runner finished and `after_turn` is writing changes/done; cleared when `"done"` is emitted.
+    Ending,
 }
 
 // ------------------------------------------------------------------- agents
@@ -939,12 +1073,7 @@ struct State {
     named: bool,
     saved_at: f64,
     notes: Vec<String>,
-    making: bool,
-    running: bool,
-    /// The turn's process is over and its end is being written (`after_turn`): a message the user sends now waits in
-    /// the queue, which is taken up once the turn's "done" is written, so it never starts a turn that the old one's
-    /// end (its changes, its jobs, its "done") would then land in. Cleared by that "done".
-    ending: bool,
+    phase: TurnPhase,
     /// The folder a Gemini turn runs in, for whether the board's hook is in place there (`steer_hook_ready`).
     hook_workspace: Option<std::path::PathBuf>,
     /// The side question (/btw) being answered for this chat: told to give up by Stop, closing the chat and quitting
@@ -1059,8 +1188,6 @@ struct State {
     overnight_until: f64,
     /// Stop was pressed between two of autopilot's or the night's turns: the next carry-on is not sent.
     halted: bool,
-    /// A turn is being sent: `begin_send` has run and the AI is not running yet (see `working`).
-    sending: bool,
     /// Counts up each time the chat is claimed anew (`claim`) or a send's claim is given up before that send has
     /// returned (`now_running`, `Agent::end_send`). A send's guard (`Sending`) lets go only of the claim it was made
     /// under, so a send that returns late never frees the chat under what was sent after it.
@@ -1642,7 +1769,7 @@ fn watch_stall(me: Arc<Agent>, tp: Arc<TurnProc>, last: Arc<Mutex<(std::time::In
             return;
         }
         let mut l = last.lock().unwrap_or_else(|e| e.into_inner());
-        let waiting = l.1 || me.st.lock().unwrap().making || !working_helpers_of(&me.id).is_empty();
+        let waiting = l.1 || me.st.lock().unwrap().phase == TurnPhase::Making || !working_helpers_of(&me.id).is_empty();
         if waiting {
             // the quiet clock starts again when a wait on purpose ends, not when it began
             l.0 = std::time::Instant::now();
@@ -3541,7 +3668,7 @@ fn close_idle_lives(chats: Vec<Arc<Agent>>, idle: Duration, keep: usize) -> usiz
         .filter_map(|a| {
             let live = {
                 let st = a.st.lock().unwrap();
-                st.live.clone().filter(|_| !st.running && !st.sending)
+                st.live.clone().filter(|_| !matches!(st.phase, TurnPhase::Running | TurnPhase::Preparing))
             }?;
             Some((live.idle_for(), live.exited(), a))
         })
@@ -3643,14 +3770,14 @@ impl Agent {
 
     #[cfg(test)]
     pub fn set_running_for_test(&self, on: bool) {
-        self.st.lock().unwrap().running = on;
+        self.st.lock().unwrap().phase = if on { TurnPhase::Running } else { TurnPhase::Idle };
     }
 
     /// A turn "running" as the given process, for the Stop tests.
     #[cfg(test)]
     pub fn set_turn_pid_for_test(&self, pid: u32) -> Arc<TurnProc> {
         let mut st = self.st.lock().unwrap();
-        st.running = true;
+        st.phase = TurnPhase::Running;
         st.pid = Some(pid);
         let tp = TurnProc::new(pid);
         st.proc_ = Some(tp.clone());
@@ -3751,7 +3878,7 @@ impl Agent {
     pub fn set_project(&self, path: &str) -> bool {
         {
             let mut st = self.st.lock().unwrap();
-            if st.session.is_some() || st.running {
+            if st.session.is_some() || st.phase == TurnPhase::Running {
                 return false;
             }
             st.project = Some(path.to_string());
@@ -3869,6 +3996,7 @@ impl Agent {
         }
         BUS.put("done", json!({"agent": chat.id}));
         chat.save();
+        remember_open();
         Ok(chat)
     }
 
@@ -4102,7 +4230,7 @@ impl Agent {
     pub fn set_ai(&self, kind: &str) -> bool {
         {
             let mut st = self.st.lock().unwrap();
-            if !paths::AIS.contains(&kind) || st.session.is_some() || st.running || st.log.iter().any(is_user) {
+            if !paths::AIS.contains(&kind) || st.session.is_some() || st.phase == TurnPhase::Running || st.log.iter().any(is_user) {
                 return false;
             }
             if st.ai.clone().unwrap_or_else(paths::default_ai) != kind {
@@ -4161,8 +4289,8 @@ impl Agent {
         let (stale, first_user, out) = {
             let mut st = self.st.lock().unwrap();
             st.last_event = paths::now_secs();
-            if kind == "done" {
-                st.ending = false;
+            if kind == "done" && st.phase == TurnPhase::Ending {
+                st.phase = TurnPhase::Idle;
             }
             let first_user = kind == "user" && !st.log.iter().any(is_user);
             let out = then(&mut st);
@@ -4215,7 +4343,12 @@ impl Agent {
 
     /// … whether it works: shown as a chat's turn is, though no process of the app's runs it.
     pub fn mirror_working(&self, on: bool) {
-        let was = std::mem::replace(&mut self.st.lock().unwrap().running, on);
+        let was = {
+            let mut st = self.st.lock().unwrap();
+            let was = st.phase == TurnPhase::Running;
+            st.phase = if on { TurnPhase::Running } else { TurnPhase::Idle };
+            was
+        };
         if on && !was {
             self.put("busy", json!({"value": true}));
         } else if !on && was {
@@ -4302,7 +4435,7 @@ impl Agent {
         let (queued, held) = {
             let mut st = self.st.lock().unwrap();
             // a chat being moved takes nothing here until it is there, idle or not: what is sent goes with it
-            if working(&st) || st.ending || hold || (st.moving && paths::now_secs() < st.move_until) {
+            if working(&st) || st.phase == TurnPhase::Ending || hold || (st.moving && paths::now_secs() < st.move_until) {
                 let qid = paths::random_hex(1)[..8].to_string();
                 // what the user typed goes before the app's own messages (wakes, carry-ons) waiting there
                 let at = if typed { st.queue.iter().position(|(_, _, a)| a.wake || a.app || a.kickoff.as_deref() == Some("auto")).unwrap_or(st.queue.len()) } else { st.queue.len() };
@@ -4510,7 +4643,7 @@ impl Agent {
             let (id, text, ask) = st.queue.remove(at);
             if !not_free(&st) {
                 Now::Idle(text, ask)
-            } else if hook && ask.attachments.is_empty() && st.running && !st.making && st.compact_turn.is_none() && crate::swarm::steer_now(&self.id, &text, &ask) {
+            } else if hook && ask.attachments.is_empty() && st.phase == TurnPhase::Running && st.compact_turn.is_none() && crate::swarm::steer_now(&self.id, &text, &ask) {
                 Now::Steered(text, st.queue.is_empty())
             } else {
                 // first in line, then the turn ends. Sent now by the user, it is theirs to send: Stop, which drops the
@@ -4520,7 +4653,7 @@ impl Agent {
                 }
                 let ask = Ask { wake: false, app: ask.app || ask.wake, ..ask };
                 st.queue.insert(0, (id, text, ask));
-                Now::First(st.running || st.making)
+                Now::First(matches!(st.phase, TurnPhase::Running | TurnPhase::Making))
             }
         };
         match now {
@@ -4788,7 +4921,7 @@ impl Agent {
     }
 
     /// /texture and friends: straight to the Gemini hand-off, with no agent turn.
-    fn make_texture(&self, kind: &str, what: &str) {
+    fn make_texture(self: &Arc<Self>, kind: &str, what: &str) {
         let kind = if kind == "texture" { "surface" } else { kind };
         self.put("user", json!({"text": format!("/{kind} {what}")}));
         if what.trim().is_empty() {
@@ -4799,7 +4932,7 @@ impl Agent {
         self.name_from(format!("Texture: {what}"));
         self.put("busy", json!({"value": true}));
         self.put("tool", json!({"label": "Making the texture"}));
-        self.st.lock().unwrap().making = true;
+        self.st.lock().unwrap().phase = TurnPhase::Making;
         let name: String = WORDS.find_iter(what).take(4).map(|w| capitalize(w.as_str())).collect();
         let name = if name.is_empty() { "Texture".to_string() } else { name };
         // a command typed by the user always goes through their own Gemini chat, never the paid API
@@ -4812,6 +4945,7 @@ impl Agent {
             Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
             Err(e) => Err(format!("Could not start the texture tool: {e}")),
         };
+        let mut stopped = false;
         match result {
             Ok(r) => {
                 let file = r["file"].as_str().unwrap_or("");
@@ -4844,19 +4978,32 @@ impl Agent {
             }
             Err(e) => {
                 let short = e.split("\n\nPROMPT:").next().unwrap_or("").trim().to_string();
-                let stopped = std::mem::take(&mut self.st.lock().unwrap().stopped);
+                stopped = std::mem::take(&mut self.st.lock().unwrap().stopped);
                 self.put("error", json!({"text": if stopped { "Stopped.".to_string() } else { short }}));
             }
         }
-        self.st.lock().unwrap().making = false;
-        self.put("done", json!({}));
+        {
+            let mut st = self.st.lock().unwrap();
+            st.phase = TurnPhase::Ending;
+            st.claim += 1;
+        }
+        team::finished(self, stopped);
+        research::finished(self);
+        let held = self.put_then("done", json!({}), |st| (!st.moving && !st.closed && !shutting()).then(|| take_held(st))).unwrap_or_default();
+        if !held.is_empty() {
+            if self.studio_lead() && self.paused_run() {
+                self.keep_held(held);
+            } else {
+                self.send_held(held);
+            }
+        }
     }
 
     pub fn send(self: &Arc<Self>, text: &str, ask: &Ask) {
         self.send_claimed(text, ask, false);
     }
 
-    /// `send`, for a message `ask` already claimed the chat for (`claimed`: it set `sending` in the same step in which
+    /// `send`, for a message `ask` already claimed the chat for (`claimed`: it set `Preparing` in the same step in which
     /// it found the chat idle). Otherwise the chat is claimed here, in one step with the check that it is idle, so two
     /// messages that come at once never both start a turn.
     fn send_claimed(self: &Arc<Self>, text: &str, ask: &Ask, claimed: bool) {
@@ -4865,11 +5012,14 @@ impl Agent {
         #[cfg(test)]
         self.accounts_here();
         // a compaction: the AI's own command alone, with the chat's settings as they were. `compact_ask` claimed the
-        // chat for it (`sending`), so the chat being busy is this turn itself
+        // chat for it (`Preparing`), so the chat being busy is this turn itself
         let compacting = ask.compact.clone();
         if shutting() {
             if compacting.is_some() {
-                self.st.lock().unwrap().sending = false;
+                let mut st = self.st.lock().unwrap();
+                if st.phase == TurnPhase::Preparing {
+                    st.phase = TurnPhase::Idle;
+                }
             }
             return;
         }
@@ -4878,7 +5028,7 @@ impl Agent {
         let resend = ask.resend.is_some();
         if resend {
             let st = self.st.lock().unwrap();
-            if st.running || !st.resend_due {
+            if st.phase == TurnPhase::Running || !st.resend_due {
                 return;
             }
         } else if compacting.is_none() && !claimed && not_free(&self.st.lock().unwrap()) {
@@ -4945,7 +5095,7 @@ impl Agent {
         }
         let begun = {
             let mut st = self.st.lock().unwrap();
-            let taken = if resend { st.running || !st.resend_due } else { compacting.is_none() && !claimed && not_free(&st) };
+            let taken = if resend { st.phase == TurnPhase::Running || !st.resend_due } else { compacting.is_none() && !claimed && not_free(&st) };
             if taken { None } else { begin_send(&mut st, ask, auto, paths::now_secs()) }
         };
         let Some(resumed) = begun else {
@@ -5222,10 +5372,18 @@ impl Agent {
             if compacting.is_some() {
                 return self.end_compact_turn(false, Some(missing.to_string()));
             }
+            self.end_send();
             crate::turns::forget(&self.id);
             self.put("error", json!({"text": missing}));
+            #[cfg(not(test))]
+            {
+                team::finished(self, false);
+                research::finished(self);
+            }
             self.put("done", json!({}));
-            team::release(self);
+            if !self.st.lock().unwrap().queue.is_empty() {
+                self.show_queue();
+            }
             if let Some(left) = was_left {
                 back_to_wait(&mut self.st.lock().unwrap(), left);
                 self.put("studio_waiting", json!({"value": true, "left": left.round()}));
@@ -5249,7 +5407,7 @@ impl Agent {
         // looked at again before this message goes, to a kept process as well: `accounts::keychain_changed`)
         let stop = || {
             let st = self.st.lock().unwrap();
-            st.halted || (st.running && st.stopped) || shutting()
+            st.halted || st.closed || (st.phase == TurnPhase::Running && st.stopped) || shutting()
         };
         let second_dir = account_name.as_deref().and_then(|name| crate::accounts::ready_of_until(&kind, name, &stop));
         let _ = account;
@@ -5369,6 +5527,10 @@ impl Agent {
         if kind == "opencode" {
             {
                 let mut st = self.st.lock().unwrap();
+                if st.halted || st.stopped || st.closed || shutting() {
+                    drop(st);
+                    return self.stopped_before_start();
+                }
                 now_running(&mut st);
                 st.stopped = false;
                 st.pid = None;
@@ -5553,7 +5715,7 @@ impl Agent {
         // a kept process the chat still holds is not left open beside a process per message
         let held = {
             let mut st = self.st.lock().unwrap();
-            let held = if st.running { None } else { st.live.take() };
+            let held = if st.phase == TurnPhase::Running { None } else { st.live.take() };
             if let Some(l) = &held {
                 retire(&mut st, l);
             }
@@ -5616,6 +5778,7 @@ impl Agent {
     /// would not start): the reason in the chat, and "done". A compaction's ends as a compaction turn does
     /// (`end_compact_turn`), with the reason on its row alone, so it never stays open into the next turn.
     fn ended_early(self: &Arc<Self>, reason: &str, stopped: bool) {
+        self.end_send();
         // what the user wrote to the chat for its next step (`swarm::steer`, Send now) and the hook never gave over
         // is back first in the queue: no AI is left to give it to
         let before = self.queued();
@@ -5627,9 +5790,22 @@ impl Agent {
         }
         crate::turns::forget(&self.id);
         self.put("error", json!({"text": reason}));
-        self.put("done", json!({}));
-        team::release(self);
-        if steered_back {
+        team::finished(self, stopped);
+        self.st.lock().unwrap().jobs_lost = None;
+        research::finished(self);
+        let held = if stopped {
+            self.put_then("done", json!({}), |st| (!st.moving && !st.closed && !shutting()).then(|| take_held(st))).unwrap_or_default()
+        } else {
+            self.put("done", json!({}));
+            Vec::new()
+        };
+        if !held.is_empty() {
+            if self.studio_lead() && self.paused_run() {
+                self.keep_held(held);
+            } else {
+                self.send_held(held);
+            }
+        } else if steered_back || !self.st.lock().unwrap().queue.is_empty() {
             self.show_queue();
         }
     }
@@ -5637,6 +5813,14 @@ impl Agent {
     /// Starts a command-line AI's process for one turn, hands it the message and reads it to its end on a thread of
     /// its own. False when it could not be started (said in the chat, and the turn is over).
     fn spawn_turn(self: &Arc<Self>, mut cmd: Command, kind: &str, text: &str) -> bool {
+        {
+            let st = self.st.lock().unwrap();
+            if st.halted || st.stopped || st.closed || shutting() {
+                drop(st);
+                self.stopped_before_start();
+                return false;
+            }
+        }
         // a texture request may wait minutes for the user
         cmd.env("MCP_TOOL_TIMEOUT", "900000").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         paths::quiet(&mut cmd);
@@ -5657,8 +5841,7 @@ impl Agent {
                     // that never started: ending until its "done", so no message starts a turn that this end lands in
                     let mut st = self.st.lock().unwrap();
                     st.turned = true;
-                    st.running = false;
-                    st.ending = true;
+                    st.phase = TurnPhase::Ending;
                     st.pid = None;
                     st.proc_ = None;
                 }
@@ -5763,7 +5946,7 @@ impl Agent {
             let mut st = self.st.lock().unwrap();
             // Stop, or the chat closed, since this message began to be sent (`stop_turn` finds no turn then and
             // notes it): the message is not written, and the turn ends here
-            if st.halted || st.closed {
+            if st.halted || st.stopped || st.closed || shutting() {
                 st.turned = true;
                 if st.closed {
                     retire(&mut st, &live);
@@ -5772,7 +5955,7 @@ impl Agent {
                     st.live = Some(live); // nothing was written to it: it stays for the next message
                 }
                 drop(st);
-                self.ended_early("Stopped.", true);
+                self.stopped_before_start();
                 return true;
             }
             // from here Stop finds the turn; the message is written by the turn's own thread
@@ -5922,7 +6105,7 @@ impl Agent {
     fn close_live(&self) {
         let live = {
             let mut st = self.st.lock().unwrap();
-            let live = if st.running || st.sending { None } else { st.live.take() };
+            let live = if matches!(st.phase, TurnPhase::Running | TurnPhase::Preparing) { None } else { st.live.take() };
             if let Some(l) = &live {
                 retire(&mut st, l);
             }
@@ -6383,14 +6566,13 @@ impl Agent {
     fn turn_over_at(&self, kind: &str, t: &TurnEnd) -> bool {
         let (stopped, project) = {
             let mut st = self.st.lock().unwrap();
-            st.running = false;
-            st.ending = true; // until `after_turn` writes the "done"
+            st.phase = TurnPhase::Ending; // until `after_turn` writes the "done"
             st.pid = None;
             st.proc_ = None;
             st.turned = true;
             let stopped = std::mem::take(&mut st.stopped);
             if !stopped && !shutting() && t.result_error && account_limit_of(kind, &t.result_text) && crate::accounts::AIS.contains(&kind) {
-                st.sending = true;
+                st.phase = TurnPhase::Preparing;
                 st.roll_hold = true;
             }
             (stopped, st.project.clone())
@@ -6408,12 +6590,11 @@ impl Agent {
 
     /// The chat's turn has ended: it is no longer running. Returns whether Stop ended it. `ending`: its end follows
     /// (`after_turn`, `ended_early`, `stopped_before_start`), and the chat counts as busy until its "done"
-    /// (`State::ending`).
+    /// (`TurnPhase::Ending`).
     fn turn_over_with(&self, ending: bool) -> bool {
         let (stopped, project) = {
             let mut st = self.st.lock().unwrap();
-            st.running = false;
-            st.ending = ending;
+            st.phase = if ending { TurnPhase::Ending } else { TurnPhase::Idle };
             st.pid = None;
             st.proc_ = None;
             st.turned = true;
@@ -6605,9 +6786,9 @@ impl Agent {
             if picked.is_some() {
                 st.account_pinned = true;
                 st.account_at = now;
-            } else if account != was || st.account_at == 0.0 {
+            } else if account != cur || st.account_at == 0.0 {
                 st.account_at = now;
-                if account != was {
+                if account != cur {
                     st.account_pinned = false;
                 }
             }
@@ -6670,7 +6851,7 @@ impl Agent {
         // process that was lost) it marks the turn stopped
         let stop = || {
             let st = self.st.lock().unwrap();
-            st.halted || (st.running && st.stopped) || shutting()
+            st.halted || st.closed || (st.phase == TurnPhase::Running && st.stopped) || shutting()
         };
         // the step names each writer as its turn comes; nobody to write: no step at all
         let step = |writer: &str| self.put("tool", json!({"label": summary_step(writer), "app": true}));
@@ -6885,8 +7066,7 @@ impl Agent {
     /// already ending and nobody can have claimed it.
     fn end_send(&self) {
         let mut st = self.st.lock().unwrap();
-        st.sending = false;
-        st.ending = true;
+        st.phase = TurnPhase::Ending;
         st.claim += 1;
     }
 
@@ -6899,7 +7079,9 @@ impl Agent {
             let later = std::mem::take(&mut st.queue);
             st.queue = held;
             st.queue.extend(later);
-            st.sending = false;
+            if st.phase == TurnPhase::Preparing {
+                st.phase = TurnPhase::Idle;
+            }
         }
         self.show_queue();
     }
@@ -6989,7 +7171,7 @@ impl Agent {
             st.account_pinned = false;
             st.account_name = (to >= 2).then(|| list.get(to as usize - 2).cloned()).flatten();
             // working from here until the message is under way again: what the user types now is held behind it
-            st.sending = true;
+            st.phase = TurnPhase::Preparing;
             st.resend_due = true;
             // the message goes with the rollover's decision: what a later message leaves in `sent` cannot change it
             (to, Ask { resend: Some((raw, body)), ..ask })
@@ -7025,8 +7207,7 @@ impl Agent {
             let never = std::mem::take(&mut st.resend_due);
             if never {
                 // (ending until the stopped turn's "done", `end_send`)
-                st.sending = false;
-                st.ending = true;
+                st.phase = TurnPhase::Ending;
             }
             never
         };
@@ -7122,7 +7303,10 @@ impl Agent {
         crate::limits::note_activity();
         // it does not move: the chat is no longer held for it, and the tool's own line is said now
         if held {
-            self.st.lock().unwrap().sending = false;
+            let mut st = self.st.lock().unwrap();
+            if st.phase == TurnPhase::Preparing {
+                st.phase = TurnPhase::Ending;
+            }
         }
         if held_back {
             self.put_failure(kind, &result_text);
@@ -7395,7 +7579,7 @@ impl Agent {
         }
         let (pid, making) = {
             let mut st = self.st.lock().unwrap();
-            if !(st.running || st.making) {
+            if !matches!(st.phase, TurnPhase::Running | TurnPhase::Making) {
                 // between two turns of full auto or the night: end it there
                 st.overnight_until = 0.0;
                 st.autopilot_left = 0;
@@ -7409,7 +7593,7 @@ impl Agent {
                 return None;
             }
             st.stopped = true;
-            (st.proc_.clone().filter(|_| st.running), st.making)
+            (st.proc_.clone().filter(|_| st.phase == TurnPhase::Running), st.phase == TurnPhase::Making)
         };
         if making {
             textures::skip_for(&self.id); // the waiting texture tool then ends by itself
@@ -7465,7 +7649,7 @@ impl Agent {
     /// A turn is being sent or running, or a texture is being made.
     pub fn is_working(&self) -> bool {
         let st = self.st.lock().unwrap();
-        working(&st) || st.making
+        working(&st)
     }
 
     /// The chat keeps working on its own: overnight, or a studio run's Lead.
@@ -7965,7 +8149,7 @@ pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
     let events = d["events"].as_array().cloned().unwrap_or_default();
     // the whole chat is read in before it is among the open ones: nothing (a message, a save, a move) ever finds it
     // there half made, without its conversation, its AI or its log
-    {
+    let replayed = {
         // a helper that handed its result back stays finished after a restart, so it takes no agent slot
         let mut st = agent.st.lock().unwrap();
         st.team = d["team"].as_str().map(str::to_string);
@@ -7999,7 +8183,8 @@ pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
         st.ctx = context_from_log(&st.log);
         // a compaction the app was closed (or ended) in the middle of did not go on without it
         stop_open_rows(&mut st.log);
-    }
+        st.log.clone()
+    };
     {
         let mut all = AGENTS.lock().unwrap();
         // opened meanwhile by another request: that one is the chat
@@ -8012,16 +8197,16 @@ pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
         all.push(agent.clone());
     }
     // with who started it, so the window folds an expert's chat under its Lead's
-    let mut batch: Vec<(String, Value)> = Vec::with_capacity(events.len() + 2);
+    let mut batch: Vec<(String, Value)> = Vec::with_capacity(replayed.len() + 2);
     batch.push(("agent_new".into(), restored_event(&agent.id, &agent.name(), &d)));
-    for e in &events {
+    for e in &replayed {
         let Some(kind) = e["kind"].as_str() else { continue };
         let mut shown = e.as_object().cloned().unwrap_or_default();
         shown.remove("kind");
         shown.insert("agent".into(), json!(agent.id));
         batch.push((kind.into(), Value::Object(shown)));
     }
-    let settled = events.last().map(|e| e["kind"] == "done").unwrap_or(false);
+    let settled = replayed.last().map(|e| e["kind"] == "done").unwrap_or(false);
     if !settled {
         batch.push(("done".into(), json!({"agent": agent.id}))); // it was closed mid-reply: settle the view
     }
@@ -8180,7 +8365,7 @@ pub fn move_out(id: &str, mv: &str) -> Result<Value, String> {
     }
     let st = agent.st.lock().unwrap();
     this_move(&st, mv)?;
-    if working(&st) || st.making {
+    if working(&st) {
         return Err("It is still working. It moves when the reply is over.".into());
     }
     if !st.log.iter().any(is_user) {
@@ -8562,7 +8747,7 @@ pub fn remove_agent(agent_id: &str) {
             let mut closing = CLOSING.lock().unwrap_or_else(|e| e.into_inner());
             closing.retain(|a| {
                 let st = a.st.lock().unwrap_or_else(|e| e.into_inner());
-                st.running || st.live.is_some()
+                st.phase == TurnPhase::Running || st.live.is_some()
             });
             closing.push(agent.clone());
         }
@@ -8640,7 +8825,7 @@ pub fn shut_down() {
     crate::signin::shut_down(); // a sign-in that waits for the browser
     // each ended turn settles its chat ("Stopped.", then done) before the chats are saved, for a moment at most
     let until = std::time::Instant::now() + Duration::from_secs(3);
-    while all.iter().any(|a| a.st.lock().unwrap().running) && std::time::Instant::now() < until {
+    while all.iter().any(|a| a.st.lock().unwrap().phase == TurnPhase::Running) && std::time::Instant::now() < until {
         thread::sleep(Duration::from_millis(50));
     }
 
@@ -9061,9 +9246,9 @@ mod tests {
         // the message must still be there, as it was, and typed by the user
         assert!(a.rewind(1, "Now paint it red").is_err());
         assert!(a.rewind(5, "Now paint it").is_err());
-        a.st.lock().unwrap().running = true;
+        a.st.lock().unwrap().phase = TurnPhase::Running;
         assert_eq!(a.rewind(1, "Now paint it"), Err("Wait until it finishes (or stop it), then try again.".into()));
-        a.st.lock().unwrap().running = false;
+        a.st.lock().unwrap().phase = TurnPhase::Idle;
         assert_eq!(a.rewind(1, "Now paint it"), Ok(()));
         let st = a.st.lock().unwrap();
         assert_eq!(st.log, two_turns()[..5].to_vec(), "the message and all after it are gone");
@@ -9275,7 +9460,7 @@ mod tests {
         assert!(holds_slot(&st), "the user's own chat holds one, working or not");
         st.parent = Some("lead".into());
         assert!(!holds_slot(&st), "an expert stopped or failed, with no result written");
-        st.running = true;
+        st.phase = TurnPhase::Running;
         assert!(holds_slot(&st), "while it works");
         let st = State { role: Some("research".into()), turned: true, ..Default::default() };
         assert!(!holds_slot(&st), "a researcher that is done");
@@ -9924,7 +10109,7 @@ mod tests {
             thread::sleep(Duration::from_millis(50));
         }
         assert!(reader.is_finished(), "the turn ended");
-        assert!(!a.st.lock().unwrap().running, "and the chat is not busy");
+        assert!(a.st.lock().unwrap().phase != TurnPhase::Running, "and the chat is not busy");
         let pid = fs::read_to_string(&pidfile).unwrap();
         let until = std::time::Instant::now() + Duration::from_secs(5);
         while !gone(pid.trim()) && std::time::Instant::now() < until {
@@ -10029,7 +10214,7 @@ mod tests {
         st.team = Some("w1".into());
         st.parent = Some("lead".into());
         assert!(!working_helper_of(&st, "lead"), "not working");
-        st.running = true;
+        st.phase = TurnPhase::Running;
         assert!(working_helper_of(&st, "lead"));
         assert!(!working_helper_of(&st, "other"));
         assert!(!working_helper_of(&st, ""));
@@ -10044,7 +10229,7 @@ mod tests {
         {
             let mut st = a.st.lock().unwrap();
             st.last_ask.studio = true;
-            st.sending = true; // working
+            st.phase = TurnPhase::Preparing; // working
         }
         a.ask("Also keep the course under five minutes", &Ask::default());
         let n: Value = serde_json::from_str(&fs::read_to_string(a.nudge_file()).unwrap()).unwrap();
@@ -10056,7 +10241,7 @@ mod tests {
         assert!(!a.nudge_file().exists());
         // an ordinary chat's held message nudges nothing
         let b = Agent::detached_for_test("nudge-plain", None);
-        b.st.lock().unwrap().sending = true;
+        b.st.lock().unwrap().phase = TurnPhase::Preparing;
         b.ask("hello", &Ask::default());
         assert!(!b.nudge_file().exists());
     }
@@ -10476,10 +10661,9 @@ mod tests {
         assert!(holds_slot(&st), "a helper at work");
         st.result_written = true;
         assert!(!holds_slot(&st), "finished: open to read, no slot");
-        st.running = true;
+        st.phase = TurnPhase::Running;
         assert!(holds_slot(&st), "the user messaged it: it counts again while it works");
-        st.running = false;
-        st.sending = true;
+        st.phase = TurnPhase::Preparing;
         assert!(holds_slot(&st));
     }
 
@@ -10869,13 +11053,13 @@ mod tests {
         let a = new_background_chat("Moving: busy", None).unwrap();
         assert!(move_out(&a.id, "").unwrap_err().contains("Nothing has been said"));
         a.put("user", json!({"text": "hello"}));
-        a.st.lock().unwrap().running = true;
+        a.st.lock().unwrap().phase = TurnPhase::Running;
         assert!(move_out(&a.id, "").unwrap_err().contains("still working"));
         hold_for_move(&a.id, true, "").unwrap();
         assert!(a.st.lock().unwrap().moving);
         hold_for_move(&a.id, false, "").unwrap();
         assert!(!a.st.lock().unwrap().moving);
-        a.st.lock().unwrap().running = false;
+        a.st.lock().unwrap().phase = TurnPhase::Idle;
         assert!(moved_away("no-such-chat", "").is_err());
 
         let x = Expert { id: "coder".into(), name: "Coder".into(), text: "Write code.".into() };
@@ -10976,14 +11160,14 @@ mod tests {
         // the turn's end is being written, and a message waits for it
         {
             let mut st = a.st.lock().unwrap();
-            st.ending = true;
+            st.phase = TurnPhase::Ending;
             st.queue.push(("q-1".into(), "first".into(), Ask::default()));
         }
         // its "done" and the taking of what waits are one step: taken with the chat claimed for it, no longer ending
         assert_eq!(a.done_take_held().len(), 1);
         {
             let st = a.st.lock().unwrap();
-            assert!(st.sending && !st.ending && st.queue.is_empty());
+            assert!(st.phase == TurnPhase::Preparing && st.queue.is_empty());
         }
         // a message that comes now waits for that turn; it starts none beside it
         a.ask("second", &Ask::default());
@@ -10991,17 +11175,17 @@ mod tests {
         assert!(a.st.lock().unwrap().went_for_test.is_empty(), "nothing was sent");
         // a message that got the chat first (it found it free and claimed it, as `ask` does) keeps it: the end of a
         // turn takes nothing beside it, and lets go of nothing
-        for how in ["sending", "running", "making"] {
+        for (how, ph) in [("sending", TurnPhase::Preparing), ("running", TurnPhase::Running), ("making", TurnPhase::Making)] {
             {
                 let mut st = a.st.lock().unwrap();
                 st.queue = vec![("q-3".into(), "third".into(), Ask::default())];
-                (st.sending, st.running, st.making) = (how == "sending", how == "running", how == "making");
+                st.phase = ph;
             }
             assert!(take_held(&mut a.st.lock().unwrap()).is_empty(), "{how}");
             assert!(a.done_take_held().is_empty(), "{how}");
             assert_eq!(waiting(&a), ["q-3"], "{how}: it waits for that turn's end");
             let st = a.st.lock().unwrap();
-            assert_eq!((st.sending, st.running, st.making), (how == "sending", how == "running", how == "making"), "{how}");
+            assert_eq!(st.phase, ph, "{how}");
         }
     }
 
@@ -11012,27 +11196,26 @@ mod tests {
         let guard = Sending::new(&a);
         // the turn runs: its send's claim is spent
         now_running(&mut a.st.lock().unwrap());
-        assert!(!a.st.lock().unwrap().sending && a.busy());
+        assert!(a.st.lock().unwrap().phase == TurnPhase::Running && a.busy());
         // it ends before its send has returned, and what waited is taken to go next
         {
             let mut st = a.st.lock().unwrap();
-            st.running = false;
-            st.ending = true;
+            st.phase = TurnPhase::Ending;
             st.queue.push(("q-1".into(), "next".into(), Ask::default()));
         }
         assert_eq!(a.done_take_held().len(), 1);
         drop(guard);
-        assert!(a.st.lock().unwrap().sending, "still claimed for what was taken");
+        assert_eq!(a.st.lock().unwrap().phase, TurnPhase::Preparing, "still claimed for what was taken");
         // a send that ends its turn before any AI ran gives the chat over the same way (`end_send`)
         let b = Agent::new("c-stopped-send-test".into(), "Lead");
         assert_eq!(begin_send(&mut b.st.lock().unwrap(), &Ask::default(), false, 1.0), Some(false));
         let guard = Sending::new(&b);
         b.end_send();
-        assert!(!b.st.lock().unwrap().sending && b.st.lock().unwrap().ending, "ending until its done, never free");
+        assert_eq!(b.st.lock().unwrap().phase, TurnPhase::Ending, "ending until its done, never free");
         b.st.lock().unwrap().queue.push(("q-1".into(), "next".into(), Ask::default()));
         assert_eq!(b.done_take_held().len(), 1);
         drop(guard);
-        assert!(b.st.lock().unwrap().sending);
+        assert_eq!(b.st.lock().unwrap().phase, TurnPhase::Preparing);
         // an ordinary send that never got as far lets go as it did
         let c = Agent::new("c-plain-send-test".into(), "Lead");
         assert_eq!(begin_send(&mut c.st.lock().unwrap(), &Ask::default(), false, 1.0), Some(false));
@@ -12373,7 +12556,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
             begin_send(&mut a.st.lock().unwrap(), &Ask::default(), false, 0.0);
             // (its turn ends, and warns again)
             let mut st = a.st.lock().unwrap();
-            st.sending = false;
+            st.phase = TurnPhase::Idle;
             st.near_window = near();
         }
         thread::sleep(quick * 3);
@@ -12389,7 +12572,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         b.write_ahead_when_idle("claude");
         until(&b, |_| started(&gave_up));
         begin_send(&mut b.st.lock().unwrap(), &Ask::default(), false, 0.0);
-        b.st.lock().unwrap().sending = false;
+        b.st.lock().unwrap().phase = TurnPhase::Idle;
         until(&b, |st| !st.writing_ahead);
         until(&b, |_| gave_up.load(Ordering::SeqCst));
         assert!(b.st.lock().unwrap().handover_summary.is_none());
@@ -12480,9 +12663,9 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         a.st.lock().unwrap().accounts_for_test = crate::accounts::stand_in_now();
         a.send("Now add a lock", &Ask::default());
         // the turn stops counting as running and the chat goes on counting as working in one breath
-        a.st.lock().unwrap().running = true;
+        a.st.lock().unwrap().phase = TurnPhase::Running;
         assert!(!a.turn_over_at("claude", &limit_end(None)));
-        assert!(a.busy() && !a.st.lock().unwrap().running);
+        assert!(a.busy() && a.st.lock().unwrap().phase != TurnPhase::Running);
         // a message arriving in that moment (typed, a Review decision, an expert's wake) is held, not sent
         a.ask("And paint it red", &Ask::default());
         {
@@ -12515,29 +12698,29 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         // a turn whose end was not held, and a message got in first: nothing is sent over it, the turn ends as before
         let b = chat_on_first("c-roll-gap-2");
         b.send("Now add a lock", &Ask::default());
-        b.st.lock().unwrap().sending = true;
+        b.st.lock().unwrap().phase = TurnPhase::Preparing;
         b.after_turn("claude", limit_end(None), "", Some((false, 1)), false);
         {
             let mut st = b.st.lock().unwrap();
             assert!(st.resent_for_test.is_empty() && st.account == 1 && !st.resend_due);
-            st.sending = false;
+            st.phase = TurnPhase::Idle;
         }
         assert!(crate::accounts::used_until("claude", 1, paths::now_secs()).is_some(), "the account is marked all the same");
         // a held end that does not move after all (the other account cannot take it) lets the chat go
         crate::accounts::stand_in(true, false);
         let c = chat_on_first("c-roll-gap-3");
         c.send("Now add a lock", &Ask::default());
-        c.st.lock().unwrap().running = true;
+        c.st.lock().unwrap().phase = TurnPhase::Running;
         c.turn_over_at("claude", &limit_end(None));
         assert!(c.busy());
         c.after_turn("claude", limit_end(None), "", Some((false, 1)), false);
         assert!(!c.busy() && c.st.lock().unwrap().resent_for_test.is_empty());
         // only the account's limit holds a chat: any other end, and any other AI, does not
         let d = chat_on_first("c-roll-gap-4");
-        d.st.lock().unwrap().running = true;
+        d.st.lock().unwrap().phase = TurnPhase::Running;
         d.turn_over_at("claude", &TurnEnd { got_result: true, result_error: true, result_text: "API Error: 429 rate limit exceeded".into(), ..TurnEnd::default() });
         assert!(!d.busy());
-        d.st.lock().unwrap().running = true;
+        d.st.lock().unwrap().phase = TurnPhase::Running;
         d.turn_over_at("cursor", &limit_end(None));
         assert!(!d.busy());
     }
@@ -12754,9 +12937,9 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         let file = || serde_json::from_str::<Value>(&fs::read_to_string(chat_file(&a.id)).unwrap()).unwrap();
         assert_eq!(file()["pinned"], true);
         // archiving a working chat is refused; a finished one closes and leaves the lists, without being deleted
-        a.st.lock().unwrap().running = true;
+        a.st.lock().unwrap().phase = TurnPhase::Running;
         assert!(archive_chat(&a.id).is_err_and(|e| e.contains("still working")));
-        a.st.lock().unwrap().running = false;
+        a.st.lock().unwrap().phase = TurnPhase::Idle;
         assert!(archive_chat(&a.id).is_ok());
         assert!(get(&a.id).is_none(), "it closed");
         assert!(chat_file(&a.id).exists(), "it is still saved");
@@ -12807,7 +12990,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
     fn a_message_sent_while_a_turn_is_being_ended_waits_for_its_done() {
         let a = Agent::new("c-ending-race".into(), "Ending");
         a.st.lock().unwrap().ai = Some("claude".into());
-        a.st.lock().unwrap().running = true;
+        a.st.lock().unwrap().phase = TurnPhase::Running;
         // the turn's process is over; its end (changes, jobs, "done") is still to be written
         a.turn_over_at("claude", &TurnEnd::default());
         LAUNCHES_FOR_TEST.with(|l| *l.borrow_mut() = Some(Vec::new()));
@@ -13252,14 +13435,14 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         let dropped = |hold: bool, due: bool| {
             {
                 let mut st = a.st.lock().unwrap();
-                st.sending = true;
+                st.phase = TurnPhase::Preparing;
                 st.roll_hold = hold;
                 st.resend_due = due;
             }
             drop(Sending::new(&a));
             let mut st = a.st.lock().unwrap();
-            let still = st.sending;
-            st.sending = false;
+            let still = st.phase == TurnPhase::Preparing;
+            st.phase = TurnPhase::Idle;
             st.roll_hold = false;
             st.resend_due = false;
             still
@@ -13396,14 +13579,14 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
             let mut st = a.st.lock().unwrap();
             st.account = account;
             st.account_name = (account == 2).then(|| "claude-2-goes".to_string());
-            st.running = true;
+            st.phase = TurnPhase::Running;
         }
         account_removed("claude", "claude-2-goes");
         assert!(on_it.st.lock().unwrap().stopped, "its turn is asked to stop before the folder goes");
         assert!(!other.st.lock().unwrap().stopped, "a chat on the user's own account is left alone");
         for a in [&on_it, &other] {
             let mut st = a.st.lock().unwrap();
-            st.running = false;
+            st.phase = TurnPhase::Idle;
             st.stopped = false;
         }
         // the slots they hold are given back: every test shares MAX_AGENTS
@@ -13429,10 +13612,10 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         let (one, two, other) = (chat_in(&path), chat_in(&path), chat_in(&other_path));
         let open = |a: &Arc<Agent>| agents().iter().any(|b| b.id == a.id);
         // one of its chats working: nothing happens
-        one.st.lock().unwrap().running = true;
+        one.st.lock().unwrap().phase = TurnPhase::Running;
         assert!(delete_project(&path, false).is_err());
         assert!(open(&one) && open(&two));
-        one.st.lock().unwrap().running = false;
+        one.st.lock().unwrap().phase = TurnPhase::Idle;
         // both idle: the project goes, and its two chats close; the other project's chat stays open
         delete_project(&path, false).unwrap();
         assert!(!open(&one) && !open(&two) && open(&other));
@@ -14030,7 +14213,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         };
         assert!(not(&|st| st.ctx.used = Some(199_999)), "under the threshold");
         assert!(not(&|st| st.ctx.cache_until = None), "its cache time is not known");
-        assert!(not(&|st| st.running = true), "working");
+        assert!(not(&|st| st.phase = TurnPhase::Running), "working");
         assert!(not(&|st| st.queue.push(("q".into(), "next".into(), Ask::default()))), "a message waits");
         assert!(not(&|st| st.studio_waiting = true), "waiting on the user");
         assert!(not(&|st| st.last_compacted = true), "its last turn was a compaction");
@@ -14053,9 +14236,9 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
     fn compact_is_refused_while_working_before_a_conversation_and_where_the_ai_cannot() {
         let a = chat_on_first("c-compact-refused");
         a.st.lock().unwrap().ai = Some("claude".into());
-        a.st.lock().unwrap().running = true;
+        a.st.lock().unwrap().phase = TurnPhase::Running;
         assert_eq!(a.compact_ask("manual").err(), Some(COMPACT_BUSY));
-        a.st.lock().unwrap().running = false;
+        a.st.lock().unwrap().phase = TurnPhase::Idle;
         a.st.lock().unwrap().session = None;
         assert_eq!(a.compact_ask("manual").err(), Some(COMPACT_EMPTY));
         let fresh = Agent::detached_for_test("c-compact-empty", None);
@@ -14102,7 +14285,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         assert!(a.busy());
         // (no turn was sent for these, so nothing lets go of them: they must not hold agent slots other tests need)
         for c in [&a, &g, &cur] {
-            c.st.lock().unwrap().sending = false;
+            c.st.lock().unwrap().phase = TurnPhase::Idle;
         }
     }
 
@@ -14329,7 +14512,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
             {
                 let mut st = a.st.lock().unwrap();
                 st.ai = Some(ai.into());
-                st.running = true; // working, as during a turn (no process: tests start no AI)
+                st.phase = TurnPhase::Running; // working, as during a turn (no process: tests start no AI)
                 st.hook_workspace = Some(ws.clone());
                 st.queue.push(("q-older".into(), "older".into(), Ask::default()));
                 st.queue.push(("q-1".into(), "Use blue instead".into(), Ask::default()));
@@ -14369,7 +14552,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         fs::create_dir_all(&ws).unwrap();
         {
             let mut st = g.st.lock().unwrap();
-            st.running = true;
+            st.phase = TurnPhase::Running;
             st.hook_workspace = Some(ws);
         }
         assert!(!crate::swarm::steerable_now(&g));
@@ -14384,10 +14567,10 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
             {
                 let mut st = c.st.lock().unwrap();
                 match set {
-                    0 => st.sending = true,
-                    1 => st.ending = true,
+                    0 => st.phase = TurnPhase::Preparing,
+                    1 => st.phase = TurnPhase::Ending,
                     _ => {
-                        st.running = true;
+                        st.phase = TurnPhase::Running;
                         st.compact_turn = Some(CompactRow { cid: "c-1".into(), why: "manual".into(), before: None, state: "running" });
                     }
                 }
@@ -14420,7 +14603,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
             let st = a.st.lock().unwrap();
             let queue: Vec<(&str, bool)> = st.queue.iter().map(|(_, t, ask)| (t.as_str(), ask.shown)).collect();
             assert_eq!(queue, [("Use blue instead", true), ("older", false)], "first, and not shown in the chat again");
-            assert!(!st.running && !st.ending && !st.sending, "the chat is free");
+            assert_eq!(st.phase, TurnPhase::Idle, "the chat is free");
         }
         assert!(crate::swarm::live::take_steer(&a.id).is_empty(), "nothing left for a hook");
         remove_agent(&a.id.clone());
@@ -14433,7 +14616,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
             {
                 let mut st = a.st.lock().unwrap();
                 st.ai = Some("chatgpt".into());
-                st.running = true;
+                st.phase = TurnPhase::Running;
                 st.queue.push(("q-1".into(), "Raise the tower".into(), Ask { wake, ..Default::default() }));
                 if compact_then {
                     st.compact_then = Some("q-1".into());
@@ -14520,6 +14703,54 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         let b = open_chat(&id).unwrap();
         let rows: Vec<(String, String)> = b.st.lock().unwrap().log.iter().filter(|e| e["kind"] == "compact").map(|e| (e["cid"].as_str().unwrap().to_string(), e["state"].as_str().unwrap().to_string())).collect();
         assert_eq!(rows, [("r-quit".to_string(), "stopped".to_string()), ("r-old".to_string(), "done".to_string())]);
+        let bus_quit = BUS.after(0, 0.0).into_iter().rev().find(|e| e["agent"] == id.as_str() && e["kind"] == "compact" && e["cid"] == "r-quit").unwrap();
+        assert_eq!(bus_quit["state"], "stopped", "BUS replay must reflect sanitized state");
         remove_agent(&id);
+    }
+
+    #[test]
+    fn bus_ring_bounds_memory_and_hydrates_after_eviction() {
+        let bus = Bus { state: Mutex::new(BusState::new()), cond: Condvar::new() };
+        for i in 0..(BUS_CAP + 25) {
+            bus.put("text", json!({"agent": "old", "text": format!("msg {i}")}));
+        }
+        bus.put("setup", json!({"text": "global note"}));
+        let last_id = BUS_CAP + 26;
+        assert_eq!(bus.state.lock().unwrap().items.len(), BUS_CAP);
+        assert_eq!(bus.state.lock().unwrap().base_id, 26);
+        assert_eq!(bus.after(last_id - 2, 0.0).len(), 2);
+
+        let a = Agent::new("c-hydrate".into(), "Hydrated");
+        {
+            let mut st = a.st.lock().unwrap();
+            st.ai = Some("claude".into());
+            st.log.push(json!({"kind": "user", "text": "hello"}));
+            st.log.push(json!({"kind": "text", "text": "hi there"}));
+        }
+        let snap = events_after_with(&bus, &[a], 0, 0.0);
+        assert!(snap.iter().any(|e| e["kind"] == "agent_new" && e["agent"] == "c-hydrate"));
+        assert!(snap.iter().any(|e| e["kind"] == "user" && e["text"] == "hello"));
+        assert!(snap.iter().any(|e| e["kind"] == "setup" && e["text"] == "global note"));
+        assert_eq!(snap.last().and_then(|e| e["id"].as_u64()), Some(last_id as u64));
+    }
+
+    #[test]
+    fn a_catch_up_with_nothing_in_it_waits_for_the_next_event_instead_of_spinning() {
+        let bus = Arc::new(Bus { state: Mutex::new(BusState::new()), cond: Condvar::new() });
+        for i in 0..(BUS_CAP + 25) {
+            bus.put("text", json!({"agent": "old", "text": format!("msg {i}")}));
+        }
+        let t = std::time::Instant::now();
+        assert!(events_after_with(&bus, &[], 0, 0.3).is_empty());
+        assert!(t.elapsed() >= Duration::from_millis(250), "it waited, as a poll does");
+        let b = bus.clone();
+        let put = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            b.put("setup", json!({"text": "new"}));
+        });
+        let got = events_after_with(&bus, &[], 0, 3.0);
+        put.join().unwrap();
+        assert_eq!(got.len(), 1);
+        assert!(got[0]["id"].as_u64().unwrap() as usize > BUS_CAP + 25, "the page moves on from it");
     }
 }

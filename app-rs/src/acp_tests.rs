@@ -208,7 +208,7 @@ impl Chat {
     fn wait(&self) {
         let until = std::time::Instant::now() + Duration::from_secs(25);
         // (a turn's end is written after it stops running: `State::ending` holds until its "done")
-        while { let st = self.a.st.lock().unwrap(); st.running || st.ending } {
+        while { let st = self.a.st.lock().unwrap(); matches!(st.phase, TurnPhase::Running | TurnPhase::Ending) } {
             assert!(std::time::Instant::now() < until, "the turn never ended: {:?}", self.a.st.lock().unwrap().log);
             thread::sleep(Duration::from_millis(20));
         }

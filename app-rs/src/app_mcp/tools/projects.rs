@@ -208,8 +208,8 @@ fn create(call: &Call, args: &Map<String, Value>) -> Outcome {
         }
         Some(root) => {
             let dir = Path::new(&root);
-            if !dir.is_absolute() {
-                return Err(fail("invalid_request", "workspaceRoot must be a full path."));
+            if !dir.is_absolute() || !crate::paths::on_local_disk(&root) {
+                return Err(fail("invalid_request", "workspaceRoot must be a full path on a local disk."));
             }
             if projects::known(&root) {
                 return Err(fail("invalid_request", "That folder is already a project."));
@@ -223,6 +223,10 @@ fn create(call: &Call, args: &Map<String, Value>) -> Outcome {
                 let (Some(parent), Some(name)) = (dir.parent(), dir.file_name()) else {
                     return Err(fail("invalid_request", "workspaceRoot must name a folder inside another."));
                 };
+                let parent_str = parent.display().to_string();
+                if !crate::paths::on_local_disk(&parent_str) {
+                    return Err(fail("invalid_request", "workspaceRoot must name a folder on a local disk."));
+                }
                 let name = name.to_string_lossy().to_string();
                 let card = CardSpec { title: "Make a project".into(), text: format!("Make a new project folder {} in {}.", quote(&name), parent.display()), allow: "Make it".into() };
                 // a new folder in the user's projects folders goes ahead in Full auto; one anywhere else an AI names is
