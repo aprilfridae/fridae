@@ -392,6 +392,8 @@ fn learning_get(path: &str, url: &str) -> Option<Reply> {
                 _ => json!({"ok": false, "changes": [], "error": "The change history could not be read."}),
             })
         }
+        // Settings › Knowledge › Skills cleanup: the skills Fridae made, counted by state, the stale and archived first
+        "/api/skills/cleanup" => send_json(crate::skill_usage::summary()),
         _ => return None,
     })
 }
@@ -436,6 +438,19 @@ fn learning_post(path: &str, body: &Value) -> Reply {
                 return send_json(json!({"ok": false, "why": "No such change"}));
             }
             send_json(learning_cli(&["learn", "undo", id, "--by", "user", "--json"]).unwrap_or_else(|| json!({"ok": false, "why": "The change could not be undone."})))
+        }
+        // Skills cleanup's buttons: `{action: "keep", key}` pins a skill, `{action: "restore", key}` brings an archived
+        // one back into the library
+        "/api/skills/cleanup" => {
+            let key = body["key"].as_str().unwrap_or("");
+            if key.is_empty() || key.len() > 600 || key.contains('\0') || key.split('/').any(|p| p == ".." || p.is_empty()) {
+                return send_json(json!({"ok": false, "error": "No such skill."}));
+            }
+            send_json(match body["action"].as_str() {
+                Some("keep") => crate::skill_usage::keep(key),
+                Some("restore") => crate::skill_usage::restore(key),
+                _ => json!({"ok": false, "error": "action must be keep or restore."}),
+            })
         }
         _ => not_found(),
     }
@@ -997,7 +1012,7 @@ fn post(path: &str, body: Value) -> Reply {
         "/api/rag/setup" => send_json(crate::rag::setup(&body)),
         "/api/rag/test" => send_json(crate::rag::test_query(&body)),
         "/api/rag/rebuild" => send_json(crate::rag::rebuild()),
-        p if p.starts_with("/api/learning/") || p == "/api/about-you" => learning_post(p, &body),
+        p if p.starts_with("/api/learning/") || p == "/api/about-you" || p == "/api/skills/cleanup" => learning_post(p, &body),
         "/api/remote/discover" | "/api/remote/pair" | "/api/remote/ask" | "/api/remote/ask-wait" | "/api/remote/forget" => send_json(crate::remote_client::api_post(path, &body)),
         "/api/remove" => {
             if let Some(a) = target {

@@ -176,6 +176,8 @@ def undo(entry_id, by="user"):
         if entry is None:
             return {"ok": False, "why": "No such change", "path": ""}
         path = entry["path"]
+        if entry.get("action") in ("archive", "restore") and entry.get("to"):
+            return _undo_move(entry, by)
         now = _read(path)
         if _sha(now) != entry.get("after"):
             return {"ok": False, "why": "Changed since", "path": path}
@@ -192,6 +194,80 @@ def undo(entry_id, by="user"):
             rbxpaths.write_atomic(path, put_back.encode("utf-8"))
         _record(entry.get("kind") or "note", "undo", path, now, put_back, by, chat=entry.get("chat"), undoes=entry_id)
     return {"ok": True, "path": path}
+
+
+def _undo_move(entry, by):
+    """Undo of a skill folder's archive or restore (under the ledger lock): the folder goes back where it was, while it
+    is still where the move left it and nothing has taken its old place."""
+    src, dest = os.path.dirname(entry["to"]), os.path.dirname(entry["path"])
+    if _sha(_read(entry["to"])) != entry.get("before") or os.path.lexists(dest):
+        return {"ok": False, "why": "Changed since", "path": entry["path"]}
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    rbxpaths.replace(src, dest)
+    body = _read(entry["path"])
+    line = {"id": _new_id(), "at": time.time(), "by": by, "chat": entry.get("chat"), "kind": "skill", "action": "undo",
+            "path": entry["path"], "before": None, "after": _keep_blob(body), "why": None, "flag": None,
+            "undoes": entry["id"], "to": None}
+    _append(line)
+    return {"ok": True, "path": entry["path"]}
+
+
+# ------------------------------------------------------------ skill cleanup (the app's skill_usage)
+ARCHIVE = ".archive"
+
+
+def _skill_folder(d):
+    """The skill folder (absolute) when d is <Knowledge>/<Category>/Skills/<name> holding SKILL.md, else KitError."""
+    know = os.path.realpath(rbxpaths.knowledge_dir())
+    d = os.path.abspath(str(d or "").rstrip("/\\"))
+    real = os.path.realpath(d)
+    if not rbxpaths.is_inside(real, know) or real == know or os.path.islink(d):
+        raise KitError("Only a skill folder in Knowledge is moved.")
+    if not os.path.isfile(os.path.join(d, "SKILL.md")):
+        raise KitError("No skill there: %s" % d)
+    return d
+
+
+def _free_dir(path):
+    out, n = path, 2
+    while os.path.lexists(out):
+        out, n = "%s %d" % (path, n), n + 1
+    return out
+
+
+def _move_skill(src, dest, action, by, why):
+    with _locked():
+        body = _read(os.path.join(src, "SKILL.md"))
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        rbxpaths.replace(src, dest)
+        to = os.path.join(dest, "SKILL.md")
+        line = {"id": _new_id(), "at": time.time(), "by": by, "chat": None, "kind": "skill", "action": action,
+                "path": os.path.abspath(os.path.join(src, "SKILL.md")), "before": _keep_blob(body), "after": None,
+                "why": why, "flag": None, "to": os.path.abspath(to)}
+        _append(line)
+    return {"ok": True, "path": dest, "id": line["id"]}
+
+
+def archive_skill(d, by="cleanup", why=None):
+    """Puts a skill an AI made away: <Category>/Skills/<name> moves to <Category>/Skills/.archive/<name> (out of the
+    library, never deleted), recorded in the change history. {ok, path: where it went, id}."""
+    d = _skill_folder(d)
+    parent = os.path.dirname(d)
+    if os.path.basename(parent) == ARCHIVE:
+        raise KitError("That skill is put away already.")
+    dest = _free_dir(os.path.join(parent, ARCHIVE, os.path.basename(d)))
+    return _move_skill(d, dest, "archive", by, why or "Cleaned up: 1 skill archived")
+
+
+def restore_skill(d, by="cleanup", why=None):
+    """Brings an archived skill back into the library: <Category>/Skills/.archive/<name> moves back to
+    <Category>/Skills/<name> (<name> 2 when that is taken), recorded in the change history. {ok, path, id}."""
+    d = _skill_folder(d)
+    parent = os.path.dirname(d)
+    if os.path.basename(parent) != ARCHIVE:
+        raise KitError("That skill is not put away.")
+    dest = _free_dir(os.path.join(os.path.dirname(parent), os.path.basename(d)))
+    return _move_skill(d, dest, "restore", by, why or "Restored: 1 skill")
 
 
 def prune_blobs(now):
@@ -504,8 +580,22 @@ def cmd_profile(a):
     _print(rbxnotes.profile_ops(ops, by=a.by or "user"), a.json)
 
 
+def cmd_archive(a):
+    try:
+        _print(archive_skill(a.folder, a.by, a.why), a.json)
+    except (KitError, OSError) as e:
+        _print({"ok": False, "why": str(e)}, a.json)
+
+
+def cmd_restore(a):
+    try:
+        _print(restore_skill(a.folder, a.by, a.why), a.json)
+    except (KitError, OSError) as e:
+        _print({"ok": False, "why": str(e)}, a.json)
+
+
 def register(sub):
-    p = sub.add_parser("learn", help="the change history of the user's notes, rules and skills: history, undo, scan")
+    p = sub.add_parser("learn", help="the change history of the user's notes, rules and skills: history, undo, archive, restore, scan")
     s = p.add_subparsers(dest="learn_cmd")
     h = s.add_parser("history", help="the latest changes, newest first")
     h.add_argument("--limit", type=int, default=50)
@@ -517,6 +607,14 @@ def register(sub):
     u.add_argument("--by", default="user")
     u.add_argument("--json", action="store_true")
     u.set_defaults(fn=cmd_undo)
+    for name, fn, what in (("archive", cmd_archive, "put a skill away in its Skills/.archive folder (skill cleanup)"),
+                           ("restore", cmd_restore, "bring an archived skill back into the library")):
+        m = s.add_parser(name, help=what)
+        m.add_argument("folder")
+        m.add_argument("--by", default="cleanup")
+        m.add_argument("--why", default=None)
+        m.add_argument("--json", action="store_true")
+        m.set_defaults(fn=fn)
     c = s.add_parser("scan", help="the safety scan of the text on standard input")
     c.add_argument("--json", action="store_true")
     c.set_defaults(fn=cmd_scan)

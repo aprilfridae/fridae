@@ -2168,9 +2168,10 @@ fn with_handover(st: &State, text: &str) -> String {
     }
 }
 
-/// Skills loaded in this chat (`State::loaded_skills`), each once.
+/// Skills loaded in this chat (`State::loaded_skills`), each once; every load counts as a use (`skill_usage::bump`).
 fn note_loaded(st: &mut State, names: Vec<String>) {
     for n in names {
+        crate::skill_usage::bump(&n);
         if !st.loaded_skills.contains(&n) {
             st.loaded_skills.push(n);
         }

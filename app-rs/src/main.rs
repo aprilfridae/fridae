@@ -43,6 +43,7 @@ mod opencode;
 mod orchestrator;
 mod signin;
 mod skills;
+mod skill_usage;
 mod paths;
 mod plugin;
 mod procs;

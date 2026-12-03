@@ -287,6 +287,8 @@ struct Entry {
     applies: String,
     pinned: bool,
     native: bool,
+    /// Its folder as skill_usage keys it (None outside Knowledge): a stale skill is suggested last.
+    key: Option<String>,
     /// Its content words (stemmed): the id's words, the description's and the examples'.
     words: HashSet<String>,
 }
@@ -317,6 +319,7 @@ impl Index {
                     applies: text(e, "applies"),
                     pinned: e["pinned"] == true,
                     native: e["claude_native"] == true,
+                    key: e["dir"].as_str().and_then(crate::skill_usage::key_for_dir),
                 }
             })
             .collect();
@@ -631,13 +634,14 @@ fn suggest_in(index: &Index, text: &str, kind: &str, ai: &str, already: &[String
     let kind = if matches!(kind, "game" | "plain") { kind } else { "" };
     let loaded: HashSet<String> = already.iter().map(|s| s.trim().to_lowercase()).collect();
     let keep = |e: &Entry| usable(e, kind, ai, &loaded);
-    let picked = match service() {
+    let mut picked = match service() {
         Some((model, hits)) => {
             let (min, rel) = thresholds(&model);
             within(service_found(index, &hits, &keep), min, rel)
         }
         None => within(keyword_hits(index, &query, &keep), KEYWORD_MIN, KEYWORD_REL),
     };
+    stale_last(index, &mut picked, &crate::skill_usage::stale_keys());
     let items: Vec<(String, String)> = picked
         .iter()
         .map(|(i, _)| {
@@ -646,6 +650,13 @@ fn suggest_in(index: &Index, text: &str, kind: &str, ai: &str, already: &[String
         })
         .collect();
     suggestion_line(&items)
+}
+
+/// Skills the cleanup marked stale (unused 14 days) go after the others, each group keeping its order.
+fn stale_last(index: &Index, picked: &mut [(usize, f64)], stale: &HashSet<String>) {
+    if !stale.is_empty() {
+        picked.sort_by_key(|(i, _)| index.entries[*i].key.as_ref().is_some_and(|k| stale.contains(k)));
+    }
 }
 
 /// The skills an `rbx_skill load` (or its old name `rbx_guide`) call loads, lower case: its name and names (topic
@@ -1142,6 +1153,7 @@ fn check_notes() -> Value {
 /// Python run of a few seconds beside the app; nothing waits on it). A check that failed is tried again after `RETRY`.
 #[cfg_attr(test, allow(dead_code))]
 pub fn upkeep_watch() {
+    std::thread::spawn(crate::skill_usage::watch); // skills an AI made, tidied when unused (skill_usage)
     let mut failed: Option<Instant> = None;
     loop {
         std::thread::sleep(UPKEEP_LOOK);
