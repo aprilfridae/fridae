@@ -83,6 +83,17 @@ class LearnApplyTests(unittest.TestCase):
         # undo of an applied item puts it back
         self.assertTrue(self.learn.undo(out[3]["entry"])["ok"])
         self.assertIn("0.2 seconds", self.read(path))
+        # Redo: the undo's own line undone puts the patch back
+        undo_line = next(l for l in self.learn.history() if l.get("undoes") == out[3]["entry"])
+        self.assertTrue(self.learn.undo(undo_line["id"])["ok"])
+        self.assertIn("0.15 seconds", self.read(path))
+        # an undone new skill goes to .trash and Redo brings it back
+        skill_path = out[4]["path"]
+        self.assertTrue(self.learn.undo(out[4]["entry"])["ok"])
+        self.assertFalse(os.path.exists(skill_path))
+        undo_line = next(l for l in self.learn.history() if l.get("undoes") == out[4]["entry"])
+        self.assertTrue(self.learn.undo(undo_line["id"])["ok"])
+        self.assertTrue(os.path.isfile(skill_path))
 
     def test_duplicate_note_dropped_with_reason(self):
         note = {"kind": "note", "scope": "all", "title": "Menus use the soft blue", "text": "Menus use the soft blue palette, never the default grey.", "because": "soft blue"}

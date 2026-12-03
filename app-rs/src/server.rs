@@ -407,6 +407,11 @@ fn learning_get(path: &str, url: &str) -> Option<Reply> {
         // running (`vault_mode::status`), and what a switch to the user's own vault would send to the Trash
         "/api/vault/mode" => send_json(crate::vault_mode::status()),
         "/api/vault/own-preview" => send_json(crate::vault_mode::preview()),
+        // the Learned chip's "Ask me first" and Settings › Knowledge › Learning's "Waiting for your OK"
+        "/api/learning/pending" => send_json(match learning_cli(&["learn", "pending", "--json"]) {
+            Some(v @ Value::Array(_)) => json!({"ok": true, "items": v}),
+            _ => json!({"ok": false, "items": [], "error": "What waits for your OK could not be read."}),
+        }),
         // past-chat search (chat_index.rs): Command+K's "Search every chat", ranked as chat_search ranks
         "/api/chats/search" => {
             let q = unescape(&query(url, "q").unwrap_or_default().replace('+', " "));
@@ -472,6 +477,19 @@ fn learning_cli_fed(args: &[&str], input: &str) -> Option<Value> {
     serde_json::from_str(out.trim()).ok()
 }
 
+/// The chat a learning route names (`chat`, or `agent` as the other routes say it).
+fn learning_chat(body: &Value) -> Option<std::sync::Arc<agents::Agent>> {
+    body["chat"].as_str().or_else(|| body["agent"].as_str()).filter(|c| !c.is_empty()).and_then(agents::get)
+}
+
+/// A chip item's new status on its chat (`learned_item`), when the request names the chat and the review.
+fn learning_item_put(body: &Value, item: &str, status: &str, extra: Value) {
+    let review = body["review"].as_str().unwrap_or("");
+    if let (Some(agent), false, false) = (learning_chat(body), review.is_empty(), item.is_empty()) {
+        agent.put("learned_item", crate::learning::item_event(review, item, status, extra));
+    }
+}
+
 /// `POST /api/learning/...`.
 fn learning_post(path: &str, body: &Value) -> Reply {
     match path {
@@ -507,6 +525,63 @@ fn learning_post(path: &str, body: &Value) -> Reply {
         "/api/vault/mode" => send_json(crate::vault_mode::api_post(body)),
         // a question card's button (`ask_user`): `{chat, card, choice | text | skip}`, sent as the user's message
         "/api/chat/answer" => send_json(crate::app_mcp::tools::ask::answer(body)),
+        // `/learn` typed alone (`{chat}`): a review now, or after the turn under way; `/learn <folder or URL>`
+        // (`{chat, source, ...the message box's switches}`): a normal turn that saves one skill from the source
+        "/api/learning/run" => {
+            let Some(agent) = learning_chat(body) else { return send_json(json!({"ok": false, "error": "That chat is gone."})) };
+            let source = body["source"].as_str().unwrap_or("").trim().to_string();
+            if source.is_empty() {
+                return send_json(crate::learning::ask_now(&agent));
+            }
+            if let Some(why) = agent.refuses_messages() {
+                return send_json(json!({"ok": false, "error": why}));
+            }
+            match crate::learning::source_message(&source) {
+                Err(why) => send_json(json!({"ok": false, "error": why})),
+                Ok(text) => {
+                    // the chat shows what was typed; the AI is sent the whole instruction (already shown: `Ask::shown`)
+                    agent.put("user", json!({"text": format!("/learn {source}"), "from": "you"}));
+                    crate::learning::source_started(&agent.id);
+                    let ask = agents::Ask { shown: true, from: agents::Sender::You, ..build_ask(body) };
+                    thread::spawn(move || agent.ask(&text, &ask));
+                    send_json(json!({"ok": true, "now": true, "source": true}))
+                }
+            }
+        }
+        // the chip's or Settings' Save and Skip of what waits (`{id, action: save|skip, chat?, review?}`): the chat's
+        // chip hears of it (`learned_item`)
+        "/api/learning/decide" => {
+            let (id, action) = (body["id"].as_str().unwrap_or(""), body["action"].as_str().unwrap_or(""));
+            if !learning_entry_id_ok(id) || !matches!(action, "save" | "skip") {
+                return send_json(json!({"ok": false, "why": "Nothing waits under that id."}));
+            }
+            let out = learning_cli(&["learn", "decide", id, action, "--json"]).unwrap_or_else(|| json!({"ok": false, "why": "It could not be saved."}));
+            if out["ok"] == true {
+                learning_item_put(body, id, out["status"].as_str().unwrap_or(if action == "save" { "saved" } else { "rejected" }), json!({"entry": out["entry"], "path": out["path"]}));
+            }
+            send_json(out)
+        }
+        // the chip's Undo (`{entry, chat?, review?, item?}`) and Redo (`{entry: the undo's entry, redo: true, ...}`):
+        // `/api/learning/undo`'s putting back, and the chat's chip told of it; "Changed since" leaves the file alone
+        "/api/learning/item-undo" => {
+            let entry = body["entry"].as_str().unwrap_or("");
+            if !learning_entry_id_ok(entry) {
+                return send_json(json!({"ok": false, "why": "No such change"}));
+            }
+            let mut out = learning_cli(&["learn", "undo", entry, "--by", "user", "--json"]).unwrap_or_else(|| json!({"ok": false, "why": "The change could not be undone."}));
+            if out["ok"] == true {
+                // the undo's own line: what Redo puts back
+                let undo = learning_cli(&["learn", "history", "--json", "--limit", "20"]).and_then(|h| h.as_array().and_then(|a| a.iter().find(|l| l["undoes"] == entry).map(|l| l["id"].clone()))).unwrap_or(Value::Null);
+                out["undo"] = undo.clone();
+                let item = body["item"].as_str().unwrap_or("").to_string();
+                if body["redo"] == true {
+                    learning_item_put(body, &item, "saved", json!({"entry": undo}));
+                } else {
+                    learning_item_put(body, &item, "undone", json!({"undo_entry": undo}));
+                }
+            }
+            send_json(out)
+        }
         _ => not_found(),
     }
 }

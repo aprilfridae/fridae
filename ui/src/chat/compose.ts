@@ -404,6 +404,10 @@ export function send(overrideSteer?: boolean) {
   /* "/btw ..." is a side question, answered aside while the chat goes on (Btw.tsx); it never goes to the chat */
   const btw = /^\/btw(?:\s+([\s\S]*))?$/i.exec(said);
   if (btw) { askBtw(p, (btw[1] || "").trim(), (q) => { if (cur() === p && !text().trim() && C.box) { C.box.value = "/btw " + q; fit(); } }); C.box!.value = ""; fit(); return; }
+  /* "/learn" alone: Fridae reviews this chat now (or when the turn ends); "/learn <folder or link>": the chat's AI
+     turns that source into one skill (learning/mod.rs) */
+  const learn = /^\/learn(?:\s+([\s\S]*))?$/i.exec(said);
+  if (learn && !C.pending.some((a) => a.name)) { learnNow(p, (learn[1] || "").trim()); return; }
   if (p.busy && !said && !C.pending.some((a) => a.name)) { api("/api/stop", { agent: p.id }); return; }
   const ready = C.pending.filter((a) => a.name);
   if (!said && !ready.length) return;
@@ -428,12 +432,25 @@ async function sendFromDraft() {
   if (C.pending.some((a) => !a.name && !a.failed)) return;
   if (text().trim() === "/compact") { note("Start a conversation before compacting this chat."); return; }
   if (/^\/btw(\s|$)/i.test(text().trim())) { note("Start a conversation first: a side question is about what a chat is doing."); return; }
+  if (/^\/learn$/i.test(text().trim())) { note("Start a conversation first: /learn reviews what a chat taught Fridae."); return; }
   const id = await H.ensureChat(H.curProj);
   if (!id) return;
   /* an account picked on the empty page goes to the new chat before its first message (AccountChip) */
   const acct = C.draftAccount; C.draftAccount = null;
   if (acct && acct.ai === H.chatAi(H.agents.get(id))) await api("/api/chat-account", { agent: id, account: acct.name }).catch(() => {});
   if (H.current === id && H.agents.get(id)) send();
+}
+/* /learn: a review of this chat (the Learned chip shows what it saved), or with a folder or link, a turn that saves one
+   skill from it; the words go back in the box if the app refuses */
+function learnNow(p: any, source: string) {
+  const said = text();
+  C.box!.value = ""; fit();
+  const back = (why: string) => { if (!text().trim() && C.box) { C.box.value = said; fit(); } note(why); };
+  api("/api/learning/run", Object.assign({ chat: p.id, source }, source ? { studio: false, selftest: C.selfTest, gemini: C.geminiMode, autopilot: C.autoPilot, overnight: C.overNight, full: C.fullAuto, model: modelOf(p) || null, effort: effortOf(p), attachments: [] } : {}))
+    .then((r) => {
+      if (!r || !r.ok) { back((r && r.error) || "Fridae could not start the review."); return; }
+      if (!source && !r.now) note(r.running ? "Fridae is reviewing this chat already." : "Fridae will review this chat when this turn ends.");
+    }, () => back("Could not reach the app."));
 }
 /* a message in the chosen ordinary mode (Full auto) */
 function plainSend(p: any, said: string, ready: Att[], compactFirst?: boolean, steer?: boolean) {

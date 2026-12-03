@@ -2,7 +2,6 @@
 //! `/learn`), the chat's own AI on its smaller model reads the reviewed span in a run without tools and answers with
 //! JSON items. The app checks them (`validate`), `rbx learn apply` (or `propose`, with "Ask me first") writes them and
 //! records each in the change history, and a `learned` event goes on the chat for the Learned chip.
-#![cfg_attr(not(test), allow(dead_code))] // until the turn hook (Task 18) runs it
 
 use std::time::Duration;
 
@@ -138,6 +137,7 @@ fn cut_end(s: &str, n: usize) -> String {
 /// (the oldest dropped only when they alone would not fit), then About you, the House rules, the loaded skills in
 /// full, the conversation (older text cut from the middle), the notes found and the skills nearby, each given what is
 /// left.
+#[cfg_attr(not(test), allow(dead_code))] // the plan's interface; `run` adds what the app was told and the categories
 pub fn build_prompt(span: &Span, about: &str, rules: &str, notes: &[(String, String)], loaded: &[(String, String)], nearby: &[(String, String)]) -> String {
     build_prompt_with(span, about, rules, notes, loaded, nearby, "", "")
 }

@@ -176,7 +176,7 @@ def undo(entry_id, by="user"):
         if entry is None:
             return {"ok": False, "why": "No such change", "path": ""}
         path = entry["path"]
-        if entry.get("action") in ("expire", "undo"):
+        if entry.get("action") == "expire":
             return {"ok": False, "why": "That line only records what happened; there is nothing to put back",
                     "path": path}
         if entry.get("action") in ("archive", "restore") and entry.get("to"):

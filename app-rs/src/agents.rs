@@ -7836,6 +7836,9 @@ impl Agent {
             });
         }
         let mut held = self.done_take_held();
+        // the learning reviewer, when a review is due or was asked for (`learning::after_turn`: on its own thread, never waited for)
+        let end = crate::learning::End { stopped, failed: result_error || !got_result, compaction };
+        crate::learning::after_turn(self, &end);
         // autopilot: the agent ends each reply by saying whether there is more it can do alone; if so, it is told to carry on
         let reply = self.last_reply();
         let last_line = reply.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
@@ -8097,13 +8100,11 @@ impl Agent {
     }
 
     /// The chat's AI as a writer of a run without tools (`Writer::of`): the learning reviewer clones it.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn chat_writer(&self) -> Writer {
         Writer::of(&self.st.lock().unwrap())
     }
 
     /// The skills loaded in this chat, each once (`State::loaded_skills`).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn loaded_skills(&self) -> Vec<String> {
         self.st.lock().unwrap().loaded_skills.clone()
     }

@@ -3,7 +3,6 @@
 //! scan finds nothing in it, and (a skill patch) the skill was loaded in this chat, may be edited, and its `old` text
 //! occurs exactly once. Each failure drops that item only. Checks 5 and 6 (duplicates, near-copies, names and
 //! categories) need the Python side and run in `rbx learn apply`.
-#![cfg_attr(not(test), allow(dead_code))] // until the turn hook (Task 18) runs it
 
 use serde_json::{json, Value};
 
