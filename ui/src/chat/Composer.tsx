@@ -19,7 +19,7 @@ import { MachineChip, MachineMenu } from "../remote/Machines";
 import { AccountSection, accountChoice } from "./AccountChip";
 import { boxMachine } from "../remote/remote";
 import { HERE } from "../remote/route";
-import { CompactToggle, compactSend } from "./Context";
+import { CompactWake, compactSend } from "./Context";
 import { Sprout } from "./Sprout";
 import { BtwCard, closeBtw } from "./Btw";
 
@@ -283,7 +283,7 @@ export function Dock() {
     <div class="dock" ref={dock}>
       <ExpertBar h={p} />
       <div class="composer" hidden={helper}>
-        {/* along the top: the buttons, what it is doing now, and Compact */}
+        {/* along the top: the buttons and what it is doing now */}
         <div class="c-bar">
           {/* the buttons; each one's menu grows up out of the middle of the box */}
           <span class="c-picks">
@@ -304,10 +304,8 @@ export function Dock() {
             </span>
           </span>
           <span id="now" title={busy ? p.now || "" : ""}>{now}</span>
-          <span class="c-end">
-            {/* When you return: whether the next message compacts first (Context.tsx) */}
-            <CompactToggle p={p} />
-          </span>
+          {/* When you return: the send button says when the next message compacts first (Context.tsx) */}
+          <CompactWake p={p} />
         </div>
         <div class={"atts" + (C.pending.length ? " has" : "")} id="atts">
           {C.pending.map((a) => (

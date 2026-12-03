@@ -106,9 +106,6 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
 .ctx-btn:active:not(:disabled) { transform: scale(0.97); }
 .ctx-btn:disabled { opacity: 0.45; }
 /* When you return: "Compact 640k" or "Keep 640k", pressed while the next message compacts first */
-.ctx-keep { font-variant-numeric: tabular-nums; }
-.ctx-keep[aria-pressed="true"] { color: var(--text); background: var(--press); }
-.ctx-keep .ct-n { font-weight: 400; color: var(--dim); }
 /* in the chat's pull-down bar (Head.tsx): T3's "Context" row, its label muted, at the bar's right before the chat's state */
 .chathead .ctx-top { margin-left: auto; gap: 4px; }
 .chathead .ctx-top + .meta { margin-left: 0; }

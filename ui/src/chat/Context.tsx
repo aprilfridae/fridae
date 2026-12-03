@@ -5,7 +5,7 @@ import { useEffect } from "preact/hooks";
 import { H } from "./host";
 import { api } from "../api";
 import { poke } from "./chatStore";
-import { cannotCompact, compactNow, ctxOf, idleDue, keeps, meterOf, setKeep, tokens, wakeAtExpiry } from "./compact";
+import { cannotCompact, compactNow, ctxOf, idleDue, keeps, meterOf, tokens, wakeAtExpiry } from "./compact";
 
 export const SHRINK = <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7" /></svg>;
 
@@ -69,20 +69,13 @@ export function ContextTop({ p }: { p: any }) {
   );
 }
 
-/* Beside Send, as T3 has it: while the next message compacts first (When you return), "Compact 640k" or "Keep 640k" */
-export function CompactToggle({ p }: { p: any }) {
+/* No button in the message box (the user found one there too much: Compact is in the chat's bar above); only the
+   send button's name says when the next message compacts first (compactSend), and this keeps it right the moment
+   the cache runs out */
+export function CompactWake({ p }: { p: any }) {
   const due = idleDue(p), c = ctxOf(p);
-  /* the send button changes by itself the moment the cache runs out */
   useEffect(() => wakeAtExpiry(p), [p?.id, c?.cache_until, due]);
-  if (!due || !c) return null;
-  const n = tokens(c.used), keep = keeps(p);
-  return (
-    <button class="ctx-btn ctx-keep" type="button" aria-pressed={keep ? "false" : "true"} onClick={() => setKeep(p, !keep)}
-      title={(keep ? "Next send keeps all " + n + " tokens." : "Next send compacts " + n + " tokens first.") + "\n" + (keep ? "Press to compact first." : "Press to keep the full history.")}
-      aria-label={keep ? "Keep all " + n + " tokens of history when sending. Press to compact first" : "Compact " + n + " tokens of history before sending. Press to keep the full history"}>
-      {SHRINK}<span class="ct-word">{keep ? "Keep" : "Compact"}</span><span class="ct-n">{n}</span>
-    </button>
-  );
+  return null;
 }
 /* the send button's name and tooltip while the next message compacts first, or null */
 export function compactSend(p: any): { label: string; tip: string } | null {

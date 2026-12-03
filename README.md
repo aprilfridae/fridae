@@ -252,7 +252,8 @@ Fridae's own folder and brought up to date after every turn, and every chat asks
   <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> steers the oldest queued message and <kbd>Option</kbd>+<kbd>↑</kbd> takes the newest
   back into the box to edit. Settings, General, **When sending while a chat works** makes Steer the default
   (then the button queues instead); a queued message you typed is still there if you close the chat and open it again. If a message can't be sent, its words and files come back. A chat compacts itself once it holds about
-  400,000 tokens; change that, or leave it to the AI, in Settings, Chats, **Compact after**. A chat that moved to
+  400,000 tokens; change that, or leave it to the AI, in Settings, Chats, **Compact after**. To compact it now, use
+  **Compact** in the chat's bar (its tab at the top), not the message box. A chat that moved to
   another of your accounts when one ran out goes back to the first once its usage resets. When a Gemini account's
   weekly or session allowance is used up, Google quietly offers it Gemini 4 Hydrogen alone: new Gemini chats then
   start on another of your Gemini accounts that has room, and each chat's model menu lists what its own account is
