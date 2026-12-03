@@ -101,6 +101,13 @@ notes, Fridae's own how-to guides, the Studio team's notes and your game's own n
 keeps), and the agent reads only the part it needs. The Roblox notes are a trimmed copy of
 [LihFolk Vault V2](https://github.com/lihfolk-cy/v2-vault) (CC BY 4.0). The rules every agent must follow are always given in full.
 
+You choose your knowledge vault: **Fridae's vault** (those Roblox notes plus UI and coding notes, copied into your
+Knowledge folder) or **My own vault** (an empty Knowledge folder that fills only with what you and your AIs save).
+Nothing is copied until you pick; the welcome card asks first, otherwise each new chat asks above its start card.
+Settings, Knowledge, **Which vault** switches later: going to your own vault moves Fridae's notes and skills you
+haven't changed to the Trash (the ones you changed stay, as yours), and going back copies them in again without
+writing over anything there.
+
 `fridae-cli --mcp` (`fridae-cli.exe` on Windows) is a standard MCP tool server, so the same tools work
 in Cursor, Codex, Gemini CLI and other agents.
 
@@ -263,8 +270,8 @@ Cursor or a terminal when they're installed.
 charts. Chats made without a project sit under **No project**. <kbd>⌘</kbd> <kbd>K</kbd> (<kbd>Ctrl</kbd> <kbd>K</kbd>
 on Windows) opens the palette, and <kbd>⌘</kbd> <kbd>/</kbd> lists every shortcut. On a Mac the menu bar has Edit (copy, paste,
 undo), View (zoom in and out), Window (minimize, zoom) and Quit (<kbd>⌘</kbd> <kbd>Q</kbd>). Fridae opens where you
-left it, at the same size. The first time you open it, a welcome card walks you through signing in to an AI,
-checking Studio and Blender, and making your first project. If something goes wrong, Settings, About, **Copy
+left it, at the same size. The first time you open it, a welcome card walks you through choosing your knowledge vault,
+signing in to an AI, checking Studio and Blender, and making your first project. If something goes wrong, Settings, About, **Copy
 diagnostic report** copies what to send (versions and recent errors, with keys, emails and your home folder taken
 out).
 

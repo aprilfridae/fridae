@@ -1,4 +1,5 @@
-/* Settings, Knowledge: the knowledge index, Fridae's vault (Download, Pull newest and what the last one brought),
+/* Settings, Knowledge: Fridae's vault or your own (VaultChoice), with Download, Pull newest and what the last one
+   brought while on Fridae's vault; the knowledge index,
    sharing what you make, and the maintainer's submissions. */
 import { useState } from "preact/hooks";
 import { openSetup } from "../windows";
@@ -12,15 +13,18 @@ import { Rag } from "./Rag";
 import { AboutYou } from "./AboutYou";
 import { Submissions } from "./Submissions";
 import { SkillsCleanup } from "./SkillsCleanup";
+import { VaultChoice, useVaultOwn } from "./VaultChoice";
 import { changed, poke, sh, shMode, shPrepare, shSend, shSetMode, vt, vtGo, vtGood, vtKind, vtList, vtReportLine, vtReveal, vtShortName } from "./skills-data";
 
 function Vault() {
   const st = vt.st, good = vtGood(st), line = good ? vtReportLine(good) : "", merged = vtList(good, "merged");
   const when = st ? [st.release ? "Release " + st.release : "", st.checked_at ? "checked " + ago(st.checked_at) : ""].filter(Boolean).join(" · ") : "";
+  const own = useVaultOwn();
   return (
-    <Group id="set-vault" find="download guides roblox" title="Knowledge vault">
-      <SettingsRow id="set-vault-get" title="Fridae's vault" descId="vt-line"
-        desc={!st ? "" : st.downloaded ? (when ? when.charAt(0).toUpperCase() + when.slice(1) : "") : "Skills and Roblox guides from Fridae's vault, checked by Fridae's maintainer. The Roblox guides are not on this computer yet: press Download to get them. Until then, Fridae's searches have no Roblox guides."}
+    <Group id="set-vault" find="download guides roblox vault own" title="Knowledge vault">
+      <VaultChoice />
+      <SettingsRow id="set-vault-get" title="Fridae's vault" descId="vt-line" hidden={own}
+        desc={!st ? "" : st.downloaded ? (when ? when.charAt(0).toUpperCase() + when.slice(1) : "") : "Skills and Roblox guides from Fridae's vault, checked by Fridae's maintainer. The guides come with the app; Download gets the newest."}
         ctl={<button class="pill" id="vt-go" hidden={!st} disabled={vt.getting} onClick={vtGo}>{st ? (st.downloaded ? "Pull newest" : "Download") : ""}</button>}
         after={<p class="sub sk-err" id="vt-err" role="status">{vt.err}</p>}>
         <p class="sr-status" id="vt-note" role="status">{vt.getting ? "Getting the vault…" : ""}</p>
