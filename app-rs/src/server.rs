@@ -1059,6 +1059,11 @@ fn post(path: &str, body: Value) -> Reply {
         "/api/restore-chat" => send_json(json!({"ok": agents::restore_chat(&text_of("id"))})),
         // the sidebar's Pin to top and Archive (agents.rs `set_pinned`, `archive_chat`); Put back undoes Archive
         "/api/chat-pin" => send_json(json!({"ok": agents::set_pinned(&text_of("id"), body["on"].as_bool().unwrap_or(true))})),
+        // the sidebar's move of a chat to another project of the same computer, by drag or its menu ("" No project)
+        "/api/chat-project" => send_json(match agents::move_chat_project(&text_of("id"), &text_of("project")) {
+            Ok(moved) => json!({"ok": true, "moved": moved, "project": if text_of("project").trim().is_empty() { json!({"path": ""}) } else { projects::describe(text_of("project").trim()) }}),
+            Err(e) => json!({"ok": false, "error": e}),
+        }),
         "/api/chat-archive" => send_json(match text_of("action").as_str() {
             "put_back" => json!({"ok": agents::unarchive_chat(&text_of("id"))}),
             _ => match agents::archive_chat(&text_of("id")) {

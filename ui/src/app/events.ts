@@ -308,6 +308,13 @@ export function bootApp() {
     projectRenamed,
     projectDeleted,
     openChat: (id: string) => { select(id); setView("chat"); },
+    /* a chat moved to another project (the sidebar's drag or menu): listed there at once, and the project comes along
+       to the front when the chat is the one in front (its "project" event, which follows, says the same) */
+    chatMoved: (id: string, project: any) => {
+      const p = app.agents.get(id); if (!p) return;
+      p.project = project && typeof project === "object" ? project : { path: "" }; p.projectId = p.project.projectId || ""; delete app.wantProj[id];
+      if (app.current === id) select(id); else sideToStore();
+    },
     newChat: (key: string) => { closeSetup(); closeUsage(); showProject(key, "chat"); showDraft(key); f.chat.front(true); },
     ink: () => INK_RGB,
     anyBusy: () => [...app.agents.values()].some((x) => x.busy),

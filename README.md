@@ -88,6 +88,8 @@ ps. this shit is completely vibe coded
 - **Right-click anything in the sidebar.** Projects, chats and experts each have a menu: rename, close, delete,
   pin a chat to the top of its project, or archive a finished one out of the list (Settings, Chats, **Archived
   chats**, or find it with <kbd>⌘</kbd> <kbd>K</kbd>). A deleted chat can be put back.
+- **Move a chat to another project.** Drag its row onto another project (or **No project**), or use **Move to** in
+  its right-click menu. A chat already started carries on in the new project's folder with everything said so far.
 - **Windows, macOS and Linux.** A Linux server with no screen can run Fridae too, driven from your other computers.
 - **Nothing happens behind your back.** Fridae never publishes, spends money or deletes your work without asking.
 - **Light on your computer.** Its background checks slow down while no AI is working and pause while the window

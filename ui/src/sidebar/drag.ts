@@ -1,10 +1,12 @@
-/* Dragging a project to another place in its box (Games, Programs, Websites), or a box's heading to move the whole
+/* Dragging a chat onto another project (dragChat), a project to another place in its box (Games, Programs, Websites), or a box's heading to move the whole
    box (its heading and its projects) among the others, after T3 Code's sidebar drag (Sidebar.pointer.ts, MIT; see
    THIRD_PARTY.md): the drag starts only once the pointer has moved 6px, so a press still opens the project or folds
    the box; what is dragged follows the pointer while the others slide out of its way; the list scrolls near its
    edges; Escape, the window losing focus or the pointer being taken away put it back; a drag swallows the click that
    ends it. Alt+↑ and Alt+↓ move the project or box the keyboard is on. The orders are kept by order.ts. */
 import { placeAt, placeBox } from "./order";
+import { dropTarget, moveChat } from "./moveChat";
+import { cssZoom } from "../util";
 
 const START = 6, EDGE = 36, SLIDE = "transform 160ms cubic-bezier(0.2, 0, 0, 1)";
 const reduced = () => { try { return matchMedia("(prefers-reduced-motion: reduce)").matches; } catch (e) { return false; } };
@@ -115,9 +117,82 @@ function dragAmong(ev: PointerEvent, list: HTMLElement, units: HTMLElement[][], 
   addEventListener("keydown", key, true); addEventListener("blur", cancel);
 }
 
+/* A chat's row dragged onto another project's row (or anywhere in that project's box, or No project) moves the chat
+   there (moveChat.ts). Its name follows the pointer; the row it would land on lights up, and nothing lights where it
+   can't go (another computer's project, or the one it is in). The list scrolls near its edges; Escape, the window
+   losing focus or the pointer being taken away leave it where it was; a drag swallows the click that ends it. */
+function dragChat(ev: PointerEvent, list: HTMLElement, row: HTMLElement, id: string) {
+  const x0 = ev.clientX, y0 = ev.clientY, pid = ev.pointerId;
+  let on = false, ghost: HTMLElement | null = null, over: HTMLElement | null = null, to: string | null = null, raf = 0, lastX = x0, lastY = y0;
+  const mark = (el: HTMLElement | null) => { if (over === el) return; if (over) over.classList.remove("drop-on"); over = el; if (el) el.classList.add("drop-on"); };
+  /* the project row under the pointer: a project's own row, or the row of the box the pointer is in */
+  const aim = () => {
+    const z = cssZoom();
+    if (ghost) ghost.style.transform = `translate(${(lastX + 14) / z}px, ${(lastY + 10) / z}px)`;
+    const hit = document.elementFromPoint(lastX, lastY), box = hit && hit.closest<HTMLElement>("#proj-list .pbox");
+    const target = box ? box.querySelector<HTMLElement>(":scope > .proj[data-k]") : hit && hit.closest<HTMLElement>("#proj-list .proj[data-k]");
+    to = target ? dropTarget(id, target.dataset.k || "") : null;
+    mark(to !== null ? target : null);
+    if (ghost) ghost.classList.toggle("can", to !== null);
+  };
+  const scroll = () => {
+    raf = 0; if (!on) return;
+    const lr = list.getBoundingClientRect(), upBy = lastY - lr.top, downBy = lr.bottom - lastY;
+    const v = upBy < EDGE ? -Math.ceil((EDGE - upBy) / 4) : downBy < EDGE ? Math.ceil((EDGE - downBy) / 4) : 0;
+    if (v) { list.scrollTop += v; aim(); raf = requestAnimationFrame(scroll); }
+  };
+  const begin = () => {
+    on = true;
+    ghost = document.createElement("div");
+    ghost.className = "chat-ghost";
+    ghost.setAttribute("aria-hidden", "true");
+    ghost.textContent = (row.querySelector("b") || row).textContent || "Chat";
+    document.body.appendChild(ghost);
+    document.body.classList.add("c-dragging");
+    row.classList.add("dragging");
+    try { list.setPointerCapture(pid); } catch (e) {}
+  };
+  const move = (e: PointerEvent) => {
+    if (e.pointerId !== pid) return;
+    lastX = e.clientX; lastY = e.clientY;
+    if (!on) { if (Math.hypot(lastX - x0, lastY - y0) < START) return; begin(); }
+    e.preventDefault();
+    aim();
+    if (!raf) raf = requestAnimationFrame(scroll);
+  };
+  const done = (keep: boolean) => {
+    removeEventListener("pointermove", move, true); removeEventListener("pointerup", up, true); removeEventListener("pointercancel", cancel, true);
+    removeEventListener("keydown", key, true); removeEventListener("blur", cancel);
+    if (raf) cancelAnimationFrame(raf);
+    try { list.releasePointerCapture(pid); } catch (e) {}
+    if (!on) return;
+    const swallow = (c: Event) => { c.stopPropagation(); c.preventDefault(); };
+    const release = () => setTimeout(() => removeEventListener("click", swallow, true), 0);
+    addEventListener("click", swallow, true);
+    if (keep) release();
+    else { const let_go = () => { removeEventListener("pointerup", let_go, true); release(); }; addEventListener("pointerup", let_go, true); setTimeout(let_go, 4000); }
+    if (ghost) ghost.remove();
+    mark(null);
+    row.classList.remove("dragging"); document.body.classList.remove("c-dragging");
+    if (keep && to !== null) moveChat(id, to);
+  };
+  const up = (e: PointerEvent) => { if (e.pointerId === pid) done(true); };
+  const cancel = () => done(false);
+  const key = (e: KeyboardEvent) => { if (e.key === "Escape" && on) { e.preventDefault(); e.stopPropagation(); done(false); } };
+  addEventListener("pointermove", move, true); addEventListener("pointerup", up, true); addEventListener("pointercancel", cancel, true);
+  addEventListener("keydown", key, true); addEventListener("blur", cancel);
+}
+
 export function startDrag(ev: PointerEvent, list: HTMLElement) {
   if (ev.button !== 0 || ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
   const t = ev.target as Element;
+  /* a chat's row: to another project */
+  const chat = t.closest<HTMLElement>(".s-chat > .s-row");
+  if (chat) {
+    const k = chat.dataset.k || "";
+    if (k.startsWith("c:")) dragChat(ev, list, chat, k.slice(2));
+    return;
+  }
   /* a box's heading: the whole box among the others */
   const cat = t.closest<HTMLElement>(".side-list > .p-cat");
   if (cat) {

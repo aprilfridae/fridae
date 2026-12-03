@@ -4147,6 +4147,75 @@ impl Agent {
         true
     }
 
+    /// Move this chat to another project (`to`, a folder Fridae knows), or out of any project (`to` empty): the
+    /// sidebar lists it there from now on. A chat already started carries on in the new folder with a new
+    /// conversation, handed the chat so far, as a switch of AI is (the AI's own conversation belongs to the folder it
+    /// began in), and told it moved. Ok(false) when it is already there. Never while it works, and never a helper's
+    /// chat (it stays with the run that started it).
+    pub fn move_to_project(&self, to: &str) -> Result<bool, String> {
+        let to = to.trim();
+        if !to.is_empty() && !projects::known(to) {
+            return Err("That project isn't in Fridae.".into());
+        }
+        let left = {
+            let mut st = self.st.lock().unwrap();
+            if is_helper(&st) {
+                return Err("A helper's chat stays with the run that started it.".into());
+            }
+            if not_free(&st) {
+                return Err("Wait until it finishes (or stop it), then move it.".into());
+            }
+            let was = st.project.clone().filter(|p| !p.is_empty());
+            let same = match (&was, to) {
+                (None, "") => true,
+                (Some(w), t) => !t.is_empty() && projects::same(w, t),
+                _ => false,
+            };
+            if same {
+                return Ok(false);
+            }
+            let left = if st.session.is_some() || st.log.iter().any(is_user) {
+                let ai = st.ai.clone().unwrap_or_else(paths::default_ai);
+                let all = st.log.len();
+                hand_over(&mut st, all, ai_label(&ai), true);
+                let name = |p: &Option<String>| p.as_deref().map(|p| format!("the project \"{}\" ({p})", projects::name_of(p))).unwrap_or_else(|| "no project".to_string());
+                let now = if to.is_empty() { None } else { Some(to.to_string()) };
+                let note = format!(
+                    "[The user moved this chat. It was moved from {} to {}. Work from here on happens in the new place; paths from before the move may point to the old one. Look at the new place as it is before carrying on.]\n\n",
+                    name(&was),
+                    name(&now)
+                );
+                st.handover = Some(format!("{note}{}", st.handover.take().unwrap_or_default()));
+                st.session = None;
+                // a conversation of the AI's own waiting to be carried on began in the old folder too
+                st.carry = None;
+                let left = st.live.take();
+                if let Some(l) = &left {
+                    retire(&mut st, l);
+                }
+                left
+            } else {
+                None
+            };
+            st.project = if to.is_empty() { None } else { Some(to.to_string()) };
+            left
+        };
+        // the old conversation's toolbox key stops working; the next turn gets one of its own
+        crate::app_mcp::keys::global().revoke_chat(&self.id);
+        if to.is_empty() {
+            self.put("project", json!({"path": "", "name": ""}));
+        } else {
+            projects::touch(to);
+            self.put("project", projects::describe(to));
+            crate::skills::warm(Some(to));
+        }
+        self.save();
+        if let Some(l) = left {
+            thread::spawn(move || l.close());
+        }
+        Ok(true)
+    }
+
     /// What the agent said in its latest turn.
     pub fn last_reply(&self) -> String {
         let st = self.st.lock().unwrap();
@@ -8550,6 +8619,19 @@ pub fn set_pinned(chat_id: &str, on: bool) -> bool {
     }
 }
 
+/// The sidebar's move of a chat to another project (`Agent::move_to_project`; `to` empty: out of any project). A saved
+/// chat that is not open is opened for it and closed again after, so it stays as the user left it.
+pub fn move_chat_project(chat_id: &str, to: &str) -> Result<bool, String> {
+    let chat_id = paths::base_name(chat_id);
+    let was_open = get(&chat_id).is_some();
+    let a = open_chat(&chat_id).ok_or("That chat is gone, or too many chats are open to move it now.")?;
+    let r = a.move_to_project(to);
+    if !was_open {
+        remove_agent(&chat_id);
+    }
+    r
+}
+
 /// Archive a finished chat: it closes (as Close in the sidebar closes it) and leaves the sidebar and the chat list,
 /// without being deleted. Settings › Chats lists it, to open or put back. Never while it is working.
 pub fn archive_chat(chat_id: &str) -> Result<(), String> {
@@ -8777,6 +8859,15 @@ pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
         shown.remove("kind");
         shown.insert("agent".into(), json!(agent.id));
         batch.push((kind.into(), Value::Object(shown)));
+    }
+    // the chat's project as it is saved, said last: a log may have no "project" event at all (a chat moved in from
+    // another computer, or one tied before its first message was saved), and the window lists a chat by it
+    if let Some(p) = agent.project().filter(|p| !p.is_empty()) {
+        let mut pe = projects::describe(&p);
+        if let Some(o) = pe.as_object_mut() {
+            o.insert("agent".into(), json!(agent.id));
+        }
+        batch.push(("project".into(), pe));
     }
     let settled = replayed.last().map(|e| e["kind"] == "done").unwrap_or(false);
     if !settled {
@@ -14392,6 +14483,85 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         // the slots they hold are given back: every test shares MAX_AGENTS
         remove_agent(&on_it.id);
         remove_agent(&other.id);
+    }
+
+    #[test]
+    fn a_reopened_chat_says_its_project_even_when_its_log_never_did() {
+        // a chat saved tied to a project whose log has no "project" event (one moved in, or an old one): reopened, the
+        // window is still told its project, so the sidebar lists it there and not under No project
+        let dir = paths::test_dir("reopen-project").join("Keep");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.display().to_string();
+        let id = format!("c{}-77", (paths::now_secs() * 1000.0) as u64);
+        let _ = fs::create_dir_all(paths::work("chats"));
+        let d = json!({"id": id, "name": "Kept", "project": path, "ai": "claude", "events": [{"kind": "user", "text": "hi"}, {"kind": "done"}]});
+        fs::write(chat_file(&id), d.to_string()).unwrap();
+        let n = BUS.after(0, 0.0).len();
+        let a = open_chat(&id).expect("reopened");
+        let told = BUS.after(n, 0.0).into_iter().filter(|e| e["agent"] == id.as_str() && e["kind"] == "project").last();
+        assert_eq!(told.as_ref().and_then(|e| e["path"].as_str()), Some(path.as_str()), "{told:?}");
+        remove_agent(&a.id);
+    }
+
+    #[test]
+    fn a_chat_moves_to_another_project_and_carries_on_there_with_the_chat_so_far() {
+        let root = paths::test_dir("move-chat-project");
+        let (from_dir, to_dir) = (root.join("Castle"), root.join("Lake"));
+        for d in [&from_dir, &to_dir] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let (from, to) = (from_dir.display().to_string(), to_dir.display().to_string());
+        crate::projects::add(&from, Some("plain")).unwrap();
+        crate::projects::add(&to, Some("plain")).unwrap();
+        let a = Agent::detached_for_test("move-proj-test", Some(&from));
+        {
+            let mut st = a.st.lock().unwrap();
+            st.log.push(json!({"kind": "user", "text": "Build a door"}));
+            st.log.push(json!({"kind": "text", "text": "The door is in."}));
+            st.session = Some("old-session".into());
+        }
+        // working: refused, nothing changes
+        a.set_running_for_test(true);
+        assert!(a.move_to_project(&to).is_err());
+        assert_eq!(a.project().as_deref(), Some(from.as_str()));
+        a.set_running_for_test(false);
+        // a folder Fridae doesn't know: refused
+        assert!(a.move_to_project(&root.join("Nowhere").display().to_string()).is_err());
+        // the same project: nothing to do
+        assert_eq!(a.move_to_project(&from), Ok(false));
+        assert_eq!(a.st.lock().unwrap().session.as_deref(), Some("old-session"));
+        // moved: a new conversation in the new folder, handed the chat so far and told it moved
+        assert_eq!(a.move_to_project(&to), Ok(true));
+        {
+            let st = a.st.lock().unwrap();
+            assert_eq!(st.project.as_deref(), Some(to.as_str()));
+            assert!(st.session.is_none(), "the AI's conversation belongs to the old folder");
+            let h = st.handover.as_deref().unwrap();
+            assert!(h.contains("moved from the project") && h.contains("Castle") && h.contains("Lake") && h.contains("Build a door"), "{h}");
+            let last = st.log.iter().rev().find(|e| e["kind"] == "project").unwrap();
+            assert_eq!(last["path"].as_str(), Some(to.as_str()));
+        }
+        // out of any project: No project, and the window is told so
+        assert_eq!(a.move_to_project(""), Ok(true));
+        let st = a.st.lock().unwrap();
+        assert!(st.project.is_none());
+        assert_eq!(st.log.iter().rev().find(|e| e["kind"] == "project").unwrap()["path"], "");
+    }
+
+    #[test]
+    fn a_chat_not_started_yet_just_changes_project_and_a_helper_never_moves() {
+        let root = paths::test_dir("move-chat-fresh");
+        let to_dir = root.join("Pond");
+        fs::create_dir_all(&to_dir).unwrap();
+        let to = to_dir.display().to_string();
+        crate::projects::add(&to, Some("plain")).unwrap();
+        let a = Agent::detached_for_test("move-fresh-test", None);
+        assert_eq!(a.move_to_project(&to), Ok(true));
+        assert_eq!(a.project().as_deref(), Some(to.as_str()));
+        assert!(a.st.lock().unwrap().handover.is_none(), "nothing said yet: nothing to hand over");
+        let h = Agent::detached_for_test("move-helper-test", None);
+        h.st.lock().unwrap().parent = Some("c1-lead".into());
+        assert!(h.move_to_project(&to).is_err());
     }
 
     #[test]

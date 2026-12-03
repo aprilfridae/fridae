@@ -13,6 +13,7 @@ export type Host = {
   newChat(path: string): void;                    /* a new chat in that project: its empty page and the message box */
   openChat(id: string): void;                     /* an open chat comes to the front */
   openChatById(id: string): void;                 /* the same for any chat: a saved one is opened first */
+  chatMoved(id: string, project: any): void;      /* a chat was moved to another project (`project` as its "project" event) */
   openWaiting(path: string, id?: string): void;   /* to what waits for the user on a project, at the end of its chat */
   projectRenamed(path: string, name: string): Promise<void>;
   ink(): string;                                  /* the text colour as "r,g,b", for what is drawn on a canvas */

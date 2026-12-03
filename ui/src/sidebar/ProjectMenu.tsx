@@ -1,5 +1,5 @@
 /* The sidebar's right-click menu. A project's: Rename, Open folder, Open in (VS Code, Cursor, Terminal: those installed),
-   its box, Delete. A chat's: Rename, Pin to top, Close, Archive, Delete;
+   its box, Delete. A chat's: Rename, Pin to top, Close, Archive, Move to (its computer's other projects), Delete;
    an expert's: Close, Delete; No project's: New chat. It opens at the pointer on a right-click (or Control-click on a
    Mac), under a project's ... button, or beside the row for Shift+F10 and the Menu key. The arrow keys move in it,
    Escape closes it, and the keyboard goes back to the row. */
@@ -14,6 +14,7 @@ import { renameChat, renameProject } from "./Rename";
 import { machineOf } from "../remote/route";
 import { BOXES, boxOfProject } from "./model";
 import { apps, loadApps, openIn } from "../project/apps";
+import { moveChat, moveTargets } from "./moveChat";
 
 type At = Element | { x: number; y: number };
 /* whose menu: a project ("p", `path` its folder), a chat ("c") or an expert ("x") (`path` its id), or No project
@@ -127,6 +128,7 @@ export function ProjectMenu() {
     const c = m.kind === "none" ? null : chatOf(path), back = () => { const row = rowOf(keyOf(m.kind, path)); if (row) row.focus(); };
     /* pinned and archived are kept by this computer's chats (another computer's chat has its own menu there) */
     const mine = !!c && m.kind === "c" && c.open && !machineOf(path), pinned = mine && pinnedIds().includes(path);
+    const moves = c && m.kind === "c" && c.open && !c.busy ? moveTargets(path) : [];
     return (
       <div class={"menu ctx" + (m.on ? " on" : "")} id="proj-menu" ref={ref} role="menu" aria-label={m.name} onKeyDown={keys}>
         {m.kind === "none" && item("New chat", () => host.newChat(path))}
@@ -137,6 +139,10 @@ export function ProjectMenu() {
         {c && c.open && item(c.busy ? "Stop and close" : "Close", () => { closeChat(path); back(); })}
         {/* a finished chat only: one at work is stopped or let finish first */}
         {mine && !c!.busy && item("Archive", () => archiveChat(path, c!.name))}
+        {/* to another project of its computer (its row can be dragged there too): never while it works */}
+        {moves.length > 0 && <hr />}
+        {moves.length > 0 && <div class="menu-sub" role="presentation">Move to</div>}
+        {moves.length > 0 && <div class="menu-moves" role="presentation">{moves.map((t) => item(t.name, () => { moveChat(path, t.to); back(); }))}</div>}
         {c && <hr />}
         {c && item(m.kind === "x" ? "Delete expert…" : "Delete chat…", () => askDeleteChat(path), "danger")}
       </div>
