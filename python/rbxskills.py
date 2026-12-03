@@ -47,12 +47,15 @@ FILES_MAX = 80       # files listed by `load`
 
 def kit_roots(kit=None):
     """The folders the app's skills ship in: [(folder under KIT with /, owner of a skill that does not say)], one per
-    category, vault/<Category>/Skills, found on the disk (Fridae's own first)."""
+    category, vault/<Category>/Skills, found on the disk (Fridae's own first). When the user started their own vault
+    (rbxpaths.vault_mode() == "own"), only Fridae's own: the app's skills, team and guides stay, the vault's go."""
     vault = os.path.join(kit or KIT, "vault")
     try:
         names = sorted(os.listdir(vault), key=lambda n: (n != "Fridae", n.casefold()))
     except OSError:
         return []
+    if rbxpaths.vault_mode() == "own":
+        names = [n for n in names if n == "Fridae"]
     return [("vault/%s/Skills" % n, "shipped") for n in names
             if not n.startswith((".", "_")) and os.path.isdir(os.path.join(vault, n, "Skills"))]
 

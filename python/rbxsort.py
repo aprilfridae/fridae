@@ -690,13 +690,51 @@ def migrate(backup_root, home=None, projects=None, kit=None):
 
 def _plan_needed(home, projects, know):
     plan = _plan(home, projects, know)
-    return plan["skills"] or plan["notes"] or plan["games"] or not state(know).get("shipped")
+    return plan["skills"] or plan["notes"] or plan["games"] or _copy_wanted(state(know)) or _mark_wanted(state(know))
+
+
+def _copy_wanted(st):
+    """Whether the shipped copy runs now: only once the user chose Fridae's vault (rbxpaths.vault_mode), and only when
+    it has not run yet, or the last record is own mode's (switching back copies again, never over a file there is).
+    While the choice is unset the copy is held (the guides are read from inside the app meanwhile)."""
+    if rbxpaths.vault_mode() != "fridae":
+        return False
+    return not st.get("shipped") or st.get("mode") == "own"
+
+
+def _mark_wanted(st):
+    return rbxpaths.vault_mode() == "own" and not (st.get("shipped") is True and st.get("mode") == "own")
+
+
+def own_mode_mark(know=None):
+    """The user started their own vault: sorted.json says shipped: true, mode: "own" (so the copy never runs), and
+    shipped.json is empty (nothing in Knowledge is Fridae's). Whatever else sorted.json held is kept."""
+    know = know or rbxpaths.knowledge_dir()
+    st = state(know)
+    rec = dict(st, shipped=True, mode="own", version=rbxpaths.VERSION)
+    os.makedirs(cats.state_dir(know), exist_ok=True)
+    rbxpaths.write_json(os.path.join(cats.state_dir(know), cats.SORTED_FILE), rec, ensure_ascii=False, indent=1)
+    rbxpaths.write_json(os.path.join(cats.state_dir(know), cats.SHIPPED_FILE),
+                        {"version": rbxpaths.VERSION, "made": _now(), "files": {}, "skills": {}},
+                        ensure_ascii=False, indent=1)
+    return rec
+
+
+def copy_shipped_now(backup, home=None, projects=None, kit=None):
+    """The held shipped copy, run now that the user chose Fridae's vault (vault_mode.rs runs it through `rbx skills
+    sort`, which comes here by way of migrate). Never over a file there is. {notes, skills, left, ran}."""
+    out = migrate(backup, home=home, projects=projects, kit=kit)
+    shipped = out.get("shipped") or {"notes": 0, "skills": 0}
+    return {"ran": bool(out.get("ran")), "notes": shipped.get("notes", 0), "skills": shipped.get("skills", 0),
+            "left": out.get("left") or [], "busy": bool(out.get("busy"))}
 
 
 def _migrate(backup_root, home, projects, know, kit):
     plan = _plan(home, projects, know)
     st = state(know)
-    copy_shipped = not st.get("shipped")
+    if _mark_wanted(st):
+        st = own_mode_mark(know)
+    copy_shipped = _copy_wanted(st)
     if not (plan["skills"] or plan["notes"] or plan["games"] or copy_shipped):
         return {"ran": False}
     backup = _backup(backup_root, time.strftime("%Y-%m-%d-%H%M%S"), home, plan) if (
@@ -708,6 +746,8 @@ def _migrate(backup_root, home, projects, know, kit):
     try:
         j.makedirs(know)
         manifest = cats.shipped(know)
+        if copy_shipped and st.get("mode") == "own":  # back from own mode: what is in Knowledge now is the user's
+            manifest = {"version": "", "made": "", "files": {}, "skills": {}}
         if copy_shipped:  # first, so the notes moved next find the sections they fit
             _copy_shipped(j, kit, know, out, manifest, _waiting_skill_names(plan["skills"], plan["skip"]))
         _move_skills(j, know, plan["skills"], plan["skip"], out, used, moved)
@@ -716,7 +756,8 @@ def _migrate(backup_root, home, projects, know, kit):
             _move_game(j, know, project, name, kids, out, moved)
         _rewrite_decisions(j, know, moved)
         left = {x["path"]: {"reason": x["reason"], "at": _now()} for x in out["left"]}
-        rec = dict(st, shipped=bool(st.get("shipped") or copy_shipped), version=rbxpaths.VERSION, left=left,
+        rec = dict({k: v for k, v in st.items() if not (copy_shipped and k == "mode")},
+                   shipped=bool(st.get("shipped") or copy_shipped), version=rbxpaths.VERSION, left=left,
                    runs=(st.get("runs") if isinstance(st.get("runs"), list) else [])[-9:] + [
                        {"at": _now(), "skills": out["skills"], "notes": out["notes"], "games": out["games"],
                         "clashes": out["clashes"], "left": out["left"], "backup": backup}])

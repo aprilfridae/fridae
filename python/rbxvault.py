@@ -28,7 +28,8 @@ def guides_dir():
     vault/Roblox when the app has it, so the vault shelf is never empty before the move."""
     know = rbxpaths.knowledge_dir()
     mine = os.path.join(know, "Roblox")
-    if os.path.isfile(os.path.join(know, ".fridae-vault", "sorted.json")):
+    # while the user has not chosen a vault (rbxpaths.vault_mode), the shipped copy is held: the app's guides
+    if rbxpaths.vault_mode() is not None and os.path.isfile(os.path.join(know, ".fridae-vault", "sorted.json")):
         return mine
     shipped = os.path.join(rbxpaths.KIT, "vault", "Roblox")
     return shipped if os.path.isdir(shipped) else mine
@@ -37,6 +38,23 @@ def guides_dir():
 KB = guides_dir()  # the Roblox guides (read when this module is loaded; tests point it elsewhere)
 API_DIR = os.path.join(KIT, "vault", "Fridae", "Data")  # the code's own data (the API snapshot), kept in the app
 NOT_DOWNLOADED = "The Roblox guides are not downloaded yet: ask the user to press Download in Setup, Skills, Knowledge vault."
+OWN_EMPTY = ("Your vault has nothing on this yet: the user keeps their own vault, which holds only what they and their "
+             "AIs saved.")
+
+
+def own_mode():
+    """Whether the user started their own vault (Settings, Knowledge vault): then the vault shelf reads nothing."""
+    return rbxpaths.vault_mode() == "own"
+
+
+def has_guides():
+    """Whether the vault shelf has Fridae's guides to read: they are there, and the user did not start their own."""
+    return not own_mode() and os.path.isdir(KB)
+
+
+def missing_text():
+    """What the vault shelf says when it has nothing to read: own mode's line, else how to get the guides."""
+    return OWN_EMPTY if own_mode() else NOT_DOWNLOADED
 
 
 def cache_path(name="lihfolk-vault-index.json"):
@@ -118,6 +136,8 @@ def note_files():
     game's own notes, on that game's shelf only), not the user's own notes filed among them (the yours shelf)."""
     import rbxcategories
     files = []
+    if own_mode():  # the user's own vault: every note in Knowledge is theirs, on the yours shelf
+        return files
     know = os.path.dirname(os.path.abspath(KB))
     mine = os.path.normcase(os.path.abspath(KB)) == os.path.normcase(os.path.abspath(os.path.join(rbxpaths.knowledge_dir(), "Roblox")))
     for root, dirs, fs in os.walk(KB):
@@ -1609,7 +1629,7 @@ def sections_listing(d_or_path, shelf, title):
 def resolve(title, shelf, docs):
     """(shelf, key) for a read: exact titles first (vault, then the other shelves), then a unique partial match."""
     t = title.strip().casefold()
-    vault_ok = shelf in (None, "all", "vault") and os.path.isdir(KB)
+    vault_ok = shelf in (None, "all", "vault") and has_guides()
     idx = load_index() if vault_ok else None
     sec = [d for d in docs if shelf in (None, "all") or d["shelf"] == shelf]
     if idx:
@@ -1698,7 +1718,7 @@ def _keyword_pool(q, shelves, k, idx=None, docs=None, filters=None, links=False,
     terms = query_terms(q)
     pool = []
     symptoms = []
-    use_vault = "vault" in shelves and os.path.isdir(KB)
+    use_vault = "vault" in shelves and has_guides()
     sec_shelves = [s for s in shelves if s != "vault"]
     if use_vault:
         idx = idx or load_index()
@@ -1876,7 +1896,7 @@ def keyword_ranking(q, shelves, depth, idx=None, docs=None, project=None):
     vault index and the section docs (section_corpus) when the caller keeps them loaded; project: the game's folder
     ("" for none, None: RBXKIT_PROJECT), for the superseded notes."""
     if list(shelves) == ["vault"]:  # the vault on its own ranks as its own search does
-        if not os.path.isdir(KB):
+        if not has_guides():
             return []
         idx = idx or load_index()
         sup = superseded_for(idx, None, project)
@@ -2144,7 +2164,7 @@ def rag_search(q, shelves, k, filters=None):
                     left -= min(budget, sum(len(x) - 3 for x in lines[1:-1]))
         if not rank:
             return None
-        symptoms = symptom_matches(q) if "vault" in shelves and os.path.isdir(KB) else []
+        symptoms = symptom_matches(q) if "vault" in shelves and has_guides() else []
         return _results_tail(out, q, shelves, symptoms).replace(
             "\nNext: rbx_vault action 'read' with the arguments shown, for ONE section at a time.",
             "\nThe lines under each result are its matching passage.\nNext: rbx_vault action 'read' with the "
@@ -2255,7 +2275,7 @@ def lookup(queries, k=LOOKUP_K):
     def corpora():
         with lock:
             if not loaded:
-                loaded["idx"] = load_index() if os.path.isdir(KB) else None
+                loaded["idx"] = load_index() if has_guides() else None
                 loaded["docs"] = section_corpus()
             return loaded["idx"], loaded["docs"]
 
@@ -2273,7 +2293,7 @@ def _vault_superseded(idx=None):
     """True when a note of the vault is superseded (the vault search alone then answers through combined_search,
     which ranks and marks it). idx: the loaded vault index (without it, it is loaded only when the vault notes'
     titles are not kept yet: _vault_sup)."""
-    if not os.path.isdir(KB):
+    if not has_guides():
         return False
     return any(shelf == "vault" for shelf, _ in superseded_for(idx, None, None, vault=True))
 
@@ -2306,8 +2326,8 @@ def _vault_call(fn, needs_guides=True):
     needs_guides: refuse with NOT_DOWNLOADED while the Roblox guides are not downloaded (the API check needs none)."""
     import contextlib
     import io
-    if needs_guides and not os.path.isdir(KB):
-        raise KitError(NOT_DOWNLOADED)
+    if needs_guides and not has_guides():
+        raise KitError(missing_text())
     buf = io.StringIO()
     # sys.argv and sys.stdout belong to the whole process: one call at a time changes them, and puts them back
     with _CALL_LOCK:
@@ -2332,8 +2352,8 @@ def run(action, a):
         import rbxnotes
         return rbxnotes.run(action, a)
     if action == "list":
-        if not os.path.isdir(KB):
-            raise KitError(NOT_DOWNLOADED)
+        if not has_guides():
+            raise KitError(missing_text())
         return _list((a.get("folder") or "").strip().strip("/"))
     if action == "api":
         def api():
@@ -2346,14 +2366,14 @@ def run(action, a):
         if not title:
             raise KitError("%s needs a title (from a search)." % action)
         heading = ((a.get("heading") or "").strip() or None) if action == "read" else None
-        if shelf == "vault" and not os.path.isdir(KB):
-            raise KitError(NOT_DOWNLOADED)
+        if shelf == "vault" and not has_guides():
+            raise KitError(missing_text())
         docs = section_corpus() if shelf != "vault" else []
         try:
             where, key = resolve(title, None if shelf == "all" else shelf, docs)
         except KitError as e:  # not found on any shelf: it may be a guide that is not downloaded yet
-            if shelf == "all" and not os.path.isdir(KB):
-                raise KitError("%s\n\n%s" % (e, NOT_DOWNLOADED))
+            if shelf == "all" and not has_guides():
+                raise KitError("%s\n\n%s" % (e, missing_text()))
             raise
         if where == "vault":
             return _vault_call(lambda: print_section(key, heading, load_index()))
@@ -2379,8 +2399,8 @@ def run(action, a):
     text = _search_answer(q, shelf, shelves, k, filters)
     if shelf in ("all", "guides"):
         text += skill_pointers(q)
-    if "vault" in shelves and not os.path.isdir(KB):  # how the Lead and every agent learn the guides are missing
-        text = text.rstrip() + "\n\n" + NOT_DOWNLOADED
+    if "vault" in shelves and not has_guides():  # how the Lead and every agent learn the guides are missing
+        text = text.rstrip() + "\n\n" + missing_text()
     return text
 
 
@@ -2416,9 +2436,9 @@ def _search_answer(q, shelf, shelves, k, filters):
     if text is not None:
         return text
     # the vault index is read once for the whole search
-    idx = load_index() if "vault" in shelves and os.path.isdir(KB) else None
+    idx = load_index() if "vault" in shelves and has_guides() else None
     # the vault on its own answers as it always has (without the guides, the combined search says it found nothing)
-    if shelf == "vault" and not filters and os.path.isdir(KB) and not _vault_superseded(idx):
+    if shelf == "vault" and not filters and has_guides() and not _vault_superseded(idx):
         def vault_search():
             sys.argv = ["vault", "-k", str(k), "--", q]
             main(idx)

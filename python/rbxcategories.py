@@ -527,7 +527,8 @@ def provenance(root=None):
 
 def is_yours(path, root=None):
     """Whether a Markdown file in Knowledge is the user's own note: outside Skills/ and Games/, not copied from the app
-    and not given by the vault."""
+    and not given by the vault. When the user started their own vault (rbxpaths.vault_mode() == "own"), every note in
+    Knowledge is theirs: an empty shipped record must not put their notes under Roblox/ on the vault shelf."""
     root = root or knowledge()
     try:
         rel = os.path.relpath(path, root).replace(os.sep, "/")
@@ -535,5 +536,7 @@ def is_yours(path, root=None):
         return False
     if rel.startswith("../") or skill_unit(rel) or is_game_path(rel) or any(p.startswith(".") for p in rel.split("/")):
         return False
+    if rbxpaths.vault_mode() == "own":
+        return True
     ship, vault = provenance(root)
     return rel not in ship and rel not in vault

@@ -90,14 +90,19 @@ class GuidesHomeTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp, True)
         home, kit = os.path.join(tmp, "home"), os.path.join(tmp, "kit")
         know = os.path.join(home, "Knowledge")
-        with mock.patch.object(rbxpaths, "HOME_DIR", home), mock.patch.object(rbxpaths, "KIT", kit):
+        with mock.patch.object(rbxpaths, "HOME_DIR", home), mock.patch.object(rbxpaths, "KIT", kit), \
+                mock.patch.object(rbxpaths, "CONFIG", os.path.join(home, "config.json")):
             self.assertEqual(rbxvault.guides_dir(), os.path.join(know, "Roblox"), "no app copy: Knowledge's")
             os.makedirs(os.path.join(kit, "vault", "Roblox"))
             self.assertEqual(rbxvault.guides_dir(), os.path.join(kit, "vault", "Roblox"), "before the move: the app's")
             os.makedirs(os.path.join(know, ".fridae-vault"))
             with open(os.path.join(know, ".fridae-vault", "sorted.json"), "w") as f:
                 f.write("{}")
-            self.assertEqual(rbxvault.guides_dir(), os.path.join(know, "Roblox"), "after it: Knowledge's")
+            self.assertEqual(rbxvault.guides_dir(), os.path.join(kit, "vault", "Roblox"),
+                             "moved, but no vault chosen yet (the copy is held): still the app's")
+            with open(os.path.join(know, ".fridae-vault", "sorted.json"), "w") as f:
+                f.write('{"shipped": true}')
+            self.assertEqual(rbxvault.guides_dir(), os.path.join(know, "Roblox"), "after the copy: Knowledge's")
 
     def test_search_without_guides_says_how_to_get_them(self):
         missing = os.path.join(_WORK, "no guides here")

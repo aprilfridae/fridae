@@ -74,7 +74,8 @@ class SortCase(unittest.TestCase):
                   mock.patch.dict(os.environ, {"RBXKIT_PROJECT": "", "RBXKIT_ROBLOX": ""})):
             p.start()
             self.addCleanup(p.stop)
-        write(os.path.join(self.home, "config.json"), json.dumps({"projects": [
+        # the user chose Fridae's vault (a new install holds the shipped copy until then: test_vault_mode)
+        write(os.path.join(self.home, "config.json"), json.dumps({"vault_mode": "fridae", "projects": [
             {"path": self.game, "name": "Obby Rush", "kind": "game"}, {"path": self.site, "name": "Shop site", "kind": "plain"}]}))
         # the old library and notes
         lib = os.path.join(self.home, "skills")
@@ -244,7 +245,8 @@ class RobustTests(SortCase):
     def test_two_games_of_one_name_both_move_once(self):
         # the reviewer's p2: ~/a/Obby and ~/b/Obby made the backup fail on every start
         a, b = os.path.join(self.tmp, "a", "Obby"), os.path.join(self.tmp, "b", "Obby")
-        write(os.path.join(self.home, "config.json"), json.dumps({"projects": [
+        # the user chose Fridae's vault (a new install holds the shipped copy until then: test_vault_mode)
+        write(os.path.join(self.home, "config.json"), json.dumps({"vault_mode": "fridae", "projects": [
             {"path": a, "kind": "game"}, {"path": b, "kind": "game"}]}))
         write(os.path.join(a, ".fridae", "notes", "L1.md"), "one")
         write(os.path.join(b, ".fridae", "notes", "L2.md"), "two")
