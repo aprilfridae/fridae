@@ -357,10 +357,36 @@ fn get(path: &str, url: &str, if_none_match: &str) -> Reply {
     } else if path == "/api/rag/status" {
         // Setup's knowledge index: the mode, `rag check` (for ?mode=, else the chosen one), the service, the setup step
         send_json(crate::rag::status(query(url, "mode").as_deref()))
+    } else if let Some(r) = learning_get(path, url) {
+        r
     } else {
         not_found()
     }
 }
+
+// learning loop routes
+// The learning loop's `/api/learning/...` routes (docs/superpowers/specs/2026-12-02-learning-loop-design.md). Each
+// task adds its own arms here, and nowhere else in this file.
+
+/// `GET /api/learning/...`: None when the path is not one of them.
+fn learning_get(path: &str, url: &str) -> Option<Reply> {
+    let _ = url;
+    Some(match path {
+        // Settings › Knowledge › Learning and the vault choice: the learning settings with their defaults
+        "/api/learning/settings" => send_json(paths::learning_settings()),
+        _ => return None,
+    })
+}
+
+/// `POST /api/learning/...`.
+fn learning_post(path: &str, body: &Value) -> Reply {
+    match path {
+        // any of the learning settings, through the guarded write (`paths::set_learning_settings`)
+        "/api/learning/settings" => send_json(paths::set_learning_settings(body)),
+        _ => not_found(),
+    }
+}
+// end of the learning loop routes
 
 /// The message box's "@" list: `{files, notes}`. Files only for a project the app knows (never any folder a page
 /// names), as paths inside it; notes as `{title, path, category}` from the Knowledge map.
@@ -915,6 +941,7 @@ fn post(path: &str, body: Value) -> Reply {
         "/api/rag/setup" => send_json(crate::rag::setup(&body)),
         "/api/rag/test" => send_json(crate::rag::test_query(&body)),
         "/api/rag/rebuild" => send_json(crate::rag::rebuild()),
+        p if p.starts_with("/api/learning/") => learning_post(p, &body),
         "/api/remote/discover" | "/api/remote/pair" | "/api/remote/ask" | "/api/remote/ask-wait" | "/api/remote/forget" => send_json(crate::remote_client::api_post(path, &body)),
         "/api/remove" => {
             if let Some(a) = target {

@@ -24,6 +24,7 @@ else:
 
 WORK = os.environ.get("RBXKIT_WORK") or os.path.join(HOME_DIR, "work")
 CONFIG = os.path.join(HOME_DIR, "config.json")
+_CONFIG_AT_START = CONFIG
 KNOWLEDGE_DIR = os.path.join(HOME_DIR, "Knowledge")  # the one Knowledge folder: category folders, skills, notes
 _KNOWLEDGE_AT_START = KNOWLEDGE_DIR
 
@@ -34,6 +35,39 @@ def knowledge_dir():
     if KNOWLEDGE_DIR != _KNOWLEDGE_AT_START:
         return KNOWLEDGE_DIR
     return os.path.join(HOME_DIR, "Knowledge")
+
+def config_file():
+    """<home>/config.json, the app's settings. Like knowledge_dir, it follows HOME_DIR unless CONFIG itself was pointed
+    elsewhere."""
+    if CONFIG != _CONFIG_AT_START:
+        return CONFIG
+    return os.path.join(HOME_DIR, "config.json")
+
+
+def setting(key, default=None):
+    """One of the app's settings as the settings file holds it, or `default` when it is not set (or the file is
+    missing or does not read). The app keeps the guarded ones right in the file (paths.rs `check_settings`)."""
+    data = read_json(config_file())
+    if not isinstance(data, dict) or key not in data:
+        return default
+    return data[key]
+
+
+VAULT_MODES = ("fridae", "own")
+
+
+def vault_mode():
+    """The knowledge vault the user chose: "fridae" (Fridae's shipped notes and skills) or "own" (only their own);
+    None when not chosen yet. An install that already made its shipped copy (Knowledge/.fridae-vault/sorted.json with
+    shipped: true) and has no setting reads as "fridae" (paths.rs `vault_mode`)."""
+    mode = setting("vault_mode")
+    if mode in VAULT_MODES:
+        return mode
+    record = read_json(os.path.join(knowledge_dir(), ".fridae-vault", "sorted.json"))
+    if isinstance(record, dict) and record.get("shipped") is True:
+        return "fridae"
+    return None
+
 
 # A project's own notes file (the project bible). Projects from before the rename have GAME.md; the app renames it to
 # PROJECT.md when it opens the project, and until then (or when both exist, PROJECT.md first) it is read as it is.
