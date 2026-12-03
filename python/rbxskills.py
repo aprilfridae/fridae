@@ -1377,6 +1377,103 @@ def save_skill(name, description, text, category=None, replace=False):
             "made": bool(filed.get("made")), "why": filed.get("why", ""), "replaced": old is not None}
 
 
+VAULT_SKILL = ("This skill comes with Fridae's vault; save a note instead, or save your own copy with rbx_skill save.")
+READ_FIRST = "Load or read the skill first, so the patch matches its text."
+OTHER_TOOL = ("This skill belongs to another tool's folder, which Fridae never rewrites; save your own copy with "
+              "rbx_skill save.")
+
+
+def _untouched_copy(d):
+    """Whether a skill folder in Knowledge is still exactly what Fridae put there: the copy of an app skill recorded in
+    shipped.json, or a vault skill whose files all match the vault's base record. Edited, it is the user's."""
+    import rbxcategories
+    import rbxvaultsync
+    know = rbxpaths.knowledge_dir()
+    real = os.path.normcase(os.path.realpath(d))
+    try:
+        rel = os.path.relpath(d, know).replace(os.sep, "/")
+    except ValueError:
+        return False
+    if rel.startswith("../"):
+        return False
+    ship = rbxcategories.shipped()["skills"].get(rel)
+    if isinstance(ship, str) and ship == folder_hash(d):
+        return True
+    base = rbxvaultsync.read_base()
+    files = {}
+    for p in base["files"]:
+        s = rbxvaultsync._skill_of(p)
+        if not s:
+            continue
+        local = rbxvaultsync._unit_local(s[0], base["renamed"])
+        if os.path.normcase(os.path.realpath(os.path.join(know, *local.split("/")))) == real:
+            files[p[len(s[0]) + 1:]] = rbxvaultsync._cmp_hash(base, p)
+    if not files:
+        return False
+    have = {r: hashlib.sha256(_bytes(full)).hexdigest() for r, full in _tree(d)}
+    return have == files
+
+
+def patch_skill(skill_id, old, new, by, read, project=None):
+    """An AI's fix to a skill in place (rbx_skill patch): `old`, found exactly once in its SKILL.md, becomes `new`.
+    `read`: the skill names this chat loaded or read (a patch is made only against text the AI has seen). Only skills
+    the user may edit: their own (and an edited copy of a vault or app skill), and the project's. The new text is
+    scanned: the learning reviewer's patch with a finding is refused, an AI's is saved and flagged. Every patch is a
+    line in the change history (rbxlearn.record). Returns {ok, path, why?, flag?}."""
+    import rbxlearn
+    try:
+        s = find(skill_id, project)
+    except LookupError as e:
+        return {"ok": False, "path": "", "why": str(e)}
+    path = os.path.join(s["dir"], "SKILL.md")
+    seen = {str(x).strip().lstrip("/").casefold() for x in (read or ())}
+    if not ({s["id"].casefold(), s["name"].casefold()} & seen):
+        return {"ok": False, "path": path, "why": READ_FIRST}
+    if s["origin"] in ("app", "shipped") or s.get("owner") == "app":
+        return {"ok": False, "path": path, "why": VAULT_SKILL}
+    if s["origin"] not in ("user", "vault", "project"):
+        return {"ok": False, "path": path, "why": OTHER_TOOL}
+    if s["origin"] in ("user", "vault") and _untouched_copy(s["dir"]):
+        return {"ok": False, "path": path, "why": VAULT_SKILL}
+    if s["origin"] == "vault" and not _mine(s["dir"]):
+        return {"ok": False, "path": path, "why": VAULT_SKILL}
+    old, new = str(old or ""), str(new or "")
+    if not old.strip():
+        return {"ok": False, "path": path, "why": "Give 'old': the exact text in the skill to change."}
+    if old == new:
+        return {"ok": False, "path": path, "why": "'new' is the same as 'old'."}
+    root = user_dir() if s["origin"] != "project" else s["dir"]
+    with _locked(root):
+        try:
+            with open(path, "rb") as f:
+                text = f.read().decode("utf-8")
+        except (OSError, UnicodeDecodeError) as e:
+            return {"ok": False, "path": path, "why": "The skill could not be read: %s" % e}
+        n = text.count(old)
+        if n == 0:
+            return {"ok": False, "path": path, "why": "'old' was not found in the skill's text; copy it exactly as "
+                                                      "rbx_skill load shows it."}
+        if n > 1:
+            return {"ok": False, "path": path, "why": "'old' occurs %d times in the skill; give more of the text around "
+                                                      "it so it occurs once." % n}
+        after = text.replace(old, new, 1)
+        if len(after) > SKILL_TEXT_MAX + 4000:
+            return {"ok": False, "path": path, "why": "A skill holds at most %d characters of instructions." % SKILL_TEXT_MAX}
+        flag = rbxlearn.flag_of(new)
+        if flag and by == "reviewer":
+            return {"ok": False, "path": path, "why": "Not saved: the safety scan found %s." % ", ".join(flag)}
+        _write_text(path, after)
+    chat = by[3:] if by.startswith("ai:") and by[3:] != "unknown" else None
+    try:
+        rbxlearn.record("skill", "patch", path, text, after, by, chat=chat, flag=flag)
+    except (OSError, rbxpaths.KitError):
+        pass  # the history is a record of the patch, never a reason for it to fail
+    out = {"ok": True, "path": path}
+    if flag:
+        out["flag"] = flag
+    return out
+
+
 def categories_line():
     """The line an agent's instructions carry about filing what it learns: the categories there are now."""
     import rbxcategories

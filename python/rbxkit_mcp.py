@@ -481,8 +481,27 @@ def _category_hint():
 _CATEGORY_HINT = _category_hint()
 
 
+READ_SKILLS = set()  # the skills this chat loaded or read (this server runs for one chat): rbx_skill patch needs one
+
+
+def _note_read(names, project):
+    """Adds the skills named (as asked, and as the library knows them) to READ_SKILLS."""
+    import rbxskills
+    for n in names:
+        n = str(n or "").strip().lstrip("/").split("/", 1)[0]
+        if not n:
+            continue
+        READ_SKILLS.add(n.casefold())
+        try:
+            s = rbxskills.find(n, project)
+        except (LookupError, OSError, ValueError, KitError):
+            continue
+        READ_SKILLS.update((s["id"].casefold(), s["name"].casefold()))
+
+
 def t_skill(a):
-    """Every skill in the library, the same for every AI: list, load (what rbx_guide did, for every skill), read."""
+    """Every skill in the library, the same for every AI: list, load (what rbx_guide did, for every skill), read,
+    save and patch."""
     import rbxskills
     project = os.environ.get("RBXKIT_PROJECT") or None
     action = str(a.get("action") or ("load" if a.get("name") or a.get("names") else "list")).strip().lower()
@@ -499,10 +518,28 @@ def t_skill(a):
                 return result("kind must be game or plain.", False)
             return result(rbxvault.skills_answer(q, _search_k(a), kind), True, False)
         if action == "load":
-            return _load(a.get("name"), a.get("names"), a, "rbx_skill")
+            res = _load(a.get("name"), a.get("names"), a, "rbx_skill")
+            if not res.get("isError"):
+                _note_read([a.get("name")] + (a.get("names") if isinstance(a.get("names"), list) else []), project)
+            return res
         if action == "read":
             name = _canonical(str(a.get("name") or "").strip())
-            return result(rbxskills.read_file(name, str(a.get("path") or ""), project), True, False)
+            res = result(rbxskills.read_file(name, str(a.get("path") or ""), project), True, False)
+            _note_read([name], project)
+            return res
+        if action == "patch":
+            if (os.environ.get("RBXKIT_AGENT_ROLE") or "").strip():
+                return result("Only a chat the user is talking to changes skills; tell your Lead what you learned.", False)
+            import rbxlearn
+            skill = _canonical(str(a.get("skill") or a.get("name") or "").strip())
+            if not skill:
+                return result("Give 'skill' (its name as listed), 'old' (the exact text to change) and 'new'.", False)
+            by, _ = rbxlearn.ai_by()
+            out = rbxskills.patch_skill(skill, a.get("old"), a.get("new"), by, READ_SKILLS, project)
+            if not out["ok"]:
+                return result(out["why"], False)
+            return result("Skill '%s' patched: %s.%s" % (skill, out["path"], rbxlearn.flagged_text(out.get("flag") or [])),
+                          True, False)
         if action == "save":
             if (os.environ.get("RBXKIT_AGENT_ROLE") or "").strip():
                 return result("Only a chat the user is talking to saves skills; tell your Lead what you learned.", False)
@@ -517,7 +554,7 @@ def t_skill(a):
             return _recorded(result(said, True, False), seen)
     except (LookupError, OSError, ValueError, KitError) as e:
         return result(str(e), False)
-    return result("Unknown action '%s': use list, search, load, read or save." % action, False)
+    return result("Unknown action '%s': use list, search, load, read, save or patch." % action, False)
 
 
 def _search_k(a):
@@ -1746,8 +1783,13 @@ TOOLS = [
      "references/ref.md. One answer holds about 30 KB at most for a helper agent (120 KB for a chat): skills left out "
      "are named. 'read' (name, path) returns one of its files; 'list' names every skill; 'search' (query: the task in plain words; kind: game or plain, to leave out skills for the other) finds the ones that fit it. "
      "'save' (name, description, text, category; replace) writes a new skill of the user's when you learned a "
-     "procedure worth following again: the instructions in text, filed in its category's Skills folder. " + _CATEGORY_HINT,
-     schema({"action": {"type": "string", "enum": ["list", "search", "load", "read", "save"]},
+     "procedure worth following again: the instructions in text, filed in its category's Skills folder. 'patch' (skill, "
+     "old, new) fixes a skill you loaded or read in this chat in place: old must occur exactly once in its text. "
+     + _CATEGORY_HINT,
+     schema({"action": {"type": "string", "enum": ["list", "search", "load", "read", "save", "patch"]},
+             "skill": {"type": "string", "description": "patch: the skill's name as listed (load or read it first)"},
+             "old": {"type": "string", "description": "patch: the exact text in the skill to change, occurring once"},
+             "new": {"type": "string", "description": "patch: the text to put in its place"},
              "description": {"type": "string", "description": "save: what the skill is for and when to use it, one or two sentences"},
              "text": {"type": "string", "description": "save: the skill's instructions (Markdown)"},
              "category": {"type": "string", "description": "save: the category it belongs in (see the tool's description); a new one in 1 to 4 plain words when none fits"},
