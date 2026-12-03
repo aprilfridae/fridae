@@ -125,9 +125,6 @@ pub fn message(reply: &Reply, question: &str) -> String {
 /// A message the user sends by a card's button, as a typed one goes: from the user, with the modes and model of the
 /// chat's last message, waking the chat if it is idle and waiting in its queue if it is working.
 pub fn send_as_you(agent: &Arc<Agent>, text: &str) -> Result<(), String> {
-    if let Some(why) = agent.refuses_messages() {
-        return Err(why.to_string());
-    }
     let last = agent.last_ask();
     let ask = Ask {
         autopilot: last.autopilot,
@@ -139,9 +136,8 @@ pub fn send_as_you(agent: &Arc<Agent>, text: &str) -> Result<(), String> {
         from: Sender::You,
         ..Default::default()
     };
-    let (a, text) = (agent.clone(), text.to_string());
-    std::thread::spawn(move || a.ask(&text, &ask));
-    Ok(())
+    // refused here and now (no slot free, a chat that takes no messages), so the card stays as it was
+    agent.start_ask(text, &ask)
 }
 
 /// The page's answer to a card: `{chat, card, choice | text | skip}`. Marks the card answered (or skipped) and sends
@@ -274,6 +270,26 @@ mod tests {
         assert_eq!(answer(&json!({"chat": a.id, "card": id, "choice": "Use the warm palette"}))["error"], "Already answered.");
         // typed words with a choice go along
         assert_eq!(message(&Reply::Choice("Blue".into(), Some("but darker".into())), "q"), "Answer: Blue\n\nbut darker");
+        cleanup(&a);
+    }
+
+    #[test]
+    fn an_answer_with_no_free_slot_is_refused_and_the_card_stays_open() {
+        let _serial = serial();
+        let a = caller(false);
+        ok(&ask_once(&a, "Which palette?"));
+        // a helper whose work is over holds no slot: answering it needs one, and all are held by busy chats
+        a.finished_helper_for_test("lead-x");
+        assert!(!a.holds_slot());
+        let id = a.open_question().unwrap()["card"].as_str().unwrap().to_string();
+        let out = {
+            let _full = agents::slots_full_for_test();
+            answer(&json!({"chat": a.id, "card": id, "choice": "Use the blue palette"}))
+        };
+        assert_eq!(out["ok"], false, "{out}");
+        assert!(out["error"].as_str().unwrap_or("").contains(crate::team::NO_SLOT), "{out}");
+        assert_eq!(a.open_question().expect("the card is still open")["state"], "open");
+        assert!(a.last_user_text_for_test().is_none(), "nothing was sent");
         cleanup(&a);
     }
 

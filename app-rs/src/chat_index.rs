@@ -1451,7 +1451,7 @@ mod tests {
         };
         // a vocabulary of 30,000 words, drawn about as words are (a few common, many rare)
         let vocab: Vec<String> = (0..30_000).map(|n| format!("w{n:x}{}", ["ab", "cd", "ef", "gh", "ij"][n % 5])).collect();
-        let mut word = |rnd: &mut dyn FnMut() -> u64| -> usize {
+        let word = |rnd: &mut dyn FnMut() -> u64| -> usize {
             let r = (rnd() % 1_000_000) as f64 / 1_000_000.0;
             ((r * r * r) * vocab.len() as f64) as usize
         };
@@ -1465,7 +1465,7 @@ mod tests {
             // shaped as real chats are: mostly tool steps, the AI's words, pictures, a few long tool outputs and
             // the user's messages, usage and turn ends (counted from today's chats)
             while size < 140_000 {
-                let mut say = |lo: u64, hi: u64, rnd: &mut dyn FnMut() -> u64| -> String {
+                let say = |lo: u64, hi: u64, rnd: &mut dyn FnMut() -> u64| -> String {
                     let n = lo + rnd() % (hi - lo);
                     (0..n).map(|_| vocab[word(rnd)].as_str()).collect::<Vec<_>>().join(" ")
                 };

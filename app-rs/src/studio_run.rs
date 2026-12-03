@@ -715,7 +715,7 @@ fn item_now(project: &Path, id: &str) -> Option<Value> {
 /// written as before (rbx_stage `decisions` reads it).
 fn decide_and_tell(dir: &Path, id: &str, approve: bool, note: &str) -> Value {
     let to = asker(dir, item_now(dir, id).as_ref().and_then(|i| i["by_chat"].as_str()));
-    if let Some(why) = to.as_ref().and_then(|a| a.refuses_messages()) {
+    if let Some(Err(why)) = to.as_ref().map(|a| a.can_accept_now()) {
         return json!({"ok": false, "error": why});
     }
     let decided = match decide_only(dir, id, approve, note, || SEEN.lock().unwrap_or_else(|e| e.into_inner())) {
@@ -726,7 +726,12 @@ fn decide_and_tell(dir: &Path, id: &str, approve: bool, note: &str) -> Value {
     match to {
         Some(chat) => match crate::app_mcp::tools::ask::send_as_you(&chat, &message) {
             Ok(()) => json!({"ok": true, "told": chat.id, "message": message}),
-            Err(e) => json!({"ok": false, "error": e, "recorded": true}),
+            Err(e) => {
+                // recorded, but the chat could not take it after all (its slot went in between): the run's Lead is
+                // still told, or the run waits paused for Resume, which hands it the decision
+                notify_lead(dir, &line);
+                json!({"ok": false, "error": e, "recorded": true})
+            }
         },
         None => {
             notify_lead(dir, &line);
@@ -745,9 +750,18 @@ fn put_off(dir: &Path, body: &Value, later: bool) -> Value {
         return json!({"ok": false, "error": "Which card is it?"});
     }
     let to = asker(dir, item.as_ref().and_then(|i| i["by_chat"].as_str()));
-    if let Some(why) = to.as_ref().and_then(|a| a.refuses_messages()) {
+    if let Some(Err(why)) = to.as_ref().map(|a| a.can_accept_now()) {
         return json!({"ok": false, "error": why});
     }
+    let message = if later { format!("Do later: {title}") } else { format!("Not right now: {title}") };
+    // the message goes first: a chat that cannot take it leaves the item as it was
+    let told = match to {
+        Some(chat) => match crate::app_mcp::tools::ask::send_as_you(&chat, &message) {
+            Ok(()) => json!(chat.id),
+            Err(e) => return json!({"ok": false, "error": e}),
+        },
+        None => json!(false),
+    };
     if item.is_some() {
         let path = review_dir(dir).join(format!("{id}.json"));
         if let Ok(_lock) = fridae_lock::acquire(dir)
@@ -758,14 +772,7 @@ fn put_off(dir: &Path, body: &Value, later: bool) -> Value {
             let _ = write_item(&path, &it, &mut SEEN.lock().unwrap_or_else(|e| e.into_inner()));
         }
     }
-    let message = if later { format!("Do later: {title}") } else { format!("Not right now: {title}") };
-    match to {
-        Some(chat) => match crate::app_mcp::tools::ask::send_as_you(&chat, &message) {
-            Ok(()) => json!({"ok": true, "told": chat.id, "message": message}),
-            Err(e) => json!({"ok": false, "error": e}),
-        },
-        None => json!({"ok": true, "told": false, "message": message}),
-    }
+    json!({"ok": true, "told": told, "message": message})
 }
 
 /// POST /api/review {path, action: "approve" | "change" | "approve_all" | "needs_done" | "not_now" | "later", id?, note?,
@@ -1117,6 +1124,35 @@ mod tests {
         assert_eq!(item["status"], "waiting", "the card stays open");
         assert!(mirror.last_user_text_for_test().is_none());
         agents::remove_agent(&mirror.id);
+        drop_lead(&parent);
+    }
+
+    #[test]
+    fn an_approval_with_no_free_slot_is_refused_and_the_item_stays_waiting() {
+        let d = game("no-slot");
+        let parent = agents::new_background_chat("Parent of a finished helper", Some(d.display().to_string())).unwrap();
+        let lead = agents::new_background_chat("Lead: no-slot", Some(d.display().to_string())).unwrap();
+        // the run's Lead is a helper whose work is over: it holds no slot, and all are held by busy chats
+        lead.finished_helper_for_test(&parent.id);
+        let mut r = todo_run(&lead.id);
+        r["paused"] = json!(false);
+        put_run(&d, r);
+        put_item(&d, "aa", json!({"title": "Shop screen", "by_chat": lead.id}));
+        let out = {
+            let _full = agents::slots_full_for_test();
+            review_in(&d, &json!({"action": "approve", "id": "aa"}))
+        };
+        assert_eq!(out["ok"], false, "{out}");
+        assert_eq!(item(&d, "aa")["status"], "waiting", "nothing was decided");
+        // Not right now: refused alike, and the item is not marked put off
+        let out = {
+            let _full = agents::slots_full_for_test();
+            review_in(&d, &json!({"action": "not_now", "id": "aa"}))
+        };
+        assert_eq!(out["ok"], false, "{out}");
+        assert!(item(&d, "aa").get("deferred").is_none(), "{}", item(&d, "aa"));
+        assert!(lead.last_user_text_for_test().is_none(), "nothing was sent");
+        drop_lead(&lead);
         drop_lead(&parent);
     }
 

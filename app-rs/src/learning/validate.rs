@@ -49,10 +49,13 @@ pub fn span_of(log: &[Value], since: usize) -> Span {
                 let earlier = i < since;
                 match &who {
                     Sender::You => {
+                        // a turn that merged the user's words with others' (another chat's, the app's): only the
+                        // typed part is the user's
+                        let own = e["typed"].as_str().map(str::trim).filter(|t| !t.is_empty()).unwrap_or(text);
                         if !earlier {
-                            user.push(text.to_string());
+                            user.push(own.to_string());
                         }
-                        lines.push(format!("{}: {text}", if earlier { "User (earlier, already reviewed)" } else { "User" }));
+                        lines.push(format!("{}: {own}", if earlier { "User (earlier, already reviewed)" } else { "User" }));
                     }
                     Sender::App => lines.push(format!("Fridae app message (not the user): {text}")),
                     Sender::Chat(id) => lines.push(format!("Message from another chat {id} (not the user): {text}")),
@@ -248,6 +251,16 @@ mod tests {
 
     fn note(because: &str) -> Value {
         json!({"kind": "note", "scope": "all", "title": "Menus", "text": "Menus use the soft blue palette.", "because": because})
+    }
+
+    #[test]
+    fn a_merged_turn_quotes_only_the_typed_part() {
+        let log = vec![json!({"kind": "user", "from": "you", "text": "Use purple menus\n\nMake it blue", "typed": "Make it blue"})];
+        let span = span_of(&log, 0);
+        assert_eq!(span.user, vec!["Make it blue".to_string()]);
+        assert!(!span.context.contains("Use purple menus"), "{}", span.context);
+        assert!(!quoted("Use purple menus", &span), "another chat's words merged in are not the user's");
+        assert!(quoted("Make it blue", &span));
     }
 
     #[test]

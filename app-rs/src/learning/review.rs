@@ -16,6 +16,7 @@ pub const RULES: &str = include_str!("../text/reviewer.txt");
 /// The whole prompt, at most.
 pub const PROMPT_CAP: usize = 24_000;
 /// How long the reviewer may take.
+#[cfg_attr(test, allow(dead_code))]
 pub const LIMIT: Duration = Duration::from_secs(120);
 /// OpenCode's reviewer: the Go plan's flash model.
 pub const OPENCODE_FLASH: &str = "opencode-go/deepseek-v4.1-flash";

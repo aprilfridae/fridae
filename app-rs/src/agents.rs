@@ -211,9 +211,11 @@ fn merged_from(parts: &[&Ask]) -> Sender {
 
 /// Messages that go out as one turn: when typed ones and the app's own are mixed, the typed part (see `Ask::typed`).
 fn merged_typed(parts: &[(&str, &Ask)]) -> Option<String> {
-    let app = |a: &Ask| a.wake || a.app;
-    let mixed = parts.iter().any(|(_, a)| app(a)) && parts.iter().any(|(_, a)| !app(a));
-    mixed.then(|| parts.iter().filter(|(_, a)| !app(a)).map(|(t, a)| a.typed.clone().unwrap_or_else(|| t.to_string())).collect::<Vec<_>>().join("\n\n"))
+    // the user's own parts against everything else (the app's and other chats'): a part that is itself a merged turn
+    // keeps only its typed words
+    let you = |a: &Ask| sender_for(a) == Sender::You;
+    let mixed = parts.iter().any(|(_, a)| you(a)) && (parts.iter().any(|(_, a)| !you(a)) || parts.iter().any(|(_, a)| a.typed.is_some()));
+    mixed.then(|| parts.iter().filter(|(_, a)| you(a)).map(|(t, a)| a.typed.clone().unwrap_or_else(|| t.to_string())).collect::<Vec<_>>().join("\n\n"))
 }
 
 /// The user's own words inside an app message: the note of "Ask for changes" in Review ("Review: <title> — change: <note>").
@@ -1481,6 +1483,39 @@ fn holds_slot(st: &State) -> bool {
 #[cfg(test)]
 fn no_slot_for(holds: bool, taken: impl FnOnce() -> usize) -> bool {
     !holds && taken() >= MAX_AGENTS
+}
+
+// Tests only: on this thread, every agent slot but a chat's own counts as held by a busy chat (`slots_full_for_test`).
+// Per thread, so a test that fills the slots takes none from the tests running beside it.
+#[cfg(test)]
+thread_local! {
+    static SLOTS_FULL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Tests only: while the guard lives, this thread finds all `MAX_AGENTS` slots held by other, busy chats.
+#[cfg(test)]
+pub(crate) struct SlotsFullForTest(());
+
+#[cfg(test)]
+impl Drop for SlotsFullForTest {
+    fn drop(&mut self) {
+        SLOTS_FULL.with(|f| f.set(false));
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn slots_full_for_test() -> SlotsFullForTest {
+    SLOTS_FULL.with(|f| f.set(true));
+    SlotsFullForTest(())
+}
+
+/// How many agent slots the chats other than `me` hold now.
+fn others_taken(all: &[Arc<Agent>], me: &str) -> usize {
+    #[cfg(test)]
+    if SLOTS_FULL.with(|f| f.get()) {
+        return MAX_AGENTS;
+    }
+    all.iter().filter(|a| a.id != me && holds_slot(&a.st.lock().unwrap())).count()
 }
 
 /// How many agent slots are taken now.
@@ -4668,11 +4703,61 @@ impl Agent {
     }
 
     /// Atomically validate/claim a slot and enqueue or start `text` (`on_accept` runs once accepted). Returns `false`
-    /// when refused (mirror-only helper or `MAX_AGENTS` full).
+    /// when refused (mirror-only helper or `MAX_AGENTS` full), with the reason shown in the chat.
     pub(crate) fn try_ask_with(self: &Arc<Self>, text: &str, ask: &Ask, on_accept: impl FnOnce()) -> bool {
+        match self.accept_ask(text, ask, on_accept) {
+            Err(why) => {
+                self.put("error", json!({"text": why}));
+                false
+            }
+            Ok(None) => true,
+            Ok(Some((text, ask))) => {
+                self.send_claimed(&text, &ask, true);
+                true
+            }
+        }
+    }
+
+    /// Whether a message sent now would be taken (sent, queued or steered) rather than refused: the chat takes
+    /// messages and, if it holds no slot, one is free. Asked before a decision is recorded that a message must carry.
+    pub(crate) fn can_accept_now(&self) -> Result<(), String> {
         if let Some(why) = self.refuses_messages() {
-            self.put("error", json!({"text": why}));
-            return false;
+            return Err(why.to_string());
+        }
+        let all = AGENTS.lock().unwrap();
+        let other_taken = others_taken(&all, &self.id);
+        let st = self.st.lock().unwrap();
+        if !holds_slot(&st) && other_taken >= MAX_AGENTS {
+            return Err(crate::team::NO_SLOT.to_string());
+        }
+        Ok(())
+    }
+
+    /// A message from the user by a card's button: refused at once (with why) when the chat cannot take it, else taken
+    /// as `ask` takes it; a turn it starts runs on its own thread, once its slot is claimed.
+    pub(crate) fn start_ask(self: &Arc<Self>, text: &str, ask: &Ask) -> Result<(), String> {
+        let fold = sender_for(ask) == Sender::You && ask.compact.is_none() && ask.resend.is_none() && !ask.shown;
+        match self.accept_ask(text, ask, || {
+            // a message from the user folds an open question card, as one typed in the chat does (`ask`)
+            if fold {
+                self.fold_open_question();
+            }
+        })? {
+            None => Ok(()),
+            Some((t, a)) => {
+                let me = self.clone();
+                thread::spawn(move || me.send_claimed(&t, &a, true));
+                Ok(())
+            }
+        }
+    }
+
+    /// The taking of a message, shared by `try_ask_with` and `start_ask`: `Err` (why) when refused, nothing shown;
+    /// `Ok(None)` when it was queued or steered into the running turn; `Ok(Some)` the message (merged with any that
+    /// waited) to send now, its slot already claimed: the caller must `send_claimed` it.
+    fn accept_ask(self: &Arc<Self>, text: &str, ask: &Ask, on_accept: impl FnOnce()) -> Result<Option<(String, Ask)>, String> {
+        if let Some(why) = self.refuses_messages() {
+            return Err(why.to_string());
         }
         // a paused studio run's Lead keeps the user's messages until Resume, so the run does not start up again
         let auto = ask.kickoff.as_deref() == Some("auto");
@@ -4683,7 +4768,7 @@ impl Agent {
         if ask.steer.is_none() && typed && !hold && self.busy() && self.holds_slot() && crate::swarm::steer(self, text, ask) {
             on_accept();
             self.put("user", json!({"text": text, "steered": true, "from": sender_for(ask).as_str()}));
-            return true;
+            return Ok(None);
         }
         let want_steer = ask.steer == Some(true) && !hold && !auto && ask.resend.is_none() && ask.compact.is_none();
         let hook_ready = want_steer && crate::swarm::steerable_now(self);
@@ -4695,7 +4780,7 @@ impl Agent {
         }
         let outcome = {
             let all = AGENTS.lock().unwrap();
-            let other_taken = all.iter().filter(|a| a.id != self.id && holds_slot(&a.st.lock().unwrap())).count();
+            let other_taken = others_taken(&all, &self.id);
             let mut st = self.st.lock().unwrap();
             if !holds_slot(&st) && other_taken >= MAX_AGENTS {
                 Outcome::Refused
@@ -4727,14 +4812,11 @@ impl Agent {
             }
         };
         let held = match outcome {
-            Outcome::Refused => {
-                self.put("error", json!({"text": crate::team::NO_SLOT}));
-                return false;
-            }
+            Outcome::Refused => return Err(crate::team::NO_SLOT.to_string()),
             Outcome::SteeredHook => {
                 on_accept();
                 self.put("user", json!({"text": text, "steered": true, "from": sender_for(ask).as_str()}));
-                return true;
+                return Ok(None);
             }
             Outcome::Queued { stop_running } => {
                 on_accept();
@@ -4746,7 +4828,7 @@ impl Agent {
                 if stop_running {
                     self.stop();
                 }
-                return true;
+                return Ok(None);
             }
             Outcome::Claimed(held) => {
                 on_accept();
@@ -4754,8 +4836,7 @@ impl Agent {
             }
         };
         if held.is_empty() {
-            self.send_claimed(text, ask, true);
-            return true;
+            return Ok(Some((text.to_string(), ask.clone())));
         }
         self.show_queue();
         let typed = merged_typed(&held.iter().map(|(_, t, a)| (t.as_str(), a)).chain([(text, ask)]).collect::<Vec<_>>());
@@ -4770,8 +4851,7 @@ impl Agent {
             from,
             ..ask.clone()
         };
-        self.send_claimed(&text, &ask, true);
-        true
+        Ok(Some((text, ask)))
     }
 
     /// A Studio run goes on: a decision from Review, or Resume. Sent as a message in Studio mode (full auto, overnight's
@@ -8162,6 +8242,15 @@ impl Agent {
         self.st.lock().unwrap().parent = parent.map(str::to_string);
     }
 
+    /// A helper of `parent` whose work is over (it holds no slot until it works again), for tests.
+    #[cfg(test)]
+    pub fn finished_helper_for_test(&self, parent: &str) {
+        let mut st = self.st.lock().unwrap();
+        st.parent = Some(parent.to_string());
+        st.turned = true;
+        st.phase = TurnPhase::Idle;
+    }
+
     #[cfg(test)]
     pub fn set_last_ask_for_test(&self, ask: Ask) {
         self.st.lock().unwrap().last_ask = ask;
@@ -9960,6 +10049,28 @@ mod tests {
         let h = handover_text(&log, "Gemini", HANDOVER_CAP);
         assert!(h.contains("User: Build the shop\n\nClaude: The shop is in.\n\nUser: Make it blue\n\nGemini: It is blue now."), "{h}");
         assert!(!h.contains("approved") && !h.contains("may now run"), "the app's own messages are not the user's");
+    }
+
+    #[test]
+    fn a_turn_merged_with_another_chats_message_keeps_only_the_users_words_as_typed() {
+        let other = Ask { from: Sender::Chat("other".into()), ..Default::default() };
+        assert_eq!(merged_typed(&[("Use purple menus", &other), ("Make it blue", &Ask::default())]), Some("Make it blue".to_string()));
+        assert_eq!(merged_typed(&[("Use purple menus", &other)]), None, "nothing the user typed");
+    }
+
+    #[test]
+    fn a_busy_chats_queued_chat_and_user_messages_go_as_one_turn_typed_as_the_users_words() {
+        let a = Agent::detached_for_test("merge-typed-chat", None);
+        a.st.lock().unwrap().phase = TurnPhase::Preparing; // working: another chat's message waits in the queue
+        a.ask("Use purple menus", &Ask { from: Sender::Chat("other".into()), ..Default::default() });
+        assert_eq!(a.st.lock().unwrap().queue.len(), 1);
+        // the turn ended: the user's message goes with what waited, as one turn
+        a.st.lock().unwrap().phase = TurnPhase::Idle;
+        a.ask("Make it blue", &Ask::default());
+        let ev = a.last_user_event_for_test().expect("the merged turn went");
+        assert_eq!(ev["text"], "Use purple menus\n\nMake it blue");
+        assert_eq!(ev["typed"], "Make it blue", "{ev}");
+        assert_eq!(ev["from"], "you");
     }
 
     #[test]
