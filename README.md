@@ -268,7 +268,11 @@ Cursor or a terminal when they're installed.
 
 **New project** makes a project folder (or adds one you have) and, for a game, finds ideas from Roblox's live
 charts. Chats made without a project sit under **No project**. <kbd>⌘</kbd> <kbd>K</kbd> (<kbd>Ctrl</kbd> <kbd>K</kbd>
-on Windows) opens the palette, and <kbd>⌘</kbd> <kbd>/</kbd> lists every shortcut. On a Mac the menu bar has Edit (copy, paste,
+on Windows) opens the palette, and <kbd>⌘</kbd> <kbd>/</kbd> lists every shortcut. Its **Search every chat**
+(<kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>F</kbd>) ranks your chats by how well their words match, best first (words in quotes are found
+exactly as written). The AIs search past chats the same way before asking you to repeat something: their
+**Searched past chats for "…"** line opens to the chats found, each with its project, date and the matched words,
+the best one with the messages around it, and **Open chat at this message**. On a Mac the menu bar has Edit (copy, paste,
 undo), View (zoom in and out), Window (minimize, zoom) and Quit (<kbd>⌘</kbd> <kbd>Q</kbd>). Fridae opens where you
 left it, at the same size. The first time you open it, a welcome card walks you through choosing your knowledge vault,
 signing in to an AI, checking Studio and Blender, and making your first project. If something goes wrong, Settings, About, **Copy

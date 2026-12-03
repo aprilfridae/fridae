@@ -1,6 +1,6 @@
 /* The palette (Command+K): one box at the top of the window to go anywhere by typing. Empty, it offers what can be
    done and the chats last worked in; typed into, it finds actions, chats, projects, Settings' pages and, from the app,
-   the words said in every chat (/api/search). Up and Down move, Enter goes, Escape closes. Its groups, their order and
+   the words said in every chat (/api/chats/search, ranked; /api/search for words in quotes). Up and Down move, Enter goes, Escape closes. Its groups, their order and
    how many of each show follow T3 Code's palette (MIT; see THIRD_PARTY.md: CommandPalette.logic.ts). It comes down
    from the top, never in from the side: it grows out of the tab at the top of the page (PullBar.tsx's drawer), its
    highlight slides from row to row, a word found in a message opens in place to show more of it, and what is picked
@@ -151,9 +151,13 @@ export function PaletteBody({ drawer }: { drawer?: boolean }) {
     if (!st.open || st.mode === "keys" || typed.length < 2) { setHits([]); setLooking(false); return; }
     const n = ++asked.current; setLooking(true);
     const t = setTimeout(async () => {
-      let r: any = null; try { r = await api("/api/search?q=" + encodeURIComponent(typed)); } catch (e) { r = null; }
+      /* ranked by the chat index (chat_index.rs), as an AI's chat_search is; words in quotes are found as written */
+      const exact = typed.includes('"');
+      let r: any = null; try { r = await api((exact ? "/api/search?q=" : "/api/chats/search?q=") + encodeURIComponent(typed)); } catch (e) { r = null; }
       if (n !== asked.current) return;
-      setHits((r && Array.isArray(r.results) ? r.results : []).filter((h: Hit) => st.mode === "messages" || h.where !== "name"));
+      const found: Hit[] = (r && Array.isArray(r.results) ? r.results : []).map((x: any) => (exact ? x : { id: x.chatId, name: x.title, project: x.project || "", where: x.kind === "title" ? "name" : "message",
+        role: x.role === "user" ? "user" : "assistant", snippet: x.snippet, more: x.more || null, updated: x.updated || 0 }));
+      setHits(found.filter((h: Hit) => st.mode === "messages" || h.where !== "name"));
       setLooking(false);
     }, 160);
     return () => clearTimeout(t);

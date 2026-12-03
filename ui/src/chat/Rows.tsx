@@ -16,6 +16,7 @@ import { AppCard } from "./AppCard";
 import { counted, known, openLink, wireChips, type Link } from "./appTools";
 import { compactWords } from "./compact";
 import { NowLine } from "./Twinkle";
+import { PastChats, isPastChats } from "./PastChats";
 
 /* a waiting message's Send now or Remove: the button is off while the call runs (a second press would send or remove
    it twice), and a call that failed says so */
@@ -55,6 +56,8 @@ function AppChip({ l, from }: { l: Link; from: string }) {
 /* One call to the app toolbox: Fridae's mark, what it is doing or did (T3 Code's tool row words, made by the app),
    and the chats and projects it named. One that failed or was declined says so in the error words' colour. */
 function AppTool({ pt, from }: { pt: Part; from: string }) {
+  /* chat_search: the chats it found, in the step's `.step-more` (PastChats.tsx) */
+  if (pt.status === "done" && isPastChats(pt)) return <PastChats pt={pt} from={from} />;
   return (
     <div class={"app-tool " + pt.status + en(pt)}>
       <img class="at-mark" src="/logo.png" alt="" width={12} height={12} />

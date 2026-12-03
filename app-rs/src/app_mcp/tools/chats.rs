@@ -533,6 +533,13 @@ fn search(call: &Call, args: &Map<String, Value>) -> Outcome {
         let mut chip = chat_chip(&h.chat, &h.title);
         chip["past"] = json!({"q": query, "index": h.index, "role": if h.kind == "user" { "user" } else if h.kind == "title" { "title" } else { "ai" },
                               "snippet": h.snippet, "marks": h.marks, "project": project.map(project_name), "at": h.at, "archived": h.archived, "some": some_words});
+        // the top hit: the messages around it, one line each
+        if let Some(around) = &h.around {
+            chip["past"]["around"] = json!(around.iter().map(|x| {
+                let flat: String = x["text"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
+                json!({"role": x["role"], "text": flat.chars().take(240).collect::<String>(), "match": x["match"] == true})
+            }).collect::<Vec<_>>());
+        }
         chips.push(chip);
     }
     call.links(chips);

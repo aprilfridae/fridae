@@ -239,6 +239,31 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
   font: 12px/1.5 var(--mono); color: var(--dim); white-space: pre-wrap; word-break: break-word; max-height: 168px; overflow: auto; }
 .step-out { color: var(--faint); }
 .step-out.bad { border-color: color-mix(in srgb, var(--bad) 35%, transparent); color: color-mix(in srgb, var(--bad) 55%, var(--text)); }
+/* Past-chat search in a reply (PastChats.tsx): chat_search's step line opens to the chats it found, best first, the
+   top one with the messages around the match; the matched words in --text, the rest --dim */
+.app-tool.past .step-t { padding: 0; font-size: inherit; line-height: inherit; }
+.app-tool.past .step-t svg { opacity: .6; }
+.app-tool.past.open .step-t svg { opacity: 1; transform: rotate(90deg); }
+.app-tool.past > .step-more { flex-basis: 100%; margin: 2px 0 6px 20px; }
+.pc-list { container-type: inline-size; display: grid; gap: 2px; padding: 4px; max-width: 70ch; max-height: 420px; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin;
+  border-radius: var(--r-s); background: var(--code-bg); border: 1px solid var(--line); }
+.pc-note { padding: 6px 10px 2px; font-size: 12px; line-height: 1.5; color: var(--faint); }
+.pc { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 8px 10px; border-radius: 6px; transition: background var(--t-fast) ease; }
+.pc:hover { background: var(--hover); }
+.pc.top { background: color-mix(in srgb, var(--text) 3%, transparent); }
+.pc > b { min-width: 0; font-size: 13px; line-height: 20px; font-weight: 500; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pc > em { max-width: 26ch; font-style: normal; font-size: 12px; line-height: 20px; color: var(--faint); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pc > p { grid-column: 1 / -1; margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--dim); overflow-wrap: anywhere; }
+.pc mark { background: none; color: var(--text); font-weight: 500; }
+.pc .ctx { grid-column: 1 / -1; display: grid; gap: 2px; margin: 2px 0; padding-left: 10px; border-left: 2px solid var(--line-strong); font-size: 12px; line-height: 1.5; color: var(--faint); }
+.pc .ctx > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pc .ctx span.m { color: var(--dim); }
+.pc .ctx i { font-style: normal; color: var(--quiet); margin-right: 6px; }
+.pc > .linkish { grid-column: 1 / -1; justify-self: start; margin-top: 2px; font-size: 12px; color: var(--dim); }
+.pc > .linkish:hover { color: var(--text); }
+/* a narrow chat: the project and date go under the title, and the list starts under the mark */
+@container (max-width: 420px) { .pc { grid-template-columns: minmax(0, 1fr); } .pc > em { max-width: none; text-align: left; } }
+@media (max-width: 760px) { .app-tool.past > .step-more { margin-left: 0; } }
 /* A message's and a reply's own controls, quiet words that come under the pointer (Rows.tsx You and TurnActs): they sit
    in the space between rows, so nothing moves when they show */
 .you, .turn { position: relative; }

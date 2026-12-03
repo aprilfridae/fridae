@@ -398,6 +398,12 @@ fn learning_get(path: &str, url: &str) -> Option<Reply> {
         // running (`vault_mode::status`), and what a switch to the user's own vault would send to the Trash
         "/api/vault/mode" => send_json(crate::vault_mode::status()),
         "/api/vault/own-preview" => send_json(crate::vault_mode::preview()),
+        // past-chat search (chat_index.rs): Command+K's "Search every chat", ranked as chat_search ranks
+        "/api/chats/search" => {
+            let q = unescape(&query(url, "q").unwrap_or_default().replace('+', " "));
+            let limit = query(url, "limit").and_then(|n| n.parse::<usize>().ok()).unwrap_or(20).clamp(1, 50);
+            send_json(past_chats(q.trim(), limit))
+        }
         _ => return None,
     })
 }
@@ -406,6 +412,32 @@ fn learning_get(path: &str, url: &str) -> Option<Reply> {
 #[cfg(test)]
 pub(crate) fn vault_route_known(path: &str) -> bool {
     matches!(path, "/api/vault/mode" | "/api/vault/own-preview")
+}
+
+/// `GET /api/chats/search`: the chats whose words match, best first, each with its project's name and (the top one)
+/// the matched message in full, as the page shows them.
+fn past_chats(q: &str, limit: usize) -> Value {
+    if q.chars().count() < 2 || q.chars().count() > 256 {
+        return json!({"ok": true, "results": [], "some": false});
+    }
+    let (hits, some) = crate::chat_index::search(&crate::chat_index::Query { limit, ..crate::chat_index::Query::new(q) });
+    let results: Vec<Value> = hits
+        .iter()
+        .map(|h| {
+            let mut v = crate::chat_index::hit_json(h);
+            v["projectName"] = json!(h.project.as_deref().map(|p| projects::describe(p)["name"].as_str().unwrap_or("").to_string()));
+            // the top hit's whole message, for the row that opens to show more of it
+            if let Some(m) = h.around.as_ref().and_then(|a| a.iter().find(|x| x["match"] == true)) {
+                v["more"] = m["text"].clone();
+            }
+            v
+        })
+        .collect();
+    let mut out = json!({"ok": true, "results": results, "some": some});
+    if some {
+        out["note"] = json!(crate::app_mcp::tools::chats::SOME_WORDS);
+    }
+    out
 }
 
 /// A ledger entry id as `rbxlearn` makes them (`<ms>-<hex>`): nothing else goes to the command line.
