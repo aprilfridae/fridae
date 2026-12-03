@@ -18,9 +18,6 @@
 //! with any: the caller says "No chat had every word; these have some."). A chat scores its best document plus 0.3 of
 //! its second best; the title counts double; ties go to the newer chat.
 
-// (until chat_search and the page use it, in the next change)
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::hash::{BuildHasherDefault, Hasher};
@@ -917,6 +914,7 @@ impl Index {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.by_id.len()
     }
@@ -1202,7 +1200,7 @@ pub fn warm() {
 pub fn hit_json(h: &Hit) -> Value {
     let mut v = json!({"chatId": h.chat, "title": h.title, "project": h.project, "at": h.at, "updated": h.updated, "index": h.index, "kind": h.kind,
                        "role": if h.kind == "user" { "user" } else if h.kind == "title" { "title" } else { "ai" }, "snippet": h.snippet, "marks": h.marks,
-                       "archived": h.archived});
+                       "archived": h.archived, "score": (h.score * 1000.0).round() / 1000.0});
     if h.helper {
         v["helper"] = json!(true);
     }

@@ -1,7 +1,6 @@
 //! The chat tools: chat_list, chat_search, chat_read, chat_launch, chat_send, chat_wait, chat_interrupt, chat_update,
 //! chat_organize, chat_configure and chat_queue (ports of T3's thread tools onto Fridae's chats).
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
@@ -10,7 +9,7 @@ use super::{READ_IDEM, chat_chip, cursor_of, cut, max_len, opt_bool, opt_choice,
 use super::projects::{not_found as project_not_found, path_of};
 use crate::agents::{self, Agent, Ask, Sender};
 use crate::app_mcp::{Access, Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, chat_link, fail, project_id, run_id};
-use crate::{paths, projects};
+use crate::{chat_index, paths, projects};
 
 /// The longest message a tool sends (T3's).
 const MAX_MESSAGE: usize = 120_000;
@@ -40,7 +39,7 @@ pub fn defs() -> Vec<ToolDef> {
         ToolDef {
             name: "chat_search",
             title: "Search chats",
-            description: "Search active chats by title, project, then message text. Skips subagent chats. `projectId`: one project, else yours, else all outside a chat. Not exhaustive.",
+            description: "Search past chats by the words in them, best first. The top match brings its message with 3 before and 3 after (`around`); the others a snippet and its `index` (read more: chat_read `around`). Skips your own chat and helper chats. `projectId`: one project, else yours, else all outside a chat.",
             schema: schema_search,
             hints: Hints::READ,
             labels: labels_search,
@@ -50,7 +49,7 @@ pub fn defs() -> Vec<ToolDef> {
         ToolDef {
             name: "chat_read",
             title: "Read a chat",
-            description: "Read any chat by id. View `messages` (default) or `activity` (all items). Newest first; older: `beforePosition=earlierPosition`; from the start: `afterPosition=-1`, then `nextPosition`. Cut-off text: `itemId`, `textOffset=nextTextOffset`. In your reply, name it as its `link` verbatim.",
+            description: "Read any chat by id. View `messages` (default) or `activity` (all items). Newest first; older: `beforePosition=earlierPosition`; from the start: `afterPosition=-1`, then `nextPosition`. Near a chat_search hit: `around=index` (`radius` items each side, default 6). Cut-off text: `itemId`, `textOffset=nextTextOffset`. In your reply, name it as its `link` verbatim.",
             schema: schema_read,
             // T3 marks it not read-only (reading a child's result marks it delivered there)
             hints: Hints { read_only: false, destructive: false, idempotent: true, open_world: true },
@@ -173,7 +172,12 @@ fn schema_search() -> Value {
     json!({"type": "object", "properties": {
         "query": {"type": "string", "minLength": 2, "maxLength": 256},
         "limit": {"type": "integer", "minimum": 1, "maximum": 50},
-        "projectId": {"type": "string"}
+        "projectId": {"type": "string"},
+        "role": {"type": "string", "enum": ["user", "ai", "any"], "description": "Whose words: the user's, the AI's, or any (default)."},
+        "since": {"type": "string", "maxLength": 32, "description": "A date, YYYY-MM-DD: messages from then on."},
+        "until": {"type": "string", "maxLength": 32, "description": "A date, YYYY-MM-DD: messages up to the end of that day."},
+        "includeHelpers": {"type": "boolean", "description": "Also helper, expert and critic chats."},
+        "exclude": {"type": "array", "maxItems": 100, "items": {"type": "string"}, "description": "Chat ids already read."}
     }, "required": ["query"]})
 }
 
@@ -186,7 +190,9 @@ fn schema_read() -> Value {
         "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Max 100."},
         "maxCharsPerItem": {"type": "integer", "minimum": 1, "maximum": 20000, "description": "Max 20000."},
         "itemId": {"type": "string"},
-        "textOffset": {"type": "integer", "minimum": 0}
+        "textOffset": {"type": "integer", "minimum": 0},
+        "around": {"type": "integer", "minimum": 0, "description": "A position (a chat_search hit's `index`): the items around it."},
+        "radius": {"type": "integer", "minimum": 1, "maximum": 50, "description": "With `around`: items each side. Default 6."}
     }, "required": ["chatId"]})
 }
 
@@ -276,7 +282,7 @@ fn labels_list(_: &Map<String, Value>) -> (Labels, Summary) {
 }
 
 fn labels_search(_: &Map<String, Value>) -> (Labels, Summary) {
-    words("Search", "Searching", "Searched", "chats", "Searched", "search", "searches")
+    words("Search", "Searching", "Searched", "past chats", "Searched", "search", "searches")
 }
 
 fn labels_read(_: &Map<String, Value>) -> (Labels, Summary) {
@@ -426,25 +432,44 @@ pub(super) fn list(call: &Call, args: &Map<String, Value>) -> Outcome {
     Ok(json!({"projectId": project, "currentChatId": caller.agent.id, "chats": shown, "nextCursor": next, "total": chats.len()}))
 }
 
-/// Up to 200 characters of `text` around the first place `q` (lower case) is found in it.
-fn snippet(text: &str, q: &str) -> Option<String> {
-    let lower = text.to_lowercase();
-    let at = lower.find(q)?;
-    // lower-casing can change byte lengths: then the window starts at the beginning
-    let start_char = if lower.len() == text.len() && text.is_char_boundary(at) { text[..at].chars().count().saturating_sub(60) } else { 0 };
-    Some(text.chars().skip(start_char).take(200).collect())
+/// Days since 1970-01-01 of a date (Howard Hinnant's days_from_civil).
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
 }
 
-/// The first message in a log whose text holds `q`: ("user" | "assistant", snippet).
-fn text_hit(events: &[Value], q: &str) -> Option<(&'static str, String)> {
-    events.iter().find_map(|e| {
-        let source = match e["kind"].as_str() {
-            Some("user") => "user",
-            Some("text") => "assistant",
-            _ => return None,
-        };
-        snippet(e["text"].as_str()?, q).map(|s| (source, s))
-    })
+/// The date of a time, YYYY-MM-DD (UTC).
+fn date_of(secs: u64) -> String {
+    let z = (secs / 86_400) as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// `since` / `until`: a date (YYYY-MM-DD, or the start of an ISO time) as seconds since 1970: the start of that day,
+/// or (`end`) its last second.
+fn date_arg(args: &Map<String, Value>, key: &str, end: bool) -> Result<Option<u64>, Failure> {
+    let Some(t) = opt_text(args, key)? else { return Ok(None) };
+    let t = t.trim();
+    let bad = || fail("invalid_request", format!("`{key}` takes a date, YYYY-MM-DD."));
+    let date = t.get(..10).ok_or_else(bad)?;
+    let parts: Vec<i64> = date.split('-').map(|p| p.parse::<i64>()).collect::<Result<_, _>>().map_err(|_| bad())?;
+    let [y, m, d] = parts[..] else { return Err(bad()) };
+    if !(1970..=9999).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return Err(bad());
+    }
+    let start = days_from_civil(y, m, d) * 86_400;
+    Ok(Some(if end { start + 86_399 } else { start } as u64))
 }
 
 fn search(call: &Call, args: &Map<String, Value>) -> Outcome {
@@ -454,70 +479,72 @@ fn search(call: &Call, args: &Map<String, Value>) -> Outcome {
     if query.chars().count() < 2 || query.chars().count() > 256 {
         return Err(fail("invalid_request", "`query` must be 2 to 256 characters."));
     }
-    let q = query.to_lowercase();
     let limit = opt_int(args, "limit", 1, 50)?.unwrap_or(10) as usize;
     // one project: the one named, else the caller's, else every chat
     let scope = match text(args, "projectId") {
         Some(_) => project_scope(&caller, args, true)?,
         None => caller.agent.project().map(|p| Some(Some(p))).unwrap_or(None),
     };
-    let open: Vec<Arc<Agent>> = agents::agents().into_iter().filter(|a| !a.is_subagent() && in_scope(&scope, a.project().as_deref())).collect();
-    let saved: Vec<Value> = agents::history()
-        .into_iter()
-        .filter(|c| c["parent"].is_null() && c["role"].is_null() && c["team"].is_null() && in_scope(&scope, c["project"].as_str()))
-        .collect();
-    let mut matches: Vec<Value> = Vec::new();
-    let mut seen: Vec<String> = Vec::new();
-    let mut push = |id: &str, title: &str, project: Option<&str>, source: &str, snip: Option<String>, matches: &mut Vec<Value>| {
-        if seen.iter().any(|s| s == id) {
-            return;
-        }
-        seen.push(id.to_string());
-        let mut m = json!({"chatId": id, "projectId": project.map(project_id), "title": title, "link": chat_link(id, title), "source": source});
-        if let Some(s) = snip {
-            m["snippet"] = json!(s);
+    let role = match opt_choice(args, "role", &["user", "ai", "any"])?.as_deref() {
+        Some("user") => chat_index::Role::User,
+        Some("ai") => chat_index::Role::Ai,
+        _ => chat_index::Role::Any,
+    };
+    let mut exclude: Vec<String> = match args.get("exclude") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(v)) if v.len() <= 100 && v.iter().all(Value::is_string) => v.iter().filter_map(|x| x.as_str().map(|s| paths::base_name(s.trim()))).collect(),
+        Some(_) => return Err(fail("invalid_request", "`exclude` takes up to 100 chat ids.")),
+    };
+    // never the caller's own chat
+    exclude.push(caller.agent.id.clone());
+    let q = chat_index::Query {
+        project: scope,
+        role,
+        since: date_arg(args, "since", false)?,
+        until: date_arg(args, "until", true)?,
+        include_helpers: opt_bool(args, "includeHelpers")?.unwrap_or(false),
+        exclude,
+        limit,
+        ..chat_index::Query::new(query)
+    };
+    let (hits, some_words) = chat_index::search(&q);
+    let project_name = |p: &str| projects::describe(p)["name"].as_str().unwrap_or("").to_string();
+    let mut matches = Vec::new();
+    let mut chips = Vec::new();
+    for h in &hits {
+        let mut m = chat_index::hit_json(h);
+        let project = h.project.as_deref();
+        m["projectId"] = json!(project.map(project_id));
+        m["link"] = json!(chat_link(&h.chat, &h.title));
+        m["date"] = json!(date_of(h.at));
+        if let Some(o) = m.as_object_mut() {
+            // (the page's own fields: the agent has the project's id, and the matched words are its own)
+            o.remove("project");
+            o.remove("marks");
+            o.remove("updated");
+            if let Some(Value::Array(around)) = o.get_mut("around") {
+                around.iter_mut().filter_map(Value::as_object_mut).for_each(|x| {
+                    x.remove("marks");
+                });
+            }
         }
         matches.push(m);
-    };
-    let project_name = |p: Option<&str>| p.map(|p| projects::describe(p)["name"].as_str().unwrap_or("").to_lowercase()).unwrap_or_default();
-    // titles and project names first
-    for a in &open {
-        let (title, project) = (a.name(), a.project());
-        if title.to_lowercase().contains(&q) {
-            push(&a.id, &title, project.as_deref(), "title", None, &mut matches);
-        }
+        // the tool row's list (PastChats.tsx): each chat with the words found, its project and date
+        let mut chip = chat_chip(&h.chat, &h.title);
+        chip["past"] = json!({"q": query, "index": h.index, "role": if h.kind == "user" { "user" } else if h.kind == "title" { "title" } else { "ai" },
+                              "snippet": h.snippet, "marks": h.marks, "project": project.map(project_name), "at": h.at, "archived": h.archived, "some": some_words});
+        chips.push(chip);
     }
-    for c in &saved {
-        let (id, title) = (c["id"].as_str().unwrap_or(""), c["name"].as_str().unwrap_or("Chat"));
-        if title.to_lowercase().contains(&q) {
-            push(id, title, c["project"].as_str(), "title", None, &mut matches);
-        }
+    call.links(chips);
+    let mut out = json!({"currentChatId": caller.agent.id, "matches": matches});
+    if some_words {
+        out["note"] = json!(SOME_WORDS);
     }
-    for a in &open {
-        let project = a.project();
-        if project_name(project.as_deref()).contains(&q) {
-            push(&a.id, &a.name(), project.as_deref(), "project", None, &mut matches);
-        }
-    }
-    // then the message text of open chats, then of saved ones
-    for a in &open {
-        if let Some((source, snip)) = text_hit(&a.log_snapshot(), &q) {
-            push(&a.id, &a.name(), a.project().as_deref(), source, Some(snip), &mut matches);
-        }
-    }
-    for c in &saved {
-        if matches.len() >= limit {
-            break;
-        }
-        let id = c["id"].as_str().unwrap_or("");
-        let events = saved_file(id).and_then(|d| d["events"].as_array().cloned()).unwrap_or_default();
-        if let Some((source, snip)) = text_hit(&events, &q) {
-            push(id, c["name"].as_str().unwrap_or("Chat"), c["project"].as_str(), source, Some(snip), &mut matches);
-        }
-    }
-    matches.truncate(limit);
-    Ok(json!({"currentChatId": caller.agent.id, "matches": matches}))
+    Ok(out)
 }
+
+/// chat_search's word when no chat had every word.
+pub(crate) const SOME_WORDS: &str = "No chat had every word; these have some.";
 
 /// One log event as a chat_read item, its text from `offset`, at most `max` characters.
 fn read_item(position: usize, e: &Value, offset: usize, max: usize) -> Value {
@@ -575,12 +602,24 @@ fn read(call: &Call, args: &Map<String, Value>) -> Outcome {
     let after = opt_int(args, "afterPosition", -1, i64::MAX)?;
     let before = opt_int(args, "beforePosition", 0, i64::MAX)?;
     let offset = opt_int(args, "textOffset", 0, i64::MAX)?.unwrap_or(0) as usize;
+    let around = opt_int(args, "around", 0, i64::MAX)?.map(|a| a as usize);
+    let radius = opt_int(args, "radius", 1, 50)?.unwrap_or(6) as usize;
     let viewed: Vec<(usize, &Value)> = events.iter().enumerate().filter(|(_, e)| view == "activity" || matches!(e["kind"].as_str(), Some("user" | "text" | "error"))).collect();
     // which items, and whether later ones are left
     let (mut picked, mut has_more, newest_first): (Vec<(usize, &Value)>, bool, bool) = if let Some(item_id) = text(args, "itemId") {
         let pos = item_id.strip_prefix('i').and_then(|p| p.parse::<usize>().ok());
         let hit = viewed.iter().find(|(p, _)| Some(*p) == pos).copied().ok_or_else(|| fail("invalid_request", "That item is not in this chat's view. Read the chat again for item ids."))?;
         (vec![hit], false, false)
+    } else if let Some(c) = around {
+        // a window: `radius` items of the view each side of the position (and the item there, if in the view)
+        let before: Vec<(usize, &Value)> = viewed.iter().filter(|(p, _)| *p < c).copied().collect();
+        let skip = before.len().saturating_sub(radius);
+        let mut window: Vec<(usize, &Value)> = before.into_iter().skip(skip).collect();
+        let later: Vec<(usize, &Value)> = viewed.iter().filter(|(p, _)| *p >= c).copied().collect();
+        let take = radius + usize::from(later.first().is_some_and(|(p, _)| *p == c));
+        let more = later.len() > take;
+        window.extend(later.into_iter().take(take));
+        (window, more, false)
     } else if let Some(a) = after {
         let later: Vec<(usize, &Value)> = viewed.iter().filter(|(p, _)| *p as i64 > a).copied().collect();
         let more = later.len() > limit;
@@ -600,7 +639,15 @@ fn read(call: &Call, args: &Map<String, Value>) -> Outcome {
     let mut out = shape(&picked, has_more);
     // the answer stays within its budget: the oldest items go (the newest, reading forward)
     while out.to_string().len() > READ_BUDGET && !picked.is_empty() {
-        if newest_first {
+        // a window keeps what is nearest its position
+        if let Some(c) = around {
+            let (first, last) = (picked[0].0, picked[picked.len() - 1].0);
+            if c.abs_diff(first) > c.abs_diff(last) {
+                picked.remove(0);
+            } else {
+                picked.pop();
+            }
+        } else if newest_first {
             picked.remove(0);
         } else {
             picked.pop();
@@ -1079,30 +1126,142 @@ mod tests {
         crate::projects::forget(&dir);
     }
 
+    /// A chat with these messages (user and AI in turn), saved, and its file to remove after.
+    fn saved_chat(name: &str, messages: &[&str]) -> (Arc<agents::Agent>, std::path::PathBuf) {
+        let t = test_chat("claude");
+        t.rename(name);
+        for (i, m) in messages.iter().enumerate() {
+            t.put(if i % 2 == 0 { "user" } else { "text" }, json!({"text": m}));
+        }
+        t.save();
+        let file = crate::paths::work("chats").join(format!("{}.json", t.id));
+        (t, file)
+    }
+
     #[test]
-    fn chat_search_titles_before_text_skips_subagents() {
+    fn search_skips_the_callers_own_chat() {
         let _serial = serial();
         let a = caller(false);
         let word = format!("zebra{}", a.id.replace('-', ""));
-        let by_text = test_chat("claude");
-        by_text.put("user", json!({"text": format!("please find the {word} in here")}));
-        let by_title = test_chat("claude");
-        by_title.rename(&format!("About {word}"));
-        let helper = agents::spawn_expert("team-search", "worker", &format!("H {word}"), None, Some("claude".into()), Some(&a.id), agents::Expert { id: "y".into(), name: "Y".into(), text: String::new() }).unwrap();
+        // the caller's own chat has the word too (saved, as a running chat is)
+        a.put("user", json!({"text": format!("where is the {word}")}));
+        a.save();
+        let (other, file) = saved_chat("Another chat", &[&format!("the {word} is here")]);
+        let got = ok(&call(&a, "chat_search", json!({"query": word})));
+        let ids: Vec<&str> = got["matches"].as_array().unwrap().iter().map(|m| m["chatId"].as_str().unwrap()).collect();
+        assert_eq!(ids, [other.id.as_str()], "{got}");
+        assert_eq!(got["matches"][0]["link"], chat_link(&other.id, "Another chat"));
+        assert_eq!(got["matches"][0]["role"], "user");
+        assert!(got["note"].is_null());
+        // already read: left out when asked
+        let none = ok(&call(&a, "chat_search", json!({"query": word, "exclude": [other.id]})));
+        assert!(none["matches"].as_array().unwrap().is_empty(), "{none}");
+        // the AI's words only: not this one
+        let ai = ok(&call(&a, "chat_search", json!({"query": word, "role": "ai"})));
+        assert!(ai["matches"].as_array().unwrap().is_empty(), "{ai}");
+        // only some of the words: said so
+        let some = ok(&call(&a, "chat_search", json!({"query": format!("{word} xylophonequartz")})));
+        assert_eq!(some["note"], super::SOME_WORDS);
+        assert_eq!(err(&call(&a, "chat_search", json!({"query": "z"}))).0, "invalid_request");
+        assert_eq!(err(&call(&a, "chat_search", json!({"query": word, "since": "yesterday"}))).0, "invalid_request");
+        // dates: a day before any of this, and a day long ago
+        assert_eq!(ok(&call(&a, "chat_search", json!({"query": word, "since": "2020-01-01"})))["matches"].as_array().unwrap().len(), 1);
+        assert!(ok(&call(&a, "chat_search", json!({"query": word, "until": "2020-01-01"})))["matches"].as_array().unwrap().is_empty());
+        drop_chat(&other);
+        let _ = std::fs::remove_file(file);
+        let own = crate::paths::work("chats").join(format!("{}.json", a.id));
+        drop_chat(&a);
+        let _ = std::fs::remove_file(own);
+    }
+
+    #[test]
+    fn search_returns_around_for_the_top_hit_only() {
+        let _serial = serial();
+        let a = caller(false);
+        let word = format!("pangolin{}", a.id.replace('-', ""));
+        let many: Vec<String> = (0..12).map(|i| if i == 6 { format!("the {word} {word} plan") } else { format!("message {i}") }).collect();
+        let refs: Vec<&str> = many.iter().map(String::as_str).collect();
+        let (top, f1) = saved_chat("Top", &refs);
+        let (second, f2) = saved_chat("Second", &["hello", &format!("a {word} mentioned once among many other words here")]);
         let got = ok(&call(&a, "chat_search", json!({"query": word})));
         let m = got["matches"].as_array().unwrap();
-        let ids: Vec<&str> = m.iter().map(|x| x["chatId"].as_str().unwrap()).collect();
-        assert_eq!(ids, [by_title.id.as_str(), by_text.id.as_str()], "{got}");
-        assert_eq!(m[0]["source"], "title");
-        assert_eq!(m[1]["source"], "user");
+        assert_eq!(m.len(), 2, "{got}");
+        assert_eq!(m[0]["chatId"], top.id.as_str());
+        let around = m[0]["around"].as_array().expect("the top hit brings its neighbours");
+        assert_eq!(around.len(), 7, "{around:?}");
+        let matched: Vec<&Value> = around.iter().filter(|x| x["match"] == true).collect();
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0]["index"], m[0]["index"]);
+        assert!(m[1].get("around").is_none(), "only the top hit");
         assert!(m[1]["snippet"].as_str().unwrap().contains(&word) && m[1]["snippet"].as_str().unwrap().chars().count() <= 200);
-        assert_eq!(err(&call(&a, "chat_search", json!({"query": "z"}))).0, "invalid_request");
-        drop_chat(&helper);
-        for c in [&by_text, &by_title] {
-            let id = c.id.clone();
-            drop_chat(c);
-            let _ = std::fs::remove_file(crate::paths::work("chats").join(format!("{id}.json")));
+        assert!(m[1]["index"].is_number());
+        // the tool row lists them: a chip each, with the words found and where
+        let row = a.log_snapshot().into_iter().rev().find(|e| e["kind"] == "apptool" && e["tool"] == "chat_search").unwrap();
+        assert_eq!(row["label"], "Searched past chats");
+        assert_eq!(row["links"][0]["id"], top.id.as_str());
+        assert_eq!(row["links"][0]["past"]["q"], word.as_str());
+        assert!(row["links"][0]["past"]["marks"].as_array().is_some_and(|x| !x.is_empty()));
+        for (c, f) in [(top, f1), (second, f2)] {
+            drop_chat(&c);
+            let _ = std::fs::remove_file(f);
         }
+        drop_chat(&a);
+    }
+
+    /// Where a message is in a saved chat's log.
+    fn msgs_pos(id: &str, text: &str) -> usize {
+        let d: Value = serde_json::from_str(&std::fs::read_to_string(crate::paths::work("chats").join(format!("{id}.json"))).unwrap()).unwrap();
+        d["events"].as_array().unwrap().iter().position(|e| e["text"] == text).unwrap()
+    }
+
+    #[test]
+    fn chat_read_around_returns_a_window() {
+        let _serial = serial();
+        let a = caller(false);
+        let msgs: Vec<String> = (0..30).map(|i| format!("m{i}")).collect();
+        let refs: Vec<&str> = msgs.iter().map(String::as_str).collect();
+        let (t, file) = saved_chat("Window", &refs);
+        let pos = t.log_snapshot().iter().position(|e| e["text"] == "m15").unwrap();
+        let got = ok(&call(&a, "chat_read", json!({"chatId": t.id, "around": pos})));
+        let texts: Vec<&str> = got["items"].as_array().unwrap().iter().map(|x| x["text"].as_str().unwrap()).collect();
+        assert_eq!(texts, ["m9", "m10", "m11", "m12", "m13", "m14", "m15", "m16", "m17", "m18", "m19", "m20", "m21"]);
+        assert_eq!(got["hasMore"], true);
+        let small = ok(&call(&a, "chat_read", json!({"chatId": t.id, "around": pos, "radius": 1})));
+        let texts: Vec<&str> = small["items"].as_array().unwrap().iter().map(|x| x["text"].as_str().unwrap()).collect();
+        assert_eq!(texts, ["m14", "m15", "m16"]);
+        // a saved chat too
+        let id = t.id.clone();
+        drop_chat(&t);
+        let first = msgs_pos(&id, "m0");
+        let saved = ok(&call(&a, "chat_read", json!({"chatId": id, "around": first, "radius": 2})));
+        let texts: Vec<&str> = saved["items"].as_array().unwrap().iter().map(|x| x["text"].as_str().unwrap()).collect();
+        assert_eq!(texts, ["m0", "m1", "m2"]);
+        let _ = std::fs::remove_file(file);
+        drop_chat(&a);
+    }
+
+    #[test]
+    fn a_deleted_chat_is_never_returned() {
+        let _serial = serial();
+        let a = caller(false);
+        let word = format!("narwhal{}", a.id.replace('-', ""));
+        let (t, file) = saved_chat("To delete", &[&format!("the {word} chat")]);
+        let id = t.id.clone();
+        drop_chat(&t);
+        let ids = |a: &Arc<agents::Agent>| -> Vec<String> {
+            ok(&call(a, "chat_search", json!({"query": word})))["matches"].as_array().unwrap().iter().map(|m| m["chatId"].as_str().unwrap().to_string()).collect()
+        };
+        assert_eq!(ids(&a), [id.clone()]);
+        assert!(agents::delete_chat(&id));
+        assert!(ids(&a).is_empty(), "never shown after it was deleted");
+        assert!(agents::restore_chat(&id));
+        assert_eq!(ids(&a), [id.clone()], "back once restored");
+        // moved away by hand (another computer took it): gone too
+        let away = std::env::temp_dir().join(format!("{id}-away.json"));
+        std::fs::rename(&file, &away).unwrap();
+        assert!(ids(&a).is_empty());
+        let _ = std::fs::remove_file(away);
+        let _ = std::fs::remove_file(crate::paths::work("chats").join("deleted").join(format!("{id}.json")));
         drop_chat(&a);
     }
 

@@ -329,6 +329,9 @@ mod tests {
         assert_eq!(desc("chat_list"), "List chats newest first, in one project or with `allProjects`. Page with `cursor`.");
         assert_eq!(desc("chat_wait"), "Wait for a chat's run to finish. No `runId`: latest. Idle: at once. On timeout, with `next` end your turn; without, call again.");
         assert_eq!(desc("project_list"), "List projects. Pages can shift.");
+        // past-chat search (the chat index): ranked, the top match with its neighbours, a window to read on
+        assert_eq!(desc("chat_search"), "Search past chats by the words in them, best first. The top match brings its message with 3 before and 3 after (`around`); the others a snippet and its `index` (read more: chat_read `around`). Skips your own chat and helper chats. `projectId`: one project, else yours, else all outside a chat.");
+        assert!(desc("chat_read").contains("Near a chat_search hit: `around=index` (`radius` items each side, default 6)."), "{}", desc("chat_read"));
         // a deliberate departure from T3's "Follow it with chat_read or chat_wait": waiting is for when it is needed
         assert_eq!(desc("chat_launch"), "Create a top-level chat in its workspace before starting. Task in `message`. Omit `projectId`, model and modes to inherit yours (`scratch` for no project); modes cannot exceed yours. On error or lost reply, reuse `clientRequestId`. Its result confirms it: answer the user with its `link` at once; wait for or read it only when the user asks what it said or your task needs its reply.");
         assert!(defs().iter().all(|d| !d.description.contains("Follow it with")));
