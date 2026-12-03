@@ -11,6 +11,7 @@ import { More } from "../ui/More";
 import { PrLink } from "./Cards";
 import { Rag } from "./Rag";
 import { AboutYou } from "./AboutYou";
+import { Learning } from "./Learning";
 import { Submissions } from "./Submissions";
 import { SkillsCleanup } from "./SkillsCleanup";
 import { History } from "./History";
@@ -100,5 +101,5 @@ function Share() {
 }
 export function Knowledge() {
   changed.use();
-  return <><Vault /><AboutYou /><SkillsCleanup /><History /><Rag /><Share /><Submissions /></>;
+  return <><Vault /><AboutYou /><Learning /><SkillsCleanup /><History /><Rag /><Share /><Submissions /></>;
 }

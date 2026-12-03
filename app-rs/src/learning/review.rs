@@ -70,6 +70,18 @@ pub fn default_model(ai: &str, list: &[String]) -> Option<String> {
     }
 }
 
+/// Settings › Knowledge › Learning: each AI's reviewer model when Settings names none, `{ai: model}` (an AI with no
+/// such model is left out), so the picker can say what its default is.
+pub fn defaults() -> serde_json::Value {
+    let mut m = serde_json::Map::new();
+    for ai in ["claude", "gemini", "opencode", "cursor"] {
+        if let Some(d) = default_model(ai, &crate::expert_ai::models_of(ai)) {
+            m.insert(ai.into(), d.into());
+        }
+    }
+    serde_json::Value::Object(m)
+}
+
 /// The reviewer's model for `ai`: the one Settings names (`learning_models`), else `default_model`.
 pub fn reviewer_model(ai: &str) -> Option<String> {
     paths::learning_model(ai).or_else(|| default_model(ai, &crate::expert_ai::models_of(ai)))

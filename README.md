@@ -74,6 +74,8 @@ ps. this shit is completely vibe coded
   saves the corrections worth keeping as notes, rules or skill fixes, each quoting your own words. A quiet
   **Learned** chip appears under that reply; open it to see what was saved and **Undo** (or Redo) any of it.
   Type `/learn` to review the chat now, or `/learn <folder or link>` to turn docs or code into one skill.
+  Settings › Knowledge › **Learning** turns it off, picks **Save right away** or **Ask me first** (then what waits
+  for your OK is listed there with Save and Skip), and sets the reviewer model for each AI (its smaller one by default).
 - **Your other computers too.** Pair another computer on your network and its projects and chats show up here;
   start new projects on it, and move a chat from one to the other, with its files and the AI's own memory of it.
   Picking a computer leaves its menu open; when that computer can't be reached, a move can't happen, or a message

@@ -372,7 +372,11 @@ fn get(path: &str, url: &str, if_none_match: &str) -> Reply {
 fn learning_get(path: &str, url: &str) -> Option<Reply> {
     Some(match path {
         // Settings › Knowledge › Learning and the vault choice: the learning settings with their defaults
-        "/api/learning/settings" => send_json(paths::learning_settings()),
+        "/api/learning/settings" => {
+            let mut v = paths::learning_settings();
+            v["defaults"] = crate::learning::review::defaults();
+            send_json(v)
+        }
         // Settings › Knowledge › About you: the profile text and character count
         "/api/about-you" => {
             let text = crate::agents::about_you_read(&PATHS.home);
