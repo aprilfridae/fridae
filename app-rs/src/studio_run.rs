@@ -212,10 +212,20 @@ struct Decided {
 impl Decided {
     /// A swarm's verified work reaches the project's branch here, with the user's yes, and nowhere else. Never called
     /// under a lock: a merge can take a while. Returns the message for the Lead.
+    #[cfg(test)]
     fn land(self, project: &Path) -> String {
+        self.land_both(project).0
+    }
+
+    /// `land`, with the card's fixed message as well (`Approved: <title>` or `Changes asked for: <title>: <note>`,
+    /// what a swarm's merge says on a line of its own after it): (the Lead's line, the user's message).
+    fn land_both(self, project: &Path) -> (String, String) {
+        let card = if self.approve { format!("Approved: {}", self.title) } else { format!("Changes asked for: {}: {}", self.title, self.note) };
         let landed = self.swarm.map(|item| crate::swarm::land(&project.display().to_string(), &item)).unwrap_or_default();
+        let message = if landed.is_empty() { card } else { format!("{card}\n\n{landed}") };
         let landed = if landed.is_empty() { landed } else { format!(" {landed}") };
-        if self.approve { format!("Review: {} \u{2014} approved{landed}", self.title) } else { format!("Review: {} \u{2014} change: {}", self.title, self.note) }
+        let line = if self.approve { format!("Review: {} \u{2014} approved{landed}", self.title) } else { format!("Review: {} \u{2014} change: {}", self.title, self.note) };
+        (line, message)
     }
 }
 
@@ -670,36 +680,110 @@ pub fn list(path: &str) -> Value {
 /// "Board: <title> — done". A waiting Lead is woken; a working one gets it with its next turn; a paused run, or one
 /// whose Lead is not open, is not woken (the card is on the board for when it goes on). Returns whether a Lead was told.
 fn needs_done(project: &Path, title: &str) -> Result<Value, String> {
-    let title: String = title.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect();
+    let title = card_title(title);
     if title.is_empty() {
         return Err("Which card was done?".into());
     }
     let Some(run) = read_run(project).filter(|r| running(r) && r["paused"] != true) else { return Ok(json!({"ok": true, "told": false})) };
     let Some(lead) = live_lead(&run) else { return Ok(json!({"ok": true, "told": false})) };
-    let text = board_done_text(&title);
-    if lead.studio_waiting() {
-        lead.wake_studio(&text);
-    } else {
-        lead.note(&text);
-    }
+    // the user's own message, as if typed: it wakes a waiting Lead and waits behind a working one's turn
+    crate::app_mcp::tools::ask::send_as_you(&lead, &format!("Done: {title}"))?;
     Ok(json!({"ok": true, "told": true}))
 }
 
-fn board_done_text(title: &str) -> String {
-    format!("Board: {title} \u{2014} done")
+/// A card's title as its message names it: one line, at most 120 characters.
+fn card_title(title: &str) -> String {
+    title.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect()
 }
 
-/// POST /api/review {path, action: "approve" | "change" | "approve_all" | "needs_done", id?, note?, ids?, title?}
+/// The chat a card's answer is sent to: the run's Lead while it is open, else the chat of the user's own that filed
+/// the item (`by_chat`). None when neither is open (a run then waits paused for Resume, as before).
+fn asker(project: &Path, by_chat: Option<&str>) -> Option<Arc<Agent>> {
+    if let Some(lead) = read_run(project).filter(running).as_ref().and_then(live_lead) {
+        return Some(lead);
+    }
+    by_chat.filter(|c| !c.is_empty()).and_then(agents::get).filter(|a| !a.is_subagent() && !a.is_closed())
+}
+
+/// A review item as it is now (None when its id is not one or it is gone).
+fn item_now(project: &Path, id: &str) -> Option<Value> {
+    valid_id(id).then(|| read_obj(&review_dir(project).join(format!("{id}.json")))).flatten()
+}
+
+/// Approve or Ask for changes, and the card's message sent to the chat that asked, as one action: a chat that cannot
+/// be sent anything is found before anything is recorded, so the card stays open with the error. The review record is
+/// written as before (rbx_stage `decisions` reads it).
+fn decide_and_tell(dir: &Path, id: &str, approve: bool, note: &str) -> Value {
+    let to = asker(dir, item_now(dir, id).as_ref().and_then(|i| i["by_chat"].as_str()));
+    if let Some(why) = to.as_ref().and_then(|a| a.refuses_messages()) {
+        return json!({"ok": false, "error": why});
+    }
+    let decided = match decide_only(dir, id, approve, note, || SEEN.lock().unwrap_or_else(|e| e.into_inner())) {
+        Ok(d) => d,
+        Err(e) => return json!({"ok": false, "error": e}),
+    };
+    let (line, message) = decided.land_both(dir);
+    match to {
+        Some(chat) => match crate::app_mcp::tools::ask::send_as_you(&chat, &message) {
+            Ok(()) => json!({"ok": true, "told": chat.id, "message": message}),
+            Err(e) => json!({"ok": false, "error": e, "recorded": true}),
+        },
+        None => {
+            notify_lead(dir, &line);
+            json!({"ok": true, "told": false, "message": message})
+        }
+    }
+}
+
+/// Not right now (a review item or any card) or Do later (a to-do or decision card): the card's message is sent to
+/// the chat that asked, and nothing is decided. A review item notes when it was put off (`deferred`).
+fn put_off(dir: &Path, body: &Value, later: bool) -> Value {
+    let id = body["id"].as_str().unwrap_or("");
+    let item = item_now(dir, id);
+    let title = card_title(item.as_ref().and_then(|i| i["title"].as_str()).unwrap_or_else(|| body["title"].as_str().unwrap_or("")));
+    if title.is_empty() {
+        return json!({"ok": false, "error": "Which card is it?"});
+    }
+    let to = asker(dir, item.as_ref().and_then(|i| i["by_chat"].as_str()));
+    if let Some(why) = to.as_ref().and_then(|a| a.refuses_messages()) {
+        return json!({"ok": false, "error": why});
+    }
+    if item.is_some() {
+        let path = review_dir(dir).join(format!("{id}.json"));
+        if let Ok(_lock) = fridae_lock::acquire(dir)
+            && let Some(mut it) = read_obj(&path).filter(|i| i["status"] == "waiting")
+        {
+            it["deferred"] = json!(if later { "later" } else { "not_now" });
+            it["deferred_at"] = json!(paths::now_secs());
+            let _ = write_item(&path, &it, &mut SEEN.lock().unwrap_or_else(|e| e.into_inner()));
+        }
+    }
+    let message = if later { format!("Do later: {title}") } else { format!("Not right now: {title}") };
+    match to {
+        Some(chat) => match crate::app_mcp::tools::ask::send_as_you(&chat, &message) {
+            Ok(()) => json!({"ok": true, "told": chat.id, "message": message}),
+            Err(e) => json!({"ok": false, "error": e}),
+        },
+        None => json!({"ok": true, "told": false, "message": message}),
+    }
+}
+
+/// POST /api/review {path, action: "approve" | "change" | "approve_all" | "needs_done" | "not_now" | "later", id?, note?,
+/// ids?, title?}. Approve, Ask for changes, Done, Not right now and Do later also send the user's fixed message to the
+/// chat that asked (spec §14), which wakes it if it is idle.
 pub fn review(body: &Value) -> Value {
     let Some(project) = project_of(body["path"].as_str().unwrap_or("")) else { return not_ours() };
-    let dir = Path::new(&project);
+    review_in(Path::new(&project), body)
+}
+
+/// `review` in a project already checked to be the user's.
+fn review_in(dir: &Path, body: &Value) -> Value {
     let (id, note) = (body["id"].as_str().unwrap_or(""), body["note"].as_str().unwrap_or(""));
     let text = match body["action"].as_str().unwrap_or("") {
-        // (the list of written files is let go before a swarm's merge lands: the statement ends its borrow)
-        "approve" | "change" => {
-            let decided = decide_only(dir, id, body["action"] == "approve", note, || SEEN.lock().unwrap_or_else(|e| e.into_inner()));
-            decided.map(|d| d.land(dir))
-        }
+        // (the list of written files is let go before a swarm's merge lands: `decide_and_tell` lands it after)
+        "approve" | "change" => return decide_and_tell(dir, id, body["action"] == "approve", note),
+        "not_now" => return put_off(dir, body, false),
+        "later" => return put_off(dir, body, true),
         "approve_all" => match body["ids"].as_array() {
             Some(list) => {
                 let ids: Vec<String> = list.iter().filter_map(Value::as_str).map(str::to_string).collect();
@@ -960,14 +1044,97 @@ mod tests {
         put_run(&d, r.clone());
         let res = needs_done(&d, "Add   an API key é").unwrap();
         assert_eq!(res["told"], true);
-        // the Lead is working (not waiting): it gets the line with its next turn
-        assert_eq!(lead.notes_for_test(), vec!["Board: Add an API key é \u{2014} done".to_string()]);
+        // the user's own message: "Done: <title>"
+        wait_for_user_text(&lead, "Done: Add an API key é");
+        assert_eq!(agents::sender_of(&lead.last_user_event_for_test().unwrap()), agents::Sender::You);
         r["paused"] = json!(true);
         put_run(&d, r);
         assert_eq!(needs_done(&d, "Other").unwrap()["told"], false, "a paused run is not woken");
-        assert_eq!(lead.notes_for_test().len(), 1);
+        assert_eq!(lead.last_user_text_for_test().as_deref(), Some("Done: Add an API key é"));
         agents::remove_agent(&lead.id);
-        assert_eq!(board_done_text("X"), "Board: X \u{2014} done");
+    }
+
+    fn wait_for_user_text(a: &Agent, text: &str) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while a.last_user_text_for_test().as_deref() != Some(text) {
+            assert!(std::time::Instant::now() < end, "never sent {text:?}; last {:?}", a.last_user_text_for_test());
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// A game with a running run led by a live chat of the user's, and one waiting item filed by it.
+    fn told_game(name: &str) -> (PathBuf, Arc<Agent>) {
+        let d = game(name);
+        let lead = agents::new_background_chat(&format!("Lead: {name}"), Some(d.display().to_string())).unwrap();
+        let mut r = todo_run(&lead.id);
+        r["paused"] = json!(false);
+        put_run(&d, r);
+        put_item(&d, "aa", json!({"title": "Shop screen", "by_chat": lead.id}));
+        (d, lead)
+    }
+
+    fn drop_lead(lead: &Agent) {
+        let id = lead.id.clone();
+        agents::remove_agent(&id);
+        let _ = fs::remove_file(crate::paths::work("chats").join(format!("{id}.json")));
+    }
+
+    #[test]
+    fn approve_records_and_sends_approved_title() {
+        let (d, lead) = told_game("approve-tells");
+        let r = review_in(&d, &json!({"action": "approve", "id": "aa"}));
+        assert_eq!((r["ok"].as_bool(), r["message"].as_str()), (Some(true), Some("Approved: Shop screen")), "{r}");
+        wait_for_user_text(&lead, "Approved: Shop screen");
+        assert_eq!(agents::sender_of(&lead.last_user_event_for_test().unwrap()), agents::Sender::You);
+        // Ask for changes says the note
+        put_item(&d, "bb", json!({"title": "Hud", "by_chat": lead.id}));
+        let r = review_in(&d, &json!({"action": "change", "id": "bb", "note": "Make it smaller"}));
+        assert_eq!(r["message"], "Changes asked for: Hud: Make it smaller", "{r}");
+        // Not right now and Do later send theirs, and decide nothing
+        put_item(&d, "cc", json!({"title": "Logo", "by_chat": lead.id}));
+        let r = review_in(&d, &json!({"action": "not_now", "id": "cc"}));
+        assert_eq!(r["message"], "Not right now: Logo", "{r}");
+        let item = read_obj(&review_dir(&d).join("cc.json")).unwrap();
+        assert_eq!((item["status"].as_str(), item["deferred"].as_str()), (Some("waiting"), Some("not_now")));
+        assert_eq!(review_in(&d, &json!({"action": "later", "title": "Add an API key"}))["message"], "Do later: Add an API key");
+        drop_lead(&lead);
+    }
+
+    #[test]
+    fn a_failed_send_leaves_the_card_open_with_an_error() {
+        let d = game("send-fails");
+        let parent = agents::new_background_chat("Parent", Some(d.display().to_string())).unwrap();
+        // a chat that only mirrors one of Gemini's own helpers is never sent anything
+        let mirror = agents::gemini_helper(&parent, "Designer").unwrap();
+        let mut r = todo_run(&mirror.id);
+        r["paused"] = json!(false);
+        put_run(&d, r);
+        put_item(&d, "aa", json!({"title": "Shop screen"}));
+        let res = review_in(&d, &json!({"action": "approve", "id": "aa"}));
+        assert_eq!(res["ok"], false);
+        assert_eq!(res["error"], crate::agents::MIRROR_ONLY);
+        let item = read_obj(&review_dir(&d).join("aa.json")).unwrap();
+        assert_eq!(item["status"], "waiting", "the card stays open");
+        assert!(mirror.last_user_text_for_test().is_none());
+        agents::remove_agent(&mirror.id);
+        drop_lead(&parent);
+    }
+
+    #[test]
+    fn the_review_record_is_still_written() {
+        let (d, lead) = told_game("record-written");
+        assert_eq!(review_in(&d, &json!({"action": "approve", "id": "aa"}))["ok"], true);
+        let item = read_obj(&review_dir(&d).join("aa.json")).unwrap();
+        assert_eq!(item["status"], "approved");
+        assert!(item["decided"].as_f64().unwrap() > 0.0);
+        assert_eq!(review_in(&d, &json!({"action": "approve", "id": "aa"}))["error"], "Already answered.");
+        // with no chat open to tell, the record is written and the run waits paused, as before
+        drop_lead(&lead);
+        put_item(&d, "bb", json!({"title": "Hud"}));
+        let r = review_in(&d, &json!({"action": "change", "id": "bb", "note": "Smaller"}));
+        assert_eq!((r["ok"].as_bool(), r["told"].as_bool()), (Some(true), Some(false)), "{r}");
+        assert_eq!(read_obj(&review_dir(&d).join("bb.json")).unwrap()["status"], "changes");
+        assert_eq!(run(&d)["paused"], true);
     }
 
     #[test]

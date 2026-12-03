@@ -1,5 +1,6 @@
-/* What every thing waiting for the user has: its box (answered, it is one line), and under its title either Approve and Ask
-   for changes (finished work) or Done (a to-do only the user can do). */
+/* What every thing waiting for the user has: its box (answered, it is one line), and under its title either Approve, Ask
+   for changes and Not right now (finished work) or Done and Do later (a to-do only the user can do). Each button also
+   sends the user's fixed message to the chat that asked (`Approved: <title>`, ...), so an idle chat carries on. */
 import type { ComponentChildren } from "preact";
 import { useRef } from "preact/hooks";
 import { api } from "../api";
@@ -56,6 +57,7 @@ export function Decide({ thing, kept, keep, onAnswered }: Part) {
       <div class="act">
         <button class="pill main rv-yes" disabled={kept.busy} onClick={() => decide({ action: "approve" }, "Approved: " + title)}><Tick /><span>Approve</span></button>
         <button class="pill rv-ask" aria-expanded={kept.open ? "true" : "false"} ref={ask} onClick={toggle}><Pencil /><span>Ask for changes</span></button>
+        <button class="pill quiet rv-later" disabled={kept.busy} title="The AI carries on without it, says what it assumed, and doesn't ask again" onClick={() => decide({ action: "not_now" }, "Not right now: " + title)}>Not right now</button>
       </div>
       <div class="rv-change" hidden={!kept.open}>
         <input class="field" type="text" maxLength={600} placeholder="What should change?" aria-label="What should change" ref={input}
@@ -77,10 +79,20 @@ export function DoneButton({ thing, kept, keep, onAnswered }: Part) {
     /* the Lead of the project's studio run is told, so a run waiting on it goes on */
     if (path && c.title) api("/api/review", { path, action: "needs_done", title: c.title }).catch(() => {});
   };
+  /* Do later: it stays on the board as a to-do, and the AI carries on with other work */
+  const later = async () => {
+    keep({ busy: true, err: "" });
+    let r; try { r = await api("/api/review", { path, action: "later", title: c.title || "" }); } catch (e) { r = { ok: false, error: "Could not reach the app." }; }
+    if (!r || !r.ok) { keep({ busy: false, err: (r && r.error) || "That did not work." }); return; }
+    onAnswered(c.id, "Do later: " + (c.title || ""));
+  };
   return (
     <>
       <h4 title={c.note || ""}>{c.title || ""}</h4>
-      <div class="act"><button class="pill main rv-yes" disabled={kept.busy} onClick={done}><Tick /><span>Done</span></button></div>
+      <div class="act">
+        <button class="pill main rv-yes" disabled={kept.busy} onClick={done}><Tick /><span>Done</span></button>
+        <button class="pill quiet rv-later" disabled={kept.busy} title="It stays on the board as a to-do, and the AI carries on with other work" onClick={later}>Do later</button>
+      </div>
     </>
   );
 }

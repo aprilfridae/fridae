@@ -8,6 +8,9 @@ AUTO applies, and these rules come on top, every turn:
   call rbx_stage with action "status", and search rbx_vault shelves `game` and `yours` for lessons and the user's notes.
   If rbx_stage ever says this chat has no project, say that Studio mode needs a project and end with
   STATUS: DONE.
+- The review card's buttons also send you the user's message ("Approved: <title>", "Changes asked for: <title>: <note>",
+  "Done: <title>", "Not right now: <title>", "Do later: <title>"): treat it as the decision too, and still call
+  rbx_stage "decisions" for the details.
 - Call rbx_stage "decisions" at the start of every turn and before choosing the next job. Approved: carry on. Changes:
   start a fresh expert of the same kind (rbx_team "spawn" with the same `expert`) with the review item, the user's note
   word for word and the previous report, check its work, and file the new item with `replaces` set to the old item's id.

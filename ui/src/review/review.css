@@ -31,6 +31,9 @@
 /* a clip is the same size as a picture, whole (a tall phone clip stands in the middle of its tile) */
 .waiting .rv-items .rv-media > video { display: block; width: 168px; height: 105px; max-width: none; max-height: none; object-fit: contain; background: #000; }
 .rv-card .act { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; }
+/* Not right now / Do later: the quiet way out, last */
+.rv-card .pill.quiet { background: transparent; border-color: transparent; color: var(--dim); }
+.rv-card .pill.quiet:hover:not(:disabled) { color: var(--text); background: var(--hover); }
 /* Approve, Done and Ask for changes: flat, in the theme's main colour, no shine. Under the pointer each lifts a pixel,
    the tick draws itself in and the pencil wiggles; pressed, they squash a little. */
 .waiting .pill { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 16px 0 13px; font-size: 14px; font-weight: 500; border-radius: 999px; box-shadow: none;
