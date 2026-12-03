@@ -2464,15 +2464,15 @@ impl Stored {
 /// Who writes a hand-over summary: an AI the chat is on or goes to, on one of its accounts and the chat's model,
 /// with the chat's conversation when it is Claude Code's (which forks it, `compact::own_claude_command`).
 #[derive(Clone, Debug, Default, PartialEq)]
-struct Writer {
-    ai: String,
-    account: u8,
-    account_name: Option<String>,
-    model: Option<String>,
-    session: Option<String>,
+pub(crate) struct Writer {
+    pub(crate) ai: String,
+    pub(crate) account: u8,
+    pub(crate) account_name: Option<String>,
+    pub(crate) model: Option<String>,
+    pub(crate) session: Option<String>,
     /// the folder the chat's Claude Code works in (`claude_folder`): its conversation's fork runs there, so
     /// `--resume` finds the conversation where it was made
-    folder: Option<std::path::PathBuf>,
+    pub(crate) folder: Option<std::path::PathBuf>,
 }
 
 /// The folder a chat's Claude Code works in (`ClaudeLaunch::new`): its project when that folder is there, else the
@@ -2505,7 +2505,7 @@ impl Writer {
     /// runs without its shell, and its read-only sandbox only keeps that shell from changing files, not from reading
     /// any the user can (a sign-in, a key). So ChatGPT answers no side question and writes no summary: another AI
     /// writes it, or nobody does and the hand-over goes without one.
-    fn runs_without_tools(&self) -> bool {
+    pub(crate) fn runs_without_tools(&self) -> bool {
         ai_id(&self.ai) != "chatgpt"
     }
 
@@ -2617,7 +2617,7 @@ fn own_writes(w: &Writer, fork: Option<&str>, text: &str, cancel: &AtomicBool) -
 /// `own_writes`, given `limit` to answer in. Every AI runs it without tools: it is given the text and answers, and
 /// reads, writes or runs nothing (Claude Code `--tools ""`, OpenCode's deny-all rules, Gemini and Cursor with every
 /// kind of tool denied). ChatGPT is never asked (`Writer::runs_without_tools`).
-fn own_writes_within(w: &Writer, fork: Option<&str>, text: &str, cancel: &AtomicBool, limit: Duration) -> crate::compact::Wrote {
+pub(crate) fn own_writes_within(w: &Writer, fork: Option<&str>, text: &str, cancel: &AtomicBool, limit: Duration) -> crate::compact::Wrote {
     let folder = crate::compact::folder();
     let _ = std::fs::create_dir_all(&folder);
     let (name, model) = (w.account_name.as_deref(), w.model.as_deref());
@@ -8094,6 +8094,18 @@ impl Agent {
     /// The switches and model of the chat's last message: its modes are read from it live on every toolbox call.
     pub fn last_ask(&self) -> Ask {
         self.st.lock().unwrap().last_ask.clone()
+    }
+
+    /// The chat's AI as a writer of a run without tools (`Writer::of`): the learning reviewer clones it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn chat_writer(&self) -> Writer {
+        Writer::of(&self.st.lock().unwrap())
+    }
+
+    /// The skills loaded in this chat, each once (`State::loaded_skills`).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn loaded_skills(&self) -> Vec<String> {
+        self.st.lock().unwrap().loaded_skills.clone()
     }
 
     /// An expert, helper or researcher the app started for another chat.

@@ -447,6 +447,8 @@ fn merge_pass() {
         return;
     }
     // merge pass: Task 17 (the reviewer runner proposes one umbrella skill and archives the ones it covers)
+    #[cfg(not(test))]
+    crate::learning::review::merge();
 }
 
 /// The cleanup's watch, on a thread of its own for as long as the app runs (started beside `skills::upkeep_watch`):
