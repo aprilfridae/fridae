@@ -488,6 +488,22 @@ def cmd_scan(a):
     _print(scan(sys.stdin.read()), a.json)
 
 
+def cmd_profile(a):
+    import sys
+    import rbxnotes
+    raw = sys.stdin.read()
+    try:
+        data = json.loads(raw) if raw.strip() else {}
+    except ValueError as e:
+        _print({"ok": False, "text": rbxnotes.about_text(), "used": len(rbxnotes.about_text()),
+                "cap": rbxnotes.ABOUT_CAP, "why": "Invalid JSON input: %s" % e}, a.json)
+        return
+    if not isinstance(data, dict):
+        data = {}
+    ops = data["ops"] if isinstance(data.get("ops"), list) else [{"op": "set", "text": data.get("text", "")}]
+    _print(rbxnotes.profile_ops(ops, by=a.by or "user"), a.json)
+
+
 def register(sub):
     p = sub.add_parser("learn", help="the change history of the user's notes, rules and skills: history, undo, scan")
     s = p.add_subparsers(dest="learn_cmd")
@@ -504,4 +520,8 @@ def register(sub):
     c = s.add_parser("scan", help="the safety scan of the text on standard input")
     c.add_argument("--json", action="store_true")
     c.set_defaults(fn=cmd_scan)
+    pr = s.add_parser("profile", help="update Knowledge/About you.md from JSON on standard input")
+    pr.add_argument("--by", default="user")
+    pr.add_argument("--json", action="store_true")
+    pr.set_defaults(fn=cmd_profile)
     p.set_defaults(fn=lambda a: p.print_help())

@@ -9,6 +9,7 @@ import { Segmented } from "../ui/Segmented";
 import { More } from "../ui/More";
 import { PrLink } from "./Cards";
 import { Rag } from "./Rag";
+import { AboutYou } from "./AboutYou";
 import { Submissions } from "./Submissions";
 import { changed, poke, sh, shMode, shPrepare, shSend, shSetMode, vt, vtGo, vtGood, vtKind, vtList, vtReportLine, vtReveal, vtShortName } from "./skills-data";
 
@@ -93,5 +94,5 @@ function Share() {
 }
 export function Knowledge() {
   changed.use();
-  return <><Rag /><Vault /><Share /><Submissions /></>;
+  return <><Rag /><Vault /><AboutYou /><Share /><Submissions /></>;
 }

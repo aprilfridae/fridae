@@ -67,7 +67,9 @@ ps. this shit is completely vibe coded
 - **A team, not one chat.** A Lead can start experts (designer, coder, playtester...) that work at the same time,
   each in its own chat under the Lead's in the sidebar.
 - **It remembers.** Your notes, skills and the lessons each project teaches it live in one Knowledge folder.
-  Agents look things up there instead of reading whole manuals, and only read the part they need.
+  Agents look things up there instead of reading whole manuals, and only read the part they need. A short
+  **About you** profile (`Knowledge/About you.md`, capped at 1,500 characters and editable in Settings › Knowledge)
+  keeps facts you told Fridae about yourself in every AI's instructions.
 - **Your other computers too.** Pair another computer on your network and its projects and chats show up here;
   start new projects on it, and move a chat from one to the other, with its files and the AI's own memory of it.
   Picking a computer leaves its menu open; when that computer can't be reached, a move can't happen, or a message

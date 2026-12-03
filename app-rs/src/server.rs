@@ -373,6 +373,12 @@ fn learning_get(path: &str, url: &str) -> Option<Reply> {
     Some(match path {
         // Settings › Knowledge › Learning and the vault choice: the learning settings with their defaults
         "/api/learning/settings" => send_json(paths::learning_settings()),
+        // Settings › Knowledge › About you: the profile text and character count
+        "/api/about-you" => {
+            let text = crate::agents::about_you_read(&PATHS.home);
+            let used = text.chars().count();
+            send_json(json!({"text": text, "used": used, "cap": crate::agents::ABOUT_YOU_CAP}))
+        }
         // Settings › Knowledge › Change history: the latest changes, newest first (`?limit=`, `?before=<entry id>`)
         "/api/learning/history" => {
             let limit = query(url, "limit").and_then(|n| n.parse::<u32>().ok()).unwrap_or(50).clamp(1, 500).to_string();
@@ -404,11 +410,25 @@ fn learning_cli(args: &[&str]) -> Option<Value> {
     serde_json::from_str(out.trim()).ok()
 }
 
+/// The same, piping `input` on standard input (`rbx learn profile`).
+fn learning_cli_fed(args: &[&str], input: &str) -> Option<Value> {
+    let (out, _, ok) = crate::signin::run_fed(paths::cli(args), std::time::Duration::from_secs(20), Some(input.to_string()), "learning", &|| false)?;
+    if !ok {
+        return None;
+    }
+    serde_json::from_str(out.trim()).ok()
+}
+
 /// `POST /api/learning/...`.
 fn learning_post(path: &str, body: &Value) -> Reply {
     match path {
         // any of the learning settings, through the guarded write (`paths::set_learning_settings`)
         "/api/learning/settings" => send_json(paths::set_learning_settings(body)),
+        // Settings › Knowledge › About you: save the profile through `rbx learn profile`
+        "/api/about-you" => {
+            let payload = json!({"text": body["text"].as_str().unwrap_or("")}).to_string();
+            send_json(learning_cli_fed(&["learn", "profile", "--json"], &payload).unwrap_or_else(|| json!({"ok": false, "why": "About you could not be saved."})))
+        }
         // Change history's Undo: `{id}` put back by the user, or `{ok: false, why: "Changed since"}` and left alone
         "/api/learning/undo" => {
             let id = body["id"].as_str().unwrap_or("");
@@ -977,7 +997,7 @@ fn post(path: &str, body: Value) -> Reply {
         "/api/rag/setup" => send_json(crate::rag::setup(&body)),
         "/api/rag/test" => send_json(crate::rag::test_query(&body)),
         "/api/rag/rebuild" => send_json(crate::rag::rebuild()),
-        p if p.starts_with("/api/learning/") => learning_post(p, &body),
+        p if p.starts_with("/api/learning/") || p == "/api/about-you" => learning_post(p, &body),
         "/api/remote/discover" | "/api/remote/pair" | "/api/remote/ask" | "/api/remote/ask-wait" | "/api/remote/forget" => send_json(crate::remote_client::api_post(path, &body)),
         "/api/remove" => {
             if let Some(a) = target {
@@ -1411,5 +1431,12 @@ mod tests {
             assert!(!learning_entry_id_ok(bad), "{bad}");
         }
         assert!(learning_get("/api/learning/nothing", "/api/learning/nothing").is_none());
+        let resp = learning_get("/api/about-you", "/api/about-you").unwrap();
+        let mut buf = Vec::new();
+        let mut reader = resp.into_reader();
+        std::io::Read::read_to_end(&mut reader, &mut buf).unwrap();
+        let v: Value = serde_json::from_slice(&buf).unwrap();
+        assert_eq!(v["cap"], crate::agents::ABOUT_YOU_CAP);
+        assert!(v["text"].is_string() && v["used"].is_u64());
     }
 }

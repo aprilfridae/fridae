@@ -5779,6 +5779,7 @@ impl Agent {
         // what Claude Code does not list itself (on a second account, by that account's own synced skills)
         let sort = sort_for(&self.id, project.as_deref());
         prompt += &crate::skills::catalog(&kind, sort, project.as_deref(), second_dir.as_deref().filter(|_| kind == "claude"));
+        prompt += &about_you_part(&PATHS.home);
         // the user's house rules come last, for every agent (the Lead and experts too), read fresh each turn
         prompt += &house_rules(&PATHS.home, project.as_deref());
         let _ = fs::create_dir_all(&PATHS.work);
@@ -9280,6 +9281,59 @@ fn studio_lead_text_in(kit: &std::path::Path, project: Option<&str>) -> String {
     files.iter().find_map(|f| fs::read_to_string(f).ok()).filter(|t| !t.trim().is_empty()).map(|t| format!("\n\n{}", t.trim())).unwrap_or_default()
 }
 
+/// Characters of About you every agent gets at most (`Knowledge/About you.md`).
+pub(crate) const ABOUT_YOU_CAP: usize = 1500;
+const ABOUT_YOU_FILE: &str = "About you.md";
+
+fn format_comma(n: usize) -> String {
+    let s = n.to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// The raw text of `Knowledge/About you.md` for the Settings editor (without following links), empty when missing.
+pub(crate) fn about_you_read(home: &std::path::Path) -> String {
+    let path = crate::notes::all_dir(home).join(ABOUT_YOU_FILE);
+    if !fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file()) {
+        return String::new();
+    }
+    let raw = fs::read_to_string(path).unwrap_or_default();
+    if raw.trim().is_empty() { String::new() } else { raw.trim_end_matches(['\r', '\n']).to_string() }
+}
+
+/// About you block placed in every AI's instructions right before House rules, with its fullness gauge; empty when
+/// missing or empty.
+fn about_you_part(home: &std::path::Path) -> String {
+    let raw = about_you_read(home);
+    let t = raw.lines().filter(|l| !l.trim_start().starts_with("# ")).collect::<Vec<_>>().join("\n").trim().to_string();
+    if t.is_empty() {
+        return String::new();
+    }
+    let n = t.chars().count();
+    let pct = (n * 100 + ABOUT_YOU_CAP / 2) / ABOUT_YOU_CAP;
+    let body = if n <= ABOUT_YOU_CAP {
+        t
+    } else {
+        let cut: String = t.chars().take(ABOUT_YOU_CAP).collect();
+        let cut = match cut.rfind('\n') {
+            Some(i) if i > ABOUT_YOU_CAP / 2 => cut[..i].to_string(),
+            _ => cut,
+        };
+        format!("{cut}\n(The rest did not fit; it is in that folder's {ABOUT_YOU_FILE}.)")
+    };
+    format!(
+        "\n\nAbout the user (Fridae's profile, {pct}% full: {}/{} characters). Facts the user stated about themselves; keep it short.\n{body}",
+        format_comma(n),
+        format_comma(ABOUT_YOU_CAP),
+    )
+}
+
 /// Characters of house rules every agent gets at most from each file (the user's, then the game's).
 const HOUSE_RULES_FILE_CAP: usize = 2000;
 const HOUSE_RULES_FILE: &str = "House rules.md";
@@ -10291,6 +10345,86 @@ mod tests {
         assert!(mine.contains("Restrained palettes.") && mine.contains("Checkpoints glow green."));
         let other = house_rules(&home, Some(castle.to_str().unwrap()));
         assert!(other.contains("Restrained palettes.") && !other.contains("Checkpoints glow green."), "another game's chat never sees them");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn about_you_goes_before_house_rules_with_its_gauge() {
+        let _serial = crate::app_mcp::tools::testing::serial();
+        let tmp = std::env::temp_dir().join(format!("fridae about you é {}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let home = tmp.join("home");
+        let dir = crate::notes::all_dir(&home);
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(about_you_part(&home), "", "missing file adds nothing");
+        fs::write(dir.join("About you.md"), "   \n# About you\n\n").unwrap();
+        assert_eq!(about_you_part(&home), "", "empty file adds nothing");
+
+        // 930 characters -> 62% full: 930/1,500 characters
+        let body = format!("- {}", "a".repeat(928));
+        assert_eq!(body.chars().count(), 930);
+        fs::write(dir.join("About you.md"), format!("{body}\n")).unwrap();
+        fs::write(dir.join(HOUSE_RULES_FILE), "- Restrained palettes.\n").unwrap();
+        let about = about_you_part(&home);
+        assert!(
+            about.contains("About the user (Fridae's profile, 62% full: 930/1,500 characters). Facts the user stated about themselves; keep it short."),
+            "{about}"
+        );
+        assert!(about.contains(&body));
+        let rules = house_rules(&home, None);
+        let combined = format!("{about}{rules}");
+        assert!(combined.find("About the user").unwrap() < combined.find("HOUSE RULES.").unwrap());
+
+        // >= 1,000 characters formats with thousands comma (1,200/1,500)
+        let body_1200 = format!("- {}", "b".repeat(1198));
+        assert_eq!(body_1200.chars().count(), 1200);
+        fs::write(dir.join("About you.md"), format!("{body_1200}\n")).unwrap();
+        let about_1200 = about_you_part(&home);
+        assert!(about_1200.contains("80% full: 1,200/1,500 characters"), "{about_1200}");
+
+        // Agent::send delivers About you before House rules to Claude and to Gemini's first session message
+        struct Guard(std::path::PathBuf, Option<String>, Option<String>);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                let restore = |name: &str, was: &Option<String>| {
+                    let p = self.0.join(name);
+                    match was {
+                        Some(s) => { let _ = fs::write(p, s); }
+                        None => { let _ = fs::remove_file(p); }
+                    }
+                };
+                restore("About you.md", &self.1);
+                restore(HOUSE_RULES_FILE, &self.2);
+            }
+        }
+        let real_dir = crate::notes::all_dir(&PATHS.home);
+        fs::create_dir_all(&real_dir).unwrap();
+        let _guard = Guard(
+            real_dir.clone(),
+            fs::read_to_string(real_dir.join("About you.md")).ok(),
+            fs::read_to_string(real_dir.join(HOUSE_RULES_FILE)).ok(),
+        );
+        fs::write(real_dir.join("About you.md"), "- Prefers short replies\n").unwrap();
+        fs::write(real_dir.join(HOUSE_RULES_FILE), "- Restrained palettes.\n").unwrap();
+
+        let claude = Agent::detached_for_test("c-about-claude", None);
+        claude.st.lock().unwrap().ai = Some("claude".into());
+        let l_claude = launches(&claude, "Hello");
+        assert_eq!(l_claude.len(), 1);
+        let prompt_file = PATHS.work.join("agent-tools").join("c-about-claude.prompt.md");
+        let claude_prompt = fs::read_to_string(&prompt_file).unwrap();
+        assert!(claude_prompt.contains("About the user (Fridae's profile, 2% full: 23/1,500 characters)."));
+        assert!(claude_prompt.find("About the user").unwrap() < claude_prompt.find("HOUSE RULES.").unwrap());
+
+        let gemini = Agent::detached_for_test("c-about-gemini", None);
+        gemini.st.lock().unwrap().ai = Some("gemini".into());
+        let l_gemini = launches(&gemini, "Hello");
+        assert_eq!(l_gemini.len(), 1);
+        let gemini_first = &l_gemini[0].4;
+        assert!(gemini_first.contains("About the user (Fridae's profile, 2% full: 23/1,500 characters)."));
+        assert!(gemini_first.contains("- Prefers short replies"));
+        assert!(gemini_first.find("About the user").unwrap() < gemini_first.find("HOUSE RULES.").unwrap());
+
         let _ = fs::remove_dir_all(&tmp);
     }
 

@@ -172,6 +172,39 @@ class AboutYouTests(unittest.TestCase):
         self.assertIn("Fridae flagged this", txt)
         self.assertEqual(rbxlearn.history()[0]["flag"], ["injection"])
 
+    def test_cli_profile_saves_and_enforces_cap(self):
+        import argparse
+        import contextlib
+        import io
+        import json
+
+        p = argparse.ArgumentParser()
+        sub = p.add_subparsers(dest="cmd")
+        rbxlearn.register(sub)
+
+        out = io.StringIO()
+        payload = json.dumps({"text": "- Prefers short replies\n- Makes Roblox games"})
+        with contextlib.redirect_stdout(out), mock.patch("sys.stdin", io.StringIO(payload)):
+            a = p.parse_args(["learn", "profile", "--json"])
+            a.fn(a)
+        res = json.loads(out.getvalue())
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["used"], len("- Prefers short replies\n- Makes Roblox games"))
+        self.assertEqual(rbxlearn.history()[0]["by"], "user")
+        self.assertEqual(rbxlearn.history()[0]["kind"], "profile")
+
+        out = io.StringIO()
+        too_long = json.dumps({"text": "x" * 1505})
+        with contextlib.redirect_stdout(out), mock.patch("sys.stdin", io.StringIO(too_long)):
+            a = p.parse_args(["learn", "profile", "--json"])
+            a.fn(a)
+        bad = json.loads(out.getvalue())
+        self.assertFalse(bad["ok"])
+        self.assertEqual(
+            bad["why"],
+            "Not saved: About you would be 5 over its 1,500 characters. Remove or merge lines in the same call.",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

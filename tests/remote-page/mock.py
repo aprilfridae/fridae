@@ -804,6 +804,15 @@ class H(BaseHTTPRequestHandler):
             if body and body.get("action") == "rename": HERE["given"] = "".join(c for c in body.get("name", "") if c.isprintable()).strip()[:60]
             return self.send({"on": True, "port": 47530, "id": "me", "name": HERE["given"] or "Laptop", "system_name": "Laptop", "fp": "c3" * 32, "devices": [], "code": None, "error": None})
         if p == "/api/notes": return self.send({"all": {"notes": 0, "rules": 0}})
+        if p == "/api/about-you":
+            ay = S.setdefault("about_you", "- Makes Roblox games as a hobby; Pet Valley is the main one\n- Works on a school laptop: keep playtests short\n- Prefers short replies and a screenshot over a long explanation\n- Likes soft, rounded, colourful UI; hates muted grey \"AI-looking\" screens")
+            if body is not None:
+                text = (body.get("text") or "").replace("\r\n", "\n").strip("\n")
+                if len(text) > 1500:
+                    return self.send({"ok": False, "text": ay, "used": len(ay), "cap": 1500, "why": "Not saved: About you would be %d over its 1,500 characters. Remove or merge lines in the same call." % (len(text) - 1500)})
+                S["about_you"] = text
+                return self.send({"ok": True, "text": text, "used": len(text), "cap": 1500})
+            return self.send({"text": ay, "used": len(ay), "cap": 1500})
         if p == "/api/codemap": return self.send(codemap_of(q.get("path", [""])[0]))
         # the message box's "@" list (a project's files and the Knowledge notes), its "/" skills, and a chat's usage
         if p == "/api/mentions":
