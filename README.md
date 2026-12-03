@@ -251,7 +251,10 @@ Fridae's own folder and brought up to date after every turn, and every chat asks
   back into the box to edit. Settings, General, **When sending while a chat works** makes Steer the default
   (then the button queues instead); a queued message you typed is still there if you close the chat and open it again. If a message can't be sent, its words and files come back. A chat compacts itself once it holds about
   400,000 tokens; change that, or leave it to the AI, in Settings, Chats, **Compact after**. A chat that moved to
-  another of your accounts when one ran out goes back to the first once its usage resets.
+  another of your accounts when one ran out goes back to the first once its usage resets. When a Gemini account's
+  weekly or session allowance is used up, Google quietly offers it Gemini 4 Hydrogen alone: new Gemini chats then
+  start on another of your Gemini accounts that has room, and each chat's model menu lists what its own account is
+  offered, updated when the allowance runs out or comes back.
   When Claude leaves a job running in the background (a long build, a test run, the checks on a push) and says it
   will report back, it does: when the job ends, the chat starts working again by itself, under a line saying a
   background task finished, and that turn can be stopped like any other.

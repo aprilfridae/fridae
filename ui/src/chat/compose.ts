@@ -81,9 +81,24 @@ export function togglePop(name: string) { C.pop = C.pop === name ? "" : name; if
 /* Each AI has its own models: Claude's are fixed, Gemini's, ChatGPT's, Cursor's and OpenCode's are whatever their tools list on this computer. */
 export function modelsFor(ai: string): [string, string, string][] {
   if (ai === "claude") return MODELS;
-  const listed: [string, string][] = (((H.status.ai || {}).models || {})[ai]) || [];
+  const listed: [string, string][] = placeModels(ai) || (((H.status.ai || {}).models || {})[ai]) || [];
   if (ai === "opencode") return openCodeModels(listed);
   return listed.map(([id, name]) => [id, name.replace(/^Gemini /, ""), id]);
+}
+/* A Gemini chat's menu is its own account's (Google offers an account whose allowance is used up Gemini 4 Hydrogen
+   alone): the account the open chat runs on, or the one picked for the next new chat. Nothing known: the app's list,
+   which is the account a new chat starts on. */
+function placeModels(ai: string): [string, string][] | null {
+  const by = (((H.status.ai || {}).models_by_place || {})[ai]) as Record<string, [string, string][]> | undefined;
+  if (!by) return null;
+  const p = cur();
+  let n: number = p && H.chatAi(p) === ai ? (p.accountPick || p.account || 0) : 0;
+  if (!n && !p && C.draftAccount && C.draftAccount.ai === ai) {
+    const accts: any[] = ((((H.status.ai || {}).accounts || {})[ai]) || {}).accounts || [];
+    n = C.draftAccount.name ? (accts.find((a) => a.name === C.draftAccount!.name) || {}).n || 0 : 1;
+  }
+  const list = n ? by[String(n)] : null;
+  return list && list.length ? list : null;
 }
 /* OpenCode's models: with an OpenCode Go plan only the plan's (OpenCode Zen's others are billed per use, or not open to
    this account), and the one in use whatever it is. Each under who makes it ("GLM · GLM 5.3 Flash"), in OpenCode's

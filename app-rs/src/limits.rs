@@ -381,6 +381,26 @@ fn probe_remaining(max_age: Duration) -> Option<Duration> {
     max_age.checked_sub(elapsed).filter(|d| !d.is_zero())
 }
 
+/// Whether a Gemini account's own models are used up now: its plain "Session" or "Weekly" window (the "Gemini
+/// Models" group, `gemini_windows`) is full and has not reset. Google does not refuse the turn then: it quietly
+/// offers Gemini 4 Hydrogen alone (measured, 2026-12-02), so a chat is never told and never rolls over by itself.
+/// The other groups ("Weekly · Claude and GPT") are those models' own limits. `account`: an added account's name,
+/// or `OWN`.
+pub fn gemini_spent_in(store: &Map<String, Value>, account: &str, now: f64) -> bool {
+    store.get(&key("gemini", account)).and_then(|e| e["windows"].as_array()).is_some_and(|ws| {
+        ws.iter().any(|w| {
+            matches!(w["id"].as_str(), Some("seven_day" | "five_hour"))
+                && w["used"].as_f64().is_some_and(|u| u >= 0.99)
+                && w["resets"].as_f64().is_none_or(|r| r <= 0.0 || r > now)
+        })
+    })
+}
+
+/// `gemini_spent_in` as last checked (`account`: an added account's name, None for the user's own).
+pub fn gemini_spent(account: Option<&str>, now: f64) -> bool {
+    gemini_spent_in(&read(), account.unwrap_or(OWN), now)
+}
+
 /// Latest `resets` timestamp (<= `now`) of a previously exhausted window (`used >= 0.99`) persisted for `(ai, account)`.
 /// Returns `0.0` if any other window on that account is still exhausted (`used >= 0.99`) and not yet past its reset.
 pub fn recently_reset_at(ai: &str, account: Option<&str>, now: f64) -> f64 {
@@ -440,6 +460,7 @@ pub fn note(ai: &str, account: &str, said: Said) {
     let was_used_up = crate::accounts::used_until_of(ai, acct_opt, now).is_some();
     let had_exhausted_window;
     let now_clear;
+    let gemini_flipped;
     {
         let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut store = read();
@@ -450,9 +471,11 @@ pub fn note(ai: &str, account: &str, said: Said) {
             .map(|ws| ws.iter().filter(|w| w["used"].as_f64().is_some_and(|u| u >= 0.99)).map(|w| w["id"].as_str().unwrap_or("").to_string()).collect())
             .unwrap_or_default();
         had_exhausted_window = !prev_exhausted.is_empty();
+        let spent_before = gemini_spent_in(&store, account, now);
         let check_reset = matches!(said, Said::Probed(_) | Said::Event(_));
         apply(&mut store, ai, account, said, now);
         write(&store);
+        gemini_flipped = ai == "gemini" && spent_before != gemini_spent_in(&store, account, now);
         now_clear = check_reset
             && store.get(&k).and_then(|e| e["windows"].as_array()).is_some_and(|ws| {
                 !ws.is_empty() && ws.iter().all(|w| w["used"].as_f64().is_some_and(|u| u < 0.95))
@@ -461,6 +484,15 @@ pub fn note(ai: &str, account: &str, said: Said) {
     if (was_used_up || had_exhausted_window) && now_clear {
         crate::accounts::mark_reset_of(ai, acct_opt, now);
     }
+    // the models Google offers a Gemini account change when its allowance runs out or comes back: ask for its list
+    // again now rather than at the next sign-in check (`antigravity::ask_models_of`, through the sign-in check)
+    #[cfg(not(test))]
+    if gemini_flipped {
+        let id = acct_opt.map_or_else(|| "gemini".to_string(), |name| crate::accounts::id_of("gemini", name));
+        std::thread::spawn(move || crate::signin::check(&id, true));
+    }
+    #[cfg(test)]
+    let _ = gemini_flipped;
 }
 
 /// A Claude turn reported its limits: kept for the account it ran on (`account`: an added account's folder name,
@@ -874,6 +906,36 @@ mod tests {
             "spend": {"used": {"amount_minor": 0, "currency": "USD", "exponent": 2}, "limit": null, "enabled": false},
             "extra_usage": {"is_enabled": false}
         }})
+    }
+
+    #[test]
+    fn a_gemini_account_is_spent_while_its_plain_gemini_window_is_full() {
+        let now = 1_000_000.0;
+        let mut store = Map::new();
+        let at = |store: &mut Map<String, Value>, account: &str, ws: Vec<Value>| apply(store, "gemini", account, Said::Probed(ws), now);
+        // the weekly allowance of Gemini's own models is used up: Google quietly offers Hydrogen alone
+        at(&mut store, OWN, vec![window("seven_day", "Weekly", 1.0, now + 600_000.0, WEEK)]);
+        assert!(gemini_spent_in(&store, OWN, now));
+        // a full Claude and GPT window on Gemini is not the Gemini models' limit
+        at(&mut store, "gemini-2-abc", vec![window("seven_day", "Weekly", 0.64, now + 600_000.0, WEEK), window("five_hour_claude_and_gpt", "Session · Claude and GPT", 1.0, now + 3_000.0, SESSION)]);
+        assert!(!gemini_spent_in(&store, "gemini-2-abc", now));
+        // a full session window counts too, until its reset time has passed
+        at(&mut store, "gemini-2-def", vec![window("five_hour", "Session", 0.995, now + 60.0, SESSION)]);
+        assert!(gemini_spent_in(&store, "gemini-2-def", now));
+        assert!(!gemini_spent_in(&store, "gemini-2-def", now + 61.0), "past its reset time");
+        assert!(!gemini_spent_in(&store, "gemini-2-unknown", now), "nothing known: not spent");
+    }
+
+    #[test]
+    fn a_gemini_account_going_from_spent_to_clear_is_told_apart() {
+        let now = 1_000_000.0;
+        let full = vec![window("seven_day", "Weekly", 1.0, now + 600_000.0, WEEK)];
+        let clear = vec![window("seven_day", "Weekly", 0.02, now + 600_000.0, WEEK)];
+        let mut store = Map::new();
+        apply(&mut store, "gemini", OWN, Said::Probed(full.clone()), now);
+        let was = gemini_spent_in(&store, OWN, now);
+        apply(&mut store, "gemini", OWN, Said::Probed(clear), now);
+        assert!(was && !gemini_spent_in(&store, OWN, now), "a reset: the account's model list is asked for again");
     }
 
     #[test]

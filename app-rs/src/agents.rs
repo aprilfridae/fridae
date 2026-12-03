@@ -5586,7 +5586,7 @@ impl Agent {
         let asked = model;
         let model: Option<String> = match self.ai().as_str() {
             "claude" => Some(model.filter(|m| MODELS.contains(m)).unwrap_or("opus").to_string()),
-            "gemini" => model.filter(|m| antigravity::models().iter().any(|(id, _)| id == m)).map(str::to_string).or_else(antigravity::default_model),
+            "gemini" => model.filter(|m| antigravity::knows(m)).map(str::to_string).or_else(antigravity::default_model),
             "cursor" => cursor::pick_model(model),
             // a model OpenCode does not list exactly runs on its nearest twin (`opencode::nearest`)
             "opencode" => opencode::pick_model(model),

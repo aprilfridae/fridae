@@ -238,6 +238,8 @@ fn status() -> Value {
                           "chatgpt": codex::models().iter().map(|(id, name)| json!([id, name])).collect::<Vec<_>>(),
                           "cursor": cursor::models().iter().map(|(id, name)| json!([id, name])).collect::<Vec<_>>(),
                           "opencode": opencode::models().iter().map(|(id, name)| json!([id, name])).collect::<Vec<_>>()},
+               // a Gemini chat's menu is its own account's: Google offers a used-up account Hydrogen alone
+               "models_by_place": {"gemini": antigravity::models_by_place()},
                "default_models": {"claude": "opus", "gemini": antigravity::default_model(), "chatgpt": codex::default_model(), "cursor": cursor::default_model(), "opencode": opencode::default_model()}},
         "studio": paths::studio_mcp().is_some(), "blender": blender_found(),
         "busy": agents::agents().iter().any(|a| a.busy()), "max_agents": MAX_AGENTS, "slots_used": agents::slots_used(), "models": MODELS,

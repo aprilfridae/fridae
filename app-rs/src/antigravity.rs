@@ -35,14 +35,46 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
-    sync::{Mutex, OnceLock},
+    sync::Mutex,
 };
 
 use serde_json::{Map, Value, json};
 
 use crate::paths;
 
-static MODELS: OnceLock<Vec<(String, String)>> = OnceLock::new();
+/// The models each account was last offered, by its name ("" for the user's own). Each answer replaces the
+/// account's list: Google offers an account Gemini 4 Hydrogen alone once its weekly allowance is used up, and the
+/// whole list again after the reset (measured, 2026-12-02), so a list kept from the first answer goes wrong.
+type Lists = HashMap<String, Vec<(String, String)>>;
+static MODELS: Mutex<Option<Lists>> = Mutex::new(None);
+
+/// `list` kept as `account`'s (None: the user's own). An empty answer (signed out, offline) leaves the last list.
+fn keep_in(lists: &mut Lists, account: Option<&str>, list: Vec<(String, String)>) {
+    if !list.is_empty() {
+        lists.insert(account.unwrap_or_default().to_string(), list);
+    }
+}
+
+/// The list the model menu shows: that of the account a chat runs on (`account`, None for the user's own), else the
+/// user's own, else any account's that has come.
+fn menu_list(lists: &Lists, account: Option<&str>) -> Vec<(String, String)> {
+    lists
+        .get(account.unwrap_or_default())
+        .filter(|l| !l.is_empty())
+        .or_else(|| lists.get("").filter(|l| !l.is_empty()))
+        .or_else(|| lists.values().find(|l| !l.is_empty()))
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Whether any account was offered the model `id`.
+fn known_in(lists: &Lists, id: &str) -> bool {
+    lists.values().flatten().any(|(known, _)| known == id)
+}
+
+fn with_lists<T>(f: impl FnOnce(&mut Lists) -> T) -> T {
+    f(MODELS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new))
+}
 
 /// Ask Antigravity which models it offers (`agy models` prints one "id<tab>name" per line) and keep the list. It
 /// goes to the network, so only from a background thread (`signin::check`, at start and when the sign-in is asked
@@ -80,10 +112,7 @@ pub fn ask_models_of(account: Option<&str>) -> Option<(String, String, bool, Opt
         stderr.push_str("\nVerify your account to continue.\n");
     }
     let who = who_in(&home, &logs);
-    let list = model_lines(&stdout);
-    if !list.is_empty() && account.is_none() {
-        let _ = MODELS.set(list);
-    }
+    with_lists(|lists| keep_in(lists, account, model_lines(&stdout)));
     Some((stdout, stderr, ok, who))
 }
 
@@ -186,9 +215,39 @@ pub fn shell_override() -> Option<std::ffi::OsString> {
     None
 }
 
-/// The models Antigravity offers, as (id, name). Empty until the list has arrived.
-pub fn models() -> &'static [(String, String)] {
-    MODELS.get().map(Vec::as_slice).unwrap_or(&[])
+/// The models Antigravity offers, as (id, name), to the account a new Gemini chat starts on (`start_account`): the
+/// user's own, or the added account chats go to while the user's own is used up. Empty until a list has arrived.
+pub fn models() -> Vec<(String, String)> {
+    let start = start_account();
+    with_lists(|lists| menu_list(lists, start.as_deref()))
+}
+
+/// The models the account `account` (None: the user's own) was offered, as `models` falls back.
+pub fn models_of(account: Option<&str>) -> Vec<(String, String)> {
+    with_lists(|lists| menu_list(lists, account))
+}
+
+/// Whether any of the user's Gemini accounts is offered the model `id`.
+pub fn knows(id: &str) -> bool {
+    with_lists(|lists| known_in(lists, id))
+}
+
+/// The added account a new Gemini chat starts on (`accounts::pick`), None for the user's own.
+fn start_account() -> Option<String> {
+    let list = crate::accounts::list("gemini");
+    let n = crate::accounts::pick(&crate::accounts::slots("gemini", &list, paths::now_secs()));
+    (n >= 2).then(|| list.get(n as usize - 2).cloned()).flatten()
+}
+
+/// Each account's menu by its place ("1": the user's own, "2" and up: the added ones in their order), for the page:
+/// a chat that runs on an account is shown that account's models.
+pub fn models_by_place() -> Value {
+    let mut out = Map::new();
+    out.insert("1".into(), json!(models_of(None)));
+    for (i, name) in crate::accounts::list("gemini").iter().enumerate() {
+        out.insert((i + 2).to_string(), json!(models_of(Some(name))));
+    }
+    Value::Object(out)
 }
 
 /// The model a Gemini chat uses unless the user picks another: Gemini 4 Carbon where Antigravity offers it
@@ -219,7 +278,7 @@ pub fn takes_effort(id: &str) -> bool {
 
 /// A model's name for showing, from its id.
 pub fn model_name(id: &str) -> String {
-    models().iter().find(|(known, _)| known == id).map(|(_, name)| name.clone()).unwrap_or_else(|| id.to_string())
+    with_lists(|lists| lists.values().flatten().find(|(known, _)| known == id).map(|(_, name)| name.clone())).unwrap_or_else(|| id.to_string())
 }
 
 /// The arguments of the command for one turn in `workspace` (run there), with our tool servers written where
@@ -986,6 +1045,46 @@ mod tests {
         assert_eq!(who_in(&t, &this_run).as_deref(), Some("newer@example.com"), "the newest that says");
         assert_eq!(who_in(&t, &["I1130 OAuth: authenticated successfully as now@example.com\n".to_string()]).as_deref(), Some("now@example.com"), "this run's own first");
         assert_eq!(who_in(&t.join("nowhere"), &[]), None);
+    }
+
+    fn ids(list: &[(String, String)]) -> Vec<&str> {
+        list.iter().map(|(id, _)| id.as_str()).collect()
+    }
+
+    fn listed(ids: &[&str]) -> Vec<(String, String)> {
+        ids.iter().map(|id| (id.to_string(), id.to_string())).collect()
+    }
+
+    #[test]
+    fn each_accounts_model_list_is_kept_and_a_later_answer_replaces_it() {
+        let mut lists = HashMap::new();
+        // the user's own account has run out of its weekly allowance: Google offers it Hydrogen alone
+        keep_in(&mut lists, None, listed(&["gemini-4-hydrogen-high"]));
+        keep_in(&mut lists, Some("gemini-2-abc"), listed(&["gemini-4-neon-high", "gemini-4-hydrogen-high"]));
+        assert_eq!(ids(&lists[""]), ["gemini-4-hydrogen-high"]);
+        assert_eq!(ids(&lists["gemini-2-abc"]), ["gemini-4-neon-high", "gemini-4-hydrogen-high"]);
+        // after the reset its next answer replaces the short list: it is never kept for as long as the app runs
+        keep_in(&mut lists, None, listed(&["gemini-4-neon-high", "gemini-4-carbon-medium"]));
+        assert_eq!(ids(&lists[""]), ["gemini-4-neon-high", "gemini-4-carbon-medium"]);
+        // an empty answer (signed out, offline) leaves the last list
+        keep_in(&mut lists, None, Vec::new());
+        assert_eq!(ids(&lists[""]), ["gemini-4-neon-high", "gemini-4-carbon-medium"]);
+    }
+
+    #[test]
+    fn the_menu_lists_the_models_of_the_account_a_chat_runs_on() {
+        let mut lists = HashMap::new();
+        keep_in(&mut lists, None, listed(&["gemini-4-hydrogen-high"]));
+        keep_in(&mut lists, Some("gemini-2-abc"), listed(&["gemini-4-neon-high", "gemini-4-hydrogen-high"]));
+        assert_eq!(ids(&menu_list(&lists, Some("gemini-2-abc"))), ["gemini-4-neon-high", "gemini-4-hydrogen-high"], "the added account a chat starts on");
+        assert_eq!(ids(&menu_list(&lists, None)), ["gemini-4-hydrogen-high"], "the user's own");
+        // an account whose list has not come yet: the user's own, else any that has come
+        assert_eq!(ids(&menu_list(&lists, Some("gemini-2-new"))), ["gemini-4-hydrogen-high"]);
+        let only_added: HashMap<String, Vec<(String, String)>> = [("gemini-2-abc".to_string(), listed(&["gemini-4-neon-high"]))].into();
+        assert_eq!(ids(&menu_list(&only_added, None)), ["gemini-4-neon-high"]);
+        assert!(menu_list(&HashMap::new(), None).is_empty());
+        // a model any account offers is one the app knows
+        assert!(known_in(&lists, "gemini-4-neon-high") && known_in(&lists, "gemini-4-hydrogen-high") && !known_in(&lists, "gemini-4-carbon-medium"));
     }
 
     #[test]

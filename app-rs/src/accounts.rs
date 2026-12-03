@@ -1582,14 +1582,25 @@ pub fn used_until(ai: &str, account: u8, now: f64) -> Option<f64> {
 
 /// Which of an AI's accounts can take a chat now, in their order: first the user's own (not used up), then each
 /// added one of `added` (its folder is one the app uses, an account of its own is signed in there, and it is not
-/// used up). `added` is the list as the caller read it (`list`), once: what it then does with a place it reads
-/// from that same list. The order is the list's: whoever wants another order reorders that list, nothing here.
+/// used up; a Gemini account whose own models' allowance is spent counts as used up, `quietly_spent`). `added` is
+/// the list as the caller read it (`list`), once: what it then does with a place it reads from that same list. The order is the list's: whoever wants another order reorders that list, nothing here.
 pub fn slots(ai: &str, added: &[String], now: f64) -> Vec<bool> {
-    let mut out = vec![used_until_of(ai, None, now).is_none()];
+    let mut out = vec![used_until_of(ai, None, now).is_none() && !quietly_spent(ai, None, now)];
     for name in added {
-        out.push(ready(ai, name) && used_until_of(ai, Some(name), now).is_none());
+        out.push(ready(ai, name) && used_until_of(ai, Some(name), now).is_none() && !quietly_spent(ai, Some(name), now));
     }
     out
+}
+
+/// A Gemini account whose own models are used up (`limits::gemini_spent`): Google never refuses its turns, it only
+/// offers Hydrogen alone, so it takes no new chat while an account that has room can. A chat already on it stays
+/// (`agents::account_for`) until it is moved by hand or a limit refuses its turn.
+fn quietly_spent(ai: &str, account: Option<&str>, now: f64) -> bool {
+    #[cfg(test)]
+    if STAND_IN.with(|s| s.borrow().is_some()) {
+        return false;
+    }
+    ai == "gemini" && crate::limits::gemini_spent(account, now)
 }
 
 /// Whether an added account is set up to take a chat at all, used up or not: its folder is one the app uses and an
