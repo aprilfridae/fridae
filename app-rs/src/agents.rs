@@ -150,6 +150,63 @@ pub struct Ask {
     /// Explicit follow-up intent when sent while the chat is busy: `Some(true)` steers immediately (hook injection
     /// when supported, else stop-and-prioritize), `Some(false)` always queues, `None` preserves Studio Lead default.
     pub steer: Option<bool>,
+    /// Who sent it: the user (what they typed, the default), the app (autopilot, wakes, carry-ons, kickoffs) or another
+    /// chat (`chat_send`, `chat_launch`). Logged as the `user` event's `from`; only the user's own messages are learned
+    /// from or counted (`sender_of`).
+    pub from: Sender,
+}
+
+/// Who sent a chat's message (the `user` event's `from`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Sender {
+    /// the user: typed, or from the composer's queue
+    #[default]
+    You,
+    /// the app itself: autopilot, wake, carry-on and kickoff messages, and what the page sends without the user's words
+    App,
+    /// another chat, by its id (`chat_send`, `chat_launch`)
+    Chat(String),
+}
+
+impl Sender {
+    /// As the `user` event holds it: "you", "app" or "chat:<id>".
+    pub fn as_str(&self) -> String {
+        match self {
+            Sender::You => "you".into(),
+            Sender::App => "app".into(),
+            Sender::Chat(id) => format!("chat:{id}"),
+        }
+    }
+}
+
+/// Who sent a `user` event's message. An event from before `from` was logged reads as the app's when it carries the
+/// app's marks (`auto`, a carry-on; `app`, a wake or a message the page sent), else as the user's.
+pub fn sender_of(ev: &Value) -> Sender {
+    match ev["from"].as_str() {
+        Some("you") => Sender::You,
+        Some("app") => Sender::App,
+        Some(s) if s.len() > 5 && s.starts_with("chat:") => Sender::Chat(s[5..].to_string()),
+        _ if ev["auto"] == true || ev["app"] == true => Sender::App,
+        _ => Sender::You,
+    }
+}
+
+/// Who a message is from as it is logged: as the ask says, except that a message the ask marks as the app's (a
+/// carry-on, a wake, what the page sends for the user) is never the user's, whoever built the ask.
+fn sender_for(ask: &Ask) -> Sender {
+    let app = ask.kickoff.as_deref() == Some("auto") || ask.wake || ask.app;
+    if ask.from == Sender::You && app { Sender::App } else { ask.from.clone() }
+}
+
+/// Who messages sent as one turn are from: the one sender they share, else the user when one of them is the user's
+/// (the `typed` part says which words), else the app.
+fn merged_from(parts: &[&Ask]) -> Sender {
+    let senders: Vec<Sender> = parts.iter().map(|a| sender_for(a)).collect();
+    match senders.first() {
+        Some(first) if senders.iter().all(|s| s == first) => first.clone(),
+        _ if senders.contains(&Sender::You) => Sender::You,
+        _ => Sender::App,
+    }
 }
 
 /// Messages that go out as one turn: when typed ones and the app's own are mixed, the typed part (see `Ask::typed`).
@@ -358,6 +415,7 @@ fn saved_queue(q: &[(String, String, Ask)]) -> Vec<Value> {
                 "effort": a.effort,
                 "attachments": a.attachments,
                 "studio": a.studio,
+                "from": a.from.as_str(),
             })
         })
         .collect()
@@ -381,6 +439,8 @@ fn load_queue(v: &Value) -> Vec<(String, String, Ask)> {
                 effort: item["effort"].as_str().map(str::to_string),
                 attachments,
                 studio: item["studio"].as_bool().unwrap_or(false),
+                // a queue saved before `from` was kept holds only typed messages (`saved_queue`)
+                from: sender_of(&json!({"kind": "user", "from": item["from"]})),
                 ..Default::default()
             };
             Some((qid, text, ask))
@@ -4503,7 +4563,7 @@ impl Agent {
 
     /// A helper Gemini started on its own (`agy_helpers`), shown as this chat: its task, as a message to it.
     pub fn mirror_task(&self, text: &str) {
-        self.put("user", json!({"text": text}));
+        self.put("user", json!({"text": text, "from": Sender::App.as_str()}));
     }
 
     /// … its words.
@@ -4614,7 +4674,7 @@ impl Agent {
         let typed = !auto && !ask.wake && !ask.app && ask.resend.is_none() && ask.attachments.is_empty();
         if ask.steer.is_none() && typed && !hold && self.busy() && self.holds_slot() && crate::swarm::steer(self, text, ask) {
             on_accept();
-            self.put("user", json!({"text": text, "steered": true}));
+            self.put("user", json!({"text": text, "steered": true, "from": sender_for(ask).as_str()}));
             return true;
         }
         let want_steer = ask.steer == Some(true) && !hold && !auto && ask.resend.is_none() && ask.compact.is_none();
@@ -4665,7 +4725,7 @@ impl Agent {
             }
             Outcome::SteeredHook => {
                 on_accept();
-                self.put("user", json!({"text": text, "steered": true}));
+                self.put("user", json!({"text": text, "steered": true, "from": sender_for(ask).as_str()}));
                 return true;
             }
             Outcome::Queued { stop_running } => {
@@ -4692,12 +4752,14 @@ impl Agent {
         self.show_queue();
         let typed = merged_typed(&held.iter().map(|(_, t, a)| (t.as_str(), a)).chain([(text, ask)]).collect::<Vec<_>>());
         let text = held.iter().map(|(_, t, _)| t.as_str()).chain([text]).collect::<Vec<_>>().join("\n\n");
+        let from = merged_from(&held.iter().map(|(_, _, a)| a).chain([ask]).collect::<Vec<_>>());
         let ask = Ask {
             attachments: held.iter().flat_map(|(_, _, a)| a.attachments.clone()).chain(ask.attachments.clone()).collect(),
             studio: merged_studio(&held, ask.studio),
             wake: ask.wake && held.iter().all(|(_, _, a)| a.wake),
             app: (ask.app || ask.wake) && held.iter().all(|(_, _, a)| a.app || a.wake),
             typed,
+            from,
             ..ask.clone()
         };
         self.send_claimed(&text, &ask, true);
@@ -4714,7 +4776,7 @@ impl Agent {
         }
         let ask = {
             let st = self.st.lock().unwrap();
-            Ask { studio: true, full: true, overnight: true, wake: true, model: st.last_ask.model.clone(), effort: st.last_ask.effort.clone(), ..Default::default() }
+            Ask { studio: true, full: true, overnight: true, wake: true, model: st.last_ask.model.clone(), effort: st.last_ask.effort.clone(), from: Sender::App, ..Default::default() }
         };
         let (me, text) = (self.clone(), text.to_string());
         thread::spawn(move || me.ask(&text, &ask));
@@ -4864,7 +4926,7 @@ impl Agent {
         let hook = crate::swarm::steerable_now(self);
         enum Now {
             Idle(String, Ask),
-            Steered(String, bool),
+            Steered(String, bool, Sender),
             First(bool),
         }
         let now = {
@@ -4874,7 +4936,7 @@ impl Agent {
             if !not_free(&st) {
                 Now::Idle(text, ask)
             } else if hook && ask.attachments.is_empty() && st.phase == TurnPhase::Running && st.compact_turn.is_none() && crate::swarm::steer_now(&self.id, &text, &ask) {
-                Now::Steered(text, st.queue.is_empty())
+                Now::Steered(text, st.queue.is_empty(), sender_for(&ask))
             } else {
                 // first in line, then the turn ends. Sent now by the user, it is theirs to send: Stop, which drops the
                 // app's own wakes and a "Compact and send" message, keeps it (`stop_turn`)
@@ -4892,13 +4954,13 @@ impl Agent {
                 self.save();
                 self.ask(&text, &ask);
             }
-            Now::Steered(text, empty) => {
+            Now::Steered(text, empty, from) => {
                 if empty {
                     self.clear_nudge();
                 }
                 self.show_queue();
                 self.save();
-                self.put("user", json!({"text": text, "steered": true}));
+                self.put("user", json!({"text": text, "steered": true, "from": from.as_str()}));
             }
             Now::First(stop) => {
                 self.show_queue();
@@ -5050,7 +5112,7 @@ impl Agent {
         if st.session.is_none() || st.handover.is_some() || !st.log.iter().any(is_user) {
             return Err(COMPACT_EMPTY);
         }
-        let ask = Ask { compact: Some(why.to_string()), shown: true, attachments: Vec::new(), kickoff: None, resend: None, wake: false, app: false, typed: None, ..st.last_ask.clone() };
+        let ask = Ask { compact: Some(why.to_string()), shown: true, attachments: Vec::new(), kickoff: None, resend: None, wake: false, app: false, typed: None, from: Sender::App, ..st.last_ask.clone() };
         // the chat is claimed for the compaction under the lock it was found free under, so nothing else (the
         // automatic compaction after a reply, the idle sweep, a message, a second click) starts a turn beside it.
         // `send` lets go of it, whichever way the turn goes
@@ -5159,7 +5221,7 @@ impl Agent {
     /// /texture and friends: straight to the Gemini hand-off, with no agent turn.
     fn make_texture(self: &Arc<Self>, kind: &str, what: &str) {
         let kind = if kind == "texture" { "surface" } else { kind };
-        self.put("user", json!({"text": format!("/{kind} {what}")}));
+        self.put("user", json!({"text": format!("/{kind} {what}"), "from": Sender::You.as_str()}));
         if what.trim().is_empty() {
             self.put("error", json!({"text": "Say what the texture shows, for example: /particle jagged impact star"}));
             self.put("done", json!({}));
@@ -5460,6 +5522,7 @@ impl Agent {
             "user",
             json!({
                 "text": text, "selftest": selftest, "model": model, "gemini": gemini, "autopilot": autopilot || ask.overnight, "auto": auto, "app": ask.wake || ask.app, "typed": ask.typed,
+                "from": sender_for(ask).as_str(),
                 "overnight": ask.overnight, "full": ask.full, "until": self.st.lock().unwrap().overnight_until,
                 "studio": ask.studio, "studio_waiting": false, "fallback": fallback,
                 // the line about the model, and what it settles (`told_from_log` reads these back in a reopened chat)
@@ -7411,6 +7474,7 @@ impl Agent {
             wake: held.iter().all(|(_, _, a)| a.wake), // one typed message among them makes it the user's
             app: held.iter().all(|(_, _, a)| a.app || a.wake),
             typed,
+            from: merged_from(&held.iter().map(|(_, _, a)| a).collect::<Vec<_>>()),
             ..newest
         };
         let me = self.clone();
@@ -7747,7 +7811,7 @@ impl Agent {
         let mut waiting: Option<f64> = None;
         let carry_on: Option<(Ask, &str)> = {
             let mut st = self.st.lock().unwrap();
-            let next = Ask { kickoff: Some("auto".to_string()), ..st.last_ask.clone() };
+            let next = Ask { kickoff: Some("auto".to_string()), from: Sender::App, ..st.last_ask.clone() };
             let now = paths::now_secs();
             let night = st.overnight_until > now;
             let mut ls = LoopState { autopilot_left: st.autopilot_left, fails: st.overnight_fails, done: st.overnight_done, night };
@@ -15324,5 +15388,48 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         assert!(a.st.lock().unwrap().stopped, "steered non-hook turn must stop to pick up front of queue");
         assert_eq!(a.queue_items().iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>(), ["steer me first", "queued one", "queued two"]);
         crate::app_mcp::drop_chat(&a);
+    }
+    #[test]
+    fn a_typed_message_is_from_you() {
+        let a = Agent::detached_for_test("from-you", None);
+        a.send("Make the menu blue", &Ask::default());
+        let e = a.last_user_event_for_test().unwrap();
+        assert_eq!(e["from"], "you");
+        assert_eq!(sender_of(&e), Sender::You);
+        // the app's own messages are never the user's, whoever built the ask
+        for (text, ask) in [("carry on", Ask { kickoff: Some("auto".into()), ..Default::default() }), ("wake", Ask { wake: true, ..Default::default() }), ("app", Ask { app: true, ..Default::default() }), ("kick", Ask { from: Sender::App, ..Default::default() })] {
+            for _ in 0..100 {
+                if !a.busy() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            a.send(text, &ask);
+            let e = a.last_user_event_for_test().unwrap();
+            assert_eq!((e["text"].as_str(), e["from"].as_str()), (Some(text), Some("app")));
+        }
+        crate::app_mcp::drop_chat(&a);
+    }
+
+    #[test]
+    fn old_events_read_by_their_marks() {
+        assert_eq!(sender_of(&json!({"kind": "user", "auto": true})), Sender::App);
+        assert_eq!(sender_of(&json!({"kind": "user", "app": true})), Sender::App);
+        assert_eq!(sender_of(&json!({"kind": "user", "auto": false, "app": false})), Sender::You);
+        assert_eq!(sender_of(&json!({"kind": "user"})), Sender::You);
+        assert_eq!(sender_of(&json!({"kind": "user", "from": "chat:c12"})), Sender::Chat("c12".into()));
+        assert_eq!(sender_of(&json!({"kind": "user", "from": "app"})), Sender::App);
+        assert_eq!(sender_of(&json!({"kind": "user", "from": "chat:"})), Sender::You, "no id: not a chat");
+        assert_eq!(Sender::Chat("c12".into()).as_str(), "chat:c12");
+        // messages sent as one turn: one sender kept, a typed one among them makes it the user's
+        let (you, app, other) = (Ask::default(), Ask { wake: true, ..Default::default() }, Ask { from: Sender::Chat("x".into()), ..Default::default() });
+        assert_eq!(merged_from(&[&other, &other]), Sender::Chat("x".into()));
+        assert_eq!(merged_from(&[&app, &you]), Sender::You);
+        assert_eq!(merged_from(&[&app, &other]), Sender::App);
+        // a queue kept over a restart keeps who sent each message
+        let q = vec![("q1".to_string(), "hi".to_string(), other.clone()), ("q2".to_string(), "yo".to_string(), you.clone())];
+        let back = load_queue(&json!(saved_queue(&q)));
+        assert_eq!(back.iter().map(|(_, _, a)| a.from.clone()).collect::<Vec<_>>(), [Sender::Chat("x".into()), Sender::You]);
+        assert_eq!(load_queue(&json!([{"text": "old"}]))[0].2.from, Sender::You);
     }
 }

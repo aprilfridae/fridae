@@ -429,6 +429,8 @@ fn build_ask(body: &Value) -> agents::Ask {
         shown: false,
         compact: None,
         steer: body["steer"].as_bool(),
+        // what the page sends is the user's (an app-marked one is logged as the app's, `agents::sender_for`)
+        from: agents::Sender::You,
     }
 }
 

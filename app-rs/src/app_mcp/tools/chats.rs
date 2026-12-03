@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 
 use super::{READ_IDEM, chat_chip, cursor_of, cut, max_len, opt_bool, opt_choice, opt_int, opt_text, page, reads, starts_threads, text, words, writes_threads};
 use super::projects::{not_found as project_not_found, path_of};
-use crate::agents::{self, Agent, Ask};
+use crate::agents::{self, Agent, Ask, Sender};
 use crate::app_mcp::{Access, Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, chat_link, fail, project_id, run_id};
 use crate::{paths, projects};
 
@@ -750,7 +750,7 @@ fn launch(call: &Call, args: &Map<String, Value>) -> Outcome {
     call.links(vec![chip(&chat)]);
     let run = match &message {
         Some(m) => {
-            let (a, m, ask) = (chat.clone(), m.clone(), Ask { full, model: model.clone(), effort: effort.clone(), ..Default::default() });
+            let (a, m, ask) = (chat.clone(), m.clone(), Ask { full, model: model.clone(), effort: effort.clone(), from: Sender::Chat(caller.agent.id.clone()), ..Default::default() });
             std::thread::spawn(move || a.ask(&m, &ask));
             started_run(&chat, 0.0, Duration::from_secs(1))
         }
@@ -782,7 +782,8 @@ fn send(call: &Call, args: &Map<String, Value>) -> Outcome {
     call.links(vec![chip(&target)]);
     // the target's own mode, never the caller's
     let own = target.last_ask();
-    let ask = Ask { full: own.full, studio: own.studio, model: own.model.clone(), effort: own.effort.clone(), ..Default::default() };
+    // sent by the calling chat, never the user: it is not learned from or counted as theirs (`agents::sender_of`)
+    let ask = Ask { full: own.full, studio: own.studio, model: own.model.clone(), effort: own.effort.clone(), from: Sender::Chat(caller.agent.id.clone()), ..Default::default() };
     let mut restarted = false;
     if restart && target.is_working() {
         target.stop();
@@ -1447,5 +1448,20 @@ mod tests {
         assert_eq!(code, "runtime_mode_escalation_denied");
         drop_chat(&helper);
         drop_chat(&parent);
+    }
+    #[test]
+    fn a_message_another_chat_sends_is_from_that_chat() {
+        let _serial = serial();
+        let a = caller(true);
+        let t = test_chat("claude");
+        ok(&call(&a, "chat_send", json!({"chatId": t.id, "message": "from the other chat"})));
+        until("the message", || t.last_user_text_for_test().as_deref() == Some("from the other chat"));
+        let ev = t.last_user_event_for_test().unwrap();
+        assert_eq!(ev["from"].as_str(), Some(format!("chat:{}", a.id).as_str()));
+        assert_eq!(agents::sender_of(&ev), agents::Sender::Chat(a.id.clone()));
+        let id = t.id.clone();
+        drop_chat(&t);
+        let _ = std::fs::remove_file(crate::paths::work("chats").join(format!("{id}.json")));
+        drop_chat(&a);
     }
 }

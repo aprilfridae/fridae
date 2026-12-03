@@ -456,7 +456,7 @@ fn start_lead(project: &str, agent: Option<&str>) -> Result<(Arc<Agent>, bool), 
 const NO_SLOT: &str = "All agent slots are in use. Close a chat, then try again.";
 
 fn kickoff(lead: &Arc<Agent>, text: String) {
-    let ask = Ask { studio: true, full: true, overnight: true, kickoff: Some("studio".into()), ..Default::default() };
+    let ask = Ask { studio: true, full: true, overnight: true, kickoff: Some("studio".into()), from: agents::Sender::App, ..Default::default() };
     let lead = lead.clone();
     thread::spawn(move || lead.ask(&text, &ask));
 }
