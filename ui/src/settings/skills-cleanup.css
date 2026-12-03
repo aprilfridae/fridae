@@ -1,0 +1,22 @@
+/* Settings, Knowledge, Skills cleanup (SkillsCleanup.tsx): three counts set by size and weight alone, then a row per
+   unused or put-away skill, its name a little quieter than an active one's. */
+.cl-counts-row { display: flex; flex-direction: column; gap: 8px; }
+.cl-cap { margin: 0; font-size: 12px; line-height: 16px; color: var(--dim); }
+.cl-counts { display: flex; flex-wrap: wrap; gap: 8px 2rem; }
+.cl-count { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.cl-count b { font-size: 1.375rem; line-height: 1.75rem; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text); }
+.cl-count span { font-size: 12px; line-height: 16px; color: var(--dim); white-space: nowrap; }
+.cl-none { margin: 0; font-size: 12px; line-height: 1.5; color: var(--dim); }
+.cl-row { align-items: center; }
+.cl-row.stale b, .cl-row.archived b { color: var(--dim); }
+.cl-acts { display: flex; gap: 6px; justify-content: flex-end; }
+.sg-list .cl-row small { white-space: normal; overflow: visible; }
+.sr .cl-err { margin-top: 0; }
+.cl-list { container: cl-list / inline-size; }
+/* narrow: the name, its line, then the buttons, one under the other */
+@container cl-list (max-width: 420px) {
+  .cl-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .cl-row b span { white-space: normal; overflow-wrap: anywhere; }
+  .cl-acts { order: 3; justify-content: flex-start; margin-top: 4px; }
+  .cl-counts { gap: 8px 1.5rem; }
+}

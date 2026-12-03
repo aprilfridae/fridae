@@ -11,6 +11,7 @@ import { PrLink } from "./Cards";
 import { Rag } from "./Rag";
 import { AboutYou } from "./AboutYou";
 import { Submissions } from "./Submissions";
+import { SkillsCleanup } from "./SkillsCleanup";
 import { changed, poke, sh, shMode, shPrepare, shSend, shSetMode, vt, vtGo, vtGood, vtKind, vtList, vtReportLine, vtReveal, vtShortName } from "./skills-data";
 
 function Vault() {
@@ -94,5 +95,5 @@ function Share() {
 }
 export function Knowledge() {
   changed.use();
-  return <><Rag /><Vault /><AboutYou /><Share /><Submissions /></>;
+  return <><Vault /><AboutYou /><SkillsCleanup /><Rag /><Share /><Submissions /></>;
 }

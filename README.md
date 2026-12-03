@@ -382,6 +382,14 @@ Knowledge → Roblox → Games, under the game's name, and only that game's chat
 see them. Setup → General → Your notes opens the folder; edit or delete them
 whenever you like.
 
+When an AI finds a better way to do something a skill covers, it fixes that
+skill in place (`rbx_skill patch`) instead of saving a near-copy. Skills an AI
+made that go unused are tidied: after 14 days they're marked unused and
+suggested last, after 30 days they're put away in their Skills folder's
+`.archive`. Your own skills and the vault's are never touched, and nothing is
+deleted. Settings → Knowledge → Skills cleanup shows the counts and the unused
+and put-away skills, with Open, Keep (never tidy it) and Restore.
+
 Review pictures and clips stay out of the game's git history (the run writes
 `.fridae/.gitignore`), so the repository stays small enough to push.
 
