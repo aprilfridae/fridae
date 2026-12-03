@@ -6,13 +6,14 @@ import { zoom } from "../review/Lightbox";
 import { Waiting } from "../review/Waiting";
 import { caps, pressOpenCode, pressSignIn } from "../ai";
 import { H } from "./host";
-import { askNight, drop, fresh, nightOpen, paintNightTag, partChanged, tlOf, touch, useChatStatusTick, useTick, type Part, type Row } from "./chatStore";
+import { askNight, drop, fresh, frontCard, nightOpen, paintNightTag, partChanged, tlOf, touch, useChatStatusTick, useTick, type Part, type Row } from "./chatStore";
 import { sendApp } from "./compose";
 import { extOf, md } from "./md";
 import { canRewind, forkFrom, resendFrom } from "./convo";
 import { keep } from "./keep";
 import { StartCard } from "./StartCard";
 import { AppCard } from "./AppCard";
+import { CardWaits, Question } from "./Question";
 import { counted, known, openLink, wireChips, type Link } from "./appTools";
 import { compactWords } from "./compact";
 import { NowLine } from "./Twinkle";
@@ -204,7 +205,9 @@ const PartView = keep(function PartView({ pt, row }: { pt: Part; row: Row; v: nu
   switch (pt.k) {
     case "steps": return null;   /* the steps show only as the line at the turn's foot (Working), one at a time */
     case "prose": return <Prose pt={pt} from={p.id || ""} />;
-    case "appcard": return <AppCard pt={pt} row={row} p={p} />;
+    /* one card at a time in a chat: an open card behind a newer one waits as a line (chatStore frontCard) */
+    case "appcard": return !pt.said && !pt.shut && frontCard(p) !== pt ? <CardWaits title={pt.title} /> : <AppCard pt={pt} row={row} p={p} />;
+    case "question": return pt.state === "open" && frontCard(p) !== pt ? <CardWaits title={pt.question} /> : <Question pt={pt} row={row} p={p} />;
     case "apptool": return <AppTool pt={pt} from={p.id || ""} />;
     case "appgroup": return <AppGroup pt={pt} row={row} from={p.id || ""} />;
     case "tag": return <span class={"tag" + en(pt)}>{pt.text}</span>;
@@ -408,7 +411,7 @@ export function RowBody({ row }: { row: Row }) {
     case "night": return <span class={"tag" + en(row)}><span>{row.text}</span>{!row.old && <button class="linkish" hidden={!row.btn} title="Put Studio back as it was before the overnight run began" onClick={() => askNight(p)}>Undo the night</button>}</span>;
     case "nightask": return <NightAsk row={row} />;
     case "compact": return <CompactLine c={row} />;
-    case "card": return <div class={"ask" + en(row)}><h4>{row.title}</h4><p style="white-space: pre-line">{row.text}</p></div>;
+    case "card": return <div class={"ask app-note" + en(row)}><h4>{row.title}</h4><p style="white-space: pre-line">{row.text}</p></div>;
     case "wait": return <div class={"wait-row" + en(row)}><Waiting path={row.path} /></div>;
     case "queue": return (
       <div class="qbox">

@@ -153,6 +153,7 @@ if ACCOUNTS:
 # installed but signed out, nothing else, so the empty start shows the welcome card. POST /mock/status merges into the
 # status, to walk through its steps (e.g. {"ai": {...}} with Claude signed in, or {"studio": true, "blender": true}).
 NEW_INSTALL = bool(os.environ.get("MOCK_NEW_INSTALL"))
+QUESTIONS = bool(os.environ.get("MOCK_QUESTIONS"))
 if NEW_INSTALL:
     STATUS.update({"first_run": True, "studio": False, "blender": False})
     STATUS["ai"]["installed"] = {"claude": True, "gemini": False, "cursor": False, "opencode": False}
@@ -172,6 +173,32 @@ def local0():
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import demo
         return demo.local(NOW)
     if NEW_INSTALL: return {"projects": [], "events": [], "history": {"chats": [], "deleted": []}, "next": 1}
+    if QUESTIONS:   # MOCK_QUESTIONS=1: ask_user cards (one open, one answered, one skipped), an app card waiting its turn,
+        # a second chat whose question waits (the sidebar's dot) and a review item to approve (compact cards)
+        Q = lambda qid, q, state, **more: dict({"kind": "question", "agent": "a1", "card": qid, "question": q, "why": "", "other": True, "state": state,
+            "options": [{"label": "A portal in the hub", "description": "Same place, quick to build, loads instantly."}, {"label": "Unlocked after the forest zone"}]}, **more)
+        ev = [{"kind": "agent_new", "agent": "a1", "name": "Winter map", "ai": "claude"},
+              {"kind": "project", "agent": "a1", "path": A, "name": "Obby Rush", "type": "game", "bible": True},
+              {"kind": "user", "agent": "a1", "text": "lets add a winter area", "from": "you"},
+              {"kind": "text", "agent": "a1", "text": "Two things decide most of the build."},
+              Q("q1", "Should the winter area have its own music?", "answered", answer="Yes, a calm loop"),
+              Q("q2", "Do you want snow particles on low-end phones?", "skipped"),
+              {"kind": "done", "agent": "a1"},
+              {"kind": "user", "agent": "a1", "text": "Not right now: Do you want snow particles on low-end phones?", "from": "you"},
+              {"kind": "text", "agent": "a1", "text": "Pet Valley has three zones today, all reached from the hub. One thing decides most of the build:"},
+              {"kind": "appcard", "agent": "a1", "card": "k1", "title": "Rename project", "text": "Rename Obby Rush to Pet Valley.", "allow": "Rename it"},
+              Q("q3", "How should players get to the winter area?", "open", why="It decides whether I build a new place or extend the map you have.",
+                options=[{"label": "A portal in the hub", "description": "Same place, quick to build, loads instantly."},
+                         {"label": "Unlocked after the forest zone", "description": "A reason to progress; needs a gate and a quest step."},
+                         {"label": "A separate place players teleport to", "description": "Room for a big map; a short loading screen."}]),
+              {"kind": "done", "agent": "a1"},
+              {"kind": "agent_new", "agent": "a2", "name": "Shop menu redo", "ai": "claude"},
+              {"kind": "project", "agent": "a2", "path": A, "name": "Obby Rush", "type": "game", "bible": True},
+              {"kind": "user", "agent": "a2", "text": "Redo the shop menu", "from": "you"},
+              dict(Q("q4", "Which layout for the shop?", "open"), agent="a2"),
+              {"kind": "done", "agent": "a2"}]
+        for i, e in enumerate(ev): e["id"] = i + 1
+        return {"projects": [{"path": A, "name": "Obby Rush", "type": "game", "bible": True}], "events": ev, "history": {"chats": [], "deleted": []}, "next": 1}
     return {"projects": [{"path": A, "name": "Obby Rush", "type": "game", "bible": True}],
             "events": [{"id": 1, "kind": "agent_new", "agent": "a1", "name": "Lava stage", "ai": "claude"},
                        {"id": 2, "kind": "project", "agent": "a1", "path": A, "name": "Obby Rush", "type": "game", "bible": True},
@@ -419,6 +446,19 @@ def chat_api(st, p, q, body, prefix):
             aid = prefix + str(100 + st["next"]); st["next"] += 1
             push(st["events"], {"kind": "agent_new", "agent": aid, "name": "New chat", "ai": body.get("ai") or "claude"}); COND.notify_all()
         return {"ok": True, "agent": aid}
+    if p == "/api/chat/answer":   # a question card's button (app-rs/src/app_mcp/tools/ask.rs answer)
+        with COND:
+            card = next((e for e in reversed(st["events"]) if e.get("kind") == "question" and e.get("card") == body.get("card") and e.get("agent") == body.get("chat")), None)
+            if not card: return {"ok": False, "error": "That question is gone."}
+            upd = {k: v for k, v in card.items() if k not in ("id", "answer")}
+            if body.get("skip"): upd["state"], msg = "skipped", "Not right now: " + card["question"]
+            else:
+                ans = body.get("choice") or body.get("text") or ""
+                upd["state"], upd["answer"], msg = "answered", ans, "Answer: " + ans
+            push(st["events"], upd)
+            push(st["events"], {"kind": "user", "agent": body.get("chat"), "text": msg, "from": "you"})
+            COND.notify_all()
+        return {"ok": True}
     if p == "/api/send":
         with COND:
             push(st["events"], {"kind": "user", "agent": body.get("agent"), "text": body.get("text")})
@@ -499,6 +539,9 @@ def chat_api(st, p, q, body, prefix):
             run = st.setdefault("demo_run", {"on": True, "lead": "a1", "stage": "build", "paused": False, "gates": [], "max_experts": 2, "checkpoints": [],
                                              "stages": [{"id": "plan", "status": "done"}, {"id": "build", "status": "working"}, {"id": "test", "status": "todo"}]})
             return {"ok": True, "project": path, "key": "k", "run": run, "lead_live": True, "lead_active": True, "waiting": False, "items": [], "needs": []}
+        if QUESTIONS:
+            return {"ok": True, "project": path, "key": "k", "run": {"on": False}, "needs": [{"id": "n1", "title": "Add the Roblox API key"}],
+                    "items": [{"id": "r1", "title": "Plan ready: Winter area, stage 1", "summary": "Hub portal, snowy biome with 3 pet spawns.", "status": "waiting", "blocking": False, "created": NOW - 60, "media": [], "by_chat": "a1"}]}
         return {"ok": True, "project": path, "key": "k", "run": {"on": False}, "items": [], "needs": []}
     if p == "/api/chat-move":   # moving a chat between computers (agents.rs hold_for_move / move_out / move_in / moved_away)
         act, aid = body.get("action"), body.get("agent")

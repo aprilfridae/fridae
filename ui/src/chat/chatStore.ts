@@ -371,6 +371,7 @@ export function event(p: any, e: any): string | void {
     const pt = add(p, part("appcard", { card: e.card, title: e.title || "", text: e.text || "", allow: e.allow || "Allow", said: "", sent: false, shut: !!p.replay, last: p.last, now: p.now }));
     pt.row = p.turn; p.asks = p.asks || {}; p.asks[e.card] = pt;
     if (!pt.shut) { p.now = "Waiting for you"; p.last = "Needs you"; }
+    retouchCards(p);
   } else if (e.kind === "appcard_done") {
     const pt = p.asks && p.asks[e.card];
     if (pt) {
@@ -378,6 +379,17 @@ export function event(p: any, e: any): string | void {
       if (p.last === "Needs you") p.last = pt.last;
       if (p.now === "Waiting for you") p.now = pt.now;
     }
+    retouchCards(p);
+  } else if (e.kind === "question") {
+    /* an AI's question (ask_user: Question.tsx). Answered, skipped or answered in the chat, the app sends it again
+       with the same `card` (its id) and it folds where it was asked */
+    p.questions = p.questions || {};
+    const was = p.questions[e.card], more = { qid: e.card, question: e.question || "", why: e.why || "", options: Array.isArray(e.options) ? e.options : [],
+      other: e.other !== false, state: e.state || "open", answer: e.answer || "", inChat: !!e.in_chat };
+    if (was && was.row) { Object.assign(was, more); partChanged(was.row, was); }
+    else { const pt = add(p, part("question", more)); pt.row = p.turn; p.questions[e.card] = pt; }
+    p.asking = Object.values(p.questions).some((q: any) => q.state === "open");
+    retouchCards(p);
   } else if (e.kind === "apptool") {
     /* a call to the app toolbox: one line, put where it began and changed in place as it goes on */
     p.appCalls = p.appCalls || {};
@@ -402,7 +414,7 @@ export function event(p: any, e: any): string | void {
        which the app sends next, as for a chat opened again. What waits at its end is put back by its own events. */
     const kept = tl.rows.filter((r) => r.k === "wait");
     tl.rows.splice(0, tl.rows.length, ...kept);
-    p.turn = null; p.lastTurn = null; p.userN = 0; p.lastYou = null; p.changes = []; p.compacts = {}; p.asks = {}; p.appCalls = {};
+    p.turn = null; p.lastTurn = null; p.userN = 0; p.lastYou = null; p.changes = []; p.compacts = {}; p.asks = {}; p.appCalls = {}; p.questions = {}; p.asking = false;
     p.q = null; p.ctx = null; p.xps = {}; p.keepHistory = false; p.compacting = false;
     p.nightRow = null; p.undoRow = null; p.replay = true;
     toLatest(tl);
@@ -480,5 +492,17 @@ export function event(p: any, e: any): string | void {
   if (e.kind === "busy" || e.kind === "done" || e.kind === "user" || e.kind === "compact" || e.kind === "moved" || e.kind === "rollover" || e.kind === "woke" || e.kind === "account" || e.kind === "handed_back" || e.kind === "rewound" || e.kind === "error" || e.kind === "agent_new") statusTick(p);
   if (e.agent === H.current) { poke(); if (e.kind === "user" || e.kind === "queued") toLatest(tl); }
 }
+/* ---------- one card at a time in a chat (spec §14): of the cards still waiting for an answer (an AI's question, the
+   app toolbox's ask), only the newest shows; the others wait as a line, in order, and show when it is answered ---------- */
+function openCards(p: any): Part[] {
+  const qs = Object.values(p.questions || {}).filter((q: any) => q.state === "open") as Part[];
+  const asks = Object.values(p.asks || {}).filter((a: any) => a.k === "appcard" && !a.said && !a.shut) as Part[];
+  return qs.concat(asks).sort((a, b) => a.id - b.id);
+}
+/* the card that shows in chat `p` now (null: none waits) */
+export function frontCard(p: any): Part | null { const all = openCards(p); return all.length ? all[all.length - 1] : null; }
+/* a card came or went: the waiting ones are drawn again, since which of them shows may have changed */
+function retouchCards(p: any) { for (const c of openCards(p)) partChanged(c.row, c); }
+
 /* an expert's line stays in the chat that started it when the expert's chat is closed: its dot goes plain */
 export function closed(p: any) { if (H.isHelper(p)) paintExpert(p); }

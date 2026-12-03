@@ -70,7 +70,7 @@ export type Row =
   | { t: "cat"; key: string; box: string; label: string; shut: boolean; n: number }
   /* `where`: in a project on more than one computer, the other computer a chat runs on ("" on this one) */
   /* `pinned`: kept at the top of its project's chats (Pin to top in its menu) */
-  | { t: "chat"; key: string; id: string; name: string; on: boolean; live: boolean; count: number; open: boolean; active: boolean; tip: string; ai: string; where: string; pinned: boolean }
+  | { t: "chat"; key: string; id: string; name: string; on: boolean; live: boolean; count: number; open: boolean; active: boolean; tip: string; ai: string; where: string; pinned: boolean; asking: boolean }
   | { t: "none"; key: string; path: string; cls: string; busy: boolean; ais: string; where: string; off: boolean; open: boolean; fold: string; front: boolean }
   /* a project with its chats (the one in front), in a box of its own */
   | { t: "pbox"; key: string; path: string; on: boolean; off: boolean; rows: Row[]; box?: string; fold?: string }
@@ -126,7 +126,9 @@ export function rowsOf(s: Slice, now: number): Row[] {
       const state = p.busy ? p.now || "Working" : p.last, kids = "k:" + p.id, xsMany = xs.length === 1 ? "expert" : xs.length + " experts";
       const runsOn = machineOf(p.id), where = many && runsOn ? (machine(runsOn) || { name: "" }).name : "";
       rows.push({ t: "chat", key: "c:" + p.id, id: p.id, name: p.name, on, live: p.busy || at > 0, count: xs.length, open, active, ai: chatAi(p), where, pinned: pins.has(p.id),
-        tip: [p.name, pins.has(p.id) ? "pinned to the top" : "", aiName(chatAi(p)), state, xs.length ? (xs.length === 1 ? "1 expert" : xsMany) + (at ? ", " + at + " working" : "") : "", where ? "runs on " + where : ""].filter(Boolean).join(" · ") });
+        /* an AI's question waits for the user there (ask_user): a dot, on chats other than the one in front */
+        asking: !!p.asking && !on,
+        tip: [p.name, p.asking ? "a question waits for your answer" : "", pins.has(p.id) ? "pinned to the top" : "", aiName(chatAi(p)), state, xs.length ? (xs.length === 1 ? "1 expert" : xsMany) + (at ? ", " + at + " working" : "") : "", where ? "runs on " + where : ""].filter(Boolean).join(" · ") });
       if (!open && !shrink.has(kids)) continue;
       /* those at work now, then finished experts directly when none are active or behind a single toggle when some are */
       const recent = xs.filter((x) => xpRecent(x, nav.chat)), old = xs.filter((x) => !xpRecent(x, nav.chat)), olds = "o:" + p.id;

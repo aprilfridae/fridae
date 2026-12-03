@@ -279,6 +279,13 @@ signing in to an AI, checking Studio and Blender, and making your first project.
 diagnostic report** copies what to send (versions and recent errors, with keys, emails and your home folder taken
 out).
 
+When an AI needs something from you, it asks one question at a time, as a small card in the chat: a few choices with
+its pick first, **Or say it your way…**, and **Not right now** (it then carries on with its best guess and says what it
+assumed). Your answer goes as your own message and the card folds to one line; a skipped one has **Answer now**. Only
+one card shows in a chat at a time, and a chat with a question waiting has a dot in the sidebar. The buttons on what
+waits for you (**Approve**, **Ask for changes**, **Done**, **Not right now**, **Do later**) also tell the AI, so an idle
+chat carries on by itself.
+
 ## Studio mode
 
 A whole team of AI helpers builds one game, stage by stage, while you get on with other things.

@@ -93,7 +93,7 @@ fn ask(call: &Call, args: &Map<String, Value>) -> Outcome {
     let caller = access::writing_caller(call.scope)?;
     let (question, why, options, other) = card_of(args)?;
     let id = format!("q{}", crate::paths::random_hex(4));
-    let card = json!({"id": id, "question": question, "why": why, "options": options, "other": other, "state": "open"});
+    let card = json!({"card": id, "question": question, "why": why, "options": options, "other": other, "state": "open"});
     match caller.agent.put_question(card) {
         Ok(()) => Ok(json!({"asked": true, "id": id, "message": ASKED})),
         Err(open) => Err(fail("invalid_request", one_at_a_time(open["question"].as_str().unwrap_or("")))),
@@ -257,7 +257,7 @@ mod tests {
         let a = caller(false);
         ok(&ask_once(&a, "Which palette?"));
         a.set_running_for_test(false);
-        let id = a.open_question().unwrap()["id"].as_str().unwrap().to_string();
+        let id = a.open_question().unwrap()["card"].as_str().unwrap().to_string();
         let r = answer(&json!({"chat": a.id, "card": id, "choice": "Nope"}));
         assert_eq!(r["ok"], false, "only a choice on the card");
         let r = answer(&json!({"chat": a.id, "card": id, "choice": "Use the blue palette"}));
@@ -283,7 +283,7 @@ mod tests {
         let a = caller(false);
         ok(&ask_once(&a, "Which palette?"));
         a.set_running_for_test(false);
-        let id = a.open_question().unwrap()["id"].as_str().unwrap().to_string();
+        let id = a.open_question().unwrap()["card"].as_str().unwrap().to_string();
         // another chat's message does not fold it
         a.ask("from another chat", &Ask { from: Sender::Chat("c-x".into()), ..Default::default() });
         assert_eq!(a.question(&id).unwrap()["state"], "open");
@@ -301,7 +301,7 @@ mod tests {
         let a = caller(false);
         ok(&ask_once(&a, "Which palette?"));
         a.set_running_for_test(false);
-        let id = a.open_question().unwrap()["id"].as_str().unwrap().to_string();
+        let id = a.open_question().unwrap()["card"].as_str().unwrap().to_string();
         let r = answer(&json!({"chat": a.id, "card": id, "skip": true}));
         assert_eq!(r["ok"], true, "{r}");
         assert_eq!(a.question(&id).unwrap()["state"], "skipped");

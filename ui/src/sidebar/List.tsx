@@ -14,7 +14,7 @@ function draw(r: Row, menuAt: string): any {
   switch (r.t) {
     case "proj": return <ProjectRow key={r.key} path={r.path} name={r.name} game={r.game} cls={r.cls} n={r.n} strong={r.strong} working={r.working} menu={menuAt === r.path} ais={r.ais} where={r.where} open={r.open} fold={r.fold} front={r.front} xp={r.xp} />;
     case "cat": return <CatRow key={r.key} box={r.box} label={r.label} shut={r.shut} n={r.n} />;
-    case "chat": return <ChatRow key={r.key} id={r.id} name={r.name} on={r.on} live={r.live} count={r.count} open={r.open} active={r.active} tip={r.tip} ai={r.ai} where={r.where} pinned={r.pinned} />;
+    case "chat": return <ChatRow key={r.key} id={r.id} name={r.name} on={r.on} live={r.live} count={r.count} open={r.open} active={r.active} tip={r.tip} ai={r.ai} where={r.where} pinned={r.pinned} asking={r.asking} />;
     case "none": return <NoneRow key={r.key} path={r.path} cls={r.cls} busy={r.busy} ais={r.ais} where={r.where} open={r.open} fold={r.fold} front={r.front} />;
     /* a project and, the one in front, its chats: a box of its own */
     case "pbox": return <div key={r.key} class={"pbox" + (r.on ? " on" : "") + (r.off ? " off" : "")} data-box={r.path} data-cat={r.box} data-fold={r.fold}>{r.rows.map((x) => draw(x, menuAt))}</div>;

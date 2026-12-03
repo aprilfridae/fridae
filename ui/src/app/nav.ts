@@ -38,6 +38,7 @@ export function sideToStore() {
       parent: p.parent || "", helper: isHelper(p), research: p.role === "research",
       started: !!p.started, busy: !!p.busy, now: p.now || "", last: p.last || "", ai: p.ai || "",
       runsOn: p.runsOn || "", expert: p.expert || "", replay: !!p.replay,
+      asking: !!p.asking,   /* an AI's question waits for the user there (ask_user): the sidebar's dot */
       when: app.xpWhen.get(p.id) || 0,
       xps: Object.values(p.xps || {}).map((x: any) => ({ id: x.id, name: x.name, expert: x.expert, runsOn: x.runsOn, at: x.at })),
     };

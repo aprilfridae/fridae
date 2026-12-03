@@ -66,6 +66,7 @@ export type Chat = {
   ai: string;                                /* the AI it was put on ("" for the default) */
   runsOn: string; expert: string;
   replay: boolean;                           /* put back from a saved chat */
+  asking?: boolean;                          /* an AI's question (ask_user) waits for the user's answer there */
   when: number;                              /* an expert's last start or end of a turn seen here (ms; 0 for none) */
   xps: XpLink[];
 };

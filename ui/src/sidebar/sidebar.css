@@ -103,6 +103,8 @@ body.p-dragging, body.p-dragging * { cursor: grabbing !important; -webkit-user-s
 .s-chat > .s-row.on b { color: var(--side-ink); font-weight: 500; }
 .s-row .s-now { flex: none; font-size: 12px; font-weight: 500; color: var(--text); }
 /* a pinned chat: a small pin after its name (it is listed at the top of its project's chats) */
+/* an AI's question waits for the user in this chat (ask_user): a small dot in the theme's main colour */
+.s-row .s-ask { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--main); }
 .s-row .s-pin { flex: none; display: grid; place-items: center; color: var(--dim); }
 /* the arrow is 21px wide, so its point is on the half px that the 1px guide line under it is centred on */
 .s-tw { width: 21px; height: 20px; display: grid; place-items: center; border-radius: 4px; color: var(--faint); transition: background-color 140ms ease, color 140ms ease; }

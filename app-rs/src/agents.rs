@@ -4542,7 +4542,7 @@ impl Agent {
                     "context" => st.log.iter().rposition(|e| e["kind"] == "context"),
                     "compact" => st.log.iter().rposition(|e| e["kind"] == "compact" && Some(&e["cid"]) == cid.as_ref()),
                     // a question card's answer folds the card where it was asked (`set_question`)
-                    "question" => st.log.iter().rposition(|e| e["kind"] == "question" && e["id"] == ev.get("id").cloned().unwrap_or(Value::Null)),
+                    "question" => st.log.iter().rposition(|e| e["kind"] == "question" && e["card"] == ev.get("card").cloned().unwrap_or(Value::Null)),
                     _ => None,
                 };
                 ev.insert("kind".into(), json!(kind));
@@ -4915,9 +4915,9 @@ impl Agent {
         Ok(())
     }
 
-    /// A question card's id, read back whole (any state).
+    /// A question card by its id (`card`: an event's own `id` is its number on the bus), read back whole (any state).
     pub fn question(&self, id: &str) -> Option<Value> {
-        self.st.lock().unwrap().log.iter().rev().find(|e| e["kind"] == "question" && e["id"] == id).cloned()
+        self.st.lock().unwrap().log.iter().rev().find(|e| e["kind"] == "question" && e["card"] == id).cloned()
     }
 
     /// A question card answered, skipped or re-opened (`state`), with what was answered: kept in its place in the
@@ -4940,7 +4940,7 @@ impl Agent {
     /// The user typed a message instead of using the open card: it folds to "Answered in the chat".
     fn fold_open_question(&self) {
         if let Some(open) = self.open_question()
-            && let Some(id) = open["id"].as_str()
+            && let Some(id) = open["card"].as_str()
         {
             self.set_question(id, "answered", json!({"in_chat": true}));
         }
