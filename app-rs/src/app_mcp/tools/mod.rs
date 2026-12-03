@@ -1,6 +1,7 @@
-//! The toolbox's tools: chats, projects, settings, the theme, capabilities (ports of T3 Code's orchestrator, project,
+//! The toolbox's tools: chats, a question for the user (ask_user), projects, settings, the theme, capabilities (ports of T3 Code's orchestrator, project,
 //! environment and appearance tools; descriptions are T3's words with `t3_` dropped, thread→chat, T3 Code→Fridae).
 
+pub mod ask;
 pub mod caps;
 pub mod chats;
 pub mod projects;
@@ -15,6 +16,7 @@ use super::{Access, Failure, Hints, Labels, Summary, ToolDef, fail};
 pub fn defs() -> Vec<ToolDef> {
     let mut all = caps::defs();
     all.extend(chats::defs());
+    all.extend(ask::defs());
     all.extend(projects::defs());
     all.extend(settings::defs());
     all.extend(theme::defs());
@@ -316,12 +318,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defs_are_the_21_in_order_with_pinned_descriptions() {
+    fn defs_are_the_22_in_order_with_pinned_descriptions() {
         let names: Vec<&str> = defs().iter().map(|d| d.name).collect();
         assert_eq!(
             names,
             [
-                "fridae_capabilities", "chat_list", "chat_search", "chat_read", "chat_launch", "chat_send", "chat_wait", "chat_interrupt", "chat_update", "chat_organize", "chat_configure", "chat_queue", "project_list",
+                "fridae_capabilities", "chat_list", "chat_search", "chat_read", "chat_launch", "chat_send", "chat_wait", "chat_interrupt", "chat_update", "chat_organize", "chat_configure", "chat_queue", "ask_user", "project_list",
                 "project_read", "project_create", "project_update", "project_delete", "settings_read", "settings_update", "theme_read", "theme_set"
             ]
         );
@@ -341,6 +343,7 @@ mod tests {
         }
         assert_eq!(desc("project_update"), "Update one project's settings. Omitted fields are unchanged. Its result confirms it.");
         assert_eq!(desc("project_delete"), "Delete one project. Nonempty needs `force: true`. Folder on disk stays. Its result confirms it.");
+        assert_eq!(desc("ask_user"), "Ask the user one question as a card with 2 to 4 choices, your pick first. Then end your turn: the answer comes as the user's next message. One question at a time.");
         let caps = defs().into_iter().next().unwrap();
         assert!(caps.always_load && caps.hints.read_only && caps.hints.idempotent);
         for d in defs() {

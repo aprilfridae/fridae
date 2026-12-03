@@ -496,6 +496,8 @@ fn learning_post(path: &str, body: &Value) -> Reply {
         }
         // the user's pick of Fridae's vault or their own (`{mode}`), on their click only: starts the switch
         "/api/vault/mode" => send_json(crate::vault_mode::api_post(body)),
+        // a question card's button (`ask_user`): `{chat, card, choice | text | skip}`, sent as the user's message
+        "/api/chat/answer" => send_json(crate::app_mcp::tools::ask::answer(body)),
         _ => not_found(),
     }
 }
@@ -1056,7 +1058,7 @@ fn post(path: &str, body: Value) -> Reply {
         "/api/rag/setup" => send_json(crate::rag::setup(&body)),
         "/api/rag/test" => send_json(crate::rag::test_query(&body)),
         "/api/rag/rebuild" => send_json(crate::rag::rebuild()),
-        p if p.starts_with("/api/learning/") || p == "/api/about-you" || p == "/api/skills/cleanup" || p == "/api/vault/mode" => learning_post(p, &body),
+        p if p.starts_with("/api/learning/") || p == "/api/about-you" || p == "/api/skills/cleanup" || p == "/api/vault/mode" || p == "/api/chat/answer" => learning_post(p, &body),
         "/api/remote/discover" | "/api/remote/pair" | "/api/remote/ask" | "/api/remote/ask-wait" | "/api/remote/forget" => send_json(crate::remote_client::api_post(path, &body)),
         "/api/remove" => {
             if let Some(a) = target {

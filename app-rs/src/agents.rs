@@ -4541,6 +4541,8 @@ impl Agent {
                 let older = match kind {
                     "context" => st.log.iter().rposition(|e| e["kind"] == "context"),
                     "compact" => st.log.iter().rposition(|e| e["kind"] == "compact" && Some(&e["cid"]) == cid.as_ref()),
+                    // a question card's answer folds the card where it was asked (`set_question`)
+                    "question" => st.log.iter().rposition(|e| e["kind"] == "question" && e["id"] == ev.get("id").cloned().unwrap_or(Value::Null)),
                     _ => None,
                 };
                 ev.insert("kind".into(), json!(kind));
@@ -4553,7 +4555,7 @@ impl Agent {
         };
         // saved as the chat goes, so nothing is lost if the window is closed or the app is killed; high-frequency
         // streaming text, tool, and context events coalesce to once every 3s while turn boundaries flush immediately
-        if matches!(kind, "user" | "images" | "error" | "done" | "renamed" | "texdone" | "night" | "night_undone" | "studio_waiting" | "helper_steps" | "run_undone" | "rollover" | "moved" | "compact" | "changes") || (matches!(kind, "text" | "tool" | "context") && stale) {
+        if matches!(kind, "user" | "images" | "error" | "done" | "renamed" | "texdone" | "night" | "night_undone" | "studio_waiting" | "helper_steps" | "run_undone" | "rollover" | "moved" | "compact" | "changes" | "question") || (matches!(kind, "text" | "tool" | "context") && stale) {
             self.save();
             if first_user {
                 remember_open();
@@ -4658,6 +4660,10 @@ impl Agent {
 
     /// A message from the user: sent now, or, while the chat is working, held and sent when it finishes.
     pub fn ask(self: &Arc<Self>, text: &str, ask: &Ask) {
+        // the user typed instead of using a question card: it folds, answered in the chat
+        if sender_for(ask) == Sender::You && ask.compact.is_none() && ask.resend.is_none() && !ask.shown {
+            self.fold_open_question();
+        }
         let _ = self.try_ask_with(text, ask, || {});
     }
 
@@ -4889,6 +4895,55 @@ impl Agent {
             }
         });
         Some(bid)
+    }
+
+    /// The question card (`ask_user`) waiting for the user's answer in this chat, if one is: the newest `question`
+    /// event still open.
+    pub fn open_question(&self) -> Option<Value> {
+        self.st.lock().unwrap().log.iter().rev().find(|e| e["kind"] == "question" && e["state"] == "open").cloned()
+    }
+
+    /// A question card from `ask_user`: put on the chat unless one is open already (that one is given back as the
+    /// refusal). One at a time, checked and put as one step.
+    pub fn put_question(&self, card: Value) -> Result<(), Value> {
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(open) = self.open_question() {
+            return Err(open);
+        }
+        self.put("question", card);
+        Ok(())
+    }
+
+    /// A question card's id, read back whole (any state).
+    pub fn question(&self, id: &str) -> Option<Value> {
+        self.st.lock().unwrap().log.iter().rev().find(|e| e["kind"] == "question" && e["id"] == id).cloned()
+    }
+
+    /// A question card answered, skipped or re-opened (`state`), with what was answered: kept in its place in the
+    /// chat (`put_then` replaces it). The card as it now is, or None when no such card.
+    pub fn set_question(&self, id: &str, state: &str, extra: Value) -> Option<Value> {
+        let mut card = self.question(id)?;
+        card["state"] = json!(state);
+        if let Some(obj) = card.as_object_mut() {
+            obj.remove("kind");
+            obj.remove("answer");
+            obj.remove("in_chat");
+            for (k, v) in extra.as_object().into_iter().flatten() {
+                obj.insert(k.clone(), v.clone());
+            }
+        }
+        self.put("question", card.clone());
+        Some(card)
+    }
+
+    /// The user typed a message instead of using the open card: it folds to "Answered in the chat".
+    fn fold_open_question(&self) {
+        if let Some(open) = self.open_question()
+            && let Some(id) = open["id"].as_str()
+        {
+            self.set_question(id, "answered", json!({"in_chat": true}));
+        }
     }
 
     /// Why nothing can be sent to this chat, if so: one that shows a helper Gemini started on its own
