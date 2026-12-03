@@ -4452,6 +4452,14 @@ impl Agent {
     fn put_then<R>(&self, kind: &str, mut data: Value, then: impl FnOnce(&mut State) -> R) -> R {
         // no toolbox key in anything a chat shows or keeps (an agent's shell can print its environment)
         crate::app_mcp::keys::global().redact_value(&mut data);
+        // the pictures its words show (`![what](/path/to/it.png)`), copied where the page can show them: the words
+        // stay as written, so the AI reading the chat back still sees the real path
+        if kind == "text" && data.is_object() && data.get("pics").is_none() {
+            let pics = data["text"].as_str().map(attach::pictures_in).unwrap_or_default();
+            if !pics.is_empty() {
+                data["pics"] = Value::Object(pics);
+            }
+        }
         let mut ev = data.as_object().cloned().unwrap_or_default();
         let mut shown = ev.clone();
         shown.insert("agent".into(), json!(self.id));
@@ -8767,7 +8775,9 @@ fn chat_files<'a>(events: impl Iterator<Item = &'a Value>) -> Vec<(&'static str,
         }
     };
     for e in events {
-        for u in e["images"].as_array().into_iter().chain(e["urls"].as_array()).flatten().filter_map(Value::as_str) {
+        // (`pics`: the pictures an AI's words show, `attach::pictures_in`)
+        let pics = e["pics"].as_object().into_iter().flat_map(|m| m.values());
+        for u in e["images"].as_array().into_iter().chain(e["urls"].as_array()).flatten().chain(pics).filter_map(Value::as_str) {
             if let Some(n) = u.strip_prefix("/att/") {
                 add("attachments", n);
             } else if let Some(n) = u.strip_prefix("/img/") {
@@ -8814,20 +8824,27 @@ fn point_to_renamed(e: &mut Value, renamed: &HashMap<(String, String), String>) 
         return;
     }
     let new = |dir: &str, n: &str| renamed.get(&(dir.to_string(), n.to_string())).cloned();
+    let one = |u: &mut Value| {
+        let s = u.as_str().unwrap_or("").to_string();
+        let to = if let Some(n) = s.strip_prefix("/att/") {
+            new("attachments", n).map(|t| format!("/att/{t}"))
+        } else if let Some(n) = s.strip_prefix("/img/") {
+            new("chat-images", n).map(|t| format!("/img/{t}"))
+        } else {
+            None
+        };
+        if let Some(t) = to {
+            *u = json!(t);
+        }
+    };
     for key in ["images", "urls"] {
         for u in e[key].as_array_mut().into_iter().flatten() {
-            let s = u.as_str().unwrap_or("").to_string();
-            let to = if let Some(n) = s.strip_prefix("/att/") {
-                new("attachments", n).map(|t| format!("/att/{t}"))
-            } else if let Some(n) = s.strip_prefix("/img/") {
-                new("chat-images", n).map(|t| format!("/img/{t}"))
-            } else {
-                None
-            };
-            if let Some(t) = to {
-                *u = json!(t);
-            }
+            one(u);
         }
+    }
+    // (`pics`: where each picture an AI's words show is kept, by the path the words give)
+    for u in e.get_mut("pics").and_then(Value::as_object_mut).into_iter().flat_map(|m| m.values_mut()) {
+        one(u);
     }
     for key in ["att", "attachments"] {
         for n in e[key].as_array_mut().into_iter().flatten() {
@@ -11271,6 +11288,46 @@ mod tests {
             let _ = fs::remove_file(att.join(f));
         }
         let _ = fs::remove_file(img.join("mv-test-shot.png"));
+        set_shutting(false);
+    }
+
+    /// An AI's words that show a picture (`![what](/path/x.png)`) stay as written, and carry where the picture was
+    /// copied for the page (`pics`); a chat that moves takes that copy along and points to it there.
+    #[test]
+    fn a_picture_an_ai_shows_is_kept_with_its_words_and_moves_with_the_chat() {
+        let _one = one_move_at_a_time();
+        set_shutting(true);
+        let dir = std::env::temp_dir().join(format!("fridae-ai-pic {}", paths::random_hex(4)));
+        fs::create_dir_all(&dir).unwrap();
+        let pic = dir.join("menu.png");
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255])).save(&pic).unwrap();
+        let p = pic.display().to_string();
+        let words = format!("Here it is:\n\n![The menu](<{p}>)");
+        let a = new_background_chat("Moving: a picture", None).unwrap();
+        a.put("user", json!({"text": "Show me"}));
+        a.put("text", json!({"text": words}));
+        a.put("done", json!({}));
+        let said = a.st.lock().unwrap().log.iter().find(|e| e["kind"] == "text").cloned().unwrap();
+        assert_eq!(said["text"], words.as_str(), "the words stay as written");
+        let url = said["pics"][p.as_str()].as_str().unwrap().to_string();
+        let name = url.strip_prefix("/img/").unwrap().to_string();
+        let img = paths::work("chat-images");
+        let mut out = move_out(&a.id, "").unwrap();
+        assert!(out["files"].as_array().unwrap().iter().any(|f| f["dir"] == "chat-images" && f["name"] == name.as_str()), "{}", out["files"]);
+        // the other computer has another picture of that name
+        fs::write(img.join(&name), b"theirs").unwrap();
+        out["from"] = json!("Laptop");
+        let id = move_in(&out, None, "Desktop", "").unwrap();
+        let there = get(&id).unwrap().st.lock().unwrap().log.iter().find(|e| e["kind"] == "text").cloned().unwrap();
+        let moved = there["pics"][p.as_str()].as_str().unwrap().strip_prefix("/img/").unwrap().to_string();
+        assert_ne!(moved, name, "theirs is not written over");
+        assert_eq!(image::open(img.join(&moved)).unwrap().width(), 2);
+        remove_agent(&id);
+        moved_away(&a.id, "").ok();
+        for f in [name.as_str(), moved.as_str()] {
+            let _ = fs::remove_file(img.join(f));
+        }
+        let _ = fs::remove_dir_all(&dir);
         set_shutting(false);
     }
 

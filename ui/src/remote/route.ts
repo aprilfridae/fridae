@@ -133,6 +133,12 @@ export function eventFrom(m: string, e: any, live: boolean): any {
   const urls = (list: any[]) => list.filter((u) => mediaPath(u) && !/^\/m\//.test(u)).map((u: string) => at(m, u));
   if (Array.isArray(x.urls)) x.urls = urls(x.urls);
   if (Array.isArray(x.images)) x.images = urls(x.images);
+  /* the pictures an AI's words show, by the address the words give: kept only where they are on that computer */
+  if (x.pics && typeof x.pics === "object") {
+    const keep: Record<string, string> = {};
+    for (const [k, v] of Object.entries(x.pics)) { const u = urls([v]); if (u.length) keep[k] = u[0]; }
+    x.pics = keep;
+  }
   if (x.item && typeof x.item.by_chat === "string" && x.item.by_chat) x.item = { ...x.item, by_chat: pre(x.item.by_chat) };
   return x;
 }

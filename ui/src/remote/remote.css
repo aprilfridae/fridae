@@ -20,6 +20,13 @@
 #machine-menu .mc-t { display: grid; min-width: 0; }
 #machine-menu .mc-row b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #machine-menu hr { margin: 4px; border: 0; border-top: 1px solid var(--line); }
+/* what went wrong with a pick (remote/notice.ts), on top of the list: the menu's outline grows taller on its spring to
+   take it, and the words fade up into the room it makes; a hairline keeps them apart from the computers below */
+#machine-menu .mc-note { margin: 0 4px 6px; padding: 4px 4px 9px; border-bottom: 1px solid var(--line); animation: mc-note-in 240ms var(--ease) 80ms both; }
+#machine-menu .mc-note p { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--text); text-wrap: pretty; }
+#machine-menu .mc-note .linkish { margin-top: 6px; font-size: 12.5px; }
+@keyframes mc-note-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { #machine-menu .mc-note { animation: none; } }
 
 /* Settings › Other computers: pairing, in one box of the page's own kind */
 /* Your computers: rows in the card, like Connections' rows; a step for one computer (asking, its code) is padded */

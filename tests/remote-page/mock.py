@@ -691,6 +691,10 @@ class H(BaseHTTPRequestHandler):
     def route(self, body):
         u = urlparse(self.path); q = parse_qs(u.query); p = u.path
         if p in ("/", "/index.html"): return self.send(open(UI + "/index.html", "rb").read(), ctype="text/html; charset=utf-8")
+        # MOCK_IMG=<folder>: this computer's chat pictures (/img/<name>, agents.rs pictures an AI's words show) from there
+        if p.startswith("/img/") and os.environ.get("MOCK_IMG"):
+            f = os.path.join(os.environ["MOCK_IMG"], os.path.basename(p))
+            return self.send(open(f, "rb").read(), ctype="image/png") if os.path.isfile(f) else self.send({"error": "not found"}, 404)
         # ---- the harness's own ----
         if p == "/mock/reset": reset(); return self.send({"ok": True})
         if p == "/mock/status":   # merged into this computer's status (MOCK_NEW_INSTALL's steps)

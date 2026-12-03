@@ -70,8 +70,11 @@ ps. this shit is completely vibe coded
   Agents look things up there instead of reading whole manuals, and only read the part they need.
 - **Your other computers too.** Pair another computer on your network and its projects and chats show up here;
   start new projects on it, and move a chat from one to the other, with its files and the AI's own memory of it.
-  When a move can't happen, or a message can't reach the computer a chat is on, the reason grows out of the
-  message box's left end, over the computer button, and tucks back in after a few seconds.
+  Picking a computer leaves its menu open; when that computer can't be reached, a move can't happen, or a message
+  can't reach the computer a chat is on, the reason morphs in on top of the menu's list and stays until you press
+  outside the box or another of its buttons.
+- **Pictures in replies.** When an AI shows a picture on your computer in its reply (`![what](/path/to/it.png)`),
+  the chat shows the picture itself, not a link to it; press it to see it large.
 - **Fold any project.** Its arrow, or pressing the project you are in, folds its chats away and opens them again.
 - **Right-click anything in the sidebar.** Projects, chats and experts each have a menu: rename, close, delete,
   pin a chat to the top of its project, or archive a finished one out of the list (Settings, Chats, **Archived

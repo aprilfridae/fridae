@@ -79,6 +79,90 @@ pub fn save_chat_image_b64(data: &str) -> Option<String> {
     save_chat_image(&decode(data)?)
 }
 
+/// The most pictures one message of an AI's shows.
+const MOST_PICTURES: usize = 8;
+
+/// The pictures an AI's words show as markdown images, `![what](/path/to/it.png)` (or `file:///…`, or
+/// `![what](</a path/with spaces.png>)`): each a picture file on this computer's own disks, copied into chat-images so
+/// the page can show it, by the address as the words give it. Anything else (a web address, a path that is not a
+/// picture, a network share, a missing file) is left to the words, as a link.
+pub fn pictures_in(text: &str) -> serde_json::Map<String, Value> {
+    static PIC_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!\[(?:\\.|[^\]\\])*\]\((?:<([^>\n]+)>|([^)\s]+))\)").unwrap());
+    let mut out = serde_json::Map::new();
+    if !text.contains("![") {
+        return out;
+    }
+    for c in PIC_RE.captures_iter(text) {
+        if out.len() >= MOST_PICTURES {
+            break;
+        }
+        let Some(raw) = c.get(1).or_else(|| c.get(2)).map(|m| m.as_str().trim()) else { continue };
+        if out.contains_key(raw) {
+            continue;
+        }
+        if let Some(url) = local_picture(raw).and_then(|p| copy_picture(&p)) {
+            out.insert(raw.to_string(), json!(url));
+        }
+    }
+    out
+}
+
+/// `/Users/a/x.png`, `file:///Users/a/My%20Shots/x.png` or `C:/x.png` -> that path, when it is a picture's (by its
+/// ending) on this computer's own disks.
+fn local_picture(raw: &str) -> Option<String> {
+    let mut u = raw;
+    if let Some(rest) = u.strip_prefix("file://").or_else(|| u.strip_prefix("FILE://")) {
+        // a file on another computer (file://host/share) is never one here
+        u = rest.strip_prefix("localhost").unwrap_or(rest);
+        if !u.starts_with('/') {
+            return None;
+        }
+    }
+    let u = u.split(['?', '#']).next().unwrap_or("");
+    let mut path = percent_decoded(u);
+    // `file:///C:/x.png`
+    if path.len() > 3 && path.starts_with('/') && path.as_bytes()[1].is_ascii_alphabetic() && &path[2..3] == ":" {
+        path.remove(0);
+    }
+    let lower = path.to_lowercase();
+    (IMAGE_EXT.iter().any(|e| lower.ends_with(e)) && paths::on_local_disk(&path)).then_some(path)
+}
+
+/// `%20` and the like as the characters they stand for (a stray `%` stays as it is).
+fn percent_decoded(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2]))
+        {
+            out.push((h * 16 + l) as u8);
+            i += 3;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A picture file, read (a file, not too big) and saved as a PNG in chat-images, no bigger than the page shows it.
+fn copy_picture(path: &str) -> Option<String> {
+    fs::metadata(path).ok().filter(|m| m.is_file() && m.len() as usize <= MAX_BYTES)?;
+    let mut img = image::load_from_memory(&fs::read(path).ok()?).ok()?;
+    if img.width().max(img.height()) > 2400 {
+        img = img.thumbnail(2400, 2400);
+    }
+    let dir = paths::work("chat-images");
+    fs::create_dir_all(&dir).ok()?;
+    let name = format!("{}-{:03}.png", paths::stamp(), IMG_COUNT.fetch_add(1, Ordering::SeqCst) + 1);
+    img.to_rgba8().save(dir.join(&name)).ok()?;
+    Some(format!("/img/{name}"))
+}
+
 /// Store a pasted, dropped or picked file. Returns {"name", "kind", "label"}.
 ///
 /// Images are normalised to PNG. Text files and PDFs are kept as they are (the
@@ -332,6 +416,63 @@ mod tests {
     fn an_attachment_is_only_ever_a_file_in_the_attachments_folder() {
         for bad in ["../config.json", "a/b.txt", "..", ".", "/etc/hosts", "", "x\\y.txt"] {
             assert!(info(bad).is_none(), "{bad}");
+        }
+    }
+
+    /// A small real picture in a folder of its own (with a space in its name), for `pictures_in`.
+    fn a_picture(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("fridae-pics {}", paths::random_hex(4)));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        image::RgbaImage::from_pixel(3, 2, image::Rgba([200, 40, 40, 255])).save(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn pictures_an_ai_shows_are_copied_where_the_page_can_show_them() {
+        let pic = a_picture("shot.png");
+        let p = pic.display().to_string().replace('\\', "/");
+        let spaced = format!("<{p}>");
+        let as_file = format!("file://{}{}", if p.starts_with('/') { "" } else { "/" }, p.replace(' ', "%20"));
+        let text = format!("Here it is:\n\n![The menu]({spaced})\n\nAgain: ![again]({as_file}) and ![same]({spaced}).");
+        let got = pictures_in(&text);
+        assert_eq!(got.len(), 2, "{got:?}");
+        for key in [p.as_str(), as_file.as_str()] {
+            let url = got[key].as_str().unwrap();
+            let name = url.strip_prefix("/img/").unwrap();
+            let kept = image::open(paths::work("chat-images").join(name)).unwrap();
+            assert_eq!((kept.width(), kept.height()), (3, 2));
+        }
+    }
+
+    #[test]
+    fn only_pictures_on_this_computer_are_shown() {
+        let pic = a_picture("notes.png");
+        let p = pic.display().to_string().replace('\\', "/");
+        let not_a_picture = pic.with_extension("txt");
+        fs::write(&not_a_picture, b"hi").unwrap();
+        let fake = pic.with_file_name("fake.png");
+        fs::write(&fake, b"not a png").unwrap();
+        let text = format!(
+            "[a link, not a picture](<{p}>) ![web](https://example.com/a.png) ![share](//host/share/a.png) \
+             ![remote](file://host/share/a.png) ![text](<{}>) ![missing](<{}>) ![broken](<{}>) ![relative](shots/a.png)",
+            not_a_picture.display(),
+            pic.with_file_name("gone.png").display(),
+            fake.display()
+        );
+        assert!(pictures_in(&text).is_empty(), "{:?}", pictures_in(&text));
+        assert!(pictures_in("no pictures here").is_empty());
+    }
+
+    #[test]
+    fn a_picture_path_is_read_as_a_link_writes_it() {
+        assert_eq!(percent_decoded("/a/My%20Shots/x%2Fy.png%"), "/a/My Shots/x/y.png%");
+        assert_eq!(percent_decoded("%zz%4"), "%zz%4");
+        #[cfg(unix)]
+        {
+            assert_eq!(local_picture("file:///Users/a/My%20Shots/x.PNG#L3").as_deref(), Some("/Users/a/My Shots/x.PNG"));
+            assert_eq!(local_picture("file://localhost/tmp/x.jpg").as_deref(), Some("/tmp/x.jpg"));
+            assert_eq!(local_picture("/tmp/x.svg"), None);
         }
     }
 }

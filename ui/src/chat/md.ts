@@ -1,5 +1,6 @@
 /* A small, safe markdown renderer: everything is escaped first. */
 import { highlight, langOf } from "./highlight";
+import { withToken } from "../api";
 export const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 /* Links, as the AIs write them in markdown, `[title](address)` (a `[`, `]` or `\` in the title written with a `\`
    before it). Applied to the raw text, before anything is escaped; never inside `code`.
@@ -11,8 +12,18 @@ export const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;")
      it in Finder or Explorer. The address is written for a link (a space is `%20`, and it may end in a line number,
      `#L12`), so the path the page keeps and shows on hover is decoded.
    Anything else is its title in plain words: the raw address never shows. An address with spaces in it comes in
-   angle brackets, `[title](<C:/My Folder/x.rs>)`. */
-const LINK = /`[^`]+`|\[((?:\\.|[^\]\\])*)\]\((?:<([^>\n]+)>|([^)\s]+))\)/g;
+   angle brackets, `[title](<C:/My Folder/x.rs>)`.
+   A picture, `![what](address)`, is shown as the picture when the app copied it where the page can show it: the
+   message's `pics` (the app's attach.rs pictures_in, by the address as written). Otherwise it is a link as above. */
+const LINK = /`[^`]+`|(!?)\[((?:\\.|[^\]\\])*)\]\((?:<([^>\n]+)>|([^)\s]+))\)/g;
+/* the pictures of the message being drawn: its address as written -> where the page shows it from */
+let pics: Record<string, string> | null = null;
+function picture(alt: string, url: string) {
+  const src = pics && Object.prototype.hasOwnProperty.call(pics, url) ? withToken(pics[url]) : "";
+  if (!src) return link(alt, url);
+  const what = esc(alt.replace(/\\([[\]\\])/g, "$1"));
+  return '<button type="button" class="md-pic" title="' + (what || "Picture") + '"><img loading="lazy" decoding="async" src="' + esc(src) + '" alt="' + what + '"></button>';
+}
 /* `file:///Users/a/My%20Folder/x.rs#L3` -> `/Users/a/My Folder/x.rs`; `file:///C:/x` -> `C:/x`; "" for anything else */
 export function fileOf(url: string): string {
   let u = url;
@@ -51,12 +62,16 @@ export function inline(s: string) {
   let out = "", at = 0;
   for (const m of s.matchAll(LINK)) {
     out += bold(esc(s.slice(at, m.index)));
-    out += m[0][0] === "`" ? "<code>" + esc(m[0].slice(1, -1)) + "</code>" : link(m[1], (m[2] || m[3]).trim());
+    out += m[0][0] === "`" ? "<code>" + esc(m[0].slice(1, -1)) + "</code>" : (m[1] ? picture : link)(m[2], (m[3] || m[4]).trim());
     at = m.index! + m[0].length;
   }
   return out + bold(esc(s.slice(at)));
 }
-export function md(src: string, depth = 0) {
+export function md(src: string, depth = 0, shows?: Record<string, string> | null) {
+  if (shows !== undefined) {
+    const was = pics; pics = shows && typeof shows === "object" ? shows : null;
+    try { return md(src, depth); } finally { pics = was; }
+  }
   const lines = src.replace(/\r/g, "").split("\n"); let out = "", i = 0;
   while (i < lines.length) {
     const line = lines[i];

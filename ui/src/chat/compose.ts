@@ -73,8 +73,9 @@ const cur = () => H.agents.get(H.current);
 export const note = (text: string) => H.say(text);
 
 /* ---------- the three menus in the message box: one open at a time ---------- */
-export function closePops(but?: string) { if (C.pop && C.pop !== but) { C.pop = ""; poke(); } }
-export function togglePop(name: string) { C.pop = C.pop === name ? "" : name; if (C.pop) dropChipNote(); poke(); return C.pop === name; }
+/* (the computer chip's note lives in its menu, remote/notice.ts: it goes when that menu does) */
+export function closePops(but?: string) { if (C.pop && C.pop !== but) { C.pop = ""; dropChipNote(); poke(); } }
+export function togglePop(name: string) { C.pop = C.pop === name ? "" : name; if (C.pop !== "machine") dropChipNote(); poke(); return C.pop === name; }
 
 /* ---------- the AI's model and effort ---------- */
 /* Each AI has its own models: Claude's are fixed, Gemini's, ChatGPT's, Cursor's and OpenCode's are whatever their tools list on this computer. */

@@ -10,6 +10,7 @@ import { H } from "../chat/host";
 import { boxMachine, choose } from "./remote";
 import { TROUBLE_LINE, nameOf, troubleOf } from "./route";
 import { copiedOf, moveChat, movingTo, stageOf } from "./move";
+import { chipNote, dropChipNote, sayChip } from "./notice";
 import { openPair } from "./Pair";
 import "./remote.css";
 
@@ -54,13 +55,16 @@ export function MachineChip({ p }: { p: any }) {
 /* The menu of the user's computers */
 export function MachineMenu({ p }: { p: any }) {
   const { machines, m, started, to, stageLine } = useMachine(p);
-  /* a machine that needs pairing again (it no longer knows this computer, or its identity changed) is not picked:
-     the press opens pairing for it */
+  const note = chipNote();
+  /* A pick leaves the menu open: how the switch goes shows on the computer's row, and what goes wrong (it can't be
+     reached, it couldn't take the chat) morphs in on top of the list (remote/notice.ts). Only a press outside the box or
+     on another of its buttons puts it away. A machine that needs pairing again (it no longer knows this computer, or
+     its identity changed) is not picked: the press opens pairing for it. */
   const pick = (id: string) => {
-    closePops();
     const x = machines.find((y) => y.id === id);
-    if (x && (x.trouble === "unpaired" || x.trouble === "changed")) { openPair(x); return; }
-    const chip = document.getElementById("machine"); if (chip) chip.focus();
+    if (x && (x.trouble === "unpaired" || x.trouble === "changed")) { closePops(); openPair(x); return; }
+    dropChipNote();
+    if (x && troubleOf(id) === "offline") { sayChip(nameOf(id) + " isn't reachable. Make sure Fridae is open there and both computers are on the same network."); return; }
     if (started) { moveChat(p.id, id); return; }
     choose(id);
   };
@@ -74,6 +78,7 @@ export function MachineMenu({ p }: { p: any }) {
   };
   return (
     <div class="menu" id="machine-menu" role="menu" aria-label="Which computer it runs on">
+      {note && <div class="mc-note" role="status" key={note.n}><p>{note.text}</p>{note.act && <button class="linkish" onClick={() => { const a = note.act!; closePops(); a.run(); }}>{note.act.label}</button>}</div>}
       {started && <p class="mc-q">{p.project && p.project.path ? "Run this chat on another computer. Its project's files are copied there first." : "Run this chat on another computer."}</p>}
       {row("", nameOf(""))}
       {machines.map((x) => row(x.id, x.name, x))}

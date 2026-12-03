@@ -191,6 +191,12 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
   letter-spacing: 0.02em; color: var(--faint); pointer-events: none; user-select: none; transition: opacity var(--t-fast) ease; }
 .prose pre:hover code[data-lang]::before { opacity: 0; }
 .prose pre { tab-size: 4; }
+/* a picture the AI's words show (md.ts picture): the picture itself, at most as wide as the words and a screen's
+   comfortable height, on a hairline like the turn's other pictures; pressed, seen large */
+.prose .md-pic { display: block; width: fit-content; max-width: 100%; margin: 10px 0 14px; padding: 0; border: 1px solid var(--line); border-radius: var(--r-m); overflow: hidden; background: var(--raised); cursor: zoom-in; transition: border-color 160ms ease; }
+.prose .md-pic:hover { border-color: var(--line-strong); }
+.prose .md-pic:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.prose .md-pic img { display: block; max-width: 100%; max-height: 420px; height: auto; }
 /* a quote, italics and struck-out words in the agent's words, a side answer and a note */
 .prose blockquote, .btw-a blockquote { margin: 0 0 10px; padding: 1px 0 1px 14px; border-left: 2px solid var(--line-strong); color: var(--dim); }
 .prose blockquote > :last-child, .btw-a blockquote > :last-child { margin-bottom: 0; }
@@ -206,9 +212,6 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
 #pop-wrap .menu:not(.picker) { padding: 8px 4px 6px; }
 /* never wider than the box has room for between its rounded ends (Sprout.tsx sets --sp-room on the box) */
 .composer .sprout .sp-body > *, #pop-wrap .pop-in > .menu { max-width: var(--sp-room, none); }
-/* the computer chip's note (remote/notice.ts): one or two lines of words, grown out of the box's left end */
-#chip-note .cn-in { max-width: min(56ch, var(--sp-room, 56ch)); padding: 9px 14px 8px; font-size: 13px; line-height: 1.45; color: var(--text); }
-#chip-note .cn-in .linkish { margin-left: 8px; }
 /* the picker in the shape: its columns on the shape's own glass (no tints of their own), and its dividers ending short
    of the top edge and of the feet */
 #pop-wrap .picker { padding: 8px 0; }

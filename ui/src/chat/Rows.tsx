@@ -38,8 +38,10 @@ function Prose({ pt, from }: { pt: Part; from: string }) {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const b = ref.current!;
-    b.innerHTML = pt.html || (pt.html = md(pt.text));
+    b.innerHTML = pt.html || (pt.html = md(pt.text, 0, pt.pics || null));
     wireChips(b, from);
+    /* the pictures its words show (md.ts picture): pressed, seen large */
+    b.querySelectorAll<HTMLButtonElement>(".md-pic").forEach((x) => { x.onclick = () => { const i = x.querySelector("img"); if (i) zoom(i.src, undefined, x); }; });
   }, [pt]);
   return <div class={"prose" + en(pt)} ref={ref} />;
 }

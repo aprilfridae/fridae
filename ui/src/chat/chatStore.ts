@@ -426,7 +426,8 @@ export function event(p: any, e: any): string | void {
     }
     /* a message that was only the STATUS line, with nothing to say in its place, starts no turn */
     if (text || plain) {
-      if (text) add(p, part("prose", { text }));
+      /* (`pics`: where the app keeps the pictures its words show, md.ts) */
+      if (text) add(p, part("prose", { text, pics: e.pics && typeof e.pics === "object" ? e.pics : null }));
       if (plain) { const t = turnOf(p); t.parts.push(part("tag", { text: plain })); touch(t); }
     }
     if (p.turn) { calmSteps(p.turn); touch(p.turn); }
