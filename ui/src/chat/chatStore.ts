@@ -18,6 +18,7 @@ import { accountWord } from "./AccountChip";
 import { foldAppTools } from "./appTools";
 import { store } from "../store";
 import { forget, things } from "../review/model";
+import { learnedEvent, learnedItem } from "./Learned";
 
 /* The step an AI is at while it starts, in T3 Code's words (MIT; see THIRD_PARTY.md: client-runtime threadExecution.ts):
    the app says only the steps the AI's own output or its launch shows ("resume", "connecting"; "start" is the plain one) */
@@ -328,6 +329,11 @@ export function event(p: any, e: any): string | void {
     /* the AI's tasks left running in the background ended and it carries on by itself to say what came of them
        (agents.rs Agent::woke): the app's one line about why it is working again with no message of the user's */
     put(tl, mk("tag", { cls: "tag ai-tag", text: e.text || "" })); p.turn = null;
+  } else if (e.kind === "learned") {
+    /* what the learning reviewer saved or wants to: the Learned chip under the reply it followed (Learned.tsx) */
+    learnedEvent(p, e);
+  } else if (e.kind === "learned_item") {
+    learnedItem(p, e);
   } else if (e.kind === "btw") {
     btwEvent(p, e);
   } else if (e.kind === "queued") {

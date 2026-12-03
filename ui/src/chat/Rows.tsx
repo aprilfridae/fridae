@@ -18,6 +18,7 @@ import { counted, known, openLink, wireChips, type Link } from "./appTools";
 import { compactWords } from "./compact";
 import { NowLine } from "./Twinkle";
 import { PastChats, isPastChats } from "./PastChats";
+import { LearnedChip } from "./Learned";
 
 /* a waiting message's Send now or Remove: the button is off while the call runs (a second press would send or remove
    it twice), and a call that failed says so */
@@ -262,6 +263,8 @@ function Turn({ row }: { row: Row }) {
       {row.parts.map((pt: Part) => <PartView key={pt.id} pt={pt} row={row} v={pt.v} />)}
       {p && (p.turn === row || p.lastTurn === row) && <Working row={row} />}
       {u && <button class={"undo-turn" + (u.said ? " said" : "")} title="Undoes the changes agents made in Studio since this turn began, and puts scripts back as they were. It stops if your own edit is the newest step." onClick={undo}>{u.text}</button>}
+      {/* what the learning reviewer saved after this reply: its own line, always in sight (Retry and Fork stay under the turn, on hover) */}
+      {row.learned && <LearnedChip row={row} />}
       <TurnActs row={row} />
     </div>
   );

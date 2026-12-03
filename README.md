@@ -70,6 +70,10 @@ ps. this shit is completely vibe coded
   Agents look things up there instead of reading whole manuals, and only read the part they need. A short
   **About you** profile (`Knowledge/About you.md`, capped at 1,500 characters and editable in Settings › Knowledge)
   keeps facts you told Fridae about yourself in every AI's instructions.
+- **It learns from your chats.** Every 10 of your messages or 25 steps, a smaller model reads what you said and
+  saves the corrections worth keeping as notes, rules or skill fixes, each quoting your own words. A quiet
+  **Learned** chip appears under that reply; open it to see what was saved and **Undo** (or Redo) any of it.
+  Type `/learn` to review the chat now, or `/learn <folder or link>` to turn docs or code into one skill.
 - **Your other computers too.** Pair another computer on your network and its projects and chats show up here;
   start new projects on it, and move a chat from one to the other, with its files and the AI's own memory of it.
   Picking a computer leaves its menu open; when that computer can't be reached, a move can't happen, or a message

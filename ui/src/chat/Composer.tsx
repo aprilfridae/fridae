@@ -43,9 +43,11 @@ const COMMANDS = [
   ["/decal", "A coloured picture on clear: a crack, a stain, a sign"],
   ["/compact", "Summarize the conversation and reduce context usage"],
   ["/btw", "Ask a side question. It never stops the work or joins the chat"],
+  ["/learn", "Save what this chat taught Fridae"],
+  ["/learn <folder or link>", "Turn docs or code into one skill", "/learn "],
 ];
 /* a command that is done as it is typed, with nothing after it; the picture ones ask what the picture shows */
-const WHOLE = new Set(["/compact"]);
+const WHOLE = new Set(["/compact", "/learn"]);
 const PICTURE = new Set(["/texture", "/particle", "/decal"]);
 /* the list grown out of the box while a command or an "@" is typed: on until Esc or the box loses the keyboard; sel:
    the row the keyboard is on */
@@ -58,8 +60,8 @@ function slashHits(p: any): Hit[] {
   const v = text(), project = projectOf(p);
   if (SLASH.test(v)) {
     const q = v.slice(1).toLowerCase();
-    const cmds: Hit[] = COMMANDS.filter((c) => c[0].startsWith(v.toLowerCase())).map(([cmd, what]) => ({ key: cmd, code: cmd, group: "Commands",
-      what: PICTURE.has(cmd) ? what + ". Then say what it shows." : what, pick: () => setText(WHOLE.has(cmd) ? cmd : cmd + " ", true) }));
+    const cmds: Hit[] = COMMANDS.filter((c) => c[0].startsWith(v.toLowerCase()) || (!!c[2] && v.length > 1 && c[2].startsWith(v.toLowerCase()))).map(([cmd, what, put]) => ({ key: cmd, code: cmd, group: "Commands",
+      what: PICTURE.has(cmd) ? what + ". Then say what it shows." : what, pick: () => setText(put || (WHOLE.has(cmd) ? cmd : cmd + " "), true) }));
     /* a skill Claude Code lists itself is asked for its own way ("/name") in a Claude chat; any other is asked for in
        words, which every AI follows (its skill tool loads it) */
     const ai = H.chatAi(p), game = !!project && H.isGameProj(project);

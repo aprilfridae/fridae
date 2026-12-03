@@ -1,0 +1,62 @@
+/* The Learned chip under a reply, and the card it becomes (Learned.tsx). The chip is a quiet pill on the line after
+   the reply's words (and Studio's undo line), left-aligned with the turn; Retry and Fork stay where they are, under
+   the turn on hover. The card follows the compact card rules: as wide as the prose column at most (560px), 12px in
+   (10px narrow), 14px/600 title, 13px body, 28px buttons, a container query below 420px, about 240px of rows before
+   they scroll. Sizes in rem so the text-size setting scales them. */
+.learn { position: relative; margin: 0.375rem 0 0.25rem; container-type: inline-size; }
+.learn-chip { display: inline-flex; align-items: center; gap: 0.375rem; height: 1.75rem; padding: 0 0.625rem 0 0.5rem; border-radius: 999px;
+  font-size: 0.75rem; font-weight: 500; line-height: 1; color: var(--faint); border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--text) 3%, transparent);
+  transition: color var(--t-fast) ease, background-color var(--t-fast) ease, border-color var(--t-fast) ease; }
+.learn-chip:hover, .learn-chip:focus-visible { color: var(--text); background: var(--hover); border-color: var(--line-strong); }
+.learn-chip svg, .lc-ghost svg { flex: none; color: var(--dim); }
+.learn-chip > svg:last-child, .lc-ghost > svg:last-child { color: var(--quiet); }
+.learn-chip .wait, .lc-ghost .wait { width: 6px; height: 6px; margin: 0 2px; border-radius: 50%; background: var(--warn); flex: none; }
+
+.learn-card { position: relative; width: min(100%, 35rem); border-radius: 12px; background: var(--panel); border: 1px solid var(--line-strong);
+  box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05); overflow: hidden; transform-origin: top left; outline: none; }
+/* the pill's words, kept where they were: seen only while the card grows out of the pill or folds back into it */
+.lc-ghost { position: absolute; left: 0; top: 0; height: calc(1.75rem - 2px); display: inline-flex; align-items: center; gap: 0.375rem;
+  padding: 0 0.625rem 0 calc(0.5rem - 1px); font-size: 0.75rem; font-weight: 500; line-height: 1; color: var(--faint); white-space: nowrap;
+  pointer-events: none; opacity: 0; z-index: 1; }
+.lc-in { padding: 0.125rem 0 0; }
+.lc-head { display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0.5rem 0.25rem 0.75rem; }
+.lc-head h4 { margin: 0; flex: 1; display: flex; align-items: center; gap: 0.5rem; font-size: 0.875rem; font-weight: 600; line-height: 1.25rem; color: var(--text); }
+.lc-head h4 svg { color: var(--dim); }
+.lc-x { width: 1.75rem; height: 1.75rem; display: grid; place-items: center; border-radius: 8px; color: var(--faint); transition: background-color var(--t-fast) ease, color var(--t-fast) ease; }
+.lc-x:hover, .lc-x:focus-visible { background: var(--hover); color: var(--text); }
+.lc-items { list-style: none; margin: 0; padding: 0 0.375rem 0.375rem; max-height: 15rem; overflow-y: auto; overscroll-behavior: contain; }
+.lc-item { display: grid; grid-template-columns: 1.75rem minmax(0, 1fr) auto; gap: 0.625rem; align-items: start; padding: 0.5rem 0.375rem; border-radius: 10px;
+  transition: background-color var(--t-fast) ease, opacity var(--t-mid) ease; }
+.lc-item:hover { background: color-mix(in srgb, var(--text) 3%, transparent); }
+.lc-kind { width: 1.75rem; height: 1.75rem; display: grid; place-items: center; border-radius: 8px; background: var(--hover); border: 1px solid var(--line); color: var(--dim); }
+.lc-text { min-width: 0; }
+.lc-text b { display: block; font-size: 0.8125rem; font-weight: 500; line-height: 1.25rem; color: var(--text); overflow-wrap: anywhere; }
+.lc-text .k { font-size: 0.6875rem; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--faint); margin-right: 0.375rem; }
+.lc-text q { display: block; margin-top: 0.125rem; font-size: 0.75rem; line-height: 1.45; color: var(--dim); font-style: italic; quotes: "\201C" "\201D";
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lc-text q:hover { white-space: normal; }
+.lc-text .flag { display: inline-flex; align-items: center; gap: 0.25rem; margin-top: 0.375rem; padding: 1px 0.5rem; border-radius: 999px; font-size: 0.6875rem; font-weight: 500; color: var(--warn-ink); background: var(--warn-bg); }
+.lc-why { display: block; margin-top: 0.25rem; font-size: 0.75rem; color: var(--warn-ink); }
+.lc-acts { display: flex; align-items: center; gap: 0.375rem; padding-top: 1px; }
+.lc-acts .pill.sm { height: 1.75rem; padding: 0 0.625rem; font-size: 0.75rem; }
+.lc-said { font-size: 0.75rem; color: var(--faint); padding: 0 0.25rem; }
+.lc-item.undone { opacity: 0.6; }
+.lc-item.undone .lc-text b { text-decoration: line-through; text-decoration-color: var(--quiet); }
+.lc-foot { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; padding: 0.5rem 0.75rem 0.625rem; border-top: 1px solid var(--line); font-size: 0.75rem; color: var(--faint); }
+.lc-foot .linkish { font-size: 0.75rem; color: var(--dim); }
+.lc-foot .linkish:hover { color: var(--text); }
+.learn-none { display: inline-flex; align-items: center; gap: 0.375rem; font-size: 0.75rem; color: var(--faint); }
+.learn-none svg { color: var(--quiet); }
+
+/* a narrow chat: the buttons go under the words, the quote stays one line */
+@container (max-width: 420px) {
+  .lc-head { padding: 0.375rem 0.375rem 0.25rem 0.625rem; }
+  .lc-item { grid-template-columns: 1.5rem minmax(0, 1fr); gap: 0.5rem; }
+  .lc-kind { width: 1.5rem; height: 1.5rem; }
+  .lc-acts { grid-column: 2; }
+  .lc-foot { padding: 0.5rem 0.625rem; flex-wrap: wrap; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .learn-chip, .lc-item, .lc-x { transition: none; }
+}
