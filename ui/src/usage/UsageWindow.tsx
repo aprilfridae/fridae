@@ -11,7 +11,7 @@ import { Chevron } from "../ui/icons";
 import { ago, fmtTokens } from "../util";
 import { LimitWindows, useNow } from "./Bars";
 import { aiColor, Days, Ring, ShareBar, type ShareSeg } from "./Charts";
-import { checkedLine, limitAccounts, remainingPercent, type Account } from "./limits";
+import { checkedLine, limitAccounts, overallLeft, type Account } from "./limits";
 import {
   emptySum, formatMetric, learningIn, loadUsage, newTokens, setUsageMetric, setUsageWindow,
   summarizeWindow, usageAis, usageId, usageMetric, usagePick, usageWindow,
@@ -55,11 +55,6 @@ function learnedLine(l: ReturnType<typeof learningIn>) {
   return parts.length ? parts.join(" · ") : "Nothing new yet";
 }
 
-/* the tightest limit an AI has left, over all its accounts */
-function tightest(accounts: Account[], id: string) {
-  const ws = accounts.filter((a) => usageId(a.ai) === id).flatMap((a) => a.windows);
-  return ws.length ? Math.min(...ws.map(remainingPercent)) : null;
-}
 
 export function UsageWindow() {
   const status = useStore((s) => s.status), ais = useStore((s) => s.ais), usage = useStore((s) => s.usage), projects = useStore((s) => s.projects), open = useStore((s) => s.usageOpen), now = useNow(open);
@@ -112,7 +107,7 @@ export function UsageWindow() {
           <ul class="st-menu">{row("all", "Every AI", ALL_ICON, "")}</ul>
           <div class="st-group"><h3 id="us-g-ais">Your AIs</h3>
             <ul class="st-menu" role="group" aria-labelledby="us-g-ais">
-              {list.map((id) => { const left = tightest(accounts, id); return row(id, aiName(id), <span class="us-dot"><AiLogo ai={id} size={14} /></span>, left === null ? "" : left + "%", left !== null && left <= 20); })}
+              {list.map((id) => { const left = overallLeft(accounts, id, usageId); return row(id, aiName(id), <span class="us-dot"><AiLogo ai={id} size={14} /></span>, left === null ? "" : left + "%", left !== null && left <= 20); })}
             </ul>
           </div>
         </div>

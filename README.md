@@ -265,7 +265,9 @@ Fridae's own folder and brought up to date after every turn, and every chat asks
   the tray or menu bar, so working chats and Studio stay connected.
   The usage page names each account by the email signed in to it, and shows the last 7, 14 or 30 days: new
   tokens, turns, cache reads and the API-price estimate, a daily chart by AI (or by turns, total tokens or cost)
-  with its average, the token mix, each AI's share and the projects that used the most. A reply that failed keeps **Retry** and
+  with its average, the token mix, each AI's share and the projects that used the most. The percent beside each AI is
+  what it has left on average over its accounts (each counted by its tightest limit), so one used-up account doesn't
+  read as 0%. A reply that failed keeps **Retry** and
   **Fork chat from here** in sight under it, with room so nothing below covers them.
   When a turn changes files, **See changes?** peeks out of the chat's top bar for a few seconds; press it and it
   grows into the changes, file by file, coloured as code. Each file has **Ask about this change**, **Show in

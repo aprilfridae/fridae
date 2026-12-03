@@ -29,6 +29,13 @@ export function limitAccounts(status: any): Account[] {
   return [{ ai: "claude", account: "", label: "Claude", checked: Math.max(0, ...keys.map((k) => Number(old[k].seen) || 0)), error: "", windows: keys.map((k) => one({ id: k, used: old[k].used, resets: old[k].resets, length: length(k) })) }];
 }
 export const remainingPercent = (w: Win) => Math.round(100 - Math.max(0, Math.min(100, w.used * 100)));
+/* How much an AI has left over all its accounts, for its row in Your AIs: each account counts by its tightest limit
+   (what stops it first), and the accounts that report limits are averaged, so one account used up does not show the
+   whole AI as 0% while the others have room (chats move to those: accounts.rs). Null when none reports. */
+export function overallLeft(accounts: Account[], id: string, idOf: (ai: string) => string = (ai) => ai): number | null {
+  const each = accounts.filter((a) => idOf(a.ai) === id && a.windows.length).map((a) => Math.min(...a.windows.map((w) => 100 - Math.max(0, Math.min(100, w.used * 100)))));
+  return each.length ? Math.round(each.reduce((x, y) => x + y, 0) / each.length) : null;
+}
 /* how much of the window has gone by (0 to 1); not known without its end or its length */
 export function elapsedShare(w: Win, now: number) {
   if (!w.resets || !(w.length > 0)) return null;
