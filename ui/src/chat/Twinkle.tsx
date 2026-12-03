@@ -10,11 +10,12 @@ import { useEffect, useRef, useState } from "preact/hooks";
 /* ---------- the atom ---------- */
 
 /* `born`: when it started (in seconds, the page's clock), so each one begins as the atom */
-type Atom = { c: HTMLCanvasElement; size: number; run: boolean; vis: boolean; drawn: boolean; born: number };
+type Atom = { c: HTMLCanvasElement; size: number; variant: "full" | "mini"; run: boolean; vis: boolean; drawn: boolean; born: number };
 const atoms = new Set<Atom>();
 let frame = 0, lastFrame = 0;
 const still = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 const visible = () => typeof document === "undefined" || document.visibilityState === "visible";
+const drawAtom = (a: Atom, t: number) => (a.variant === "mini" ? drawMini(a, t) : draw(a, t));
 
 /* the theme's accent as r, g, b, and whether the page is light; read again when the theme changes */
 let ink = { r: 236, g: 236, b: 237, light: false }, inkRead = false;
@@ -48,7 +49,7 @@ function readInk() {
   inkRead = true;
   glowSprites = null;
   atoms.forEach((a) => { a.drawn = false; });
-  if (!frame) atoms.forEach((a) => { if (a.vis && a.c.isConnected) draw(a, performance.now() / 1000); });
+  if (!frame) atoms.forEach((a) => { if (a.vis && a.c.isConnected) drawAtom(a, performance.now() / 1000); });
 }
 if (typeof window !== "undefined") {
   window.addEventListener("themechange", readInk);
@@ -246,6 +247,104 @@ function draw(a: Atom, now: number) {
   a.drawn = true;
 }
 
+/* ---------- the mini sidebar atom ---------- */
+
+const MINI_ORBITS = [
+  { tilt: 1.08, turn: -Math.PI / 4, speed: 2.5, at: 0.35 },
+  { tilt: 1.08, turn: Math.PI / 4, speed: 2.85, at: Math.PI + 0.35 },
+];
+const MINI_TRAIL = 12, MINI_DT = 0.026;
+type MiniPt = { x: number; y: number; z: number; f: number };
+const MINI_PTS: MiniPt[][] = MINI_ORBITS.map(() =>
+  Array.from({ length: MINI_TRAIL + 1 }, () => ({ x: 0, y: 0, z: 0, f: 1 }))
+);
+const MINI_ITEMS: Item[] = [];
+for (let o = 0; o < MINI_ORBITS.length; o++) {
+  for (let k = MINI_TRAIL; k >= 1; k--) MINI_ITEMS.push({ kind: 0, o, k, z: 0 });
+  MINI_ITEMS.push({ kind: 1, o, k: 0, z: 0 });
+}
+MINI_ITEMS.push({ kind: 2, o: 0, k: 0, z: 0 });
+
+/* A calm, compact 3D orbital atom for sidebar working rows (no morphing, no 4-point star crossbars): uses the shared
+   clock `now` so working rows turn in unison, and renders one crisp static frame under reduced motion. */
+function drawMini(a: Atom, now: number) {
+  if (!inkRead) readInk();
+  const reduced = still();
+  const t = reduced ? 0 : now;
+  const S = a.size, pr = Math.min(2, window.devicePixelRatio || 1), W = Math.round(S * pr);
+  if (a.c.width !== W || a.c.height !== W) { a.c.width = W; a.c.height = W; }
+  const g = a.c.getContext("2d"); if (!g) return;
+  g.setTransform(W / S, 0, 0, W / S, 0, 0);
+  g.clearRect(0, 0, S, S);
+  const { r, gg, b, light } = { r: ink.r, gg: ink.g, b: ink.b, light: ink.light };
+  const col = (al: number) => `rgba(${r},${gg},${b},${Math.max(0, Math.min(1, al))})`;
+  g.globalCompositeOperation = "source-over";
+  const c = S / 2, R = S * 0.37, scale = S / 16;
+  const sprites = ensureGlows();
+
+  /* whisper-faint tilted orbital rings behind the electrons and nucleus */
+  g.lineWidth = (light ? 0.8 : 0.75) * scale;
+  g.strokeStyle = col(0.34);
+  for (let o = 0; o < MINI_ORBITS.length; o++) {
+    const ob = MINI_ORBITS[o];
+    g.save();
+    g.translate(c, c);
+    g.rotate(ob.turn + t * 0.28);
+    g.beginPath();
+    g.ellipse(0, 0, R, R * Math.cos(ob.tilt), 0, 0, Math.PI * 2);
+    g.stroke();
+    g.restore();
+  }
+
+  const maxK = reduced ? 0 : MINI_TRAIL;
+  for (let o = 0; o < MINI_ORBITS.length; o++) {
+    const ob = MINI_ORBITS[o], cosT = Math.cos(ob.tilt), sinT = Math.sin(ob.tilt);
+    for (let k = 0; k <= maxK; k++) {
+      const tk = t - k * MINI_DT, rot = ob.turn + tk * 0.28, ang = ob.at + tk * ob.speed;
+      const lx = Math.cos(ang), ly = Math.sin(ang) * cosT, z = Math.sin(ang) * sinT;
+      const cr = Math.cos(rot), sr = Math.sin(rot), f = 1 + 0.18 * z;
+      const p = MINI_PTS[o][k];
+      p.x = (lx * cr - ly * sr) * R * f;
+      p.y = (lx * sr + ly * cr) * R * f;
+      p.z = z;
+      p.f = f;
+    }
+  }
+
+  for (let i = 0; i < MINI_ITEMS.length; i++) {
+    const it = MINI_ITEMS[i];
+    it.z = it.kind === 0 ? (MINI_PTS[it.o][it.k].z + MINI_PTS[it.o][it.k - 1].z) * 0.5 : it.kind === 1 ? MINI_PTS[it.o][0].z : 0;
+  }
+  MINI_ITEMS.sort((x, y) => x.z - y.z);
+  g.lineCap = "round";
+  for (let i = 0; i < MINI_ITEMS.length; i++) {
+    const it = MINI_ITEMS[i];
+    if (it.kind === 0) {
+      if (reduced) continue;
+      const p = MINI_PTS[it.o][it.k], q = MINI_PTS[it.o][it.k - 1];
+      const fade = 1 - it.k / (MINI_TRAIL + 1), near = 0.45 + 0.55 * ((p.z + q.z) / 4 + 0.5);
+      g.strokeStyle = col(Math.pow(fade, 1.45) * near * (light ? 0.8 : 0.9));
+      g.lineWidth = (0.3 + 0.85 * fade) * p.f * scale;
+      g.beginPath(); g.moveTo(c + p.x, c + p.y); g.lineTo(c + q.x, c + q.y); g.stroke();
+    } else if (it.kind === 1) {
+      const p = MINI_PTS[it.o][0];
+      const near = (p.z + 1) / 2, rad = (0.95 * p.f + 0.2 * Math.max(0, p.z)) * scale, al = 0.5 + 0.5 * near;
+      const gr = rad * 2.1;
+      g.globalAlpha = Math.max(0, Math.min(1, al * (light ? 0.65 : 0.95)));
+      g.drawImage(sprites.star, c + p.x - gr, c + p.y - gr, gr * 2, gr * 2);
+      g.globalAlpha = 1;
+      g.fillStyle = col(Math.min(1, al + 0.15)); g.beginPath(); g.arc(c + p.x, c + p.y, rad, 0, Math.PI * 2); g.fill();
+    } else {
+      const breathe = reduced ? 1 : 1 + 0.08 * Math.sin(t * 2.2), rc = S * 0.125 * breathe, gr = rc * 2.1;
+      g.globalAlpha = light ? 0.55 : 0.9;
+      g.drawImage(sprites.core, c - gr, c - gr, gr * 2, gr * 2);
+      g.globalAlpha = 1;
+      g.fillStyle = col(1); g.beginPath(); g.arc(c, c, rc * 0.7, 0, Math.PI * 2); g.fill();
+    }
+  }
+  a.drawn = true;
+}
+
 /* one clock for every atom on the page; it stops when none is going, none is visible, or the page is hidden */
 function tick(now: number) {
   frame = 0;
@@ -255,8 +354,8 @@ function tick(now: number) {
   let any = false;
   atoms.forEach((a) => {
     if (!a.c.isConnected || !a.vis) return;
-    if (a.run) { if (due || !a.drawn) draw(a, t); any = true; }
-    else if (!a.drawn) draw(a, t);
+    if (a.run) { if (due || !a.drawn) drawAtom(a, t); any = true; }
+    else if (!a.drawn) drawAtom(a, t);
   });
   if (due) lastFrame = now;
   if (any && !still()) frame = requestAnimationFrame(tick);
@@ -264,11 +363,11 @@ function tick(now: number) {
 const wake = () => { if (!frame && visible()) frame = requestAnimationFrame(tick); };
 
 /* the atom. `run`: going round (the top bar holds it still while it is hidden). */
-export function Stars({ run = true, size = 24 }: { run?: boolean; size?: number }) {
+export function Stars({ run = true, size = 24, variant = "full" }: { run?: boolean; size?: number; variant?: "full" | "mini" }) {
   const ref = useRef<HTMLCanvasElement>(null), me = useRef<Atom | null>(null);
   useEffect(() => {
     const el = ref.current!;
-    const a: Atom = { c: el, size, run, vis: true, drawn: false, born: performance.now() / 1000 };
+    const a: Atom = { c: el, size, variant, run, vis: true, drawn: false, born: performance.now() / 1000 };
     me.current = a; atoms.add(a);
     let io: IntersectionObserver | null = null;
     if (typeof IntersectionObserver === "function") {
@@ -281,7 +380,13 @@ export function Stars({ run = true, size = 24 }: { run?: boolean; size?: number 
     wake();
     return () => { io?.disconnect(); atoms.delete(a); };
   }, []);
-  useEffect(() => { if (me.current) { me.current.run = run; if (run && me.current.vis) wake(); } }, [run]);
+  useEffect(() => {
+    const a = me.current;
+    if (!a) return;
+    if (a.size !== size || a.variant !== variant) { a.size = size; a.variant = variant; a.drawn = false; }
+    a.run = run;
+    if ((run || !a.drawn) && a.vis) wake();
+  }, [run, size, variant]);
   return <canvas class="stars" ref={ref} width={size} height={size} style={{ width: size + "px", height: size + "px" }} aria-hidden="true" />;
 }
 

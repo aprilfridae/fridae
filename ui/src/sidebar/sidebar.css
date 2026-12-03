@@ -34,10 +34,10 @@ body.mac-frame .brand { display: none; }
 .proj .need::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--warn); }
 .proj .need:hover { color: var(--text); background: var(--press); }
 /* the arrow at a project's end: down while its chats show, turned while folded; pressed, it folds or opens them */
-.p-fold { display: grid; place-items: center; width: 12px; color: var(--faint); }
+.p-fold { display: grid; place-items: center; width: 16px; height: 16px; color: var(--faint); }
 .p-fold svg { transition: transform var(--t-mid) var(--ease); }
 .proj:not(.open) .p-fold svg, .p-cat.shut .p-fold svg { transform: rotate(-90deg); }
-.proj .p-fold { width: 20px; height: 20px; margin-right: -4px; border-radius: 4px; transition: background-color 140ms ease, color 140ms ease; }
+.proj .p-fold { width: 20px; height: 20px; margin: 0 -2px; border-radius: 4px; transition: background-color 140ms ease, color 140ms ease; }
 .proj .p-fold:hover { background: var(--press); color: var(--text); }
 @media (prefers-reduced-motion: reduce) { .p-fold svg { transition: none; } }
 /* a box's heading (Games, Programs, Websites): small and quiet, its arrow showing with the pointer or while folded */
@@ -107,11 +107,12 @@ body.c-dragging, body.c-dragging * { cursor: grabbing !important; -webkit-user-s
    thread rows; the arrow to its experts sits in the room before the name */
 .s-chat { position: relative; }
 .s-chat > .s-tw { position: absolute; z-index: 1; left: 8px; top: 8px; }
-.s-chat > .s-row { display: flex; align-items: center; gap: 8px; height: 36px; min-height: 0; padding: 0 10px 0 36px; }
+.s-chat > .s-row { display: flex; align-items: center; gap: 6px; height: 36px; min-height: 0; padding: 0 10px 0 36px; }
 .s-chat > .s-row b { flex: 1; min-width: 0; font-size: 14px; color: color-mix(in srgb, var(--text) 72%, transparent); transition: color var(--t-fast) ease; }
 .s-chat > .s-row:hover b { color: var(--side-ink); }
 .s-chat > .s-row.on b { color: var(--side-ink); font-weight: 500; }
-.s-row .s-now { flex: none; font-size: 12px; font-weight: 500; color: var(--text); }
+/* working / status indicator column, aligned across projects, chats and experts */
+.s-ind { flex: none; display: grid; place-items: center; width: 16px; height: 16px; }
 /* a pinned chat: a small pin after its name (it is listed at the top of its project's chats) */
 /* an AI's question waits for the user in this chat (ask_user): a small dot in the theme's main colour */
 .s-row .s-ask { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--main); }
@@ -121,7 +122,7 @@ body.c-dragging, body.c-dragging * { cursor: grabbing !important; -webkit-user-s
 .s-tw:hover { background: var(--hover); color: var(--text); }
 .s-tw svg { transition: transform 160ms var(--ease); }
 .s-tw[aria-expanded="true"] svg { transform: rotate(90deg); }
-.s-row { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; align-items: center; gap: 8px; width: 100%; min-height: var(--h-m); padding: 4px 8px; border-radius: var(--r-s); text-align: left; transition: background-color 140ms ease; }
+.s-row { display: flex; align-items: center; gap: 6px; width: 100%; min-height: var(--h-m); padding: 4px 10px 4px 8px; border-radius: var(--r-s); text-align: left; transition: background-color 140ms ease; }
 .s-row:hover { background: var(--side-hover); }
 .s-row.on { background: var(--side-on); }
 .s-row:focus-visible, .s-tw:focus-visible, .side-list .proj:focus-visible { outline-offset: -2px; }
@@ -130,11 +131,10 @@ body.c-dragging, body.c-dragging * { cursor: grabbing !important; -webkit-user-s
 .s-row .s-n { font: 400 12px/1 var(--mono); color: var(--faint); }
 .s-row.on .s-n { color: var(--dim); }
 /* in a project on more than one computer, the other computer a chat runs on (model.ts chatsOf) */
-.s-row:has(.s-where) { grid-template-columns: 8px minmax(0, 1fr) auto auto; }
-.s-row .s-where { max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; line-height: 16px; padding: 0 6px; border-radius: 999px; color: var(--faint); background: var(--hover); }
+.s-row .s-where { flex: none; max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; line-height: 16px; padding: 0 6px; border-radius: 999px; color: var(--faint); background: var(--hover); }
 .s-row.on .s-where, .s-row:hover .s-where { color: var(--dim); }
 /* an expert's row (.sx) */
-.s-row.sx { grid-template-columns: 8px minmax(0, 1fr); min-height: var(--h-l); }
+.s-row.sx { min-height: var(--h-l); }
 /* A chat's experts are one list: a window (.s-kids) over its rows (.s-in), which eases open and shut as a whole
    (easeList). Its earlier experts are a list inside it, behind one line. Each row is a button in a plain block
    (.s-x) that draws its piece of the guide line as its own background, 1px wide at the same place under the arrow's
@@ -150,7 +150,7 @@ body.c-dragging, body.c-dragging * { cursor: grabbing !important; -webkit-user-s
 .s-more:focus-visible { outline-offset: -2px; }
 .s-more svg { flex: none; transition: transform 160ms var(--ease); }
 .s-more[aria-expanded="true"] svg { transform: rotate(90deg); }
-.s-row.sx .s-t { display: block; min-width: 0; }
+.s-row.sx .s-t { flex: 1; display: block; min-width: 0; }
 .s-row.sx b, .s-row.sx small { display: block; line-height: 1.4; }
 .s-row.sx b em { font-style: normal; font-weight: 500; color: var(--text); }
 .s-row.sx b span { color: inherit; }
@@ -173,8 +173,7 @@ body.c-dragging, body.c-dragging * { cursor: grabbing !important; -webkit-user-s
 .conn { width: var(--h-m); height: var(--h-m); display: grid; place-items: center; border-radius: var(--r-s); transition: background-color 140ms ease; }
 .conn:hover { background: var(--hover); }
 /* the member that holds the Studio turn: the only one changing the live place right now */
-.s-turn { display: none; }
-.s-row.sx.st-turn { grid-template-columns: 8px minmax(0, 1fr) auto; }
+.s-turn { display: none; flex: none; }
 .s-row.sx.st-turn .s-turn { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 999px; font-size: 12px; color: var(--text); background: var(--press); border: 1px solid var(--line-strong); }
 /* only a small window sets the sidebar's width itself and hides the handle (the text size zooms the page, so a large
    text size makes the page narrower than the window) */
@@ -186,28 +185,23 @@ body.c-dragging, body.c-dragging * { cursor: grabbing !important; -webkit-user-s
 /* one column the list's width: a long name is cut short, never pushes the list sideways */
 .pbox { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 2px; }
 .pbox + .pbox { margin-top: 8px; }
-.side-list .pbox > .proj { grid-template-columns: 16px minmax(0, 1fr) auto 20px; }
-.side-list .pbox > .proj > .p-fold { margin-left: -4px; }
-.side-list .pbox > .proj.none > .p-fold { width: 12px; height: auto; margin-right: 0; }
+.side-list .pbox > .proj { grid-template-columns: 16px minmax(0, 1fr) auto 16px; gap: 6px; }
 .side-list .pbox > .proj.none > .p-fold:hover { background: none; }
 .side-list > .proj.add + .pbox { margin-top: 8px; }
 .pbox > .proj { border-radius: var(--r-s); }
-/* the project's name and, after it, the logos of the AIs its chats run on */
-.proj .p-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
+/* the project's name and, if on another computer, its computer label (lined up at 36px with chats) */
+.proj .p-name { display: flex; align-items: center; gap: 8px; min-width: 0; padding-left: 4px; }
 .proj .p-name b { min-width: 0; }
 /* New chat: with the pointer on the row, or always on the project in front */
 .proj .p-new { display: none; width: 20px; height: 20px; border-radius: 4px; place-items: center; color: var(--dim); }
 .proj:hover .p-new, .proj:focus-visible .p-new, .proj:focus-within .p-new { display: grid; }
 .proj .p-new:hover { background: var(--press); color: var(--text); }
-/* a chat's AI, where its dot was: dimmed while it rests, a soft pulse while it works */
+/* a chat's AI: quiet static mark in the right utility column, brightening on hover or when selected */
 /* every AI's logo in the theme's own colours (AiLogo.tsx): its icon colour, its text colour where it is the one chosen */
 .ai-logo { display: block; flex: none; color: var(--icon); transition: color var(--t-fast) ease; }
 .pk-ai:hover .ai-logo, .pk-ai[aria-checked="true"] .ai-logo, .pk-m:hover .ai-logo, .pk-m[aria-selected="true"] .ai-logo, #model .ai-logo { color: var(--text); }
-.s-ai { flex: none; display: grid; place-items: center; width: 14px; height: 14px; color: var(--dim); opacity: 0.6; transition: opacity var(--t-fast) ease; }
-.s-row:hover .s-ai, .s-row.on .s-ai { opacity: 1; }
-.s-ai.live { opacity: 1; animation: ai-live 1.4s ease-in-out infinite; }
-@keyframes ai-live { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
-@media (prefers-reduced-motion: reduce) { .s-ai.live { animation: none; } }
+.s-ai { flex: none; display: grid; place-items: center; width: 16px; height: 16px; color: var(--dim); opacity: 0.55; transition: opacity var(--t-fast) ease; }
+.s-row:hover .s-ai, .s-row.on .s-ai { opacity: 0.95; }
 /* A project or chat on another of the user's computers: the computer's name, small, after the project's name; while
    it cannot be reached its boxes go quiet and the name says "offline" (ui/src/remote) */
 /* the label gives way before the project's name does (the name keeps up to 70% of the row, then it too ends in …) */

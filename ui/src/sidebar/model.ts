@@ -59,7 +59,7 @@ export function xpState(h: Chat): [string, string] {
   return [words, h.busy ? " live" : h.started && h.last !== "Stopped" && h.last !== "Needs attention" ? " ok" : ""];
 }
 
-export type ExpertRow = { t: "expert"; key: string; id: string; of: string; cls: string; dot: string; who: string; job: string; small: string; turnTip: string; tip: string; on: boolean; tab: number };
+export type ExpertRow = { t: "expert"; key: string; id: string; of: string; cls: string; dot: string; ai: string; who: string; job: string; small: string; turnTip: string; tip: string; on: boolean; tab: number };
 export type MoreRow = { t: "more"; key: string; id: string; text: string; open: boolean; tip: string };
 export type BoxRow = { t: "box"; key: string; id: string; domId: string; cls: string; label: string; inert: boolean; rows: Row[] };
 export type Row =
@@ -101,10 +101,11 @@ export function rowsOf(s: Slice, now: number): Row[] {
        is doing, as any expert does */
     const m = x.member || memberOf(s.teams, x.id), sw = m && SW[m.status || ""], doing = !!(h && h.busy && (!m || m.status === "working"));
     const state: [string, string] = sw && !doing ? [sw.word, sw.dot] : h ? xpState(h) : [x.when ? ago(x.when / 1000) : "closed", ""];
-    const ai = x.runsOn || (m && m.ai ? aiName(m.ai) + (m.model ? " · " + m.model : "") : aiName(h ? chatAi(h) : x.ai || (lead ? chatAi(lead) : undefined)));
+    const aiId = (m && m.ai) || (h ? chatAi(h) : x.ai || (lead ? chatAi(lead) : s.defaultAi));
+    const ai = x.runsOn || (m && m.ai ? aiName(m.ai) + (m.model ? " · " + m.model : "") : aiName(aiId));
     const turn = !!(m && m.studio_turn), thing = thingOf(projects, lead ? lead.project : nav.proj);
     return {
-      t: "expert", key, id: x.id, of: lead ? lead.id : "", on, dot: state[1],
+      t: "expert", key, id: x.id, of: lead ? lead.id : "", on, dot: state[1], ai: aiId,
       cls: (on ? " on" : "") + (doing ? " busy" : "") + (turn ? " st-turn" : ""), who, job,
       small: state[0] + " · " + ai,
       turnTip: turn ? "It has the Studio turn: the only one changing the live place right now. The others carry on with their own copies." : "",

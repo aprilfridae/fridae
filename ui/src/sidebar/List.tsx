@@ -19,7 +19,7 @@ function draw(r: Row, menuAt: string): any {
     /* a project and, the one in front, its chats: a box of its own */
     case "pbox": return <div key={r.key} class={"pbox" + (r.on ? " on" : "") + (r.off ? " off" : "")} data-box={r.path} data-cat={r.box} data-fold={r.fold}>{r.rows.map((x) => draw(x, menuAt))}</div>;
     case "add": return <AddRow key={r.key} on={r.on} />;
-    case "expert": return <ExpertRowView key={r.key} id={r.id} of={r.of} cls={r.cls} dot={r.dot} who={r.who} job={r.job} small={r.small} turnTip={r.turnTip} tip={r.tip} on={r.on} tab={r.tab} />;
+    case "expert": return <ExpertRowView key={r.key} id={r.id} of={r.of} cls={r.cls} dot={r.dot} ai={r.ai} who={r.who} job={r.job} small={r.small} turnTip={r.turnTip} tip={r.tip} on={r.on} tab={r.tab} />;
     case "more": return <MoreRowView key={r.key} id={r.id} text={r.text} open={r.open} tip={r.tip} />;
     /* a chat's experts: a window (.s-kids) over its rows (.s-in), which eases open and shut as a whole (ease.ts) */
     case "box": return <div key={r.key} class={r.cls} id={r.domId || undefined} role="group" aria-label={r.label} inert={r.inert}><div class="s-in">{r.rows.map((x) => draw(x, menuAt))}</div></div>;

@@ -9,6 +9,9 @@ import type { ExpertRow, MoreRow } from "./model";
 import { AiLogo, AI_NAME } from "../ui/AiLogo";
 import { bare } from "../remote/route";
 import { ProjectIcon } from "../ui/projectIcon";
+import { Stars } from "../chat/Twinkle";
+
+const WorkAtom = () => <span class="s-ind" aria-hidden="true"><Stars variant="mini" size={16} /></span>;
 
 const CHEVRON = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 1.5l3 3-3 3" /></svg>;
 /* The project rows are laid out after T3 Code's project folders (MIT; see THIRD_PARTY.md): a plain header row (icon,
@@ -59,7 +62,7 @@ export const ProjectRow = memo(function ProjectRow({ path, name, game, cls, n, s
         </span>
         {n > 0 ? <span class="need" role="button" tabIndex={0} title={things(n, " thing waits", " things wait") + " for you" + (strong ? ", and the run is stopped until you answer" : "") + ". Press to see them at the end of the project's chat."}
           onClick={waiting} onKeyDown={(ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); waiting(ev); } }}>{n}</span>
-          : working ? <span class="dot live"></span> : null}
+          : working ? <WorkAtom /> : null}
       </span>
       <span class="p-fold" aria-hidden="true" title={open ? "Fold away its chats" : "Show its chats"}
         onClick={(ev) => { ev.stopPropagation(); foldProj(fold, !open); }}>{FOLD}</span>
@@ -75,7 +78,7 @@ export const NoneRow = memo(function NoneRow({ path, cls, busy, ais, where, open
     if (!open) foldProj(fold, true);
     host.showProject(path);
   };
-  return <button class={"proj none" + cls + (open ? " open" : "")} title={where ? "Chats on " + where.split(" · ")[0] + " that belong to no project" : "Chats that belong to no project"} data-k={path ? "none:" + path.slice(0, -1) : "none"} data-fold={fold} aria-expanded={open ? "true" : "false"} onClick={press}><span class="p-ico">{LOOSE}</span><span class="p-name"><b>No project</b><Where where={where} /></span><span class="state"><NewChat path={path} name="No project" />{busy && <span class="dot live"></span>}</span>
+  return <button class={"proj none" + cls + (open ? " open" : "")} title={where ? "Chats on " + where.split(" · ")[0] + " that belong to no project" : "Chats that belong to no project"} data-k={path ? "none:" + path.slice(0, -1) : "none"} data-fold={fold} aria-expanded={open ? "true" : "false"} onClick={press}><span class="p-ico">{LOOSE}</span><span class="p-name"><b>No project</b><Where where={where} /></span><span class="state" title={busy ? "Agents are working on it" : undefined}><NewChat path={path} name="No project" />{busy && <WorkAtom />}</span>
     <span class="p-fold" aria-hidden="true" title={open ? "Fold away its chats" : "Show its chats"} onClick={(ev) => { ev.stopPropagation(); foldProj(fold, !open); }}>{FOLD}</span></button>;
 });
 
@@ -97,7 +100,7 @@ export const ChatRow = memo(function ChatRow({ id, name, on, live, count, open, 
       {count > 0 && <button class="s-tw" data-k={"t:" + id} aria-controls={"kids-" + id} aria-expanded={open ? "true" : "false"} aria-label={(open ? "Hide the " : "Show the ") + many + " of " + name} title={(open ? "Hide" : "Show") + " the experts this chat started"}
         onClick={() => foldSide("k:" + id, open, () => setXpOpen(id, !open, active))}>{CHEVRON}</button>}
       <button class={"s-row" + (on ? " on" : "")} data-k={"c:" + id} title={tip} aria-current={on ? "true" : undefined} onClick={() => host.openChat(id)}>
-        <b>{name}</b>{pinned && <span class="s-pin" title="Pinned to the top of the project's chats">{PIN}</span>}{asking && <span class="s-ask" role="img" aria-label="A question waits for your answer" />}{live && <span class="s-now">Working</span>}{where && <span class="s-where">{where}</span>}<span class={"s-ai" + (live ? " live" : "")} title={AI_NAME[ai] || ai}><AiLogo ai={ai} size={12} /></span>
+        <b>{name}</b>{pinned && <span class="s-pin" title="Pinned to the top of the project's chats">{PIN}</span>}{where && <span class="s-where">{where}</span>}{asking ? <span class="s-ind"><span class="s-ask" role="img" aria-label="A question waits for your answer" /></span> : live ? <WorkAtom /> : null}<span class="s-ai" title={AI_NAME[ai] || ai}><AiLogo ai={ai} size={12} /></span>
       </button>
     </div>
   );
@@ -109,7 +112,7 @@ export const ExpertRowView = memo(function ExpertRowView(x: Omit<ExpertRow, "t" 
   return (
     <div class={"s-x" + (x.of ? "" : " lone")}>
       <button class={"s-row sx" + x.cls} data-k={"x:" + x.id} data-of={x.of ? "c:" + x.of : undefined} title={x.tip} aria-current={x.on ? "true" : undefined} tabIndex={x.tab ? -1 : undefined} onClick={() => host.openChatById(x.id)}>
-        <span class={"dot" + x.dot}></span><span class="s-t"><b><em>{x.who}</em>{" "}<span>{x.job}</span></b><small>{x.small}</small></span><span class="s-turn" key={x.turnTip ? "turn" : "none"} title={x.turnTip || undefined}>Studio</span>
+        <span class="s-t"><b><em>{x.who}</em>{" "}<span>{x.job}</span></b><small>{x.small}</small></span><span class="s-turn" key={x.turnTip ? "turn" : "none"} title={x.turnTip || undefined}>Studio</span><span class="s-ind">{x.dot === " live" ? <Stars variant="mini" size={16} /> : <span class={"dot" + x.dot}></span>}</span><span class="s-ai" title={AI_NAME[x.ai] || x.ai}><AiLogo ai={x.ai} size={12} /></span>
       </button>
     </div>
   );
