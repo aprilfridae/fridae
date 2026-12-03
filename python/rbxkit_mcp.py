@@ -506,13 +506,15 @@ def t_skill(a):
         if action == "save":
             if (os.environ.get("RBXKIT_AGENT_ROLE") or "").strip():
                 return result("Only a chat the user is talking to saves skills; tell your Lead what you learned.", False)
-            out = rbxskills.save_skill(a.get("name"), a.get("description"), a.get("text"), a.get("category"),
-                                       a.get("replace") is True or str(a.get("replace")).lower() == "true")
+            import rbxlearn
+            with rbxlearn.watching([(rbxskills, "_write_text")]) as seen:
+                out = rbxskills.save_skill(a.get("name"), a.get("description"), a.get("text"), a.get("category"),
+                                           a.get("replace") is True or str(a.get("replace")).lower() == "true")
             said = "Skill '%s' saved in %s%s: %s." % (out["name"], out["category"], " (a new category)" if out["made"] else "",
                                                      out["path"])
             if out["why"]:
                 said += " (%s It went where it fits best instead.)" % out["why"]
-            return result(said, True, False)
+            return _recorded(result(said, True, False), seen)
     except (LookupError, OSError, ValueError, KitError) as e:
         return result(str(e), False)
     return result("Unknown action '%s': use list, search, load, read or save." % action, False)
@@ -866,9 +868,49 @@ def t_stage(a):
     return _direct(rbxstage.run, a.get("action") or "status", a)
 
 
+LEDGER_VAULT_ACTIONS = ("note", "forget", "rule_edit")
+
+
 def t_vault(a):
     import rbxvault
-    return _direct(rbxvault.run, a.get("action") or "search", a)
+    action = a.get("action") or "search"
+    if action not in LEDGER_VAULT_ACTIONS:
+        return _direct(rbxvault.run, action, a)
+    import rbxlearn
+    import rbxnotes
+    # every note, house rule and forget is a line in the change history (rbxlearn), with the safety scan's flag
+    with rbxlearn.watching([(rbxnotes, "_atomic_write")]) as seen:
+        if action == "forget":
+            gone = _forget_target(rbxnotes, a)
+            if gone:
+                seen[os.path.abspath(gone)] = rbxlearn._read(gone)
+        res = _direct(rbxvault.run, action, a)
+    return _recorded(res, seen)
+
+
+def _forget_target(rbxnotes, a):
+    """The note `forget` would move to the trash (its exact title, as rbxnotes.forget finds it), or None."""
+    try:
+        project = rbxnotes.project_dir()
+        want = " ".join(str(a.get("title") or "").split()).casefold()
+        hit = [p for t, p in rbxnotes.note_files(rbxnotes.folder(rbxnotes.scope_arg(a, project), project)) if t.casefold() == want]
+        return hit[0] if want and len(hit) == 1 else None
+    except (KitError, OSError):
+        return None
+
+
+def _recorded(res, seen):
+    """Records what a tool call changed (rbxlearn.record_watched, by ai:<this chat>) and, when the safety scan flagged
+    it, says so in the reply. The save itself never fails for its history."""
+    try:
+        import rbxlearn
+        by, chat = rbxlearn.ai_by()
+        flags = rbxlearn.record_watched(seen, by, chat)
+    except Exception:  # noqa: BLE001  (the history is a record of the save, never a reason for it to fail)
+        return res
+    if flags and not res.get("isError") and res.get("content"):
+        res["content"][0]["text"] += rbxlearn.flagged_text(flags)
+    return res
 
 
 def t_codemap(a):

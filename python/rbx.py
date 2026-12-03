@@ -311,7 +311,7 @@ def main(argv=None):
 
     names = {"rbxtex": "tex", "rbximg": "icon", "rbxvideo": "video", "rbxpack": "package", "rbxgen": "gen", "rbximage": "image",
              "rbxstudio": "studio", "rbxproject": "project", "rbxeconomy": "economy", "rbxmarket": "market", "rbxresearch": "research",
-             "rbxpromo.cli": "promo", "rbxrag.cli": "rag", "rbxstage": "stage", "rbxupkeep": "upkeep", "rbxskills": "skills", "rbxcodemap": "codemap"}
+             "rbxpromo.cli": "promo", "rbxrag.cli": "rag", "rbxstage": "stage", "rbxupkeep": "upkeep", "rbxskills": "skills", "rbxcodemap": "codemap", "rbxlearn": "learn"}
     builtins = {"doctor", "blender", "where", "lookup"}
     raw_args = list(sys.argv[1:] if argv is None else argv)
     cmd_arg = next((x for x in raw_args if not x.startswith("-")), None)

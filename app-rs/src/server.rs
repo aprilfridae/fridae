@@ -370,12 +370,38 @@ fn get(path: &str, url: &str, if_none_match: &str) -> Reply {
 
 /// `GET /api/learning/...`: None when the path is not one of them.
 fn learning_get(path: &str, url: &str) -> Option<Reply> {
-    let _ = url;
     Some(match path {
         // Settings › Knowledge › Learning and the vault choice: the learning settings with their defaults
         "/api/learning/settings" => send_json(paths::learning_settings()),
+        // Settings › Knowledge › Change history: the latest changes, newest first (`?limit=`, `?before=<entry id>`)
+        "/api/learning/history" => {
+            let limit = query(url, "limit").and_then(|n| n.parse::<u32>().ok()).unwrap_or(50).clamp(1, 500).to_string();
+            let mut args = vec!["learn", "history", "--json", "--limit", &limit];
+            let before = query(url, "before").filter(|b| learning_entry_id_ok(b));
+            if let Some(b) = &before {
+                args.extend(["--before", b.as_str()]);
+            }
+            send_json(match learning_cli(&args) {
+                Some(v @ Value::Array(_)) => json!({"ok": true, "changes": v}),
+                _ => json!({"ok": false, "changes": [], "error": "The change history could not be read."}),
+            })
+        }
         _ => return None,
     })
+}
+
+/// A ledger entry id as `rbxlearn` makes them (`<ms>-<hex>`): nothing else goes to the command line.
+fn learning_entry_id_ok(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 40 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') && !id.starts_with('-')
+}
+
+/// What `rbx learn <args>` printed, as JSON (None when it failed or took over 20 seconds).
+fn learning_cli(args: &[&str]) -> Option<Value> {
+    let (out, _, ok) = crate::signin::run_limited(paths::cli(args), std::time::Duration::from_secs(20))?;
+    if !ok {
+        return None;
+    }
+    serde_json::from_str(out.trim()).ok()
 }
 
 /// `POST /api/learning/...`.
@@ -383,6 +409,14 @@ fn learning_post(path: &str, body: &Value) -> Reply {
     match path {
         // any of the learning settings, through the guarded write (`paths::set_learning_settings`)
         "/api/learning/settings" => send_json(paths::set_learning_settings(body)),
+        // Change history's Undo: `{id}` put back by the user, or `{ok: false, why: "Changed since"}` and left alone
+        "/api/learning/undo" => {
+            let id = body["id"].as_str().unwrap_or("");
+            if !learning_entry_id_ok(id) {
+                return send_json(json!({"ok": false, "why": "No such change"}));
+            }
+            send_json(learning_cli(&["learn", "undo", id, "--by", "user", "--json"]).unwrap_or_else(|| json!({"ok": false, "why": "The change could not be undone."})))
+        }
         _ => not_found(),
     }
 }
@@ -1369,5 +1403,13 @@ mod tests {
         let conflict = parse(post("/api/fork", json!({"agent": a.id, "upto": 0, "client_request_id": rid})));
         assert_eq!(conflict["conflict"], true);
         crate::app_mcp::drop_chat(&a);
+    }
+    #[test]
+    fn learning_routes_pass_only_entry_ids_to_the_command_line() {
+        assert!(learning_entry_id_ok("1796151122822-a1b2c3"));
+        for bad in ["", "-rf", "../x", "a b", "id;rm", &"9".repeat(41)] {
+            assert!(!learning_entry_id_ok(bad), "{bad}");
+        }
+        assert!(learning_get("/api/learning/nothing", "/api/learning/nothing").is_none());
     }
 }

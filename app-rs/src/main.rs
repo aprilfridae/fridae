@@ -32,6 +32,7 @@ mod headless;
 mod fridae_lock;
 mod jobs;
 mod knowledge_graph;
+mod learning;
 mod limits;
 mod live;
 mod media;
