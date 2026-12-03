@@ -176,6 +176,9 @@ def undo(entry_id, by="user"):
         if entry is None:
             return {"ok": False, "why": "No such change", "path": ""}
         path = entry["path"]
+        if entry.get("action") in ("expire", "undo"):
+            return {"ok": False, "why": "That line only records what happened; there is nothing to put back",
+                    "path": path}
         if entry.get("action") in ("archive", "restore") and entry.get("to"):
             return _undo_move(entry, by)
         now = _read(path)
@@ -542,6 +545,393 @@ def flagged_text(flags):
     return FLAGGED % "; ".join(words[f] for f in flags if f in words) if flags else ""
 
 
+# ------------------------------------------------------------ what the learning reviewer found (apply / propose)
+# The app (learning::validate, Rust) has already checked each item's quote, caps, scan and patch anchors. These are the
+# checks that need Python (spec section 4, checks 5 and 6), then the write by `reviewer`, recorded in the ledger.
+PENDING = "pending"
+DECIDED = "decided"
+PENDING_DAYS = 30
+KINDS = ("note", "rule", "profile", "skill_patch", "skill_new")
+CAPS = {"title": 80, "note": 1500, "rule": 240, "profile": 200, "skill": 60000}
+NEAR_COPY = 0.85
+_MONTHS = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec|january|february|march|april|june|july|august|september|october|november|december)"
+_DATED = re.compile(
+    r"(?:^|-)(?:19|20)\d\d(?:-|$)|\d{4}-\d{1,2}|(?:^|-)\d{1,2}-\d{1,2}(?:-|$)|(?:^|-)%s-\d{1,2}(?:-|$)|(?:^|-)\d{1,2}-%s(?:-|$)|"
+    r"(?:^|-)(?:today|tonight|yesterday|tomorrow|now|asap|this-week|this-morning|wip|tmp|temp|hotfix)(?:-|$)|"
+    r"(?:^|-)[a-z]{2,10}-\d{2,}(?:-|$)|(?:^|-)(?:issue|bug|ticket|pr|task)-?\d+" % (_MONTHS, _MONTHS))
+KIND_WORD = {"note": "Note", "rule": "Rule", "profile": "About you", "skill_patch": "Skill updated",
+             "skill_new": "New skill"}
+
+
+def _clip(s, n=90):
+    s = " ".join(str(s or "").split())
+    return s if len(s) <= n else s[:n - 1].rstrip() + "…"
+
+
+def _scope_word(item):
+    return "this game" if item.get("scope") == "game" else "everything"
+
+
+def _title_of(item):
+    k = item.get("kind")
+    if k == "note":
+        return _clip(item.get("title") or item.get("text"), 80)
+    if k in ("rule", "profile"):
+        return _clip(item.get("text") or item.get("old"), 80)
+    if k == "skill_patch":
+        return _clip(item.get("skill"), 80)
+    if k == "skill_new":
+        return _clip(item.get("name"), 80)
+    return _clip(item.get("title") or item.get("text") or "?", 80)
+
+
+def summary_of(item):
+    """One plain line for the Learned chip: "Note for this game: use the blue palette for menus"."""
+    k = item.get("kind")
+    if k == "note":
+        return "Note for %s: %s" % (_scope_word(item), _clip(item.get("title") or item.get("text")))
+    if k == "rule":
+        return "Rule for %s: %s" % (_scope_word(item), _clip(item.get("text")))
+    if k == "profile":
+        op = item.get("op") or "add"
+        if op == "remove":
+            return "About you: removed \"%s\"" % _clip(item.get("old"), 70)
+        return "About you: %s" % _clip(item.get("text"))
+    if k == "skill_patch":
+        return "Skill updated: %s" % _clip(item.get("skill"), 60)
+    if k == "skill_new":
+        return "New skill: %s" % _clip(item.get("name"), 60)
+    return _clip(item.get("text") or "?")
+
+
+def dated_name(name):
+    """Whether a new skill's name looks dated or one-off (a date, "today", a ticket-like id)."""
+    n = re.sub(r"[^a-z0-9]+", "-", str(name or "").casefold()).strip("-")
+    return bool(_DATED.search(n))
+
+
+def _caps_problem(item):
+    k = item.get("kind")
+    text = str(item.get("text") or "")
+    if k == "note":
+        if not text.strip():
+            return "A note needs its text."
+        if len(text) > CAPS["note"]:
+            return "A note holds at most 1,500 characters."
+        if len(str(item.get("title") or "")) > CAPS["title"]:
+            return "A title holds at most 80 characters."
+    elif k == "rule":
+        if not text.strip():
+            return "A rule needs its text."
+        if len(" ".join(text.split())) > CAPS["rule"]:
+            return "A house rule holds at most 240 characters."
+    elif k == "profile":
+        if (item.get("op") or "add") != "remove" and len(text) > CAPS["profile"]:
+            return "An About you line holds at most 200 characters."
+    elif k == "skill_new":
+        if len(text) > CAPS["skill"]:
+            return "A skill holds at most 60,000 characters."
+        if not text.strip() or not str(item.get("name") or "").strip():
+            return "A new skill needs a name and its text."
+    elif k == "skill_patch":
+        if not str(item.get("skill") or "").strip() or not str(item.get("old") or ""):
+            return "A skill patch needs the skill and the exact text to change."
+    return None
+
+
+def _scanned_text(item):
+    return "\n".join(str(item.get(f) or "") for f in ("title", "name", "description", "text", "new"))
+
+
+def _project(ctx):
+    p = (ctx or {}).get("project")
+    return p if isinstance(p, str) and p.strip() else None
+
+
+def _category_problem(item):
+    """(category, None) when the new skill's category is one of the categories there are, else (None, why)."""
+    import rbxcategories
+    given = str(item.get("category") or "").strip()
+    if not given:
+        return None, "A new skill needs a category."
+    try:
+        cat, made = rbxcategories.resolve(given)
+    except rbxcategories.CategoryError as e:
+        return None, "Not a known category: %s" % e
+    if made:
+        return None, "Not a known category: '%s'. Use one of %s." % (given, ", ".join(rbxcategories.existing()))
+    return cat, None
+
+
+def _near_copy(item, project=None):
+    """(score, id) of the visible skill the new one's text is most like, when it is a near-copy (>= 0.85)."""
+    import rbxskills
+    mine = str(item.get("text") or "")
+    try:
+        lib = rbxskills.library(project)
+    except Exception:
+        return None
+    bodies = []
+    for e in lib:
+        try:
+            body = rbxskills.front(rbxskills._read(os.path.join(e["dir"], "SKILL.md")))[1]
+        except (OSError, KeyError, TypeError):
+            continue
+        bodies.append((e["id"], body))
+    if not bodies:
+        return None
+    idf = rbxskills._idf([mine] + [b for _i, b in bodies])
+    best = max(((rbxskills._cosine(mine, b, idf), i) for i, b in bodies), default=(0.0, ""))
+    return best if best[0] >= NEAR_COPY else None
+
+
+def _note_checks(item, project):
+    """(why it is dropped, None) or (None, flag): a duplicate note is dropped; a possible contradiction is flagged."""
+    import rbxupkeep
+    scope = "game" if item.get("scope") == "game" else "all"
+    if scope == "game" and not project:
+        return "A note for this game needs the chat's project.", None
+    title = str(item.get("title") or "").strip()
+    try:
+        import rbxnotes
+        want, _updating = rbxnotes.target_title(item.get("text"), title or None, scope, project, False)
+        dup = rbxupkeep.find_duplicate(item.get("text"), want, scope, project, titled=bool(title))
+    except KitError as e:
+        return str(e), None
+    if dup:
+        return "Already saved as '%s'." % dup[0].title, None
+    try:
+        found = rbxupkeep.find_conflicts(item.get("text"), want, scope, project)
+    except KitError:
+        found = []
+    return None, ("may contradict %s" % found[0][0].title) if found else None
+
+
+def check(item, ctx):
+    """The Python checks of one item before it is written or proposed: (why it is dropped or None, flag or None)."""
+    if not isinstance(item, dict) or item.get("kind") not in KINDS:
+        return "Not a kind Fridae learns.", None
+    why = _caps_problem(item)
+    if why:
+        return why, None
+    found = scan(_scanned_text(item))
+    if found:
+        return "Refused by the safety scan: " + "; ".join(f["what"] for f in found), None
+    k, project = item["kind"], _project(ctx)
+    if k == "note":
+        return _note_checks(item, project)
+    if k == "rule" and item.get("scope") == "game" and not project:
+        return "A rule for this game needs the chat's project.", None
+    if k == "skill_new":
+        if dated_name(item.get("name")):
+            return "The name looks dated or one-off; a skill gets a name for the kind of task.", None
+        _cat, why = _category_problem(item)
+        if why:
+            return why, None
+        near = _near_copy(item, project)
+        if near:
+            return "A near-copy of the skill '%s' (%d%% alike); patch that one instead." % (near[1], round(near[0] * 100)), None
+    if k == "skill_patch":
+        loaded = {str(x).casefold() for x in (ctx or {}).get("loaded") or ()}
+        if str(item.get("skill")).casefold() not in loaded:
+            return "Only a skill loaded in this chat is patched.", None
+    return None, None
+
+
+def _latest_entry(path):
+    """The id of the newest ledger line for path (a write that recorded itself)."""
+    want = os.path.abspath(path)
+    for l in reversed(_lines()):
+        if l.get("path") == want:
+            return l["id"]
+    return None
+
+
+def _write(item, ctx):
+    """Writes one checked item by `reviewer`: {path, entry} or {why}."""
+    import rbxnotes
+    k, project, chat = item["kind"], _project(ctx), (ctx or {}).get("chat")
+    try:
+        if k == "note":
+            scope = "game" if item.get("scope") == "game" else "all"
+            title, path = rbxnotes.write_note(item.get("text"), item.get("title") or None, scope, project, by="reviewer",
+                                              category=item.get("category"))
+            body = _read(path)
+            return {"path": path, "title": title, "entry": record("note", "create", path, None, body, "reviewer", chat=chat,
+                                                                  why=item.get("because"))}
+        if k == "rule":
+            scope = "game" if item.get("scope") == "game" else "all"
+            root = rbxnotes.folder(scope, project)
+            path = rbxnotes._note_path(root, rbxnotes.RULES_NAME)
+            before = _read(path)
+            rbxnotes.add_rule(item.get("text"), scope, project)
+            after = _read(path)
+            return {"path": path, "entry": record("rule", "create" if before is None else "edit", path, before, after,
+                                                  "reviewer", chat=chat, why=item.get("because"))}
+        if k == "profile":
+            op = {"op": item.get("op") or "add"}
+            for f in ("old", "text"):
+                if item.get(f) is not None:
+                    op[f] = item[f]
+            out = rbxnotes.profile_ops([op], by="reviewer", chat=chat)
+            if not out.get("ok"):
+                return {"why": out.get("why") or "Not saved."}
+            _root, path = rbxnotes._about_path()
+            return {"path": path, "entry": _latest_entry(path)}
+        if k == "skill_patch":
+            import rbxskills
+            out = rbxskills.patch_skill(item.get("skill"), item.get("old"), item.get("new"), "reviewer",
+                                        set((ctx or {}).get("loaded") or ()), project)
+            if not out.get("ok"):
+                return {"why": out.get("why") or "Not saved."}
+            return {"path": out["path"], "entry": _latest_entry(out["path"])}
+        if k == "skill_new":
+            import rbxskills
+            cat, _why = _category_problem(item)
+            out = rbxskills.save_skill(item.get("name"), item.get("description") or summary_of(item), item.get("text"),
+                                       category=cat)
+            body = _read(out["path"])
+            return {"path": out["path"], "title": out["name"],
+                    "entry": record("skill", "create", out["path"], None, body, "reviewer", chat=chat, why=item.get("because"))}
+    except (KitError, ValueError, OSError) as e:
+        return {"why": str(e)}
+    return {"why": "Not a kind Fridae learns."}
+
+
+def _row(item, ctx, status):
+    return {"id": _new_id(), "kind": item.get("kind") if isinstance(item, dict) else None,
+            "title": _title_of(item) if isinstance(item, dict) else "?",
+            "summary": summary_of(item) if isinstance(item, dict) else "?",
+            "because": _clip(item.get("because"), 300) if isinstance(item, dict) else "", "status": status}
+
+
+def apply(items, ctx):
+    """Writes what the reviewer found (already checked by the app for quote, caps, scan and anchors), after the
+    Python checks: [{id, kind, title, summary, because, status: saved|failed, path?, entry?, ok, why?, flag?}]."""
+    out = []
+    for item in (items or [])[:5]:
+        row = _row(item, ctx, "failed")
+        why, flag = check(item, ctx)
+        if why is None:
+            got = _write(item, ctx)
+            why = got.get("why")
+            if why is None:
+                row.update(path=got["path"], entry=got.get("entry"), status="saved")
+                if got.get("title"):
+                    row["title"] = got["title"]
+        row["ok"] = why is None
+        if why:
+            row["why"] = why
+        if flag:
+            row["flag"] = flag
+        out.append(row)
+    return out
+
+
+def _pending_dir():
+    return os.path.join(learn_dir(), PENDING)
+
+
+def propose(items, ctx):
+    """"Ask me first": the same checks, and each item that passes is kept in pending/<id>.json for the user to save or
+    skip; nothing is written to Knowledge. [{id, kind, title, summary, because, status: pending|failed, ok, why?, flag?}]."""
+    out = []
+    d = _pending_dir()
+    for item in (items or [])[:5]:
+        row = _row(item, ctx, "failed")
+        why, flag = check(item, ctx)
+        row["ok"] = why is None
+        if why:
+            row["why"] = why
+        else:
+            row["status"] = "pending"
+            if flag:
+                row["flag"] = flag
+            os.makedirs(d, exist_ok=True)
+            keep = dict(row, at=time.time(), item=item, ctx={k: (ctx or {}).get(k) for k in ("chat", "project", "loaded", "review")},
+                        chat=(ctx or {}).get("chat"), review=(ctx or {}).get("review"))
+            rbxpaths.write_atomic(os.path.join(d, row["id"] + ".json"), json.dumps(keep, ensure_ascii=False).encode("utf-8"))
+        out.append(row)
+    return out
+
+
+def _read_pending(pid):
+    if not re.fullmatch(r"[0-9]+-[0-9a-f]+", str(pid or "")):
+        return None, None
+    path = os.path.join(_pending_dir(), pid + ".json")
+    data = rbxpaths.read_json(path)
+    return (data, path) if isinstance(data, dict) and data.get("item") else (None, path)
+
+
+def pending():
+    """What waits for the user's OK, oldest first (expired ones are dropped first)."""
+    expire(time.time())
+    d = _pending_dir()
+    try:
+        names = sorted(n for n in os.listdir(d) if n.endswith(".json"))
+    except OSError:
+        return []
+    out = []
+    for n in names:
+        data, _p = _read_pending(n[:-5])
+        if data:
+            out.append({k: v for k, v in data.items() if k != "ctx"})
+    out.sort(key=lambda x: float(x.get("at") or 0))
+    return out
+
+
+def _settle(path, data, status):
+    """A decided pending item moves to decided/ (kept, never erased)."""
+    d = os.path.join(learn_dir(), DECIDED)
+    os.makedirs(d, exist_ok=True)
+    data = dict(data, status=status, decided=time.time())
+    rbxpaths.write_atomic(os.path.join(d, os.path.basename(path)), json.dumps(data, ensure_ascii=False).encode("utf-8"))
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def decide(pending_id, action):
+    """The user's Save or Skip on a pending item. Save writes it as apply does: {ok, id, status: saved|failed|rejected,
+    path?, entry?, why?, flag?}."""
+    if action not in ("save", "skip"):
+        return {"ok": False, "id": pending_id, "why": "Say save or skip."}
+    data, path = _read_pending(pending_id)
+    if data is None:
+        return {"ok": False, "id": pending_id, "why": "Nothing waits under that id."}
+    if action == "skip":
+        _settle(path, data, "rejected")
+        return {"ok": True, "id": pending_id, "status": "rejected"}
+    row = apply([data["item"]], data.get("ctx") or {})[0]
+    row["id"] = pending_id
+    if row["ok"]:
+        _settle(path, data, "saved")
+    return row
+
+
+def expire(now):
+    """Drops pending items older than 30 days, each with an `expire` line in the change history; how many went."""
+    d = _pending_dir()
+    try:
+        names = [n for n in os.listdir(d) if n.endswith(".json")]
+    except OSError:
+        return 0
+    gone = 0
+    for n in names:
+        data, path = _read_pending(n[:-5])
+        if not data or now - float(data.get("at") or now) < PENDING_DAYS * 86400:
+            continue
+        kind = {"skill_patch": "skill", "skill_new": "skill"}.get(data["item"].get("kind"), data["item"].get("kind") or "note")
+        with _locked():
+            _append({"id": _new_id(), "at": now, "by": "reviewer", "chat": data.get("chat"), "kind": kind,
+                     "action": "expire", "path": path, "before": None, "after": None,
+                     "why": "Waited 30 days for your OK: %s" % data.get("summary"), "flag": None})
+        _settle(path, data, "expired")
+        gone += 1
+    return gone
+
+
 # ------------------------------------------------------------ rbx learn
 def _print(data, as_json):
     if as_json:
@@ -594,6 +984,31 @@ def cmd_restore(a):
         _print({"ok": False, "why": str(e)}, a.json)
 
 
+def _stdin_json():
+    import sys
+    raw = sys.stdin.read()
+    try:
+        data = json.loads(raw) if raw.strip() else {}
+    except ValueError:
+        data = {}
+    return data if isinstance(data, dict) else {}
+
+
+def cmd_apply(a):
+    data = _stdin_json()
+    items = data.get("items") if isinstance(data.get("items"), list) else []
+    ctx = data.get("ctx") if isinstance(data.get("ctx"), dict) else {}
+    _print((propose if a.learn_cmd == "propose" else apply)(items, ctx), a.json)
+
+
+def cmd_pending(a):
+    _print(pending(), a.json)
+
+
+def cmd_decide(a):
+    _print(decide(a.id, a.action), a.json)
+
+
 def register(sub):
     p = sub.add_parser("learn", help="the change history of the user's notes, rules and skills: history, undo, archive, restore, scan")
     s = p.add_subparsers(dest="learn_cmd")
@@ -622,4 +1037,17 @@ def register(sub):
     pr.add_argument("--by", default="user")
     pr.add_argument("--json", action="store_true")
     pr.set_defaults(fn=cmd_profile)
+    for name, what in (("apply", "write what a review found (JSON {items, ctx} on standard input), by reviewer"),
+                       ("propose", "keep what a review found for the user's OK (JSON {items, ctx} on standard input)")):
+        ap = s.add_parser(name, help=what)
+        ap.add_argument("--json", action="store_true")
+        ap.set_defaults(fn=cmd_apply)
+    pe = s.add_parser("pending", help="what waits for the user's OK")
+    pe.add_argument("--json", action="store_true")
+    pe.set_defaults(fn=cmd_pending)
+    de = s.add_parser("decide", help="save or skip a pending item")
+    de.add_argument("id")
+    de.add_argument("action", choices=("save", "skip"))
+    de.add_argument("--json", action="store_true")
+    de.set_defaults(fn=cmd_decide)
     p.set_defaults(fn=lambda a: p.print_help())
