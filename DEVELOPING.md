@@ -2482,6 +2482,115 @@ order of its calls follow t3code's OpenCode 2.x provider (ideas, not code; see T
   release builds) and pass it to the server as `OPENCODE_CONFIG`: a config naming an OpenAI-compatible provider
   pointed at a local scripted model. OpenCode's own rules still decide what the model's tool calls may do.
 
+## The learning loop
+
+Spec: `docs/superpowers/specs/2026-12-02-learning-loop-design.md`. What Fridae learns from the user's chats, checked
+before it is kept, recorded so it can be undone. The user-facing summary is README's "Fridae learns with you".
+
+**Settings** (guarded in `paths::GUARDED` like `rag_mode`, so no AI can change them): `learning` ("on" | "off"),
+`learning_save` ("now" | "ask"), `learning_models` (`{ai: model}`, empty = that AI's smaller model), `skills_cleanup`,
+`skills_merge` ("on" | "off") and `vault_mode`.
+
+### Modules
+
+Rust (`app-rs/src/`):
+
+- `learning/mod.rs`: when a review is due. Per chat it counts the user's own messages (`from == "you"`) and tool
+  steps since the last review (or since the chat's AI saved something itself); at 10 messages or 25 steps,
+  `Agent::after_turn` starts the reviewer on a thread of its own. Helpers, experts and critics are never reviewed.
+  `/learn` (`POST /api/learning/run`) makes a review due now; `/learn <folder or URL>` sends the chat's AI
+  `text/learn_source.txt` instead.
+- `learning/review.rs`: the reviewer. The chat's own AI, on its smaller model (or `learning_models`), reads the
+  reviewed span with no tools, in a prompt of at most 24,000 characters, and answers with at most 5 JSON items (note,
+  rule, profile line, skill patch). Timeout 120 s. The kept items go to `rbx learn apply` (or `propose` with "Ask me
+  first") and a `learned` event goes on the chat for the Learned chip.
+- `learning/validate.rs`: the app's checks 1 to 4. An item is kept only when its `because` quotes the user's own words
+  from the reviewed messages, it is within the caps, the safety scan finds nothing, and (a skill patch) the skill was
+  loaded in this chat, may be edited, and its `old` text occurs exactly once. A failure drops that item only. Checks
+  5 and 6 (duplicates, near-copies, names, categories) run in Python, in `rbx learn apply`.
+- `learning/scan.rs`: the safety scan (secrets, prompt injection, commands that send data out). It must agree with
+  Python's `rbxlearn.scan`: both run `tests/data/scan_cases.json`.
+- `chat_index.rs`: ranked past-chat search for the `chat_search` tool (`app_mcp/tools/chats.rs`) and ⌘K › Search every
+  chat. One document per message, tool step or tool output (first 2,000 characters), plus the title counted twice.
+  BM25 (k1 1.2, b 0.75); a chat scores its best document plus 0.3 of its second best; ties go to the newer chat. Each
+  chat's words are cached in `work/chat-index/<id>.json`, keyed on the chat file's modified time and length, loaded
+  by `warm()` at launch on its own thread, and checked again 5 s after a save (`note_saved`). `chats/deleted/` is
+  never read.
+- `skill_usage.rs`: skill usage and the cleanup. Owns `Knowledge/.fridae-learning/skills.json` (Python never writes
+  it). `bump` (from `agents::note_loaded`) counts a load, written debounced. Only skills the reviewer or an AI made
+  (their first `create` line in the ledger), and not pinned ones, are tidied: stale at 14 days unused, archived at 30
+  (`rbx learn archive` moves the folder to `<Category>/Skills/.archive/<name>/`). The check runs every 10 minutes; a
+  cleanup happens after 2 h with no turn running, at most every 7 days, and the first check only sets the clock.
+- `vault_mode.rs`: switching between Fridae's vault and the user's own. To own: every shipped file still matching its
+  recorded sha256 (`shipped.json`, `base.json`) moves into `Knowledge/.fridae-vault/removed-<date>/`, then that one
+  folder goes to the Trash (`projects::to_trash`); a changed file stays as the user's. To Fridae's: `rbx skills sort`
+  copies the shipped notes in again without writing over anything.
+- `app_mcp/tools/ask.rs`: `ask_user`. One question (at most 300 characters, 2 to 4 options) as a `question` event on
+  the chat; the AI is told to end its turn and the answer comes as the user's next message (`POST /api/chat/answer`).
+  While a card is open another is refused with `One question at a time: wait for the answer to '<question>'.`
+
+Python (`python/`):
+
+- `rbxlearn.py` (`rbx learn …`): the change ledger, undo, the safety scan, About you and the pending queue. Every
+  write to notes, house rules, About you and skills (an AI's `rbx_vault`/`rbx_skill` call, the reviewer, the cleanup
+  or the user in Settings) is one ledger line. Subcommands: `history`, `undo`, `archive`, `restore`, `scan`, `profile`,
+  `apply`, `propose`, `pending`, `decide`. Undo puts the earlier body back (or moves a made file to `.trash`) only
+  while the file still holds what the change left.
+
+UI (`ui/src/`):
+
+- `chat/Learned.tsx`: the Learned chip under a reply, opening to the items with Undo / Redo.
+- `chat/PastChats.tsx`: the "Searched past chats for …" row of a `chat_search` call: the chats found, the best with
+  the messages around it, and Open chat at this message.
+- `chat/Question.tsx`: the `ask_user` card (compact: `min(100%, 560px)`, a container query below 420px, folds to one
+  36px line once answered). Only one card shows per chat (`chatStore` `frontCard`).
+- `settings/AboutYou.tsx`: Settings › Knowledge › About you, with the 1,500-character gauge.
+- `settings/History.tsx`: Change history (last 50, Show older changes, Open and Undo, "Fridae flagged this").
+- `settings/Learning.tsx`: on/off, Save right away / Ask me first, the pending items with Save and Skip, reviewer
+  model per AI.
+- `settings/SkillsCleanup.tsx`: counts, unused and put-away skills, with Open, Keep and Restore.
+- `settings/VaultChoice.tsx`: Which vault, Fridae's or my own.
+
+### Files under `Knowledge/.fridae-learning/`
+
+| File | Written by | What it holds |
+|---|---|---|
+| `ledger.jsonl` | `rbxlearn` only | One line per change: `{id, at, by, chat, kind, action, path, before, after, why, flag}`; `before`/`after` are sha256 of the body (null: no file). An undo is a line with `undoes`. Read by the app for Change history, the Usage Learning tile (`usage::learning_summary_in`) and `skill_usage` (`made_by`). |
+| `blobs/<sha256>` | `rbxlearn` | The bodies the ledger names, content-addressed. Kept 90 days after the last ledger line naming them. |
+| `pending/<id>.json` | `rbx learn propose` | With "Ask me first": items waiting for the user's Save or Skip. Expire after 30 days (an `expire` ledger line). |
+| `skills.json` | `skill_usage.rs` only | Per skill: `{made_by, made_at, uses, last_used, state, pinned, archived_to}`. |
+| `.lock` | `rbxlearn` | One ledger writer at a time. |
+
+`Knowledge/About you.md` (1,500 characters, 200 a line) sits beside it and is written through `rbx learn profile`.
+
+### Build and test
+
+From the repo root (`.venv` is the project's virtualenv; on the owner's Mac it is `~/fridae studios/.venv`):
+
+```sh
+# Rust (from app-rs/)
+cargo test --quiet
+cargo clippy --quiet -- -A clippy::all -D clippy::disallowed_methods
+cargo check --quiet --no-default-features
+cargo test learning          # one module at a time: also chat_index, skill_usage, vault_mode, tools::ask
+
+# Python (repo root)
+.venv/bin/python -m unittest discover tests
+.venv/bin/python -m unittest tests.test_learn_ledger tests.test_learn_apply tests.test_about_you \
+  tests.test_learning_settings tests.test_skill_patch tests.test_skill_cleanup tests.test_vault_mode
+
+# UI
+cd ui && R="$(cd .. && pwd)"; PATH="$R/engine/renderer/node_modules/@esbuild/darwin-arm64/bin:$PATH" "$R/.venv/bin/python" build.py
+
+# Mac app (does not install it), then the packaged tool server's proof
+PATH="<esbuild bin>:$PATH" .venv/bin/python packaging/build_mac.py
+.venv/bin/python tests/long_calls_proof.py "build-out/<app>/Contents/Resources/tools/fridae-cli" --mcp
+```
+
+Known flaky (pass alone): `app_mcp::access::tests::chat_miss_suggests_the_id` and one stop-timing test. Tests never
+contact github.com, never run a real AI CLI, and never write to the real `~/Documents/Fridae Studios` (Python uses the
+temp home from `tests/_paths.py`, Rust uses temp dirs).
+
 ## How agents find knowledge
 
 Agents look things up rather than load whole guides (a live run once pulled 62 KB of guides in one call).

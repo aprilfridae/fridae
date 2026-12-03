@@ -18,7 +18,7 @@ ps. this shit is completely vibe coded
 ![Linux](https://img.shields.io/badge/Linux-x86__64-111112?style=flat-square)
 ![Made with Rust](https://img.shields.io/badge/made%20with-Rust-111112?style=flat-square)
 
-[**Download**](../../releases/latest) · [What it does](#what-it-does) · [Studio mode](#studio-mode) · [Build from source](DEVELOPING.md)
+[**Download**](../../releases/latest) · [What it does](#what-it-does) · [Fridae learns with you](#fridae-learns-with-you) · [Studio mode](#studio-mode) · [Build from source](DEVELOPING.md)
 
 <br />
 
@@ -76,6 +76,7 @@ ps. this shit is completely vibe coded
   Type `/learn` to review the chat now, or `/learn <folder or link>` to turn docs or code into one skill.
   Settings › Knowledge › **Learning** turns it off, picks **Save right away** or **Ask me first** (then what waits
   for your OK is listed there with Save and Skip), and sets the reviewer model for each AI (its smaller one by default).
+  More in [Fridae learns with you](#fridae-learns-with-you).
 - **Your other computers too.** Pair another computer on your network and its projects and chats show up here;
   start new projects on it, and move a chat from one to the other, with its files and the AI's own memory of it.
   Picking a computer leaves its menu open; when that computer can't be reached, a move can't happen, or a message
@@ -292,6 +293,54 @@ one card shows in a chat at a time, and a chat with a question waiting has a dot
 waits for you (**Approve**, **Ask for changes**, **Done**, **Not right now**, **Do later**) also tell the AI, so an idle
 chat carries on by itself.
 
+## Fridae learns with you
+
+Tell Fridae something once and it should not need telling again. Everything it learns is a plain file in your
+Knowledge folder, quotes your own words, and can be undone.
+
+- **About you.** A short profile in `Knowledge/About you.md` (1,500 characters, 200 a line) that every AI reads
+  before it starts: your role, your tools, how you like replies. AIs add a line when you tell them something about
+  yourself; Settings › Knowledge › **About you** edits it, with a gauge of what is left.
+- **The learning reviewer.** Every 10 of your messages or 25 steps, after a reply, the chat's own AI on its smaller
+  model reads what you said and picks out at most five things worth keeping: a note, a house rule, a line for About
+  you or a fix to a skill. Fridae keeps one only when it quotes your own words, fits the caps and passes a safety scan
+  (no keys, no hidden instructions, no commands that send your data out). Helpers and experts are not reviewed.
+- **The Learned chip and Undo.** What a review saved shows as a quiet **Learned** chip under that reply. Open it to
+  see each item, why it was kept, and **Undo** (or **Redo**) any of it.
+- **`/learn`.** Type `/learn` to review the chat now instead of waiting for the tenth message. `/learn <folder or
+  URL>` reads docs or code and turns them into one skill.
+- **Save right away or Ask me first.** Settings › Knowledge › **Learning** turns learning off or on, picks **Save
+  right away** or **Ask me first**, and sets the reviewer model for each AI (its smaller one by default). With Ask me
+  first, what the reviewer found waits in that page with **Save** and **Skip**; anything left 30 days goes away.
+- **Change history.** Settings › Knowledge › **Change history** lists the last 50 changes to your notes, rules, About
+  you and skills: what changed, who changed it (Fridae's reviewer, the AI in a named chat, or you) and when, each with
+  **Open** and **Undo**, and **Show older changes** for the rest. A change the safety scan worried about says **Fridae
+  flagged this** and why. Undo never writes over a file you changed since.
+- **Skills that get better.** When an AI finds a better way to do something a skill covers, it fixes that skill in
+  place (`rbx_skill patch`) instead of saving a near-copy. Skills an AI made that go unused are tidied: after 14 days
+  they are marked unused and suggested last, after 30 they are put away in their Skills folder's `.archive`. Your own
+  skills and the vault's are never touched, and nothing is deleted. Settings › Knowledge › **Skills cleanup** shows the
+  counts and the unused and put-away skills, with **Open**, **Keep** (never tidy it) and **Restore**.
+- **On the Knowledge map.** Notes and skills Fridae made wear a small ring, skills nobody has used lately are drawn at
+  half brightness, and put-away ones are left off. The **Learned by Fridae** chip beside the map's **?** fades
+  everything else back.
+- **On the Usage page.** The **Learning** tile counts the notes, rules and skills learned in the days shown, the
+  reviews run and the reviewer's tokens.
+- **My own vault or Fridae's vault.** Start with **Fridae's vault** (Roblox, UI and coding notes copied in) or **My own
+  vault** (an empty Knowledge folder that fills only with what you and your AIs save). Settings › Knowledge › **Which
+  vault** switches later; see [Roblox, built in](#roblox-built-in).
+- **It looks before it asks.** Before asking you to repeat something, an AI searches your past chats (`chat_search`):
+  one ranked search over every chat's words, best match first, with words in quotes found exactly. Its **Searched
+  past chats for "…"** line opens to the chats found and **Open chat at this message**. The same search is yours in
+  <kbd>⌘</kbd> <kbd>K</kbd> › **Search every chat** (<kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>F</kbd>).
+- **One question at a time.** When an AI needs you, it asks one question as a compact card: a few choices with its
+  pick first, **Or say it your way…**, and **Not right now** (it carries on with its best guess and says what it
+  assumed). Your answer goes as your own message and the card folds to one line. Only one card shows in a chat at a
+  time, and a chat with a question waiting has a dot in the sidebar.
+
+Your notes stay on this computer, and nothing is erased: an undone or tidied file goes to a `.trash` or `.archive`
+folder, and the history of every change sits in `Knowledge/.fridae-learning/`.
+
 ## Studio mode
 
 A whole team of AI helpers builds one game, stage by stage, while you get on with other things.
@@ -406,24 +455,8 @@ Knowledge → Roblox → Games, under the game's name, and only that game's chat
 see them. Setup → General → Your notes opens the folder; edit or delete them
 whenever you like.
 
-When an AI finds a better way to do something a skill covers, it fixes that
-skill in place (`rbx_skill patch`) instead of saving a near-copy. Skills an AI
-made that go unused are tidied: after 14 days they're marked unused and
-suggested last, after 30 days they're put away in their Skills folder's
-`.archive`. Your own skills and the vault's are never touched, and nothing is
-deleted. Settings → Knowledge → Skills cleanup shows the counts and the unused
-and put-away skills, with Open, Keep (never tidy it) and Restore.
-
-Settings → Knowledge → Change history lists the last 50 changes to your notes,
-rules, About you and skills: what changed, who changed it (Fridae's reviewer,
-the AI in a named chat, or you) and when, each with Open and Undo, and "Show
-older changes" for the rest. A change the safety scan worried about says
-"Fridae flagged this" and why. On the Knowledge map, notes and skills Fridae
-made wear a small ring, skills nobody has used lately are drawn at half
-brightness and put-away ones are left off; the "Learned by Fridae" chip beside
-the map's "?" fades everything else back. The Usage page's Learning tile counts
-the notes, rules and skills learned in the days shown, the reviews run and the
-reviewer's tokens.
+Skill fixes, the skills cleanup, the change history and what the Knowledge map and
+Usage page show of it are in [Fridae learns with you](#fridae-learns-with-you).
 
 Review pictures and clips stay out of the game's git history (the run writes
 `.fridae/.gitignore`), so the repository stays small enough to push.
