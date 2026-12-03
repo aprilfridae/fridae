@@ -161,6 +161,17 @@ for (let o = 0; o < K; o++) {
 }
 ITEMS.push({ kind: 2, o: 0, k: 0, z: 0 });
 const mix = (p: number, q: number, w: number) => p + (q - p) * w;
+const clamp01 = (al: number) => Math.max(0, Math.min(1, al));
+/* Shared accent palette for both the full chat atom and the mini sidebar atom: pure `--accent` on trails and in light
+   mode, and an accent-tinted luminous highlight (45% towards white) for cores/stars in dark mode so both match identically. */
+const atomCol = (al: number) => `rgba(${ink.r},${ink.g},${ink.b},${clamp01(al)})`;
+function atomHot(al: number) {
+  if (ink.light) return atomCol(al);
+  const hr = Math.round(ink.r + (255 - ink.r) * 0.45);
+  const hg = Math.round(ink.g + (255 - ink.g) * 0.45);
+  const hb = Math.round(ink.b + (255 - ink.b) * 0.45);
+  return `rgba(${hr},${hg},${hb},${clamp01(al)})`;
+}
 
 function draw(a: Atom, now: number) {
   if (!inkRead) readInk();
@@ -170,9 +181,7 @@ function draw(a: Atom, now: number) {
   const g = a.c.getContext("2d"); if (!g) return;
   g.setTransform(W / S, 0, 0, W / S, 0, 0);
   g.clearRect(0, 0, S, S);
-  const { r, gg, b, light } = { r: ink.r, gg: ink.g, b: ink.b, light: ink.light };
-  const col = (al: number) => `rgba(${r},${gg},${b},${Math.max(0, Math.min(1, al))})`;
-  const hot = (al: number) => (light ? col(al) : `rgba(255,255,255,${Math.max(0, Math.min(1, al))})`);
+  const { light } = ink, col = atomCol, hot = atomHot;
   g.globalCompositeOperation = light ? "source-over" : "lighter";
   const c = S / 2, R = S * 0.33;
   const sprites = ensureGlows();
@@ -249,24 +258,20 @@ function draw(a: Atom, now: number) {
 
 /* ---------- the mini sidebar atom ---------- */
 
-const MINI_ORBITS = [
-  { tilt: 1.08, turn: -Math.PI / 4, speed: 2.5, at: 0.35 },
-  { tilt: 1.08, turn: Math.PI / 4, speed: 2.85, at: Math.PI + 0.35 },
-];
-const MINI_TRAIL = 12, MINI_DT = 0.026;
+/* Three evenly-spaced comet-tailed particles gliding around a tilted 3D orbit that executes a weighted 60°
+   gyroscope snap-turn every 2.2s (no static wireframe rings), sharing the full atom's exact accent palette. */
+const MINI_N = 3, MINI_TRAIL = 14, MINI_DT = 0.022;
 type MiniPt = { x: number; y: number; z: number; f: number };
-const MINI_PTS: MiniPt[][] = MINI_ORBITS.map(() =>
+const MINI_PTS: MiniPt[][] = Array.from({ length: MINI_N }, () =>
   Array.from({ length: MINI_TRAIL + 1 }, () => ({ x: 0, y: 0, z: 0, f: 1 }))
 );
 const MINI_ITEMS: Item[] = [];
-for (let o = 0; o < MINI_ORBITS.length; o++) {
+for (let o = 0; o < MINI_N; o++) {
   for (let k = MINI_TRAIL; k >= 1; k--) MINI_ITEMS.push({ kind: 0, o, k, z: 0 });
   MINI_ITEMS.push({ kind: 1, o, k: 0, z: 0 });
 }
 MINI_ITEMS.push({ kind: 2, o: 0, k: 0, z: 0 });
 
-/* A calm, compact 3D orbital atom for sidebar working rows (no morphing, no 4-point star crossbars): uses the shared
-   clock `now` so working rows turn in unison, and renders one crisp static frame under reduced motion. */
 function drawMini(a: Atom, now: number) {
   if (!inkRead) readInk();
   const reduced = still();
@@ -276,33 +281,21 @@ function drawMini(a: Atom, now: number) {
   const g = a.c.getContext("2d"); if (!g) return;
   g.setTransform(W / S, 0, 0, W / S, 0, 0);
   g.clearRect(0, 0, S, S);
-  const { r, gg, b, light } = { r: ink.r, gg: ink.g, b: ink.b, light: ink.light };
-  const col = (al: number) => `rgba(${r},${gg},${b},${Math.max(0, Math.min(1, al))})`;
-  g.globalCompositeOperation = "source-over";
+  const { light } = ink, col = atomCol, hot = atomHot;
+  g.globalCompositeOperation = light ? "source-over" : "lighter";
   const c = S / 2, R = S * 0.37, scale = S / 16;
   const sprites = ensureGlows();
 
-  /* whisper-faint tilted orbital rings behind the electrons and nucleus */
-  g.lineWidth = (light ? 0.8 : 0.75) * scale;
-  g.strokeStyle = col(0.34);
-  for (let o = 0; o < MINI_ORBITS.length; o++) {
-    const ob = MINI_ORBITS[o];
-    g.save();
-    g.translate(c, c);
-    g.rotate(ob.turn + t * 0.28);
-    g.beginPath();
-    g.ellipse(0, 0, R, R * Math.cos(ob.tilt), 0, 0, Math.PI * 2);
-    g.stroke();
-    g.restore();
-  }
-
-  const maxK = reduced ? 0 : MINI_TRAIL;
-  for (let o = 0; o < MINI_ORBITS.length; o++) {
-    const ob = MINI_ORBITS[o], cosT = Math.cos(ob.tilt), sinT = Math.sin(ob.tilt);
+  const maxK = reduced ? 6 : MINI_TRAIL;
+  for (let o = 0; o < MINI_N; o++) {
+    const phase = o * ((Math.PI * 2) / MINI_N);
     for (let k = 0; k <= maxK; k++) {
-      const tk = t - k * MINI_DT, rot = ob.turn + tk * 0.28, ang = ob.at + tk * ob.speed;
-      const lx = Math.cos(ang), ly = Math.sin(ang) * cosT, z = Math.sin(ang) * sinT;
-      const cr = Math.cos(rot), sr = Math.sin(rot), f = 1 + 0.18 * z;
+      const tk = t - k * MINI_DT;
+      const ang = phase + tk * 2.9;
+      const tilt = reduced ? 1.02 : 0.96 + 0.18 * Math.sin(tk * 1.45);
+      const rot = -0.45 + (reduced ? 0 : stepped(tk, 2.2, 0.72, TURN) * (Math.PI / 3));
+      const lx = Math.cos(ang), ly = Math.sin(ang) * Math.cos(tilt), z = Math.sin(ang) * Math.sin(tilt);
+      const cr = Math.cos(rot), sr = Math.sin(rot), f = 1 + 0.22 * z;
       const p = MINI_PTS[o][k];
       p.x = (lx * cr - ly * sr) * R * f;
       p.y = (lx * sr + ly * cr) * R * f;
@@ -313,33 +306,37 @@ function drawMini(a: Atom, now: number) {
 
   for (let i = 0; i < MINI_ITEMS.length; i++) {
     const it = MINI_ITEMS[i];
-    it.z = it.kind === 0 ? (MINI_PTS[it.o][it.k].z + MINI_PTS[it.o][it.k - 1].z) * 0.5 : it.kind === 1 ? MINI_PTS[it.o][0].z : 0;
+    if (it.kind === 0) {
+      it.z = it.k > maxK ? -2 : (MINI_PTS[it.o][it.k].z + MINI_PTS[it.o][it.k - 1].z) * 0.5;
+    } else {
+      it.z = it.kind === 1 ? MINI_PTS[it.o][0].z : 0;
+    }
   }
   MINI_ITEMS.sort((x, y) => x.z - y.z);
   g.lineCap = "round";
   for (let i = 0; i < MINI_ITEMS.length; i++) {
     const it = MINI_ITEMS[i];
     if (it.kind === 0) {
-      if (reduced) continue;
+      if (it.k > maxK) continue;
       const p = MINI_PTS[it.o][it.k], q = MINI_PTS[it.o][it.k - 1];
-      const fade = 1 - it.k / (MINI_TRAIL + 1), near = 0.45 + 0.55 * ((p.z + q.z) / 4 + 0.5);
-      g.strokeStyle = col(Math.pow(fade, 1.45) * near * (light ? 0.8 : 0.9));
-      g.lineWidth = (0.3 + 0.85 * fade) * p.f * scale;
+      const fade = 1 - it.k / (maxK + 1), near = 0.45 + 0.55 * ((p.z + q.z) / 4 + 0.5);
+      g.strokeStyle = col(Math.pow(fade, 1.5) * near * (light ? 0.72 : 0.88));
+      g.lineWidth = (0.28 + 0.92 * fade) * p.f * scale;
       g.beginPath(); g.moveTo(c + p.x, c + p.y); g.lineTo(c + q.x, c + q.y); g.stroke();
     } else if (it.kind === 1) {
       const p = MINI_PTS[it.o][0];
-      const near = (p.z + 1) / 2, rad = (0.95 * p.f + 0.2 * Math.max(0, p.z)) * scale, al = 0.5 + 0.5 * near;
+      const near = (p.z + 1) / 2, rad = (0.95 * p.f + 0.24 * Math.max(0, p.z)) * scale, al = 0.45 + 0.55 * near;
       const gr = rad * 2.1;
-      g.globalAlpha = Math.max(0, Math.min(1, al * (light ? 0.65 : 0.95)));
+      g.globalAlpha = clamp01(al);
       g.drawImage(sprites.star, c + p.x - gr, c + p.y - gr, gr * 2, gr * 2);
       g.globalAlpha = 1;
-      g.fillStyle = col(Math.min(1, al + 0.15)); g.beginPath(); g.arc(c + p.x, c + p.y, rad, 0, Math.PI * 2); g.fill();
+      g.fillStyle = hot(al); g.beginPath(); g.arc(c + p.x, c + p.y, rad, 0, Math.PI * 2); g.fill();
     } else {
-      const breathe = reduced ? 1 : 1 + 0.08 * Math.sin(t * 2.2), rc = S * 0.125 * breathe, gr = rc * 2.1;
-      g.globalAlpha = light ? 0.55 : 0.9;
+      const breathe = reduced ? 1 : 1 + 0.1 * Math.sin(t * 2.6), rc = S * 0.13 * breathe, gr = rc * 2.2;
+      g.globalAlpha = light ? 0.6 : 0.9;
       g.drawImage(sprites.core, c - gr, c - gr, gr * 2, gr * 2);
       g.globalAlpha = 1;
-      g.fillStyle = col(1); g.beginPath(); g.arc(c, c, rc * 0.7, 0, Math.PI * 2); g.fill();
+      g.fillStyle = hot(1); g.beginPath(); g.arc(c, c, rc * 0.65, 0, Math.PI * 2); g.fill();
     }
   }
   a.drawn = true;
