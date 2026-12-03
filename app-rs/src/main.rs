@@ -21,6 +21,7 @@ mod board;
 mod caps;
 mod carry;
 mod categories;
+mod chat_index;
 mod claude_live;
 mod codemap;
 mod codex;
@@ -142,6 +143,7 @@ fn app_start() -> Option<String> {
     agents::new_agent(None);
     agents::keep_awake();
     thread::spawn(usage::tidy);
+    chat_index::warm(); // past-chat search: every chat's words read on a thread of its own
     if testing.is_some() {
         return testing;
     }

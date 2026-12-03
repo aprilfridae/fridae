@@ -4636,6 +4636,7 @@ impl Agent {
             } else {
                 let _ = fs::remove_file(&tmp);
             }
+            crate::chat_index::note_saved(&self.id);
             self.st.lock().unwrap().saved_at = paths::now_secs();
         }
     }
@@ -9113,6 +9114,7 @@ pub fn moved_away(id: &str, mv: &str) -> Result<(), String> {
     // under the chat's own save lock, so a save at its turn's end never puts the file back (`Agent::save`)
     let _guard = open.as_ref().map(|a| a.save_lock.lock().unwrap_or_else(|e| e.into_inner()));
     fs::rename(chat_file(&id), moved_dir().join(format!("{id}.json"))).map_err(|_| "That chat is gone.".to_string())?;
+    crate::chat_index::note_deleted(&id);
     // (a conversation that came with it and waited here went on with it)
     let _ = fs::remove_dir_all(carried_dir(&id));
     remember_open();
@@ -9130,6 +9132,7 @@ pub fn delete_chat(chat_id: &str) -> bool {
     // under the chat's own save lock, so a save at its turn's end never puts the file back (`Agent::save`)
     let _guard = open.as_ref().map(|a| a.save_lock.lock().unwrap_or_else(|e| e.into_inner()));
     let moved = fs::rename(chat_file(&chat_id), deleted_dir().join(format!("{chat_id}.json"))).is_ok();
+    crate::chat_index::note_deleted(&chat_id);
     remember_open();
     moved
 }
@@ -9137,7 +9140,7 @@ pub fn delete_chat(chat_id: &str) -> bool {
 /// Put a deleted chat back among the saved ones.
 pub fn restore_chat(chat_id: &str) -> bool {
     let chat_id = paths::base_name(chat_id);
-    fs::rename(deleted_dir().join(format!("{chat_id}.json")), chat_file(&chat_id)).is_ok()
+    fs::rename(deleted_dir().join(format!("{chat_id}.json")), chat_file(&chat_id)).is_ok() && { crate::chat_index::note_restored(&chat_id); true }
 }
 
 /// Delete in Project details (`projects::delete`), never while one of the project's chats is working. Once it is done,
