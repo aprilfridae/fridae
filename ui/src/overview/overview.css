@@ -92,3 +92,14 @@
 .ob-head { display: flex; align-items: center; gap: 12px; min-height: var(--h-s); padding: 0 24px; }
 .ob-head .sub { margin: 0; flex: 1; font-size: 13px; }
 #ap-sk-go { font-size: inherit; }
+/* "Learned by Fridae" (Knowledge.tsx): one quiet chip beside the map's "?", filled with the text colour when on */
+.kn-chip { position: absolute; z-index: 1; left: calc(16px + var(--h-s) + 8px); bottom: 16px; display: inline-flex; align-items: center; gap: 6px; height: var(--h-s); padding: 0 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); color: var(--dim); font-size: 12px; font-weight: 500; white-space: nowrap; cursor: pointer; transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease; }
+/* on a narrow map the words give way, never the count: it stays inside the map */
+.kn-chip { max-width: calc(100% - 16px - var(--h-s) - 8px - 16px); }
+.kn-chip svg, .kn-chip-n { flex: none; }
+.kn-chip-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.kn-chip:hover { color: var(--text); background: var(--raised); }
+.kn-chip.on { color: var(--bg); background: var(--text); border-color: var(--text); }
+.kn-chip-n { font-variant-numeric: tabular-nums; color: var(--faint); }
+.kn-chip.on .kn-chip-n { color: color-mix(in srgb, var(--bg) 65%, transparent); }
+@media (prefers-reduced-motion: reduce) { .kn-chip { transition: none; } }

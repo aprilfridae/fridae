@@ -390,6 +390,31 @@ def knowledge0():
         texts[notes[i]["path"]] = body
     return {"notes": notes, "links": sorted({(min(by[a], by[b]), max(by[a], by[b])) for a, b in KN_LINKS}), "categories": kn_categories(notes)}, texts
 KN, KN_TEXT = knowledge0()
+# MOCK_LEARNING=1: what Fridae learned (the learning loop's marks): a few notes and skills made by the reviewer or an
+# AI (madeBy), one skill unused (stale) and one put away (archived, not drawn); the change history; and the Usage
+# page's reviewer turns and learned events
+LEARNING = bool(os.environ.get("MOCK_LEARNING"))
+LEARNED_BY = {"Menu Motion": ("reviewer", "active"), "Buttons That Feel Good": ("reviewer", "active"), "Shop Screens": ("ai", "active"),
+              "Lava stage": ("reviewer", "active"), "Checkpoints": ("ai", "active"), "Colour palette": ("user", "active"),
+              "economy-design": ("reviewer", "stale"), "game-bible": ("ai", "active"), "ui-ux-pro-max": ("ai", "archived")}
+for _n in KN["notes"]:
+    _m = LEARNED_BY.get(_n["title"]) if LEARNING else None
+    _n["madeBy"], _n["uses"], _n["state"] = (_m[0], 3, _m[1]) if _m else (None, 0, "active")
+def learning_history(now):
+    rows = [("Menus use the logo's soft blue, never purple.md", "note", "create", "reviewer", "Shop menu redo", "Claude", None, 240),
+            ("roblox-ui-kit/SKILL.md", "skill", "patch", "reviewer", "Shop menu redo", "Claude", None, 260),
+            ("egg-hatch-sequence/SKILL.md", "skill", "create", "ai:c2", "Egg hatch effects", "Claude", ["exfil"], 26 * 3600),
+            ("About you.md", "profile", "edit", "user", None, None, None, 2 * 86400),
+            ("Lava stage.md", "note", "create", "reviewer", "Lava pass", "Gemini", None, 3 * 86400),
+            ("Checkpoints.md", "rule", "create", "ai:c1", "Obby polish", "Gemini", None, 4 * 86400),
+            ("pet-trade-dupe-check/SKILL.md", "skill", "archive", "cleanup", None, None, None, 6 * 86400)]
+    out = []
+    for k, (path, kind, action, by, chat, ai, flag, ago) in enumerate(rows):
+        c = {"id": "%d-%06x" % (int((now - ago) * 1000), k), "at": now - ago, "by": by, "chat": "c%d" % k if chat else None, "kind": kind, "action": action,
+             "path": "/Users/demo/Fridae Studios/Knowledge/UI and UX/" + ("Skills/" if kind == "skill" else "") + path, "flag": flag}
+        if chat: c["chat_name"], c["chat_ai"] = chat, ai
+        out.append(c)
+    return out
 _cats = {n["category"] for n in KN["notes"]}
 SORTED = {"line": {"message": "Sorted %d skills and %d notes into %d categories." % (sum(1 for n in KN["notes"] if n["kind"] == "skill"), 15, len(_cats)), "at": NOW}}
 
@@ -867,6 +892,18 @@ class H(BaseHTTPRequestHandler):
                                          {"id": "test-plan", "description": "Write a test plan for a feature.", "applies": "both", "native": False}]})
         if p == "/api/chat-usage":
             return self.send({"turns": 6, "input": 18400, "output": 9200, "cache_read": 1203000, "cache_write": 64000, "total": 1294600, "cost": 2.41, "costed": 6, "unreported": 0})
+        if p == "/api/learning/history" and LEARNING:
+            HIST = S.setdefault("history", learning_history(time.time()))
+            before = q.get("before", [""])[0]
+            rows = HIST[[c["id"] for c in HIST].index(before) + 1:] if before in [c["id"] for c in HIST] else ([] if before else HIST)
+            return self.send({"ok": True, "changes": rows[:int(q.get("limit", ["50"])[0])]})
+        if p == "/api/learning/undo" and LEARNING:
+            HIST = S.setdefault("history", learning_history(time.time()))
+            hit = next((c for c in HIST if c["id"] == (body or {}).get("id")), None)
+            if not hit: return self.send({"ok": False, "why": "No such change"})
+            if hit["kind"] == "profile": return self.send({"ok": False, "why": "Changed since", "path": hit["path"]})
+            HIST.insert(0, {"id": "%d-ffffff" % int(time.time() * 1000), "at": time.time(), "by": "user", "chat": None, "kind": hit["kind"], "action": "undo", "path": hit["path"], "flag": None, "undoes": hit["id"]})
+            return self.send({"ok": True, "path": hit["path"]})
         if p == "/api/knowledge-graph": return self.send({"notes": KN["notes"], "links": [list(l) for l in KN["links"]], "categories": KN["categories"]})
         # Setup's skills: the library (one entry per skill on the map, with its category) and, once, the line saying
         # how the skills and notes were sorted into categories; {action: "sorted_seen"} says it was shown
@@ -932,7 +969,17 @@ class H(BaseHTTPRequestHandler):
             return self.send({"ok": True, "styles": []})
         if p == "/api/usage" and os.environ.get("MOCK_DEMO"):
             sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import demo
-            return self.send({"ok": True, "records": [r for r in demo.usage(time.time()) if r["t"] >= float((body or {}).get("since") or 0)]})
+            since = float((body or {}).get("since") or 0); now = time.time()
+            recs = [r for r in demo.usage(now) if r["t"] >= since]
+            learning = None
+            if LEARNING:
+                for k in range(9):
+                    t = now - k * 70000 - 3000; ai = "claude" if k % 3 else "gemini"; i, o, c = 3200 + k * 150, 380, 600
+                    if t >= since: recs.append({"t": t, "ai": ai, "chat": "c%d" % k, "tag": "reviewer", "input": i, "output": o, "cache_read": c, "cache_write": 0, "total": i + o + c, "cost": None})
+                kinds = ["note", "note", "rule", "skill", "note", "profile", "note", "skill", "rule", "note", "profile", "note"]
+                ev = [{"at": now - k * 50000 - 600, "kind": kd, "action": "patch" if kd == "skill" and k % 2 else "create", "by": "reviewer" if k % 3 else "ai", "path": ""} for k, kd in enumerate(kinds)]
+                learning = {"learned": {"events": [e for e in ev if e["at"] >= since]}}
+            return self.send({"ok": True, "records": recs, "learning": learning})
         if p == "/api/compact-settings":   # config compact_idle and compact_after
             if "idle" in body:
                 if body["idle"] not in ("on_return", "before_cache_expires", "off"): return self.send({"error": "Pick one of the choices."})

@@ -9,7 +9,7 @@ import { api } from "../api";
 import { cell, store } from "../store";
 import { md } from "../chat/md";
 import { wireChips } from "../chat/appTools";
-import { KnowledgeMap, linkKey, type Graph } from "./kmap";
+import { KnowledgeMap, learned, linkKey, shown, type Graph } from "./kmap";
 import { pointerMoved, useSlideOn } from "../ui/slide";
 import "../palette/palette.css";
 
@@ -43,6 +43,31 @@ function render(text: string, title: string, targets: Record<string, number>) {
   }))).join("");
 }
 
+/* the server's link targets ({link key: its note number}) as numbers on the map, leaving out notes not drawn */
+let onMap: Int32Array | null = null;
+function mapped(t: unknown): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!t || typeof t !== "object") return out;
+  for (const [k, v] of Object.entries(t as Record<string, unknown>)) { const i = Number(v), j = onMap && i >= 0 && i < onMap.length ? onMap[i] : i; if (j >= 0) out[k] = j; }
+  return out;
+}
+
+/* "Learned by Fridae": the one filter on the map, beside its "?" (shown once Fridae has made something). On, the notes
+   and skills the learning reviewer or an AI made stay bright and the rest fade back. */
+export const learnedOnly = cell(false);
+function LearnedChip({ map }: { map: KnowledgeMap }) {
+  const on = learnedOnly.use();
+  useEffect(() => { map.showLearned(on); }, [on, map]);
+  if (!map.learnedCount) return null;
+  const n = map.learnedCount, says = n + (n === 1 ? " note or skill Fridae made" : " notes and skills Fridae made");
+  return (
+    <button class={"kn-chip" + (on ? " on" : "")} id="kn-learned" aria-pressed={on} title={on ? "Show every note" : "Show only the " + says} onClick={() => learnedOnly.set(!on)}>
+      <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><circle cx="6" cy="6" r="1.8" fill="currentColor" stroke="none" /><circle cx="6" cy="6" r="4.4" /></svg>
+      <span class="kn-chip-t">Learned by Fridae</span><span class="kn-chip-n">{n}</span>
+    </button>
+  );
+}
+
 function Panel({ map, i, go, close }: { map: KnowledgeMap; i: number; go(i: number): void; close(): void }) {
   const note = map.g.notes[i], [text, setText] = useState<string | null>(null), targets = useRef<Record<string, number>>({}), [err, setErr] = useState(""), [said, setSaid] = useState("");
   const body = useRef<HTMLDivElement>(null), box = useRef<HTMLElement>(null);
@@ -57,7 +82,7 @@ function Panel({ map, i, go, close }: { map: KnowledgeMap; i: number; go(i: numb
   const linked = useMemo(() => map.near[i].slice().sort((a, b) => map.g.notes[a].title.localeCompare(map.g.notes[b].title)), [map, i]);
   useEffect(() => {
     let live = true; setText(null); setErr(""); setSaid("");
-    api("/api/knowledge-note?path=" + encodeURIComponent(note.path)).then((r) => { if (!live) return; if (r && r.ok) { targets.current = (r.targets && typeof r.targets === "object") ? r.targets : {}; setText(r.text || ""); } else setErr((r && r.error) || "That note could not be read."); }, () => live && setErr("That note could not be read."));
+    api("/api/knowledge-note?path=" + encodeURIComponent(note.path)).then((r) => { if (!live) return; if (r && r.ok) { targets.current = mapped(r.targets); setText(r.text || ""); } else setErr((r && r.error) || "That note could not be read."); }, () => live && setErr("That note could not be read."));
     return () => { live = false; };
   }, [note.path]);
   useEffect(() => { if (body.current) { body.current.innerHTML = text === null ? "" : render(text, note.title, targets.current); wireChips(body.current, ""); (body.current.parentElement as HTMLElement).scrollTop = 0; } }, [text]);
@@ -77,6 +102,7 @@ function Panel({ map, i, go, close }: { map: KnowledgeMap; i: number; go(i: numb
             <div><dt>Category</dt><dd><i class={skill ? "skill" : ""} style={{ background: c }} />{at.category}</dd></div>
             {where && <div><dt>Section</dt><dd>{where}</dd></div>}
             {skill && <div><dt>Kind</dt><dd>Skill</dd></div>}
+            {learned(note) && <div><dt>Made by</dt><dd>{note.madeBy === "reviewer" ? "Fridae's reviewer" : "An AI in a chat"}{note.state === "stale" ? " · unused" : ""}</dd></div>}
           </dl></div>
         <button class="icon kn-x" aria-label="Close the note" title="Close the note" onClick={close}><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" /></svg></button>
       </header>
@@ -189,7 +215,9 @@ export function Knowledge() {
         if (!live) return;
         if (!g || !Array.isArray(g.notes)) { begun = false; setState("error"); return; }
         if (!g.notes.length) { setState("empty"); return; }
-        km = current = new KnowledgeMap(host.current!, g, (i) => setOpen(i), () => {});
+        /* skills put away are not drawn at all */
+        const view = shown(g); onMap = view.at;
+        km = current = new KnowledgeMap(host.current!, view.g, (i) => setOpen(i), () => {});
         const ok = await km.start().catch(() => false);
         if (!live) return;
         if (!ok) { km.dispose(); km = current = null; setState("no3d"); return; }
@@ -220,6 +248,7 @@ export function Knowledge() {
     <div class="kn">
       <div class="g3 kn-host" ref={host} role="img" aria-label={map ? "Map of " + map.g.notes.length + " notes in " + map.cats.length + (map.cats.length === 1 ? " category" : " categories") + " (" + map.cats.join(", ") + "), and " + map.g.links.length + " links between them" : "Map of your notes"} />
       {words && <p class="kn-state">{words}{state === "error" && <> <button class="linkish" onClick={() => again.current()}>Try again</button></>}</p>}
+      {map && <LearnedChip map={map} />}
       {map && open >= 0 && <Panel map={map} i={open} go={(i) => setOpen(i)} close={() => setOpen(-1)} />}
     </div>
   );

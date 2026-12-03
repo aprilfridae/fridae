@@ -11,9 +11,11 @@
 //!
 //! A skill is one point (its SKILL.md, titled by its folder's name), so a `[[skill-name]]` link reaches it.
 //!
-//! GET /api/knowledge-graph is `{notes: [{id, title, group, category, section, sectionKind, kind, shelf, path}],
+//! GET /api/knowledge-graph is `{notes: [{id, title, group, category, section, sectionKind, kind, shelf, path, madeBy,
+//! uses, state}],
 //! links: [[a, b], ...], categories: [...]}` (group is the category; sectionKind is section, skills, game or top;
-//! kind is note or skill; categories in Setup's order). A link is resolved
+//! kind is note or skill; categories in Setup's order; madeBy is the first `create` line's `by` in the change history
+//! (reviewer, ai, user...) or null, and uses and state, for a skill, come from skills.json). A link is resolved
 //! the way the note apps do it: by file name, whatever the case, without its `|alias` or `#heading`. A link to no note
 //! is left out, and two notes are joined once however many times they name each other. The answer is kept, keyed on
 //! every note's path, size and time of change, so asking again is only a walk over the folders.
@@ -285,6 +287,15 @@ fn signature(sources: &[Source], notes: &[Found]) -> u64 {
     for s in sources {
         s.root.hash(&mut h);
         format!("{:?}", s.kind).hash(&mut h);
+        // the change history and skills.json give notes their madeBy, uses and state
+        if s.kind == Kind::Knowledge {
+            for f in crate::skill_usage::learned_files(&s.root) {
+                if let Ok(m) = fs::metadata(&f) {
+                    m.len().hash(&mut h);
+                    m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_nanos()).hash(&mut h);
+                }
+            }
+        }
     }
     for n in notes {
         n.path.hash(&mut h);
@@ -363,7 +374,7 @@ pub fn links_in(text: &str) -> Vec<String> {
 
 /// The map from a set of notes: each note's links resolved to the notes they name, each pair once. With it, for
 /// each note (by path), what its links name: {link key: note id}, which the note's panel uses for its links.
-fn build(notes: &[Found]) -> (Value, HashMap<String, Value>) {
+fn build(sources: &[Source], notes: &[Found]) -> (Value, HashMap<String, Value>) {
     let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
     for (i, n) in notes.iter().enumerate() {
         by_name.entry(n.title.to_lowercase()).or_default().push(i);
@@ -389,13 +400,30 @@ fn build(notes: &[Found]) -> (Value, HashMap<String, Value>) {
         targets.insert(n.path.display().to_string(), Value::Object(mine));
     }
     let categories = category_order(notes);
+    // what Fridae learned (the change history and skills.json of each Knowledge folder)
+    let learned: Vec<Option<(HashMap<String, String>, std::collections::BTreeMap<String, crate::skill_usage::Item>)>> =
+        sources.iter().map(|s| (s.kind == Kind::Knowledge).then(|| crate::skill_usage::learned_in(&s.root))).collect();
     let notes: Vec<Value> = notes
         .iter()
         .enumerate()
         .map(|(i, n)| {
             let p = &n.place;
+            let (mut made_by, mut uses, mut state) = (None, 0, "active");
+            if let Some((made, skills)) = learned.get(n.source).and_then(|l| l.as_ref()) {
+                if let Some(key) = crate::skill_usage::learned_key(&sources[n.source].root, &n.path) {
+                    made_by = made.get(&key).cloned();
+                    if let Some(it) = skills.get(&key) {
+                        uses = it.uses;
+                        state = it.state.as_str();
+                        if made_by.is_none() && !it.made_by.is_empty() {
+                            made_by = Some(it.made_by.clone());
+                        }
+                    }
+                }
+            }
             json!({"id": i, "title": n.title, "group": p.category, "category": p.category, "section": p.section, "sectionKind": p.section_kind,
-                   "kind": p.kind, "shelf": p.shelf, "path": n.path.display().to_string()})
+                   "kind": p.kind, "shelf": p.shelf, "path": n.path.display().to_string(),
+                   "madeBy": made_by, "uses": uses, "state": state})
         })
         .collect();
     (json!({"notes": notes, "links": links, "categories": categories}), targets)
@@ -423,7 +451,7 @@ fn look(sources: &[Source]) -> (Vec<Found>, u64) {
 pub fn graph_with(sources: &[Source], cache: &mut Cache) -> Value {
     let (notes, sig) = look(sources);
     if cache.sig != Some(sig) {
-        (cache.value, cache.targets) = build(&notes);
+        (cache.value, cache.targets) = build(sources, &notes);
         cache.sig = Some(sig);
         cache.builds += 1;
     }
@@ -444,7 +472,7 @@ pub fn graph() -> Value {
     if let Some(c) = cache().as_ref().filter(|c| c.sig == Some(sig)) {
         return c.value.clone();
     }
-    let (value, targets) = build(&notes);
+    let (value, targets) = build(&sources, &notes);
     let mut guard = cache();
     let c = guard.get_or_insert_with(Cache::default);
     (c.value, c.targets, c.sig) = (value.clone(), targets, Some(sig));
@@ -836,5 +864,83 @@ mod tests {
         assert!(note_path(&notes.join("Menu.md").display().to_string(), &sources).is_ok());
         assert_eq!(plain(Path::new(r"\\?\C:\Users\me\notes\Menu.md")), PathBuf::from(r"C:\Users\me\notes\Menu.md"));
         assert_eq!(plain(Path::new("/home/me/notes/Menu.md")), PathBuf::from("/home/me/notes/Menu.md"));
+    }
+
+    #[test]
+    fn learned_notes_carry_made_by_and_state() {
+        let root = dir("learned-meta");
+        let know = root.join("Knowledge");
+        let shipped = know.join("Roblox/05 UI and UX/Shipped Guide.md");
+        let rev_note = know.join("Roblox/Games/Obby/Blue Palette.md");
+        let ai_note = know.join("UI and UX/Rounded Corners.md");
+        let user_note = know.join("UI and UX/My Own Note.md");
+        let stale_skill = know.join("UI and UX/Skills/menu-fades/SKILL.md");
+        let archived_skill = know.join("UI and UX/Skills/old-one/SKILL.md");
+        write(&shipped, "shipped");
+        write(&rev_note, "blue");
+        write(&ai_note, "rounded");
+        write(&user_note, "mine");
+        write(&stale_skill, "---\nname: menu-fades\n---\nFade.\n");
+        write(&archived_skill, "---\nname: old-one\n---\nOld.\n");
+        write(&know.join(".fridae-vault/shipped.json"), r#"{"files": {"Roblox/05 UI and UX/Shipped Guide.md": "h"}}"#);
+
+        let learn = know.join(".fridae-learning");
+        let ledger = [
+            json!({"id": "1-a", "at": 100.0, "by": "reviewer", "kind": "note", "action": "create", "path": rev_note}),
+            json!({"id": "2-b", "at": 110.0, "by": "user", "kind": "note", "action": "edit", "path": rev_note}),
+            json!({"id": "3-c", "at": 120.0, "by": "ai:c17", "kind": "note", "action": "create", "path": ai_note}),
+            json!({"id": "4-d", "at": 130.0, "by": "user", "kind": "note", "action": "create", "path": user_note}),
+            json!({"id": "5-e", "at": 140.0, "by": "reviewer", "kind": "skill", "action": "create", "path": stale_skill}),
+            json!({"id": "6-f", "at": 150.0, "by": "ai:c9", "kind": "skill", "action": "create", "path": archived_skill}),
+        ];
+        write(&learn.join("ledger.jsonl"), &(ledger.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n") + "\n"));
+        let skills_json = json!({
+            "format": 1,
+            "skills": {
+                "UI and UX/Skills/menu-fades": {"made_by": "reviewer", "made_at": 140.0, "uses": 4, "last_used": 145.0, "state": "stale", "pinned": false},
+                "UI and UX/Skills/old-one": {"made_by": "ai", "made_at": 150.0, "uses": 1, "last_used": 150.0, "state": "archived", "pinned": false}
+            }
+        });
+        write(&learn.join("skills.json"), skills_json.to_string().as_str());
+
+        let sources = vec![Source { root: know.clone(), shelf: "vault".into(), kind: Kind::Knowledge }];
+        let mut cache = Cache::default();
+        let v = graph_with(&sources, &mut cache);
+        let by: HashMap<String, Value> = v["notes"].as_array().unwrap().iter().map(|n| (n["title"].as_str().unwrap().to_string(), n.clone())).collect();
+
+        assert_eq!(by["Shipped Guide"]["madeBy"], Value::Null);
+        assert_eq!(by["Shipped Guide"]["uses"], 0);
+        assert_eq!(by["Shipped Guide"]["state"], "active");
+
+        assert_eq!(by["Blue Palette"]["madeBy"], "reviewer", "first create line wins over later user edit");
+        assert_eq!(by["Blue Palette"]["state"], "active");
+
+        assert_eq!(by["Rounded Corners"]["madeBy"], "ai");
+        assert_eq!(by["My Own Note"]["madeBy"], "user");
+
+        assert_eq!(by["menu-fades"]["madeBy"], "reviewer");
+        assert_eq!(by["menu-fades"]["uses"], 4);
+        assert_eq!(by["menu-fades"]["state"], "stale");
+
+        assert_eq!(by["old-one"]["madeBy"], "ai");
+        assert_eq!(by["old-one"]["uses"], 1);
+        assert_eq!(by["old-one"]["state"], "archived");
+
+        // updating skills.json invalidates the cached graph even when no .md file changed
+        let updated = json!({
+            "format": 1,
+            "skills": {
+                "UI and UX/Skills/menu-fades": {"made_by": "reviewer", "made_at": 140.0, "uses": 5, "last_used": 200.0, "state": "active", "pinned": false},
+                "UI and UX/Skills/old-one": {"made_by": "ai", "made_at": 150.0, "uses": 1, "last_used": 150.0, "state": "archived", "pinned": false}
+            }
+        });
+        write(&learn.join("skills.json"), &updated.to_string());
+        fs::File::options().write(true).open(learn.join("skills.json")).unwrap()
+            .set_modified(SystemTime::now() + Duration::from_secs(5)).unwrap();
+        let v2 = graph_with(&sources, &mut cache);
+        assert_eq!(cache.builds, 2);
+        let by2: HashMap<String, Value> = v2["notes"].as_array().unwrap().iter().map(|n| (n["title"].as_str().unwrap().to_string(), n.clone())).collect();
+        assert_eq!(by2["menu-fades"]["uses"], 5);
+        assert_eq!(by2["menu-fades"]["state"], "active");
     }
 }

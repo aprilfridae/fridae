@@ -79,7 +79,10 @@ export type FollowUp = "queue" | "steer";
 export type Sum = { total: number; input: number; output: number; cached: number; cacheWrite: number; cost: number; turns: number; quiet: number };
 /* `today`: each AI's sum for today; `days`: up to 30 days, oldest first, each day's full totals by AI */
 export type UsageDay = { at: number; by: Record<string, Sum> };
-export type UsageToday = { all: Sum; first: boolean; rows: [string, Sum, string, string][]; today: Record<string, Sum>; days: UsageDay[]; records: any[] };
+/* `learned`: what Fridae learned in the days asked for (the change history: {at, kind, action, by}), for Usage's
+   Learning tile */
+export type Learned = { at: number; kind: string; action: string; by: string };
+export type UsageToday = { all: Sum; first: boolean; rows: [string, Sum, string, string][]; today: Record<string, Sum>; days: UsageDay[]; records: any[]; learned?: Learned[] };
 /* `text` is Settings' longer words, `short` the Promos tab's */
 export type EngineRow = { text: string; short: string; button: string; error: string; bar: number; ready: boolean; running: boolean; title: string };
 

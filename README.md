@@ -408,6 +408,17 @@ suggested last, after 30 days they're put away in their Skills folder's
 deleted. Settings → Knowledge → Skills cleanup shows the counts and the unused
 and put-away skills, with Open, Keep (never tidy it) and Restore.
 
+Settings → Knowledge → Change history lists the last 50 changes to your notes,
+rules, About you and skills: what changed, who changed it (Fridae's reviewer,
+the AI in a named chat, or you) and when, each with Open and Undo, and "Show
+older changes" for the rest. A change the safety scan worried about says
+"Fridae flagged this" and why. On the Knowledge map, notes and skills Fridae
+made wear a small ring, skills nobody has used lately are drawn at half
+brightness and put-away ones are left off; the "Learned by Fridae" chip beside
+the map's "?" fades everything else back. The Usage page's Learning tile counts
+the notes, rules and skills learned in the days shown, the reviews run and the
+reviewer's tokens.
+
 Review pictures and clips stay out of the game's git history (the run writes
 `.fridae/.gitignore`), so the repository stays small enough to push.
 

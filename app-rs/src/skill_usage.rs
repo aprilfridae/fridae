@@ -54,7 +54,7 @@ pub enum SkillState {
 }
 
 impl SkillState {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             SkillState::Active => "active",
             SkillState::Stale => "stale",
@@ -235,6 +235,35 @@ fn made_from_ledger(know: &Path) -> HashMap<String, (String, f64)> {
         }
     }
     out
+}
+
+/// For the Knowledge map (knowledge_graph.rs): every note's and skill's first `create` line in the change history at
+/// `know` as `{key: made_by}` (a note's key is its path below `know`, a skill's its folder's), and skills.json's
+/// skills.
+pub(crate) fn learned_in(know: &Path) -> (HashMap<String, String>, BTreeMap<String, Item>) {
+    let text = std::fs::read_to_string(know.join(LEARN_DIR).join("ledger.jsonl")).unwrap_or_default();
+    let mut made = HashMap::new();
+    for line in text.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+        if v["action"] != "create" {
+            continue;
+        }
+        let (Some(path), Some(by)) = (v["path"].as_str(), v["by"].as_str()) else { continue };
+        if let Some(key) = key_of(know, Path::new(path)) {
+            made.entry(key).or_insert_with(|| made_by_of(by));
+        }
+    }
+    (made, load_in(know).skills)
+}
+
+/// A note's or skill's key below `know`, as `learned_in` has them.
+pub(crate) fn learned_key(know: &Path, path: &Path) -> Option<String> {
+    key_of(know, path)
+}
+
+/// The files `learned_in` reads, for the Knowledge map's signature.
+pub(crate) fn learned_files(know: &Path) -> [PathBuf; 2] {
+    [know.join(LEARN_DIR).join("ledger.jsonl"), file_in(know)]
 }
 
 /// `<home>/Knowledge`.

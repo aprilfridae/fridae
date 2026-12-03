@@ -13,7 +13,7 @@ import { LimitWindows, useNow } from "./Bars";
 import { aiColor, Days, Ring, ShareBar, type ShareSeg } from "./Charts";
 import { checkedLine, limitAccounts, remainingPercent, type Account } from "./limits";
 import {
-  emptySum, formatMetric, loadUsage, newTokens, setUsageMetric, setUsageWindow,
+  emptySum, formatMetric, learningIn, loadUsage, newTokens, setUsageMetric, setUsageWindow,
   summarizeWindow, usageAis, usageId, usageMetric, usagePick, usageWindow,
   type UsageMetric, type WindowDays,
 } from "./usage";
@@ -48,6 +48,13 @@ function Today({ s, first }: { s: Sum; first?: boolean }) {
   );
 }
 
+const plural = (n: number, w: string) => n + w + (n === 1 ? "" : "s");
+/* "3 notes · 1 rule · 2 skills · About you": what was learned, by kind */
+function learnedLine(l: ReturnType<typeof learningIn>) {
+  const parts = [l.notes ? plural(l.notes, " note") : "", l.rules ? plural(l.rules, " rule") : "", l.skills ? plural(l.skills, " skill") : "", l.profile ? "About you" + (l.profile > 1 ? " ×" + l.profile : "") : ""].filter(Boolean);
+  return parts.length ? parts.join(" · ") : "Nothing new yet";
+}
+
 /* the tightest limit an AI has left, over all its accounts */
 function tightest(accounts: Account[], id: string) {
   const ws = accounts.filter((a) => usageId(a.ai) === id).flatMap((a) => a.windows);
@@ -75,6 +82,7 @@ export function UsageWindow() {
   const win = summarizeWindow(records, winDays, projects, here);
   const avgDailyNew = newTokens(win.all) / Math.max(win.activeDays || 1, 1);
   const todaySum = here === "all" ? (usage ? usage.all : emptySum()) : (today[here] || emptySum());
+  const learn = learningIn(records, (usage && usage.learned) || [], winDays, here);
   const cachePct = win.cacheHitRate !== null ? Math.round(win.cacheHitRate * 100) + "%" : "–";
 
   const chartAis = here === "all" ? win.byAi.map(([id]) => id) : [here];
@@ -143,6 +151,12 @@ export function UsageWindow() {
                 <span class="us-kpi-lbl">Est. API value</span>
                 <strong class="us-kpi-val">{win.all.cost > 0 ? "$" + win.all.cost.toFixed(2) : "–"}</strong>
                 <span class="us-kpi-sub">{todaySum.cost > 0 ? "Today $" + todaySum.cost.toFixed(2) : win.all.quiet ? win.all.quiet + " turns unreported" : "Estimated from reported cost"}</span>
+              </div>
+              <div class="us-kpi us-kpi-learn" id="us-learning">
+                <span class="us-kpi-lbl">Learning · {winDays}d</span>
+                <strong class="us-kpi-val">{learn.total}<small> learned</small></strong>
+                <span class="us-kpi-sub">{learnedLine(learn)}</span>
+                <span class="us-kpi-sub">{learn.reviews ? plural(learn.reviews, " review") + " · " + fmtTokens(learn.tokens) + " tokens" + (here === "all" && learn.byAi.length > 1 ? " · " + learn.byAi.map(([id, n]) => aiName(id) + " " + n).join(", ") : "") : "No reviews yet"}</span>
               </div>
             </div>
           </section>

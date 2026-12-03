@@ -13,6 +13,7 @@ import { Rag } from "./Rag";
 import { AboutYou } from "./AboutYou";
 import { Submissions } from "./Submissions";
 import { SkillsCleanup } from "./SkillsCleanup";
+import { History } from "./History";
 import { VaultChoice, useVaultOwn } from "./VaultChoice";
 import { changed, poke, sh, shMode, shPrepare, shSend, shSetMode, vt, vtGo, vtGood, vtKind, vtList, vtReportLine, vtReveal, vtShortName } from "./skills-data";
 
@@ -99,5 +100,5 @@ function Share() {
 }
 export function Knowledge() {
   changed.use();
-  return <><Vault /><AboutYou /><SkillsCleanup /><Rag /><Share /><Submissions /></>;
+  return <><Vault /><AboutYou /><SkillsCleanup /><History /><Rag /><Share /><Submissions /></>;
 }

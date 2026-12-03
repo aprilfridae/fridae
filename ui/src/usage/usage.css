@@ -42,6 +42,12 @@ button.pname:hover { background: var(--hover); }
 /* Hero KPI strip */
 .us-kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 @media (min-width: 780px) { .us-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+/* the Learning tile: the whole row under the four on a narrow or middling window, the fifth beside them on a wide one */
+.us-kpi-learn { grid-column: 1 / -1; }
+/* its two lines wrap rather than cut off: what was learned and the reviews matter in full */
+.us-kpi-learn .us-kpi-sub { white-space: normal; overflow: visible; }
+.us-kpi-learn .us-kpi-val small { font-size: 13px; font-weight: 500; letter-spacing: 0; color: var(--dim); }
+@media (min-width: 1280px) { .us-kpis { grid-template-columns: repeat(5, minmax(0, 1fr)); } .us-kpi-learn { grid-column: auto; } }
 .us-kpi { display: flex; flex-direction: column; gap: 4px; padding: 14px 16px; border-radius: 12px; border: 1px solid var(--line); background: color-mix(in srgb, var(--card) 60%, transparent); min-width: 0; }
 .us-kpi-lbl { font-size: 11px; line-height: 14px; font-weight: 500; color: var(--dim); letter-spacing: 0.01em; }
 .us-kpi-val { font-size: 22px; line-height: 26px; font-weight: 600; letter-spacing: -0.02em; color: var(--text); font-variant-numeric: tabular-nums; }

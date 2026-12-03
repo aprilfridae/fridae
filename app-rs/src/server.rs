@@ -388,7 +388,16 @@ fn learning_get(path: &str, url: &str) -> Option<Reply> {
                 args.extend(["--before", b.as_str()]);
             }
             send_json(match learning_cli(&args) {
-                Some(v @ Value::Array(_)) => json!({"ok": true, "changes": v}),
+                Some(Value::Array(mut v)) => {
+                    // the chat each change was made in, by its name and AI while the chat is still there
+                    for c in v.iter_mut() {
+                        if let Some(a) = c["chat"].as_str().filter(|c| !c.is_empty()).and_then(crate::agents::get) {
+                            c["chat_name"] = json!(a.name());
+                            c["chat_ai"] = json!(crate::expert_ai::ai_name(&a.ai()));
+                        }
+                    }
+                    json!({"ok": true, "changes": v})
+                }
                 _ => json!({"ok": false, "changes": [], "error": "The change history could not be read."}),
             })
         }
@@ -622,7 +631,9 @@ fn post(path: &str, body: Value) -> Reply {
             if crate::limits::stale(Duration::from_secs(60)) {
                 crate::limits::wake_watch();
             }
-            send_json(json!({"ok": true, "records": usage::since(body["since"].as_f64().unwrap_or(0.0))}))
+            let since = body["since"].as_f64().unwrap_or(0.0);
+            // the Learning tile: what Fridae learned and the reviewer's turns in the same days
+            send_json(json!({"ok": true, "records": usage::since(since), "learning": usage::learning_summary(since)}))
         }
         "/api/stop" => {
             let req_id = body["client_request_id"].as_str();

@@ -1,0 +1,21 @@
+/* Settings, Knowledge, Change history (History.tsx): one quiet line per change, its name, then what, who and when;
+   a flagged change wears one small warning badge, nothing else is coloured. */
+.hi-sub { font-size: 12px; line-height: 16px; color: var(--dim); }
+.hi-list { container: hi-list / inline-size; }
+.hi-row { align-items: center; }
+.hi-row.undone b { color: var(--dim); }
+.hi-acts { display: flex; gap: 6px; justify-content: flex-end; grid-row: 1 / span 2; grid-column: 2; }
+.sg-list .hi-row small { grid-column: 1; white-space: normal; overflow: visible; }
+.hi-flag { display: inline-flex; align-items: center; margin-right: 6px; padding: 0 8px; border-radius: 999px; font-size: 11px; line-height: 18px; font-weight: 500; color: var(--warn-ink); background: var(--warn-bg); white-space: nowrap; }
+.hi-note { grid-column: 1 / -1; margin: 4px 0 0; font-size: 12px; line-height: 1.5; color: var(--text); border-left: 2px solid var(--warn); padding-left: 8px; }
+.hi-none { margin: 0; font-size: 12px; line-height: 1.5; color: var(--dim); }
+.hi-more-row { padding-top: 10px; padding-bottom: 10px; }
+.hi-more:disabled { opacity: .5; }
+/* narrow: the name, its line, then the buttons, one under the other */
+@container hi-list (max-width: 420px) {
+  .hi-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .hi-row b span { white-space: normal; overflow-wrap: anywhere; }
+  .hi-acts { grid-row: auto; grid-column: 1; order: 3; justify-content: flex-start; margin-top: 4px; }
+  .sg-list .hi-row small { grid-column: 1; }
+}
+@media (max-width: 420px) { .hi-sub { display: none; } }

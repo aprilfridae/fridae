@@ -1,7 +1,7 @@
 /* Tokens used: POST /api/usage for up to 30 days, summed for today and sliced interactively by 7d/14d/30d window,
    metric, AI, and project in Usage. */
 import { api } from "../api";
-import { cell, store, type Project, type Sum, type UsageDay } from "../store";
+import { cell, store, type Learned, type Project, type Sum, type UsageDay } from "../store";
 import { host } from "../host";
 import { aiName } from "../ai";
 import { fmtTokens } from "../util";
@@ -163,8 +163,31 @@ export async function loadUsage() {
       addRec(days[i].by[id], x);
     }
   }
-  store.set({ usage: { all, first, rows: rows.map(([id, s]) => [id, s, shown(s), said(id, s)]), today: todayBy, days, records: recs } });
+  const learned: Learned[] = Array.isArray(r && r.learning && r.learning.learned && r.learning.learned.events) ? r.learning.learned.events : [];
+  store.set({ usage: { all, first, rows: rows.map(([id, s]) => [id, s, shown(s), said(id, s)]), today: todayBy, days, records: recs, learned } });
 }
 /* after a turn: soon, once, however many asked */
 let timer = 0;
 export function loadUsageSoon() { clearTimeout(timer); timer = setTimeout(loadUsage, 400) as unknown as number; }
+
+/* Usage's Learning tile for the window shown: what Fridae learned in those days (notes, rules, skills, About you), and
+   the learning reviewer's turns (the usage lines tagged "reviewer"), for one AI or every AI */
+export type LearningSum = { notes: number; rules: number; skills: number; profile: number; total: number; reviews: number; tokens: number; byAi: [string, number][] };
+export function learningIn(records: any[], learned: Learned[], windowDays: WindowDays, filterAi: string): LearningSum {
+  const since = dayStarts(windowDays)[0];
+  const out: LearningSum = { notes: 0, rules: 0, skills: 0, profile: 0, total: 0, reviews: 0, tokens: 0, byAi: [] };
+  for (const e of learned) {
+    if (!e || e.at < since) continue;
+    if (e.kind === "note") out.notes++; else if (e.kind === "rule") out.rules++; else if (e.kind === "skill") out.skills++; else if (e.kind === "profile") out.profile++; else continue;
+    out.total++;
+  }
+  const by: Record<string, number> = {};
+  for (const x of records) {
+    if (!x || x.tag !== "reviewer" || x.t < since) continue;
+    const id = usageId(String(x.ai || ""));
+    if (filterAi !== "all" && id !== filterAi) continue;
+    out.reviews++; out.tokens += x.total || 0; by[id] = (by[id] || 0) + 1;
+  }
+  out.byAi = Object.entries(by).sort((a, b) => b[1] - a[1]);
+  return out;
+}

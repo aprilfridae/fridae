@@ -15,7 +15,21 @@ import { ovMode } from "./mode";
 import type { Label, Layout, Space } from "../graph3d/index";
 
 /* a note or skill, as GET /api/knowledge-graph gives it: `group` is its category (older servers send only that) */
-export type Note = { id: number; title: string; group: string; category?: string; section?: string; sectionKind?: string; kind?: string; shelf: string; path: string };
+export type Note = { id: number; title: string; group: string; category?: string; section?: string; sectionKind?: string; kind?: string; shelf: string; path: string;
+  /* who made it (the change history's first create: "reviewer", "ai", "user"...; null when it has none), and for a
+     skill how often it was loaded and whether it is in use, unused ("stale") or put away ("archived") */
+  madeBy?: string | null; uses?: number; state?: string };
+/* made by Fridae: the learning reviewer or an AI in a chat */
+export const learned = (x: Note) => x.madeBy === "reviewer" || x.madeBy === "ai";
+/* the map without the notes that were put away (archived skills are not drawn at all), and for each note the server
+   numbered, its number on the map (-1: left out), so the server's link targets still find their notes */
+export function shown(g: Graph): { g: Graph; at: Int32Array } {
+  const at = new Int32Array(g.notes.length).fill(-1), notes: Note[] = [];
+  g.notes.forEach((x, i) => { if (x.state !== "archived") { at[i] = notes.length; notes.push({ ...x, id: notes.length }); } });
+  if (notes.length === g.notes.length) return { g, at: at.map((_, i) => i) };
+  const links = g.links.filter(([a, b]) => at[a] >= 0 && at[b] >= 0).map(([a, b]) => [at[a], at[b]] as [number, number]);
+  return { g: { ...g, notes, links }, at };
+}
 export type Graph = { notes: Note[]; links: [number, number][]; categories?: string[] };
 /* a section of a category: its name ("" for the files lying straight in the category's folder), its kind (section,
    skills, game, top), its category's number, its notes, its lightness step, and its biggest notes */
@@ -86,6 +100,10 @@ export class KnowledgeMap {
   catTight = new Float64Array(0); grow = new Float64Array(0); grown = new Float64Array(0);
   get groups() { return this.cats; }
   hover = -1; picked = -1; still = false;
+  /* "Learned by Fridae" is on: the notes Fridae made stay bright, the rest fade far back */
+  learnedOnly = false;
+  /* how many notes Fridae made (for the chip), counted once */
+  learnedCount = 0;
   private planned: number[] = [];
   private kept = false;   /* where the notes came to rest is kept (see keepRest) */   /* each section's cluster's planned size (for checks) */
   private disposed = false;   /* let go of (the view closed), perhaps while the 3D code was still coming */
@@ -103,6 +121,7 @@ export class KnowledgeMap {
     const n = g.notes.length;
     this.degree = new Int32Array(n); this.catOf = new Int32Array(n); this.secOf = new Int32Array(n);
     this.near = g.notes.map(() => []);
+    this.learnedCount = g.notes.filter(learned).length;
     for (const [a, b] of g.links) { this.degree[a]++; this.degree[b]++; this.near[a].push(b); this.near[b].push(a); }
     /* the categories: the server's order, then any other in the order the notes come */
     const ci = new Map<string, number>(), add = (c: string) => { if (!ci.has(c)) { ci.set(c, this.cats.length); this.cats.push(c); this.catSecs.push([]); } };
@@ -330,25 +349,30 @@ export class KnowledgeMap {
       const c = cols[this.secOf[i]];
       sp.col[i * 3] = c[0]; sp.col[i * 3 + 1] = c[1]; sp.col[i * 3 + 2] = c[2];
       /* the open note is bigger, fully bright and ringed, whatever the pointer is over */
-      const on = i === this.picked, skill = this.g.notes[i].kind === "skill";
+      const x = this.g.notes[i], on = i === this.picked, skill = x.kind === "skill", mine = learned(x);
       sp.size[i] = this.sizeOf(i);
       sp.shape[i] = skill ? 1 : 0;
-      sp.alpha[i] = on ? 1 : (h < 0 || near.has(i) ? 1 : 0.2) * (lit ? 0.95 : 0.85 * (h >= 0 && near.has(i) ? 1 : dens[this.catOf[i]]));
-      sp.fx[i * 2] = 0; sp.fx[i * 2 + 1] = on ? 1 : 0;
+      /* a note Fridae made wears a small ring; an unused skill is drawn at half; with "Learned by Fridae" on, the rest
+         fade far back */
+      const fade = (x.state === "stale" ? 0.5 : 1) * (this.learnedOnly && !mine ? 0.08 : 1);
+      sp.alpha[i] = on ? 1 : fade * (h < 0 || near.has(i) ? 1 : 0.2) * (lit ? 0.95 : 0.85 * (h >= 0 && near.has(i) ? 1 : dens[this.catOf[i]]));
+      sp.fx[i * 2] = 0; sp.fx[i * 2 + 1] = on ? 1 : mine ? 0.55 * (x.state === "stale" ? 0.6 : 1) : 0;
     }
     /* Light theme: the lines in one quiet tone, those inside a section the clearest and none across categories at
        rest. Dark theme (the night sky): each note's strongest links, across categories too, each end in its own note's
        colour, as threads of light between the stars (fainter in a crowded category). The note under the pointer's in
        its own colour either way. */
     const ink = m.inkColor(), line = lit ? 0.13 : 0.09, p = this.picked, hc = h >= 0 ? cols[this.secOf[h]] : ink;
+    const quiet = (a: number, b: number) => this.learnedOnly && !learned(this.g.notes[a]) && !learned(this.g.notes[b]);
     this.g.links.forEach(([a, b], e) => {
       const mine = h >= 0 && (a === h || b === h);
       /* the note under the pointer: all its lines bright; the open note: all its lines clear; else faint */
       const al = mine ? 0.75 : p >= 0 && (a === p || b === p) ? 0.4 : h >= 0 ? (!this.strong[e] ? 0 : 0.02)
         : !this.strong[e] ? 0 : !lit ? (this.catOf[a] === this.catOf[b] ? 0.2 * Math.max(0.45, dens[this.catOf[a]]) : 0.32) :this.secOf[a] === this.secOf[b] ? line : this.catOf[a] === this.catOf[b] ? line * 0.3 : 0;
+      const al2 = quiet(a, b) && !mine ? al * 0.1 : al;
       for (let end = 0; end < 2; end++) {
         const c = mine ? hc : lit ? ink : cols[this.secOf[end ? b : a]], o = e * 8 + end * 4;
-        sp.lcol[o] = c[0]; sp.lcol[o + 1] = c[1]; sp.lcol[o + 2] = c[2]; sp.lcol[o + 3] = al;
+        sp.lcol[o] = c[0]; sp.lcol[o + 1] = c[1]; sp.lcol[o + 2] = c[2]; sp.lcol[o + 3] = al2;
       }
     });
     /* names: the note under the pointer, its best-linked neighbours, the note that is open */
@@ -367,6 +391,8 @@ export class KnowledgeMap {
     if (fly && i >= 0) this.space?.flyTo(i);
   }
   fit() { this.space?.fit(); }
+  /* "Learned by Fridae" on or off */
+  showLearned(on: boolean) { this.learnedOnly = on; this.look(); this.space?.need(); }
   /* note i's colour (the theme's accent, like every note), for the page around the map */
   colour(_i: number) {
     const m = this.m; if (!m) return "transparent";
