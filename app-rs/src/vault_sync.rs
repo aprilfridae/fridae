@@ -437,7 +437,8 @@ pub fn watch() {
 }
 
 fn tick() {
-    if !downloaded() {
+    // the user's own vault: nothing of Fridae's to keep up to date
+    if !downloaded() || paths::vault_mode() == paths::VaultMode::Own {
         return;
     }
     if let Some(_held) = claim() {
@@ -464,6 +465,9 @@ fn record(out: &Value) {
 pub fn update(first: bool) -> Value {
     if !first && !downloaded() {
         return json!({"ok": true, "skipped": true});
+    }
+    if paths::vault_mode() == paths::VaultMode::Own {
+        return fail("You keep your own vault: choose Fridae's vault in Settings, Knowledge first.");
     }
     let out = run();
     record(&out);

@@ -564,7 +564,7 @@ pub fn delete(path: &str, trash: bool) -> Result<(), String> {
 /// there wherever GTK is), else KDE's `kioclient5`/`kioclient`. The folder is always an argument of its own, never
 /// part of a script's text.
 #[cfg_attr(windows, allow(dead_code))]
-fn trash_commands(dir: &Path, mac: bool) -> Vec<(&'static str, Vec<std::ffi::OsString>)> {
+pub(crate) fn trash_commands(dir: &Path, mac: bool) -> Vec<(&'static str, Vec<std::ffi::OsString>)> {
     let d = dir.as_os_str().to_os_string();
     if mac {
         let finder = ["-e", "on run argv", "-e", "tell application \"Finder\" to delete (POSIX file (item 1 of argv) as alias)", "-e", "end run"];
@@ -583,7 +583,7 @@ fn trash_commands(dir: &Path, mac: bool) -> Vec<(&'static str, Vec<std::ffi::OsS
 }
 
 #[cfg(unix)]
-fn to_trash(dir: &Path) -> Result<(), String> {
+pub(crate) fn to_trash(dir: &Path) -> Result<(), String> {
     let mac = cfg!(target_os = "macos");
     let mut last = String::new();
     for (program, args) in trash_commands(dir, mac) {
@@ -610,7 +610,7 @@ fn to_trash(dir: &Path) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn to_trash(dir: &Path) -> Result<(), String> {
+pub(crate) fn to_trash(dir: &Path) -> Result<(), String> {
     // the path goes in through the environment, never into the script's text
     let script = "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($env:FRIDAE_TRASH, 'OnlyErrorDialogs', 'SendToRecycleBin')";
     let mut cmd = Command::new("powershell");
@@ -624,7 +624,7 @@ fn to_trash(dir: &Path) -> Result<(), String> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn to_trash(_dir: &Path) -> Result<(), String> {
+pub(crate) fn to_trash(_dir: &Path) -> Result<(), String> {
     Err("Fridae cannot move folders to the Trash here. Remove the project from Fridae, then delete its folder yourself.".into())
 }
 

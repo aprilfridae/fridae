@@ -78,13 +78,19 @@ fn watched(project: Option<&str>) -> Vec<PathBuf> {
 }
 
 /// The folders under the kit the app's skills ship in, as rbxskills.kit_roots finds them: every category's
-/// `vault/<Category>/Skills`, Fridae's first, the rest by name.
+/// `vault/<Category>/Skills`, Fridae's first, the rest by name. When the user started their own vault, only
+/// Fridae's own (the app's skills, team and guides stay; the vault's go).
 pub fn kit_roots(kit: &Path) -> Vec<PathBuf> {
+    kit_roots_for(kit, paths::vault_mode())
+}
+
+pub fn kit_roots_for(kit: &Path, mode: paths::VaultMode) -> Vec<PathBuf> {
     let vault = kit.join("vault");
     let mut cats: Vec<String> = std::fs::read_dir(&vault).into_iter().flatten().flatten()
         .filter(|e| e.path().join("Skills").is_dir())
         .map(|e| e.file_name().to_string_lossy().to_string())
         .filter(|n| !n.starts_with(['.', '_']))
+        .filter(|n| mode != paths::VaultMode::Own || n == "Fridae")
         .collect();
     cats.sort_by_key(|c| (c != "Fridae", c.to_lowercase()));
     cats.into_iter().map(|c| vault.join(c).join("Skills")).collect()

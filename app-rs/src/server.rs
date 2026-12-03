@@ -394,8 +394,18 @@ fn learning_get(path: &str, url: &str) -> Option<Reply> {
         }
         // Settings › Knowledge › Skills cleanup: the skills Fridae made, counted by state, the stale and archived first
         "/api/skills/cleanup" => send_json(crate::skill_usage::summary()),
+        // Settings › Knowledge › Knowledge vault, the welcome card and the start card: the vault mode and the switch
+        // running (`vault_mode::status`), and what a switch to the user's own vault would send to the Trash
+        "/api/vault/mode" => send_json(crate::vault_mode::status()),
+        "/api/vault/own-preview" => send_json(crate::vault_mode::preview()),
         _ => return None,
     })
+}
+
+/// The vault mode's routes (`vault_mode`), for the route test.
+#[cfg(test)]
+pub(crate) fn vault_route_known(path: &str) -> bool {
+    matches!(path, "/api/vault/mode" | "/api/vault/own-preview")
 }
 
 /// A ledger entry id as `rbxlearn` makes them (`<ms>-<hex>`): nothing else goes to the command line.
@@ -452,6 +462,8 @@ fn learning_post(path: &str, body: &Value) -> Reply {
                 _ => json!({"ok": false, "error": "action must be keep or restore."}),
             })
         }
+        // the user's pick of Fridae's vault or their own (`{mode}`), on their click only: starts the switch
+        "/api/vault/mode" => send_json(crate::vault_mode::api_post(body)),
         _ => not_found(),
     }
 }
@@ -1012,7 +1024,7 @@ fn post(path: &str, body: Value) -> Reply {
         "/api/rag/setup" => send_json(crate::rag::setup(&body)),
         "/api/rag/test" => send_json(crate::rag::test_query(&body)),
         "/api/rag/rebuild" => send_json(crate::rag::rebuild()),
-        p if p.starts_with("/api/learning/") || p == "/api/about-you" || p == "/api/skills/cleanup" => learning_post(p, &body),
+        p if p.starts_with("/api/learning/") || p == "/api/about-you" || p == "/api/skills/cleanup" || p == "/api/vault/mode" => learning_post(p, &body),
         "/api/remote/discover" | "/api/remote/pair" | "/api/remote/ask" | "/api/remote/ask-wait" | "/api/remote/forget" => send_json(crate::remote_client::api_post(path, &body)),
         "/api/remove" => {
             if let Some(a) = target {

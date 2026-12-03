@@ -231,7 +231,10 @@ fn found(sources: &[Source]) -> Vec<Found> {
         let (mut files, mut budget) = (Vec::new(), MAX_ENTRIES);
         walk(&s.root, &s.root, 0, &mut budget, &mut files);
         let shared = matches!(s.kind, Kind::Vault | Kind::App | Kind::Knowledge);
-        let given = (s.kind == Kind::Knowledge).then(|| crate::categories::provenance(&s.root));
+        // the user's own vault: every note in Knowledge is theirs, whatever an old record says (`vault_mode`)
+        let given = (s.kind == Kind::Knowledge).then(|| {
+            if crate::paths::vault_mode() == crate::paths::VaultMode::Own { Default::default() } else { crate::categories::provenance(&s.root) }
+        });
         for (path, rel) in files {
             if shared && !seen_rel.insert(rel.to_lowercase()) {
                 continue;

@@ -73,6 +73,7 @@ mod turns;
 mod update;
 mod vault_git;
 mod vault_inbox;
+mod vault_mode;
 mod vault_sync;
 mod usage;
 #[cfg(feature = "window")]
