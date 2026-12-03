@@ -874,6 +874,8 @@ LEDGER_VAULT_ACTIONS = ("note", "forget", "rule_edit")
 def t_vault(a):
     import rbxvault
     action = a.get("action") or "search"
+    if action == "profile":
+        return _vault_profile(a)
     if action not in LEDGER_VAULT_ACTIONS:
         return _direct(rbxvault.run, action, a)
     import rbxlearn
@@ -886,6 +888,28 @@ def t_vault(a):
                 seen[os.path.abspath(gone)] = rbxlearn._read(gone)
         res = _direct(rbxvault.run, action, a)
     return _recorded(res, seen)
+
+
+def _vault_profile(a):
+    """Updates Knowledge/About you.md via `rbxnotes.profile_ops`; `profile_ops` handles the ledger and safety scan."""
+    import rbxlearn
+    import rbxnotes
+    if rbxnotes.is_helper():
+        return result("Only a chat the user is talking to can edit About you; tell your Lead instead.", False)
+    ops = a.get("ops")
+    if not isinstance(ops, list) or not ops:
+        return result("profile needs 'ops': a list of {op: 'add'|'replace'|'remove', old?, text?}.", False)
+    by, chat = rbxlearn.ai_by()
+    try:
+        out = rbxnotes.profile_ops(ops, by=by, chat=chat)
+    except (KitError, OSError, ValueError) as e:
+        return result(str(e), False)
+    if not out["ok"]:
+        return result(out.get("why") or "Could not update About you.", False)
+    msg = "About you updated (%d/%s characters)." % (out["used"], f"{out['cap']:,}")
+    if out.get("flag"):
+        msg += rbxlearn.flagged_text(out["flag"])
+    return result(msg, True, False)
 
 
 def _forget_target(rbxnotes, a):
@@ -1757,11 +1781,17 @@ TOOLS = [
      "A note that makes older ones out of date names them in 'supersedes': they are kept, marked, ranked below it "
      "and shown as '(replaced by ...)'. 'note' refuses a near-duplicate (it shows the existing note) unless force is "
      "true, and lists notes the new one may contradict for you to resolve. 'upkeep' writes a report of duplicates, "
-     "contradictions, stale and broken links in the notes folder. A note for every game ('all') is filed in a category "
+     "contradictions, stale and broken links in the notes folder. 'profile' (ops: [{op: add|replace|remove, old?, text?}]) "
+     "updates About you (1,500 chars max, 200 per line; batch-checked). A note for every game ('all') is filed in a category "
      "of the user's Knowledge folder: give 'category'. " + _CATEGORY_HINT + " A note for this game only (scope game) of a "
      "Roblox project is kept in that game's own folder and seen only in its chats.",
      schema({"action": {"type": "string", "enum": ["search", "read", "sections", "list", "api", "note", "notes",
-                                                   "forget", "rule_edit", "upkeep"]},
+                                                   "forget", "rule_edit", "profile", "upkeep"]},
+             "ops": {"type": "array", "description": "profile: batch of changes [{op: 'add'|'replace'|'remove', old?, text?}]",
+                     "items": {"type": "object", "properties": {
+                         "op": {"type": "string", "enum": ["add", "replace", "remove"]},
+                         "old": {"type": "string"},
+                         "text": {"type": "string"}}, "required": ["op"]}},
              "query": {"type": "string", "description": "search: the task or bug in plain words"},
              "shelf": {"type": "string", "enum": ["all", "vault", "guides", "team", "game", "yours", "skills"],
                        "description": "search/read/sections: where to look; default all (game only when the chat has a game project)"},

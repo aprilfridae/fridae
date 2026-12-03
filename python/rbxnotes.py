@@ -29,6 +29,9 @@ NOTE_CAP = 1500         # characters in one note
 RULE_CAP = 240          # characters in one house rule
 RULES_FILE_CAP = 2000   # characters in one House rules.md
 RULES_NAME = "House rules.md"
+ABOUT_NAME = "About you.md"
+ABOUT_CAP = 1500        # characters in About you.md
+ABOUT_LINE_CAP = 200    # characters in one About you line
 LESSONS_NAME = "studio-lessons.md"  # lessons for every game, from before notes (moved here from the work folder)
 TRASH = ".trash"
 TITLE_MAX = 80
@@ -37,7 +40,7 @@ _RESERVED = ({"con", "prn", "aux", "nul"} | {"com%s" % i for i in "123456789¹²
 LOCK_WAIT, LOCK_STALE = 5.0, 10.0
 SIDECAR = "superseded.json"  # {old title: {"by": new title, "date": YYYY-MM-DD, "shelf": the old note's shelf}} for
 # shipped notes (read only); an entry without a shelf (written before it was kept) is a shipped note's
-_KEPT_NAMES = {RULES_NAME[:-3].casefold(), LESSONS_NAME[:-3].casefold()}
+_KEPT_NAMES = {RULES_NAME[:-3].casefold(), LESSONS_NAME[:-3].casefold(), ABOUT_NAME[:-3].casefold()}
 
 
 def home_notes():
@@ -255,7 +258,7 @@ def note_files(root):
             p = os.path.join(folder, f)
             if not f.endswith(".md") or f.startswith(".") or os.path.islink(p) or not os.path.isfile(p):
                 continue
-            if depth == 0 and f == RULES_NAME:
+            if depth == 0 and f in (RULES_NAME, ABOUT_NAME):
                 continue
             if home and depth and not rbxcategories.is_yours(p, root):
                 continue
@@ -566,7 +569,7 @@ def target_title(text, title, scope, project=None, replace=False):
     want = safe_title(title or title_from((text or "").strip()))
     if replace and title:
         hit = [(t, p) for t, p in note_files(folder(scope, project)) if t.casefold() == want.casefold()]
-        if len(hit) == 1 and os.path.basename(hit[0][1]) not in (RULES_NAME, LESSONS_NAME):
+        if len(hit) == 1 and os.path.basename(hit[0][1]) not in (RULES_NAME, LESSONS_NAME, ABOUT_NAME):
             return hit[0]
     return want, None
 
@@ -687,6 +690,142 @@ def rule_edit(old, new, scope, project=None):
             raise KitError("That would make the house rules longer than %d characters; say it shorter." % RULES_FILE_CAP)
         _atomic_write(path, out)
     return "changed" if new else "removed"
+
+
+def _about_path():
+    """The notes folder and full path of Knowledge/About you.md."""
+    root = folder("all", None)
+    return root, _note_path(root, ABOUT_NAME)
+
+
+def about_text():
+    """The user's About you profile (Knowledge/About you.md), or empty when missing."""
+    try:
+        _, path = _about_path()
+    except KitError:
+        return ""
+    if os.path.islink(path):
+        return ""
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = f.read()
+    except (OSError, UnicodeDecodeError):
+        return ""
+    return raw.rstrip("\r\n") if raw.strip() else ""
+
+
+def _profile_line(raw):
+    """Normalises one About you bullet line and checks its length against ABOUT_LINE_CAP."""
+    body = " ".join(str(raw or "").split())
+    body = re.sub(r"^[-*]\s+", "", body).strip()
+    if not body:
+        return None, "Give a non-empty fact in 'text'."
+    if len(body) > ABOUT_LINE_CAP:
+        return None, "Each About you line holds at most %d characters (this one has %d)." % (ABOUT_LINE_CAP, len(body))
+    return "- " + body, None
+
+
+def _match_profile_line(lines, old_raw):
+    """Finds the single line matching `old_raw` (case-insensitive, normalised whitespace)."""
+    old = " ".join(str(old_raw or "").split()).casefold()
+    if not old:
+        return None, "Give 'old': a few words of the line to change."
+    hits = [i for i, l in enumerate(lines) if old in " ".join(l.split()).casefold()]
+    if not hits:
+        return None, "No line in About you matches '%s'." % old_raw
+    if len(hits) > 1:
+        return None, "Several lines in About you match '%s'; give more of the words." % old_raw
+    return hits[0], None
+
+
+def _apply_profile_ops(lines, ops, allow_set):
+    """Applies a batch of profile ops to `lines` in memory; returns (new_lines, set_mode, why)."""
+    work = list(lines)
+    set_mode = False
+    for item in ops:
+        if not isinstance(item, dict):
+            return None, False, "Each profile op must be an object."
+        op = str(item.get("op") or "").strip().lower()
+        if op == "set" and allow_set:
+            raw = str(item.get("text") or "").replace("\r\n", "\n").replace("\r", "\n").strip("\n")
+            work = raw.splitlines()
+            set_mode = True
+        elif op == "add":
+            line, why = _profile_line(item.get("text"))
+            if why:
+                return None, False, why
+            work.append(line)
+        elif op == "remove":
+            idx, why = _match_profile_line(work, item.get("old"))
+            if why:
+                return None, False, why
+            del work[idx]
+        elif op == "replace":
+            idx, why = _match_profile_line(work, item.get("old"))
+            if why:
+                return None, False, why
+            line, why = _profile_line(item.get("text"))
+            if why:
+                return None, False, why
+            work[idx] = line
+        else:
+            return None, False, "Unknown profile op '%s': use add, replace or remove." % op
+    return work, set_mode, None
+
+
+def profile_ops(ops, by, chat=None):
+    """Apply a batch of edits (`add`, `replace`, `remove`; plus `set` for `by="user"`) to Knowledge/About you.md.
+    Checks caps on the final text only, runs safety scan (`rbxlearn.scan`), writes atomically and records in ledger.
+    Returns {ok, text, used, cap, why?, flag?}."""
+    import rbxlearn
+    who = str(by or "")
+    cur = about_text()
+    if who.startswith("ai:") and is_helper():
+        return {"ok": False, "text": cur, "used": len(cur), "cap": ABOUT_CAP,
+                "why": "Only a chat the user is talking to can edit About you; tell your Lead instead."}
+    if not isinstance(ops, list) or not ops:
+        return {"ok": False, "text": cur, "used": len(cur), "cap": ABOUT_CAP,
+                "why": "Give one or more profile ops."}
+    try:
+        root, path = _about_path()
+    except KitError as e:
+        return {"ok": False, "text": cur, "used": len(cur), "cap": ABOUT_CAP, "why": str(e)}
+    if os.path.islink(path):
+        return {"ok": False, "text": "", "used": 0, "cap": ABOUT_CAP,
+                "why": "About you.md is a link; Fridae will not write through it."}
+    with _locked(root):
+        before_disk = rbxlearn._read(path)
+        cur_body = before_disk.rstrip("\r\n") if (before_disk and before_disk.strip()) else ""
+        fail = lambda why: {"ok": False, "text": cur_body, "used": len(cur_body), "cap": ABOUT_CAP, "why": why}
+        cur_lines = [l for l in cur_body.splitlines() if l.strip()]
+        next_lines, set_mode, why = _apply_profile_ops(cur_lines, ops, allow_set=(who == "user"))
+        if why:
+            return fail(why)
+        final_body = ("\n".join(next_lines).strip("\n") if set_mode else "\n".join(next_lines)) if next_lines else ""
+        if not final_body.strip():
+            final_body = ""
+        used = len(final_body)
+        if used > ABOUT_CAP:
+            over = used - ABOUT_CAP
+            return fail("Not saved: About you would be %d over its %s characters. Remove or merge lines in the same call."
+                        % (over, f"{ABOUT_CAP:,}"))
+        flags = None
+        if final_body:
+            if who == "reviewer":
+                findings = rbxlearn.scan(final_body)
+                if findings:
+                    return fail("Refused by safety scan: " + "; ".join(f["what"] for f in findings))
+            elif who.startswith("ai:"):
+                flags = rbxlearn.flag_of(final_body)
+        after_disk = (final_body + "\n") if final_body else ""
+        if before_disk != after_disk:
+            _atomic_write(path, after_disk)
+            action = "create" if before_disk is None else "edit"
+            rbxlearn.record("profile", action, path, before_disk, after_disk, by=who, chat=chat, flag=flags)
+    out = {"ok": True, "text": final_body, "used": used, "cap": ABOUT_CAP}
+    if flags:
+        out["flag"] = flags
+    return out
 
 
 def forget(title, scope, project=None):
