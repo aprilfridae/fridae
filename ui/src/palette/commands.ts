@@ -38,12 +38,12 @@ export function run(cmd: Cmd, n?: number) {
     /* in a chat, Find in it; on Overview, Find a note (on the Knowledge map, shown first if need be) */
     case "find":
       if (H.view === "chat" && H.current) { leaveWindows(); findOpen(); }   /* over Settings or Usage, they are put away first */
-      else if (store.get().nav.view === "all" || (store.get().routinesOpen && store.get().routinesTab === "map")) { if (ovMode.get() !== "knowledge") setMode("knowledge"); noteFindOpen(); }
+      else if (store.get().nav.view === "all") { if (ovMode.get() !== "knowledge") setMode("knowledge"); noteFindOpen(); }
       return;
     case "changes": if (H.view === "chat") { leaveWindows(); changesToggle(); } return;
     case "newChat": host.newChat(H.curProj || ""); return;
     case "newProject": host.showNewProject(); return;
-    case "overview": openRoutines("map"); return;
+    case "overview": host.showAll(); return;
     case "usage": openUsage(); return;
     case "routines": openRoutines(); return;
     case "settings": openSetup(); return;

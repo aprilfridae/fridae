@@ -9,8 +9,11 @@ import { skillsWaiting } from "../settings/skills-data";
 import { projState } from "../sidebar/model";
 import { openSetup } from "../windows";
 import { attach, tick, watch } from "./graph";
-import { ovMode } from "./mode";
+import { ovMode, setMode } from "./mode";
 import { Knowledge, NoteFind, noteFind, noteFindClose, useNoteMap } from "./Knowledge";
+import { AboutYou } from "../settings/AboutYou";
+import { MemoryPanel } from "../routines/MemoryPanel";
+import { useHeadlessServers } from "../agents/servers";
 import { PullBar } from "../chat/PullBar";
 import { H } from "../chat/host";
 import { host } from "../host";
@@ -19,7 +22,7 @@ import "./overview.css";
 const plural = (n: number, one: string, many: string) => n + (n === 1 ? one : many);
 /* how much is going, in one line; nothing is worked out while Overview is not in front */
 function totals(s: State) {
-  if (s.nav.view !== "all" && !(s.routinesOpen && s.routinesTab === "map")) return "";
+  if (s.nav.view !== "all") return "";
   const list = s.projects, st = list.map((x) => projState(s, x.path));
   /* at work: something waits for the user, a chat is working, or a run is going */
   const going = list.filter((x, i) => st[i].n || st[i].working || runActive(((s.review[x.path] || {}) as any).run)).length;
@@ -29,7 +32,7 @@ function totals(s: State) {
 /* each project in a few words, those with something going first: whether a chat of it is working, what waits for the
    user, and its studio run's state */
 function projects(s: State) {
-  if (s.nav.view !== "all" && !(s.routinesOpen && s.routinesTab === "map")) return [];
+  if (s.nav.view !== "all") return [];
   return s.projects.map((x) => {
     const st = projState(s, x.path), r: any = s.review[x.path] || {}, run = r.run;
     const busy = s.chats.filter((p) => p.busy && p.project === x.path).length;
@@ -41,9 +44,9 @@ function projects(s: State) {
 function OvBar() {
   /* Find a note grows out of the tab while the Knowledge map is in front (once its notes are in) */
   const nfOpen = noteFind.use().open, mode = ovMode.use(), ready = useNoteMap(), nf = nfOpen && mode === "knowledge" && ready;
-  const text = useStore(totals), working = useStore((s) => (s.nav.view === "all" || (s.routinesOpen && s.routinesTab === "map")) && s.chats.some((p) => p.busy)), n = skillsWaiting.use(), last = useRef("");
-  const view = useStore((s) => s.nav.view), rot = useStore((s) => s.routinesOpen), rtab = useStore((s) => s.routinesTab), proj = useStore((s) => s.projects), chats = useStore((s) => s.chats), rev = useStore((s) => s.review);
-  const list = useMemo(() => projects(store.get()), [view, rot, rtab, proj, chats, rev]);
+  const text = useStore(totals), working = useStore((s) => s.nav.view === "all" && s.chats.some((p) => p.busy)), n = skillsWaiting.use(), last = useRef("");
+  const view = useStore((s) => s.nav.view), proj = useStore((s) => s.projects), chats = useStore((s) => s.chats), rev = useStore((s) => s.review);
+  const list = useMemo(() => projects(store.get()), [view, proj, chats, rev]);
   if (text) last.current = text;
   const stop = () => { for (const p of store.get().chats) if (p.busy) api("/api/stop", { agent: p.id }); };
   return (
@@ -88,8 +91,8 @@ function Graph() {
     const let_go = attach(box.current!);
     /* the store changed: Overview came or went, or there is something else to show. Nothing is drawn again by
        Preact for it: the graph looks for itself, and only while it can be seen. */
-    const pick = () => { const s = store.get(); return [s.chats, s.steps, s.saved, s.projects, s.review, s.teams, s.nav.chat, s.scale, s.routinesOpen, s.routinesTab]; };
-    const isShown = (s: State) => s.nav.view === "all" || (s.routinesOpen && s.routinesTab === "map");
+    const pick = () => { const s = store.get(); return [s.chats, s.steps, s.saved, s.projects, s.review, s.teams, s.nav.chat, s.scale]; };
+    const isShown = (s: State) => s.nav.view === "all";
     let shownNow = isShown(store.get()), had = pick();
     const off = store.subscribe(() => {
       const s = store.get(), now = pick(), nxt = isShown(s);
@@ -100,8 +103,44 @@ function Graph() {
   }, []);
   return <div class="g3" id="o-canvas" ref={box} role="img" aria-label="Graph of every project, its chats and the experts at work" aria-describedby="o-key-text"></div>;
 }
+function WhatFridaeKnows() {
+  const { primary } = useHeadlessServers();
+  return (
+    <div class="ov-about-wrap" id="ov-about-view">
+      <div class="ov-about-inner">
+        <header class="ov-about-head">
+          <div>
+            <h1>What Fridae knows</h1>
+            <p class="sub">
+              Personal context sent to your regular chats and autonomous agents, alongside shared unified memory.
+            </p>
+          </div>
+          <button type="button" class="pill sm" onClick={() => setMode("knowledge")}>
+            Back to Knowledge Graph
+          </button>
+        </header>
+        <div class="ov-about-grid">
+          <div class="ov-about-col">
+            <AboutYou />
+          </div>
+          <div class="ov-about-col ov-about-mem">
+            <MemoryPanel machine={primary ? primary.id : ""} />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function Overview() {
   const mode = ovMode.use();
+  if (mode === "about") {
+    return (
+      <div class="ov">
+        <WhatFridaeKnows />
+      </div>
+    );
+  }
   return (
     <div class="ov">
       <div class="o-graph">

@@ -11,6 +11,7 @@ import { md } from "../chat/md";
 import { wireChips } from "../chat/appTools";
 import { KnowledgeMap, learned, linkKey, shown, type Graph } from "./kmap";
 import { pointerMoved, useSlideOn } from "../ui/slide";
+import { setMode } from "./mode";
 import "../palette/palette.css";
 
 let current: KnowledgeMap | null = null;
@@ -92,7 +93,7 @@ function Panel({ map, i, go, close }: { map: KnowledgeMap; i: number; go(i: numb
     ev.preventDefault(); go(+a.dataset.to!);
   };
   const edit = async () => { const r = await api("/api/knowledge-open", { path: note.path }).catch(() => null); setSaid(r && r.ok ? "" : (r && r.error) || "It could not be opened."); };
-  const c = map.colour(i), at = map.place(i), skill = note.kind === "skill";
+  const c = map.colour(i), at = map.place(i), skill = note.kind === "skill", isMem = note.path.startsWith("memory://");
   const where = at.kind === "game" ? "Game: " + at.section : at.section && at.section !== "Skills" ? at.section : "";
   return (
     <aside class="kn-panel" ref={box} aria-label={"The note " + note.title}>
@@ -102,11 +103,16 @@ function Panel({ map, i, go, close }: { map: KnowledgeMap; i: number; go(i: numb
             <div><dt>Category</dt><dd><i class={skill ? "skill" : ""} style={{ background: c }} />{at.category}</dd></div>
             {where && <div><dt>Section</dt><dd>{where}</dd></div>}
             {skill && <div><dt>Kind</dt><dd>Skill</dd></div>}
+            {isMem && <div><dt>Source</dt><dd>Unified memory</dd></div>}
             {learned(note) && <div><dt>Made by</dt><dd>{note.madeBy === "reviewer" ? "Fridae's reviewer" : "An AI in a chat"}{note.state === "stale" ? " · unused" : ""}</dd></div>}
           </dl></div>
         <button class="icon kn-x" aria-label="Close the note" title="Close the note" onClick={close}><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" /></svg></button>
       </header>
-      <div class="kn-acts"><button class="pill sm" onClick={edit} title={note.path}>Open in editor</button></div>
+      <div class="kn-acts">
+        {isMem
+          ? <button class="pill sm" onClick={() => setMode("about")}>Manage in What Fridae knows</button>
+          : <button class="pill sm" onClick={edit} title={note.path}>Open in editor</button>}
+      </div>
       {said && <p class="kn-said" role="status">{said}</p>}
       {err ? <p class="kn-said" role="status">{err}</p> : text === null ? <p class="kn-wait">Opening…</p> : null}
       <div class="kn-scroll">
@@ -209,7 +215,7 @@ export function Knowledge() {
     let live = true, km: KnowledgeMap | null = null, begun = false;
     /* the notes are fetched, and the 3D code loaded, the first time the map is in front */
     const begin = () => {
-      if (begun || (store.get().nav.view !== "all" && !(store.get().routinesOpen && store.get().routinesTab === "map"))) return;
+      if (begun || store.get().nav.view !== "all") return;
       begun = true;
       api("/api/knowledge-graph").then(async (g: Graph) => {
         if (!live) return;
@@ -249,6 +255,11 @@ export function Knowledge() {
       <div class="g3 kn-host" ref={host} role="img" aria-label={map ? "Map of " + map.g.notes.length + " notes in " + map.cats.length + (map.cats.length === 1 ? " category" : " categories") + " (" + map.cats.join(", ") + "), and " + map.g.links.length + " links between them" : "Map of your notes"} />
       {words && <p class="kn-state">{words}{state === "error" && <> <button class="linkish" onClick={() => again.current()}>Try again</button></>}</p>}
       {map && <LearnedChip map={map} />}
+      {map && open < 0 && (
+        <button type="button" class="kn-about-btn" id="kn-about-btn" onClick={() => setMode("about")}>
+          About me &amp; Memory
+        </button>
+      )}
       {map && open >= 0 && <Panel map={map} i={open} go={(i) => setOpen(i)} close={() => setOpen(-1)} />}
     </div>
   );

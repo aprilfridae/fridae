@@ -132,7 +132,7 @@ export function showProject(key: string, tab?: string) {
 }
 
 export function showNewProject() { app.curProj = null; setView("newproj"); }
-export function showAll() { app.curProj = null; fridaeApp().windows.openRoutines("map"); }
+export function showAll() { closeSetup(); closeUsage(); closeRoutines(); app.curProj = null; setView("all"); }
 
 export function setView(v: string) {
   if (window.goScreen) window.goScreen(() => setViewNow(v));
