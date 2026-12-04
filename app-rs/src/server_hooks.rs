@@ -9,7 +9,7 @@
 //!    `X-Hub-Signature-256` HMAC-SHA256) with untrusted-payload framing and task enqueueing.
 //! 3. Non-blocking outbound notifications to Discord, Slack, Telegram, ntfy, and generic webhooks,
 //!    plus synchronous test pings.
-//! 4. Headless-only Telegram inbound bot poller (`/status`, `/task <prompt>`, `@<agent> <prompt>`).
+//! 4. Headless-only Telegram inbound bot poller (direct 2-way Director chat, `/status`, `/task <prompt>`, `@<agent> <prompt>`).
 //! 5. Per-agent MCP server config injection + 1-click preset definitions.
 //!
 //! Runtime side effects (inbound HTTP webhook triggering, outbound delivery, Telegram polling,
@@ -2470,6 +2470,7 @@ pub fn test_outbound_channel(id: &str) -> Value {
 enum TelegramCommand {
     Status,
     Help,
+    Chat { message: String },
     Task { agent_hint: Option<String>, prompt: String },
     Ignore,
 }
@@ -2494,7 +2495,7 @@ fn parse_telegram_command(raw_text: &str) -> TelegramCommand {
                     TelegramCommand::Task { agent_hint: None, prompt: arg.to_string() }
                 }
             }
-            _ => TelegramCommand::Ignore,
+            _ => TelegramCommand::Help,
         };
     }
     if let Some(rest) = text.strip_prefix('@') {
@@ -2502,13 +2503,110 @@ fn parse_telegram_command(raw_text: &str) -> TelegramCommand {
         let target = parts.next().map(str::trim).unwrap_or("");
         let prompt = parts.next().map(str::trim).unwrap_or("");
         if !target.is_empty() && !prompt.is_empty() {
+            if target.eq_ignore_ascii_case("director") {
+                return TelegramCommand::Chat { message: prompt.to_string() };
+            }
             return TelegramCommand::Task {
                 agent_hint: Some(target.to_string()),
                 prompt: prompt.to_string(),
             };
         }
     }
-    TelegramCommand::Ignore
+    TelegramCommand::Chat { message: text.to_string() }
+}
+
+fn split_telegram_chunks(text: &str, max_chars: usize) -> Vec<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let limit = max_chars.max(64);
+    let mut out = Vec::new();
+    let mut rest = trimmed;
+    while !rest.is_empty() {
+        let total_chars = rest.chars().count();
+        if total_chars <= limit {
+            out.push(rest.to_string());
+            break;
+        }
+        let hard_byte = rest
+            .char_indices()
+            .nth(limit)
+            .map(|(idx, _)| idx)
+            .unwrap_or(rest.len());
+        let window = &rest[..hard_byte];
+        let min_pref = hard_byte / 2;
+        let split_at = window
+            .rfind("\n\n")
+            .filter(|&i| i >= min_pref)
+            .or_else(|| window.rfind('\n').filter(|&i| i >= min_pref))
+            .or_else(|| window.rfind(char::is_whitespace).filter(|&i| i >= min_pref))
+            .unwrap_or(hard_byte);
+        let (head, tail) = rest.split_at(split_at);
+        let piece = head.trim();
+        if !piece.is_empty() {
+            out.push(piece.to_string());
+        }
+        rest = tail.trim_start();
+    }
+    out
+}
+
+fn format_telegram_director_reply(status: &str, raw: &str) -> String {
+    let mut cleaned = raw.trim();
+    // Strip trailing standalone autopilot status lines so Telegram replies read naturally.
+    if let Some((head, last)) = cleaned.rsplit_once('\n') {
+        let last_trim = last.trim();
+        if last_trim == "STATUS: DONE"
+            || last_trim == "STATUS: CONTINUE"
+            || last_trim.starts_with("STATUS: NEEDS YOU:")
+        {
+            cleaned = head.trim();
+        }
+    } else if cleaned == "STATUS: DONE" || cleaned == "STATUS: CONTINUE" {
+        cleaned = "";
+    }
+
+    match status {
+        "error" => {
+            if cleaned.is_empty() {
+                "Director ran into an error while replying.".to_string()
+            } else {
+                format!("Director ran into an error:\n{cleaned}")
+            }
+        }
+        "stopped" => {
+            if cleaned.is_empty() {
+                "Director stopped before finishing its reply.".to_string()
+            } else {
+                format!("{cleaned}\n\n(Stopped early.)")
+            }
+        }
+        _ => {
+            if cleaned.is_empty() {
+                "Director finished without a text reply.".to_string()
+            } else {
+                cleaned.to_string()
+            }
+        }
+    }
+}
+
+fn telegram_send_typing(bot_token: &str, chat_id: &str) {
+    let Ok(token) = validate_telegram_bot_token(bot_token) else {
+        return;
+    };
+    if chat_id.is_empty() {
+        return;
+    }
+    let url = format!("https://api.telegram.org/bot{token}/sendChatAction");
+    let _ = http_agent(5)
+        .post(&url)
+        .header("User-Agent", "fridae-server-hooks")
+        .send_json(json!({
+            "chat_id": chat_id,
+            "action": "typing",
+        }));
 }
 
 fn telegram_send_message(bot_token: &str, chat_id: &str, text: &str) {
@@ -2518,14 +2616,141 @@ fn telegram_send_message(bot_token: &str, chat_id: &str, text: &str) {
     if chat_id.is_empty() {
         return;
     }
+    let chunks = split_telegram_chunks(text, 4_000);
+    if chunks.is_empty() {
+        return;
+    }
     let url = format!("https://api.telegram.org/bot{token}/sendMessage");
-    let _ = http_agent(OUTBOUND_TIMEOUT_SECS)
-        .post(&url)
-        .header("User-Agent", "fridae-server-hooks")
-        .send_json(json!({
-            "chat_id": chat_id,
-            "text": truncate_chars(text, 4_000),
-        }));
+    let client = http_agent(OUTBOUND_TIMEOUT_SECS);
+    for chunk in chunks {
+        match client
+            .post(&url)
+            .header("User-Agent", "fridae-server-hooks")
+            .send_json(json!({
+                "chat_id": chat_id,
+                "text": chunk,
+            })) {
+            Ok(resp) => {
+                let code = resp.status().as_u16();
+                if !(200..300).contains(&code) {
+                    eprintln!("Telegram sendMessage returned HTTP {code} for chat_id={chat_id}");
+                }
+            }
+            Err(err) => {
+                eprintln!("Telegram sendMessage failed for chat_id={chat_id}: {err}");
+            }
+        }
+    }
+}
+
+fn run_telegram_director_chat(bot_token: String, chat_id: String, message: String) {
+    telegram_send_typing(&bot_token, &chat_id);
+    let mut last_typing = Instant::now();
+    let started = Instant::now();
+    let max_wait = Duration::from_secs(15 * 60);
+
+    let ag = match server_agents::ensure_director() {
+        Ok(ag) => ag,
+        Err(err) => {
+            telegram_send_message(&bot_token, &chat_id, &format!("Director is unavailable: {err}"));
+            return;
+        }
+    };
+    let Some(chat) = server_agents::ensure_standing_chat(&ag.id) else {
+        telegram_send_message(
+            &bot_token,
+            &chat_id,
+            "Director is busy right now (all agent slots are full). Try again in a moment.",
+        );
+        return;
+    };
+
+    let _standing_guard = loop {
+        if let Some(g) = server_agents::try_acquire_standing_turn(&chat.id, "telegram") {
+            break g;
+        }
+        if agents::shutting() {
+            return;
+        }
+        if started.elapsed() > max_wait {
+            telegram_send_message(
+                &bot_token,
+                &chat_id,
+                "Director has been busy for a while. Check the Director chat in Fridae.",
+            );
+            return;
+        }
+        if last_typing.elapsed() >= Duration::from_secs(4) {
+            telegram_send_typing(&bot_token, &chat_id);
+            last_typing = Instant::now();
+        }
+        thread::sleep(Duration::from_millis(250));
+    };
+
+    while chat.busy() {
+        if agents::shutting() {
+            return;
+        }
+        if started.elapsed() > max_wait {
+            telegram_send_message(
+                &bot_token,
+                &chat_id,
+                "Director is still finishing an earlier turn. Check the Director chat in Fridae.",
+            );
+            return;
+        }
+        if last_typing.elapsed() >= Duration::from_secs(4) {
+            telegram_send_typing(&bot_token, &chat_id);
+            last_typing = Instant::now();
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+
+    let prompt = format!(
+        "[From Telegram chat {chat_id}]\n{message}\n\n(The user messaged you from Telegram. Reply directly and concisely — your reply will be sent back to their Telegram chat.)"
+    );
+    let ask = agents::Ask {
+        full: ag.full_auto,
+        model: ag.model.clone(),
+        effort: ag.effort.clone(),
+        from: agents::Sender::You,
+        ..Default::default()
+    };
+
+    if !chat.try_ask_with(&prompt, &ask, || {}) {
+        telegram_send_message(
+            &bot_token,
+            &chat_id,
+            "Director couldn't accept that message right now (all agent slots may be busy).",
+        );
+        return;
+    }
+
+    loop {
+        if agents::shutting() {
+            return;
+        }
+        if !chat.busy() {
+            break;
+        }
+        if started.elapsed() > max_wait {
+            telegram_send_message(
+                &bot_token,
+                &chat_id,
+                "Director is still working on that — check the Director chat in Fridae for progress.",
+            );
+            return;
+        }
+        if last_typing.elapsed() >= Duration::from_secs(4) {
+            telegram_send_typing(&bot_token, &chat_id);
+            last_typing = Instant::now();
+        }
+        thread::sleep(Duration::from_millis(400));
+    }
+
+    let (status, raw_reply) = chat.routine_outcome();
+    let reply = format_telegram_director_reply(status, &raw_reply);
+    telegram_send_message(&bot_token, &chat_id, &reply);
 }
 
 fn build_telegram_status_reply() -> String {
@@ -2567,8 +2792,15 @@ fn handle_telegram_message(bot_token: &str, chat_id: &str, text: &str) {
             telegram_send_message(
                 bot_token,
                 chat_id,
-                "Fridae Bot commands:\n/status - Show live agent & task counts\n/task <prompt> - Queue a task for any server agent\n@<agent_name> <prompt> - Queue a task for a specific agent",
+                "Message me anything to chat directly with Director.\n\nCommands:\n/status - Show live agent & task counts\n/task <prompt> - Queue a background task\n@<agent_name> <prompt> - Queue a task for a specific agent",
             );
+        }
+        TelegramCommand::Chat { message } => {
+            let tok = bot_token.to_string();
+            let cid = chat_id.to_string();
+            let _ = thread::Builder::new()
+                .name("fridae-telegram-chat".into())
+                .spawn(move || run_telegram_director_chat(tok, cid, message));
         }
         TelegramCommand::Status => {
             let reply = build_telegram_status_reply();
@@ -2726,7 +2958,9 @@ fn poll_telegram_once(offsets: &mut HashMap<String, i64>, offsets_path: &Path) -
         let Ok(mut resp) = resp else {
             continue;
         };
-        if resp.status().as_u16() != 200 {
+        let status_code = resp.status().as_u16();
+        if status_code != 200 {
+            eprintln!("Telegram getUpdates returned HTTP {status_code}");
             continue;
         }
         let body_text = resp.body_mut().read_to_string().unwrap_or_default();
@@ -2761,9 +2995,10 @@ fn poll_telegram_once(offsets: &mut HashMap<String, i64>, offsets_path: &Path) -
                 continue;
             };
             if !allowed_chats.iter().any(|allowed| allowed == &chat_id) {
+                eprintln!("Telegram inbound ignored message from unauthorized chat_id={chat_id}");
                 continue;
             }
-            let Some(text) = msg["text"].as_str() else {
+            let Some(text) = msg["text"].as_str().or_else(|| msg["caption"].as_str()) else {
                 continue;
             };
             handle_telegram_message(&token, &chat_id, text);
@@ -3534,7 +3769,35 @@ mod tests {
             parse_telegram_command("@devops restart staging"),
             TelegramCommand::Task { agent_hint: Some("devops".into()), prompt: "restart staging".into() }
         );
-        assert_eq!(parse_telegram_command("just chatting"), TelegramCommand::Ignore);
+        assert_eq!(
+            parse_telegram_command("@director what is running right now?"),
+            TelegramCommand::Chat { message: "what is running right now?".into() }
+        );
+        assert_eq!(
+            parse_telegram_command("just chatting"),
+            TelegramCommand::Chat { message: "just chatting".into() }
+        );
+        assert_eq!(parse_telegram_command("   "), TelegramCommand::Ignore);
+        assert_eq!(parse_telegram_command("/unknown"), TelegramCommand::Help);
+
+        assert_eq!(
+            format_telegram_director_reply("ok", "All good!\n\nSTATUS: DONE"),
+            "All good!"
+        );
+        assert_eq!(
+            format_telegram_director_reply("error", "API quota reached"),
+            "Director ran into an error:\nAPI quota reached"
+        );
+        assert_eq!(
+            format_telegram_director_reply("ok", "   "),
+            "Director finished without a text reply."
+        );
+
+        let long_msg = format!("{}\n\n{}", "a".repeat(80), "🙂".repeat(90));
+        let chunks = split_telegram_chunks(&long_msg, 100);
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[0], "a".repeat(80));
+        assert_eq!(chunks[1], "🙂".repeat(90));
 
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
