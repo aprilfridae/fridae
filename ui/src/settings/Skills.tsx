@@ -3,15 +3,14 @@
 import { useEffect, useState } from "preact/hooks";
 import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
-import { More } from "../ui/More";
-import { Pin } from "../ui/icons";
+import { Lens, Pin } from "../ui/icons";
 import { DecisionCard } from "./Cards";
 import { shown } from "./state";
 import { SK_APPLIES, SK_OWNER, changed, sk, skAcceptAll, skCheckNotes, skImport, skOpen, skPinned, skSortedClose, skSortedShown } from "./skills-data";
 
-/* Your skills folds away (it is long); the choice is remembered */
+/* Your skills opens by default so Settings > Skills immediately shows your library; fold preference persists. */
 function Library() {
-  const [open, setOpen] = useState(() => { try { return localStorage.getItem("skills-shown") === "1"; } catch (e) { return false; } });
+  const [open, setOpen] = useState(() => { try { return localStorage.getItem("skills-shown") !== "0"; } catch (e) { return true; } });
   const [filter, setFilter] = useState("");
   const fold = () => { try { localStorage.setItem("skills-shown", open ? "0" : "1"); } catch (e) {} setOpen(!open); };
   const all: any[] = sk.data ? (sk.data.skills || []).slice().sort((x: any, y: any) => (+skPinned(y) - +skPinned(x)) || (x.name || x.id || "").localeCompare(y.name || y.id || "")) : [];
@@ -21,11 +20,26 @@ function Library() {
   return (
     <Group id="set-your-skills" find="library pinned" titleCls="sk-h" title={<>Your skills <span id="sk-n">{sk.data ? (list.length === all.length ? String(all.length) : list.length + " of " + all.length) : ""}</span></>}
       act={<button class="pill sm" id="sk-fold" aria-expanded={open} aria-controls="sk-body" onClick={fold}>{open ? "Hide" : "Show"}</button>} boxId="sk-body" boxHidden={!open}>
-      <div class="sr"><div class="keyrow"><input type="text" id="sk-filter" value={filter} onInput={(e) => setFilter((e.target as HTMLInputElement).value)} placeholder="Filter: a name, a word, yours, pinned, roblox" autocomplete="off" spellcheck={false} aria-label="Filter your skills" /></div></div>
-      <div class="sk-list sg-list" id="sk-list">
+      <div class="sk-search-wrap">
+        <span class="sk-search-ico" aria-hidden="true">{Lens}</span>
+        <input type="search" id="sk-filter" value={filter} onInput={(e) => setFilter((e.target as HTMLInputElement).value)} placeholder="Search skills by name, scope, or keyword…" autocomplete="off" spellcheck={false} aria-label="Filter your skills" />
+      </div>
+      <div class="sk-grid" id="sk-list">
         {!sk.data ? <p class="sub">Loading...</p>
           : !list.length ? <p class="sub">{all.length ? "No skill matches “" + words.join(" ") + "”." : "No skills yet."}</p>
-          : list.map((s) => <div class="sk-row"><b><span>{s.name || s.id}</span>{skPinned(s) && Pin}</b><em>{[SK_OWNER[s.owner] || s.owner, SK_APPLIES[s.applies] || ""].filter(Boolean).join(" · ")}</em><small title={s.description || undefined}>{s.description || ""}</small></div>)}
+          : list.map((s) => {
+            const meta = [SK_OWNER[s.owner] || s.owner, SK_APPLIES[s.applies] || ""].filter(Boolean).join(" · ");
+            return (
+              <div class="sk-card" key={s.id || s.name}>
+                <div class="sk-card-top">
+                  <b>{s.name || s.id}</b>
+                  {skPinned(s) && <span class="sk-pin" title="Pinned in every AI's instructions">{Pin}</span>}
+                  {meta && <span class="sk-badge">{meta}</span>}
+                </div>
+                {s.description ? <small title={s.description}>{s.description}</small> : null}
+              </div>
+            );
+          })}
       </div>
     </Group>
   );
@@ -73,14 +87,13 @@ export function Skills() {
     <>
       <Sorted />
       <LeftBehind />
-      <div class="st-lede"><More><p>Fridae looks in Claude Code, its plugins, and the skill folders of Codex, Cursor, OpenCode and Gemini now and then (Import now does it at once), and brings in what is new. When a newcomer covers much the same as a skill you already have, it waits here for you, and the one in use keeps working meanwhile. A cheap AI reads both and suggests what to do. Nothing is deleted: the one you don't keep is set aside in the library's .replaced folder. Pinned skills are in every AI's instructions; the rest are found by search when a chat needs them.</p><p>Your notes get the same care: once a week, while no chat is working (Check notes now does it at once), Fridae looks for notes that say the same thing twice or disagree, and asks you here which one holds. The note you don't keep goes to your notes folder's .trash.</p></More></div>
       <Group id="set-import" title="Import and tidy up">
-        <SettingsRow id="set-sk-import" title="Import skills" desc="Looks in your other AI tools and brings in what is new."
-          ctl={<button class="pill" id="sk-import" disabled={sk.importing} onClick={skImport}>Import now</button>}>
+        <SettingsRow id="set-sk-import" title="Import skills" desc="Scan Claude Code, Codex, Cursor, OpenCode, and Gemini folders for new skills."
+          ctl={<button class="pill sm" id="sk-import" disabled={sk.importing} onClick={skImport}>Import now</button>}>
           <p class="sr-status" id="sk-import-note" role="status">{sk.importNote}</p>
         </SettingsRow>
-        <SettingsRow id="set-sk-notes" title="Check your notes" desc="Looks for notes that say the same thing twice or disagree."
-          ctl={<button class="pill" id="sk-notes" disabled={sk.checking} onClick={skCheckNotes}>Check notes now</button>} after={<p class="sub sk-err" id="sk-err" role="status">{sk.err}</p>}>
+        <SettingsRow id="set-sk-notes" title="Check notes" desc="Find duplicate or conflicting notes across your library."
+          ctl={<button class="pill sm" id="sk-notes" disabled={sk.checking} onClick={skCheckNotes}>Check now</button>} after={<p class="sub sk-err" id="sk-err" role="status">{sk.err}</p>}>
           <p class="sr-status" id="sk-notes-note" role="status">{sk.notesNote}</p>
         </SettingsRow>
       </Group>

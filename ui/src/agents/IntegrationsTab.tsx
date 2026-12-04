@@ -1,15 +1,15 @@
-/* Server Integrations & Hooks tab: MCP Servers, Channels & Alerts, and Inbound Webhooks.
-   Routes every call through `at(machine, "/api/hooks")` so Desktop controls paired headless
-   Linux servers seamlessly and Headless Linux Web UI controls itself when `machine === ""`. */
-import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
+/* App Connections (#rt-tab-connections): simple 1-click app buttons for Discord, Telegram, Slack,
+   Gmail, Google Calendar, Figma, Blender, Roblox Studio, GitHub, Browser, etc., plus collapsible
+   Advanced (Custom MCP & Inbound Webhooks). Routes through `at(machine, "/api/hooks")`. */
+import type { JSX } from "preact";
+import { useCallback, useEffect, useMemo, useState } from "preact/hooks";
 import { api } from "../api";
 import { at, bare } from "../remote/route";
 import { useStore } from "../store";
-import { Group } from "../ui/Group";
-import { Segmented } from "../ui/Segmented";
-import { SettingsRow } from "../ui/SettingsRow";
 import { Switch } from "../ui/Switch";
+import { Lens, X } from "../ui/icons";
 import { ago } from "../util";
+import { closeRoutines, openSetup } from "../windows";
 import "./agents.css";
 import { priorityLabel, type ServerAgent, type TaskPriority } from "./agents";
 
@@ -31,21 +31,6 @@ export type McpIntegration = {
   updated_at?: number;
 };
 
-export type McpPreset = {
-  id?: string;
-  key?: string;
-  name: string;
-  label?: string;
-  description?: string;
-  transport: McpTransport;
-  command?: string;
-  args?: string[];
-  env?: Record<string, string>;
-  env_keys?: string[];
-  url?: string;
-  headers?: Record<string, string>;
-};
-
 export type OutboundKind = "discord" | "slack" | "telegram" | "ntfy" | "webhook";
 
 export type OutboundChannel = {
@@ -59,11 +44,8 @@ export type OutboundChannel = {
   telegram_bot_token?: string;
   telegram_chat_id?: string;
   telegram_inbound?: boolean;
-  telegram_allowed_chats?: string[];
   last_sent_at?: number | null;
   last_error?: string | null;
-  created_at?: number;
-  updated_at?: number;
 };
 
 export type InboundWebhook = {
@@ -77,13 +59,10 @@ export type InboundWebhook = {
   priority?: TaskPriority;
   project?: string | null;
   prompt_template?: string;
-  verify_mode?: string;
   verify_cmd?: string | null;
   hits?: number;
   hit_count?: number;
   last_hit_at?: number | null;
-  created_at?: number;
-  updated_at?: number;
 };
 
 type HooksReply = {
@@ -92,7 +71,6 @@ type HooksReply = {
   inbound?: InboundWebhook[];
   outbound?: OutboundChannel[];
   mcp_servers?: McpIntegration[];
-  mcp_presets?: McpPreset[];
   error?: string;
 };
 
@@ -101,173 +79,287 @@ export type IntegrationsTabProps = {
   agents: ServerAgent[];
 };
 
-type SubSection = "mcp" | "channels" | "webhooks";
+type AppCat = "all" | "alerts" | "productivity" | "design" | "dev";
 
-type TestFeedback = {
-  ok: boolean;
-  message: string;
+type AppField = {
+  key: string;
+  label: string;
+  placeholder: string;
+  hint?: string;
+  secret?: boolean;
+  required?: boolean;
+  defaultVal?: string;
 };
 
-const ALL_EVENTS: { id: string; label: string; hint: string }[] = [
-  { id: "done", label: "done", hint: "Task finished & verified" },
-  { id: "failed", label: "failed", hint: "Task failed after retries" },
-  { id: "blocked", label: "blocked", hint: "Task waiting on approval or input" },
-  { id: "circuit_open", label: "circuit_open", hint: "Agent paused after consecutive failures" },
-  { id: "started", label: "started", hint: "Agent claimed and started a task" },
-];
+type AppSpec = {
+  id: string;
+  name: string;
+  cat: Exclude<AppCat, "all">;
+  kind: "channel" | "mcp" | "local";
+  tagline: string;
+  whereHint?: string;
+  iconBg?: string;
+  fields?: AppField[];
+  channelKind?: OutboundKind;
+  mcp?: {
+    name: string;
+    transport: McpTransport;
+    command?: string;
+    args?: string[];
+    envMap?: Record<string, string>;
+    urlField?: string;
+    authHeaderField?: string;
+    authPrefix?: string;
+  };
+};
 
 const DEFAULT_EVENTS = ["done", "failed", "blocked", "circuit_open"];
 
-const KIND_LABELS: Record<OutboundKind, string> = {
-  discord: "Discord",
-  slack: "Slack",
-  telegram: "Telegram",
-  ntfy: "ntfy",
-  webhook: "Custom Webhook",
+const iconSvg = (d: JSX.Element) => (
+  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    {d}
+  </svg>
+);
+
+const APP_ICONS: Record<string, JSX.Element> = {
+  discord: iconSvg(<><path d="M3 5c1.5-1 3.2-1.3 5-1.3s3.5.3 5 1.3l.7 5.2c-1.4 1.1-3.4 1.6-5.7 1.6S3.7 11.3 2.3 10.2z" /><circle cx="6" cy="8" r=".8" fill="currentColor" /><circle cx="10" cy="8" r=".8" fill="currentColor" /></>),
+  telegram: iconSvg(<><path d="M13.8 2.6 2 7.3l4.2 1.6L11.7 4.7 7.6 9.5l4.3 3.2z" /></>),
+  slack: iconSvg(<><path d="M6 2.5v8M10 5.5v8M2.5 6h8M5.5 10h8" /></>),
+  ntfy: iconSvg(<><path d="M4.2 6.8a3.8 3.8 0 1 1 7.6 0c0 3 1.2 4 1.2 4H3s1.2-1 1.2-4ZM6.6 13.2a1.6 1.6 0 0 0 2.8 0" /></>),
+  gmail: iconSvg(<><rect x="2" y="3.5" width="12" height="9" rx="1.5" /><path d="M2.5 4.2 8 8.8l5.5-4.6" /></>),
+  "google-calendar": iconSvg(<><rect x="2.2" y="3.2" width="11.6" height="10.6" rx="1.5" /><path d="M2.2 6.5h11.6M5.2 1.8v2.6M10.8 1.8v2.6" /></>),
+  notion: iconSvg(<><rect x="2.5" y="2.2" width="11" height="11.6" rx="1.4" /><path d="M5.5 10.5V5.5l5 5V5.5" /></>),
+  linear: iconSvg(<><circle cx="8" cy="8" r="5.5" /><path d="M4.3 9.7 9.7 4.3M5.5 11.7 11.7 5.5" /></>),
+  figma: iconSvg(<><path d="M6 2.2h4a2 2 0 0 1 0 4H6zM6 6.2H4a2 2 0 0 0 0 4h2zM6 10.2v2.1a1.7 1.7 0 0 0 3.4 0v-2.1z" /><circle cx="10" cy="8.2" r="2" /></>),
+  blender: iconSvg(<><circle cx="8" cy="8.5" r="4" /><circle cx="8" cy="8.5" r="1.4" fill="currentColor" /><path d="M8 2.5v2M3.2 5l1.6 1M12.8 5l-1.6 1" /></>),
+  roblox: iconSvg(<><rect x="3.4" y="3.4" width="9.2" height="9.2" rx="1.4" transform="rotate(14 8 8)" /><rect x="6.7" y="6.7" width="2.6" height="2.6" transform="rotate(14 8 8)" /></>),
+  github: iconSvg(<><circle cx="5.2" cy="4.2" r="1.5" /><circle cx="11" cy="6" r="1.5" /><circle cx="5.2" cy="11.8" r="1.5" /><path d="M5.2 5.7v4.6M11 7.5c0 2-2.2 2.2-5.8 2.2" /></>),
+  playwright: iconSvg(<><circle cx="8" cy="8" r="5.5" /><path d="M2.8 8h10.4M8 2.5a8.5 8.5 0 0 1 0 11M8 2.5a8.5 8.5 0 0 0 0 11" /></>),
+  docker: iconSvg(<><rect x="2" y="7" width="12" height="5" rx="1.5" /><path d="M5 7V4.5h3V7M8 4.5h3V7" /></>),
+  postgres: iconSvg(<><ellipse cx="8" cy="4" rx="5" ry="2" /><path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2" /></>),
+  "home-assistant": iconSvg(<><path d="M2.5 8 8 3l5.5 5v5.2a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z" /><path d="M8 10V7.5" /></>),
 };
 
-const KIND_URL_PLACEHOLDER: Record<OutboundKind, string> = {
-  discord: "https://discord.com/api/webhooks/...",
-  slack: "https://hooks.slack.com/services/T00000/B00000/XXXXXX",
-  telegram: "",
-  ntfy: "https://ntfy.sh/fridae-server-alerts",
-  webhook: "https://example.com/webhooks/fridae",
-};
-
-const FALLBACK_MCP_PRESETS: McpPreset[] = [
+const APPS: AppSpec[] = [
+  /* Chat & Alerts */
   {
-    key: "github",
-    name: "github",
-    label: "GitHub",
-    description: "Issues, PRs, code search, and repository automation.",
-    transport: "stdio",
-    command: "npx",
-    args: ["-y", "@modelcontextprotocol/server-github"],
-    env: { GITHUB_PERSONAL_ACCESS_TOKEN: "" },
+    id: "discord",
+    name: "Discord",
+    cat: "alerts",
+    kind: "channel",
+    channelKind: "discord",
+    tagline: "Post updates & alerts to a channel.",
+    whereHint: "In Discord: Server Settings → Integrations → Webhooks → New Webhook → Copy URL.",
+    fields: [{ key: "url", label: "Webhook URL", placeholder: "https://discord.com/api/webhooks/...", required: true }],
   },
   {
-    key: "postgres",
-    name: "postgres",
-    label: "PostgreSQL",
-    description: "Read-only SQL inspection and schema discovery against PostgreSQL.",
-    transport: "stdio",
-    command: "npx",
-    args: ["-y", "@modelcontextprotocol/server-postgres", "postgresql://user:pass@localhost:5432/dbname"],
+    id: "telegram",
+    name: "Telegram",
+    cat: "alerts",
+    kind: "channel",
+    channelKind: "telegram",
+    tagline: "Message Director or get phone alerts.",
+    whereHint: "Create a bot with @BotFather on Telegram to get your Bot Token, then message @userinfobot for your Chat ID.",
+    fields: [
+      { key: "token", label: "Bot Token", placeholder: "123456:ABC-DEF...", secret: true, required: true },
+      { key: "chatId", label: "Your Chat ID", placeholder: "123456789", required: true },
+    ],
   },
   {
-    key: "docker",
-    name: "docker",
-    label: "Docker",
-    description: "Inspect containers, logs, compose stacks, and images.",
-    transport: "stdio",
-    command: "npx",
-    args: ["-y", "@modelcontextprotocol/server-docker"],
+    id: "slack",
+    name: "Slack",
+    cat: "alerts",
+    kind: "channel",
+    channelKind: "slack",
+    tagline: "Send status messages to Slack.",
+    whereHint: "Create an Incoming Webhook app for your workspace and paste the webhook URL.",
+    fields: [{ key: "url", label: "Webhook URL", placeholder: "https://hooks.slack.com/services/...", required: true }],
   },
   {
-    key: "playwright",
-    name: "playwright",
-    label: "Playwright",
-    description: "Headless browser navigation, screenshots, and E2E checks.",
-    transport: "stdio",
-    command: "npx",
-    args: ["-y", "@playwright/mcp@latest"],
+    id: "ntfy",
+    name: "ntfy",
+    cat: "alerts",
+    kind: "channel",
+    channelKind: "ntfy",
+    tagline: "Simple push alerts to your phone.",
+    whereHint: "Pick any ntfy topic URL (e.g. https://ntfy.sh/my-fridae-alerts).",
+    fields: [{ key: "url", label: "Topic URL", placeholder: "https://ntfy.sh/fridae-alerts", required: true }],
+  },
+  /* Productivity */
+  {
+    id: "gmail",
+    name: "Gmail",
+    cat: "productivity",
+    kind: "mcp",
+    tagline: "Read, search, and draft emails.",
+    mcp: { name: "gmail", transport: "stdio", command: "npx", args: ["-y", "@gongrzhe/server-gmail-autoauth-mcp"] },
   },
   {
-    key: "home-assistant",
-    name: "home-assistant",
-    label: "Home Assistant",
-    description: "Control and query Home Assistant entities over MCP HTTP.",
-    transport: "http",
-    url: "http://homeassistant.local:8123/mcp_server/sse",
-    headers: { Authorization: "Bearer YOUR_LONG_LIVED_TOKEN" },
+    id: "google-calendar",
+    name: "Google Calendar",
+    cat: "productivity",
+    kind: "mcp",
+    tagline: "Check events and schedule time.",
+    whereHint: "Optional path to your Google OAuth credentials JSON on this server.",
+    mcp: {
+      name: "google-calendar",
+      transport: "stdio",
+      command: "npx",
+      args: ["-y", "@cocal/google-calendar-mcp"],
+      envMap: { GOOGLE_OAUTH_CREDENTIALS: "creds" },
+    },
+    fields: [{ key: "creds", label: "Credentials JSON path (optional)", placeholder: "/home/user/.gmail-mcp/gcp-oauth.keys.json" }],
   },
   {
-    key: "notion",
-    name: "notion",
-    label: "Notion",
-    description: "Search pages, databases, and write docs in Notion.",
-    transport: "stdio",
-    command: "npx",
-    args: ["-y", "@notionhq/notion-mcp-server"],
-    env: { NOTION_TOKEN: "" },
+    id: "notion",
+    name: "Notion",
+    cat: "productivity",
+    kind: "mcp",
+    tagline: "Search pages and update notes.",
+    whereHint: "Create an internal integration at notion.so/my-integrations and copy its secret.",
+    mcp: {
+      name: "notion",
+      transport: "stdio",
+      command: "npx",
+      args: ["-y", "@notionhq/notion-mcp-server"],
+      envMap: { NOTION_TOKEN: "token" },
+    },
+    fields: [{ key: "token", label: "Integration Secret", placeholder: "ntn_...", secret: true, required: true }],
   },
   {
-    key: "linear",
-    name: "linear",
-    label: "Linear",
-    description: "Track issues, cycles, and project updates in Linear.",
-    transport: "http",
-    url: "https://mcp.linear.app/sse",
-    headers: { Authorization: "Bearer YOUR_LINEAR_TOKEN" },
+    id: "linear",
+    name: "Linear",
+    cat: "productivity",
+    kind: "mcp",
+    tagline: "Track issues, bugs, and sprints.",
+    whereHint: "Linear → Settings → API → Personal API keys.",
+    mcp: {
+      name: "linear",
+      transport: "http",
+      authHeaderField: "key",
+      authPrefix: "Bearer ",
+    },
+    fields: [
+      { key: "url", label: "Endpoint URL", placeholder: "https://mcp.linear.app/mcp", defaultVal: "https://mcp.linear.app/mcp", required: true },
+      { key: "key", label: "Linear API Key", placeholder: "lin_api_...", secret: true, required: true },
+    ],
+  },
+  /* Design & 3D */
+  {
+    id: "figma",
+    name: "Figma",
+    cat: "design",
+    kind: "mcp",
+    tagline: "Inspect frames, styles, and tokens.",
+    whereHint: "Figma → Account Settings → Security → Generate new personal access token.",
+    mcp: {
+      name: "figma",
+      transport: "stdio",
+      command: "npx",
+      args: ["-y", "figma-developer-mcp", "--stdio"],
+      envMap: { FIGMA_API_KEY: "token" },
+    },
+    fields: [{ key: "token", label: "Personal Access Token", placeholder: "figd_...", secret: true, required: true }],
   },
   {
-    key: "filesystem",
-    name: "filesystem",
-    label: "Filesystem",
-    description: "Scoped read/write access to specific host directories.",
-    transport: "stdio",
-    command: "npx",
-    args: ["-y", "@modelcontextprotocol/server-filesystem", "/srv/projects"],
+    id: "blender",
+    name: "Blender",
+    cat: "design",
+    kind: "mcp",
+    tagline: "Create and edit 3D scenes & models.",
+    mcp: { name: "blender", transport: "stdio", command: "uvx", args: ["blender-mcp"] },
+  },
+  {
+    id: "roblox",
+    name: "Roblox Studio",
+    cat: "design",
+    kind: "local",
+    tagline: "Edit places and scripts directly.",
+  },
+  /* Dev & Tools */
+  {
+    id: "github",
+    name: "GitHub",
+    cat: "dev",
+    kind: "mcp",
+    tagline: "Issues, PRs, branches, and code.",
+    whereHint: "GitHub → Settings → Developer settings → Personal access tokens.",
+    mcp: {
+      name: "github",
+      transport: "stdio",
+      command: "npx",
+      args: ["-y", "@modelcontextprotocol/server-github"],
+      envMap: { GITHUB_PERSONAL_ACCESS_TOKEN: "token" },
+    },
+    fields: [{ key: "token", label: "Personal Access Token", placeholder: "ghp_... or github_pat_...", secret: true, required: true }],
+  },
+  {
+    id: "playwright",
+    name: "Browser",
+    cat: "dev",
+    kind: "mcp",
+    tagline: "Visit websites, click, and take screenshots.",
+    mcp: { name: "playwright", transport: "stdio", command: "npx", args: ["-y", "@playwright/mcp@latest", "--headless"] },
+  },
+  {
+    id: "docker",
+    name: "Docker",
+    cat: "dev",
+    kind: "mcp",
+    tagline: "Inspect containers, logs, and stacks.",
+    mcp: { name: "docker", transport: "stdio", command: "uvx", args: ["mcp-server-docker"] },
+  },
+  {
+    id: "postgres",
+    name: "PostgreSQL",
+    cat: "dev",
+    kind: "mcp",
+    tagline: "Query tables and inspect schemas.",
+    mcp: {
+      name: "postgres",
+      transport: "stdio",
+      command: "npx",
+      args: ["-y", "@modelcontextprotocol/server-postgres"],
+    },
+    fields: [{ key: "dsn", label: "Connection URL", placeholder: "postgresql://user:pass@localhost:5432/dbname", required: true }],
+  },
+  {
+    id: "home-assistant",
+    name: "Home Assistant",
+    cat: "dev",
+    kind: "mcp",
+    tagline: "Control smart-home devices & sensors.",
+    whereHint: "Home Assistant → Profile → Long-lived access tokens.",
+    mcp: {
+      name: "home-assistant",
+      transport: "http",
+      authHeaderField: "token",
+      authPrefix: "Bearer ",
+    },
+    fields: [
+      { key: "url", label: "Server URL", placeholder: "http://homeassistant.local:8123/mcp_server/sse", required: true },
+      { key: "token", label: "Access Token", placeholder: "Long-lived token", secret: true, required: true },
+    ],
   },
 ];
 
+const CATS: { id: AppCat; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "alerts", label: "Chat & Alerts" },
+  { id: "productivity", label: "Productivity" },
+  { id: "design", label: "Design & 3D" },
+  { id: "dev", label: "Dev & Tools" },
+];
+
 const I = {
-  refresh: (
-    <svg width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M12 7a5 5 0 1 1-1.3-3.4M12 2.5v2.6H9.4" />
-    </svg>
-  ),
-  copy: (
-    <svg width="12" height="12" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <rect x="4.5" y="4.5" width="7.5" height="7.5" rx="1.4" />
-      <path d="M9.5 4.5V2.8A1.3 1.3 0 0 0 8.2 1.5H2.8A1.3 1.3 0 0 0 1.5 2.8v5.4a1.3 1.3 0 0 0 1.3 1.3h1.7" />
-    </svg>
-  ),
-  check: (
-    <svg width="12" height="12" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M2.5 7.3L5.6 10.4L11.5 3.6" />
-    </svg>
-  ),
-  rotate: (
-    <svg width="12" height="12" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M11.6 6.2A4.8 4.8 0 1 0 11 9.8" />
-      <path d="M12 3v3.3H8.7" />
-    </svg>
-  ),
-  send: (
-    <svg width="12" height="12" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M12.5 1.8L6.2 8.1M12.5 1.8L8.4 12.4L6.2 8.1L1.6 5.8L12.5 1.8Z" />
-    </svg>
-  ),
-  plug: (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M6 2v3.5M10 2v3.5M4.5 5.5h7v2.4a3.5 3.5 0 0 1-7 0V5.5ZM8 11.4V14" />
-    </svg>
-  ),
-  bell: (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M4.2 6.8a3.8 3.8 0 1 1 7.6 0c0 3.2 1.2 4.2 1.2 4.2H3s1.2-1 1.2-4.2ZM6.6 13.2a1.6 1.6 0 0 0 2.8 0" />
-    </svg>
-  ),
-  webhook: (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <circle cx="8" cy="4" r="2" />
-      <circle cx="4" cy="11.5" r="2" />
-      <circle cx="12" cy="11.5" r="2" />
-      <path d="M7 5.7L5 9.8M9 5.7l2 4.1M6 11.5h4" />
-    </svg>
-  ),
+  copy: iconSvg(<><rect x="5.2" y="5.2" width="8" height="8" rx="1.4" /><path d="M10.5 5.2V3.3A1.3 1.3 0 0 0 9.2 2H3.3A1.3 1.3 0 0 0 2 3.3v5.9a1.3 1.3 0 0 0 1.3 1.3h1.9" /></>),
+  check: iconSvg(<path d="M3 8.2 6.3 11.5 13 4.5" />),
 };
 
 async function copyText(text: string): Promise<boolean> {
   try {
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    /* fall back to execCommand */
-  }
+    if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(text); return true; }
+  } catch {}
   try {
     const ta = document.createElement("textarea");
     ta.value = text;
@@ -278,1591 +370,701 @@ async function copyText(text: string): Promise<boolean> {
     const ok = document.execCommand("copy");
     document.body.removeChild(ta);
     return ok;
-  } catch {
-    return false;
+  } catch { return false; }
+}
+
+function uniqueMcpName(base: string, existing: McpIntegration[]): string {
+  const taken = new Set(existing.map((m) => m.name.toLowerCase()));
+  if (!taken.has(base.toLowerCase())) return base;
+  for (let n = 2; n < 99; n++) {
+    const cand = `${base}-${n}`;
+    if (!taken.has(cand.toLowerCase())) return cand;
   }
-}
-
-/* Split shell-like args while preserving quoted strings */
-function parseArgsInput(raw: string): string[] {
-  const s = raw.trim();
-  if (!s) return [];
-  const out: string[] = [];
-  let cur = "";
-  let quote: '"' | "'" | null = null;
-  for (let i = 0; i < s.length; i++) {
-    const ch = s[i];
-    if (quote) {
-      if (ch === quote) quote = null;
-      else cur += ch;
-    } else if (ch === '"' || ch === "'") {
-      quote = ch;
-    } else if (/\s/.test(ch)) {
-      if (cur) {
-        out.push(cur);
-        cur = "";
-      }
-    } else {
-      cur += ch;
-    }
-  }
-  if (cur) out.push(cur);
-  return out;
-}
-
-function formatArgsInput(args?: string[]): string {
-  if (!args || !args.length) return "";
-  return args.map((a) => (/\s/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a)).join(" ");
-}
-
-function parseKvLines(raw: string, sep: "=" | ":"): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const line of raw.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-    let idx = trimmed.indexOf(sep);
-    if (idx < 0 && sep === ":") idx = trimmed.indexOf("=");
-    if (idx <= 0) continue;
-    const k = trimmed.slice(0, idx).trim();
-    const v = trimmed.slice(idx + 1).trim();
-    if (k) out[k] = v;
-  }
-  return out;
-}
-
-function formatKvLines(map?: Record<string, string>, sep: "=" | ":" = "=", keysOnly?: string[]): string {
-  const entries = map ? Object.entries(map) : [];
-  if (entries.length) {
-    return entries.map(([k, v]) => (sep === ":" ? `${k}: ${v}` : `${k}=${v}`)).join("\n");
-  }
-  if (keysOnly && keysOnly.length) {
-    return keysOnly.map((k) => (sep === ":" ? `${k}: ` : `${k}=`)).join("\n");
-  }
-  return "";
-}
-
-function maskUrl(raw?: string): string {
-  if (!raw) return "";
-  try {
-    const u = new URL(raw);
-    const parts = u.pathname.split("/").filter(Boolean);
-    if (parts.length <= 1) return u.origin + u.pathname;
-    const tail = parts[parts.length - 1];
-    const maskedTail = tail.length > 8 ? `${tail.slice(0, 4)}…${tail.slice(-4)}` : "••••";
-    return `${u.origin}/${parts.slice(0, -1).join("/")}/${maskedTail}`;
-  } catch {
-    return raw.length > 48 ? raw.slice(0, 44) + "…" : raw;
-  }
-}
-
-function formatAgentScope(agentIds: string[] | undefined, agentById: Map<string, ServerAgent>): string {
-  if (!agentIds || agentIds.length === 0) return "All agents";
-  const names = agentIds.map((id) => agentById.get(id)?.name || id);
-  if (names.length <= 2) return names.join(", ");
-  return `${names[0]}, ${names[1]} +${names.length - 2}`;
-}
-
-function webhookEndpoint(hook: InboundWebhook): string {
-  return hook.endpoint_path || hook.endpoint || `/api/hooks/in/${hook.id}`;
-}
-
-function extractOneTimeSecret(r: any): string {
-  const raw = r?.secret || r?.hook?.secret || r?.webhook?.secret || "";
-  return typeof raw === "string" ? raw : "";
+  return `${base}-${Date.now() % 1000}`;
 }
 
 export function IntegrationsTab({ machine, agents }: IntegrationsTabProps) {
   const projects = useStore((s) => s.projects);
-  const webMode = useStore((s) => !!s.status?.web_mode);
+  const status = useStore((s) => s.status);
 
-  const [section, setSection] = useState<SubSection>("mcp");
-  const [loading, setLoading] = useState(false);
   const [capable, setCapable] = useState(true);
-  const [loadErr, setLoadErr] = useState("");
-  const [actionErr, setActionErr] = useState("");
-  const [actionNotice, setActionNotice] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState("");
+  const [notice, setNotice] = useState("");
 
   const [mcpServers, setMcpServers] = useState<McpIntegration[]>([]);
-  const [serverPresets, setServerPresets] = useState<McpPreset[]>([]);
   const [outbound, setOutbound] = useState<OutboundChannel[]>([]);
   const [inbound, setInbound] = useState<InboundWebhook[]>([]);
 
-  const [pendingIds, setPendingIds] = useState<Record<string, boolean>>({});
-  const [copiedKey, setCopiedKey] = useState("");
-  const [revealedSecrets, setRevealedSecrets] = useState<Record<string, boolean>>({});
-  const [oneTimeSecret, setOneTimeSecret] = useState<{
-    hookId: string;
-    hookName: string;
-    endpoint: string;
-    secret: string;
-  } | null>(null);
-  const [testResults, setTestResults] = useState<Record<string, TestFeedback>>({});
+  const [cat, setCat] = useState<AppCat>("all");
+  const [query, setQuery] = useState("");
+  const [pending, setPending] = useState<Record<string, boolean>>({});
+  const [testFb, setTestFb] = useState<Record<string, { ok: boolean; msg: string }>>({});
 
-  /* --- MCP form state --- */
-  const mcpNameRef = useRef<HTMLInputElement>(null);
-  const [selectedPreset, setSelectedPreset] = useState("");
-  const [mcpName, setMcpName] = useState("");
-  const [mcpDesc, setMcpDesc] = useState("");
-  const [mcpTransport, setMcpTransport] = useState<McpTransport>("stdio");
-  const [mcpCommand, setMcpCommand] = useState("npx");
-  const [mcpArgs, setMcpArgs] = useState("");
-  const [mcpEnv, setMcpEnv] = useState("");
-  const [mcpUrl, setMcpUrl] = useState("");
-  const [mcpHeaders, setMcpHeaders] = useState("");
-  const [mcpAgentIds, setMcpAgentIds] = useState<string[]>([]);
-  const [mcpSaving, setMcpSaving] = useState(false);
-  const [mcpErr, setMcpErr] = useState("");
+  /* Guided connect modal/card state */
+  const [setupApp, setSetupApp] = useState<AppSpec | null>(null);
+  const [fieldVals, setFieldVals] = useState<Record<string, string>>({});
+  const [tgInbound, setTgInbound] = useState(true);
+  const [scopeAgents, setScopeAgents] = useState<string[]>([]);
+  const [setupErr, setSetupErr] = useState("");
+  const [saving, setSaving] = useState(false);
 
-  /* --- Outbound Channel form state --- */
-  const [chKind, setChKind] = useState<OutboundKind>("discord");
-  const [chName, setChName] = useState("");
-  const [chUrl, setChUrl] = useState("");
-  const [chTgToken, setChTgToken] = useState("");
-  const [chShowTgToken, setChShowTgToken] = useState(false);
-  const [chTgChatId, setChTgChatId] = useState("");
-  const [chTgInbound, setChTgInbound] = useState(false);
-  const [chTgAllowed, setChTgAllowed] = useState("");
-  const [chEvents, setChEvents] = useState<string[]>(DEFAULT_EVENTS);
-  const [chAgentIds, setChAgentIds] = useState<string[]>([]);
-  const [chSaving, setChSaving] = useState(false);
-  const [chErr, setChErr] = useState("");
+  /* Advanced custom MCP + Inbound webhook state */
+  const [customName, setCustomName] = useState("");
+  const [customTransport, setCustomTransport] = useState<McpTransport>("stdio");
+  const [customCmd, setCustomCmd] = useState("npx");
+  const [customArgs, setCustomArgs] = useState("");
+  const [customEnv, setCustomEnv] = useState("");
+  const [customUrl, setCustomUrl] = useState("");
+  const [customErr, setCustomErr] = useState("");
+  const [customSaving, setCustomSaving] = useState(false);
 
-  /* --- Inbound Webhook form state --- */
   const [whName, setWhName] = useState("");
-  const [whAgentId, setWhAgentId] = useState("");
   const [whPriority, setWhPriority] = useState<TaskPriority>("normal");
+  const [whAgentId, setWhAgentId] = useState("");
   const [whProject, setWhProject] = useState("");
-  const [whCustomProject, setWhCustomProject] = useState("");
-  const [whPrompt, setWhPrompt] = useState(
-    "Handle incoming webhook event:\n\n{{payload}}"
-  );
-  const [whVerifyCmd, setWhVerifyCmd] = useState("");
-  const [whSaving, setWhSaving] = useState(false);
+  const [whPrompt, setWhPrompt] = useState("Handle incoming webhook event:\n\n{{payload}}");
   const [whErr, setWhErr] = useState("");
+  const [whSaving, setWhSaving] = useState(false);
+  const [oneTimeSecret, setOneTimeSecret] = useState<{ id: string; name: string; endpoint: string; secret: string } | null>(null);
+  const [copiedKey, setCopiedKey] = useState("");
 
-  const agentById = useMemo(() => {
-    const map = new Map<string, ServerAgent>();
-    for (const a of agents) map.set(a.id, a);
-    return map;
-  }, [agents]);
-
-  const machineProjects = useMemo(() => {
-    return projects
-      .filter((p) => (machine ? p.machine === machine : !p.machine))
-      .map((p) => ({ path: bare(p.path), name: p.name }));
-  }, [projects, machine]);
-
-  const allowPathInput = webMode || !!machine;
-
-  /* Merge server-returned presets with built-in catalog so all quick-add presets are always accessible */
-  const presets = useMemo(() => {
-    const fallbackByKey = new Map<string, McpPreset>();
-    for (const p of FALLBACK_MCP_PRESETS) {
-      fallbackByKey.set((p.key || p.name).toLowerCase(), p);
-    }
-    const byKey = new Map<string, McpPreset>();
-    for (const p of serverPresets) {
-      const k = (p.key || p.id || p.name).toLowerCase();
-      const fb = fallbackByKey.get(k);
-      byKey.set(k, !p.label && fb?.label ? { ...p, label: fb.label } : p);
-    }
-    for (const p of FALLBACK_MCP_PRESETS) {
-      const k = (p.key || p.name).toLowerCase();
-      if (!byKey.has(k)) byKey.set(k, p);
-    }
-    return Array.from(byKey.values());
-  }, [serverPresets]);
-
-  const hasCustomPreset = useMemo(
-    () =>
-      presets.some(
-        (p) =>
-          (p.key && p.key.toLowerCase() === "custom") ||
-          (p.id && p.id.toLowerCase() === "custom")
-      ),
-    [presets]
+  const machineProjects = useMemo(
+    () => projects.filter((p) => (machine ? p.machine === machine : !p.machine)).map((p) => ({ path: bare(p.path), name: p.name })),
+    [projects, machine]
   );
 
-  const loadHooks = useCallback(async () => {
+  const load = useCallback(async () => {
     setLoading(true);
-    setLoadErr("");
+    setErr("");
     try {
       const r = (await api(at(machine, "/api/hooks"))) as HooksReply | null;
       if (!r || r.ok === false) {
-        setLoadErr((r && r.error) || "Could not load server integrations.");
+        setErr((r && r.error) || "Could not load connections.");
         return;
       }
       setCapable(r.capable !== false);
       setMcpServers(Array.isArray(r.mcp_servers) ? r.mcp_servers : []);
-      setServerPresets(Array.isArray(r.mcp_presets) ? r.mcp_presets : []);
       setOutbound(Array.isArray(r.outbound) ? r.outbound : []);
       setInbound(Array.isArray(r.inbound) ? r.inbound : []);
     } catch {
-      setLoadErr("Could not reach server for integrations.");
+      setErr("Could not reach server.");
     } finally {
       setLoading(false);
     }
   }, [machine]);
 
   useEffect(() => {
-    setActionErr("");
-    setActionNotice("");
-    setTestResults({});
-    setRevealedSecrets({});
-    setOneTimeSecret(null);
-    void loadHooks();
-  }, [machine, loadHooks]);
+    setSetupApp(null);
+    setErr("");
+    setNotice("");
+    setTestFb({});
+    void load();
+  }, [machine, load]);
 
-  useEffect(() => {
-    const onRefresh = () => {
-      void loadHooks();
-    };
-    window.addEventListener("fridae-agents-refresh", onRefresh);
-    return () => window.removeEventListener("fridae-agents-refresh", onRefresh);
-  }, [loadHooks]);
-
-  const postHook = async (payload: Record<string, unknown>): Promise<any> => {
+  const postHook = async (payload: Record<string, unknown>) => {
     try {
-      const r = await api(at(machine, "/api/hooks"), payload);
-      return r || { ok: false, error: "Could not reach server." };
+      return (await api(at(machine, "/api/hooks"), payload)) || { ok: false, error: "Could not reach server." };
     } catch {
       return { ok: false, error: "Could not reach server." };
     }
   };
 
-  const withPending = async (key: string, fn: () => Promise<void>) => {
-    setPendingIds((p) => ({ ...p, [key]: true }));
-    setActionErr("");
-    setActionNotice("");
-    try {
-      await fn();
-    } finally {
-      setPendingIds((p) => {
-        const next = { ...p };
-        delete next[key];
-        return next;
-      });
+  const withBusy = async (key: string, fn: () => Promise<void>) => {
+    setPending((p) => ({ ...p, [key]: true }));
+    setErr("");
+    setNotice("");
+    try { await fn(); } finally {
+      setPending((p) => { const n = { ...p }; delete n[key]; return n; });
     }
   };
 
-  const doCopy = async (key: string, text: string) => {
-    const ok = await copyText(text);
-    if (ok) {
-      setCopiedKey(key);
-      window.setTimeout(() => {
-        setCopiedKey((cur) => (cur === key ? "" : cur));
-      }, 1800);
-    }
+  const isAppConnected = (app: AppSpec): boolean => {
+    if (app.kind === "local") return !!(status.studio || status.plugin?.connected);
+    if (app.kind === "channel") return outbound.some((c) => c.kind === app.channelKind);
+    const target = app.mcp?.name || app.id;
+    return mcpServers.some((m) => m.name.toLowerCase() === target || m.name.toLowerCase().startsWith(target + "-"));
   };
 
-  /* --- MCP Handlers --- */
-  const applyMcpPreset = (preset: McpPreset | null) => {
-    setMcpErr("");
-    if (!preset) {
-      setSelectedPreset("__custom__");
-      setMcpName("");
-      setMcpDesc("");
-      setMcpTransport("stdio");
-      setMcpCommand("");
-      setMcpArgs("");
-      setMcpEnv("");
-      setMcpUrl("");
-      setMcpHeaders("");
-      window.setTimeout(() => mcpNameRef.current?.focus(), 0);
-      return;
-    }
-    const key = (preset.key || preset.id || preset.name).toLowerCase();
-    const isCustom = key === "custom";
-    setSelectedPreset(key);
-    setMcpName(isCustom && preset.name.toLowerCase() === "custom" ? "" : preset.name);
-    setMcpDesc(preset.description || "");
-    const tr: McpTransport = preset.transport === "http" ? "http" : "stdio";
-    setMcpTransport(tr);
-    setMcpCommand(preset.command || (tr === "stdio" && !isCustom ? "npx" : ""));
-    setMcpArgs(formatArgsInput(preset.args));
-    setMcpEnv(formatKvLines(preset.env, "=", preset.env_keys));
-    setMcpUrl(preset.url || "");
-    setMcpHeaders(formatKvLines(preset.headers, ":"));
-    window.setTimeout(() => mcpNameRef.current?.focus(), 0);
-  };
-
-  const toggleScopeAgent = (list: string[], id: string, setter: (v: string[]) => void) => {
-    if (list.includes(id)) setter(list.filter((x) => x !== id));
-    else setter([...list, id]);
-  };
-
-  const handleCreateMcp = async (e: Event) => {
-    e.preventDefault();
-    setMcpErr("");
-    const name = mcpName.trim();
-    if (!name) {
-      setMcpErr("Enter a name for this MCP server.");
-      return;
-    }
-    if (mcpTransport === "stdio" && !mcpCommand.trim()) {
-      setMcpErr("Enter a command to launch the stdio MCP server (e.g. npx, uvx, docker).");
-      return;
-    }
-    if (mcpTransport === "http" && !mcpUrl.trim()) {
-      setMcpErr("Enter an HTTP/SSE endpoint URL for this MCP server.");
-      return;
-    }
-    setMcpSaving(true);
-    try {
-      const payload: Record<string, unknown> = {
-        action: "create_mcp",
-        name,
-        description: mcpDesc.trim(),
-        transport: mcpTransport,
-        agent_ids: mcpAgentIds,
-      };
-      if (mcpTransport === "stdio") {
-        payload.command = mcpCommand.trim();
-        payload.args = parseArgsInput(mcpArgs);
-        payload.env = parseKvLines(mcpEnv, "=");
-      } else {
-        payload.url = mcpUrl.trim();
-        payload.headers = parseKvLines(mcpHeaders, ":");
-      }
-      const r = await postHook(payload);
-      if (!r.ok) {
-        setMcpErr(r.error || "Failed to add MCP server.");
-        return;
-      }
-      setSelectedPreset("");
-      setMcpName("");
-      setMcpDesc("");
-      setMcpCommand("npx");
-      setMcpArgs("");
-      setMcpEnv("");
-      setMcpUrl("");
-      setMcpHeaders("");
-      setMcpAgentIds([]);
-      setActionNotice(`Added MCP server "${name}".`);
-      await loadHooks();
-    } finally {
-      setMcpSaving(false);
-    }
-  };
-
-  const handleToggleMcp = (srv: McpIntegration, nextEnabled: boolean) =>
-    withPending("mcp:" + srv.id, async () => {
-      const r = await postHook({ action: "toggle_mcp", id: srv.id, enabled: nextEnabled });
-      if (!r.ok) {
-        setActionErr(r.error || "Could not update MCP server.");
-        return;
-      }
-      setMcpServers((cur) => cur.map((x) => (x.id === srv.id ? { ...x, enabled: nextEnabled } : x)));
-    });
-
-  const handleDeleteMcp = (srv: McpIntegration) =>
-    withPending("mcp-del:" + srv.id, async () => {
-      const r = await postHook({ action: "delete_mcp", id: srv.id });
-      if (!r.ok) {
-        setActionErr(r.error || "Could not delete MCP server.");
-        return;
-      }
-      setMcpServers((cur) => cur.filter((x) => x.id !== srv.id));
-      setActionNotice(`Removed MCP server "${srv.name}".`);
-    });
-
-  /* --- Outbound Channel Handlers --- */
-  const toggleChEvent = (ev: string) => {
-    setChEvents((cur) => (cur.includes(ev) ? cur.filter((x) => x !== ev) : [...cur, ev]));
-  };
-
-  const handleCreateChannel = async (e: Event) => {
-    e.preventDefault();
-    setChErr("");
-    const name = chName.trim() || `${KIND_LABELS[chKind]} alerts`;
-    if (chKind === "telegram") {
-      if (!chTgToken.trim()) {
-        setChErr("Enter your Telegram bot token from @BotFather.");
-        return;
-      }
-      if (!chTgChatId.trim()) {
-        setChErr("Enter a Telegram chat ID to deliver notifications to.");
-        return;
-      }
-    } else if (!chUrl.trim()) {
-      setChErr(`Enter a ${KIND_LABELS[chKind]} webhook URL.`);
-      return;
-    }
-    if (chEvents.length === 0 && !(chKind === "telegram" && chTgInbound)) {
-      setChErr("Select at least one task event to send alerts for.");
-      return;
-    }
-
-    const allowedChats = chTgAllowed
-      .split(/[,\s]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-
-    setChSaving(true);
-    try {
-      const payload: Record<string, unknown> = {
-        action: "create_outbound",
-        name,
-        kind: chKind,
-        events: chEvents,
-        agent_ids: chAgentIds,
-      };
-      if (chKind === "telegram") {
-        payload.telegram_bot_token = chTgToken.trim();
-        payload.telegram_chat_id = chTgChatId.trim();
-        payload.telegram_inbound = chTgInbound;
-        payload.telegram_allowed_chats = allowedChats;
-      } else {
-        payload.url = chUrl.trim();
-      }
-      const r = await postHook(payload);
-      if (!r.ok) {
-        setChErr(r.error || "Failed to add channel.");
-        return;
-      }
-      setChName("");
-      setChUrl("");
-      setChTgToken("");
-      setChTgChatId("");
-      setChTgInbound(false);
-      setChTgAllowed("");
-      setChEvents(DEFAULT_EVENTS);
-      setChAgentIds([]);
-      setActionNotice(`Added ${KIND_LABELS[chKind]} channel "${name}".`);
-      await loadHooks();
-    } finally {
-      setChSaving(false);
-    }
-  };
-
-  const handleToggleChannel = (ch: OutboundChannel, nextEnabled: boolean) =>
-    withPending("ch:" + ch.id, async () => {
-      const r = await postHook({ action: "toggle_outbound", id: ch.id, enabled: nextEnabled });
-      if (!r.ok) {
-        setActionErr(r.error || "Could not update channel.");
-        return;
-      }
-      setOutbound((cur) => cur.map((x) => (x.id === ch.id ? { ...x, enabled: nextEnabled } : x)));
-    });
-
-  const handleTestChannel = (ch: OutboundChannel) =>
-    withPending("ch-test:" + ch.id, async () => {
-      const r = await postHook({ action: "test_outbound", id: ch.id });
-      if (!r.ok) {
-        setTestResults((cur) => ({
-          ...cur,
-          [ch.id]: { ok: false, message: r.error || "Test notification failed." },
-        }));
-        return;
-      }
-      setTestResults((cur) => ({
-        ...cur,
-        [ch.id]: {
-          ok: true,
-          message: r.message || r.detail || "Test notification delivered.",
-        },
-      }));
-    });
-
-  const handleDeleteChannel = (ch: OutboundChannel) =>
-    withPending("ch-del:" + ch.id, async () => {
-      const r = await postHook({ action: "delete_outbound", id: ch.id });
-      if (!r.ok) {
-        setActionErr(r.error || "Could not delete channel.");
-        return;
-      }
-      setOutbound((cur) => cur.filter((x) => x.id !== ch.id));
-      setActionNotice(`Removed channel "${ch.name}".`);
-    });
-
-  /* --- Inbound Webhook Handlers --- */
-  const effWhProject = bare(
-    (allowPathInput && machineProjects.length === 0
-      ? whCustomProject
-      : whProject === "__custom__"
-        ? whCustomProject
-        : whProject) || ""
-  ).trim();
-
-  const handleCreateWebhook = async (e: Event) => {
-    e.preventDefault();
-    setWhErr("");
-    const name = whName.trim();
-    if (!name) {
-      setWhErr("Enter a name for this inbound webhook.");
-      return;
-    }
-    setWhSaving(true);
-    try {
-      const verifyCmd = whVerifyCmd.trim();
-      const payload: Record<string, unknown> = {
-        action: "create_inbound",
-        name,
-        agent_id: whAgentId || null,
-        priority: whPriority,
-        project: effWhProject || null,
-        prompt_template: whPrompt.trim() || "{{payload}}",
-        verify_mode: verifyCmd ? "command" : "none",
-        verify_cmd: verifyCmd || null,
-      };
-      const r = await postHook(payload);
-      if (!r.ok) {
-        setWhErr(r.error || "Failed to create inbound webhook.");
-        return;
-      }
-      const returnedSecret = extractOneTimeSecret(r);
-      const createdId = r.id || r.hook?.id || r.webhook?.id || "";
-      const createdEndpoint =
-        r.endpoint_path ||
-        r.endpoint ||
-        r.hook?.endpoint_path ||
-        r.hook?.endpoint ||
-        r.webhook?.endpoint_path ||
-        r.webhook?.endpoint ||
-        (createdId ? `/api/hooks/in/${createdId}` : "");
-      if (returnedSecret) {
-        setOneTimeSecret({
-          hookId: createdId,
-          hookName: name,
-          endpoint: createdEndpoint,
-          secret: returnedSecret,
-        });
-        if (createdId) {
-          setRevealedSecrets((cur) => ({ ...cur, [createdId]: true }));
+  const connectImmediateMcp = async (app: AppSpec, vals: Record<string, string>, selectedAgents: string[]) => {
+    if (!app.mcp) return { ok: false, error: "Missing app config." };
+    const name = uniqueMcpName(app.mcp.name, mcpServers);
+    const payload: Record<string, unknown> = {
+      action: "create_mcp",
+      name,
+      description: app.tagline,
+      transport: app.mcp.transport,
+      agent_ids: selectedAgents,
+    };
+    if (app.mcp.transport === "stdio") {
+      const args = [...(app.mcp.args || [])];
+      if (app.id === "postgres" && vals.dsn?.trim()) args.push(vals.dsn.trim());
+      const env: Record<string, string> = {};
+      if (app.mcp.envMap) {
+        for (const [envKey, fKey] of Object.entries(app.mcp.envMap)) {
+          const v = (vals[fKey] || "").trim();
+          if (v) env[envKey] = v;
         }
       }
+      payload.command = app.mcp.command || "npx";
+      payload.args = args;
+      payload.env = env;
+    } else {
+      const url = (vals.url || "").trim();
+      const headers: Record<string, string> = {};
+      if (app.mcp.authHeaderField) {
+        const tok = (vals[app.mcp.authHeaderField] || "").trim();
+        if (tok) headers.Authorization = (app.mcp.authPrefix || "") + tok;
+      }
+      payload.url = url;
+      payload.headers = headers;
+    }
+    return postHook(payload);
+  };
+
+  const openAppSetup = (app: AppSpec) => {
+    setErr("");
+    setNotice("");
+    if (app.kind === "local") {
+      closeRoutines();
+      openSetup("tools");
+      return;
+    }
+    if ((!app.fields || app.fields.length === 0) && app.kind === "mcp") {
+      void withBusy("app:" + app.id, async () => {
+        const r = await connectImmediateMcp(app, {}, []);
+        if (!r.ok) { setErr(r.error || `Could not connect ${app.name}.`); return; }
+        setNotice(`Connected ${app.name}.`);
+        await load();
+      });
+      return;
+    }
+    const init: Record<string, string> = {};
+    for (const f of app.fields || []) init[f.key] = f.defaultVal || "";
+    setFieldVals(init);
+    setTgInbound(true);
+    setScopeAgents([]);
+    setSetupErr("");
+    setSetupApp(app);
+  };
+
+  const submitSetup = async (e: Event) => {
+    e.preventDefault();
+    if (!setupApp) return;
+    for (const f of setupApp.fields || []) {
+      if (f.required && !(fieldVals[f.key] || "").trim()) {
+        setSetupErr(`Enter ${f.label}.`);
+        return;
+      }
+    }
+    setSaving(true);
+    setSetupErr("");
+    try {
+      let r: any;
+      if (setupApp.kind === "channel") {
+        const payload: Record<string, unknown> = {
+          action: "create_outbound",
+          name: setupApp.name,
+          kind: setupApp.channelKind,
+          events: DEFAULT_EVENTS,
+          agent_ids: scopeAgents,
+        };
+        if (setupApp.channelKind === "telegram") {
+          payload.telegram_bot_token = (fieldVals.token || "").trim();
+          payload.telegram_chat_id = (fieldVals.chatId || "").trim();
+          payload.telegram_inbound = tgInbound;
+        } else {
+          payload.url = (fieldVals.url || "").trim();
+        }
+        r = await postHook(payload);
+      } else {
+        r = await connectImmediateMcp(setupApp, fieldVals, scopeAgents);
+      }
+      if (!r || r.ok === false) {
+        setSetupErr((r && r.error) || `Could not connect ${setupApp.name}.`);
+        return;
+      }
+      const name = setupApp.name;
+      setSetupApp(null);
+      setNotice(`Connected ${name}.`);
+      await load();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const visibleApps = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return APPS.filter((a) => {
+      if (cat !== "all" && a.cat !== cat) return false;
+      if (!q) return true;
+      return a.name.toLowerCase().includes(q) || a.tagline.toLowerCase().includes(q);
+    });
+  }, [cat, query]);
+
+  const connectedCount = outbound.length + mcpServers.length;
+
+  const submitCustomMcp = async (e: Event) => {
+    e.preventDefault();
+    setCustomErr("");
+    if (!customName.trim()) { setCustomErr("Enter a name (lowercase, no spaces)."); return; }
+    setCustomSaving(true);
+    try {
+      const env: Record<string, string> = {};
+      for (const line of customEnv.split(/\r?\n/)) {
+        const i = line.indexOf("=");
+        if (i > 0) env[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+      }
+      const payload: Record<string, unknown> = {
+        action: "create_mcp",
+        name: customName.trim(),
+        transport: customTransport,
+      };
+      if (customTransport === "stdio") {
+        payload.command = customCmd.trim();
+        payload.args = customArgs.trim() ? customArgs.trim().split(/\s+/) : [];
+        payload.env = env;
+      } else {
+        payload.url = customUrl.trim();
+      }
+      const r = await postHook(payload);
+      if (!r.ok) { setCustomErr(r.error || "Could not add MCP server."); return; }
+      setCustomName("");
+      setCustomArgs("");
+      setCustomEnv("");
+      setCustomUrl("");
+      setNotice("Added custom MCP server.");
+      await load();
+    } finally {
+      setCustomSaving(false);
+    }
+  };
+
+  const submitWebhook = async (e: Event) => {
+    e.preventDefault();
+    setWhErr("");
+    if (!whName.trim()) { setWhErr("Enter a webhook name."); return; }
+    setWhSaving(true);
+    try {
+      const r = await postHook({
+        action: "create_inbound",
+        name: whName.trim(),
+        agent_id: whAgentId || null,
+        priority: whPriority,
+        project: whProject || null,
+        prompt_template: whPrompt.trim() || "{{payload}}",
+      });
+      if (!r.ok) { setWhErr(r.error || "Could not create webhook."); return; }
+      const sec = r.secret || r.hook?.secret || "";
+      const id = r.id || r.hook?.id || "";
+      const ep = r.endpoint_path || r.endpoint || (id ? `/api/hooks/in/${id}` : "");
+      if (sec) setOneTimeSecret({ id, name: whName.trim(), endpoint: ep, secret: sec });
       setWhName("");
-      setWhAgentId("");
-      setWhPriority("normal");
-      setWhProject("");
-      setWhCustomProject("");
-      setWhPrompt("Handle incoming webhook event:\n\n{{payload}}");
-      setWhVerifyCmd("");
-      setActionNotice(
-        returnedSecret
-          ? `Created inbound webhook "${name}". Copy the one-time secret below — it is shown once.`
-          : `Created inbound webhook "${name}".`
-      );
-      await loadHooks();
+      setNotice("Created inbound webhook.");
+      await load();
     } finally {
       setWhSaving(false);
     }
   };
 
-  const handleToggleWebhook = (wh: InboundWebhook, nextEnabled: boolean) =>
-    withPending("wh:" + wh.id, async () => {
-      const r = await postHook({ action: "toggle_inbound", id: wh.id, enabled: nextEnabled });
-      if (!r.ok) {
-        setActionErr(r.error || "Could not update webhook.");
-        return;
-      }
-      setInbound((cur) => cur.map((x) => (x.id === wh.id ? { ...x, enabled: nextEnabled } : x)));
-    });
-
-  const handleRotateSecret = (wh: InboundWebhook) =>
-    withPending("wh-rot:" + wh.id, async () => {
-      const r = await postHook({ action: "rotate_secret", id: wh.id });
-      if (!r.ok) {
-        setActionErr(r.error || "Could not rotate webhook secret.");
-        return;
-      }
-      const nextSecret = extractOneTimeSecret(r);
-      const endpoint =
-        r.endpoint_path ||
-        r.endpoint ||
-        r.hook?.endpoint_path ||
-        r.hook?.endpoint ||
-        r.webhook?.endpoint_path ||
-        r.webhook?.endpoint ||
-        webhookEndpoint(wh);
-      if (nextSecret) {
-        setOneTimeSecret({
-          hookId: wh.id,
-          hookName: wh.name,
-          endpoint,
-          secret: nextSecret,
-        });
-        setInbound((cur) => cur.map((x) => (x.id === wh.id ? { ...x, secret: nextSecret } : x)));
-        setRevealedSecrets((cur) => ({ ...cur, [wh.id]: true }));
-      } else {
-        await loadHooks();
-      }
-      setActionNotice(`Rotated secret for "${wh.name}". Shown once — copy now and update external callers.`);
-    });
-
-  const handleDeleteWebhook = (wh: InboundWebhook) =>
-    withPending("wh-del:" + wh.id, async () => {
-      const r = await postHook({ action: "delete_inbound", id: wh.id });
-      if (!r.ok) {
-        setActionErr(r.error || "Could not delete webhook.");
-        return;
-      }
-      setInbound((cur) => cur.filter((x) => x.id !== wh.id));
-      setOneTimeSecret((cur) => (cur && cur.hookId === wh.id ? null : cur));
-      setActionNotice(`Deleted webhook "${wh.name}".`);
-    });
-
-  const buildCurlSnippet = (wh: InboundWebhook, secretOverride?: string) => {
-    const endpoint = webhookEndpoint(wh);
-    const base =
-      !machine && typeof window !== "undefined" && /^https?:/.test(window.location.origin)
-        ? window.location.origin
-        : "http://<server-host>:<port>";
-    const secretVal = secretOverride || wh.secret || "<HOOK_SECRET>";
-    return [
-      `curl -X POST "${base}${endpoint}" \\`,
-      `  -H "Content-Type: application/json" \\`,
-      `  -H "X-Hook-Secret: ${secretVal}" \\`,
-      `  -d '{"event":"alert","title":"Build failed","body":"Details here"}'`,
-    ].join("\n");
-  };
-
   return (
-    <div class="hk-wrap">
-      <div class="ag-head">
-        <div class="st-title">
-          <h1>Integrations &amp; Hooks</h1>
-          <p>
-            Connect MCP tool servers, alert channels (Discord, Slack, Telegram, ntfy), and inbound webhooks that queue work directly onto this server.
-          </p>
-        </div>
-        <div class="ag-head-acts">
-          <button
-            type="button"
-            class="pill sm quiet"
-            disabled={loading}
-            onClick={() => void loadHooks()}
-          >
-            {I.refresh}
-            <span>{loading ? "Refreshing…" : "Refresh"}</span>
-          </button>
-        </div>
-      </div>
-
+    <div class="cn-wrap">
+      {err && <div class="ag-err-banner" role="alert">{err}</div>}
+      {notice && <div class="ag-ok-banner" role="status">{notice}</div>}
       {!capable && (
-        <div class="hk-warn-banner" role="status">
-          This server does not currently advertise hooks &amp; integrations capability. Upgrade the remote Fridae server to enable MCP integrations, alert channels, and inbound webhooks.
-        </div>
-      )}
-      {loadErr && (
-        <div class="ag-err-banner" role="alert">
-          {loadErr}
-        </div>
-      )}
-      {actionErr && (
-        <div class="ag-err-banner" role="alert">
-          {actionErr}
-        </div>
-      )}
-      {actionNotice && (
-        <div class="ag-ok-banner" role="status">
-          {actionNotice}
-        </div>
+        <div class="ag-err-banner">Select a paired headless Linux server to manage always-on connections.</div>
       )}
 
-      <div class="hk-subnav">
-        <Segmented<SubSection>
-          label="Integration category"
-          pressed
-          value={section}
-          onPick={setSection}
-          options={[
-            {
-              value: "mcp",
-              label: (
-                <span class="hk-tab-lbl">
-                  <span>MCP Servers</span>
-                  <span class="hk-tab-n">{mcpServers.length}</span>
-                </span>
-              ),
-            },
-            {
-              value: "channels",
-              label: (
-                <span class="hk-tab-lbl">
-                  <span>Channels &amp; Alerts</span>
-                  <span class="hk-tab-n">{outbound.length}</span>
-                </span>
-              ),
-            },
-            {
-              value: "webhooks",
-              label: (
-                <span class="hk-tab-lbl">
-                  <span>Inbound Webhooks</span>
-                  <span class="hk-tab-n">{inbound.length}</span>
-                </span>
-              ),
-            },
-          ]}
-        />
+      {/* Top search & category pills */}
+      <div class="cn-top">
+        <div class="mp-search-box">
+          <span class="mp-search-ico">{Lens}</span>
+          <input
+            type="search"
+            class="field mp-search-in"
+            placeholder="Search apps (Discord, Telegram, Gmail, Figma, Blender…)"
+            aria-label="Search app connections"
+            value={query}
+            onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
+          />
+          {query && (
+            <button type="button" class="mp-search-clear" aria-label="Clear search" onClick={() => setQuery("")}>{X}</button>
+          )}
+        </div>
+        <div class="cn-cats" role="tablist" aria-label="Connection categories">
+          {CATS.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              role="tab"
+              aria-selected={cat === c.id ? "true" : "false"}
+              class={"mp-cat-pill" + (cat === c.id ? " on" : "")}
+              onClick={() => setCat(c.id)}
+            >
+              {c.label}
+            </button>
+          ))}
+        </div>
       </div>
 
-      {/* ====================================================================
-          SUB-TAB 1: MCP SERVERS
-         ==================================================================== */}
-      {section === "mcp" && (
-        <div class="hk-section">
-          <Group title="Quick-add MCP presets" bare>
-            <div class="hk-preset-row" role="list" aria-label="MCP server presets">
-              {presets.map((p) => {
-                const key = (p.key || p.id || p.name).toLowerCase();
-                const on = selectedPreset === key;
-                const display = p.label || p.name;
+      {/* Focused 1-2 field connect card when connecting an app that requires credentials */}
+      {setupApp && (
+        <form class="sg cn-setup" onSubmit={submitSetup}>
+          <div class="cn-setup-head">
+            <div class="cn-setup-title">
+              <span class="cn-app-ico">{APP_ICONS[setupApp.id]}</span>
+              <div>
+                <h3>Connect {setupApp.name}</h3>
+                <p>{setupApp.tagline}</p>
+              </div>
+            </div>
+            <button type="button" class="icon" aria-label="Cancel setup" onClick={() => setSetupApp(null)}>{X}</button>
+          </div>
+
+          {setupErr && <div class="ag-err-banner" role="alert">{setupErr}</div>}
+
+          <div class="cn-setup-fields">
+            {(setupApp.fields || []).map((f) => {
+              const common = {
+                id: "cn-f-" + f.key,
+                class: "field",
+                placeholder: f.placeholder,
+                value: fieldVals[f.key] || "",
+                onInput: (e: Event) => setFieldVals((v) => ({ ...v, [f.key]: (e.target as HTMLInputElement).value })),
+              };
+              return (
+                <div class="ag-field" key={f.key}>
+                  <label for={"cn-f-" + f.key}>{f.label}</label>
+                  {f.secret ? <input type="password" {...common} /> : <input type="text" {...common} />}
+                </div>
+              );
+            })}
+          </div>
+
+          {setupApp.channelKind === "telegram" && (
+            <label class="cn-tg-row">
+              <Switch on={tgInbound} label="Let me chat with Director from Telegram" onChange={setTgInbound} />
+              <span>Let me chat with Director directly from Telegram</span>
+            </label>
+          )}
+
+          {setupApp.whereHint && <p class="cn-hint">{setupApp.whereHint}</p>}
+
+          {agents.length > 1 && (
+            <div class="cn-scope">
+              <span class="cn-scope-lbl">Available to:</span>
+              <button type="button" class={"ag-chip" + (scopeAgents.length === 0 ? " on" : "")} onClick={() => setScopeAgents([])}>
+                All agents
+              </button>
+              {agents.map((a) => {
+                const on = scopeAgents.includes(a.id);
                 return (
                   <button
-                    key={key}
+                    key={a.id}
                     type="button"
-                    class={"hk-preset-chip" + (on ? " on" : "")}
-                    title={p.description || `${display} (${p.transport})`}
-                    onClick={() => applyMcpPreset(p)}
+                    class={"ag-chip" + (on ? " on" : "")}
+                    onClick={() => setScopeAgents((cur) => (on ? cur.filter((x) => x !== a.id) : [...cur, a.id]))}
                   >
-                    <span>{display}</span>
-                    {key !== "custom" && <span class="hk-preset-tr">{p.transport}</span>}
+                    {a.name}
                   </button>
                 );
               })}
-              {!hasCustomPreset && (
-                <button
-                  type="button"
-                  class={"hk-preset-chip" + (selectedPreset === "__custom__" ? " on" : "")}
-                  onClick={() => applyMcpPreset(null)}
-                >
-                  <span>Custom</span>
-                </button>
-              )}
             </div>
-          </Group>
+          )}
 
-          <form class="sg hk-form-card" onSubmit={handleCreateMcp}>
-            <div class="tq-form-head">
-              <h3>Add MCP server</h3>
-              <Segmented<McpTransport>
-                label="MCP transport"
-                pressed
-                value={mcpTransport}
-                onPick={setMcpTransport}
-                options={[
-                  { value: "stdio", label: "stdio" },
-                  { value: "http", label: "http" },
-                ]}
-              />
-            </div>
-
-            {mcpErr && (
-              <div class="ag-err-banner" role="alert">
-                {mcpErr}
-              </div>
-            )}
-
-            <div class="tq-form-grid">
-              <div class="ag-field">
-                <label for="hk-mcp-name">Server name</label>
-                <input
-                  ref={mcpNameRef}
-                  id="hk-mcp-name"
-                  type="text"
-                  class="field"
-                  placeholder="github"
-                  value={mcpName}
-                  onInput={(e) => setMcpName((e.target as HTMLInputElement).value)}
-                />
-              </div>
-              <div class="ag-field">
-                <label for="hk-mcp-desc">Description (optional)</label>
-                <input
-                  id="hk-mcp-desc"
-                  type="text"
-                  class="field"
-                  placeholder="What tools this server exposes to agents"
-                  value={mcpDesc}
-                  onInput={(e) => setMcpDesc((e.target as HTMLInputElement).value)}
-                />
-              </div>
-            </div>
-
-            {mcpTransport === "stdio" ? (
-              <>
-                <div class="tq-form-grid">
-                  <div class="ag-field">
-                    <label for="hk-mcp-cmd">Command</label>
-                    <input
-                      id="hk-mcp-cmd"
-                      type="text"
-                      class="field ag-mono-in"
-                      placeholder="npx"
-                      value={mcpCommand}
-                      onInput={(e) => setMcpCommand((e.target as HTMLInputElement).value)}
-                    />
-                  </div>
-                  <div class="ag-field">
-                    <label for="hk-mcp-args">Arguments</label>
-                    <input
-                      id="hk-mcp-args"
-                      type="text"
-                      class="field ag-mono-in"
-                      placeholder="-y @modelcontextprotocol/server-github"
-                      value={mcpArgs}
-                      onInput={(e) => setMcpArgs((e.target as HTMLInputElement).value)}
-                    />
-                  </div>
-                </div>
-                <div class="ag-field">
-                  <label for="hk-mcp-env">Environment variables (KEY=VALUE, one per line)</label>
-                  <textarea
-                    id="hk-mcp-env"
-                    class="field ag-mono-in hk-kv-area"
-                    rows={2}
-                    placeholder="GITHUB_PERSONAL_ACCESS_TOKEN=ghp_..."
-                    value={mcpEnv}
-                    onInput={(e) => setMcpEnv((e.target as HTMLTextAreaElement).value)}
-                  />
-                </div>
-              </>
-            ) : (
-              <>
-                <div class="ag-field">
-                  <label for="hk-mcp-url">Endpoint URL</label>
-                  <input
-                    id="hk-mcp-url"
-                    type="url"
-                    class="field ag-mono-in"
-                    placeholder="https://mcp.example.com/sse"
-                    value={mcpUrl}
-                    onInput={(e) => setMcpUrl((e.target as HTMLInputElement).value)}
-                  />
-                </div>
-                <div class="ag-field">
-                  <label for="hk-mcp-headers">HTTP headers (Header: Value, one per line)</label>
-                  <textarea
-                    id="hk-mcp-headers"
-                    class="field ag-mono-in hk-kv-area"
-                    rows={2}
-                    placeholder="Authorization: Bearer ..."
-                    value={mcpHeaders}
-                    onInput={(e) => setMcpHeaders((e.target as HTMLTextAreaElement).value)}
-                  />
-                </div>
-              </>
-            )}
-
-            <div class="ag-field">
-              <div class="ag-field-head">
-                <label>Agent scope</label>
-                <span class="ag-hint">
-                  {mcpAgentIds.length === 0
-                    ? "Available to all agents on this server"
-                    : `Scoped to ${mcpAgentIds.length} selected agent${mcpAgentIds.length === 1 ? "" : "s"}`}
-                </span>
-              </div>
-              <div class="ag-chips">
-                <button
-                  type="button"
-                  class={"ag-chip" + (mcpAgentIds.length === 0 ? " on" : "")}
-                  onClick={() => setMcpAgentIds([])}
-                >
-                  All agents
-                </button>
-                {agents.map((a) => {
-                  const on = mcpAgentIds.includes(a.id);
-                  return (
-                    <button
-                      key={a.id}
-                      type="button"
-                      class={"ag-chip" + (on ? " on" : "")}
-                      onClick={() => toggleScopeAgent(mcpAgentIds, a.id, setMcpAgentIds)}
-                    >
-                      {a.name}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div class="tq-form-foot">
-              <span class="ag-hint">
-                MCP servers are mounted on the target server and exposed to scoped agents automatically.
-              </span>
-              <button type="submit" class="pill sm main" disabled={mcpSaving || !capable}>
-                {mcpSaving ? "Adding…" : "Add MCP server"}
-              </button>
-            </div>
-          </form>
-
-          <Group title={`Connected MCP servers (${mcpServers.length})`} bare>
-            {mcpServers.length === 0 ? (
-              <div class="ag-empty">
-                <span class="ag-empty-ico">{I.plug}</span>
-                <h2>No MCP servers connected</h2>
-                <p>
-                  Pick a quick-add preset above (GitHub, Postgres, Docker, Playwright, Linear, and more) or configure any custom stdio/HTTP MCP endpoint.
-                </p>
-              </div>
-            ) : (
-              <div class="ag-list">
-                {mcpServers.map((srv) => {
-                  const busy = !!pendingIds["mcp:" + srv.id] || !!pendingIds["mcp-del:" + srv.id];
-                  const envCount = srv.env ? Object.keys(srv.env).length : 0;
-                  const hdrCount = srv.headers ? Object.keys(srv.headers).length : 0;
-                  const cmdLine =
-                    srv.transport === "http"
-                      ? srv.url || ""
-                      : [srv.command || "", ...(srv.args || [])].filter(Boolean).join(" ");
-                  return (
-                    <article key={srv.id} class={"ag-card" + (srv.enabled ? "" : " is-paused")}>
-                      <div class="ag-card-top">
-                        <div class="ag-card-title">
-                          <span class={"ag-dot " + (srv.enabled ? "ok" : "paused")} />
-                          <h3>{srv.name}</h3>
-                          <span class="ag-badge">{srv.transport}</span>
-                          <span class="ag-chip-meta">
-                            {formatAgentScope(srv.agent_ids, agentById)}
-                          </span>
-                          {envCount > 0 && (
-                            <span class="ag-chip-meta">
-                              {envCount} env var{envCount === 1 ? "" : "s"}
-                            </span>
-                          )}
-                          {hdrCount > 0 && (
-                            <span class="ag-chip-meta">
-                              {hdrCount} header{hdrCount === 1 ? "" : "s"}
-                            </span>
-                          )}
-                        </div>
-                        <div class="ag-card-acts">
-                          <Switch
-                            label={`Enable ${srv.name}`}
-                            on={!!srv.enabled}
-                            disabled={busy}
-                            onChange={(on) => void handleToggleMcp(srv, on)}
-                          />
-                          <button
-                            type="button"
-                            class="pill sm ag-danger-btn"
-                            disabled={busy}
-                            onClick={() => void handleDeleteMcp(srv)}
-                          >
-                            Delete
-                          </button>
-                        </div>
-                      </div>
-                      {srv.description && <p class="ag-card-role">{srv.description}</p>}
-                      {cmdLine && <code class="hk-code-line">{cmdLine}</code>}
-                    </article>
-                  );
-                })}
-              </div>
-            )}
-          </Group>
-        </div>
+          <div class="cn-setup-foot">
+            <button type="button" class="pill sm quiet" onClick={() => setSetupApp(null)}>Cancel</button>
+            <button type="submit" class="pill sm main" disabled={saving || !capable}>
+              {saving ? "Connecting…" : `Connect ${setupApp.name}`}
+            </button>
+          </div>
+        </form>
       )}
 
-      {/* ====================================================================
-          SUB-TAB 2: CHANNELS & ALERTS
-         ==================================================================== */}
-      {section === "channels" && (
-        <div class="hk-section">
-          <form class="sg hk-form-card" onSubmit={handleCreateChannel}>
+      {/* Active connected apps strip */}
+      {connectedCount > 0 && (
+        <section class="cn-sec" aria-label="Connected apps">
+          <h3 class="cn-sec-title">Connected ({connectedCount})</h3>
+          <div class="cn-connected">
+            {outbound.map((ch) => {
+              const busy = !!pending["ch:" + ch.id] || !!pending["ch-del:" + ch.id] || !!pending["ch-test:" + ch.id];
+              const fb = testFb[ch.id];
+              return (
+                <div class="cn-conn-item" key={ch.id}>
+                  <div class="cn-conn-row">
+                    <span class={"ag-dot " + (ch.enabled ? "ok" : "paused")} />
+                    <span class="cn-conn-ico">{APP_ICONS[ch.kind] || APP_ICONS.ntfy}</span>
+                    <div class="cn-conn-meta">
+                      <b>{ch.name}</b>
+                      <small>
+                        {ch.kind === "telegram"
+                          ? `Telegram chat ${ch.telegram_chat_id || ""}${ch.telegram_inbound ? " · 2-way active" : ""}`
+                          : ch.last_error
+                            ? ch.last_error
+                            : ch.last_sent_at
+                              ? `Alert channel · Last sent ${ago(ch.last_sent_at)}`
+                              : "Alert channel · Ready"}
+                      </small>
+                    </div>
+                    <div class="cn-conn-acts">
+                      <button
+                        type="button"
+                        class="pill sm quiet"
+                        disabled={busy}
+                        onClick={() =>
+                          void withBusy("ch-test:" + ch.id, async () => {
+                            const r = await postHook({ action: "test_outbound", id: ch.id });
+                            setTestFb((cur) => ({
+                              ...cur,
+                              [ch.id]: { ok: !!r.ok, msg: r.ok ? (r.message || "Test sent.") : (r.error || "Test failed.") },
+                            }));
+                          })
+                        }
+                      >
+                        {pending["ch-test:" + ch.id] ? "Sending…" : "Test"}
+                      </button>
+                      <Switch
+                        label={`Enable ${ch.name}`}
+                        on={!!ch.enabled}
+                        disabled={busy}
+                        onChange={(on) =>
+                          void withBusy("ch:" + ch.id, async () => {
+                            const r = await postHook({ action: "toggle_outbound", id: ch.id, enabled: on });
+                            if (r.ok) setOutbound((cur) => cur.map((x) => (x.id === ch.id ? { ...x, enabled: on } : x)));
+                            else setErr(r.error || "Could not update channel.");
+                          })
+                        }
+                      />
+                      <button
+                        type="button"
+                        class="pill sm ag-danger-btn"
+                        disabled={busy}
+                        onClick={() =>
+                          void withBusy("ch-del:" + ch.id, async () => {
+                            const r = await postHook({ action: "delete_outbound", id: ch.id });
+                            if (r.ok) setOutbound((cur) => cur.filter((x) => x.id !== ch.id));
+                            else setErr(r.error || "Could not remove.");
+                          })
+                        }
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  </div>
+                  {fb && <div class={"hk-test-fb " + (fb.ok ? "is-ok" : "is-bad")}>{fb.msg}</div>}
+                </div>
+              );
+            })}
+
+            {mcpServers.map((srv) => {
+              const busy = !!pending["mcp:" + srv.id] || !!pending["mcp-del:" + srv.id];
+              const appMatch = APPS.find((a) => srv.name.toLowerCase() === a.id || srv.name.toLowerCase().startsWith(a.id + "-"));
+              return (
+                <div class="cn-conn-item" key={srv.id}>
+                  <div class="cn-conn-row">
+                    <span class={"ag-dot " + (srv.enabled ? "ok" : "paused")} />
+                    <span class="cn-conn-ico">{APP_ICONS[appMatch?.id || ""] || APP_ICONS.github}</span>
+                    <div class="cn-conn-meta">
+                      <b>{appMatch?.name || srv.name}</b>
+                      <small>{srv.description || (srv.transport === "http" ? srv.url : `${srv.command} ${(srv.args || []).join(" ")}`)}</small>
+                    </div>
+                    <div class="cn-conn-acts">
+                      <Switch
+                        label={`Enable ${srv.name}`}
+                        on={!!srv.enabled}
+                        disabled={busy}
+                        onChange={(on) =>
+                          void withBusy("mcp:" + srv.id, async () => {
+                            const r = await postHook({ action: "toggle_mcp", id: srv.id, enabled: on });
+                            if (r.ok) setMcpServers((cur) => cur.map((x) => (x.id === srv.id ? { ...x, enabled: on } : x)));
+                            else setErr(r.error || "Could not update.");
+                          })
+                        }
+                      />
+                      <button
+                        type="button"
+                        class="pill sm ag-danger-btn"
+                        disabled={busy}
+                        onClick={() =>
+                          void withBusy("mcp-del:" + srv.id, async () => {
+                            const r = await postHook({ action: "delete_mcp", id: srv.id });
+                            if (r.ok) setMcpServers((cur) => cur.filter((x) => x.id !== srv.id));
+                            else setErr(r.error || "Could not remove.");
+                          })
+                        }
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Clean 2-column 1-click app buttons */}
+      <section class="cn-sec" aria-label="Popular apps">
+        <h3 class="cn-sec-title">{connectedCount > 0 ? "Add another app" : "Apps & services"}</h3>
+        {loading && !mcpServers.length && !outbound.length ? (
+          <p class="ag-hint">Loading apps…</p>
+        ) : (
+          <div class="cn-grid">
+            {visibleApps.map((app) => {
+              const connected = isAppConnected(app);
+              const busy = !!pending["app:" + app.id];
+              return (
+                <div key={app.id} class={"cn-app" + (connected ? " is-on" : "")}>
+                  <span class="cn-app-ico">{APP_ICONS[app.id]}</span>
+                  <div class="cn-app-copy">
+                    <div class="cn-app-name">
+                      <b>{app.name}</b>
+                      {connected && <span class="cn-app-badge">Connected</span>}
+                    </div>
+                    <small>{app.tagline}</small>
+                  </div>
+                  <button
+                    type="button"
+                    class={"pill sm " + (connected ? "quiet" : "main")}
+                    disabled={busy || (!capable && app.kind !== "local")}
+                    onClick={() => openAppSetup(app)}
+                  >
+                    {busy ? "Adding…" : app.kind === "local" ? "Settings" : connected ? "Add" : "Connect"}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Collapsible Advanced: Custom MCP & Inbound Webhooks */}
+      <details class="st-adv cn-adv">
+        <summary>Advanced (Custom MCP &amp; Inbound Webhooks)</summary>
+        <div class="st-adv-body">
+          <form class="sg hk-form-card" onSubmit={submitCustomMcp}>
             <div class="tq-form-head">
-              <h3>Add alert channel</h3>
-              <Segmented<OutboundKind>
-                label="Channel provider"
-                pressed
-                value={chKind}
-                onPick={(k) => {
-                  setChKind(k);
-                  setChErr("");
-                }}
-                options={[
-                  { value: "discord", label: "Discord" },
-                  { value: "slack", label: "Slack" },
-                  { value: "telegram", label: "Telegram" },
-                  { value: "ntfy", label: "ntfy" },
-                  { value: "webhook", label: "Custom Webhook" },
-                ]}
-              />
-            </div>
-
-            {chErr && (
-              <div class="ag-err-banner" role="alert">
-                {chErr}
+              <h3>Custom MCP server</h3>
+              <div class="ag-chips">
+                <button type="button" class={"ag-chip" + (customTransport === "stdio" ? " on" : "")} onClick={() => setCustomTransport("stdio")}>Command (stdio)</button>
+                <button type="button" class={"ag-chip" + (customTransport === "http" ? " on" : "")} onClick={() => setCustomTransport("http")}>Remote URL (http)</button>
               </div>
-            )}
-
+            </div>
+            {customErr && <div class="ag-err-banner">{customErr}</div>}
             <div class="tq-form-grid">
               <div class="ag-field">
-                <label for="hk-ch-name">Channel name</label>
-                <input
-                  id="hk-ch-name"
-                  type="text"
-                  class="field"
-                  placeholder={`${KIND_LABELS[chKind]} alerts`}
-                  value={chName}
-                  onInput={(e) => setChName((e.target as HTMLInputElement).value)}
-                />
+                <label for="cn-cmcp-name">Name (lowercase)</label>
+                <input id="cn-cmcp-name" class="field" placeholder="my-tool" value={customName} onInput={(e) => setCustomName((e.target as HTMLInputElement).value)} />
               </div>
-
-              {chKind !== "telegram" ? (
-                <div class="ag-field">
-                  <label for="hk-ch-url">
-                    {chKind === "ntfy" ? "ntfy topic URL" : "Webhook URL"}
-                  </label>
-                  <input
-                    id="hk-ch-url"
-                    type="url"
-                    class="field ag-mono-in"
-                    placeholder={KIND_URL_PLACEHOLDER[chKind]}
-                    value={chUrl}
-                    onInput={(e) => setChUrl((e.target as HTMLInputElement).value)}
-                  />
-                </div>
+              {customTransport === "stdio" ? (
+                <>
+                  <div class="ag-field">
+                    <label for="cn-cmcp-cmd">Command</label>
+                    <input id="cn-cmcp-cmd" class="field ag-mono-in" placeholder="npx" value={customCmd} onInput={(e) => setCustomCmd((e.target as HTMLInputElement).value)} />
+                  </div>
+                  <div class="ag-field">
+                    <label for="cn-cmcp-args">Arguments</label>
+                    <input id="cn-cmcp-args" class="field ag-mono-in" placeholder="-y @scope/mcp-server" value={customArgs} onInput={(e) => setCustomArgs((e.target as HTMLInputElement).value)} />
+                  </div>
+                </>
               ) : (
                 <div class="ag-field">
-                  <label for="hk-tg-chat">Telegram Chat ID</label>
-                  <input
-                    id="hk-tg-chat"
-                    type="text"
-                    class="field ag-mono-in"
-                    placeholder="-1001234567890 or 123456789"
-                    value={chTgChatId}
-                    onInput={(e) => setChTgChatId((e.target as HTMLInputElement).value)}
-                  />
+                  <label for="cn-cmcp-url">HTTP / SSE URL</label>
+                  <input id="cn-cmcp-url" class="field ag-mono-in" placeholder="https://..." value={customUrl} onInput={(e) => setCustomUrl((e.target as HTMLInputElement).value)} />
                 </div>
               )}
             </div>
-
-            {chKind === "telegram" && (
-              <>
-                <div class="ag-field">
-                  <label for="hk-tg-token">Telegram Bot Token</label>
-                  <div class="ag-add-inline">
-                    <input
-                      id="hk-tg-token"
-                      type={(chShowTgToken ? "text" : "password") as "text"}
-                      class="field ag-mono-in"
-                      placeholder="123456789:AAH..."
-                      value={chTgToken}
-                      onInput={(e) => setChTgToken((e.target as HTMLInputElement).value)}
-                    />
-                    <button
-                      type="button"
-                      class="pill sm quiet"
-                      onClick={() => setChShowTgToken((v) => !v)}
-                    >
-                      {chShowTgToken ? "Hide" : "Show"}
-                    </button>
-                  </div>
-                </div>
-
-                <div class="hk-tg-box">
-                  <SettingsRow
-                    title="Allow inbound Telegram /task & /status commands"
-                    desc="Poll this bot for /task <prompt> and /status commands from allowed chat IDs."
-                    labelFor="hk-tg-in"
-                    ctl={
-                      <Switch
-                        id="hk-tg-in"
-                        on={chTgInbound}
-                        onChange={setChTgInbound}
-                      />
-                    }
-                  />
-                  {chTgInbound && (
-                    <div class="ag-field hk-tg-allowed">
-                      <label for="hk-tg-allowed">Allowed chat IDs (comma-separated)</label>
-                      <input
-                        id="hk-tg-allowed"
-                        type="text"
-                        class="field ag-mono-in"
-                        placeholder="123456789, -100987654321 (leave blank to allow only the Chat ID above)"
-                        value={chTgAllowed}
-                        onInput={(e) => setChTgAllowed((e.target as HTMLInputElement).value)}
-                      />
-                    </div>
-                  )}
-                </div>
-              </>
+            {customTransport === "stdio" && (
+              <div class="ag-field">
+                <label for="cn-cmcp-env">Environment variables (KEY=VALUE per line)</label>
+                <textarea id="cn-cmcp-env" class="field hk-kv-area ag-mono-in" rows={2} placeholder="API_KEY=..." value={customEnv} onInput={(e) => setCustomEnv((e.target as HTMLTextAreaElement).value)} />
+              </div>
             )}
-
-            <div class="ag-field">
-              <div class="ag-field-head">
-                <label>Notify on events</label>
-                <span class="ag-hint">Choose which task lifecycle events trigger notifications.</span>
-              </div>
-              <div class="hk-event-grid">
-                {ALL_EVENTS.map((ev) => {
-                  const checked = chEvents.includes(ev.id);
-                  return (
-                    <label key={ev.id} class={"hk-event-opt" + (checked ? " on" : "")} title={ev.hint}>
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => toggleChEvent(ev.id)}
-                      />
-                      <span class="hk-event-code">{ev.label}</span>
-                    </label>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div class="ag-field">
-              <div class="ag-field-head">
-                <label>Agent scope</label>
-                <span class="ag-hint">
-                  {chAgentIds.length === 0
-                    ? "Receives alerts from all agents"
-                    : `Filtered to ${chAgentIds.length} agent${chAgentIds.length === 1 ? "" : "s"}`}
-                </span>
-              </div>
-              <div class="ag-chips">
-                <button
-                  type="button"
-                  class={"ag-chip" + (chAgentIds.length === 0 ? " on" : "")}
-                  onClick={() => setChAgentIds([])}
-                >
-                  All agents
-                </button>
-                {agents.map((a) => {
-                  const on = chAgentIds.includes(a.id);
-                  return (
-                    <button
-                      key={a.id}
-                      type="button"
-                      class={"ag-chip" + (on ? " on" : "")}
-                      onClick={() => toggleScopeAgent(chAgentIds, a.id, setChAgentIds)}
-                    >
-                      {a.name}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div class="tq-form-foot">
-              <span class="ag-hint">
-                Alerts are dispatched directly from the server even when your desktop app is closed.
-              </span>
-              <button type="submit" class="pill sm main" disabled={chSaving || !capable}>
-                {chSaving ? "Adding…" : "Add channel"}
-              </button>
+            <div class="cn-setup-foot">
+              <button type="submit" class="pill sm main" disabled={customSaving || !capable}>{customSaving ? "Adding…" : "Add MCP server"}</button>
             </div>
           </form>
 
-          <Group title={`Configured channels (${outbound.length})`} bare>
-            {outbound.length === 0 ? (
-              <div class="ag-empty">
-                <span class="ag-empty-ico">{I.bell}</span>
-                <h2>No alert channels configured</h2>
-                <p>
-                  Add Discord, Slack, Telegram, ntfy, or a custom webhook to receive instant updates when tasks finish, block, or trip a circuit breaker.
-                </p>
-              </div>
-            ) : (
-              <div class="ag-list">
-                {outbound.map((ch) => {
-                  const busy =
-                    !!pendingIds["ch:" + ch.id] ||
-                    !!pendingIds["ch-del:" + ch.id] ||
-                    !!pendingIds["ch-test:" + ch.id];
-                  const testing = !!pendingIds["ch-test:" + ch.id];
-                  const fb = testResults[ch.id];
-                  return (
-                    <article key={ch.id} class={"ag-card" + (ch.enabled ? "" : " is-paused")}>
-                      <div class="ag-card-top">
-                        <div class="ag-card-title">
-                          <span class={"ag-dot " + (ch.enabled ? "ok" : "paused")} />
-                          <h3>{ch.name}</h3>
-                          <span class="ag-badge">{KIND_LABELS[ch.kind] || ch.kind}</span>
-                          {ch.kind === "telegram" && ch.telegram_inbound && (
-                            <span class="ag-chip-meta is-accent">Inbound /task &amp; /status</span>
-                          )}
-                          <span class="ag-chip-meta">
-                            {formatAgentScope(ch.agent_ids, agentById)}
-                          </span>
-                        </div>
-                        <div class="ag-card-acts">
-                          <button
-                            type="button"
-                            class="pill sm quiet"
-                            disabled={busy}
-                            onClick={() => void handleTestChannel(ch)}
-                          >
-                            {I.send}
-                            <span>{testing ? "Testing…" : "Test"}</span>
-                          </button>
-                          <Switch
-                            label={`Enable ${ch.name}`}
-                            on={!!ch.enabled}
-                            disabled={busy}
-                            onChange={(on) => void handleToggleChannel(ch, on)}
-                          />
-                          <button
-                            type="button"
-                            class="pill sm ag-danger-btn"
-                            disabled={busy}
-                            onClick={() => void handleDeleteChannel(ch)}
-                          >
-                            Delete
-                          </button>
-                        </div>
-                      </div>
-
-                      <div class="ag-card-meta">
-                        {ch.kind === "telegram" ? (
-                          <span class="ag-chip-meta is-mono">
-                            Chat {ch.telegram_chat_id || "—"}
-                          </span>
-                        ) : (
-                          ch.url && (
-                            <span class="ag-chip-meta is-mono" title={ch.url}>
-                              {maskUrl(ch.url)}
-                            </span>
-                          )
-                        )}
-                        {(ch.events || []).map((ev) => (
-                          <span key={ev} class="ag-chip-meta is-mono">
-                            {ev}
-                          </span>
-                        ))}
-                        {ch.last_sent_at ? (
-                          <span>Last sent {ago(ch.last_sent_at)}</span>
-                        ) : null}
-                      </div>
-
-                      {ch.last_error && <p class="ag-card-err">{ch.last_error}</p>}
-
-                      {fb && (
-                        <div
-                          class={"hk-test-fb " + (fb.ok ? "is-ok" : "is-bad")}
-                          role="status"
-                        >
-                          {fb.ok ? I.check : null}
-                          <span>{fb.message}</span>
-                        </div>
-                      )}
-                    </article>
-                  );
-                })}
-              </div>
-            )}
-          </Group>
-        </div>
-      )}
-
-      {/* ====================================================================
-          SUB-TAB 3: INBOUND WEBHOOKS
-         ==================================================================== */}
-      {section === "webhooks" && (
-        <div class="hk-section">
-          <form class="sg hk-form-card" onSubmit={handleCreateWebhook}>
+          <form class="sg hk-form-card" onSubmit={submitWebhook}>
             <div class="tq-form-head">
-              <h3>Create inbound webhook</h3>
-              <Segmented<TaskPriority>
-                label="Queued task priority"
-                pressed
-                value={whPriority}
-                onPick={setWhPriority}
-                options={[
-                  { value: "urgent", label: "Urgent" },
-                  { value: "high", label: "High" },
-                  { value: "normal", label: "Normal" },
-                  { value: "low", label: "Low" },
-                ]}
-              />
+              <h3>Inbound webhooks ({inbound.length})</h3>
             </div>
-
-            {whErr && (
-              <div class="ag-err-banner" role="alert">
-                {whErr}
-              </div>
-            )}
-
+            {whErr && <div class="ag-err-banner">{whErr}</div>}
             <div class="tq-form-grid">
               <div class="ag-field">
-                <label for="hk-wh-name">Webhook name</label>
-                <input
-                  id="hk-wh-name"
-                  type="text"
-                  class="field"
-                  placeholder="GitHub CI Failure"
-                  value={whName}
-                  onInput={(e) => setWhName((e.target as HTMLInputElement).value)}
-                />
+                <label for="cn-wh-name">Name</label>
+                <input id="cn-wh-name" class="field" placeholder="GitHub CI Failure" value={whName} onInput={(e) => setWhName((e.target as HTMLInputElement).value)} />
               </div>
-
               <div class="ag-field">
-                <label for="hk-wh-agent">Target agent</label>
-                <select
-                  id="hk-wh-agent"
-                  class="r-sel"
-                  value={whAgentId}
-                  onChange={(e) => setWhAgentId((e.target as HTMLSelectElement).value)}
-                >
-                  <option value="">Any matching agent</option>
-                  {agents.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name}
-                    </option>
-                  ))}
+                <label for="cn-wh-agent">Agent</label>
+                <select id="cn-wh-agent" class="r-sel" value={whAgentId} onChange={(e) => setWhAgentId((e.target as HTMLSelectElement).value)}>
+                  <option value="">Any agent</option>
+                  {agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
                 </select>
               </div>
-
               <div class="ag-field">
-                <label for="hk-wh-proj">Project path (optional)</label>
-                {machineProjects.length > 0 ? (
-                  <select
-                    id="hk-wh-proj"
-                    class="r-sel"
-                    value={whProject}
-                    onChange={(e) => setWhProject((e.target as HTMLSelectElement).value)}
-                  >
-                    <option value="">None / agent default</option>
-                    {machineProjects.map((p) => (
-                      <option key={p.path} value={p.path}>
-                        {p.name} ({p.path})
-                      </option>
-                    ))}
-                    {allowPathInput && <option value="__custom__">Custom path…</option>}
+                <label for="cn-wh-prio">Priority</label>
+                <select id="cn-wh-prio" class="r-sel" value={whPriority} onChange={(e) => setWhPriority((e.target as HTMLSelectElement).value as TaskPriority)}>
+                  <option value="urgent">Urgent</option>
+                  <option value="high">High</option>
+                  <option value="normal">Normal</option>
+                  <option value="low">Low</option>
+                </select>
+              </div>
+              {machineProjects.length > 0 && (
+                <div class="ag-field">
+                  <label for="cn-wh-proj">Project</label>
+                  <select id="cn-wh-proj" class="r-sel" value={whProject} onChange={(e) => setWhProject((e.target as HTMLSelectElement).value)}>
+                    <option value="">Default</option>
+                    {machineProjects.map((p) => <option key={p.path} value={p.path}>{p.name}</option>)}
                   </select>
-                ) : (
-                  <input
-                    id="hk-wh-proj"
-                    type="text"
-                    class="field ag-mono-in"
-                    placeholder="/srv/projects/my-app"
-                    value={whCustomProject}
-                    onInput={(e) => setWhCustomProject((e.target as HTMLInputElement).value)}
-                  />
-                )}
-              </div>
+                </div>
+              )}
             </div>
-
-            {machineProjects.length > 0 && whProject === "__custom__" && (
-              <div class="ag-field">
-                <label for="hk-wh-proj-custom">Custom project path</label>
-                <input
-                  id="hk-wh-proj-custom"
-                  type="text"
-                  class="field ag-mono-in"
-                  placeholder="/srv/projects/my-app"
-                  value={whCustomProject}
-                  onInput={(e) => setWhCustomProject((e.target as HTMLInputElement).value)}
-                />
-              </div>
-            )}
-
             <div class="ag-field">
-              <div class="ag-field-head">
-                <label for="hk-wh-prompt">Prompt template</label>
-                <span class="ag-hint">
-                  Use <code>{"{{payload}}"}</code>, <code>{"{{event}}"}</code>, <code>{"{{title}}"}</code>, or <code>{"{{body}}"}</code>
-                </span>
-              </div>
-              <textarea
-                id="hk-wh-prompt"
-                class="field tq-prompt-in ag-mono-in"
-                rows={3}
-                value={whPrompt}
-                onInput={(e) => setWhPrompt((e.target as HTMLTextAreaElement).value)}
-              />
+              <label for="cn-wh-tpl">Prompt template</label>
+              <textarea id="cn-wh-tpl" class="field hk-kv-area ag-mono-in" rows={2} value={whPrompt} onInput={(e) => setWhPrompt((e.target as HTMLTextAreaElement).value)} />
             </div>
-
-            <div class="ag-field">
-              <label for="hk-wh-verify">Verify command (optional)</label>
-              <input
-                id="hk-wh-verify"
-                type="text"
-                class="field ag-mono-in"
-                placeholder="cargo test or npm test"
-                value={whVerifyCmd}
-                onInput={(e) => setWhVerifyCmd((e.target as HTMLInputElement).value)}
-              />
-            </div>
-
-            <div class="tq-form-foot">
-              <span class="ag-hint">
-                Incoming POST requests signed with <code>X-Hook-Secret</code> enqueue a durable task immediately.
-              </span>
-              <button type="submit" class="pill sm main" disabled={whSaving || !capable}>
-                {whSaving ? "Creating…" : "Create webhook"}
-              </button>
+            <div class="cn-setup-foot">
+              <button type="submit" class="pill sm main" disabled={whSaving || !capable}>{whSaving ? "Creating…" : "Create webhook"}</button>
             </div>
           </form>
 
           {oneTimeSecret && (
-            <div class="hk-warn-banner" role="status" style="display:flex;flex-direction:column;gap:8px;">
-              <div class="mp-flag-head">
-                <strong>
-                  Webhook secret for &ldquo;{oneTimeSecret.hookName}&rdquo; — Shown once — copy now
-                </strong>
-                <button
-                  type="button"
-                  class="pill sm quiet"
-                  onClick={() => setOneTimeSecret(null)}
-                >
-                  Dismiss
-                </button>
-              </div>
-              <div class="hk-endpoint-row">
-                <code class="hk-endpoint-path">{oneTimeSecret.secret}</code>
-                <button
-                  type="button"
-                  class="pill sm main"
-                  onClick={() => void doCopy("ot-sec:" + oneTimeSecret.hookId, oneTimeSecret.secret)}
-                >
-                  {copiedKey === "ot-sec:" + oneTimeSecret.hookId ? I.check : I.copy}
-                  <span>{copiedKey === "ot-sec:" + oneTimeSecret.hookId ? "Copied secret" : "Copy secret"}</span>
-                </button>
-              </div>
-              <span class="ag-hint">
-                Shown once — copy now. Pass it in the <code>X-Hook-Secret</code> header
-                {oneTimeSecret.endpoint ? (
-                  <>
-                    {" "}when posting to <code>{oneTimeSecret.endpoint}</code>
-                  </>
-                ) : null}
-                .
-              </span>
+            <div class="ag-ok-banner" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span>Secret for <b>{oneTimeSecret.name}</b> (shown once): <code>{oneTimeSecret.secret}</code></span>
+              <button type="button" class="pill sm quiet" onClick={() => void copyText(oneTimeSecret.secret).then((ok) => ok && setCopiedKey("sec"))}>
+                {copiedKey === "sec" ? I.check : I.copy}<span>{copiedKey === "sec" ? "Copied" : "Copy"}</span>
+              </button>
             </div>
           )}
 
-          <Group title={`Inbound webhooks (${inbound.length})`} bare>
-            {inbound.length === 0 ? (
-              <div class="ag-empty">
-                <span class="ag-empty-ico">{I.webhook}</span>
-                <h2>No inbound webhooks yet</h2>
-                <p>
-                  Create a signed webhook endpoint so CI pipelines, Sentry, GitHub Actions, or cron jobs can enqueue tasks directly onto your server agents.
-                </p>
-              </div>
-            ) : (
-              <div class="ag-list">
-                {inbound.map((wh) => {
-                  const busy =
-                    !!pendingIds["wh:" + wh.id] ||
-                    !!pendingIds["wh-rot:" + wh.id] ||
-                    !!pendingIds["wh-del:" + wh.id];
-                  const endpoint = webhookEndpoint(wh);
-                  const hits = wh.hits ?? wh.hit_count ?? 0;
-                  const agentName = wh.agent_id
-                    ? agentById.get(wh.agent_id)?.name || wh.agent_id
-                    : "Any agent";
-                  const activeSecret =
-                    (oneTimeSecret && oneTimeSecret.hookId === wh.id
-                      ? oneTimeSecret.secret
-                      : wh.secret) || "";
-                  const showSecret = !!revealedSecrets[wh.id];
-                  const curlText = buildCurlSnippet(wh, activeSecret || undefined);
-                  const maskedCurl = activeSecret && !showSecret
-                    ? curlText.replace(activeSecret, `${activeSecret.slice(0, 6)}••••••••`)
-                    : curlText;
-
-                  return (
-                    <article key={wh.id} class={"ag-card" + (wh.enabled ? "" : " is-paused")}>
-                      <div class="ag-card-top">
-                        <div class="ag-card-title">
-                          <span class={"ag-dot " + (wh.enabled ? "ok" : "paused")} />
-                          <h3>{wh.name}</h3>
-                          <span class="ag-badge">{priorityLabel(wh.priority || "normal")}</span>
-                          <span class="ag-chip-meta">{agentName}</span>
-                          <span class="ag-chip-meta is-mono">
-                            {hits} hit{hits === 1 ? "" : "s"}
-                          </span>
-                          {wh.project && (
-                            <span class="ag-chip-meta is-mono" title={wh.project}>
-                              {wh.project}
-                            </span>
-                          )}
-                          {wh.verify_cmd && (
-                            <span class="ag-chip-meta is-mono" title={wh.verify_cmd}>
-                              verify: {wh.verify_cmd}
-                            </span>
-                          )}
-                        </div>
-                        <div class="ag-card-acts">
-                          <button
-                            type="button"
-                            class="pill sm quiet"
-                            disabled={busy}
-                            onClick={() => void handleRotateSecret(wh)}
-                          >
-                            {I.rotate}
-                            <span>Rotate secret</span>
-                          </button>
-                          <Switch
-                            label={`Enable ${wh.name}`}
-                            on={!!wh.enabled}
-                            disabled={busy}
-                            onChange={(on) => void handleToggleWebhook(wh, on)}
-                          />
-                          <button
-                            type="button"
-                            class="pill sm ag-danger-btn"
-                            disabled={busy}
-                            onClick={() => void handleDeleteWebhook(wh)}
-                          >
-                            Delete
-                          </button>
-                        </div>
+          {inbound.length > 0 && (
+            <div class="cn-connected">
+              {inbound.map((wh) => {
+                const ep = wh.endpoint_path || wh.endpoint || `/api/hooks/in/${wh.id}`;
+                return (
+                  <div class="cn-conn-item" key={wh.id}>
+                    <div class="cn-conn-row">
+                      <span class={"ag-dot " + (wh.enabled ? "ok" : "paused")} />
+                      <div class="cn-conn-meta">
+                        <b>{wh.name} · {priorityLabel(wh.priority || "normal")}</b>
+                        <small>{ep} · {wh.hits ?? wh.hit_count ?? 0} hits</small>
                       </div>
-
-                      <div class="hk-endpoint-row">
-                        <code class="hk-endpoint-path">{endpoint}</code>
-                        <button
-                          type="button"
-                          class="pill sm quiet"
-                          onClick={() => void doCopy("ep:" + wh.id, endpoint)}
-                        >
-                          {copiedKey === "ep:" + wh.id ? I.check : I.copy}
-                          <span>{copiedKey === "ep:" + wh.id ? "Copied" : "Copy path"}</span>
-                        </button>
-                        {activeSecret && (
-                          <button
-                            type="button"
-                            class="pill sm quiet"
-                            onClick={() =>
-                              setRevealedSecrets((cur) => ({ ...cur, [wh.id]: !cur[wh.id] }))
-                            }
-                          >
-                            {showSecret ? "Hide secret" : "Reveal secret"}
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          class="pill sm quiet"
-                          onClick={() => void doCopy("curl:" + wh.id, curlText)}
-                        >
-                          {copiedKey === "curl:" + wh.id ? I.check : I.copy}
-                          <span>{copiedKey === "curl:" + wh.id ? "Copied curl" : "Copy curl"}</span>
-                        </button>
+                      <div class="cn-conn-acts">
+                        <button type="button" class="pill sm quiet" onClick={() => void copyText(ep)}>Copy path</button>
+                        <Switch label={`Enable ${wh.name}`} on={!!wh.enabled} onChange={(on) => void postHook({ action: "toggle_inbound", id: wh.id, enabled: on }).then(() => void load())} />
+                        <button type="button" class="pill sm ag-danger-btn" onClick={() => void postHook({ action: "delete_inbound", id: wh.id }).then(() => void load())}>Remove</button>
                       </div>
-
-                      <pre class="hk-curl-pre">{maskedCurl}</pre>
-
-                      <div class="ag-card-meta">
-                        {wh.last_hit_at ? (
-                          <span>Last triggered {ago(wh.last_hit_at)}</span>
-                        ) : (
-                          <span>Never triggered yet</span>
-                        )}
-                        {wh.prompt_template && (
-                          <>
-                            <span class="ag-sep-dot">·</span>
-                            <span class="hk-tpl-preview" title={wh.prompt_template}>
-                              Template: {wh.prompt_template.replace(/\s+/g, " ").slice(0, 90)}
-                            </span>
-                          </>
-                        )}
-                      </div>
-                    </article>
-                  );
-                })}
-              </div>
-            )}
-          </Group>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
-      )}
+      </details>
     </div>
   );
 }

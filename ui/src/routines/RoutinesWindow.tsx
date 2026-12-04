@@ -789,18 +789,6 @@ export function RoutinesWindow() {
               </div>
             </div>
 
-            {hasServer && activeChatId && (
-              <button
-                type="button"
-                id="rt-talk-btn"
-                class="icon"
-                aria-label="Full chat"
-                title="Full chat"
-                onClick={() => openChatFull(activeChatId)}
-              >
-                {I.chat}
-              </button>
-            )}
             <button
               type="button"
               class="icon"

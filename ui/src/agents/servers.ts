@@ -21,6 +21,16 @@ export type HeadlessServer = {
   online: boolean;
 };
 
+/* Synchronous lookup for non-React callers (e.g. composer `@director` dispatch). */
+export function getPrimaryHeadlessServer(): HeadlessServer | null {
+  const s = store.get();
+  if (s.status?.web_mode === true || s.status?.always_on_capable === true) {
+    return { id: "", name: s.status.here || "This server", online: true };
+  }
+  const hit = s.machines.find((m) => m.online && probeCache.get(m.id)?.capable === true);
+  return hit ? { id: hit.id, name: hit.name, online: true } : null;
+}
+
 /* Module-level probe cache shared by DirectorRow and RoutinesWindow so paired machines
    are probed once per online session (retrying non-definitive failures after 15s) and
    updated reactively across all consumers. */

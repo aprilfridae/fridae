@@ -49,6 +49,16 @@ export const tlOf = (p: any): Timeline => p.tl || (p.tl = newTl());
 const changed = (tl: Timeline) => tl.subs.forEach((f) => f());
 /* this row is drawn again (and only it) */
 export function touch(row: Row | null | undefined) { if (!row) return; row.v++; if (row.on) row.on(); }
+export function putRow(p: any, k: string, more?: Record<string, any>): Row {
+  const tl = tlOf(p);
+  const row = mk(k, Object.assign({ p }, more));
+  const last = tl.rows[tl.rows.length - 1];
+  if (last && last.k === "queue") tl.rows.splice(tl.rows.length - 1, 0, row);
+  else tl.rows.push(row);
+  changed(tl);
+  toLatest(tl);
+  return row;
+}
 function put(tl: Timeline, row: Row) { tl.rows.push(row); changed(tl); return row; }
 export function drop(tl: Timeline, row: Row | null | undefined) { const i = row ? tl.rows.indexOf(row) : -1; if (i >= 0) { tl.rows.splice(i, 1); changed(tl); } }
 function toEnd(tl: Timeline, row: Row) { const i = tl.rows.indexOf(row); if (i === tl.rows.length - 1 && i >= 0) return; if (i >= 0) tl.rows.splice(i, 1); tl.rows.push(row); changed(tl); }
@@ -297,7 +307,25 @@ export function event(p: any, e: any): string | void {
     else { x.part = null; x.row = put(tl, mk("xp", { p, x })); }
   } else if (e.kind === "ai") {
     p.ai = e.ai;
-    if (e.from) { put(tl, mk("tag", { cls: "tag ai-tag", text: "Switched from " + H.aiName(e.from) + " to " + H.aiName(e.ai) + ". It gets the chat so far with your next message." })); p.turn = null; }
+    if (e.from) {
+      const last = tl.rows[tl.rows.length - 1];
+      if (last && last.k === "tag" && last.cls === "tag ai-tag" && last.aiFrom) {
+        if (last.aiFrom === e.ai) drop(tl, last);
+        else {
+          last.aiTo = e.ai;
+          last.text = "Switched from " + H.aiName(last.aiFrom) + " to " + H.aiName(e.ai) + ". It gets the chat so far with your next message.";
+          touch(last);
+        }
+      } else {
+        put(tl, mk("tag", {
+          cls: "tag ai-tag",
+          aiFrom: e.from,
+          aiTo: e.ai,
+          text: "Switched from " + H.aiName(e.from) + " to " + H.aiName(e.ai) + ". It gets the chat so far with your next message.",
+        }));
+      }
+      p.turn = null;
+    }
   } else if (e.kind === "project") {
     /* the event's own `id` is its number on the event list: the project's id comes as projectId */
     p.project = e; p.projectId = e.projectId || ""; H.tied(p);

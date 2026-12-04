@@ -10,6 +10,7 @@ import { dropChipNote, sayChip } from "../remote/notice";
 import { boxMachine } from "../remote/remote";
 import { compactNow, idleDue, keeps, setKeep } from "./compact";
 import { askBtw } from "./Btw";
+import { dispatchDirectorMention, hasDirectorMention } from "./directorMention";
 import { openRoutines } from "../windows";
 
 /* Claude's models by name alone: people know them */
@@ -382,6 +383,15 @@ export function send(overrideSteer?: boolean) {
   /* Instant UI feature commands (/director, /agents, /skills) work anywhere without spending a turn */
   if (/^\/(director|agents)$/i.test(saidPre)) { C.box!.value = ""; fit(); openRoutines("overview"); return; }
   if (/^\/skills$/i.test(saidPre)) { C.box!.value = ""; fit(); openRoutines("skills"); return; }
+  /* @director mention in any chat dispatches context + request to Director in the background */
+  if (hasDirectorMention(saidPre) && !C.pending.some((a) => a.name)) {
+    const draftProj = !p && typeof H.curProj === "string" ? H.curProj : "";
+    C.box!.value = ""; fit();
+    void dispatchDirectorMention(p || null, saidPre, draftProj).then((ok) => {
+      if (!ok && !text().trim() && C.box) { C.box.value = saidPre; fit(); }
+    });
+    return;
+  }
   if (offline()) return;
   if (!p) { sendFromDraft(); return; }
   if (H.isHelper(p)) return;   /* an expert's chat is read only */

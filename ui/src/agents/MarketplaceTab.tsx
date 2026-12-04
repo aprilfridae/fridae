@@ -243,7 +243,8 @@ export function MarketplaceTab({ machine, agents, onSkillsChanged }: Marketplace
   const [actionWarn, setActionWarn] = useState("");
   const [actionNotice, setActionNotice] = useState("");
 
-  /* Install from GitHub / URL bar */
+  /* Install from GitHub / URL bar (toggled behind + From URL button) */
+  const [showUrlForm, setShowUrlForm] = useState(false);
   const [urlSpec, setUrlSpec] = useState("");
   const [urlAgentId, setUrlAgentId] = useState("");
   const [urlBusy, setUrlBusy] = useState(false);
@@ -632,157 +633,12 @@ export function MarketplaceTab({ machine, agents, onSkillsChanged }: Marketplace
 
   return (
     <div class="mp-wrap">
-      {/* Header */}
-      <div class="ag-head">
-        <div class="st-title">
-          <h1>Hermes Skills Marketplace</h1>
-          <p>
-            Browse and install open <code>SKILL.md</code> packages compatible with Hermes &amp; Agent Skills. Every skill passes Fridae&apos;s automatic security scan before install.
-          </p>
-        </div>
-        <div class="ag-head-acts">
-          <span class="ag-chip-meta is-mono">
-            {installedCount} installed{totalCount > 0 ? ` · ${totalCount} available` : ""}
-          </span>
-          <button
-            type="button"
-            class="pill sm quiet"
-            disabled={refreshing || loading}
-            onClick={() => void handleRefreshCatalog()}
-          >
-            {I.refresh}
-            <span>{refreshing ? "Refreshing…" : "Refresh catalog"}</span>
-          </button>
-        </div>
-      </div>
+      {loadErr && <div class="ag-err-banner" role="alert">{loadErr}</div>}
+      {actionErr && <div class="ag-err-banner" role="alert">{actionErr}</div>}
+      {actionWarn && <div class="hk-warn-banner" role="status">{actionWarn}</div>}
+      {actionNotice && <div class="ag-ok-banner" role="status">{actionNotice}</div>}
 
-      {loadErr && (
-        <div class="ag-err-banner" role="alert">
-          {loadErr}
-        </div>
-      )}
-      {actionErr && (
-        <div class="ag-err-banner" role="alert">
-          {actionErr}
-        </div>
-      )}
-      {actionWarn && (
-        <div class="hk-warn-banner" role="status">
-          {actionWarn}
-        </div>
-      )}
-      {actionNotice && (
-        <div class="ag-ok-banner" role="status">
-          {actionNotice}
-        </div>
-      )}
-
-      {/* Compact Install from GitHub / URL bar */}
-      <form class="sg mp-url-bar" onSubmit={(e) => void handleInstallUrl(e, false)}>
-        <div class="mp-url-head">
-          <span class="mp-url-title">Install from GitHub / URL</span>
-          {source && <span class="ag-hint">Catalog source: {source}</span>}
-        </div>
-        <div class="mp-url-row">
-          <input
-            type="text"
-            class="field ag-mono-in mp-url-in"
-            placeholder="owner/repo/path/to/skill or https://raw.githubusercontent.com/.../SKILL.md"
-            aria-label="GitHub path or raw SKILL.md URL"
-            value={urlSpec}
-            onInput={(e) => {
-              setUrlSpec((e.target as HTMLInputElement).value);
-              if (urlFlagged) setUrlFlagged(null);
-            }}
-          />
-          {agents.length > 0 && (
-            <select
-              class="r-sel mp-url-agent"
-              aria-label="Attach installed skill to agent"
-              value={urlAgentId}
-              onChange={(e) => setUrlAgentId((e.target as HTMLSelectElement).value)}
-            >
-              <option value="">Attach to agent (optional)</option>
-              {agents.map((a) => (
-                <option key={a.id} value={a.id}>
-                  Attach: {a.name}
-                </option>
-              ))}
-            </select>
-          )}
-          <button type="submit" class="pill sm main" disabled={urlBusy || !urlSpec.trim()}>
-            {I.download}
-            <span>{urlBusy ? "Installing…" : "Install"}</span>
-          </button>
-        </div>
-
-        {urlErr && (
-          <div class="mp-url-err" role="alert">
-            <span>{urlErr}</span>
-          </div>
-        )}
-
-        {urlFlagged && (
-          <div class={urlFlagged.blocked ? "ag-err-banner" : "mp-flag-box"} role="alert">
-            <div class="mp-flag-head">
-              {urlFlagged.blocked ? (
-                <span class="ag-badge is-err">
-                  {I.shieldWarn}
-                  <span>Blocked by security scan</span>
-                </span>
-              ) : (
-                <span class="ag-badge warn">
-                  {I.shieldWarn}
-                  <span>
-                    {urlFlagged.findings.length > 0
-                      ? `${urlFlagged.findings.length} scan warning${urlFlagged.findings.length === 1 ? "" : "s"}`
-                      : "Flagged by security scan"}
-                  </span>
-                </span>
-              )}
-              <div class="mp-flag-acts">
-                {!urlFlagged.blocked && (
-                  <button
-                    type="button"
-                    class="pill sm ag-danger-btn"
-                    disabled={urlBusy}
-                    onClick={() => void handleInstallUrl(undefined, true)}
-                  >
-                    {urlBusy ? "Installing…" : "Install anyway (allow flagged)"}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  class="pill sm quiet"
-                  onClick={() => {
-                    setUrlFlagged(null);
-                    setUrlErr("");
-                  }}
-                >
-                  {urlFlagged.blocked ? "Dismiss" : "Cancel"}
-                </button>
-              </div>
-            </div>
-            {urlFlagged.blocked && (
-              <p style="margin: 6px 0 0; font-size: 12.5px; line-height: 1.45;">
-                {HARD_BLOCK_BANNER_TEXT}
-              </p>
-            )}
-            {urlFlagged.findings.length > 0 && (
-              <ul class="mp-findings-list" style={urlFlagged.blocked ? "margin-top: 8px;" : undefined}>
-                {urlFlagged.findings.map((f, idx) => (
-                  <li key={idx}>
-                    <code>{f.kind}</code>
-                    <span>{f.what}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        )}
-      </form>
-
-      {/* Search + Category filter pills */}
+      {/* Clean single-row toolbar: Search + Browse/Installed + From URL + Refresh */}
       <div class="mp-controls">
         <div class="mp-search-row">
           <div class="mp-search-box">
@@ -790,7 +646,7 @@ export function MarketplaceTab({ machine, agents, onSkillsChanged }: Marketplace
             <input
               type="search"
               class="field mp-search-in"
-              placeholder="Search skills by name, capability, or tag…"
+              placeholder="Search skills…"
               aria-label="Search marketplace skills"
               value={query}
               onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
@@ -806,16 +662,116 @@ export function MarketplaceTab({ machine, agents, onSkillsChanged }: Marketplace
               </button>
             )}
           </div>
+
+          <div class="tq-filters" role="tablist" aria-label="Skill filter">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={!installedOnly ? "true" : "false"}
+              class={"tq-filter-btn" + (!installedOnly ? " on" : "")}
+              onClick={() => setInstalledOnly(false)}
+            >
+              Browse{totalCount > 0 ? <span class="tq-filter-n">{totalCount}</span> : null}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={installedOnly ? "true" : "false"}
+              class={"tq-filter-btn" + (installedOnly ? " on" : "")}
+              onClick={() => setInstalledOnly(true)}
+            >
+              Installed<span class="tq-filter-n">{installedCount}</span>
+            </button>
+          </div>
+
           <button
             type="button"
-            class={"tq-filter-btn" + (installedOnly ? " on" : "")}
-            aria-pressed={installedOnly ? "true" : "false"}
-            onClick={() => setInstalledOnly((v) => !v)}
+            class={"pill sm " + (showUrlForm ? "" : "quiet")}
+            aria-expanded={showUrlForm ? "true" : "false"}
+            onClick={() => setShowUrlForm((v) => !v)}
           >
-            <span>Installed only</span>
-            <span class="tq-filter-n">{installedCount}</span>
+            + From URL
+          </button>
+
+          <button
+            type="button"
+            class="icon"
+            aria-label="Refresh catalog"
+            title={source ? `Refresh catalog (${source})` : "Refresh catalog"}
+            disabled={refreshing || loading}
+            onClick={() => void handleRefreshCatalog()}
+          >
+            {I.refresh}
           </button>
         </div>
+
+        {/* Collapsible GitHub / URL installer */}
+        {showUrlForm && (
+          <form class="sg mp-url-bar" onSubmit={(e) => void handleInstallUrl(e, false)}>
+            <div class="mp-url-row">
+              <input
+                type="text"
+                class="field ag-mono-in mp-url-in"
+                placeholder="owner/repo/path/to/skill or https://raw.githubusercontent.com/.../SKILL.md"
+                aria-label="GitHub path or raw SKILL.md URL"
+                value={urlSpec}
+                onInput={(e) => {
+                  setUrlSpec((e.target as HTMLInputElement).value);
+                  if (urlFlagged) setUrlFlagged(null);
+                }}
+              />
+              {agents.length > 0 && (
+                <select
+                  class="r-sel mp-url-agent"
+                  aria-label="Attach installed skill to agent"
+                  value={urlAgentId}
+                  onChange={(e) => setUrlAgentId((e.target as HTMLSelectElement).value)}
+                >
+                  <option value="">Server library</option>
+                  {agents.map((a) => (
+                    <option key={a.id} value={a.id}>Attach: {a.name}</option>
+                  ))}
+                </select>
+              )}
+              <button type="submit" class="pill sm main" disabled={urlBusy || !urlSpec.trim()}>
+                {I.download}
+                <span>{urlBusy ? "Installing…" : "Install"}</span>
+              </button>
+            </div>
+
+            {urlErr && <div class="mp-url-err" role="alert">{urlErr}</div>}
+
+            {urlFlagged && (
+              <div class={urlFlagged.blocked ? "ag-err-banner" : "mp-flag-box"} role="alert">
+                <div class="mp-flag-head">
+                  {urlFlagged.blocked ? (
+                    <span class="ag-badge is-err">{I.shieldWarn}<span>Blocked by security scan</span></span>
+                  ) : (
+                    <span class="ag-badge warn">{I.shieldWarn}<span>{urlFlagged.findings.length} scan warning{urlFlagged.findings.length === 1 ? "" : "s"}</span></span>
+                  )}
+                  <div class="mp-flag-acts">
+                    {!urlFlagged.blocked && (
+                      <button type="button" class="pill sm ag-danger-btn" disabled={urlBusy} onClick={() => void handleInstallUrl(undefined, true)}>
+                        {urlBusy ? "Installing…" : "Install anyway"}
+                      </button>
+                    )}
+                    <button type="button" class="pill sm quiet" onClick={() => { setUrlFlagged(null); setUrlErr(""); }}>
+                      {urlFlagged.blocked ? "Dismiss" : "Cancel"}
+                    </button>
+                  </div>
+                </div>
+                {urlFlagged.blocked && <p style="margin: 6px 0 0; font-size: 12.5px;">{HARD_BLOCK_BANNER_TEXT}</p>}
+                {urlFlagged.findings.length > 0 && (
+                  <ul class="mp-findings-list" style={urlFlagged.blocked ? "margin-top: 8px;" : undefined}>
+                    {urlFlagged.findings.map((f, idx) => (
+                      <li key={idx}><code>{f.kind}</code><span>{f.what}</span></li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </form>
+        )}
 
         <div class="mp-cats" role="tablist" aria-label="Skill categories">
           <button
@@ -847,39 +803,19 @@ export function MarketplaceTab({ machine, agents, onSkillsChanged }: Marketplace
         </div>
       </div>
 
-      {/* Responsive Skill Card Grid */}
+      {/* Clean 2-column Skill Card Grid */}
       {loading && skills.length === 0 ? (
-        <div class="tq-empty">Loading skills catalog…</div>
+        <div class="tq-empty">Loading skills…</div>
       ) : visibleSkills.length === 0 ? (
         <div class="ag-empty">
           <span class="ag-empty-ico">{I.pkg}</span>
-          <h2>{installedOnly ? "No installed marketplace skills match" : "No skills found"}</h2>
-          <p>
-            {query || category !== "all" || installedOnly
-              ? "Try clearing your search filter or switching back to All categories."
-              : "Click Refresh catalog or paste a GitHub SKILL.md path above to install directly."}
-          </p>
-          {(query || category !== "all" || installedOnly) && (
-            <div class="ag-empty-acts">
-              <button
-                type="button"
-                class="pill sm quiet"
-                onClick={() => {
-                  setQuery("");
-                  setCategory("all");
-                  setInstalledOnly(false);
-                }}
-              >
-                Reset filters
-              </button>
-            </div>
-          )}
+          <h2>{installedOnly ? "No installed skills" : "No skills found"}</h2>
+          <p>{query || category !== "all" ? "Try clearing filters." : "Use + From URL above to install any SKILL.md."}</p>
         </div>
       ) : (
         <div class="mp-grid">
           {visibleSkills.map((skill) => {
             const busy = !!pendingKeys[skill.slug || skill.id];
-            const attachedAgent = cardAgents[skill.slug] || "";
             return (
               <article
                 key={skill.id || skill.slug}
@@ -904,69 +840,35 @@ export function MarketplaceTab({ machine, agents, onSkillsChanged }: Marketplace
                   {skill.description || "Open SKILL.md capability package."}
                 </p>
 
-                {skill.tags && skill.tags.length > 0 && (
-                  <div class="mp-card-tags">
-                    {skill.tags.slice(0, 4).map((t) => (
-                      <span key={t} class="ag-chip-meta is-mono">
-                        {t}
-                      </span>
-                    ))}
-                  </div>
-                )}
-
-                <div class="mp-card-foot">
-                  {!skill.installed && agents.length > 0 && (
-                    <select
-                      class="r-sel mp-card-agent"
-                      aria-label={`Attach ${skill.name} to agent on install`}
-                      value={attachedAgent}
-                      disabled={busy}
-                      onChange={(e) =>
-                        setCardAgents((cur) => ({
-                          ...cur,
-                          [skill.slug]: (e.target as HTMLSelectElement).value,
-                        }))
-                      }
-                    >
-                      <option value="">Server library</option>
-                      {agents.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          + {a.name}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-
-                  <div class="mp-card-btns">
+                <div class="mp-card-foot mp-card-foot-row">
+                  <button
+                    type="button"
+                    class="pill sm quiet"
+                    onClick={() => void openPreview(skill)}
+                  >
+                    {I.eye}
+                    <span>Preview</span>
+                  </button>
+                  {skill.installed ? (
                     <button
                       type="button"
-                      class="pill sm quiet"
-                      onClick={() => void openPreview(skill)}
+                      class="pill sm ag-danger-btn"
+                      disabled={busy}
+                      onClick={() => void uninstallSkill(skill)}
                     >
-                      {I.eye}
-                      <span>Preview</span>
+                      {busy ? "Removing…" : "Remove"}
                     </button>
-                    {skill.installed ? (
-                      <button
-                        type="button"
-                        class="pill sm ag-danger-btn"
-                        disabled={busy}
-                        onClick={() => void uninstallSkill(skill)}
-                      >
-                        {busy ? "Removing…" : "Uninstall"}
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        class="pill sm main"
-                        disabled={busy}
-                        onClick={() => void installSkill(skill)}
-                      >
-                        {I.download}
-                        <span>{busy ? "Installing…" : "Install"}</span>
-                      </button>
-                    )}
-                  </div>
+                  ) : (
+                    <button
+                      type="button"
+                      class="pill sm main"
+                      disabled={busy}
+                      onClick={() => void installSkill(skill)}
+                    >
+                      {I.download}
+                      <span>{busy ? "Installing…" : "Install"}</span>
+                    </button>
+                  )}
                 </div>
               </article>
             );

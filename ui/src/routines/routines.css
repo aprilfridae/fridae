@@ -557,6 +557,8 @@
   width: 100%;
   margin: 0 auto;
 }
+.dir-rows .turn { margin-bottom: 18px; }
+.dir-rows .tag { margin: 14px 0 4px; }
 
 .dir-welcome,
 .dir-local-empty {
@@ -735,7 +737,7 @@ textarea.dir-composer-in {
 }
 
 .dir-drawer {
-  width: min(760px, 100%);
+  width: min(820px, 94%);
   height: 100%;
   display: flex;
   flex-direction: column;

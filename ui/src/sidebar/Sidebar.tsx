@@ -7,7 +7,6 @@ import { useEffect, useLayoutEffect } from "preact/hooks";
 import { useStore } from "../store";
 import { DeleteChat } from "./DeleteChat";
 import { DeleteProject } from "./DeleteProject";
-import { DirectorRow } from "./DirectorRow";
 import { Foot } from "./Foot";
 import { Grip } from "./Grip";
 import { List } from "./List";
@@ -17,13 +16,14 @@ import "./sidebar.css";
 import { Brand } from "../ui/Brand";
 import { PromoNav } from "../promos/PromoNav";
 import { OvNav } from "../overview/OvNav";
+import { useHeadlessServers } from "../agents/servers";
 
 export function Sidebar() {
+  useHeadlessServers();
   const busy = useStore((s) => s.chats.some((p) => p.busy));
   const promos = useStore((s) => s.nav.view === "promos");
   const allView = useStore((s) => s.nav.view === "all");
   const sideAlt = promos || allView;
-  const modalOpen = useStore((s) => s.routinesOpen || s.settings.open || s.usageOpen);
   /* body.working: something works (the logo at the top turns) */
   useEffect(() => { document.body.classList.toggle("working", busy); }, [busy]);
   /* body.promos-side: Promos or 3D Viewer is in front, and the sidebar swaps to its sub-nav */
@@ -31,7 +31,6 @@ export function Sidebar() {
   return (
     <>
       <div class="mark" data-drag><Brand /></div>
-      {!sideAlt && !modalOpen && <DirectorRow />}
       <List />
       {sideAlt && <div class="pr-side">{promos ? <PromoNav /> : <OvNav />}</div>}
       <Foot />

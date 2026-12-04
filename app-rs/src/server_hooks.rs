@@ -2961,6 +2961,54 @@ pub fn mcp_presets_json() -> Value {
             "description": "Expose an explicit host directory tree over the MCP Filesystem server."
         },
         {
+            "id": "gmail",
+            "label": "Gmail",
+            "name": "gmail",
+            "transport": "stdio",
+            "command": "npx",
+            "args": ["-y", "@gongrzhe/server-gmail-autoauth-mcp"],
+            "env": {},
+            "url": "",
+            "headers": {},
+            "description": "Read, search, draft, and organize Gmail messages."
+        },
+        {
+            "id": "google-calendar",
+            "label": "Google Calendar",
+            "name": "google-calendar",
+            "transport": "stdio",
+            "command": "npx",
+            "args": ["-y", "@cocal/google-calendar-mcp"],
+            "env": {"GOOGLE_OAUTH_CREDENTIALS": ""},
+            "url": "",
+            "headers": {},
+            "description": "Check your schedule and manage Google Calendar events."
+        },
+        {
+            "id": "figma",
+            "label": "Figma",
+            "name": "figma",
+            "transport": "stdio",
+            "command": "npx",
+            "args": ["-y", "figma-developer-mcp", "--stdio"],
+            "env": {"FIGMA_API_KEY": ""},
+            "url": "",
+            "headers": {},
+            "description": "Inspect Figma designs, frames, styles, and components."
+        },
+        {
+            "id": "blender",
+            "label": "Blender",
+            "name": "blender",
+            "transport": "stdio",
+            "command": "uvx",
+            "args": ["blender-mcp"],
+            "env": {},
+            "url": "",
+            "headers": {},
+            "description": "Create, inspect, and edit 3D scenes in Blender."
+        },
+        {
             "id": "custom",
             "label": "Custom",
             "name": "custom-mcp",
@@ -3373,7 +3421,7 @@ mod tests {
         assert!(!beta_map.contains_key("linear"));
         assert!(!beta_map.contains_key("disabled-db"));
 
-        // Presets include all 9 expected entries
+        // Presets include all expected entries
         let presets = mcp_presets_json();
         let ids: Vec<&str> = presets
             .as_array()
@@ -3390,6 +3438,10 @@ mod tests {
             "notion",
             "linear",
             "filesystem",
+            "gmail",
+            "google-calendar",
+            "figma",
+            "blender",
             "custom",
         ] {
             assert!(ids.contains(&expected), "missing preset `{expected}`");

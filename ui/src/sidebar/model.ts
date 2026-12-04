@@ -23,7 +23,9 @@ export type Slice = Pick<State, "nav" | "chats" | "projects" | "review" | "revie
 export const isPage = (v: string) => v === "newproj" || v === "all";
 /* the user's own chats (not experts, helpers, or standing Director chats) */
 export const isChat = (p: Chat, directorIds?: string[]) =>
-  !p.helper && !p.persistent && !(directorIds && directorIds.includes(p.id));
+  !p.helper && !p.persistent && !(directorIds && directorIds.includes(p.id)) && (p.name || "").trim().toLowerCase() !== "director";
+const isSavedDirector = (c: any, directorIds: string[]) =>
+  !!c.persistent || directorIds.includes(c.id) || (c.name || "").trim().toLowerCase() === "director";
 
 /* one mark per project: how much waits for the user, and whether anything works on it */
 export function projState(s: Pick<State, "review" | "reviewDone" | "chats">, path: string) {
@@ -156,7 +158,7 @@ export function rowsOf(s: Slice, now: number): Row[] {
     if (earlierScope) {
       const keySet = new Set(keys);
       const past = (s.saved.chats || [])
-        .filter((c: any) => !c.parent && !c.persistent && !s.directorChatIds.includes(c.id) && keySet.has(c.project || "") && !byId.has(c.id))
+        .filter((c: any) => !c.parent && !isSavedDirector(c, s.directorChatIds) && keySet.has(c.project || "") && !byId.has(c.id))
         .slice(0, 30);
       if (past.length) {
         const isOpen = earlierOpen(earlierScope);
@@ -179,7 +181,7 @@ export function rowsOf(s: Slice, now: number): Row[] {
   openLoose.sort((a, b) => (+pins.has(b.id) - +pins.has(a.id)) || bornAt(bare(b.id)) - bornAt(bare(a.id)));
   const homeKeySet = new Set(homeKeys);
   const earlierLoose = (s.saved.chats || [])
-    .filter((c: any) => !c.parent && !c.persistent && !s.directorChatIds.includes(c.id) && homeKeySet.has(c.project || "") && !byId.has(c.id))
+    .filter((c: any) => !c.parent && !isSavedDirector(c, s.directorChatIds) && homeKeySet.has(c.project || "") && !byId.has(c.id))
     .slice(0, 30);
 
   top.push({ t: "sec", key: "sec:chats", label: "Chats", action: "new-loose", tip: "Start a new chat" });

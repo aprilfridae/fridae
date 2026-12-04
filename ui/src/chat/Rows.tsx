@@ -19,6 +19,8 @@ import { compactWords } from "./compact";
 import { NowLine } from "./Twinkle";
 import { PastChats, isPastChats } from "./PastChats";
 import { LearnedChip } from "./Learned";
+import { isDirectorChatId } from "../agents/servers";
+import { openRoutines } from "../windows";
 
 /* a waiting message's Send now or Remove: the button is off while the call runs (a second press would send or remove
    it twice), and a call that failed says so */
@@ -302,12 +304,14 @@ function TurnActs({ row }: { row: Row }) {
   useChatStatusTick(row.p);   /* drawn again as the chat starts and stops working, and as newer replies come */
   const p = row.p;
   if (!canRewind(p) || !p.lastYou) return null;
+  const isDir = !!(p && (p.persistent || isDirectorChatId(p.id)));
   const you = retryable(row), failed = !!you && row.parts.some((x: Part) => x.k === "err");
+  if (!you && isDir) return null;
   const retry = () => { const y = retryable(row); if (y) resendFrom(p, y.n, y.text, y.text); };
   return (
     <div class={"turn-acts" + (failed ? " shown" : "")}>
       {you && <button class="linkish retry" title="Go back to your last message and send it again. The AI starts a fresh conversation with the chat up to there." onClick={retry}>Retry</button>}
-      <button class="linkish" title="Start a new chat with this conversation up to here. This chat stays as it is." onClick={() => forkFrom(p, row.nUser)}>Fork chat from here</button>
+      {!isDir && <button class="linkish" title="Start a new chat with this conversation up to here. This chat stays as it is." onClick={() => forkFrom(p, row.nUser)}>Fork chat from here</button>}
     </div>
   );
 }
@@ -403,12 +407,41 @@ function NightAsk({ row }: { row: Row }) {
   );
 }
 
+function DirectorMentionRow({ row }: { row: Row }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const reply = row.reply || "";
+  const from = (row.p && row.p.id) || "";
+  useLayoutEffect(() => {
+    if (!ref.current) return;
+    ref.current.innerHTML = reply ? md(reply) : "";
+    wireChips(ref.current, from);
+  }, [reply, from, row.v]);
+  const st = row.status || "working";
+  return (
+    <div class={"dir-mention-card" + en(row)} role="region" aria-label="Director response">
+      <div class="dm-head">
+        <span class={"dm-dot " + (st === "working" ? "busy" : st === "error" ? "is-err" : "ok")} aria-hidden="true" />
+        <span class="dm-badge">@director</span>
+        <span class="dm-status">
+          {st === "working" ? (row.phase || "Reading this chat…") : st === "error" ? "Could not reach Director" : "Handled"}
+        </span>
+        <span class="grow" />
+        <button type="button" class="linkish dm-open" onClick={() => openRoutines("overview")}>Open Director</button>
+      </div>
+      {row.request && <div class="dm-req">{row.request}</div>}
+      {st === "error" && row.error && <p class="dm-err">{row.error}</p>}
+      <div class="dm-body md" ref={ref} hidden={!reply} />
+    </div>
+  );
+}
+
 export function RowBody({ row }: { row: Row }) {
   const p = row.p;
   switch (row.k) {
     case "turn": return <Turn row={row} />;
     case "you": return <You row={row} />;
     case "tag": return <span class={(row.cls || "tag") + en(row)}>{row.text}</span>;
+    case "dir_mention": return <DirectorMentionRow row={row} />;
     case "hello": return <Hello row={row} />;
     case "xp": return <XpLink x={row.x} />;
     case "night": return <span class={"tag" + en(row)}><span>{row.text}</span>{!row.old && <button class="linkish" hidden={!row.btn} title="Put Studio back as it was before the overnight run began" onClick={() => askNight(p)}>Undo the night</button>}</span>;

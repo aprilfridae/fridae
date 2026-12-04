@@ -100,12 +100,22 @@ function slashHits(p: any): Hit[] {
   const at = mentionAt();
   if (!at) return [];
   const { files, notes } = mentionsFor(project), q = at.q;
+  const dirHit: Hit[] = !q || fuzzy(q, "director") >= 0
+    ? [{
+        key: "ag:director",
+        code: "@director",
+        what: "Have Director read this chat and handle your request",
+        group: "Agents",
+        tip: "Pings your always-on Director with this chat's context",
+        pick: () => putMention(at.from, "director"),
+      }]
+    : [];
   const dirOf = (f: string) => { const i = f.lastIndexOf("/"); return i < 0 ? "" : f.slice(0, i + 1); };
   const fileHits = files.map((f) => ({ f, s: fuzzy(q, f) })).filter((x) => x.s >= 0).sort((a, b) => b.s - a.s).slice(0, q ? 24 : 10)
     .map(({ f }): Hit => ({ key: "f:" + f, code: f.slice(f.lastIndexOf("/") + 1), what: dirOf(f) || "In the project's folder", group: "Files", tip: f, pick: () => putMention(at.from, f) }));
   const noteHits = notes.map((n) => ({ n, s: fuzzy(q, n.title) })).filter((x) => x.s >= 0).sort((a, b) => b.s - a.s).slice(0, q ? 12 : 6)
     .map(({ n }): Hit => ({ key: "n:" + n.path, code: n.title, what: n.category ? "Note in " + n.category : "Note", group: "Knowledge notes", note: true, tip: n.path, pick: () => putMention(at.from, n.path) }));
-  return fileHits.concat(noteHits).slice(0, MOST);
+  return dirHit.concat(fileHits, noteHits).slice(0, MOST);
 }
 
 /* An expert's chat is its own log, read only: where the message box would be, one line says so, with Stop while it

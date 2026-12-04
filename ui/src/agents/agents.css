@@ -1190,6 +1190,217 @@
   border-top: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
 }
 
+.mp-card-foot.mp-card-foot-row {
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.mp-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+/* ============================================================
+   App Connections (.cn-*)
+   ============================================================ */
+.cn-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+.cn-top {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.cn-top .mp-search-box {
+  flex: none;
+  width: 100%;
+}
+.cn-cats {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.cn-cats::-webkit-scrollbar { display: none; }
+.cn-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.cn-sec-title {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+.cn-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+  gap: 8px;
+}
+.cn-app {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: var(--r-m);
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--card) 55%, transparent);
+  min-width: 0;
+  transition: border-color var(--t-fast) ease, background-color var(--t-fast) ease;
+}
+.cn-app:hover { border-color: var(--line-strong); }
+.cn-app.is-on { border-color: color-mix(in srgb, var(--ok) 38%, var(--line)); }
+.cn-app-ico {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-s);
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--panel) 80%, transparent);
+  color: var(--text);
+}
+.cn-app-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cn-app-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.cn-app-name b { font-size: 13.5px; font-weight: 600; color: var(--text); }
+.cn-app-badge {
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ok) 15%, transparent);
+  color: var(--ok);
+}
+.cn-app-copy small {
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cn-app > .pill { flex: none; }
+
+.cn-setup {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border-color: var(--accent);
+}
+.cn-setup-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.cn-setup-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.cn-setup-title h3 { margin: 0; font-size: 14.5px; font-weight: 600; color: var(--text); }
+.cn-setup-title p { margin: 2px 0 0; font-size: 12px; color: var(--dim); }
+.cn-setup-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 10px;
+}
+.cn-tg-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12.5px;
+  color: var(--text);
+  cursor: pointer;
+}
+.cn-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--faint);
+}
+.cn-scope {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.cn-scope-lbl { font-size: 12px; color: var(--dim); margin-right: 4px; }
+.cn-setup-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.cn-connected { display: flex; flex-direction: column; gap: 6px; }
+.cn-conn-item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--r-m);
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--card) 60%, transparent);
+}
+.cn-conn-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.cn-conn-ico {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  color: var(--dim);
+}
+.cn-conn-meta {
+  flex: 1 1 180px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.cn-conn-meta b { font-size: 13px; font-weight: 600; color: var(--text); }
+.cn-conn-meta small {
+  font-size: 12px;
+  color: var(--dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cn-conn-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.cn-adv { margin-top: 4px; }
+
 .mp-card-agent {
   width: 100%;
   font-size: 12px;

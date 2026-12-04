@@ -1301,6 +1301,50 @@ fn post(path: &str, body: Value) -> Reply {
                 let latest = crate::server_agents::get(&ag.id).unwrap_or(ag);
                 return send_json(json!({"ok": true, "chat_id": chat.id, "agent": latest.to_json(), "snapshot": chat.snapshot()}));
             }
+            if body["action"].as_str() == Some("director_mention") {
+                let req_id = body["client_request_id"].as_str();
+                return send_json(crate::orchestrator::RECEIPTS.check_or_record(req_id, "director", "director_mention", || {
+                    let msg = text_of("message").trim().to_string();
+                    if msg.is_empty() {
+                        return json!({"ok": false, "error": "Enter a request after @director."});
+                    }
+                    let ag = match crate::server_agents::ensure_director() {
+                        Ok(ag) => ag,
+                        Err(err) => return json!({"ok": false, "error": err}),
+                    };
+                    let Some(chat) = crate::server_agents::ensure_standing_chat(&ag.id) else {
+                        return json!({"ok": false, "error": "All agent slots are busy right now."});
+                    };
+                    let prompt = crate::server_agents::format_director_mention_prompt(
+                        &msg,
+                        &text_of("source_chat_title"),
+                        &text_of("source_chat_id"),
+                        &text_of("source_project_name"),
+                        &text_of("source_project"),
+                        &text_of("source_machine"),
+                        &text_of("transcript"),
+                    );
+                    let ask = agents::Ask {
+                        full: ag.full_auto,
+                        model: ag.model.clone(),
+                        effort: ag.effort.clone(),
+                        from: agents::Sender::You,
+                        ..Default::default()
+                    };
+                    let run_chat = chat.clone();
+                    thread::spawn(move || {
+                        let Some(_standing_guard) = crate::server_agents::acquire_standing_turn(&run_chat.id, "user") else {
+                            return;
+                        };
+                        while run_chat.busy() && !crate::agents::shutting() {
+                            thread::sleep(Duration::from_millis(200));
+                        }
+                        run_chat.ask(&prompt, &ask);
+                    });
+                    let latest = crate::server_agents::get(&ag.id).unwrap_or(ag);
+                    json!({"ok": true, "chat_id": chat.id, "agent": latest.to_json()})
+                }));
+            }
             if body["action"].as_str() == Some("chat_open") {
                 let id = text_of("id");
                 let Some(ag) = crate::server_agents::get(&id) else {
