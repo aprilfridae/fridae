@@ -21,56 +21,30 @@ from rbxpaths import KIT, SRC, VERSION, KitError, cli, mcp_command, no_window
 MAX_IMAGE = 1_500_000
 MAX_IMAGES = 4
 
-# which guides to load for which kind of request lives in routing.txt (the app uses the same file)
-INSTRUCTIONS = """rbxkit: Roblox Studio toolkit. It works beside the Roblox Studio MCP tools (execute_luau, screen_capture,
-start_stop_play, ...). rbx_studio_snippet returns ready-made Luau to run in Studio. Tools that produce images return
-them: always look before reporting a model, texture or icon as done. rbx_codemap is a map of the game's code (which
-script requires which module, who fires and answers each remote): ask it before searching or opening scripts.
-
-{routing}- Generated textures: `rbx_generate_texture` makes surface materials, particle sprites and decals (through the user's Gemini
-  key, or by asking the user to make the image in their Gemini chat). For plain tileable surfaces prefer Studio's generate_material.
-  Use it only for textures, never for UI, icons, logos or typography.
-- Generated images: `rbx_image` makes a picture from a prompt at an exact size and saves it in the game's project folder
-  (on the user's own Gemini plan, through Antigravity; `transparent: true` cuts the subject out). Good for the game
-  icon, thumbnail key art, UI art and concept art. Each picture costs some of the user's plan: make a few considered
-  ones, never batches. Captured footage of the real game is still what shows gameplay; never another game's characters
-  or art. Lettering and layout are still built natively with real fonts. rbx_image uploads nothing; uploads follow
-  the guide's upload rules.
-To pick the style guide, look at the place first (its existing UI, materials and colours); if it is new or unclear,
-choose the closest and say which you chose. Guides already read in this chat do not need loading again.
-
-More tools, for when they fit:
-- `rbx_project`: the game's project folder. `checkpoint` before and after a risky change to scripts (it saves every script to
-  files and commits them; it does not cover parts or UI), `changes` to see which scripts differ, `restore_scripts` to put
-  scripts back (a dry run unless `confirm` is true), `info` at the start of a task.
-- `rbx_economy`: before settling prices, upgrade costs, rebirths or drop rates, simulate them: it shows how long each
-  purchase takes and flags slow starts, walls, runaway inflation and content that runs out.
-- `rbx_market`: live public numbers for Roblox experiences (players now, visits, like ratio) when comparing with existing games.
-- `rbx_research`: Roblox's public charts summarised (genres, openings, rising new games, the top of each chart) when
-  deciding what to make or how a genre is doing.
-- `rbx_team`: inside the app, hand an independent piece of work to a worker, or finished work to a critic, then `wait`
-  for their reports. Give each a full brief; they start knowing nothing.
-- Studio snippets (rbx_studio_snippet): `vet_asset` before trusting an inserted model, `perf_capture` for frame time and
-  instance budgets, `session_recorder` to record what a playtest was like for the player, `sound_probe` to measure a sound.
-""".replace("{routing}", rbxpaths.slurp(os.path.join(SRC, "routing.txt")))
-
-# What a chat whose project is not a Roblox one is told (RBXKIT_ROBLOX=0): the general tools only.
-GENERAL_INSTRUCTIONS = """rbxkit: Fridae's tools for any project. rbx_vault searches the user's knowledge vault and permanent notes (search
-it before answering or starting work, and whenever the user drops random tidbits, preferences, facts, or says "remember",
-save and organize them with action 'note'), rbx_skill lists and loads the user's skills, rbx_guide reads a guide,
-rbx_board keeps the project's board, rbx_team runs a parallel swarm of specialist workers on the team board whenever the
-user asks to swarm or work in parallel (in plain English or /swarm), rbx_image makes or keeps an image on the user's own
-Gemini plan (a few considered ones, never batches), and rbx_video looks at a video. Tools that produce images return them:
-look before reporting visual work as done.
-rbx_codemap is a map of the project's code: ask it where something lives and what uses it before searching or opening
-files, then open only the lines it points to.
+# routing.txt is already injected by the Rust host; keep INSTRUCTIONS lean (no duplicate routing block).
+INSTRUCTIONS = """rbxkit: Roblox Studio toolkit alongside Studio MCP (execute_luau, screen_capture, start_stop_play). rbx_studio_snippet returns ready-made Luau; rbx_codemap maps scripts and remotes; rbx_image generates or keeps project artwork (never upload unasked); rbx_generate_texture creates surface textures/decals; rbx_project handles script checkpoints; rbx_economy simulates progression/drops; rbx_market looks up public experiences; rbx_team delegates workers/critics in parallel. Inspect every generated image or capture before reporting done.
 """
 
+# What a chat whose project is not a Roblox one is told (RBXKIT_ROBLOX=0): the general tools only.
+def _general_instructions():
+    proj = os.environ.get("RBXKIT_PROJECT", "").strip()
+    extra = " rbx_codemap maps project code before grep/reads; rbx_board tracks todo/doing/needs/done cards." if proj or "RBXKIT_PROJECT" not in os.environ else ""
+    return (
+        "rbxkit: Fridae tools. rbx_vault searches/saves persistent notes and profile; rbx_skill lists/loads skills; "
+        "rbx_team runs parallel specialist workers (/swarm); rbx_image creates/crops images; rbx_video inspects video."
+        + extra
+    )
+
+GENERAL_INSTRUCTIONS = _general_instructions()
+
 # The tools only a Roblox project gets: Studio, Blender, textures and effects, the place's scripts, Roblox's market and
-# charts, the game's numbers and promos. Every other chat lists the rest (RBXKIT_ROBLOX=0, set by the app).
+# charts, the game's numbers, guides, stages, doctor and promos.
 ROBLOX_TOOLS = frozenset({"rbx_studio_snippet", "rbx_blender", "rbx_texture", "rbx_check_images", "rbx_icon", "rbx_animation",
                           "rbx_studio_lock", "rbx_generate_texture", "rbx_vfx_package", "rbx_project", "rbx_economy",
-                          "rbx_research", "rbx_market", "rbx_promo"})
+                          "rbx_research", "rbx_market", "rbx_promo", "rbx_guide", "rbx_stage", "rbx_doctor"})
+
+# Tools that require an open project workspace.
+PROJECT_TOOLS = frozenset({"rbx_codemap", "rbx_board"})
 
 
 def roblox_on():
@@ -78,10 +52,19 @@ def roblox_on():
     return os.environ.get("RBXKIT_ROBLOX", "1").strip() != "0"
 
 
+def project_on():
+    """True unless RBXKIT_PROJECT is explicitly empty (a chat without an open project)."""
+    return "RBXKIT_PROJECT" not in os.environ or bool(os.environ.get("RBXKIT_PROJECT", "").strip())
+
+
 def listed_tools():
-    """The tools this chat gets: all of them for a Roblox project, else the general ones."""
+    """The tools this chat gets: context-filtered for Roblox and open project."""
     tools = TOOLS + _extra_tools()
-    return tools if roblox_on() else [t for t in tools if t[0] not in ROBLOX_TOOLS]
+    if not roblox_on():
+        tools = [t for t in tools if t[0] not in ROBLOX_TOOLS]
+    if not project_on():
+        tools = [t for t in tools if t[0] not in PROJECT_TOOLS]
+    return tools
 
 
 PREFACE = """> How to read this guide from an MCP client: tool names such as `execute_luau`, `screen_capture` or
@@ -1814,18 +1797,7 @@ TOOLS = [
              "whole": {"type": "boolean", "description": "true returns large guides in full instead of their outline"},
              "outline": {"type": "boolean", "description": "true returns each guide's outline (opening, rules sections in "
                                                           "full, section table) whatever its size"}}), t_guide),
-    ("rbx_skill", "The user's skills: packaged instructions for particular kinds of work (UI/UX design, debugging, "
-     "test-driven development, planning, documents, Roblox systems and more), the same for every AI. Your standing "
-     "instructions list them under Skills; Fridae's guides (workflow, ui-design, roblox-luau, ...) are skills too. When "
-     "one fits the task, load it before you start and follow it. 'load' (name, or several in names) returns its "
-     "instructions and its files; a skill over 12 KB comes as its opening, its rules and a list of its sections (except "
-     "workflow, studio, critic, producer, game-bible): then ask for a section with `section`. 'name/ref' loads its "
-     "references/ref.md. One answer holds about 30 KB at most for a helper agent (120 KB for a chat): skills left out "
-     "are named. 'read' (name, path) returns one of its files; 'list' names every skill; 'search' (query: the task in plain words; kind: game or plain, to leave out skills for the other) finds the ones that fit it. "
-     "'save' (name, description, text, category; replace) writes a new skill of the user's when you learned a "
-     "procedure worth following again: the instructions in text, filed in its category's Skills folder. 'patch' (skill, "
-     "old, new) fixes a skill you loaded or read in this chat in place: old must occur exactly once in its text. "
-     + _CATEGORY_HINT,
+    ("rbx_skill", "Manage skills across AIs: 'list', 'search' (query, kind game|plain), 'load' (name/names, optional section/whole/outline), 'read' (name, path), 'save' (name, description, text, category, replace), 'patch' (skill, old, new). " + _CATEGORY_HINT,
      schema({"action": {"type": "string", "enum": ["list", "search", "load", "read", "save", "patch"]},
              "skill": {"type": "string", "description": "patch: the skill's name as listed (load or read it first)"},
              "old": {"type": "string", "description": "patch: the exact text in the skill to change, occurring once"},
@@ -1844,29 +1816,7 @@ TOOLS = [
              "outline": {"type": "boolean", "description": "load: true returns each skill's outline whatever its size"},
              "path": {"type": "string", "description": "read: a file inside the skill's folder, as 'load' lists it, such as references/quick-reference.md"}},
             ["action"]), t_skill),
-    ("rbx_vault", "One lookup for Roblox knowledge (the Roblox guides of the Fridae vault, which the user downloads in Setup: 1,300+ notes dated October 2026), Fridae's own guides, "
-     "the Studio team's expert notes and this game's own notes (PROJECT.md with its decision log, lessons). Search first, then "
-     "read ONE section. 'search' (query: the task or bug in plain words; shelf: all, vault, guides, team or game; k: results, "
-     "default 5) returns ranked sections labelled by shelf and by kind, source (or 'this game') and month, each with a "
-     "snippet, its size and the exact arguments to read it; up to two may be notes the first results link to, marked "
-     "'linked from'; vault results add matching symptom lines. Optional filters: game ('this' or 'general'), kind, "
-     "source, since (a date). When the knowledge index is on, search finds sections by meaning as "
-     "well as by words. 'read' (title, heading words, optional shelf) returns one section in "
-     "full (about 12 KB at most). 'sections' (title) lists a file's headings with sizes, 'list' (folder) browses the vault, "
-     "'api' (names, e.g. 'BadgeService.AwardBadge') says whether an API is current or deprecated. Use the vault for limits, "
-     "quotas, prices, policy and anything changed in 2025-2026. Trust labels: 'Roblox docs' and 'Measured' beat 'Rule of "
-     "thumb'. Cite note titles you used. The user's own notes: shelf 'yours' (how they like things, every game) and "
-     "'game' (this game) hold what the user taught agents; search them before design or build work. 'note' (text, at "
-     "most 1,500 characters; optional title; scope game or all; rule: true for a standing preference, one short "
-     "sentence added to the House rules every agent gets) saves one; 'notes' lists them, 'forget' (title, scope) moves "
-     "one to the trash, 'rule_edit' (scope, old: words of a rule, text: new wording or empty to remove) changes a rule. "
-     "A note that makes older ones out of date names them in 'supersedes': they are kept, marked, ranked below it "
-     "and shown as '(replaced by ...)'. 'note' refuses a near-duplicate (it shows the existing note) unless force is "
-     "true, and lists notes the new one may contradict for you to resolve. 'upkeep' writes a report of duplicates, "
-     "contradictions, stale and broken links in the notes folder. 'profile' (ops: [{op: add|replace|remove, old?, text?}]) "
-     "updates About you (1,500 chars max, 200 per line; batch-checked). A note for every game ('all') is filed in a category "
-     "of the user's Knowledge folder: give 'category'. " + _CATEGORY_HINT + " A note for this game only (scope game) of a "
-     "Roblox project is kept in that game's own folder and seen only in its chats.",
+    ("rbx_vault", "Search and save persistent memory, notes, rules, profile, and read-only guides: 'search' (query, shelf all|vault|guides|team|game|yours|skills, k), 'read' (title, heading, shelf), 'sections', 'list', 'api', 'note' (text, title, scope game|all, rule, category, replace, supersedes, force), 'notes', 'forget', 'rule_edit', 'profile' (ops), 'upkeep'. " + _CATEGORY_HINT,
      schema({"action": {"type": "string", "enum": ["search", "read", "sections", "list", "api", "note", "notes",
                                                    "forget", "rule_edit", "profile", "upkeep"]},
              "ops": {"type": "array", "description": "profile: batch of changes [{op: 'add'|'replace'|'remove', old?, text?}]",
@@ -1931,23 +1881,7 @@ TOOLS = [
      schema({"paths": {"type": "array", "items": S}, "no_preview": {"type": "boolean"}}, ["paths"]), t_check_images),
     ("rbx_icon", "Cut a transparent icon out of a screenshot of the Studio icon booth (see the 'workflow' guide, Icons).",
      schema({"screenshot": S, "name": S, "folder": S, "size": {"type": "integer"}}, ["screenshot", "name"]), t_icon),
-    ("rbx_image", "Make an AI-generated image, or keep one that already exists, saved in the project folder at an exact size. "
-     "Good for icons, illustrations, key art (a game's icon and thumbnails too), UI art and concept art. Action 'generate' makes a new picture from `prompt` "
-     "(through Google's Antigravity on the user's own Gemini plan; it can take a minute or two). Each picture costs some of "
-     "that plan: make a few considered ones, never batches; a chat may start 12 in an hour and a game's whole team 30 "
-     "(generated textures count too), and the user can switch this off in Setup. Action 'keep' brings an existing image "
-     "file in instead and costs nothing: `source` is its full path (the file your own image tool made, or an image in the "
-     "project, this chat's own folder, or the app's images, icons, textures and shots). Either "
-     "way the picture is cropped about its middle to the shape of `size` and resized to exactly that; it is never "
-     "stretched, and an existing file is never replaced. With `transparent: true` the subject is cut out onto a "
-     "transparent background and placed whole inside `size` (an item or shop icon): generate asks for it on a flat "
-     "colour and removes that; hard-edged subjects cut out cleanly, soft ones (smoke, glow, fur, glass) less so. Anything "
-     "in the background's own colour is cleared, also inside the subject (a white highlight on a white background): the "
-     "answer says when that happened. When the background is not flat the picture is saved as it is and the answer says "
-     "so. The answer names the saved file "
-     "and carries the picture: look at it before you use or report it. Captured footage of the real game is still what "
-     "shows gameplay; never another game's characters or art, and no lettering (add text natively with real fonts). "
-     "rbx_image uploads nothing; uploads follow the guide's upload rules.",
+    ("rbx_image", "Generate ('generate' on the user's Gemini plan; make a few considered ones; never another game's characters or art) or crop ('keep' with source) a project icon, thumbnail, or artwork at WIDTHxHEIGHT (transparent cuts flat backgrounds; soft smoke, glow, fur, glass less so). rbx_image uploads nothing.",
      schema({"action": {"type": "string", "enum": ["generate", "keep"]},
              "transparent": {"type": "boolean", "description": "Cut the subject out onto a transparent background (PNG). Default false"},
              "prompt": {"type": "string", "description": "generate: what the image shows, in plain words: subject, setting, style, light, mood"},
@@ -2058,19 +1992,7 @@ TOOLS = [
              "text": {"type": "string", "description": "lesson: one short sentence"},
              "scope": {"type": "string", "enum": ["game", "all"], "description": "lesson: this game or every game (default game)"}},
             ["action"]), t_stage),
-    ("rbx_team", "Start extra agents through the Fridae app and collect their reports. Only works when this chat runs inside the "
-     "app. Action 'spawn' (role, name, task): role 'worker' does an independent piece of the job, 'critic' reviews work and reports "
-     "problems; the task must be a full brief (at least 80 characters: what to do, where, what is done already, what to leave alone, "
-     "what to report), because the new agent knows nothing about this chat. Returns an id and status, or says the app did not pick "
-     "it up. Optional 'ai' and 'model' run it on another AI (see the studio guide; the user's Setup > Experts table wins); the answer "
-     "says which AI and model it runs on, with a note whenever that is not what you asked for. 'models' (optional ai) lists what each "
-     "AI offers: its default model and its model ids. The swarm: the experts you start work at once, each writer in its own copy "
-     "of the project, on a shared board. 'post' (to: [\"@name\"], [\"@role\"], [\"@all\"] or [\"@lead\"]; text; kind msg, done "
-     "or verify) posts on it; 'board' (optional since, limit) reads the recent posts; 'wait_board' (timeout) waits for a post "
-     "that mentions you; 'studio_turn' (op take, give or status) takes turns with the one Studio place. 'status' (optional ids) lists tasks. 'wait' (ids, timeout seconds, default 600, at most 840) blocks until they are done "
-     "or refused and returns each agent's final reply (a studio run's Lead is handed back after 120 seconds at most, or sooner when a "
-     "message or decision is waiting or the run was paused or ended; it says why). Agents started this way cannot start more. They share the one Studio: use "
-     "rbx_studio_lock around playtests.",
+    ("rbx_team", "Orchestrate parallel workers and critics: 'spawn' (role worker|critic, name, task >=80 chars, optional ai/model/member/expert), 'wait' (ids, timeout), 'status', 'models', 'post' (to, text, kind msg|done|verify), 'board', 'wait_board', 'studio_turn' (take|give|status).",
      schema({"action": {"type": "string", "enum": ["spawn", "status", "wait", "models", "post", "board", "wait_board", "studio_turn"]},
              "member": {"type": "string", "description": "spawn (optional): the member's handle on the board, such as \"shop-ui\" (default: from name)"},
              "to": {"type": "array", "items": S, "description": "post: who it is for: \"@name\", \"@role\", \"@all\" or \"@lead\""},
@@ -2114,7 +2036,7 @@ def handle(msg, began=None, placed=None):
         return {"protocolVersion": params.get("protocolVersion", "2024-11-05"),
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "rbxkit", "version": VERSION},
-                "instructions": INSTRUCTIONS if roblox_on() else GENERAL_INSTRUCTIONS}
+                "instructions": INSTRUCTIONS if roblox_on() else _general_instructions()}
     if method == "ping":
         return {}
     if method == "tools/list":
