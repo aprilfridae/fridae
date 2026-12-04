@@ -12,15 +12,37 @@ export function reqId(): string {
   return Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
 }
 
-/* A picture's address with the page's token after it. The token goes only on a picture path of this app's own server
-   (/img/, /att/, /media/); any other address (another site, an /api/ call, a path that climbs out with "..") gets no token and comes back as "". */
-export const withToken = (u: unknown): string => (mediaPath(u) ? (u as string) + "?t=" + TOKEN : "");
+/* A picture's address with the page's token after it (or bare same-origin path when authenticated via HttpOnly web
+   session cookie in headless Linux web mode). Only /img/, /att/, and /media/ paths are accepted. */
+export const withToken = (u: unknown): string => (mediaPath(u) ? (TOKEN ? (u as string) + "?t=" + TOKEN : (u as string)) : "");
+
+let reloadingAuth = false;
 
 export async function api(path: string, body?: unknown): Promise<any> {
   const to = route(path, body);
-  const r = await fetch(to.url, { method: to.body === undefined ? "GET" : "POST", headers: { "X-Token": TOKEN, "Content-Type": "application/json" }, body: to.body === undefined ? undefined : JSON.stringify(to.body) });
-  if (!to.m) return r.json();
+  const headers: Record<string, string> = { "X-Fridae-Web": "1", "Content-Type": "application/json" };
+  if (TOKEN) headers["X-Token"] = TOKEN;
+  const r = await fetch(to.url, { method: to.body === undefined ? "GET" : "POST", headers, body: to.body === undefined ? undefined : JSON.stringify(to.body) });
+  if (!to.m) {
+    const j = await r.json();
+    if (r.status === 401 && j && j.web_auth_required && !reloadingAuth) {
+      reloadingAuth = true;
+      location.reload();
+    }
+    return j;
+  }
   let j: any = null;
-  try { j = await r.json(); } finally { markReply(to.m, r.status, j); }
+  try {
+    j = await r.json();
+    if (r.status === 401 && j && j.web_auth_required) {
+      if (!reloadingAuth) {
+        reloadingAuth = true;
+        location.reload();
+      }
+      return j;
+    }
+  } finally {
+    if (!(r.status === 401 && j && j.web_auth_required)) markReply(to.m, r.status, j);
+  }
   return back(to.m, to.rest, j);
 }

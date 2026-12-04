@@ -6,7 +6,7 @@ import {
 } from "./state";
 import { addClips, attachedHere, bindBoardAndGlobalListeners, paintBoard, panelClosed, panelOpened, stepsSoon, swarmFocus, swarmPrime, swarmSoon } from "./board";
 import {
-  allowCommands, closePops, closeProject, closeSetup, closeUsage, ensureChat, helloNeeds,
+  allowCommands, closePops, closeProject, closeRoutines, closeSetup, closeUsage, ensureChat, helloNeeds,
   loadHistory, loadProjects, loadReview, loadUsage, openChatById, openProject, openSaved, openSetup,
   openWaiting, paintNeeds, paintProject, paintRunBar, paintSwitch, paintView, projectDeleted,
   projectRenamed, refresh, reloadReview, reloadSaved, runState, rvAnswered, say, select,
@@ -67,11 +67,26 @@ function onEvent(e: any) {
   if (e.kind === "studio_run") { onStudioRun(e); return; }
   if (e.kind === "swarm") { swarmSoon(e.lead); return; }
   if (e.kind === "alert_open") {
-    if (e.id > app.bootMark && e.chat) { closeSetup(); closeUsage(); openChatById(e.chat); }
+    if (e.id > app.bootMark && e.chat) { closeSetup(); closeUsage(); closeRoutines(); openChatById(e.chat); }
+    return;
+  }
+  if (e.kind === "routines_changed") {
+    if (e.id > app.bootMark) {
+      fridaeApp().routines.soon();
+      window.dispatchEvent(new Event("fridae-agents-refresh"));
+    }
+    return;
+  }
+  if (e.kind === "server_agents_changed" || e.kind === "tasks_changed" || e.kind === "server_hooks_changed") {
+    if (e.id > app.bootMark) window.dispatchEvent(new Event("fridae-agents-refresh"));
     return;
   }
   if (e.kind === "projects_changed") { if (e.id > app.bootMark) loadProjects(); return; }
   if (e.kind === "settings_changed" || e.kind === "accounts_changed") { if (e.id > app.bootMark) refresh(); return; }
+  if (e.kind === "user_css") {
+    if (e.id > app.bootMark && typeof (window as any).__applyUserCss === "function") (window as any).__applyUserCss(e);
+    return;
+  }
   if (e.kind === "theme_set") {
     if (e.id > app.bootMark) {
       const id = THEMES[e.themeId] ? e.themeId : themeChoice.id;
@@ -223,7 +238,7 @@ export function bootApp() {
   hooks.paintBoard = paintBoard;
   hooks.openSetup = openSetup;
   hooks.openChatById = openChatById;
-  hooks.closeOverlays = () => { closeSetup(); closeUsage(); closeProject(); };
+  hooks.closeOverlays = () => { closeSetup(); closeUsage(); closeRoutines(); closeProject(); };
   hooks.setView = setView;
 
   f.chat.init({
@@ -315,11 +330,11 @@ export function bootApp() {
       p.project = project && typeof project === "object" ? project : { path: "" }; p.projectId = p.project.projectId || ""; delete app.wantProj[id];
       if (app.current === id) select(id); else sideToStore();
     },
-    newChat: (key: string) => { closeSetup(); closeUsage(); showProject(key, "chat"); showDraft(key); f.chat.front(true); },
+    newChat: (key: string) => { closeSetup(); closeUsage(); closeRoutines(); showProject(key, "chat"); showDraft(key); f.chat.front(true); },
     ink: () => INK_RGB,
     anyBusy: () => [...app.agents.values()].some((x) => x.busy),
     example: (example: string) => {
-      closeSetup();
+      closeSetup(); closeUsage(); closeRoutines();
       if (example === "@newproj") showNewProject();
       else if (example === "@promos") setView("promos");
       else { setView("chat"); f.chat.setBox(example); }
@@ -343,6 +358,7 @@ export function bootApp() {
   f.mount("overview", docEl("allproj"));
   f.mount("settings", docEl("sd"));
   f.mount("usage", docEl("ud"));
+  f.mount("routines", docEl("rd"));
   f.mount("win-bar", docEl("win-bar"));
   f.mount("promos", docEl("promos"));
   f.mount("newproj", docEl("newproj"));
@@ -353,6 +369,7 @@ export function bootApp() {
   bindBoardAndGlobalListeners();
 
   refresh();
+  f.api("/api/user-theme").then((r: any) => { if (r && r.ok && typeof (window as any).__applyUserCss === "function") (window as any).__applyUserCss(r); }, () => {});
   loadProjects().then(async () => { await loadReview(); poll(); });
   f.promos.load();
   loadHistory();

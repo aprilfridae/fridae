@@ -6,6 +6,7 @@
 """
 import json, os, sys
 
+import rbxpaths
 from rbxpaths import KIT, WORK
 
 
@@ -89,7 +90,10 @@ def frames(path, start=None, end=None, count=12, cols=4, width=480, out_dir=None
         end = dur if end is None else min(end, dur)
         count = max(1, min(count, 48))
         times = [start + (end - start) * (i + 0.5) / count for i in range(count)] if count > 1 else [start]
-        out_dir = out_dir or os.path.join(WORK, "video", os.path.splitext(os.path.basename(path))[0])
+        if not out_dir:
+            video_root = os.path.join(WORK, "video")
+            stem = rbxpaths.plain_name(os.path.splitext(os.path.basename(path))[0], fallback="video")
+            out_dir = rbxpaths.confine(os.path.join(video_root, stem), video_root)
         os.makedirs(out_dir, exist_ok=True)
         tiles, saved = [], []
         for t in times:

@@ -149,7 +149,7 @@ function setViewNow(v: string) {
   paintView();
   sideToStore();
   paintBoard();
-  if (v !== "chat") { closeSetup(); closeUsage(); closeProject(); }
+  if (v !== "chat") { closeSetup(); closeUsage(); closeRoutines(); closeProject(); }
   if (v === "promos") fridaeApp().promos.open();
   else if (v === "newproj") fridaeApp().newProject.open();
   else if (v === "all") openAll();
@@ -193,9 +193,11 @@ export async function ensureChat(key: string, fresh?: boolean) {
 export const loadUsage = () => fridaeApp().usage.soon();
 export const openUsage = () => fridaeApp().windows.openUsage();
 export const closeUsage = () => { if (fridaeApp()) fridaeApp().windows.closeUsage(); };
+export const openRoutines = () => fridaeApp().windows.openRoutines();
+export const closeRoutines = () => { if (fridaeApp()) fridaeApp().windows.closeRoutines(); };
 export const openSetup = (section?: string) => fridaeApp().windows.openSetup(section);
 export const closeSetup = () => { if (fridaeApp()) fridaeApp().windows.closeSetup(); };
-export const openProject = () => { if (!isPage(app.view)) { closeUsage(); fridaeApp().project.open(); } };
+export const openProject = () => { if (!isPage(app.view)) { closeUsage(); closeRoutines(); fridaeApp().project.open(); } };
 export const closeProject = () => { if (fridaeApp()) fridaeApp().project.close(); };
 export const paintProject = () => { if (!app.curProj) closeProject(); paintView(); paintSwitch(); };
 

@@ -32,8 +32,6 @@ except ImportError:  # pragma: no cover
 
 
 def setUpModule():
-    if not HAS_NUMPY:
-        raise unittest.SkipTest("needs numpy")
     # a query reads the notes home's superseded.json: never the real one
     global _HOME, _PATCH
     _HOME = tempfile.mkdtemp(prefix="rag engine home ")
@@ -556,6 +554,7 @@ class QdrantEngineTests(EngineCases, unittest.TestCase):
         return QdrantStore(self.client)
 
 
+@unittest.skipUnless(HAS_NUMPY, "needs numpy")
 class MemEngineTests(EngineCases, unittest.TestCase):
     def setup_store(self):
         self.folder = os.path.join(self.tmp, "rag", "light")

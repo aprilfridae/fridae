@@ -382,6 +382,10 @@ pub fn permissions(servers: &Value, allowed: &[String], theirs: &[String], prote
     if ours.iter().any(|n| *n == "rbxkit") {
         deny.extend(crate::opencode::RUNS_CODE.iter().filter(|t| !allowed.iter().any(|a| a == *t)).map(|t| format!("Mcp(rbxkit:{t})")));
     }
+    if ours.iter().any(|n| *n == crate::agy_fast::SERVER_NAME) {
+        deny.push(format!("Mcp({}:apply_edits)", crate::agy_fast::SERVER_NAME));
+        deny.push(format!("Mcp({}:run_checks)", crate::agy_fast::SERVER_NAME));
+    }
     // never its own settings, permissions or tool lists, in any mode
     deny.push("Write(**/.cursor/**)".to_string());
     for p in protect {

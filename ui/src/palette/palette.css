@@ -6,8 +6,12 @@
   background: color-mix(in srgb, var(--bg, #000) 52%, transparent); -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px); animation: pal-fade 120ms ease-out both; }
 .pal { display: flex; flex-direction: column; overflow: hidden; color: var(--text); font-family: var(--sans); }
 .pal.boxed { width: min(640px, 100%); max-height: min(560px, calc(100vh - 140px));
-  border-radius: 14px; background: var(--raised); border: 1px solid var(--line-strong); box-shadow: var(--shadow-dialog);
+  border-radius: var(--r-l);
+  background: color-mix(in srgb, var(--raised) 18%, color-mix(in srgb, var(--raised) var(--glass-opacity), transparent));
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation)); backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  border: 1px solid var(--line-strong); box-shadow: var(--shadow-dialog);
   animation: pal-drop 180ms cubic-bezier(0.2, 0.9, 0.3, 1.1) both; }
+@supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) { .pal.boxed { background: var(--raised); } }
 /* in the tab's drawer: its glass and outline are the drawer's; kept inside the drawer's rounded sides */
 .pal.in-drawer { height: 100%; padding: 0 13px; }
 @keyframes pal-fade { from { opacity: 0; } }
@@ -24,7 +28,7 @@
 .pal-chip > span { display: inline-block; padding: 0 10px; }
 .pal-chip.on { margin-right: 0; opacity: 1; transform: none; pointer-events: auto; }
 .pal-chip:hover { background: color-mix(in srgb, var(--main) 28%, transparent); }
-.pal kbd { display: inline-flex; flex: none; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 5px;
+.pal kbd { display: inline-flex; flex: none; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 5px; border-radius: calc(var(--r-s) * 0.625);
   background: color-mix(in srgb, var(--text) 7%, transparent); border: 1px solid color-mix(in srgb, var(--text) 8%, transparent); font: 500 11.5px/1 var(--sans); color: var(--dim); letter-spacing: 0.02em; }
 .pal-spin { flex: none; width: 14px; height: 14px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--main) 30%, transparent); border-top-color: var(--main); animation: pal-spin 700ms linear infinite; }
 @keyframes pal-spin { to { transform: rotate(360deg); } }
@@ -34,8 +38,8 @@
 .pal-inner { position: relative; }
 .pal-group + .pal-group { margin-top: 6px; }
 .pal-group h6 { margin: 0; padding: 8px 10px 4px; font: 600 11.5px/16px var(--sans); color: var(--dim); }
-.pal-row { position: relative; width: 100%; display: flex; align-items: center; gap: 12px; padding: 7px 10px; min-height: 44px; border: 0; border-radius: 9px; background: none; color: var(--text); text-align: left; cursor: pointer; font: inherit; }
-.pal-ico { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px;
+.pal-row { position: relative; width: 100%; display: flex; align-items: center; gap: 12px; padding: 7px 10px; min-height: 44px; border: 0; border-radius: var(--r-s); background: none; color: var(--text); text-align: left; cursor: pointer; font: inherit; }
+.pal-ico { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--r-s);
   color: var(--ico, var(--main)); background: color-mix(in srgb, var(--ico, var(--main)) 16%, transparent); }
 .pal-ico.g-chats, .pal-ico.g-recent { --ico: #5aa9e6; }
 .pal-ico.g-projects { --ico: #e0a43a; }

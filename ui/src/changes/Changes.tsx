@@ -16,6 +16,7 @@ import { labelOf, MAC } from "../palette/keys";
 import { setText, text } from "../chat/compose";
 import { machineOf } from "../remote/route";
 import { findClose } from "../chat/Find";
+import { head } from "../chat/Head";
 import { parse, type Line } from "./diff";
 import { highlight, langOf } from "../chat/highlight";
 import { esc as escHtml } from "../chat/md";
@@ -34,6 +35,7 @@ export const chatHasChanges = (id: string) => listOf(id).length > 0;
 export function changesOpen(chat: string, pick?: number) {
   const list = listOf(chat), s = sheet.get();
   findClose();   /* the tab's drawer holds one at a time */
+  head.closeConv();
   peekGone();
   sheet.set({ open: true, chat, pick: pick !== undefined ? pick : list.length - 1, n: s.n + 1 });
 }

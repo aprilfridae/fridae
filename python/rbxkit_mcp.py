@@ -55,11 +55,13 @@ More tools, for when they fit:
 """.replace("{routing}", rbxpaths.slurp(os.path.join(SRC, "routing.txt")))
 
 # What a chat whose project is not a Roblox one is told (RBXKIT_ROBLOX=0): the general tools only.
-GENERAL_INSTRUCTIONS = """rbxkit: Fridae's tools for any project. rbx_vault searches the user's knowledge vault and notes (search
-it before answering or starting work, and save the user's corrections with action 'note'), rbx_skill lists and loads the
-user's skills, rbx_guide reads a guide, rbx_board keeps the project's board, rbx_team starts helpers that work at the
-same time, rbx_image makes or keeps an image on the user's own Gemini plan (a few considered ones, never batches), and
-rbx_video looks at a video. Tools that produce images return them: look before reporting visual work as done.
+GENERAL_INSTRUCTIONS = """rbxkit: Fridae's tools for any project. rbx_vault searches the user's knowledge vault and permanent notes (search
+it before answering or starting work, and whenever the user drops random tidbits, preferences, facts, or says "remember",
+save and organize them with action 'note'), rbx_skill lists and loads the user's skills, rbx_guide reads a guide,
+rbx_board keeps the project's board, rbx_team runs a parallel swarm of specialist workers on the team board whenever the
+user asks to swarm or work in parallel (in plain English or /swarm), rbx_image makes or keeps an image on the user's own
+Gemini plan (a few considered ones, never batches), and rbx_video looks at a video. Tools that produce images return them:
+look before reporting visual work as done.
 rbx_codemap is a map of the project's code: ask it where something lives and what uses it before searching or opening
 files, then open only the lines it points to.
 """
@@ -127,8 +129,11 @@ def images_in(text):
     found = []
     for m in re.finditer(r'"((?:[A-Za-z]:)?[^"\n]+?\.(?:png|jpg|jpeg))"', text):
         path = m.group(1).replace("\\\\", "\\")
-        if path not in found and os.path.isfile(path) and os.path.getsize(path) <= MAX_IMAGE:
-            found.append(path)
+        try:
+            if path not in found and os.path.isfile(path) and os.path.getsize(path) <= MAX_IMAGE:
+                found.append(path)
+        except OSError:
+            continue
     # prefer review images over raw outputs
     found.sort(key=lambda p: 0 if ("_check" in p or "_preview" in p or "shots" in p or "sheet_" in p) else 1)
     return found[:MAX_IMAGES]
@@ -158,11 +163,16 @@ def note_pictures(paths):
 def result(text, ok=True, with_images=True):
     content = [{"type": "text", "text": text}]
     if with_images and ok:
-        note_pictures(images_in(text))
-        for path in images_in(text):
+        imgs = images_in(text)
+        note_pictures(imgs)
+        for path in imgs:
             mime = "image/png" if path.lower().endswith(".png") else "image/jpeg"
-            with open(path, "rb") as f:
-                content.append({"type": "image", "data": base64.b64encode(f.read()).decode("ascii"), "mimeType": mime})
+            try:
+                with open(path, "rb") as f:
+                    data = f.read()
+            except OSError:
+                continue
+            content.append({"type": "image", "data": base64.b64encode(data).decode("ascii"), "mimeType": mime})
     return {"content": content, "isError": not ok}
 
 
@@ -273,7 +283,7 @@ def _guide_path(topic):
     ref = os.path.basename(ref)
     for cand in (ref, ref + ".md"):
         path = os.path.join(folder, cand)
-        if os.path.isfile(path):
+        if rbxpaths.is_inside(path, folder) and os.path.isfile(path):
             return path
     return None
 
@@ -534,8 +544,8 @@ def t_skill(a):
             skill = _canonical(str(a.get("skill") or a.get("name") or "").strip())
             if not skill:
                 return result("Give 'skill' (its name as listed), 'old' (the exact text to change) and 'new'.", False)
-            by, _ = rbxlearn.ai_by()
-            out = rbxskills.patch_skill(skill, a.get("old"), a.get("new"), by, READ_SKILLS, project)
+            by, chat = rbxlearn.ai_by()
+            out = rbxskills.patch_skill(skill, a.get("old"), a.get("new"), by, READ_SKILLS, project, chat=chat)
             if not out["ok"]:
                 return result(out["why"], False)
             return result("Skill '%s' patched: %s.%s" % (skill, out["path"], rbxlearn.flagged_text(out.get("flag") or [])),
@@ -566,7 +576,11 @@ def _search_k(a):
 
 def t_guide(a):
     """One or several guides in a single call: rbx_skill load under its old name and arguments."""
-    return _load(a.get("topic"), a.get("topics"), a, "rbx_guide")
+    res = _load(a.get("topic"), a.get("topics"), a, "rbx_guide")
+    if not res.get("isError"):
+        names = [a.get("topic")] + (a.get("topics") if isinstance(a.get("topics"), list) else [])
+        _note_read(names, _project())
+    return res
 
 
 def _load(name, names, a, tool):
@@ -673,12 +687,13 @@ def t_blender(a):
 
 def t_texture(a):
     code = a.get("code")
-    if not code:
+    if not isinstance(code, str) or not code:
         return result("Give 'code': Python that calls rbx.draw_texture / rbx.draw_flipbook.", False)
-    with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as f:
-        f.write(code)
-        script = f.name
+    script = None
     try:
+        with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as f:
+            script = f.name
+            f.write(code)
         args = ["tex", "--script", script]
         if a.get("folder"):
             args += ["--folder=" + str(a["folder"])]
@@ -686,7 +701,11 @@ def t_texture(a):
             args.append("--nopreview")
         ok, text = run_rbx(args, timeout=600)
     finally:
-        os.remove(script)
+        if script:
+            try:
+                os.remove(script)
+            except OSError:
+                pass
     return result(text, ok)
 
 
@@ -902,7 +921,14 @@ def t_board(a):
 
 def t_stage(a):
     import rbxstage
-    return _direct(rbxstage.run, a.get("action") or "status", a)
+    action = a.get("action") or "status"
+    if action != "lesson":
+        return _direct(rbxstage.run, action, a)
+    import rbxlearn
+    import rbxnotes
+    with rbxlearn.watching([(rbxnotes, "_atomic_write")]) as seen:
+        res = _direct(rbxstage.run, action, a)
+    return _recorded(res, seen)
 
 
 LEDGER_VAULT_ACTIONS = ("note", "forget", "rule_edit")
@@ -1112,6 +1138,7 @@ def t_promo(a):
             with open(data["sheet"], "rb") as f:
                 res["content"].append({"type": "image", "data": base64.b64encode(f.read()).decode("ascii"),
                                        "mimeType": "image/jpeg"})
+            note_pictures([data["sheet"]])
             return res
         return result(_promo_text(data))
     except _promo_expected_errors() as e:
@@ -1377,17 +1404,21 @@ def _group_has_others(proc):
     return False
 
 
+def _end_group_locked(job):
+    p = job.proc
+    if p is None or p.returncode is not None:
+        return
+    _signal_group(p, "SIGTERM")
+    time.sleep(KILL_GRACE)
+    _signal_group(p, "SIGKILL")
+
+
 def _end_group(job):
     """End the job's whole process group: SIGTERM, then SIGKILL a moment later. Only while the leader is unreaped
     (`returncode` is None under the gate: only `_run_job` reaps, and under the same gate), so the group's number is
     still this job's."""
     with job.gate:
-        p = job.proc
-        if p is None or p.returncode is not None:
-            return
-        _signal_group(p, "SIGTERM")
-        time.sleep(KILL_GRACE)
-        _signal_group(p, "SIGKILL")
+        _end_group_locked(job)
 
 
 def _end_jobs(jobs):
@@ -1422,10 +1453,11 @@ def _lane_ahead(job):
 
 def _expire(job):
     """The job has run longer than its life: it is ended with all it started, and that is its result."""
-    if job.done.is_set() or job.cancelled or job.closing:
-        return
-    job.expired = True
-    _end_group(job)
+    with job.gate:
+        if job.done.is_set() or job.cancelled or job.closing:
+            return
+        job.expired = True
+        _end_group_locked(job)
 
 
 def _run_job(job):
@@ -1452,9 +1484,9 @@ def _run_job(job):
         except OSError:
             pass
         out = p.stdout.read()       # to its end: the child has written its result and gone, or was ended
-        job.closing = not job.expired
         timer.cancel()
         with job.gate:
+            job.closing = not job.expired
             # whatever the job started and left running goes with it, before the leader is reaped
             if job.cancelled or job.expired or _group_has_others(p):
                 _signal_group(p, "SIGTERM")
@@ -1462,9 +1494,9 @@ def _run_job(job):
                     time.sleep(KILL_GRACE)
                 _signal_group(p, "SIGKILL")
             p.wait()
-        p.stdout.close()
+            expired = job.expired
         _reaper_tell("-", p.pid)
-        if job.expired:
+        if expired:
             job.result = result("%s was ended: it ran for %d seconds, longer than a job may (%d seconds for this one). "
                                 "Everything it started was ended with it and it has no result. Do not wait for it again; "
                                 "if the work is still needed, start it again in smaller parts, or tell the user it "
@@ -1480,14 +1512,22 @@ def _run_job(job):
         p = job.proc
         if p is not None:       # what it started does not go on without anyone to take its result
             try:
-                _end_group(job)
-                p.wait(timeout=10)
+                with job.gate:
+                    _end_group_locked(job)
+                    if p.returncode is None:
+                        p.wait(timeout=10)
             except (OSError, subprocess.SubprocessError):
                 pass
             _reaper_tell("-", p.pid)
     finally:
         if timer is not None:
             timer.cancel()
+        p = job.proc
+        if p is not None and p.stdout is not None:
+            try:
+                p.stdout.close()
+            except OSError:
+                pass
         with _LONG_LOCK:
             job.state = "finished"
             job.done.set()

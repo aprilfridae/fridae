@@ -24,6 +24,46 @@ export function ctxOf(p: any): Ctx | null {
   return c && typeof c.used === "number" && c.used >= 0 ? c : null;
 }
 
+export type CacheInfo = {
+  status: "warm" | "expiring" | "cold";
+  remaining: number;
+  label: string;
+  tip: string;
+};
+
+/* Prompt-cache warmth from the AI's reported cache_until epoch (Claude 5m/1h prompt cache). Returns null when the AI
+   did not report a cache TTL so nothing is ever fabricated. */
+export function cacheState(c: Ctx | null, nowSecs = Date.now() / 1000): CacheInfo | null {
+  if (!c || typeof c.cache_until !== "number" || !Number.isFinite(c.cache_until) || c.cache_until <= 0) return null;
+  const rem = Math.round(c.cache_until - nowSecs);
+  if (rem <= 0) {
+    return {
+      status: "cold",
+      remaining: 0,
+      label: "Cache cold",
+      tip: "Prompt cache expired — the next turn will re-cache conversation history.",
+    };
+  }
+  const mins = Math.floor(rem / 60);
+  const secs = rem % 60;
+  const clock = mins >= 60
+    ? `${Math.floor(mins / 60)}h ${mins % 60}m`
+    : rem > 120
+      ? `${Math.ceil(rem / 60)}m`
+      : mins > 0
+        ? `${mins}m ${String(secs).padStart(2, "0")}s`
+        : `${secs}s`;
+  const expiring = rem <= 60;
+  return {
+    status: expiring ? "expiring" : "warm",
+    remaining: rem,
+    label: `Cache ${clock}`,
+    tip: expiring
+      ? `Prompt cache expires in ${clock} — sending a reply before it cools reuses cached input tokens.`
+      : `Prompt cache is warm for ${clock} — follow-up turns reuse cached context at reduced cost.`,
+  };
+}
+
 /* What the meter shows: the bar's fill (0 to 100, or null with no max), where the tick goes, its colour and its
    words. Amber from 80 %, red from 90 %, as T3's. */
 export function meterOf(c: Ctx) {

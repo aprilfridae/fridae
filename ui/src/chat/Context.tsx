@@ -1,11 +1,11 @@
 /* How full the chat's context is and Compact, in the chat's pull-down bar (Head.tsx); and beside Send (When you return) whether the
    next message compacts first. After T3 Code's context row and compact toggle (MIT; see THIRD_PARTY.md). What it reads
    and does is compact.ts; it is drawn with the message box (poke). */
-import { useEffect } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import { H } from "./host";
 import { api } from "../api";
 import { poke } from "./chatStore";
-import { cannotCompact, compactNow, ctxOf, idleDue, keeps, meterOf, tokens, wakeAtExpiry } from "./compact";
+import { cacheState, cannotCompact, compactNow, ctxOf, idleDue, keeps, meterOf, tokens, wakeAtExpiry } from "./compact";
 
 export const SHRINK = <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7" /></svg>;
 
@@ -54,14 +54,54 @@ function Meter({ p, label }: { p: any; label?: boolean }) {
   );
 }
 
-/* In the chat's bar that its tab brings down: T3's "Context" row (label, bar, "{used} / {max}") and Compact beside
-   it, once the chat's AI has said how full it is */
+/* Live prompt-cache TTL pill beside the Context meter when the AI reports a cache expiry timestamp. */
+function CacheBadge({ p }: { p: any }) {
+  const c = ctxOf(p);
+  const until = c && typeof c.cache_until === "number" && Number.isFinite(c.cache_until) && c.cache_until > 0 ? c.cache_until : 0;
+  const [nowSecs, setNowSecs] = useState(() => Date.now() / 1000);
+  useEffect(() => {
+    if (!until) return;
+    let timer = 0;
+    const schedule = () => {
+      if (document.hidden) return;
+      const now = Date.now() / 1000;
+      setNowSecs(now);
+      const rem = until - now;
+      if (rem <= 0) return;
+      const step = rem <= 120 ? 1000 : 15000;
+      timer = window.setTimeout(schedule, step);
+    };
+    const onVis = () => {
+      clearTimeout(timer);
+      if (!document.hidden) schedule();
+    };
+    schedule();
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [until]);
+
+  const info = cacheState(c, nowSecs);
+  if (!info) return null;
+  return (
+    <span class={"ctx-cache " + info.status} aria-label={info.label} title={info.tip}>
+      <span class="ctx-cache-dot" aria-hidden="true" />
+      <span>{info.label}</span>
+    </span>
+  );
+}
+
+/* In the chat's bar that its tab brings down: T3's "Context" row (label, bar, "{used} / {max}"), live prompt-cache
+   warmth countdown when reported, and Compact beside it, once the chat's AI has said how full it is */
 export function ContextTop({ p }: { p: any }) {
   if (!p || p.draft || H.isHelper(p) || !ctxOf(p)) return null;
   const why = cannotCompact(p);
   return (
     <span class="ctx-wrap ctx-top">
       <Meter p={p} label />
+      <CacheBadge p={p} />
       <button class="ctx-btn" type="button" aria-label="Compact" disabled={!!why} title={why || "Summarize the chat so far to use fewer tokens"} onClick={() => compactNow(p)}>
         {SHRINK}<span>Compact</span>
       </button>

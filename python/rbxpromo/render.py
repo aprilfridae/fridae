@@ -193,7 +193,7 @@ def _run_renderer(recipe_path, video, layout, cover, cover_t, report):
                           "--still", str(cover_t), cover)
     with tempfile.TemporaryFile() as err:
         with subprocess.Popen(cmd, env=engine.node_env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err,
-                              text=True, encoding="utf-8", errors="replace") as proc:
+                              text=True, encoding="utf-8", errors="replace", creationflags=rbxpaths.no_window()) as proc:
             final = None
             for line in proc.stdout:    # no overall timeout: a long render reports progress until it ends
                 if not line.startswith("{"):

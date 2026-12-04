@@ -86,7 +86,7 @@ class KeywordRanker:
 
     def _vault(self, have_idx, have_sig):
         import rbxvault
-        if not os.path.isdir(rbxvault.KB):
+        if not os.path.isdir(rbxvault.kb_dir()):
             return None, {"docs": rbxvault.Docs(), "symptoms": []}
         sig = rbxvault.signature(rbxvault.note_files())
         if have_idx is not None and sig == have_sig:
@@ -282,6 +282,7 @@ class Engine:
         self._corpus = corpus or chunks.corpus_files
         self._project_files = project_files or chunks.project_files
         self._sync_lock = threading.Lock()  # one sync at a time
+        self._projects_lock = threading.Lock()
         self.ready = False
         self.synced_projects = set()
         self.chunks = 0
@@ -323,6 +324,10 @@ class Engine:
                 and man.get("model") == self.model)
 
     # ------------------------------------------------------------ sync
+    def is_project_synced(self, project):
+        with self._projects_lock:
+            return project in self.synced_projects
+
     def sync(self, project=None, progress: Callable[[str, float], None] = None, full=False, quick=False,
              max_embed=None, blocking=True):
         """Bring the index in step with the files: the shared ones, plus the game's when a project is given. Returns
@@ -342,7 +347,8 @@ class Engine:
                 pass
         self.ready = True
         if project:
-            self.synced_projects.add(project)
+            with self._projects_lock:
+                self.synced_projects.add(project)
         return stats
 
     def _commit(self, man):
@@ -367,7 +373,8 @@ class Engine:
         if rebuilt:
             man = self._invalidate()
             self.store.reset(self.emb.dim)
-            self.synced_projects = set()
+            with self._projects_lock:
+                self.synced_projects = set()
         old = man["files"]
         mine = self._project_files(project) if project else set()
         # the shared files are always the whole shared set (a game's team override hides a kit expert only in that

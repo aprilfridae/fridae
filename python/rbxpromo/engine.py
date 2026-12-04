@@ -4,7 +4,7 @@
 The install is a list of steps. Each finished step is written to .state.json, so an install that
 was interrupted (or whose npm step failed) picks up at the step it stopped at instead of starting over.
 """
-import hashlib, json, os, platform, shutil, subprocess, sys, tarfile, time, urllib.request, zipfile
+import hashlib, json, os, platform, shutil, subprocess, sys, tarfile, threading, time, urllib.request, zipfile
 
 import rbxpaths
 
@@ -299,10 +299,12 @@ def node_env():
     return env
 
 
-def _run(cmd, cwd, what, ok_marker=None):
+def _run(cmd, cwd, what, ok_marker=None, timeout=1800):
     try:
         r = subprocess.run(cmd, cwd=cwd, env=node_env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                           text=True, encoding="utf-8", errors="replace", creationflags=rbxpaths.no_window())
+                           text=True, encoding="utf-8", errors="replace", timeout=timeout, creationflags=rbxpaths.no_window())
+    except subprocess.TimeoutExpired:
+        raise EngineError(f"{what} timed out after {timeout}s. Run install again to retry.")
     except OSError as e:
         raise EngineError(f"{what} could not start: {e}")
     if r.returncode != 0 and not (ok_marker and ok_marker in (r.stdout or "")):
@@ -455,6 +457,7 @@ def _lock_path():
 
 
 _LOCK_MINE = None
+_LOCK_GUARD = threading.RLock()
 
 
 def _take_lock():
@@ -464,31 +467,33 @@ def _take_lock():
     global _LOCK_MINE
     import secrets
     path = _lock_path()
-    for _ in range(3):
-        try:
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError:
-            held = rbxpaths.read_json(path)
-            if not isinstance(held, dict):
-                try:
-                    if time.time() - os.path.getmtime(path) < 5:  # just created, not written yet
-                        time.sleep(0.5)
+    with _LOCK_GUARD:
+        for _ in range(5):
+            try:
+                fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            except (FileExistsError, PermissionError):
+                held = rbxpaths.read_json(path)
+                if not isinstance(held, dict):
+                    try:
+                        if time.time() - os.path.getmtime(path) < 5:  # just created, not written yet
+                            time.sleep(0.5)
+                            continue
+                    except OSError:
+                        time.sleep(0.05)
                         continue
-                except OSError:
-                    continue
-                held = {}
-            if _lock_is_live(held):
-                started = time.strftime("%H:%M", time.localtime(held.get("started") or 0))
-                raise EngineError(f"The promo engine is already being installed (process {held['pid']}, started {started}). "
-                                  "Wait for that install to finish, then check again.")
-            _break_lock(path)  # left by an install that was stopped
-            continue
-        token = secrets.token_hex(8)
-        with os.fdopen(fd, "w") as f:
-            json.dump({"pid": os.getpid(), "started": time.time(), "token": token}, f)
-        _LOCK_MINE = token
-        return
-    raise EngineError(f"Could not claim {path} for the install. Try again.")
+                    held = {}
+                if _lock_is_live(held):
+                    started = time.strftime("%H:%M", time.localtime(held.get("started") or 0))
+                    raise EngineError(f"The promo engine is already being installed (process {held['pid']}, started {started}). "
+                                      "Wait for that install to finish, then check again.")
+                _break_lock(path)  # left by an install that was stopped
+                continue
+            token = secrets.token_hex(8)
+            with os.fdopen(fd, "w") as f:
+                json.dump({"pid": os.getpid(), "started": time.time(), "token": token}, f)
+            _LOCK_MINE = token
+            return
+        raise EngineError(f"Could not claim {path} for the install. Try again.")
 
 
 def _lock_is_live(held):
@@ -497,7 +502,8 @@ def _lock_is_live(held):
     if not isinstance(held, dict):
         return False
     if held.get("pid") == os.getpid():
-        return bool(_LOCK_MINE) and held.get("token") == _LOCK_MINE
+        with _LOCK_GUARD:
+            return bool(_LOCK_MINE) and held.get("token") == _LOCK_MINE
     return _pid_alive(held.get("pid"))
 
 
@@ -513,18 +519,24 @@ def _break_lock(path):
             except OSError:
                 return False
         return not _lock_is_live(held)
-    rbxpaths.break_lock_if(path, gone)
+    for _ in range(3):
+        try:
+            rbxpaths.break_lock_if(path, gone)
+            return
+        except PermissionError:
+            time.sleep(0.05)
 
 
 def _drop_lock():
     global _LOCK_MINE
-    held = rbxpaths.read_json(_lock_path())
-    if _LOCK_MINE and isinstance(held, dict) and held.get("token") == _LOCK_MINE:   # only while it is still ours
-        try:
-            os.remove(_lock_path())
-        except OSError:
-            pass
-    _LOCK_MINE = None
+    with _LOCK_GUARD:
+        held = rbxpaths.read_json(_lock_path())
+        if _LOCK_MINE and isinstance(held, dict) and held.get("token") == _LOCK_MINE:   # only while it is still ours
+            try:
+                os.remove(_lock_path())
+            except OSError:
+                pass
+        _LOCK_MINE = None
 
 
 def _extract_zip(z, dest):

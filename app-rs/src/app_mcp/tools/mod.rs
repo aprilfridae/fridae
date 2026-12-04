@@ -4,6 +4,7 @@
 pub mod ask;
 pub mod caps;
 pub mod chats;
+pub mod director;
 pub mod projects;
 pub mod settings;
 pub mod theme;
@@ -20,6 +21,7 @@ pub fn defs() -> Vec<ToolDef> {
     all.extend(projects::defs());
     all.extend(settings::defs());
     all.extend(theme::defs());
+    all.extend(director::defs());
     all
 }
 
@@ -320,13 +322,14 @@ mod tests {
     #[test]
     fn defs_are_the_22_in_order_with_pinned_descriptions() {
         let names: Vec<&str> = defs().iter().map(|d| d.name).collect();
-        assert_eq!(
-            names,
-            [
-                "fridae_capabilities", "chat_list", "chat_search", "chat_read", "chat_launch", "chat_send", "chat_wait", "chat_interrupt", "chat_update", "chat_organize", "chat_configure", "chat_queue", "ask_user", "project_list",
-                "project_read", "project_create", "project_update", "project_delete", "settings_read", "settings_update", "theme_read", "theme_set"
-            ]
-        );
+        let mut expected = vec![
+            "fridae_capabilities", "chat_list", "chat_search", "chat_read", "chat_launch", "chat_send", "chat_wait", "chat_interrupt", "chat_update", "chat_organize", "chat_configure", "chat_queue", "ask_user", "project_list",
+            "project_read", "project_create", "project_update", "project_delete", "settings_read", "settings_update", "theme_read", "theme_set",
+        ];
+        if crate::web_ui::ENABLED_ON_THIS_BUILD {
+            expected.extend(["director_overview", "director_agents", "director_jobs", "director_plans"]);
+        }
+        assert_eq!(names, expected);
         let desc = |n: &str| defs().into_iter().find(|d| d.name == n).unwrap().description;
         assert_eq!(desc("chat_list"), "List chats newest first, in one project or with `allProjects`. Page with `cursor`.");
         assert_eq!(desc("chat_wait"), "Wait for a chat's run to finish. No `runId`: latest. Idle: at once. On timeout, with `next` end your turn; without, call again.");

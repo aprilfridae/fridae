@@ -22,6 +22,7 @@ import { HERE } from "../remote/route";
 import { CompactWake, compactSend } from "./Context";
 import { Sprout } from "./Sprout";
 import { BtwCard, closeBtw } from "./Btw";
+import { openRoutines } from "../windows";
 
 /* the chosen row of a menu */
 const TICK = <span class="tick"><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 5.5l2.5 2.5 4.5-5.5" /></svg></span>;
@@ -36,18 +37,29 @@ const wayTip = (way: string) => {
     .filter(Boolean).join(", ").replace(/^./, (c) => c.toUpperCase());
 };
 
-/* typing "/" offers the commands, then the user's own skills (compose.ts skillsFor) */
-const COMMANDS = [
+/* typing "/" offers every Fridae feature command (all also callable in plain English), then the user's own skills */
+const COMMANDS: [string, string, string?][] = [
+  ["/swarm", "Spawn parallel specialist workers on the team board (or just ask in plain English)"],
+  ["/goal", "Work autonomously and verify with real tests/checks until done"],
+  ["/remember", "Save a tidbit, fact, preference, or decision to permanent memory"],
+  ["/recall", "Search permanent memory, notes, and past chats"],
+  ["/plan", "Inspect the codebase and draft a step-by-step plan before editing"],
+  ["/review", "Run an adversarial correctness & security critic review"],
+  ["/director", "Open the Director hub (autonomous bots, jobs, plans, connections & skills)"],
+  ["/agents", "Open always-on server agents, task queue & integrations"],
+  ["/skills", "Browse & install Hermes-compatible SKILL.md skills"],
+  ["/learn", "Save what this chat taught Fridae"],
+  ["/learn <folder or link>", "Turn docs or code into one skill", "/learn "],
+  ["/compact", "Summarize the conversation and reduce context usage"],
+  ["/btw", "Ask a side question without interrupting the current turn"],
+];
+const GAME_COMMANDS: [string, string, string?][] = [
   ["/texture", "A surface material that tiles: stone, wood, metal"],
   ["/particle", "A white shape on clear, for particle effects"],
   ["/decal", "A coloured picture on clear: a crack, a stain, a sign"],
-  ["/compact", "Summarize the conversation and reduce context usage"],
-  ["/btw", "Ask a side question. It never stops the work or joins the chat"],
-  ["/learn", "Save what this chat taught Fridae"],
-  ["/learn <folder or link>", "Turn docs or code into one skill", "/learn "],
 ];
 /* a command that is done as it is typed, with nothing after it; the picture ones ask what the picture shows */
-const WHOLE = new Set(["/compact", "/learn"]);
+const WHOLE = new Set(["/compact", "/learn", "/director", "/agents", "/skills"]);
 const PICTURE = new Set(["/texture", "/particle", "/decal"]);
 /* the list grown out of the box while a command or an "@" is typed: on until Esc or the box loses the keyboard; sel:
    the row the keyboard is on */
@@ -60,12 +72,24 @@ function slashHits(p: any): Hit[] {
   const v = text(), project = projectOf(p);
   if (SLASH.test(v)) {
     const q = v.slice(1).toLowerCase();
-    const cmds: Hit[] = COMMANDS.filter((c) => c[0].startsWith(v.toLowerCase()) || (!!c[2] && v.length > 1 && c[2].startsWith(v.toLowerCase()))).map(([cmd, what, put]) => ({ key: cmd, code: cmd, group: "Commands",
-      what: PICTURE.has(cmd) ? what + ". Then say what it shows." : what, pick: () => setText(put || (WHOLE.has(cmd) ? cmd : cmd + " "), true) }));
+    const ai = H.chatAi(p), game = !!project && H.isGameProj(project);
+    const allCmds = game ? COMMANDS.concat(GAME_COMMANDS) : COMMANDS;
+    const cmds: Hit[] = allCmds
+      .filter((c) => c[0].startsWith(v.toLowerCase()) || (!!c[2] && v.length > 1 && c[2].startsWith(v.toLowerCase())))
+      .map(([cmd, what, put]) => ({
+        key: cmd,
+        code: cmd,
+        group: "Commands",
+        what: PICTURE.has(cmd) ? what + ". Then say what it shows." : what,
+        pick: () => {
+          if (cmd === "/director" || cmd === "/agents") { setText("", false); openRoutines("overview"); return; }
+          if (cmd === "/skills") { setText("", false); openRoutines("skills"); return; }
+          setText(put || (WHOLE.has(cmd) ? cmd : cmd + " "), true);
+        },
+      }));
     /* a skill Claude Code lists itself is asked for its own way ("/name") in a Claude chat; any other is asked for in
        words, which every AI follows (its skill tool loads it) */
-    const ai = H.chatAi(p), game = !!project && H.isGameProj(project);
-    const skills = skillsFor(project).filter((k) => !COMMANDS.some((c) => c[0] === "/" + k.id.toLowerCase()) && !(k.applies === "game" && !game) && !(k.applies === "plain" && game))
+    const skills = skillsFor(project).filter((k) => !allCmds.some((c) => c[0] === "/" + k.id.toLowerCase()) && !(k.applies === "game" && !game) && !(k.applies === "plain" && game))
       .map((k) => ({ k, s: q ? fuzzy(q, k.id) : 0 })).filter((x) => x.s >= 0).sort((a, b) => b.s - a.s || a.k.id.localeCompare(b.k.id))
       .map(({ k }): Hit => {
         const own = ai === "claude" && !!k.native, said = own ? "/" + k.id + " " : "Use my " + k.id + " skill. ";

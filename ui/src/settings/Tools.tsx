@@ -1,7 +1,7 @@
 /* Settings, Tools: what Fridae works with besides the AIs. GitHub (Fridae keeps the sign-in to itself), Roblox Studio
    with its plugin and Blender (for Roblox projects), the promo engine, and the full check. They were on Connections,
    which is now about the AIs and their accounts alone. */
-import { useRef, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { cell, store, useStore } from "../store";
 import { host } from "../host";
@@ -10,6 +10,7 @@ import { engineInstall } from "../promos/engine";
 import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
 import { DotRow } from "../ui/Row";
+import { Switch } from "../ui/Switch";
 
 /* GitHub's row, laid out like the AIs' rows. Fridae keeps the sign-in to itself: agents never get it, and nothing is
    sent to GitHub unless you press a button in a project. Connecting is a one-time code entered on GitHub. */
@@ -101,6 +102,91 @@ function Engine() {
     </Group>
   );
 }
+function AgyFast() {
+  const open = useStore((s) => s.settings.open && s.settings.page === "tools");
+  const polls = useStore((s) => s.polls);
+  const [st, setSt] = useState<any>(null);
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const reqRef = useRef(0);
+
+  const load = async () => {
+    const req = ++reqRef.current;
+    try {
+      const r = await api("/api/agy-fast");
+      if (req !== reqRef.current || busyRef.current) return;
+      if (r && r.ok) setSt(r);
+      else setSt({ ok: false, error: true });
+    } catch {
+      if (req === reqRef.current && !busyRef.current) setSt({ ok: false, error: true });
+    }
+  };
+  useEffect(() => {
+    if (open && !busyRef.current) void load();
+  }, [open, polls]);
+
+  const act = async (action: string, extra?: Record<string, unknown>) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    reqRef.current++;
+    setBusy(true);
+    setNote("");
+    try {
+      const r = await api("/api/agy-fast", { action, ...(extra || {}) });
+      if (r && "enabled" in r) setSt(r);
+      else if (r && r.status) setSt(r.status);
+      if (action === "check") {
+        setNote(r && r.ok ? `Connected in ${r.latency_ms} ms (${(r.tools || []).length} tools ready).` : (r && r.error) || "Check failed.");
+      } else if (r && r.note) {
+        setNote(r.note);
+      } else if (r && r.ok === false && r.error) {
+        setNote(r.error);
+      }
+    } catch {
+      setNote("Could not reach the app.");
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  };
+
+  const ready = !!(st && st.available && st.node_ok);
+  const dot = ready && st.enabled ? "ok" : ready ? "live" : "";
+  const summary = !st ? "Checking..."
+    : st.error ? "Could not read agy-fast status."
+    : !st.available ? "Bundled agy-fast runtime was not found."
+    : !st.node_ok ? `Requires Node.js >= 20${st.node_version ? ` (found ${st.node_version})` : ""}.`
+    : `v${st.version || "0.3.4"} · Node ${st.node_version}${st.has_rg ? " · ripgrep found" : " · pure Node search"}${st.cli_installed ? " · Antigravity CLI plugin installed" : ""}`;
+
+  return (
+    <Group id="set-agy-fast" find="agy-fast accelerator mcp batch search speed tokens" title="Accelerator (agy-fast)">
+      <div class="sg-list"><DotRow dot={dot} name="agy-fast MCP"><small>{summary}</small></DotRow></div>
+      <SettingsRow
+        id="set-agy-fast-on"
+        labelFor="agy-fast-toggle"
+        title="Use agy-fast in Fridae chats"
+        desc="Batches multi-query code search, symbol outlines, and slices via Fridae's secret/workspace guard (Full auto also unlocks multi-file edits and concurrent checks)."
+        ctl={<Switch id="agy-fast-toggle" on={!!(st && st.enabled)} onChange={(on) => act("toggle", { enabled: on })} />}
+      />
+      <SettingsRow
+        id="set-agy-fast-cli"
+        title="Health check & Antigravity CLI"
+        desc="Verify the local MCP handshake or install the official agy-fast plugin into Antigravity CLI (~/.gemini/config/plugins/agy-fast)."
+        ctl={
+          <>
+            <button type="button" class="pill" disabled={busy || !ready} onClick={() => void act("check")}>Test connection</button>
+            <button type="button" class="pill" disabled={busy || !(st && st.available)} onClick={() => void act(st && st.cli_installed ? "remove_cli" : "install_cli")}>
+              {st && st.cli_installed ? "Remove CLI plugin" : "Install CLI plugin"}
+            </button>
+          </>
+        }
+        after={<p class="sr-status" role="status" aria-live="polite">{note}</p>}
+      />
+    </Group>
+  );
+}
+
 function Check() {
   const out = useStore((s) => s.setupOut);
   return (
@@ -119,6 +205,7 @@ export function Tools() {
       <Group id="set-github" find="github repository push" title="GitHub"><GitHub /></Group>
       <Studio />
       <Engine />
+      <AgyFast />
       <Check />
     </>
   );

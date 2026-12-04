@@ -266,17 +266,31 @@ def _request_checkpoint(project, stage, lead):
 
 
 def _copy_media(project, item_id, paths):
-    kept, skipped = [], []
+    kept, skipped, used = [], [], set()
     folder = os.path.join(_review_dir(project), item_id)
     # only pictures and videos the project, the app's work folder or the temporary folder hold are attached
     roots = [project, rbxpaths.WORK, tempfile.gettempdir()]
+    protected = list(rbxpaths.protected_places()) + [os.path.join(project, n) for n in rbxpaths.PROJECT_PROTECTED]
     for p in paths or []:
         p = os.path.expanduser(str(p))
         name = os.path.basename(p)
-        if not any(rbxpaths.is_inside(p, r) for r in roots):
+        if os.path.islink(p):
+            skipped.append("%s (symlinks are not attached)" % (name or p))
+            continue
+        real = os.path.realpath(p)
+        if not any(rbxpaths.is_inside(real, r) for r in roots):
             skipped.append("%s (only files in the project or the app's work folder)" % (name or p))
             continue
-        if os.path.splitext(name)[1].lower() not in MEDIA_EXT:
+        real_folded = rbxpaths._folded(real)
+        in_git = any(
+            rbxpaths.is_inside(real, r) and ".git" in os.path.relpath(real_folded, rbxpaths._folded(r)).split(os.sep)
+            for r in roots
+        )
+        if in_git or any(rbxpaths.is_inside(real, place) for place in protected):
+            skipped.append("%s (protected app or git folder)" % (name or p))
+            continue
+        if (os.path.splitext(name)[1].lower() not in MEDIA_EXT
+                or os.path.splitext(os.path.basename(real))[1].lower() not in MEDIA_EXT):
             skipped.append("%s (only %s files)" % (name or p, ", ".join(e[1:] for e in MEDIA_EXT)))
             continue
         try:
@@ -284,7 +298,7 @@ def _copy_media(project, item_id, paths):
         except OSError:
             skipped.append("%s (file not found)" % name)
             continue
-        if not os.path.isfile(p):
+        if not os.path.isfile(real):
             skipped.append("%s (not a file)" % name)
             continue
         if st.st_size > MAX_MEDIA_BYTES:
@@ -295,16 +309,17 @@ def _copy_media(project, item_id, paths):
             continue
         base, ext = os.path.splitext(name)
         final, n = name, 1
-        while final in kept:
+        while final.casefold() in used:
             n += 1
             final = "%s-%d%s" % (base, n, ext)
         dest = os.path.join(folder, final)
         try:
-            _write_atomic(dest, lambda tmp, p=p: shutil.copyfile(p, tmp))
+            _write_atomic(dest, lambda tmp, src=real: shutil.copyfile(src, tmp))
         except OSError as e:
             skipped.append("%s (could not copy: %s)" % (name, e.strerror or e))
             continue
         kept.append(final)
+        used.add(final.casefold())
     return kept, skipped
 
 

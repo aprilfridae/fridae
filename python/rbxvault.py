@@ -36,10 +36,18 @@ def guides_dir():
 
 
 KB = guides_dir()  # the Roblox guides (read when this module is loaded; tests point it elsewhere)
+_KB_AT_START = KB
 API_DIR = os.path.join(KIT, "vault", "Fridae", "Data")  # the code's own data (the API snapshot), kept in the app
 NOT_DOWNLOADED = "The Roblox guides are not downloaded yet: ask the user to press Download in Setup, Skills, Knowledge vault."
 OWN_EMPTY = ("Your vault has nothing on this yet: the user keeps their own vault, which holds only what they and their "
              "AIs saved.")
+
+
+def kb_dir():
+    """The Roblox guides folder: follows guides_dir() dynamically unless KB itself was pointed elsewhere."""
+    if KB != _KB_AT_START:
+        return KB
+    return guides_dir()
 
 
 def own_mode():
@@ -49,7 +57,7 @@ def own_mode():
 
 def has_guides():
     """Whether the vault shelf has Fridae's guides to read: they are there, and the user did not start their own."""
-    return not own_mode() and os.path.isdir(KB)
+    return not own_mode() and os.path.isdir(kb_dir())
 
 
 def missing_text():
@@ -138,10 +146,11 @@ def note_files():
     files = []
     if own_mode():  # the user's own vault: every note in Knowledge is theirs, on the yours shelf
         return files
-    know = os.path.dirname(os.path.abspath(KB))
-    mine = os.path.normcase(os.path.abspath(KB)) == os.path.normcase(os.path.abspath(os.path.join(rbxpaths.knowledge_dir(), "Roblox")))
-    for root, dirs, fs in os.walk(KB):
-        rel = os.path.relpath(root, KB)
+    kb = kb_dir()
+    know = os.path.dirname(os.path.abspath(kb))
+    mine = os.path.normcase(os.path.abspath(kb)) == os.path.normcase(os.path.abspath(os.path.join(rbxpaths.knowledge_dir(), "Roblox")))
+    for root, dirs, fs in os.walk(kb):
+        rel = os.path.relpath(root, kb)
         dirs[:] = sorted(d for d in dirs if not d.startswith((".", "_"))
                          and not (rel == "." and d in (rbxcategories.SKILLS, rbxcategories.GAMES)))
         for f in sorted(fs):
@@ -168,7 +177,7 @@ def parse(path):
     heads = re.findall(r"^#{1,4} +(.+)$", body, re.M)
     plain = re.sub(r"```.*?```", lambda c: c.group(0)[:600], body, flags=re.S)  # code counts, but capped
     title = os.path.basename(path)[:-3]
-    rel = os.path.relpath(path, KB).replace(os.sep, "/")
+    rel = os.path.relpath(path, kb_dir()).replace(os.sep, "/")
     summary = ""
     if not tldr:
         for para in re.split(r"\n\s*\n", body):
@@ -191,7 +200,7 @@ def parse(path):
 
 
 def parse_symptoms():
-    path = os.path.join(KB, "SYMPTOMS.md")
+    path = os.path.join(kb_dir(), "SYMPTOMS.md")
     if not os.path.exists(path):
         return []
     out, area = [], ""
@@ -216,29 +225,34 @@ def signature(files):
     # the packaged app has no rbxvault.py on disk to stat, and an update may keep the notes' file times: the format
     # number makes a cache from before a change of fields stale
     h = hashlib.sha1(("%s|format %d" % (rbxpaths.VERSION, VAULT_INDEX_FORMAT)).encode())
-    for p in files + [os.path.join(KB, "SYMPTOMS.md"), os.path.abspath(__file__)]:
+    for p in files + [os.path.join(kb_dir(), "SYMPTOMS.md"), os.path.abspath(__file__)]:
         if os.path.exists(p):
             st = os.stat(p)
             h.update(f"{p}|{st.st_mtime_ns}|{st.st_size}".encode())
     return h.hexdigest()
 
 
-_INDEX_RAM = None  # ((KB, CACHE, sig), idx)
+_STATS_LOCK = threading.RLock()
+_CACHE_LOCK = threading.Lock()      # the kept results below are changed by several searches at once
+_INDEX_RAM = None  # ((kb, CACHE, sig), idx)
 _SECTIONS_RAM = None  # ((KIT, TEAM, path, sig), docs)
 
 
 def load_index():
     global _INDEX_RAM
+    kb = kb_dir()
     files = note_files()
     sig = signature(files)
     CACHE = cache_path()
-    if _INDEX_RAM and _INDEX_RAM[0] == (KB, CACHE, sig):
-        return _INDEX_RAM[1]
+    with _CACHE_LOCK:
+        if _INDEX_RAM and _INDEX_RAM[0] == (kb, CACHE, sig):
+            return _INDEX_RAM[1]
     if os.path.exists(CACHE):
         try:
             idx = json.loads(read(CACHE))
             if idx.get("sig") == sig:
-                _INDEX_RAM = ((KB, CACHE, sig), idx)
+                with _CACHE_LOCK:
+                    _INDEX_RAM = ((kb, CACHE, sig), idx)
                 return idx
         except (OSError, ValueError):
             pass
@@ -261,12 +275,9 @@ def load_index():
         rbxpaths.write_json(CACHE, idx)     # written whole or not at all, by a temporary file of its own
     except OSError:
         pass
-    _INDEX_RAM = ((KB, CACHE, sig), idx)
+    with _CACHE_LOCK:
+        _INDEX_RAM = ((kb, CACHE, sig), idx)
     return idx
-
-
-_STATS_LOCK = threading.RLock()
-_CACHE_LOCK = threading.Lock()      # the kept results below are changed by several searches at once
 
 
 class Docs(list):
@@ -455,7 +466,7 @@ def print_section(title, heading, idx):
     d = find_note(title, idx)
     if not d:
         sys.exit(f"note not found (or ambiguous): {title}")
-    text = read(os.path.join(KB, d["path"]))
+    text = read(os.path.join(kb_dir(), d["path"]))
     heads = [(m.start(), len(m.group(1)), m.group(2).strip()) for m in re.finditer(r"^(#{2,3}) +(.+)$", text, re.M)]
     def end_of(pos, level):
         nxt = re.compile(r"^#{2,%d} " % level, re.M).search(text, pos + 1)
@@ -630,18 +641,6 @@ def main(idx=None):
             print("- " + s["line"])
 
 
-
-def _list(folder):
-    root = os.path.join(KB, folder) if folder else KB
-    if not os.path.isdir(root) or not rbxpaths.is_inside(root, KB):
-        raise KitError("No vault folder called %r. Call rbx_vault with action 'list' and no folder for the sections." % folder)
-    dirs = sorted(d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d)) and not d.startswith((".", "_")))
-    notes = sorted(f[:-3] for f in os.listdir(root) if f.endswith(".md"))
-    out = [("Folders: " + ", ".join(dirs)) if dirs else ""]
-    out += ["Notes:"] + ["- " + n for n in notes] if notes else []
-    return "\n".join(x for x in out if x) or "(empty)"
-
-
 # ======================================================================= shelves (rbxkit)
 # Everything below is rbxkit's: one lookup over several "shelves". The vault keeps the note-level engine above; the
 # other shelves are ranked by SECTION (each heading with its own text) so an agent reads one section, not a whole file.
@@ -734,7 +733,7 @@ def _kind_word(w):
 
 def _in_kb(path):
     try:
-        kb = os.path.abspath(KB)
+        kb = os.path.abspath(kb_dir())
         return os.path.commonpath([kb, os.path.abspath(path)]) == kb
     except ValueError:
         return False
@@ -747,7 +746,7 @@ def note_labels(shelf, title, path, fm=None, body="", project=""):
     norm = (path or "").replace(os.sep, "/")
     base = os.path.basename(norm)
     t = (title or "").casefold()
-    kb_rel = os.path.relpath(path, KB).replace(os.sep, "/") if path and _in_kb(path) else ""
+    kb_rel = os.path.relpath(path, kb_dir()).replace(os.sep, "/") if path and _in_kb(path) else ""
     # kind: the front matter (kind, type, tags), else the folder or the title, else what the shelf holds
     kind = _kind_word(fm.get("kind")) or _kind_word(fm.get("type"))
     if not kind:
@@ -1066,20 +1065,22 @@ def _sup_entries(docs, shelf=None):
                    if d.get("supersedes") or d.get("superseded_by")]
         return entries, known_titles((shelf or d["shelf"], d["title"]) for d in docs)
     if isinstance(docs, Docs):
-        hit = docs.__dict__.get("_sup_entries")
-        if hit is None:
-            hit = docs.__dict__["_sup_entries"] = make()
-        return hit
+        with _STATS_LOCK:
+            hit = docs.__dict__.get("_sup_entries")
+            if hit is None:
+                hit = docs.__dict__["_sup_entries"] = make()
+            return hit
     return make()
 
 
 def _derived(idx, name, make):
     """A value worked out from a loaded vault index and kept with it (gone when the index is)."""
-    store = idx.setdefault("_derived", {})
-    hit = store.get(name)
-    if hit is None:
-        hit = store[name] = make()
-    return hit
+    with _STATS_LOCK:
+        store = idx.setdefault("_derived", {})
+        hit = store.get(name)
+        if hit is None:
+            hit = store[name] = make()
+        return hit
 
 
 def _vault_by_title(idx):
@@ -1103,7 +1104,8 @@ def _vault_sup(idx=None):
     """(supersession entries, known titles) of the vault notes, kept by the vault index's signature: a search works
     them out once, not per search (idx: the loaded index; else it is loaded only when they are not kept)."""
     sig = idx.get("sig") if idx else signature(note_files())
-    hit = _VAULT_SUP.get(sig)
+    with _CACHE_LOCK:
+        hit = _VAULT_SUP.get(sig)
     if hit is None:
         idx = idx or load_index()
         hit = _sup_entries(idx["docs"], "vault")
@@ -1306,7 +1308,8 @@ def _section_docs(shelf, title, path, rel, label_hint="", project=""):
             sig = (st.st_mtime_ns, st.st_size)
         except OSError:
             sig = None
-        hit = _PERSONAL_CACHE.get(key)
+        with _CACHE_LOCK:
+            hit = _PERSONAL_CACHE.get(key)
         if sig is not None and hit and hit[0] == sig:
             return hit[1]
         out = _parse_section_docs(shelf, title, path, rel, label_hint, project)
@@ -1442,13 +1445,15 @@ def load_sections():
             h.update(f"{t}|{p}|{st.st_mtime_ns}|{st.st_size}".encode())
     sig, path = h.hexdigest(), cache_path(GUIDES_CACHE_NAME)
     ram_key = (KIT, TEAM, path, sig)
-    if _SECTIONS_RAM and _SECTIONS_RAM[0] == ram_key:
-        return _SECTIONS_RAM[1]
+    with _CACHE_LOCK:
+        if _SECTIONS_RAM and _SECTIONS_RAM[0] == ram_key:
+            return _SECTIONS_RAM[1]
     try:
         idx = json.loads(read(path))
         if idx.get("sig") == sig:
             docs = idx["docs"]
-            _SECTIONS_RAM = (ram_key, docs)
+            with _CACHE_LOCK:
+                _SECTIONS_RAM = (ram_key, docs)
             return docs
     except (OSError, ValueError):
         pass
@@ -1473,7 +1478,8 @@ def load_sections():
                 os.remove(tmp)
             except OSError:
                 pass
-    _SECTIONS_RAM = (ram_key, docs)
+    with _CACHE_LOCK:
+        _SECTIONS_RAM = (ram_key, docs)
     return docs
 
 
@@ -1813,15 +1819,16 @@ def _link_maps(docs, shelves, tops, vault_by):
             if key not in keys:
                 keys.append(key)
     if isinstance(docs, Docs):
-        cache = docs.__dict__.setdefault("_link_maps", {})
-        mk = tuple(sorted(shelves))
-        if mk not in cache:
-            notes, by_name = {}, {}
-            for d in docs:
-                if d["shelf"] in shelves:
-                    add(notes, by_name, d, _link_names(d))
-            cache[mk] = (notes, by_name)
-        return cache[mk]
+        with _STATS_LOCK:
+            cache = docs.__dict__.setdefault("_link_maps", {})
+            mk = tuple(sorted(shelves))
+            if mk not in cache:
+                notes, by_name = {}, {}
+                for d in docs:
+                    if d["shelf"] in shelves:
+                        add(notes, by_name, d, _link_names(d))
+                cache[mk] = (notes, by_name)
+            return cache[mk]
     own = {(shelf, d["title"]) for _, shelf, d in tops if shelf != "vault"}
     notes = {}
     for d in docs:
@@ -2229,7 +2236,7 @@ def _keyword_passages(q, shelves, k, idx, docs):
         if shelf == "vault":
             bullets, _ = tldr_parts(d)
             try:
-                lines = snippet(split_front(read(os.path.join(KB, d["path"])))[1], terms, n=3, width=200)
+                lines = snippet(split_front(read(os.path.join(kb_dir(), d["path"])))[1], terms, n=3, width=200)
             except (OSError, UnicodeDecodeError):
                 lines = []
             text = " ".join([b[2:] if b.startswith("- ") else b for b in bullets[:2]] + lines)
@@ -2299,8 +2306,9 @@ def _vault_superseded(idx=None):
 
 
 def _list(folder):
-    root = os.path.join(KB, folder) if folder else KB
-    if not os.path.isdir(root) or not rbxpaths.is_inside(root, KB):
+    kb = kb_dir()
+    root = os.path.join(kb, folder) if folder else kb
+    if not os.path.isdir(root) or not rbxpaths.is_inside(root, kb):
         raise KitError("No vault folder called %r. Call rbx_vault with action 'list' and no folder for the sections." % folder)
     dirs = sorted(d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d)) and not d.startswith((".", "_")))
     notes = sorted(f[:-3] for f in os.listdir(root) if f.endswith(".md"))

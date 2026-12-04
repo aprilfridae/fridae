@@ -3,7 +3,7 @@
 Each action returns a JSON-able dict, or raises ValueError (bad input), RecipeError or engine.EngineError.
 Nothing here prints: both front ends decide how to show the result.
 """
-import datetime, json, os
+import datetime, json, os, secrets
 
 import rbxpaths
 from rbxpromo import engine
@@ -66,7 +66,7 @@ def styles_sheet(items, out_jpg, cols=4, cell=(270, 480), label=34):
         with Image.open(it["still"]) as im:
             sheet.paste(im.convert("RGB").resize(cell), (x, y + label))
         draw.text((x + 8, y + 10), it["name"], fill=(255, 255, 255))
-    part = "%s.%d.part" % (out_jpg, os.getpid())
+    part = "%s.%d.%s.part" % (out_jpg, os.getpid(), secrets.token_hex(4))
     try:
         sheet.save(part, format="JPEG", quality=88)
         rbxpaths.replace(part, out_jpg)

@@ -1,26 +1,27 @@
-Fridae - a desktop harness for AI coding agents
-===============================================
+Fridae 2.9 - a desktop harness for AI coding agents
+===================================================
 
-Double-click  Fridae.exe  and tell it what you want built or tested.
-Any project works; a project marked as a Roblox game also gets Roblox Studio
-and the Roblox tools.
+Double-click  Fridae.exe  and tell it what you want built, fixed, or tested.
+Any project works (web, Rust, Python, apps, docs, and more); a project marked
+as a Roblox game also gets Roblox Studio, Blender, and the Roblox tools.
 
-It needs three things on your computer. An amber dot at the bottom left of
-the window shows while one of them is missing: press it and Setup says
-which, and how to fix it.
+Connect at least one AI on your computer. An amber dot at the bottom left of
+the window shows when something needs setup: press it and Setup says what is
+missing and how to fix it.
 
-1. Claude Code, signed in with your own account
-   https://claude.com/claude-code
-   (Fridae has no AI of its own; it drives Claude Code for you.
-   It can drive Gemini instead, chat by chat, through Google's Antigravity
-   tool: Setup, Connections says how to get it.)
+1. An AI coding agent, signed in with your own account:
+   - Claude Code (https://claude.com/claude-code)
+   - Gemini via Google Antigravity
+   - Cursor
+   - OpenCode
+   (Fridae has no AI of its own; it drives the agents you connect, chat by chat.
+   Setup, Connections says how to connect each one.)
 
-2. Blender (any recent version)
-   https://www.blender.org/download/
-
-3. Roblox Studio with its MCP server turned on
-   In Studio: Assistant settings -> turn on the MCP server.
-   Keep Studio open on the place you are working on.
+2. Optional (for Roblox game projects):
+   - Blender (https://www.blender.org/download/)
+   - Roblox Studio with its MCP server turned on
+     (In Studio: Assistant settings -> turn on the MCP server.
+     Keep Studio open on the place you are working on.)
 
 The window uses Microsoft's WebView2, which Windows 10 and 11 already
 include. If it is missing, it opens in Edge or Chrome instead.
@@ -31,13 +32,25 @@ signed: choose "More info" then "Run anyway".
 Open Setup (the cog at the bottom left) and pick Guide for everything it
 can do and how the app works.
 
-The left side lists your games. "Overview" shows every game, its chats and
-its experts as a live graph, with a card per game beside it. Pick a game
-for its Chat (where you talk to its agent), Review (what is happening and
-what needs you) and Promos (promo videos from your clips). The game in
-front lists its chats under it; a chat that started experts has an arrow
-that shows them, each a chat you can open and read. "New project" makes a
-new game folder or finds ideas from Roblox's charts.
+The left side lists your projects. "Overview" shows every project, its chats
+and its experts as a live graph, with a card per project beside it. Pick a
+project for its Chat (where you talk to its agent), Review (what is happening
+and what needs you), and Promos (for Roblox projects). The project in front
+lists its chats under it; a chat that started experts has an arrow that shows
+them, each a chat you can open and read. "New project" opens an existing
+folder, starts a new project, or finds ideas from Roblox's charts.
+
+Knowledge, Learning & Custom Themes
+-----------------------------------
+  Knowledge      Your own vault of notes, project decisions, and reusable
+                 skills, searched automatically before agents answer.
+  Learning       Corrections and preferences you give in chat are saved so
+                 future chats remember how you like things done; About you
+                 holds standing facts about yourself.
+  Custom themes  Pick from 12 built-in light and dark themes in Setup,
+                 Appearance, or drop custom CSS into %APPDATA%\Fridae
+                 (theme.css, custom.css, themes\*.css) for live-reloaded
+                 theming and optional window transparency.
 
 Things to try
 -------------

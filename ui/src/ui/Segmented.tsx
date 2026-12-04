@@ -11,7 +11,7 @@ export function Segmented<T>(p: Props<T>) {
     <div class={"seg" + (p.cls ? " " + p.cls : "")} id={p.id} role="group" aria-label={p.label} aria-labelledby={p.labelledBy} aria-busy={p.busy === undefined ? undefined : p.busy ? "true" : "false"}>
       {p.options.map((o) => {
         const on = o.value === p.value;
-        return <button {...(o.data || {})} class={on ? "on" : ""} aria-label={o.say} aria-pressed={p.pressed ? (on ? "true" : "false") : undefined} disabled={p.disabled} onClick={() => p.onPick(o.value)}>{o.label}</button>;
+        return <button type="button" {...(o.data || {})} class={on ? "on" : ""} aria-label={o.say} aria-pressed={p.pressed ? (on ? "true" : "false") : undefined} disabled={p.disabled} onClick={() => p.onPick(o.value)}>{o.label}</button>;
       })}
     </div>
   );

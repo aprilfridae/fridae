@@ -5,7 +5,7 @@
    graph) takes one; a section inside a category only steps its colour a little lighter or darker, never to another
    hue. The dark theme's colours are lighter so they glow on the night sky; the light theme's are deeper so they read
    on a pale one. Past the eighth, a colour comes round again a step lighter or darker. */
-import { CanvasTexture, Color } from "three";
+import { CanvasTexture } from "three";
 
 /* the window shows the light theme (index.html's applyTheme marks the page) */
 export const light = () => document.documentElement.dataset.appearance === "light";
@@ -53,24 +53,66 @@ export function paletteOf(categories: string[]) {
   }
   return out;
 }
+/* Resolve any CSS custom property (including oklch(), color-mix(), and var() chains) through a connected DOM probe's
+   computed style and a cached 1×1 canvas so Three.js never falls back to white on light or custom themes. */
+let colorProbe: HTMLSpanElement | null = null;
+let colorCtx: CanvasRenderingContext2D | null = null;
+const colorCache = new Map<string, RGB>();
+
+function resolveCssRgb(prop: string, fallback: RGB): RGB {
+  if (typeof document === "undefined") return [fallback[0], fallback[1], fallback[2]];
+  const host = document.body || document.documentElement;
+  if (!colorProbe || !colorProbe.isConnected) {
+    colorProbe = document.createElement("span");
+    colorProbe.setAttribute("aria-hidden", "true");
+    colorProbe.style.cssText = "position:fixed;width:0;height:0;overflow:hidden;visibility:hidden;pointer-events:none;";
+    host.appendChild(colorProbe);
+  }
+  const fbRgb = `rgb(${Math.round(fallback[0] * 255)}, ${Math.round(fallback[1] * 255)}, ${Math.round(fallback[2] * 255)})`;
+  colorProbe.style.color = fbRgb;
+  colorProbe.style.color = `var(${prop}, ${fbRgb})`;
+  const resolved = getComputedStyle(colorProbe).color.trim();
+  if (!resolved) return [fallback[0], fallback[1], fallback[2]];
+  const hit = colorCache.get(resolved);
+  if (hit) return [hit[0], hit[1], hit[2]];
+  let out: RGB | null = null;
+  const rgbm = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/i.exec(resolved);
+  if (rgbm) {
+    out = [Math.min(255, Math.max(0, +rgbm[1])) / 255, Math.min(255, Math.max(0, +rgbm[2])) / 255, Math.min(255, Math.max(0, +rgbm[3])) / 255];
+  } else {
+    const srgbm = /^color\(\s*srgb\s+([\d.eE+-]+)\s+([\d.eE+-]+)\s+([\d.eE+-]+)/i.exec(resolved);
+    if (srgbm) {
+      out = [Math.min(1, Math.max(0, parseFloat(srgbm[1]))), Math.min(1, Math.max(0, parseFloat(srgbm[2]))), Math.min(1, Math.max(0, parseFloat(srgbm[3])))];
+    } else {
+      if (!colorCtx) {
+        const cv = document.createElement("canvas"); cv.width = cv.height = 1;
+        colorCtx = cv.getContext("2d", { willReadFrequently: true });
+      }
+      if (colorCtx) {
+        colorCtx.clearRect(0, 0, 1, 1);
+        colorCtx.fillStyle = fbRgb;
+        colorCtx.fillStyle = resolved;
+        colorCtx.fillRect(0, 0, 1, 1);
+        const d = colorCtx.getImageData(0, 0, 1, 1).data;
+        if (d[3] > 0) out = [d[0] / 255, d[1] / 255, d[2] / 255];
+      }
+    }
+  }
+  if (!out) return [fallback[0], fallback[1], fallback[2]];
+  if (colorCache.size > 64) colorCache.clear();
+  colorCache.set(resolved, out);
+  return [out[0], out[1], out[2]];
+}
+
 /* the text colour as r, g, b from 0 to 1 */
 export function inkColor(): RGB {
-  const c = new Color(getComputedStyle(document.documentElement).getPropertyValue("--text").trim() || "#ececed");
-  return [c.r, c.g, c.b];
+  return resolveCssRgb("--text", light() ? [39 / 255, 39 / 255, 42 / 255] : [236 / 255, 236 / 255, 237 / 255]);
 }
 
 /* the theme's accent colour as r, g, b from 0 to 1: the one colour the maps' notes, threads and nebulas are drawn
-   in. (A theme may give it in any CSS form, oklch too, so the page itself turns it into r, g, b.) */
-let accentSaid = "", accentRgb: RGB = [0.93, 0.93, 0.93];
+   in. (A theme may give it in any CSS form, oklch or color-mix too, so the page itself turns it into r, g, b.) */
 export function accentColor(): RGB {
-  const said = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#ececed";
-  if (said === accentSaid) return [accentRgb[0], accentRgb[1], accentRgb[2]];
-  const cv = document.createElement("canvas"); cv.width = cv.height = 1;
-  const c = cv.getContext("2d", { willReadFrequently: true })!;
-  c.fillStyle = "#ececed"; c.fillStyle = said; c.fillRect(0, 0, 1, 1);
-  const d = c.getImageData(0, 0, 1, 1).data;
-  accentSaid = said; accentRgb = [d[0] / 255, d[1] / 255, d[2] / 255];
-  return [accentRgb[0], accentRgb[1], accentRgb[2]];
+  return resolveCssRgb("--accent", light() ? [39 / 255, 39 / 255, 42 / 255] : [236 / 255, 236 / 255, 237 / 255]);
 }
 
 /* a wisp of gas for the nebulas: many faint soft blobs heaped round the middle (lumpy, not a disc), fading to nothing

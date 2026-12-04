@@ -147,7 +147,6 @@ pub fn answer(body: &Value) -> Value {
     let id = body["card"].as_str().unwrap_or("");
     let Some(agent) = agents::get(chat) else { return json!({"ok": false, "error": "That chat is gone."}) };
     let Some(card) = agent.question(id) else { return json!({"ok": false, "error": "That question is gone."}) };
-    let state = card["state"].as_str().unwrap_or("");
     let text: String = body["text"].as_str().unwrap_or("").trim().chars().take(TYPED_MOST).collect();
     let reply = if body["skip"] == true {
         Reply::Skip
@@ -161,16 +160,6 @@ pub fn answer(body: &Value) -> Value {
     } else {
         return json!({"ok": false, "error": "Pick a choice or type an answer."});
     };
-    match state {
-        "open" => {}
-        // "Answer now" on a skipped card: only while the chat is idle, and not to skip it again
-        "skipped" if !matches!(reply, Reply::Skip) => {
-            if agent.busy() {
-                return json!({"ok": false, "error": "Wait until this chat has finished its turn."});
-            }
-        }
-        _ => return json!({"ok": false, "error": "Already answered."}),
-    }
     let question = card["question"].as_str().unwrap_or("").to_string();
     let msg = message(&reply, &question);
     let (new_state, shown) = match &reply {
@@ -178,12 +167,15 @@ pub fn answer(body: &Value) -> Value {
         Reply::Choice(label, t) => ("answered", json!(match t { Some(t) => format!("{label}: {t}"), None => label.clone() })),
         Reply::Text(t) => ("answered", json!(t)),
     };
-    // the card folds before the message goes, so the message does not fold it as typed in the chat
+    // the card folds atomically before the message goes, so concurrent clicks cannot double-answer
     let extra = if shown.is_null() { json!({}) } else { json!({"answer": shown}) };
-    agent.set_question(id, new_state, extra);
+    let prev_state = match agent.claim_question(id, new_state, extra, matches!(reply, Reply::Skip)) {
+        Ok(prev) => prev,
+        Err(e) => return json!({"ok": false, "error": e}),
+    };
     if let Err(e) = send_as_you(&agent, &msg) {
         // the decision and the message are one action: the card stays as it was, with the error
-        agent.set_question(id, state, json!({}));
+        agent.set_question(id, &prev_state, json!({}));
         return json!({"ok": false, "error": e});
     }
     json!({"ok": true, "state": new_state, "message": msg})

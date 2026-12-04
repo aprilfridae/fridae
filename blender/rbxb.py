@@ -3,8 +3,13 @@
 Conventions: 1 Blender unit = 1 stud, +Z up, model front faces -Y.
 One collection per model, named after the model.
 """
-import bpy, bmesh, os, json, math
+import bpy, bmesh, os, json, math, re
 from mathutils import Vector
+
+def _safe_name(s, fallback="unnamed"):
+    """Strip Windows-illegal filename chars and Blender's '#' frame placeholder."""
+    cleaned = re.sub(r'[<>:"/\\|?*#\x00-\x1f]+', "_", str(s or "")).strip(" .")
+    return cleaned or fallback
 
 WORK = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "work")
 
@@ -343,14 +348,16 @@ def shot(collection=None, objects=None, views=("iso", "iso_back"), out_dir=None,
     # everything after _isolate is inside the try, so a failure puts the scene back as it was
     try:
         lo, hi = bounds(objs)
-        base = name or (collection if isinstance(collection, str) else "model")
-        out_dir = out_dir or os.path.join(WORK, "models", collection if isinstance(collection, str) else base, "shots")
+        col_name = collection if isinstance(collection, str) else (collection.name if collection is not None else None)
+        base = _safe_name(name or col_name or "model", "model")
+        out_dir = out_dir or os.path.join(WORK, "models", _safe_name(col_name, base) if col_name else base, "shots")
         os.makedirs(out_dir, exist_ok=True)
         _workbench(scene, size, background, False)
         cam = _camera()
         for v in views:
             _aim(cam, lo, hi, v, ortho=ortho, aspect=_aspect(size))
-            path = os.path.join(out_dir, "%s_%s.png" % (base, v if isinstance(v, str) else "view%d" % len(paths)))
+            vname = _safe_name(v, "view%d" % len(paths)) if isinstance(v, str) else "view%d" % len(paths)
+            path = os.path.join(out_dir, "%s_%s.png" % (base, vname))
             scene.render.filepath = path
             bpy.ops.render.render(write_still=True)
             paths.append(path)
@@ -377,15 +384,16 @@ def render_icons(collections, out_dir, size=512, view="iso", ortho=True, transpa
             if not objs:
                 continue
             restore = _isolate(objs)
+            cname_str = cname if isinstance(cname, str) else cname.name
             try:
                 lo, hi = bounds(objs)
                 _aim(cam, lo, hi, view, ortho=ortho, margin=margin, aspect=_aspect(size))
-                path = os.path.join(out_dir, "%s.png" % cname)
+                path = os.path.join(out_dir, "%s.png" % _safe_name(cname_str))
                 scene.render.filepath = path
                 bpy.ops.render.render(write_still=True)
             finally:
                 restore()
-            done.append({"name": cname, "file": path})
+            done.append({"name": cname_str, "file": path})
     finally:
         _restore_render(scene, saved_render)
     with open(os.path.join(out_dir, "renders.json"), "w", encoding="utf-8") as f:
@@ -412,12 +420,14 @@ def export_model(collection, out_dir=None, name=None):
     objs = meshes(collection)
     if not objs:
         raise ValueError("no mesh objects in collection %r" % collection)
-    name = name or collection
-    out_dir = out_dir or os.path.join(WORK, "models", collection, "export")
+    col_name = collection if isinstance(collection, str) else collection.name
+    name = name or col_name
+    safe = _safe_name(name, "model")
+    out_dir = out_dir or os.path.join(WORK, "models", _safe_name(col_name, safe), "export")
     os.makedirs(out_dir, exist_ok=True)
     lo, hi = bounds(objs)
     size = hi - lo
-    fbx = os.path.join(out_dir, name + ".fbx")
+    fbx = os.path.join(out_dir, safe + ".fbx")
     _select(objs)
     bpy.ops.export_scene.fbx(
         filepath=fbx, use_selection=True, object_types={"MESH"},
@@ -434,7 +444,7 @@ def export_model(collection, out_dir=None, name=None):
         # every polygon is split into triangles on export, so count those
         "triangles": sum(max(len(p.vertices) - 2, 0) for o in objs for p in o.data.polygons),
     }
-    mpath = os.path.join(out_dir, name + ".json")
+    mpath = os.path.join(out_dir, safe + ".json")
     with open(mpath, "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=1)
     return {"fbx": fbx, "manifest": mpath, "size": manifest["size_studs"], "parts": manifest["parts"]}
@@ -486,9 +496,11 @@ def color_material(name, rgb, obj=None):
 def smart_uv(obj):
     _select([obj])
     bpy.ops.object.mode_set(mode="EDIT")
-    bpy.ops.mesh.select_all(action="SELECT")
-    bpy.ops.uv.smart_project()
-    bpy.ops.object.mode_set(mode="OBJECT")
+    try:
+        bpy.ops.mesh.select_all(action="SELECT")
+        bpy.ops.uv.smart_project()
+    finally:
+        bpy.ops.object.mode_set(mode="OBJECT")
 
 
 def finish(collection, merge_dist=0.0005):
@@ -529,13 +541,19 @@ def import_rig(path, lift=True):
     parented to its bone. The character faces Blender +Y, so its front shows
     in the "back" and "iso_back" views. Returns the armature object.
     """
-    rig = json.load(open(path, encoding="utf-8"))
+    with open(path, encoding="utf-8") as fh:
+        rig = json.load(fh)
+    raw_parts = rig.get("parts") or []
+    if not raw_parts:
+        raise ValueError("import_rig: rig JSON %r has no parts" % path)
     name = rig.get("name", "Rig")
     col = collection(name)
-    parts = {p["name"]: p for p in rig["parts"]}
-    by_child = {j["part1"]: j for j in rig["joints"]}
-    root = rig.get("root") or rig["parts"][0]["name"]
-    lowest = min(p["cf"][1] - p["size"][1] / 2 for p in rig["parts"])
+    parts = {p["name"]: p for p in raw_parts}
+    by_child = {j["part1"]: j for j in rig.get("joints", [])}
+    root = rig.get("root") or raw_parts[0]["name"]
+    if root not in parts:
+        raise ValueError("import_rig: root part %r not found in rig parts" % root)
+    lowest = min(p["cf"][1] - p["size"][1] / 2 for p in raw_parts)
     up = Matrix.Translation((0, 0, -lowest if lift else 0))
 
     arm_data = bpy.data.armatures.new(name + "Armature")
@@ -642,7 +660,7 @@ def bake_animation(arm, name, loop=False, priority="Action", step=1, out_dir=Non
         f = min(f + step, last)
     out_dir = out_dir or os.path.join(WORK, "animations")
     os.makedirs(out_dir, exist_ok=True)
-    path = os.path.join(out_dir, name + ".json")
+    path = os.path.join(out_dir, _safe_name(name, "animation") + ".json")
     with open(path, "w", encoding="utf-8") as fh:
         json.dump({"name": name, "loop": loop, "priority": priority, "tree": tree, "frames": frames}, fh)
     return {"json": path, "frames": len(frames), "length": frames[-1]["time"]}

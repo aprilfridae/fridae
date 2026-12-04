@@ -104,6 +104,74 @@ const KICKOFF_STUDIO: &str = include_str!("text/kickoff_studio.txt");
 /// What Studio mode adds for a Roblox project (the one Studio place, Studio being open) and for any other project.
 const STUDIO_ROBLOX_PROMPT: &str = include_str!("text/studio_roblox.txt");
 const STUDIO_PLAIN_PROMPT: &str = include_str!("text/studio_plain.txt");
+/// Standing guidance appended to top-level chats so users can call any Fridae feature in plain English or via /command.
+const FEATURES_PROMPT: &str = "\n\n## Fridae Features (Plain English & /commands)\n\
+Keep regular project chats simple, natural, and back-and-forth. Whenever the user asks for any Fridae capability in plain English OR with a `/command`, act on it immediately:\n\
+- **Swarm (`/swarm` or \"swarm this\", \"run a swarm\", \"spin up workers\", \"do these in parallel\"):** Use `rbx_team` (`action: \"spawn\"` with distinct specialist roles, briefs, and isolated worktrees when editing; coordinate via `board`, `post`, `wait`). No special mode is required.\n\
+- **Permanent Memory (`/remember` or \"remember this\", \"note that...\", dropping random tidbits/facts/decisions):** Immediately save and organize it into Fridae's Knowledge Vault with `rbx_vault` (`action: \"note\"`) in the right category/project note (never store raw secrets/passwords).\n\
+- **Memory & History Recall (`/recall` or \"what did we decide\", \"check past chats/notes\"):** Search `rbx_vault` (`action: \"search\"`) and past chats (`chat_list` / `chat_read` with `summarize: true`).\n\
+- **Goal Verification (`/goal` or \"keep going until tests pass\"):** Work end-to-end and verify with real build/test commands (and critic/visual checks where relevant) before concluding.\n\
+- **Plan & Review (`/plan`, `/review`):** Inspect first before editing for `/plan`; run an adversarial bug/security review (using a read-only `rbx_team` critic when helpful) for `/review`.";
+
+/// Expands Fridae feature slash commands (`/swarm`, `/goal`, `/remember`, `/recall`, `/plan`, `/review`)
+/// into explicit tool/workflow directives before sending to the AI, while preserving the user's original
+/// clean `/command` text in the chat transcript. Native CLI commands (`/compact`, `/learn`, etc.) pass through unchanged.
+pub(crate) fn expand_feature_command(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let Some(rest_after_slash) = trimmed.strip_prefix('/') else {
+        return raw.to_string();
+    };
+    let (cmd, arg) = match rest_after_slash.find(char::is_whitespace) {
+        Some(idx) => (&rest_after_slash[..idx], rest_after_slash[idx..].trim()),
+        None => (rest_after_slash, ""),
+    };
+    match cmd.to_ascii_lowercase().as_str() {
+        "swarm" => {
+            if arg.is_empty() {
+                "Execute this as a Fridae Swarm: split the current task into independent specialist roles and spawn parallel workers using `rbx_team` (`action: \"spawn\"`, isolated worktrees for code edits, clear briefs), monitor with `board`/`wait`, review outputs, and synthesize the final result.".into()
+            } else {
+                format!("Execute this as a Fridae Swarm: split the request into independent specialist roles and spawn parallel workers using `rbx_team` (`action: \"spawn\"`, isolated worktrees for code edits, clear briefs), monitor with `board`/`wait`, review outputs, and synthesize the final result.\n\nRequest: {arg}")
+            }
+        }
+        "goal" => {
+            if arg.is_empty() {
+                "Execute this as a Fridae `/goal` verified run: work autonomously end-to-end and loop with real build/test/verification checks until everything passes cleanly before concluding.".into()
+            } else {
+                format!("Execute this as a Fridae `/goal` verified run: work autonomously end-to-end and loop with real build/test/verification checks until everything passes cleanly before concluding.\n\nGoal: {arg}")
+            }
+        }
+        "remember" => {
+            if arg.is_empty() {
+                "The user invoked `/remember`. Summarize and save the key decisions, facts, or preferences from our recent conversation into Fridae's Knowledge Vault using `rbx_vault` (`action: \"note\"`) and tell them where you saved it.".into()
+            } else {
+                format!("The user invoked `/remember`. Immediately organize and save this into Fridae's permanent Knowledge Vault using `rbx_vault` (`action: \"note\"`) in the right category or project note (never save raw passwords/secrets), and confirm concisely where it was stored.\n\nInformation to remember:\n{arg}")
+            }
+        }
+        "recall" => {
+            if arg.is_empty() {
+                "The user invoked `/recall`. Search Fridae's Knowledge Vault (`rbx_vault` `action: \"search\"`) and recent chats (`chat_list` / `chat_read` with `summarize: true`) to summarize our key active context and decisions.".into()
+            } else {
+                format!("The user invoked `/recall`. Search Fridae's Knowledge Vault (`rbx_vault` `action: \"search\"`) and past chats (`chat_list` / `chat_read` with `summarize: true`) to answer accurately with citations.\n\nQuery: {arg}")
+            }
+        }
+        "plan" => {
+            if arg.is_empty() {
+                "The user invoked `/plan`. Inspect the relevant files first and present a clear, step-by-step implementation plan (architecture, files, risks, verification) before making edits.".into()
+            } else {
+                format!("The user invoked `/plan`. Inspect the relevant files first and present a clear, step-by-step implementation plan (architecture, files, risks, verification) before making edits.\n\nTask: {arg}")
+            }
+        }
+        "review" => {
+            if arg.is_empty() {
+                "The user invoked `/review`. Perform an adversarial correctness, edge-case, and security review of the recent changes (using a read-only `rbx_team` critic if helpful), reporting concrete Blockers, Majors, and Minors with file and line numbers.".into()
+            } else {
+                format!("The user invoked `/review`. Perform an adversarial correctness, edge-case, and security review (using a read-only `rbx_team` critic if helpful), reporting concrete Blockers, Majors, and Minors with file and line numbers.\n\nScope: {arg}")
+            }
+        }
+        _ => raw.to_string(),
+    }
+}
+
 /// How long overnight mode keeps a chat going after the user's last message.
 const OVERNIGHT_SECS: f64 = 24.0 * 3600.0;
 /// How many times in a row autopilot may tell an agent to carry on before the user is needed again.
@@ -2990,6 +3058,11 @@ impl ClaudeLaunch {
         args.push(s.mcp_config.into());
         let mut add = |a: &[&str]| args.extend(a.iter().map(std::ffi::OsString::from));
         add(&["--allowedTools", "mcp__rbxkit", "mcp__Roblox_Studio", "Read", "Write", "Edit", "Glob", "Grep", "WebSearch", "WebFetch"]);
+        if s.servers[crate::agy_fast::SERVER_NAME].is_object() {
+            if let Some(at) = args.iter().position(|a| a == "--allowedTools") {
+                args.insert(at + 1, format!("mcp__{}", crate::agy_fast::SERVER_NAME).into());
+            }
+        }
         // the programs the user allowed, through either shell
         args.extend(s.allowed.iter().flat_map(|p| [format!("Bash({p}:*)"), format!("PowerShell({p}:*)")]).map(Into::into));
         // the app's settings (allowed programs, keys) are never written by an agent, in any mode: deny rules
@@ -4225,6 +4298,23 @@ impl Agent {
         if text.is_empty() { pick("error") } else { text }
     }
 
+    /// Outcome of a routine's latest turn: `(status, snippet_or_error)` where status is `"stopped"`, `"error"`, or `"ok"`.
+    pub fn routine_outcome(&self) -> (&'static str, String) {
+        let st = self.st.lock().unwrap();
+        let start = st.log.iter().rposition(is_user).map(|i| i + 1).unwrap_or(0);
+        let slice = &st.log[start..];
+        let text: String = slice.iter().filter(|e| e["kind"] == "text").filter_map(|e| e["text"].as_str()).collect::<Vec<_>>().join("\n\n");
+        let err: String = slice.iter().filter(|e| e["kind"] == "error").filter_map(|e| e["text"].as_str()).collect::<Vec<_>>().join("\n\n");
+        let err_last = slice.iter().rposition(|e| e["kind"] == "error") > slice.iter().rposition(|e| e["kind"] == "text");
+        if st.halted {
+            ("stopped", if !err.is_empty() { err } else { text })
+        } else if !err.is_empty() && (text.is_empty() || err_last) {
+            ("error", err)
+        } else {
+            ("ok", if text.is_empty() { err } else { text })
+        }
+    }
+
     /// Edit and resend, and Retry: the chat goes back to just before its `n`th message (every message counts, from
     /// 0, as the window counts them), which must be one the user typed and still read `text`. That message and all
     /// after it leave the chat. The AI's own conversation is left behind as well (it would still remember what was
@@ -4620,7 +4710,8 @@ impl Agent {
         // the pictures its words show (`![what](/path/to/it.png)`), copied where the page can show them: the words
         // stay as written, so the AI reading the chat back still sees the real path
         if kind == "text" && data.is_object() && data.get("pics").is_none() {
-            let pics = data["text"].as_str().map(attach::pictures_in).unwrap_or_default();
+            let ws = self.project().map(std::path::PathBuf::from);
+            let pics = data["text"].as_str().map(|t| attach::pictures_in(t, ws.as_deref())).unwrap_or_default();
             if !pics.is_empty() {
                 data["pics"] = Value::Object(pics);
             }
@@ -5067,6 +5158,43 @@ impl Agent {
     /// A question card by its id (`card`: an event's own `id` is its number on the bus), read back whole (any state).
     pub fn question(&self, id: &str) -> Option<Value> {
         self.st.lock().unwrap().log.iter().rev().find(|e| e["kind"] == "question" && e["card"] == id).cloned()
+    }
+
+    /// Atomically claim a question card under a single `st` lock so concurrent clicks/retries cannot double-answer.
+    /// Returns the previous state on success (for reverting if sending fails), or an error message if already answered/busy.
+    pub fn claim_question(&self, id: &str, new_state: &str, extra: Value, is_skip: bool) -> Result<String, &'static str> {
+        let (prev_state, put_card) = {
+            let mut st = self.st.lock().unwrap();
+            let is_busy = working(&st);
+            let Some(card) = st.log.iter_mut().rev().find(|e| e["kind"] == "question" && e["card"] == id) else {
+                return Err("That question is gone.");
+            };
+            let prev = card["state"].as_str().unwrap_or("").to_string();
+            match prev.as_str() {
+                "open" => {}
+                "skipped" if !is_skip => {
+                    if is_busy {
+                        return Err("Wait until this chat has finished its turn.");
+                    }
+                }
+                _ => return Err("Already answered."),
+            }
+            card["state"] = json!(new_state);
+            if let Some(obj) = card.as_object_mut() {
+                obj.remove("answer");
+                obj.remove("in_chat");
+                for (k, v) in extra.as_object().into_iter().flatten() {
+                    obj.insert(k.clone(), v.clone());
+                }
+            }
+            let mut put_card = card.clone();
+            if let Some(obj) = put_card.as_object_mut() {
+                obj.remove("kind");
+            }
+            (prev, put_card)
+        };
+        self.put("question", put_card);
+        Ok(prev_state)
     }
 
     /// A question card answered, skipped or re-opened (`state`), with what was answered: kept in its place in the
@@ -5950,6 +6078,9 @@ impl Agent {
         } {
             return self.end_compact_turn(false, Some(COMPACT_EMPTY.to_string()));
         }
+        // Expand Fridae feature slash commands (/swarm, /goal, /remember, /recall, /plan, /review)
+        // into explicit directives so they work consistently across every AI backend.
+        text = expand_feature_command(&text);
         // the message without the chat so far or the standing instructions, for an AI whose fallback starts a new
         // conversation and hands the chat over itself (`CursorLaunch::fall_back`)
         let body = text.clone();
@@ -5979,6 +6110,11 @@ impl Agent {
             prompt += &format!("\n\n{}", text.trim());
         }
         prompt += &team_prompt(self);
+        if role.is_none() {
+            prompt += FEATURES_PROMPT;
+        }
+        // permanent always-on server agent standing chat: inject its persona, notepad, reflections & Director role
+        prompt += &crate::server_agents::standing_chat_prompt(&self.id);
         // a member of a swarm: its name, its own copy, the board, the Studio turn, parking (`swarm::member_prompt`)
         prompt += &crate::swarm::member_prompt(&self.id);
         // the user's skills, for every AI (`skills`): the list and how to load one with rbx_skill. For Claude only
@@ -5989,7 +6125,7 @@ impl Agent {
         // the user's house rules come last, for every agent (the Lead and experts too), read fresh each turn
         prompt += &house_rules(&PATHS.home, project.as_deref());
         let _ = fs::create_dir_all(&PATHS.work);
-        let servers = mcp_servers(&self.id, &self.name(), project.as_deref(), role.as_deref());
+        let mut servers = mcp_servers(&self.id, &self.name(), project.as_deref(), role.as_deref());
         // Fridae's own toolbox (`app_mcp`): the chat's key, kept alive from every turn's start
         let toolbox = self.toolbox_wire(&kind);
         crate::app_mcp::keys::global().touch(&self.id);
@@ -6002,6 +6138,16 @@ impl Agent {
             (_, Some(p)) => std::path::PathBuf::from(p),
             (_, None) => paths::work(&kind).join(&self.id),
         };
+        if crate::agy_fast::enabled() {
+            let eff_ws = project.as_deref().map(std::path::Path::new).unwrap_or(&workspace);
+            // Cursor and Codex use `--sandbox` OS sandboxes where external MCP servers run unsandboxed: keep
+            // `agy_fast` strictly read-only on those backends even in Full auto.
+            let agy_full = ask.full && !matches!(kind.as_str(), "cursor" | "chatgpt");
+            if let Some(entry) = crate::agy_fast::mcp_entry(Some(eff_ws), agy_full) {
+                servers[crate::agy_fast::SERVER_NAME] = entry;
+                prompt += crate::agy_fast::prompt_hint(agy_full);
+            }
+        }
         if kind != "claude" {
             let _ = fs::create_dir_all(&workspace);
             // Cursor has its own text: it may run the programs the user allowed, and a refused one becomes a card
@@ -7427,6 +7573,8 @@ impl Agent {
             (due, Writer { ai: kind.to_string(), session: None, ..Writer::of(&st) })
         };
         let Some(due) = due else { return true };
+        // Pre-compaction memory flush: capture any unreviewed preferences/lessons before older turns are compressed away
+        crate::learning::flush_before_compaction(self);
         // Stop, wherever the message is on its way: before a turn runs it halts the chat, while one runs (a kept
         // process that was lost) it marks the turn stopped
         let stop = || {
@@ -7522,6 +7670,7 @@ impl Agent {
             (writer, window, crate::compact::older_text(&lines), st.log.len(), cancel)
         };
         let me = self.clone();
+        crate::learning::flush_before_compaction(self);
         std::thread::spawn(move || {
             // Stop, close, delete and a move end it at once (`compact::summary` then tells its writer to give up, which
             // ends the writer's process), and so does the app's quitting
@@ -8385,6 +8534,11 @@ pub fn spawn_expert(team_id: &str, role: &str, title: &str, project: Option<Stri
 /// Start a chat of the user's own (no role) in the background, already named and in its project: the Promos tab's.
 pub fn new_background_chat(name: &str, project: Option<String>) -> Option<Arc<Agent>> {
     spawn_named(None, None, name, project, None, None, None, None)
+}
+
+/// Start a chat for a scheduled routine in the background, already named and pinned to its project, AI, and model.
+pub fn new_routine_chat(name: &str, project: Option<String>, ai: Option<String>, model: Option<String>) -> Option<Arc<Agent>> {
+    spawn_named(None, None, name, project, ai, model, None, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -9693,6 +9847,12 @@ fn mcp_servers(agent_id: &str, agent_name: &str, project: Option<&str>, role: Op
     if std::env::var("FRIDAE_TEST_TOOLS").is_ok_and(|v| v == "1") {
         servers["rbxkit"]["env"]["RBXKIT_TEST_TOOLS"] = json!("1");
     }
+    // Headless Linux always-on server agents: merge custom MCP servers configured in Server Integrations (never overwriting built-ins)
+    if let Some(obj) = servers.as_object_mut() {
+        for (k, v) in crate::server_hooks::extra_mcp_servers_for_chat(agent_id) {
+            obj.entry(k).or_insert(v);
+        }
+    }
     servers
 }
 
@@ -9801,7 +9961,7 @@ pub(crate) fn write_mcp_config(agent_id: &str, servers: &Value) -> std::path::Pa
     let dir = PATHS.work.join("agent-tools");
     let _ = fs::create_dir_all(&dir);
     let path = dir.join(format!("{agent_id}.json"));
-    let _ = fs::write(&path, json!({"mcpServers": servers}).to_string());
+    let _ = crate::remote_common::write_private(&path, json!({"mcpServers": servers}).to_string().as_bytes());
     path
 }
 
@@ -11769,7 +11929,7 @@ mod tests {
     fn a_picture_an_ai_shows_is_kept_with_its_words_and_moves_with_the_chat() {
         let _one = one_move_at_a_time();
         set_shutting(true);
-        let dir = std::env::temp_dir().join(format!("fridae-ai-pic {}", paths::random_hex(4)));
+        let dir = paths::work("shots").join(format!("fridae-ai-pic {}", paths::random_hex(4)));
         fs::create_dir_all(&dir).unwrap();
         let pic = dir.join("menu.png");
         image::RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255])).save(&pic).unwrap();
@@ -14944,6 +15104,19 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
     fn autopilot_takes_an_app_action_as_confirmed_by_its_result() {
         assert!(AUTOPILOT_PROMPT.contains("Never call something done without having looked at it or run it."));
         assert!(AUTOPILOT_PROMPT.contains("A Fridae app action (a chat started or messaged, a project or setting changed) is confirmed by its tool's result"), "{AUTOPILOT_PROMPT}");
+    }
+
+    #[test]
+    fn feature_slash_commands_expand_cleanly_while_native_commands_pass_through() {
+        assert!(expand_feature_command("/swarm build auth and tests").contains("rbx_team"));
+        assert!(expand_feature_command("/swarm build auth and tests").contains("build auth and tests"));
+        assert!(expand_feature_command("/remember dockert1 is 10.0.1.8").contains("rbx_vault"));
+        assert!(expand_feature_command("/recall server architecture").contains("summarize: true"));
+        assert!(expand_feature_command("/goal make cargo test pass").contains("verification"));
+        assert!(expand_feature_command("/plan add webhooks").contains("step-by-step"));
+        assert!(expand_feature_command("/review src/server.rs").contains("adversarial"));
+        assert_eq!(expand_feature_command("/compact"), "/compact");
+        assert_eq!(expand_feature_command("just normal chat"), "just normal chat");
     }
 
     fn walk_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {

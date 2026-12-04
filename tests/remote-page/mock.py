@@ -960,6 +960,135 @@ class H(BaseHTTPRequestHandler):
                 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import demo
                 return self.send(dict(STATUS, limits=demo.limits(time.time())))
             return self.send(STATUS)
+        if p == "/api/agy-fast":
+            af = S.setdefault("agy_fast", {"ok": True, "available": True, "enabled": True, "version": "0.3.4",
+                                           "node_ok": True, "node_version": "v26.13.0", "has_rg": True,
+                                           "cli_available": True, "cli_installed": False, "cli_path": "~/.gemini/config/plugins/agy-fast"})
+            if body is not None:
+                act = body.get("action")
+                if act == "toggle": af["enabled"] = bool(body.get("enabled", not af["enabled"]))
+                elif act == "check": return self.send({"ok": True, "latency_ms": 24, "tools": ["batch_search", "quick_outline", "read_slices"]})
+                elif act == "install_cli": af["cli_installed"] = True; return self.send(dict(af, note="Installed into ~/.gemini/config/plugins/agy-fast."))
+                elif act == "remove_cli": af["cli_installed"] = False; return self.send(dict(af, note="Removed from Antigravity CLI plugins."))
+            return self.send(af)
+        if p == "/api/routines":
+            now = time.time()
+            bp = [
+                {"id": "morning-brief", "title": "Morning Project Briefing", "tagline": "Start the day with git status, recent commits, and open blockers.", "icon": "sun",
+                 "schedule": {"kind": "daily", "hour": 9, "minute": 0, "days": [1, 2, 3, 4, 5]}, "schedule_label": "Weekdays at 9:00 AM", "full_auto": False, "grace_minutes": 60,
+                 "prompt": "Check git status, recent commits since yesterday, and any pending work in PROJECT.md or TODOs."},
+                {"id": "test-watch", "title": "Test & Lint Watch", "tagline": "Run your test suite cleanly and surface only new regressions.", "icon": "shield",
+                 "schedule": {"kind": "interval", "every_minutes": 360}, "schedule_label": "Every 6 hours", "full_auto": False, "grace_minutes": 30,
+                 "prompt": "Run the project's fast checks (tests and typecheck/lint). Summarize only failures."},
+                {"id": "eod-wrap", "title": "End-of-Day Progress Wrap", "tagline": "Summarize today's commits, changed files, and loose ends.", "icon": "moon",
+                 "schedule": {"kind": "daily", "hour": 17, "minute": 30, "days": [1, 2, 3, 4, 5]}, "schedule_label": "Weekdays at 5:30 PM", "full_auto": False, "grace_minutes": 90,
+                 "prompt": "Review today's git log and working tree changes. Draft a crisp end-of-day recap."},
+                {"id": "weekly-sweep", "title": "Weekly Maintenance Sweep", "tagline": "Spot stale branches, outdated notes, and cleanup opportunities.", "icon": "sparkles",
+                 "schedule": {"kind": "weekly", "hour": 10, "minute": 0, "days": [1]}, "schedule_label": "Mon at 10:00 AM", "full_auto": False, "grace_minutes": 180,
+                 "prompt": "Audit the workspace for merged branches, dead TODOs, and docs that drifted from code."},
+                {"id": "repo-watch", "title": "Repo Watch (Zero-Token)", "tagline": "Poll git status with exponential backoff (1m to 15m) and wake an agent only when changes appear.", "icon": "shield",
+                 "schedule": {"kind": "interval", "every_minutes": 1}, "schedule_label": "Every minute", "full_auto": False, "grace_minutes": 15,
+                 "pre_check": "git status --short && git rev-parse --short HEAD", "pre_check_mode": "on_change", "watch_backoff": True, "worktree": False,
+                 "max_consecutive_failures": 3, "max_run_minutes": 10,
+                 "prompt": "New repository changes were detected by the pre-check gate. Inspect the diff and summarize what changed concisely."},
+                {"id": "custom", "title": "Custom Routine", "tagline": "Start from scratch with your own prompt, schedule, skills, and notepad.", "icon": "clock",
+                 "schedule": {"kind": "manual"}, "schedule_label": "Manual only", "full_auto": False, "grace_minutes": 30, "prompt": ""},
+            ]
+            rt = S.setdefault("routines", [
+                {"id": "rt-demo-1", "name": "Morning Project Briefing", "enabled": True, "project": A,
+                 "schedule": {"kind": "daily", "hour": 9, "minute": 0, "days": [1, 2, 3, 4, 5]},
+                 "schedule_label": "Weekdays at 9:00 AM", "effective_interval_minutes": None,
+                 "prompt": "Summarize yesterday's commits, open PRs, and top blockers in PROJECT.md before standup.",
+                 "skills": ["review"], "ai": "claude", "model": None, "effort": "medium", "full_auto": False, "notify": True, "grace_minutes": 60,
+                 "pre_check": None, "pre_check_mode": "on_change", "watch_backoff": False, "backoff_step": 0,
+                 "worktree": True, "worktree_branch": "fridae/routine-rt-demo-1", "context_from": ["rt-demo-2"],
+                 "max_consecutive_failures": 3, "consecutive_failures": 1, "circuit_open": False, "max_run_minutes": 15,
+                 "notepad": {"last_commit_sha": "4ff78e1", "focus_area": "ui/routines"}, "notepad_bytes": 38,
+                 "created_at": now - 86400 * 5, "updated_at": now - 3600, "next_run_at": now + 14400, "last_run_at": now - 7200,
+                 "last_status": "ok", "last_error": None, "last_chat_id": "a1", "running_chat_id": None,
+                 "runs": [{"id": "run-101", "started_at": now - 7200, "finished_at": now - 7142, "status": "ok", "chat_id": "a1", "trigger": "schedule",
+                           "summary": "All 1,388 desktop Rust tests green. Isolated worktree branch ready for review.", "error": None, "worktree_branch": "fridae/routine-rt-demo-1"}]},
+                {"id": "rt-demo-2", "name": "Repo & CI Watch", "enabled": True, "project": A,
+                 "schedule": {"kind": "interval", "every_minutes": 1}, "schedule_label": "Every minute", "effective_interval_minutes": 5,
+                 "prompt": "Inspect new git diffs and run fast checks. Flag only newly broken tests or lint regressions.",
+                 "skills": ["test-plan"], "ai": "gemini", "model": "gemini-4-carbon-high", "effort": None, "full_auto": True, "notify": True, "grace_minutes": 15,
+                 "pre_check": "git status --short && git rev-parse --short HEAD", "pre_check_mode": "on_change", "watch_backoff": True, "backoff_step": 2,
+                 "worktree": False, "worktree_branch": None, "context_from": [],
+                 "max_consecutive_failures": 3, "consecutive_failures": 0, "circuit_open": False, "max_run_minutes": 10,
+                 "notepad": {"last_green_suite": "1388/1388"}, "notepad_bytes": 25,
+                 "created_at": now - 86400 * 2, "updated_at": now - 180, "next_run_at": now + 300, "last_run_at": now - 180,
+                 "last_status": "skipped", "last_error": None, "last_chat_id": "a1", "running_chat_id": None,
+                 "runs": [{"id": "run-102", "started_at": now - 180, "finished_at": now - 179, "status": "skipped", "chat_id": None, "trigger": "schedule",
+                           "summary": "Pre-check unchanged (digest matched). Next check in 5m.", "error": None, "worktree_branch": None},
+                          {"id": "run-100", "started_at": now - 21600, "finished_at": now - 21530, "status": "ok", "chat_id": "a1", "trigger": "schedule",
+                           "summary": "Zero TypeScript errors; desktop and headless Rust suites both passed.", "error": None, "worktree_branch": None}]},
+                {"id": "rt-demo-3", "name": "Nightly Dependency Audit", "enabled": False, "project": A,
+                 "schedule": {"kind": "weekly", "hour": 10, "minute": 0, "days": [1]}, "schedule_label": "Mon at 10:00 AM", "effective_interval_minutes": None,
+                 "prompt": "Check outdated crates and npm packages and report security advisories.",
+                 "skills": [], "ai": None, "model": None, "effort": None, "full_auto": False, "notify": True, "grace_minutes": 180,
+                 "pre_check": "cargo audit -q", "pre_check_mode": "on_nonzero", "watch_backoff": False, "backoff_step": 0,
+                 "worktree": False, "worktree_branch": None, "context_from": [],
+                 "max_consecutive_failures": 3, "consecutive_failures": 3, "circuit_open": True, "max_run_minutes": 15,
+                 "notepad": {"_circuit_tripped_at": str(int(now - 3600)), "_last_failure": "Registry index unreachable (offline)."}, "notepad_bytes": 68,
+                 "created_at": now - 86400 * 10, "updated_at": now - 3600, "next_run_at": None, "last_run_at": now - 3600,
+                 "last_status": "circuit_open", "last_error": "Circuit breaker opened after 3 failures. Last error: Registry index unreachable (offline).",
+                 "last_chat_id": "a1", "running_chat_id": None,
+                 "runs": [{"id": "run-099", "started_at": now - 3600, "finished_at": now - 3590, "status": "error", "chat_id": None, "trigger": "schedule",
+                           "summary": None, "error": "Registry index unreachable (offline).", "worktree_branch": None}]},
+            ])
+            if body is not None:
+                act = body.get("action")
+                if act == "preview_schedule":
+                    sc = body.get("schedule") or {}
+                    kind = sc.get("kind", "manual")
+                    lbl = "Manual only" if kind == "manual" else ("Every %d min" % int(sc.get("every_minutes", 60)) if kind == "interval" else ("Cron: %s" % sc.get("expr", "")) if kind == "cron" else "Scheduled at %02d:%02d" % (int(sc.get("hour", 9)), int(sc.get("minute", 0))))
+                    return self.send({"ok": True, "label": lbl, "next_run_at": None if kind == "manual" else now + 3600})
+                if act == "test_pre_check":
+                    return self.send({"ok": True, "exit_code": 0, "digest": "a8c91d4f20b3e7c1093a", "output": "M app-rs/src/routines.rs\n4ff78e1", "timed_out": False, "duration_ms": 14})
+                if act == "reset_circuit":
+                    for item in rt:
+                        if item["id"] == body.get("id"):
+                            item["circuit_open"] = False
+                            item["consecutive_failures"] = 0
+                            item["enabled"] = True
+                            item["last_status"] = None
+                            item["last_error"] = None
+                            item["next_run_at"] = now + 3600
+                if act == "toggle":
+                    for item in rt:
+                        if item["id"] == body.get("id"):
+                            item["enabled"] = bool(body.get("enabled", not item["enabled"]))
+                            if item["enabled"]:
+                                item["circuit_open"] = False
+                                item["consecutive_failures"] = 0
+                            item["next_run_at"] = (now + 3600) if item["enabled"] else None
+                elif act == "delete":
+                    S["routines"] = [item for item in rt if item["id"] != body.get("id")]
+                elif act == "create":
+                    rt.insert(0, {"id": "rt-new-%d" % len(rt), "name": body.get("name", "Routine"), "enabled": True, "project": body.get("project"),
+                                  "schedule": body.get("schedule", {"kind": "manual"}), "schedule_label": "Custom schedule", "effective_interval_minutes": None,
+                                  "prompt": body.get("prompt", ""), "skills": body.get("skills", []), "ai": body.get("ai"), "model": body.get("model"),
+                                  "effort": body.get("effort"), "full_auto": bool(body.get("full_auto")), "notify": bool(body.get("notify", True)),
+                                  "grace_minutes": int(body.get("grace_minutes", 30)), "pre_check": body.get("pre_check"), "pre_check_mode": body.get("pre_check_mode", "on_change"),
+                                  "watch_backoff": bool(body.get("watch_backoff")), "backoff_step": 0, "worktree": bool(body.get("worktree")), "worktree_branch": None,
+                                  "context_from": body.get("context_from", []), "max_consecutive_failures": int(body.get("max_consecutive_failures", 3)),
+                                  "consecutive_failures": 0, "circuit_open": False, "max_run_minutes": int(body.get("max_run_minutes", 15)),
+                                  "notepad": body.get("notepad", {}), "notepad_bytes": 0,
+                                  "created_at": now, "updated_at": now, "next_run_at": now + 3600, "last_run_at": None, "last_status": None,
+                                  "last_error": None, "last_chat_id": None, "running_chat_id": None, "runs": []})
+                elif act == "update":
+                    for item in rt:
+                        if item["id"] == body.get("id"):
+                            for k in ("name", "prompt", "project", "schedule", "skills", "ai", "model", "effort", "full_auto", "notify", "grace_minutes",
+                                      "pre_check", "pre_check_mode", "watch_backoff", "worktree", "context_from", "max_consecutive_failures", "max_run_minutes", "notepad"):
+                                if k in body: item[k] = body[k]
+                elif act == "notepad_set":
+                    for item in rt:
+                        if item["id"] == body.get("id"): item.setdefault("notepad", {})[body["key"]] = body.get("value", "")
+                elif act == "notepad_del":
+                    for item in rt:
+                        if item["id"] == body.get("id"): item.get("notepad", {}).pop(body.get("key"), None)
+            return self.send({"ok": True, "routines": S["routines"], "blueprints": bp})
         if p == "/api/promos" and os.environ.get("MOCK_DEMO"):
             sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import demo
             return self.send({"cards": demo.promos(time.time())})

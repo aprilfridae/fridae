@@ -6,9 +6,10 @@
 .o-graph { position: relative; min-width: 0; min-height: 0; }
 /* the 3D views (ui/src/graph3d): the theme's own plain background (the far specks of the sky are drawn on the
    canvas), the canvas on it and the names laid over it */
-.g3 { position: absolute; inset: 0; overflow: hidden; background: var(--bg); }
-/* the dark theme's sky: the black of space, a touch lighter in the middle, never blue */
-.g3.g3-space { background: radial-gradient(ellipse 120% 90% at 50% 45%, #0b0b0c 0%, #060606 55%, #020202 100%); }
+.g3 { position: absolute; inset: 0; overflow: hidden; background: transparent; }
+/* the dark theme's sky: a subtle radial vignette over --bg (keeps custom --bg visible; off in transparent mode so the WebGL canvas stays transparent) */
+.g3.g3-space { background: radial-gradient(ellipse 120% 90% at 50% 45%, transparent 0%, rgba(0, 0, 0, 0.32) 58%, rgba(0, 0, 0, 0.62) 100%); }
+html[data-transparent="1"] .g3.g3-space { background: transparent; }
 /* a name's second line (how many notes a category holds); on the night sky the names glow out of the dark */
 .g3-l small { display: block; font-size: 11px; line-height: 14px; font-weight: 400; opacity: 0.62; text-align: center; letter-spacing: 0; }
 .g3.g3-space .g3-l.l-cat { text-shadow: 0 1px 10px #000, 0 0 2px #000; }
@@ -52,8 +53,10 @@
 /* the note that is open, beside the map on the right */
 .kn-panel { position: absolute; z-index: 2; top: 60px; right: 12px; bottom: 12px; width: min(440px, calc(100% - 340px)); min-width: 280px; display: flex; flex-direction: column;
   border-radius: var(--r-l); border: 1px solid var(--line-strong); box-shadow: var(--shadow-pop);
-  background: color-mix(in srgb, var(--bg) 88%, transparent); -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation)); backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  background: color-mix(in srgb, var(--bg) 18%, color-mix(in srgb, var(--bg) var(--glass-opacity), transparent));
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation)); backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
   animation: arrive var(--t-mid) var(--ease) backwards; }
+@supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) { .kn-panel { background: var(--bg); } }
 @container overview (max-width: 640px) { .kn-panel { left: 12px; width: auto; min-width: 0; top: 104px; } }
 .kn-head { display: flex; align-items: flex-start; gap: 8px; padding: 16px 12px 0 20px; }
 .kn-title { flex: 1; min-width: 0; }

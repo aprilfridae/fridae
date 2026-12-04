@@ -180,7 +180,8 @@ def chart_text(snap, chart, limit=100):
 def digest(snap):
     """The summary an agent reads: small enough to take in at once, with ids for looking closer."""
     out = ["Roblox public charts, %s. %d games seen across %d charts. Top Playing Now holds %s players; median like ratio %s%%."
-           % (snap["date"], snap["games_seen"], len(snap["charts"]), _count(snap["players_in_top"]), snap["median_likes"]),
+           % (snap["date"], snap["games_seen"], len(snap["charts"]), _count(snap["players_in_top"]),
+              "?" if snap["median_likes"] is None else snap["median_likes"]),
            *(["Roblox limited the lookups: age and visits are missing for %d of the games (shown as ?)." % (snap["games_seen"] - snap["details_for"])]
              if snap["details_for"] < snap["games_seen"] else []),
            "", "GENRES (from Top Playing Now; young = under a year old; earning / rising = how many of the genre are in those charts)",
@@ -203,9 +204,10 @@ def digest(snap):
     return "\n".join(out)
 
 
-def run(action, a=None):
+def run(action, a=None, snap=None):
     a = a or {}
-    snap = snapshot()
+    if snap is None:
+        snap = snapshot()
     if action == "chart":
         return chart_text(snap, str(a.get("chart") or ""))
     if action == "snapshot":
@@ -215,10 +217,11 @@ def run(action, a=None):
 
 def _cmd(a):
     # --out is the command line's: the tool itself (rbx_research) writes no file
+    snap = snapshot()
     if a.out:
         from rbxpaths import write_json
-        write_json(a.out, snapshot())
-    print(run(a.action, {"chart": a.chart}))
+        write_json(a.out, snap)
+    print(run(a.action, {"chart": a.chart}, snap=snap))
 
 
 def register(sub):

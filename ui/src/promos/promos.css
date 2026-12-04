@@ -8,7 +8,7 @@
 body.setup .pr-side, body.usage .pr-side { visibility: hidden; }
 .pr-nav .st-menu button > small.pr-n { margin-left: auto; flex: none; font-size: 12px; font-weight: 400; color: var(--faint); font-variant-numeric: tabular-nums; }
 .pr-nav .st-menu button > small.pr-warn { color: var(--warn); }
-.pr-thumb { flex: none; width: 12px; height: 20px; border-radius: 3px; object-fit: cover; background: var(--press); outline: 1px solid var(--line-strong); outline-offset: -1px; }
+.pr-thumb { flex: none; width: 12px; height: 20px; border-radius: min(3px, var(--r-s)); object-fit: cover; background: var(--press); outline: 1px solid var(--line-strong); outline-offset: -1px; }
 .pr-spin, .pr-idle { flex: none; width: 12px; height: 12px; margin: 0 1px; border-radius: 50%; }
 .pr-spin { border: 1.5px solid color-mix(in srgb, var(--text) 18%, transparent); border-top-color: var(--accent); animation: pr-spin 900ms linear infinite; }
 .pr-idle { border: 1.5px solid color-mix(in srgb, var(--text) 30%, transparent); }
@@ -22,7 +22,7 @@ body.setup .pr-side, body.usage .pr-side { visibility: hidden; }
 .pr-page .act { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; }
 /* a finished promo: the video large on the left, the rest beside it; on a narrow page, the video above */
 .pr-one { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 32px; align-items: start; }
-.pr-player video { display: block; height: min(600px, calc(100vh - 160px)); aspect-ratio: 9 / 16; border-radius: 16px; background: #000; border: 1px solid var(--line); object-fit: cover; }
+.pr-player video { display: block; height: min(600px, calc(100vh - 160px)); aspect-ratio: 9 / 16; border-radius: var(--r-l); background: #000; border: 1px solid var(--line); object-fit: cover; }
 .pr-info { display: flex; flex-direction: column; gap: 20px; min-width: 0; padding-top: 4px; }
 .pr-info .pr-meta { margin-top: -16px; }
 .pr-saved { min-height: 18px; margin: 6px 0 0; font-size: 12px; color: var(--dim); }
@@ -52,7 +52,7 @@ body.setup .pr-side, body.usage .pr-side { visibility: hidden; }
 .pr-chip { display: inline-flex; align-items: center; gap: 8px; max-width: 260px; height: 32px; padding: 0 4px 0 10px; border-radius: var(--r-m); background: var(--press); border: 1px solid var(--line); font-size: 13px; color: var(--text); animation: pr-pop 300ms var(--ease) backwards; }
 .pr-chip > svg { flex: none; color: var(--dim); }
 .pr-chip > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pr-chip button { flex: none; width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; color: var(--dim); }
+.pr-chip button { flex: none; width: 22px; height: 22px; border-radius: calc(var(--r-s) * 0.75); display: grid; place-items: center; color: var(--dim); }
 .pr-chip button:hover { background: var(--hover); color: var(--text); }
 @keyframes pr-pop { from { opacity: 0; transform: scale(0.9); } }
 .pr-brief { display: block; width: 100%; box-sizing: border-box; resize: none; padding: 12px 14px 6px; border: 0; background: none; font: 14px/1.5 var(--sans); color: var(--text); outline: none; -webkit-user-select: text; user-select: text; }

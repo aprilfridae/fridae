@@ -16,7 +16,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { cell } from "../store";
 import { pal, palView, closePalette } from "../palette/state";
-import { TabShape, drawerPaths } from "./tab";
+import { TabShape, drawerPaths, drawerRadius } from "./tab";
 
 export const TAB_W = 148, TAB_H = 16;
 /* the top bar's height (its glass is the bar's, reaching up behind it); the tab hangs in the middle of the page */
@@ -26,10 +26,11 @@ const FOOT_W = 64, FOOT_H = 16;
 const UP = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5l2.5-2.5L7 5.5" /></svg>;
 /* a drawer's outline with the close tab hanging from the middle of its foot, grown f of the way (0: none): the tab's
    own outline is spliced into the drawer's foot, so the two are one line; its fill is added to the drawer's */
-function withFoot(w: number, h: number, at: { dx: number; dy?: number; k: number }, f: number) {
+function withFoot(w: number, h: number, at: { dx: number; dy?: number; k: number; flushLeft?: boolean }, f: number) {
   const p = drawerPaths(w, h, at);
   if (f < 0.01 || w < FOOT_W + 60) return p;
-  const dy = at.dy || 0, fx = +(at.dx + (w - FOOT_W) / 2).toFixed(2);
+  const dy = at.dy || 0, r = drawerRadius(w, h);
+  const fx = +(at.dx + (at.flushLeft ? (w - 2 * r - FOOT_W) / 2 : (w - FOOT_W) / 2)).toFixed(2);
   /* the drawer's foot line, half a pixel in (drawerPaths' Y at h - 0.5) */
   const yl = dy + 0.5 + (h - 1) * at.k;
   const t = drawerPaths(FOOT_W, FOOT_H, { dx: fx, dy: yl - 0.5, k: f });
@@ -45,7 +46,7 @@ const DOWN = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="cur
    `stay`: a selector for what a press does not close it on (Find: the chat itself, whose matches it shows).
    `dismiss`: how it is closed. A drawer that has one is a menu: a press anywhere outside it closes it, and a small tab
    with an arrow hangs from its foot (one outline with it) that closes it too, for whoever doesn't think of Escape. */
-export type Drawer = { w: number; h: number | "fit"; body: any; most?: number; fill?: boolean; dim?: boolean; dismiss?(): void; stay?: string } | null;
+export type Drawer = { w: number; h: number | "fit"; body: any; most?: number; fill?: boolean; dim?: boolean; align?: "center" | "left"; noFoot?: boolean; dismiss?(): void; stay?: string } | null;
 /* how far down the window an open drawer reaches once grown (0: none), so what it would cover is brought below it */
 const reaches = new Map<HTMLElement, number>();
 /* (two bars can be on the page, the chat's and the Overview's: only the one in view answers) */
@@ -89,6 +90,8 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
   const dimEl = useRef<HTMLDivElement>(null), sayEl = useRef<HTMLSpanElement>(null), foot = useRef<HTMLButtonElement>(null);
   /* whether the drawer out (or the last one, shrinking away) is a menu, with a close tab */
   const menu = useRef(false);
+  /* whether the drawer out (or shrinking away) is anchored under the bar's left end (e.g. ConvMenu under chat title) */
+  const leftMode = useRef(false);
   /* the palette, when it is this bar's tab it grows out of: over any other drawer asked for */
   const ps = pal.use(), P = palView.Body;
   if (ps.open && ps.host === keep && P) drawer = { w: 660, h: "fit", most: 560, fill: true, dim: true, dismiss: () => closePalette(true), body: <P drawer /> };
@@ -100,6 +103,7 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
   /* whether the pointer is on the top bar (hov), and the keyboard on the tab (keys) */
   const foldT = useRef(0), hov = useRef(false), keys = useRef(false), leaveT = useRef(0);
   const [shown, setShown] = useState<Drawer>(null);
+  const shownRef = useRef<Drawer>(null); shownRef.current = shown;
   const live = useRef<Drawer>(null); live.current = drawer || null;
   /* one drawer taking another's place (the palette closing onto Jump to latest, say): what the old one held stays as it
      was drawn, fading out over the new, rather than vanishing in one frame; `op` and `dim` are where it was fading
@@ -133,14 +137,27 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
   const want = () => {
     if (!layout.current.ready) measureLayout();
     const d = live.current, W = layout.current.width || 800;
-    const p = d || sayRef.current || outRef.current || hov.current || keys.current || noHover() ? 1 : 0;
-    if (!d) return sayRef.current && sayEl.current ? { w: Math.max(TAB_W, Math.min(W - 32, sayEl.current.offsetWidth + 44)), h: TAB_H, p } : { w: TAB_W, h: TAB_H, p };
+    const closingLeft = leftMode.current && (!d || d.align !== "left");
+    if (closingLeft) {
+      /* shrink smoothly from full height down to a small tab first (p=1), then flatten cleanly into the line (p=0)
+         so oh = dh * out never collapses quadratically in two frames */
+      return { w: 120, h: TAB_H, p: size.current.h < 38 ? 0 : 1 };
+    }
+    const closingCenter = !leftMode.current && !!d && d.align === "left";
+    if (closingCenter) {
+      /* retract any active centered drawer or visible center tab in center coordinates before leftMode opens */
+      return { w: TAB_W, h: TAB_H, p: size.current.h < 38 ? 0 : 1 };
+    }
+    if (!d) {
+      const p = sayRef.current || outRef.current || hov.current || keys.current || noHover() ? 1 : 0;
+      return sayRef.current && sayEl.current ? { w: Math.max(TAB_W, Math.min(W - 32, sayEl.current.offsetWidth + 44)), h: TAB_H, p } : { w: TAB_W, h: TAB_H, p };
+    }
     let h = d.h as number;
     if (d.h === "fit") {
       const kid = box.current && (box.current.firstElementChild as HTMLElement | null);
       h = Math.min(room(), d.most || Infinity, Math.max(60, kid ? (d.fill ? fitOf(kid) : kid.offsetHeight) + 1 : 200));
     }
-    return { w: Math.max(TAB_W, Math.min(d.w, W - 32)), h, p };
+    return { w: Math.max(TAB_W, Math.min(d.w, W - (d.align === "left" ? 24 : 32))), h, p: 1 };
   };
 
   /* the glass is cut to the top bar, the bar and the tab (or the drawer it grew into) as one shape, drawn again as the
@@ -150,7 +167,9 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
     if (!el || !g) return;
     if (!layout.current.ready) measureLayout();
     const b = layout.current, w = b.width, h = b.height, s = size.current;
-    const dw = Math.max(TAB_W * 0.6, s.w), dh = Math.max(TAB_H * 0.6, s.h), x = +((w - dw) / 2).toFixed(2);
+    const dw = Math.max(TAB_W * 0.6, s.w), dh = Math.max(TAB_H * 0.6, s.h);
+    const flushLeft = leftMode.current;
+    const x = flushLeft ? 0 : +((w - dw) / 2).toFixed(2);
     /* how far out of the line it stands (flat while the top bar is not pointed at), and so how tall it is now */
     const out = Math.max(0, s.p), oh = dh * out;
     /* the tab follows the outline: wider when it holds a name, and as tall as it is now, so its arrow rides the
@@ -158,9 +177,12 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
     if (tab.current) { tab.current.style.left = x + "px"; tab.current.style.width = dw + "px"; tab.current.style.height = oh.toFixed(2) + "px"; }
     /* what the drawer holds: in its shape, seen once it has mostly grown; the tab's arrow goes as it grows */
     /* (shrinking away, it fades against the height it had grown to) */
-    const t = want(); if (live.current) peak.current = t.h;
+    const closingLeft = leftMode.current && (!live.current || live.current.align !== "left");
+    const closingCenter = !leftMode.current && !!live.current && live.current.align === "left";
+    const closing = closingLeft || closingCenter;
+    const t = want(); if (live.current && !closing) peak.current = t.h;
     const full = peak.current;
-    const kind = live.current ? live.current.body.type : null;
+    const kind = closing ? null : live.current ? live.current.body.type : null;
     if (watch.current !== kind) { watch.current = kind; arrived.current = false; side.current = 0; }
     if (kind && !arrived.current) {
       const sd = Math.abs(dh - t.h) < 0.5 ? 0 : Math.sign(dh - t.h);
@@ -169,34 +191,39 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
     const there = !!kind && arrived.current;
     const k = there ? 1 : Math.max(0, Math.min(1, (dh - TAB_H) / Math.max(1, full - TAB_H)));
     /* a menu's close tab: out once it has mostly grown, back in as it shrinks away */
-    if (live.current) menu.current = !!live.current.dismiss;
+    if (live.current && !closing) menu.current = !!live.current.dismiss && !live.current.noFoot;
     const f = menu.current && dw >= FOOT_W + 60 ? Math.max(0, Math.min(1, (k - 0.6) / 0.4)) * out : 0;
-    const p = withFoot(dw, dh, { dx: x, k: out }, f);
-    if (edge.current) edge.current.setAttribute("d", `M0 0.5H${x}L` + p.line.slice(1) + `H${w.toFixed(2)}`);
+    const r = drawerRadius(dw, dh);
+    const p = withFoot(dw, dh, { dx: x, k: out, flushLeft }, f);
+    if (edge.current) edge.current.setAttribute("d", (flushLeft ? p.line : `M0 0.5H${x}L` + p.line.slice(1)) + `H${w.toFixed(2)}`);
     g.style.bottom = -(oh - 1 + FOOT_H * f) + "px";
-    g.style.clipPath = `path('M0 0H${w}V${(TOP + h).toFixed(2)}H0Z${withFoot(dw, dh, { dx: x, dy: TOP + h - 1, k: out }, f).fill}')`;
+    g.style.clipPath = `path('M0 0H${w}V${(TOP + h).toFixed(2)}H0Z${withFoot(dw, dh, { dx: x, dy: TOP + h - 1, k: out, flushLeft }, f).fill}')`;
     if (foot.current) {
       const st = foot.current.style;
-      st.left = (x + (dw - FOOT_W) / 2) + "px"; st.top = `calc(100% + ${(oh - 1.5).toFixed(2)}px)`; st.height = (FOOT_H * f).toFixed(2) + "px";
+      st.left = (x + (flushLeft ? (dw - 2 * r - FOOT_W) / 2 : (dw - FOOT_W) / 2)) + "px"; st.top = `calc(100% + ${(oh - 1.5).toFixed(2)}px)`; st.height = (FOOT_H * f).toFixed(2) + "px";
       st.opacity = String(Math.max(0, (f - 0.4) / 0.6)); st.pointerEvents = f > 0.6 ? "" : "none";
       foot.current.tabIndex = f > 0.6 ? 0 : -1;
       /* while it is not there, it is not for the keyboard or a screen reader either */
       const hidden = f <= 0.6; foot.current.toggleAttribute("inert", hidden); foot.current.setAttribute("aria-hidden", hidden ? "true" : "false");
     }
+    const innerW = flushLeft ? Math.max(0, dw - r - 1) : dw;
+    const cornerR = flushLeft ? `${Math.max(0, r - 0.5).toFixed(2)}px ${Math.max(0, (r - 0.5) * out).toFixed(2)}px` : "";
     if (box.current) {
       /* (shrinking onto a smaller drawer, what it holds comes only as the outline nears its size) */
-      const op = there ? 1 : Math.max(0, Math.min((k - 0.55) / 0.45, live.current ? 1 - Math.max(0, dh - t.h) / 40 : 1));
-      const st = box.current.style; st.left = x + "px"; st.width = dw + "px"; st.height = oh + "px"; st.opacity = String(op); opNow.current = op;
+      const op = (there ? 1 : Math.max(0, Math.min((k - 0.55) / 0.45, live.current && !closing ? 1 - Math.max(0, dh - t.h) / 40 : 1))) * (closing ? out : 1);
+      const st = box.current.style; st.left = x + "px"; st.width = innerW + "px"; st.height = oh + "px"; st.borderBottomRightRadius = cornerR; st.opacity = String(op); opNow.current = op;
       const kid = box.current.firstElementChild as HTMLElement | null;
-      if (kid && live.current) kid.style.maxHeight = live.current.h === "fit" && !live.current.fill ? room() + "px" : "";
+      if (kid && live.current && !closing) kid.style.maxHeight = live.current.h === "fit" && !live.current.fill ? Math.min(room(), live.current.most || Infinity) + "px" : "";
     }
     /* what the drawer it took the place of held, fading out in the same shape */
     const lv = leavingRef.current, gone = lv ? Math.max(0, 1 - (performance.now() - lv.at) / SWAP_FADE) : 0;
-    if (lv && leaveBox.current) { const st = leaveBox.current.style; st.left = x + "px"; st.width = dw + "px"; st.height = oh + "px"; st.opacity = String(lv.op * gone); }
+    if (lv && leaveBox.current) { const st = leaveBox.current.style; st.left = x + "px"; st.width = innerW + "px"; st.height = oh + "px"; st.borderBottomRightRadius = cornerR; st.opacity = String(lv.op * gone); }
     if (lv && !gone) { leavingRef.current = null; redraw((n) => n + 1); }
     if (tab.current) {
-      tab.current.style.opacity = String(Math.max(0, 1 - k * 2.5) * Math.min(1, Math.max(0, out - 0.3) / 0.6)); tab.current.style.pointerEvents = k > 0.05 || out < 0.5 ? "none" : "";
-      tab.current.classList.toggle("saying", !!sayRef.current && !live.current && dh < TAB_H + 6);
+      const hideTab = leftMode.current;
+      tab.current.style.opacity = hideTab ? "0" : String(Math.max(0, 1 - k * 2.5) * Math.min(1, Math.max(0, out - 0.3) / 0.6));
+      tab.current.style.pointerEvents = hideTab || k > 0.05 || out < 0.5 ? "none" : "";
+      tab.current.classList.toggle("saying", !hideTab && !!sayRef.current && !live.current && dh < TAB_H + 6);
     }
     /* the page dimmed under a drawer that asks for it; one going away for another that does not lightens with it */
     const dimOp = live.current && live.current.dim ? k : lv && lv.d.dim ? lv.dim * gone : k;
@@ -209,7 +236,13 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
   /* the spring, run until the drawer is the size wanted (started again whenever that changes) */
   const run = () => {
     const s = size.current;
-    if (still()) { const t = want(); s.w = t.w; s.h = t.h; s.p = t.p; s.vw = s.vh = s.vp = 0; drawRef.current(); if (!live.current) setShown(null); return; }
+    if (still()) {
+      leftMode.current = !!(live.current && live.current.align === "left");
+      leavingRef.current = null;
+      const t = want(); s.w = t.w; s.h = t.h; s.p = t.p; s.vw = s.vh = s.vp = 0; drawRef.current();
+      setShown(live.current);
+      return;
+    }
     if (running.current) return;
     running.current = true;
     let then = performance.now();
@@ -225,13 +258,41 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
         s.vh += (STIFF * (t.h - s.h) - DAMP * s.vh) * dt; s.h += s.vh * dt;
         s.vp += (STIFF * (t.p - s.p) - DAMP * s.vp) * dt; s.p += s.vp * dt;
       }
-      const done = Math.abs(t.w - s.w) < 0.3 && Math.abs(t.h - s.h) < 0.3 && Math.abs(s.vw) < 2 && Math.abs(s.vh) < 2 && Math.abs(t.p - s.p) < 0.01 && Math.abs(s.vp) < 0.1;
+      const closingLeft = leftMode.current && (!live.current || live.current.align !== "left");
+      const closingCenter = !leftMode.current && !!live.current && live.current.align === "left";
+      const flatEnough = (closingLeft || closingCenter) && t.p === 0 && s.p <= 0.005;
+      const done = flatEnough || (Math.abs(t.w - s.w) < 0.3 && Math.abs(t.h - s.h) < 0.3 && Math.abs(s.vw) < 2 && Math.abs(s.vh) < 2 && Math.abs(t.p - s.p) < 0.01 && Math.abs(s.vp) < 0.1);
       if (done) { s.w = t.w; s.h = t.h; s.p = t.p; s.vw = s.vh = s.vp = 0; }
       const fading = !!leavingRef.current;
       drawRef.current();
       if (!done || fading) raf.current = requestAnimationFrame(step);
       else {
         running.current = false;
+        if (closingLeft) {
+          leftMode.current = false;
+          leavingRef.current = null;
+          if (live.current) {
+            setShown(live.current);
+            s.w = TAB_W; s.h = TAB_H; s.p = 0; s.vw = s.vh = s.vp = 0;
+            drawRef.current();
+            runRef.current();
+            return;
+          }
+          setShown(null);
+          s.w = TAB_W; s.h = TAB_H; s.p = 0; s.vw = s.vh = s.vp = 0;
+          drawRef.current();
+          if (outRef.current || hov.current || keys.current || noHover()) runRef.current();
+          return;
+        }
+        if (closingCenter) {
+          leftMode.current = true;
+          leavingRef.current = null;
+          setShown(live.current);
+          s.w = 120; s.h = TAB_H; s.p = 0; s.vw = s.vh = s.vp = 0;
+          drawRef.current();
+          runRef.current();
+          return;
+        }
         if (!live.current) setShown(null);
         /* a name held by the tab: a moment, then a tab again */
         const sy = sayRef.current;
@@ -285,7 +346,10 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
     const down = (ev: PointerEvent) => {
       const d = live.current, el = me.current, t = ev.target as Element | null;
       if (!d || !d.dismiss || !el || !t || !t.closest) return;
-      if (el.contains(t) || t.closest(".menu, .ctx, [role=menu], [role=dialog], .modal, .toast, [data-opens-drawer]")) return;
+      const inside = d.align === "left"
+        ? (box.current && box.current.contains(t)) || (foot.current && foot.current.contains(t))
+        : el.contains(t);
+      if (inside || t.closest(".menu, .ctx, [role=menu], [role=dialog], .modal, .toast, [data-opens-drawer]")) return;
       if (d.stay && t.closest(d.stay)) return;
       d.dismiss();
     };
@@ -297,8 +361,31 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
 
   /* the drawer asked for (or let go, or another in its place): sprung to its size, then the body is let go once it is a
      tab again. One that fits what it holds grows again as that changes (its files arrive, a fold opens). */
-  const open = !!drawer, dW = drawer ? drawer.w : 0, dH = drawer ? drawer.h : 0, body0 = drawer ? drawer.body.type : null;
-  useLayoutEffect(() => { if (open) setShown(drawer!); runRef.current(); }, [open, dW, dH, body0, say && say.n]);
+  const open = !!drawer, dW = drawer ? drawer.w : 0, dH = drawer ? drawer.h : 0, dAlign = drawer ? drawer.align || "center" : "", body0 = drawer ? drawer.body.type : null;
+  useLayoutEffect(() => {
+    if (open) {
+      const wantLeft = dAlign === "left";
+      if (wantLeft) {
+        if (!leftMode.current) {
+          const s = size.current;
+          if (still() || (!shownRef.current && s.p <= 0.01)) {
+            leftMode.current = true;
+            s.w = 120; s.h = TAB_H; s.p = 0; s.vw = s.vh = s.vp = 0;
+            setShown(drawer!);
+          }
+          /* otherwise let the active centered drawer or visible center tab retract cleanly in center coordinates
+             first; `step()` switches into leftMode and sprouts this drawer once center is flat */
+        } else {
+          setShown(drawer!);
+        }
+      } else if (!leftMode.current) {
+        setShown(drawer!);
+      }
+      /* if leftMode is currently open and a centered drawer (e.g. Jump to latest) replaces it, keep the left drawer
+         in `shown` until it finishes morphing shut, then hand off smoothly to the centered drawer in `run()` */
+    }
+    runRef.current();
+  }, [open, dW, dH, dAlign, body0, say && say.n]);
   /* (a drawer fading out keeps the spring's frames coming until it has gone) */
   useLayoutEffect(() => { if (leavingRef.current) { running.current = false; cancelAnimationFrame(raf.current); runRef.current(); } }, [body0]);
   /* (watched again only when what it holds is another element: watching anew on every drawing of the bar made the
@@ -322,11 +409,13 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
     if (!v && onTuck) onTuck();
     try { localStorage.setItem(keep, v ? "1" : "0"); } catch (e) {}
   };
-  const now = drawer || shown;
+  const isClosingLeft = leftMode.current && (!drawer || drawer.align !== "left");
+  const isClosingCenter = !leftMode.current && !!drawer && drawer.align === "left" && !still() && (!!shown || size.current.p > 0.01);
+  const now = isClosingLeft || isClosingCenter ? shown : drawer || shown;
   const body = now ? now.body : null;
-  /* another drawer in the place of the one drawn (seen at all): the old one goes on being drawn, as it was, fading out */
+  /* another drawer in the place of the one drawn (seen at all, in the same alignment): the old one goes on being drawn, as it was, fading out */
   const was = drawn.current;
-  if (was && now && was.body.type !== now.body.type && opNow.current > 0.02 && !still()) leavingRef.current = { d: was, at: performance.now(), op: opNow.current, dim: dimNow.current };
+  if (was && now && was.body.type !== now.body.type && (was.align || "center") === (now.align || "center") && opNow.current > 0.02 && !still()) leavingRef.current = { d: was, at: performance.now(), op: opNow.current, dim: dimNow.current };
   drawn.current = now;
   const lv = leavingRef.current;
   return (

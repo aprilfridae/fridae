@@ -1,11 +1,9 @@
 # Quality gates, run on every push to main and on every pull request:
 #   * clippy, failing only on what app-rs/clippy.toml forbids (starting a process without the spawn lock, paths::Start)
-#   * the app's own tests (cargo test) on Linux, and the server build (no window) compiling
-#   * the Windows build compiling (cargo check on Windows)
+#   * the app's own tests (cargo test) on Linux (window + server builds), Windows, and macOS
+#   * UI TypeScript type-checking (tsc --noEmit) and bundle freshness (esbuild + git diff --exit-code)
 #   * the Python unit tests
-# Left out on purpose: tsc (the UI is built by esbuild, which does not type-check, and nobody has yet checked that the
-# UI's types pass, so a tsc step could fail on old code) and clippy's other lints (about the code's style, not its behaviour; turning them on
-# would fail the build on old code). Each can be added once the code passes it.
+# Clippy's other style lints are left off (-A clippy::all) so only the disallowed_methods ban fails the build.
 name: Checks
 
 on:
@@ -90,11 +88,13 @@ jobs:
         with:
           workspaces: app-rs
 
-      - name: Windows clippy & tests
+      - name: Windows clippy (spawn-lock ban)
         working-directory: app-rs
-        run: |
-          cargo clippy -- -A clippy::all -D clippy::disallowed_methods
-          cargo test
+        run: cargo clippy -- -A clippy::all -D clippy::disallowed_methods
+
+      - name: Windows tests
+        working-directory: app-rs
+        run: cargo test
 
   rust-check-macos:
     runs-on: macos-latest
@@ -108,11 +108,12 @@ jobs:
         with:
           workspaces: app-rs
 
-      - name: macOS check & clippy
+      - name: macOS check, clippy & tests
         working-directory: app-rs
         run: |
           cargo check
           cargo clippy -- -A clippy::all -D clippy::disallowed_methods
+          cargo test
 
   ui-checks:
     runs-on: ubuntu-22.04
@@ -128,12 +129,13 @@ jobs:
           python-version: "3.13"
 
       - name: Install TypeScript and esbuild (outside repo)
-        run: npm install --prefix /tmp/ui-tools --no-save typescript esbuild
+        run: npm install --prefix /tmp/ui-tools --no-save typescript@5.8.3 esbuild@0.28.1
 
       - name: Type-check UI (tsc --noEmit) & build bundles
         run: |
           /tmp/ui-tools/node_modules/.bin/tsc -p ui/tsconfig.json --noEmit
           PATH="/tmp/ui-tools/node_modules/.bin:$PATH" python3 ui/build.py
+          git diff --exit-code ui/app.js ui/app.css ui/graph3d.js
 
   python-tests:
     runs-on: ubuntu-22.04

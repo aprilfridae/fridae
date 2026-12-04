@@ -91,8 +91,10 @@ jobs:
           echo "LINUXDEPLOY_GTK=$RUNNER_TEMP/tools/linuxdeploy-plugin-gtk.sh" >> "$GITHUB_ENV"
           echo "APPIMAGETOOL=$RUNNER_TEMP/tools/appimagetool" >> "$GITHUB_ENV"
 
-      - name: Build the AppImage and the .tar.gz
-        run: python packaging/build_linux.py
+      - name: Build the AppImage, .tar.gz, and headless .tar.gz
+        run: |
+          python packaging/build_linux.py
+          python packaging/build_linux.py --headless
 
       - uses: actions/upload-artifact@v4
         with:
@@ -100,6 +102,7 @@ jobs:
           path: |
             build-out/Fridae-linux-x86_64.AppImage
             build-out/Fridae-linux-x86_64.tar.gz
+            build-out/Fridae-linux-x86_64-headless.tar.gz
 
       - name: Start the AppImage for a while and check that its window's page came up
         run: |
@@ -108,9 +111,9 @@ jobs:
           echo "--- what it printed"; cat open-out.txt
           test -s "$FRIDAE_URL_FILE" && echo "page: $(cat "$FRIDAE_URL_FILE")"
 
-      - name: The app's tests on Linux (the cfg(unix) and Linux paths, run here for the first time)
+      - name: The app's tests on Linux (desktop + headless Linux paths)
         working-directory: app-rs
-        run: cargo test
+        run: cargo test && cargo test --no-default-features
 
 
   # Attaches the build to the release. It downloads the build above and runs nothing from it, and the tag arrives
@@ -134,4 +137,4 @@ jobs:
         run: |
           case "$RELEASE_TAG" in *[!A-Za-z0-9._-]*) echo "::error::the release tag has characters a tag does not use"; exit 1 ;; esac
           case "$RELEASE_TAG" in -*|"") echo "::error::the release tag is empty or starts with a dash"; exit 1 ;; esac
-          gh release upload --clobber --repo "$REPO" -- "$RELEASE_TAG" build-out/Fridae-linux-x86_64.AppImage build-out/Fridae-linux-x86_64.tar.gz
+          gh release upload --clobber --repo "$REPO" -- "$RELEASE_TAG" build-out/Fridae-linux-x86_64.AppImage build-out/Fridae-linux-x86_64.tar.gz build-out/Fridae-linux-x86_64-headless.tar.gz

@@ -16,7 +16,7 @@ import "./learning.css";
 
 type Ai = { id: string; name: string; installed?: boolean; models?: [string, string][] };
 type Pending = { id: string; kind: string; title?: string; summary?: string; because?: string; flag?: string; chat?: string; review?: string; at?: number };
-type State = { set: any; ais: Ai[]; pending: Pending[]; busy: string; err: string };
+type State = { set: any; ais: Ai[]; pending: Pending[]; busy: string; err: string; synthBusy?: boolean; synthMsg?: string; synthPatterns?: { target: string; text: string; confidence?: string }[] };
 
 const KIND: Record<string, string> = { note: "Note", rule: "Rule", profile: "About you", skill_patch: "Skill fix", skill_new: "New skill" };
 /* the reviewer's flag as the chip says it: 'May contradict “Keep the test server warm”' */
@@ -74,6 +74,26 @@ function ModelRow({ ai, chosen, dflt }: { ai: Ai; chosen: string; dflt: string }
   );
 }
 
+async function runSynthesis() {
+  if (ln.get().synthBusy) return;
+  put({ synthBusy: true, synthMsg: "", err: "" });
+  try {
+    const r = await post("/api/learning/synthesize", {});
+    if (!r || !r.ok) {
+      put({ synthBusy: false, err: (r && r.error) || "Pattern synthesis did not finish." });
+      return;
+    }
+    const patterns = Array.isArray(r.patterns) ? r.patterns : [];
+    put({
+      synthBusy: false,
+      synthPatterns: patterns,
+      synthMsg: patterns.length ? `Found ${patterns.length} recurring pattern${patterns.length === 1 ? "" : "s"}.` : "No new cross-session patterns found yet.",
+    });
+  } catch {
+    put({ synthBusy: false, err: "Could not reach the app." });
+  }
+}
+
 export function Learning() {
   const st = ln.use();
   useEffect(() => { if (!st.set) load(); }, []);
@@ -86,8 +106,8 @@ export function Learning() {
         desc="Now and then a smaller model reads what you said in a chat and keeps the corrections worth remembering as notes, rules or skill fixes. You can undo each one under the reply it came from."
         ctl={<Switch id="ln-switch" label="Learn from my chats" on={on} onChange={(v) => save({ learning: v ? "on" : "off" })} />}
         more={<>
-          <p>Fridae looks back after every 10 of your messages or 25 steps, when a chat ends, or when you type <code>/learn</code>. It only keeps what you said yourself, quoting your words, and never takes anything from tool output or web pages.</p>
-          <p>Each review keeps at most a few things, skips anything already known, and marks a note that may contradict one you have. Nothing is ever deleted: an undo puts the file back as it was.</p>
+          <p>Fridae looks back after every 10 of your messages or 25 steps, right before a chat compacts, after verified autonomous task runs (distilling reusable skills from complex trajectories), or when you type <code>/learn</code>.</p>
+          <p>Every item is scanned for secrets, prompt injection, and unsafe commands before saving, tracks skill success/failure outcomes for self-refinement, and can be undone anytime.</p>
         </>} />
       <SettingsRow id="ln-save" hidden={!on} title="When something is learned" desc="Save it straight away with an Undo, or wait for your OK under the reply and here."
         ctl={<Segmented label="When something is learned" options={[{ value: "now", label: "Save right away" }, { value: "ask", label: "Ask me first" }]}
@@ -95,6 +115,23 @@ export function Learning() {
       <SettingsRow id="ln-models" cls="ln-models-row" hidden={!on || !ais.length} title="Reviewer model"
         desc="The model that reviews a chat, for each AI you have. A ChatGPT chat is reviewed by your default AI."
         after={<div class="ln-models">{ais.map((a) => <ModelRow key={a.id} ai={a} chosen={String(chosen[a.id] || "")} dflt={String(defaults[a.id] || "")} />)}</div>} />
+      <SettingsRow id="ln-synth" hidden={!on} find="pattern synthesis dialectic honcho user model trajectory" title="Cross-session pattern synthesis"
+        desc="Review recent corrections and change history to surface recurring working-style patterns for About you and your always-on agents."
+        ctl={<button type="button" class="pill sm" id="b-ln-synth" disabled={!!st.synthBusy} onClick={runSynthesis}>{st.synthBusy ? "Synthesizing…" : "Synthesize now"}</button>}
+        after={(st.synthMsg || (st.synthPatterns && st.synthPatterns.length > 0)) ? (
+          <div class="ln-synth-out">
+            {st.synthMsg && <p class="sub">{st.synthMsg}</p>}
+            {st.synthPatterns && st.synthPatterns.length > 0 && (
+              <ul class="ln-list">
+                {st.synthPatterns.map((p, i) => (
+                  <li class="ln-item" key={i}>
+                    <div class="ln-text"><b><span class="k">{p.target === "about_you" ? "About you" : p.target}</span>{p.text}</b></div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        ) : undefined} />
       {waiting && (
         <div class="sr ln-wait" id="ln-wait">
           <div class="ln-wait-head">

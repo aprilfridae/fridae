@@ -14,7 +14,7 @@ import { store, useStore } from "../store";
 import { H } from "../chat/host";
 import { host } from "../host";
 import { isGameProj } from "../project/kind";
-import { closeSetup, closeUsage, openSetup, openUsage } from "../windows";
+import { closeRoutines, closeSetup, closeUsage, openRoutines, openSetup, openUsage } from "../windows";
 import { goScreen } from "../screen";
 
 /* "Restart to update", or how far the download is. With chats at work the first press only asks. */
@@ -38,15 +38,15 @@ function Update() {
 export function Foot() {
   /* on a brand-new install the welcome card walks through signing in, so the dot waits until that card is done */
   const welcome = useStore((s) => !!(s.status && (s.status as any).first_run));
-  const off = useStore((s) => s.notConnected), usage = useStore((s) => s.usageOpen), setup = useStore((s) => s.settings.open);
+  const off = useStore((s) => s.notConnected), usage = useStore((s) => s.usageOpen), setup = useStore((s) => s.settings.open), routines = useStore((s) => s.routinesOpen);
   const view = useStore((s) => s.nav.view), game = useStore((s) => isGameProj(s.nav.proj ?? s.nav.home));
   const said = off ? "Not connected: " + off.join(", ") + ". Press to see how to fix it." : undefined;
   const foot = useRef<HTMLDivElement>(null), seg = useRef<HTMLElement>(null);
-  const here = setup ? "setup" : usage ? "usage" : view === "all" ? "overview" : view === "promos" ? "promos" : "chat";
+  const here = setup ? "setup" : usage ? "usage" : routines ? "routines" : view === "all" ? "overview" : view === "promos" ? "promos" : "chat";
   /* the lit icon's background slides from the last one to it (again once Promos has grown in or shrunk away) */
   useEffect(() => { requestAnimationFrame(() => H.slideMark(seg.current)); const t = setTimeout(() => H.slideMark(seg.current), 260); return () => clearTimeout(t); }, [here, game]);
-  /* Chat and Overview are pages of the window: Settings or Usage over them closes first */
-  const toPage = (v: string) => goScreen(() => { closeSetup(); closeUsage(); if (v === "all" ? view !== "all" : view !== v) (v === "all" ? host.showAll() : host.setView(v)); });
+  /* Chat and Overview are pages of the window: Settings, Usage or Routines over them closes first */
+  const toPage = (v: string) => goScreen(() => { closeSetup(); closeUsage(); closeRoutines(); if (v === "all" ? view !== "all" : view !== v) (v === "all" ? host.showAll() : host.setView(v)); });
   useEffect(() => {
     const el = foot.current; if (!el) return;
     const ro = new ResizeObserver(() => document.documentElement.style.setProperty("--foot-h", el.offsetHeight + "px"));
@@ -68,6 +68,9 @@ export function Foot() {
           </button>
           <button class={here === "usage" ? "on" : ""} id="b-use" aria-label="Usage" title="Usage" aria-pressed={here === "usage" ? "true" : "false"} onClick={() => (here === "usage" ? closeUsage() : openUsage())}>
             <svg aria-hidden="true" width="16" height="16" viewBox="5 5 90 90" fill="currentColor"><path fill-rule="evenodd" d="M30.55,60.926h15.2c0.467,0,0.851,0.166,1.149,0.5c0.334,0.301,0.5,0.684,0.5,1.15 v23.65c0,0.465-0.166,0.85-0.5,1.148c-0.299,0.334-0.683,0.5-1.149,0.5h-15.2c-0.467,0-0.866-0.166-1.199-0.5 c-0.334-0.299-0.5-0.684-0.5-1.148v-23.65c0-0.467,0.166-0.85,0.5-1.15C29.684,61.092,30.083,60.926,30.55,60.926z M5,35.727 c0-0.434,0.167-0.801,0.5-1.102c0.3-0.332,0.684-0.5,1.149-0.5h15.201c0.467,0,0.866,0.168,1.199,0.5 c0.301,0.301,0.45,0.668,0.45,1.102v50.5c0,0.465-0.149,0.85-0.45,1.148c-0.333,0.334-0.732,0.5-1.199,0.5H6.649 c-0.466,0-0.85-0.166-1.149-0.5C5.167,87.076,5,86.691,5,86.227V35.727z M54.25,12.125H69.5c0.467,0,0.851,0.168,1.149,0.5 c0.334,0.268,0.5,0.635,0.5,1.102v72.5c0,0.465-0.166,0.85-0.5,1.148c-0.299,0.334-0.683,0.5-1.149,0.5H54.25 c-0.433,0-0.816-0.166-1.149-0.5c-0.301-0.299-0.451-0.684-0.451-1.148v-72.5c0-0.467,0.15-0.834,0.451-1.102 C53.434,12.293,53.817,12.125,54.25,12.125z M76.55,35.727c0-0.434,0.15-0.801,0.45-1.102c0.3-0.332,0.684-0.5,1.149-0.5h15.25 c0.434,0,0.817,0.168,1.15,0.5c0.301,0.301,0.45,0.668,0.45,1.102v50.5c0,0.465-0.149,0.85-0.45,1.148 c-0.333,0.334-0.717,0.5-1.15,0.5h-15.25c-0.466,0-0.85-0.166-1.149-0.5c-0.3-0.299-0.45-0.684-0.45-1.148V35.727z" /></svg>
+          </button>
+          <button class={here === "routines" ? "on" : ""} id="b-routines" aria-label="Director" title="Director: autonomous agents, jobs, plans, connections & skills marketplace" aria-pressed={here === "routines" ? "true" : "false"} onClick={() => (here === "routines" ? closeRoutines() : openRoutines("overview"))}>
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.5" /><circle cx="8" cy="8" r="1.8" fill="currentColor" stroke="none" /></svg>
           </button>
           {/* a game's promo videos: only while a game is (or was last) in front; it grows in and shrinks away */}
           <button class={(here === "promos" ? "on" : "") + (game ? "" : " gone")} id="b-promos" aria-label="Promos" title="Promos: promo videos made from your gameplay clips" aria-pressed={here === "promos" ? "true" : "false"}

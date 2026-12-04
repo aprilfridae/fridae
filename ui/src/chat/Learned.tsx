@@ -1,24 +1,24 @@
 /* The Learned chip under a reply (docs/superpowers/specs/2026-12-02-learning-loop-design.md section 5): after the
    learning reviewer ran (app-rs/src/learning), a quiet pill says what it saved ("Learned 2 things") or, with "Ask me
-   first", what waits ("2 things to learn", with a small warn dot). Pressed, the pill itself becomes the card: the card
-   takes its place with the same top-left corner, its outline grows from the pill's rectangle to its own (the round
-   ends easing to 12px), its fill and border go from the pill's to its own, the pill's words fade with a slight blur
-   where they were while the card's heading and rows come in from that corner, and the reply below moves with its
-   height (420 ms, cubic-bezier(.32,.72,0,1)). Closing runs it backwards in 340 ms and hands back to the pill, focused.
-   The pill and the card never show at once. With reduced motion it simply swaps.
+   first", what waits ("2 things to learn", with a small warn dot). Pressed, the pill itself morphs into the card on
+   the same spring as the top bar's pull-out drawers (PullBar.tsx: STIFF/DAMP): its outline grows smoothly from the
+   pill's dimensions and radius to the card's with an unbroken 1px border, the pill's words fade cleanly out as it
+   grows while the card's body appears once the outline has mostly arrived (no blur or scale), and the reply below
+   tracks its height in lockstep. Closing reverses the same spring (interruptible mid-flight) and hands focus back to
+   the pill. With reduced motion it simply swaps.
    Each row: what kind of thing it is, the line, the user's own words it came from, and Open with Undo (Redo once
    undone), or Save and Skip while it waits. The app keeps the event on the chat (`learned`), and a press's outcome as
    `learned_item`, so a chat opened again shows what was decided. */
-import { useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { openSetup } from "../windows";
 import { touch, type Row } from "./chatStore";
+import { STIFF, DAMP } from "./PullBar";
 import "./learned.css";
 
 type Item = { id: string; kind: string; title: string; summary: string; because?: string; status: string; entry?: string; undo?: string; path?: string; flag?: string; why?: string; busy?: boolean };
 export type Learned = { review: string; items: Item[]; by?: string; ask?: boolean; asked?: boolean; nothing?: boolean; quiet?: boolean; error?: string; source?: boolean; open?: boolean };
 
-const EASE = "cubic-bezier(.32,.72,0,1)";
 const still = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 const svg = (d: any) => <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{d}</svg>;
@@ -89,26 +89,114 @@ export function LearnedChip({ row }: { row: Row }) {
   const l: Learned | undefined = row.learned;
   const wrap = useRef<HTMLDivElement>(null), chip = useRef<HTMLButtonElement>(null), card = useRef<HTMLDivElement>(null);
   const [, redraw] = useState(0);
-  const morphing = useRef<null | { open: boolean; from: DOMRect; h0: number; pill: { bg: string; bc: string } }>(null);
-  /* the morph runs once the card (or the pill) is drawn in the other's place */
+  const [closing, setClosing] = useState(false);
+  const rowRef = useRef(row); rowRef.current = row;
+  const sp = useRef({
+    w: 0, h: 0, vw: 0, vh: 0,
+    cw: 0, ch: 28, fw: 0, fh: 0, fr: 12, peak: 29, measuredKey: "",
+    opening: false, closing: false, arrived: false, side: 0,
+    raf: 0, running: false, pendingOpen: false, focusChip: false,
+  });
+
+  const clearInline = () => {
+    const w = wrap.current, c = card.current;
+    if (w) w.style.height = "";
+    if (c) {
+      c.style.width = ""; c.style.height = ""; c.style.borderRadius = "";
+      const inner = c.querySelector<HTMLElement>(".lc-in"), ghost = c.querySelector<HTMLElement>(".lc-ghost");
+      if (inner) { inner.style.width = ""; inner.style.opacity = ""; }
+      if (ghost) ghost.style.opacity = "";
+    }
+  };
+
+  const drawFrame = () => {
+    const w = wrap.current, c = card.current, s = sp.current;
+    if (!w || !c) return;
+    const tw = s.opening ? s.fw : s.cw, th = s.opening ? s.fh : s.ch;
+    const dw = Math.max(s.cw * 0.6, s.w), dh = Math.max(s.ch * 0.6, s.h);
+    if (s.opening && !s.arrived) {
+      const sd = Math.abs(dh - th) < 0.5 ? 0 : Math.sign(dh - th);
+      if (sd === 0 || (s.side && sd !== s.side)) s.arrived = true;
+      else s.side = sd;
+    }
+    const there = s.opening && s.arrived;
+    const k = there ? 1 : Math.max(0, Math.min(1, (dh - s.ch) / Math.max(1, s.peak - s.ch)));
+    const rad = s.ch / 2 + (s.fr - s.ch / 2) * k;
+    c.style.width = dw.toFixed(2) + "px";
+    c.style.height = dh.toFixed(2) + "px";
+    c.style.borderRadius = rad.toFixed(2) + "px";
+    w.style.height = dh.toFixed(2) + "px";
+    const ghost = c.querySelector<HTMLElement>(".lc-ghost"), inner = c.querySelector<HTMLElement>(".lc-in");
+    if (ghost) ghost.style.opacity = String(Math.max(0, 1 - k * 2.5));
+    if (inner) {
+      const op = there ? 1 : Math.max(0, Math.min((k - 0.55) / 0.45, s.opening ? 1 - Math.max(0, dh - th) / 40 : 1));
+      inner.style.width = Math.max(0, s.fw - 2) + "px";
+      inner.style.opacity = String(op);
+    }
+  };
+
+  const runSpring = () => {
+    const s = sp.current;
+    if (s.running) return;
+    s.running = true;
+    let then = performance.now();
+    const step = (now: number) => {
+      let left = Math.min(1 / 30, Math.max(0, (now - then) / 1000));
+      then = now;
+      const tw = s.opening ? s.fw : s.cw, th = s.opening ? s.fh : s.ch;
+      while (left > 0) {
+        const dt = Math.min(0.004, left);
+        left -= dt;
+        s.vw += (STIFF * (tw - s.w) - DAMP * s.vw) * dt;
+        s.w += s.vw * dt;
+        s.vh += (STIFF * (th - s.h) - DAMP * s.vh) * dt;
+        s.h += s.vh * dt;
+      }
+      const done =
+        Math.abs(tw - s.w) < 0.3 && Math.abs(th - s.h) < 0.3 &&
+        Math.abs(s.vw) < 2 && Math.abs(s.vh) < 2;
+      if (done) { s.w = tw; s.h = th; s.vw = 0; s.vh = 0; }
+      drawFrame();
+      if (!done) s.raf = requestAnimationFrame(step);
+      else {
+        s.running = false;
+        clearInline();
+        if (!s.opening) {
+          s.closing = false;
+          s.focusChip = true;
+          setClosing(false);
+          if (rowRef.current.learned) { rowRef.current.learned.open = false; touch(rowRef.current); }
+        }
+      }
+    };
+    s.raf = requestAnimationFrame(step);
+  };
+
+  useEffect(() => () => {
+    const s = sp.current;
+    cancelAnimationFrame(s.raf);
+    if (s.closing && rowRef.current.learned) rowRef.current.learned.open = false;
+    s.running = false;
+    s.closing = false;
+  }, []);
+
   useLayoutEffect(() => {
-    const m = morphing.current; morphing.current = null;
-    if (!m) return;
-    const w = wrap.current, c = card.current, ch = chip.current;
-    if (!w) return;
-    w.getAnimations({ subtree: true }).forEach((a) => a.finish());
-    if (m.open && c) {
-      const r = c.getBoundingClientRect(), z = r.width / (c.offsetWidth || r.width) || 1;
-      const cw = m.from.width / z, chh = m.from.height / z, fw = c.offsetWidth, fh = c.offsetHeight;
-      const ks = getComputedStyle(c), full = { backgroundColor: ks.backgroundColor, borderColor: ks.borderTopColor };
-      const shut = `inset(0px ${Math.max(0, fw - cw)}px ${Math.max(0, fh - chh)}px 0px round ${chh / 2}px)`, wide = "inset(0px 0px 0px 0px round 12px)";
-      c.animate([{ clipPath: shut, backgroundColor: m.pill.bg, borderColor: m.pill.bc }, { clipPath: wide, ...full }], { duration: 420, easing: EASE });
-      w.animate([{ height: m.h0 + "px" }, { height: w.offsetHeight + "px" }], { duration: 420, easing: EASE });
-      const ghost = c.querySelector<HTMLElement>(".lc-ghost"), inner = c.querySelector<HTMLElement>(".lc-in");
-      if (ghost) ghost.animate([{ opacity: 1, filter: "blur(0)", transform: "none" }, { opacity: 0, filter: "blur(4px)", transform: "translateY(-3px) scale(.96)" }], { duration: 160, easing: "ease-out", fill: "forwards" });
-      if (inner) inner.animate([{ opacity: 0, filter: "blur(3px)", transform: "translate(-6px, -4px) scale(.98)" }, { opacity: 1, filter: "blur(0)", transform: "none" }], { duration: 300, delay: 90, easing: EASE, fill: "backwards" });
+    const s = sp.current, c = card.current, ch = chip.current;
+    if (s.pendingOpen && c) {
+      s.pendingOpen = false;
+      clearInline();
+      s.fw = c.offsetWidth;
+      s.fh = c.offsetHeight;
+      const r = parseFloat(getComputedStyle(c).borderTopLeftRadius);
+      s.fr = Number.isFinite(r) ? r : 12;
+      s.peak = Math.max(s.ch + 1, s.fh);
+      s.w = s.cw; s.h = s.ch; s.vw = 0; s.vh = 0;
+      s.opening = true; s.arrived = false; s.side = 0;
+      drawFrame();
+      runSpring();
       c.focus({ preventScroll: true });
-    } else if (!m.open && ch) {
+    } else if (s.focusChip && ch) {
+      s.focusChip = false;
       ch.focus({ preventScroll: true });
     }
   });
@@ -120,33 +208,56 @@ export function LearnedChip({ row }: { row: Row }) {
   }
   if (!l.items.length) return null;
   const words = chipWords(l);
+  const pillKey = (words.warn ? "1:" : "0:") + words.text;
+
+  const measurePill = () => {
+    const w = wrap.current, s = sp.current;
+    if (s.cw > 0 && s.ch > 0 && s.measuredKey === pillKey) return;
+    if (!w) { s.cw = 132; s.ch = 28; s.measuredKey = pillKey; return; }
+    const probe = document.createElement("button");
+    probe.className = "learn-chip";
+    probe.style.position = "absolute";
+    probe.style.left = "0";
+    probe.style.top = "0";
+    probe.style.visibility = "hidden";
+    probe.style.pointerEvents = "none";
+    const ghost = card.current?.querySelector(".lc-ghost");
+    probe.innerHTML = ghost ? ghost.innerHTML : "";
+    w.appendChild(probe);
+    s.cw = probe.offsetWidth || 132;
+    s.ch = probe.offsetHeight || 28;
+    s.measuredKey = pillKey;
+    probe.remove();
+  };
 
   const open = () => {
-    const ch = chip.current, w = wrap.current;
-    if (still() || !ch || !w || !ch.animate) { l.open = true; touch(row); requestAnimationFrame(() => card.current?.focus({ preventScroll: true })); return; }
-    const cs = getComputedStyle(ch);
-    morphing.current = { open: true, from: ch.getBoundingClientRect(), h0: w.offsetHeight, pill: { bg: cs.backgroundColor, bc: cs.borderTopColor } };
-    l.open = true; touch(row);
+    const ch = chip.current, w = wrap.current, s = sp.current;
+    s.closing = false;
+    if (still() || !ch || !w) { l.open = true; touch(row); requestAnimationFrame(() => card.current?.focus({ preventScroll: true })); return; }
+    s.cw = ch.offsetWidth || 132;
+    s.ch = ch.offsetHeight || 28;
+    s.measuredKey = pillKey;
+    s.pendingOpen = true;
+    l.open = true;
+    touch(row);
   };
   const close = () => {
-    const c = card.current, w = wrap.current;
-    if (still() || !c || !w || !c.animate) { l.open = false; touch(row); requestAnimationFrame(() => chip.current?.focus()); return; }
-    w.getAnimations({ subtree: true }).forEach((a) => a.finish());
-    /* backwards, on the card as it is: its outline shrinks to where the pill will be, then the pill takes over */
-    const probe = document.createElement("button");
-    probe.className = "learn-chip"; probe.style.position = "absolute"; probe.style.visibility = "hidden";
-    probe.innerHTML = (chip.current?.innerHTML) || ""; w.appendChild(probe);
-    const pr = probe.getBoundingClientRect(), ps = getComputedStyle(probe), pill = { backgroundColor: ps.backgroundColor, borderColor: ps.borderTopColor };
-    const z = c.getBoundingClientRect().width / (c.offsetWidth || 1) || 1, cw = pr.width / z, chh = pr.height / z;
-    probe.remove();
-    const fw = c.offsetWidth, fh = c.offsetHeight, ks = getComputedStyle(c);
-    const shut = `inset(0px ${Math.max(0, fw - cw)}px ${Math.max(0, fh - chh)}px 0px round ${chh / 2}px)`, wide = "inset(0px 0px 0px 0px round 12px)";
-    const a = c.animate([{ clipPath: wide, backgroundColor: ks.backgroundColor, borderColor: ks.borderTopColor }, { clipPath: shut, ...pill }], { duration: 340, easing: EASE, fill: "forwards" });
-    w.animate([{ height: w.offsetHeight + "px" }, { height: chh + "px" }], { duration: 340, easing: EASE, fill: "forwards" });
-    const inner = c.querySelector<HTMLElement>(".lc-in"), ghost = c.querySelector<HTMLElement>(".lc-ghost");
-    if (inner) inner.animate([{ opacity: 1, filter: "blur(0)", transform: "none" }, { opacity: 0, filter: "blur(3px)", transform: "translate(-6px, -4px) scale(.98)" }], { duration: 160, easing: "ease-in", fill: "forwards" });
-    if (ghost) ghost.animate([{ opacity: 0, filter: "blur(4px)", transform: "translateY(-3px) scale(.96)" }, { opacity: 1, filter: "blur(0)", transform: "none" }], { duration: 200, delay: 140, easing: "ease-out", fill: "both" });
-    a.onfinish = () => { w.getAnimations({ subtree: true }).forEach((x) => x.cancel()); morphing.current = { open: false, from: pr, h0: 0, pill: { bg: "", bc: "" } }; l.open = false; touch(row); };
+    const c = card.current, w = wrap.current, s = sp.current;
+    if (still() || !c || !w) { cancelAnimationFrame(s.raf); s.running = false; s.closing = false; clearInline(); setClosing(false); l.open = false; touch(row); requestAnimationFrame(() => chip.current?.focus()); return; }
+    if (s.closing && s.running) return;
+    measurePill();
+    if (!s.running) {
+      s.fw = c.offsetWidth;
+      s.fh = c.offsetHeight;
+      const r = parseFloat(getComputedStyle(c).borderTopLeftRadius);
+      s.fr = Number.isFinite(r) ? r : 12;
+      s.peak = Math.max(s.ch + 1, s.fh);
+      s.w = s.fw; s.h = s.fh; s.vw = 0; s.vh = 0;
+    }
+    s.opening = false; s.closing = true; s.arrived = false; s.side = 0;
+    setClosing(true);
+    drawFrame();
+    runSpring();
   };
 
   /* a press on a row: Undo, Redo, Save or Skip, through the app (app-rs/src/server.rs, learning loop routes) */
@@ -177,15 +288,16 @@ export function LearnedChip({ row }: { row: Row }) {
   const settings = () => { openSetup("knowledge"); setTimeout(() => document.getElementById("set-learning")?.scrollIntoView({ block: "start", behavior: "smooth" }), 350); };
 
   const wait = l.items.some(waiting) || (l.ask && l.items.every((it) => it.status !== "saved" && it.status !== "undone"));
+  const showCard = !!l.open || closing;
   return (
     <div class="learn" ref={wrap}>
-      {!l.open && (
+      {!showCard && (
         <button class="learn-chip" ref={chip} aria-expanded="false" onClick={open} title={wait ? "See what Fridae wants to remember from this chat" : "See what Fridae learned from this chat"}>
           {words.warn ? <span class="wait" aria-hidden="true" /> : SPARK}{words.text}{CHEV}
         </button>
       )}
-      {l.open && (
-        <div class="learn-card" ref={card} tabIndex={-1} role="region" aria-label="Learned from this chat" onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } }}>
+      {showCard && (
+        <div class={"learn-card" + (closing ? " closing" : "")} ref={card} tabIndex={closing ? undefined : -1} inert={closing} role="region" aria-label="Learned from this chat" onKeyDown={(e) => { if (e.key === "Escape" && !closing) { e.stopPropagation(); close(); } }}>
           {/* the pill's words, where they were, fading out as the card comes (and back in as it goes) */}
           <span class="lc-ghost" aria-hidden="true">{words.warn ? <span class="wait" /> : SPARK}{words.text}{CHEV}</span>
           <div class="lc-in">

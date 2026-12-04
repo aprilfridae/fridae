@@ -26,16 +26,20 @@ if blend and not os.path.exists(blend):
 scope = {"bpy": bpy, "rbx": rbx, "result": None, "WORK": opts.get("work", "")}
 out = {"ok": True}
 try:
-    src = opts.get("code") or open(opts["script"], encoding="utf-8").read()
+    if opts.get("code") is not None:
+        src = opts["code"]
+    else:
+        with open(opts["script"], encoding="utf-8") as fh:
+            src = fh.read()
     exec(compile(src, opts.get("script") or "<code>", "exec"), scope)
     out["result"] = scope.get("result")
+    if blend and not opts.get("nosave"):
+        abs_blend = os.path.abspath(blend)
+        os.makedirs(os.path.dirname(abs_blend), exist_ok=True)
+        bpy.ops.wm.save_as_mainfile(filepath=abs_blend, check_existing=False)
+        out["saved"] = blend
 except Exception:
     out = {"ok": False, "error": traceback.format_exc()}
-
-if blend and out["ok"] and not opts.get("nosave"):
-    os.makedirs(os.path.dirname(os.path.abspath(blend)), exist_ok=True)
-    bpy.ops.wm.save_as_mainfile(filepath=blend, check_existing=False)
-    out["saved"] = blend
 
 # a leading newline, so the marker starts its own line even when the script's last print had no newline
 print("\nRBXRESULT " + json.dumps(out, default=str))

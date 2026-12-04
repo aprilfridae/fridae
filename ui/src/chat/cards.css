@@ -5,19 +5,19 @@
    (whole on hover or focus); .pill.sm buttons; rem units, so the app's text size scales them; a container query on
    the card's own width: below 420px options stack and descriptions hide. An answered card folds to one 36px line. */
 
-.ask.q-card, .conv .ask.appcard, .conv .ask.night-ask, .conv .ask.app-note, .q-done, .q-wait {
+.ask.q-card, .scroll .ask.appcard, .scroll .ask.night-ask, .scroll .ask.app-note, .q-done, .q-wait {
   width: min(100%, 560px); max-width: 560px; box-sizing: border-box;
 }
-.ask.q-card, .conv .ask.appcard, .conv .ask.night-ask, .conv .ask.app-note {
+.ask.q-card, .scroll .ask.appcard, .scroll .ask.night-ask, .scroll .ask.app-note {
   container: card / inline-size;
   margin: 0.375rem 0 0.75rem; padding: 0.75rem; border-radius: var(--r-m);
   font-size: 0.8125rem; line-height: 1.45;
 }
-.ask.q-card h4, .conv .ask.appcard h4, .conv .ask.night-ask h4, .conv .ask.app-note h4 { margin: 0 0 0.125rem; font-size: 0.875rem; line-height: 1.25rem; font-weight: 600; overflow-wrap: anywhere; }
-.conv .ask.appcard p, .conv .ask.night-ask p, .conv .ask.app-note p { margin: 0 0 0.5rem; font-size: 0.8125rem; line-height: 1.45; max-height: 15rem; overflow-y: auto; }
-.conv .ask.appcard .act, .conv .ask.night-ask .act, .ask.q-card .act { display: flex; flex-wrap: wrap; gap: 0.375rem; }
+.ask.q-card h4, .scroll .ask.appcard h4, .scroll .ask.night-ask h4, .scroll .ask.app-note h4 { margin: 0 0 0.125rem; font-size: 0.875rem; line-height: 1.25rem; font-weight: 600; overflow-wrap: anywhere; }
+.scroll .ask.appcard p, .scroll .ask.night-ask p, .scroll .ask.app-note p { margin: 0 0 0.5rem; font-size: 0.8125rem; line-height: 1.45; max-height: 15rem; overflow-y: auto; }
+.scroll .ask.appcard .act, .scroll .ask.night-ask .act, .ask.q-card .act { display: flex; flex-wrap: wrap; gap: 0.375rem; }
 /* the app's .ask buttons, as small pills */
-.conv .ask.appcard .act .pill, .conv .ask.night-ask .act .pill, .ask.q-card .pill {
+.scroll .ask.appcard .act .pill, .scroll .ask.night-ask .act .pill, .ask.q-card .pill {
   height: var(--h-s); min-height: 0; padding: 0 0.75rem; border-radius: 999px; font-size: 0.75rem; white-space: nowrap;
 }
 
@@ -71,7 +71,7 @@
   .q-foot { justify-content: flex-end; }
 }
 @media (max-width: 480px) {
-  .ask.q-card, .conv .ask.appcard, .conv .ask.night-ask, .conv .ask.app-note { padding: 0.625rem; }
+  .ask.q-card, .scroll .ask.appcard, .scroll .ask.night-ask, .scroll .ask.app-note { padding: 0.625rem; }
 }
 
 /* ---- what waits for the user (review/Waiting.tsx), compact ---- */

@@ -5,13 +5,16 @@
 .main > .dock { position: relative; }
 /* Jump to latest, in the drawer grown out of the chat bar's tab (Head.tsx Latest) */
 .hf-peek { display: flex; align-items: center; justify-content: center; height: 100%; padding: 1px 6px 0; }
-.hf-peek .see-changes { height: 24px; padding: 0 8px; font: 500 12px/1 var(--sans); white-space: nowrap; color: var(--text); background: none; }
-.hf-peek .see-changes:hover, .hf-peek .see-changes:active { color: var(--accent, var(--text)); background: none; }
+.hf-peek .see-changes { height: 24px; padding: 0 8px; font: 500 12px/1 var(--sans); white-space: nowrap; color: var(--dim); background: none; transition: color var(--t-fast) ease; }
+.hf-peek .see-changes:hover, .hf-peek .see-changes:active { color: var(--text); background: none; }
 /* the close tab hanging from a menu out of the top bar (PullBar.tsx): drawn in the drawer's outline, its arrow up */
 .hf-foot { position: absolute; z-index: 2; width: 64px; height: 0; padding: 0; display: grid; place-items: center; overflow: hidden; opacity: 0;
   color: var(--dim); background: none; border: 0; pointer-events: none; }
 .hf-foot:hover, .hf-foot:active { color: var(--text); background: none; }
 .hf-foot:focus-visible { outline-offset: 1px; border-radius: 6px; }
+/* the project's chats menu (Head.tsx ConvMenu), flush to the chat bar's left edge so its text aligns directly under the chat's name (24px text, 16px hover box) */
+.cv-sheet { padding: 6px 16px 10px 16px; overflow-y: auto; overscroll-behavior: contain; }
+.cv-sheet h5 { margin: 0; padding: 6px 8px 4px; font: 500 12px/1.4 var(--sans, inherit); color: var(--dim); }
 .hf-latest { display: flex; align-items: center; height: 100%; padding: 1px 6px 0; }
 .hf-latest button { display: inline-flex; align-items: center; justify-content: center; height: 24px; color: var(--dim); background: none; transition: color var(--t-fast) ease; }
 .hf-latest button:hover, .hf-latest button:active { color: var(--text); background: none; }
@@ -108,10 +111,19 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
 /* When you return: "Compact 640k" or "Keep 640k", pressed while the next message compacts first */
 /* in the chat's pull-down bar (Head.tsx): T3's "Context" row, its label muted, at the bar's right before the chat's state */
 .chathead .ctx-top { margin-left: auto; gap: 4px; }
+.chathead .ctx-top:last-child, .chathead .ctx-top:has(+ .meta:empty) { margin-right: -8px; }
 .chathead .ctx-top + .meta { margin-left: 0; }
 .ctx-l { font-size: 12px; color: var(--faint); white-space: nowrap; }
+.ctx-cache { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 7px; border-radius: var(--r-s); border: 1px solid var(--line);
+  font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--dim); background: var(--muted-bg); }
+.ctx-cache-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--faint); }
+.ctx-cache.warm { border-color: color-mix(in srgb, var(--accent) 32%, transparent); background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--text); }
+.ctx-cache.warm .ctx-cache-dot { background: var(--accent); }
+.ctx-cache.expiring { border-color: color-mix(in srgb, var(--warn) 42%, transparent); background: var(--warn-bg); color: var(--warn-ink); }
+.ctx-cache.expiring .ctx-cache-dot { background: var(--warn); }
+.ctx-cache.cold { color: var(--faint); }
 /* a narrow window drops the numbers first, then the buttons' words (the tooltips still say it all) */
-@media (max-width: 900px) { .ctx-meter .ctx-v { display: none; } }
+@media (max-width: 900px) { .ctx-meter .ctx-v, .ctx-cache { display: none; } }
 @media (max-width: 760px) { .ctx-btn > span:not(.ct-n) { display: none; } }
 
 /* A compaction in the chat: T3 Code's divider (ContextCompactionTimelineRow), its words in the middle of a hairline
@@ -290,11 +302,12 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
 
 /* the line while a chat works (Twinkle.tsx): the atom, what it is doing with a sheen of light running over the words
    (each new step fading in over the last), and how long. It fades in, and fades away as the message comes. */
-.now-line { display: flex; align-items: center; gap: 9px; margin: 2px 0 10px; font-size: 13px; color: var(--dim); max-width: 100%;
+.now-line { display: flex; align-items: center; gap: 8px; min-height: var(--h-s); margin: 2px 0 10px; padding: 2px 0; font-size: 13px; color: var(--dim); max-width: 100%;
   animation: now-in 300ms var(--ease) backwards; }
-.now-line.leaving { animation: now-out 300ms ease forwards; pointer-events: none; }
+.now-line .stars { margin: 0 -4px; }
+.now-line.leaving { overflow: hidden; animation: now-out 300ms ease forwards; pointer-events: none; }
 @keyframes now-in { from { opacity: 0; } }
-@keyframes now-out { from { opacity: 1; max-height: 30px; } to { opacity: 0; max-height: 0; margin: 0; } }
+@keyframes now-out { from { opacity: 1; max-height: 30px; min-height: var(--h-s); padding: 2px 0; } to { opacity: 0; max-height: 0; min-height: 0; padding: 0; margin: 0; } }
 .now-words { display: inline-grid; min-width: 0; }
 .now-words > .now-t { grid-area: 1 / 1; }
 .now-line .now-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: transparent;

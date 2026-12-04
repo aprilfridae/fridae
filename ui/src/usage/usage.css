@@ -14,7 +14,7 @@ button.pname:hover { background: var(--hover); }
 .us-sec > h2, .us-sec-head > h2 { margin: 0; font-size: 14px; line-height: 20px; font-weight: 500; color: var(--text); }
 .us-note { margin: 0; font-size: 12px; line-height: 1.5; color: var(--dim); }
 .us-note:empty { display: none; }
-.us-acct { display: flex; flex-direction: column; gap: 12px; padding: 16px; border-radius: 12px; border: 1px solid var(--line); background: color-mix(in srgb, var(--card) 55%, transparent); }
+.us-acct { display: flex; flex-direction: column; gap: 12px; padding: 16px; border-radius: var(--r-m); border: 1px solid var(--line); background: color-mix(in srgb, var(--card) 55%, transparent); }
 .us-acct > header { display: flex; align-items: baseline; gap: 12px; }
 .us-acct h3 { margin: 0; font-size: 14px; line-height: 20px; font-weight: 500; color: var(--text); }
 .us-acct header span { margin-left: auto; font-size: 12px; color: var(--dim); white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -48,7 +48,7 @@ button.pname:hover { background: var(--hover); }
 .us-kpi-learn .us-kpi-sub { white-space: normal; overflow: visible; }
 .us-kpi-learn .us-kpi-val small { font-size: 13px; font-weight: 500; letter-spacing: 0; color: var(--dim); }
 @media (min-width: 1280px) { .us-kpis { grid-template-columns: repeat(5, minmax(0, 1fr)); } .us-kpi-learn { grid-column: auto; } }
-.us-kpi { display: flex; flex-direction: column; gap: 4px; padding: 14px 16px; border-radius: 12px; border: 1px solid var(--line); background: color-mix(in srgb, var(--card) 60%, transparent); min-width: 0; }
+.us-kpi { display: flex; flex-direction: column; gap: 4px; padding: 14px 16px; border-radius: var(--r-m); border: 1px solid var(--line); background: color-mix(in srgb, var(--card) 60%, transparent); min-width: 0; }
 .us-kpi-lbl { font-size: 11px; line-height: 14px; font-weight: 500; color: var(--dim); letter-spacing: 0.01em; }
 .us-kpi-val { font-size: 22px; line-height: 26px; font-weight: 600; letter-spacing: -0.02em; color: var(--text); font-variant-numeric: tabular-nums; }
 .us-kpi-sub { font-size: 11px; line-height: 15px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
@@ -71,7 +71,7 @@ button.pname:hover { background: var(--hover); }
 .us-sec-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
 .us-big-n { margin-left: auto; font-size: 20px; line-height: 24px; font-weight: 600; letter-spacing: -0.01em; color: var(--text); font-variant-numeric: tabular-nums; }
 .us-big-n small { font-size: 12px; font-weight: 400; letter-spacing: 0; color: var(--dim); }
-.us-card { padding: 16px; border-radius: 12px; border: 1px solid var(--line); background: color-mix(in srgb, var(--card) 55%, transparent); }
+.us-card { padding: 16px; border-radius: var(--r-m); border: 1px solid var(--line); background: color-mix(in srgb, var(--card) 55%, transparent); }
 .us-card-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 12px; }
 .us-card-head h3 { margin: 0; font-size: 14px; line-height: 20px; font-weight: 500; color: var(--text); }
 .us-card-head span { margin-left: auto; font-size: 12px; color: var(--dim); white-space: nowrap; }
@@ -90,14 +90,14 @@ button.pname:hover { background: var(--hover); }
 .us-share-head h3 { margin: 0; font-size: 13px; line-height: 18px; font-weight: 500; color: var(--text); }
 .us-share-head span { font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .us-share-bar { display: flex; height: 8px; gap: 2px; }
-.us-share-seg { height: 100%; min-width: 4px; border-radius: 2px; }
+.us-share-seg { height: 100%; min-width: 4px; border-radius: min(2px, var(--r-s)); }
 .us-share-seg:first-child { border-top-left-radius: 999px; border-bottom-left-radius: 999px; }
 .us-share-seg:last-child { border-top-right-radius: 999px; border-bottom-right-radius: 999px; }
 .us-share-leg { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 0; padding: 0; list-style: none; font-size: 12px; }
 .us-share-leg li { display: inline-flex; align-items: center; gap: 6px; }
 .us-share-btn { display: inline-flex; align-items: center; gap: 6px; padding: 2px 6px; margin: -2px -6px; border-radius: var(--r-s); transition: background-color var(--t-fast) ease; }
 .us-share-btn:hover { background: var(--hover); }
-.us-sw { display: inline-block; width: 8px; height: 8px; border-radius: 2px; flex: none; }
+.us-sw { display: inline-block; width: 8px; height: 8px; border-radius: min(2px, var(--r-s)); flex: none; }
 .us-share-lbl { color: var(--dim); }
 .us-share-val { color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
 .us-share-pct { color: var(--faint); font-variant-numeric: tabular-nums; }
@@ -115,7 +115,7 @@ button.pname:hover { background: var(--hover); }
 
 /* a limit as a ring: it empties as it is used */
 .us-rings { display: grid; grid-template-columns: repeat(auto-fill, minmax(152px, 1fr)); gap: 16px; }
-.ring { position: relative; display: flex; flex-direction: column; align-items: center; gap: 10px; margin: 0; padding: 8px 4px; border-radius: 10px; outline: none; }
+.ring { position: relative; display: flex; flex-direction: column; align-items: center; gap: 10px; margin: 0; padding: 8px 4px; border-radius: var(--r-m); outline: none; }
 .ring > svg { width: 112px; height: 112px; display: block; }
 .ring-track { fill: none; stroke: color-mix(in srgb, var(--text) 8%, transparent); stroke-width: 8; }
 .ring-fill { fill: none; stroke-width: 8; stroke-linecap: round; transform: rotate(-90deg); transform-origin: 50% 50%; animation: ring-in 700ms var(--ease) both; }
@@ -138,21 +138,27 @@ button.pname:hover { background: var(--hover); }
 .days-grid span:last-child { border-top-color: var(--line-strong); }
 .days-grid span::before { content: attr(data-v); position: absolute; right: calc(100% + 8px); top: -8px; font-size: 11px; line-height: 16px; color: var(--faint); font-variant-numeric: tabular-nums; }
 .days-avg { position: absolute; left: 48px; right: 0; border-top: 1px dashed color-mix(in srgb, var(--dim) 45%, transparent); pointer-events: none; z-index: 1; }
-/* the label sits in the axis gutter, like a tick, so the bars never cover it */
-.days-avg span { position: absolute; right: 100%; margin-right: 4px; top: -7px; text-align: right; white-space: nowrap; font-size: 10px; color: var(--dim); background: var(--card); padding: 0 2px; font-variant-numeric: tabular-nums; }
+/* the label sits in the axis gutter, like a tick, so the bars never cover it; frosted fill avoids a solid patch on translucent --bg */
+.days-avg span { position: absolute; right: 100%; margin-right: 4px; top: -7px; text-align: right; white-space: nowrap; font-size: 10px; color: var(--dim);
+  background: color-mix(in srgb, var(--card) 72%, transparent); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+  border-radius: calc(var(--r-s) * 0.5); padding: 0 3px; font-variant-numeric: tabular-nums; }
 .days-cols { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); height: 100%; margin: 0; padding: 0; list-style: none; z-index: 2; }
-.days-col { display: flex; flex-direction: column; justify-content: flex-end; align-items: center; min-width: 0; height: 100%; padding-bottom: 22px; position: relative; border-radius: 6px; outline: none; cursor: default; }
-.days-col::before { content: ""; position: absolute; inset: 0 2px 22px; border-radius: 6px; background: transparent; transition: background-color var(--t-fast) ease; }
+.days-col { display: flex; flex-direction: column; justify-content: flex-end; align-items: center; min-width: 0; height: 100%; padding-bottom: 22px; position: relative; border-radius: calc(var(--r-s) * 0.75); outline: none; cursor: default; }
+.days-col::before { content: ""; position: absolute; inset: 0 2px 22px; border-radius: calc(var(--r-s) * 0.75); background: transparent; transition: background-color var(--t-fast) ease; }
 .days-col.on::before { background: color-mix(in srgb, var(--text) 5%, transparent); }
 .days-col:focus-visible::before { box-shadow: inset 0 0 0 2px var(--focus); }
-.days-bar { position: relative; display: flex; flex-direction: column-reverse; width: min(24px, 68%); background: var(--accent); min-height: 0; border-radius: 4px 4px 0 0; overflow: hidden; transform-origin: bottom; animation: days-in 600ms var(--ease) both; }
+.days-bar { position: relative; display: flex; flex-direction: column-reverse; width: min(24px, 68%); background: var(--accent); min-height: 0; border-radius: calc(var(--r-s) * 0.5) calc(var(--r-s) * 0.5) 0 0; overflow: hidden; transform-origin: bottom; animation: days-in 600ms var(--ease) both; }
 .days-cols.wide .days-bar { width: min(14px, 72%); }
 .days-seg { display: block; width: 100%; flex: none; }
 .days-col:nth-child(n) .days-bar { animation-delay: calc(var(--i, 0) * 14ms); }
 @keyframes days-in { from { transform: scaleY(0); } }
 .days-col small { position: absolute; bottom: 0; left: -4px; right: -4px; height: 18px; text-align: center; font-size: 11px; line-height: 18px; color: var(--faint); white-space: nowrap; }
 .days-col.today small { color: var(--text); font-weight: 500; }
-.days-tip { position: absolute; top: 4px; z-index: 3; min-width: 158px; padding: 8px 10px; border-radius: 8px; background: var(--raised); border: 1px solid var(--line-strong); box-shadow: var(--shadow-pop); font-size: 12px; line-height: 18px; color: var(--dim); pointer-events: none; display: flex; flex-direction: column; gap: 1px; }
+.days-tip { position: absolute; top: 4px; z-index: 3; min-width: 158px; padding: 8px 10px; border-radius: var(--r-s);
+  background: color-mix(in srgb, var(--raised) 18%, color-mix(in srgb, var(--raised) var(--glass-opacity), transparent));
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation)); backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  border: 1px solid var(--line-strong); box-shadow: var(--shadow-pop); font-size: 12px; line-height: 18px; color: var(--dim); pointer-events: none; display: flex; flex-direction: column; gap: 1px; }
+@supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) { .days-tip { background: var(--raised); } }
 .days-tip[data-side="right"] { transform: translateX(14px); }
 .days-tip[data-side="left"] { transform: translateX(calc(-100% - 14px)); }
 .days-tip b { font-weight: 500; color: var(--text); }

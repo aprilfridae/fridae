@@ -1,6 +1,7 @@
 /* What the page knows, in one place, while the old page (ui/index.html) and the new screens live side by side.
    The old page writes here where it already receives data; a screen reads with useStore and is painted again
    when what it reads has changed. */
+import { type RoutinesSnapshot } from "./routines/routines";
 import { useEffect, useReducer, useRef } from "preact/hooks";
 
 /* `machine`: the paired computer it is on (ui/src/remote); its `path` is then "<machine>~<its path there>" */
@@ -34,6 +35,9 @@ export type State = {
   settings: { open: boolean; page: string; n: number };   /* the Settings window: shown, its page, and a count of its openings */
   usageOpen: boolean;                        /* the Usage window is shown */
   usage: UsageToday | null;                  /* today's tokens, and the last 14 days' (usage/usage.ts) */
+  routinesOpen: boolean;                     /* the Routines window is shown */
+  routinesTab?: string | null;               /* optional tab requested on open (e.g. "marketplace", "agents") */
+  routines: RoutinesSnapshot | null;         /* scheduled routines, blueprints, and runs (routines/routines.ts) */
   gh: any;                                   /* GET /api/github/status; null until it has been asked */
   ghNote: string; ghBusy: boolean;           /* GitHub's row: a press that failed, a press on its way */
   engine: EngineRow | null;                  /* the promo engine's row (promos/engine.ts) */
@@ -87,7 +91,7 @@ export type UsageToday = { all: Sum; first: boolean; rows: [string, Sum, string,
 export type EngineRow = { text: string; short: string; button: string; error: string; bar: number; ready: boolean; running: boolean; title: string };
 
 let state: State = { projects: [], projReply: { projects: [] }, review: {}, reviewDone: {}, reviewJump: null, light: null,
-  status: {}, polls: 0, ais: [], curProj: "", settings: { open: false, page: "general", n: 0 }, usageOpen: false, usage: null, gh: null, ghNote: "", ghBusy: false,
+  status: {}, polls: 0, ais: [], curProj: "", settings: { open: false, page: "general", n: 0 }, usageOpen: false, usage: null, routinesOpen: false, routines: null, gh: null, ghNote: "", ghBusy: false,
   engine: null, saved: { chats: [], deleted: [] }, setupOut: "", scale: 100, sideW: 232, theme: { id: "fridae", mode: "dark" },
   followUp: (() => { try { return localStorage.getItem("followup") === "steer" ? "steer" : "queue"; } catch { return "queue"; } })() as FollowUp,
   nav: { view: "chat", proj: null, chat: null, home: null }, chats: [], steps: {}, teams: {}, notConnected: null, machines: [], here: "" };

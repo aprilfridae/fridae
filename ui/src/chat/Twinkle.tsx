@@ -40,12 +40,45 @@ function ensureGlows() {
   };
   return glowSprites;
 }
+let inkProbe: HTMLSpanElement | null = null;
+let inkCtx: CanvasRenderingContext2D | null = null;
+function resolveAccentRgb(light: boolean): [number, number, number] {
+  const fb: [number, number, number] = light ? [39, 39, 42] : [236, 236, 237];
+  const host = document.body || document.documentElement;
+  if (!inkProbe || !inkProbe.isConnected) {
+    inkProbe = document.createElement("span");
+    inkProbe.setAttribute("aria-hidden", "true");
+    inkProbe.style.cssText = "position:fixed;width:0;height:0;overflow:hidden;visibility:hidden;pointer-events:none;";
+    host.appendChild(inkProbe);
+  }
+  const fbRgb = `rgb(${fb[0]}, ${fb[1]}, ${fb[2]})`;
+  inkProbe.style.color = fbRgb;
+  inkProbe.style.color = `var(--accent, ${fbRgb})`;
+  const resolved = getComputedStyle(inkProbe).color.trim();
+  if (!resolved) return fb;
+  const rgbm = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/i.exec(resolved);
+  if (rgbm) return [Math.round(+rgbm[1]), Math.round(+rgbm[2]), Math.round(+rgbm[3])];
+  const srgbm = /^color\(\s*srgb\s+([\d.eE+-]+)\s+([\d.eE+-]+)\s+([\d.eE+-]+)/i.exec(resolved);
+  if (srgbm) {
+    const c = (v: string) => Math.max(0, Math.min(255, Math.round(parseFloat(v) * 255)));
+    return [c(srgbm[1]), c(srgbm[2]), c(srgbm[3])];
+  }
+  if (!inkCtx) {
+    const cv = document.createElement("canvas"); cv.width = cv.height = 1;
+    inkCtx = cv.getContext("2d", { willReadFrequently: true });
+  }
+  if (!inkCtx) return fb;
+  inkCtx.clearRect(0, 0, 1, 1);
+  inkCtx.fillStyle = fbRgb;
+  inkCtx.fillStyle = resolved;
+  inkCtx.fillRect(0, 0, 1, 1);
+  const d = inkCtx.getImageData(0, 0, 1, 1).data;
+  return d[3] > 0 ? [d[0], d[1], d[2]] : fb;
+}
 function readInk() {
-  const root = document.documentElement, said = getComputedStyle(root).getPropertyValue("--accent").trim() || "#ececed";
-  const cv = document.createElement("canvas"); cv.width = cv.height = 1;
-  const x = cv.getContext("2d", { willReadFrequently: true })!; x.fillStyle = "#ececed"; x.fillStyle = said; x.fillRect(0, 0, 1, 1);
-  const d = x.getImageData(0, 0, 1, 1).data;
-  ink = { r: d[0], g: d[1], b: d[2], light: root.dataset.appearance === "light" };
+  const root = document.documentElement, light = root.dataset.appearance === "light";
+  const [r, g, b] = resolveAccentRgb(light);
+  ink = { r, g, b, light };
   inkRead = true;
   glowSprites = null;
   atoms.forEach((a) => { a.drawn = false; });

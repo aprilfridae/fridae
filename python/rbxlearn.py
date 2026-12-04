@@ -76,7 +76,12 @@ def _keep_blob(text):
     return sha
 
 
+_SHA256_HEX = re.compile(r"^[0-9a-f]{64}\Z")
+
+
 def _blob(sha):
+    if not isinstance(sha, str) or not _SHA256_HEX.match(sha):
+        return None
     try:
         with open(os.path.join(learn_dir(), BLOBS, sha), "rb") as f:
             return f.read().decode("utf-8")
@@ -154,17 +159,34 @@ def _trash_place(path):
     """Where a file goes when its making is undone: the Knowledge folder's .trash (keeping the folders it was in)
     for a file in Knowledge, else a .trash beside it. A skill's whole folder goes with its SKILL.md."""
     src = os.path.dirname(path) if os.path.basename(path) == "SKILL.md" else path
-    know = os.path.abspath(rbxpaths.knowledge_dir())
+    know = os.path.realpath(rbxpaths.knowledge_dir())
     absrc = os.path.abspath(src)
-    if absrc.startswith(know + os.sep):
-        dest = os.path.join(know, TRASH, os.path.relpath(absrc, know))
+    realsrc = os.path.realpath(absrc)
+    if rbxpaths.is_inside(realsrc, know) and realsrc != know:
+        dest = os.path.join(know, TRASH, os.path.relpath(realsrc, know))
     else:
         dest = os.path.join(os.path.dirname(absrc), TRASH, os.path.basename(absrc))
     base, ext = os.path.splitext(dest) if os.path.isfile(absrc) else (dest, "")
     n = 2
-    while os.path.exists(dest):
+    while os.path.lexists(dest):
         dest, n = "%s %d%s" % (base, n, ext), n + 1
     return absrc, dest
+
+
+def _move_atomic(src, dest):
+    import errno
+    import shutil
+    try:
+        rbxpaths.replace(src, dest)
+    except OSError as e:
+        if e.errno != errno.EXDEV:
+            raise
+        if os.path.isdir(src) and not os.path.islink(src):
+            shutil.copytree(src, dest, symlinks=True)
+            shutil.rmtree(src)
+        else:
+            rbxpaths.copy_atomic(src, dest)
+            os.remove(src)
 
 
 def undo(entry_id, by="user"):
@@ -187,7 +209,7 @@ def undo(entry_id, by="user"):
         if entry.get("before") is None:
             src, dest = _trash_place(path)
             os.makedirs(os.path.dirname(dest), exist_ok=True)
-            rbxpaths.replace(src, dest)
+            _move_atomic(src, dest)
             put_back = None
         else:
             put_back = _blob(entry["before"])
@@ -206,7 +228,7 @@ def _undo_move(entry, by):
     if _sha(_read(entry["to"])) != entry.get("before") or os.path.lexists(dest):
         return {"ok": False, "why": "Changed since", "path": entry["path"]}
     os.makedirs(os.path.dirname(dest), exist_ok=True)
-    rbxpaths.replace(src, dest)
+    _move_atomic(src, dest)
     body = _read(entry["path"])
     line = {"id": _new_id(), "at": time.time(), "by": by, "chat": entry.get("chat"), "kind": "skill", "action": "undo",
             "path": entry["path"], "before": None, "after": _keep_blob(body), "why": None, "flag": None,
@@ -463,24 +485,26 @@ def flag_of(text):
 # writers note each .md file's body before it changes, on this thread only, and the call's changes are recorded after.
 _ACTIVE = threading.local()
 _WRAPPED = set()
+_WRAP_LOCK = threading.Lock()
 
 
 def _wrap(module, attr):
     key = (module.__name__, attr)
-    if key in _WRAPPED:
-        return
-    real = getattr(module, attr)
+    with _WRAP_LOCK:
+        if key in _WRAPPED:
+            return
+        real = getattr(module, attr)
 
-    def writer(path, *a, **k):
-        seen = getattr(_ACTIVE, "seen", None)
-        if seen is not None and str(path).endswith(".md") and os.path.abspath(path) not in seen:
-            # an empty file is the name a writer claimed a moment before (rbxnotes._reserve): the file is being made
-            seen[os.path.abspath(path)] = _read(path) or None
-        return real(path, *a, **k)
+        def writer(path, *a, **k):
+            seen = getattr(_ACTIVE, "seen", None)
+            if seen is not None and str(path).endswith(".md") and os.path.abspath(path) not in seen:
+                # an empty file is the name a writer claimed a moment before (rbxnotes._reserve): the file is being made
+                seen[os.path.abspath(path)] = _read(path) or None
+            return real(path, *a, **k)
 
-    writer.__wrapped__ = real
-    setattr(module, attr, writer)
-    _WRAPPED.add(key)
+        writer.__wrapped__ = real
+        setattr(module, attr, writer)
+        _WRAPPED.add(key)
 
 
 @contextlib.contextmanager
@@ -490,12 +514,13 @@ def watching(writers):
     moved to the trash) before the change. `record_watched` records what changed."""
     for module, attr in writers:
         _wrap(module, attr)
+    prev = getattr(_ACTIVE, "seen", None)
     seen = {}
     _ACTIVE.seen = seen
     try:
         yield seen
     finally:
-        _ACTIVE.seen = None
+        _ACTIVE.seen = prev
 
 
 def kind_of_path(path):
@@ -626,8 +651,16 @@ def _caps_problem(item):
         if len(" ".join(text.split())) > CAPS["rule"]:
             return "A house rule holds at most 240 characters."
     elif k == "profile":
-        if (item.get("op") or "add") != "remove" and len(text) > CAPS["profile"]:
-            return "An About you line holds at most 200 characters."
+        op = str(item.get("op") or "add").strip().lower()
+        if op not in ("add", "replace", "remove"):
+            return "An About you change must be add, replace or remove."
+        if op in ("add", "replace"):
+            if not text.strip():
+                return "An About you line needs its text."
+            if len(text) > CAPS["profile"]:
+                return "An About you line holds at most 200 characters."
+        if op in ("replace", "remove") and not str(item.get("old") or "").strip():
+            return "An About you %s needs 'old': a few words of the line to change." % op
     elif k == "skill_new":
         if len(text) > CAPS["skill"]:
             return "A skill holds at most 60,000 characters."
@@ -636,6 +669,11 @@ def _caps_problem(item):
     elif k == "skill_patch":
         if not str(item.get("skill") or "").strip() or not str(item.get("old") or ""):
             return "A skill patch needs the skill and the exact text to change."
+        new_val = item.get("new")
+        if new_val is None or not isinstance(new_val, str):
+            return "A skill patch needs 'new' text."
+        if len(new_val) > CAPS["skill"]:
+            return "A skill patch holds at most 60,000 characters."
     return None
 
 
@@ -738,15 +776,6 @@ def check(item, ctx):
     return None, None
 
 
-def _latest_entry(path):
-    """The id of the newest ledger line for path (a write that recorded itself)."""
-    want = os.path.abspath(path)
-    for l in reversed(_lines()):
-        if l.get("path") == want:
-            return l["id"]
-    return None
-
-
 def _write(item, ctx):
     """Writes one checked item by `reviewer`: {path, entry} or {why}."""
     import rbxnotes
@@ -761,11 +790,7 @@ def _write(item, ctx):
                                                                   why=item.get("because"))}
         if k == "rule":
             scope = "game" if item.get("scope") == "game" else "all"
-            root = rbxnotes.folder(scope, project)
-            path = rbxnotes._note_path(root, rbxnotes.RULES_NAME)
-            before = _read(path)
-            rbxnotes.add_rule(item.get("text"), scope, project)
-            after = _read(path)
+            path, before, after = rbxnotes.add_rule(item.get("text"), scope, project, with_snapshot=True)
             return {"path": path, "entry": record("rule", "create" if before is None else "edit", path, before, after,
                                                   "reviewer", chat=chat, why=item.get("because"))}
         if k == "profile":
@@ -773,18 +798,18 @@ def _write(item, ctx):
             for f in ("old", "text"):
                 if item.get(f) is not None:
                     op[f] = item[f]
-            out = rbxnotes.profile_ops([op], by="reviewer", chat=chat)
+            out = rbxnotes.profile_ops([op], by="reviewer", chat=chat, why=item.get("because"))
             if not out.get("ok"):
                 return {"why": out.get("why") or "Not saved."}
             _root, path = rbxnotes._about_path()
-            return {"path": path, "entry": _latest_entry(path)}
+            return {"path": path, "entry": out.get("entry")}
         if k == "skill_patch":
             import rbxskills
             out = rbxskills.patch_skill(item.get("skill"), item.get("old"), item.get("new"), "reviewer",
-                                        set((ctx or {}).get("loaded") or ()), project)
+                                        set((ctx or {}).get("loaded") or ()), project, chat=chat, why=item.get("because"))
             if not out.get("ok"):
                 return {"why": out.get("why") or "Not saved."}
-            return {"path": out["path"], "entry": _latest_entry(out["path"])}
+            return {"path": out["path"], "entry": out.get("entry")}
         if k == "skill_new":
             import rbxskills
             cat, _why = _category_problem(item)
@@ -880,12 +905,12 @@ def pending():
     return out
 
 
-def _settle(path, data, status):
+def _settle(path, data, status, name=None):
     """A decided pending item moves to decided/ (kept, never erased)."""
     d = os.path.join(learn_dir(), DECIDED)
     os.makedirs(d, exist_ok=True)
     data = dict(data, status=status, decided=time.time())
-    rbxpaths.write_atomic(os.path.join(d, os.path.basename(path)), json.dumps(data, ensure_ascii=False).encode("utf-8"))
+    rbxpaths.write_atomic(os.path.join(d, name or os.path.basename(path)), json.dumps(data, ensure_ascii=False).encode("utf-8"))
     try:
         os.remove(path)
     except OSError:
@@ -897,17 +922,34 @@ def decide(pending_id, action):
     path?, entry?, why?, flag?}."""
     if action not in ("save", "skip"):
         return {"ok": False, "id": pending_id, "why": "Say save or skip."}
-    data, path = _read_pending(pending_id)
-    if data is None:
-        return {"ok": False, "id": pending_id, "why": "Nothing waits under that id."}
-    if action == "skip":
-        _settle(path, data, "rejected")
-        return {"ok": True, "id": pending_id, "status": "rejected"}
-    row = apply([data["item"]], data.get("ctx") or {})[0]
-    row["id"] = pending_id
-    if row["ok"]:
-        _settle(path, data, "saved")
-    return row
+    with _locked():
+        data, path = _read_pending(pending_id)
+        if data is None or not os.path.isfile(path):
+            return {"ok": False, "id": pending_id, "why": "Nothing waits under that id."}
+        if action == "skip":
+            _settle(path, data, "rejected")
+            return {"ok": True, "id": pending_id, "status": "rejected"}
+        claiming = path + ".claiming"
+        rbxpaths.replace(path, claiming)
+    try:
+        row = apply([data["item"]], data.get("ctx") or {})[0]
+        row["id"] = pending_id
+        if row["ok"]:
+            with _locked():
+                _settle(claiming, data, "saved", name=os.path.basename(path))
+        else:
+            with _locked():
+                if os.path.isfile(claiming) and not os.path.exists(path):
+                    rbxpaths.replace(claiming, path)
+        return row
+    except BaseException:
+        try:
+            with _locked():
+                if os.path.isfile(claiming) and not os.path.exists(path):
+                    rbxpaths.replace(claiming, path)
+        except BaseException:
+            pass
+        raise
 
 
 def expire(now):
@@ -919,15 +961,19 @@ def expire(now):
         return 0
     gone = 0
     for n in names:
-        data, path = _read_pending(n[:-5])
+        pid = n[:-5]
+        data, path = _read_pending(pid)
         if not data or now - float(data.get("at") or now) < PENDING_DAYS * 86400:
             continue
-        kind = {"skill_patch": "skill", "skill_new": "skill"}.get(data["item"].get("kind"), data["item"].get("kind") or "note")
         with _locked():
+            data, path = _read_pending(pid)
+            if not data or not os.path.isfile(path) or now - float(data.get("at") or now) < PENDING_DAYS * 86400:
+                continue
+            kind = {"skill_patch": "skill", "skill_new": "skill"}.get(data["item"].get("kind"), data["item"].get("kind") or "note")
             _append({"id": _new_id(), "at": now, "by": "reviewer", "chat": data.get("chat"), "kind": kind,
                      "action": "expire", "path": path, "before": None, "after": None,
                      "why": "Waited 30 days for your OK: %s" % data.get("summary"), "flag": None})
-        _settle(path, data, "expired")
+            _settle(path, data, "expired")
         gone += 1
     return gone
 

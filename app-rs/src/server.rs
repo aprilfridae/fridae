@@ -28,7 +28,10 @@ mod first_run;
 type Reply = Response<Cursor<Vec<u8>>>;
 
 fn header(name: &str, value: &str) -> Header {
-    Header::from_bytes(name.as_bytes(), value.as_bytes()).unwrap()
+    Header::from_bytes(name.as_bytes(), value.as_bytes()).unwrap_or_else(|_| {
+        let safe: String = value.chars().filter(|c| c.is_ascii_graphic() || *c == ' ').collect();
+        Header::from_bytes(name.as_bytes(), safe.as_bytes()).expect("ASCII header")
+    })
 }
 
 pub fn reply(code: u16, body: Vec<u8>, ctype: &str) -> Reply {
@@ -134,7 +137,7 @@ fn send_file_with(path: PathBuf, if_none_match: &str, cache_ctl: &str, sandbox: 
                         .map(|n| n.to_string_lossy())
                         .unwrap_or_default()
                         .chars()
-                        .filter(|c| !c.is_control() && *c != '"' && *c != '\\' && *c != ';')
+                        .filter(|c| (c.is_ascii_graphic() || *c == ' ') && *c != '"' && *c != '\\' && *c != ';')
                         .collect::<String>();
                     let fname = if fname.is_empty() { "attachment".to_string() } else { fname };
                     resp = resp.with_header(header("Content-Disposition", &format!("attachment; filename=\"{fname}\"")));
@@ -246,6 +249,9 @@ fn status() -> Value {
         "limits": crate::limits::state(), "plugin": plugin::status(), "git": projects::git_installed(), "gemini": !paths::gemini_key().is_empty(), "gemini_api": paths::gemini_api_on(), "gemini_images": paths::gemini_images_on(), "strong_lead": paths::strong_lead_on(), "compact_idle": paths::compact_idle(), "compact_after": paths::compact_after(), "swarm_ceiling": crate::swarm::ceiling(), "env_keys": paths::env_keys_on(), "settings_put_back": paths::put_back_at_start(), "alerts": crate::alerts::on(), "background_mode": paths::background_mode_on(), "version": VERSION, "update": update::state(), "commands": paths::allowed_commands(), "remote_asks": crate::remote_host::asks_waiting(),
         // a brand-new install: the empty start shows the three-step welcome card (server/first_run.rs)
         "first_run": first_run::open(),
+        "web_mode": web_state().is_some(),
+        "always_on_capable": crate::web_ui::ENABLED_ON_THIS_BUILD,
+        "web_work_dir": web_state().map(|_| PATHS.work.display().to_string()),
     })
 }
 
@@ -297,8 +303,14 @@ fn get(path: &str, url: &str, if_none_match: &str) -> Reply {
         send_json(json!({"projects": projects::list(), "default_parent": projects::default_parent().display().to_string(), "default_parent_plain": projects::default_parent_plain().display().to_string(), "git": projects::git_installed()}))
     } else if path == "/api/status" {
         send_json(status())
+    } else if path == "/api/user-theme" {
+        send_json(crate::user_theme::snapshot())
     } else if path == "/api/promos" {
         send_json(promo_tab::list())
+    } else if path == "/api/routines" {
+        send_json(crate::routines::api_get())
+    } else if path == "/api/agy-fast" {
+        send_json(crate::agy_fast::status())
     } else if path == "/api/codemap" {
         // Overview's Chats map: a project's code map (`codemap`), started in the background when it has none yet
         let project = unescape(&query(url, "path").unwrap_or_default());
@@ -418,6 +430,35 @@ fn learning_get(path: &str, url: &str) -> Option<Reply> {
             Some(v @ Value::Array(_)) => json!({"ok": true, "items": v}),
             _ => json!({"ok": false, "items": [], "error": "What waits for your OK could not be read."}),
         }),
+        // Persistent always-on server agents & durable task queue (strictly headless Linux only)
+        "/api/server-agents" => {
+            if !crate::web_ui::ENABLED_ON_THIS_BUILD {
+                return Some(send_json(json!({"ok": true, "capable": false, "agents": []})));
+            }
+            send_json(crate::server_agents::list_json())
+        }
+        "/api/tasks" => {
+            if !crate::web_ui::ENABLED_ON_THIS_BUILD {
+                return Some(send_json(json!({"ok": true, "capable": false, "tasks": []})));
+            }
+            let agent = query(url, "agent_id");
+            let state = query(url, "state");
+            let project = query(url, "project");
+            send_json(crate::task_queue::list_json(agent.as_deref(), state.as_deref(), project.as_deref()))
+        }
+        "/api/hooks" => {
+            if !crate::web_ui::ENABLED_ON_THIS_BUILD {
+                return Some(send_json(json!({"ok": true, "capable": false, "inbound": [], "outbound": [], "mcp_servers": [], "mcp_presets": []})));
+            }
+            send_json(crate::server_hooks::list_json())
+        }
+        "/api/marketplace" => {
+            let q = query(url, "q").map(|s| unescape(&s.replace('+', " ")));
+            let cat = query(url, "category").map(|s| unescape(&s.replace('+', " ")));
+            let refresh = matches!(query(url, "refresh").as_deref(), Some("1" | "true"));
+            send_json(crate::skill_marketplace::catalog_json(q.as_deref(), cat.as_deref(), refresh))
+        }
+        "/api/learning/sync/export" => send_json(crate::learning::synthesis::export_sync_bundle()),
         // past-chat search (chat_index.rs): Command+K's "Search every chat", ranked as chat_search ranks
         "/api/chats/search" => {
             let q = unescape(&query(url, "q").unwrap_or_default().replace('+', " "));
@@ -911,6 +952,7 @@ fn post(path: &str, body: Value) -> Reply {
         // window shows, for the toolbox's theme_read
         "/api/app-card" => send_json(json!({"ok": crate::app_mcp::card::answer(&text_of("agent"), &text_of("card"), text_of("answer") == "allow")})),
         "/api/theme-now" => send_json(crate::app_mcp::events::report_theme(&body)),
+        "/api/user-theme" => send_json(crate::user_theme::handle_post(&body)),
         "/api/board" => {
             // with an action, the user changes the board; without, it is read
             let project = text_of("path");
@@ -1155,6 +1197,15 @@ fn post(path: &str, body: Value) -> Reply {
         "/api/rag/setup" => send_json(crate::rag::setup(&body)),
         "/api/rag/test" => send_json(crate::rag::test_query(&body)),
         "/api/rag/rebuild" => send_json(crate::rag::rebuild()),
+        // Settings › Knowledge › About you, Skills cleanup, etc.
+        "/api/routines" => send_json(crate::routines::api_post(&body)),
+        "/api/agy-fast" => send_json(match text_of("action").as_str() {
+            "toggle" => crate::agy_fast::set_enabled(body["enabled"].as_bool().unwrap_or(true)),
+            "check" => crate::agy_fast::check_live(),
+            "install_cli" => crate::agy_fast::install_cli_plugin(),
+            "remove_cli" => crate::agy_fast::remove_cli_plugin(),
+            _ => crate::agy_fast::status(),
+        }),
         p if p.starts_with("/api/learning/") || p == "/api/about-you" || p == "/api/skills/cleanup" || p == "/api/vault/mode" || p == "/api/chat/answer" => learning_post(p, &body),
         "/api/remote/discover" | "/api/remote/pair" | "/api/remote/ask" | "/api/remote/ask-wait" | "/api/remote/forget" => send_json(crate::remote_client::api_post(path, &body)),
         "/api/remove" => {
@@ -1170,10 +1221,27 @@ fn post(path: &str, body: Value) -> Reply {
         "/api/connect" | "/api/agents" => send_json(json!({"text": agents::connect_other_agents()})),
         // a sign-in started on another computer prints a link: the page opens it in this computer's browser (the
         // AIs' own sign-in pages only, `signin::sign_in_link`), never in the app's own window
-        "/api/open-link" => send_json(json!({"ok": crate::signin::open_link(&text_of("url"))})),
+        "/api/open-link" => {
+            let url = text_of("url");
+            if web_state().is_some() || crate::web_ui::ENABLED_ON_THIS_BUILD {
+                if crate::signin::sign_in_link(&url) {
+                    send_json(json!({"ok": false, "headless": true}))
+                } else {
+                    send_json(json!({"ok": false}))
+                }
+            } else {
+                send_json(json!({"ok": crate::signin::open_link(&url)}))
+            }
+        }
         // a link in an AI's words (ui/src/chat/md.ts): a web page opens in this computer's browser, and a file or
         // folder is shown in Finder or Explorer (shown, never opened or run)
-        "/api/open-url" => send_json(json!({"ok": web_link(&text_of("url")) && crate::paths::open_that(text_of("url")).is_ok()})),
+        "/api/open-url" => {
+            if web_state().is_some() || crate::web_ui::ENABLED_ON_THIS_BUILD {
+                send_json(json!({"ok": false, "headless": true}))
+            } else {
+                send_json(json!({"ok": web_link(&text_of("url")) && crate::paths::open_that(text_of("url")).is_ok()}))
+            }
+        }
         // a chat's own controls (ui/src/chat/Rows.tsx): Edit and resend and Retry take the chat back to one of its
         // messages (`Agent::rewind` or atomic `Agent::rewind_and_send` when `resend_text` is sent).
         "/api/rewind" => match (target, body["n"].as_u64()) {
@@ -1234,10 +1302,175 @@ fn post(path: &str, body: Value) -> Reply {
             let p = text_of("path");
             send_json(json!({"ok": may_reveal(&p) && crate::promo::reveal_path(&p)}))
         }
+        "/api/server-agents" => {
+            static SERVER_AGENT_CHAT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            if !crate::web_ui::ENABLED_ON_THIS_BUILD {
+                return send_json(json!({"ok": false, "capable": false, "error": "Always-on agents run only on a headless Linux server (fridae-headless)."}));
+            }
+            if body["action"].as_str() == Some("director_chat") {
+                let _chat_guard = SERVER_AGENT_CHAT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                let pick_director = |agents: Vec<crate::server_agents::ServerAgent>| {
+                    agents
+                        .iter()
+                        .find(|a| a.name.eq_ignore_ascii_case("Director"))
+                        .or_else(|| agents.iter().find(|a| a.name.to_ascii_lowercase().contains("director")))
+                        .cloned()
+                };
+                let ag = match pick_director(crate::server_agents::list()) {
+                    Some(existing) => existing,
+                    None => {
+                        let created = crate::server_agents::handle_post(&json!({
+                            "action": "create",
+                            "name": "Director",
+                            "role_summary": "Your permanent always-on cross-project Director: remembers every tidbit, spawns autonomous specialist bots, manages jobs and watches, and coordinates swarms across all projects.",
+                            "system_prompt": "You are the user's permanent always-on Director on this headless Linux server. Talk naturally and take real action immediately: use director_agents to spawn specialist autonomous bots (like an Email Summarizer, PR Reviewer, or Monitor), director_jobs to queue verified background work, director_plans to create/pause recurring watches, rbx_vault to organize and remember every tidbit, and rbx_team to run parallel swarms.",
+                            "full_auto": true,
+                            "worktree_mode": "per_task",
+                            "concurrency": 2,
+                            "daily_token_cap": 3_000_000,
+                            "max_run_minutes": 45,
+                            "max_consecutive_failures": 3
+                        }));
+                        if created["ok"] == true {
+                            crate::task_queue::wake_dispatcher();
+                        }
+                        let found = created["agent"]["id"]
+                            .as_str()
+                            .and_then(crate::server_agents::get)
+                            .or_else(|| pick_director(crate::server_agents::list()));
+                        let Some(created_ag) = found else {
+                            let err = created["error"].as_str().unwrap_or("Could not initialize Director agent.");
+                            return send_json(json!({"ok": false, "error": err}));
+                        };
+                        created_ag
+                    }
+                };
+                if let Some(existing) = ag.standing_chat_id.as_deref()
+                    && (crate::agents::get(existing).is_some() || crate::agents::open_chat(existing).is_some())
+                {
+                    crate::server_hooks::register_chat_agent(existing, &ag.id);
+                    return send_json(json!({"ok": true, "chat_id": existing, "agent": ag.to_json()}));
+                }
+                let proj = ag.projects.first().cloned();
+                let Some(chat) = crate::agents::new_routine_chat(&ag.name, proj, ag.ai.clone(), ag.model.clone()) else {
+                    return send_json(json!({"ok": false, "error": "All agent slots are busy right now."}));
+                };
+                crate::server_hooks::register_chat_agent(&chat.id, &ag.id);
+                crate::server_agents::set_standing_chat(&ag.id, &chat.id);
+                let latest = crate::server_agents::get(&ag.id).unwrap_or(ag);
+                return send_json(json!({"ok": true, "chat_id": chat.id, "agent": latest.to_json()}));
+            }
+            if body["action"].as_str() == Some("chat_open") {
+                let _chat_guard = SERVER_AGENT_CHAT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                let id = text_of("id");
+                let Some(ag) = crate::server_agents::get(&id) else {
+                    return send_json(json!({"ok": false, "error": "That agent was not found."}));
+                };
+                if let Some(existing) = ag.standing_chat_id.as_deref()
+                    && (crate::agents::get(existing).is_some() || crate::agents::open_chat(existing).is_some())
+                {
+                    crate::server_hooks::register_chat_agent(existing, &ag.id);
+                    return send_json(json!({"ok": true, "chat_id": existing}));
+                }
+                let proj = ag.projects.first().cloned();
+                let Some(chat) = crate::agents::new_routine_chat(&ag.name, proj, ag.ai.clone(), ag.model.clone()) else {
+                    return send_json(json!({"ok": false, "error": "All agent slots are busy right now."}));
+                };
+                crate::server_hooks::register_chat_agent(&chat.id, &ag.id);
+                crate::server_agents::set_standing_chat(&ag.id, &chat.id);
+                return send_json(json!({"ok": true, "chat_id": chat.id}));
+            }
+            let res = crate::server_agents::handle_post(&body);
+            if res["ok"] == true {
+                crate::task_queue::wake_dispatcher();
+            }
+            send_json(res)
+        }
+        "/api/tasks" => {
+            if !crate::web_ui::ENABLED_ON_THIS_BUILD {
+                return send_json(json!({"ok": false, "capable": false, "error": "Always-on server task queues run only on a headless Linux server (fridae-headless)."}));
+            }
+            let res = crate::task_queue::handle_post(&body);
+            if res["ok"] == true {
+                crate::task_queue::wake_dispatcher();
+                crate::agents::BUS.put("tasks_changed", json!({}));
+            }
+            send_json(res)
+        }
+        "/api/hooks" => {
+            if !crate::web_ui::ENABLED_ON_THIS_BUILD {
+                return send_json(json!({"ok": false, "capable": false, "error": "Server integrations run only on a headless Linux server (fridae-headless)."}));
+            }
+            send_json(crate::server_hooks::handle_post(&body))
+        }
+        "/api/marketplace" => send_json(crate::skill_marketplace::handle_post(&body)),
+        "/api/learning/sync/import" => match crate::learning::synthesis::import_sync_bundle(&body) {
+            Ok(v) => send_json(v),
+            Err(e) => send_json(json!({"ok": false, "error": e})),
+        },
+        "/api/learning/synthesize" => {
+            static SYNTH_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if SYNTH_BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return send_json(json!({"ok": false, "error": "Pattern synthesis is already running."}));
+            }
+            struct SynthGuard;
+            impl Drop for SynthGuard {
+                fn drop(&mut self) {
+                    SYNTH_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+            let _guard = SynthGuard;
+            let agent_id = body["agent_id"].as_str().map(str::trim).filter(|s| !s.is_empty());
+            let ag = agent_id.and_then(crate::server_agents::get);
+            let about = crate::agents::about_you_read(&PATHS.home);
+            let hist = crate::learning::synthesis::read_change_history_tail(80);
+            let mut recent_notes = Vec::new();
+            if let Ok(rd) = fs::read_dir(crate::notes::all_dir(&PATHS.home)) {
+                for e in rd.flatten().take(12) {
+                    if e.path().extension().is_some_and(|x| x == "md")
+                        && let Ok(t) = fs::read_to_string(e.path())
+                    {
+                        recent_notes.push(t.chars().take(400).collect::<String>());
+                    }
+                }
+            }
+            let reflections = ag.as_ref().map(|a| a.reflections.clone()).unwrap_or_default();
+            let prompt = crate::learning::synthesis::build_synthesis_prompt(
+                &about,
+                &hist,
+                &recent_notes,
+                ag.as_ref().map(|a| a.name.as_str()),
+                &reflections,
+            );
+            let base = crate::agents::Writer {
+                ai: paths::default_ai(),
+                account: 1,
+                account_name: None,
+                model: None,
+                session: None,
+                folder: None,
+            };
+            let Some(writer) = crate::learning::review::reviewer_writer_pub(&base) else {
+                return send_json(json!({"ok": false, "error": "No reviewer model is configured for synthesis."}));
+            };
+            match crate::learning::review::ask_fast(&writer, &prompt, Duration::from_secs(45)) {
+                Ok((raw, used)) => {
+                    crate::usage::record_tagged(&writer.ai, (writer.account, writer.account_name.as_deref()), "", None, &used, None, Some("synthesis"));
+                    let candidates = crate::learning::synthesis::validate_patterns(&raw);
+                    let patterns: Vec<Value> = candidates.iter().map(|c| c.to_json()).collect();
+                    send_json(json!({"ok": true, "patterns": patterns}))
+                }
+                Err(e) => send_json(json!({"ok": false, "error": format!("Synthesis did not finish: {e}")})),
+            }
+        }
         "/api/open" => {
             let _ = fs::create_dir_all(&PATHS.work);
-            let _ = crate::paths::open_that(&PATHS.work);
-            send_json(json!({"ok": true}))
+            if web_state().is_some() || crate::web_ui::ENABLED_ON_THIS_BUILD {
+                send_json(json!({"ok": false, "headless": true, "path": PATHS.work.display().to_string()}))
+            } else {
+                let _ = crate::paths::open_that(&PATHS.work);
+                send_json(json!({"ok": true}))
+            }
         }
         _ => not_found(),
     }
@@ -1285,7 +1518,43 @@ fn vault_status() -> Value {
     out
 }
 
-fn handle(mut req: Request, token: &str) {
+fn peer_rate_key(req: &Request) -> String {
+    crate::web_ui::peer_rate_key(req.remote_addr().map(|a| a.ip()))
+}
+
+fn peer_is_loopback(req: &Request) -> bool {
+    req.remote_addr().is_some_and(|a| a.ip().is_loopback())
+}
+
+fn with_web_headers(mut resp: Reply) -> Reply {
+    resp = resp
+        .with_header(header("X-Frame-Options", "DENY"))
+        .with_header(header("X-Content-Type-Options", "nosniff"))
+        .with_header(header("Referrer-Policy", "no-referrer"));
+    resp
+}
+
+fn login_reply(code: u16, err_msg: Option<&str>) -> Reply {
+    let host_name = crate::remote_common::identity()["name"].as_str().unwrap_or("Fridae server").to_string();
+    let html = crate::web_ui::login_page_html(&host_name, VERSION, err_msg);
+    with_web_headers(
+        reply(code, html.into_bytes(), "text/html; charset=utf-8").with_header(header(
+            "Content-Security-Policy",
+            "default-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'",
+        )),
+    )
+}
+
+fn web_auth_required() -> Reply {
+    with_web_headers(reply(401, json!({"error": "Sign in required.", "web_auth_required": true}).to_string().into_bytes(), "application/json"))
+}
+
+#[allow(dead_code)]
+fn handle(req: Request, token: &str) {
+    handle_with_web(req, token, None, true);
+}
+
+fn handle_with_web(mut req: Request, token: &str, web: Option<&crate::web_ui::WebState>, allow_mcp: bool) {
     let url = req.url().to_string();
     let path = url.split('?').next().unwrap_or("/").to_string();
     if let Ok(log) = std::env::var("FRIDAE_LOG") {
@@ -1295,21 +1564,214 @@ fn handle(mut req: Request, token: &str) {
             let _ = writeln!(f, "{} {} {}", req.method(), path, head(&req, "User-Agent").contains("Edg"));
         }
     }
-    // the AIs' toolbox: its own admission (a chat's key, never the page token; app_mcp::http)
+    // the AIs' toolbox: its own admission (a chat's key, never the page token; app_mcp::http), strictly loopback-only
     if path == "/mcp" {
-        if !is_local(&req) {
+        if !allow_mcp || !is_local(&req) || !peer_is_loopback(&req) {
             let _ = req.respond(forbidden());
             return;
         }
         crate::app_mcp::http::serve(req);
         return;
     }
-    // only this app's own page may talk to the server
-    let local = is_local(&req);
-    // the page's own files hold no secrets, and a <script> or <link> cannot carry the token
-    let open_file = path.starts_with("/fonts/") || path == "/logo.png" || path == "/app.js" || path == "/app.css" || path == "/graph3d.js";
-    let given = Some(head(&req, "X-Token")).filter(|t| !t.is_empty()).or_else(|| query(&url, "t")).unwrap_or_default();
-    let allowed = local && (open_file || same(&given, token));
+
+    // External inbound webhook trigger (headless Linux only, works even with --no-web;
+    // authenticated per-hook via Bearer / X-Hook-Secret / X-Hub-Signature-256 and isolated
+    // onto its own per-peer rate limiter so webhook traffic never trips admin sign-in limits).
+    if crate::web_ui::ENABLED_ON_THIS_BUILD
+        && *req.method() == Method::Post
+        && let Some(hook_id) = path.strip_prefix("/api/hooks/in/")
+    {
+        if let Some(ws) = web {
+            let host_hdr = head(&req, "Host");
+            if !ws.host_allowed(&host_hdr) {
+                let _ = req.respond(with_web_headers(forbidden()));
+                return;
+            }
+        }
+        let peer = peer_rate_key(&req);
+        let wrap = |r: Reply| if web.is_some() { with_web_headers(r) } else { r };
+        if !crate::server_hooks::check_webhook_rate(&peer) {
+            let _ = req.respond(wrap(refuse(429, "Too many webhook attempts. Wait a few minutes and try again.")));
+            return;
+        }
+        let mut raw = Vec::new();
+        let _ = std::io::Read::take(req.as_reader(), crate::server_hooks::MAX_RAW_WEBHOOK_BYTES as u64 + 1).read_to_end(&mut raw);
+        if raw.len() > crate::server_hooks::MAX_RAW_WEBHOOK_BYTES {
+            let _ = req.respond(wrap(refuse(413, "Webhook payload exceeds 256 KB limit.")));
+            return;
+        }
+        let event_hdr = {
+            let gh = head(&req, "X-GitHub-Event");
+            if !gh.is_empty() {
+                gh
+            } else {
+                let hk = head(&req, "X-Hook-Event");
+                if !hk.is_empty() { hk } else { head(&req, "X-Event") }
+            }
+        };
+        let (status, val) = crate::server_hooks::handle_inbound_webhook(
+            hook_id,
+            &head(&req, "Authorization"),
+            &head(&req, "X-Hook-Secret"),
+            &head(&req, "X-Hub-Signature-256"),
+            &event_hdr,
+            &raw,
+        );
+        if matches!(status, 401 | 403 | 404) {
+            crate::server_hooks::record_webhook_failure(&peer);
+        } else if status == 200 {
+            crate::server_hooks::clear_webhook_failures(&peer);
+        }
+        let _ = req.respond(wrap(reply(status, val.to_string().into_bytes(), "application/json")));
+        return;
+    }
+
+    // the page's own files hold no secrets, and a <script> or <link> cannot carry the token (GET/HEAD only)
+    let is_read = matches!(*req.method(), Method::Get | Method::Head);
+    let open_file = is_read
+        && (path.starts_with("/fonts/") || path == "/logo.png" || path == "/app.js" || path == "/app.css" || path == "/graph3d.js");
+    let x_token = head(&req, "X-Token");
+    let given = Some(x_token.clone()).filter(|t| !t.is_empty()).or_else(|| query(&url, "t")).unwrap_or_default();
+
+    let allowed = if let Some(ws) = web {
+        let host_hdr = head(&req, "Host");
+        if !ws.host_allowed(&host_hdr) {
+            let _ = req.respond(with_web_headers(forbidden()));
+            return;
+        }
+        let peer = peer_rate_key(&req);
+        let is_https = peer_is_loopback(&req) && head(&req, "X-Forwarded-Proto").eq_ignore_ascii_case("https");
+        let cookie_tok = crate::web_ui::cookie_value(&head(&req, "Cookie"), crate::web_ui::COOKIE_NAME);
+        let cookie_ok = cookie_tok.as_deref().is_some_and(|v| ws.valid_session(v));
+        let csrf = crate::web_ui::csrf_ok(&head(&req, "X-Fridae-Web"), &head(&req, "Origin"), &host_hdr);
+
+        // In web mode, only X-Token header is accepted on non-`/` routes (and failed X-Token probes are rate-limited).
+        let token_ok = if x_token.is_empty() {
+            false
+        } else if ws.is_rate_limited(&peer) {
+            let _ = req.respond(with_web_headers(refuse(429, "Too many attempts. Wait a minute and try again.")));
+            return;
+        } else if same(&x_token, &ws.access_token) {
+            ws.clear_failures(&peer);
+            true
+        } else {
+            if ws.check_and_record_failure(&peer) {
+                let _ = req.respond(with_web_headers(refuse(429, "Too many attempts. Wait a minute and try again.")));
+            } else {
+                let _ = req.respond(web_auth_required());
+            }
+            return;
+        };
+
+        // Headless Linux web auth endpoints (sign-in & sign-out)
+        if path == "/api/web-auth" && *req.method() == Method::Post {
+            if !csrf {
+                let _ = req.respond(with_web_headers(forbidden()));
+                return;
+            }
+            if ws.is_rate_limited(&peer) {
+                let _ = req.respond(with_web_headers(refuse(429, "Too many attempts. Wait a minute and try again.")));
+                return;
+            }
+            let body = body_json(&mut req, 4_096);
+            let submitted = body["token"].as_str().unwrap_or("").trim();
+            if same(submitted, &ws.access_token) {
+                ws.clear_failures(&peer);
+                let sid = ws.issue_session();
+                let resp = with_web_headers(send_json(json!({"ok": true})))
+                    .with_header(header("Set-Cookie", &crate::web_ui::WebState::set_session_cookie(&sid, is_https)));
+                let _ = req.respond(resp);
+            } else if ws.check_and_record_failure(&peer) {
+                let _ = req.respond(with_web_headers(refuse(429, "Too many attempts. Wait a minute and try again.")));
+            } else {
+                let _ = req.respond(with_web_headers(refuse(401, "That token did not match.")));
+            }
+            return;
+        }
+        if path == "/api/web-signout" && *req.method() == Method::Post {
+            if !token_ok && !(cookie_ok && csrf) {
+                let _ = req.respond(with_web_headers(forbidden()));
+                return;
+            }
+            ws.revoke_session(cookie_tok.as_deref());
+            let resp = with_web_headers(send_json(json!({"ok": true})))
+                .with_header(header("Set-Cookie", &crate::web_ui::WebState::clear_session_cookie(is_https)));
+            let _ = req.respond(resp);
+            return;
+        }
+
+        if is_read && path == "/favicon.ico" {
+            let resp = match fs::read(PATHS.kit.join("ui").join("logo.png")) {
+                Ok(b) => with_web_headers(reply(200, b, "image/png")),
+                Err(_) => with_web_headers(reply(204, Vec::new(), "image/png")),
+            };
+            let _ = req.respond(resp);
+            return;
+        }
+        // One-click link GET /?t=<token> -> set HttpOnly cookie and 302-redirect to / so token leaves URL bar/history
+        if *req.method() == Method::Get && path == "/" {
+            if let Some(qtok) = query(&url, "t") {
+                // Ignore cross-site subresource loads (e.g. <img src="http://127.0.0.1:47528/?t=bad">) so external
+                // pages cannot trip the per-IP lockout against a local user.
+                let cross_site_subresource = head(&req, "Sec-Fetch-Site").eq_ignore_ascii_case("cross-site")
+                    && !head(&req, "Sec-Fetch-Mode").eq_ignore_ascii_case("navigate");
+                if cross_site_subresource {
+                    let _ = req.respond(login_reply(401, None));
+                    return;
+                }
+                if ws.is_rate_limited(&peer) {
+                    let _ = req.respond(login_reply(429, Some("Too many attempts. Wait a minute and try again.")));
+                    return;
+                }
+                if same(&qtok, &ws.access_token) {
+                    ws.clear_failures(&peer);
+                    let sid = ws.issue_session();
+                    let resp = with_web_headers(
+                        Response::from_data(Vec::new())
+                            .with_status_code(302)
+                            .with_header(header("Location", "/"))
+                            .with_header(header("Cache-Control", "no-store"))
+                            .with_header(header("Set-Cookie", &crate::web_ui::WebState::set_session_cookie(&sid, is_https))),
+                    );
+                    let _ = req.respond(resp);
+                    return;
+                }
+                if ws.check_and_record_failure(&peer) {
+                    let _ = req.respond(login_reply(429, Some("Too many attempts. Wait a minute and try again.")));
+                } else {
+                    let _ = req.respond(login_reply(401, Some("That sign-in link expired or did not match.")));
+                }
+                return;
+            }
+            if !token_ok && !cookie_ok {
+                let _ = req.respond(login_reply(200, None));
+                return;
+            }
+        }
+
+        // In web mode, only /logo.png is public before sign-in; app bundles & fonts require session cookie or token.
+        let web_public = is_read && path == "/logo.png";
+        if web_public || token_ok {
+            true
+        } else if cookie_ok {
+            if is_read {
+                true
+            } else if csrf {
+                true
+            } else {
+                let _ = req.respond(with_web_headers(forbidden()));
+                return;
+            }
+        } else {
+            let _ = req.respond(web_auth_required());
+            return;
+        }
+    } else {
+        // Desktop WebView: strictly loopback Host + static files or per-run token
+        let local = is_local(&req);
+        local && (open_file || same(&given, token))
+    };
+
     if allowed && path.starts_with("/m/") {
         // a call for another computer: passed on over its pinned connection, its answer streamed back
         crate::remote_client::serve(req, &url);
@@ -1317,19 +1779,25 @@ fn handle(mut req: Request, token: &str) {
     }
     let media_path = ["/media/promo/", "/media/promo-style/", "/media/review/"].iter().any(|p| path.starts_with(p));
     if allowed && *req.method() == Method::Get && media_path {
-        // a <video> or <img> carries the token in the address, like the chat's images
+        // a <video> or <img> carries the token in the address, like the chat's images (or HttpOnly session cookie in web mode)
         let range = head(&req, "Range");
-        let resp = if path.starts_with("/media/promo/") {
+        let mut resp = if path.starts_with("/media/promo/") {
             promo_media(&path, &range)
         } else if path.starts_with("/media/review/") {
             review_media(&path, &range)
         } else {
             style_media(&path, &range)
         };
+        if web.is_some() {
+            resp = resp
+                .with_header(header("X-Frame-Options", "DENY"))
+                .with_header(header("X-Content-Type-Options", "nosniff"))
+                .with_header(header("Referrer-Policy", "no-referrer"));
+        }
         let _ = req.respond(resp);
         return;
     }
-    let resp = if !allowed {
+    let mut resp = if !allowed {
         forbidden()
     } else if *req.method() == Method::Get {
         let inm = head(&req, "If-None-Match");
@@ -1340,6 +1808,9 @@ fn handle(mut req: Request, token: &str) {
     } else {
         not_found()
     };
+    if web.is_some() {
+        resp = with_web_headers(resp);
+    }
     let _ = req.respond(resp);
 }
 
@@ -1376,23 +1847,88 @@ impl Drop for Busy {
 /// The local server's port and this run's page token, for remote control's listener, which hands a paired computer's
 /// requests to this server as the page's own (`remote_host`).
 static LOCAL: std::sync::OnceLock<(u16, String)> = std::sync::OnceLock::new();
+static WEB: std::sync::OnceLock<Arc<crate::web_ui::WebState>> = std::sync::OnceLock::new();
 
 pub fn local() -> Option<(u16, String)> {
     LOCAL.get().cloned()
+}
+
+pub fn web_state() -> Option<Arc<crate::web_ui::WebState>> {
+    WEB.get().cloned()
+}
+
+fn spawn_accept_loop(server: Arc<Server>, token: String, web: Option<Arc<crate::web_ui::WebState>>, allow_mcp: bool) {
+    thread::spawn(move || {
+        // one thread per request, so a waiting long-poll never holds up anything else; at most `MOST_AT_ONCE` at
+        // once, so a program on this computer that opens connections without end cannot run the app out of threads
+        while let Ok(req) = server.recv() {
+            let Some(slot) = Busy::take() else {
+                let _ = req.respond(Response::from_string("busy").with_status_code(503));
+                continue;
+            };
+            let token = token.clone();
+            let web = web.clone();
+            thread::spawn(move || {
+                handle_with_web(req, &token, web.as_deref(), allow_mcp);
+                drop(slot);
+            });
+        }
+    });
+}
+
+fn bind_web_listener(host: std::net::IpAddr, explicit_port: Option<u16>) -> Result<Arc<Server>, String> {
+    if let Some(p) = explicit_port {
+        Server::http((host, p))
+            .map(Arc::new)
+            .map_err(|e| format!("Could not bind {host}:{p}: {e}"))
+    } else {
+        Server::http((host, PAGE_PORT))
+            .or_else(|_| Server::http((host, 0)))
+            .map(Arc::new)
+            .map_err(|e| format!("Could not bind {host}: {e}"))
+    }
 }
 
 /// Start serving; returns the address of the page for the window to open.
 /// the page's own port, next to remote control's (47529, 47530); see start
 pub const PAGE_PORT: u16 = 47528;
 
+#[allow(dead_code)]
 pub fn start(token: String) -> String {
-    // one fixed port when it is free, so the page keeps one address from launch to launch: what it remembers on this
-    // computer (text size, theme, the sidebar's width) is kept by the web view per address, and a new port each time
-    // forgot it all at every start. Any free port when that one is taken (a second copy, or another program).
-    let server = Arc::new(Server::http(("127.0.0.1", PAGE_PORT)).or_else(|_| Server::http("127.0.0.1:0")).expect("could not open a local port"));
-    let port = server.server_addr().to_ip().map(|a| a.port()).unwrap_or(0);
-    let _ = LOCAL.set((port, token.clone()));
-    let url = format!("http://127.0.0.1:{port}/?t={token}");
+    start_with_web(token, None).expect("could not open a local port").0
+}
+
+/// Start serving, optionally enabling the headless Linux web UI (`web_cfg`).
+/// Guarantees `127.0.0.1` stays reachable for `remote_host` and `/mcp` even when `--web-host` targets a specific LAN IP.
+pub fn start_with_web(token: String, web_cfg: Option<crate::web_ui::WebConfig>) -> Result<(String, Option<Arc<crate::web_ui::WebState>>), String> {
+    let active_web = web_cfg.filter(|c| c.enabled);
+    let (primary, extra_web, local_port, web_out) = if let Some(cfg) = active_web {
+        // Always isolate internal loopback (`remote_host` + `/mcp`) onto a dedicated `127.0.0.1:0` listener
+        // so `/mcp` is NEVER exposed on the web listener (even on `0.0.0.0` or behind a local TLS reverse proxy).
+        let internal = Arc::new(Server::http("127.0.0.1:0").map_err(|e| format!("Could not open internal loopback port: {e}"))?);
+        let internal_port = internal.server_addr().to_ip().map(|a| a.port()).unwrap_or(0);
+        let web_srv = bind_web_listener(cfg.host, cfg.port)?;
+        let web_port = web_srv.server_addr().to_ip().map(|a| a.port()).unwrap_or(0);
+        let ws = Arc::new(crate::web_ui::WebState::new(cfg.host, web_port, token.clone(), cfg.allowed_hosts));
+        (internal, Some(web_srv), internal_port, Some(ws))
+    } else {
+        // one fixed port when it is free, so the page keeps one address from launch to launch: what it remembers on this
+        // computer (text size, theme, the sidebar's width) is kept by the web view per address, and a new port each time
+        // forgot it all at every start. Any free port when that one is taken (a second copy, or another program).
+        let srv = Arc::new(
+            Server::http(("127.0.0.1", PAGE_PORT))
+                .or_else(|_| Server::http("127.0.0.1:0"))
+                .map_err(|e| format!("Could not open a local port: {e}"))?,
+        );
+        let port = srv.server_addr().to_ip().map(|a| a.port()).unwrap_or(0);
+        (srv, None, port, None)
+    };
+
+    let _ = LOCAL.set((local_port, token.clone()));
+    if let Some(ws) = &web_out {
+        let _ = WEB.set(ws.clone());
+    }
+    let url = format!("http://127.0.0.1:{local_port}/?t={token}");
     thread::spawn(textures::watch);
     thread::spawn(team::watch);
     thread::spawn(crate::swarm::watch);
@@ -1428,22 +1964,13 @@ pub fn start(token: String) -> String {
             opencode::load_models();
         }
     });
-    thread::spawn(move || {
-        // one thread per request, so a waiting long-poll never holds up anything else; at most `MOST_AT_ONCE` at
-        // once, so a program on this computer that opens connections without end cannot run the app out of threads
-        while let Ok(req) = server.recv() {
-            let Some(slot) = Busy::take() else {
-                let _ = req.respond(Response::from_string("busy").with_status_code(503));
-                continue;
-            };
-            let token = token.clone();
-            thread::spawn(move || {
-                handle(req, &token);
-                drop(slot);
-            });
-        }
-    });
-    url
+    if let Some(web_srv) = extra_web {
+        spawn_accept_loop(primary, token.clone(), None, true);
+        spawn_accept_loop(web_srv, token, web_out.clone(), false);
+    } else {
+        spawn_accept_loop(primary, token, web_out.clone(), true);
+    }
+    Ok((url, web_out))
 }
 
 #[cfg(test)]
@@ -1596,5 +2123,152 @@ mod tests {
         let v: Value = serde_json::from_slice(&buf).unwrap();
         assert_eq!(v["cap"], crate::agents::ABOUT_YOU_CAP);
         assert!(v["text"].is_string() && v["used"].is_u64());
+    }
+
+    #[test]
+    fn headless_web_ui_enforces_login_cookie_csrf_rate_limit_logout_and_mcp_isolation() {
+        let server = Arc::new(Server::http("127.0.0.1:0").unwrap());
+        let port = server.server_addr().to_ip().unwrap().port();
+        let ws = Arc::new(crate::web_ui::WebState::new(
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            port,
+            "super-secret-web-token".into(),
+            vec![],
+        ));
+        let s = server.clone();
+        let ws_loop = ws.clone();
+        thread::spawn(move || {
+            while let Ok(req) = s.recv() {
+                let ws_req = ws_loop.clone();
+                thread::spawn(move || handle_with_web(req, &ws_req.access_token, Some(&ws_req), false));
+            }
+        });
+
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .proxy(None)
+            .build()
+            .into();
+        let base = format!("http://127.0.0.1:{port}");
+
+        // 1. Unauthenticated GET / serves the HTML sign-in gate with security headers
+        let r_root = agent.get(&format!("{base}/")).call().unwrap();
+        assert_eq!(r_root.status().as_u16(), 200);
+        assert_eq!(r_root.headers().get("x-frame-options").and_then(|v| v.to_str().ok()), Some("DENY"));
+        let body = r_root.into_body().read_to_string().unwrap();
+        assert!(body.contains("Sign in to this server") && body.contains("/api/web-auth"));
+
+        // 2. Unauthenticated GET /api/status, GET /app.js, and POST /app.js all return 401 with web_auth_required
+        let r_api = agent.get(&format!("{base}/api/status")).call().unwrap();
+        assert_eq!(r_api.status().as_u16(), 401);
+        let j_api: Value = serde_json::from_str(&r_api.into_body().read_to_string().unwrap()).unwrap();
+        assert_eq!(j_api["web_auth_required"], true);
+        assert_eq!(agent.get(&format!("{base}/app.js")).call().unwrap().status().as_u16(), 401);
+        assert_eq!(agent.post(&format!("{base}/app.js")).send("{}").unwrap().status().as_u16(), 401);
+        // Favicon works pre-auth without error
+        let fav_status = agent.get(&format!("{base}/favicon.ico")).call().unwrap().status().as_u16();
+        assert!(fav_status == 200 || fav_status == 204, "favicon status={fav_status}");
+
+        // 3. /mcp is refused on a non-MCP web listener (allow_mcp = false)
+        let r_mcp = agent.post(&format!("{base}/mcp")).header("Content-Type", "application/json").send("{}").unwrap();
+        assert_eq!(r_mcp.status().as_u16(), 403);
+
+        // 4. One-click login GET /?t=<valid> returns 302 to / and sets HttpOnly SameSite=Strict cookie
+        let r_link = agent.get(&format!("{base}/?t=super-secret-web-token")).call().unwrap();
+        assert_eq!(r_link.status().as_u16(), 302);
+        assert_eq!(r_link.headers().get("location").and_then(|v| v.to_str().ok()), Some("/"));
+        let set_cookie = r_link.headers().get("set-cookie").and_then(|v| v.to_str().ok()).unwrap().to_string();
+        assert!(set_cookie.contains("fridae_web_session=") && set_cookie.contains("HttpOnly") && set_cookie.contains("SameSite=Strict"), "{set_cookie}");
+        let cookie_pair = set_cookie.split(';').next().unwrap().to_string();
+
+        // 5. Cookie-authenticated GET /api/status succeeds
+        let r_ok = agent.get(&format!("{base}/api/status")).header("Cookie", &cookie_pair).call().unwrap();
+        assert_eq!(r_ok.status().as_u16(), 200);
+
+        // 6. Cookie-authenticated POST without X-Fridae-Web or with foreign Origin is blocked (403)
+        let r_no_hdr = agent
+            .post(&format!("{base}/api/rename"))
+            .header("Cookie", &cookie_pair)
+            .header("Content-Type", "application/json")
+            .send("{}")
+            .unwrap();
+        assert_eq!(r_no_hdr.status().as_u16(), 403);
+
+        let r_bad_orig = agent
+            .post(&format!("{base}/api/rename"))
+            .header("Cookie", &cookie_pair)
+            .header("X-Fridae-Web", "1")
+            .header("Origin", "https://evil.example")
+            .header("Content-Type", "application/json")
+            .send("{}")
+            .unwrap();
+        assert_eq!(r_bad_orig.status().as_u16(), 403);
+
+        // 7. Cookie-authenticated POST with X-Fridae-Web: 1 and matching Origin succeeds
+        let r_csrf_ok = agent
+            .post(&format!("{base}/api/rename"))
+            .header("Cookie", &cookie_pair)
+            .header("X-Fridae-Web", "1")
+            .header("Origin", &base)
+            .header("Content-Type", "application/json")
+            .send("{}")
+            .unwrap();
+        assert_eq!(r_csrf_ok.status().as_u16(), 200);
+
+        // 8. Web sign-out clears session cookie AND revokes session server-side
+        let r_out = agent
+            .post(&format!("{base}/api/web-signout"))
+            .header("Cookie", &cookie_pair)
+            .header("X-Fridae-Web", "1")
+            .header("Origin", &base)
+            .header("Content-Type", "application/json")
+            .send("{}")
+            .unwrap();
+        assert_eq!(r_out.status().as_u16(), 200);
+        let clear_cookie = r_out.headers().get("set-cookie").and_then(|v| v.to_str().ok()).unwrap();
+        assert!(clear_cookie.contains("Max-Age=0"), "{clear_cookie}");
+        let r_reused = agent.get(&format!("{base}/api/status")).header("Cookie", &cookie_pair).call().unwrap();
+        assert_eq!(r_reused.status().as_u16(), 401);
+
+        // 8b. Cross-site subresource GET /?t=bad does NOT count toward lockout DoS
+        for _ in 0..12 {
+            let r_xs = agent
+                .get(&format!("{base}/?t=wrong"))
+                .header("Sec-Fetch-Site", "cross-site")
+                .header("Sec-Fetch-Mode", "no-cors")
+                .call()
+                .unwrap();
+            assert_eq!(r_xs.status().as_u16(), 401);
+        }
+        assert!(!ws.is_rate_limited("127.0.0.1"));
+
+        // 9. Bad token on POST /api/web-auth returns 401 and rate-limits to 429 after 10 attempts (including X-Token probes)
+        for _ in 0..10 {
+            let r = agent
+                .post(&format!("{base}/api/web-auth"))
+                .header("X-Fridae-Web", "1")
+                .header("Origin", &base)
+                .header("Content-Type", "application/json")
+                .send(r#"{"token":"wrong"}"#)
+                .unwrap();
+            assert_eq!(r.status().as_u16(), 401);
+        }
+        let r_429 = agent
+            .post(&format!("{base}/api/web-auth"))
+            .header("X-Fridae-Web", "1")
+            .header("Origin", &base)
+            .header("Content-Type", "application/json")
+            .send(r#"{"token":"super-secret-web-token"}"#)
+            .unwrap();
+        assert_eq!(r_429.status().as_u16(), 429);
+        let r_xtok_429 = agent
+            .get(&format!("{base}/api/status"))
+            .header("X-Token", "super-secret-web-token")
+            .call()
+            .unwrap();
+        assert_eq!(r_xtok_429.status().as_u16(), 429);
+
+        server.unblock();
     }
 }

@@ -92,7 +92,7 @@ export function Days({ days, ais, metric, label }: { days: UsageDay[]; ais: stri
           })}
         </ol>
         {tip && (
-          <div class="days-tip" role="presentation" style={{ left: ((at + 0.5) / days.length) * 100 + "%" }} data-side={at > days.length / 2 ? "left" : "right"}>
+          <div class="days-tip" role="presentation" style={{ left: `calc(48px + (100% - 48px) * ${(at + 0.5) / days.length})` }} data-side={at > days.length / 2 ? "left" : "right"}>
             <b>{at === days.length - 1 ? "Today" : DAY(tip.at, "long")}</b>
             <span class="days-tip-n">{totals[at] ? formatMetric(totals[at], metric) + (metric === "cost" || metric === "turns" ? "" : " " + metricNoun) : "Nothing used"}</span>
             {tipTurns > 0 && metric !== "turns" && <span class="days-tip-sub">{tipTurns} {tipTurns === 1 ? "turn" : "turns"}{tipCost > 0 && metric !== "cost" ? " · $" + tipCost.toFixed(2) : ""}</span>}

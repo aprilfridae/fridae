@@ -7,10 +7,10 @@
    still starting, the change just happens. */
 
 /* the screens in the switch's order; New project sits by Chat (it is opened from Chat's list) */
-const ORDER: Record<string, number> = { chat: 0, newproj: 0, overview: 1, setup: 2, usage: 3, promos: 4 };
+const ORDER: Record<string, number> = { chat: 0, newproj: 0, overview: 1, setup: 2, usage: 3, routines: 4, promos: 5 };
 export function where(): string {
   const b = document.body.classList;
-  return b.contains("setup") ? "setup" : b.contains("usage") ? "usage" : b.contains("all") ? "overview" : b.contains("promos") ? "promos" : b.contains("newproj") ? "newproj" : "chat";
+  return b.contains("setup") ? "setup" : b.contains("usage") ? "usage" : b.contains("routines") ? "routines" : b.contains("all") ? "overview" : b.contains("promos") ? "promos" : b.contains("newproj") ? "newproj" : "chat";
 }
 
 const reduced = () => { try { return matchMedia("(prefers-reduced-motion: reduce)").matches; } catch (e) { return false; } };

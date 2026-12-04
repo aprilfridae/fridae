@@ -134,15 +134,20 @@ def flipbook(name, grid=4, mode="alpha", start=None, end=None, loop=False, paddi
     scene = bpy.context.scene
     if scene.camera is None:
         raise ValueError("flipbook needs scene.camera")
+    if not isinstance(grid, int) or grid <= 0:
+        raise ValueError("flipbook grid must be a positive integer, got %r" % (grid,))
     cells = grid * grid
     cell = 1024 // grid
     inner = cell - padding * 2
+    if inner <= 0:
+        raise ValueError("flipbook cell inner size must be positive (grid=%d, padding=%d -> inner=%d)" % (grid, padding, inner))
     start = scene.frame_start if start is None else start
     end = scene.frame_end if end is None else end
     r = scene.render
     saved = (r.resolution_x, r.resolution_y, r.resolution_percentage, r.film_transparent, r.filepath,
              r.image_settings.file_format, r.image_settings.color_mode, scene.frame_current, scene.view_settings.view_transform,
-             r.use_overwrite, getattr(r.image_settings, "media_type", None), scene.camera)
+             r.use_overwrite, getattr(r.image_settings, "media_type", None), scene.camera,
+             r.use_border, r.use_crop_to_border)
     base = folder or "vfx"
     out_dir = base if os.path.isabs(base) else os.path.join(work or os.path.dirname(bpy.data.filepath) or os.getcwd(), base)
     os.makedirs(out_dir, exist_ok=True)
@@ -160,7 +165,12 @@ def flipbook(name, grid=4, mode="alpha", start=None, end=None, loop=False, paddi
             r.image_settings.media_type = "IMAGE"
         r.image_settings.file_format = "PNG"
         r.image_settings.color_mode = "RGBA"
-        scene.view_settings.view_transform = "Standard"
+        try:
+            scene.view_settings.view_transform = "Standard"
+        except Exception:
+            pass
+        r.use_border = False
+        r.use_crop_to_border = False
         r.filepath = tmp
         r.use_overwrite = True  # each frame is written over the last one in the same file
         for i in range(cells):
@@ -190,9 +200,14 @@ def flipbook(name, grid=4, mode="alpha", start=None, end=None, loop=False, paddi
         (r.resolution_x, r.resolution_y, r.resolution_percentage, r.film_transparent, r.filepath,
          r.image_settings.file_format, r.image_settings.color_mode) = saved[:7]
         scene.frame_set(saved[7])
-        scene.view_settings.view_transform = saved[8]
+        try:
+            scene.view_settings.view_transform = saved[8]
+        except Exception:
+            pass
         r.use_overwrite = saved[9]
         scene.camera = saved[11]
+        r.use_border = saved[12]
+        r.use_crop_to_border = saved[13]
         if os.path.exists(tmp):
             os.remove(tmp)
     out = bpy.data.images.new(name + "_sheet", 1024, 1024, alpha=True)

@@ -10,16 +10,16 @@ import { dropChipNote, sayChip } from "../remote/notice";
 import { boxMachine } from "../remote/remote";
 import { compactNow, idleDue, keeps, setKeep } from "./compact";
 import { askBtw } from "./Btw";
+import { openRoutines } from "../windows";
 
 /* Claude's models by name alone: people know them */
 export const MODELS: [string, string, string][] = [["fable", "Fable", ""], ["opus", "Opus", ""], ["sonnet", "Sonnet", ""], ["haiku", "Haiku", ""]];
 export const EFFORTS: [string, string][] = [["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "Extra"], ["max", "Max"]];
 export const EFFORT_NAMES: Record<string, string> = { low: "low effort", medium: "medium effort", high: "high effort", xhigh: "extra-high effort", max: "max effort" };
-// one choice instead of overlapping switches: full (never asks, keeps going until done) or studio (a Lead and experts)
+// Project chats stay simple and back-and-forth in Full auto; swarms and orchestration are triggered anytime in plain English or via /swarm.
 /* [id, name, the one line its row in the menu says, the whole of it (the row's tooltip)] */
 export const RUN_MODES: [string, string, string, string][] = [
   ["full", "Full auto", "Never asks, and keeps going until done.", "Never asks permission: every tool and command just runs, and it keeps going until the job is done. It still won't spend money, publish or delete your work unless you ask."],
-  ["studio", "Studio", "A Lead and its experts build the project, stage by stage.", "A Lead takes this project through its stages and hands each part to an expert. Finished work and decisions wait for you at the end of its chat."],
 ];
 export type Att = { image: boolean; label: string; preview: string; name: string | null; failed: boolean };
 const get = (k: string) => { try { return localStorage.getItem(k); } catch (e) { return null; } };
@@ -38,8 +38,8 @@ export const C = {
   followUp: (get("followup") === "steer" ? "steer" : "queue") as FollowUp,
   box: null as HTMLTextAreaElement | null,
 };
-/* only Full auto and Studio are left: a saved Ask me or Overnight is Full auto now */
-if (!RUN_MODES.some((m) => m[0] === C.runMode)) C.runMode = "full";
+/* migrate any saved legacy Studio/Ask me/Overnight choice to Full auto */
+if (!RUN_MODES.some((m) => m[0] === C.runMode)) { C.runMode = "full"; keep("runmode", "full"); }
 /* Studio sends its own way (see studioSend); other messages go in full auto */
 export function applyMode() { C.fullAuto = true; C.overNight = false; C.autoPilot = false; }
 applyMode();
@@ -412,6 +412,10 @@ function offline() {
 }
 export function send(overrideSteer?: boolean) {
   const p = cur();
+  const saidPre = text().trim();
+  /* Instant UI feature commands (/director, /agents, /skills) work anywhere without spending a turn */
+  if (/^\/(director|agents)$/i.test(saidPre)) { C.box!.value = ""; fit(); openRoutines("overview"); return; }
+  if (/^\/skills$/i.test(saidPre)) { C.box!.value = ""; fit(); openRoutines("skills"); return; }
   if (offline()) return;
   if (!p) { sendFromDraft(); return; }
   if (H.isHelper(p)) return;   /* an expert's chat is read only */
@@ -443,11 +447,12 @@ export function send(overrideSteer?: boolean) {
 /* the first message on an empty page makes the chat (tied to the project in front), then goes as usual */
 async function sendFromDraft() {
   if (H.curProj === null || !H.draftOn) return;
-  if (!text().trim() && !C.pending.some((a) => a.name)) return;
+  const rawDraft = text().trim();
+  if (!rawDraft && !C.pending.some((a) => a.name)) return;
   if (C.pending.some((a) => !a.name && !a.failed)) return;
-  if (text().trim() === "/compact") { note("Start a conversation before compacting this chat."); return; }
-  if (/^\/btw(\s|$)/i.test(text().trim())) { note("Start a conversation first: a side question is about what a chat is doing."); return; }
-  if (/^\/learn$/i.test(text().trim())) { note("Start a conversation first: /learn reviews what a chat taught Fridae."); return; }
+  if (rawDraft === "/compact") { note("Start a conversation before compacting this chat."); return; }
+  if (/^\/btw(\s|$)/i.test(rawDraft)) { note("Start a conversation first: a side question is about what a chat is doing."); return; }
+  if (/^\/learn$/i.test(rawDraft)) { note("Start a conversation first: /learn reviews what a chat taught Fridae."); return; }
   const id = await H.ensureChat(H.curProj);
   if (!id) return;
   /* an account picked on the empty page goes to the new chat before its first message (AccountChip) */

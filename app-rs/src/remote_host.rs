@@ -1083,6 +1083,9 @@ fn kept_from_devices(path: &str) -> bool {
         "/api/copy",
         "/api/github/open",
         "/api/export-chat",
+        "/api/user-theme",
+        "/api/web-auth",
+        "/api/web-signout",
     ]
     .iter()
     .any(|r| p == *r || p.starts_with(&format!("{r}?")))
@@ -1094,7 +1097,7 @@ fn kept_from_devices(path: &str) -> bool {
     if p == "/api/remote/asks" || p == "/api/remote/answer" {
         return false;
     }
-    p.starts_with("/api/remote") || p.starts_with("/remote/") || p == "/m" || p.starts_with("/m/") || p == "/mcp" || p.starts_with("/mcp?")
+    p.starts_with("/api/remote") || p.starts_with("/remote/") || p == "/m" || p.starts_with("/m/") || p == "/mcp" || p.starts_with("/mcp?") || p.starts_with("/api/hooks/in/")
 }
 
 fn kept_action_from_devices(path: &str, body: &[u8]) -> bool {

@@ -74,8 +74,13 @@ export function linkLine(id: string, login: any, codeBeside?: boolean): string {
     : "Sign in on the sign-in page, then copy the code it shows and paste it here.";
   return "Sign in on the sign-in page. Fridae carries on by itself once you have.";
 }
-/* open a sign-in's link in this computer's browser (never in Fridae's own window) */
-export async function openLink(url: string) { if (url) await quiet("/api/open-link", { url }); }
+/* open a sign-in's link in this computer's browser (never in Fridae's own window); in headless Linux web mode, open
+   directly in a new browser tab instead of trying xdg-open on the server */
+export async function openLink(url: string) {
+  if (!url) return;
+  const r = await quiet("/api/open-link", { url });
+  if (r && r.headless && /^https?:\/\//i.test(url)) window.open(url, "_blank", "noopener,noreferrer");
+}
 /* Signing in on another computer, from here: the press goes to that computer's app (/m/<machine>/api/signin) saying
    `elsewhere`, so its tool prints a link instead of opening a browser over there, and that link opens here. The
    "already signed in, press again" rule is the same as here. What a press said (the line before a second press, or

@@ -266,3 +266,7 @@ its own, written for its own move (`app-rs/src/agents.rs`, `app-rs/src/project_c
 Carrying each AI's own conversation along (`app-rs/src/carry.rs`) follows the same design; one rule there is ported
 closely from cloudroom's `core/src/sync/files.py`: a Codex rollout's `runtime_workspace_roots` are mapped to the new
 working folder and another system's roots dropped, never left empty (`moved_roots`), rewritten in Fridae's own code.
+
+## agy-fast
+
+`agy-fast/` (its built `dist/mcp-server.mjs`, `dist/session-start.mjs`, `rules/AGENTS.md`, `plugin.json`, `mcp_config.json`, `hooks.json`, and `LICENSE`) is from `agy-fast` 0.3.4 by INK-Q, https://github.com/INK-Q/agy-fast, licensed MIT (`agy-fast/LICENSE`). `agy-fast/fridae-guard.mjs` is Fridae's own stdio proxy around `dist/mcp-server.mjs` enforcing `paths::app_secrets()`, `paths::app_protected()`, and workspace boundaries.

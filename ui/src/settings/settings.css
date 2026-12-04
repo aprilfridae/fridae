@@ -1,7 +1,7 @@
 /* Settings: the window's list of pages, its header, and every page. The window's own frame (.modal, the
    veil), and the controls the rest of the page shares (buttons, fields, switches), are the page's (ui/index.html). */
 /* the list of pages */
-.st-nav { position: relative; display: flex; flex: none; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--side-line); background: var(--side-bg); color: var(--side-ink); }
+.st-nav { position: relative; display: flex; flex: none; flex-direction: column; min-width: 0; min-height: 0; border-right: 0; background: transparent; color: var(--side-ink); }
 .st-nav-in { flex: 1; min-height: 0; overflow: hidden auto; display: flex; flex-direction: column; gap: 8px; padding: 8px; scrollbar-width: none; }
 /* it scrolls but draws no scrollbar, like the chats' list (Overview, Settings, Usage and Promos all use this list) */
 .st-nav-in::-webkit-scrollbar { display: none; }
@@ -10,7 +10,7 @@
 .st-nav-in { padding-bottom: 24px; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent); }
 .st-menu { display: flex; flex-direction: column; gap: 4px; width: 100%; min-width: 0; margin: 0; padding: 0; list-style: none; }
 .st-menu li { position: relative; }
-.st-menu button { display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 6px 10px; overflow: hidden; border-radius: 8px; text-align: left; font-size: 14px; line-height: 20px; font-weight: 500; color: color-mix(in srgb, var(--dim) 80%, transparent); outline: none; }
+.st-menu button { display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 6px 10px; overflow: hidden; border-radius: var(--r-s); text-align: left; font-size: 14px; line-height: 20px; font-weight: 500; color: color-mix(in srgb, var(--dim) 80%, transparent); outline: none; }
 .st-menu button { transition: background-color var(--t-fast) ease, color var(--t-fast) ease; }
 .st-menu button > svg { transition: color var(--t-fast) ease; }
 .st-menu button:hover { background: var(--hover); color: var(--text); }
@@ -59,10 +59,10 @@
 .st-sec-head h2 { display: flex; align-items: center; gap: 8px; min-height: 20px; margin: 0; font-size: 11.5px; line-height: 16px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--faint); }
 .st-sec-act { display: flex; align-items: center; justify-content: flex-end; min-width: 28px; min-height: 20px; }
 .st-sec > .sub, .st-sec > .act, .st-sec > .st-note { margin: 0; padding: 0 4px; }
-.sg { position: relative; min-width: 0; border-radius: 12px; border: 1px solid color-mix(in srgb, var(--line) 60%, transparent); background: color-mix(in srgb, var(--card) 40%, transparent); box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05); color: var(--text); }
+.sg { position: relative; min-width: 0; border-radius: var(--r-m); border: 1px solid color-mix(in srgb, var(--line) 60%, transparent); background: color-mix(in srgb, var(--card) 40%, transparent); box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05); color: var(--text); }
 .sg > * + * { border-top: 1px solid color-mix(in srgb, var(--line) 50%, transparent); }
 .sg > [hidden]:first-child + *, .sg > .sg-list:empty:first-child + * { border-top: 0; }
-.sr { container: settings-row / inline-size; padding: 12px 16px; border-radius: 12px; outline: none; }
+.sr { container: settings-row / inline-size; padding: 12px 16px; border-radius: var(--r-m); outline: none; }
 .sg > .sr { border-radius: 0; }
 .sr-in { display: flex; flex-direction: column; gap: 12px; }
 .sr-text { display: flex; flex: 1; flex-direction: column; gap: 4px; min-width: 0; }
@@ -119,7 +119,7 @@
 /* Appearance: light, dark or the system's; then the palette, each drawn as a small picture of the window */
 .th-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 176px), 1fr)); gap: 8px; width: 100%; }
 /* a theme: its light and dark swatches, round, side by side, and its name under them (T3 Code's theme cards) */
-.th-card { position: relative; display: block; padding: 0; border-radius: 12px; border: 1px solid color-mix(in srgb, var(--line) 70%, transparent); background: color-mix(in srgb, var(--card) 60%, transparent); cursor: pointer; text-align: left; transition: background-color var(--t-fast) ease, border-color var(--t-fast) ease; }
+.th-card { position: relative; display: block; padding: 0; border-radius: var(--r-m); border: 1px solid color-mix(in srgb, var(--line) 70%, transparent); background: color-mix(in srgb, var(--card) 60%, transparent); cursor: pointer; text-align: left; transition: background-color var(--t-fast) ease, border-color var(--t-fast) ease; }
 .th-card:hover { background: color-mix(in srgb, var(--ctl-hover) 40%, var(--card)); }
 .th-card.on { background: color-mix(in srgb, var(--ctl-hover) 70%, var(--card)); box-shadow: inset 0 0 0 1px var(--focus); }
 .th-sws { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 64px; padding: 12px 12px 0; }
@@ -138,7 +138,7 @@
 /* the sun or moon on the circle in use, inside the ring's bend round it */
 .th-badge { position: absolute; z-index: 1; right: 2px; bottom: 2px; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; border: 1px solid color-mix(in srgb, var(--line-strong) 70%, transparent); background: var(--bg); color: var(--text); box-shadow: 0 1px 2px rgb(0 0 0 / 0.12); }
 .th-name { display: flex; align-items: center; gap: 8px; padding: 8px 12px 12px; font-size: 14px; line-height: 20px; font-weight: 500; color: var(--text); }
-.th-name button { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 4px; font: inherit; color: inherit; text-align: left; }
+.th-name button { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: calc(var(--r-s) * 0.5); font: inherit; color: inherit; text-align: left; }
 .th-name button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .th-name small { margin-left: auto; font-size: 11px; font-weight: 400; color: var(--dim); }
 .modal .scale-row { margin: 0; flex-wrap: nowrap; }
@@ -268,9 +268,9 @@
    it sits in the group's box like any other. The computers' tabs on one line (scrolling only with very many), one list
    under them; nothing in the list scrolls sideways, however narrow the page. */
 .wg { min-width: 0; }
-.wg-tabs { position: relative; display: flex; gap: 2px; margin: 10px 12px 2px; padding: 3px; overflow-x: auto; scrollbar-width: none; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--line) 60%, transparent); background: color-mix(in srgb, var(--line) 22%, transparent); }
+.wg-tabs { position: relative; display: flex; gap: 2px; margin: 10px 12px 2px; padding: 3px; overflow-x: auto; scrollbar-width: none; border-radius: var(--r-s); border: 1px solid color-mix(in srgb, var(--line) 60%, transparent); background: color-mix(in srgb, var(--line) 22%, transparent); }
 .wg-tabs::-webkit-scrollbar { display: none; }
-.wg-tab { position: relative; z-index: 1; flex: 1 1 auto; min-width: 76px; display: flex; align-items: center; justify-content: center; gap: 7px; height: 30px; padding: 0 14px; border-radius: 7px; font-size: 13px; color: var(--dim); white-space: nowrap; transition: color var(--t-mid) ease; }
+.wg-tab { position: relative; z-index: 1; flex: 1 1 auto; min-width: 76px; display: flex; align-items: center; justify-content: center; gap: 7px; height: 30px; padding: 0 14px; border-radius: calc(var(--r-s) * 0.75); font-size: 13px; color: var(--dim); white-space: nowrap; transition: color var(--t-mid) ease; }
 .wg-tab:hover, .wg-tab.on { color: var(--text); }
 .wg-tab.on { font-weight: 500; }
 .wg-tab:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--focus); }
@@ -280,7 +280,7 @@
 .wg-tab-name > span, .wg-tab-name::after { grid-area: 1 / 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .wg-tab-name::after { content: attr(data-t); font-weight: 500; visibility: hidden; height: 0; }
 /* the highlight under the tab picked: it slides and stretches to the next one */
-.wg-tab-hi { position: absolute; z-index: 0; will-change: transform, width; top: 3px; bottom: 3px; left: 0; width: 0; border-radius: 7px; background: color-mix(in srgb, var(--text) 10%, transparent); box-shadow: 0 1px 2px rgb(0 0 0 / .12); transition: transform var(--t-slow) cubic-bezier(.2, .8, .2, 1), width var(--t-slow) cubic-bezier(.2, .8, .2, 1); }
+.wg-tab-hi { position: absolute; z-index: 0; will-change: transform, width; top: 3px; bottom: 3px; left: 0; width: 0; border-radius: calc(var(--r-s) * 0.75); background: color-mix(in srgb, var(--text) 10%, transparent); box-shadow: 0 1px 2px rgb(0 0 0 / .12); transition: transform var(--t-slow) cubic-bezier(.2, .8, .2, 1), width var(--t-slow) cubic-bezier(.2, .8, .2, 1); }
 .wg-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); }
 .wg-dot.off { background: var(--faint); }
 /* the list: switching computers, its height moves from the old list's to the new one's, and the new one fades in */
@@ -293,7 +293,7 @@
 .wg-ai + .wg-ai, .wg-list > .wg-unit + *, .wg-list > * + .wg-unit { border-top: 1px solid color-mix(in srgb, var(--line) 45%, transparent); }
 /* one row: the AI's mark, its name and line, the accounts' initials, its buttons */
 .wg-row { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 10px 16px; min-width: 0; }
-.wg-mark { flex: none; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 9px; color: var(--text); background: color-mix(in srgb, var(--text) 7%, transparent); border: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+.wg-mark { flex: none; display: grid; place-items: center; width: 30px; height: 30px; border-radius: var(--r-s); color: var(--text); background: color-mix(in srgb, var(--text) 7%, transparent); border: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
 .wg-nm { display: flex; flex: 1; flex-direction: column; min-width: 0; }
 .wg-nm b { font-size: 14px; line-height: 20px; font-weight: 500; }
 .wg-nm small { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12px; line-height: 17px; color: var(--dim); overflow-wrap: anywhere; }
@@ -302,7 +302,9 @@
 .wg-add { border-style: dashed; background: transparent; color: var(--dim); }
 .wg-add:hover { color: var(--text); }
 .wg-avs { display: flex; flex: none; }
-.wg-avs .wg-av + .wg-av { margin-left: -7px; box-shadow: 0 0 0 2px var(--bg); }
+.wg-avs .wg-av + .wg-av { margin-left: -7px; }
+/* true transparent crescent cutout so overlapping avatars separate cleanly over opaque cards and translucent --bg alike */
+.wg-avs .wg-av:has(+ .wg-av) { -webkit-mask-image: radial-gradient(circle at 29px 12px, transparent 13.5px, #000 14.25px); mask-image: radial-gradient(circle at 29px 12px, transparent 13.5px, #000 14.25px); }
 .wg-av { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; font-size: 11px; font-weight: 600; color: #0b0b0c; }
 .wg-av.a1 { background: linear-gradient(135deg, #f6c177, #eb8f6a); }
 .wg-av.a2 { background: linear-gradient(135deg, #9ccfd8, #6fa8dc); }
@@ -319,7 +321,7 @@
 .wg-grow.open { grid-template-rows: 1fr; }
 .wg-grow-in { min-height: 0; overflow: hidden; }
 .wg-grow:not(.open) .wg-grow-in { visibility: hidden; transition: visibility 0s var(--t-slow); }
-.wg-steps { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 16px 10px 58px; padding: 10px 12px; border-radius: 10px; font-size: 12.5px; line-height: 1.45; color: var(--text); background: color-mix(in srgb, var(--warn) 7%, transparent); border: 1px solid color-mix(in srgb, var(--warn) 22%, transparent); }
+.wg-steps { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 16px 10px 58px; padding: 10px 12px; border-radius: var(--r-m); font-size: 12.5px; line-height: 1.45; color: var(--text); background: color-mix(in srgb, var(--warn) 7%, transparent); border: 1px solid color-mix(in srgb, var(--warn) 22%, transparent); }
 .wg-steps + .wg-steps { margin-top: -4px; }
 .wg-steps > span:first-child { flex: 1 1 220px; min-width: 0; }
 .wg-unit.sub .wg-steps { margin-left: 92px; }
@@ -343,3 +345,12 @@
 /* Settings › About: the diagnostic report as it was copied, below its row */
 .diag-text { margin: 4px 0 0; padding: 10px 12px; max-height: 260px; overflow: auto; border-radius: var(--r-s); background: var(--muted-bg); border: 1px solid var(--line);
   font: 12px/1.55 var(--mono); color: var(--dim); white-space: pre-wrap; word-break: break-word; user-select: text; }
+/* Settings › Appearance › Custom & Desktop (user_theme.rs): drop-in themes and live-reloaded stylesheets */
+.ut-picks { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 2px; }
+.ut-picks .pill.on { background: var(--press); border-color: var(--line-strong); color: var(--text); font-weight: 500; }
+.ut-box { display: grid; gap: 8px; min-width: 0; }
+.ut-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 12px; color: var(--dim); min-width: 0; }
+.ut-meta code { padding: 2px 7px; border-radius: var(--r-s); background: var(--muted-bg); border: 1px solid var(--line); font: 12px/1.4 var(--mono); color: var(--text); overflow-wrap: anywhere; user-select: text; }
+.ut-stat { color: var(--faint); }
+.ut-acts { display: flex; flex-wrap: wrap; gap: 6px; }
+.ut-said { margin: 0; font-size: 12px; color: var(--dim); }

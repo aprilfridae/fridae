@@ -86,7 +86,7 @@ const MOST_PICTURES: usize = 8;
 /// `![what](</a path/with spaces.png>)`): each a picture file on this computer's own disks, copied into chat-images so
 /// the page can show it, by the address as the words give it. Anything else (a web address, a path that is not a
 /// picture, a network share, a missing file) is left to the words, as a link.
-pub fn pictures_in(text: &str) -> serde_json::Map<String, Value> {
+pub fn pictures_in(text: &str, workspace: Option<&std::path::Path>) -> serde_json::Map<String, Value> {
     static PIC_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!\[(?:\\.|[^\]\\])*\]\((?:<([^>\n]+)>|([^)\s]+))\)").unwrap());
     let mut out = serde_json::Map::new();
     if !text.contains("![") {
@@ -100,7 +100,7 @@ pub fn pictures_in(text: &str) -> serde_json::Map<String, Value> {
         if out.contains_key(raw) {
             continue;
         }
-        if let Some(url) = local_picture(raw).and_then(|p| copy_picture(&p)) {
+        if let Some(url) = local_picture(raw).and_then(|p| copy_picture(&p, workspace)) {
             out.insert(raw.to_string(), json!(url));
         }
     }
@@ -149,10 +149,41 @@ fn percent_decoded(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// A picture file, read (a file, not too big) and saved as a PNG in chat-images, no bigger than the page shows it.
-fn copy_picture(path: &str) -> Option<String> {
-    fs::metadata(path).ok().filter(|m| m.is_file() && m.len() as usize <= MAX_BYTES)?;
-    let mut img = image::load_from_memory(&fs::read(path).ok()?).ok()?;
+fn allowed_picture_path(path: &str, workspace: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    let canon = fs::canonicalize(path).ok()?;
+    for secret in paths::app_secrets() {
+        if let Ok(sc) = fs::canonicalize(&secret)
+            && canon.starts_with(&sc)
+        {
+            return None;
+        }
+        if canon.starts_with(&secret) {
+            return None;
+        }
+    }
+    let mut roots = Vec::new();
+    if let Some(ws) = workspace
+        && let Ok(c) = fs::canonicalize(ws)
+    {
+        roots.push(c);
+    }
+    if let Ok(c) = fs::canonicalize(&paths::PATHS.work) {
+        roots.push(c);
+    }
+    for sub in ["attachments", "chat-images", "shots", "renders", "tool-output"] {
+        if let Ok(c) = fs::canonicalize(paths::work(sub)) {
+            roots.push(c);
+        }
+    }
+    roots.iter().any(|r| canon.starts_with(r)).then_some(canon)
+}
+
+/// A picture file, read (a file, not too big, confined to allowed roots) and saved as a PNG in chat-images, no bigger
+/// than the page shows it.
+fn copy_picture(path: &str, workspace: Option<&std::path::Path>) -> Option<String> {
+    let canon = allowed_picture_path(path, workspace)?;
+    fs::metadata(&canon).ok().filter(|m| m.is_file() && m.len() as usize <= MAX_BYTES)?;
+    let mut img = image::load_from_memory(&fs::read(&canon).ok()?).ok()?;
     if img.width().max(img.height()) > 2400 {
         img = img.thumbnail(2400, 2400);
     }
@@ -435,7 +466,7 @@ mod tests {
         let spaced = format!("<{p}>");
         let as_file = format!("file://{}{}", if p.starts_with('/') { "" } else { "/" }, p.replace(' ', "%20"));
         let text = format!("Here it is:\n\n![The menu]({spaced})\n\nAgain: ![again]({as_file}) and ![same]({spaced}).");
-        let got = pictures_in(&text);
+        let got = pictures_in(&text, pic.parent());
         assert_eq!(got.len(), 2, "{got:?}");
         for key in [p.as_str(), as_file.as_str()] {
             let url = got[key].as_str().unwrap();
@@ -443,6 +474,8 @@ mod tests {
             let kept = image::open(paths::work("chat-images").join(name)).unwrap();
             assert_eq!((kept.width(), kept.height()), (3, 2));
         }
+        // Outside workspace (None) and outside PATHS.work must be rejected
+        assert!(pictures_in(&text, None).is_empty());
     }
 
     #[test]
@@ -460,8 +493,8 @@ mod tests {
             pic.with_file_name("gone.png").display(),
             fake.display()
         );
-        assert!(pictures_in(&text).is_empty(), "{:?}", pictures_in(&text));
-        assert!(pictures_in("no pictures here").is_empty());
+        assert!(pictures_in(&text, pic.parent()).is_empty(), "{:?}", pictures_in(&text, pic.parent()));
+        assert!(pictures_in("no pictures here", pic.parent()).is_empty());
     }
 
     #[test]

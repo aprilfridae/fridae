@@ -738,7 +738,7 @@ pub fn app_protected() -> Vec<(PathBuf, bool)> {
     // the swarm's boards and who-is-who (`swarm`): members post through `rbx_team`, so nobody can forge a post or a name
     // (not `swarm-trees`: the members' own copies, which they write)
     out.push((w.join("swarm"), true));
-    for d in ["processes", "chats", "team-requests", "stage-requests", "texture-requests", "team-results", "team-nudge", "agent-tools", "before-undo", "tool-pictures", "tool-jobs", "antigravity", ".agents"] {
+    for d in ["processes", "chats", "team-requests", "stage-requests", "texture-requests", "team-results", "team-nudge", "agent-tools", "before-undo", "tool-pictures", "tool-jobs", "antigravity", ".agents", "routines"] {
         out.push((w.join(d), true));
     }
     // finished promos' cards (`promo`): the window plays and writes beside the files a card names
@@ -749,6 +749,14 @@ pub fn app_protected() -> Vec<(PathBuf, bool)> {
     out.push((crate::remote_common::folder(), true));
     // a downloaded update waiting to be installed (`update::stage`): the app runs the program it names
     out.push((crate::update::stage(), true));
+    // user themes and custom CSS config directory (`user_theme::config_dir`)
+    out.push((crate::user_theme::config_dir(), true));
+    // past-chat full-text index (`chat-index`)
+    out.push((w.join("chat-index"), true));
+    // learning loop and vault bookkeeping inside Knowledge (`.fridae-learning`, `.fridae-vault`)
+    let know = crate::categories::knowledge(&PATHS.home);
+    out.push((know.join(".fridae-learning"), true));
+    out.push((know.join(".fridae-vault"), true));
     out
 }
 
@@ -3427,6 +3435,16 @@ mod tests {
             assert!(check(c), "approved: {c}");
             assert_eq!(run(c), want, "{c}");
         }
+        // PowerShell's `$PWD` resolves Windows 8.3 short paths (e.g. `RUNNER~1` -> `runneradmin`).
+        let cwd_long = {
+            let s = cwd.canonicalize().unwrap_or_else(|_| cwd.clone()).display().to_string();
+            let s = if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+                format!(r"\\{rest}")
+            } else {
+                s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(s)
+            };
+            s.replace('/', "\\")
+        };
         // the refused forms: what the program really gets is not what the words say (harmless echo payloads only)
         for (c, got) in [
             ("echoargs log ,--output=x", vec![words(&["log", "--output=x"])]),
@@ -3438,7 +3456,7 @@ mod tests {
             ("echoargs 'a b'c", vec![words(&["a b", "c"])]),
             ("batchy 'x&echo.PWNED'", vec![words(&["x"]), words(&["PWNED"])]),
             ("echoargs --% a ; b", vec![words(&["a", ";", "b"])]),
-            ("echoargs @PWD", vec![vec![cwd.display().to_string().replace('/', "\\")]]),
+            ("echoargs @PWD", vec![vec![cwd_long]]),
             ("echoargs -x.y", vec![words(&["-x", ".y"])]),
         ] {
             assert!(!check(c), "refused: {c}");

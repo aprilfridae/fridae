@@ -15,6 +15,7 @@ import struct
 import subprocess
 import threading
 
+import rbxpaths
 from rbxpromo import engine
 
 # Cut detection runs on the mean per-pixel change (0..1) between sampled frames shrunk to
@@ -34,7 +35,8 @@ AUDIO_TIMEOUT = 900          # seconds ffmpeg may take to hand over a clip's sou
 
 def _run_json(args):
     r = subprocess.run([engine.ffprobe(), "-v", "error", "-of", "json"] + args,
-                       env=engine.tool_env(), stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+                       env=engine.tool_env(), stdin=subprocess.DEVNULL, capture_output=True, timeout=120,
+                       creationflags=rbxpaths.no_window())
     if r.returncode != 0:
         raise ValueError("ffprobe could not read the clip: " + r.stderr.decode("utf-8", "replace").strip()[-300:])
     return json.loads(r.stdout.decode("utf-8", "replace") or "{}")
@@ -103,10 +105,16 @@ def _loud_windows(path, warnings):
     proc = subprocess.Popen(
         [engine.ffmpeg(), "-nostdin", "-v", "error", "-i", path, "-vn", "-ac", "1", "-ar", str(AUDIO_RATE),
          "-c:a", "pcm_s16le", "-f", "wav", "-"],
-        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err, env=engine.tool_env())
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err, env=engine.tool_env(),
+        creationflags=rbxpaths.no_window())
     out, size, finished = [], AUDIO_RATE * 2, False
     # a stuck ffmpeg is ended after a while: the read below would wait on it for ever
-    stuck = threading.Timer(AUDIO_TIMEOUT, proc.kill)
+    def _kill_stuck():
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    stuck = threading.Timer(AUDIO_TIMEOUT, _kill_stuck)
     stuck.daemon = True
     stuck.start()
     try:

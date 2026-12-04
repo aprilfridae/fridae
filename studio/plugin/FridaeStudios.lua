@@ -65,6 +65,8 @@ end)
 
 -- --------------------------------------------------------------- selection
 local selectionDirty = true
+local selectionVersion = 1
+local selectionAcked = 0
 local function describeSelection()
 	local list, items = Selection:Get(), {}
 	for i = 1, math.min(#list, 12) do
@@ -91,6 +93,7 @@ local function describeSelection()
 end
 if EDIT then
 	connect(Selection.SelectionChanged, function()
+		selectionVersion += 1
 		selectionDirty = true
 		if schedulePush then
 			schedulePush()
@@ -114,20 +117,24 @@ local function topUndo()
 	return can and name or nil
 end
 if EDIT then
-	connect(ChangeHistoryService.OnRecordingFinished, function(name)
+	connect(ChangeHistoryService.OnRecordingFinished, function(name, _displayName, _identifier, operation)
 		if type(name) ~= "string" or string.sub(name, 1, 10) ~= "Assistant " then
 			return
 		end
-		task.defer(function()
-			if topUndo() == name and (steps[#steps] == nil or steps[#steps].name ~= name) then
-				table.insert(steps, { name = name, t = now() })
-				if #steps > 6000 then
-					table.remove(steps, 1)
-				end
-				-- a new step ends any redo
-				table.clear(undoneSteps)
+		if operation ~= Enum.FinishRecordingOperation.Commit then
+			return
+		end
+		if topUndo() ~= name then
+			return
+		end
+		if steps[#steps] == nil or steps[#steps].name ~= name then
+			table.insert(steps, { name = name, t = now() })
+			if #steps > 6000 then
+				table.remove(steps, 1)
 			end
-		end)
+			-- a new step ends any redo
+			table.clear(undoneSteps)
+		end
 	end)
 	connect(ChangeHistoryService.OnUndo, function(name)
 		if not reverting and steps[#steps] and steps[#steps].name == name then
@@ -555,8 +562,10 @@ local function sync(longWait)
 	syncSeq += 1
 	local mySeq = syncSeq
 	local body = { dm = DM, version = VERSION, place = { name = game.Name, id = game.PlaceId }, logs = logs, results = results }
+	local sentSelectionVer = nil
 	if EDIT then
 		if selectionDirty then
+			sentSelectionVer = selectionVersion
 			selectionDirty = false
 			body.selection = describeSelection()
 		end
@@ -571,6 +580,9 @@ local function sync(longWait)
 		-- Something in the body cannot be encoded. Drop unencodable logs and replace results with an error the app can read.
 		for _, r in ipairs(sentResults) do
 			table.insert(results, { id = r.id, ok = false, result = { error = "the answer could not be encoded" } })
+		end
+		if sentSelectionVer and selectionAcked < sentSelectionVer then
+			selectionDirty = true
 		end
 		return false, nil
 	end
@@ -592,10 +604,13 @@ local function sync(longWait)
 		while #results > MAX_RESULTS do
 			table.remove(results, 1)
 		end
-		if mySeq == syncSeq then
+		if sentSelectionVer and selectionAcked < sentSelectionVer then
 			selectionDirty = true
 		end
 		return false, nil
+	end
+	if sentSelectionVer and sentSelectionVer > selectionAcked then
+		selectionAcked = sentSelectionVer
 	end
 	if mySeq ~= syncSeq then
 		return true, {}
@@ -612,10 +627,10 @@ local function pushDirtyNow()
 		return
 	end
 	pushInFlight = true
-	local mySeq = syncSeq
 	local body = { dm = DM, version = VERSION, place = { name = game.Name, id = game.PlaceId }, logs = logs, results = {} }
-	local sentDirty = selectionDirty
-	if sentDirty then
+	local sentSelectionVer = nil
+	if selectionDirty then
+		sentSelectionVer = selectionVersion
 		selectionDirty = false
 		body.selection = describeSelection()
 	end
@@ -626,7 +641,7 @@ local function pushDirtyNow()
 	end)
 	if not okBody then
 		restoreLogs(sentLogs)
-		if sentDirty and mySeq == syncSeq then
+		if sentSelectionVer and selectionAcked < sentSelectionVer then
 			selectionDirty = true
 		end
 		pushInFlight = false
@@ -643,9 +658,11 @@ local function pushDirtyNow()
 	pushInFlight = false
 	if not ok or not response.Success then
 		restoreLogs(sentLogs)
-		if sentDirty and mySeq == syncSeq then
+		if sentSelectionVer and selectionAcked < sentSelectionVer then
 			selectionDirty = true
 		end
+	elseif sentSelectionVer and sentSelectionVer > selectionAcked then
+		selectionAcked = sentSelectionVer
 	end
 end
 

@@ -8,16 +8,56 @@ In a script run by `rbx.py tex`, everything here is on the `rbx` object:
     rbx.draw_texture("Puff", a, size=256)
     rbx.draw_flipbook("Burst", lambda t, size: ..., grid=4)
 """
-import glob, hashlib, json, math, os, shutil, sys, types
+import glob, hashlib, json, math, os, secrets, shutil, sys, types
 import numpy as np
 from PIL import Image, ImageDraw
 
 import rbxpaths
 from rbxpaths import KIT, WORK
+_WORK_AT_START = WORK
 Image.MAX_IMAGE_PIXELS = 64_000_000
 SHEET = 1024
 _written = []
 _folder = "vfx"
+
+
+def _work():
+    return WORK if WORK != _WORK_AT_START else rbxpaths.WORK
+
+
+def _save_image_atomic(img, path, fmt="PNG", **kw):
+    tmp = "%s.%d.%s.tmp" % (path, os.getpid(), secrets.token_hex(4))
+    try:
+        img.save(tmp, format=fmt, **kw)
+        rbxpaths.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _read_meta(path):
+    meta_path = path[:-4] + ".json"
+    if not os.path.exists(meta_path):
+        return {}
+    data = rbxpaths.read_json(meta_path)
+    return data if isinstance(data, dict) else {}
+
+
+def _confine_input(path):
+    roots = list(dict.fromkeys([_work()] + rbxpaths.write_roots()))
+    try:
+        real = rbxpaths.confine(path, *roots)
+    except rbxpaths.KitError:
+        import rbximage
+        real = rbximage.source_file(path)
+    if not real.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
+        raise rbxpaths.KitError("Only image files (.png, .jpg, .jpeg or .webp) can be checked.")
+    if not os.path.isfile(real):
+        raise rbxpaths.KitError("There is no such image file: %s" % str(path)[:200])
+    return real
 
 
 # ------------------------------------------------------------ building blocks
@@ -221,11 +261,9 @@ def _safe_name(name):
 
 def _out_dir(folder):
     f = folder or _folder
-    vfx_root = os.path.join(WORK, "vfx")
-    path = f if os.path.isabs(f) else os.path.join(WORK, f)
-    rbxpaths.confine(path, WORK)
-    if os.path.abspath(f) != os.path.abspath(vfx_root) and f != "vfx":
-        pass
+    w = _work()
+    path = f if os.path.isabs(f) else os.path.join(w, f)
+    path = rbxpaths.confine(path, w)
     os.makedirs(path, exist_ok=True)
     return path
 
@@ -255,10 +293,9 @@ def draw_texture(name, image, size=512, mode="alpha", folder=None):
     """Write one texture as <name>.png from an array or a function of `size`."""
     safe = _safe_name(name)
     out = _out_dir(folder)
-    path = os.path.join(out, safe + ".png")
-    rbxpaths.confine(path, out)
+    path = rbxpaths.confine(os.path.join(out, safe + ".png"), out)
     px = _to_rgba(image, size, mode)
-    Image.fromarray(px, "RGBA").save(path)
+    _save_image_atomic(Image.fromarray(px, "RGBA"), path, "PNG")
     _written.append(path)
     return path
 
@@ -269,10 +306,8 @@ def draw_flipbook(name, frame, grid=4, loop=False, fps=None, mode="alpha", paddi
     just below 1 when loop=True)."""
     safe = _safe_name(name)
     out = _out_dir(folder)
-    path = os.path.join(out, safe + ".flipbook.png")
-    meta_file = os.path.join(out, safe + ".flipbook.json")
-    rbxpaths.confine(path, out)
-    rbxpaths.confine(meta_file, out)
+    path = rbxpaths.confine(os.path.join(out, safe + ".flipbook.png"), out)
+    meta_file = rbxpaths.confine(os.path.join(out, safe + ".flipbook.json"), out)
     if grid not in (2, 4, 8):
         raise ValueError("grid must be 2, 4 or 8")
     cell = SHEET // grid
@@ -286,9 +321,8 @@ def draw_flipbook(name, frame, grid=4, loop=False, fps=None, mode="alpha", paddi
             px = np.asarray(Image.fromarray(px, "RGBA").resize((inner, inner), Image.LANCZOS))
         r, c = divmod(i, grid)
         sheet[r * cell + padding:r * cell + padding + inner, c * cell + padding:c * cell + padding + inner] = px
-    Image.fromarray(sheet, "RGBA").save(path)
-    with open(meta_file, "w", encoding="utf-8") as f:
-        json.dump({"grid": grid, "loop": loop, "fps": fps, "padding": padding, "mode": mode}, f)
+    _save_image_atomic(Image.fromarray(sheet, "RGBA"), path, "PNG")
+    rbxpaths.write_json(meta_file, {"grid": grid, "loop": loop, "fps": fps, "padding": padding, "mode": mode})
     _written.append(path)
     return path
 
@@ -318,20 +352,28 @@ def _guess_grid(ink):
 
 def check(path, grid=None):
     """Read a texture or flipbook from its pixels. Returns a report dict."""
-    img = Image.open(path).convert("RGBA")
-    px = np.asarray(img)
+    with Image.open(path) as im:
+        img = im.convert("RGBA")
+        size = img.size
+        px = np.asarray(img)
     ink = _ink(px)
-    rep = {"file": path, "size": "%dx%d" % img.size, "problems": [], "notes": []}
+    rep = {"file": path, "size": "%dx%d" % size, "problems": [], "notes": []}
     additive = _is_additive(px)
     rep["mode"] = "additive (on black)" if additive else "alpha"
-    meta_path = path[:-4] + ".json"
-    meta = json.loads(rbxpaths.slurp(meta_path)) if os.path.exists(meta_path) else {}
-    is_book = path.endswith(".flipbook.png") or grid
+    meta = _read_meta(path)
+    is_book = path.endswith(".flipbook.png") or (grid is not None)
     if is_book:
-        if img.size != (SHEET, SHEET):
-            rep["problems"].append("flipbook sheet must be 1024x1024, this is %dx%d" % img.size)
-        g = grid if isinstance(grid, int) else meta.get("grid") or _guess_grid(ink)
-        if not g:
+        if size != (SHEET, SHEET):
+            rep["problems"].append("flipbook sheet must be 1024x1024, this is %dx%d" % size)
+        if grid is not None:
+            g = grid if (isinstance(grid, int) and not isinstance(grid, bool) and grid > 0) else None
+            if g is None:
+                rep["problems"].append("grid must be a positive integer")
+                return rep
+        else:
+            mg = meta.get("grid")
+            g = mg if (isinstance(mg, int) and not isinstance(mg, bool) and mg > 0) else _guess_grid(ink)
+        if not g or g <= 0 or g > min(ink.shape[0], ink.shape[1]):
             rep["problems"].append("could not find a 2x2, 4x4 or 8x8 grid from the gutters")
             return rep
         cell = ink.shape[0] // g
@@ -358,7 +400,7 @@ def check(path, grid=None):
         loop, fps = meta.get("loop"), meta.get("fps")
         use = {"FlipbookLayout": "Grid%dx%d" % (g, g), "FlipbookMode": "Loop" if loop else "OneShot",
                "LightEmission": 1 if additive else "0 for solid matter, 1 for light"}
-        if fps:
+        if isinstance(fps, (int, float)) and not isinstance(fps, bool) and fps > 0:
             if loop:
                 use["FlipbookFramerate"] = min(fps, 30)
             else:
@@ -374,9 +416,9 @@ def check(path, grid=None):
         edge = max(ink[0].max(), ink[-1].max(), ink[:, 0].max(), ink[:, -1].max())
         if edge > 0.12 and cov <= 0.97:
             rep["notes"].append("the drawing touches the image edge: it may show a cut line")
-        if max(img.size) > 512:
+        if max(size) > 512:
             rep["notes"].append("larger than 512 px: use 512 or 256 unless it is a flipbook sheet")
-        if img.size[0] != img.size[1]:
+        if size[0] != size[1]:
             rep["notes"].append("not square")
     return rep
 
@@ -388,23 +430,20 @@ def contact_sheet(paths, out, tile=384):
     canvas = Image.new("RGB", (cols * tile, rows * (tile + 22)), (22, 24, 30))
     draw = ImageDraw.Draw(canvas)
     for i, p in enumerate(paths):
-        img = Image.open(p).convert("RGBA").resize((tile, tile), Image.LANCZOS)
+        with Image.open(p) as im:
+            img = im.convert("RGBA").resize((tile, tile), Image.LANCZOS)
         x, y = (i % cols) * tile, (i // cols) * (tile + 22)
         ground = Image.new("RGB", (tile, tile), (38, 42, 54) if (i % 2 == 0) else (30, 34, 44))
         ground.paste(img, (0, 0), img)
         canvas.paste(ground, (x, y))
-        rep_grid = None
-        meta = p[:-4] + ".json"
-        if os.path.exists(meta):
-            with open(meta, encoding="utf-8") as mf:
-                rep_grid = json.load(mf).get("grid")
-        if rep_grid:
+        rep_grid = _read_meta(p).get("grid")
+        if isinstance(rep_grid, int) and not isinstance(rep_grid, bool) and rep_grid > 0:
             step = tile / rep_grid
             for k in range(1, rep_grid):
                 draw.line([(x + k * step, y), (x + k * step, y + tile)], fill=(90, 60, 60))
                 draw.line([(x, y + k * step), (x + tile, y + k * step)], fill=(90, 60, 60))
         draw.text((x + 4, y + tile + 4), os.path.basename(p)[:52], fill=(200, 200, 210))
-    canvas.save(out)
+    _save_image_atomic(canvas, out, "PNG")
     return out
 
 
@@ -429,7 +468,7 @@ def stage_preview(path):
     dest_dir = os.path.join(content, "rbxkit")
     try:
         os.makedirs(dest_dir, exist_ok=True)
-        shutil.copyfile(path, os.path.join(dest_dir, "%s_%s.png" % (stem, digest)))
+        rbxpaths.copy_atomic(path, os.path.join(dest_dir, "%s_%s.png" % (stem, digest)))
     except OSError:
         return None
     return "rbxasset://textures/rbxkit/%s_%s.png" % (stem, digest)
@@ -448,17 +487,18 @@ def review(paths, preview=True):
         beside = os.path.dirname(paths[0])
         try:
             # the sheet's own place must be one a tool may write (not the app's own folders, not .git) and not a link
-            rbxpaths.confine(os.path.join(beside, "_check.png"), *rbxpaths.write_roots())
+            sheet_path = rbxpaths.confine(os.path.join(beside, "_check.png"), *rbxpaths.write_roots())
             if os.path.islink(os.path.join(beside, "_check.png")):
                 raise rbxpaths.KitError("a link")
         except rbxpaths.KitError:
-            beside = os.path.join(WORK, "checks")
+            beside = os.path.join(_work(), "checks")
             if os.path.islink(beside):  # a link there could lead anywhere: it goes, and the folder is made afresh
                 os.remove(beside)
             os.makedirs(beside, exist_ok=True)
-            if os.path.islink(os.path.join(beside, "_check.png")):
-                os.remove(os.path.join(beside, "_check.png"))
-        sheet = contact_sheet(paths, os.path.join(beside, "_check.png"))
+            sheet_path = os.path.join(beside, "_check.png")
+            if os.path.islink(sheet_path):
+                os.remove(sheet_path)
+        sheet = contact_sheet(paths, sheet_path)
     return {"textures": reports, "look_at": sheet}
 
 
@@ -466,16 +506,17 @@ def review(paths, preview=True):
 def _cmd_tex(a):
     global _folder
     _folder = "vfx"
+    w = _work()
     if a.folder:
         try:
             # a subfolder of work/vfx, never somewhere else
-            rbxpaths.confine(os.path.join(WORK, "vfx", a.folder), os.path.join(WORK, "vfx"))
+            rbxpaths.confine(os.path.join(w, "vfx", a.folder), os.path.join(w, "vfx"))
         except rbxpaths.KitError as e:
             sys.exit(str(e))
         _folder = os.path.join("vfx", a.folder)
     src = sys.stdin.read() if a.script == "-" else rbxpaths.slurp(a.script)
     me = sys.modules[__name__]
-    public_rbx = types.SimpleNamespace(**{k: getattr(me, k) for k in dir(me) if not k.startswith("_") and k not in ("os", "shutil", "sys", "glob", "hashlib", "json", "math", "np", "Image", "ImageDraw", "rbxpaths", "types", "main")})
+    public_rbx = types.SimpleNamespace(**{k: getattr(me, k) for k in dir(me) if not k.startswith("_") and k not in ("os", "secrets", "shutil", "sys", "glob", "hashlib", "json", "math", "np", "Image", "ImageDraw", "rbxpaths", "types", "main")})
     scope = {"rbx": public_rbx, "np": np, "numpy": np, "math": math}
     exec(compile(src, a.script, "exec"), scope)
     if not _written:
@@ -485,7 +526,10 @@ def _cmd_tex(a):
 
 
 def _cmd_sheet(a):
-    paths = [os.path.abspath(p) for p in a.images]
+    try:
+        paths = [_confine_input(p) for p in a.images]
+    except rbxpaths.KitError as e:
+        sys.exit(str(e))
     print(json.dumps(review(paths, preview=not a.nopreview), indent=1))
 
 

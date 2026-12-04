@@ -266,18 +266,34 @@ pub fn reconcile_on_startup() {
     reconcile_dir(&trees());
 }
 
+fn is_active_run_dir(run_dir: &Path) -> bool {
+    let Some(name) = run_dir.file_name().and_then(|n| n.to_str()) else { return false };
+    runs().iter().any(|r| r.id == name)
+}
+
+fn is_active_tree(tree: &Path) -> bool {
+    let canon = fs::canonicalize(tree).ok();
+    let matches = |p: &Path| {
+        p == tree || canon.as_ref().is_some_and(|c| fs::canonicalize(p).ok().as_ref() == Some(c))
+    };
+    runs().iter().any(|run| {
+        matches(&run.int_tree)
+            || run.members.iter().any(|m| m.tree.as_deref().is_some_and(matches) || m.leftover.as_deref().is_some_and(matches))
+    })
+}
+
 fn reconcile_dir(root: &Path) {
     let Ok(entries) = fs::read_dir(root) else { return };
     let mut repos: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
     for entry in entries.flatten() {
         let run_dir = entry.path();
-        if !run_dir.is_dir() {
+        if !run_dir.is_dir() || is_active_run_dir(&run_dir) {
             continue;
         }
         let Ok(children) = fs::read_dir(&run_dir) else { continue };
         for child in children.flatten() {
             let tree = child.path();
-            if !tree.is_dir() || !tree.join(".git").exists() {
+            if !tree.is_dir() || !tree.join(".git").exists() || is_active_tree(&tree) {
                 continue;
             }
             let (ok_common, common) = git(&tree, &["rev-parse", "--path-format=absolute", "--git-common-dir"]);
@@ -287,7 +303,7 @@ fn reconcile_dir(root: &Path) {
                 .filter(|r| r.is_dir());
             let Some(repo) = repo else { continue };
             let (ok_status, status) = git(&tree, &["status", "--porcelain"]);
-            if ok_status && status.trim().is_empty() {
+            if ok_status && status.trim().is_empty() && !is_active_tree(&tree) && !is_active_run_dir(&run_dir) {
                 let _ = git(&repo, &["worktree", "remove", "--force", &tree.display().to_string()]);
                 if tree.exists() {
                     let _ = fs::remove_dir_all(&tree);
@@ -295,7 +311,7 @@ fn reconcile_dir(root: &Path) {
             }
             repos.insert(repo);
         }
-        if fs::read_dir(&run_dir).ok().is_some_and(|mut it| it.next().is_none()) {
+        if !is_active_run_dir(&run_dir) && fs::read_dir(&run_dir).ok().is_some_and(|mut it| it.next().is_none()) {
             let _ = fs::remove_dir(&run_dir);
         }
     }

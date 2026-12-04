@@ -213,14 +213,20 @@ def step_ollama_install(mode, data, progress, url=models.OLLAMA_URL, get=http_js
         progress("ollama-install: unpack", 0.0)
         shutil.rmtree(tmp, ignore_errors=True)
         os.makedirs(tmp)
-        r = run(["ditto", "-x", "-k", dest, tmp], capture_output=True, text=True)
+        try:
+            r = run(["ditto", "-x", "-k", dest, tmp], capture_output=True, text=True, timeout=300)
+        except subprocess.TimeoutExpired:
+            raise SetupError("Unpacking Ollama timed out.")
         if r.returncode != 0:
             raise SetupError("Could not unpack Ollama: %s" % (r.stderr or "").strip()[:300])
         unpacked = os.path.join(tmp, "Ollama.app")
         if not os.path.isdir(os.path.join(unpacked, "Contents", "MacOS")):
             raise SetupError("The Ollama download did not hold a complete Ollama.app.")
         if which("codesign"):  # Apple's signature check; skipped only where the tool does not exist
-            r = run(["codesign", "--verify", "--deep", "--strict", unpacked], capture_output=True, text=True)
+            try:
+                r = run(["codesign", "--verify", "--deep", "--strict", unpacked], capture_output=True, text=True, timeout=120)
+            except subprocess.TimeoutExpired:
+                raise SetupError("Apple's signature check on Ollama.app timed out.")
             if r.returncode != 0:
                 raise SetupError("The downloaded Ollama.app failed Apple's signature check, so it was not installed: "
                                  "%s" % (r.stderr or "").strip()[:300])

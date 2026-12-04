@@ -8,6 +8,8 @@
 
 pub mod review;
 pub mod scan;
+pub mod synthesis;
+pub mod trajectory;
 pub mod validate;
 
 use std::collections::{HashMap, HashSet};
@@ -135,6 +137,20 @@ fn since_for(chat: &str, log: &[Value], know: &Path) -> usize {
     review::since_of(log).max(mark.min(log.len()))
 }
 
+/// Pre-compaction memory flush (Hermes-style): before older turns are summarized away by `compact.rs`,
+/// trigger a non-blocking learning review on any unreviewed span so corrections & preferences are never lost.
+pub fn flush_before_compaction(agent: &Arc<Agent>) {
+    if !paths::learning_on() || agent.is_subagent() || agent.role().is_some() {
+        return;
+    }
+    let log = agent.log_snapshot();
+    let since = since_for(&agent.id, &log, &knowledge());
+    let (msgs, steps) = counts(&log, since);
+    if msgs > 0 || steps >= 5 {
+        start(agent, review::Why::Due);
+    }
+}
+
 /// After a turn (`Agent::after_turn`, right after its "done"): the review, on a thread of its own, when one is due or
 /// was asked for. Never waits for it.
 pub fn after_turn(agent: &Arc<Agent>, end: &End) {
@@ -159,21 +175,29 @@ pub fn after_turn(agent: &Arc<Agent>, end: &End) {
     start(agent, why);
 }
 
+struct ClaimGuard(String);
+
+impl Drop for ClaimGuard {
+    fn drop(&mut self) {
+        release(&self.0);
+    }
+}
+
 /// The review, started on its own thread unless one runs for the chat already (that one's counts stay).
 fn start(agent: &Arc<Agent>, why: review::Why) -> bool {
     if !claim(&agent.id) {
         return false;
     }
-    let id = agent.id.clone();
+    let guard = ClaimGuard(agent.id.clone());
     #[cfg(not(test))]
     std::thread::spawn(move || {
-        let _ = review::run(&id, why);
-        release(&id);
+        let _guard = guard;
+        let _ = review::run(&_guard.0, why);
     });
     #[cfg(test)]
     {
         let _ = why;
-        release(&id);
+        drop(guard);
     }
     true
 }
@@ -315,6 +339,14 @@ mod tests {
         assert!(claim("cOne"));
         release("cOne");
         release("cTwo");
+        // Drop guard releases even on panic
+        assert!(claim("cPanic"));
+        let _ = std::panic::catch_unwind(|| {
+            let _g = ClaimGuard("cPanic".into());
+            panic!("boom");
+        });
+        assert!(claim("cPanic"), "ClaimGuard must release RUNNING on panic");
+        release("cPanic");
     }
 
     #[test]

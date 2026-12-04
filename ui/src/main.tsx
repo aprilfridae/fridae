@@ -13,16 +13,19 @@ import { closeSettings, openSettings, showPage } from "./settings/state";
 import { skCount, skOpen } from "./settings/skills-data";
 import { loadRag } from "./settings/Rag";
 import { UsageWindow } from "./usage/UsageWindow";
+import { RoutinesWindow } from "./routines/RoutinesWindow";
 import { Sidebar, SideOver } from "./sidebar/Sidebar";
 import { Overview } from "./overview/Overview";
 import { stats } from "./overview/graph";
 import { kstats } from "./overview/Knowledge";
 import * as windows from "./windows";
 import { loadUsage, loadUsageSoon } from "./usage/usage";
+import { loadRoutines, loadRoutinesSoon } from "./routines/routines";
 import { installCopyClean } from "./copyClean";
 import "./review/review.css";
 import "./settings/settings.css";
 import "./usage/usage.css";
+import "./routines/routines.css";
 import { ChatMain, TopBar, chat } from "./chat/index";
 import { Promos, promos } from "./promos/Promos";
 import { onEngine } from "./promos/engine";
@@ -36,7 +39,7 @@ import { installKeys, run as runCommand } from "./palette/commands";
 import * as remoteRoute from "./remote/route";
 import { boxStatus, start as startRemote, withHistory, withProjects } from "./remote/remote";
 
-const screens: Record<string, ComponentType<any>> = { lightbox: Lightbox, settings: Settings, usage: UsageWindow, sidebar: Sidebar, "side-over": SideOver, overview: Overview,
+const screens: Record<string, ComponentType<any>> = { lightbox: Lightbox, settings: Settings, usage: UsageWindow, routines: RoutinesWindow, sidebar: Sidebar, "side-over": SideOver, overview: Overview,
   chat: ChatMain, "chat-top": TopBar, promos: Promos, newproj: NewProject, project: ProjectPanel, "win-bar": WindowBar };
 
 function mount(name: string, el: Element, props?: Record<string, unknown>) {
@@ -51,6 +54,7 @@ w.fridae = {
   overview: { stats, knowledge: kstats },
   settings: { open: openSettings, close: closeSettings, show: showPage, rag: loadRag },
   usage: { load: loadUsage, soon: loadUsageSoon },
+  routines: { load: loadRoutines, soon: loadRoutinesSoon },
   skills: { open: skOpen, count: skCount },
   chat,
   /* a shortcut's command by name (palette/keys.ts), for the page and the harness */

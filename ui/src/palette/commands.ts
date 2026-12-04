@@ -3,7 +3,7 @@
 import { store } from "../store";
 import { host } from "../host";
 import { H } from "../chat/host";
-import { closeSetup, closeUsage, openSetup, openUsage } from "../windows";
+import { closeRoutines, closeSetup, closeUsage, openRoutines, openSetup, openUsage } from "../windows";
 import { match, type Cmd } from "./keys";
 import { openPalette, pal, closePalette } from "./state";
 import { findOpen } from "../chat/Find";
@@ -25,8 +25,8 @@ export function projectChats(): { id: string; name: string }[] {
   return (H.projectChats ? H.projectChats(key) : []).map((p: any) => ({ id: p.id, name: p.name }));
 }
 
-/* Settings and Usage are put away when a command goes to a chat or a page, so none stays open over what it opened */
-export function leaveWindows() { closeSetup(); closeUsage(); }
+/* Settings, Usage and Routines are put away when a command goes to a chat or a page, so none stays open over what it opened */
+export function leaveWindows() { closeSetup(); closeUsage(); closeRoutines(); }
 
 export function run(cmd: Cmd, n?: number) {
   if (cmd !== "palette" && cmd !== "searchAll" && cmd !== "keys") closePalette();
@@ -45,6 +45,7 @@ export function run(cmd: Cmd, n?: number) {
     case "newProject": host.showNewProject(); return;
     case "overview": host.showAll(); return;
     case "usage": openUsage(); return;
+    case "routines": openRoutines(); return;
     case "settings": openSetup(); return;
     case "prevChat": case "nextChat": case "jump": {
       const list = projectChats();
@@ -59,13 +60,13 @@ export function run(cmd: Cmd, n?: number) {
 
 /* Settings and Usage are windows over the page: there only the palette, Settings, Usage and the list of shortcuts
    work (Settings' own Command+F is its search) */
-const OVER_OK: Cmd[] = ["palette", "searchAll", "keys", "settings", "usage", "overview", "newProject"];
+const OVER_OK: Cmd[] = ["palette", "searchAll", "keys", "settings", "usage", "routines", "overview", "newProject"];
 export function installKeys() {
   document.addEventListener("keydown", (e) => {
     if (e.defaultPrevented) return;
     const m = match(e);
     if (!m) return;
-    const over = document.body.classList.contains("setup") || document.body.classList.contains("usage") || store.get().settings.open;
+    const over = document.body.classList.contains("setup") || document.body.classList.contains("usage") || document.body.classList.contains("routines") || store.get().settings.open;
     if (over && !OVER_OK.includes(m.cmd)) return;
     e.preventDefault(); e.stopPropagation();
     run(m.cmd, m.n);

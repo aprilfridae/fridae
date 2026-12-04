@@ -6,7 +6,7 @@
 .find-bar input::placeholder { color: var(--placeholder, var(--dim)); }
 .find-n { flex: none; min-width: 52px; text-align: right; padding-right: 6px; font: 500 12px/1 var(--sans); color: var(--dim); font-variant-numeric: tabular-nums; }
 .find-n.none { color: #e5636b; }
-.find-b { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 7px; border: 0; background: none; color: var(--dim); cursor: pointer; }
+.find-b { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: calc(var(--r-s) * 0.75); border: 0; background: none; color: var(--dim); cursor: pointer; }
 .find-b:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
 .find-b:disabled { opacity: 0.4; cursor: default; }
 ::highlight(fr-find) { background-color: color-mix(in srgb, #f2c94c 38%, transparent); color: inherit; }

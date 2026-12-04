@@ -60,7 +60,8 @@ function ConvMenu({ close, rename }: { close(): void; rename(): void }) {
   const earlier = (saved.chats || []).filter((c: any) => !c.parent && c.role !== "research" && (c.project || "") === key && !agents.has(c.id)).slice(0, 30);
   const gone = (saved.deleted || []).filter((c: any) => !c.parent && c.role !== "research" && (c.project || "") === key).slice(0, 30);
   const onKey = (ev: KeyboardEvent) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); ev.stopPropagation(); (ev.currentTarget as HTMLElement).click(); } };
-  return <>
+  return (
+    <div class="cv-sheet" id="conv-menu" role="menu">
     <button class="cv-new" title={"Start another chat for " + (key ? "this " + H.thingOf(key) : "no project") + ". Chats that are working keep going at the same time."}
       disabled={(typeof st.slots_used === "number" ? st.slots_used : agents.size) >= (st.max_agents || 8)} onClick={() => { close(); H.showDraft(key); }}>
       <svg width="11" height="11" viewBox="0 0 11 11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M5.5 1.5v8M1.5 5.5h8" /></svg>New chat
@@ -102,7 +103,8 @@ function ConvMenu({ close, rename }: { close(): void; rename(): void }) {
       </details>
     )}
     {cur && <div class="cv-foot">{!H.isHelper(cur) && <button class="linkish" onClick={rename}>Rename this chat</button>}{cur.started && <button class="linkish" title="Save this conversation as a Markdown file in your Downloads folder" onClick={() => { close(); exportChat(cur); }}>Export as Markdown</button>}<button class="linkish" onClick={() => { close(); askDeleteChat(cur.id); }}>{H.isHelper(cur) ? "Delete this expert" : "Delete this chat"}</button></div>}
-  </>;
+    </div>
+  );
 }
 
 /* the chat's state in a few words, which is the way to what waits for the user when that is where to go */
@@ -171,15 +173,10 @@ export const head = { closeConv: () => {}, closeRun: (_refocus?: boolean) => {} 
 export function ChatHead() {
   useTick();
   const p = H.agents.get(H.current);
-  const [open, setOpen] = useState(false), [ever, setEver] = useState(false), [renaming, setRenaming] = useState(false);
+  const [open, setOpen] = useState(false), [renaming, setRenaming] = useState(false);
   const input = useRef<HTMLInputElement>(null), done = useRef(false);
   const close = () => setOpen(false);
   head.closeConv = close;
-  useEffect(() => {
-    const out = (ev: MouseEvent) => { if (!(ev.target as Element).closest(".conv")) setOpen(false); };
-    document.addEventListener("click", out);
-    return () => document.removeEventListener("click", out);
-  }, []);
   useEffect(() => { if (renaming && input.current) { input.current.value = p ? p.name : ""; input.current.focus(); input.current.select(); } }, [renaming]);
   const rename = () => { if (!p) return; close(); done.current = false; setRenaming(true); };
   const finish = async (save: boolean) => {
@@ -188,18 +185,18 @@ export function ChatHead() {
     if (save && p && name && name !== p.name) { p.name = name; poke(); await api("/api/rename", { agent: p.id, name }); }
   };
   const [text, review, path] = metaOf(p);
-  /* Find in this chat, what the chat changed (and, a few seconds after a turn changed files, "See changes?"), and Jump
-     to latest, grow out of the bar's tab (PullBar's drawer); one at a time. The menus close on a press outside them. */
+  /* Find in this chat, what the chat changed (and, a few seconds after a turn changed files, "See changes?"), the
+     project's chats menu (left-aligned under the chat's name), and Jump to latest grow out of the bar (PullBar's
+     drawer); one at a time. The menus close on a press outside them. */
   const fo = finder.use().open, cs = changesShown(sheet.use()), pk = peekShown(peek.use()), latest = useLatest();
   return (
     <PullBar keep="headout" what="the chat's bar" bar="chathead" onTuck={() => { close(); closePops(); }}
-      drawer={cs ? { w: 1240, h: "fit", dismiss: changesClose, body: <ChangesSheet /> } : fo && H.current ? { w: 540, h: 46, dismiss: findClose, stay: ".scroll-frame", body: <FindBar /> } : pk ? { w: 150, h: 30, body: <SeeChanges /> } : latest && H.current ? { w: p && p.busy ? 148 : 164, h: 30, body: <Latest busy={!!(p && p.busy)} /> } : null}>
+      drawer={cs ? { w: 1240, h: "fit", dismiss: changesClose, body: <ChangesSheet /> } : fo && H.current ? { w: 540, h: 46, dismiss: findClose, stay: ".scroll-frame", body: <FindBar /> } : open ? { w: 340, h: "fit", most: 460, align: "left", noFoot: true, dismiss: close, body: <ConvMenu close={close} rename={rename} /> } : pk ? { w: 150, h: 30, body: <SeeChanges /> } : latest && H.current ? { w: p && p.busy ? 148 : 164, h: 30, body: <Latest busy={!!(p && p.busy)} /> } : null}>
       <span class="conv">
-        <button class="title" id="chat-title" aria-haspopup="menu" aria-expanded={open ? "true" : "false"} title="This project's chats" hidden={renaming}
-          onClick={(ev) => { ev.stopPropagation(); if (!open) { setEver(true); H.loadHistory(); } setOpen(!open); }}><span id="chat-name">{p ? p.name : "New chat"}</span>{DOWN}</button>
+        <button class="title" id="chat-title" data-opens-drawer aria-haspopup="menu" aria-expanded={open ? "true" : "false"} title="This project's chats" hidden={renaming}
+          onClick={(ev) => { ev.stopPropagation(); if (!open) { findClose(); changesClose(); H.loadHistory(); } setOpen(!open); }}><span id="chat-name">{p ? p.name : "New chat"}</span>{DOWN}</button>
         {renaming && <input class="title-edit" ref={input} aria-label="Chat name" onBlur={() => finish(true)}
           onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); finish(true); } else if (e.key === "Escape") { e.stopPropagation(); finish(false); } }} />}
-        <div class={"menu down" + (open ? " on" : "")} id="conv-menu" role="menu">{ever && <ConvMenu close={close} rename={rename} />}</div>
       </span>
       {/* how full the chat's context is, and Compact (Context.tsx): in the bar the tab brings down */}
       <ContextTop p={p} />

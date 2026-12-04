@@ -7,7 +7,7 @@
 .side-grip.drag::after { opacity: 0.6; transition-delay: 0s; }
 .side-grip:focus-visible::after { background: var(--focus); opacity: 1; transition-delay: 0s; }
 body.side-drag, body.side-drag * { cursor: col-resize !important; -webkit-user-select: none !important; user-select: none !important; }
-.side { position: relative; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); background: var(--side-bg); color: var(--side-ink); }
+.side { position: relative; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--side-line); background: var(--side-bg); color: var(--side-ink); }
 .mark { flex: none; height: 48px; }
 /* the logo and name at the top (ui/Brand.tsx); a small window keeps the logo alone; the Mac app's window buttons sit there */
 .brand { display: flex; align-items: center; gap: 8px; height: 100%; padding: 0 16px; font-weight: 600; font-size: 14px; white-space: nowrap; color: var(--side-ink); }
@@ -30,14 +30,14 @@ body.mac-frame .brand { display: none; }
 .p-ico { display: grid; place-items: center; width: 16px; height: 16px; color: var(--side-dim); transition: color var(--t-fast) ease; }
 .proj:hover .p-ico, .proj.on .p-ico { color: var(--side-ink); }
 /* what waits for the user: a small amber dot and the number, as T3 Code marks a folder that needs you */
-.proj .need { display: inline-flex; align-items: center; gap: 6px; height: 20px; padding: 0 4px; border-radius: 4px; font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--dim); }
+.proj .need { display: inline-flex; align-items: center; gap: 6px; height: 20px; padding: 0 4px; border-radius: calc(var(--r-s) * 0.5); font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--dim); }
 .proj .need::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--warn); }
 .proj .need:hover { color: var(--text); background: var(--press); }
 /* the arrow at a project's end: down while its chats show, turned while folded; pressed, it folds or opens them */
 .p-fold { display: grid; place-items: center; width: 16px; height: 16px; color: var(--faint); }
 .p-fold svg { transition: transform var(--t-mid) var(--ease); }
 .proj:not(.open) .p-fold svg, .p-cat.shut .p-fold svg { transform: rotate(-90deg); }
-.proj .p-fold { width: 20px; height: 20px; margin: 0 -2px; border-radius: 4px; transition: background-color 140ms ease, color 140ms ease; }
+.proj .p-fold { width: 20px; height: 20px; margin: 0 -2px; border-radius: calc(var(--r-s) * 0.5); transition: background-color 140ms ease, color 140ms ease; }
 .proj .p-fold:hover { background: var(--press); color: var(--text); }
 @media (prefers-reduced-motion: reduce) { .p-fold svg { transition: none; } }
 /* a box's heading (Games, Programs, Websites): small and quiet, its arrow showing with the pointer or while folded */
@@ -67,7 +67,7 @@ body.c-dragging, body.c-dragging * { cursor: grabbing !important; -webkit-user-s
 .side-list > .pbox:has(> .proj.none) { margin-top: 16px; }
 /* a project's own menu: a button that shows with the pointer or the keyboard on its row (a right-click opens it too) */
 .proj .state { gap: 4px; }
-.proj .p-more { display: none; width: 20px; height: 20px; border-radius: 4px; place-items: center; color: var(--dim); }
+.proj .p-more { display: none; width: 20px; height: 20px; border-radius: calc(var(--r-s) * 0.5); place-items: center; color: var(--dim); }
 .proj:hover .p-more, .proj:focus-visible .p-more, .proj:focus-within .p-more, .proj .p-more[aria-expanded="true"] { display: grid; }
 .proj .p-more:hover, .proj .p-more[aria-expanded="true"] { background: var(--press); color: var(--text); }
 .menu.ctx { position: fixed; left: 0; top: 0; bottom: auto; z-index: 45; width: 208px; padding: 4px; border-radius: var(--r-m); transform: scale(0.97); transform-origin: top left; }
@@ -85,7 +85,11 @@ body.c-dragging, body.c-dragging * { cursor: grabbing !important; -webkit-user-s
 /* a small dialog that asks before something goes away */
 .dlg-wrap { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 24px; background: color-mix(in srgb, var(--bg) 64%, transparent); -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); }
 .dlg-wrap[hidden] { display: none; }
-.dlg { width: min(440px, 100%); padding: 20px; border-radius: var(--r-m); background: var(--raised); border: 1px solid var(--line-strong); box-shadow: var(--shadow-dialog); animation: arrive var(--t-slow) var(--ease) backwards; }
+.dlg { width: min(440px, 100%); padding: 20px; border-radius: var(--r-m);
+  background: color-mix(in srgb, var(--raised) 18%, color-mix(in srgb, var(--raised) var(--glass-opacity), transparent));
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation)); backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  border: 1px solid var(--line-strong); box-shadow: var(--shadow-dialog); animation: arrive var(--t-slow) var(--ease) backwards; }
+@supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) { .dlg { background: var(--raised); } }
 .dlg h2 { margin: 0 0 4px; font-size: 16px; line-height: 24px; font-weight: 600; letter-spacing: -0.01em; overflow-wrap: anywhere; }
 .dlg .sub { margin: 0; font-size: 13px; line-height: 1.45; color: var(--dim); overflow-wrap: anywhere; }
 .dlg-opts { display: grid; gap: 8px; margin: 16px 0 12px; }
@@ -118,7 +122,7 @@ body.c-dragging, body.c-dragging * { cursor: grabbing !important; -webkit-user-s
 .s-row .s-ask { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--main); }
 .s-row .s-pin { flex: none; display: grid; place-items: center; color: var(--dim); }
 /* the arrow is 21px wide, so its point is on the half px that the 1px guide line under it is centred on */
-.s-tw { width: 21px; height: 20px; display: grid; place-items: center; border-radius: 4px; color: var(--faint); transition: background-color 140ms ease, color 140ms ease; }
+.s-tw { width: 21px; height: 20px; display: grid; place-items: center; border-radius: calc(var(--r-s) * 0.5); color: var(--faint); transition: background-color 140ms ease, color 140ms ease; }
 .s-tw:hover { background: var(--hover); color: var(--text); }
 .s-tw svg { transition: transform 160ms var(--ease); }
 .s-tw[aria-expanded="true"] svg { transform: rotate(90deg); }
@@ -193,7 +197,7 @@ body.c-dragging, body.c-dragging * { cursor: grabbing !important; -webkit-user-s
 .proj .p-name { display: flex; align-items: center; gap: 8px; min-width: 0; padding-left: 4px; }
 .proj .p-name b { min-width: 0; }
 /* New chat: with the pointer on the row, or always on the project in front */
-.proj .p-new { display: none; width: 20px; height: 20px; border-radius: 4px; place-items: center; color: var(--dim); }
+.proj .p-new { display: none; width: 20px; height: 20px; border-radius: calc(var(--r-s) * 0.5); place-items: center; color: var(--dim); }
 .proj:hover .p-new, .proj:focus-visible .p-new, .proj:focus-within .p-new { display: grid; }
 .proj .p-new:hover { background: var(--press); color: var(--text); }
 /* a chat's AI: quiet static mark in the right utility column, brightening on hover or when selected */
@@ -215,3 +219,21 @@ body.c-dragging, body.c-dragging * { cursor: grabbing !important; -webkit-user-s
 .p-seg > .s-in { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
 .p-seg.easing { overflow: hidden; }
 .p-seg.easing > .s-in { will-change: opacity; }
+
+/* Surface 1: Director pinned at the top of the sidebar when a headless Linux server is connected */
+body.routines .dir-pin, body.setup .dir-pin, body.usage .dir-pin { display: none; }
+.dir-pin { flex: none; margin: 2px 8px 6px; padding: 2px; border-radius: var(--r-m); border: 1px solid var(--line); background: color-mix(in srgb, var(--side-hover) 55%, transparent); display: flex; align-items: center; gap: 4px; transition: background-color 140ms ease, border-color 140ms ease; }
+.dir-pin:hover { border-color: var(--line-strong); background: var(--side-hover); }
+.dir-pin.on { background: var(--side-on); border-color: var(--line-strong); }
+.dir-pin-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding: 6px 6px 6px 8px; border-radius: var(--r-s); text-align: left; }
+.dir-pin-main:focus-visible { outline-offset: -2px; }
+.dir-pin-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.dir-pin .dot-live { flex: none; width: 7px; height: 7px; border-radius: 999px; background: var(--ok); box-shadow: 0 0 0 2px color-mix(in srgb, var(--ok) 22%, transparent); }
+.dir-pin .dot-live.busy { background: var(--warn); box-shadow: 0 0 0 2px color-mix(in srgb, var(--warn) 24%, transparent); }
+.dir-pin-name { font-size: 13px; line-height: 17px; font-weight: 600; color: var(--side-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dir-pin-srv { flex: none; max-width: 82px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 5px; border-radius: var(--r-s); border: 1px solid var(--line); font-family: var(--mono); font-size: 10.5px; line-height: 14px; color: var(--side-dim); }
+.dir-pin-sub { padding-left: 13px; font-size: 11.5px; line-height: 15px; color: var(--side-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.dir-pin.on .dir-pin-sub, .dir-pin:hover .dir-pin-sub { color: color-mix(in srgb, var(--side-ink) 74%, transparent); }
+.dir-pin-hub { flex: none; width: 26px; height: 26px; margin-right: 4px; display: grid; place-items: center; border-radius: var(--r-s); color: var(--side-dim); transition: background-color 140ms ease, color 140ms ease; }
+.dir-pin-hub:hover, .dir-pin-hub:focus-visible { background: var(--press); color: var(--side-ink); }
+@media (prefers-reduced-motion: reduce) { .dir-pin, .dir-pin-hub { transition: none; } }

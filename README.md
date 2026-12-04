@@ -128,8 +128,8 @@ The latest version is **2.9.2**. Pick the download for your computer from the [l
 |---|---|---|
 | **Windows** 10 or 11 | `Fridae.zip` | Supported, updates itself |
 | **macOS** 12+ on Apple Silicon (M1 or newer) | `Fridae-macOS.dmg` | New, no self-update yet |
-| **Linux** (x86_64) | `Fridae-linux-x86_64.tar.gz` | New. Everything but the Roblox Studio parts (Studio has no Linux version) |
-| **Linux server**, no screen | `Fridae-linux-x86_64-headless.tar.gz` | New. Driven from Fridae on your other computers |
+| **Linux** (x86_64) | `Fridae-linux-x86_64.AppImage` or `Fridae-linux-x86_64.tar.gz` | Supported, updates itself. Everything but the Roblox Studio parts (Studio has no Linux version) |
+| **Linux server**, no screen | `Fridae-linux-x86_64-headless.tar.gz` | Supported. Driven from Fridae on your other computers |
 
 **On 2.9.0 or older?** Download the latest version by hand once. The project moved to a new address on GitHub, and copies from
 before 2.9.1 can't follow it to update themselves. From 2.9.1 on, Windows updates itself again.
@@ -164,10 +164,22 @@ On a Mac:
 
 #### Linux
 
-Unpack `Fridae-linux-x86_64.tar.gz` anywhere and run `Fridae/Fridae`. `Fridae/install-launcher.sh` adds it to your
-app menu. It needs WebKitGTK 4.1 (Debian and Ubuntu: `libwebkit2gtk-4.1-0`; Fedora: `webkit2gtk4.1`).
+- **AppImage:** Make `Fridae-linux-x86_64.AppImage` executable (`chmod +x Fridae-linux-x86_64.AppImage`) and run it. It bundles GTK and WebKitGTK so it runs on most distributions without extra packages.
+- **Plain folder (`.tar.gz`):** Unpack `Fridae-linux-x86_64.tar.gz` anywhere and run `Fridae/Fridae`. `Fridae/install-launcher.sh` adds it to your app menu. It needs WebKitGTK 4.1 (Debian and Ubuntu: `libwebkit2gtk-4.1-0`; Fedora: `webkit2gtk4.1`).
+
+Linux desktop builds check for updates and update themselves automatically (verified by SHA-256 and size).
 
 </details>
+
+## Custom themes & desktop ricing
+
+Fridae ships with 12 built-in light and dark themes (**Settings › Appearance**), plus a live-reloaded custom theming layer for desktop ricers:
+
+- **Config folder:** `~/.config/fridae/` on Linux and macOS (`$XDG_CONFIG_HOME/fridae` if set), `%APPDATA%\Fridae` on Windows, or override with `FRIDAE_CONFIG_DIR`.
+- **Stylesheets:** Drop overrides into `theme.css`, `custom.css`, or named presets in `themes/*.css`. Built-in theme variables live in `#fridae-base-theme` before user stylesheets, so plain `:root { --bg: ...; --accent: ...; }` overrides work with zero `!important`.
+- **Instant reload:** Changes reload automatically while Fridae is running. On Linux/macOS you can also trigger an immediate reload from theme switchers (e.g. `wallust`, `pywal`, `matugen`) with `pkill -i -USR2 fridae`.
+- **Window transparency:** Opt-in transparent WebView via **Settings › Appearance › Custom & Desktop** (`appearance.json` `"transparent": true`) or `FRIDAE_TRANSPARENT=1` for compositor blur (Hyprland, niri, Sway, picom, macOS vibrancy).
+- **Frameless Linux mode:** Hide client-side decorations for tiling window managers via **Settings › Appearance › Custom & Desktop** (`"frameless_linux": true`) or `FRIDAE_NO_CSD=1`.
 
 <details>
 <summary><b>Run it on a Linux server (headless)</b></summary>
@@ -372,7 +384,7 @@ make now and then, and the run keeps going.
   stops after three failed turns.
 - Keep Roblox Studio open on the game, with the Fridae plugin connected (Setup,
   Connections says whether it is), for as long as the run builds.
-- Update the plugin to 2.9.3: in Setup, Connections, press **Update plugin**,
+- Update the plugin to 2.9.4: in Setup, Connections, press **Update plugin**,
   then restart Studio. An older plugin now blocks the Studio part of undo, for Overnight's
   Undo the night as well as for Undo this run (the files can still go back).
 

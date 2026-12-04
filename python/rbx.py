@@ -161,7 +161,12 @@ def cmd_blender(a):
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(opts, f)
         cmd += ["--python-exit-code", "1", "--python", os.path.join(KIT, "blender", "runner.py"), "--", "@" + opts_file]
-        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=no_window())
+        timeout = getattr(a, "timeout", 300)
+        try:
+            p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               timeout=timeout, creationflags=no_window())
+        except subprocess.TimeoutExpired:
+            sys.exit("Blender timed out after %ss" % timeout)
     finally:
         try:
             os.remove(opts_file)
@@ -273,10 +278,10 @@ def cmd_doctor(a):
     if not FROZEN:
         row(len(have) == 4, "Claude skills", "%d of 4 installed in %s" % (len(have), skills), "run install.bat (or: python install.py)")
     try:
+        import tempfile
         os.makedirs(WORK, exist_ok=True)
-        probe = os.path.join(WORK, ".write_test")
-        os.close(os.open(probe, os.O_CREAT | os.O_WRONLY))
-        os.remove(probe)
+        with tempfile.NamedTemporaryFile(dir=WORK, prefix=".write_test_", delete=True):
+            pass
         row(True, "Work folder", WORK)
     except OSError as e:
         row(False, "Work folder", "%s is not writable: %s" % (WORK, e))
@@ -301,6 +306,7 @@ def main(argv=None):
     b.add_argument("--script", help="Python file to run, or - for stdin")
     b.add_argument("--nosave", action="store_true", help="do not save the .blend afterwards")
     b.add_argument("--tail", type=int, default=60, help="max printed output lines")
+    b.add_argument("--timeout", type=float, default=300, help="max seconds to wait for Blender (default 300)")
     b.set_defaults(fn=cmd_blender)
 
     w = sub.add_parser("where", help="print kit paths")

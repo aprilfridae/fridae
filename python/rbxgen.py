@@ -21,6 +21,31 @@ import base64, io, json, os, re, shutil, subprocess, sys, urllib.error, urllib.r
 import rbxpaths
 from rbxpaths import WORK, CONFIG, KitError
 
+_WORK_AT_START = WORK
+_CONFIG_AT_START = CONFIG
+
+
+def _work():
+    return WORK if WORK != _WORK_AT_START else rbxpaths.WORK
+
+
+def _config_path():
+    return CONFIG if CONFIG != _CONFIG_AT_START else rbxpaths.config_file()
+
+
+def _save_image_atomic(img, path, fmt, **kw):
+    import secrets
+    tmp = "%s.%d.%s.tmp" % (path, os.getpid(), secrets.token_hex(4))
+    try:
+        img.save(tmp, format=fmt, **kw)
+        rbxpaths.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
 API = "https://generativelanguage.googleapis.com/v1beta"
 DEFAULT_MODELS = ["gemini-nano-banana-2.1", "gemini-3.1-flash-image", "gemini-2.5-flash-image"]
 NOT_TEXTURES = re.compile(r"\b(logo|logotype|wordmark|typograph\w*|font|lettering|letters?|text|caption|slogan|title screen|ui|hud|gui|"
@@ -39,7 +64,8 @@ KINDS = {
 
 def _config():
     try:
-        return json.loads(rbxpaths.slurp(CONFIG))
+        data = json.loads(rbxpaths.slurp(_config_path()))
+        return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
 
@@ -136,7 +162,7 @@ def turns_dir():
     """Where the wrapper turns run: a folder of the app's own that no agent's file tools may write (the app's deny
     rules name work/antigravity, `paths::app_protected`), since agy starts the tool servers a folder's
     .agents/mcp_config.json names."""
-    return os.path.join(WORK, "antigravity")
+    return os.path.join(_work(), "antigravity")
 
 
 # ------------------------------------------------- ending cleanly, and sweeping
@@ -392,7 +418,11 @@ def _made_in(conversation, named, started):
         return (st.st_mtime, real) if st.st_mtime >= started - 2 and 0 < st.st_size <= MAX_MADE else None
 
     told = [m for m in (ours(p) for p in named) if m]
-    found = sorted((m for m in (ours(os.path.join(home, f)) for f in os.listdir(home)) if m), reverse=True)
+    try:
+        entries = os.listdir(home)
+    except OSError:
+        entries = []
+    found = sorted((m for m in (ours(os.path.join(home, f)) for f in entries) if m), reverse=True)
     for _, real in told + found:
         try:
             with open(real, "rb") as f:
@@ -570,6 +600,11 @@ def request_image(prompt, key, model=None, reference=None):
 
 
 REQUESTS = os.path.join(WORK, "texture-requests")
+_REQUESTS_AT_START = REQUESTS
+
+
+def _requests_dir():
+    return REQUESTS if REQUESTS != _REQUESTS_AT_START else os.path.join(_work(), "texture-requests")
 
 
 def ask_user(prompt, kind, name, wait=600, agent=None):
@@ -578,14 +613,14 @@ def ask_user(prompt, kind, name, wait=600, agent=None):
     Writes a request the app shows as a card, then waits for the image to be
     pasted or copied. Returns the image bytes, or raises with what to do next.
     """
-    import time
-    os.makedirs(REQUESTS, exist_ok=True)
-    rid = "t%d" % int(time.time() * 1000)
-    base = os.path.join(REQUESTS, rid)
+    import secrets, time
+    req_dir = _requests_dir()
+    os.makedirs(req_dir, exist_ok=True)
+    rid = "t%d-%s" % (int(time.time() * 1000), secrets.token_hex(4))
+    base = os.path.join(req_dir, rid)
     chat_prompt = "Generate an image, square (1:1). " + prompt
-    with open(base + ".json", "w", encoding="utf-8") as f:
-        json.dump({"id": rid, "prompt": chat_prompt, "kind": kind, "name": name or "Texture",
-                   "agent": agent or os.environ.get("RBXKIT_AGENT_ID") or "", "created": time.time()}, f)
+    rbxpaths.write_json(base + ".json", {"id": rid, "prompt": chat_prompt, "kind": kind, "name": name or "Texture",
+                                         "agent": agent or os.environ.get("RBXKIT_AGENT_ID") or "", "created": time.time()})
     deadline = time.time() + wait
     try:
         while time.time() < deadline:
@@ -692,12 +727,12 @@ def generate(prompt, kind="surface", name=None, folder=None, size=None, seamless
     else:
         img = to_alpha(img, keep_colour=(kind == "decal"))
     safe = re.sub(r"[^A-Za-z0-9_-]+", "", name or "") or "Texture"
-    out_dir = os.path.join(WORK, "textures")
+    out_dir = os.path.join(_work(), "textures")
     if folder:          # a folder inside work/textures, never one that leads out of it
         out_dir = rbxpaths.confine(os.path.join(out_dir, str(folder)), out_dir)
     os.makedirs(out_dir, exist_ok=True)
     path = os.path.join(out_dir, safe + ".png")
-    img.save(path)
+    _save_image_atomic(img, path, "PNG")
     result = {"file": path, "kind": kind, "size": "%dx%d" % img.size, "model": used}
     try:
         import rbxtex
@@ -708,7 +743,7 @@ def generate(prompt, kind="surface", name=None, folder=None, size=None, seamless
                 for dy in (0, size):
                     tiled.paste(img, (dx, dy))
             look = os.path.join(out_dir, safe + "_tiled_check.jpg")
-            tiled.resize((768, 768), Image.LANCZOS).save(look, quality=88)
+            _save_image_atomic(tiled.resize((768, 768), Image.LANCZOS), look, "JPEG", quality=88)
             result["look_at"] = look
             result["note"] = "look_at shows the texture tiled 2x2: check for visible seams and repeats before using it."
         else:

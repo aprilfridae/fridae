@@ -307,6 +307,11 @@ pub fn turn_args_allowing(workspace: &Path, servers: &Value, conversation: Optio
     deny.extend(own_list(workspace));
     // never a sign-in or a key
     deny.extend(paths::app_secrets().iter().map(|p| format!("read_file({})", p.display())));
+    // always refuse an unguarded global `fast` agy-fast CLI plugin inside Fridae chats when Fridae manages agy_fast,
+    // and in Ask me always deny `apply_edits` / `run_checks` on `agy_fast` regardless of any shared config state
+    if servers[crate::agy_fast::SERVER_NAME].is_object() {
+        deny.push("mcp(fast/*)".into());
+    }
     if !full {
         // A command needs approval nobody is there to give, and a step refused for that ends the turn at once
         // ("auto-denied", `explain`). Refused by a rule of ours instead, the model is told no and the turn carries
@@ -314,6 +319,10 @@ pub fn turn_args_allowing(workspace: &Path, servers: &Value, conversation: Optio
         // a path, one with a pipe and one with `&&` likewise, in the recording named above). The programs the user
         // allowed are not handed to agy: it runs commands through zsh, which reads the user's `.zshenv`.
         deny.push(COMMANDS_REFUSED.into());
+        if servers[crate::agy_fast::SERVER_NAME].is_object() {
+            deny.push(format!("mcp({}/apply_edits)", crate::agy_fast::SERVER_NAME));
+            deny.push(format!("mcp({}/run_checks)", crate::agy_fast::SERVER_NAME));
+        }
         // the app's tools that run code the AI writes are a command by another name
         if servers["rbxkit"].is_object() {
             deny.extend(crate::opencode::RUNS_CODE.iter().filter(|t| !programs.iter().any(|p| p == *t)).map(|t| format!("mcp(rbxkit/{t})")));
@@ -441,10 +450,21 @@ pub fn hook_in_place(workspace: &Path) -> bool {
 /// on the same game shares (a second chat's turn would make its own every chat's), but given to agy's process, whose
 /// environment a server it starts inherits (`env_of_chat`).
 pub const PER_CHAT_ENV: [&str; 3] = ["RBXKIT_AGENT_ID", "RBXKIT_AGENT_NAME", "RBXKIT_AGENT_ROLE"];
+/// Per-chat envs on `agy_fast` (tool mode, protected paths, workspace root): kept off shared `.agents/mcp_config.json`.
+pub const AGY_FAST_PER_CHAT_ENV: [&str; 4] = ["FRIDAE_AGY_FAST_TOOLS", "FRIDAE_DENY_READ", "FRIDAE_DENY_WRITE", "FRIDAE_WORKSPACE"];
 
-/// The chat's own settings of the app's tool server (`PER_CHAT_ENV`), for agy's environment.
+/// The chat's own settings of the app's tool servers (`PER_CHAT_ENV` + `agy_fast` per-chat envs), for agy's environment.
 pub fn env_of_chat(servers: &Value) -> Vec<(String, String)> {
-    PER_CHAT_ENV.iter().filter_map(|k| Some((k.to_string(), servers["rbxkit"]["env"][*k].as_str()?.to_string()))).collect()
+    let mut out: Vec<(String, String)> = PER_CHAT_ENV.iter().filter_map(|k| Some((k.to_string(), servers["rbxkit"]["env"][*k].as_str()?.to_string()))).collect();
+    if let Some(af_env) = servers[crate::agy_fast::SERVER_NAME]["env"].as_object() {
+        for k in AGY_FAST_PER_CHAT_ENV {
+            if let Some(v) = af_env.get(k).and_then(Value::as_str) {
+                out.push((k.to_string(), v.to_string()));
+            }
+        }
+        out.push(("AGY_FAST_AUTO_UPDATE".into(), "off".into()));
+    }
+    out
 }
 
 /// The app's own changes to a workspace's `.agents` files, one at a time (chats on one folder share them, and each
@@ -487,17 +507,34 @@ pub(crate) fn write_servers(workspace: &Path, servers: &Value) {
             }
         }
     }
+    let af_name = crate::agy_fast::SERVER_NAME;
     for (name, server) in servers.as_object().unwrap_or(&Map::new()).iter().filter(|(n, _)| n.as_str() != own) {
+        let is_builtin = name == "rbxkit" || name == "Roblox_Studio" || name == af_name;
+        if !is_builtin {
+            // Never write custom MCP server env or header secrets into a user's project workspace file.
+            let has_secret_env = server.get("env").and_then(Value::as_object).is_some_and(|m| !m.is_empty());
+            let has_secret_hdr = server.get("headers").and_then(Value::as_object).is_some_and(|m| !m.is_empty());
+            if has_secret_env || has_secret_hdr {
+                continue;
+            }
+        }
         let mut server = server.clone();
         if let Some(o) = server.as_object_mut() {
-            o.remove("type"); // Antigravity tells a local server by its `command`
+            if o.get("type").and_then(Value::as_str) != Some("http") {
+                o.remove("type"); // Antigravity tells a local server by its `command`
+            }
             o.insert("timeoutSeconds".into(), json!(900)); // a texture request may wait minutes for the user
             // what is one chat's own goes in agy's environment, which the server inherits (`PER_CHAT_ENV`)
             if let Some(env) = o.get_mut("env").and_then(Value::as_object_mut) {
-                env.retain(|k, _| !PER_CHAT_ENV.contains(&k.as_str()));
+                env.retain(|k, _| !PER_CHAT_ENV.contains(&k.as_str()) && (name != af_name || !AGY_FAST_PER_CHAT_ENV.contains(&k.as_str())));
             }
         }
         cfg["mcpServers"][name] = server;
+    }
+    if servers.get(af_name).is_none() {
+        if let Some(list) = cfg["mcpServers"].as_object_mut() {
+            list.remove(af_name);
+        }
     }
     if list_is_link(workspace) {
         return; // not the app's to write: `list_is_link`
@@ -526,8 +563,8 @@ pub fn unwrite_servers(workspace: &Path, servers: &Value) -> Option<Vec<u8>> {
     let mut cfg = serde_json::from_slice::<Value>(&was).ok()?;
     let list = cfg["mcpServers"].as_object_mut()?;
     let before = list.len();
-    // and the toolbox's bridge a process per message left (`write_servers`): the kept process is handed its own
-    list.retain(|name, _| servers.get(name).is_none() && name != crate::app_mcp::SERVER_NAME);
+    // and the toolbox's bridge / agy_fast entries a process per message left
+    list.retain(|name, _| servers.get(name).is_none() && name != crate::app_mcp::SERVER_NAME && name != crate::agy_fast::SERVER_NAME);
     if list.len() == before {
         return None;
     }

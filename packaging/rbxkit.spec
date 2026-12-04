@@ -9,12 +9,12 @@ SRC = os.path.join(HERE, "python")    # the Python tools
 sys.path[:0] = [os.path.join(HERE, "packaging"), SRC]
 import build_datas  # noqa: E402
 
-datas = [(os.path.join(HERE, d), d) for d in ("blender", "studio", "agents", "rigs", "licenses")]
+datas = [(os.path.join(HERE, d), d) for d in ("blender", "studio", "agents", "rigs", "licenses", "agy-fast")]
 # the window's page: index.html, the bundled screens (app.js, app.css), fonts and pictures; not the screens' source
 # (ui/src), the libraries bundled into app.js (ui/vendor) or the bundling script
 for folder, dirs, files in os.walk(os.path.join(HERE, "ui")):
     dirs[:] = [d for d in dirs if not (folder == os.path.join(HERE, "ui") and d in ("src", "vendor", "__pycache__"))]
-    datas += [(os.path.join(folder, f), os.path.relpath(folder, HERE)) for f in files if f not in ("build.py", ".DS_Store")]
+    datas += [(os.path.join(folder, f), os.path.relpath(folder, HERE)) for f in files if f not in ("build.py", "tsconfig.json", ".DS_Store")]
 # the vault file by file, leaving out dot-folders, dot-files and vault/Roblox/_tools; every category's notes and skills
 # go in, the Roblox guides whole (the one-time move copies them into Knowledge)
 datas += build_datas.vault_datas(HERE)
@@ -27,7 +27,7 @@ for folder, dirs, files in os.walk(os.path.join(HERE, "promo")):
     dirs[:] = [d for d in dirs if d != "node_modules"]
     datas += [(os.path.join(folder, f), os.path.relpath(folder, HERE)) for f in files if f != ".DS_Store"]
 hidden = ["rbx", "rbxmerge", "rbxtex", "rbximg", "rbximage", "rbxvideo", "rbxpack", "rbxgen", "rbxkit_mcp", "rbxpaths",
-          "rbxstudio", "rbxproject", "rbxeconomy", "rbxmarket", "rbxresearch", "rbxteam", "rbxboard", "rbxstage", "rbxroster", "rbxvault", "rbxnotes", "rbxupkeep", "rbxskills", "rbxcodemap", "rbxcategories", "rbxsort",
+          "rbxstudio", "rbxproject", "rbxeconomy", "rbxmarket", "rbxresearch", "rbxteam", "rbxboard", "rbxstage", "rbxroster", "rbxvault", "rbxnotes", "rbxupkeep", "rbxskills", "rbxlearn", "rbxcodemap", "rbxcategories", "rbxsort",
           "rbxshare", "rbxvaultsync", "rbxvaultnew",
           "rbxpromo", "rbxpromo.cli", "rbxpromo.tool", "rbxpromo.engine", "rbxpromo.probe", "rbxpromo.reference",
           "rbxpromo.audio", "rbxpromo.render", "rbxpromo.check", "rbxpromo.recipe",

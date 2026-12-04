@@ -177,7 +177,8 @@ fn schema_search() -> Value {
         "since": {"type": "string", "maxLength": 32, "description": "A date, YYYY-MM-DD: messages from then on."},
         "until": {"type": "string", "maxLength": 32, "description": "A date, YYYY-MM-DD: messages up to the end of that day."},
         "includeHelpers": {"type": "boolean", "description": "Also helper, expert and critic chats."},
-        "exclude": {"type": "array", "maxItems": 100, "items": {"type": "string"}, "description": "Chat ids already read."}
+        "exclude": {"type": "array", "maxItems": 100, "items": {"type": "string"}, "description": "Chat ids already read."},
+        "summarize": {"type": "boolean", "description": "Condense top matching past chats into a concise recall brief using the smaller model."}
     }, "required": ["query"]})
 }
 
@@ -543,7 +544,13 @@ fn search(call: &Call, args: &Map<String, Value>) -> Outcome {
         chips.push(chip);
     }
     call.links(chips);
+    let summarize = opt_bool(args, "summarize")?.unwrap_or(false);
     let mut out = json!({"currentChatId": caller.agent.id, "matches": matches});
+    if summarize && !matches.is_empty()
+        && let Some(summary) = crate::learning::review::summarize_recall(&caller.agent, query, &matches)
+    {
+        out["summary"] = json!(summary);
+    }
     if some_words {
         out["note"] = json!(SOME_WORDS);
     }

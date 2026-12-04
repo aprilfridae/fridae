@@ -1,8 +1,9 @@
 /* Settings › Knowledge › About you editor and character fullness gauge. */
 .ay { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; }
 .ay textarea {
-  width: 100%; min-width: 0; min-height: 132px; resize: vertical; padding: 10px 12px;
-  border-radius: 10px; border: 1px solid var(--line-strong); background: var(--panel);
+  display: block; width: 100%; min-width: 0; min-height: 132px; max-height: 320px;
+  resize: none; overflow-x: hidden; overflow-y: auto; overflow-wrap: anywhere; white-space: pre-wrap;
+  padding: 10px 12px; border-radius: var(--r-m); border: 1px solid var(--line-strong); background: var(--panel);
   color: var(--text); font-size: 13.5px; line-height: 1.6; outline: none;
   -webkit-user-select: text; user-select: text;
 }

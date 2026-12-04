@@ -5,7 +5,7 @@
 
 export const MAC = /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent);
 
-export type Cmd = "palette" | "searchAll" | "find" | "newChat" | "newProject" | "changes" | "prevChat" | "nextChat" | "settings" | "usage" | "keys" | "overview" | "jump";
+export type Cmd = "palette" | "searchAll" | "find" | "newChat" | "newProject" | "changes" | "prevChat" | "nextChat" | "settings" | "usage" | "routines" | "keys" | "overview" | "jump";
 export type Shortcut = { cmd: Cmd; keys: string; what: string };
 
 /* in the order Keyboard shortcuts lists them */
@@ -21,6 +21,7 @@ export const SHORTCUTS: Shortcut[] = [
   { cmd: "jump", keys: "mod+1…9", what: "Go to this project's first to ninth chat" },
   { cmd: "overview", keys: "mod+shift+o", what: "Overview" },
   { cmd: "usage", keys: "mod+u", what: "Usage" },
+  { cmd: "routines", keys: "mod+j", what: "Routines" },
   { cmd: "settings", keys: "mod+,", what: "Settings" },
   { cmd: "keys", keys: "mod+/", what: "Keyboard shortcuts" },
 ];

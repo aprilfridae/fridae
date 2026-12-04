@@ -7,6 +7,7 @@ import { useEffect, useLayoutEffect } from "preact/hooks";
 import { useStore } from "../store";
 import { DeleteChat } from "./DeleteChat";
 import { DeleteProject } from "./DeleteProject";
+import { DirectorRow } from "./DirectorRow";
 import { Foot } from "./Foot";
 import { Grip } from "./Grip";
 import { List } from "./List";
@@ -19,6 +20,7 @@ import { OvNav } from "../overview/OvNav";
 
 export function Sidebar() {
   const busy = useStore((s) => s.chats.some((p) => p.busy)), promos = useStore((s) => s.nav.view === "promos"), ov = useStore((s) => s.nav.view === "all");
+  const modalOpen = useStore((s) => s.routinesOpen || s.settings.open || s.usageOpen);
   /* body.working: something works (the logo at the top turns) */
   useEffect(() => { document.body.classList.toggle("working", busy); }, [busy]);
   /* body.promos-side: a game's Promos or Overview is in front, and the sidebar is its list (the chats step aside);
@@ -27,6 +29,7 @@ export function Sidebar() {
   return (
     <>
       <div class="mark" data-drag><Brand /></div>
+      {!promos && !ov && !modalOpen && <DirectorRow />}
       <List />
       {promos && <div class="pr-side"><PromoNav /></div>}
       {ov && <div class="pr-side"><OvNav /></div>}

@@ -20,6 +20,7 @@ import { pal, palView, closePalette, openPalette, type Mode } from "./state";
 import { exportCurrent, leaveWindows, run } from "./commands";
 import { marks, score } from "./score";
 import { findClose, findOpen } from "../chat/Find";
+import { head } from "../chat/Head";
 import { chatHasChanges, changesClose } from "../changes/Changes";
 import { sayInTab } from "../chat/PullBar";
 import { ProjectIcon, isGame } from "../ui/projectIcon";
@@ -39,6 +40,7 @@ const I = {
   changes: svg(<><path d="M5 2.5v7M2 6.5l3 3 3-3" /><path d="M11 13.5v-7M8 9.5l3-3 3 3" /></>),
   overview: svg(<><circle cx="4" cy="4.5" r="1.8" /><circle cx="12" cy="4.5" r="1.8" /><circle cx="8" cy="12" r="1.8" /><path d="M5.5 5.5 7 10.5M10.5 5.5 9 10.5M5.8 4.5h4.4" /></>),
   usage: svg(<path d="M2.5 13.5h11M4.5 11V8M8 11V4.5M11.5 11V6.5" />),
+  routines: svg(<><circle cx="8" cy="8" r="5.5" /><path d="M8 4.8v3.4l2.3 1.4" /></>),
   gear: svg(<><circle cx="8" cy="8" r="2" /><path d="M8 1.8v1.7M8 12.5v1.7M1.8 8h1.7M12.5 8h1.7M3.6 3.6l1.2 1.2M11.2 11.2l1.2 1.2M3.6 12.4l1.2-1.2M11.2 4.8l1.2-1.2" /></>),
   keys: svg(<><rect x="1.5" y="4" width="13" height="8" rx="1.5" /><path d="M4 6.5h.01M6.5 6.5h.01M9 6.5h.01M11.5 6.5h.01M5 9.5h6" /></>),
   download: svg(<><path d="M8 2.5v8M4.5 7 8 10.5 11.5 7" /><path d="M2.5 12.5v1h11v-1" /></>),
@@ -58,6 +60,7 @@ function actions(): Item[] {
     a("searchAll", "Search every chat", I.quote, "messages words find"),
     a("overview", "Overview", I.overview, "graph all projects"),
     a("usage", "Usage", I.usage, "tokens limits cost"),
+    a("routines", "Routines", I.routines, "schedule cron recurring automation briefings"),
     a("settings", "Settings", I.gear, "preferences options"),
     a("keys", "Keyboard shortcuts", I.keys, "keys hotkeys"),
   ];
@@ -264,7 +267,7 @@ palView.Body = PaletteBody;
    changed are put away, the drawer holding one at a time); with none, a box in the middle of the window */
 export function Palette() {
   const st = pal.use();
-  useEffect(() => { if (st.open && st.host) { findClose(); changesClose(); } }, [st.n]);
+  useEffect(() => { if (st.open && st.host) { findClose(); changesClose(); head.closeConv(); } }, [st.n]);
   if (!st.open || st.host) return null;
   return (
     <div class="pal-wrap" onMouseDown={(e) => { if (e.target === e.currentTarget) closePalette(true); }}>

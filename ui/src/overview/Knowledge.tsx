@@ -237,7 +237,7 @@ export function Knowledge() {
   useEffect(() => {
     const esc = (ev: KeyboardEvent) => {
       if (ev.key !== "Escape" || ev.defaultPrevented || (ev.target as HTMLElement).closest?.("input, textarea, [contenteditable]")) return;
-      if (store.get().settings.open) return;   /* Settings, over the map, closes first */
+      if (store.get().settings.open || store.get().usageOpen || store.get().routinesOpen || document.body.classList.contains("pd-open") || document.querySelector(".dlg-wrap")) return;   /* overlays over the map close first */
       if (open >= 0) { setOpen(-1); return; }
       if (map && map.seen() && map.back()) ev.preventDefault();
     };

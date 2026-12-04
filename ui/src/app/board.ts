@@ -2,6 +2,8 @@ import {
   SW, aiName, api, app, composerEl, docEl, el, esc, fridaeApp, hooks,
   isHelper, projKey, putAttr, putText, putTitle, setScale, swTip, swarmOf, thingOf,
 } from "./state";
+import { STIFF, TAB_W, TAB_H } from "../chat/PullBar";
+import { sideDrawerPaths } from "../chat/tab";
 
 export function teamsToStore() {
   const teams: Record<string, any> = {};
@@ -82,6 +84,151 @@ export function swarmFocus(p: any) {
 
 let bdShut = false, bdNarrow = false, bdNarrowOpen = false;
 try { bdShut = localStorage.getItem("board-shut") === "1"; } catch {}
+const BD_FOOT_H = 64, BD_FOOT_W = 16;
+/* critically damped (matching chat/Sprout.tsx): just as quick, without overshooting and bouncing back */
+const BD_DAMP = 2 * Math.sqrt(STIFF);
+const bdStill = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+const bdSpring = {
+  w: TAB_H, h: TAB_W, vw: 0, vh: 0,
+  raf: 0, running: false, ready: false,
+  open: false, arrived: false, side: 0, peak: 340,
+};
+
+function bdWant() {
+  const bodyEl = document.querySelector(".body") as HTMLElement | null;
+  const H = Math.max(TAB_W, (bodyEl && bodyEl.clientHeight) || 500);
+  const bw = (bodyEl && bodyEl.clientWidth) || 900;
+  const panelW = bdNarrow ? Math.max(240, Math.min(300, Math.round(bw * 0.42))) : 340;
+  const u = docEl("bd-unread") as HTMLElement | null;
+  const badgeW = u && !u.hidden ? Math.max(16, Math.ceil(Math.max(u.offsetWidth, u.scrollWidth) || (u.textContent || "").length * 7 + 6)) : 0;
+  const tabW = badgeW ? Math.max(24, badgeW + 8) : TAB_H;
+  const open = bdNarrow ? bdNarrowOpen : !bdShut;
+  return { w: open ? panelW : tabW, h: open ? H : Math.min(TAB_W, H), open, panelW, tabW, H };
+}
+
+function bdDraw() {
+  const board = docEl("board") as HTMLElement | null;
+  if (!board || board.hidden) return;
+  const t = bdWant();
+  const s = bdSpring;
+  board.style.setProperty("--bd-w", t.panelW + "px");
+  if (t.open) s.peak = t.panelW;
+  const dw = Math.max(TAB_H * 0.6, s.w);
+  const dh = Math.max(TAB_W * 0.6, Math.min(t.H, s.h));
+  if (t.open && !s.arrived) {
+    const sd = Math.abs(dw - t.w) < 0.8 ? 0 : Math.sign(dw - t.w);
+    if (sd === 0 || (s.side && sd !== s.side)) s.arrived = true;
+    else s.side = sd;
+  }
+  const there = t.open && s.arrived;
+  const k = there ? 1 : Math.max(0, Math.min(1, (dw - t.tabW) / Math.max(1, s.peak - t.tabW)));
+  const f = Math.max(0, Math.min(1, (k - 0.6) / 0.4));
+  const boxW = Math.ceil(dw + BD_FOOT_W + 2);
+  const p = sideDrawerPaths(dw, dh, t.H, boxW, { h: BD_FOOT_H, w: BD_FOOT_W, f });
+
+  const colW = !t.open && k < 0.01 ? 0 : Math.round(Math.max(0, dw - t.tabW * (1 - k)));
+  board.style.width = colW + "px";
+
+  const glass = docEl("bd-glass") as HTMLElement | null;
+  if (glass) { glass.style.width = boxW + "px"; glass.style.clipPath = `path('${p.fill}')`; }
+
+  const edge = docEl("bd-edge") as unknown as SVGSVGElement | null;
+  const path = docEl("bd-edge-path") as unknown as SVGPathElement | null;
+  if (edge && path) {
+    edge.setAttribute("width", String(boxW));
+    edge.setAttribute("height", String(t.H));
+    edge.setAttribute("viewBox", `0 0 ${boxW} ${t.H}`);
+    path.setAttribute("d", p.line);
+  }
+
+  const clip = docEl("bd-clip") as HTMLElement | null;
+  if (clip) { clip.style.width = boxW + "px"; clip.style.clipPath = `path('${p.fill}')`; }
+
+  const panel = docEl("bd-panel") as HTMLElement | null;
+  if (panel) {
+    const op = there ? 1 : Math.max(0, Math.min((k - 0.55) / 0.45, t.open ? 1 - Math.max(0, dw - t.w) / 40 : 1));
+    panel.style.left = "";
+    panel.style.right = "0";
+    panel.style.opacity = String(op);
+    panel.style.pointerEvents = op > 0.2 ? "auto" : "none";
+    panel.toggleAttribute("inert", !t.open);
+  }
+
+  const rail = docEl("bd-rail") as HTMLElement | null;
+  if (rail) {
+    const y0 = Math.max(0, (t.H - dh) / 2);
+    rail.style.top = y0.toFixed(2) + "px";
+    rail.style.width = dw.toFixed(2) + "px";
+    rail.style.height = dh.toFixed(2) + "px";
+    rail.style.opacity = String(Math.max(0, 1 - k * 2.5));
+    const railGone = k > 0.05;
+    rail.style.pointerEvents = railGone ? "none" : "";
+    rail.toggleAttribute("inert", t.open);
+  }
+
+  const foot = docEl("bd-foot") as HTMLElement | null;
+  if (foot) {
+    foot.style.right = (dw - 0.5).toFixed(2) + "px";
+    foot.style.top = ((t.H - BD_FOOT_H) / 2).toFixed(2) + "px";
+    foot.style.width = (BD_FOOT_W * f).toFixed(2) + "px";
+    foot.style.height = BD_FOOT_H + "px";
+    foot.style.opacity = String(Math.max(0, (f - 0.4) / 0.6));
+    const hidden = f <= 0.6;
+    foot.style.pointerEvents = hidden ? "none" : "auto";
+    foot.tabIndex = hidden ? -1 : 0;
+    foot.toggleAttribute("inert", hidden);
+    foot.setAttribute("aria-hidden", hidden ? "true" : "false");
+  }
+}
+
+function bdSync(animate: boolean) {
+  const board = docEl("board") as HTMLElement | null;
+  if (!board || board.hidden) {
+    cancelAnimationFrame(bdSpring.raf);
+    bdSpring.running = false;
+    bdSpring.ready = false;
+    return;
+  }
+  const t = bdWant();
+  const s = bdSpring;
+  board.style.setProperty("--bd-w", t.panelW + "px");
+  const flipped = t.open !== s.open;
+  if (flipped) { s.open = t.open; s.arrived = false; s.side = 0; }
+  if (!animate && s.running && !flipped) return;
+  if (!animate || !s.ready || bdStill()) {
+    cancelAnimationFrame(s.raf);
+    s.running = false;
+    s.w = t.w; s.h = t.h; s.vw = 0; s.vh = 0;
+    s.ready = true;
+    if (t.open) s.arrived = true;
+    bdDraw();
+    return;
+  }
+  if (s.running) return;
+  s.running = true;
+  let then = performance.now();
+  const step = (now: number) => {
+    let left = Math.min(1 / 30, Math.max(0, (now - then) / 1000));
+    then = now;
+    const goal = bdWant();
+    while (left > 0) {
+      const dt = Math.min(0.004, left);
+      left -= dt;
+      s.vw += (STIFF * (goal.w - s.w) - BD_DAMP * s.vw) * dt;
+      s.w += s.vw * dt;
+      s.vh += (STIFF * (goal.h - s.h) - BD_DAMP * s.vh) * dt;
+      s.h += s.vh * dt;
+    }
+    const done =
+      Math.abs(goal.w - s.w) < 0.3 && Math.abs(goal.h - s.h) < 0.3 &&
+      Math.abs(s.vw) < 2 && Math.abs(s.vh) < 2;
+    if (done) { s.w = goal.w; s.h = goal.h; s.vw = 0; s.vh = 0; if (goal.open) s.arrived = true; }
+    bdDraw();
+    if (!done) s.raf = requestAnimationFrame(step);
+    else s.running = false;
+  };
+  s.raf = requestAnimationFrame(step);
+}
 let bdFilter = { f: "all", name: "" };
 const bdDrawn = { sig: "", n: 0, prev: null as any, lead: "" };
 const BD_HUES = ["#8db4ff", "#f3a6c8", "#93dcae", "#f2c27a", "#bfa4ff", "#7fd3d6", "#ff9e86", "#d3d67c"];
@@ -302,15 +449,16 @@ function bdPick(i: number) {
   ta.focus();
 }
 
-export function paintBoard() {
+export function paintBoard(animate = false) {
   const board = docEl("board");
   if (!board) return;
   const lead = bdLead(), s = swarmOf(lead), on = !!(s && s.run);
   board.hidden = !on;
   board.parentNode.classList.toggle("with-board", on);
-  if (!on) { const ac = docEl("bd-ac"); if (ac) ac.classList.remove("on"); return; }
+  if (!on) { bdSync(false); const ac = docEl("bd-ac"); if (ac) ac.classList.remove("on"); return; }
   if (bdDrawn.lead !== lead) {
     bdDrawn.lead = lead || "";
+    bdSpring.ready = false;
     bdFilter = { f: "all", name: "" };
     const ta = docEl("bd-say");
     if (ta) ta.value = "";
@@ -423,27 +571,35 @@ export function paintBoard() {
 
   if (open && !document.hidden && app.view === "chat") s.seen = s.board.length;
   const unread = Math.max(0, s.board.length - s.seen), u = docEl("bd-unread");
+  const hadUnread = !u.hidden, prevBadge = u.textContent || "", nextBadge = unread > 99 ? "99+" : String(unread);
   u.hidden = !unread || open;
-  putText(u, unread > 99 ? "99+" : String(unread));
+  putText(u, nextBadge);
   putTitle(docEl("bd-rail"), "Show the team board" + (unread ? " (" + unread + " new " + (unread === 1 ? "line" : "lines") + ")" : ""));
+  bdSync(animate || (bdSpring.ready && !open && (hadUnread !== !u.hidden || (!u.hidden && prevBadge !== nextBadge))));
   paintPost();
 }
 
 function bdOpen(on: boolean) {
   if (bdNarrow) bdNarrowOpen = on;
   else { bdShut = !on; try { localStorage.setItem("board-shut", on ? "0" : "1"); } catch {} }
-  paintBoard();
+  paintBoard(true);
   if (on) {
+    const panel = docEl("bd-panel");
+    if (panel) panel.removeAttribute("inert");
     const log = docEl("bd-log");
-    log.scrollTop = log.scrollHeight;
-    docEl("bd-say").focus({ preventScroll: true });
+    if (log) log.scrollTop = log.scrollHeight;
+    docEl("bd-say")?.focus({ preventScroll: true });
   } else {
-    docEl("bd-rail").focus({ preventScroll: true });
+    const rail = docEl("bd-rail");
+    if (rail) {
+      rail.removeAttribute("inert");
+      rail.focus({ preventScroll: true });
+    }
   }
 }
 
 export const overPage = () =>
-  ["setup", "usage", "pd-open"].some((c) => document.body.classList.contains(c)) ||
+  ["setup", "usage", "routines", "pd-open"].some((c) => document.body.classList.contains(c)) ||
   !!document.querySelector(".dlg-wrap:not([hidden]), #light.on, .pal[aria-modal=true]");
 export const takesFiles = () => app.view === "chat" && !overPage();
 const addFile = (file: File) => fridaeApp().chat.addFile(file);
@@ -468,7 +624,7 @@ export function panelOpened(first: Element | null) {
 }
 
 export function panelClosed() {
-  if (document.body.classList.contains("setup") || document.body.classList.contains("usage") || document.body.classList.contains("pd-open")) return;
+  if (document.body.classList.contains("setup") || document.body.classList.contains("usage") || document.body.classList.contains("routines") || document.body.classList.contains("pd-open")) return;
   document.querySelectorAll(".app, .stage, #side > *").forEach((x: any) => { x.inert = false; });
   const back = app.panelFrom;
   app.panelFrom = null;
@@ -481,6 +637,7 @@ export function bindBoardAndGlobalListeners() {
   });
 
   if (docEl("bd-rail")) docEl("bd-rail").onclick = () => bdOpen(true);
+  if (docEl("bd-foot")) docEl("bd-foot").onclick = () => bdOpen(false);
   if (docEl("bd-shut")) docEl("bd-shut").onclick = () => bdOpen(false);
   if (docEl("bd-seg")) docEl("bd-seg").onclick = (e: MouseEvent) => {
     const b = (e.target as Element).closest("button") as HTMLButtonElement | null;
@@ -499,6 +656,7 @@ export function bindBoardAndGlobalListeners() {
     new ResizeObserver(() => {
       const w = bodyEl.offsetWidth, n = w > 0 && w < 760;
       if (n !== bdNarrow) { bdNarrow = n; if (n) bdNarrowOpen = false; paintBoard(); }
+      else if (bdSpring.ready) bdSync(false);
     }).observe(bodyEl);
   }
   document.addEventListener("visibilitychange", () => { if (!document.hidden) paintBoard(); });
@@ -566,7 +724,7 @@ export function bindBoardAndGlobalListeners() {
 
   document.addEventListener("keydown", (e: KeyboardEvent) => {
     if (e.key === "Escape" && !e.defaultPrevented) {
-      const b = document.body.classList, over = b.contains("setup") || b.contains("usage") || b.contains("pd-open");
+      const b = document.body.classList, over = b.contains("setup") || b.contains("usage") || b.contains("routines") || b.contains("pd-open");
       const typing = e.target instanceof Element && !!e.target.closest("textarea, input, select, [contenteditable]");
       hooks.closeOverlays();
       fridaeApp().chat.escape();

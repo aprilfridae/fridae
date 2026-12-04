@@ -750,9 +750,16 @@ def _read_json(path, default):
 def _write_text(path, text):
     """Write through a temporary file and os.replace, so a reader never sees half a file."""
     tmp = "%s.%s.tmp" % (path, uuid.uuid4().hex[:8])
-    with open(tmp, "w", encoding="utf-8", newline="") as f:
-        f.write(text)
-    rbxpaths.replace(tmp, path)
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+        rbxpaths.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _write_json(path, data):
@@ -1417,12 +1424,12 @@ def _untouched_copy(d):
     return have == files
 
 
-def patch_skill(skill_id, old, new, by, read, project=None):
+def patch_skill(skill_id, old, new, by, read, project=None, chat=None, why=None):
     """An AI's fix to a skill in place (rbx_skill patch): `old`, found exactly once in its SKILL.md, becomes `new`.
     `read`: the skill names this chat loaded or read (a patch is made only against text the AI has seen). Only skills
     the user may edit: their own (and an edited copy of a vault or app skill), and the project's. The new text is
     scanned: the learning reviewer's patch with a finding is refused, an AI's is saved and flagged. Every patch is a
-    line in the change history (rbxlearn.record). Returns {ok, path, why?, flag?}."""
+    line in the change history (rbxlearn.record). Returns {ok, path, entry?, why?, flag?}."""
     import rbxlearn
     try:
         s = find(skill_id, project)
@@ -1436,6 +1443,10 @@ def patch_skill(skill_id, old, new, by, read, project=None):
         return {"ok": False, "path": path, "why": VAULT_SKILL}
     if s["origin"] not in ("user", "vault", "project"):
         return {"ok": False, "path": path, "why": OTHER_TOOL}
+    if os.path.islink(s["dir"]) or os.path.islink(path):
+        return {"ok": False, "path": path, "why": "That skill is a link; Fridae will not patch through it."}
+    if s["origin"] == "project" and project and not rbxpaths.is_inside(s["dir"], project):
+        return {"ok": False, "path": path, "why": "That skill lies outside the project folder."}
     if s["origin"] in ("user", "vault") and _untouched_copy(s["dir"]):
         return {"ok": False, "path": path, "why": VAULT_SKILL}
     if s["origin"] == "vault" and not _mine(s["dir"]):
@@ -1445,8 +1456,12 @@ def patch_skill(skill_id, old, new, by, read, project=None):
         return {"ok": False, "path": path, "why": "Give 'old': the exact text in the skill to change."}
     if old == new:
         return {"ok": False, "path": path, "why": "'new' is the same as 'old'."}
-    root = user_dir() if s["origin"] != "project" else s["dir"]
-    with _locked(root):
+    if s["origin"] != "project":
+        lock_root = user_dir()
+    else:
+        key = hashlib.sha256(os.path.normcase(os.path.realpath(s["dir"])).encode("utf-8")).hexdigest()[:16]
+        lock_root = os.path.join(rbxpaths.WORK, "locks", "skill-" + key)
+    with _locked(lock_root):
         try:
             with open(path, "rb") as f:
                 text = f.read().decode("utf-8")
@@ -1466,12 +1481,16 @@ def patch_skill(skill_id, old, new, by, read, project=None):
         if flag and by == "reviewer":
             return {"ok": False, "path": path, "why": "Not saved: the safety scan found %s." % ", ".join(flag)}
         _write_text(path, after)
-    chat = by[3:] if by.startswith("ai:") and by[3:] != "unknown" else None
+    if chat is None:
+        chat = by[3:] if by.startswith("ai:") and by[3:] != "unknown" else None
+    entry_id = None
     try:
-        rbxlearn.record("skill", "patch", path, text, after, by, chat=chat, flag=flag)
+        entry_id = rbxlearn.record("skill", "patch", path, text, after, by, chat=chat, why=why, flag=flag)
     except (OSError, rbxpaths.KitError):
         pass  # the history is a record of the patch, never a reason for it to fail
     out = {"ok": True, "path": path}
+    if entry_id:
+        out["entry"] = entry_id
     if flag:
         out["flag"] = flag
     return out

@@ -21,6 +21,16 @@ export function AboutYou() {
   const [err, setErr] = useState("");
   const dirtyRef = useRef(false);
   const savedRef = useRef("");
+  const taRef = useRef<HTMLTextAreaElement>(null);
+
+  const fit = () => {
+    const ta = taRef.current;
+    if (!ta) return;
+    ta.style.height = "auto";
+    ta.style.height = Math.max(132, Math.min(ta.scrollHeight + 2, 320)) + "px";
+  };
+
+  useEffect(() => { fit(); }, [text]);
 
   const load = async (force?: boolean) => {
     try {
@@ -82,6 +92,7 @@ export function AboutYou() {
           <div class="ay">
             <textarea
               id="ay-text"
+              ref={taRef}
               spellcheck={false}
               value={text}
               disabled={loading || saving}

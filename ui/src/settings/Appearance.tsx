@@ -1,13 +1,31 @@
 /* Settings, Appearance: the colour theme, light or dark (each theme's two circles), or the computer's own (one switch);
-   text size; the sidebar's width. The themes themselves, and putting one on the page, are the old page's (they are
-   applied before anything is drawn); this page asks for them through the host. */
+   text size; the sidebar's width; and live-reloaded custom themes/CSS & desktop integration (user_theme.rs). */
+import { useEffect, useState } from "preact/hooks";
 import { useStore } from "../store";
 import { host } from "../host";
+import { api } from "../api";
+import { post } from "../util";
 import { setSideW } from "../sidebar/width";
 import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
 import { Segmented } from "../ui/Segmented";
 import { Switch } from "../ui/Switch";
+
+type UserThemeItem = { id: string; name: string; file: string };
+type UserThemeState = {
+  dir: string;
+  themes: UserThemeItem[];
+  active: string;
+  has_theme_css: boolean;
+  has_custom_css: boolean;
+  transparent: boolean;
+  transparent_env: boolean;
+  frameless_linux: boolean;
+  frameless_linux_env: boolean;
+  tiling_wm: boolean;
+  is_linux: boolean;
+  template: string;
+};
 
 /* A theme's swatch, after T3 Code's theme circles (ThemePreviewCircles.tsx and packages/shared/src/themePreview.ts;
    MIT, see THIRD_PARTY.md): the theme's background, a little lighter or darker, with two soft blurred glows on it, one
@@ -52,6 +70,70 @@ function Swatch({ c, mode }: { c: any; mode: string }) {
 export function Appearance() {
   const theme = useStore((s) => s.theme), scale = useStore((s) => s.scale), sideW = useStore((s) => s.sideW);
   const t = host.themes();
+  const [ut, setUt] = useState<UserThemeState | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [said, setSaid] = useState<{ where: "css" | "transparent" | "frameless"; text: string } | null>(null);
+
+  const syncUt = (r: any) => {
+    if (!r || !r.ok) return;
+    setUt({
+      dir: r.dir || "",
+      themes: Array.isArray(r.themes) ? r.themes : [],
+      active: r.active || "",
+      has_theme_css: !!r.has_theme_css,
+      has_custom_css: !!r.has_custom_css,
+      transparent: !!r.transparent,
+      transparent_env: !!r.transparent_env,
+      frameless_linux: !!r.frameless_linux,
+      frameless_linux_env: !!r.frameless_linux_env,
+      tiling_wm: !!r.tiling_wm,
+      is_linux: !!r.is_linux,
+      template: r.template || "",
+    });
+  };
+
+  useEffect(() => {
+    api("/api/user-theme").then(syncUt, () => {});
+    const onLive = (ev: Event) => syncUt((ev as CustomEvent).detail);
+    window.addEventListener("usertheme", onLive);
+    return () => window.removeEventListener("usertheme", onLive);
+  }, []);
+
+  const act = async (body: Record<string, any>, note?: string, where: "css" | "transparent" | "frameless" = "css") => {
+    setBusy(true);
+    setSaid(null);
+    try {
+      const r = await post("/api/user-theme", body);
+      if (r && r.ok) {
+        syncUt(r);
+        if (typeof (window as any).__applyUserCss === "function") (window as any).__applyUserCss(r);
+        if (note) setSaid({ where, text: note });
+      } else if (r && r.error) {
+        setSaid({ where, text: r.error });
+      }
+    } catch {
+      setSaid({ where, text: "Could not update theme files." });
+    }
+    setBusy(false);
+  };
+
+  const copyTemplate = async () => {
+    if (!ut || !ut.template) return;
+    try {
+      await navigator.clipboard.writeText(ut.template);
+      setSaid({ where: "css", text: "Copied CSS token template." });
+    } catch {
+      setSaid({ where: "css", text: "Could not copy to clipboard." });
+    }
+  };
+
+  const statusParts: string[] = [];
+  if (ut) {
+    if (ut.has_theme_css) statusParts.push("theme.css active");
+    if (ut.has_custom_css) statusParts.push("custom.css active");
+    if (!statusParts.length) statusParts.push("No user stylesheets yet");
+  }
+
   return (
     <>
       <section class="st-sec" id="set-theme" data-find="colour color palette theme">
@@ -81,6 +163,46 @@ export function Appearance() {
         <SettingsRow id="set-side-width" find="sidebar width resize narrow wide projects list" title="Sidebar width" desc="Or drag the sidebar's right edge. A double-click there puts it back."
           ctl={<Segmented id="side-w-seg" label="Sidebar width" pressed value={sideW} onPick={(w) => setSideW(w, true)}
             options={[{ value: 200, label: "Narrow", data: { "data-w": "200" } }, { value: 232, label: "Default", data: { "data-w": "232" } }, { value: 320, label: "Wide", data: { "data-w": "320" } }]} />} />
+      </Group>
+      <Group id="set-rice" title="Custom & Desktop">
+        {ut && ut.themes.length > 0 && (
+          <SettingsRow id="set-user-themes" find="custom theme css dotfiles rice matugen pywal wallust" title="Drop-in theme" desc="CSS files found in your themes/ folder. Applied before theme.css."
+            after={
+              <div class="ut-picks" role="group" aria-label="Drop-in user themes">
+                <button type="button" class={"pill sm" + (!ut.active ? " on" : "")} aria-pressed={!ut.active ? "true" : "false"} disabled={busy} onClick={() => act({ action: "set", active: "" })}>None</button>
+                {ut.themes.map((item) => (
+                  <button key={item.id} type="button" class={"pill sm" + (ut.active === item.id ? " on" : "")} aria-pressed={ut.active === item.id ? "true" : "false"} disabled={busy} title={item.file} onClick={() => act({ action: "set", active: item.id })}>{item.name}</button>
+                ))}
+              </div>
+            } />
+        )}
+        <SettingsRow id="set-user-css" find="custom css theme.css dotfiles rice matugen pywal wallust hyprland niri" title="Live stylesheets"
+          desc="Changes to theme.css or custom.css hot-reload automatically (or on SIGUSR2). Point matugen, wallust, pywal, or your dotfiles here."
+          after={
+            <div class="ut-box">
+              <div class="ut-meta">
+                <code>{ut ? ut.dir : "~/.config/fridae"}</code>
+                <span class="ut-stat">{statusParts.join(" · ")}</span>
+              </div>
+              <div class="ut-acts">
+                <button type="button" class="pill sm" id="ut-open" disabled={busy} onClick={() => act({ action: "open" })}>Open folder</button>
+                <button type="button" class="pill sm" id="ut-init" disabled={busy} onClick={() => act({ action: "init", open: true }, "Starter theme.css and custom.css ready.")}>{ut && ut.has_theme_css ? "Ensure templates" : "Create template"}</button>
+                <button type="button" class="pill sm" id="ut-copy" disabled={!ut} onClick={copyTemplate}>Copy tokens</button>
+                <button type="button" class="pill sm" id="ut-reload" disabled={busy} onClick={() => act({ action: "reload" }, "Reloaded.")}>Reload</button>
+              </div>
+              {said && said.where === "css" && <p class="sub ut-said" role="status">{said.text}</p>}
+            </div>
+          } />
+        <SettingsRow id="set-transparent" find="transparent blur glass hyprland niri compositor acrylic mica wallpaper" title="Window transparency"
+          desc="Allow compositor blur or wallpaper to show through translucent --bg colors in theme.css. Takes effect after restart."
+          ctl={<input type="checkbox" class="sw" role="switch" id="ut-transparent" disabled={busy || !ut || ut.transparent_env} checked={!!(ut && ut.transparent)} onChange={(e) => act({ action: "set", transparent: (e.target as HTMLInputElement).checked }, "Restart Fridae to apply window transparency.", "transparent")} />}
+          after={ut && ut.transparent_env ? <p class="sub ut-said" role="status">Forced on by FRIDAE_TRANSPARENT.</p> : said && said.where === "transparent" ? <p class="sub ut-said" role="status">{said.text}</p> : undefined} />
+        {ut && (ut.is_linux || ut.tiling_wm || ut.frameless_linux) && (
+          <SettingsRow id="set-frameless-linux" find="frameless titlebar csd decorations hyprland niri sway i3 tiling" title="Hide Linux titlebar"
+            desc="Turn off GTK window decorations for Hyprland, niri, Sway, and other tiling WMs. Takes effect after restart."
+            ctl={<input type="checkbox" class="sw" role="switch" id="ut-frameless" disabled={busy || !ut || ut.frameless_linux_env} checked={ut.frameless_linux} onChange={(e) => act({ action: "set", frameless_linux: (e.target as HTMLInputElement).checked }, "Restart Fridae to apply window decorations.", "frameless")} />}
+            after={ut.frameless_linux_env ? <p class="sub ut-said" role="status">Forced on by FRIDAE_NO_CSD.</p> : said && said.where === "frameless" ? <p class="sub ut-said" role="status">{said.text}</p> : undefined} />
+        )}
       </Group>
     </>
   );

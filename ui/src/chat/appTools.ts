@@ -13,6 +13,7 @@ import type { Part } from "./chatStore";
 import { machineOf, nameOf, SEP } from "../remote/route";
 import { api } from "../api";
 import { host } from "../host";
+import { store } from "../store";
 
 /* An AI's own step line for a call to the toolbox never reaches the page: the app counts it and sends no step
    (agents.rs `toolbox_step`), so the call's own row is its only line. */
@@ -52,8 +53,8 @@ export function openLink(kind: string, id: string, from: string) {
   if (kind === "chat") H.openChatById(inPage(kind, id, from));
   else H.showProject(projectOf(id, from).path, "chat");
 }
-/* the page is the app's own window, not a browser on another computer or phone: it is served from this computer */
-const ownWindow = () => /^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname);
+/* the page is the app's own window, not a browser on another computer, phone, or headless Linux web UI */
+const ownWindow = () => !store.get().status?.web_mode && /^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname);
 /* chips made by md.ts (in an agent's words) are plain markup: a press on one inside `root` goes here; and those
    leading nowhere the page knows become plain words */
 export function wireChips(root: HTMLElement, from: string) {

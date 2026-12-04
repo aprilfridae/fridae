@@ -15,14 +15,16 @@ const KINDS: [string, string][] = [["plain", "Project"], ["game", "Roblox game"]
 async function opened(project: any) { await host.loadProjects(); host.showProject(project.path, "chat"); }
 
 export function NewProject() {
-  const here = useStore((s) => s.projReply), machines = useStore((s) => s.machines);
+  const here = useStore((s) => s.projReply), machines = useStore((s) => s.machines), st = useStore((s) => s.status) || {};
+  const webMode = !!st.web_mode;
   useStore((s) => s.here);   /* this computer's name, when it is renamed */
   const [kind, setKind] = useState("plain"), [parent, setParent] = useState(""), [git, setGit] = useState(true), [note, setNote] = useState(""), [busy, setBusy] = useState(false);
+  const [webPick, setWebPick] = useState<"" | "add" | "parent">(""), [webPath, setWebPath] = useState("");
   /* the computer it is made on ("" this one), and that computer's own answer for where projects go */
   const [m, setM] = useState(""), [there, setThere] = useState<any>(null);
   const live = machines.filter((x) => !x.trouble || x.trouble === "offline");
   useEffect(() => {
-    setThere(null); setParent(""); setNote("");
+    setThere(null); setParent(""); setNote(""); setWebPick(""); setWebPath("");
     if (!m) return;
     let on = true;
     api(at(m, "/api/projects")).then((r) => { if (on) setThere(r || {}); }).catch(() => { if (on) setThere({}); });
@@ -46,10 +48,27 @@ export function NewProject() {
     opened(r.project);
   };
   const add = async () => {
+    if (webMode) { setWebPick(webPick === "add" ? "" : "add"); setWebPath(""); setNote(""); return; }
     const pick = await api("/api/project", { action: "pick" }); if (!pick.path) return;
     const r = await api("/api/project", { action: "add", path: pick.path, kind });
     if (!r.ok) { setNote(r.error || "Could not add that folder."); return; }
     opened(r.project);
+  };
+  const submitWebPath = async () => {
+    const p = webPath.trim();
+    if (!p) { setNote("Enter a folder path on the server."); return; }
+    if (webPick === "parent") { setParent(p); setWebPick(""); setWebPath(""); setNote(""); return; }
+    setBusy(true); setNote("");
+    let r; try { r = await api("/api/project", { action: "add", path: p, kind }); } catch { r = null; }
+    setBusy(false);
+    if (!r || !r.ok) { setNote((r && r.error) || "Could not add that folder."); return; }
+    setWebPick(""); setWebPath("");
+    opened(r.project);
+  };
+  const changeParent = async () => {
+    if (webMode) { setWebPick(webPick === "parent" ? "" : "parent"); setWebPath(parent || ""); setNote(""); return; }
+    const r = await api("/api/project", { action: "pick" });
+    if (r.path) setParent(r.path);
   };
   return (
     <div class="r-col">
@@ -69,8 +88,23 @@ export function NewProject() {
           </div>
         )}
         <div class="keyrow"><input type="text" id="np-name" placeholder="Name of the project" autocomplete="off" aria-label="Name of the project" onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); create(); } }} /><button class="pill main" id="np-create" disabled={busy} onClick={create}>Create</button></div>
-        {/* the folder picker opens on this computer's screen: for another computer, its usual folder */}
-        <p class="sub where" id="np-where">{"It goes in " + where + "  "}{!m && <button class="linkish" id="np-where-b" onClick={async () => { const r = await api("/api/project", { action: "pick" }); if (r.path) setParent(r.path); }}>Change</button>}</p>
+        {/* the folder picker opens on this computer's screen: for another computer, its usual folder; in headless Linux web mode, type a path on the server */}
+        <p class="sub where" id="np-where">{"It goes in " + where + "  "}{!m && <button class="linkish" id="np-where-b" onClick={changeParent}>Change</button>}</p>
+        {webMode && !m && webPick && (
+          <div class="keyrow" id="np-web-path-row">
+            <input
+              type="text"
+              id="np-web-path"
+              placeholder={webPick === "parent" ? "Server parent folder (e.g. /home/user/projects)" : "Existing folder path on server (e.g. /home/user/my-app)"}
+              autocomplete="off"
+              aria-label="Server folder path"
+              value={webPath}
+              onInput={(e) => setWebPath((e.target as HTMLInputElement).value)}
+              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); submitWebPath(); } else if (e.key === "Escape") { setWebPick(""); } }}
+            />
+            <button type="button" class="pill" disabled={busy} onClick={submitWebPath}>{webPick === "parent" ? "Set folder" : "Add folder"}</button>
+          </div>
+        )}
         <div class="act" id="np-git-row" hidden={!reply.git}><button class="switch" id="np-git" role="switch" aria-checked={git ? "true" : "false"} onClick={() => setGit(!git)}><span class="track"><span class="knob"></span></span><span class="swl">Start a git repository</span></button></div>
         <p class="sub warn" id="np-note" hidden={!note}>{note}</p>
       </div>

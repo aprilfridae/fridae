@@ -40,7 +40,7 @@
   transition: transform 120ms ease, background-color 150ms ease, border-color 150ms ease; }
 .waiting .b-ico { flex: none; display: block; }
 .waiting .pill.rv-yes { border: 1px solid transparent; color: var(--main-ink); background: var(--main); }
-.waiting .pill.rv-yes:hover:not(:disabled) { background: color-mix(in srgb, var(--main) 88%, #fff); transform: translateY(-1px); }
+.waiting .pill.rv-yes:hover:not(:disabled) { background: var(--main-hover); transform: translateY(-1px); }
 .waiting .pill.rv-yes .tick path { stroke-dasharray: 1; stroke-dashoffset: 0; }
 .waiting .pill.rv-yes:hover:not(:disabled) .tick path { animation: b-tick 380ms cubic-bezier(0.65, 0, 0.35, 1) both; }
 @keyframes b-tick { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
@@ -51,10 +51,13 @@
 @keyframes b-wiggle { 0%, 100% { transform: rotate(0); } 30% { transform: rotate(-14deg); } 65% { transform: rotate(9deg); } }
 .waiting .pill:active:not(:disabled) { transform: translateY(1px) scale(0.97); transition-duration: 80ms; }
 .waiting .pill:disabled { opacity: 0.5; }
-/* answered: one line, a small tick before it */
-.waiting .rv-item.done .rv-said { display: flex; align-items: center; gap: 8px; color: var(--text); animation: b-said 220ms ease-out both; }
-.waiting .rv-item.done .rv-said::before { content: ""; flex: none; width: 16px; height: 16px; border-radius: 50%;
-  background: var(--main) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 7.4 6 9.8 10.5 4.6'/%3E%3C/svg%3E") center / 11px no-repeat; }
+/* answered: one line, a small tick before it (masked in --main-ink over --main so it stays readable on light --main too) */
+.waiting .rv-item.done .rv-said { position: relative; display: flex; align-items: center; gap: 8px; color: var(--text); animation: b-said 220ms ease-out both; }
+.waiting .rv-item.done .rv-said::before { content: ""; flex: none; width: 16px; height: 16px; border-radius: 50%; background: var(--main); }
+.waiting .rv-item.done .rv-said::after { content: ""; position: absolute; left: 0; top: 50%; width: 16px; height: 16px; transform: translateY(-50%); pointer-events: none;
+  background: var(--main-ink);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 7.4 6 9.8 10.5 4.6'/%3E%3C/svg%3E") center / 11px no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 7.4 6 9.8 10.5 4.6'/%3E%3C/svg%3E") center / 11px no-repeat; }
 @keyframes b-said { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) {
   .waiting .pill { transition: none; }
@@ -65,7 +68,7 @@
 .rv-item.rv-card:last-child { padding-bottom: 0; }
 .rv-item.rv-card.done + .rv-card { padding-top: 16px; }
 /* a thing someone was sent to is marked for a moment (the outline itself is .rv-item.flash, in index.html) */
-.rv-card.flash { border-radius: 2px; }
+.rv-card.flash { border-radius: min(2px, var(--r-s)); }
 
 /* a picture, large, over the page */
 .light { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; background: rgba(0, 0, 0, 0.86); opacity: 0; pointer-events: none; transition: opacity 180ms ease; padding: 32px; }
