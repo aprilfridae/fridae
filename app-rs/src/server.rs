@@ -351,18 +351,6 @@ fn get(path: &str, url: &str, if_none_match: &str) -> Reply {
         // the swarm of a Lead's chat: its members and its board (the last 200 posts, or those after `since`)
         let since = query(url, "since").and_then(|v| v.parse::<f64>().ok());
         send_json(crate::swarm::api_get(&unescape(&query(url, "lead").unwrap_or_default()), since))
-    } else if path == "/api/vault/status" {
-        // Setup › Skills: the Fridae vault (vault_sync), Share your skills (share) and the maintainer role (Task 10)
-        send_json(vault_status())
-    } else if path == "/api/vault/clashes" {
-        // the Knowledge vault's clash cards: each unit waiting for Keep the vault's / Keep mine
-        send_json(crate::vault_sync::clashes())
-    } else if path == "/api/vault/inbox" {
-        // Setup › Skills › Submissions (the maintainer's copy): each open pull request's skills, scripts first
-        send_json(crate::vault_inbox::inbox())
-    } else if path == "/api/vault/share" {
-        // Setup › Skills › Share my skills: the mode, what is ready, the batch waiting
-        send_json(crate::share::status())
     } else if path == "/api/skills" {
         // Setup › Skills: the library's index and the decisions waiting (`skills::api_get`)
         send_json(crate::skills::api_get())
@@ -428,10 +416,6 @@ fn learning_get(path: &str, url: &str) -> Option<Reply> {
         }
         // Settings › Knowledge › Skills cleanup: the skills Fridae made, counted by state, the stale and archived first
         "/api/skills/cleanup" => send_json(crate::skill_usage::summary()),
-        // Settings › Knowledge › Knowledge vault, the welcome card and the start card: the vault mode and the switch
-        // running (`vault_mode::status`), and what a switch to the user's own vault would send to the Trash
-        "/api/vault/mode" => send_json(crate::vault_mode::status()),
-        "/api/vault/own-preview" => send_json(crate::vault_mode::preview()),
         // the Learned chip's "Ask me first" and Settings › Knowledge › Learning's "Waiting for your OK"
         "/api/learning/pending" => send_json(match learning_cli(&["learn", "pending", "--json"]) {
             Some(v @ Value::Array(_)) => json!({"ok": true, "items": v}),
@@ -474,12 +458,6 @@ fn learning_get(path: &str, url: &str) -> Option<Reply> {
         }
         _ => return None,
     })
-}
-
-/// The vault mode's routes (`vault_mode`), for the route test.
-#[cfg(test)]
-pub(crate) fn vault_route_known(path: &str) -> bool {
-    matches!(path, "/api/vault/mode" | "/api/vault/own-preview")
 }
 
 /// `GET /api/chats/search`: the chats whose words match, best first, each with its project's name and (the top one)
@@ -549,12 +527,17 @@ fn learning_post(path: &str, body: &Value) -> Reply {
     match path {
         // any of the learning settings, through the guarded write (`paths::set_learning_settings`)
         "/api/learning/settings" => send_json(paths::set_learning_settings(body)),
-        // Settings › Knowledge › About you: save the profile through `rbx learn profile`
+        // Settings › Memory › About you: save into unified memory (plus optional legacy CLI mirror)
         "/api/about-you" => {
             let text = body["text"].as_str().unwrap_or("");
-            let _ = crate::memory::write_about_you(text);
-            let payload = json!({"text": text}).to_string();
-            send_json(learning_cli_fed(&["learn", "profile", "--json"], &payload).unwrap_or_else(|| json!({"ok": false, "why": "About you could not be saved."})))
+            match crate::memory::write_about_you(text) {
+                Ok(mem_res) => {
+                    let payload = json!({"text": text}).to_string();
+                    let _ = learning_cli_fed(&["learn", "profile", "--json"], &payload);
+                    send_json(mem_res)
+                }
+                Err(why) => send_json(json!({"ok": false, "why": why, "error": why})),
+            }
         }
         // Change history's Undo: `{id}` put back by the user, or `{ok: false, why: "Changed since"}` and left alone
         "/api/learning/undo" => {
@@ -577,8 +560,6 @@ fn learning_post(path: &str, body: &Value) -> Reply {
                 _ => json!({"ok": false, "error": "action must be keep or restore."}),
             })
         }
-        // the user's pick of Fridae's vault or their own (`{mode}`), on their click only: starts the switch
-        "/api/vault/mode" => send_json(crate::vault_mode::api_post(body)),
         // a question card's button (`ask_user`): `{chat, card, choice | text | skip}`, sent as the user's message
         "/api/chat/answer" => send_json(crate::app_mcp::tools::ask::answer(body)),
         // `/learn` typed alone (`{chat}`): a review now, or after the turn under way; `/learn <folder or URL>`
@@ -978,50 +959,6 @@ fn post(path: &str, body: Value) -> Reply {
         "/api/memory/sync" => send_json(crate::memory::sync::handle_sync_post(&body)),
         // Setup › Skills, on the user's click only: decide one, accept all recommendations, or import now
         "/api/skills" => send_json(crate::skills::api_post(&body)),
-        // Setup > Skills > the Fridae vault, on the user's click only: Download, Check for updates
-        "/api/vault/download" => send_json(crate::vault_sync::start(true)),
-        "/api/vault/check" => send_json(crate::vault_sync::start(false)),
-        // Share my skills, on the user's click only (no agent tool reaches these): the mode, a batch to look at, Send
-        "/api/vault/share_mode" => send_json(crate::share::set_mode(&text_of("mode"), body["agree"].as_bool() == Some(true))),
-        "/api/vault/prepare" => send_json(crate::share::prepare()),
-        // The maintainer's click, after their confirm, and nothing else ever makes the vault repo
-        "/api/vault/create_repo" => {
-            if body["confirm"].as_bool() == Some(true) {
-                send_json(crate::vault_inbox::create_repo())
-            } else {
-                send_json(json!({"ok": false, "error": "Confirm to create the vault repo."}))
-            }
-        }
-        "/api/vault/inbox" => send_json(crate::vault_inbox::inbox()),
-        // The maintainer's click on one unit (a skill, `Skills/<name>`, or a guide by its path): Add, Edit then add, or
-        // Reject. Never reachable by an agent. A page that still sends `skill` means `Skills/<skill>`.
-        "/api/vault/inbox_decide" => {
-            let unit = match (text_of("unit"), text_of("skill")) {
-                (u, s) if u.is_empty() && !s.is_empty() => format!("Skills/{s}"),
-                (u, _) => u,
-            };
-            send_json(crate::vault_inbox::decide(body["pr"].as_u64().unwrap_or(0), &unit, &text_of("choice"), body["text"].as_str(), body["why"].as_str()))
-        }
-        // The maintainer's click, after their confirm, each time: Publish vault release
-        "/api/vault/publish" => {
-            if body["confirm"].as_bool() == Some(true) {
-                send_json(crate::vault_inbox::publish())
-            } else {
-                send_json(json!({"ok": false, "error": "Confirm to publish the vault release."}))
-            }
-        }
-        // Reveal of a file a vault report or clash card names: the user's ("mine", the default) or the vault's copy
-        // waiting for the card ("vault"); only inside Knowledge, never through a link
-        "/api/vault/reveal" => {
-            let which = body["which"].as_str().unwrap_or("mine");
-            send_json(crate::vault_sync::reveal(&text_of("path"), which))
-        }
-        // A clash card's Keep the vault's / Keep mine, on the user's click only
-        "/api/vault/clash" => send_json(crate::vault_sync::decide_clash(&text_of("unit"), &text_of("choice"))),
-        "/api/vault/send" => {
-            let drop: Vec<String> = body["drop"].as_array().into_iter().flatten().filter_map(|d| d.as_str().map(str::to_string)).collect();
-            send_json(crate::share::send(&text_of("batch"), &drop))
-        }
         "/api/experts" => {
             // Setup > Experts: with an expert, save its row (AI "" or "lead" for Same as the Lead); always the listing
             if body["expert"].is_string() {
@@ -1217,7 +1154,7 @@ fn post(path: &str, body: Value) -> Reply {
             "remove_cli" => crate::agy_fast::remove_cli_plugin(),
             _ => crate::agy_fast::status(),
         }),
-        p if p.starts_with("/api/learning/") || p == "/api/about-you" || p == "/api/skills/cleanup" || p == "/api/vault/mode" || p == "/api/chat/answer" => learning_post(p, &body),
+        p if p.starts_with("/api/learning/") || p == "/api/about-you" || p == "/api/skills/cleanup" || p == "/api/chat/answer" => learning_post(p, &body),
         "/api/remote/discover" | "/api/remote/pair" | "/api/remote/ask" | "/api/remote/ask-wait" | "/api/remote/forget" => send_json(crate::remote_client::api_post(path, &body)),
         "/api/remove" => {
             if let Some(a) = target {
@@ -1514,19 +1451,6 @@ fn web_link(url: &str) -> bool {
     let u = url.trim();
     let rest = u.strip_prefix("https://").or_else(|| u.strip_prefix("http://"));
     u.len() < 4096 && u == url && rest.is_some_and(|r| !r.is_empty() && !r.starts_with('/')) && !u.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"')
-}
-
-/// GET /api/vault/status: `vault_sync::status()` with `share::status()` merged in, and `role`
-/// (`vault_inbox::role()`: `{connected, login, maintainer, repo_exists}`).
-fn vault_status() -> Value {
-    let mut out = crate::vault_sync::status();
-    if let (Some(o), Value::Object(share)) = (out.as_object_mut(), crate::share::status()) {
-        for (k, v) in share {
-            o.entry(k).or_insert(v);
-        }
-        o.insert("role".into(), crate::vault_inbox::role());
-    }
-    out
 }
 
 fn peer_rate_key(req: &Request) -> String {

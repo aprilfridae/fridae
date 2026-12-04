@@ -155,29 +155,20 @@ pub(crate) fn known_secrets() -> Vec<String> {
     out
 }
 
-/// `mask`, and what else would say who a person is when text leaves the machine for a public place: email addresses
-/// become `[email]`, the home folder (as the start of a path) becomes `~`, and the login name (`USER`, else
-/// `USERNAME`, else the home folder's last part), where it stands as a word of its own and has 3 or more characters,
-/// becomes `[user]`. On Windows the home folder is found whatever the case and with either slash (`C:\Users\x\n`,
-/// `C:/Users/x/n`, `c:\users\x\n` and the doubled slashes of a JSON string all become `~` and the rest as written).
-/// Text with none of these is unchanged.
-pub fn mask_for_sharing(text: &str) -> String {
-    let home = paths::home_dir().to_string_lossy().to_string();
-    let user = login_name(std::env::var("USER").ok(), std::env::var("USERNAME").ok(), &home);
-    mask_for_sharing_with(text, &home, &user)
-}
-
 /// The login name: `USER` when set, else `USERNAME` (Windows), else the home folder's last part.
+#[cfg(test)]
 fn login_name(user: Option<String>, username: Option<String>, home: &str) -> String {
     let set = |v: Option<String>| v.filter(|u| !u.trim().is_empty());
     set(user).or_else(|| set(username)).unwrap_or_else(|| home.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("").to_string())
 }
 
 /// Whether a home folder is written the Windows way (a drive letter or a backslash): those are matched without case.
+#[cfg(test)]
 fn windows_style(home: &str) -> bool {
     home.contains('\\') || home.as_bytes().get(1) == Some(&b':')
 }
 
+#[cfg(test)]
 fn mask_for_sharing_with(text: &str, home: &str, user: &str) -> String {
     static EMAIL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+").unwrap());
     let mut out = text.to_string();

@@ -26,8 +26,6 @@ pub const VERSION: &str = env!("FRIDAE_VERSION");
 pub const UPDATE_REPO: &str = env!("FRIDAE_REPO");
 /// The release repository's name before it was renamed: its addresses are still the project's own.
 pub const FORMER_REPO: &str = env!("FRIDAE_FORMER_REPO");
-/// The shared skill vault on GitHub.
-pub const VAULT_REPO: &str = "aprilfridae/fridae-vault";
 /// The app's program: `Fridae.exe` on Windows, `Fridae` in the Linux folder (and inside the Mac's .app).
 pub const EXE_NAME: &str = if cfg!(windows) { "Fridae.exe" } else { "Fridae" };
 /// The program's file name before the rename. An update unpacked by an older copy, or an install folder that still
@@ -885,7 +883,7 @@ pub fn update_config<R>(change: impl FnOnce(&mut Map<String, Value>) -> R) -> R 
 ///   the skills AIs made
 /// (`blender`, the program run as Blender, is set from a terminal with `rbx doctor`, so it is not one of them: a path
 /// inside a folder an AI is given is never used instead, `blender_ok`.)
-pub const GUARDED: &[&str] = &["allowed_commands", "use_env_keys", "gemini_use_api", "gemini_key", "gemini_images", "projects", "plugin_token", "expert_ai", "lead_picks_ai", crate::swarm::STRONG_LEAD_KEY, "rag_mode", crate::swarm::CEILING_KEY, crate::opencode::PICK_KEY, crate::opencode::PICK_SIGNED_KEY, crate::accounts::SETTING, "share_skills", "remote_listen", "vault_mode", "learning", "learning_save", "learning_models", "skills_cleanup", "skills_merge"];
+pub const GUARDED: &[&str] = &["allowed_commands", "use_env_keys", "gemini_use_api", "gemini_key", "gemini_images", "projects", "plugin_token", "expert_ai", "lead_picks_ai", crate::swarm::STRONG_LEAD_KEY, "rag_mode", crate::swarm::CEILING_KEY, crate::opencode::PICK_KEY, crate::opencode::PICK_SIGNED_KEY, crate::accounts::SETTING, "remote_listen", "learning", "learning_save", "learning_models", "skills_cleanup", "skills_merge"];
 
 /// A guarded setting's name as people read it (Setup's words).
 pub fn setting_name(key: &str) -> &'static str {
@@ -903,9 +901,7 @@ pub fn setting_name(key: &str) -> &'static str {
         "rag_mode" => "Knowledge index",
         "swarm_ceiling" => "Most experts working at once",
         "second_accounts" => "Second accounts",
-        "share_skills" => "Share my skills",
         "remote_listen" => "Let my other computers connect",
-        "vault_mode" => "Knowledge vault",
         "learning" => "Learn from my chats",
         "learning_save" => "Save what Fridae learns",
         "learning_models" => "Reviewer models",
@@ -1107,8 +1103,6 @@ fn checked(key: &str, v: &Value) -> (Option<Value>, Vec<String>) {
         // a model id as a tool could take it; whether OpenCode lists it is decided where it is used
         "opencode_model" => v.as_str().filter(|m| crate::expert_ai::model_id_ok(m)).map(Value::from),
         "rag_mode" => v.as_str().filter(|m| crate::rag::MODES.contains(m)).map(Value::from),
-        "share_skills" => v.as_str().filter(|m| matches!(*m, "off" | "review" | "auto")).map(Value::from),
-        "vault_mode" => v.as_str().filter(|m| matches!(*m, "fridae" | "own")).map(Value::from),
         "learning" | "skills_cleanup" | "skills_merge" => v.as_str().filter(|m| matches!(*m, "on" | "off")).map(Value::from),
         "learning_save" => v.as_str().filter(|m| matches!(*m, "now" | "ask")).map(Value::from),
         // an AI id to a model id as a tool could take it; whether that AI lists the model is decided where it is used
@@ -1199,7 +1193,7 @@ fn describe_change(key: &str, file: Option<&Value>, kept: Option<&Value>) -> Str
             }
             format!("{name}: {}", parts.join("; "))
         }
-        "opencode_model" | "rag_mode" | "vault_mode" | "learning" | "learning_save" | "skills_cleanup" | "skills_merge" => {
+        "opencode_model" | "rag_mode" | "learning" | "learning_save" | "skills_cleanup" | "skills_merge" => {
             let show = |v: Option<&Value>| v.and_then(Value::as_str).map(shown_name).unwrap_or_else(|| "not set".into());
             format!("{name}: the file said {}, put back to {}", show(file), show(kept))
         }
@@ -2607,55 +2601,6 @@ pub fn rag_mode() -> String {
 }
 
 // ------------------------------------------------------------ learning loop
-/// Which knowledge vault the user chose (`vault_mode`): Fridae's shipped notes and skills, or only their own.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum VaultMode {
-    /// a new install that has not chosen: the shipped copy is held until it does
-    Unset,
-    Fridae,
-    Own,
-}
-
-impl VaultMode {
-    /// As the setting holds it (None for unset).
-    pub fn as_str(self) -> Option<&'static str> {
-        match self {
-            VaultMode::Unset => None,
-            VaultMode::Fridae => Some("fridae"),
-            VaultMode::Own => Some("own"),
-        }
-    }
-}
-
-/// The vault mode: the setting, else Fridae's vault on an install that already made its shipped copy
-/// (`Knowledge/.fridae-vault/sorted.json` with `shipped: true`), else unset.
-pub fn vault_mode() -> VaultMode {
-    vault_mode_of(&setting("vault_mode"), &PATHS.home)
-}
-
-fn vault_mode_of(v: &Value, home: &Path) -> VaultMode {
-    match v.as_str() {
-        Some("fridae") => VaultMode::Fridae,
-        Some("own") => VaultMode::Own,
-        _ => {
-            let record = crate::categories::knowledge(home).join(crate::categories::STATE).join("sorted.json");
-            let shipped = fs::read_to_string(record).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).is_some_and(|r| r["shipped"] == json!(true));
-            if shipped { VaultMode::Fridae } else { VaultMode::Unset }
-        }
-    }
-}
-
-/// Sets the vault mode through the guarded write (Unset takes the key out). Only the setting: moving files is the
-/// switch's own job.
-#[allow(dead_code)] // the vault switch's (`vault_mode::switch`, a later task)
-pub fn set_vault_mode(mode: VaultMode) -> Result<(), String> {
-    update_config(|cfg| match mode.as_str() {
-        Some(m) => cfg.insert("vault_mode".into(), json!(m)),
-        None => cfg.remove("vault_mode"),
-    });
-    Ok(())
-}
-
 /// Whether the learning reviewer runs after chats: on unless switched off.
 pub fn learning_on() -> bool {
     learning_on_of(&setting("learning"))
@@ -2703,7 +2648,7 @@ fn skills_merge_on_of(v: &Value) -> bool {
 }
 
 /// The learning settings that `GET /api/learning/settings` shows (each as the setting holds it, with its default).
-const LEARNING_KEYS: [&str; 6] = ["learning", "learning_save", "learning_models", "skills_cleanup", "skills_merge", "vault_mode"];
+const LEARNING_KEYS: [&str; 5] = ["learning", "learning_save", "learning_models", "skills_cleanup", "skills_merge"];
 
 pub fn learning_settings() -> Value {
     json!({
@@ -2712,34 +2657,27 @@ pub fn learning_settings() -> Value {
         "learning_models": setting("learning_models").as_object().cloned().unwrap_or_default(),
         "skills_cleanup": if skills_cleanup_on() { "on" } else { "off" },
         "skills_merge": if skills_merge_on() { "on" } else { "off" },
-        "vault_mode": vault_mode().as_str(),
     })
 }
 
 /// `POST /api/learning/settings` with any of the keys: each checked as the guard checks it (`checked`), all written
-/// in one guarded write, or nothing written and the first value it cannot hold named. `vault_mode: null` unsets it.
+/// in one guarded write, or nothing written and the first value it cannot hold named.
 pub fn set_learning_settings(body: &Value) -> Value {
     let mut set = Map::new();
-    let mut unset = Vec::new();
     for k in LEARNING_KEYS {
-        match body.get(k) {
-            None => {}
-            Some(Value::Null) if k == "vault_mode" => unset.push(k),
-            Some(v) => match checked(k, v).0 {
+        if let Some(v) = body.get(k) {
+            match checked(k, v).0 {
                 Some(c) => {
                     set.insert(k.to_string(), c);
                 }
                 None => return json!({"ok": false, "error": format!("{} can't be set to that.", setting_name(k))}),
-            },
+            }
         }
     }
-    if !set.is_empty() || !unset.is_empty() {
+    if !set.is_empty() {
         update_config(|cfg| {
             for (k, v) in set {
                 cfg.insert(k, v);
-            }
-            for k in unset {
-                cfg.remove(k);
             }
         });
     }
@@ -4126,32 +4064,6 @@ mod tests {
     }
 
     #[test]
-    fn vault_mode_reads_unset_fridae_own() {
-        // a new install: nothing set and no sorted record
-        let st = home_store("vault-mode");
-        put(&st, json!({}));
-        let g = start_in(&st);
-        assert_eq!(vault_mode_of(g.known.get("vault_mode").unwrap_or(&Value::Null), &st.home), VaultMode::Unset);
-        // an existing install (the shipped copy already made) with no key reads as Fridae's vault
-        let state = st.home.join("Knowledge").join(crate::categories::STATE);
-        fs::create_dir_all(&state).unwrap();
-        fs::write(state.join("sorted.json"), r#"{"shipped": false}"#).unwrap();
-        assert_eq!(vault_mode_of(&Value::Null, &st.home), VaultMode::Unset, "not shipped: still unset");
-        fs::write(state.join("sorted.json"), r#"{"shipped": true}"#).unwrap();
-        assert_eq!(vault_mode_of(&Value::Null, &st.home), VaultMode::Fridae);
-        // the user's choice is a guarded setting the guard keeps (a value it cannot hold is dropped)
-        let st = home_store("vault-mode-own");
-        put(&st, json!({"vault_mode": "own"}));
-        let g = start_in(&st);
-        assert_eq!(g.known.get("vault_mode"), Some(&json!("own")));
-        assert_eq!(vault_mode_of(g.known.get("vault_mode").unwrap(), &st.home), VaultMode::Own);
-        assert_eq!(vault_mode_of(&json!("fridae"), &st.home), VaultMode::Fridae);
-        assert!(checked("vault_mode", &json!("theirs")).0.is_none());
-        assert_eq!(VaultMode::Own.as_str(), Some("own"));
-        assert_eq!(VaultMode::Unset.as_str(), None);
-    }
-
-    #[test]
     fn learning_settings_default() {
         let n = Value::Null;
         assert!(learning_on_of(&n));
@@ -4168,7 +4080,7 @@ mod tests {
         assert_eq!(learning_model_of(&json!({"claude": "sonnet"}), "claude").as_deref(), Some("sonnet"));
         assert_eq!(learning_model_of(&json!({"claude": ""}), "claude"), None);
         // every key is guarded, named, and only takes the values it offers
-        for k in ["vault_mode", "learning", "learning_save", "learning_models", "skills_cleanup", "skills_merge"] {
+        for k in ["learning", "learning_save", "learning_models", "skills_cleanup", "skills_merge"] {
             assert!(GUARDED.contains(&k), "{k}");
             assert_ne!(setting_name(k), "a setting", "{k}");
         }

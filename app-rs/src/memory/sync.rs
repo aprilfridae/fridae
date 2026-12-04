@@ -65,12 +65,14 @@ fn save_watermarks(dir: &Path, map: &BTreeMap<String, u64>) {
 }
 
 pub fn delta_since(store: &MemoryStore, since_ms: u64) -> Vec<MemoryEntry> {
-    store
+    let mut rows: Vec<MemoryEntry> = store
         .all_raw()
         .into_iter()
         .filter(|e| e.hlc_ms >= since_ms)
-        .take(500)
-        .collect()
+        .collect();
+    rows.sort_by(|a, b| a.hlc_ms.cmp(&b.hlc_ms).then_with(|| a.hlc_seq.cmp(&b.hlc_seq)).then_with(|| a.id.cmp(&b.id)));
+    rows.truncate(500);
+    rows
 }
 
 /// Server handler for incoming `POST /api/memory/sync` from a paired computer.

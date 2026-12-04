@@ -1078,7 +1078,6 @@ fn kept_from_devices(path: &str) -> bool {
         "/api/open",
         "/api/notes-open",
         "/api/knowledge-open",
-        "/api/vault/reveal",
         "/api/pick-files",
         "/api/copy",
         "/api/github/open",
@@ -2018,7 +2017,7 @@ mod tests {
         assert!(!kept_from_devices("/api/remote/answer") && !kept_from_devices("/api/remote/asks"));
         assert!(kept_from_devices("/api/remote/host") && kept_from_devices("/api/remote/pair"));
         assert!(kept_from_devices("/api/open-link") && kept_from_devices("/api/open-url") && kept_from_devices("/api/reveal") && !kept_from_devices("/api/signin") && !kept_from_devices("/api/opencode"));
-        assert!(kept_from_devices("/api/open") && kept_from_devices("/api/export-chat") && kept_from_devices("/api/copy") && kept_from_devices("/api/notes-open") && kept_from_devices("/api/knowledge-open") && kept_from_devices("/api/vault/reveal") && kept_from_devices("/api/pick-files") && kept_from_devices("/api/github/open"));
+        assert!(kept_from_devices("/api/open") && kept_from_devices("/api/export-chat") && kept_from_devices("/api/copy") && kept_from_devices("/api/notes-open") && kept_from_devices("/api/knowledge-open") && kept_from_devices("/api/pick-files") && kept_from_devices("/api/github/open"));
         assert!(kept_from_devices("/api/github//api/github/open"));
         assert!(kept_action_from_devices("/api/project", br#"{"action":"open"}"#) && kept_action_from_devices("/api/project", br#"{"action":"pick"}"#) && !kept_action_from_devices("/api/project", br#"{"action":"list"}"#));
         assert!(kept_action_from_devices("/api/promo", br#"{"action":"reveal"}"#) && kept_action_from_devices("/api/promo", br#"{"action":"save"}"#) && !kept_action_from_devices("/api/promo", br#"{"action":"status"}"#));
