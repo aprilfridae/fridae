@@ -1015,6 +1015,12 @@ body.routines .side > .mark {
     border-right: 0;
     border-bottom: 1px solid var(--line);
   }
+  .dir-welcome,
+  .dir-local-empty {
+    margin: 12px auto;
+    padding: 16px;
+    gap: 10px;
+  }
 }
 
 @media (max-width: 760px) {
