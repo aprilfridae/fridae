@@ -270,42 +270,10 @@ export async function switchAi(id: string, focusModel: () => void) {
 }
 
 /* ---------- how it works ---------- */
-/* the project the next message belongs to: the chat's own, or on a project's empty page (a chat not made yet) that project */
 export function gameInFront() {
   const p = cur();
   if (p) return p.project || null;
   return H.curProj && H.draftOn ? H.frontProj() : null;
-}
-/* Studio needs a project folder, and helper agents on the chat's AI; "" when it can be used */
-export function studioWhy() {
-  const g = gameInFront();
-  if (!g) return "Needs a project folder: start one first.";
-  const r = H.rvAll[g.path];
-  return r && r.helpers === false ? "Needs helper agents, and they don't work on this chat's AI." : "";
-}
-/* what Studio's row says for the chat in front: what its next message will do */
-export function studioLine(p: any) {
-  const g = gameInFront(); if (!g) return "";
-  const r = H.rvAll[g.path], run = r && r.run;
-  if (H.runActive(run)) return p && run.lead === p.id ? "This chat leads " + g.name + "'s run. What waits for you is at the end of it." : "Another chat leads " + g.name + "'s run.";
-  return C.runMode === "studio" ? "Your next message starts a studio run for " + g.name + "." : "";
-}
-/* the mode button and its menu: the four ways it works, one line each */
-export function modeRows() {
-  const p = cur(), ai = H.chatAi(p);
-  // a Studio this chat's AI cannot keep to is never left selected (a saved choice, or the chat's AI switched): Full auto
-  if (ai && C.runMode === "studio" && !H.modeKept(ai, "studio")) { C.runMode = "full"; applyMode(); }
-  const why = studioWhy(), lead = H.leadsRun(p), noGame = !gameInFront();
-  /* with no project folder a message goes in Full auto whatever is chosen, so that is what the button says */
-  const shown = lead ? "studio" : C.runMode === "studio" && noGame ? "full" : C.runMode;
-  const rows = RUN_MODES.map(([id, name, line, whole]) => {
-    let title = lead && id !== "studio" ? "This chat leads the studio run, so what you send here goes in Studio mode." : whole, off = "";
-    /* a mode that cannot be used says why on its own row */
-    if (id === "studio" && why) { off = why; title = "Studio: " + why; }
-    if (!H.modeKept(ai, id)) { off = "Not offered: " + H.aiName(ai) + " cannot keep to it here."; title = H.aiName(ai) + " cannot keep to this mode by its own rules here, so it is not offered. Messages here ask before running programs instead."; }
-    return { id, name, line: off || (id === "studio" && studioLine(p)) || line, title, off: !!off, on: id === shown };
-  });
-  return { rows, lead, noGame };
 }
 
 /* ---------- the message box's words ---------- */

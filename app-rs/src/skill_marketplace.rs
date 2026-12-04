@@ -1720,16 +1720,6 @@ pub fn install_skill_in(
     }))
 }
 
-/// Install a skill from a GitHub shorthand (`owner/repo/path`) or GitHub/raw URL.
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn install_from_github_spec(
-    know: &Path,
-    spec: &str,
-    allow_flagged: bool,
-) -> Result<Value, String> {
-    install_from_github_spec_with_category(know, spec, None, allow_flagged)
-}
-
 fn install_from_github_spec_with_category(
     know: &Path,
     spec: &str,

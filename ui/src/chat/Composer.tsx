@@ -10,8 +10,8 @@ import { useStore } from "../store";
 import { H } from "./host";
 import { poke, useTick } from "./chatStore";
 import { keep } from "./keep";
-import { C, EFFORT_NAMES, SLASH, addClips, addFile, closePops, editNewestQueued, effortChoice, effortOf, fit, fuzzy, typed, wayName, mentionAt, mentionsFor, modeRows, modelOf, modelParts, modelRows,
-  pickRow, projectOf, putMention, rowOf, removeAtt, send, setGeminiMode, setRunMode, setSelfTest, setText, skillsFor, steerOldestQueued, switchAi, tellPick, text, togglePop } from "./compose";
+import { C, EFFORT_NAMES, SLASH, addClips, addFile, closePops, editNewestQueued, effortChoice, effortOf, fit, fuzzy, typed, wayName, mentionAt, mentionsFor, modelOf, modelParts, modelRows,
+  pickRow, projectOf, putMention, rowOf, removeAtt, send, setGeminiMode, setSelfTest, setText, skillsFor, steerOldestQueued, switchAi, tellPick, text, togglePop } from "./compose";
 import { FileTile } from "./Rows";
 import { relayout } from "./Timeline";
 import { pointerMoved, useSlideOn } from "../ui/slide";
@@ -228,11 +228,10 @@ export function Dock() {
   const ai = H.chatAi(p), chosen = modelOf(p), effort = effortOf(p), cur = rowOf(ai, chosen), eff = effortChoice(ai, chosen, effort);
   const something = !!text().trim() || C.pending.some((a) => a.name);
   const stop = busy && !something;   /* while it works: with text the button sends (it waits its turn), without it stops */
-  const { rows, lead, noGame } = modeRows();
-  const extras = [C.selfTest ? "Self-test" : "", C.geminiMode ? "Gemini textures" : ""].filter(Boolean), mode = rows.find((r) => r.on) || rows[0];
-  /* one plain line under the message box when Cursor or OpenCode runs in Full auto or Studio and can do something there
+  const extras = [C.selfTest ? "Self-test" : "", C.geminiMode ? "Gemini textures" : ""].filter(Boolean);
+  /* one plain line under the message box when Cursor or OpenCode runs in Full auto and can do something there
      that Claude cannot (status.ai.gaps, from the app; none today for either, so this stays hidden) */
-  const gaps = (((st.ai || {}).gaps || {})[ai]) || {}, gapMode = C.runMode === "studio" || lead ? "studio" : C.fullAuto ? "full" : "", gap = (gapMode && gaps[gapMode]) || "";
+  const gaps = (((st.ai || {}).gaps || {})[ai]) || {}, gap = (C.fullAuto && gaps.full) || "";
   /* the quiet line inside the box: what it is doing now, else what is selected in Studio */
   let now = null;
   /* while the AI starts: the step it is at, after its logo (T3 Code's starting line) */
@@ -292,11 +291,7 @@ export function Dock() {
     if (which === "machine") return <MachineMenu p={p} />;
     if (which === "model") return <div class={"menu picker" + (!eff && !accountChoice(p, ai) ? " own" : "")} id="settings-panel" role="dialog" aria-label="AI and model"><Picker p={p} /></div>;
     if (which === "mode") return (
-      <div class="menu" id="mode-menu" role="menu" aria-label="How it works">
-        <div id="run-mode" role="radiogroup" aria-label="How it works">
-          {rows.map((r) => <button class="opt" role="radio" aria-checked={r.on ? "true" : "false"} title={r.title} disabled={r.off} onClick={() => { setRunMode(r.id); chose("mode"); poke(); }}>{TICK}<span><b>{r.name}</b><small>{r.line}</small></span></button>)}
-        </div>
-        <h5 class="rule">More</h5>
+      <div class="menu" id="mode-menu" role="menu" aria-label="Turn options">
         <button class="switch" id="selftest" role="switch" aria-checked={C.selfTest ? "true" : "false"} title="It checks its work with screenshots and playtests and fixes what it finds, up to five rounds." onClick={() => setSelfTest(!C.selfTest)}><span class="track"><span class="knob" /></span><span><span class="swl">Self-test</span><small>Checks its own work and fixes it.</small></span></button>
         <button class="switch" id="gemini" role="switch" aria-checked={C.geminiMode ? "true" : "false"} title="For each texture it shows you a prompt to run in Gemini and waits for the image, instead of drawing its own." onClick={() => setGeminiMode(!C.geminiMode)}><span class="track"><span class="knob" /></span><span><span class="swl">Gemini textures</span><small>Asks you for each texture through Gemini.</small></span></button>
       </div>
@@ -323,8 +318,8 @@ export function Dock() {
             </span>
             <span class="pick">
               <button class="chip" id="mode" aria-haspopup="menu" aria-expanded={C.pop === "mode" ? "true" : "false"} aria-controls={C.pop === "mode" ? "mode-menu" : undefined} onClick={pop("mode")}
-                title={mode.name + ": " + mode.line + (C.runMode === "studio" && noGame && !lead ? " Studio is chosen, but it needs a project folder, so a message here goes in Full auto." : "") + (extras.length ? " Also on: " + extras.join(", ") + "." : "") + " Press to change how it works."}>
-                <span id="mode-name">{mode.name}</span>{extras.length > 0 && <span class="extra">{"+" + extras.length}</span>}</button>
+                title={"Full auto: Never asks, and keeps going until done." + (extras.length ? " Also on: " + extras.join(", ") + "." : "") + " Press for turn options."}>
+                <span id="mode-name">Full auto</span>{extras.length > 0 && <span class="extra">{"+" + extras.length}</span>}</button>
             </span>
           </span>
           <span id="now" title={busy ? p.now || "" : ""}>{now}</span>

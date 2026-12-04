@@ -15,7 +15,6 @@ import { fmtTokens } from "../util";
 import "./agents.css";
 import {
   activeTaskCountForAgent,
-  AGENT_PRESETS,
   agentStatusClass,
   agentStatusLabel,
   DEFAULT_AGENT_LIMITS,
@@ -31,7 +30,6 @@ import {
   qualifyId,
   taskStateClass,
   taskStateLabel,
-  type AgentPreset,
   type ServerAgent,
   type ServerAgentLimits,
   type TaskItem,
@@ -47,7 +45,6 @@ export type AgentsTabProps = {
   tasks: TaskItem[];
   loading?: boolean;
   limits?: ServerAgentLimits;
-  directorView?: boolean;
   onReload: () => void | Promise<void>;
   onOpenChat: (chatId: string) => void;
   onQuickQueueForAgent?: (agentId: string) => void;
@@ -127,22 +124,6 @@ function draftFromAgent(a: ServerAgent): AgentDraft {
   };
 }
 
-function draftFromPreset(p: AgentPreset, defaultProject: string): AgentDraft {
-  return {
-    ...EMPTY_AGENT_DRAFT(),
-    name: p.name,
-    role_summary: p.role_summary,
-    system_prompt: p.system_prompt,
-    worktree_mode: p.worktree_mode,
-    concurrency: p.concurrency,
-    full_auto: p.full_auto,
-    daily_token_cap: p.daily_token_cap,
-    max_run_minutes: p.max_run_minutes,
-    max_consecutive_failures: p.max_consecutive_failures,
-    projects: defaultProject ? [defaultProject] : [],
-  };
-}
-
 const svg = (d: JSX.Element) => (
   <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     {d}
@@ -198,7 +179,6 @@ export function AgentsTab({
   tasks,
   loading,
   limits,
-  directorView,
   onReload,
   onOpenChat,
   onQuickQueueForAgent,
@@ -240,7 +220,6 @@ export function AgentsTab({
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [pendingIds, setPendingIds] = useState<Record<string, boolean>>({});
-  const [presetBusy, setPresetBusy] = useState("");
 
   /* Reset editor if user switches target machine */
   useEffect(() => {
@@ -334,37 +313,6 @@ export function AgentsTab({
         delete next[agent.id];
         return next;
       });
-    }
-  };
-
-  const handleCreatePreset = async (preset: AgentPreset) => {
-    setPresetBusy(preset.key);
-    setActionErr("");
-    try {
-      const r = await postServerAgent(machine, {
-        action: "create",
-        name: preset.name,
-        role_summary: preset.role_summary,
-        system_prompt: preset.system_prompt,
-        ai: null,
-        model: null,
-        effort: null,
-        full_auto: preset.full_auto,
-        projects: defaultProject ? [defaultProject] : [],
-        skills: [],
-        worktree_mode: preset.worktree_mode,
-        concurrency: preset.concurrency,
-        daily_token_cap: preset.daily_token_cap,
-        max_run_minutes: preset.max_run_minutes,
-        max_consecutive_failures: preset.max_consecutive_failures,
-      });
-      if (!r.ok) {
-        setActionErr(r.error || "Could not create preset agent.");
-      } else {
-        await onReload();
-      }
-    } finally {
-      setPresetBusy("");
     }
   };
 
@@ -1117,68 +1065,28 @@ export function AgentsTab({
   }
 
   /* ---- Fleet List View ---- */
-  const workingCount = agents.filter((a) => deriveAgentStatus(a, tasks) === "working").length;
-  const pausedCount = agents.filter((a) => deriveAgentStatus(a, tasks) === "paused").length;
-  const circuitCount = agents.filter((a) => deriveAgentStatus(a, tasks) === "circuit_open").length;
-  const totalActiveTasks = tasks.filter((t) => isTaskActive(t.state)).length;
-  const totalCompleted = agents.reduce((acc, a) => acc + (a.tasks_done ?? a.completed_tasks ?? 0), 0);
-  const totalFailed = agents.reduce((acc, a) => acc + (a.tasks_failed ?? a.failed_tasks ?? 0), 0);
   const directorAgent = findDirectorAgent(agents);
   const orderedAgents = useMemo(() => {
-    if (!directorView || !directorAgent) return agents;
+    if (!directorAgent) return agents;
     return [directorAgent, ...agents.filter((a) => a.id !== directorAgent.id)];
-  }, [agents, directorView, directorAgent]);
+  }, [agents, directorAgent]);
 
   return (
     <div class="ag-wrap">
       <div class="ag-head">
         <div class="st-title">
-          {directorView ? (
-            <>
-              <h2>Autonomous Agents &amp; Bots</h2>
-              <p>Director and specialist bots on this server. Ask Director in chat to spawn or update bots, or inspect notepads and reflections here.</p>
-            </>
-          ) : (
-            <>
-              <h1>Always-On Agents</h1>
-              <p>Persistent workers that claim queued tasks, retain a notepad and learned reflections, and work in isolated git worktrees.</p>
-            </>
-          )}
+          <h2>Autonomous Agents &amp; Bots</h2>
+          <p>Director and specialist bots on this server. Ask Director in chat to spawn or update bots, or inspect notepads and reflections here.</p>
         </div>
         <div class="ag-head-acts">
           <button type="button" class="pill sm quiet" disabled={loading} onClick={() => void onReload()}>
             {I.refresh}<span>{loading ? "Refreshing…" : "Refresh"}</span>
           </button>
-          <button type="button" class={"pill sm " + (directorView ? "quiet" : "main")} onClick={openNew}>
-            {I.plus}<span>{directorView ? "Spawn bot manually" : "New agent"}</span>
+          <button type="button" class="pill sm quiet" onClick={openNew}>
+            {I.plus}<span>Spawn bot manually</span>
           </button>
         </div>
       </div>
-
-      {!directorView && (
-        <div class="ag-kpis">
-          <div class="ag-kpi">
-            <span class="ag-kpi-lbl">Server agents</span>
-            <strong class="ag-kpi-val">{agents.length}</strong>
-            <span class="ag-kpi-sub">{agents.length - pausedCount} active · {pausedCount} paused</span>
-          </div>
-          <div class="ag-kpi">
-            <span class="ag-kpi-lbl">Working now</span>
-            <strong class="ag-kpi-val">{workingCount}</strong>
-            <span class="ag-kpi-sub">{totalActiveTasks} active task{totalActiveTasks === 1 ? "" : "s"} in flight</span>
-          </div>
-          <div class="ag-kpi">
-            <span class="ag-kpi-lbl">Completed</span>
-            <strong class="ag-kpi-val">{totalCompleted}</strong>
-            <span class="ag-kpi-sub">{totalFailed} failed across fleet</span>
-          </div>
-          <div class="ag-kpi">
-            <span class="ag-kpi-lbl">Attention</span>
-            <strong class="ag-kpi-val">{circuitCount}</strong>
-            <span class="ag-kpi-sub">{circuitCount ? "Circuit breaker tripped" : "All circuits healthy"}</span>
-          </div>
-        </div>
-      )}
 
       {actionErr && <div class="ag-err-banner" role="alert">{actionErr}</div>}
 
@@ -1187,58 +1095,12 @@ export function AgentsTab({
           <p>Loading server agents…</p>
         </div>
       ) : agents.length === 0 ? (
-        directorView ? (
-          <section class="ag-empty">
-            <p>Director initializes automatically on your first message above — or spawn a specialist bot manually.</p>
-            <div class="ag-empty-acts">
-              <button type="button" class="pill sm quiet" onClick={openNew}>{I.plus}<span>Spawn bot manually</span></button>
-            </div>
-          </section>
-        ) : (
-        <>
-          <section class="ag-empty">
-            <div class="ag-empty-ico">{I.agent}</div>
-            <h2>No persistent agents yet</h2>
-            <p>
-              Spin up an always-on worker from a one-click preset below or build a custom persona from scratch.
-              Each agent maintains its own persistent chat, notepad, and reflections.
-            </p>
-            <div class="ag-empty-acts">
-              <button type="button" class="pill main" onClick={openNew}>Create custom agent</button>
-            </div>
-          </section>
-
-          <div class="ag-preset-grid">
-            {AGENT_PRESETS.map((preset) => (
-              <article class="ag-preset-card" key={preset.key}>
-                <div class="ag-preset-head">
-                  <h3>{preset.name}</h3>
-                  <span class="ag-chip-meta">{preset.badge}</span>
-                </div>
-                <p>{preset.role_summary}</p>
-                <div class="ag-preset-foot">
-                  <button
-                    type="button"
-                    class="pill sm main"
-                    disabled={!!presetBusy}
-                    onClick={() => void handleCreatePreset(preset)}
-                  >
-                    {presetBusy === preset.key ? "Creating…" : "Create in 1 click"}
-                  </button>
-                  <button
-                    type="button"
-                    class="pill sm quiet"
-                    disabled={!!presetBusy}
-                    onClick={() => openEditor(draftFromPreset(preset, defaultProject))}
-                  >
-                    Customize
-                  </button>
-                </div>
-              </article>
-            ))}
+        <section class="ag-empty">
+          <p>Director initializes automatically on your first message above — or spawn a specialist bot manually.</p>
+          <div class="ag-empty-acts">
+            <button type="button" class="pill sm quiet" onClick={openNew}>{I.plus}<span>Spawn bot manually</span></button>
           </div>
-        </>
-        )
+        </section>
       ) : (
         <div class="ag-list">
           {orderedAgents.map((agent) => {
@@ -1253,7 +1115,7 @@ export function AgentsTab({
             const boundProjects = (agent.projects || []).map((p) => bare(p)).filter(Boolean);
             const isPaused = st === "paused";
             const isTripped = st === "circuit_open";
-            const isDir = !!(directorView && directorAgent && agent.id === directorAgent.id);
+            const isDir = !!(directorAgent && agent.id === directorAgent.id);
 
             return (
               <article class={"ag-card" + (isPaused ? " is-paused" : "")} key={agent.id}>
@@ -1265,7 +1127,7 @@ export function AgentsTab({
                     <span class={"ag-badge " + cls}>{agentStatusLabel(st)}</span>
                     {activeCount > 0 && (
                       <span class="ag-chip-meta is-accent">
-                        {activeCount} active {directorView ? (activeCount === 1 ? "job" : "jobs") : (activeCount === 1 ? "task" : "tasks")}
+                        {activeCount} active {activeCount === 1 ? "job" : "jobs"}
                       </span>
                     )}
                     <span class="ag-chip-meta">
@@ -1299,7 +1161,7 @@ export function AgentsTab({
                         disabled={busy}
                         onClick={() => onQuickQueueForAgent(agent.id)}
                       >
-                        {I.plus}<span>{directorView ? "Queue job" : "Queue task"}</span>
+                        {I.plus}<span>Queue job</span>
                       </button>
                     )}
                     <button

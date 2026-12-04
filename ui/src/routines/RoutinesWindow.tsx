@@ -794,7 +794,6 @@ export function RoutinesWindow() {
                 </section>
 
                 <AgentsTab
-                  directorView
                   machine={machine}
                   agents={serverAgents}
                   tasks={tasks}

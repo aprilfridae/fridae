@@ -1084,11 +1084,6 @@ impl HookStore {
         Self { path, inbound, outbound, mcp_servers }
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
     /// Atomically persists the store to `self.path` with `0600` permissions on Unix.
     pub fn save(&self) -> Result<(), String> {
         if let Some(parent) = self.path.parent()

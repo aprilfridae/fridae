@@ -645,20 +645,6 @@ impl QueueStore {
         out
     }
 
-    /// Formats `dependency_summaries(task)` into a prompt preamble block if any upstream summaries exist.
-    #[allow(dead_code)]
-    pub fn format_dependency_context(&self, task: &TaskItem) -> Option<String> {
-        let summaries = self.dependency_summaries(task);
-        if summaries.is_empty() {
-            return None;
-        }
-        let mut buf = String::from("## Completed Upstream Tasks\n");
-        for (title, summary) in summaries {
-            buf.push_str(&format!("\n### {title}\n{summary}\n"));
-        }
-        Some(buf)
-    }
-
     // ------------------------------------------------------------------ Lifecycle Mutations
 
     pub fn enqueue(&mut self, body: &Value, now: i64) -> Result<TaskItem, String> {
@@ -1388,11 +1374,6 @@ pub fn mark_blocked(task_id: &str, reason: &str, now: i64) -> bool {
 #[cfg_attr(test, allow(dead_code))]
 pub fn dependency_summaries(task: &TaskItem) -> Vec<(String, String)> {
     with_store(|s| s.dependency_summaries(task))
-}
-
-#[allow(dead_code)]
-pub fn format_dependency_context(task: &TaskItem) -> Option<String> {
-    with_store(|s| s.format_dependency_context(task))
 }
 
 /// HTTP `GET /api/tasks` handler.

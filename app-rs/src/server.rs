@@ -1156,7 +1156,7 @@ fn post(path: &str, body: Value) -> Reply {
             thread::spawn(agents::run_setup);
             send_json(json!({"ok": true}))
         }
-        "/api/connect" | "/api/agents" => send_json(json!({"text": agents::connect_other_agents()})),
+        "/api/connect" => send_json(json!({"text": agents::connect_other_agents()})),
         // a sign-in started on another computer prints a link: the page opens it in this computer's browser (the
         // AIs' own sign-in pages only, `signin::sign_in_link`), never in the app's own window
         "/api/open-link" => {
