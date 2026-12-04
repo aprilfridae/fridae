@@ -1241,81 +1241,28 @@ fn post(path: &str, body: Value) -> Reply {
             send_json(json!({"ok": may_reveal(&p) && crate::promo::reveal_path(&p)}))
         }
         "/api/server-agents" => {
-            static SERVER_AGENT_CHAT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
             if !crate::web_ui::ENABLED_ON_THIS_BUILD {
                 return send_json(json!({"ok": false, "capable": false, "error": "Always-on agents run only on a headless Linux server (fridae-headless)."}));
             }
             if body["action"].as_str() == Some("director_chat") {
-                let _chat_guard = SERVER_AGENT_CHAT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-                let pick_director = |agents: Vec<crate::server_agents::ServerAgent>| {
-                    agents
-                        .iter()
-                        .find(|a| a.name.eq_ignore_ascii_case("Director"))
-                        .or_else(|| agents.iter().find(|a| a.name.to_ascii_lowercase().contains("director")))
-                        .cloned()
+                let ag = match crate::server_agents::ensure_director() {
+                    Ok(ag) => ag,
+                    Err(err) => return send_json(json!({"ok": false, "error": err})),
                 };
-                let ag = match pick_director(crate::server_agents::list()) {
-                    Some(existing) => existing,
-                    None => {
-                        let created = crate::server_agents::handle_post(&json!({
-                            "action": "create",
-                            "name": "Director",
-                            "role_summary": "Your permanent always-on cross-project Director: remembers every tidbit, spawns autonomous specialist bots, manages jobs and watches, and coordinates swarms across all projects.",
-                            "system_prompt": "You are the user's permanent always-on Director on this headless Linux server. Talk naturally and take real action immediately: use director_agents to spawn specialist autonomous bots (like an Email Summarizer, PR Reviewer, or Monitor), director_jobs to queue verified background work, director_plans to create/pause recurring watches, rbx_vault to organize and remember every tidbit, and rbx_team to run parallel swarms.",
-                            "full_auto": true,
-                            "worktree_mode": "per_task",
-                            "concurrency": 2,
-                            "daily_token_cap": 3_000_000,
-                            "max_run_minutes": 45,
-                            "max_consecutive_failures": 3
-                        }));
-                        if created["ok"] == true {
-                            crate::task_queue::wake_dispatcher();
-                        }
-                        let found = created["agent"]["id"]
-                            .as_str()
-                            .and_then(crate::server_agents::get)
-                            .or_else(|| pick_director(crate::server_agents::list()));
-                        let Some(created_ag) = found else {
-                            let err = created["error"].as_str().unwrap_or("Could not initialize Director agent.");
-                            return send_json(json!({"ok": false, "error": err}));
-                        };
-                        created_ag
-                    }
-                };
-                if let Some(existing) = ag.standing_chat_id.as_deref()
-                    && (crate::agents::get(existing).is_some() || crate::agents::open_chat(existing).is_some())
-                {
-                    crate::server_hooks::register_chat_agent(existing, &ag.id);
-                    return send_json(json!({"ok": true, "chat_id": existing, "agent": ag.to_json()}));
-                }
-                let proj = ag.projects.first().cloned();
-                let Some(chat) = crate::agents::new_routine_chat(&ag.name, proj, ag.ai.clone(), ag.model.clone()) else {
+                let Some(chat) = crate::server_agents::ensure_standing_chat(&ag.id) else {
                     return send_json(json!({"ok": false, "error": "All agent slots are busy right now."}));
                 };
-                crate::server_hooks::register_chat_agent(&chat.id, &ag.id);
-                crate::server_agents::set_standing_chat(&ag.id, &chat.id);
                 let latest = crate::server_agents::get(&ag.id).unwrap_or(ag);
                 return send_json(json!({"ok": true, "chat_id": chat.id, "agent": latest.to_json()}));
             }
             if body["action"].as_str() == Some("chat_open") {
-                let _chat_guard = SERVER_AGENT_CHAT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
                 let id = text_of("id");
                 let Some(ag) = crate::server_agents::get(&id) else {
                     return send_json(json!({"ok": false, "error": "That agent was not found."}));
                 };
-                if let Some(existing) = ag.standing_chat_id.as_deref()
-                    && (crate::agents::get(existing).is_some() || crate::agents::open_chat(existing).is_some())
-                {
-                    crate::server_hooks::register_chat_agent(existing, &ag.id);
-                    return send_json(json!({"ok": true, "chat_id": existing}));
-                }
-                let proj = ag.projects.first().cloned();
-                let Some(chat) = crate::agents::new_routine_chat(&ag.name, proj, ag.ai.clone(), ag.model.clone()) else {
+                let Some(chat) = crate::server_agents::ensure_standing_chat(&ag.id) else {
                     return send_json(json!({"ok": false, "error": "All agent slots are busy right now."}));
                 };
-                crate::server_hooks::register_chat_agent(&chat.id, &ag.id);
-                crate::server_agents::set_standing_chat(&ag.id, &chat.id);
                 return send_json(json!({"ok": true, "chat_id": chat.id}));
             }
             let res = crate::server_agents::handle_post(&body);

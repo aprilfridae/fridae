@@ -2396,7 +2396,21 @@ fn dispatch_routine(id: &str, trigger: &str) -> Result<(), String> {
     };
     let wt_branch_opt = worktree_info.as_ref().map(|(b, _)| b.clone());
 
-    let Some(agent) = agents::new_routine_chat(&routine_copy.name, chat_project, routine_copy.ai.clone(), routine_copy.model.clone()) else {
+    let (agent_opt, reused_standing) = if crate::web_ui::ENABLED_ON_THIS_BUILD {
+        let _ = &chat_project;
+        (
+            crate::server_agents::ensure_director()
+                .ok()
+                .and_then(|d| crate::server_agents::ensure_standing_chat(&d.id)),
+            true,
+        )
+    } else {
+        (
+            agents::new_routine_chat(&routine_copy.name, chat_project, routine_copy.ai.clone(), routine_copy.model.clone()),
+            false,
+        )
+    };
+    let Some(agent) = agent_opt else {
         {
             let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(r) = st.routines.iter_mut().find(|x| x.id == id && x.running_chat_id.as_deref() == Some(&pending_tag)) {
@@ -2448,8 +2462,10 @@ fn dispatch_routine(id: &str, trigger: &str) -> Result<(), String> {
         }
     };
     if !still_claimed {
-        agent.stop_with_helpers();
-        agents::remove_agent(&chat_id);
+        if !reused_standing {
+            agent.stop_with_helpers();
+            agents::remove_agent(&chat_id);
+        }
         return Err("Routine was stopped or deleted before starting.".into());
     }
     notify_changed();
@@ -2464,46 +2480,54 @@ fn dispatch_routine(id: &str, trigger: &str) -> Result<(), String> {
         from: agents::Sender::App,
         ..Default::default()
     };
-    let accepted = agent.try_ask_with(&prompt, &ask, || {});
-    if !accepted {
-        let end = paths::now_secs();
-        {
-            let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(r) = st.routines.iter_mut().find(|x| x.id == id) {
-                if r.running_chat_id.as_deref() == Some(&chat_id) {
-                    r.running_chat_id = None;
-                    record_outcome_in(r, "error", "Could not start routine turn.", end);
-                }
-                if let Some(run) = r.runs.iter_mut().find(|x| x.id == run_id) {
-                    run.status = "error".into();
-                    run.finished_at = Some(end);
-                    run.error = Some("Could not start routine turn.".into());
-                }
-                save_to_dir(&root, &st.routines);
-            }
-        }
-        notify_changed();
-        return Err("Could not start routine turn.".into());
-    }
 
-    // Only commit the new pre-check digest & reset backoff once the agent turn has actually started.
-    if let Some(pc) = &pre_check_res {
-        {
-            let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(r) = st.routines.iter_mut().find(|x| x.id == id) {
-                if !pc.timed_out && pc.exit_code == 0 {
-                    r.last_digest = Some(pc.digest.clone());
-                }
-                if r.watch_backoff {
-                    r.backoff_step = 0;
-                    if r.enabled {
-                        r.next_run_at = next_run_for_routine(r, paths::now_secs()).ok().flatten();
-                    }
-                }
-                save_to_dir(&root, &st.routines);
-            }
+    let mut standing_guard: Option<crate::server_agents::StandingTurnGuard> = None;
+    let deferred_start = reused_standing && agent.busy();
+    if !deferred_start {
+        if reused_standing {
+            standing_guard = crate::server_agents::acquire_standing_turn(&chat_id);
         }
-        notify_changed();
+        if !agent.try_ask_with(&prompt, &ask, || {}) {
+            drop(standing_guard);
+            let end = paths::now_secs();
+            {
+                let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(r) = st.routines.iter_mut().find(|x| x.id == id) {
+                    if r.running_chat_id.as_deref() == Some(&chat_id) {
+                        r.running_chat_id = None;
+                        record_outcome_in(r, "error", "Could not start routine turn.", end);
+                    }
+                    if let Some(run) = r.runs.iter_mut().find(|x| x.id == run_id) {
+                        run.status = "error".into();
+                        run.finished_at = Some(end);
+                        run.error = Some("Could not start routine turn.".into());
+                    }
+                    save_to_dir(&root, &st.routines);
+                }
+            }
+            notify_changed();
+            return Err("Could not start routine turn.".into());
+        }
+
+        // Only commit the new pre-check digest & reset backoff once the agent turn has actually started.
+        if let Some(pc) = &pre_check_res {
+            {
+                let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(r) = st.routines.iter_mut().find(|x| x.id == id) {
+                    if !pc.timed_out && pc.exit_code == 0 {
+                        r.last_digest = Some(pc.digest.clone());
+                    }
+                    if r.watch_backoff {
+                        r.backoff_step = 0;
+                        if r.enabled {
+                            r.next_run_at = next_run_for_routine(r, paths::now_secs()).ok().flatten();
+                        }
+                    }
+                    save_to_dir(&root, &st.routines);
+                }
+            }
+            notify_changed();
+        }
     }
 
     let routine_id = id.to_string();
@@ -2512,8 +2536,67 @@ fn dispatch_routine(id: &str, trigger: &str) -> Result<(), String> {
     let max_run_mins = routine_copy.max_run_minutes;
     let max_run_dur = (max_run_mins > 0).then(|| Duration::from_secs(max_run_mins as u64 * 60));
     let inactivity_dur = Duration::from_secs_f64(INACTIVITY_TIMEOUT_SECS);
-    let run_started = Instant::now();
+    let mut run_started = Instant::now();
     thread::spawn(move || {
+        let mut _turn_guard = standing_guard;
+        if deferred_start {
+            let Some(g) = crate::server_agents::acquire_standing_turn(&chat_id) else {
+                return;
+            };
+            _turn_guard = Some(g);
+            while agent.busy() {
+                if agents::shutting() {
+                    return;
+                }
+                let still_running = {
+                    let st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+                    st.routines.iter().any(|x| x.id == routine_id && x.running_chat_id.as_deref() == Some(&chat_id))
+                };
+                if !still_running {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(250));
+            }
+            if !agent.try_ask_with(&prompt, &ask, || {}) {
+                let end = paths::now_secs();
+                {
+                    let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(r) = st.routines.iter_mut().find(|x| x.id == routine_id) {
+                        if r.running_chat_id.as_deref() == Some(&chat_id) {
+                            r.running_chat_id = None;
+                            record_outcome_in(r, "error", "Could not start routine turn.", end);
+                        }
+                        if let Some(run) = r.runs.iter_mut().find(|x| x.id == run_id) {
+                            run.status = "error".into();
+                            run.finished_at = Some(end);
+                            run.error = Some("Could not start routine turn.".into());
+                        }
+                        save_to_dir(&root, &st.routines);
+                    }
+                }
+                notify_changed();
+                return;
+            }
+            if let Some(pc) = &pre_check_res {
+                {
+                    let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(r) = st.routines.iter_mut().find(|x| x.id == routine_id) {
+                        if !pc.timed_out && pc.exit_code == 0 {
+                            r.last_digest = Some(pc.digest.clone());
+                        }
+                        if r.watch_backoff {
+                            r.backoff_step = 0;
+                            if r.enabled {
+                                r.next_run_at = next_run_for_routine(r, paths::now_secs()).ok().flatten();
+                            }
+                        }
+                        save_to_dir(&root, &st.routines);
+                    }
+                }
+                notify_changed();
+            }
+            run_started = Instant::now();
+        }
         let mut last_ev = agent.last_activity();
         let mut last_seen = Instant::now();
         let mut timed_out = false;

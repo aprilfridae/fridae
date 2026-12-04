@@ -5,10 +5,11 @@
 //! Notepads, dialectic Reflections, and standing conversation threads.
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
-    sync::{LazyLock, Mutex},
+    sync::{Arc, Condvar, LazyLock, Mutex},
+    time::Duration,
 };
 
 use regex::Regex;
@@ -1000,6 +1001,91 @@ pub fn build_agent_prompt(
 
 fn is_director_agent(agent: &ServerAgent) -> bool {
     agent.name.eq_ignore_ascii_case("director") || agent.name.to_ascii_lowercase().contains("director")
+}
+
+static STANDING_CHAT_LOCK: Mutex<()> = Mutex::new(());
+static STANDING_TURNS: LazyLock<Mutex<HashMap<String, bool>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static STANDING_TURN_CV: LazyLock<Condvar> = LazyLock::new(Condvar::new);
+
+/// RAII guard serializing background task/routine turns on a shared standing conversation.
+pub struct StandingTurnGuard {
+    chat_id: String,
+}
+
+impl Drop for StandingTurnGuard {
+    fn drop(&mut self) {
+        let mut map = STANDING_TURNS.lock().unwrap_or_else(|e| e.into_inner());
+        map.remove(&self.chat_id);
+        STANDING_TURN_CV.notify_all();
+    }
+}
+
+/// Acquires exclusive serialized turn ownership for a persistent standing `chat_id`.
+/// Returns `None` if the application is shutting down while waiting.
+pub fn acquire_standing_turn(chat_id: &str) -> Option<StandingTurnGuard> {
+    let cid = chat_id.trim();
+    if cid.is_empty() {
+        return Some(StandingTurnGuard { chat_id: String::new() });
+    }
+    let mut map = STANDING_TURNS.lock().unwrap_or_else(|e| e.into_inner());
+    while map.get(cid).copied().unwrap_or(false) {
+        if agents::shutting() {
+            return None;
+        }
+        let (next, _) = STANDING_TURN_CV
+            .wait_timeout(map, Duration::from_millis(250))
+            .unwrap_or_else(|e| e.into_inner());
+        map = next;
+    }
+    map.insert(cid.to_string(), true);
+    Some(StandingTurnGuard { chat_id: cid.to_string() })
+}
+
+/// Returns the permanent always-on Director profile, creating the default one on headless builds if absent.
+pub fn ensure_director() -> Result<ServerAgent, String> {
+    if !crate::web_ui::ENABLED_ON_THIS_BUILD {
+        return Err("Always-on agents run only on a headless Linux server (fridae-headless).".into());
+    }
+    if let Some(existing) = list().into_iter().find(is_director_agent) {
+        return Ok(existing);
+    }
+    let created = handle_post(&json!({
+        "action": "create",
+        "name": "Director",
+        "role_summary": "Your permanent always-on cross-project Director: remembers every tidbit, spawns autonomous specialist bots, manages jobs and watches, and coordinates swarms across all projects.",
+        "system_prompt": "You are the user's permanent always-on Director on this headless Linux server. Talk naturally and take real action immediately: use director_agents to spawn specialist autonomous bots (like an Email Summarizer, PR Reviewer, or Monitor), director_jobs to queue verified background work, director_plans to create/pause recurring watches, rbx_vault to organize and remember every tidbit, and rbx_team to run parallel swarms.",
+        "full_auto": true,
+        "worktree_mode": "per_task",
+        "concurrency": 2,
+        "daily_token_cap": 3_000_000,
+        "max_run_minutes": 45,
+        "max_consecutive_failures": 3
+    }));
+    if created["ok"] == true {
+        crate::task_queue::wake_dispatcher();
+    }
+    created["agent"]["id"]
+        .as_str()
+        .and_then(get)
+        .or_else(|| list().into_iter().find(is_director_agent))
+        .ok_or_else(|| created["error"].as_str().unwrap_or("Could not initialize Director agent.").to_string())
+}
+
+/// Returns the long-lived standing chat for `agent_id`, opening or spawning and persisting it if needed.
+pub fn ensure_standing_chat(agent_id: &str) -> Option<Arc<agents::Agent>> {
+    let _guard = STANDING_CHAT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let ag = get(agent_id)?;
+    if let Some(existing) = ag.standing_chat_id.as_deref()
+        && let Some(chat) = agents::get(existing).or_else(|| agents::open_chat(existing))
+    {
+        crate::server_hooks::register_chat_agent(&chat.id, &ag.id);
+        return Some(chat);
+    }
+    let proj = ag.projects.first().cloned();
+    let chat = agents::new_routine_chat(&ag.name, proj, ag.ai.clone(), ag.model.clone())?;
+    crate::server_hooks::register_chat_agent(&chat.id, &ag.id);
+    set_standing_chat(&ag.id, &chat.id);
+    Some(chat)
 }
 
 /// Whether `chat_id` belongs to a permanent always-on Director chat (desktop/non-headless builds always false).
@@ -2481,5 +2567,36 @@ mod tests {
         assert!(spec_prompt.contains("Keep summaries concise."));
         assert!(!spec_prompt.contains("director_agents"));
         assert!(!spec_prompt.contains("[Other Autonomous Bots on This Server]"));
+    }
+
+    #[test]
+    fn ensure_standing_chat_reuses_same_chat_id_and_serializes_turns() {
+        let _env = TestEnv::new("standing-chat-reuse");
+        let created = handle_post(&json!({
+            "action": "create",
+            "name": "Director"
+        }));
+        assert_eq!(created["ok"], true);
+        let id = created["agent"]["id"].as_str().unwrap().to_string();
+
+        let first = ensure_standing_chat(&id).expect("first standing chat");
+        let second = ensure_standing_chat(&id).expect("reused standing chat");
+        assert_eq!(first.id, second.id);
+        assert_eq!(get(&id).unwrap().standing_chat_id.as_deref(), Some(first.id.as_str()));
+
+        // Verify StandingTurnGuard serializes execution on the same chat_id.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let guard1 = acquire_standing_turn(&first.id).expect("guard1");
+        let cid = first.id.clone();
+        let handle = std::thread::spawn(move || {
+            let _g2 = acquire_standing_turn(&cid).expect("guard2");
+            let _ = tx.send("acquired-second");
+        });
+        assert!(rx.recv_timeout(std::time::Duration::from_millis(80)).is_err(), "second turn must wait while first guard is held");
+        drop(guard1);
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap(), "acquired-second");
+        handle.join().unwrap();
+
+        let _ = agents::remove_agent(&first.id);
     }
 }

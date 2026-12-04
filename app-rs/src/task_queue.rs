@@ -2627,13 +2627,21 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
         (task.project.clone(), None, None)
     };
 
-    let chat_title = format!("{}: {}", agent_prof.name, task.title);
-    let Some(chat) = crate::agents::new_routine_chat(
-        &chat_title,
-        work_dir_opt.clone(),
-        agent_prof.ai.clone(),
-        agent_prof.model.clone(),
-    ) else {
+    let (chat_opt, reused_standing) = if crate::web_ui::ENABLED_ON_THIS_BUILD {
+        (crate::server_agents::ensure_standing_chat(&agent_id), true)
+    } else {
+        let chat_title = format!("{}: {}", agent_prof.name, task.title);
+        (
+            crate::agents::new_routine_chat(
+                &chat_title,
+                work_dir_opt.clone(),
+                agent_prof.ai.clone(),
+                agent_prof.model.clone(),
+            ),
+            false,
+        )
+    };
+    let Some(chat) = chat_opt else {
         let now = now_unix();
         // Release claim cleanly back to queue when all agent slots are temporarily busy.
         with_store(|s| {
@@ -2643,6 +2651,21 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
         active_guard.release();
         notify_queue_changed();
         return;
+    };
+    let _standing_guard = if reused_standing {
+        let Some(g) = crate::server_agents::acquire_standing_turn(&chat.id) else {
+            let now = now_unix();
+            with_store(|s| {
+                let _ = s.requeue(&task_id, now);
+                let _ = s.save();
+            });
+            active_guard.release();
+            notify_queue_changed();
+            return;
+        };
+        Some(g)
+    } else {
+        None
     };
     active_guard.set_chat(chat.id.clone());
     crate::server_hooks::register_chat_agent(&chat.id, &agent_id);
@@ -2666,13 +2689,20 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
     notify_queue_changed();
 
     let deps = dependency_summaries(&task);
-    let prompt = crate::server_agents::build_agent_prompt(
+    let mut prompt = crate::server_agents::build_agent_prompt(
         &agent_prof,
         &task.title,
         &task.prompt,
         &deps,
         task.verify_cmd.as_deref(),
     );
+    if reused_standing
+        && let (Some(branch), Some(path)) = (wt_branch.as_deref(), wt_path.as_deref())
+    {
+        prompt.push_str(&format!(
+            "\n\n[Isolated Worktree]\nRun all edits and checks for this job in `{path}` (branch `{branch}`)."
+        ));
+    }
     let ask = crate::agents::Ask {
         autopilot: true,
         full: agent_prof.full_auto,
@@ -2681,6 +2711,25 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
         from: crate::agents::Sender::App,
         ..Default::default()
     };
+
+    let mut last_lease = Instant::now();
+    if reused_standing {
+        while chat.busy() {
+            if crate::agents::shutting() {
+                return;
+            }
+            if get_task(&task_id).is_some_and(|t| t.state == TaskState::Cancelled) {
+                active_guard.release();
+                notify_queue_changed();
+                return;
+            }
+            if last_lease.elapsed() >= Duration::from_secs(30) {
+                renew_lease(&task_id, now_unix(), DEFAULT_LEASE_SECS);
+                last_lease = Instant::now();
+            }
+            thread::sleep(Duration::from_millis(250));
+        }
+    }
 
     if !chat.try_ask_with(&prompt, &ask, || {}) {
         let now = now_unix();
@@ -2702,7 +2751,6 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
     } else {
         None
     };
-    let mut last_lease = Instant::now();
     let mut verify_attempts: u32 = 0;
     let mut verify_failures: Vec<String> = Vec::new();
     let mut last_mid_steps: usize = 0;
