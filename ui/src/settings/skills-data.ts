@@ -35,7 +35,7 @@
 import { api } from "../api";
 import { cell } from "../store";
 import { post } from "../util";
-import { shown, whenOpened, whenShown } from "./state";
+import { resolvePage, shown, whenOpened, whenShown } from "./state";
 
 /* everything below is drawn again when this is poked */
 export const changed = cell(0);
@@ -190,5 +190,5 @@ export function skSortedClose() { sk.sortedClosed = true; sk.sorted = ""; paint(
 /* the Overview and Settings ask for the count now and then (it runs the skills tool, so not on every repaint) */
 export function skCount() { if (!skLoading && Date.now() - skAt > 300000) loadSkills(); }
 whenShown(["skills", "knowledge"], () => loadSkills(true));
-whenOpened((page, asked) => { if (page !== "skills" && page !== "knowledge") skCount(); else if (!asked) loadSkills(true); });
+whenOpened((page, asked) => { const p = resolvePage(page); if (p !== "skills" && p !== "memory") skCount(); else if (!asked) loadSkills(true); });
 export { paint as poke };

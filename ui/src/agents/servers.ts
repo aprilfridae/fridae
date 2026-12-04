@@ -243,7 +243,8 @@ export async function openDirectorChat(
 
 export async function sendToDirector(
   serverId: string,
-  text: string
+  text: string,
+  navigate = true
 ): Promise<{ ok: boolean; chat_id?: string; agent?: ServerAgent; error?: string }> {
   const trimmed = text.trim();
   if (!trimmed) return { ok: false, error: "Enter a message for Director." };
@@ -265,10 +266,12 @@ export async function sendToDirector(
   } catch {
     return { ok: false, error: "Could not reach server." };
   }
-  closeSetup();
-  closeUsage();
-  closeRoutines();
-  host.openChatById(res.chatId);
+  if (navigate) {
+    closeSetup();
+    closeUsage();
+    closeRoutines();
+    host.openChatById(res.chatId);
+  }
   window.dispatchEvent(new CustomEvent("fridae-agents-refresh"));
   return { ok: true, chat_id: res.chatId, agent: res.agent };
 }

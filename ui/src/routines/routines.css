@@ -1002,6 +1002,9 @@ body.routines .side > .mark {
   min-height: 0;
   position: relative;
 }
+.dir-drawer-body.is-map .ov-fold {
+  top: 0;
+}
 
 @media (max-width: 960px) {
   .dir-workspace {

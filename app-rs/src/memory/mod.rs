@@ -18,6 +18,7 @@ use std::{
 };
 
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::{categories, learning, paths::{self, PATHS}, remote_common};
 
@@ -146,7 +147,7 @@ pub fn store_dir() -> PathBuf {
     paths::private_dir().join(STORE_DIR)
 }
 
-fn ensure_private_dir(dir: &Path) -> Result<(), String> {
+pub(crate) fn ensure_private_dir(dir: &Path) -> Result<(), String> {
     fs::create_dir_all(dir).map_err(|e| format!("could not create memory directory: {e}"))?;
     #[cfg(unix)]
     {
@@ -341,6 +342,14 @@ impl MemoryStore {
 
     /// Inserts an already-sanitized migration entry only if `id` does not yet exist.
     pub fn insert_if_absent(&self, mut entry: MemoryEntry) -> Result<bool, String> {
+        let safe_id = match sanitize_id(&entry.id) {
+            Some(clean) => clean,
+            None => {
+                let prefix = entry.kind.as_str();
+                normalize_or_hash_id(&format!("{prefix}/migrated"), &entry.id)
+            }
+        };
+        entry.id = safe_id;
         let mut g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         if g.contains_key(&entry.id) {
             return Ok(false);
@@ -434,9 +443,44 @@ impl MemoryStore {
     }
 }
 
+/// Normalizes a project path into slash-separated segments with no leading/empty components.
+pub fn clean_project_key(project: &str) -> String {
+    let raw = categories::path_key(project).replace('\\', "/");
+    raw.split('/').filter(|s| !s.is_empty()).collect::<Vec<_>>().join("/")
+}
+
+/// Builds a valid `sanitize_id`-compliant ID under `prefix`, hashing deterministically if over `MAX_ID_CHARS`.
+pub fn normalize_or_hash_id(prefix: &str, rest: &str) -> String {
+    let clean_prefix = prefix.trim().trim_matches('/');
+    let clean_rest: String = rest
+        .replace('\\', "/")
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != "." && *s != "..")
+        .collect::<Vec<_>>()
+        .join("/");
+    let candidate = if clean_rest.is_empty() {
+        clean_prefix.to_string()
+    } else if clean_prefix.is_empty() {
+        clean_rest
+    } else {
+        format!("{clean_prefix}/{clean_rest}")
+    };
+    if let Some(valid) = sanitize_id(&candidate) {
+        return valid;
+    }
+    let mut h = Sha256::new();
+    h.update(rest.as_bytes());
+    let hex: String = h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect();
+    if clean_prefix.is_empty() {
+        format!("h-{hex}")
+    } else {
+        format!("{clean_prefix}/h-{hex}")
+    }
+}
+
 /// Canonical memory id for project-scoped House rules.
 pub fn project_rule_id(project: &str) -> String {
-    format!("rule/project/{}", categories::path_key(project))
+    normalize_or_hash_id("rule/project", &clean_project_key(project))
 }
 
 /// Reads About You from unified memory (falling back to `<home>/Knowledge/About you.md` when missing).

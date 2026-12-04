@@ -689,12 +689,25 @@ fn post(path: &str, body: Value) -> Reply {
                 let ask = build_ask(&body);
                 if let Some(agent) = target.clone().filter(|_| !text.is_empty() || !ask.attachments.is_empty()) {
                     let text = if text.is_empty() { "Look at what I attached.".to_string() } else { text };
-                    // "Compact and send": the chat is compacted first, then the message goes
-                    if body["compact_first"].as_bool().unwrap_or(false) {
-                        thread::spawn(move || agent.compact_then_ask(&text, &ask));
-                    } else {
-                        thread::spawn(move || agent.ask(&text, &ask));
-                    }
+                    let compact_first = body["compact_first"].as_bool().unwrap_or(false);
+                    thread::spawn(move || {
+                        let _standing_guard = if crate::server_agents::is_director_chat(&agent.id) {
+                            let Some(g) = crate::server_agents::acquire_standing_turn(&agent.id, "user") else {
+                                return;
+                            };
+                            while agent.busy() && !crate::agents::shutting() {
+                                thread::sleep(Duration::from_millis(200));
+                            }
+                            Some(g)
+                        } else {
+                            None
+                        };
+                        if compact_first {
+                            agent.compact_then_ask(&text, &ask);
+                        } else {
+                            agent.ask(&text, &ask);
+                        }
+                    });
                 }
                 json!({"ok": target.is_some()})
             }))

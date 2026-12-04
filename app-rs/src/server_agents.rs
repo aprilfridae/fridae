@@ -1004,31 +1004,48 @@ fn is_director_agent(agent: &ServerAgent) -> bool {
 }
 
 static STANDING_CHAT_LOCK: Mutex<()> = Mutex::new(());
-static STANDING_TURNS: LazyLock<Mutex<HashMap<String, bool>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static STANDING_TURNS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static STANDING_TURN_CV: LazyLock<Condvar> = LazyLock::new(Condvar::new);
 
-/// RAII guard serializing background task/routine turns on a shared standing conversation.
+/// RAII guard serializing background task/routine/user turns on a shared standing conversation.
 pub struct StandingTurnGuard {
     chat_id: String,
+    owner: String,
 }
 
 impl Drop for StandingTurnGuard {
     fn drop(&mut self) {
         let mut map = STANDING_TURNS.lock().unwrap_or_else(|e| e.into_inner());
-        map.remove(&self.chat_id);
+        if map.get(&self.chat_id).is_some_and(|v| v == &self.owner) {
+            map.remove(&self.chat_id);
+        }
         STANDING_TURN_CV.notify_all();
     }
 }
 
-/// Acquires exclusive serialized turn ownership for a persistent standing `chat_id`.
-/// Returns `None` if the application is shutting down while waiting.
-pub fn acquire_standing_turn(chat_id: &str) -> Option<StandingTurnGuard> {
+/// Attempts once (non-blocking) to acquire exclusive turn ownership for `chat_id` tagged with `owner`.
+pub fn try_acquire_standing_turn(chat_id: &str, owner: &str) -> Option<StandingTurnGuard> {
     let cid = chat_id.trim();
     if cid.is_empty() {
-        return Some(StandingTurnGuard { chat_id: String::new() });
+        return Some(StandingTurnGuard { chat_id: String::new(), owner: owner.to_string() });
     }
     let mut map = STANDING_TURNS.lock().unwrap_or_else(|e| e.into_inner());
-    while map.get(cid).copied().unwrap_or(false) {
+    if map.contains_key(cid) {
+        return None;
+    }
+    map.insert(cid.to_string(), owner.to_string());
+    Some(StandingTurnGuard { chat_id: cid.to_string(), owner: owner.to_string() })
+}
+
+/// Acquires exclusive serialized turn ownership for a persistent standing `chat_id`.
+/// Returns `None` if the application is shutting down while waiting.
+pub fn acquire_standing_turn(chat_id: &str, owner: &str) -> Option<StandingTurnGuard> {
+    let cid = chat_id.trim();
+    if cid.is_empty() {
+        return Some(StandingTurnGuard { chat_id: String::new(), owner: owner.to_string() });
+    }
+    let mut map = STANDING_TURNS.lock().unwrap_or_else(|e| e.into_inner());
+    while map.contains_key(cid) {
         if agents::shutting() {
             return None;
         }
@@ -1037,8 +1054,15 @@ pub fn acquire_standing_turn(chat_id: &str) -> Option<StandingTurnGuard> {
             .unwrap_or_else(|e| e.into_inner());
         map = next;
     }
-    map.insert(cid.to_string(), true);
-    Some(StandingTurnGuard { chat_id: cid.to_string() })
+    map.insert(cid.to_string(), owner.to_string());
+    Some(StandingTurnGuard { chat_id: cid.to_string(), owner: owner.to_string() })
+}
+
+/// Returns whether the currently active standing turn on `chat_id` belongs to `owner_prefix`.
+pub fn standing_turn_owned_by(chat_id: &str, owner_prefix: &str) -> bool {
+    let map = STANDING_TURNS.lock().unwrap_or_else(|e| e.into_inner());
+    map.get(chat_id.trim())
+        .is_some_and(|v| v == owner_prefix || v.starts_with(&format!("{owner_prefix}:")))
 }
 
 /// Returns the permanent always-on Director profile, creating the default one on headless builds if absent.
@@ -2584,12 +2608,14 @@ mod tests {
         assert_eq!(first.id, second.id);
         assert_eq!(get(&id).unwrap().standing_chat_id.as_deref(), Some(first.id.as_str()));
 
-        // Verify StandingTurnGuard serializes execution on the same chat_id.
+        // Verify StandingTurnGuard serializes execution on the same chat_id and tracks owner prefix.
         let (tx, rx) = std::sync::mpsc::channel();
-        let guard1 = acquire_standing_turn(&first.id).expect("guard1");
+        let guard1 = acquire_standing_turn(&first.id, "routine:r1:run1").expect("guard1");
+        assert!(standing_turn_owned_by(&first.id, "routine:r1"));
+        assert!(!standing_turn_owned_by(&first.id, "routine:r2"));
         let cid = first.id.clone();
         let handle = std::thread::spawn(move || {
-            let _g2 = acquire_standing_turn(&cid).expect("guard2");
+            let _g2 = acquire_standing_turn(&cid, "task:t1").expect("guard2");
             let _ = tx.send("acquired-second");
         });
         assert!(rx.recv_timeout(std::time::Duration::from_millis(80)).is_err(), "second turn must wait while first guard is held");
@@ -2597,6 +2623,6 @@ mod tests {
         assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap(), "acquired-second");
         handle.join().unwrap();
 
-        let _ = agents::remove_agent(&first.id);
+        agents::remove_agent(&first.id);
     }
 }

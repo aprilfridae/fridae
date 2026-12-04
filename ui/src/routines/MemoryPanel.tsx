@@ -20,8 +20,10 @@ export type MemoryItem = {
 
 type SyncInfo = {
   enabled?: boolean;
+  peers_synced?: number;
   peers?: number;
-  last_sync_at?: number | null;
+  last_sync_ms?: number | null;
+  last_merged?: number;
   error?: string | null;
 };
 
@@ -201,12 +203,15 @@ export function MemoryPanel({ machine = "", compact = false }: { machine?: strin
               );
             })}
           </div>
-          {sync && (
-            <span class="mem-sync-quiet" title="Memory syncs silently in the background across paired computers">
-              <span class="rt-dot ok" aria-hidden="true"></span>
-              {sync.peers ? `Silent sync · ${sync.peers} peer${sync.peers === 1 ? "" : "s"}` : "Private local store"}
-            </span>
-          )}
+          {sync && (() => {
+            const synced = sync.peers_synced ?? sync.peers ?? 0;
+            return (
+              <span class="mem-sync-quiet" title="Memory syncs silently in the background across paired computers">
+                <span class="rt-dot ok" aria-hidden="true"></span>
+                {synced ? `Silent sync · ${synced} peer${synced === 1 ? "" : "s"}` : "Private local store"}
+              </span>
+            );
+          })()}
         </div>
       </div>
 

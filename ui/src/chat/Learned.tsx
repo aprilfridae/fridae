@@ -285,7 +285,7 @@ export function LearnedChip({ row }: { row: Row }) {
     if (it.kind === "profile") { openSetup("knowledge"); setTimeout(() => document.getElementById("set-about-you")?.scrollIntoView({ block: "start", behavior: "smooth" }), 350); return; }
     if (it.path) api("/api/reveal", { path: it.path }).then((x: any) => { if (!x || !x.ok) { it.why = "That file isn't there any more."; touch(row); } }, () => {});
   };
-  const settings = () => { openSetup("knowledge"); setTimeout(() => document.getElementById("set-learning")?.scrollIntoView({ block: "start", behavior: "smooth" }), 350); };
+  const settings = () => { openSetup("memory"); setTimeout(() => { document.getElementById("st-adv-memory")?.setAttribute("open", ""); document.getElementById("set-learning")?.scrollIntoView({ block: "start", behavior: "smooth" }); }, 350); };
 
   const wait = l.items.some(waiting) || (l.ask && l.items.every((it) => it.status !== "saved" && it.status !== "undone"));
   const showCard = !!l.open || closing;

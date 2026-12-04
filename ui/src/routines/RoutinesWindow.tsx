@@ -266,7 +266,7 @@ export function RoutinesWindow() {
     setAskBusy(true);
     setAskErr("");
     try {
-      const res = await sendToDirector(machine, msg);
+      const res = await sendToDirector(machine, msg, false);
       if (res.ok) {
         if (!textOverride) setAskText("");
         if (res.chat_id) {
@@ -644,7 +644,16 @@ export function RoutinesWindow() {
               )}
               {drawer === "map" && (
                 <LazyChunk
-                  load={() => import("../overview/Overview").then((m) => m.Overview)}
+                  load={async () => {
+                    const [ov, g, k] = await Promise.all([
+                      import("../overview/Overview"),
+                      import("../overview/graph"),
+                      import("../overview/Knowledge"),
+                    ]);
+                    const w = window as any;
+                    if (w.fridae) w.fridae.overview = { stats: g.stats, knowledge: k.kstats };
+                    return ov.Overview;
+                  }}
                   props={{}}
                 />
               )}

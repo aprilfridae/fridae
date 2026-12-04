@@ -11,7 +11,7 @@ import { SettingsRow } from "../ui/SettingsRow";
 import { Segmented } from "../ui/Segmented";
 import { Switch } from "../ui/Switch";
 import { More } from "../ui/More";
-import { whenOpened } from "./state";
+import { resolvePage, whenOpened } from "./state";
 import "./learning.css";
 
 type Ai = { id: string; name: string; installed?: boolean; models?: [string, string][] };
@@ -32,7 +32,7 @@ async function load() {
   ]);
   put({ set: s || ln.get().set, ais: (x && x.list && x.list.ais) || ln.get().ais, pending: (p && p.items) || [] });
 }
-whenOpened((page) => { if (page === "knowledge") load(); });
+whenOpened((page) => { if (resolvePage(page) === "memory") load(); });
 
 async function save(body: Record<string, unknown>) {
   put({ err: "" });

@@ -55,24 +55,36 @@ fn load_watermarks(dir: &Path) -> BTreeMap<String, u64> {
     map
 }
 
+const SYNC_BATCH_LIMIT: usize = 500;
+const MAX_SYNC_PAGES: usize = 40;
+
 fn save_watermarks(dir: &Path, map: &BTreeMap<String, u64>) {
     let obj: Map<String, Value> = map.iter().map(|(k, v)| (k.clone(), json!(*v))).collect();
-    let _ = fs::create_dir_all(dir);
+    let _ = super::ensure_private_dir(dir);
     let _ = remote_common::write_private(
         &dir.join(SYNC_STATE_FILE),
         serde_json::to_string_pretty(&json!({"watermarks": Value::Object(obj)})).unwrap_or_default().as_bytes(),
     );
 }
 
-pub fn delta_since(store: &MemoryStore, since_ms: u64) -> Vec<MemoryEntry> {
+pub fn delta_since_cursor(store: &MemoryStore, since_ms: u64, since_seq: u32, since_id: &str) -> (Vec<MemoryEntry>, bool) {
+    let after_strict = since_seq > 0 || !since_id.is_empty();
     let mut rows: Vec<MemoryEntry> = store
         .all_raw()
         .into_iter()
-        .filter(|e| e.hlc_ms >= since_ms)
+        .filter(|e| {
+            if after_strict {
+                e.hlc_ms > since_ms
+                    || (e.hlc_ms == since_ms && (e.hlc_seq, e.id.as_str()) > (since_seq, since_id))
+            } else {
+                e.hlc_ms >= since_ms
+            }
+        })
         .collect();
     rows.sort_by(|a, b| a.hlc_ms.cmp(&b.hlc_ms).then_with(|| a.hlc_seq.cmp(&b.hlc_seq)).then_with(|| a.id.cmp(&b.id)));
-    rows.truncate(500);
-    rows
+    let has_more = rows.len() > SYNC_BATCH_LIMIT;
+    rows.truncate(SYNC_BATCH_LIMIT);
+    (rows, has_more)
 }
 
 /// Server handler for incoming `POST /api/memory/sync` from a paired computer.
@@ -87,12 +99,15 @@ pub fn handle_sync_post_on(store: &MemoryStore, body: &Value) -> Value {
         .unwrap_or_default();
     let merged = store.merge_remote(&incoming).unwrap_or(0);
     let peer_since = body["since"].as_u64().unwrap_or(0);
-    let outbound = delta_since(store, peer_since);
+    let peer_seq = body["since_seq"].as_u64().unwrap_or(0).min(u32::MAX as u64) as u32;
+    let peer_id = body["since_id"].as_str().unwrap_or("");
+    let (outbound, has_more) = delta_since_cursor(store, peer_since, peer_seq, peer_id);
     json!({
         "ok": true,
         "node_id": local_node_id(),
         "server_ms": now_ms(),
         "merged": merged,
+        "has_more": has_more,
         "entries": outbound.iter().map(MemoryEntry::to_json).collect::<Vec<_>>(),
     })
 }
@@ -110,26 +125,75 @@ where
     let mut peers_ok = 0usize;
     let mut total_merged = 0usize;
     for peer_id in peer_ids {
-        let since = *marks.get(peer_id).unwrap_or(&0);
-        let outbound = delta_since(store, since);
-        let payload = json!({
-            "node_id": local_node_id(),
-            "since": since,
-            "entries": outbound.iter().map(MemoryEntry::to_json).collect::<Vec<_>>(),
-        });
-        let Some(reply) = call(peer_id, payload) else { continue };
-        if reply["ok"].as_bool() != Some(true) {
-            continue;
+        let initial_since = *marks.get(peer_id).unwrap_or(&0);
+        let mut out_ms = initial_since;
+        let mut out_seq = 0u32;
+        let mut out_id = String::new();
+        let mut in_ms = initial_since;
+        let mut in_seq = 0u32;
+        let mut in_id = String::new();
+        let mut out_more = true;
+        let mut in_more = true;
+        let mut final_server_ms = None;
+        let mut any_ok = false;
+
+        for _ in 0..MAX_SYNC_PAGES {
+            if !out_more && !in_more {
+                break;
+            }
+            let (outbound, next_out_more) = if out_more {
+                delta_since_cursor(store, out_ms, out_seq, &out_id)
+            } else {
+                (Vec::new(), false)
+            };
+            let payload = json!({
+                "node_id": local_node_id(),
+                "since": in_ms,
+                "since_seq": in_seq,
+                "since_id": in_id,
+                "entries": outbound.iter().map(MemoryEntry::to_json).collect::<Vec<_>>(),
+            });
+            let Some(reply) = call(peer_id, payload) else { break };
+            if reply["ok"].as_bool() != Some(true) {
+                break;
+            }
+            any_ok = true;
+            if let Some(last_out) = outbound.last() {
+                out_ms = last_out.hlc_ms;
+                out_seq = last_out.hlc_seq;
+                out_id = last_out.id.clone();
+            }
+            out_more = next_out_more;
+
+            let remote_entries: Vec<MemoryEntry> = reply["entries"]
+                .as_array()
+                .map(|a| a.iter().filter_map(MemoryEntry::from_json).collect())
+                .unwrap_or_default();
+            let merged = store.merge_remote(&remote_entries).unwrap_or(0);
+            total_merged += merged;
+
+            let reply_more = reply["has_more"].as_bool().unwrap_or(remote_entries.len() >= SYNC_BATCH_LIMIT);
+            if let Some(last_in) = remote_entries.last() {
+                in_ms = last_in.hlc_ms;
+                in_seq = last_in.hlc_seq;
+                in_id = last_in.id.clone();
+            }
+            in_more = reply_more && !remote_entries.is_empty();
+            final_server_ms = reply["server_ms"].as_u64();
         }
-        let remote_entries: Vec<MemoryEntry> = reply["entries"]
-            .as_array()
-            .map(|a| a.iter().filter_map(MemoryEntry::from_json).collect())
-            .unwrap_or_default();
-        let merged = store.merge_remote(&remote_entries).unwrap_or(0);
-        let server_ms = reply["server_ms"].as_u64().unwrap_or_else(now_ms);
-        marks.insert(peer_id.clone(), server_ms);
-        peers_ok += 1;
-        total_merged += merged;
+
+        if any_ok {
+            peers_ok += 1;
+            let complete = !out_more && !in_more;
+            let new_mark = if complete {
+                final_server_ms.unwrap_or_else(now_ms)
+            } else {
+                out_ms.min(in_ms)
+            };
+            if new_mark > initial_since {
+                marks.insert(peer_id.clone(), new_mark);
+            }
+        }
     }
     save_watermarks(store.dir(), &marks);
     (peers_ok, total_merged)
@@ -238,6 +302,20 @@ mod tests {
         };
         assert_eq!(b.merge_remote(&[poisoned]).unwrap(), 0, "unsafe synced payload must be blocked");
         assert!(b.get("note/bad").is_none());
+
+        // Unix project rule IDs sanitize cleanly without empty // segments
+        let unix_rule_id = crate::memory::project_rule_id("/work/unix-proj");
+        assert!(crate::memory::sanitize_id(&unix_rule_id).is_some(), "Unix project rule ID must be valid: {unix_rule_id}");
+        a.upsert(&unix_rule_id, MemoryKind::Rule, "Unix rules", "- Always verify.", Some("/work/unix-proj"), vec![], "user").unwrap();
+
+        // Pagination > 500 entries converges completely without advancing watermark past tail
+        for i in 0..550 {
+            let id = format!("note/bulk/{i:04}");
+            a.upsert(&id, MemoryKind::Note, &format!("Note {i}"), &format!("Content {i}"), None, vec![], "user").unwrap();
+        }
+        sync_with_transport(&a, &peers_for_a, |_peer, req| Some(handle_sync_post_on(&b, &req)));
+        assert!(b.get("note/bulk/0549").is_some(), "550th entry must sync via cursor pagination");
+        assert!(b.get(&unix_rule_id).is_some(), "Unix project rule must sync to peer");
 
         let _ = fs::remove_dir_all(&tmp);
     }

@@ -199,7 +199,7 @@ fn migrate_project_dir_notes(project: &str, store: &MemoryStore, report: &mut Mi
             let id = super::project_rule_id(project);
             push_entry(store, report, &id, MemoryKind::Rule, &format!("{proj_name} House rules"), &content, Some(project), vec!["rules".into()], "migrated:project-rules");
         } else {
-            let id = format!("note/project/{}/{}", categories::path_key(project), name);
+            let id = super::normalize_or_hash_id("note/project", &format!("{}/{}", super::clean_project_key(project), name));
             let title = title_from_md(&p, &content);
             push_entry(store, report, &id, MemoryKind::Note, &title, &content, Some(project), vec![proj_name.into()], "migrated:project-note");
         }
@@ -328,7 +328,7 @@ pub fn migrate_from(
         "skipped_stock": report.skipped_stock,
         "skipped_unsafe": report.skipped_unsafe,
     });
-    let _ = fs::create_dir_all(store.dir());
+    let _ = super::ensure_private_dir(store.dir());
     let _ = remote_common::write_private(
         &store.dir().join(MARKER_FILE),
         serde_json::to_string_pretty(&marker).unwrap_or_default().as_bytes(),
@@ -439,10 +439,20 @@ mod tests {
         assert!(store.get("note/knowledge/Coding workflow/01 Rules/CustomNote.md").is_some());
         assert!(store.get("note/knowledge/Coding workflow/01 Rules/Stock.md").is_none());
         assert!(store.get("note/roblox-game/Obby/Physics.md").is_some());
-        assert!(store.get(&format!("note/project/{}/Deploy.md", categories::path_key(&proj_str))).is_some());
+        let proj_note_id = super::super::normalize_or_hash_id(
+            "note/project",
+            &format!("{}/Deploy.md", super::super::clean_project_key(&proj_str)),
+        );
+        assert!(store.get(&proj_note_id).is_some());
         assert!(store.get("reflection/agent/bot-1/ci_hint").is_some());
         assert!(store.get("reflection/agent/bot-1/reflection-0").is_some());
         assert!(store.get("reflection/routine/rt-1/cursor").is_some());
+
+        // Reload from disk (`entries.json`) to verify every migrated ID passes `sanitize_id` and persists.
+        let reloaded = MemoryStore::open(&store_dir);
+        assert!(reloaded.get(&super::super::project_rule_id("/work/Obby")).is_some(), "Unix game rule must survive reload");
+        assert!(reloaded.get(&super::super::project_rule_id(&proj_str)).is_some(), "Unix project rule must survive reload");
+        assert!(reloaded.get(&proj_note_id).is_some(), "Unix project note must survive reload");
 
         // Idempotent second run preserves edits and creates zero duplicates
         let edited = store.upsert("about/you", MemoryKind::About, "About you", "Updated preference", None, vec![], "user").unwrap();

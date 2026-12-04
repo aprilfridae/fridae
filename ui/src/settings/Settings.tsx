@@ -51,7 +51,7 @@ function MemoryPage() {
         <MemoryPanel />
       </section>
       <AboutYou />
-      <details class="st-adv">
+      <details class="st-adv" id="st-adv-memory">
         <summary>Advanced (learning, saved chats, cleanup &amp; indexing)</summary>
         <div class="st-adv-body">
           <Learning />

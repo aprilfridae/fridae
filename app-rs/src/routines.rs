@@ -1084,7 +1084,9 @@ pub fn api_post(body: &Value) -> Value {
             st.routines.iter().find(|r| r.id == id).and_then(|r| r.running_chat_id.clone())
         };
         if let Some(cid) = chat_id.as_deref().filter(|c| !c.starts_with("pending-")) {
-            if let Some(a) = agents::get(cid) {
+            let own = !crate::server_agents::is_director_chat(cid)
+                || crate::server_agents::standing_turn_owned_by(cid, &format!("routine:{id}"));
+            if own && let Some(a) = agents::get(cid) {
                 a.stop_with_helpers();
             }
         }
@@ -1124,7 +1126,9 @@ pub fn api_post(body: &Value) -> Value {
             }
         };
         if let Some(cid) = stop_chat.as_deref().filter(|c| !c.starts_with("pending-")) {
-            if let Some(a) = agents::get(cid) {
+            let own = !crate::server_agents::is_director_chat(cid)
+                || crate::server_agents::standing_turn_owned_by(cid, &format!("routine:{id}"));
+            if own && let Some(a) = agents::get(cid) {
                 a.stop_with_helpers();
             }
         }
@@ -2231,7 +2235,13 @@ fn dispatch_routine(id: &str, trigger: &str) -> Result<(), String> {
         (r.running_chat_id.clone(), r.ai.clone().unwrap_or_else(paths::default_ai), r.model.clone())
     };
 
-    let prev_busy = prev_cid.as_deref().is_some_and(|cid| agents::get(cid).is_some_and(|a| a.busy()));
+    let prev_busy = prev_cid.as_deref().is_some_and(|cid| {
+        if crate::server_agents::is_director_chat(cid) {
+            crate::server_agents::standing_turn_owned_by(cid, &format!("routine:{id}"))
+        } else {
+            agents::get(cid).is_some_and(|a| a.busy())
+        }
+    });
     if prev_busy {
         return Err("This routine is already running.".into());
     }
@@ -2481,14 +2491,9 @@ fn dispatch_routine(id: &str, trigger: &str) -> Result<(), String> {
         ..Default::default()
     };
 
-    let mut standing_guard: Option<crate::server_agents::StandingTurnGuard> = None;
-    let deferred_start = reused_standing && agent.busy();
+    let deferred_start = reused_standing;
     if !deferred_start {
-        if reused_standing {
-            standing_guard = crate::server_agents::acquire_standing_turn(&chat_id);
-        }
         if !agent.try_ask_with(&prompt, &ask, || {}) {
-            drop(standing_guard);
             let end = paths::now_secs();
             {
                 let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -2538,12 +2543,26 @@ fn dispatch_routine(id: &str, trigger: &str) -> Result<(), String> {
     let inactivity_dur = Duration::from_secs_f64(INACTIVITY_TIMEOUT_SECS);
     let mut run_started = Instant::now();
     thread::spawn(move || {
-        let mut _turn_guard = standing_guard;
+        let mut _turn_guard: Option<crate::server_agents::StandingTurnGuard> = None;
         if deferred_start {
-            let Some(g) = crate::server_agents::acquire_standing_turn(&chat_id) else {
-                return;
+            let owner = format!("routine:{routine_id}:{run_id}");
+            let guard = loop {
+                if let Some(g) = crate::server_agents::try_acquire_standing_turn(&chat_id, &owner) {
+                    break g;
+                }
+                if agents::shutting() {
+                    return;
+                }
+                let still_running = {
+                    let st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+                    st.routines.iter().any(|x| x.id == routine_id && x.running_chat_id.as_deref() == Some(&chat_id))
+                };
+                if !still_running {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(250));
             };
-            _turn_guard = Some(g);
+            _turn_guard = Some(guard);
             while agent.busy() {
                 if agents::shutting() {
                     return;

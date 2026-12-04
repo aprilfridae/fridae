@@ -2652,18 +2652,33 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
         notify_queue_changed();
         return;
     };
+    let mut last_lease = Instant::now();
     let _standing_guard = if reused_standing {
-        let Some(g) = crate::server_agents::acquire_standing_turn(&chat.id) else {
-            let now = now_unix();
-            with_store(|s| {
-                let _ = s.requeue(&task_id, now);
-                let _ = s.save();
-            });
-            active_guard.release();
-            notify_queue_changed();
-            return;
-        };
-        Some(g)
+        let owner = format!("task:{task_id}");
+        loop {
+            if let Some(g) = crate::server_agents::try_acquire_standing_turn(&chat.id, &owner) {
+                if get_task(&task_id).is_none_or(|t| t.state != TaskState::Claimed) {
+                    drop(g);
+                    active_guard.release();
+                    notify_queue_changed();
+                    return;
+                }
+                break Some(g);
+            }
+            if crate::agents::shutting() {
+                return;
+            }
+            if get_task(&task_id).is_none_or(|t| t.state != TaskState::Claimed) {
+                active_guard.release();
+                notify_queue_changed();
+                return;
+            }
+            if last_lease.elapsed() >= Duration::from_secs(30) {
+                renew_lease(&task_id, now_unix(), DEFAULT_LEASE_SECS);
+                last_lease = Instant::now();
+            }
+            thread::sleep(Duration::from_millis(250));
+        }
     } else {
         None
     };
@@ -2712,7 +2727,6 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
         ..Default::default()
     };
 
-    let mut last_lease = Instant::now();
     if reused_standing {
         while chat.busy() {
             if crate::agents::shutting() {

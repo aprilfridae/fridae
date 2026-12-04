@@ -4,12 +4,12 @@ import { api } from "../api";
 import { post } from "../util";
 import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
-import { whenOpened } from "./state";
+import { resolvePage, whenOpened } from "./state";
 import "./AboutYou.css";
 
 const DEFAULT_CAP = 1500;
 let refreshIfOpen: (() => void) | null = null;
-whenOpened((page) => { if (page === "knowledge" && refreshIfOpen) refreshIfOpen(); });
+whenOpened((page) => { if (resolvePage(page) === "memory" && refreshIfOpen) refreshIfOpen(); });
 
 export function AboutYou() {
   const [text, setText] = useState("");

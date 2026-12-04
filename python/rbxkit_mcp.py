@@ -2045,6 +2045,8 @@ def handle(msg, began=None, placed=None):
         if params.get("name") in ROBLOX_TOOLS and not roblox_on():
             raise KeyError("%s is for Roblox projects. This chat's project is not marked as one (the user can mark it in "
                            "the project's settings)." % params.get("name"))
+        if params.get("name") in PROJECT_TOOLS and not project_on():
+            raise KeyError("%s requires a project folder in this chat." % params.get("name"))
         fn = _handler(params.get("name"))
         if not fn:
             raise KeyError("unknown tool: %s" % params.get("name"))
