@@ -255,7 +255,7 @@ export function Knowledge() {
       <div class="g3 kn-host" ref={host} role="img" aria-label={map ? "Map of " + map.g.notes.length + " notes in " + map.cats.length + (map.cats.length === 1 ? " category" : " categories") + " (" + map.cats.join(", ") + "), and " + map.g.links.length + " links between them" : "Map of your notes"} />
       {words && <p class="kn-state">{words}{state === "error" && <> <button class="linkish" onClick={() => again.current()}>Try again</button></>}</p>}
       {map && <LearnedChip map={map} />}
-      {map && open < 0 && (
+      {open < 0 && (
         <button type="button" class="kn-about-btn" id="kn-about-btn" onClick={() => setMode("about")}>
           About me &amp; Memory
         </button>

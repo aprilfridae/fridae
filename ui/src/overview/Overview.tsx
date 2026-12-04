@@ -124,8 +124,13 @@ function WhatFridaeKnows() {
           <div class="ov-about-col">
             <AboutYou machine={machine} />
           </div>
-          <div class="ov-about-col ov-about-mem">
-            <MemoryPanel machine={machine} />
+          <div class="ov-about-col">
+            <div class="ov-mem-head">
+              <h2>Unified Memory</h2>
+            </div>
+            <div class="ov-about-mem">
+              <MemoryPanel machine={machine} />
+            </div>
           </div>
         </div>
       </div>
