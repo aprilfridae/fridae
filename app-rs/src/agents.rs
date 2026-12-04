@@ -9703,14 +9703,9 @@ fn format_comma(n: usize) -> String {
     out
 }
 
-/// The raw text of `Knowledge/About you.md` for the Settings editor (without following links), empty when missing.
+/// The raw text of `About you` from unified memory (falling back to `Knowledge/About you.md` when absent).
 pub(crate) fn about_you_read(home: &std::path::Path) -> String {
-    let path = crate::notes::all_dir(home).join(ABOUT_YOU_FILE);
-    if !fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file()) {
-        return String::new();
-    }
-    let raw = fs::read_to_string(path).unwrap_or_default();
-    if raw.trim().is_empty() { String::new() } else { raw.trim_end_matches(['\r', '\n']).to_string() }
+    crate::memory::read_about_you(home)
 }
 
 /// About you block placed in every AI's instructions right before House rules, with its fullness gauge; empty when
@@ -9782,8 +9777,7 @@ fn house_rules_block(all: Option<&str>, game: Option<&str>) -> String {
 /// `Knowledge/Roblox/Games/<Game>`, any other project's `.fridae/notes`: `projects::notes_dir`), so one game's rules
 /// never reach another game's chats. Read fresh every turn.
 fn house_rules(home: &std::path::Path, project: Option<&str>) -> String {
-    let all = fs::read_to_string(crate::notes::all_dir(home).join(HOUSE_RULES_FILE)).ok();
-    let game = project.and_then(|p| fs::read_to_string(crate::projects::notes_dir(home, p).join(HOUSE_RULES_FILE)).ok());
+    let (all, game) = crate::memory::read_house_rules(home, project);
     house_rules_block(all.as_deref(), game.as_deref())
 }
 

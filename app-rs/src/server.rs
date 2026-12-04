@@ -336,6 +336,13 @@ fn get(path: &str, url: &str, if_none_match: &str) -> Reply {
         send_json(crate::knowledge_graph::note(&unescape(&query(url, "path").unwrap_or_default())))
     } else if path == "/api/notes" {
         send_json(crate::notes::info(&unescape(&query(url, "path").unwrap_or_default())))
+    } else if path == "/api/memory" {
+        let kind = query(url, "kind").map(|v| unescape(&v));
+        let project = query(url, "project").map(|v| unescape(&v));
+        let q = query(url, "q").map(|v| unescape(&v));
+        let include_guides = query(url, "include_guides").as_deref() == Some("1");
+        let limit = query(url, "limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(20);
+        send_json(crate::memory::api_get(kind.as_deref(), project.as_deref(), q.as_deref(), include_guides, limit))
     } else if path == "/api/github/status" {
         send_json(crate::github::status(query(url, "project").map(|p| unescape(&p)).as_deref()))
     } else if path == "/api/review" {
@@ -544,7 +551,9 @@ fn learning_post(path: &str, body: &Value) -> Reply {
         "/api/learning/settings" => send_json(paths::set_learning_settings(body)),
         // Settings › Knowledge › About you: save the profile through `rbx learn profile`
         "/api/about-you" => {
-            let payload = json!({"text": body["text"].as_str().unwrap_or("")}).to_string();
+            let text = body["text"].as_str().unwrap_or("");
+            let _ = crate::memory::write_about_you(text);
+            let payload = json!({"text": text}).to_string();
             send_json(learning_cli_fed(&["learn", "profile", "--json"], &payload).unwrap_or_else(|| json!({"ok": false, "why": "About you could not be saved."})))
         }
         // Change history's Undo: `{id}` put back by the user, or `{ok: false, why: "Changed since"}` and left alone
@@ -965,6 +974,8 @@ fn post(path: &str, body: Value) -> Reply {
             }
         }
         "/api/swarm" => send_json(crate::swarm::api_post(&body)),
+        "/api/memory" => send_json(crate::memory::api_post(&body)),
+        "/api/memory/sync" => send_json(crate::memory::sync::handle_sync_post(&body)),
         // Setup › Skills, on the user's click only: decide one, accept all recommendations, or import now
         "/api/skills" => send_json(crate::skills::api_post(&body)),
         // Setup > Skills > the Fridae vault, on the user's click only: Download, Check for updates

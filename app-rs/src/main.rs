@@ -38,6 +38,7 @@ mod learning;
 mod limits;
 mod live;
 mod media;
+mod memory;
 mod notes;
 mod accounts;
 mod compact;
@@ -156,6 +157,7 @@ fn app_start() -> Option<String> {
         return testing;
     }
     agents::restore_open();
+    memory::migrate::ensure_migrated();
     // the knowledge index chosen in Setup (Off / Light / Heavy): its service starts in the background, and is ended
     // on quit (`agents::shut_down` -> `rag::shut_down`)
     rag::start_on_launch();
@@ -175,6 +177,7 @@ fn app_services_with_web(web_cfg: Option<web_ui::WebConfig>) -> Result<(String, 
     };
     let (url, web) = server::start_with_web(token, web_cfg)?;
     thread::spawn(remote_host::start); // network access for the user's other computers, when they left it on
+    thread::spawn(memory::sync::watch); // silent background CRDT memory sync across paired computers
     thread::spawn(vault_sync::watch); // the shared skill vault: a check once a day, after the first Download
     user_theme::start_watcher(); // live-reload ~/.config/fridae/{theme.css,custom.css,themes/*.css} (+ SIGUSR2)
     routines::start_watcher(); // scheduled routines & notepad watcher
