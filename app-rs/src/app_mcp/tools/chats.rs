@@ -896,6 +896,9 @@ fn update(call: &Call, args: &Map<String, Value>) -> Outcome {
     opt_choice(args, "action", &["rename"])?.ok_or_else(|| fail("invalid_request", "Pass action: 'rename'."))?;
     let target = access::resolve_chat(&caller, text(args, "chatId"), true)?;
     access::target_within(&caller, &target)?;
+    if agents::is_protected_standing_chat(&target.id) {
+        return Err(fail("invalid_request", "Director's standing chat cannot be renamed."));
+    }
     let title = text(args, "title").ok_or_else(|| fail("invalid_request", "Pass a title."))?;
     if !target.rename(title) {
         return Err(fail("invalid_request", "Pass a title."));
@@ -923,6 +926,9 @@ fn organize(call: &Call, args: &Map<String, Value>) -> Outcome {
     }
     let target = access::resolve_chat(&caller, text(args, "chatId"), true)?;
     access::target_within(&caller, &target)?;
+    if agents::is_protected_standing_chat(&target.id) {
+        return Err(fail("invalid_request", "Director's standing chat is permanent and cannot be archived."));
+    }
     call.links(vec![chip(&target)]);
     if target.id == caller.agent.id {
         // this chat: closed once its turn is over (the turn that called this is still running)

@@ -105,6 +105,7 @@ function Graph() {
 }
 function WhatFridaeKnows() {
   const { primary } = useHeadlessServers();
+  const machine = primary ? primary.id : "";
   return (
     <div class="ov-about-wrap" id="ov-about-view">
       <div class="ov-about-inner">
@@ -121,10 +122,10 @@ function WhatFridaeKnows() {
         </header>
         <div class="ov-about-grid">
           <div class="ov-about-col">
-            <AboutYou />
+            <AboutYou machine={machine} />
           </div>
           <div class="ov-about-col ov-about-mem">
-            <MemoryPanel machine={primary ? primary.id : ""} />
+            <MemoryPanel machine={machine} />
           </div>
         </div>
       </div>

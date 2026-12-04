@@ -112,6 +112,7 @@ export function RoutinesWindow() {
   const requestedTab = useStore((s) => s.routinesTab);
   const snap = useStore((s) => s.routines);
   const projects = useStore((s) => s.projects);
+  const chats = useStore((s) => s.chats);
   const ais = useStore((s) => s.ais);
   const curProj = useStore((s) => s.curProj);
   const webMode = useStore((s) => !!s.status?.web_mode);
@@ -186,6 +187,16 @@ export function RoutinesWindow() {
     }
   };
 
+  const ensureChatHydrated = async (chatId: string) => {
+    const existing = H.agents.get(chatId);
+    if (existing && (existing.started || existing.busy || (existing.tl && existing.tl.rows.length > 1))) return;
+    const r = await api("/api/open-chat", { id: chatId }).catch(() => null);
+    if (r && r.ok && r.snapshot) {
+      host.hydrateSnapshot(r.agent || chatId, r.snapshot);
+    }
+    again();
+  };
+
   useEffect(() => {
     setRoutinesMachine(machine);
     if (!open || !hasServer) {
@@ -215,6 +226,7 @@ export function RoutinesWindow() {
       }
       setSelectedAgentId((prev) => prev || res.agent?.id || "__director__");
       setSelectedChatId((prev) => prev || res.chatId!);
+      again();
     });
     const onRefresh = () => { if (alive) void reloadHub(machine, true); };
     window.addEventListener("fridae-agents-refresh", onRefresh);
@@ -258,19 +270,8 @@ export function RoutinesWindow() {
   /* Hydrate active chat pane immediately on selection if not yet populated locally. */
   useEffect(() => {
     if (!open || !hasServer || !activeChatId) return;
-    let alive = true;
-    const existing = H.agents.get(activeChatId);
-    if (!existing || !existing.started) {
-      void api("/api/open-chat", { id: activeChatId }).then((r: any) => {
-        if (!alive) return;
-        if (r && r.ok && Array.isArray(r.snapshot) && r.snapshot.length) {
-          host.hydrateSnapshot(r.agent || activeChatId, r.snapshot);
-        }
-        again();
-      }).catch(() => {});
-    }
-    return () => { alive = false; };
-  }, [open, hasServer, activeChatId, again]);
+    void ensureChatHydrated(activeChatId);
+  }, [open, hasServer, activeChatId, chats.length]);
 
   const activeChatPane = activeChatId ? H.agents.get(activeChatId) || null : null;
   const activeTl: Tl | null = activeChatPane ? tlOf(activeChatPane) : null;
@@ -298,6 +299,8 @@ export function RoutinesWindow() {
     return () => window.removeEventListener("keydown", onKey);
   }, [open, drawer]);
 
+  const editorAgent = drawer === "agent-edit" ? selectedAgent : null;
+  const editorAgentId = editorAgent ? editorAgent.id : null;
   const editorRequest = useMemo(() => {
     if (drawer === "agent-new") {
       return {
@@ -306,15 +309,15 @@ export function RoutinesWindow() {
         onDone: () => setDrawer(null),
       };
     }
-    if (drawer === "agent-edit" && selectedAgent) {
+    if (drawer === "agent-edit" && editorAgent) {
       return {
         mode: "edit" as const,
-        agent: selectedAgent,
+        agent: editorAgent,
         onDone: () => setDrawer(null),
       };
     }
     return null;
-  }, [drawer, selectedAgent]);
+  }, [drawer, editorAgentId]);
 
   if (!open) return null;
 
@@ -406,13 +409,7 @@ export function RoutinesWindow() {
           if (res.chat_id) {
             setDirChatId(res.chat_id);
             setSelectedChatId(res.chat_id);
-            if (!H.agents.get(res.chat_id)) {
-              const opened = await api("/api/open-chat", { id: res.chat_id }).catch(() => null);
-              if (opened?.ok && Array.isArray(opened.snapshot)) {
-                host.hydrateSnapshot(res.chat_id, opened.snapshot);
-              }
-              again();
-            }
+            await ensureChatHydrated(res.chat_id);
           }
           void reloadHub(machine, true);
         } else {
@@ -434,23 +431,20 @@ export function RoutinesWindow() {
         setSelectedChatId(targetChatId);
       }
 
+      await ensureChatHydrated(targetChatId);
       const sendRes = await api(at(machine, "/api/send"), {
         agent: bare(targetChatId),
         text: msg,
-        id: reqId(),
+        full: selectedAgent.full_auto !== false,
+        attachments: [],
+        client_request_id: reqId(),
       });
       if (!sendRes || sendRes.ok === false) {
         setAskErr((sendRes && sendRes.error) || `Could not send message to ${selectedAgent.name}.`);
         return;
       }
       if (!textOverride) setAskText("");
-      if (!H.agents.get(targetChatId)) {
-        const opened = await api("/api/open-chat", { id: targetChatId }).catch(() => null);
-        if (opened?.ok && Array.isArray(opened.snapshot)) {
-          host.hydrateSnapshot(targetChatId, opened.snapshot);
-        }
-        again();
-      }
+      await ensureChatHydrated(targetChatId);
       void reloadHub(machine, true);
     } finally {
       setAskBusy(false);

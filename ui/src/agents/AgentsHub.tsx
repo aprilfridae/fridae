@@ -231,16 +231,18 @@ export function AgentsTab({
     setConfirmDelete(false);
   }, [machine]);
 
+  const reqMode = editorRequest?.mode ?? null;
+  const reqAgentId = editorRequest?.agent?.id ?? null;
   useEffect(() => {
-    if (!editorRequest) return;
-    if (editorRequest.mode === "edit" && editorRequest.agent) {
+    if (!reqMode) return;
+    if (reqMode === "edit" && editorRequest?.agent) {
       openEditor(draftFromAgent(editorRequest.agent));
-    } else if (editorRequest.mode === "create") {
+    } else if (reqMode === "create") {
       const base = EMPTY_AGENT_DRAFT();
       if (defaultProject) base.projects = [defaultProject];
       openEditor(base);
     }
-  }, [editorRequest]);
+  }, [reqMode, reqAgentId]);
 
   const closeEditor = () => {
     setEditing(false);

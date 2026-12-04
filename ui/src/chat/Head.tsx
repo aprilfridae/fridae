@@ -36,7 +36,7 @@ export function TopBar() {
   const view = H.view, curProj = H.curProj, page = H.isPage(view);
   const cur = nav.chat ? H.agents.get(nav.chat) : null;
   const isDir = view === "chat" && !!cur && (!!cur.persistent || isDirectorChatId(cur.id) || directorChatIds.includes(cur.id));
-  const dirSrvId = isDir ? (directorForChat(cur.id) ?? (primary ? primary.id : "")) : null;
+  const dirSrvId = isDir ? (directorForChat(cur.id) ?? (machineOf(cur.id) || (primary ? primary.id : ""))) : null;
   const dirSrvName = dirSrvId ? (servers.find((s) => s.id === dirSrvId)?.name || primary?.name || "Server") : (primary?.name || "This server");
   const r = view === "chat" && curProj ? H.rvAll[curProj] : null, going = !!(r && r.run && H.runActive(r.run));
   const pr = (H.projects.projects || []).find((x: any) => x.path === curProj);
@@ -154,7 +154,7 @@ export function ChatHead() {
   };
   const [text, review, path] = metaOf(p);
   const fo = finder.use().open, cs = changesShown(sheet.use()), pk = peekShown(peek.use()), latest = useLatest();
-  const srvId = isDir ? (directorForChat(p.id) ?? (primary ? primary.id : "")) : "";
+  const srvId = isDir ? (directorForChat(p.id) ?? (machineOf(p.id) || (primary ? primary.id : ""))) : "";
   const handleClearDirector = async () => {
     if (!p || clearing) return;
     if (!askClear(p.id)) return;

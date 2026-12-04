@@ -3981,6 +3981,7 @@ impl Agent {
 
     pub fn set_persistent(&self, on: bool) {
         self.st.lock().unwrap().persistent = on;
+        BUS.put("agent_persistent", json!({"agent": self.id, "persistent": on}));
     }
 
     fn replay_events_with_bus_id(&self) -> (Vec<Value>, usize) {
@@ -8556,13 +8557,13 @@ pub fn new_agent(ai: Option<&str>) -> Option<Arc<Agent>> {
 /// request), or the New project page's researcher.
 #[cfg(test)]
 pub fn spawn_helper(team_id: Option<&str>, role: &str, name: &str, project: Option<String>, ai: Option<String>, parent: Option<&str>) -> Option<Arc<Agent>> {
-    spawn_named(team_id, Some(role), name, project, ai, None, parent, None)
+    spawn_named(team_id, Some(role), name, project, ai, None, parent, None, false)
 }
 
 /// A chat for a helper Gemini started on its own (`agy_helpers`): an expert of `parent`'s, in its project, named for
 /// the helper's role, which the app shows but never runs (the role `GEMINI_HELPER` says so: nothing is sent to it).
 pub fn gemini_helper(parent: &Arc<Agent>, role: &str) -> Option<Arc<Agent>> {
-    spawn_named(None, Some(GEMINI_HELPER), role, parent.project(), Some("gemini".into()), parent.model(), Some(&parent.id), None)
+    spawn_named(None, Some(GEMINI_HELPER), role, parent.project(), Some("gemini".into()), parent.model(), Some(&parent.id), None, false)
 }
 
 /// The role of a chat that shows one of Gemini's own helpers.
@@ -8574,7 +8575,7 @@ pub const MIRROR_ONLY: &str = "This chat shows the work of one of Gemini's own h
 /// A helper or expert started by a chat's `rbx_team` spawn, on the AI and model `expert_ai::resolve` chose.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_on(team_id: &str, role: &str, title: &str, project: Option<String>, ai: String, model: Option<String>, parent: Option<&str>, expert: Option<Expert>) -> Option<Arc<Agent>> {
-    spawn_named(Some(team_id), Some(role), title, project, Some(ai), model, parent, expert)
+    spawn_named(Some(team_id), Some(role), title, project, Some(ai), model, parent, expert, false)
 }
 
 /// A named Studio expert: a helper whose chat also gets the expert's own instructions (`id`, display `name`, `text`).
@@ -8586,21 +8587,26 @@ pub struct Expert {
 
 #[cfg(test)]
 pub fn spawn_expert(team_id: &str, role: &str, title: &str, project: Option<String>, ai: Option<String>, parent: Option<&str>, expert: Expert) -> Option<Arc<Agent>> {
-    spawn_named(Some(team_id), Some(role), title, project, ai, None, parent, Some(expert))
+    spawn_named(Some(team_id), Some(role), title, project, ai, None, parent, Some(expert), false)
 }
 
 /// Start a chat of the user's own (no role) in the background, already named and in its project: the Promos tab's.
 pub fn new_background_chat(name: &str, project: Option<String>) -> Option<Arc<Agent>> {
-    spawn_named(None, None, name, project, None, None, None, None)
+    spawn_named(None, None, name, project, None, None, None, None, false)
 }
 
 /// Start a chat for a scheduled routine in the background, already named and pinned to its project, AI, and model.
 pub fn new_routine_chat(name: &str, project: Option<String>, ai: Option<String>, model: Option<String>) -> Option<Arc<Agent>> {
-    spawn_named(None, None, name, project, ai, model, None, None)
+    spawn_named(None, None, name, project, ai, model, None, None, false)
+}
+
+/// Start a persistent standing routine/Director chat whose `agent_new` event carries `"persistent": true` from birth.
+pub fn new_persistent_routine_chat(name: &str, project: Option<String>, ai: Option<String>, model: Option<String>) -> Option<Arc<Agent>> {
+    spawn_named(None, None, name, project, ai, model, None, None, true)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn spawn_named(team_id: Option<&str>, role: Option<&str>, name: &str, project: Option<String>, ai: Option<String>, model: Option<String>, parent: Option<&str>, expert: Option<Expert>) -> Option<Arc<Agent>> {
+fn spawn_named(team_id: Option<&str>, role: Option<&str>, name: &str, project: Option<String>, ai: Option<String>, model: Option<String>, parent: Option<&str>, expert: Option<Expert>, persistent: bool) -> Option<Arc<Agent>> {
     // before an expert or helper starts: a setting changed behind the app's back is put back, and the chat that
     // started it is told
     let back = paths::check_settings();
@@ -8631,6 +8637,7 @@ fn spawn_named(team_id: Option<&str>, role: Option<&str>, name: &str, project: O
             st.model = model;
             st.project = project;
             st.parent = parent.map(str::to_string);
+            st.persistent = persistent;
         }
         all.push(agent.clone());
         agent
@@ -8638,7 +8645,7 @@ fn spawn_named(team_id: Option<&str>, role: Option<&str>, name: &str, project: O
     // what it runs on, for its line, when that is not what the chat that started it runs on
     let lead = parent.and_then(get);
     let runs_on = lead.as_ref().and_then(|l| crate::expert_ai::runs_on(&agent.ai(), agent.model().as_deref(), &l.ai(), l.model().as_deref()));
-    let mut event = json!({"agent": agent.id, "name": agent.name(), "role": role, "background": true, "ai": agent.ai(), "parent": parent, "team": team_id, "runs_on": runs_on});
+    let mut event = json!({"agent": agent.id, "name": agent.name(), "role": role, "background": true, "persistent": persistent, "ai": agent.ai(), "parent": parent, "team": team_id, "runs_on": runs_on});
     if let Some(x) = &expert {
         event["expert"] = json!(x.name);
         event["expert_id"] = json!(x.id);
@@ -8835,6 +8842,9 @@ pub fn set_pinned(chat_id: &str, on: bool) -> bool {
 /// chat that is not open is opened for it and closed again after, so it stays as the user left it.
 pub fn move_chat_project(chat_id: &str, to: &str) -> Result<bool, String> {
     let chat_id = paths::base_name(chat_id);
+    if is_protected_standing_chat(&chat_id) {
+        return Err("Director's standing chat cannot be moved to a project.".into());
+    }
     let was_open = get(&chat_id).is_some();
     let a = open_chat(&chat_id).ok_or("That chat is gone, or too many chats are open to move it now.")?;
     let r = a.move_to_project(to);

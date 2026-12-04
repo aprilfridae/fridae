@@ -5,6 +5,7 @@ import {
   setScale, slideMark, splitExpert, stageName, startStep, thingOf, xpState, memberOf, machineOf,
 } from "./state";
 import { eventFrom } from "../remote/route";
+import { extractSnapshotEvents, isDirectorChatId } from "../agents/servers";
 import { addClips, attachedHere, bindBoardAndGlobalListeners, paintBoard, panelClosed, panelOpened, stepsSoon, swarmFocus, swarmPrime, swarmSoon } from "./board";
 import {
   allowCommands, closePops, closeProject, closeRoutines, closeSetup, closeUsage, ensureChat, helloNeeds,
@@ -128,7 +129,7 @@ function onEvent(e: any) {
       if (t) setView(t);
     }
     loadHistory();
-  } else if (e.kind === "agent_cleared") {
+  } else if (e.kind === "agent_cleared" || e.kind === "agent_persistent") {
     sideToStore();
     loadHistory();
   } else if (e.kind === "helper_started") {
@@ -187,7 +188,9 @@ function remoteEvents(list: any[]) {
 function bootView() {
   const list = app.projects.projects || [];
   const known = (k: string) =>
-    k === "" ? [...app.agents.values()].some((p) => isChat(p) && !p.project && p.started) : list.some((x: any) => x.path === k);
+    k === ""
+      ? [...app.agents.values()].some((p) => isChat(p) && !p.persistent && !isDirectorChatId(p.id) && !p.project && p.started)
+      : list.some((x: any) => x.path === k);
   let key = app.curProj !== null && known(app.curProj) ? app.curProj : null;
   if (key === null) {
     const p = [...app.agents.values()].filter((x) => isChat(x) && x.started && x.project).pop();
@@ -234,14 +237,15 @@ async function poll() {
   }
 }
 
-function hydrateSnapshot(id: string, snapshot: any[]) {
-  if (!id || !Array.isArray(snapshot) || !snapshot.length) return;
+function hydrateSnapshot(id: string, snapshot: any) {
+  const events = extractSnapshotEvents(snapshot);
+  if (!id || !events.length) return;
   const f = fridaeApp();
   const existing = app.agents.get(id);
   if (existing && (existing.started || existing.busy || f.chat.rows(id) > 1)) return;
   const m = machineOf(id);
   pane(id);
-  for (const raw of snapshot) {
+  for (const raw of events) {
     const ev = m ? eventFrom(m, raw, false) : { ...raw, id: 0 };
     if (!ev) continue;
     if (!ev.agent) ev.agent = id;

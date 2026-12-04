@@ -70,11 +70,12 @@ function actions(): Item[] {
 /* every chat of the user's (open first, then saved, newest first): not experts' or the researcher's */
 function chats(): { id: string; name: string; project: string; busy: boolean; updated: number; open: boolean }[] {
   const s = store.get(), seen = new Set<string>(), out: any[] = [];
-  for (const c of s.chats) if (!c.helper && (c.started || c.busy)) { seen.add(c.id); out.push({ id: c.id, name: c.name, project: c.project, busy: c.busy, updated: 0, open: true }); }
-  for (const c of (s.saved.chats || []) as any[]) if (!c.parent && !seen.has(c.id)) { seen.add(c.id); out.push({ id: c.id, name: c.name, project: c.project || "", busy: false, updated: c.updated || 0, open: false }); }
+  const isDir = (c: any) => !!c.persistent || s.directorChatIds.includes(c.id);
+  for (const c of s.chats) if (!c.helper && !isDir(c) && (c.started || c.busy)) { seen.add(c.id); out.push({ id: c.id, name: c.name, project: c.project, busy: c.busy, updated: 0, open: true }); }
+  for (const c of (s.saved.chats || []) as any[]) if (!c.parent && !isDir(c) && !seen.has(c.id)) { seen.add(c.id); out.push({ id: c.id, name: c.name, project: c.project || "", busy: false, updated: c.updated || 0, open: false }); }
   return out;
 }
-const projName = (path: string) => { if (!path) return "No project"; const pr = store.get().projects.find((x) => x.path === path); return pr ? pr.name : H.prName(path); };
+const projName = (path: string) => { if (!path) return "Chats"; const pr = store.get().projects.find((x) => x.path === path); return pr ? pr.name : H.prName(path); };
 
 function chatItem(c: ReturnType<typeof chats>[number], sc: number): Item {
   return { key: "c:" + c.id, group: "Chats", title: c.name || "Chat", icon: I.chat, score: sc, say: c.name || "Chat",

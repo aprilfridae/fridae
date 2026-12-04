@@ -958,7 +958,7 @@ pub fn chats_for_agent(agent: &ServerAgent) -> Vec<Value> {
                     "open": false,
                     "updated": updated,
                 }))
-            } else if is_standing {
+            } else if is_standing && is_director_agent(agent) {
                 Some(json!({
                     "id": cid,
                     "name": agent.name,
@@ -1114,7 +1114,18 @@ pub fn build_agent_prompt(
 fn unified_memory_index_section(agent: &ServerAgent) -> Option<String> {
     let is_dir = is_director_agent(agent);
     let mut live = crate::memory::MemoryStore::shared().all_live();
-    live.sort_by(|a, b| a.id.cmp(&b.id));
+    let kind_rank = |k: crate::memory::MemoryKind| match k {
+        crate::memory::MemoryKind::About => 0,
+        crate::memory::MemoryKind::Rule => 1,
+        crate::memory::MemoryKind::Reflection => 2,
+        crate::memory::MemoryKind::Note => 3,
+    };
+    live.sort_by(|a, b| {
+        kind_rank(a.kind)
+            .cmp(&kind_rank(b.kind))
+            .then_with(|| b.hlc_ms.cmp(&a.hlc_ms))
+            .then_with(|| a.id.cmp(&b.id))
+    });
     let bound: Vec<String> = agent
         .projects
         .iter()
@@ -1131,7 +1142,7 @@ fn unified_memory_index_section(agent: &ServerAgent) -> Option<String> {
                     None => true,
                     Some(p) => {
                         let pk = crate::memory::clean_project_key(p);
-                        bound.is_empty() || bound.iter().any(|b| b == &pk)
+                        bound.iter().any(|b| b == &pk)
                     }
                 }
             }
@@ -1167,9 +1178,10 @@ fn unified_memory_index_section(agent: &ServerAgent) -> Option<String> {
 }
 
 fn is_director_agent(agent: &ServerAgent) -> bool {
-    agent.name.eq_ignore_ascii_case("director") || agent.name.to_ascii_lowercase().contains("director")
+    agent.name.trim().eq_ignore_ascii_case("director")
 }
 
+static DIRECTOR_INIT_LOCK: Mutex<()> = Mutex::new(());
 static STANDING_CHAT_LOCK: Mutex<()> = Mutex::new(());
 static STANDING_TURNS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static STANDING_TURN_CV: LazyLock<Condvar> = LazyLock::new(Condvar::new);
@@ -1237,6 +1249,7 @@ pub fn ensure_director() -> Result<ServerAgent, String> {
     if !crate::web_ui::ENABLED_ON_THIS_BUILD {
         return Err("Always-on agents run only on a headless Linux server (fridae-headless).".into());
     }
+    let _init_guard = DIRECTOR_INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(existing) = list().into_iter().find(is_director_agent) {
         return Ok(existing);
     }
@@ -1369,9 +1382,12 @@ pub fn ensure_standing_chat(agent_id: &str) -> Option<Arc<agents::Agent>> {
         return Some(chat);
     }
     let proj = if is_dir { None } else { ag.projects.first().cloned() };
-    let chat = agents::new_routine_chat(&ag.name, proj, ag.ai.clone(), ag.model.clone())?;
+    let chat = if is_dir {
+        agents::new_persistent_routine_chat(&ag.name, proj, ag.ai.clone(), ag.model.clone())?
+    } else {
+        agents::new_routine_chat(&ag.name, proj, ag.ai.clone(), ag.model.clone())?
+    };
     if is_dir {
-        chat.set_persistent(true);
         chat.save();
         agents::remember_open();
         let _ = dedupe_director_chats(Some(&chat.id));
@@ -1410,17 +1426,19 @@ pub fn is_director_chat(chat_id: &str) -> bool {
         .any(|a| is_director_agent(a) && a.standing_chat_id.as_deref() == Some(chat_id))
 }
 
+fn find_prompt_owner<'a>(all: &'a [ServerAgent], chat_id: &str) -> Option<&'a ServerAgent> {
+    all.iter()
+        .find(|a| a.standing_chat_id.as_deref() == Some(chat_id) || a.chat_ids.iter().any(|id| id == chat_id))
+}
+
 /// Standing instructions injected into a permanent always-on server agent's direct standing chat
-/// (`standing_chat_id`), kept compact and cache-friendly (static bot roster, notepad key index, capped reflections).
+/// or created chat (`chat_ids`), kept compact and cache-friendly.
 pub fn standing_chat_prompt(chat_id: &str) -> String {
     if !crate::web_ui::ENABLED_ON_THIS_BUILD || chat_id.trim().is_empty() {
         return String::new();
     }
     let all = list();
-    let Some(agent) = all
-        .iter()
-        .find(|a| a.standing_chat_id.as_deref() == Some(chat_id))
-    else {
+    let Some(agent) = find_prompt_owner(&all, chat_id) else {
         return String::new();
     };
     render_standing_chat_prompt(agent, &all)
@@ -1602,6 +1620,9 @@ fn mutate_in(list: &mut Vec<ServerAgent>, action: &str, body: &Value, now: i64) 
     match action {
         "create" => {
             let created = build_agent_from_body(None, list, body, now)?;
+            if is_director_agent(&created) && list.iter().any(is_director_agent) {
+                return Err("Director already exists.".into());
+            }
             let id = created.id.clone();
             list.insert(0, created);
             Ok(MutationResult::Agent(id))
@@ -1613,7 +1634,16 @@ fn mutate_in(list: &mut Vec<ServerAgent>, action: &str, body: &Value, now: i64) 
                 .position(|a| a.id == id)
                 .ok_or_else(|| "Server agent not found.".to_string())?;
             let existing = list[idx].clone();
-            let updated = build_agent_from_body(Some(existing), list, body, now)?;
+            let updated = build_agent_from_body(Some(existing.clone()), list, body, now)?;
+            if is_director_agent(&existing) && !is_director_agent(&updated) {
+                return Err("Director cannot be renamed.".into());
+            }
+            if !is_director_agent(&existing)
+                && is_director_agent(&updated)
+                && list.iter().any(|a| a.id != id && is_director_agent(a))
+            {
+                return Err("Director already exists.".into());
+            }
             list[idx] = updated;
             Ok(MutationResult::Agent(id.to_string()))
         }
@@ -2973,5 +3003,62 @@ mod tests {
 
         agents::remove_agent(&c_old.id);
         agents::remove_agent(&c_new.id);
+    }
+
+    #[test]
+    fn specialist_chat_new_and_director_uniqueness_and_memory_scoping() {
+        let _env = TestEnv::new("critic-fixes");
+        assert_eq!(handle_post(&json!({"action": "create", "name": "Director"}))["ok"], true);
+        // Second Director creation must be rejected.
+        assert_eq!(handle_post(&json!({"action": "create", "name": "Director"}))["ok"], false);
+        // Non-director names containing "director" remain independent specialist agents.
+        let art = handle_post(&json!({
+            "action": "create",
+            "name": "Art Director",
+            "system_prompt": "Review UI assets.",
+            "projects": []
+        }));
+        assert_eq!(art["ok"], true);
+        let art_id = art["agent"]["id"].as_str().unwrap().to_string();
+        let art_chat = create_agent_chat(&art_id, Some("Batch #1")).expect("Art Director chat_new");
+        let art_agent = get(&art_id).unwrap();
+        assert!(!is_director_agent(&art_agent));
+        assert_eq!(chats_for_agent(&art_agent).len(), 1);
+        // Deleting a non-Director agent must not fail with permanent-Director error, and Art Director renaming to Director fails.
+        assert_eq!(handle_post(&json!({"action": "update", "id": art_id, "name": "Director"}))["ok"], false);
+
+        // Seed global rule + project-specific note in unified memory.
+        let _ = crate::memory::MemoryStore::shared().upsert(
+            "rule-global",
+            crate::memory::MemoryKind::Rule,
+            "Global Coding Rule",
+            "Keep functions small.",
+            None,
+            vec![],
+            "test",
+        );
+        let _ = crate::memory::MemoryStore::shared().upsert(
+            "note-proj-secret",
+            crate::memory::MemoryKind::Note,
+            "Secret Project Note",
+            "Project only.",
+            Some("/tmp/secret-proj"),
+            vec![],
+            "test",
+        );
+
+        // Specialist with `chat_new` resolves prompt owner via `chat_ids`, including global rules but excluding unbound project notes.
+        let all = list();
+        let owner = find_prompt_owner(&all, &art_chat.id).expect("chat_ids must resolve Art Director");
+        assert_eq!(owner.id, art_id);
+        let prompt = if crate::web_ui::ENABLED_ON_THIS_BUILD {
+            standing_chat_prompt(&art_chat.id)
+        } else {
+            render_standing_chat_prompt(owner, &all)
+        };
+        assert!(prompt.contains("Global Coding Rule"), "global memory included: {prompt}");
+        assert!(!prompt.contains("Secret Project Note"), "unbound project note must stay excluded: {prompt}");
+
+        agents::remove_agent(&art_chat.id);
     }
 }

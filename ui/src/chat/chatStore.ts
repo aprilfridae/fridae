@@ -284,6 +284,11 @@ export function event(p: any, e: any): string | void {
     statusTick(p);
     if (e.agent === H.current) poke();
     return;
+  } else if (e.kind === "agent_persistent") {
+    p.persistent = !!e.persistent;
+    statusTick(p);
+    if (e.agent === H.current) poke();
+    return;
   } else if (e.kind === "helper_started") {
     /* this chat started an expert here: one line at this point of the conversation leads to the expert's own chat */
     const x = xpLink(p, e.helper, e.name, e.expert, e.runs_on);

@@ -40,7 +40,7 @@ export function List() {
   /* a list is about to open: an ease still going ends first, and where New project is now is noted (it is pinned,
      so it goes its own way) */
   addWas.current = null;
-  if (grow.size && list.current) { endEase(); const add = !sideCalm() && list.current.querySelector(".proj.add"); if (add) addWas.current = add.getBoundingClientRect().top; }
+  if (grow.size && list.current) endEase();
   /* the row the keyboard is on, noted before anything moves (an expert's row may change lists) */
   const at = document.activeElement as HTMLElement | null, had = list.current && at && list.current.contains(at) ? at.dataset.k || "" : "";
   const rows = rowsOf({ nav, chats, projects, review, reviewDone, saved, teams, ais, machines, directorChatIds, defaultAi }, Date.now());
@@ -74,6 +74,11 @@ export function List() {
     if (me.matches(".pbox > .proj") && me.dataset.fold) {
       const open = me.getAttribute("aria-expanded") === "true";
       if (open !== (ev.key === "ArrowRight")) { ev.preventDefault(); foldProj(me.dataset.fold, !open); }
+      return;
+    }
+    if (me.matches(".s-earlier-btn")) {
+      const open = me.getAttribute("aria-expanded") === "true";
+      if (open !== (ev.key === "ArrowRight")) { ev.preventDefault(); me.click(); }
       return;
     }
     const chat = me.closest(".s-chat"), tw = (me.matches(".s-more") ? me : chat && chat.querySelector<HTMLElement>(".s-tw")) as HTMLElement | null;

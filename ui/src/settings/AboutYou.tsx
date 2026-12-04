@@ -1,6 +1,7 @@
 /* Settings › Knowledge › About you: a short profile every AI reads before it starts, with a 1,500-character gauge. */
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
+import { at } from "../remote/route";
 import { post } from "../util";
 import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
@@ -11,7 +12,7 @@ const DEFAULT_CAP = 1500;
 let refreshIfOpen: (() => void) | null = null;
 whenOpened((page) => { if (resolvePage(page) === "memory" && refreshIfOpen) refreshIfOpen(); });
 
-export function AboutYou() {
+export function AboutYou({ machine = "" }: { machine?: string } = {}) {
   const [text, setText] = useState("");
   const [saved, setSaved] = useState("");
   const [cap, setCap] = useState(DEFAULT_CAP);
@@ -34,7 +35,7 @@ export function AboutYou() {
 
   const load = async (force?: boolean) => {
     try {
-      const r = await api("/api/about-you");
+      const r = await api(at(machine, "/api/about-you"));
       if (r && typeof r.text === "string") {
         setCap(Number(r.cap) || DEFAULT_CAP);
         savedRef.current = r.text;
@@ -50,16 +51,17 @@ export function AboutYou() {
 
   useEffect(() => {
     refreshIfOpen = () => { load(false); };
+    setLoading(true);
     load(true);
     return () => { refreshIfOpen = null; };
-  }, []);
+  }, [machine]);
 
   const save = async () => {
     if (saving || loading) return;
     setSaving(true);
     setErr("");
     setSaid("");
-    const r = await post("/api/about-you", { text });
+    const r = await post(at(machine, "/api/about-you"), { text });
     setSaving(false);
     if (!r || !r.ok) {
       setErr((r && (r.why || r.error)) || "About you could not be saved.");

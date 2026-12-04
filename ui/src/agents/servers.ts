@@ -174,14 +174,17 @@ export function useHeadlessServers(): {
   };
 }
 
-/* Identify the Director agent using the same priority as server.rs:
-   1. Exact case-insensitive "director", 2. Name containing "director", else null. */
+export function extractSnapshotEvents(snap: any): any[] {
+  if (Array.isArray(snap)) return snap;
+  if (snap && Array.isArray(snap.events)) return snap.events;
+  return [];
+}
+
+/* Identify the Director agent using exact case-insensitive matching so specialist bots
+   like "Art Director" are never misclassified as the permanent single-thread Director. */
 export function findDirectorAgent(agents: ServerAgent[]): ServerAgent | null {
   if (!agents.length) return null;
-  const exact = agents.find((a) => (a.name || "").trim().toLowerCase() === "director");
-  if (exact) return exact;
-  const partial = agents.find((a) => (a.name || "").toLowerCase().includes("director"));
-  return partial || null;
+  return agents.find((a) => (a.name || "").trim().toLowerCase() === "director") || null;
 }
 
 export async function ensureDirectorChat(
@@ -202,7 +205,7 @@ export async function ensureDirectorChat(
       rawChatId: cleanRaw,
       chatId,
       agent: direct.agent,
-      snapshot: Array.isArray((direct as any).snapshot) ? (direct as any).snapshot : [],
+      snapshot: extractSnapshotEvents((direct as any).snapshot),
     };
   }
 
@@ -254,7 +257,7 @@ export async function ensureDirectorChat(
     rawChatId: cleanRaw,
     chatId,
     agent: opened.agent || target,
-    snapshot: Array.isArray((opened as any).snapshot) ? (opened as any).snapshot : [],
+    snapshot: extractSnapshotEvents((opened as any).snapshot),
   };
 }
 
@@ -302,7 +305,7 @@ export async function createAgentChat(
   }
   const cleanRaw = bare(raw);
   const chatId = qualifyId(serverId, cleanRaw);
-  const snapshot = Array.isArray((r as any).snapshot) ? (r as any).snapshot : [];
+  const snapshot = extractSnapshotEvents((r as any).snapshot);
   if (snapshot.length) host.hydrateSnapshot(chatId, snapshot);
   window.dispatchEvent(new CustomEvent("fridae-agents-refresh"));
   return { ok: true, rawChatId: cleanRaw, chatId, agent: r.agent, snapshot };

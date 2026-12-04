@@ -783,7 +783,11 @@ fn post(path: &str, body: Value) -> Reply {
             let done = |r: Result<Value, String>| match r {
                 Ok(p) => {
                     // a chat named in the request starts using the project straight away
-                    let used = target.as_ref().map(|a| a.set_project(p["path"].as_str().unwrap_or(""))).unwrap_or(false);
+                    let used = target
+                        .as_ref()
+                        .filter(|a| !agents::is_protected_standing_chat(&a.id))
+                        .map(|a| a.set_project(p["path"].as_str().unwrap_or("")))
+                        .unwrap_or(false);
                     send_json(json!({"ok": true, "project": p, "used": used}))
                 }
                 Err(e) => send_json(json!({"ok": false, "error": e})),
@@ -937,7 +941,13 @@ fn post(path: &str, body: Value) -> Reply {
         },
         // Setup > Connections > GitHub, and Project details' Put on GitHub and Push now (github.rs)
         p if p.starts_with("/api/github/") => send_json(crate::github::post(p, &body)),
-        "/api/rename" => send_json(json!({"ok": target.as_ref().is_some_and(|a| a.rename(&text_of("name")))})),
+        "/api/rename" => {
+            if target.as_ref().is_some_and(|a| agents::is_protected_standing_chat(&a.id)) {
+                send_json(json!({"ok": false, "error": "Director's standing chat cannot be renamed."}))
+            } else {
+                send_json(json!({"ok": target.as_ref().is_some_and(|a| a.rename(&text_of("name")))}))
+            }
+        }
         // /btw: a side question, answered aside (`Agent::btw`)
         "/api/btw" => send_json(match target.as_ref().and_then(|a| a.refuses_messages()) {
             Some(why) => json!({"ok": false, "error": why}),

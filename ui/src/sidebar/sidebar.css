@@ -239,7 +239,8 @@ body.routines .dir-pin, body.setup .dir-pin, body.usage .dir-pin { display: none
 @media (prefers-reduced-motion: reduce) { .dir-pin, .dir-pin-hub { transition: none; } }
 
 /* Unified sidebar sections (Chats + hairline divider + Projects), inline Earlier toggle, and past saved chats */
-.s-sec { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 8px 4px 10px; min-height: 26px; }
+.s-sec { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 8px 4px 10px; min-height: 26px; border-radius: var(--r-s); transition: background-color 140ms ease; }
+.s-sec.drop-on { background: var(--side-hover); box-shadow: inset 0 0 0 1px var(--line-strong); }
 .s-sec.div { margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--line); }
 .s-sec-label { font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--faint); }
 .s-sec.on .s-sec-label { color: var(--side-ink); }

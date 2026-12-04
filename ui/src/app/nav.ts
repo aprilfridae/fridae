@@ -326,7 +326,7 @@ export async function openSaved(id: string, tab?: string) {
   let r: any;
   try { r = await api("/api/open-chat", { id }); } catch { r = { ok: false }; }
   if (!r.ok) { note("That chat could not be opened."); return; }
-  if (Array.isArray(r.snapshot) && r.snapshot.length) host.hydrateSnapshot(r.agent, r.snapshot);
+  if (r.snapshot) host.hydrateSnapshot(r.agent, r.snapshot);
   loadHistory();
   if (mine !== app.openSeq) return;
   if (app.agents.has(r.agent)) { select(r.agent); if (tab) setView(tab); }

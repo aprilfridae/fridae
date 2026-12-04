@@ -115,7 +115,10 @@ export const SecHeaderRow = memo(function SecHeaderRow({ label, action, tip, div
     else host.showNewProject();
   };
   return (
-    <div class={"s-sec" + (divider ? " div" : "") + (active ? " on" : "")}>
+    <div
+      class={"s-sec" + (divider ? " div" : "") + (active ? " on" : "")}
+      data-drop-loose={action === "new-loose" ? "1" : undefined}
+    >
       <span class="s-sec-label">{label}</span>
       <button type="button" class="s-sec-btn" title={tip} aria-label={tip} onClick={onAdd}>
         <svg aria-hidden="true" width="11" height="11" viewBox="0 0 11 11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M5.5 1.5v8M1.5 5.5h8" /></svg>

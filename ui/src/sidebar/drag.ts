@@ -6,6 +6,7 @@
    ends it. Alt+↑ and Alt+↓ move the project or box the keyboard is on. The orders are kept by order.ts. */
 import { placeAt, placeBox } from "./order";
 import { dropTarget, moveChat } from "./moveChat";
+import { machineOf } from "../remote/route";
 import { cssZoom } from "../util";
 
 const START = 6, EDGE = 36, SLIDE = "transform 160ms cubic-bezier(0.2, 0, 0, 1)";
@@ -130,8 +131,10 @@ function dragChat(ev: PointerEvent, list: HTMLElement, row: HTMLElement, id: str
     const z = cssZoom();
     if (ghost) ghost.style.transform = `translate(${(lastX + 14) / z}px, ${(lastY + 10) / z}px)`;
     const hit = document.elementFromPoint(lastX, lastY), box = hit && hit.closest<HTMLElement>("#proj-list .pbox");
-    const target = box ? box.querySelector<HTMLElement>(":scope > .proj[data-k]") : hit && hit.closest<HTMLElement>("#proj-list .proj[data-k]");
-    to = target ? dropTarget(id, target.dataset.k || "") : null;
+    const looseDrop = !box && hit ? hit.closest<HTMLElement>("#proj-list [data-drop-loose]") : null;
+    const target = box ? box.querySelector<HTMLElement>(":scope > .proj[data-k]") : (looseDrop || (hit && hit.closest<HTMLElement>("#proj-list .proj[data-k]")));
+    const targetKey = target ? (target === looseDrop ? (machineOf(id) ? "none:" + machineOf(id) : "none") : target.dataset.k || "") : "";
+    to = target ? dropTarget(id, targetKey) : null;
     mark(to !== null ? target : null);
     if (ghost) ghost.classList.toggle("can", to !== null);
   };
