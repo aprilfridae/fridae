@@ -270,8 +270,8 @@ export function event(p: any, e: any): string | void {
   if (e.kind === "agent_new") {
     if (e.restored) p.replay = true;   /* put back from a saved chat: what follows is its log, until it works again */
     p.name = e.name; if (e.ai) p.ai = e.ai; if (e.role) p.role = e.role; if (e.parent) p.parent = e.parent; if (e.expert) p.expert = e.expert; if (e.team) p.team = e.team; if (e.runs_on) p.runsOn = e.runs_on;
-    /* an expert's chat (and the researcher's, kept out of sight) has no welcome */
-    if (H.isHelper(p) || p.role === "research") { drop(tl, tl.rows.find((r) => r.k === "hello")); p.start = null; }
+    /* an expert's chat has no welcome */
+    if (H.isHelper(p)) { drop(tl, tl.rows.find((r) => r.k === "hello")); p.start = null; }
   } else if (e.kind === "helper_started") {
     /* this chat started an expert here: one line at this point of the conversation leads to the expert's own chat */
     const x = xpLink(p, e.helper, e.name, e.expert, e.runs_on);

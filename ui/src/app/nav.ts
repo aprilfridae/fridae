@@ -35,7 +35,7 @@ export function sideToStore() {
   for (const p of app.agents.values()) {
     const c = {
       id: p.id, name: p.name || "", project: projKey(p), own: !!p.project, want: !!app.wantProj[p.id],
-      parent: p.parent || "", helper: isHelper(p), research: p.role === "research",
+      parent: p.parent || "", helper: isHelper(p),
       started: !!p.started, busy: !!p.busy, now: p.now || "", last: p.last || "", ai: p.ai || "",
       runsOn: p.runsOn || "", expert: p.expert || "", replay: !!p.replay,
       asking: !!p.asking,   /* an AI's question waits for the user there (ask_user): the sidebar's dot */

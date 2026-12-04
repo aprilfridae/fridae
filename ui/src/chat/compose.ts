@@ -389,11 +389,9 @@ export function focusBox() { if (C.box) C.box.focus(); }
 /* the first message of a game's chat: a new game is talked through first, an existing one is read */
 export function kickoffChat(p: any, kind: string) {
   if (!p) return;
-  const said = kind === "new" && p.seed ? "This is a new game, starting from this idea out of market research:\n\n" + p.seed + "\n\nInterview me to sharpen it before building anything."
-    : kind === "new" ? "This is a new game. Interview me about the idea before building anything."
+  const said = kind === "new" ? "This is a new game. Interview me about the idea before building anything."
     : "This is a game I am already working on. Read through it and get up to speed.";
   api("/api/send", { agent: p.id, text: said, kickoff: kind, model: modelOf(p) || null, effort: effortOf(p), selftest: false, gemini: false, attachments: [], client_request_id: reqId() });
-  p.seed = null;
 }
 /* a message the app writes for the user after a card's press ("You may now run git..."), in the chat's own mode */
 export function sendApp(p: any, said: string) {
@@ -475,9 +473,7 @@ function learnNow(p: any, source: string) {
 /* a message in the chosen ordinary mode (Full auto) */
 function plainSend(p: any, said: string, ready: Att[], compactFirst?: boolean, steer?: boolean) {
   const names = ready.map((a) => a.name);
-  /* a chat started from a researched idea carries the idea's details with its first message */
-  const full = p.seed ? said + "\n\n" + p.seed : said; p.seed = null;
-  api("/api/send", Object.assign({ agent: p.id, text: full, selftest: C.selfTest, gemini: C.geminiMode, autopilot: C.autoPilot, overnight: C.overNight, full: C.fullAuto, model: modelOf(p) || null, effort: effortOf(p), attachments: names, client_request_id: reqId() }, compactFirst ? { compact_first: true } : {}, typeof steer === "boolean" ? { steer } : {}))
+  api("/api/send", Object.assign({ agent: p.id, text: said, selftest: C.selfTest, gemini: C.geminiMode, autopilot: C.autoPilot, overnight: C.overNight, full: C.fullAuto, model: modelOf(p) || null, effort: effortOf(p), attachments: names, client_request_id: reqId() }, compactFirst ? { compact_first: true } : {}, typeof steer === "boolean" ? { steer } : {}))
     .then((r) => { if (!r || !r.ok) unsent(p, said, ready); }, () => unsent(p, said, ready));
 }
 /* a message that did not get through (the app, or the other computer, did not answer, or answered that it could not

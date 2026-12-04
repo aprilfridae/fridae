@@ -57,8 +57,8 @@ function ConvMenu({ close, rename }: { close(): void; rename(): void }) {
   const key = H.curProj || "", agents = H.agents, st = H.status, saved = H.saved, cur = agents.get(H.current);
   const [sureClose, askClose] = useSure(4000), [sureDel, askDel] = useSure(3000);
   const open: any[] = H.projectChats(key);
-  const earlier = (saved.chats || []).filter((c: any) => !c.parent && c.role !== "research" && (c.project || "") === key && !agents.has(c.id)).slice(0, 30);
-  const gone = (saved.deleted || []).filter((c: any) => !c.parent && c.role !== "research" && (c.project || "") === key).slice(0, 30);
+  const earlier = (saved.chats || []).filter((c: any) => !c.parent && (c.project || "") === key && !agents.has(c.id)).slice(0, 30);
+  const gone = (saved.deleted || []).filter((c: any) => !c.parent && (c.project || "") === key).slice(0, 30);
   const onKey = (ev: KeyboardEvent) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); ev.stopPropagation(); (ev.currentTarget as HTMLElement).click(); } };
   return (
     <div class="cv-sheet" id="conv-menu" role="menu">

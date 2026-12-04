@@ -26,7 +26,7 @@ use crate::{
     claude_live::{self, Live},
     codex, cursor, opencode,
     paths::{self, PATHS},
-    plugin, projects, research, studio_undo, team, textures, usage,
+    plugin, projects, studio_undo, team, textures, usage,
 };
 
 pub const MAX_AGENTS: usize = 8;
@@ -62,7 +62,6 @@ const KICKOFF_NEW: &str = include_str!("text/kickoff_new.txt");
 const KICKOFF_EXISTING: &str = include_str!("text/kickoff_existing.txt");
 const WORKER_PROMPT: &str = include_str!("text/worker.txt");
 const CRITIC_PROMPT: &str = include_str!("text/critic.txt");
-const RESEARCH_PROMPT: &str = include_str!("text/research.txt");
 const OTHER_AI_PROMPT: &str = include_str!("text/other_ai.txt");
 /// The same in Full auto, where nothing is refused: its shell commands run (`antigravity::turn_args`,
 /// `codex::command`). Told that commands are refused, Gemini never tried one, on any system (seen on Windows,
@@ -1536,7 +1535,7 @@ struct CompactRow {
 
 /// An expert, a helper or the researcher: a chat the app started for another chat, not one of the user's own.
 fn is_helper(st: &State) -> bool {
-    st.parent.is_some() || st.team.is_some() || st.role.as_deref() == Some("research")
+    st.parent.is_some() || st.team.is_some()
 }
 
 /// Whether a chat counts toward MAX_AGENTS. A helper that is not working (finished, failed or stopped) holds none: it
@@ -5620,7 +5619,6 @@ impl Agent {
             st.claim += 1;
         }
         team::finished(self, stopped);
-        research::finished(self);
         let held = self.put_then("done", json!({}), |st| (!st.moving && !st.closed && !shutting()).then(|| take_held(st))).unwrap_or_default();
         if !held.is_empty() {
             if self.studio_lead() && self.paused_run() {
@@ -6014,7 +6012,6 @@ impl Agent {
             #[cfg(not(test))]
             {
                 team::finished(self, false);
-                research::finished(self);
             }
             self.put("done", json!({}));
             if !self.st.lock().unwrap().queue.is_empty() {
@@ -6097,7 +6094,6 @@ impl Agent {
         }
         match role.as_deref() {
             Some("critic") => prompt += CRITIC_PROMPT,
-            Some("research") => prompt += RESEARCH_PROMPT,
             Some(_) => prompt += WORKER_PROMPT,
             None => {}
         }
@@ -6447,7 +6443,6 @@ impl Agent {
         self.put("error", json!({"text": reason}));
         team::finished(self, stopped);
         self.st.lock().unwrap().jobs_lost = None;
-        research::finished(self);
         let held = if stopped {
             self.put_then("done", json!({}), |st| (!st.moving && !st.closed && !shutting()).then(|| take_held(st))).unwrap_or_default()
         } else {
@@ -7770,7 +7765,6 @@ impl Agent {
         self.put("error", json!({"text": "Stopped."}));
         team::finished(self, true);
         self.st.lock().unwrap().jobs_lost = None;
-        research::finished(self);
         // (it moves to another computer now: what waits goes with it)
         let Some(held) = self.put_then("done", json!({}), |st| (!st.moving).then(|| take_held(st))) else { return };
         if let Some(p) = self.project() {
@@ -8122,7 +8116,6 @@ impl Agent {
         }
         team::finished(self, stopped);
         self.st.lock().unwrap().jobs_lost = None; // (a chat that is nobody's helper: said in the chat only)
-        research::finished(self);
         // Decouple slow post-turn git diff capture onto the per-chat effect lane so "done" settles immediately;
         // next-turn begin, rewind, fork, and revert await `EFFECTS.await_pending(&self.id)` first.
         if crate::turns::has_pending(&self.id) {
@@ -8497,6 +8490,7 @@ pub fn new_agent(ai: Option<&str>) -> Option<Arc<Agent>> {
 
 /// Start an agent with a role of its own: a worker or reviewer for another agent (`team_id` is that
 /// request), or the New project page's researcher.
+#[cfg(test)]
 pub fn spawn_helper(team_id: Option<&str>, role: &str, name: &str, project: Option<String>, ai: Option<String>, parent: Option<&str>) -> Option<Arc<Agent>> {
     spawn_named(team_id, Some(role), name, project, ai, None, parent, None)
 }
@@ -8665,7 +8659,7 @@ pub fn remember_open() {
 
 /// Whether a saved chat is an expert, a helper or the researcher (see `is_helper`).
 fn saved_helper(d: &Value) -> bool {
-    d["parent"].is_string() || d["team"].is_string() || d["role"] == "research"
+    d["parent"].is_string() || d["team"].is_string()
 }
 
 /// Reopen the chats that were open last time.
@@ -10372,8 +10366,6 @@ mod tests {
         assert!(!holds_slot(&st), "an expert stopped or failed, with no result written");
         st.phase = TurnPhase::Running;
         assert!(holds_slot(&st), "while it works");
-        let st = State { role: Some("research".into()), turned: true, ..Default::default() };
-        assert!(!holds_slot(&st), "a researcher that is done");
         let fresh = State { parent: Some("lead".into()), ..Default::default() };
         assert!(holds_slot(&fresh), "one just started holds its slot until its first turn is under way");
     }
@@ -10381,7 +10373,6 @@ mod tests {
     #[test]
     fn helpers_are_not_reopened_as_chats() {
         assert!(saved_helper(&json!({"parent": "c1", "team": "w1"})));
-        assert!(saved_helper(&json!({"role": "research"})));
         assert!(saved_helper(&json!({"team": "w1"})));
         assert!(!saved_helper(&json!({"role": null, "parent": null, "name": "My chat"})));
     }

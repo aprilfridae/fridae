@@ -60,7 +60,6 @@ mod remote_common;
 mod remote_host;
 #[cfg(all(test, any(windows, unix)))]
 mod remote_e2e_tests;
-mod research;
 mod routines;
 mod search;
 mod server;

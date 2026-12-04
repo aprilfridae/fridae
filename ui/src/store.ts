@@ -65,7 +65,7 @@ export type Chat = {
   id: string; name: string;
   project: string;                           /* where it belongs: its project's folder ("" for none); an expert belongs where its Lead does */
   own: boolean; want: boolean;               /* it has a project of its own; it is being tied to one */
-  parent: string; helper: boolean; research: boolean;
+  parent: string; helper: boolean;
   started: boolean; busy: boolean; now: string; last: string;
   ai: string;                                /* the AI it was put on ("" for the default) */
   runsOn: string; expert: string;

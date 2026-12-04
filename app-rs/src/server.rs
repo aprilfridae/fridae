@@ -18,7 +18,7 @@ use crate::{
     antigravity,
     attach, board, codex, cursor, expert_ai, media, opencode,
     paths::{self, PATHS, VERSION},
-    plugin, projects, promo, promo_tab, research, studio_run, studio_watch, team, textures, update, usage,
+    plugin, projects, promo, promo_tab, studio_run, studio_watch, team, textures, update, usage,
 };
 
 // the diagnostic report (Settings › About) and the first run's welcome card
@@ -297,8 +297,6 @@ fn get(path: &str, url: &str, if_none_match: &str) -> Reply {
         let chat = unescape(&query(url, "chat").unwrap_or_default());
         let project = agents::get(&chat).and_then(|a| a.project()).or_else(|| crate::turns::saved_project(&chat));
         send_json(crate::turns::api(project.as_deref(), &query(url, "before").unwrap_or_default(), &query(url, "after").unwrap_or_default()))
-    } else if path == "/api/research" {
-        send_json(research::state())
     } else if path == "/api/projects" {
         send_json(json!({"projects": projects::list(), "default_parent": projects::default_parent().display().to_string(), "default_parent_plain": projects::default_parent_plain().display().to_string(), "git": projects::git_installed()}))
     } else if path == "/api/status" {
@@ -815,14 +813,6 @@ fn post(path: &str, body: Value) -> Reply {
                 Some(_) => send_json(json!({"ok": false, "text": "Stop the agent first, then undo."})),
                 None => send_json(json!({"ok": false, "text": "This chat has not done anything in this session."})),
             },
-            _ => send_json(json!({"ok": false})),
-        },
-        "/api/research" => match text_of("action").as_str() {
-            "refresh" => {
-                thread::spawn(research::refresh);
-                send_json(json!({"ok": true}))
-            }
-            "ideas" => send_json(research::find_ideas(&text_of("focus"), body["ai"].as_str(), body["model"].as_str())),
             _ => send_json(json!({"ok": false})),
         },
         // the model and effort picked for a chat in the window (`Agent::set_pick`)

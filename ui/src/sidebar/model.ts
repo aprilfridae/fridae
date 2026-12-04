@@ -21,8 +21,8 @@ export type Slice = Pick<State, "nav" | "chats" | "projects" | "review" | "revie
 
 /* the page in front is a project's tab, or one of the pages of no one project: Overview and New project */
 export const isPage = (v: string) => v === "newproj" || v === "all";
-/* the user's own chats (not experts or helpers, not the researcher) */
-export const isChat = (p: Chat) => !p.helper && !p.research;
+/* the user's own chats (not experts or helpers) */
+export const isChat = (p: Chat) => !p.helper;
 
 /* one mark per project: how much waits for the user, and whether anything works on it */
 export function projState(s: Pick<State, "review" | "reviewDone" | "chats">, path: string) {

@@ -112,7 +112,6 @@ function onEvent(e: any) {
         else if (app.curProj !== null) showProject(app.curProj, "chat");
       }
     }
-    if (p === app.researchPane) app.researchPane = null;
     sideToStore();
     loadHistory();
     refresh();
@@ -121,7 +120,6 @@ function onEvent(e: any) {
   const p = pane(e.agent), wasBusy = p.busy;
   if (fridaeApp().chat.event(p, e) === "auto") { sideToStore(); return; }
   if (e.kind === "agent_new") {
-    if (!isHelper(p) && p.role === "research") app.researchPane = p;
     if (app.pendingSelect && app.pendingSelect.id === p.id) {
       const t = app.pendingSelect.tab;
       app.pendingSelect = null;
