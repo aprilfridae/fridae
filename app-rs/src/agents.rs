@@ -1181,81 +1181,9 @@ fn events_after_with(bus: &Bus, live_agents: &[Arc<Agent>], after: usize, wait: 
     let mut ceiling = last_id;
     let mut out: Vec<Value> = Vec::new();
     for agent in live_agents {
-        let (name, ai, role, parent, team, expert, expert_id, project, model, account, mut log, busy, queue, waiting, left, agent_bus_id) = {
-            let st = agent.st.lock().unwrap();
-            let (items, kept) = queue_shown(&st);
-            let q = (!items.is_empty()).then_some(json!({"agent": agent.id, "kind": "queued", "items": items, "paused": false, "kept": kept}));
-            (
-                st.name.clone(),
-                st.ai.clone().unwrap_or_else(paths::default_ai),
-                st.role.clone(),
-                st.parent.clone(),
-                st.team.clone(),
-                st.expert.as_ref().map(|_| st.name.split(':').next().unwrap_or(&st.name).trim().to_string()),
-                st.expert.clone(),
-                st.project.clone(),
-                st.model.clone(),
-                st.account,
-                st.log.clone(),
-                working(&st) || st.phase == TurnPhase::Ending,
-                q,
-                st.studio_waiting,
-                st.overnight_left,
-                st.last_bus_id,
-            )
-        };
+        let (events, agent_bus_id) = agent.replay_events_with_bus_id();
         ceiling = ceiling.max(agent_bus_id);
-        if !busy {
-            stop_open_rows(&mut log);
-        }
-        let mut new_ev = json!({"agent": agent.id, "kind": "agent_new", "name": name, "restored": true, "ai": ai});
-        if let Some(r) = role.filter(|s| !s.is_empty()) {
-            new_ev["role"] = json!(r);
-        }
-        if let Some(p) = parent.filter(|s| !s.is_empty()) {
-            new_ev["parent"] = json!(p);
-        }
-        if let Some(t) = team.filter(|s| !s.is_empty()) {
-            new_ev["team"] = json!(t);
-        }
-        if let Some(x) = expert.filter(|s| !s.is_empty()) {
-            new_ev["expert"] = json!(x);
-        }
-        if let Some(xid) = expert_id.filter(|s| !s.is_empty()) {
-            new_ev["expert_id"] = json!(xid);
-        }
-        out.push(new_ev);
-        if let Some(p) = project.filter(|p| !p.is_empty()) {
-            let mut pe = projects::describe(&p);
-            if let Some(o) = pe.as_object_mut() {
-                o.insert("agent".into(), json!(agent.id));
-                o.insert("kind".into(), json!("project"));
-            }
-            out.push(pe);
-        }
-        if let Some(m) = model.filter(|m| !m.is_empty()) {
-            out.push(json!({"agent": agent.id, "kind": "model", "name": m}));
-        }
-        if account > 0 {
-            out.push(json!({"agent": agent.id, "kind": "account", "account": account}));
-        }
-        let settled = log.last().is_some_and(|e| e["kind"] == "done");
-        for e in log {
-            let mut ev = e.as_object().cloned().unwrap_or_default();
-            ev.insert("agent".into(), json!(agent.id));
-            out.push(Value::Object(ev));
-        }
-        if busy {
-            out.push(json!({"agent": agent.id, "kind": "busy", "value": true}));
-        } else if !settled {
-            out.push(json!({"agent": agent.id, "kind": "done"}));
-        }
-        if let Some(q) = queue {
-            out.push(q);
-        }
-        if waiting {
-            out.push(json!({"agent": agent.id, "kind": "studio_waiting", "value": true, "left": left.round()}));
-        }
+        out.extend(events);
     }
     out.extend(globals);
     // nothing to catch up on (no chat open, no note left in the ring): the page waits for what comes next, as any poll
@@ -1382,6 +1310,9 @@ struct State {
     /// Archived (`archive_chat`): out of the sidebar and the chat list, kept in Settings › Chats. Saved with the
     /// chat; reopening it puts it back, so it is never read back in.
     archived: bool,
+    /// Permanent standing chat (e.g. Director): saved even when empty, restored at launch, and protected from
+    /// close/archive/delete (`is_protected_standing_chat`).
+    persistent: bool,
     /// The added account this chat has been told about (`keychain_warning`): the line is said once to a chat.
     keychain_warned: Option<String>,
     /// The turn ended on the usage limit and may move to the other account: the chat was kept counting as working
@@ -4044,6 +3975,110 @@ impl Agent {
         self.st.lock().unwrap().project.clone()
     }
 
+    pub fn is_persistent(&self) -> bool {
+        self.st.lock().unwrap().persistent
+    }
+
+    pub fn set_persistent(&self, on: bool) {
+        self.st.lock().unwrap().persistent = on;
+    }
+
+    fn replay_events_with_bus_id(&self) -> (Vec<Value>, usize) {
+        let mut out = Vec::new();
+        let (name, ai, role, parent, team, expert, expert_id, project, model, account, persistent, mut log, busy, queue, waiting, left, agent_bus_id) = {
+            let st = self.st.lock().unwrap();
+            let (items, kept) = queue_shown(&st);
+            let q = (!items.is_empty()).then_some(json!({"agent": self.id, "kind": "queued", "items": items, "paused": false, "kept": kept}));
+            (
+                st.name.clone(),
+                st.ai.clone().unwrap_or_else(paths::default_ai),
+                st.role.clone(),
+                st.parent.clone(),
+                st.team.clone(),
+                st.expert.as_ref().map(|_| st.name.split(':').next().unwrap_or(&st.name).trim().to_string()),
+                st.expert.clone(),
+                st.project.clone(),
+                st.model.clone(),
+                st.account,
+                st.persistent,
+                st.log.clone(),
+                working(&st) || st.phase == TurnPhase::Ending,
+                q,
+                st.studio_waiting,
+                st.overnight_left,
+                st.last_bus_id,
+            )
+        };
+        if !busy {
+            stop_open_rows(&mut log);
+        }
+        let mut new_ev = json!({"agent": self.id, "kind": "agent_new", "name": name, "restored": true, "ai": ai, "persistent": persistent});
+        if let Some(r) = role.filter(|s| !s.is_empty()) {
+            new_ev["role"] = json!(r);
+        }
+        if let Some(p) = parent.filter(|s| !s.is_empty()) {
+            new_ev["parent"] = json!(p);
+        }
+        if let Some(t) = team.filter(|s| !s.is_empty()) {
+            new_ev["team"] = json!(t);
+        }
+        if let Some(x) = expert.filter(|s| !s.is_empty()) {
+            new_ev["expert"] = json!(x);
+        }
+        if let Some(xid) = expert_id.filter(|s| !s.is_empty()) {
+            new_ev["expert_id"] = json!(xid);
+        }
+        out.push(new_ev);
+        if let Some(p) = project.filter(|p| !p.is_empty()) {
+            let mut pe = projects::describe(&p);
+            if let Some(o) = pe.as_object_mut() {
+                o.insert("agent".into(), json!(self.id));
+                o.insert("kind".into(), json!("project"));
+            }
+            out.push(pe);
+        }
+        if let Some(m) = model.filter(|m| !m.is_empty()) {
+            out.push(json!({"agent": self.id, "kind": "model", "name": m}));
+        }
+        if account > 0 {
+            out.push(json!({"agent": self.id, "kind": "account", "account": account}));
+        }
+        let settled = log.last().is_some_and(|e| e["kind"] == "done");
+        for e in log {
+            let mut ev = e.as_object().cloned().unwrap_or_default();
+            ev.insert("agent".into(), json!(self.id));
+            out.push(Value::Object(ev));
+        }
+        if busy {
+            out.push(json!({"agent": self.id, "kind": "busy", "value": true}));
+        } else if !settled {
+            out.push(json!({"agent": self.id, "kind": "done"}));
+        }
+        if let Some(q) = queue {
+            out.push(q);
+        }
+        if waiting {
+            out.push(json!({"agent": self.id, "kind": "studio_waiting", "value": true, "left": left.round()}));
+        }
+        (out, agent_bus_id)
+    }
+
+    /// Full replay snapshot for immediate client hydration when opening or switching to this chat.
+    pub fn snapshot(&self) -> Value {
+        let (events, _) = self.replay_events_with_bus_id();
+        let st = self.st.lock().unwrap();
+        json!({
+            "id": self.id,
+            "name": st.name,
+            "project": st.project,
+            "ai": st.ai.clone().unwrap_or_else(paths::default_ai),
+            "model": st.model,
+            "persistent": st.persistent,
+            "busy": working(&st) || st.phase == TurnPhase::Ending,
+            "events": events,
+        })
+    }
+
     /// The request this agent was started for, and its role, if another agent started it.
     pub fn team(&self) -> Option<(String, String)> {
         let st = self.st.lock().unwrap();
@@ -4796,16 +4831,16 @@ impl Agent {
         }
     }
 
-    /// Write this chat to disk so it can be reopened later. Empty chats are not kept.
+    /// Write this chat to disk so it can be reopened later. Empty non-persistent chats are not kept.
     pub fn save(&self) {
         let (data, closed) = {
             let st = self.st.lock().unwrap();
-            if !st.log.iter().any(is_user) {
+            if !st.persistent && !st.log.iter().any(is_user) {
                 return;
             }
             let closed = st.closed;
             let queued = saved_queue(&st.queue);
-            let mut data = json!({"id": self.id, "name": st.name, "session": st.session, "project": st.project, "role": st.role, "expert": st.expert, "expert_text": st.expert_text, "parent": st.parent, "team": st.team, "result_written": st.result_written, "ai": st.ai, "model": st.model, "account": st.account, "account_name": st.account_name, "account_at": st.account_at, "account_pinned": st.account_pinned, "account_pick": st.account_pick, "handover": st.handover, "handover_summary": st.handover_summary.as_ref().map(Stored::json), "carry": st.carry.as_ref().map(CarryWaiting::json), "carry_fallback": st.carry_fallback.as_ref().and_then(|(h, _)| h.clone()), "pinned": st.pinned, "archived": st.archived, "updated": paths::now_secs(), "events": st.log});
+            let mut data = json!({"id": self.id, "name": st.name, "session": st.session, "project": st.project, "role": st.role, "expert": st.expert, "expert_text": st.expert_text, "parent": st.parent, "team": st.team, "result_written": st.result_written, "ai": st.ai, "model": st.model, "account": st.account, "account_name": st.account_name, "account_at": st.account_at, "account_pinned": st.account_pinned, "account_pick": st.account_pick, "handover": st.handover, "handover_summary": st.handover_summary.as_ref().map(Stored::json), "carry": st.carry.as_ref().map(CarryWaiting::json), "carry_fallback": st.carry_fallback.as_ref().and_then(|(h, _)| h.clone()), "pinned": st.pinned, "archived": st.archived, "persistent": st.persistent, "updated": paths::now_secs(), "events": st.log});
             if !queued.is_empty() {
                 data["queued"] = Value::Array(queued);
             }
@@ -8682,7 +8717,7 @@ pub fn remember_open() {
     let dir = paths::work("chats");
     let _ = fs::create_dir_all(&dir);
     // experts, helpers and the researcher are not reopened as chats: their logs are read when their line is opened
-    let ids: Vec<String> = agents().iter().filter(|a| a.has_messages() && !is_helper(&a.st.lock().unwrap())).map(|a| a.id.clone()).collect();
+    let ids: Vec<String> = agents().iter().filter(|a| { let st = a.st.lock().unwrap(); (st.log.iter().any(is_user) || st.persistent) && !is_helper(&st) }).map(|a| a.id.clone()).collect();
     let _ = fs::write(dir.join("_open.txt"), ids.join("\n"));
 }
 
@@ -8809,10 +8844,75 @@ pub fn move_chat_project(chat_id: &str, to: &str) -> Result<bool, String> {
     r
 }
 
+pub fn is_protected_standing_chat(chat_id: &str) -> bool {
+    let cid = paths::base_name(chat_id);
+    if cid.is_empty() {
+        return false;
+    }
+    if crate::server_agents::is_director_chat(&cid) {
+        return true;
+    }
+    if get(&cid).is_some_and(|a| a.is_persistent()) {
+        return true;
+    }
+    fs::read_to_string(chat_file(&cid))
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .is_some_and(|d| d["persistent"] == true)
+}
+
+/// Clear a chat's conversation in place while keeping the same chat ID (e.g. Director's Clear conversation action).
+pub fn clear_chat(chat_id: &str) -> Result<(), String> {
+    let cid = paths::base_name(chat_id);
+    let agent = get(&cid).or_else(|| open_chat(&cid)).ok_or_else(|| "That chat was not found.".to_string())?;
+    {
+        let st = agent.st.lock().unwrap();
+        if not_free(&st) {
+            return Err("Wait until it finishes working before clearing.".into());
+        }
+    }
+    let left = {
+        let mut st = agent.st.lock().unwrap();
+        st.log.clear();
+        st.session = None;
+        st.ctx = Context::default();
+        st.handover = None;
+        st.handover_summary = None;
+        st.told.clear();
+        st.swap_told = None;
+        st.last_turn_ai = None;
+        st.last_session_seen = None;
+        st.last_now_hash = None;
+        st.last_switches_hash = None;
+        st.turned = false;
+        st.live.take()
+    };
+    if let Some(l) = left {
+        thread::spawn(move || l.close());
+    }
+    agent.save();
+    remember_open();
+    BUS.put("agent_cleared", json!({"agent": agent.id}));
+    Ok(())
+}
+
+/// Light metadata read of a saved chat JSON file without loading or occupying an open agent slot.
+pub fn saved_chat_meta(chat_id: &str) -> Option<(String, bool, f64)> {
+    let d: Value = serde_json::from_str(&fs::read_to_string(chat_file(chat_id)).ok()?).ok()?;
+    Some((
+        d["name"].as_str().filter(|s| !s.is_empty()).unwrap_or("Chat").to_string(),
+        d["persistent"] == true,
+        d["updated"].as_f64().unwrap_or(0.0),
+    ))
+}
+
 /// Archive a finished chat: it closes (as Close in the sidebar closes it) and leaves the sidebar and the chat list,
 /// without being deleted. Settings › Chats lists it, to open or put back. Never while it is working.
 pub fn archive_chat(chat_id: &str) -> Result<(), String> {
     let chat_id = paths::base_name(chat_id);
+    if is_protected_standing_chat(&chat_id) {
+        return Err("Director's permanent conversation cannot be archived. Use Clear conversation to reset it.".into());
+    }
     if let Some(a) = get(&chat_id) {
         {
             let mut st = a.st.lock().unwrap();
@@ -8864,7 +8964,7 @@ fn parse_saved_summary(path: &std::path::Path, stem: &str) -> Option<(bool, Valu
     let d: Value = serde_json::from_reader(BufReader::new(f)).ok()?;
     let archived = d["archived"] == true;
     let summary = json!({
-        "pinned": d["pinned"] == true, "archived": archived,
+        "pinned": d["pinned"] == true, "archived": archived, "persistent": d["persistent"] == true,
         "id": d["id"].as_str().unwrap_or(stem),
         "name": d["name"].as_str().filter(|s| !s.is_empty()).unwrap_or("Chat"),
         "updated": d["updated"].as_f64().unwrap_or(0.0),
@@ -8921,6 +9021,9 @@ fn saved_in_split(dir: &std::path::Path, open: &[String]) -> (Vec<Value>, Vec<Va
             continue;
         }
         let Some((is_arch, summary)) = load_saved_summary(&entry, stem) else { continue };
+        if summary["persistent"] == true {
+            continue;
+        }
         if is_arch {
             archived_out.push(summary);
         } else {
@@ -8940,7 +9043,7 @@ fn saved_in(dir: &std::path::Path, open: &[String], archived: Option<bool>) -> V
             continue;
         }
         let Some((is_arch, summary)) = load_saved_summary(&entry, stem) else { continue };
-        if archived.is_some_and(|want| want != is_arch) {
+        if summary["persistent"] == true || archived.is_some_and(|want| want != is_arch) {
             continue;
         }
         out.push(summary);
@@ -8951,7 +9054,7 @@ fn saved_in(dir: &std::path::Path, open: &[String], archived: Option<bool>) -> V
 /// The `agent_new` event for a reopened chat: its name and AI, and for a helper its role, the chat that started it,
 /// its request and its expert, so the window can fold it under that chat as it did before the restart.
 fn restored_event(id: &str, name: &str, d: &Value) -> Value {
-    let mut e = json!({"agent": id, "name": name, "restored": true, "ai": d["ai"].as_str().unwrap_or("claude")});
+    let mut e = json!({"agent": id, "name": name, "restored": true, "ai": d["ai"].as_str().unwrap_or("claude"), "persistent": d["persistent"] == true});
     for key in ["role", "parent", "team"] {
         if let Some(v) = d[key].as_str().filter(|v| !v.is_empty()) {
             e[key] = json!(v);
@@ -9006,6 +9109,7 @@ pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
         st.account_pick = d["account_pick"].as_str().map(str::to_string);
         // (not `archived`: a chat that is opened again is out of the archive)
         st.pinned = d["pinned"].as_bool().unwrap_or(false);
+        st.persistent = d["persistent"].as_bool().unwrap_or(false);
         st.log = events.iter().filter(|e| e["kind"].is_string()).cloned().collect();
         (st.swap_told, st.told) = told_from_log(&st.log);
         st.ctx = context_from_log(&st.log);
@@ -9059,7 +9163,7 @@ pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
     if agent.role().is_none() {
         crate::skills::warm(agent.project().as_deref()); // a reopened chat's skill index, made behind
     }
-    if agent.has_messages() && !is_helper(&agent.st.lock().unwrap()) {
+    if (agent.has_messages() || agent.is_persistent()) && !is_helper(&agent.st.lock().unwrap()) {
         remember_open();
     }
     // an idle fresh chat that was only a placeholder makes way for the reopened one: never a chat the app started with
@@ -9069,7 +9173,7 @@ pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
         .into_iter()
         .filter(|o| o.id != agent.id && !o.busy() && {
             let st = o.st.lock().unwrap();
-            st.log.is_empty() && !st.named && !is_helper(&st)
+            st.log.is_empty() && !st.named && !st.persistent && !is_helper(&st)
         })
         .collect();
     for other in placeholders {
@@ -9549,6 +9653,9 @@ pub fn moved_away(id: &str, mv: &str) -> Result<(), String> {
 /// Delete a saved chat. Nothing is erased: its file moves to the deleted folder, from where it can be put back.
 pub fn delete_chat(chat_id: &str) -> bool {
     let chat_id = paths::base_name(chat_id);
+    if is_protected_standing_chat(&chat_id) {
+        return false;
+    }
     let open = get(&chat_id);
     if open.is_some() {
         remove_agent(&chat_id);

@@ -3070,8 +3070,12 @@ pub fn start_dispatcher() {
     return;
     #[cfg(not(test))]
     thread::spawn(|| {
-        // Recover cleanly from any crash/reboot before claiming new work.
+        // Recover cleanly from any crash/reboot before claiming new work, and ensure Director's single standing
+        // chat exists on disk immediately from first launch (never duplicated, always restored).
         crate::server_agents::clear_stale_active_tasks();
+        if let Ok(ag) = crate::server_agents::ensure_director() {
+            let _ = crate::server_agents::ensure_standing_chat(&ag.id);
+        }
         let now = now_unix();
         let recovered = recover_expired_leases(now);
         let blocked = block_failed_dependents(now);

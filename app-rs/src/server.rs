@@ -1045,7 +1045,8 @@ fn post(path: &str, body: Value) -> Reply {
         }
         "/api/open-chat" => {
             let agent = agents::open_chat(&text_of("id"));
-            send_json(json!({"ok": agent.is_some(), "agent": agent.map(|a| a.id.clone())}))
+            let snapshot = agent.as_ref().map(|a| a.snapshot());
+            send_json(json!({"ok": agent.is_some(), "agent": agent.map(|a| a.id.clone()), "snapshot": snapshot}))
         }
         "/api/delete-chat" => {
             // deleting has to be meant: the request must carry the word the user typed to unlock it
@@ -1166,6 +1167,9 @@ fn post(path: &str, body: Value) -> Reply {
         "/api/remote/discover" | "/api/remote/pair" | "/api/remote/ask" | "/api/remote/ask-wait" | "/api/remote/forget" => send_json(crate::remote_client::api_post(path, &body)),
         "/api/remove" => {
             if let Some(a) = target {
+                if agents::is_protected_standing_chat(&a.id) {
+                    return send_json(json!({"ok": false, "error": "Director's permanent conversation stays open. Use Clear conversation to reset it."}));
+                }
                 agents::remove_agent(&a.id);
             }
             send_json(json!({"ok": true}))
@@ -1271,7 +1275,21 @@ fn post(path: &str, body: Value) -> Reply {
                     return send_json(json!({"ok": false, "error": "All agent slots are busy right now."}));
                 };
                 let latest = crate::server_agents::get(&ag.id).unwrap_or(ag);
-                return send_json(json!({"ok": true, "chat_id": chat.id, "agent": latest.to_json()}));
+                return send_json(json!({"ok": true, "chat_id": chat.id, "agent": latest.to_json(), "snapshot": chat.snapshot()}));
+            }
+            if body["action"].as_str() == Some("director_clear") {
+                let ag = match crate::server_agents::ensure_director() {
+                    Ok(ag) => ag,
+                    Err(err) => return send_json(json!({"ok": false, "error": err})),
+                };
+                let Some(chat) = crate::server_agents::ensure_standing_chat(&ag.id) else {
+                    return send_json(json!({"ok": false, "error": "Director chat is not available."}));
+                };
+                if let Err(err) = agents::clear_chat(&chat.id) {
+                    return send_json(json!({"ok": false, "error": err}));
+                }
+                let latest = crate::server_agents::get(&ag.id).unwrap_or(ag);
+                return send_json(json!({"ok": true, "chat_id": chat.id, "agent": latest.to_json(), "snapshot": chat.snapshot()}));
             }
             if body["action"].as_str() == Some("chat_open") {
                 let id = text_of("id");
@@ -1281,7 +1299,20 @@ fn post(path: &str, body: Value) -> Reply {
                 let Some(chat) = crate::server_agents::ensure_standing_chat(&ag.id) else {
                     return send_json(json!({"ok": false, "error": "All agent slots are busy right now."}));
                 };
-                return send_json(json!({"ok": true, "chat_id": chat.id}));
+                let latest = crate::server_agents::get(&ag.id).unwrap_or(ag);
+                return send_json(json!({"ok": true, "chat_id": chat.id, "agent": latest.to_json(), "snapshot": chat.snapshot()}));
+            }
+            if body["action"].as_str() == Some("chat_new") {
+                let id = text_of("id");
+                let Some(ag) = crate::server_agents::get(&id) else {
+                    return send_json(json!({"ok": false, "error": "That agent was not found."}));
+                };
+                let title = body["title"].as_str();
+                let Some(chat) = crate::server_agents::create_agent_chat(&ag.id, title) else {
+                    return send_json(json!({"ok": false, "error": "All agent slots are busy right now."}));
+                };
+                let latest = crate::server_agents::get(&ag.id).unwrap_or(ag);
+                return send_json(json!({"ok": true, "chat_id": chat.id, "agent": latest.to_json(), "snapshot": chat.snapshot()}));
             }
             let res = crate::server_agents::handle_post(&body);
             if res["ok"] == true {
