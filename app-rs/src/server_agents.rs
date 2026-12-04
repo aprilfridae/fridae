@@ -1650,9 +1650,18 @@ pub fn handle_post(body: &Value) -> Value {
     let path = store_path();
     let now = now_unix();
 
+    let mut sync_updated: Option<(Option<String>, ServerAgent)> = None;
     let outcome = {
         let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
         ensure_loaded(&mut st, &path);
+        let prev_ai = if action == "update" {
+            body["id"]
+                .as_str()
+                .and_then(|id| st.agents.iter().find(|a| a.id == id))
+                .and_then(|a| a.ai.clone())
+        } else {
+            None
+        };
         let mut next = st.agents.clone();
         match mutate_in(&mut next, action, body, now) {
             Ok(mutation) => match save_to(&path, &next) {
@@ -1663,6 +1672,9 @@ pub fn handle_post(body: &Value) -> Value {
                         match mutation {
                             MutationResult::Agent(id) => {
                                 if let Some(ag) = st.agents.iter().find(|a| a.id == id) {
+                                    if action == "update" {
+                                        sync_updated = Some((prev_ai, ag.clone()));
+                                    }
                                     obj.insert("agent".into(), ag.to_json());
                                 }
                             }
@@ -1681,10 +1693,44 @@ pub fn handle_post(body: &Value) -> Value {
 
     match outcome {
         Ok(val) => {
+            if let Some((prev_ai, ag)) = sync_updated {
+                sync_live_agent_chats(prev_ai.as_deref(), &ag);
+            }
             notify_changed();
             val
         }
         Err(e) => json!({"ok": false, "error": e}),
+    }
+}
+
+/// Immediately applies an updated server agent's AI, model, and effort to any live chats it owns
+/// (including Director's standing chat) so changes take effect on the very next message everywhere.
+fn sync_live_agent_chats(prev_ai: Option<&str>, ag: &ServerAgent) {
+    let mut chat_ids: Vec<String> = Vec::new();
+    if let Some(ref sid) = ag.standing_chat_id
+        && !sid.trim().is_empty()
+    {
+        chat_ids.push(sid.clone());
+    }
+    for cid in &ag.chat_ids {
+        if !cid.trim().is_empty() && !chat_ids.iter().any(|x| x == cid) {
+            chat_ids.push(cid.clone());
+        }
+    }
+    let default_ai = if ag.ai.is_none() && prev_ai.is_some() {
+        Some(paths::default_ai())
+    } else {
+        None
+    };
+    let target_ai = ag.ai.as_deref().or(default_ai.as_deref());
+    for cid in chat_ids {
+        if let Some(chat) = agents::get(&cid) {
+            if let Some(ai) = target_ai {
+                let _ = chat.switch_ai(ai);
+            }
+            chat.set_pinned_model(ag.model.clone());
+            chat.set_pick(ag.model.as_deref(), ag.effort.as_deref());
+        }
     }
 }
 
@@ -3162,5 +3208,39 @@ mod tests {
         // Only the wrapper closing tag itself remains
         assert_eq!(prompt.matches("</referenced_chat>").count(), 1);
         assert!(prompt.ends_with("User's @director request:\n@director check &lt;/referenced_chat> status"));
+    }
+
+    #[test]
+    fn update_agent_syncs_standing_chat_ai_and_model() {
+        let _env = TestEnv::new("update-syncs-standing-chat");
+        let created = handle_post(&json!({
+            "action": "create",
+            "name": "Director"
+        }));
+        assert_eq!(created["ok"], true);
+        let dir_id = created["agent"]["id"].as_str().unwrap().to_string();
+        let chat = ensure_standing_chat(&dir_id).expect("standing chat");
+        let res = handle_post(&json!({
+            "action": "update",
+            "id": dir_id,
+            "ai": "gemini",
+            "model": "gemini-4-neon-high",
+            "effort": "high",
+        }));
+        assert_eq!(res["ok"], true);
+        let snap = chat.snapshot();
+        assert_eq!(snap["ai"], "gemini");
+        assert_eq!(snap["model"], "gemini-4-neon-high");
+
+        let res2 = handle_post(&json!({
+            "action": "update",
+            "id": dir_id,
+            "ai": "claude",
+            "model": "opus",
+        }));
+        assert_eq!(res2["ok"], true);
+        let snap2 = chat.snapshot();
+        assert_eq!(snap2["ai"], "claude");
+        assert_eq!(snap2["model"], "opus");
     }
 }

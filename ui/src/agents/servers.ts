@@ -199,7 +199,7 @@ export function findDirectorAgent(agents: ServerAgent[]): ServerAgent | null {
 
 export async function ensureDirectorChat(
   serverId: string
-): Promise<{ ok: boolean; rawChatId?: string; chatId?: string; agent?: ServerAgent; snapshot?: any[]; error?: string }> {
+): Promise<{ ok: boolean; rawChatId?: string; chatId?: string; agent?: ServerAgent; snapshot?: any[]; snapshotAi?: string; error?: string }> {
   /* 1. Fast path: server-side `director_chat` action creates/returns Director + its standing chat. */
   const direct = await postServerAgent(serverId, { action: "director_chat" });
   const directRaw =
@@ -210,12 +210,14 @@ export async function ensureDirectorChat(
     const cleanRaw = bare(directRaw);
     const chatId = qualifyId(serverId, cleanRaw);
     registerDirectorChatId(serverId, chatId);
+    const rawSnap = (direct as any).snapshot;
     return {
       ok: true,
       rawChatId: cleanRaw,
       chatId,
       agent: direct.agent,
-      snapshot: extractSnapshotEvents((direct as any).snapshot),
+      snapshot: extractSnapshotEvents(rawSnap),
+      snapshotAi: typeof rawSnap?.ai === "string" ? rawSnap.ai : undefined,
     };
   }
 

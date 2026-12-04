@@ -1332,6 +1332,8 @@ fn post(path: &str, body: Value) -> Reply {
                         ..Default::default()
                     };
                     let run_chat = chat.clone();
+                    let target_ai = ag.ai.clone();
+                    let target_model = ag.model.clone();
                     thread::spawn(move || {
                         let Some(_standing_guard) = crate::server_agents::acquire_standing_turn(&run_chat.id, "user") else {
                             return;
@@ -1339,6 +1341,10 @@ fn post(path: &str, body: Value) -> Reply {
                         while run_chat.busy() && !crate::agents::shutting() {
                             thread::sleep(Duration::from_millis(200));
                         }
+                        if let Some(ref ai) = target_ai {
+                            let _ = run_chat.switch_ai(ai);
+                        }
+                        run_chat.set_pinned_model(target_model);
                         run_chat.ask(&prompt, &ask);
                     });
                     let latest = crate::server_agents::get(&ag.id).unwrap_or(ag);

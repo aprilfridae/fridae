@@ -39,6 +39,12 @@ import {
   sendToDirector,
   useHeadlessServers,
 } from "../agents/servers";
+import {
+  resolveAgentAiModel,
+  serverAis,
+  serverModelsFor,
+  useServerAiCatalog,
+} from "../agents/serverModels";
 import { at, bare } from "../remote/route";
 import { loadRoutines, setRoutinesMachine } from "./routines";
 import { PlansPanel } from "./PlansPanel";
@@ -253,6 +259,10 @@ export function RoutinesWindow() {
       setDirChatId(res.chatId);
       if (res.snapshot && res.snapshot.length) {
         host.hydrateSnapshot(res.chatId, res.snapshot);
+      }
+      if (res.snapshotAi) {
+        const pane = H.agents.get(res.chatId);
+        if (pane) pane.ai = res.snapshotAi;
       }
       setSelectedAgentId((prev) => prev || res.agent?.id || "__director__");
       setSelectedChatId((prev) => prev || res.chatId!);
@@ -484,6 +494,8 @@ export function RoutinesWindow() {
         agent: bare(targetChatId),
         text: msg,
         full: selectedAgent.full_auto !== false,
+        ...(selectedAgent.model ? { model: selectedAgent.model } : {}),
+        ...(selectedAgent.effort ? { effort: selectedAgent.effort } : {}),
         attachments: [],
         client_request_id: reqId(),
       });
@@ -528,12 +540,58 @@ export function RoutinesWindow() {
     ? ["What's running?", "Summarize today"]
     : ["Summarize status", "Check open jobs"];
 
+  const aiCatalog = useServerAiCatalog(machine);
+  const [modelSaving, setModelSaving] = useState(false);
+
+  const resolvedModel = resolveAgentAiModel(selectedAgent, activeChatPane?.ai || null, aiCatalog);
+  const availableAis = serverAis(aiCatalog);
+  const availableModels = serverModelsFor(aiCatalog, resolvedModel.effectiveAi);
+  const hasCustomSelectedModel = !!(
+    selectedAgent?.model && !availableModels.some(([id]) => id === selectedAgent.model)
+  );
+
+  const updateAgentModel = async (nextAi: string, nextModel: string | null) => {
+    if (!selectedAgent || modelSaving) return;
+    setModelSaving(true);
+    setAskErr("");
+    try {
+      const res = await postServerAgent(machine, {
+        action: "update",
+        id: selectedAgent.id,
+        ai: nextAi || null,
+        model: nextModel || null,
+      });
+      if (!res || res.ok === false) {
+        setAskErr((res && res.error) || "Could not update model.");
+        return;
+      }
+      await reloadHub(machine, true);
+      if (activeChatId) {
+        const snapRes = await api(at(machine, "/api/server-agents"), {
+          action: isDirectorSelected ? "director_chat" : "chat_open",
+          ...(isDirectorSelected ? {} : { id: selectedAgent.id }),
+        }).catch(() => null);
+        if (snapRes?.snapshot && snapRes.chat_id) {
+          const cid = qualifyId(machine, snapRes.chat_id);
+          const pane = H.agents.get(cid);
+          if (pane && snapRes.snapshot.ai) pane.ai = snapRes.snapshot.ai;
+        }
+      }
+    } finally {
+      setModelSaving(false);
+    }
+  };
+
   const agentNameTitle = isDirectorSelected ? (director?.name || "Director") : (selectedAgent?.name || "Agent");
   const visibleRows = activeTl ? activeTl.rows.filter((r) => r.k !== "hello") : [];
   const metaParts: string[] = [];
   if (hasServer) metaParts.push(activeChatPane?.busy ? "Working" : agentStatusLabel(selStatus));
-  if (selectedAgent?.ai) {
-    metaParts.push(aiName(selectedAgent.ai) + (selectedAgent.model ? ` · ${selectedAgent.model}` : ""));
+  if (hasServer && selectedAgent) {
+    metaParts.push(
+      resolvedModel.effectiveModelLabel
+        ? `${resolvedModel.effectiveAiLabel} · ${resolvedModel.effectiveModelLabel}`
+        : resolvedModel.effectiveAiLabel
+    );
   }
   const hasAgentMenuItems = !!(hasServer && selectedAgent);
   const chatBusy = !!activeChatPane?.busy;
@@ -890,6 +948,51 @@ export function RoutinesWindow() {
                         </svg>
                       </button>
                     </div>
+                    {selectedAgent && (
+                      <div class="dir-composer-bar">
+                        <select
+                          id="dir-ai-pick"
+                          class="dir-model-sel"
+                          aria-label="AI provider"
+                          disabled={modelSaving || chatBusy}
+                          title={chatBusy ? "Wait for the current reply to finish before switching AI" : "Choose AI provider"}
+                          value={resolvedModel.effectiveAi}
+                          onChange={(e) => {
+                            const nextAi = (e.target as HTMLSelectElement).value;
+                            void updateAgentModel(nextAi, null);
+                          }}
+                        >
+                          {availableAis.map(([id, label]) => (
+                            <option key={id} value={id}>{label}</option>
+                          ))}
+                        </select>
+                        <select
+                          id="dir-model-pick"
+                          class="dir-model-sel dir-model-sel-wide"
+                          aria-label="Model"
+                          disabled={modelSaving}
+                          title="Choose model (applies to chat, @director, Telegram, and jobs)"
+                          value={selectedAgent.model || ""}
+                          onChange={(e) => {
+                            const nextModel = (e.target as HTMLSelectElement).value;
+                            void updateAgentModel(resolvedModel.effectiveAi, nextModel || null);
+                          }}
+                        >
+                          <option value="">
+                            {resolvedModel.defaultModelLabel
+                              ? `Default (${resolvedModel.defaultModelLabel})`
+                              : "Default model"}
+                          </option>
+                          {availableModels.map(([id, label]) => (
+                            <option key={id} value={id}>{label}</option>
+                          ))}
+                          {hasCustomSelectedModel && selectedAgent.model && (
+                            <option value={selectedAgent.model}>{selectedAgent.model}</option>
+                          )}
+                        </select>
+                        {modelSaving && <span class="dir-model-saving">Saving…</span>}
+                      </div>
+                    )}
                   </form>
                 </div>
               </>

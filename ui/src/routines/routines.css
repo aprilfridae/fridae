@@ -658,6 +658,53 @@ textarea.dir-composer-in {
   user-select: text;
 }
 
+.dir-composer-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 4px 10px 8px 12px;
+  border-top: 1px solid var(--line-soft, rgba(128, 128, 128, 0.14));
+}
+
+.dir-model-sel {
+  height: 26px;
+  padding: 0 22px 0 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-2);
+  background: var(--bg-soft, rgba(128, 128, 128, 0.08));
+  border: 1px solid var(--line);
+  border-radius: var(--r-s);
+  cursor: pointer;
+  outline: none;
+  max-width: 140px;
+  text-overflow: ellipsis;
+}
+
+.dir-model-sel-wide {
+  max-width: 240px;
+}
+
+.dir-model-sel:hover:not(:disabled) {
+  color: var(--ink);
+  border-color: var(--line-hi, var(--line));
+}
+
+.dir-model-sel:focus-visible {
+  box-shadow: 0 0 0 2px var(--accent-soft, rgba(99, 102, 241, 0.35));
+}
+
+.dir-model-sel:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.dir-model-saving {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
 /* Fold-away Jobs | Plans side drawer interior (outer chrome is .board / .bd-* via SideDrawer) */
 .dir-side-tabs {
   flex: none;

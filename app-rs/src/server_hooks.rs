@@ -2706,6 +2706,11 @@ fn run_telegram_director_chat(bot_token: String, chat_id: String, message: Strin
         thread::sleep(Duration::from_millis(250));
     }
 
+    if let Some(ref target_ai) = ag.ai {
+        let _ = chat.switch_ai(target_ai);
+    }
+    chat.set_pinned_model(ag.model.clone());
+
     let prompt = format!(
         "[From Telegram chat {chat_id}]\n{message}\n\n(The user messaged you from Telegram. Reply directly and concisely — your reply will be sent back to their Telegram chat.)"
     );

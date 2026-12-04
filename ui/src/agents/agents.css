@@ -319,6 +319,7 @@
 .ag-mono-in { font-family: var(--mono); font-size: 12.5px; }
 .ag-ai-ctl { max-width: 560px !important; }
 .ag-model-in { width: 170px; }
+.ag-model-sel { min-width: 190px; max-width: 240px; }
 .ag-select-sm { width: auto; min-width: 170px; }
 .ag-select-xs { width: auto; min-width: 126px; }
 .ag-num-in { width: 112px; font-variant-numeric: tabular-nums; }

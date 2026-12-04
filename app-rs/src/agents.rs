@@ -4663,6 +4663,20 @@ impl Agent {
         }
     }
 
+    /// Update a server-agent chat's pinned model override (`None` follows the AI's default) and persist it.
+    pub fn set_pinned_model(&self, model: Option<String>) {
+        {
+            let mut st = self.st.lock().unwrap();
+            let model = model.filter(|m| !m.is_empty());
+            st.model = model.clone();
+            st.last_ask.model = model.clone();
+            for (_, _, a) in st.queue.iter_mut() {
+                a.model = model.clone();
+            }
+        }
+        self.save();
+    }
+
     /// The user picks which of the chat's AI's accounts it runs on (the chat's account button): "" the user's own,
     /// else an added account's folder name, which must be one that is set up (`accounts::ready`: its folder is the
     /// app's and an account of its own is signed in there). It counts from the chat's next turn (`turn_account`),

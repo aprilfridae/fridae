@@ -37,6 +37,7 @@ import {
   type WorktreeMode,
 } from "./agents";
 import { findDirectorAgent } from "./servers";
+import { defaultModelFor, serverAis, serverModelsFor, useServerAiCatalog } from "./serverModels";
 
 export type AgentsTabProps = {
   machine: string;
@@ -183,9 +184,9 @@ export function AgentsTab({
   editorRequest,
 }: AgentsTabProps) {
   const projects = useStore((s) => s.projects);
-  const ais = useStore((s) => s.ais);
   const curProj = useStore((s) => s.curProj);
   const webMode = useStore((s) => !!s.status?.web_mode);
+  const aiCatalog = useServerAiCatalog(machine);
 
   const effLimits = limits || DEFAULT_AGENT_LIMITS;
   const allowPathInput = webMode || !!machine;
@@ -577,6 +578,11 @@ export function AgentsTab({
     const skillOptions = [...new Set([...availableSkills, ...draft.skills])].sort((a, b) => a.localeCompare(b));
     const noteBytes = bytesOfNotepad(draft.notepad);
     const noteMaxKb = Math.max(1, Math.round(effLimits.max_notepad_total_bytes / 1024));
+    const editAis = serverAis(aiCatalog);
+    const editEffectiveAi = draft.ai || aiCatalog?.defaultAi || "claude";
+    const editModels = serverModelsFor(aiCatalog, editEffectiveAi);
+    const editDefaultModel = defaultModelFor(aiCatalog, editEffectiveAi);
+    const hasCustomModel = !!draft.model && !editModels.some(([id]) => id === draft.model);
 
     return (
       <form class="ag-form" onSubmit={handleSave}>
@@ -702,8 +708,8 @@ export function AgentsTab({
         <Group title="AI, Skills & Execution">
           <SettingsRow
             labelFor="ag-ai"
-            title="AI & model pin"
-            desc="Leave unset to follow the server's default AI, or pin a specific model and thinking effort."
+            title="AI & model"
+            desc="Choose which AI provider, model, and thinking effort this agent uses everywhere (chat, @director, Telegram, and jobs)."
             ctlCls="ag-ai-ctl"
             ctl={
               <>
@@ -711,21 +717,30 @@ export function AgentsTab({
                   id="ag-ai"
                   class="r-sel ag-select-sm"
                   value={draft.ai}
-                  onChange={(e) => setDraft({ ...draft, ai: (e.target as HTMLSelectElement).value })}
+                  onChange={(e) => setDraft({ ...draft, ai: (e.target as HTMLSelectElement).value, model: "" })}
                 >
-                  <option value="">Follow default AI</option>
-                  {ais.map(([id, label]) => (
+                  <option value="">Default ({aiName(aiCatalog?.defaultAi || "claude")})</option>
+                  {editAis.map(([id, label]) => (
                     <option key={id} value={id}>{label}</option>
                   ))}
                 </select>
-                <input
-                  type="text"
-                  class="field ag-model-in"
-                  placeholder="Model (optional)"
-                  aria-label="Optional model override"
+                <select
+                  id="ag-model"
+                  class="r-sel ag-model-sel"
+                  aria-label="Model"
                   value={draft.model}
-                  onInput={(e) => setDraft({ ...draft, model: (e.target as HTMLInputElement).value })}
-                />
+                  onChange={(e) => setDraft({ ...draft, model: (e.target as HTMLSelectElement).value })}
+                >
+                  <option value="">
+                    {editDefaultModel.label ? `Default (${editDefaultModel.label})` : "Default model"}
+                  </option>
+                  {editModels.map(([id, label]) => (
+                    <option key={id} value={id}>{label}</option>
+                  ))}
+                  {hasCustomModel && (
+                    <option value={draft.model}>{draft.model}</option>
+                  )}
+                </select>
                 <select
                   class="r-sel ag-select-xs"
                   aria-label="Reasoning effort"
