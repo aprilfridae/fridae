@@ -17,8 +17,10 @@ import {
 import {
   findDirectorAgent,
   openDirectorChat,
+  registerDirectorChatId,
   useHeadlessServers,
 } from "../agents/servers";
+import { openDirectorMenu } from "./ProjectMenu";
 
 type DirectorSummary = {
   agents: ServerAgent[];
@@ -57,6 +59,9 @@ export function DirectorRow() {
       ]);
       if (!alive || req !== reqRef.current) return;
       const agents = agRes.ok ? agRes.agents : [];
+      const dir = findDirectorAgent(agents);
+      const rawDirChat = dir?.standing_chat_id || dir?.chat_id || dir?.last_chat_id || "";
+      if (rawDirChat) registerDirectorChatId(serverId, qualifyId(serverId, rawDirChat));
       const tasks = tqRes.ok ? tqRes.tasks : [];
       const plans =
         rtRes && rtRes.ok && Array.isArray(rtRes.routines)
@@ -124,7 +129,15 @@ export function DirectorRow() {
   };
 
   return (
-    <div class={"dir-pin" + (isOn ? " on" : "")} id="dir-pin">
+    <div
+      class={"dir-pin" + (isOn ? " on" : "")}
+      id="dir-pin"
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openDirectorMenu(primary.id, standingChatId || "", { x: e.clientX, y: e.clientY });
+      }}
+    >
       <button
         type="button"
         class="dir-pin-main"
@@ -143,8 +156,8 @@ export function DirectorRow() {
       <button
         type="button"
         class="dir-pin-hub"
-        aria-label="Open Director hub"
-        title="Director hub — agents, jobs, plans, connections & skills"
+        aria-label="Open Agent Panel"
+        title="Open Agent Panel — agents, chats, jobs, plans & memory"
         onClick={(e) => {
           e.stopPropagation();
           openRoutines("overview");

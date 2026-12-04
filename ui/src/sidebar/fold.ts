@@ -57,6 +57,14 @@ export const xpTab = new Map<string, string>();
 /* the element of a list, by its key */
 export const boxOf = (key: string) => document.getElementById((key[0] === "k" ? "kids-" : "old-") + key.slice(2));
 
+/* Earlier closed chats inline toggles (per loose-chats section or per project name key), kept in memory per session. */
+const earlierExpanded = new Set<string>();
+export const earlierOpen = (key: string) => earlierExpanded.has(key);
+export function toggleEarlier(key: string) {
+  if (!earlierExpanded.delete(key)) earlierExpanded.add(key);
+  redraw.poke();
+}
+
 /* When each expert was last at work (ms). A saved one: when its chat was last saved, as first heard (opening an old
    expert to read it, and closing it again, saves it anew, and that is not work). An open one: its last start or end
    of a turn seen by the page. An expert idle for longer than XP_IDLE is listed under "earlier", out of the way. */

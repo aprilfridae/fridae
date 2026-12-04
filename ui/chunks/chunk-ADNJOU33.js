@@ -1,1 +1,0 @@
-import{q as t}from"./chunk-HJDU7WG6.js";var r="overview-mode";function c(){try{return localStorage.getItem(r)==="knowledge"?"knowledge":"chats"}catch{return"chats"}}var o=t(c());function a(e){if(o.get()!==e){o.set(e);try{localStorage.setItem(r,e)}catch{}}}export{o as a,a as b};

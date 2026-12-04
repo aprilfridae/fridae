@@ -1,4 +1,5 @@
 import { api as apiCall } from "../api";
+import { isDirectorChatId } from "../agents/servers";
 
 export const docEl = (id: string) => document.getElementById(id) as any;
 
@@ -197,7 +198,12 @@ export function pane(id: string) {
 
 export function projectChats(key: string) {
   return [...app.agents.values()].filter(
-    (p) => isChat(p) && projKey(p) === key && (p.started || p.busy || p.id === app.current || (key && !p.started))
+    (p) =>
+      isChat(p) &&
+      !p.persistent &&
+      !isDirectorChatId(p.id) &&
+      projKey(p) === key &&
+      (p.started || p.busy || p.id === app.current || (key && !p.started))
   );
 }
 

@@ -3,7 +3,7 @@
    an expert's: Close, Delete; No project's: New chat. It opens at the pointer on a right-click (or Control-click on a
    Mac), under a project's ... button, or beside the row for Shift+F10 and the Menu key. The arrow keys move in it,
    Escape closes it, and the keyboard goes back to the row. */
-import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { cell, store } from "../store";
 import { host } from "../host";
@@ -15,13 +15,15 @@ import { machineOf } from "../remote/route";
 import { BOXES, boxOfProject } from "./model";
 import { apps, loadApps, openIn } from "../project/apps";
 import { moveChat, moveTargets } from "./moveChat";
+import { clearDirectorChat, isDirectorChatId, openDirectorChat } from "../agents/servers";
+import { openRoutines } from "../windows";
 
 type At = Element | { x: number; y: number };
-/* whose menu: a project ("p", `path` its folder), a chat ("c") or an expert ("x") (`path` its id), or No project
-   ("none", `path` "" here or "<machine>~") */
-export type MenuKind = "p" | "c" | "x" | "none";
+/* whose menu: a project ("p", `path` its folder), a chat ("c") or an expert ("x") (`path` its id), No project
+   ("none", `path` "" here or "<machine>~"), or the standing Director fixture ("dir") */
+export type MenuKind = "p" | "c" | "x" | "none" | "dir";
 /* the menu that is open (`on`), or the one last shown: its rows stay as they were while it fades */
-export const menu = cell<{ kind: MenuKind; path: string; name: string; at: At; on: boolean; n: number }>({ kind: "p", path: "", name: "Project", at: { x: 0, y: 0 }, on: false, n: 0 });
+export const menu = cell<{ kind: MenuKind; path: string; name: string; serverId?: string; at: At; on: boolean; n: number }>({ kind: "p", path: "", name: "Project", at: { x: 0, y: 0 }, on: false, n: 0 });
 /* the project whose menu is open, "" for none */
 export const menuPath = () => (menu.get().on && menu.get().kind === "p" ? menu.get().path : "");
 /* a row's data-k in the sidebar */
@@ -42,6 +44,11 @@ export function openMenu(path: string, at: At) {
   closeMenu(false); host.closePops(); loadApps();
   menu.set({ kind: "p", path, name: pr.name, at, on: true, n: menu.get().n + 1 });
 }
+export function openDirectorMenu(serverId: string, chatId: string, at: At) {
+  closeMenu(false); host.closePops();
+  menu.set({ kind: "dir", path: chatId, serverId, name: "Director", at, on: true, n: menu.get().n + 1 });
+}
+
 /* a sidebar row's data-k ("p:", "c:", "x:", "none"), as the right-click finds it; false when it has no menu */
 export function openRowMenu(k: string, at: At): boolean {
   if (k.startsWith("p:")) { openMenu(k.slice(2), at); return true; }
@@ -79,7 +86,7 @@ async function pinChat(id: string, on: boolean) {
 }
 /* Archive: a finished chat closes and leaves the sidebar and the chat list, without being deleted. Settings › Chats
    lists it, to open or put back. */
-async function archiveChat(id: string, name: string) {
+export async function archiveChat(id: string, name: string) {
   if (busyArchive.has(id)) return;
   busyArchive.add(id);
   try {
@@ -100,6 +107,9 @@ async function moveToBox(path: string, box: string, label: string) {
 
 export function ProjectMenu() {
   const m = menu.use(), ref = useRef<HTMLDivElement>(null), openWith = apps.use();
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [clearing, setClearing] = useState(false);
+  useEffect(() => { setConfirmClear(false); setClearing(false); }, [m.n, m.on]);
   /* where: the pointer, or under what opened it; kept inside the window */
   useLayoutEffect(() => {
     const el = ref.current; if (!el || !m.on) return;
@@ -124,27 +134,57 @@ export function ProjectMenu() {
     else if (ev.key === "Home" || ev.key === "End") { ev.preventDefault(); items[ev.key === "Home" ? 0 : items.length - 1].focus(); }
   };
   const path = m.path, item = (text: string, run: () => void, cls?: string) => <button role="menuitem" class={cls} tabIndex={-1} onClick={() => { closeMenu(false); run(); }}>{text}</button>;
+  if (m.kind === "dir") {
+    const srvId = m.serverId || "";
+    const handleClear = async () => {
+      if (!confirmClear) { setConfirmClear(true); return; }
+      if (clearing) return;
+      setClearing(true);
+      const res = await clearDirectorChat(srvId);
+      setClearing(false);
+      closeMenu(false);
+      if (res.ok) host.say("Director conversation cleared.");
+      else host.say(res.error || "Could not clear Director conversation.");
+    };
+    return (
+      <div class={"menu ctx" + (m.on ? " on" : "")} id="proj-menu" ref={ref} role="menu" aria-label="Director" onKeyDown={keys}>
+        {item("Open", () => void openDirectorChat(srvId))}
+        {item("Open Agent Panel", () => openRoutines("overview"))}
+        <hr />
+        <button
+          role="menuitem"
+          class="danger"
+          tabIndex={-1}
+          disabled={clearing}
+          onClick={() => void handleClear()}
+        >
+          {clearing ? "Clearing…" : confirmClear ? "Confirm clear conversation" : "Clear conversation…"}
+        </button>
+      </div>
+    );
+  }
   if (m.kind !== "p") {
     const c = m.kind === "none" ? null : chatOf(path), back = () => { const row = rowOf(keyOf(m.kind, path)); if (row) row.focus(); };
+    const isDir = isDirectorChatId(path) || !!store.get().chats.find((x) => x.id === path && x.persistent);
     /* pinned and archived are kept by this computer's chats (another computer's chat has its own menu there) */
-    const mine = !!c && m.kind === "c" && c.open && !machineOf(path), pinned = mine && pinnedIds().includes(path);
-    const moves = c && m.kind === "c" && c.open && !c.busy ? moveTargets(path) : [];
+    const mine = !isDir && !!c && m.kind === "c" && c.open && !machineOf(path), pinned = mine && pinnedIds().includes(path);
+    const moves = !isDir && c && m.kind === "c" && c.open && !c.busy ? moveTargets(path) : [];
     return (
       <div class={"menu ctx" + (m.on ? " on" : "")} id="proj-menu" ref={ref} role="menu" aria-label={m.name} onKeyDown={keys}>
         {m.kind === "none" && item("New chat", () => host.newChat(path))}
         {c && item("Open", () => host.openChatById(path))}
-        {c && m.kind === "c" && c.open && item("Rename", () => renameChat(path))}
+        {!isDir && c && m.kind === "c" && c.open && item("Rename", () => renameChat(path))}
         {mine && item(pinned ? "Unpin from top" : "Pin to top", () => { pinChat(path, !pinned); back(); })}
         {/* closing stops it if it is working; it stays among the saved chats */}
-        {c && c.open && item(c.busy ? "Stop and close" : "Close", () => { closeChat(path); back(); })}
+        {!isDir && c && c.open && item(c.busy ? "Stop and close" : "Close", () => { closeChat(path); back(); })}
         {/* a finished chat only: one at work is stopped or let finish first */}
         {mine && !c!.busy && item("Archive", () => archiveChat(path, c!.name))}
         {/* to another project of its computer (its row can be dragged there too): never while it works */}
         {moves.length > 0 && <hr />}
         {moves.length > 0 && <div class="menu-sub" role="presentation">Move to</div>}
         {moves.length > 0 && <div class="menu-moves" role="presentation">{moves.map((t) => item(t.name, () => { moveChat(path, t.to); back(); }))}</div>}
-        {c && <hr />}
-        {c && item(m.kind === "x" ? "Delete expert…" : "Delete chat…", () => askDeleteChat(path), "danger")}
+        {!isDir && c && <hr />}
+        {!isDir && c && item(m.kind === "x" ? "Delete expert…" : "Delete chat…", () => askDeleteChat(path), "danger")}
       </div>
     );
   }

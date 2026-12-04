@@ -4,6 +4,8 @@ import {
   projectChats, samePath, stageName, stagesDone, startStep,
 } from "./state";
 import { paintBoard, stepsToStore, swarmFocus, swarmPrime } from "./board";
+import { host } from "../host";
+import { isDirectorChatId } from "../agents/servers";
 
 export const chatPoke = () => fridaeApp().chat.poke();
 export const paintComposer = () => chatPoke();
@@ -37,7 +39,7 @@ export function sideToStore() {
       id: p.id, name: p.name || "", project: projKey(p), own: !!p.project, want: !!app.wantProj[p.id],
       parent: p.parent || "", helper: isHelper(p),
       started: !!p.started, busy: !!p.busy, now: p.now || "", last: p.last || "", ai: p.ai || "",
-      runsOn: p.runsOn || "", expert: p.expert || "", replay: !!p.replay,
+      runsOn: p.runsOn || "", expert: p.expert || "", replay: !!p.replay, persistent: !!p.persistent,
       asking: !!p.asking,   /* an AI's question waits for the user there (ask_user): the sidebar's dot */
       when: app.xpWhen.get(p.id) || 0,
       xps: Object.values(p.xps || {}).map((x: any) => ({ id: x.id, name: x.name, expert: x.expert, runsOn: x.runsOn, at: x.at })),
@@ -163,7 +165,17 @@ export async function ensureChat(key: string, fresh?: boolean) {
     const m = machineOf(key), there = isHome(key) ? "" : key;
     const p = fresh
       ? null
-      : [...app.agents.values()].find((x) => isChat(x) && !x.started && !x.busy && !x.project && !x.seed && machineOf(x.id) === m);
+      : [...app.agents.values()].find(
+          (x) =>
+            isChat(x) &&
+            !x.started &&
+            !x.busy &&
+            !x.project &&
+            !x.seed &&
+            !x.persistent &&
+            !isDirectorChatId(x.id) &&
+            machineOf(x.id) === m
+        );
     let id = p && p.id;
     if (!id) {
       const r = await api(m ? fridaeApp().remote.at(m, "/api/new") : "/api/new", { ai: defaultAi() });
@@ -314,6 +326,7 @@ export async function openSaved(id: string, tab?: string) {
   let r: any;
   try { r = await api("/api/open-chat", { id }); } catch { r = { ok: false }; }
   if (!r.ok) { note("That chat could not be opened."); return; }
+  if (Array.isArray(r.snapshot) && r.snapshot.length) host.hydrateSnapshot(r.agent, r.snapshot);
   loadHistory();
   if (mine !== app.openSeq) return;
   if (app.agents.has(r.agent)) { select(r.agent); if (tab) setView(tab); }

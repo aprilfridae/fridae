@@ -3,10 +3,11 @@
 import { host } from "../host";
 import { memo } from "../ui/memo";
 import { foldProj, foldSide } from "./ease";
-import { setBoxShut, setXpOpen, xpOld, xpOpen } from "./fold";
+import { setBoxShut, setXpOpen, toggleEarlier, xpOld, xpOpen } from "./fold";
 import { openMenu } from "./ProjectMenu";
-import type { ExpertRow, MoreRow } from "./model";
+import type { EarlierToggleRow, ExpertRow, MoreRow, PastChatRow, SecRow } from "./model";
 import { AiLogo, AI_NAME } from "../ui/AiLogo";
+import { ago } from "../util";
 import { bare } from "../remote/route";
 import { ProjectIcon } from "../ui/projectIcon";
 import { Stars } from "../chat/Twinkle";
@@ -70,26 +71,6 @@ export const ProjectRow = memo(function ProjectRow({ path, name, game, cls, n, s
   );
 });
 
-/* `path`: "" for this computer's chats of no project, "<machine>~" for another computer's. Pressed while in front, its
-   chats fold away or open again, as a project's do. */
-export const NoneRow = memo(function NoneRow({ path, cls, busy, ais, where, open, fold, front }: { path: string; cls: string; busy: boolean; ais: string; where: string; open: boolean; fold: string; front: boolean }) {
-  const press = () => {
-    if (front) { foldProj(fold, !open); return; }
-    if (!open) foldProj(fold, true);
-    host.showProject(path);
-  };
-  return <button class={"proj none" + cls + (open ? " open" : "")} title={where ? "Chats on " + where.split(" · ")[0] + " that belong to no project" : "Chats that belong to no project"} data-k={path ? "none:" + path.slice(0, -1) : "none"} data-fold={fold} aria-expanded={open ? "true" : "false"} onClick={press}><span class="p-ico">{LOOSE}</span><span class="p-name"><b>No project</b><Where where={where} /></span><span class="state" title={busy ? "Agents are working on it" : undefined}><NewChat path={path} name="No project" />{busy && <WorkAtom />}</span>
-    <span class="p-fold" aria-hidden="true" title={open ? "Fold away its chats" : "Show its chats"} onClick={(ev) => { ev.stopPropagation(); foldProj(fold, !open); }}>{FOLD}</span></button>;
-});
-
-export const AddRow = memo(function AddRow({ on }: { on: boolean }) {
-  return (
-    <button class={"proj add" + (on ? " on" : "")} data-k="add" onClick={() => host.showNewProject()}>
-      <span class="p-ico"><svg width="11" height="11" viewBox="0 0 11 11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M5.5 1.5v8M1.5 5.5h8" /></svg></span><b>New project</b>
-    </button>
-  );
-});
-
 /* a pinned chat's small pin, after its name (Pin to top in its right-click menu) */
 const PIN = <svg aria-hidden="true" width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M7.6 1.5l2.9 2.9-1.6.6-1.9 1.9.2 2.2-1 1-2.1-2.1-2.4 2.4M3 6.9 1.9 5.9l1-1 2.2.2 1.9-1.9z" /></svg>;
 type ChatProps = { id: string; name: string; on: boolean; live: boolean; count: number; open: boolean; active: boolean; tip: string; ai: string; where: string; pinned: boolean; asking: boolean };
@@ -125,5 +106,54 @@ export const MoreRowView = memo(function MoreRowView({ id, text, open, tip }: Om
       <button class="s-more" data-k={"m:" + id} data-of={"c:" + id} aria-controls={"old-" + id} aria-expanded={open ? "true" : "false"} title={tip}
         onClick={() => foldSide("o:" + id, xpOld.has(id), () => { if (!xpOld.delete(id)) xpOld.add(id); })}>{CHEVRON}<span>{text}</span></button>
     </div>
+  );
+});
+
+export const SecHeaderRow = memo(function SecHeaderRow({ label, action, tip, divider, active }: Omit<SecRow, "t" | "key">) {
+  const onAdd = () => {
+    if (action === "new-loose") host.newChat("");
+    else host.showNewProject();
+  };
+  return (
+    <div class={"s-sec" + (divider ? " div" : "") + (active ? " on" : "")}>
+      <span class="s-sec-label">{label}</span>
+      <button type="button" class="s-sec-btn" title={tip} aria-label={tip} onClick={onAdd}>
+        <svg aria-hidden="true" width="11" height="11" viewBox="0 0 11 11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M5.5 1.5v8M1.5 5.5h8" /></svg>
+      </button>
+    </div>
+  );
+});
+
+export const EarlierToggleRowView = memo(function EarlierToggleRowView({ scope, count, open }: Omit<EarlierToggleRow, "t" | "key">) {
+  return (
+    <button
+      type="button"
+      class="s-earlier-btn"
+      data-k={"et:" + scope}
+      aria-expanded={open ? "true" : "false"}
+      title={(open ? "Hide" : "Show") + " " + count + " earlier closed " + (count === 1 ? "chat" : "chats")}
+      onClick={() => toggleEarlier(scope)}
+    >
+      {CHEVRON}
+      <span>Earlier · {count}</span>
+    </button>
+  );
+});
+
+export const PastChatRowView = memo(function PastChatRowView({ id, name, ai, updated, where }: Omit<PastChatRow, "t" | "key">) {
+  const when = updated ? ago(updated) : "";
+  return (
+    <button
+      type="button"
+      class="s-past"
+      data-k={"past:" + id}
+      title={[name, AI_NAME[ai] || ai, when, where ? "on " + where : ""].filter(Boolean).join(" · ")}
+      onClick={() => void host.openSaved(id, "chat")}
+    >
+      <b>{name}</b>
+      {where && <span class="s-where">{where}</span>}
+      {when && <small class="s-past-age">{when}</small>}
+      <span class="s-ai" title={AI_NAME[ai] || ai}><AiLogo ai={ai} size={12} /></span>
+    </button>
   );
 });

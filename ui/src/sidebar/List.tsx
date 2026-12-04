@@ -8,17 +8,18 @@ import { autoXpOpen, grow, redraw, xpTab } from "./fold";
 import { rowsOf, type Row } from "./model";
 import { closeMenu, menu, openRowMenu } from "./ProjectMenu";
 import { keyMove, startDrag } from "./drag";
-import { AddRow, CatRow, ChatRow, ExpertRowView, MoreRowView, NoneRow, ProjectRow } from "./rows";
+import { CatRow, ChatRow, EarlierToggleRowView, ExpertRowView, MoreRowView, PastChatRowView, ProjectRow, SecHeaderRow } from "./rows";
 
 function draw(r: Row, menuAt: string): any {
   switch (r.t) {
     case "proj": return <ProjectRow key={r.key} path={r.path} name={r.name} game={r.game} cls={r.cls} n={r.n} strong={r.strong} working={r.working} menu={menuAt === r.path} ais={r.ais} where={r.where} open={r.open} fold={r.fold} front={r.front} xp={r.xp} />;
     case "cat": return <CatRow key={r.key} box={r.box} label={r.label} shut={r.shut} n={r.n} />;
     case "chat": return <ChatRow key={r.key} id={r.id} name={r.name} on={r.on} live={r.live} count={r.count} open={r.open} active={r.active} tip={r.tip} ai={r.ai} where={r.where} pinned={r.pinned} asking={r.asking} />;
-    case "none": return <NoneRow key={r.key} path={r.path} cls={r.cls} busy={r.busy} ais={r.ais} where={r.where} open={r.open} fold={r.fold} front={r.front} />;
+    case "sec": return <SecHeaderRow key={r.key} label={r.label} action={r.action} tip={r.tip} divider={r.divider} active={r.active} />;
+    case "earlier-toggle": return <EarlierToggleRowView key={r.key} scope={r.scope} count={r.count} open={r.open} />;
+    case "past": return <PastChatRowView key={r.key} id={r.id} name={r.name} ai={r.ai} updated={r.updated} where={r.where} />;
     /* a project and, the one in front, its chats: a box of its own */
     case "pbox": return <div key={r.key} class={"pbox" + (r.on ? " on" : "") + (r.off ? " off" : "")} data-box={r.path} data-cat={r.box} data-fold={r.fold}>{r.rows.map((x) => draw(x, menuAt))}</div>;
-    case "add": return <AddRow key={r.key} on={r.on} />;
     case "expert": return <ExpertRowView key={r.key} id={r.id} of={r.of} cls={r.cls} dot={r.dot} ai={r.ai} who={r.who} job={r.job} small={r.small} turnTip={r.turnTip} tip={r.tip} on={r.on} tab={r.tab} />;
     case "more": return <MoreRowView key={r.key} id={r.id} text={r.text} open={r.open} tip={r.tip} />;
     /* a chat's experts: a window (.s-kids) over its rows (.s-in), which eases open and shut as a whole (ease.ts) */
@@ -28,7 +29,7 @@ function draw(r: Row, menuAt: string): any {
 
 export function List() {
   const nav = useStore((s) => s.nav), chats = useStore((s) => s.chats), projects = useStore((s) => s.projects), review = useStore((s) => s.review), reviewDone = useStore((s) => s.reviewDone);
-  const saved = useStore((s) => s.saved), teams = useStore((s) => s.teams), ais = useStore((s) => s.ais), machines = useStore((s) => s.machines), defaultAi = useStore((s) => { const d = ((s.status || {}).ai || {}).default; return s.ais.some((a) => a[0] === d) ? d : "claude"; });
+  const saved = useStore((s) => s.saved), teams = useStore((s) => s.teams), ais = useStore((s) => s.ais), machines = useStore((s) => s.machines), directorChatIds = useStore((s) => s.directorChatIds), defaultAi = useStore((s) => { const d = ((s.status || {}).ai || {}).default; return s.ais.some((a) => a[0] === d) ? d : "claude"; });
   const m = menu.use(), list = useRef<HTMLElement>(null), front = useRef<string | null>(null), addWas = useRef<number | null>(null);
   redraw.use();
   /* an expert in front is shown in the sidebar transiently under its chat (without persisting xpFold) */
@@ -42,7 +43,7 @@ export function List() {
   if (grow.size && list.current) { endEase(); const add = !sideCalm() && list.current.querySelector(".proj.add"); if (add) addWas.current = add.getBoundingClientRect().top; }
   /* the row the keyboard is on, noted before anything moves (an expert's row may change lists) */
   const at = document.activeElement as HTMLElement | null, had = list.current && at && list.current.contains(at) ? at.dataset.k || "" : "";
-  const rows = rowsOf({ nav, chats, projects, review, reviewDone, saved, teams, ais, machines, defaultAi }, Date.now());
+  const rows = rowsOf({ nav, chats, projects, review, reviewDone, saved, teams, ais, machines, directorChatIds, defaultAi }, Date.now());
   useLayoutEffect(() => {
     const el = list.current; if (!el) return;
     const now = document.activeElement as HTMLElement | null;

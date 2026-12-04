@@ -2,8 +2,9 @@ import {
   ONCE, OPEN_MENU, SHOW, STAGE_NAMES, SW, aiName, allowed, app, boxAis, boxStatus, caps,
   chatAi, chatKnown, docEl, fridaeApp, hooks, isChat, isGameProj, isHelper, isPage, leadsRun,
   modeKept, pane, parentFor, plainProj, prName, projKey, projState, projectChats, runActive,
-  setScale, slideMark, splitExpert, stageName, startStep, thingOf, xpState, memberOf,
+  setScale, slideMark, splitExpert, stageName, startStep, thingOf, xpState, memberOf, machineOf,
 } from "./state";
+import { eventFrom } from "../remote/route";
 import { addClips, attachedHere, bindBoardAndGlobalListeners, paintBoard, panelClosed, panelOpened, stepsSoon, swarmFocus, swarmPrime, swarmSoon } from "./board";
 import {
   allowCommands, closePops, closeProject, closeRoutines, closeSetup, closeUsage, ensureChat, helloNeeds,
@@ -127,6 +128,9 @@ function onEvent(e: any) {
       if (t) setView(t);
     }
     loadHistory();
+  } else if (e.kind === "agent_cleared") {
+    sideToStore();
+    loadHistory();
   } else if (e.kind === "helper_started") {
     paintSideSoon();
   } else if (e.kind === "project") {
@@ -230,6 +234,24 @@ async function poll() {
   }
 }
 
+function hydrateSnapshot(id: string, snapshot: any[]) {
+  if (!id || !Array.isArray(snapshot) || !snapshot.length) return;
+  const f = fridaeApp();
+  const existing = app.agents.get(id);
+  if (existing && (existing.started || existing.busy || f.chat.rows(id) > 1)) return;
+  const m = machineOf(id);
+  pane(id);
+  for (const raw of snapshot) {
+    const ev = m ? eventFrom(m, raw, false) : { ...raw, id: 0 };
+    if (!ev) continue;
+    if (!ev.agent) ev.agent = id;
+    onEvent(ev);
+    overviewNote(ev);
+  }
+  sideToStore();
+  if (app.current === id) f.chat.toLatest();
+}
+
 export function bootApp() {
   const f = fridaeApp();
   hooks.paintNeeds = paintNeeds;
@@ -317,6 +339,8 @@ export function bootApp() {
     setView,
     showProject,
     openChatById,
+    openSaved,
+    hydrateSnapshot,
     openWaiting,
     projectRenamed,
     projectDeleted,

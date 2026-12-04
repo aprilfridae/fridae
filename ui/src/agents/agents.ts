@@ -36,6 +36,15 @@ export const DEFAULT_AGENT_LIMITS: ServerAgentLimits = {
   max_reflections: 16,
 };
 
+export type AgentChatSummary = {
+  id: string;
+  name: string;
+  busy?: boolean;
+  standing?: boolean;
+  open?: boolean;
+  updated?: number;
+};
+
 export type ServerAgent = {
   id: string;
   name: string;
@@ -67,6 +76,7 @@ export type ServerAgent = {
   standing_chat_id?: string | null;
   chat_id?: string | null;
   last_chat_id?: string | null;
+  chats?: AgentChatSummary[];
   last_active_at?: number | null;
   last_error?: string | null;
   notepad: Record<string, string>;

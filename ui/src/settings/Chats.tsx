@@ -13,6 +13,7 @@ import { Field } from "../ui/Field";
 import { ListRow } from "../ui/Row";
 import { post } from "../util";
 import { closeSetup } from "../windows";
+import { isDirectorChatId } from "../agents/servers";
 
 /* T3 Code's two compaction settings (MIT; see THIRD_PARTY.md), for every AI: when an idle chat over 200,000 tokens is
    compacted, and how full a chat gets before it compacts by itself (400,000 tokens until changed; empty for the AI's
@@ -81,7 +82,9 @@ export async function unarchive(id: string, open: boolean) {
   } finally { unarchiving = false; }
 }
 function Archived() {
-  const saved = useStore((s) => s.saved), list: any[] = (saved as any).archived || [];
+  const saved = useStore((s) => s.saved);
+  useStore((s) => s.directorChatIds);
+  const list: any[] = ((saved as any).archived || []).filter((c: any) => !c.persistent && !isDirectorChatId(c.id));
   useStore((s) => s.ais);
   return (
     <Group id="set-archived" find="archive archived pin hidden restore put back" title="Archived chats">
@@ -101,7 +104,10 @@ let deleting = false;
 export function Chats() {
   const saved = useStore((s) => s.saved), [open, setOpen] = useState(false), [word, setWord] = useState("");
   useStore((s) => s.ais);
-  const all = saved.chats || [], gone = saved.deleted || [], unlocked = word.trim().toLowerCase() === "delete";
+  useStore((s) => s.directorChatIds);
+  const all = (saved.chats || []).filter((c: any) => !c.persistent && !isDirectorChatId(c.id));
+  const gone = (saved.deleted || []).filter((c: any) => !c.persistent && !isDirectorChatId(c.id));
+  const unlocked = word.trim().toLowerCase() === "delete";
   const row = (c: any, label: string, act: () => void, locked?: boolean) => (
     <ListRow name={c.name} line={aiName(c.ai || "claude") + " · " + ago(c.updated) + " · " + c.messages + (c.messages === 1 ? " message" : " messages")}>
       <button class="pill sm" aria-label={label + " " + c.name} disabled={locked} title={locked === undefined ? undefined : locked ? "Type delete in the box above first." : "Move this chat to Deleted."} onClick={act}>{label}</button>

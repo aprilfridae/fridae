@@ -3,11 +3,14 @@
    kept on this computer, for this window. */
 import { cell } from "../store";
 
-export type Mode = "chats" | "knowledge";
+export type Mode = "chats" | "knowledge" | "about";
 const KEY = "overview-mode";
 
 function kept(): Mode {
-  try { return localStorage.getItem(KEY) === "knowledge" ? "knowledge" : "chats"; } catch (e) { return "chats"; }
+  try {
+    const v = localStorage.getItem(KEY);
+    return v === "knowledge" || v === "about" ? v : "chats";
+  } catch (e) { return "chats"; }
 }
 export const ovMode = cell<Mode>(kept());
 export function setMode(m: Mode) {

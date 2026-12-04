@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useReducer } from "preact/hooks";
 import { api, reqId } from "../api";
 import { host } from "../host";
 import { at, bare } from "../remote/route";
-import { useStore } from "../store";
+import { store, useStore } from "../store";
 import { closeRoutines, closeSetup, closeUsage } from "../windows";
 import {
   AGENT_PRESETS,
@@ -29,6 +29,32 @@ const PROBE_RETRY_MS = 15_000;
 const probeCache = new Map<string, ProbeEntry>();
 const probeInFlight = new Set<string>();
 const probeSubs = new Set<() => void>();
+
+/* Registry mapping qualified standing Director chat IDs -> serverId so the sidebar, header,
+   and menu know immediately which chat IDs are protected standing Director threads. */
+const directorChatServer = new Map<string, string>();
+
+export function registerDirectorChatId(serverId: string, qualifiedChatId?: string | null) {
+  if (!qualifiedChatId) return;
+  const clean = qualifyId(serverId, bare(qualifiedChatId));
+  if (!clean) return;
+  directorChatServer.set(clean, serverId);
+  const cur = store.get().directorChatIds;
+  if (!cur.includes(clean)) {
+    store.set({ directorChatIds: [...cur, clean] });
+  }
+}
+
+export function isDirectorChatId(chatId?: string | null): boolean {
+  if (!chatId) return false;
+  if (directorChatServer.has(chatId)) return true;
+  return store.get().directorChatIds.includes(chatId);
+}
+
+export function directorForChat(chatId?: string | null): string | null {
+  if (!chatId) return null;
+  return directorChatServer.get(chatId) ?? null;
+}
 
 function notifyProbeSubs() {
   probeSubs.forEach((fn) => fn());
@@ -160,7 +186,7 @@ export function findDirectorAgent(agents: ServerAgent[]): ServerAgent | null {
 
 export async function ensureDirectorChat(
   serverId: string
-): Promise<{ ok: boolean; rawChatId?: string; chatId?: string; agent?: ServerAgent; error?: string }> {
+): Promise<{ ok: boolean; rawChatId?: string; chatId?: string; agent?: ServerAgent; snapshot?: any[]; error?: string }> {
   /* 1. Fast path: server-side `director_chat` action creates/returns Director + its standing chat. */
   const direct = await postServerAgent(serverId, { action: "director_chat" });
   const directRaw =
@@ -169,11 +195,14 @@ export async function ensureDirectorChat(
       : "";
   if (direct.ok && directRaw) {
     const cleanRaw = bare(directRaw);
+    const chatId = qualifyId(serverId, cleanRaw);
+    registerDirectorChatId(serverId, chatId);
     return {
       ok: true,
       rawChatId: cleanRaw,
-      chatId: qualifyId(serverId, cleanRaw),
+      chatId,
       agent: direct.agent,
+      snapshot: Array.isArray((direct as any).snapshot) ? (direct as any).snapshot : [],
     };
   }
 
@@ -218,11 +247,14 @@ export async function ensureDirectorChat(
   }
 
   const cleanRaw = bare(rawChatId);
+  const chatId = qualifyId(serverId, cleanRaw);
+  registerDirectorChatId(serverId, chatId);
   return {
     ok: true,
     rawChatId: cleanRaw,
-    chatId: qualifyId(serverId, cleanRaw),
+    chatId,
     agent: opened.agent || target,
+    snapshot: Array.isArray((opened as any).snapshot) ? (opened as any).snapshot : [],
   };
 }
 
@@ -233,12 +265,47 @@ export async function openDirectorChat(
   if (!res.ok || !res.chatId) {
     return { ok: false, error: res.error || "Could not open Director chat." };
   }
+  if (res.snapshot && res.snapshot.length) {
+    host.hydrateSnapshot(res.chatId, res.snapshot);
+  }
   closeSetup();
   closeUsage();
   closeRoutines();
   host.openChatById(res.chatId);
   window.dispatchEvent(new CustomEvent("fridae-agents-refresh"));
   return { ok: true, chat_id: res.chatId, agent: res.agent };
+}
+
+export async function clearDirectorChat(
+  serverId: string
+): Promise<{ ok: boolean; chatId?: string; agent?: ServerAgent; error?: string }> {
+  const r = await postServerAgent(serverId, { action: "director_clear" });
+  if (!r.ok) return { ok: false, error: r.error || "Could not clear Director conversation." };
+  const rawId = r.chat_id || r.agent?.standing_chat_id || "";
+  const chatId = rawId ? qualifyId(serverId, bare(rawId)) : undefined;
+  if (chatId) registerDirectorChatId(serverId, chatId);
+  window.dispatchEvent(new CustomEvent("fridae-agents-refresh"));
+  return { ok: true, chatId, agent: r.agent };
+}
+
+export async function createAgentChat(
+  serverId: string,
+  agentId: string,
+  title?: string
+): Promise<{ ok: boolean; rawChatId?: string; chatId?: string; agent?: ServerAgent; snapshot?: any[]; error?: string }> {
+  const payload: Record<string, any> = { action: "chat_new", id: agentId };
+  if (title && title.trim()) payload.title = title.trim();
+  const r = await postServerAgent(serverId, payload);
+  const raw = r.ok ? r.chat_id || "" : "";
+  if (!r.ok || !raw) {
+    return { ok: false, error: r.error || "Could not create chat for agent." };
+  }
+  const cleanRaw = bare(raw);
+  const chatId = qualifyId(serverId, cleanRaw);
+  const snapshot = Array.isArray((r as any).snapshot) ? (r as any).snapshot : [];
+  if (snapshot.length) host.hydrateSnapshot(chatId, snapshot);
+  window.dispatchEvent(new CustomEvent("fridae-agents-refresh"));
+  return { ok: true, rawChatId: cleanRaw, chatId, agent: r.agent, snapshot };
 }
 
 export async function sendToDirector(

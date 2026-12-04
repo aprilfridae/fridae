@@ -6,7 +6,11 @@ import { ago } from "../util";
 import { H } from "./host";
 import { poke, useTick } from "./chatStore";
 import { closePops } from "./compose";
-import { isHome } from "../remote/route";
+import { isHome, machineOf } from "../remote/route";
+import { useStore } from "../store";
+import { clearDirectorChat, directorForChat, isDirectorChatId, useHeadlessServers } from "../agents/servers";
+import { openRoutines } from "../windows";
+import { archiveChat } from "../sidebar/ProjectMenu";
 import { PullBar } from "./PullBar";
 import { jumpToLatest, useLatest } from "./Timeline";
 import { FindBar, finder, findClose } from "./Find";
@@ -19,92 +23,46 @@ import { askDeleteChat } from "../sidebar/DeleteChat";
 import { exportChat } from "./convo";
 import { Stars } from "./Twinkle";
 
-const DOWN = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3.5l2.5 2.5L7 3.5" /></svg>;
-const CLOSE = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M1.5 1.5l6 6M7.5 1.5l-6 6" /></svg>;
+const DOTS = <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><circle cx="3.5" cy="8" r="1.25" /><circle cx="8" cy="8" r="1.25" /><circle cx="12.5" cy="8" r="1.25" /></svg>;
 
-/* ---------- the bar over the page: where you are (the project's name, and in Promos or Overview which part), and at
+/* ---------- the bar over the page: where you are (the project's name, or Director live badge, and in Promos or 3D Map which part), and at
    its right, while the project in front has a studio run going, the run's play/pause and its menu, always in sight.
    The places themselves are chosen in the sidebar's foot, the control center (sidebar/Foot.tsx). ---------- */
 export function TopBar() {
   useTick(); promoPick.use(); lib.use(); const mode = ovMode.use();
+  const nav = useStore((s) => s.nav);
+  const directorChatIds = useStore((s) => s.directorChatIds);
+  const { primary, servers } = useHeadlessServers();
   const view = H.view, curProj = H.curProj, page = H.isPage(view);
+  const cur = nav.chat ? H.agents.get(nav.chat) : null;
+  const isDir = view === "chat" && !!cur && (!!cur.persistent || isDirectorChatId(cur.id) || directorChatIds.includes(cur.id));
+  const dirSrvId = isDir ? (directorForChat(cur.id) ?? (primary ? primary.id : "")) : null;
+  const dirSrvName = dirSrvId ? (servers.find((s) => s.id === dirSrvId)?.name || primary?.name || "Server") : (primary?.name || "This server");
   const r = view === "chat" && curProj ? H.rvAll[curProj] : null, going = !!(r && r.run && H.runActive(r.run));
   const pr = (H.projects.projects || []).find((x: any) => x.path === curProj);
-  /* another computer's chats with no project ("<machine>~") are that computer's No project */
-  const name = view === "newproj" ? "New project" : view === "all" ? "Overview" : curProj && !isHome(curProj) ? (pr ? pr.name : H.prName(curProj)) : "No project";
-  /* Overview and Promos say where you are the way Settings and Usage do (their .st-crumb): the screen, then the
-     part in front (chosen in the sidebar's list: OvNav.tsx, or the promo picked) */
-  const crumb = view === "all" ? ["Overview", mode === "knowledge" ? "Knowledge" : "Chats"] : view === "promos" ? [name, "Promos", promoTitle()] : null;
+  const name = view === "newproj" ? "New project" : view === "all" ? "3D Map" : curProj && !isHome(curProj) ? (pr ? pr.name : H.prName(curProj)) : "Chat";
+  const ovCrumb = mode === "knowledge" ? "Knowledge" : mode === "about" ? "What Fridae knows" : "Chats";
+  const crumb = view === "all" ? ["3D Map", ovCrumb] : view === "promos" ? [name, "Promos", promoTitle()] : null;
   return <>
     {crumb ? <nav aria-label={crumb[0] + " breadcrumb"} id={view === "all" ? "ov-crumb" : "pr-crumb"}><ol class="st-crumb">
       {crumb.map((c, i) => i < crumb.length - 1
         ? [<li>{c}</li>, <li aria-hidden="true" class="st-sep">{Chevron}</li>]
         : <li aria-current="page">{c}</li>)}
     </ol></nav>
-      : <button class="pname" id="b-proj" title={curProj && !page ? "The project's folder, notes and git history" : ""} disabled={!curProj || isHome(curProj) || page} onClick={() => H.openProject()}>{name}</button>}
+      : isDir ? <div class="dir-top-badge" id="dir-top-badge"><span class={"dot-live" + (cur.busy ? " busy" : "")} aria-hidden="true" /><b>Director</b><span class="dir-top-meta">· {dirSrvName} · 24/7</span></div>
+      : curProj && !isHome(curProj) && !page ? <button class="pname" id="b-proj" title="The project's folder, notes and git history" onClick={() => H.openProject()}>{name}</button>
+      : <span class="pname loose" id="b-proj">{name}</span>}
     <span class="grow" />
+    {isDir && <button type="button" class="pill sm" id="b-dir-panel" onClick={() => openRoutines("overview")}>Open Agent Panel</button>}
     {going && <span class="top-run"><RunPlay path={curProj} /><RunBar /></span>}
   </>;
 }
 
-/* ---------- the project's chats: one small menu over the conversation ---------- */
+/* ---------- single-chat confirmation helper & actions ---------- */
 /* a press that must be meant: the first one asks, the second (within a few seconds) does it */
 function useSure(ms: number): [string, (id: string) => boolean] {
   const [sure, set] = useState(""), t = useRef(0);
   return [sure, (id) => { if (sure === id) { set(""); return true; } set(id); clearTimeout(t.current); t.current = window.setTimeout(() => set(""), ms); return false; }];
-}
-function ConvMenu({ close, rename }: { close(): void; rename(): void }) {
-  const key = H.curProj || "", agents = H.agents, st = H.status, saved = H.saved, cur = agents.get(H.current);
-  const [sureClose, askClose] = useSure(4000), [sureDel, askDel] = useSure(3000);
-  const open: any[] = H.projectChats(key);
-  const earlier = (saved.chats || []).filter((c: any) => !c.parent && (c.project || "") === key && !agents.has(c.id)).slice(0, 30);
-  const gone = (saved.deleted || []).filter((c: any) => !c.parent && (c.project || "") === key).slice(0, 30);
-  const onKey = (ev: KeyboardEvent) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); ev.stopPropagation(); (ev.currentTarget as HTMLElement).click(); } };
-  return (
-    <div class="cv-sheet" id="conv-menu" role="menu">
-    <button class="cv-new" title={"Start another chat for " + (key ? "this " + H.thingOf(key) : "no project") + ". Chats that are working keep going at the same time."}
-      disabled={(typeof st.slots_used === "number" ? st.slots_used : agents.size) >= (st.max_agents || 8)} onClick={() => { close(); H.showDraft(key); }}>
-      <svg width="11" height="11" viewBox="0 0 11 11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M5.5 1.5v8M1.5 5.5h8" /></svg>New chat
-    </button>
-    {open.length > 0 && <h5>Open</h5>}
-    {open.map((p) => {
-      /* closing a chat stops it and closes the experts it started: say so first when any of them is working */
-      const xs = [...agents.values()].filter((h: any) => h.parent === p.id && h.busy), sure = sureClose === p.id;
-      const x = (ev: Event) => { ev.stopPropagation(); if ((p.busy || xs.length) && !askClose(p.id)) return; api("/api/remove", { agent: p.id }); };
-      return (
-        <button class={"cv-row" + (p.id === H.current ? " on" : "")} key={p.id} onClick={() => { close(); H.select(p.id); }}>
-          <span class={"dot" + (p.busy ? " live" : "")} /><span><b>{p.name}</b><small>{[H.aiName(H.chatAi(p)), p.busy ? p.now || "Working" : p.last].filter(Boolean).join(" · ")}</small></span>
-          <span class="x" role="button" tabIndex={0} aria-label="Close chat" data-sure={sure ? "1" : undefined} onKeyDown={onKey} onClick={x}
-            title={sure ? (xs.length ? "At work: " + xs.map((h: any) => H.splitExpert(h.name, h.expert).join(", ")).join("; ") : "") : "Close this chat. It is not deleted: it stays under Earlier."}>
-            {sure ? (p.busy && !xs.length ? "stop it?" : "This also stops " + xs.length + (xs.length === 1 ? " expert" : " experts") + " at work. Close?") : CLOSE}
-          </span>
-        </button>
-      );
-    })}
-    {earlier.length > 0 && <h5>Earlier</h5>}
-    {earlier.map((c: any) => {
-      const sure = sureDel === c.id;
-      /* a second press means it: the chat moves to Deleted (it can be put back) */
-      const del = async (ev: Event) => { ev.stopPropagation(); if (!askDel(c.id)) return; await api("/api/delete-chat", { id: c.id, confirm: "delete" }); H.loadHistory(); };
-      return (
-        <button class="cv-row past" key={c.id} title={c.name} onClick={() => { close(); H.openSaved(c.id); }}>
-          <span><b>{c.name}</b><small>{ago(c.updated) + " · " + c.messages + (c.messages === 1 ? " message" : " messages")}</small></span>
-          <span class="x" role="button" tabIndex={0} data-sure={sure ? "1" : undefined} title="Delete this chat. It can be put back from Deleted, at the bottom of this list." onKeyDown={onKey} onClick={del}>{sure ? "Delete it?" : "Delete"}</span>
-        </button>
-      );
-    })}
-    {gone.length > 0 && (
-      <details class="cv-gone" onClick={(ev) => ev.stopPropagation()}>
-        <summary>Deleted ({gone.length})</summary>
-        {gone.map((c: any) => (
-          <div class="cv-row past" key={c.id}><span><b>{c.name}</b><small>{ago(c.updated)}</small></span>
-            <button class="x" onClick={async (ev) => { ev.stopPropagation(); await api("/api/restore-chat", { id: c.id }); H.loadHistory(); }}>Put back</button></div>
-        ))}
-      </details>
-    )}
-    {cur && <div class="cv-foot">{!H.isHelper(cur) && <button class="linkish" onClick={rename}>Rename this chat</button>}{cur.started && <button class="linkish" title="Save this conversation as a Markdown file in your Downloads folder" onClick={() => { close(); exportChat(cur); }}>Export as Markdown</button>}<button class="linkish" onClick={() => { close(); askDeleteChat(cur.id); }}>{H.isHelper(cur) ? "Delete this expert" : "Delete this chat"}</button></div>}
-    </div>
-  );
 }
 
 /* the chat's state in a few words, which is the way to what waits for the user when that is where to go */
@@ -173,28 +131,53 @@ export const head = { closeConv: () => {}, closeRun: (_refocus?: boolean) => {} 
 export function ChatHead() {
   useTick();
   const p = H.agents.get(H.current);
-  const [open, setOpen] = useState(false), [renaming, setRenaming] = useState(false);
-  const input = useRef<HTMLInputElement>(null), done = useRef(false);
-  const close = () => setOpen(false);
+  const directorChatIds = useStore((s) => s.directorChatIds);
+  const { primary } = useHeadlessServers();
+  const isDir = !!p && (!!p.persistent || isDirectorChatId(p.id) || directorChatIds.includes(p.id));
+  const [actOpen, setActOpen] = useState(false), [renaming, setRenaming] = useState(false), [clearing, setClearing] = useState(false);
+  const [sureClear, askClear] = useSure(4000);
+  const input = useRef<HTMLInputElement>(null), actWrap = useRef<HTMLSpanElement>(null), done = useRef(false);
+  const close = () => setActOpen(false);
   head.closeConv = close;
+  useEffect(() => {
+    const out = (ev: MouseEvent) => { if (actWrap.current && !actWrap.current.contains(ev.target as Node)) setActOpen(false); };
+    document.addEventListener("mousedown", out);
+    return () => document.removeEventListener("mousedown", out);
+  }, []);
+  useEffect(() => { setActOpen(false); }, [H.current]);
   useEffect(() => { if (renaming && input.current) { input.current.value = p ? p.name : ""; input.current.focus(); input.current.select(); } }, [renaming]);
-  const rename = () => { if (!p) return; close(); done.current = false; setRenaming(true); };
+  const rename = () => { if (!p || isDir || H.isHelper(p)) return; close(); done.current = false; setRenaming(true); };
   const finish = async (save: boolean) => {
     if (done.current) return; done.current = true;
     const name = input.current ? input.current.value.trim() : ""; setRenaming(false);
     if (save && p && name && name !== p.name) { p.name = name; poke(); await api("/api/rename", { agent: p.id, name }); }
   };
   const [text, review, path] = metaOf(p);
-  /* Find in this chat, what the chat changed (and, a few seconds after a turn changed files, "See changes?"), the
-     project's chats menu (left-aligned under the chat's name), and Jump to latest grow out of the bar (PullBar's
-     drawer); one at a time. The menus close on a press outside them. */
   const fo = finder.use().open, cs = changesShown(sheet.use()), pk = peekShown(peek.use()), latest = useLatest();
+  const srvId = isDir ? (directorForChat(p.id) ?? (primary ? primary.id : "")) : "";
+  const handleClearDirector = async () => {
+    if (!p || clearing) return;
+    if (!askClear(p.id)) return;
+    setClearing(true);
+    const res = await clearDirectorChat(srvId);
+    setClearing(false);
+    close();
+    if (res.ok) H.say("Director conversation cleared.");
+    else H.say(res.error || "Could not clear Director conversation.");
+  };
   return (
     <PullBar keep="headout" what="the chat's bar" bar="chathead" onTuck={() => { close(); closePops(); }}
-      drawer={cs ? { w: 1240, h: "fit", dismiss: changesClose, body: <ChangesSheet /> } : fo && H.current ? { w: 540, h: 46, dismiss: findClose, stay: ".scroll-frame", body: <FindBar /> } : open ? { w: 340, h: "fit", most: 460, align: "left", noFoot: true, dismiss: close, body: <ConvMenu close={close} rename={rename} /> } : pk ? { w: 150, h: 30, body: <SeeChanges /> } : latest && H.current ? { w: p && p.busy ? 148 : 164, h: 30, body: <Latest busy={!!(p && p.busy)} /> } : null}>
+      drawer={cs ? { w: 1240, h: "fit", dismiss: changesClose, body: <ChangesSheet /> } : fo && H.current ? { w: 540, h: 46, dismiss: findClose, stay: ".scroll-frame", body: <FindBar /> } : pk ? { w: 150, h: 30, body: <SeeChanges /> } : latest && H.current ? { w: p && p.busy ? 148 : 164, h: 30, body: <Latest busy={!!(p && p.busy)} /> } : null}>
       <span class="conv">
-        <button class="title" id="chat-title" data-opens-drawer aria-haspopup="menu" aria-expanded={open ? "true" : "false"} title="This project's chats" hidden={renaming}
-          onClick={(ev) => { ev.stopPropagation(); if (!open) { findClose(); changesClose(); H.loadHistory(); } setOpen(!open); }}><span id="chat-name">{p ? p.name : "New chat"}</span>{DOWN}</button>
+        <span
+          class="chat-title-text"
+          id="chat-title"
+          hidden={renaming}
+          title={!isDir && p && !H.isHelper(p) ? "Double-click to rename" : undefined}
+          onDblClick={() => rename()}
+        >
+          <span id="chat-name">{isDir ? "Director" : (p ? p.name : "New chat")}</span>
+        </span>
         {renaming && <input class="title-edit" ref={input} aria-label="Chat name" onBlur={() => finish(true)}
           onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); finish(true); } else if (e.key === "Escape") { e.stopPropagation(); finish(false); } }} />}
       </span>
@@ -202,6 +185,53 @@ export function ChatHead() {
       <ContextTop p={p} />
       {/* (the run's own controls are on the top bar, always in sight) */}
       <span class="meta" id="chat-meta">{p && H.leadsRun(p) ? null : !text ? null : review ? <button class="linkish" title="Show what waits for you" onClick={() => H.openWaiting(path)}>{text}</button> : text}</span>
+      {p && (
+        <span class="chat-act-wrap" ref={actWrap}>
+          <button
+            type="button"
+            class="icon"
+            id="chat-actions"
+            aria-label="Chat actions"
+            aria-haspopup="menu"
+            aria-expanded={actOpen ? "true" : "false"}
+            title="Chat actions"
+            onClick={(ev) => {
+              ev.stopPropagation();
+              if (!actOpen) { closePops(); head.closeRun(); }
+              setActOpen(!actOpen);
+            }}
+          >
+            {DOTS}
+          </button>
+          <div class={"menu down chat-act-menu" + (actOpen ? " on" : "")} id="chat-actions-menu" role="menu" aria-label="Chat actions">
+            {!isDir && !H.isHelper(p) && (
+              <button type="button" role="menuitem" onClick={() => rename()}>Rename</button>
+            )}
+            {p.started && (
+              <button type="button" role="menuitem" onClick={() => { close(); exportChat(p); }}>Export as Markdown</button>
+            )}
+            {!isDir && !H.isHelper(p) && !p.busy && !machineOf(p.id) && (
+              <button type="button" role="menuitem" onClick={() => { close(); void archiveChat(p.id, p.name); }}>Archive</button>
+            )}
+            <hr />
+            {isDir ? (
+              <button
+                type="button"
+                role="menuitem"
+                class="danger"
+                disabled={clearing}
+                onClick={() => void handleClearDirector()}
+              >
+                {clearing ? "Clearing…" : sureClear === p.id ? "Confirm clear conversation" : "Clear conversation…"}
+              </button>
+            ) : (
+              <button type="button" role="menuitem" class="danger" onClick={() => { close(); askDeleteChat(p.id); }}>
+                {H.isHelper(p) ? "Delete expert…" : "Delete chat…"}
+              </button>
+            )}
+          </div>
+        </span>
+      )}
     </PullBar>
   );
 }

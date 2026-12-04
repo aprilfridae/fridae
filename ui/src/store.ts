@@ -54,6 +54,7 @@ export type State = {
   notConnected: string[] | null;             /* what the chat in front needs that is not connected (the dot at the bottom left); null until known */
   machines: Machine[];                       /* the computers this one is paired with (ui/src/remote) */
   here: string;                              /* this computer's name (its own, or the one given in Settings › Other computers); "" until known */
+  directorChatIds: string[];                 /* standing Director chat ids across local/paired servers (pinned, non-deletable) */
 };
 /* `view`: "chat", "promos", or a page of no one project ("all" is Overview, "review", "newproj"). `proj`: the project
    in front ("" for the chats of no project, null on a page). `chat`: the chat in front. `home`: the project last in
@@ -70,6 +71,7 @@ export type Chat = {
   ai: string;                                /* the AI it was put on ("" for the default) */
   runsOn: string; expert: string;
   replay: boolean;                           /* put back from a saved chat */
+  persistent?: boolean;                      /* standing Director chat: kept even when empty, cannot be closed or deleted */
   asking?: boolean;                          /* an AI's question (ask_user) waits for the user's answer there */
   when: number;                              /* an expert's last start or end of a turn seen here (ms; 0 for none) */
   xps: XpLink[];
@@ -94,7 +96,7 @@ let state: State = { projects: [], projReply: { projects: [] }, review: {}, revi
   status: {}, polls: 0, ais: [], curProj: "", settings: { open: false, page: "general", n: 0 }, usageOpen: false, usage: null, routinesOpen: false, routines: null, gh: null, ghNote: "", ghBusy: false,
   engine: null, saved: { chats: [], deleted: [] }, setupOut: "", scale: 100, sideW: 232, theme: { id: "fridae", mode: "dark" },
   followUp: (() => { try { return localStorage.getItem("followup") === "steer" ? "steer" : "queue"; } catch { return "queue"; } })() as FollowUp,
-  nav: { view: "chat", proj: null, chat: null, home: null }, chats: [], steps: {}, teams: {}, notConnected: null, machines: [], here: "" };
+  nav: { view: "chat", proj: null, chat: null, home: null }, chats: [], steps: {}, teams: {}, notConnected: null, machines: [], here: "", directorChatIds: [] };
 const subs = new Set<() => void>();
 
 export const store = {
