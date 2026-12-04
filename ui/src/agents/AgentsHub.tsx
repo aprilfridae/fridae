@@ -48,6 +48,7 @@ export type AgentsTabProps = {
   onReload: () => void | Promise<void>;
   onOpenChat: (chatId: string) => void;
   onQuickQueueForAgent?: (agentId: string) => void;
+  editorRequest?: { mode: "create" | "edit"; agent?: ServerAgent | null; onDone?: () => void } | null;
 };
 
 export type TaskQueueTabProps = {
@@ -182,6 +183,7 @@ export function AgentsTab({
   onReload,
   onOpenChat,
   onQuickQueueForAgent,
+  editorRequest,
 }: AgentsTabProps) {
   const projects = useStore((s) => s.projects);
   const ais = useStore((s) => s.ais);
@@ -228,6 +230,22 @@ export function AgentsTab({
     setFormErr("");
     setConfirmDelete(false);
   }, [machine]);
+
+  useEffect(() => {
+    if (!editorRequest) return;
+    if (editorRequest.mode === "edit" && editorRequest.agent) {
+      openEditor(draftFromAgent(editorRequest.agent));
+    } else if (editorRequest.mode === "create") {
+      const base = EMPTY_AGENT_DRAFT();
+      if (defaultProject) base.projects = [defaultProject];
+      openEditor(base);
+    }
+  }, [editorRequest]);
+
+  const closeEditor = () => {
+    setEditing(false);
+    editorRequest?.onDone?.();
+  };
 
   /* Load available skills on target machine while editing */
   useEffect(() => {
@@ -531,7 +549,7 @@ export function AgentsTab({
       }
 
       await onReload();
-      setEditing(false);
+      closeEditor();
     } finally {
       setSaving(false);
     }
@@ -549,7 +567,7 @@ export function AgentsTab({
         return;
       }
       await onReload();
-      setEditing(false);
+      closeEditor();
     } finally {
       setSaving(false);
     }
@@ -569,8 +587,8 @@ export function AgentsTab({
             <p>Configure standing instructions, bound repositories, execution guardrails, persistent notepad, and learned reflections.</p>
           </div>
           <div class="ag-head-acts">
-            <button type="button" class="pill sm quiet" onClick={() => setEditing(false)}>
-              {I.back}<span>Back to agents</span>
+            <button type="button" class="pill sm quiet" onClick={closeEditor}>
+              {I.back}<span>{editorRequest ? "Close" : "Back to agents"}</span>
             </button>
           </div>
         </div>
@@ -1055,7 +1073,7 @@ export function AgentsTab({
             </div>
           )}
           <span class="grow"></span>
-          <button type="button" class="pill" onClick={() => setEditing(false)}>Cancel</button>
+          <button type="button" class="pill" onClick={closeEditor}>Cancel</button>
           <button type="submit" class="pill main" disabled={saving}>
             {saving ? "Saving…" : draft.id ? "Save changes" : "Create agent"}
           </button>

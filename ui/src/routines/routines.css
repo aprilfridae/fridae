@@ -502,14 +502,8 @@
   .rt-card, .rt-chip { transition: none; }
 }
 
-/* ---------- Flagship Single-Chat Director Workspace (#dir-shell) ---------- */
-body.routines .side-list,
-body.routines .side > .mark {
-  visibility: visible;
-}
-
-.dir-shell {
-  grid-column: 2;
+/* ---------- Pure Agent Panel Workspace (.agp-nav + .agp-main inside #rd .modal) ---------- */
+.agp-main {
   position: relative;
   display: flex;
   flex-direction: column;
@@ -522,6 +516,243 @@ body.routines .side > .mark {
   pointer-events: auto;
 }
 
+.agp-nav-in {
+  gap: 6px !important;
+  padding: 6px 8px 24px !important;
+}
+
+.agp-srv-pick {
+  margin-bottom: 6px;
+}
+.agp-srv-pick .dir-srv-sel {
+  width: 100%;
+}
+
+.agp-dir-pin {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: var(--r-m);
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--side-hover) 55%, transparent);
+  text-align: left;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.agp-dir-pin:hover {
+  background: var(--side-hover);
+  border-color: var(--line-strong);
+}
+.agp-dir-pin.on {
+  background: var(--side-on);
+  border-color: var(--line-strong);
+}
+.agp-dir-pin .dot-live {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--ok);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ok) 22%, transparent);
+}
+.agp-dir-pin .dot-live.busy {
+  background: var(--warn);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--warn) 24%, transparent);
+}
+.agp-dir-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+.agp-dir-copy b {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--side-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agp-dir-copy small {
+  font-size: 11px;
+  color: var(--side-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.agp-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 4px 2px 6px;
+  margin-top: 4px;
+  border-top: 1px solid var(--line);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+.agp-sec-add,
+.agp-chat-add {
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  border-radius: calc(var(--r-s) * 0.5);
+  color: var(--faint);
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.agp-sec-add:hover,
+.agp-chat-add:hover {
+  background: var(--side-hover);
+  color: var(--side-ink);
+}
+
+.agp-agent-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.agp-empty-nav {
+  padding: 10px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--faint);
+}
+.agp-agent-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.agp-agent-row {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 4px;
+  border-radius: var(--r-s);
+  transition: background-color 140ms ease;
+}
+.agp-agent-row:hover {
+  background: var(--side-hover);
+}
+.agp-agent-row.on {
+  background: color-mix(in srgb, var(--side-on) 72%, transparent);
+}
+.agp-tw {
+  flex: none;
+  width: 18px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: calc(var(--r-s) * 0.5);
+  color: var(--faint);
+}
+.agp-tw:hover {
+  color: var(--side-ink);
+}
+.agp-tw svg {
+  transition: transform 160ms var(--ease);
+}
+.agp-tw[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+.agp-agent-btn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 4px;
+  text-align: left;
+}
+.agp-agent-btn b {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--side-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agp-badge {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  line-height: 16px;
+}
+.agp-agent-chats {
+  margin-left: 16px;
+  padding-left: 10px;
+  border-left: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.agp-chat-btn {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--r-s);
+  text-align: left;
+  font-size: 12.5px;
+  color: var(--side-dim);
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.agp-chat-btn:hover {
+  background: var(--side-hover);
+  color: var(--side-ink);
+}
+.agp-chat-btn.on {
+  background: var(--side-on);
+  color: var(--side-ink);
+  font-weight: 500;
+}
+.agp-chat-btn span:last-child {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agp-chat-dot {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--faint);
+}
+.agp-chat-dot.busy {
+  background: var(--warn);
+}
+.agp-chat-empty {
+  padding: 4px 8px;
+  text-align: left;
+  font-size: 12px;
+  color: var(--faint);
+  border-radius: var(--r-s);
+}
+.agp-chat-empty:hover {
+  background: var(--side-hover);
+  color: var(--side-ink);
+}
+
 .dir-topbar {
   flex: none;
   display: flex;
@@ -530,7 +761,8 @@ body.routines .side > .mark {
   justify-content: space-between;
   gap: 10px 14px;
   min-height: 48px;
-  padding: 8px 18px;
+  height: auto !important;
+  padding: 8px 18px !important;
   border-bottom: 1px solid var(--line);
   background: color-mix(in srgb, var(--bg) 88%, var(--panel));
 }
