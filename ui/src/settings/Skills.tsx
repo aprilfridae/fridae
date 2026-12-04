@@ -5,9 +5,9 @@ import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
 import { More } from "../ui/More";
 import { Pin } from "../ui/icons";
-import { ClashCard, DecisionCard } from "./Cards";
+import { DecisionCard } from "./Cards";
 import { shown } from "./state";
-import { SK_APPLIES, SK_OWNER, VT_CLASH_FIRST, changed, sk, skAcceptAll, skCheckNotes, skImport, skOpen, skPinned, skSortedClose, skSortedShown, vt, vtShowAllClashes } from "./skills-data";
+import { SK_APPLIES, SK_OWNER, changed, sk, skAcceptAll, skCheckNotes, skImport, skOpen, skPinned, skSortedClose, skSortedShown } from "./skills-data";
 
 /* Your skills folds away (it is long); the choice is remembered */
 function Library() {
@@ -33,10 +33,10 @@ function Library() {
 /* Needs your decision holds the decision cards and the clash cards: shown when either has a card, counting both.
    The open cards first (the first 20 clashes unless Show all was pressed), then the ones just decided, one line each. */
 function Decisions() {
-  const open = skOpen(), clashes = vt.clashes, shownClashes = vt.clashAll ? clashes : clashes.slice(0, VT_CLASH_FIRST);
-  const cards = open.length + sk.done.size, clashCards = shownClashes.length + vt.clashDone.size, n = open.length + clashes.length;
+  const open = skOpen();
+  const cards = open.length + sk.done.size, n = open.length;
   return (
-    <section class="st-sec" id="sk-dec-wrap" hidden={!(cards || clashCards)}>
+    <section class="st-sec" id="sk-dec-wrap" hidden={!cards}>
       <div class="st-sec-head"><h2 class="sk-h">Needs your decision <span id="sk-dec-n">{n ? String(n) : ""}</span></h2><div class="st-sec-act">
         <button class="pill sm" id="sk-all" hidden={open.length < 2} disabled={sk.busy} title={open.some((d) => d.recommendation && d.recommendation.choice) ? "Take every suggestion; those without one stay here" : "No suggestions yet"} onClick={skAcceptAll}>Accept all recommendations</button></div></div>
       <p class="sub sk-err" id="sk-all-err" role="status">{sk.allErr}</p>
@@ -44,12 +44,6 @@ function Decisions() {
         {open.map((d) => <DecisionCard key={d.id} d={d} />)}
         {[...sk.done].map(([id, x]) => <DecisionCard key={id} d={x.d} said={x.said} />)}
       </div>
-      <div class="rv-list sk-decs" id="vt-clashes">
-        {shownClashes.map((c) => <ClashCard key={String(c.unit)} c={c} />)}
-        {[...vt.clashDone].map(([unit, x]) => <ClashCard key={unit} c={x.c} said={x.said} />)}
-      </div>
-      <div class="act" id="vt-clash-more" hidden={vt.clashAll || clashes.length <= VT_CLASH_FIRST}><button class="pill sm" id="vt-clash-all" onClick={vtShowAllClashes}>{vt.clashesRead ? "Show all " + clashes.length : ""}</button></div>
-      <p class="sub sk-err" id="vt-clash-err" role="status">{vt.clashErr}</p>
     </section>
   );
 }

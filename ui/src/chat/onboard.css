@@ -31,40 +31,4 @@
 .ob-foot { display: flex; justify-content: flex-end; margin-top: 4px; padding-top: 12px; border-top: 1px solid var(--line); }
 .ob-foot .linkish { color: var(--dim); }
 .ob-foot .linkish:hover { color: var(--text); }
-
-/* The knowledge vault choice (VaultStep.tsx): the welcome card's first step, and a card of its own above a new chat's
-   start card until it is chosen. Two equal choices side by side, neither filled: it is never decided for the user.
-   Below 420px of room they stack. */
-.vchoice { container-type: inline-size; display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; padding: 0.75rem 0 0.125rem; }
-@container (max-width: 420px) { .vchoice > .vopt { grid-column: 1 / -1; } }
-.vopt { display: grid; align-content: start; gap: 0.25rem; min-width: 0; padding: 0.625rem 0.75rem; text-align: left; color: var(--text); border-radius: var(--r-m);
-  border: 1px solid var(--line-strong); background: transparent; cursor: pointer; font: inherit;
-  transition: background-color var(--t-fast) ease, border-color var(--t-fast) ease, transform var(--t-fast) var(--ease); }
-.vopt:hover { background: var(--hover); border-color: color-mix(in srgb, var(--text) 30%, transparent); }
-.vopt:active { transform: scale(.985); }
-.vopt:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.vopt:disabled { opacity: .55; cursor: default; transform: none; }
-.vopt .vh { display: flex; align-items: center; gap: 0.5rem; font-size: 0.875rem; font-weight: 500; line-height: 1.25rem; }
-.vopt .vo-i { flex: none; color: var(--dim); }
-.vopt small { display: block; margin: 0; font-size: 0.8125rem; line-height: 1.45; color: var(--dim); }
-/* the card above a new chat's start card: compact, as cards are (spec: "Cards are compact and scale with the window") */
-.ask.vstep { width: min(100%, 560px); padding: 0.75rem; }
-.ask.vstep h4 { font-size: 0.875rem; font-weight: 600; }
-.ask.vstep > p { font-size: 0.8125rem; margin: 0; }
-.ask.vstep .vchoice { padding-top: 0.625rem; }
-@media (max-width: 480px) { .ask.vstep { padding: 0.625rem; } }
-
-/* Settings, Knowledge vault (VaultChoice.tsx): the switch's progress, what could not move, and the confirm dialog's tally */
-.vm-moving { display: flex; align-items: center; gap: 0.625rem; flex-wrap: wrap; }
-.vm-bar { flex: 1 1 8rem; max-width: 15rem; height: 4px; border-radius: 999px; background: var(--press); overflow: hidden; }
-.vm-bar i { display: block; height: 100%; background: var(--text); border-radius: inherit; transition: width var(--t-slow) var(--ease); }
-.vm-kept { display: flex; align-items: center; gap: 0.625rem; flex-wrap: wrap; }
-.vm-failed { display: grid; gap: 0.25rem; margin-top: 0.25rem; }
-.vm-failed p { margin: 0; max-width: 672px; font-size: 12px; line-height: 1.5; color: var(--dim); }
-.vm-file { display: flex; align-items: center; gap: 0.5rem; }
-.vm-file span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
-.vm-tally { display: grid; gap: 0.375rem; margin: 0.875rem 0 0.25rem; padding: 0.75rem; border-radius: var(--r-s); border: 1px solid var(--line); font-size: 0.8125rem; }
-.vm-tally div { display: flex; justify-content: space-between; gap: 0.75rem; }
-.vm-tally dt { color: var(--dim); }
-.vm-tally dd { margin: 0; color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
-@media (prefers-reduced-motion: reduce) { .ob, .ob-body, .ob-mark, .vopt, .vm-bar i { animation: none; transition: none; } .vopt:active { transform: none; } }
+@media (prefers-reduced-motion: reduce) { .ob, .ob-body, .ob-mark { animation: none; transition: none; } }

@@ -15,7 +15,6 @@ import { H } from "./host";
 import "./onboard.css";
 import { effortOf, focusBox, kickoffChat, modelOf } from "./compose";
 import { at, machineOf, nameOf } from "../remote/route";
-import { VaultOptions, VaultStep, useVault, vaultLine } from "./VaultStep";
 
 export function StartCard({ p }: { p: any }) {
   const st = p.start;
@@ -98,20 +97,11 @@ export function StartCard({ p }: { p: any }) {
     </>;
   }
   const card = <div class="ask start">{body}{st.msg && <p class="sub warn">{st.msg}</p>}</div>;
-  /* the vault not chosen yet: its choice first, above whichever step a new chat opens on (it goes once chosen) */
-  const first = <><VaultStep m={m} />{card}</>;
-  /* this computer's first step on a brand-new install: the welcome card */
-  if (st.step === "folder" && !m) return <FirstRun card={first} welcome={<Welcome newFolder={acts.new} pick={acts.pick} skip={acts.skip} msg={st.msg} />} />;
-  return first;
+  if (st.step === "folder" && !m) return <FirstRun card={card} welcome={<Welcome newFolder={acts.new} pick={acts.pick} skip={acts.skip} msg={st.msg} />} />;
+  return card;
 }
 
-/* ---------- the welcome card: a brand-new install's first screen ----------
-   Four steps: choose the knowledge vault (here, `VaultOptions`), then each through the app's own screens: sign in
-   to an AI (Settings, Connections), check Roblox
-   Studio and Blender (Settings, Tools; only for Roblox games, so it can be passed over), and open or make the first
-   project (this card's own New folder and Existing folder). Each step is ticked from the app's status as it becomes
-   true, and the step to do next is open. The card goes for good (POST /api/first-run) once there is a project, or
-   when it is skipped. */
+/* ---------- the welcome card: a brand-new install's first screen ---------- */
 const ROBLOX_LATER = "ob-no-roblox";
 const said = (k: string) => { try { return localStorage.getItem(k) === "1"; } catch (e) { return false; } };
 const keep = (k: string) => { try { localStorage.setItem(k, "1"); } catch (e) {} };
@@ -143,10 +133,8 @@ function FirstRun({ card, welcome }: { card: any; welcome: any }) {
 }
 
 function Welcome({ newFolder, pick, skip, msg }: { newFolder: () => void; pick: () => void; skip: () => void; msg: string }) {
-  const status = useStore((s) => s.status), projects = useStore((s) => s.projects), vault = useVault("");
-  const [noRoblox, setNoRoblox] = useState(() => said(ROBLOX_LATER)), [vaultErr, setVaultErr] = useState("");
-  /* unknown (an app from before the choice, or not read yet) counts as done: the step never holds up the rest */
-  const vaultDone = !vault || !!vault.mode;
+  const status = useStore((s) => s.status), projects = useStore((s) => s.projects);
+  const [noRoblox, setNoRoblox] = useState(() => said(ROBLOX_LATER));
   const ai = status.ai || {}, si = ai.sign_in || {}, have = ai.installed || {};
   /* signed in: an AI's own sign-in, or Fridae's OpenCode account. Where no sign-in is offered (Windows) an installed AI is enough. */
   const signed = Object.keys(si).filter((id) => !id.includes(":") && si[id] && si[id].offered && si[id].state === "in");
@@ -158,7 +146,7 @@ function Welcome({ newFolder, pick, skip, msg }: { newFolder: () => void; pick: 
   const projDone = projects.some((x) => !x.machine);
   /* a project now: the card has done its work */
   useEffect(() => { if (projDone) finish(); }, [projDone]);
-  const now = !vaultDone ? 0 : !aiDone ? 1 : !toolsDone ? 2 : 3;
+  const now = !aiDone ? 0 : !toolsDone ? 1 : 2;
   const names = (ids: string[]) => ids.map(aiName).join(" and ");
   const aiLine = signed.length ? "Signed in to " + names(signed.slice(0, 2)) + ". New chats start on " + aiName(ai.default || signed[0]) + "."
     : aiDone ? names(installed.slice(0, 2)) + " is ready."
@@ -170,25 +158,22 @@ function Welcome({ newFolder, pick, skip, msg }: { newFolder: () => void; pick: 
   return (
     <div class="ask start ob" role="group" aria-labelledby="ob-title">
       <h4 id="ob-title">Welcome to Fridae</h4>
-      <p>Four steps and you are ready to build. Skip any of them.</p>
+      <p>Three quick steps and you are ready to build. Skip any of them.</p>
       <ol class="ob-steps">
-        <Step n={1} title="Choose your knowledge vault" done={vaultDone} open={now === 0} line={vaultLine(vault)} wide>
-          <VaultOptions onPicked={setVaultErr} />
-        </Step>
-        <Step n={2} title="Pick an AI and sign in" done={aiDone} open={now === 1} line={aiLine}>
+        <Step n={1} title="Pick an AI and sign in" done={aiDone} open={now === 0} line={aiLine}>
           <button class="pill main" onClick={() => openSetup("connections")}>Choose and sign in to an AI</button>
         </Step>
-        <Step n={3} title="Check Roblox Studio and Blender" optional done={toolsDone} open={now === 2} line={toolsLine}>
+        <Step n={2} title="Check Roblox Studio and Blender" optional done={toolsDone} open={now === 1} line={toolsLine}>
           <button class="pill main" onClick={() => openSetup("tools")}>Check Studio and Blender</button>
           <button class="pill" onClick={() => { keep(ROBLOX_LATER); setNoRoblox(true); }}>Not making Roblox games</button>
         </Step>
-        <Step n={4} title="Open or create your first project" done={projDone} open={now === 3} line="A project is a folder for one game or piece of work. Its notes, files and history stay together there.">
+        <Step n={3} title="Open or create your first project" done={projDone} open={now === 2} line="A project is a folder for one game or piece of work. Its notes, files and history stay together there.">
           <button class="pill main" onClick={newFolder}>New project folder</button>
           <button class="pill" onClick={pick}>Open an existing folder</button>
         </Step>
       </ol>
-      {now !== 3 && <p class="sub ob-jump">Ready already? <button class="linkish" onClick={newFolder}>Start a project now</button></p>}
-      {(vaultErr || msg) && <p class="sub warn">{vaultErr || msg}</p>}
+      {now !== 2 && <p class="sub ob-jump">Ready already? <button class="linkish" onClick={newFolder}>Start a project now</button></p>}
+      {msg && <p class="sub warn">{msg}</p>}
       <div class="ob-foot"><button class="linkish" onClick={() => { finish(); skip(); }}>Skip the welcome, just chat</button></div>
     </div>
   );

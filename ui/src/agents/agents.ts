@@ -142,14 +142,6 @@ export type TaskActionReply = {
   error?: string;
 };
 
-export type SyncKnowledgeReply = {
-  ok: boolean;
-  pushed?: number;
-  pulled?: number;
-  synced?: number;
-  error?: string;
-};
-
 export type SynthesizeReply = {
   ok: boolean;
   summary?: string;
@@ -295,33 +287,6 @@ export async function postTask(
     return r as TaskActionReply;
   } catch {
     return { ok: false, error: "Could not reach server." };
-  }
-}
-
-export async function syncMachineKnowledge(machine: string): Promise<SyncKnowledgeReply> {
-  if (!machine) return { ok: false, error: "Select a paired server to sync with." };
-  try {
-    const [remoteExp, localExp] = await Promise.all([
-      api(at(machine, "/api/learning/sync/export")),
-      api("/api/learning/sync/export"),
-    ]);
-    if (!remoteExp || remoteExp.ok === false) return { ok: false, error: (remoteExp && remoteExp.error) || "Could not read server knowledge." };
-    if (!localExp || localExp.ok === false) return { ok: false, error: (localExp && localExp.error) || "Could not read local knowledge." };
-    const [pulledRes, pushedRes] = await Promise.all([
-      api("/api/learning/sync/import", remoteExp),
-      api(at(machine, "/api/learning/sync/import"), localExp),
-    ]);
-    if (!pulledRes || pulledRes.ok === false) {
-      return { ok: false, error: (pulledRes && pulledRes.error) || "Could not import server knowledge locally." };
-    }
-    if (!pushedRes || pushedRes.ok === false) {
-      return { ok: false, error: (pushedRes && pushedRes.error) || "Could not push local knowledge to server." };
-    }
-    const pulled = (pulledRes.merged_rules || 0) + (pulledRes.merged_notes || 0) + (pulledRes.about_you_updated ? 1 : 0);
-    const pushed = (pushedRes.merged_rules || 0) + (pushedRes.merged_notes || 0) + (pushedRes.about_you_updated ? 1 : 0);
-    return { ok: true, pulled, pushed, synced: pulled + pushed };
-  } catch {
-    return { ok: false, error: "Could not sync knowledge." };
   }
 }
 

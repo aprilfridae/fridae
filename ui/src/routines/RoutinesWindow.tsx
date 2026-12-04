@@ -19,7 +19,6 @@ import {
   isTaskActive,
   loadServerAgents,
   loadTasks,
-  syncMachineKnowledge,
   type ServerAgent,
   type ServerAgentLimits,
   type TaskItem,
@@ -225,8 +224,6 @@ export function RoutinesWindow() {
   const hubReqRef = useRef(0);
   const prevMachineRef = useRef<string | null>(null);
 
-  const [syncBusy, setSyncBusy] = useState(false);
-  const [syncNote, setSyncNote] = useState("");
   const [talkBusy, setTalkBusy] = useState(false);
   const [askText, setAskText] = useState("");
   const [askBusy, setAskBusy] = useState(false);
@@ -309,7 +306,6 @@ export function RoutinesWindow() {
     setQueueForAgent(null);
     setHubErr("");
     setAskErr("");
-    setSyncNote("");
     setExpandedRuns({});
     if (tab === "edit") setTab("plans");
   };
@@ -318,7 +314,6 @@ export function RoutinesWindow() {
     if (!open) return;
     setErr("");
     setActionErr("");
-    setSyncNote("");
     setConfirmDelete(false);
 
     if (!hasServer) {
@@ -590,18 +585,6 @@ export function RoutinesWindow() {
     }
   };
 
-  const doSync = async () => {
-    if (!machine || syncBusy) return;
-    setSyncBusy(true);
-    setSyncNote("");
-    try {
-      const r = await syncMachineKnowledge(machine);
-      setSyncNote(r.ok ? `Synced (${r.pulled || 0} pulled, ${r.pushed || 0} pushed)` : (r.error || "Sync failed"));
-    } finally {
-      setSyncBusy(false);
-    }
-  };
-
   const director = findDirectorAgent(serverAgents);
   const directorStatus = director ? deriveAgentStatus(director, tasks) : "idle";
   const openQueueCount = tasks.filter((t) => t.state === "queued" || isTaskActive(t.state) || t.state === "blocked").length;
@@ -759,13 +742,7 @@ export function RoutinesWindow() {
               <li aria-current="page">{crumbLabel}</li>
             </ol>
           </nav>
-          {syncNote && <span class="st-head-note">{syncNote}</span>}
           <span class="grow"></span>
-          {!webMode && hasServer && machine && (
-            <button type="button" class="pill sm" id="rt-sync-btn" disabled={syncBusy} onClick={doSync}>
-              {syncBusy ? "Syncing…" : "Sync knowledge"}
-            </button>
-          )}
           {hasServer && (
             <button type="button" class="pill sm main" id="rt-talk-btn" disabled={talkBusy} onClick={() => void handleTalkToDirector()}>
               {I.chat}<span>{talkBusy ? "Opening…" : "Talk to Director"}</span>
