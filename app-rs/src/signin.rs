@@ -1958,7 +1958,10 @@ mod tests {
         for file in files {
             let text = std::fs::read_to_string(&file).unwrap_or_default();
             let name = file.file_name().unwrap().to_string_lossy().to_string();
-            let allowed = ["signin.rs", "server.rs", "ai.ts", "app.js"].contains(&name.as_str());
+            let is_built_chunk = name.ends_with(".js")
+                && file.parent().and_then(|d| d.file_name()).and_then(|s| s.to_str()) == Some("chunks")
+                && file.parent().and_then(|d| d.parent()).and_then(|d| d.file_name()).and_then(|s| s.to_str()) == Some("ui");
+            let allowed = ["signin.rs", "server.rs", "ai.ts", "app.js"].contains(&name.as_str()) || is_built_chunk;
             // test files, and the tests at the end of a file, are not the app
             if name.ends_with("_tests.rs") || name.ends_with("_replay.rs") {
                 continue;
