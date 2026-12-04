@@ -23,14 +23,9 @@ from rbxpaths import KIT, KitError
 
 
 def guides_dir():
-    """Where the Roblox guides are read from: Knowledge/Roblox once the one-time move into Knowledge has happened (it
-    copies the app's guides there; the Fridae vault's download updates them), and until then the app's own
-    vault/Roblox when the app has it, so the vault shelf is never empty before the move."""
+    """Where the Roblox guides are read from: Knowledge/Roblox if copied, else bundled read-only vault/Roblox."""
     know = rbxpaths.knowledge_dir()
     mine = os.path.join(know, "Roblox")
-    # while the user has not chosen a vault (rbxpaths.vault_mode), the shipped copy is held: the app's guides
-    if rbxpaths.vault_mode() is not None and os.path.isfile(os.path.join(know, ".fridae-vault", "sorted.json")):
-        return mine
     shipped = os.path.join(rbxpaths.KIT, "vault", "Roblox")
     return shipped if os.path.isdir(shipped) else mine
 
@@ -38,9 +33,7 @@ def guides_dir():
 KB = guides_dir()  # the Roblox guides (read when this module is loaded; tests point it elsewhere)
 _KB_AT_START = KB
 API_DIR = os.path.join(KIT, "vault", "Fridae", "Data")  # the code's own data (the API snapshot), kept in the app
-NOT_DOWNLOADED = "The Roblox guides are not downloaded yet: ask the user to press Download in Setup, Skills, Knowledge vault."
-OWN_EMPTY = ("Your vault has nothing on this yet: the user keeps their own vault, which holds only what they and their "
-             "AIs saved.")
+NOT_DOWNLOADED = "No bundled Roblox guides found on disk."
 
 
 def kb_dir():
@@ -51,18 +44,16 @@ def kb_dir():
 
 
 def own_mode():
-    """Whether the user started their own vault (Settings, Knowledge vault): then the vault shelf reads nothing."""
-    return rbxpaths.vault_mode() == "own"
+    return False
 
 
 def has_guides():
-    """Whether the vault shelf has Fridae's guides to read: they are there, and the user did not start their own."""
-    return not own_mode() and os.path.isdir(kb_dir())
+    """Whether bundled or local Roblox guides exist on disk."""
+    return os.path.isdir(kb_dir())
 
 
 def missing_text():
-    """What the vault shelf says when it has nothing to read: own mode's line, else how to get the guides."""
-    return OWN_EMPTY if own_mode() else NOT_DOWNLOADED
+    return NOT_DOWNLOADED
 
 
 def cache_path(name="lihfolk-vault-index.json"):

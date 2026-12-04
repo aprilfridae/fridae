@@ -36,27 +36,6 @@ class LearningSettingsTests(unittest.TestCase):
         with open(os.path.join(state, "sorted.json"), "w", encoding="utf-8") as f:
             json.dump(data, f)
 
-    def test_vault_mode_reads_config(self):
-        self.put({"vault_mode": "own"})
-        self.assertEqual(rbxpaths.vault_mode(), "own")
-        self.put({"vault_mode": "fridae"})
-        self.assertEqual(rbxpaths.vault_mode(), "fridae")
-        # no key and no sorted record: unset
-        self.put({})
-        self.assertIsNone(rbxpaths.vault_mode())
-        # a value it cannot hold reads as unset too
-        self.put({"vault_mode": "theirs"})
-        self.assertIsNone(rbxpaths.vault_mode())
-
-    def test_existing_installs_read_as_fridae(self):
-        self.put({})
-        self.sorted_record({"shipped": False})
-        self.assertIsNone(rbxpaths.vault_mode())
-        self.sorted_record({"shipped": True})
-        self.assertEqual(rbxpaths.vault_mode(), "fridae")
-        self.put({"vault_mode": "own"})
-        self.assertEqual(rbxpaths.vault_mode(), "own", "the user's choice wins over the record")
-
     def test_setting_reads_a_key_or_its_default(self):
         self.assertEqual(rbxpaths.setting("learning", "on"), "on", "no settings file: the default")
         self.put({"learning": "off", "learning_models": {"claude": "sonnet"}})
@@ -68,10 +47,10 @@ class LearningSettingsTests(unittest.TestCase):
         self.assertEqual(rbxpaths.setting("learning", "on"), "on", "an unreadable file: the default")
 
     def test_setting_follows_home_when_config_is_not_pointed_elsewhere(self):
-        self.put({"vault_mode": "own"})
+        self.put({"learning": "off"})
         with mock.patch.object(rbxpaths, "CONFIG", rbxpaths._CONFIG_AT_START):
             self.assertEqual(rbxpaths.config_file(), self.config)
-            self.assertEqual(rbxpaths.vault_mode(), "own")
+            self.assertEqual(rbxpaths.setting("learning"), "off")
 
 
 if __name__ == "__main__":

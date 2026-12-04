@@ -84,7 +84,7 @@ Les menus du café.
 class GuidesHomeTests(unittest.TestCase):
     """The vault shelf reads the Roblox guides the user downloaded into Knowledge; the API snapshot is the app's."""
 
-    def test_vault_shelf_is_knowledge_roblox_once_moved_else_the_apps(self):
+    def test_vault_shelf_uses_bundled_kit_when_present_else_knowledge(self):
         import tempfile
         tmp = tempfile.mkdtemp(prefix="guides home ")
         self.addCleanup(shutil.rmtree, tmp, True)
@@ -92,17 +92,9 @@ class GuidesHomeTests(unittest.TestCase):
         know = os.path.join(home, "Knowledge")
         with mock.patch.object(rbxpaths, "HOME_DIR", home), mock.patch.object(rbxpaths, "KIT", kit), \
                 mock.patch.object(rbxpaths, "CONFIG", os.path.join(home, "config.json")):
-            self.assertEqual(rbxvault.guides_dir(), os.path.join(know, "Roblox"), "no app copy: Knowledge's")
+            self.assertEqual(rbxvault.guides_dir(), os.path.join(know, "Roblox"), "no bundled copy: Knowledge's")
             os.makedirs(os.path.join(kit, "vault", "Roblox"))
-            self.assertEqual(rbxvault.guides_dir(), os.path.join(kit, "vault", "Roblox"), "before the move: the app's")
-            os.makedirs(os.path.join(know, ".fridae-vault"))
-            with open(os.path.join(know, ".fridae-vault", "sorted.json"), "w") as f:
-                f.write("{}")
-            self.assertEqual(rbxvault.guides_dir(), os.path.join(kit, "vault", "Roblox"),
-                             "moved, but no vault chosen yet (the copy is held): still the app's")
-            with open(os.path.join(know, ".fridae-vault", "sorted.json"), "w") as f:
-                f.write('{"shipped": true}')
-            self.assertEqual(rbxvault.guides_dir(), os.path.join(know, "Roblox"), "after the copy: Knowledge's")
+            self.assertEqual(rbxvault.guides_dir(), os.path.join(kit, "vault", "Roblox"), "bundled read-only guides always win")
 
     def test_search_without_guides_says_how_to_get_them(self):
         missing = os.path.join(_WORK, "no guides here")
@@ -116,8 +108,7 @@ class GuidesHomeTests(unittest.TestCase):
             with self.assertRaises(KitError) as e:
                 rbxvault.run("read", {"title": "Saving Data", "shelf": "vault"})
             self.assertEqual(str(e.exception), rbxvault.NOT_DOWNLOADED)
-        self.assertEqual(rbxvault.NOT_DOWNLOADED, "The Roblox guides are not downloaded yet: ask the user to press "
-                                                  "Download in Setup, Skills, Knowledge vault.")
+        self.assertEqual(rbxvault.NOT_DOWNLOADED, "No bundled Roblox guides found on disk.")
 
     def test_api_reads_the_apps_own_data(self):
         empty = tempfile.mkdtemp(prefix="empty guides ", dir=_WORK)

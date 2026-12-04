@@ -332,19 +332,6 @@ class SkillsTests(unittest.TestCase):
         got = [(s["id"], s["description"], s["origin"]) for s in rbxskills.library() if s["id"] in ("tidy", "critic")]
         self.assertEqual(sorted(got), [("critic", "The app's.", "app"), ("tidy", "Mine.", "user")])
 
-    def test_read_base_gives_empty_values_for_a_missing_or_broken_file(self):
-        import rbxvaultsync
-        empty = {"format": 1, "release": "", "files": {}, "deleted": [], "declined": [], "renamed": {}, "waiting": {},
-                 "patch": {}, "clashes": {}}
-        self.vault("tidy")
-        self.assertEqual(rbxvaultsync.read_base(), empty)
-        self.vault_base({"release": "vault-2026.11.24", "files": [1], "patch": {"a": {}}, "clashes": ["x"]})
-        got = rbxvaultsync.read_base()
-        self.assertEqual((got["release"], got["files"], got["patch"], got["clashes"]), ("vault-2026.11.24", {}, {"a": {}}, {}))
-        with open(os.path.join(self.home, "Knowledge", ".fridae-vault", "base.json"), "w") as f:
-            f.write("{broken")
-        self.assertEqual(rbxvaultsync.read_base(), empty)
-
     def test_later_roots_take_shipped_names_and_the_project_wins(self):
         self.kit_skill("vault/Roblox/Skills", "style", desc="Shipped.")
         skill(at(self.user, "style"), "style", "User's.")
