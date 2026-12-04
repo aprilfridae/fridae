@@ -24,6 +24,7 @@ export function whenShown(pages: string[], f: () => void) {
     const list = (onShow[p] = onShow[p] || []);
     if (!list.includes(f)) list.push(f);
   });
+  if (shown(...pages)) queueMicrotask(f);
 }
 export function whenOpened(f: (page: string, asked: boolean) => void) { onOpen.push(f); }
 export function whenPageChanges(f: () => void) { onAny.push(f); }

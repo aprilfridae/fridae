@@ -1,6 +1,6 @@
 /* Flagship Director Workspace (#rd): Single persistent Director conversation on the left, calm side panel
    (Bots, Jobs, Plans, Unified Memory) on the right, and slide-over drawers for Connections, Skills, and 3D Map. */
-import type { JSX } from "preact";
+import type { JSX, ComponentType } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { aiName } from "../ai";
@@ -11,8 +11,8 @@ import { RowBody } from "../chat/Rows";
 import { store, useAgain, useStore } from "../store";
 import { closeRoutines, openSetup } from "../windows";
 import { AgentsTab, TaskQueueTab } from "../agents/AgentsHub";
-import { IntegrationsTab } from "../agents/IntegrationsTab";
-import { MarketplaceTab } from "../agents/MarketplaceTab";
+import type { IntegrationsTabProps } from "../agents/IntegrationsTab";
+import type { MarketplaceTabProps } from "../agents/MarketplaceTab";
 import {
   deriveAgentStatus,
   isTaskActive,
@@ -32,9 +32,24 @@ import { at, bare } from "../remote/route";
 import { loadRoutines, setRoutinesMachine } from "./routines";
 import { MemoryPanel } from "./MemoryPanel";
 import { PlansPanel } from "./PlansPanel";
-import { Overview } from "../overview/Overview";
 import { ovMode, setMode as setOvMode } from "../overview/mode";
 import { closePalette } from "../palette/state";
+
+function LazyChunk<P extends Record<string, any>>({
+  load,
+  props,
+}: {
+  load: () => Promise<ComponentType<P>>;
+  props: P;
+}) {
+  const [Comp, setComp] = useState<ComponentType<P> | null>(null);
+  useEffect(() => {
+    let alive = true;
+    void load().then((c) => { if (alive) setComp(() => c); });
+    return () => { alive = false; };
+  }, [load]);
+  return Comp ? <Comp {...props} /> : <p class="rt-hint">Loading…</p>;
+}
 
 type SideTab = "bots" | "jobs" | "plans" | "memory";
 type Drawer = "connections" | "skills" | "map" | null;
@@ -616,16 +631,23 @@ export function RoutinesWindow() {
 
             <div class={"dir-drawer-body" + (drawer === "map" ? " is-map" : "")}>
               {drawer === "connections" && hasServer && (
-                <IntegrationsTab machine={machine} agents={serverAgents} />
-              )}
-              {drawer === "skills" && (
-                <MarketplaceTab
-                  machine={machine}
-                  agents={hasServer ? serverAgents : []}
-                  onSkillsChanged={() => { if (hasServer) void reloadHub(machine); }}
+                <LazyChunk<IntegrationsTabProps>
+                  load={() => import("../agents/IntegrationsTab").then((m) => m.IntegrationsTab)}
+                  props={{ machine, agents: serverAgents }}
                 />
               )}
-              {drawer === "map" && <Overview />}
+              {drawer === "skills" && (
+                <LazyChunk<MarketplaceTabProps>
+                  load={() => import("../agents/MarketplaceTab").then((m) => m.MarketplaceTab)}
+                  props={{ machine, agents: hasServer ? serverAgents : [], onSkillsChanged: () => { if (hasServer) void reloadHub(machine); } }}
+                />
+              )}
+              {drawer === "map" && (
+                <LazyChunk
+                  load={() => import("../overview/Overview").then((m) => m.Overview)}
+                  props={{}}
+                />
+              )}
             </div>
           </section>
         </div>

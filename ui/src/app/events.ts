@@ -89,7 +89,7 @@ function onEvent(e: any) {
   }
   if (e.kind === "theme_set") {
     if (e.id > app.bootMark) {
-      const id = THEMES[e.themeId] ? e.themeId : themeChoice.id;
+      const id = THEME_ORDER.includes(e.themeId) ? e.themeId : themeChoice.id;
       const mode = ["light", "dark", "system"].includes(e.appearance) ? e.appearance : themeChoice.mode;
       if (id !== themeChoice.id || mode !== themeChoice.mode) {
         setTheme({ id, mode });

@@ -1,7 +1,7 @@
 /* Settings, Appearance: the colour theme, light or dark (each theme's two circles), or the computer's own (one switch);
    text size; the sidebar's width; and live-reloaded custom themes/CSS & desktop integration (user_theme.rs). */
 import { useEffect, useState } from "preact/hooks";
-import { useStore } from "../store";
+import { useAgain, useStore } from "../store";
 import { host } from "../host";
 import { api } from "../api";
 import { post } from "../util";
@@ -68,8 +68,13 @@ function Swatch({ c, mode }: { c: any; mode: string }) {
 }
 
 export function Appearance() {
+  const again = useAgain();
   const theme = useStore((s) => s.theme), scale = useStore((s) => s.scale), sideW = useStore((s) => s.sideW);
   const t = host.themes();
+  useEffect(() => {
+    const fn = (window as any).loadExtraThemes;
+    if (typeof fn === "function") void fn().then(() => again());
+  }, []);
   const [ut, setUt] = useState<UserThemeState | null>(null);
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ where: "css" | "transparent" | "frameless"; text: string } | null>(null);
@@ -139,7 +144,7 @@ export function Appearance() {
       <section class="st-sec" id="set-theme" data-find="colour color palette theme">
         <div class="st-sec-head"><h2>Theme</h2></div>
         <div class="th-grid" id="th-grid">
-          {t && t.ORDER.map((id) => {
+          {t && t.ORDER.filter((id) => !!t.THEMES[id]).map((id) => {
             const on = theme.id === id, name = t.THEMES[id].name;
             /* the card picks the theme and keeps the mode; a circle picks the theme in that mode only */
             return <div class={"th-card" + (on ? " on" : "")} data-theme={id} onClick={() => host.setTheme({ id, mode: theme.mode })}>

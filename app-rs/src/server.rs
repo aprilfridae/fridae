@@ -264,10 +264,15 @@ fn get(path: &str, url: &str, if_none_match: &str) -> Reply {
         send_file(ui.join("fonts").join(name), if_none_match, "public, max-age=3600")
     } else if path == "/logo.png" {
         send_file(ui.join("logo.png"), if_none_match, "public, max-age=3600")
-    } else if path == "/app.js" || path == "/app.css" || path == "/graph3d.js" {
+    } else if path == "/app.js" || path == "/app.css" || path == "/graph3d.js" || path == "/themes.js" {
         // the screens that have moved to ui/src, bundled by ui/build.py (graph3d.js: Overview's 3D views and
-        // Three.js, loaded the first time one opens)
+        // Three.js, loaded the first time one opens; themes.js: secondary colour palettes loaded on demand)
         send_file(ui.join(name), if_none_match, "no-cache")
+    } else if let Some(rest) = path.strip_prefix("/chunks/") {
+        match safe_segment(rest) {
+            Some(seg) => send_file(ui.join("chunks").join(seg), if_none_match, "public, max-age=31536000, immutable"),
+            None => not_found(),
+        }
     } else if let Some(rest) = path.strip_prefix("/img/") {
         match safe_segment(rest) {
             Some(seg) => send_file_with(paths::work("chat-images").join(seg), if_none_match, "public, max-age=3600", true, false),
@@ -1501,7 +1506,9 @@ fn handle_with_web(mut req: Request, token: &str, web: Option<&crate::web_ui::We
     // the page's own files hold no secrets, and a <script> or <link> cannot carry the token (GET/HEAD only)
     let is_read = matches!(*req.method(), Method::Get | Method::Head);
     let open_file = is_read
-        && (path.starts_with("/fonts/") || path == "/logo.png" || path == "/app.js" || path == "/app.css" || path == "/graph3d.js");
+        && (path.starts_with("/fonts/")
+            || path.starts_with("/chunks/")
+            || matches!(path.as_str(), "/logo.png" | "/app.js" | "/app.css" | "/graph3d.js" | "/themes.js"));
     let x_token = head(&req, "X-Token");
     let given = Some(x_token.clone()).filter(|t| !t.is_empty()).or_else(|| query(&url, "t")).unwrap_or_default();
 
@@ -2038,6 +2045,8 @@ mod tests {
         assert_eq!(j_api["web_auth_required"], true);
         assert_eq!(agent.get(&format!("{base}/app.js")).call().unwrap().status().as_u16(), 401);
         assert_eq!(agent.post(&format!("{base}/app.js")).send("{}").unwrap().status().as_u16(), 401);
+        assert_eq!(agent.get(&format!("{base}/themes.js")).call().unwrap().status().as_u16(), 401);
+        assert_eq!(agent.get(&format!("{base}/chunks/sample.js")).call().unwrap().status().as_u16(), 401);
         // Favicon works pre-auth without error
         let fav_status = agent.get(&format!("{base}/favicon.ico")).call().unwrap().status().as_u16();
         assert!(fav_status == 200 || fav_status == 204, "favicon status={fav_status}");
@@ -2054,9 +2063,13 @@ mod tests {
         assert!(set_cookie.contains("fridae_web_session=") && set_cookie.contains("HttpOnly") && set_cookie.contains("SameSite=Strict"), "{set_cookie}");
         let cookie_pair = set_cookie.split(';').next().unwrap().to_string();
 
-        // 5. Cookie-authenticated GET /api/status succeeds
+        // 5. Cookie-authenticated GET /api/status succeeds; /chunks/ rejects path traversal
         let r_ok = agent.get(&format!("{base}/api/status")).header("Cookie", &cookie_pair).call().unwrap();
         assert_eq!(r_ok.status().as_u16(), 200);
+        let r_trav = agent.get(&format!("{base}/chunks/../app.js")).header("Cookie", &cookie_pair).call().unwrap();
+        assert_eq!(r_trav.status().as_u16(), 404);
+        let r_deep = agent.get(&format!("{base}/chunks/sub/a.js")).header("Cookie", &cookie_pair).call().unwrap();
+        assert_eq!(r_deep.status().as_u16(), 404);
 
         // 6. Cookie-authenticated POST without X-Fridae-Web or with foreign Origin is blocked (403)
         let r_no_hdr = agent
