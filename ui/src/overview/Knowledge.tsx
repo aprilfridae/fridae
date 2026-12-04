@@ -6,6 +6,7 @@
    or else steps back out one level; a double-click shows everything. */
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api } from "../api";
+import { at } from "../remote/route";
 import { cell, store } from "../store";
 import { md } from "../chat/md";
 import { wireChips } from "../chat/appTools";
@@ -69,9 +70,22 @@ function LearnedChip({ map }: { map: KnowledgeMap }) {
   );
 }
 
-function Panel({ map, i, go, close }: { map: KnowledgeMap; i: number; go(i: number): void; close(): void }) {
+type MemMeta = { kind: string; title: string; project?: string; tags?: string[] };
+const MEM_KINDS = new Set(["about", "rule", "note", "reflection"]);
+function stripMemHeading(raw: string, title: string) {
+  const norm = raw.replace(/\r/g, "");
+  const m = norm.match(/^#\s+([^\n]+)\n\n([\s\S]*)$/);
+  const body = m && m[1].trim().toLowerCase() === title.trim().toLowerCase() ? m[2] : norm;
+  return body === "*(No content)*" ? "" : body;
+}
+
+function Panel({ map, i, go, close, reload }: { map: KnowledgeMap; i: number; go(i: number): void; close(): void; reload(): void }) {
   const note = map.g.notes[i], [text, setText] = useState<string | null>(null), targets = useRef<Record<string, number>>({}), [err, setErr] = useState(""), [said, setSaid] = useState("");
-  const body = useRef<HTMLDivElement>(null), box = useRef<HTMLElement>(null);
+  const [editing, setEditing] = useState(false), [draft, setDraft] = useState(""), [confirmDel, setConfirmDel] = useState(false), [busy, setBusy] = useState(false);
+  const body = useRef<HTMLDivElement>(null), box = useRef<HTMLElement>(null), ta = useRef<HTMLTextAreaElement>(null);
+  const pathRef = useRef(note.path), memKind = useRef(""), memMeta = useRef<MemMeta | null>(null);
+  pathRef.current = note.path;
+  const machine = "";
   /* the map's middle moves to the part the panel leaves uncovered, so a note flown to is not behind it (none when
      the panel lies across the whole width, on a narrow window) */
   useEffect(() => {
@@ -82,25 +96,86 @@ function Panel({ map, i, go, close }: { map: KnowledgeMap; i: number; go(i: numb
   }, [map]);
   const linked = useMemo(() => map.near[i].slice().sort((a, b) => map.g.notes[a].title.localeCompare(map.g.notes[b].title)), [map, i]);
   useEffect(() => {
-    let live = true; setText(null); setErr(""); setSaid("");
-    api("/api/knowledge-note?path=" + encodeURIComponent(note.path)).then((r) => { if (!live) return; if (r && r.ok) { targets.current = mapped(r.targets); setText(r.text || ""); } else setErr((r && r.error) || "That note could not be read."); }, () => live && setErr("That note could not be read."));
+    let live = true; setText(null); setErr(""); setSaid(""); setEditing(false); setConfirmDel(false); setBusy(false); setDraft(""); memKind.current = note.kind || ""; memMeta.current = null;
+    api("/api/knowledge-note?path=" + encodeURIComponent(note.path)).then((r) => {
+      if (!live) return;
+      if (r && r.ok) { targets.current = mapped(r.targets); if (typeof r.memory_kind === "string" && r.memory_kind) memKind.current = r.memory_kind; setText(r.text || ""); }
+      else setErr((r && r.error) || "That note could not be read.");
+    }, () => live && setErr("That note could not be read."));
     return () => { live = false; };
   }, [note.path]);
-  useEffect(() => { if (body.current) { body.current.innerHTML = text === null ? "" : render(text, note.title, targets.current); wireChips(body.current, ""); (body.current.parentElement as HTMLElement).scrollTop = 0; } }, [text]);
+  useEffect(() => { if (!editing && body.current) { body.current.innerHTML = text === null ? "" : render(text, note.title, targets.current); wireChips(body.current, ""); (body.current.parentElement as HTMLElement).scrollTop = 0; } }, [text, editing]);
   const click = (ev: MouseEvent) => {
     const a = (ev.target as HTMLElement).closest("a.kn-link") as HTMLElement | null;
     if (!a) return;
     ev.preventDefault(); go(+a.dataset.to!);
   };
-  const edit = async () => { const r = await api("/api/knowledge-open", { path: note.path }).catch(() => null); setSaid(r && r.ok ? "" : (r && r.error) || "It could not be opened."); };
-  const c = map.colour(i), at = map.place(i), skill = note.kind === "skill", isMem = note.path.startsWith("memory://");
-  const where = at.kind === "game" ? "Game: " + at.section : at.section && at.section !== "Skills" ? at.section : "";
+  const openEditor = async () => { const r = await api("/api/knowledge-open", { path: note.path }).catch(() => null); setSaid(r && r.ok ? "" : (r && r.error) || "It could not be opened."); };
+  const c = map.colour(i), place = map.place(i), skill = note.kind === "skill", isMem = note.path.startsWith("memory://"), isAbout = note.path === "memory://about/you";
+  const memId = isMem ? note.path.slice("memory://".length) : "";
+  const where = place.kind === "game" ? "Game: " + place.section : place.section && place.section !== "Skills" ? place.section : "";
+  const startEdit = async () => {
+    if (busy || text === null) return;
+    setConfirmDel(false); setSaid(""); setBusy(true);
+    const kindHint = MEM_KINDS.has(memKind.current) ? memKind.current : (note.kind && MEM_KINDS.has(note.kind) ? note.kind : "");
+    const qs = kindHint ? "?kind=" + encodeURIComponent(kindHint) : "";
+    const r: any = await api(at(machine, "/api/memory" + qs)).catch(() => null);
+    if (pathRef.current !== note.path) return;
+    const hit = Array.isArray(r?.entries) ? r.entries.find((e: any) => e && e.id === memId) : null;
+    if (hit) {
+      memMeta.current = {
+        kind: typeof hit.kind === "string" && MEM_KINDS.has(hit.kind) ? hit.kind : (kindHint || "note"),
+        title: typeof hit.title === "string" ? hit.title : note.title,
+        project: typeof hit.project === "string" && hit.project.trim() ? hit.project : undefined,
+        tags: Array.isArray(hit.tags) ? hit.tags.filter((t: unknown): t is string => typeof t === "string") : undefined,
+      };
+      setDraft(typeof hit.content === "string" ? hit.content : stripMemHeading(text, note.title));
+    } else {
+      memMeta.current = { kind: kindHint || "note", title: note.title };
+      setDraft(stripMemHeading(text, note.title));
+    }
+    setBusy(false); setEditing(true);
+    requestAnimationFrame(() => ta.current?.focus());
+  };
+  const saveEdit = async () => {
+    if (busy) return;
+    if (!draft.trim()) { setSaid("Write something to save."); return; }
+    setBusy(true); setSaid("");
+    const meta = memMeta.current || { kind: MEM_KINDS.has(memKind.current) ? memKind.current : "note", title: note.title };
+    const title = (meta.title || note.title || "").trim() || (meta.kind === "about" ? "About you" : "Note");
+    const content = draft.trimEnd();
+    const payload: Record<string, unknown> = {
+      action: "upsert",
+      id: memId,
+      kind: meta.kind,
+      title,
+      content,
+      project: meta.project || undefined,
+    };
+    if (meta.tags && meta.tags.length) payload.tags = meta.tags;
+    const r: any = await api(at(machine, "/api/memory"), payload).catch(() => null);
+    if (pathRef.current !== note.path) return;
+    setBusy(false);
+    if (!r || r.ok === false) { setSaid((r && r.error) || "Could not save."); return; }
+    const savedContent = r.entry && typeof r.entry.content === "string" ? r.entry.content : content;
+    const savedTitle = r.entry && typeof r.entry.title === "string" && r.entry.title.trim() ? r.entry.title.trim() : title;
+    setText(savedTitle ? `# ${savedTitle}\n\n${savedContent}` : savedContent);
+    setEditing(false);
+  };
+  const doDelete = async () => {
+    if (busy) return;
+    setBusy(true); setSaid("");
+    const r: any = await api(at(machine, "/api/memory"), { action: "delete", id: memId }).catch(() => null);
+    if (pathRef.current !== note.path) return;
+    if (!r || r.ok === false) { setBusy(false); setConfirmDel(false); setSaid((r && r.error) || "Could not delete."); return; }
+    close(); reload();
+  };
   return (
     <aside class="kn-panel" ref={box} aria-label={"The note " + note.title}>
       <header class="kn-head">
         <div class="kn-title"><h2>{note.title}</h2>
           <dl class="kn-where">
-            <div><dt>Category</dt><dd><i class={skill ? "skill" : ""} style={{ background: c }} />{at.category}</dd></div>
+            <div><dt>Category</dt><dd><i class={skill ? "skill" : ""} style={{ background: c }} />{place.category}</dd></div>
             {where && <div><dt>Section</dt><dd>{where}</dd></div>}
             {skill && <div><dt>Kind</dt><dd>Skill</dd></div>}
             {isMem && <div><dt>Source</dt><dd>Unified memory</dd></div>}
@@ -108,20 +183,58 @@ function Panel({ map, i, go, close }: { map: KnowledgeMap; i: number; go(i: numb
           </dl></div>
         <button class="icon kn-x" aria-label="Close the note" title="Close the note" onClick={close}><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" /></svg></button>
       </header>
-      <div class="kn-acts">
-        {isMem
-          ? <button class="pill sm" onClick={() => setMode("about")}>Manage in What Fridae knows</button>
-          : <button class="pill sm" onClick={edit} title={note.path}>Open in editor</button>}
-      </div>
+      {!editing && (
+        <div class="kn-acts">
+          {isAbout ? (
+            <button class="pill sm" onClick={() => setMode("about")}>Edit in What Fridae knows</button>
+          ) : isMem ? (
+            <>
+              <button class="pill sm" onClick={startEdit} disabled={busy || text === null}>Edit</button>
+              {confirmDel ? (
+                <span class="kn-confirm">
+                  <span>Delete?</span>
+                  <button class="pill sm danger" onClick={doDelete} disabled={busy}>{busy ? "Deleting…" : "Yes"}</button>
+                  <button class="pill sm" onClick={() => setConfirmDel(false)} disabled={busy}>No</button>
+                </span>
+              ) : (
+                <button class="pill sm" onClick={() => { setConfirmDel(true); setSaid(""); }} disabled={busy}>Delete</button>
+              )}
+            </>
+          ) : (
+            <button class="pill sm" onClick={openEditor} title={note.path}>Open in editor</button>
+          )}
+        </div>
+      )}
       {said && <p class="kn-said" role="status">{said}</p>}
       {err ? <p class="kn-said" role="status">{err}</p> : text === null ? <p class="kn-wait">Opening…</p> : null}
-      <div class="kn-scroll">
-        {linked.length > 0 && <details class="kn-linked" open>
-          <summary>{linked.length === 1 ? "1 linked note" : linked.length + " linked notes"}</summary>
-          <ul>{linked.map((j) => <li key={j}><button title={"Go to " + map.g.notes[j].title} onClick={() => go(j)}><i style={{ background: map.colour(j) }} />{map.g.notes[j].title}</button></li>)}</ul>
-        </details>}
-        <div class="prose kn-body" ref={body} onClick={click} />
-      </div>
+      {editing ? (
+        <div class="kn-edit" key="edit">
+          <textarea
+            class="kn-ta"
+            ref={ta}
+            aria-label={"Edit " + note.title}
+            value={draft}
+            disabled={busy}
+            onInput={(ev) => { setDraft((ev.target as HTMLTextAreaElement).value); if (said) setSaid(""); }}
+            onKeyDown={(ev) => {
+              if (ev.key === "Escape" && !busy) { ev.preventDefault(); setEditing(false); setSaid(""); }
+              else if ((ev.metaKey || ev.ctrlKey) && ev.key === "Enter" && !busy) { ev.preventDefault(); void saveEdit(); }
+            }}
+          />
+          <div class="kn-edit-acts">
+            <button class="pill sm" onClick={() => { setEditing(false); setSaid(""); }} disabled={busy}>Cancel</button>
+            <button class="pill sm main" onClick={saveEdit} disabled={busy}>{busy ? "Saving…" : "Save"}</button>
+          </div>
+        </div>
+      ) : (
+        <div class="kn-scroll" key="view">
+          {linked.length > 0 && <details class="kn-linked" open>
+            <summary>{linked.length === 1 ? "1 linked note" : linked.length + " linked notes"}</summary>
+            <ul>{linked.map((j) => <li key={j}><button title={"Go to " + map.g.notes[j].title} onClick={() => go(j)}><i style={{ background: map.colour(j) }} />{map.g.notes[j].title}</button></li>)}</ul>
+          </details>}
+          <div class="prose kn-body" ref={body} onClick={click} />
+        </div>
+      )}
     </aside>
   );
 }
@@ -212,25 +325,36 @@ export function Knowledge() {
     return () => { finder.set(null); noteFindClose(); };
   }, [map]);
   useEffect(() => {
-    let live = true, km: KnowledgeMap | null = null, begun = false;
+    let live = true, km: KnowledgeMap | null = null, begun = false, seq = 0;
     /* the notes are fetched, and the 3D code loaded, the first time the map is in front */
     const begin = () => {
       if (begun || store.get().nav.view !== "all") return;
       begun = true;
+      const my = ++seq;
       api("/api/knowledge-graph").then(async (g: Graph) => {
-        if (!live) return;
+        if (!live || my !== seq) return;
         if (!g || !Array.isArray(g.notes)) { begun = false; setState("error"); return; }
         if (!g.notes.length) { setState("empty"); return; }
         /* skills put away are not drawn at all */
         const view = shown(g); onMap = view.at;
-        km = current = new KnowledgeMap(host.current!, view.g, (i) => setOpen(i), () => {});
-        const ok = await km.start().catch(() => false);
-        if (!live) return;
-        if (!ok) { km.dispose(); km = current = null; setState("no3d"); return; }
-        setMap(km); setState("ready");
-      }, () => { if (live) { begun = false; setState("error"); } });   /* (not given up on: Try again, or coming back to Overview, asks once more) */
+        const next = new KnowledgeMap(host.current!, view.g, (i) => setOpen(i), () => {});
+        km = current = next;
+        const ok = await next.start().catch(() => false);
+        if (!live || my !== seq) { next.dispose(); if (current === next) current = null; return; }
+        if (!ok) { next.dispose(); km = current = null; setState("no3d"); return; }
+        setMap(next); setState("ready");
+      }, () => { if (live && my === seq) { begun = false; setState("error"); } });   /* (not given up on: Try again, or coming back to Overview, asks once more) */
     };
-    again.current = () => { if (!begun) { setState("loading"); begin(); } };
+    again.current = () => {
+      km?.dispose();
+      if (current === km) current = null;
+      km = null;
+      begun = false;
+      setMap(null);
+      setOpen(-1);
+      setState("loading");
+      begin();
+    };
     begin();
     /* Overview came back to the front, or went: the map looks whether it can be seen */
     let view = store.get().nav.view;
@@ -255,12 +379,7 @@ export function Knowledge() {
       <div class="g3 kn-host" ref={host} role="img" aria-label={map ? "Map of " + map.g.notes.length + " notes in " + map.cats.length + (map.cats.length === 1 ? " category" : " categories") + " (" + map.cats.join(", ") + "), and " + map.g.links.length + " links between them" : "Map of your notes"} />
       {words && <p class="kn-state">{words}{state === "error" && <> <button class="linkish" onClick={() => again.current()}>Try again</button></>}</p>}
       {map && <LearnedChip map={map} />}
-      {open < 0 && (
-        <button type="button" class="kn-about-btn" id="kn-about-btn" onClick={() => setMode("about")}>
-          About me &amp; Memory
-        </button>
-      )}
-      {map && open >= 0 && <Panel map={map} i={open} go={(i) => setOpen(i)} close={() => setOpen(-1)} />}
+      {map && open >= 0 && <Panel map={map} i={open} go={(i) => setOpen(i)} close={() => setOpen(-1)} reload={() => again.current()} />}
     </div>
   );
 }

@@ -9,10 +9,9 @@ import { skillsWaiting } from "../settings/skills-data";
 import { projState } from "../sidebar/model";
 import { openSetup } from "../windows";
 import { attach, tick, watch } from "./graph";
-import { ovMode, setMode } from "./mode";
+import { ovMode } from "./mode";
 import { Knowledge, NoteFind, noteFind, noteFindClose, useNoteMap } from "./Knowledge";
 import { AboutYou } from "../settings/AboutYou";
-import { MemoryPanel } from "../routines/MemoryPanel";
 import { useHeadlessServers } from "../agents/servers";
 import { PullBar } from "../chat/PullBar";
 import { H } from "../chat/host";
@@ -112,26 +111,11 @@ function WhatFridaeKnows() {
         <header class="ov-about-head">
           <div>
             <h1>What Fridae knows</h1>
-            <p class="sub">
-              Personal context sent to your regular chats and autonomous agents, alongside shared unified memory.
-            </p>
+            <p class="sub">Personal context shared across your chats and agents.</p>
           </div>
-          <button type="button" class="pill sm" onClick={() => setMode("knowledge")}>
-            Back to Knowledge Graph
-          </button>
         </header>
-        <div class="ov-about-grid">
-          <div class="ov-about-col">
-            <AboutYou machine={machine} />
-          </div>
-          <div class="ov-about-col">
-            <div class="ov-mem-head">
-              <h2>Unified Memory</h2>
-            </div>
-            <div class="ov-about-mem">
-              <MemoryPanel machine={machine} />
-            </div>
-          </div>
+        <div class="ov-about-col">
+          <AboutYou machine={machine} />
         </div>
       </div>
     </div>

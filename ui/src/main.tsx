@@ -27,6 +27,7 @@ import "./agents/agents.css";
 import "./overview/overview.css";
 import "./remote/remote.css";
 import "./ui/window.css";
+import "./ui/side-drawer.css";
 import { ChatMain, TopBar, chat } from "./chat/index";
 import { onEngine } from "./promos/engine";
 import { addPaths, loadPromos, prNote, promoPick, promoProj, upsert } from "./promos/lib";

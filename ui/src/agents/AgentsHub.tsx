@@ -33,7 +33,6 @@ import {
   type ServerAgent,
   type ServerAgentLimits,
   type TaskItem,
-  type TaskPriority,
   type VerifyMode,
   type WorktreeMode,
 } from "./agents";
@@ -56,7 +55,6 @@ export type TaskQueueTabProps = {
   agents: ServerAgent[];
   tasks: TaskItem[];
   loading?: boolean;
-  defaultAgentId?: string | null;
   onReload: () => void | Promise<void>;
   onOpenChat: (chatId: string) => void;
 };
@@ -135,7 +133,6 @@ const I = {
   plus: svg(<path d="M8 3v10M3 8h10" />),
   chat: svg(<path d="M2.5 4A1.5 1.5 0 0 1 4 2.5h8A1.5 1.5 0 0 1 13.5 4v5.5A1.5 1.5 0 0 1 12 11H7l-3 2.5V11a1.5 1.5 0 0 1-1.5-1.5z" />),
   agent: svg(<><rect x="2.5" y="3" width="11" height="8.5" rx="1.5" /><path d="M5.5 7.25h.01M10.5 7.25h.01M6 13.5h4M8 11.5v2" /></>),
-  queue: svg(<><path d="M3 4.5h10M3 8h7M3 11.5h5" /><path d="M12 9.5v4M10 11.5h4" /></>),
   branch: svg(<><circle cx="4.5" cy="4" r="1.5" /><circle cx="4.5" cy="12" r="1.5" /><circle cx="11.5" cy="6.5" r="1.5" /><path d="M4.5 5.5v5M11.5 8c0 2-2.5 2-7 2" /></>),
   refresh: svg(<><path d="M13 8a5 5 0 1 1-1.3-3.4" /><path d="M13 2.5v2.8h-2.8" /></>),
   back: svg(<path d="M10 3.5 5.5 8 10 12.5" />),
@@ -1261,7 +1258,7 @@ export function AgentsTab({
 }
 
 /* ============================================================================
-   TaskQueueTab — Durable Task Queue, Quick Enqueue & Detail Drawer
+   TaskQueueTab — View-only Durable Task Queue & Detail Drawer
    ============================================================================ */
 
 export function TaskQueueTab({
@@ -1269,15 +1266,10 @@ export function TaskQueueTab({
   agents,
   tasks,
   loading,
-  defaultAgentId,
   onReload,
   onOpenChat,
 }: TaskQueueTabProps) {
   const projects = useStore((s) => s.projects);
-  const curProj = useStore((s) => s.curProj);
-  const webMode = useStore((s) => !!s.status?.web_mode);
-
-  const allowPathInput = webMode || !!machine;
 
   const machineProjects = useMemo(() => {
     return projects
@@ -1285,54 +1277,19 @@ export function TaskQueueTab({
       .map((p) => ({ path: bare(p.path), name: p.name }));
   }, [projects, machine]);
 
-  const defaultProject = useMemo(() => {
-    if (!curProj) return "";
-    const clean = bare(curProj);
-    return machineProjects.some((p) => p.path === clean) ? clean : "";
-  }, [curProj, machineProjects]);
-
-  /* Quick-enqueue form state (collapsed by default unless opened from an agent's "Queue job" button) */
-  const [showForm, setShowForm] = useState<boolean>(() => !!defaultAgentId);
-  const [title, setTitle] = useState("");
-  const [prompt, setPrompt] = useState("");
-  const [agentId, setAgentId] = useState(defaultAgentId || "");
-  const [project, setProject] = useState(defaultProject);
-  const [customProject, setCustomProject] = useState("");
-  const [priority, setPriority] = useState<TaskPriority>("normal");
-  const [dependsOnId, setDependsOnId] = useState("");
-  const [worktree, setWorktree] = useState(true);
-  const [verifyMode, setVerifyMode] = useState<VerifyMode>("none");
-  const [verifyCmd, setVerifyCmd] = useState("");
-  const [maxVerifyAttempts, setMaxVerifyAttempts] = useState(3);
-  const [enqueuing, setEnqueuing] = useState(false);
-  const [formErr, setFormErr] = useState("");
-
-  /* Queue list & drawer state */
+  /* Queue list & detail drawer state */
   const [filter, setFilter] = useState<QueueFilter>("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [pendingIds, setPendingIds] = useState<Record<string, boolean>>({});
   const [actionErr, setActionErr] = useState("");
   const [actionNotice, setActionNotice] = useState("");
 
-  /* Sync target agent and auto-expand when triggered from an agent's "Queue job" button */
-  useEffect(() => {
-    if (defaultAgentId) {
-      setAgentId(defaultAgentId);
-      setShowForm(true);
-    } else if (defaultAgentId === null) {
-      setAgentId("");
-    }
-  }, [defaultAgentId]);
-
   /* Reset selection & notices when switching machine */
   useEffect(() => {
     setSelectedId(null);
-    setProject(defaultProject);
-    setCustomProject("");
     setActionErr("");
     setActionNotice("");
-    setFormErr("");
-  }, [machine, defaultProject]);
+  }, [machine]);
 
   const agentById = useMemo(() => {
     const map = new Map<string, ServerAgent>();
@@ -1385,70 +1342,6 @@ export function TaskQueueTab({
     });
   }, [tasks, filter]);
 
-  const depCandidates = useMemo(
-    () => tasks.filter((t) => !isTaskTerminal(t.state)),
-    [tasks]
-  );
-
-  const effProject = bare(
-    (allowPathInput && machineProjects.length === 0
-      ? customProject
-      : project === "__custom__"
-        ? customProject
-        : project) || ""
-  ).trim();
-
-  const handleEnqueue = async (e: Event) => {
-    e.preventDefault();
-    if (!title.trim()) {
-      setFormErr("Enter a short task title.");
-      return;
-    }
-    if (!prompt.trim()) {
-      setFormErr("Describe what the agent should do.");
-      return;
-    }
-    const needsCmd = verifyMode === "command" || verifyMode === "command_then_critic";
-    if (needsCmd && !verifyCmd.trim()) {
-      setFormErr("Provide a verification command (e.g. cargo test) or change the verifier mode.");
-      return;
-    }
-
-    const attempts = Math.min(10, Math.max(1, maxVerifyAttempts || 3));
-
-    setEnqueuing(true);
-    setFormErr("");
-    setActionNotice("");
-    try {
-      const res = await postTask(machine, {
-        action: "enqueue",
-        title: title.trim(),
-        prompt: prompt.trim(),
-        project: effProject || undefined,
-        agent_id: agentId || undefined,
-        priority,
-        depends_on: dependsOnId ? [dependsOnId] : undefined,
-        worktree: effProject ? worktree : false,
-        verify_cmd: needsCmd ? verifyCmd.trim() : undefined,
-        verify_mode: verifyMode,
-        max_verify_attempts: attempts,
-      });
-      if (!res.ok) {
-        setFormErr(res.error || "Could not enqueue task.");
-        return;
-      }
-      setTitle("");
-      setPrompt("");
-      setDependsOnId("");
-      setVerifyCmd("");
-      setShowForm(false);
-      setActionNotice("Job queued.");
-      await onReload();
-    } finally {
-      setEnqueuing(false);
-    }
-  };
-
   const runTaskAction = async (
     id: string,
     action: "cancel" | "retry" | "requeue" | "delete" | "merge_worktree" | "discard_worktree",
@@ -1475,266 +1368,49 @@ export function TaskQueueTab({
     }
   };
 
-  const needsVerifyCmd = verifyMode === "command" || verifyMode === "command_then_critic";
-
   return (
     <div class="tq-wrap">
-      <div class="tq-head">
-        <div class="st-title">
-          <h1>Jobs</h1>
-          <p>Background jobs queued by Director and its bots. Click any job to inspect logs, verifier output, or worktree diffs.</p>
-        </div>
-        <div class="tq-head-acts">
-          <button type="button" class="pill sm quiet" disabled={loading} onClick={() => void onReload()}>
-            {I.refresh}<span>{loading ? "Refreshing…" : "Refresh"}</span>
-          </button>
-          <button
-            type="button"
-            class={"pill sm " + (showForm ? "" : "quiet")}
-            aria-expanded={showForm ? "true" : "false"}
-            onClick={() => {
-              setFormErr("");
-              setShowForm((v) => !v);
-            }}
-          >
-            {I.plus}<span>{showForm ? "Hide form" : "Add job manually"}</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Manual quick-enqueue form (collapsed by default) */}
-      {showForm && (
-      <form class="sg tq-form-card" onSubmit={handleEnqueue}>
-        <div class="tq-form-head">
-          <h3>Add job manually</h3>
-          <Segmented<TaskPriority>
-            label="Task priority"
-            pressed
-            value={priority}
-            onPick={setPriority}
-            options={[
-              { value: "urgent", label: "Urgent" },
-              { value: "high", label: "High" },
-              { value: "normal", label: "Normal" },
-              { value: "low", label: "Low" },
-            ]}
-          />
-        </div>
-
-        {formErr && <div class="ag-err-banner" role="alert">{formErr}</div>}
-
-        <div class="ag-field">
-          <label for="tq-title">Title</label>
-          <input
-            id="tq-title"
-            type="text"
-            class="field"
-            placeholder="Fix flaky websocket reconnect test"
-            value={title}
-            onInput={(e) => setTitle((e.target as HTMLInputElement).value)}
-          />
-        </div>
-
-        <div class="ag-field">
-          <label for="tq-prompt">Task prompt</label>
-          <textarea
-            id="tq-prompt"
-            class="field tq-prompt-in"
-            rows={3}
-            placeholder="Describe the goal, constraints, and acceptance criteria..."
-            value={prompt}
-            onInput={(e) => setPrompt((e.target as HTMLTextAreaElement).value)}
-          />
-        </div>
-
-        <div class="tq-form-grid">
-          <div class="ag-field">
-            <label for="tq-agent">Target agent</label>
-            <select
-              id="tq-agent"
-              class="r-sel"
-              value={agentId}
-              onChange={(e) => setAgentId((e.target as HTMLSelectElement).value)}
-            >
-              <option value="">Any matching agent</option>
-              {agents.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name}{a.paused ? " (paused)" : a.circuit_open ? " (circuit open)" : ""}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div class="ag-field">
-            <label for="tq-proj">{allowPathInput && machineProjects.length === 0 ? "Server project path" : "Project"}</label>
-            {allowPathInput && machineProjects.length === 0 ? (
-              <input
-                id="tq-proj"
-                type="text"
-                class="field ag-mono-in"
-                placeholder="/srv/projects/my-repo (optional)"
-                value={customProject}
-                onInput={(e) => setCustomProject((e.target as HTMLInputElement).value)}
-              />
-            ) : (
-              <select
-                id="tq-proj"
-                class="r-sel"
-                value={project}
-                onChange={(e) => setProject((e.target as HTMLSelectElement).value)}
-              >
-                <option value="">Agent default / workspace</option>
-                {machineProjects.map((p) => (
-                  <option key={p.path} value={p.path}>{p.name}</option>
-                ))}
-                {allowPathInput && <option value="__custom__">Custom server path…</option>}
-              </select>
-            )}
-          </div>
-
-          <div class="ag-field">
-            <label for="tq-vmode">Verifier mode</label>
-            <select
-              id="tq-vmode"
-              class="r-sel"
-              value={verifyMode}
-              onChange={(e) => setVerifyMode((e.target as HTMLSelectElement).value as VerifyMode)}
-            >
-              <option value="none">None</option>
-              <option value="command">Command</option>
-              <option value="critic">Critic</option>
-              <option value="command_then_critic">Command + Critic</option>
-            </select>
-          </div>
-
-          {depCandidates.length > 0 && (
-            <div class="ag-field">
-              <label for="tq-dep">Depends on (optional)</label>
-              <select
-                id="tq-dep"
-                class="r-sel"
-                value={dependsOnId}
-                onChange={(e) => setDependsOnId((e.target as HTMLSelectElement).value)}
-              >
-                <option value="">No dependency</option>
-                {depCandidates.map((t) => (
-                  <option key={t.id} value={t.id}>{t.title}</option>
-                ))}
-              </select>
-            </div>
-          )}
-        </div>
-
-        {allowPathInput && machineProjects.length > 0 && project === "__custom__" && (
-          <div class="ag-field">
-            <label for="tq-custom-proj">Server project path</label>
-            <input
-              id="tq-custom-proj"
-              type="text"
-              class="field ag-mono-in"
-              placeholder="/srv/projects/my-repo"
-              value={customProject}
-              onInput={(e) => setCustomProject((e.target as HTMLInputElement).value)}
-            />
-          </div>
-        )}
-
-        {verifyMode !== "none" && (
-          <div class="tq-verify-row">
-            {needsVerifyCmd && (
-              <div class="ag-field tq-verify-cmd">
-                <label for="tq-vcmd">Verification command</label>
-                <input
-                  id="tq-vcmd"
-                  type="text"
-                  class="field ag-mono-in"
-                  placeholder="cargo test"
-                  value={verifyCmd}
-                  onInput={(e) => setVerifyCmd((e.target as HTMLInputElement).value)}
-                />
-              </div>
-            )}
-            <div class="ag-field tq-verify-max">
-              <label for="tq-vmax">Max attempts</label>
-              <input
-                id="tq-vmax"
-                type="number"
-                min={1}
-                max={10}
-                class="field"
-                value={maxVerifyAttempts}
-                onInput={(e) => {
-                  const n = parseInt((e.target as HTMLInputElement).value, 10);
-                  setMaxVerifyAttempts(Number.isFinite(n) ? Math.min(10, Math.max(1, n)) : 3);
-                }}
-              />
-            </div>
-          </div>
-        )}
-
-        <div class="tq-form-foot">
-          <div class="tq-inline-ctl">
-            <label
-              class="tq-switch-lbl"
-              for="tq-wt"
-              style={!effProject ? { opacity: 0.55, cursor: "not-allowed" } : undefined}
-            >
-              <Switch id="tq-wt" on={!!effProject && worktree} disabled={!effProject} onChange={setWorktree} />
-              <span>Isolate in git worktree</span>
-            </label>
-            {!effProject && <span class="ag-hint">Select a project to enable worktree isolation.</span>}
-          </div>
-          <div class="ag-head-acts">
-            <button type="button" class="pill sm quiet" onClick={() => setShowForm(false)}>Cancel</button>
-            <button type="submit" class="pill sm main" disabled={enqueuing}>
-              {I.queue}<span>{enqueuing ? "Queueing…" : "Queue job"}</span>
-            </button>
-          </div>
-        </div>
-      </form>
-      )}
-
       {actionErr && <div class="ag-err-banner" role="alert">{actionErr}</div>}
       {actionNotice && <div class="ag-ok-banner" role="status">{actionNotice}</div>}
 
-      {/* Status filter pills */}
-      <div class="tq-bar">
-        <div class="tq-filters" role="group" aria-label="Filter tasks by status">
-          {(
-            [
-              ["all", "All", counts.all],
-              ["queued", "Queued", counts.queued],
-              ["active", "Active", counts.active],
-              ["blocked", "Blocked", counts.blocked],
-              ["done", "Done", counts.done],
-            ] as [QueueFilter, string, number][]
-          ).map(([key, label, n]) => (
-            <button
-              type="button"
-              key={key}
-              class={"tq-filter-btn" + (filter === key ? " on" : "")}
-              aria-pressed={filter === key ? "true" : "false"}
-              onClick={() => setFilter(key)}
-            >
-              <span>{label}</span>
-              <span class="tq-filter-n">{n}</span>
-            </button>
-          ))}
+      {/* Single-row compact status filter segmented control (hidden when queue is empty) */}
+      {tasks.length > 0 && (
+        <div class="tq-bar">
+          <div class="tq-filters" role="group" aria-label="Filter jobs by status">
+            {(
+              [
+                ["all", "All", counts.all],
+                ["queued", "Queued", counts.queued],
+                ["active", "Active", counts.active],
+                ["blocked", "Blocked", counts.blocked],
+                ["done", "Done", counts.done],
+              ] as [QueueFilter, string, number][]
+            ).map(([key, label, n]) => (
+              <button
+                type="button"
+                key={key}
+                class={"tq-filter-btn" + (filter === key ? " on" : "")}
+                aria-pressed={filter === key ? "true" : "false"}
+                onClick={() => setFilter(key)}
+              >
+                <span>{label}</span>
+                <span class="tq-filter-n">{n}</span>
+              </button>
+            ))}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Task list + inline detail drawer */}
-      <div class="sg tq-list">
-        {loading && tasks.length === 0 ? (
-          <div class="tq-empty">Loading task queue…</div>
-        ) : filteredTasks.length === 0 ? (
-          <div class="tq-empty">
-            {tasks.length === 0
-              ? "No jobs queued yet. Tell Director in chat what to work on in the background — or add a job manually."
-              : "No jobs match this filter."}
-          </div>
-        ) : (
-          filteredTasks.map((task) => {
+      {loading && tasks.length === 0 ? (
+        <p class="tq-empty">Loading…</p>
+      ) : tasks.length === 0 ? (
+        <p class="tq-empty">No jobs. Ask Director.</p>
+      ) : filteredTasks.length === 0 ? (
+        <p class="tq-empty">No matching jobs.</p>
+      ) : (
+        <div class="sg tq-list">
+          {filteredTasks.map((task) => {
             const open = selectedId === task.id;
             const busy = !!pendingIds[task.id];
             const stateCls = taskStateClass(task.state);
@@ -2012,9 +1688,9 @@ export function TaskQueueTab({
                 )}
               </div>
             );
-          })
-        )}
-      </div>
+          })}
+        </div>
+      )}
     </div>
   );
 }

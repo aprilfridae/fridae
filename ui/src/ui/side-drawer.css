@@ -1,0 +1,6 @@
+/* Reusable right-edge fold-away side drawer (SideDrawer.tsx): reuses the Team board's .board / .bd-*
+   glass, outline, rail, foot and badge rules from ui/index.html so look and motion are 1:1. */
+.bd-panel.sd-panel {
+  display: flex;
+  flex-direction: column;
+}

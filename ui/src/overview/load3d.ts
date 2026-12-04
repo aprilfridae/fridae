@@ -9,8 +9,10 @@ export let g3: Mod | null = null;
 
 export function load3d(): Promise<Mod> {
   if (!loading) {
-    /* the address is worked out here, so the bundler leaves this import for the window to make */
-    const src = new URL("graph3d.js", import.meta.url).href;
+    /* the address is worked out here, so the bundler leaves this import for the window to make;
+       with esbuild --splitting this helper may live in ui/chunks/chunk-*.js while graph3d.js is in ui/ */
+    const rel = import.meta.url.includes("/chunks/") ? "../graph3d.js" : "graph3d.js";
+    const src = new URL(rel, import.meta.url).href;
     loading = (import(src) as Promise<Mod>).then((m) => (g3 = m), (e) => { loading = null; throw e; });
   }
   return loading;

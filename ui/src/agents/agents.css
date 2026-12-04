@@ -451,116 +451,54 @@
    Task Queue (.tq-*)
    ============================================================ */
 
-.tq-form-card {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 16px;
-}
-.tq-form-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-.tq-form-head h3 {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--text);
-}
-.tq-form-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
-  gap: 10px;
-}
-.tq-prompt-in {
-  width: 100%;
-  box-sizing: border-box;
-  min-height: 76px;
-  resize: vertical;
-  overflow-x: hidden;
-  overflow-y: auto;
-  overflow-wrap: anywhere;
-  padding: 8px 12px !important;
-  line-height: 1.45;
-  height: auto !important;
-}
-.tq-inline-ctl {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px 16px;
-  padding-top: 2px;
-}
-.tq-switch-lbl {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12.5px;
-  color: var(--text);
-  cursor: pointer;
-}
-.tq-verify-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 10px;
-}
-.tq-verify-cmd { flex: 1 1 260px; min-width: 0; }
-.tq-verify-max { flex: 0 0 auto; width: 124px; }
-.tq-form-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding-top: 4px;
-  border-top: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
-}
-
-/* Filter bar */
+/* Filter bar: single-row compact segmented control (scrolls horizontally if narrow, never wraps) */
 .tq-bar {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  min-width: 0;
 }
 .tq-filters {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-.tq-filter-btn {
   display: inline-flex;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 10px;
+  gap: 2px;
+  max-width: 100%;
+  padding: 2px;
   border-radius: var(--r-s);
   border: 1px solid var(--line);
-  background: transparent;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--dim);
-  transition: background-color var(--t-fast) ease, color var(--t-fast) ease, border-color var(--t-fast) ease;
+  background: color-mix(in srgb, var(--line-strong) 24%, transparent);
+  overflow-x: auto;
+  scrollbar-width: none;
 }
-.tq-filter-btn:hover { color: var(--text); border-color: var(--line-strong); }
+.tq-filters::-webkit-scrollbar { display: none; }
+.tq-filter-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: calc(var(--r-s) * 0.75);
+  border: 0;
+  background: transparent;
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--dim);
+  transition: background-color var(--t-fast) ease, color var(--t-fast) ease;
+}
+.tq-filter-btn:hover { color: var(--text); }
 .tq-filter-btn.on {
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
-  border-color: var(--accent);
+  background: color-mix(in srgb, var(--text) 14%, transparent);
   color: var(--text);
 }
 .tq-filter-n {
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--faint);
   font-variant-numeric: tabular-nums;
 }
-.tq-filter-btn.on .tq-filter-n { color: var(--text); }
+.tq-filter-btn.on .tq-filter-n { color: var(--dim); }
 
 /* Priority dot */
 .tq-prio-dot {
@@ -672,7 +610,6 @@
   letter-spacing: 0;
   font-weight: 500;
 }
-.tq-enq-foot .pill,
 .ag-wrap .pill,
 .tq-wrap .pill {
   display: inline-flex;
@@ -751,10 +688,11 @@
 }
 
 .tq-empty {
-  padding: 28px 16px;
-  text-align: center;
+  margin: 0;
+  padding: 8px 4px;
   font-size: 13px;
-  color: var(--dim);
+  line-height: 1.5;
+  color: var(--faint);
 }
 
 @media (prefers-reduced-motion: reduce) {

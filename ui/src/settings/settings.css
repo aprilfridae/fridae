@@ -382,3 +382,28 @@
 .ut-stat { color: var(--faint); }
 .ut-acts { display: flex; flex-wrap: wrap; gap: 6px; }
 .ut-said { margin: 0; font-size: 12px; color: var(--dim); }
+
+/* Settings › Memory (MemoryPanel.tsx): preserved when .mem-* moved out of routines.css */
+.mem-panel { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.mem-top { display: flex; flex-direction: column; gap: 8px; }
+.mem-search-wrap { display: flex; align-items: center; gap: 8px; }
+.mem-search { flex: 1; min-width: 0; }
+.mem-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.mem-kinds { display: flex; flex-wrap: wrap; gap: 5px; }
+.mem-panel .rt-chip.on { background: color-mix(in srgb, var(--accent) 16%, transparent); border-color: var(--accent); color: var(--text); }
+.mem-sync-quiet { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--dim); }
+.mem-form { display: flex; flex-direction: column; gap: 8px; padding: 12px; }
+.mem-form-row { display: grid; grid-template-columns: 124px minmax(0, 1fr); gap: 8px; }
+.mem-form .rt-textarea { min-height: 108px; resize: vertical; padding: 10px 12px !important; line-height: 1.5; height: auto !important; }
+.mem-form-actions { display: flex; align-items: center; gap: 8px; }
+.mem-empty { margin: 0; padding: 18px 14px; border-radius: var(--r-s); border: 1px dashed var(--line-strong); font-size: 13px; color: var(--dim); text-align: center; }
+.mem-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.mem-item { padding: 10px 12px; border-radius: var(--r-s); border: 1px solid var(--line); background: var(--card); display: flex; flex-direction: column; gap: 6px; }
+.mem-item-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.mem-badge { font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--dim); background: color-mix(in srgb, var(--panel) 65%, transparent); }
+.mem-badge.is-about { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+.mem-badge.is-rule { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent); }
+.mem-title { font-size: 13px; font-weight: 600; color: var(--text); }
+.mem-actions { display: inline-flex; gap: 8px; }
+.mem-panel .rt-link-btn.danger { color: var(--bad); }
+.mem-body { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--dim); white-space: pre-wrap; word-break: break-word; }

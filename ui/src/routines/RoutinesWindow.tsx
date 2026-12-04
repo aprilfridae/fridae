@@ -1,6 +1,5 @@
-/* Agent Panel (#rd): Pure Agents sidebar on the left (Director pinned at top + created specialist agents
-   expanding directly into ONLY their own chats; zero projects or regular chats) + selected agent chat
-   & Jobs | Plans | Memory inspector on the right. */
+/* Agent Panel (#rd): Pure Agents sidebar on the left (Director pinned at top + specialist agents
+   expanding directly into their own chats) + selected agent chat + fold-away Jobs | Plans side drawer. */
 import type { JSX, ComponentType } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api, reqId } from "../api";
@@ -12,6 +11,8 @@ import { RowBody } from "../chat/Rows";
 import { useAgain, useStore } from "../store";
 import { closeRoutines, openSetup } from "../windows";
 import { Brand } from "../ui/Brand";
+import { X } from "../ui/icons";
+import { SideDrawer } from "../ui/SideDrawer";
 import { AgentsTab, TaskQueueTab } from "../agents/AgentsHub";
 import type { IntegrationsTabProps } from "../agents/IntegrationsTab";
 import type { MarketplaceTabProps } from "../agents/MarketplaceTab";
@@ -40,7 +41,6 @@ import {
 } from "../agents/servers";
 import { at, bare } from "../remote/route";
 import { loadRoutines, setRoutinesMachine } from "./routines";
-import { MemoryPanel } from "./MemoryPanel";
 import { PlansPanel } from "./PlansPanel";
 import { closePalette } from "../palette/state";
 
@@ -60,15 +60,14 @@ function LazyChunk<P extends Record<string, any>>({
   return Comp ? <Comp {...props} /> : <p class="rt-hint">Loading…</p>;
 }
 
-type SideTab = "jobs" | "plans" | "memory";
+type SideTab = "jobs" | "plans";
 type Drawer = "connections" | "skills" | "agent-new" | "agent-edit" | null;
 
 function routeInitialView(raw: string | null | undefined, hasServer: boolean): { side: SideTab; drawer: Drawer } {
-  if (raw === "skills" || raw === "marketplace") return { side: hasServer ? "jobs" : "memory", drawer: "skills" };
-  if (raw === "connections" || raw === "integrations") return { side: hasServer ? "jobs" : "memory", drawer: hasServer ? "connections" : null };
-  if (raw === "plans" || raw === "all") return { side: hasServer ? "plans" : "memory", drawer: null };
-  if (raw === "memory") return { side: "memory", drawer: null };
-  return { side: hasServer ? "jobs" : "memory", drawer: null };
+  if (raw === "skills" || raw === "marketplace") return { side: "jobs", drawer: "skills" };
+  if (raw === "connections" || raw === "integrations") return { side: "jobs", drawer: hasServer ? "connections" : null };
+  if (raw === "plans" || raw === "all") return { side: "plans", drawer: null };
+  return { side: "jobs", drawer: null };
 }
 
 const svg = (d: JSX.Element) => (
@@ -79,10 +78,8 @@ const svg = (d: JSX.Element) => (
 
 const I = {
   director: svg(<><circle cx="8" cy="8" r="5.5" /><circle cx="8" cy="8" r="1.8" fill="currentColor" stroke="none" /></>),
-  connections: svg(<path d="M6 2.5v3M10 2.5v3M4 5.5h8v2a4 4 0 0 1-8 0zM8 11.5v2" />),
-  skills: svg(<><path d="M2.5 5.5 4 2.5h8l1.5 3M2.5 5.5h11v7.5a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z" /><path d="M6 8.5h4" /></>),
   chat: svg(<path d="M2.5 4A1.5 1.5 0 0 1 4 2.5h8A1.5 1.5 0 0 1 13.5 4v5.5A1.5 1.5 0 0 1 12 11H7l-3 2.5V11a1.5 1.5 0 0 1-1.5-1.5z" />),
-  close: svg(<path d="M4 4l8 8M12 4l-8 8" />),
+  more: svg(<><circle cx="3.5" cy="8" r="1.15" fill="currentColor" stroke="none" /><circle cx="8" cy="8" r="1.15" fill="currentColor" stroke="none" /><circle cx="12.5" cy="8" r="1.15" fill="currentColor" stroke="none" /></>),
   plus: svg(<path d="M8 3.5v9M3.5 8h9" />),
   chev: <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 2l3.4 3-3.4 3" /></svg>,
 };
@@ -113,8 +110,6 @@ export function RoutinesWindow() {
   const snap = useStore((s) => s.routines);
   const projects = useStore((s) => s.projects);
   const chats = useStore((s) => s.chats);
-  const ais = useStore((s) => s.ais);
-  const curProj = useStore((s) => s.curProj);
   const webMode = useStore((s) => !!s.status?.web_mode);
 
   const { servers, primary, loading: serversLoading } = useHeadlessServers();
@@ -133,7 +128,7 @@ export function RoutinesWindow() {
 
   const [sideTab, setSideTab] = useState<SideTab>(() => routeInitialView(requestedTab, hasServer).side);
   const [drawer, setDrawer] = useState<Drawer>(() => routeInitialView(requestedTab, hasServer).drawer);
-  const [queueForAgent, setQueueForAgent] = useState<string | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
 
   const [serverAgents, setServerAgents] = useState<ServerAgent[]>([]);
   const [agentLimits, setAgentLimits] = useState<ServerAgentLimits | undefined>(undefined);
@@ -152,13 +147,48 @@ export function RoutinesWindow() {
   const [askBusy, setAskBusy] = useState(false);
   const [askErr, setAskErr] = useState("");
   const streamRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+  const moreWrapRef = useRef<HTMLDivElement>(null);
+  const moreBtnRef = useRef<HTMLButtonElement>(null);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
+
+  const fitComposer = () => {
+    const el = composerRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = Math.min(el.scrollHeight, 160) + "px";
+  };
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setMenuOpen(false);
+      return;
+    }
     const routed = routeInitialView(requestedTab, hasServer);
     setSideTab(routed.side);
     setDrawer(routed.drawer);
   }, [open, requestedTab, hasServer]);
+
+  /* Close overflow menu on outside click, blur, or resize */
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDown = (ev: MouseEvent) => {
+      if (moreWrapRef.current && !moreWrapRef.current.contains(ev.target as Node)) setMenuOpen(false);
+    };
+    const shut = () => setMenuOpen(false);
+    document.addEventListener("mousedown", onDown);
+    window.addEventListener("blur", shut);
+    window.addEventListener("resize", shut);
+    requestAnimationFrame(() => {
+      const first = moreMenuRef.current?.querySelector<HTMLButtonElement>("button:not([disabled])");
+      first?.focus({ preventScroll: true });
+    });
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      window.removeEventListener("blur", shut);
+      window.removeEventListener("resize", shut);
+    };
+  }, [menuOpen]);
 
   const reloadHub = async (targetMachine: string, quiet = false) => {
     const req = ++hubReqRef.current;
@@ -288,6 +318,24 @@ export function RoutinesWindow() {
   }, [open, activeChatId, rowCount]);
 
   useEffect(() => {
+    fitComposer();
+  }, [askText, open, activeChatId]);
+
+  useEffect(() => {
+    const el = composerRef.current;
+    if (!open || !el || typeof ResizeObserver === "undefined") return;
+    let lastW = el.clientWidth;
+    const ro = new ResizeObserver(() => {
+      if (el.clientWidth !== lastW) {
+        lastW = el.clientWidth;
+        fitComposer();
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [open, hasServer]);
+
+  useEffect(() => {
     if (!open || !drawer) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -360,7 +408,7 @@ export function RoutinesWindow() {
         setSelectedChatId(res.chatId);
         void reloadHub(machine, true);
       } else {
-        setChatBootErr(res.error || "Could not start new chat for agent.");
+        setChatBootErr(res.error || "Could not start new chat.");
       }
     } finally {
       setActionBusy(false);
@@ -413,7 +461,7 @@ export function RoutinesWindow() {
           }
           void reloadHub(machine, true);
         } else {
-          setAskErr(res.error || "Could not send message to Director.");
+          setAskErr(res.error || "Could not send message.");
         }
         return;
       }
@@ -440,7 +488,7 @@ export function RoutinesWindow() {
         client_request_id: reqId(),
       });
       if (!sendRes || sendRes.ok === false) {
-        setAskErr((sendRes && sendRes.error) || `Could not send message to ${selectedAgent.name}.`);
+        setAskErr((sendRes && sendRes.error) || "Could not send message.");
         return;
       }
       if (!textOverride) setAskText("");
@@ -456,25 +504,46 @@ export function RoutinesWindow() {
     await api(at(machine, "/api/stop"), { agent: bare(activeChatId) }).catch(() => null);
   };
 
-  const quickPrompts = isDirectorSelected
-    ? [
-        "Summarize active agents and open jobs",
-        "Watch main for test failures every morning at 9am",
-        "Spawn a PR Reviewer agent for this repository",
-      ]
-    : [
-        `Inspect recent changes and summarize status`,
-        `Check open jobs assigned to you`,
-      ];
+  const onMoreMenuKey = (ev: KeyboardEvent) => {
+    if (!menuOpen) return;
+    const items = [...(moreMenuRef.current?.querySelectorAll<HTMLButtonElement>("button:not([disabled])") || [])];
+    const i = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      ev.stopPropagation();
+      setMenuOpen(false);
+      moreBtnRef.current?.focus({ preventScroll: true });
+    } else if (ev.key === "Tab") {
+      setMenuOpen(false);
+    } else if (items.length && (ev.key === "ArrowDown" || ev.key === "ArrowUp")) {
+      ev.preventDefault();
+      items[(i + (ev.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus();
+    } else if (items.length && (ev.key === "Home" || ev.key === "End")) {
+      ev.preventDefault();
+      items[ev.key === "Home" ? 0 : items.length - 1].focus();
+    }
+  };
 
-  const effectiveSide: SideTab = hasServer ? sideTab : "memory";
+  const quickPrompts = isDirectorSelected
+    ? ["What's running?", "Summarize today"]
+    : ["Summarize status", "Check open jobs"];
+
   const agentNameTitle = isDirectorSelected ? (director?.name || "Director") : (selectedAgent?.name || "Agent");
   const visibleRows = activeTl ? activeTl.rows.filter((r) => r.k !== "hello") : [];
+  const metaParts: string[] = [];
+  if (hasServer) metaParts.push(activeChatPane?.busy ? "Working" : agentStatusLabel(selStatus));
+  if (selectedAgent?.ai) {
+    metaParts.push(aiName(selectedAgent.ai) + (selectedAgent.model ? ` · ${selectedAgent.model}` : ""));
+  }
+  const hasAgentMenuItems = !!(hasServer && selectedAgent);
+  const chatBusy = !!activeChatPane?.busy;
+  const hasAskText = !!askText.trim();
+  const showStop = chatBusy && !hasAskText;
 
   return (
     <>
-      {/* Left .st-nav: PURE AGENTS SIDEBAR — ZERO projects, ZERO regular chats */}
-      <nav class="st-nav agp-nav" aria-label="Autonomous agents">
+      {/* Left .st-nav: Pure Agents sidebar */}
+      <nav class="st-nav agp-nav" aria-label="Agents">
         <div class="side-head" data-drag><Brand /></div>
         <div class="st-nav-in agp-nav-in">
           {hasServer && servers.length === 1 && activeServer && (
@@ -488,7 +557,7 @@ export function RoutinesWindow() {
             <div class="agp-srv-pick">
               <select
                 class="r-sel dir-srv-sel"
-                aria-label="Target always-on server"
+                aria-label="Target server"
                 value={machine}
                 onChange={(e) => {
                   setDirChatId(null);
@@ -516,9 +585,7 @@ export function RoutinesWindow() {
                 <span class={"dot-live" + (directorStatus === "working" || !!activeChatPane?.busy ? " busy" : "")} aria-hidden="true"></span>
                 <span class="agp-dir-copy">
                   <b>{director?.name || "Director"}</b>
-                  <small>
-                    {dirActiveJobs > 0 ? `${dirActiveJobs} active · Lead` : "Lead · standing chat"}
-                  </small>
+                  <small>{dirActiveJobs > 0 ? `${dirActiveJobs} active` : "Standing chat"}</small>
                 </span>
               </button>
 
@@ -528,8 +595,8 @@ export function RoutinesWindow() {
                   type="button"
                   id="agp-add-agent"
                   class="agp-sec-add"
-                  title="Create new autonomous agent"
-                  aria-label="Create new autonomous agent"
+                  title="New agent"
+                  aria-label="New agent"
                   onClick={() => setDrawer("agent-new")}
                 >
                   {I.plus}
@@ -539,16 +606,16 @@ export function RoutinesWindow() {
               <ul class="agp-agent-list" role="list">
                 {specialistAgents.length === 0 ? (
                   <li class="agp-empty-nav">
-                    <span>No custom agents yet.</span>
+                    <span>No agents yet.</span>
                     <button type="button" class="linkish" onClick={() => setDrawer("agent-new")}>
-                      + Create agent
+                      + New agent
                     </button>
                   </li>
                 ) : (
                   specialistAgents.map((agent) => {
                     const st = deriveAgentStatus(agent, tasks);
                     const cls = agentStatusClass(st);
-                    const chats = agentChatsList(agent, machine);
+                    const agentChats = agentChatsList(agent, machine);
                     const isSelected = !isDirectorSelected && selectedAgent?.id === agent.id;
                     const isExpanded = expandedAgents[agent.id] !== undefined ? expandedAgents[agent.id] : isSelected;
                     const activeJobs = activeTaskCountForAgent(agent, tasks);
@@ -560,7 +627,7 @@ export function RoutinesWindow() {
                             type="button"
                             class="agp-tw"
                             aria-expanded={isExpanded ? "true" : "false"}
-                            aria-label={(isExpanded ? "Collapse chats of " : "Expand chats of ") + agent.name}
+                            aria-label={(isExpanded ? "Collapse " : "Expand ") + agent.name}
                             onClick={() => setExpandedAgents((prev) => ({ ...prev, [agent.id]: !isExpanded }))}
                           >
                             {I.chev}
@@ -592,17 +659,17 @@ export function RoutinesWindow() {
 
                         {isExpanded && (
                           <div class="agp-agent-chats" role="group" aria-label={`Chats with ${agent.name}`}>
-                            {chats.length === 0 ? (
+                            {agentChats.length === 0 ? (
                               <button
                                 type="button"
                                 class="agp-chat-empty"
                                 disabled={actionBusy}
                                 onClick={() => void handleNewAgentChat(agent)}
                               >
-                                + Start first chat
+                                + New chat
                               </button>
                             ) : (
-                              chats.map((c) => {
+                              agentChats.map((c) => {
                                 const isChatOn = isSelected && activeChatId === c.chatId;
                                 const livePane = H.agents.get(c.chatId);
                                 const isBusy = c.busy || !!livePane?.busy;
@@ -634,27 +701,20 @@ export function RoutinesWindow() {
         <div class="st-nav-foot">
           <span class="ver">
             {hasServer
-              ? `${serverAgents.length} agent${serverAgents.length === 1 ? "" : "s"}`
-              : serversLoading ? "Checking servers…" : "No server paired"}
+              ? `${serverAgents.length} ${serverAgents.length === 1 ? "agent" : "agents"}`
+              : serversLoading ? "Checking…" : "No server"}
           </span>
         </div>
       </nav>
 
-      {/* Right .st-main: Selected agent header + live conversation + Jobs | Plans | Memory inspector */}
+      {/* Right .st-main: Header + conversation + fold-away Jobs | Plans drawer */}
       <div class="st-main agp-main" id="dir-shell">
         <header class="st-head agp-topbar" data-drag>
           <div class="dir-top-left">
             <span class={"ag-dot " + (activeChatPane?.busy ? "working" : selStatusCls)} aria-hidden="true"></span>
             <h1 class="dir-title">{agentNameTitle}</h1>
-            {hasServer && (
-              <span class="rt-chip-meta">
-                {activeChatPane?.busy ? "Working" : agentStatusLabel(selStatus)}
-              </span>
-            )}
-            {selectedAgent && selectedAgent.ai && (
-              <span class="rt-chip-meta is-mono">
-                {aiName(selectedAgent.ai)}{selectedAgent.model ? ` · ${selectedAgent.model}` : ""}
-              </span>
+            {metaParts.length > 0 && (
+              <span class="dir-top-meta">{metaParts.join(" · ")}</span>
             )}
           </div>
 
@@ -664,72 +724,99 @@ export function RoutinesWindow() {
                 Reset circuit
               </button>
             )}
-            {hasServer && selectedAgent && (
-              <>
-                <button
-                  type="button"
-                  class="pill sm"
-                  onClick={() => {
-                    setQueueForAgent(selectedAgent.id);
-                    setSideTab("jobs");
-                  }}
-                >
-                  {I.plus}<span>Queue job</span>
-                </button>
-                {!isDirectorSelected && (
-                  <button type="button" class="pill sm" disabled={actionBusy} onClick={() => void togglePaused()}>
+
+            <div class="dir-more-wrap" ref={moreWrapRef} onKeyDown={onMoreMenuKey}>
+              <button
+                type="button"
+                ref={moreBtnRef}
+                class="icon"
+                aria-label="More actions"
+                title="More actions"
+                aria-haspopup="menu"
+                aria-expanded={menuOpen ? "true" : "false"}
+                onClick={() => setMenuOpen((v) => !v)}
+              >
+                {I.more}
+              </button>
+              <div
+                ref={moreMenuRef}
+                class={"menu ctx dir-more-menu" + (menuOpen ? " on" : "")}
+                role="menu"
+                aria-label="Agent actions"
+              >
+                {hasServer && selectedAgent && !isDirectorSelected && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    tabIndex={-1}
+                    disabled={actionBusy}
+                    onClick={() => { setMenuOpen(false); void togglePaused(); }}
+                  >
                     {selPaused ? "Resume" : "Pause"}
                   </button>
                 )}
-                <button type="button" class="pill sm" onClick={() => setDrawer("agent-edit")}>
-                  Edit
+                {hasServer && selectedAgent && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    tabIndex={-1}
+                    onClick={() => { setMenuOpen(false); setDrawer("agent-edit"); }}
+                  >
+                    Edit
+                  </button>
+                )}
+                {hasAgentMenuItems && <hr />}
+                {hasServer && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    tabIndex={-1}
+                    id="rt-tab-connections"
+                    onClick={() => { setMenuOpen(false); setDrawer(drawer === "connections" ? null : "connections"); }}
+                  >
+                    Connections
+                  </button>
+                )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  tabIndex={-1}
+                  id="rt-tab-skills"
+                  onClick={() => { setMenuOpen(false); setDrawer(drawer === "skills" ? null : "skills"); }}
+                >
+                  Skills
                 </button>
-              </>
-            )}
-            {hasServer && (
-              <button
-                type="button"
-                id="rt-tab-connections"
-                class={"pill sm " + (drawer === "connections" ? "main" : "quiet")}
-                onClick={() => setDrawer(drawer === "connections" ? null : "connections")}
-              >
-                {I.connections}<span>Connections</span>
-              </button>
-            )}
-            <button
-              type="button"
-              id="rt-tab-skills"
-              class={"pill sm " + (drawer === "skills" ? "main" : "quiet")}
-              onClick={() => setDrawer(drawer === "skills" ? null : "skills")}
-            >
-              {I.skills}<span>Skills</span>
-            </button>
+              </div>
+            </div>
+
             {hasServer && activeChatId && (
               <button
                 type="button"
                 id="rt-talk-btn"
-                class="pill sm"
-                title="Open this conversation full-screen"
+                class="icon"
+                aria-label="Full chat"
+                title="Full chat"
                 onClick={() => openChatFull(activeChatId)}
               >
-                {I.chat}<span>Full chat</span>
+                {I.chat}
               </button>
             )}
             <button
               type="button"
-              class="pill sm"
-              aria-label="Close Agent Panel"
+              class="icon"
+              aria-label="Close"
+              title="Close"
               onClick={closeRoutines}
             >
-              {I.close}<span>Done</span>
+              {X}
             </button>
           </div>
         </header>
 
         {hubErr && <div class="rt-err-banner dir-banner" role="alert">{hubErr}</div>}
 
-        <div class="dir-workspace agp-workspace">
-          {/* Center pane: Active conversation for Director or selected agent chat */}
+        <div class={"dir-workspace agp-workspace" + (hasServer ? " with-side" : "")}>
+          {/* Center pane: Active conversation */}
           <section class="dir-chat-pane" aria-label={`${agentNameTitle} conversation`}>
             {hasServer ? (
               <>
@@ -744,14 +831,12 @@ export function RoutinesWindow() {
                   ) : (
                     <div class="dir-welcome">
                       <div class="dir-welcome-orb">{I.director}</div>
-                      <h2>
-                        {isDirectorSelected
-                          ? "Director · Cross-project lead"
-                          : selectedAgent?.name || "Specialist agent"}
-                      </h2>
+                      <h2>{agentNameTitle}</h2>
                       <p>
                         {selectedAgent?.role_summary ||
-                          `Connected to ${activeServer!.name}. Send a message to start or continue this thread.`}
+                          (isDirectorSelected
+                            ? "Run jobs, schedule plans, or manage agents."
+                            : `Start a thread with ${agentNameTitle}.`)}
                       </p>
                       <div class="dir-suggestions">
                         {quickPrompts.map((p) => (
@@ -771,133 +856,133 @@ export function RoutinesWindow() {
 
                 {askErr && <p class="rt-card-err dir-ask-err" role="alert">{askErr}</p>}
 
-                <form
-                  class="dir-composer"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void submitMessage();
-                  }}
-                >
-                  <textarea
-                    class="field dir-composer-in"
-                    rows={2}
-                    aria-label={`Message ${agentNameTitle}`}
-                    placeholder={
-                      isDirectorSelected
-                        ? "Tell Director to remember something, spawn an agent, schedule a watch, or queue a job… (Enter to send)"
-                        : `Message ${agentNameTitle} in this thread… (Enter to send)`
-                    }
-                    value={askText}
-                    disabled={askBusy}
-                    onInput={(e) => setAskText((e.target as HTMLTextAreaElement).value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && !e.shiftKey) {
-                        e.preventDefault();
-                        void submitMessage();
-                      }
+                <div class="dock dir-dock">
+                  <form
+                    class="composer dir-composer"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (showStop) void stopActive();
+                      else void submitMessage();
                     }}
-                  />
-                  <div class="dir-composer-acts">
-                    {activeChatPane?.busy && (
-                      <button type="button" class="pill sm" onClick={() => void stopActive()}>
-                        Stop
+                  >
+                    <div class="c-write">
+                      <textarea
+                        ref={composerRef}
+                        class="dir-composer-in"
+                        rows={1}
+                        aria-label={isDirectorSelected ? "Message Director" : `Message ${agentNameTitle}`}
+                        placeholder={isDirectorSelected ? "Message Director" : `Message ${agentNameTitle}`}
+                        value={askText}
+                        disabled={askBusy}
+                        onInput={(e) => {
+                          setAskText((e.target as HTMLTextAreaElement).value);
+                          fitComposer();
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+                            e.preventDefault();
+                            void submitMessage();
+                          }
+                        }}
+                      />
+                      <button
+                        type={showStop ? "button" : "submit"}
+                        class={"send" + (showStop ? " stop" : "")}
+                        aria-label={showStop ? "Stop" : "Send"}
+                        title={showStop ? "Stop" : "Send"}
+                        disabled={!showStop && (askBusy || !hasAskText)}
+                        onClick={showStop ? () => void stopActive() : undefined}
+                      >
+                        <span class="stars" aria-hidden="true"></span>
+                        <svg class="i-send" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" />
+                        </svg>
+                        <svg class="i-stop" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                          <rect width="12" height="12" rx="2.5" fill="currentColor" />
+                        </svg>
                       </button>
-                    )}
-                    <button type="submit" class="pill sm main" disabled={askBusy || !askText.trim()}>
-                      {askBusy ? "Sending…" : "Send"}
-                    </button>
-                  </div>
-                </form>
+                    </div>
+                  </form>
+                </div>
               </>
             ) : (
               <div class="dir-local-empty">
                 <div class="dir-welcome-orb">{I.director}</div>
-                <h2>Autonomous agents run on your paired Linux server</h2>
                 <p>
                   {serversLoading
-                    ? "Checking paired headless Linux servers…"
+                    ? "Checking servers…"
                     : webMode
-                      ? "Initializing autonomous agent runtime…"
-                      : "Pair a Linux server running fridae-headless for 24/7 autonomous agents, persistent threads, queued jobs, and watches — or manage unified memory on the right."}
+                      ? "Starting agents…"
+                      : "Pair a Linux server to run agents."}
                 </p>
                 <div class="dir-local-actions">
-                  <button type="button" class="pill main" onClick={() => { closeRoutines(); openSetup("computers"); }}>
-                    Pair Linux server
+                  <button type="button" class="pill sm main" onClick={() => { closeRoutines(); openSetup("computers"); }}>
+                    Pair server
                   </button>
                 </div>
               </div>
             )}
           </section>
 
-          {/* Right pane: ONLY Jobs | Plans | Memory (no duplicate Bots tab) */}
-          <aside class="dir-side-pane" aria-label="Agent jobs, plans and memory">
-            <div class="dir-side-tabs" role="tablist" aria-label="Inspector panels">
-              {hasServer && (
-                <>
-                  <button
-                    type="button"
-                    role="tab"
-                    id="rt-tab-jobs"
-                    aria-selected={effectiveSide === "jobs" ? "true" : "false"}
-                    class={"dir-side-tab" + (effectiveSide === "jobs" ? " on" : "")}
-                    onClick={() => { setQueueForAgent(null); setSideTab("jobs"); }}
-                  >
-                    Jobs{openQueueCount ? <small>{openQueueCount}</small> : null}
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    id="rt-tab-plans"
-                    aria-selected={effectiveSide === "plans" ? "true" : "false"}
-                    class={"dir-side-tab" + (effectiveSide === "plans" ? " on" : "")}
-                    onClick={() => setSideTab("plans")}
-                  >
-                    Plans{routines.length ? <small>{routines.length}</small> : null}
-                  </button>
-                </>
-              )}
-              <button
-                type="button"
-                role="tab"
-                id="rt-tab-memory"
-                aria-selected={effectiveSide === "memory" ? "true" : "false"}
-                class={"dir-side-tab" + (effectiveSide === "memory" ? " on" : "")}
-                onClick={() => setSideTab("memory")}
-              >
-                Memory
-              </button>
-            </div>
+          {/* Right pane: Fold-away Jobs | Plans side drawer (team board look & spring) */}
+          {hasServer && (
+            <SideDrawer
+              storageKey="dir-side-shut"
+              defaultOpen={false}
+              badge={openQueueCount}
+              label="Jobs and plans"
+              openTitle="Show jobs and plans"
+              closeTitle="Hide jobs and plans"
+              panelId="dir-side-panel"
+            >
+              <div class="dir-side-tabs" role="tablist" aria-label="Jobs and plans">
+                <button
+                  type="button"
+                  role="tab"
+                  id="rt-tab-jobs"
+                  aria-selected={sideTab === "jobs" ? "true" : "false"}
+                  class={"dir-side-tab" + (sideTab === "jobs" ? " on" : "")}
+                  onClick={() => setSideTab("jobs")}
+                >
+                  Jobs{openQueueCount ? <small>{openQueueCount}</small> : null}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  id="rt-tab-plans"
+                  aria-selected={sideTab === "plans" ? "true" : "false"}
+                  class={"dir-side-tab" + (sideTab === "plans" ? " on" : "")}
+                  onClick={() => setSideTab("plans")}
+                >
+                  Plans{routines.length ? <small>{routines.length}</small> : null}
+                </button>
+              </div>
 
-            <div class="dir-side-body">
-              {hasServer && effectiveSide === "jobs" && (
-                <TaskQueueTab
-                  machine={machine}
-                  agents={serverAgents}
-                  tasks={tasks}
-                  loading={hubLoading}
-                  defaultAgentId={queueForAgent || selectedAgent?.id || null}
-                  onReload={() => reloadHub(machine)}
-                  onOpenChat={openChatFull}
-                />
-              )}
-              {hasServer && effectiveSide === "plans" && (
-                <PlansPanel
-                  machine={machine}
-                  routines={routines}
-                  projects={projects}
-                  ais={ais}
-                  curProj={curProj}
-                  onOpenChat={openChatFull}
-                />
-              )}
-              {effectiveSide === "memory" && (
-                <MemoryPanel machine={machine} compact />
-              )}
-            </div>
-          </aside>
+              <div class="dir-side-body">
+                {sideTab === "jobs" && (
+                  <TaskQueueTab
+                    machine={machine}
+                    agents={serverAgents}
+                    tasks={tasks}
+                    loading={hubLoading}
+                    onReload={() => reloadHub(machine)}
+                    onOpenChat={openChatFull}
+                  />
+                )}
+                {sideTab === "plans" && (
+                  <PlansPanel
+                    machine={machine}
+                    routines={routines}
+                    projects={projects}
+                    onOpenChat={openChatFull}
+                  />
+                )}
+              </div>
+            </SideDrawer>
+          )}
         </div>
 
-        {/* Slide-over drawers: Agent Editor, Connections, Skills (NO 3D Map drawer) */}
+        {/* Slide-over drawers: Agent Editor, Connections, Skills */}
         {drawer && (
           <div
             class="dir-drawer-backdrop"
@@ -911,20 +996,22 @@ export function RoutinesWindow() {
               aria-modal="true"
               aria-label={
                 drawer === "connections" ? "Connections"
-                : drawer === "skills" ? "Skills marketplace"
-                : drawer === "agent-new" ? "Create agent"
+                : drawer === "skills" ? "Skills"
+                : drawer === "agent-new" ? "New agent"
                 : "Edit agent"
               }
             >
               <header class="dir-drawer-head">
                 <h2>
                   {drawer === "connections" ? "Connections"
-                  : drawer === "skills" ? "Skills Marketplace"
-                  : drawer === "agent-new" ? "New Autonomous Agent"
-                  : `Edit ${selectedAgent?.name || "Agent"}`}
+                  : drawer === "skills" ? "Skills"
+                  : drawer === "agent-new" ? "New agent"
+                  : `Edit ${selectedAgent?.name || "agent"}`}
                 </h2>
                 <span class="grow"></span>
-                <button type="button" class="pill sm" onClick={() => setDrawer(null)}>Close</button>
+                <button type="button" class="icon" aria-label="Close" title="Close" onClick={() => setDrawer(null)}>
+                  {X}
+                </button>
               </header>
 
               <div class="dir-drawer-body">

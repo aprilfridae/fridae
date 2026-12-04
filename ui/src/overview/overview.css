@@ -66,10 +66,15 @@ html[data-transparent="1"] .g3.g3-space { background: transparent; }
 .kn-where div { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
 .kn-where dt { color: var(--faint); }
 .kn-where dd { margin: 0; display: inline-flex; align-items: center; gap: 6px; color: var(--dim); min-width: 0; overflow-wrap: anywhere; }
-.kn-acts { display: flex; align-items: center; gap: 12px; padding: 12px 20px 0; }
+.kn-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 20px 0; }
+.kn-confirm { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--dim); }
 .kn-said, .kn-wait { margin: 12px 20px 0; font-size: 13px; color: var(--dim); }
 /* below the buttons, one scrolling column: the linked notes (each flies to its note), then the note's words */
 .kn-scroll { flex: 1; min-height: 0; overflow-y: auto; margin-top: 8px; border-top: 1px solid var(--line); }
+.kn-edit { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; margin-top: 8px; padding: 12px 20px 16px; border-top: 1px solid var(--line); }
+.kn-ta { flex: 1; min-height: 160px; width: 100%; resize: none; overflow-x: hidden; overflow-y: auto; overflow-wrap: anywhere; white-space: pre-wrap; padding: 10px 12px; border-radius: var(--r-m); border: 1px solid var(--line-strong); background: var(--panel); color: var(--text); font-size: 13.5px; line-height: 1.6; outline: none; -webkit-user-select: text; user-select: text; }
+.kn-ta:focus { border-color: var(--focus); }
+.kn-edit-acts { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 .kn-linked { padding: 8px 20px 0; }
 .kn-linked summary { font-size: 12px; color: var(--dim); cursor: pointer; padding: 4px 0; }
 .kn-linked ul { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
@@ -108,27 +113,10 @@ html[data-transparent="1"] .g3.g3-space { background: transparent; }
 @media (prefers-reduced-motion: reduce) { .kn-chip { transition: none; } }
 
 /* Standalone 3D Viewer "About me & Memory" button + "What Fridae knows" integrated view */
-.kn-about-btn {
-  position: absolute; top: 60px; right: 16px; z-index: 2;
-  display: inline-flex; align-items: center; gap: 6px;
-  height: 30px; padding: 0 12px; border-radius: 999px;
-  border: 1px solid var(--line-strong);
-  background: color-mix(in srgb, var(--bg) 32%, color-mix(in srgb, var(--bg) var(--glass-opacity), transparent));
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
-  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
-  color: var(--text); font-size: 12.5px; font-weight: 500;
-  transition: background-color 140ms ease, border-color 140ms ease;
-}
-.kn-about-btn:hover { background: var(--raised); border-color: var(--text); }
 
 .ov-about-wrap { height: 100%; overflow-y: auto; padding: 68px 28px 48px; background: var(--bg); color: var(--text); }
-.ov-about-inner { max-width: 1140px; margin: 0 auto; display: flex; flex-direction: column; gap: 22px; }
+.ov-about-inner { max-width: 720px; margin: 0 auto; display: flex; flex-direction: column; gap: 22px; }
 .ov-about-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; }
 .ov-about-head h1 { margin: 0; font-size: 22px; line-height: 28px; font-weight: 600; letter-spacing: -0.01em; }
 .ov-about-head .sub { margin: 4px 0 0; }
-.ov-about-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 20px; align-items: start; }
 .ov-about-col { min-width: 0; }
-.ov-mem-head { min-height: 20px; margin-bottom: 8px; padding: 0 4px; }
-.ov-mem-head h2 { margin: 0; font-size: 11.5px; line-height: 20px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--faint); }
-.ov-about-mem { border-radius: var(--r-m); border: 1px solid color-mix(in srgb, var(--line) 60%, transparent); background: color-mix(in srgb, var(--card) 40%, transparent); padding: 16px; }
-@container overview (max-width: 860px) { .ov-about-grid { grid-template-columns: minmax(0, 1fr); } }
