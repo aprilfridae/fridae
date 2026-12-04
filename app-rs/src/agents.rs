@@ -1325,6 +1325,10 @@ struct State {
     closed: bool,
     log: Vec<Value>,
     session: Option<String>,
+    last_turn_ai: Option<String>,
+    last_session_seen: Option<String>,
+    last_now_hash: Option<u64>,
+    last_switches_hash: Option<u64>,
     tools: HashMap<String, String>,
     /// The skills loaded in this chat (`rbx_skill load`, `rbx_guide`), lower case: never suggested again here
     /// (`skills::suggest`). Claude's calls wait in `skill_calls` (by tool call id) until their result is no error.
@@ -6089,8 +6093,9 @@ impl Agent {
             let st = self.st.lock().unwrap();
             (st.project.clone().filter(|p| std::path::Path::new(p).is_dir()), st.role.clone(), st.expert_text.clone())
         };
+        let roblox = roblox_for(&self.id, project.as_deref());
         if let Some(p) = &project {
-            prompt = project_prompt(prompt, p, roblox_for(&self.id, Some(p)));
+            prompt = project_prompt(prompt, p, roblox);
         }
         match role.as_deref() {
             Some("critic") => prompt += CRITIC_PROMPT,
@@ -6099,13 +6104,13 @@ impl Agent {
         }
         if ask.studio && role.is_none() {
             // what a run means for this project: the Studio place's rules for a Roblox game, the general stages else
-            prompt += if roblox_for(&self.id, project.as_deref()) { STUDIO_ROBLOX_PROMPT } else { STUDIO_PLAIN_PROMPT };
+            prompt += if roblox { STUDIO_ROBLOX_PROMPT } else { STUDIO_PLAIN_PROMPT };
             prompt += &studio_lead_text(project.as_deref());
         }
         if let Some(text) = expert_text.filter(|t| !t.trim().is_empty()) {
             prompt += &format!("\n\n{}", text.trim());
         }
-        prompt += &team_prompt(self);
+        prompt += &team_prompt(self, roblox);
         if role.is_none() {
             prompt += FEATURES_PROMPT;
         }
@@ -6125,7 +6130,21 @@ impl Agent {
         // Fridae's own toolbox (`app_mcp`): the chat's key, kept alive from every turn's start
         let toolbox = self.toolbox_wire(&kind);
         crate::app_mcp::keys::global().touch(&self.id);
-        let session = self.st.lock().unwrap().session.clone();
+        let (session, last_turn_ai, last_session_seen, last_now_hash, last_switches_hash) = {
+            let st = self.st.lock().unwrap();
+            (
+                st.session.clone(),
+                st.last_turn_ai.clone(),
+                st.last_session_seen.clone(),
+                st.last_now_hash,
+                st.last_switches_hash,
+            )
+        };
+        let can_reuse_turn = session.is_some()
+            && last_turn_ai.as_deref() == Some(kind.as_str())
+            && (last_session_seen.is_none() || last_session_seen.as_deref() == session.as_deref());
+        let switches_hash = hash_text(&switches);
+        let send_switches = !switches.is_empty() && (!can_reuse_turn || last_switches_hash != Some(switches_hash));
         // every AI but Claude Code takes its standing instructions inside the conversation, and works in a folder
         // of its own (the project, or one made for this chat) because that is where it looks for its tool servers.
         // Cursor always works in the app's folder for the chat, with the game added, so nothing is written in the game.
@@ -6134,7 +6153,7 @@ impl Agent {
             (_, Some(p)) => std::path::PathBuf::from(p),
             (_, None) => paths::work(&kind).join(&self.id),
         };
-        if crate::agy_fast::enabled() {
+        if project.is_some() && crate::agy_fast::enabled() {
             let eff_ws = project.as_deref().map(std::path::Path::new).unwrap_or(&workspace);
             // Cursor and Codex use `--sandbox` OS sandboxes where external MCP servers run unsandboxed: keep
             // `agy_fast` strictly read-only on those backends even in Full auto.
@@ -6164,15 +6183,25 @@ impl Agent {
             text = match &session {
                 _ if kind == "opencode" || compacting.is_some() => text,
                 None => antigravity::with_instructions(&prompt, &text),
-                Some(_) if !switches.is_empty() => antigravity::with_instructions(&switches, &text),
+                Some(_) if send_switches => antigravity::with_instructions(&switches, &text),
                 Some(_) => text,
             };
         }
-        // the app's projects and open chats with their ids, at the top of every turn's message (it changes from turn
-        // to turn, so never in standing instructions; a kept process gets it too), so the AI can act without listing
-        // first. Not for a slash command, which must stay at the start.
+        // the app's projects and open chats with their ids, on Turn 1 or whenever changed (`hash_text` delta gate).
+        let mut next_now_hash = last_now_hash;
         if let Some(now) = toolbox.as_ref().filter(|_| !body.trim_start().starts_with('/')).and_then(crate::app_mcp::now_for) {
-            text = format!("{now}\n\n{text}");
+            let nh = hash_text(&now);
+            next_now_hash = Some(nh);
+            if !can_reuse_turn || last_now_hash != Some(nh) {
+                text = format!("{now}\n\n{text}");
+            }
+        }
+        {
+            let mut st = self.st.lock().unwrap();
+            st.last_turn_ai = Some(kind.clone());
+            st.last_session_seen = session.clone();
+            st.last_switches_hash = Some(switches_hash);
+            st.last_now_hash = next_now_hash;
         }
         // OpenCode runs on the app's own OpenCode server, not as a program per turn
         if kind == "opencode" {
@@ -9775,21 +9804,28 @@ fn house_rules(home: &std::path::Path, project: Option<&str>) -> String {
     house_rules_block(all.as_deref(), game.as_deref())
 }
 
-/// Extra instructions when several agents share one Studio place.
-fn team_prompt(me: &Agent) -> String {
-    let others: Vec<String> = agents()
+fn hash_text(s: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
+}
+
+/// Extra instructions when several agents share one Roblox Studio place (cache-stable; no volatile peer names).
+fn team_prompt(me: &Agent, roblox: bool) -> String {
+    if !roblox {
+        return String::new();
+    }
+    let has_others = agents()
         .iter()
-        .filter(|a| a.id != me.id && (a.st.lock().unwrap().named || a.busy()))
-        .map(|a| format!("\"{}\"", a.name()))
-        .collect();
-    if others.is_empty() {
+        .any(|a| a.id != me.id && (a.st.lock().unwrap().named || a.busy()));
+    if !has_others {
         return String::new();
     }
     [
         "".to_string(),
         "".to_string(),
         format!("YOU ARE ONE OF SEVERAL AGENTS working at the same time in the same Roblox Studio place. You are \"{}\".", me.name()),
-        format!("The others are working on: {}.", others.join("; ")),
         "- Stay strictly inside your own task. Do not edit, move or delete anything you did not create unless your task names it.".to_string(),
         "- Give what you create distinct names, and use your own model names in Blender, so work does not collide.".to_string(),
         "- Studio has one playtest and one camera for everyone. Before start_stop_play, a VFX capture, the icon booth, or any".to_string(),
@@ -15070,19 +15106,42 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
             let a = chat_on_first(&format!("c-toolbox-now-{ai}"));
             a.st.lock().unwrap().ai = Some(ai.into());
             let raw = crate::app_mcp::keys::global().prepare(&a.id, ai, false).raw;
-            for msg in ["Rename my project", "And again"] {
-                let l = with_toolbox("http://127.0.0.1:4567/mcp", || launches(&a, msg));
-                assert!(l[0].4.contains("<fridae_now>") && l[0].4.contains("Open chats"), "{ai}: {}", l[0].4);
-                assert!(!l[0].4.contains(&raw), "{ai}: never the key");
-            }
+            let l1 = with_toolbox("http://127.0.0.1:4567/mcp", || launches(&a, "Rename my project"));
+            assert!(l1[0].4.contains("</fridae_now>") && l1[0].4.contains("Open chats"), "{ai}: {}", l1[0].4);
+            assert!(!l1[0].4.contains(&raw), "{ai}: never the key");
+            // unchanged Turn 2 on the same session skips duplicate <fridae_now>
+            let l2 = with_toolbox("http://127.0.0.1:4567/mcp", || launches(&a, "Turn 2 same state"));
+            assert!(!l2[0].4.contains("</fridae_now>"), "{ai}: unchanged Turn 2 must skip <fridae_now>");
+            // when state changes (hash differs) or session resets, Turn 3 re-injects <fridae_now>
+            a.st.lock().unwrap().last_now_hash = Some(0);
+            let l3 = with_toolbox("http://127.0.0.1:4567/mcp", || launches(&a, "Turn 3 state changed"));
+            assert!(l3[0].4.contains("</fridae_now>"), "{ai}: changed state must re-inject <fridae_now>");
+            a.st.lock().unwrap().session = None;
+            let l4 = with_toolbox("http://127.0.0.1:4567/mcp", || launches(&a, "Fresh session"));
+            assert!(l4[0].4.contains("</fridae_now>"), "{ai}: fresh session must inject <fridae_now>");
             // a slash command stays at the start
             let l = with_toolbox("http://127.0.0.1:4567/mcp", || launches(&a, "/compact"));
-            assert!(!l[0].4.contains("<fridae_now>"), "{ai}");
+            assert!(!l[0].4.contains("</fridae_now>"), "{ai}");
             // without the toolbox, no list
             let l = launches(&a, "No toolbox");
-            assert!(!l[0].4.contains("<fridae_now>"), "{ai}");
+            assert!(!l[0].4.contains("</fridae_now>"), "{ai}");
             crate::app_mcp::keys::global().revoke_chat(&a.id);
         }
+    }
+
+    #[test]
+    fn prompt_token_budget_stays_lean() {
+        let a = chat_on_first("c-token-budget");
+        a.st.lock().unwrap().ai = Some("claude".into());
+        // Plain chat without project or Roblox must skip team_prompt and stay compact
+        assert_eq!(team_prompt(&a, false), "");
+        let plain_servers = mcp_servers_with(&a.id, &a.name(), None, None, true, false);
+        assert!(plain_servers["rbxkit"].is_object());
+        assert!(plain_servers.get(crate::agy_fast::SERVER_NAME).is_none(), "no project => no agy_fast");
+        let l = launches(&a, "Hello");
+        let base_prompt = format!("{}{FEATURES_PROMPT}", &*SYSTEM_PROMPT);
+        assert!(base_prompt.len() < 16_000, "core system prompt bloated: {} bytes", base_prompt.len());
+        assert!(!l[0].4.contains("YOU ARE ONE OF SEVERAL AGENTS"));
     }
 
     #[test]

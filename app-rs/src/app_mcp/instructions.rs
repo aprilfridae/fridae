@@ -19,7 +19,7 @@ const SECTION_TWO: &str = "- `chat_launch` makes a new top-level chat, only when
 - Some changes show the user an Allow or Don't card in this chat and wait for the answer. Declined: don't ask again in chat; say what's blocked and go on without it.
 - Fridae tools may load late. Try the name once before you call it absent.";
 
-const DEFERRED_PROXY: &str = "Deferred Fridae tools: `fridae_capabilities`, `chat_launch`, `chat_send`, `chat_list`, `project_list`, `tool_search` and `tool_call` are declared directly. Call those directly, with no search first. For any other Fridae tool (`chat_*`, `project_*`, `settings_*`, `theme_*`), call `tool_search` to get its schema and `tool_call({ name, arguments })` to run it.";
+const DEFERRED_PROXY: &str = "Deferred Fridae tools: `fridae_capabilities`, `tool_search` and `tool_call` are declared directly. For any other Fridae tool (`chat_*`, `project_*`, `settings_*`, `theme_*`), call `tool_search` to get its schema and `tool_call({ name, arguments })` to run it.";
 
 /// The instruction sections, each under 4,000 bytes; `deferred` adds how to reach the tools not listed directly.
 pub fn sections(deferred: bool) -> Vec<&'static str> {
@@ -88,8 +88,8 @@ mod tests {
         assert_eq!(sections(false).len(), 2);
         let d = sections(true);
         assert_eq!(d.len(), 3);
-        assert!(d[2].starts_with("Deferred Fridae tools: `fridae_capabilities`, `chat_launch`, `chat_send`, `chat_list`, `project_list`, `tool_search` and `tool_call` are declared directly."), "{}", d[2]);
-        assert!(d[2].contains("Call those directly"));
+        assert!(d[2].starts_with("Deferred Fridae tools: `fridae_capabilities`, `tool_search` and `tool_call` are declared directly."), "{}", d[2]);
+        assert!(d[2].contains("call `tool_search`"));
         assert!(!system_text().contains("Deferred Fridae tools"));
         assert!(prompt_prefix_for("hi", true).contains("Deferred Fridae tools"));
         assert!(!prompt_prefix_for("hi", false).contains("Deferred Fridae tools"));

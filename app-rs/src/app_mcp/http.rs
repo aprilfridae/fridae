@@ -282,7 +282,10 @@ pub(crate) fn handle_parts(method: &str, headers: &[(String, String)], body: &[u
     // (8) the method
     let result = match rpc_method.unwrap_or("") {
         "ping" => json!({}),
-        "tools/list" => json!({"tools": listable().iter().filter(|d| exposure::listed(exposure, d.name)).map(listing).collect::<Vec<_>>()}),
+        "tools/list" => {
+            let is_dir = crate::server_agents::is_director_chat(&scope.chat);
+            json!({"tools": listable().iter().filter(|d| exposure::listed(exposure, d.name) && (!d.name.starts_with("director_") || is_dir)).map(listing).collect::<Vec<_>>()})
+        }
         "tools/call" => {
             let Some(name) = msg["params"]["name"].as_str() else {
                 return with_session(200, &json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": "Tool name is required."}}));
@@ -365,10 +368,10 @@ mod tests {
         // (with their full schemas, so no search first), well under ~10 KB
         let listed: Vec<Value> = crate::app_mcp::listable().iter().filter(|d| crate::app_mcp::exposure::listed(crate::app_mcp::exposure::Mode::DeferredProxy, d.name)).map(listing).collect();
         let names: Vec<&str> = listed.iter().map(|t| t["name"].as_str().unwrap()).collect();
-        for n in ["fridae_capabilities", "tool_search", "tool_call", "chat_launch", "chat_send", "chat_list", "project_list"] {
+        for n in ["fridae_capabilities", "tool_search", "tool_call"] {
             assert!(names.contains(&n), "{n} not in {names:?}");
         }
-        assert_eq!(names.len(), 7, "{names:?}");
+        assert_eq!(names.len(), 3, "{names:?}");
         assert!(listed.iter().all(|t| t["inputSchema"]["type"] == "object"));
         let size = serde_json::to_string(&json!({"tools": listed})).unwrap().len();
         assert!(size < 8_000, "{size} bytes");

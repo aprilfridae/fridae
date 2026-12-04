@@ -66,8 +66,7 @@ fn toolbox_over_http_end_to_end() {
     let (status, _, list) = rpc(&agent, &url, &key, Some(&sid), json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
     assert_eq!(status, 200);
     let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
-    let want_len = if crate::web_ui::ENABLED_ON_THIS_BUILD { 26 } else { 22 };
-    assert_eq!(names.len(), want_len, "{names:?}");
+    assert_eq!(names.len(), 22, "{names:?}");
     for n in ["fridae_capabilities", "chat_list", "chat_launch", "project_update", "theme_set"] {
         assert!(names.contains(&n), "missing {n}");
     }
@@ -132,8 +131,7 @@ fn bridge_end_to_end() {
     lines.sort_by_key(|l| l["id"].as_i64());
     assert_eq!(lines.len(), 3, "{text}");
     assert_eq!(lines[0]["result"]["protocolVersion"], "2025-06-18");
-    let want_len = if crate::web_ui::ENABLED_ON_THIS_BUILD { 26 } else { 22 };
-    assert_eq!(lines[1]["result"]["tools"].as_array().map(Vec::len), Some(want_len), "{text}");
+    assert_eq!(lines[1]["result"]["tools"].as_array().map(Vec::len), Some(22), "{text}");
     assert_ne!(lines[2]["result"]["isError"], true, "{}", lines[2]);
     assert!(tool_json(&lines[2]).to_string().contains(&caller.id), "chat_list names the caller");
     assert!(!text.contains(&key), "the key never comes back");
