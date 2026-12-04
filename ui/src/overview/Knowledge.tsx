@@ -209,7 +209,7 @@ export function Knowledge() {
     let live = true, km: KnowledgeMap | null = null, begun = false;
     /* the notes are fetched, and the 3D code loaded, the first time the map is in front */
     const begin = () => {
-      if (begun || store.get().nav.view !== "all") return;
+      if (begun || (store.get().nav.view !== "all" && !(store.get().routinesOpen && store.get().routinesTab === "map"))) return;
       begun = true;
       api("/api/knowledge-graph").then(async (g: Graph) => {
         if (!live) return;

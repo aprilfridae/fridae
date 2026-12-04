@@ -153,7 +153,7 @@ export class KnowledgeMap {
   }
 
   /* Overview is in front showing this map, and the window can be seen */
-  seen = () => store.get().nav.view === "all" && ovMode.get() === "knowledge" && !document.hidden;
+  seen = () => (store.get().nav.view === "all" || (store.get().routinesOpen && store.get().routinesTab === "map")) && ovMode.get() === "knowledge" && !document.hidden;
 
   /* the 3D view, once its code is here; false when this window cannot draw in 3D */
   async start() {

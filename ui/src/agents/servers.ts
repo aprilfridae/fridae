@@ -158,7 +158,7 @@ export function findDirectorAgent(agents: ServerAgent[]): ServerAgent | null {
   return partial || null;
 }
 
-async function ensureDirectorChat(
+export async function ensureDirectorChat(
   serverId: string
 ): Promise<{ ok: boolean; rawChatId?: string; chatId?: string; agent?: ServerAgent; error?: string }> {
   /* 1. Fast path: server-side `director_chat` action creates/returns Director + its standing chat. */

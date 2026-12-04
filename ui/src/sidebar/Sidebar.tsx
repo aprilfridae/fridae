@@ -16,23 +16,21 @@ import { RenameBox } from "./Rename";
 import "./sidebar.css";
 import { Brand } from "../ui/Brand";
 import { PromoNav } from "../promos/PromoNav";
-import { OvNav } from "../overview/OvNav";
 
 export function Sidebar() {
-  const busy = useStore((s) => s.chats.some((p) => p.busy)), promos = useStore((s) => s.nav.view === "promos"), ov = useStore((s) => s.nav.view === "all");
+  const busy = useStore((s) => s.chats.some((p) => p.busy)), promos = useStore((s) => s.nav.view === "promos");
   const modalOpen = useStore((s) => s.routinesOpen || s.settings.open || s.usageOpen);
   /* body.working: something works (the logo at the top turns) */
   useEffect(() => { document.body.classList.toggle("working", busy); }, [busy]);
-  /* body.promos-side: a game's Promos or Overview is in front, and the sidebar is its list (the chats step aside);
+  /* body.promos-side: a game's Promos is in front, and the sidebar is its list (the chats step aside);
      set as soon as it is drawn, so a change of screen slides to it (screen.ts) */
-  useLayoutEffect(() => { document.body.classList.toggle("promos-side", promos || ov); }, [promos, ov]);
+  useLayoutEffect(() => { document.body.classList.toggle("promos-side", promos); }, [promos]);
   return (
     <>
       <div class="mark" data-drag><Brand /></div>
-      {!promos && !ov && !modalOpen && <DirectorRow />}
+      {!promos && !modalOpen && <DirectorRow />}
       <List />
       {promos && <div class="pr-side"><PromoNav /></div>}
-      {ov && <div class="pr-side"><OvNav /></div>}
       <Foot />
       <RenameBox />
       <Grip />

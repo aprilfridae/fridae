@@ -19,7 +19,7 @@ import "./overview.css";
 const plural = (n: number, one: string, many: string) => n + (n === 1 ? one : many);
 /* how much is going, in one line; nothing is worked out while Overview is not in front */
 function totals(s: State) {
-  if (s.nav.view !== "all") return "";
+  if (s.nav.view !== "all" && !(s.routinesOpen && s.routinesTab === "map")) return "";
   const list = s.projects, st = list.map((x) => projState(s, x.path));
   /* at work: something waits for the user, a chat is working, or a run is going */
   const going = list.filter((x, i) => st[i].n || st[i].working || runActive(((s.review[x.path] || {}) as any).run)).length;
@@ -29,7 +29,7 @@ function totals(s: State) {
 /* each project in a few words, those with something going first: whether a chat of it is working, what waits for the
    user, and its studio run's state */
 function projects(s: State) {
-  if (s.nav.view !== "all") return [];
+  if (s.nav.view !== "all" && !(s.routinesOpen && s.routinesTab === "map")) return [];
   return s.projects.map((x) => {
     const st = projState(s, x.path), r: any = s.review[x.path] || {}, run = r.run;
     const busy = s.chats.filter((p) => p.busy && p.project === x.path).length;
@@ -41,9 +41,9 @@ function projects(s: State) {
 function OvBar() {
   /* Find a note grows out of the tab while the Knowledge map is in front (once its notes are in) */
   const nfOpen = noteFind.use().open, mode = ovMode.use(), ready = useNoteMap(), nf = nfOpen && mode === "knowledge" && ready;
-  const text = useStore(totals), working = useStore((s) => s.nav.view === "all" && s.chats.some((p) => p.busy)), n = skillsWaiting.use(), last = useRef("");
-  const view = useStore((s) => s.nav.view), proj = useStore((s) => s.projects), chats = useStore((s) => s.chats), rev = useStore((s) => s.review);
-  const list = useMemo(() => projects(store.get()), [view, proj, chats, rev]);
+  const text = useStore(totals), working = useStore((s) => (s.nav.view === "all" || (s.routinesOpen && s.routinesTab === "map")) && s.chats.some((p) => p.busy)), n = skillsWaiting.use(), last = useRef("");
+  const view = useStore((s) => s.nav.view), rot = useStore((s) => s.routinesOpen), rtab = useStore((s) => s.routinesTab), proj = useStore((s) => s.projects), chats = useStore((s) => s.chats), rev = useStore((s) => s.review);
+  const list = useMemo(() => projects(store.get()), [view, rot, rtab, proj, chats, rev]);
   if (text) last.current = text;
   const stop = () => { for (const p of store.get().chats) if (p.busy) api("/api/stop", { agent: p.id }); };
   return (
@@ -88,12 +88,13 @@ function Graph() {
     const let_go = attach(box.current!);
     /* the store changed: Overview came or went, or there is something else to show. Nothing is drawn again by
        Preact for it: the graph looks for itself, and only while it can be seen. */
-    const pick = () => { const s = store.get(); return [s.chats, s.steps, s.saved, s.projects, s.review, s.teams, s.nav.chat, s.scale]; };
-    let view = store.get().nav.view, had = pick();
+    const pick = () => { const s = store.get(); return [s.chats, s.steps, s.saved, s.projects, s.review, s.teams, s.nav.chat, s.scale, s.routinesOpen, s.routinesTab]; };
+    const isShown = (s: State) => s.nav.view === "all" || (s.routinesOpen && s.routinesTab === "map");
+    let shownNow = isShown(store.get()), had = pick();
     const off = store.subscribe(() => {
-      const s = store.get(), now = pick();
-      if (s.nav.view !== view) { view = s.nav.view; had = now; watch(); }
-      else if (view === "all" && now.some((v, i) => v !== had[i])) { had = now; tick(); }
+      const s = store.get(), now = pick(), nxt = isShown(s);
+      if (nxt !== shownNow) { shownNow = nxt; had = now; watch(); }
+      else if (shownNow && now.some((v, i) => v !== had[i])) { had = now; tick(); }
     });
     return () => { off(); let_go(); };
   }, []);

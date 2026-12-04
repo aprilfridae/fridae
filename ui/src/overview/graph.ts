@@ -39,7 +39,7 @@ export function stats() {
     nodes: og.nodes.map((n, i) => { const at = sp ? sp.screen(i) : { x: 0, y: 0 }; return { id: n.id, kind: n.kind, label: n.label, busy: !!n.busy, swarm: n.swarm || "", x: at.x, y: at.y }; }) };
 }
 /* Overview is in front showing the chats, and the window can be seen: only then is anything drawn or looked for */
-const seen = () => !!el && store.get().nav.view === "all" && ovMode.get() === "chats" && !document.hidden;
+const seen = () => !!el && (store.get().nav.view === "all" || (store.get().routinesOpen && store.get().routinesTab === "map")) && ovMode.get() === "chats" && !document.hidden;
 /* less motion: nothing drifts or pulses. The nodes are put straight where they come to rest, and a working chat is
    bright and still. */
 { const m = window.matchMedia("(prefers-reduced-motion: reduce)"); og.still = m.matches; m.addEventListener("change", () => { og.still = m.matches; og.space?.need(); }); }

@@ -42,11 +42,11 @@ export function Foot() {
   const view = useStore((s) => s.nav.view), game = useStore((s) => isGameProj(s.nav.proj ?? s.nav.home));
   const said = off ? "Not connected: " + off.join(", ") + ". Press to see how to fix it." : undefined;
   const foot = useRef<HTMLDivElement>(null), seg = useRef<HTMLElement>(null);
-  const here = setup ? "setup" : usage ? "usage" : routines ? "routines" : view === "all" ? "overview" : view === "promos" ? "promos" : "chat";
+  const here = setup ? "setup" : usage ? "usage" : routines ? "routines" : view === "promos" ? "promos" : "chat";
   /* the lit icon's background slides from the last one to it (again once Promos has grown in or shrunk away) */
   useEffect(() => { requestAnimationFrame(() => H.slideMark(seg.current)); const t = setTimeout(() => H.slideMark(seg.current), 260); return () => clearTimeout(t); }, [here, game]);
-  /* Chat and Overview are pages of the window: Settings, Usage or Routines over them closes first */
-  const toPage = (v: string) => goScreen(() => { closeSetup(); closeUsage(); closeRoutines(); if (v === "all" ? view !== "all" : view !== v) (v === "all" ? host.showAll() : host.setView(v)); });
+  /* Chat and Promos are pages of the window: Settings, Usage or Director over them closes first */
+  const toPage = (v: string) => goScreen(() => { closeSetup(); closeUsage(); closeRoutines(); if (view !== v) host.setView(v); });
   useEffect(() => {
     const el = foot.current; if (!el) return;
     const ro = new ResizeObserver(() => document.documentElement.style.setProperty("--foot-h", el.offsetHeight + "px"));
@@ -59,9 +59,6 @@ export function Foot() {
         <nav class="seg foot-seg" ref={seg} aria-label="Where you are">
           <button class={here === "chat" ? "on" : ""} id="b-chat" aria-label="Chat" title="Chat" aria-pressed={here === "chat" ? "true" : "false"} onClick={() => toPage("chat")}>
             <svg aria-hidden="true" width="16" height="16" viewBox="6 6 88 88" fill="currentColor"><path d="m77.801 11.199h-55.602c-6.8008 0-12.199 5.5-12.199 12.199v34.199c0 6.6992 5.5 12.199 12.199 12.199l5.8008 0.003906-1.6992 14.199c-0.60156 3.6992 3.5 6.1016 6.5 3.8984l18.5-18.199h26.5c6.8008 0 12.199-5.5 12.199-12.199v-34.102c0-6.7969-5.5-12.199-12.199-12.199zm-49.102 35.301c-3.3008 0-6-2.6992-6-6s2.6992-6 6-6 6.1016 2.6992 6.1016 6-2.8008 6-6.1016 6zm21.301 0c-3.3008 0-6-2.6992-6-6s2.6992-6 6-6 6.1016 2.6992 6.1016 6c-0.10156 3.3008-2.8008 6-6.1016 6zm21.301 0c-3.3008 0-6-2.6992-6-6s2.6992-6 6-6 6.1016 2.6992 6.1016 6c-0.10156 3.3008-2.8008 6-6.1016 6z" /></svg>
-          </button>
-          <button class={here === "overview" ? "on" : ""} id="b-ov" aria-label="Overview" title="Overview: every project and its chats, and the map of your knowledge" aria-pressed={here === "overview" ? "true" : "false"} onClick={() => toPage("all")}>
-            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><rect x="1.5" y="1.5" width="5.5" height="5.5" rx="1.6" /><rect x="9" y="1.5" width="5.5" height="5.5" rx="1.6" /><rect x="1.5" y="9" width="5.5" height="5.5" rx="1.6" /><rect x="9" y="9" width="5.5" height="5.5" rx="1.6" /></svg>
           </button>
           <button class={here === "setup" ? "on" : ""} id="b-setup" aria-label="Settings" title="Settings" aria-pressed={here === "setup" ? "true" : "false"} onClick={() => (here === "setup" ? closeSetup() : openSetup())}>
             <svg aria-hidden="true" width="16" height="16" viewBox="1 1 98 98" fill="currentColor"><path fill-rule="evenodd" d="m50 73.988c-5.9609 0.054688-12.047-2.1172-16.965-7.0391-15.082-15.078-4.3359-40.965 16.965-40.965 21.297 0 32.047 25.887 16.965 40.965-4.918 4.918-11.004 7.0898-16.965 7.0391zm0-70.809h-3.8594v0.003906c-1.4727 0-3.8711-0.19531-4.2773 2.3125-0.67188 4.1719-1.0859 7.9883-6.1133 10.074-8.5859 3.5586-11.328-6.1992-15.012-2.5195l-7.668 7.668c-3.6836 3.6836 6.0742 6.4219 2.5195 15.012-3.4609 8.3555-12.238 3.8867-12.391 8.6562v11.195c0.085937 2.7188 3.3047 2.6992 5.25 3.0117 6.8906 1.1055 10.16 9.0352 6.0781 14.688-1.2539 1.7383-3.5039 3.9219-1.4609 5.9648l7.668 7.668c3.6875 3.6875 6.418-6.0781 15.008-2.5195 8.3633 3.4688 3.8867 12.234 8.6562 12.387 3.1875 0.050781 8.0078 0.050781 11.195 0 4.7695-0.15234 0.29688-8.918 8.6562-12.387 8.5898-3.5625 11.316 6.207 15.008 2.5195l7.668-7.668c2.043-2.043-0.20312-4.2266-1.4609-5.9648-4.082-5.6523-0.80859-13.578 6.0781-14.688 1.9453-0.3125 5.1641-0.29688 5.25-3.0117v-11.195c-0.14844-4.7695-8.9297-0.29688-12.387-8.6523-3.5547-8.5898 6.1992-11.328 2.5195-15.012l-7.668-7.668c-3.6836-3.6836-6.4258 6.0742-15.012 2.5195-5.0312-2.082-5.4414-5.9023-6.1133-10.074-0.40625-2.5117-2.8047-2.3125-4.2773-2.3125l0.003906-0.007812z" /></svg>
