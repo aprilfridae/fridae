@@ -1,13 +1,11 @@
-/* Settings: the sidebar turns into the list of pages, with a way back at its top, and the page takes the chat's place,
-   its name at the top. Three levels on every page: the page (its title, and a line on what it is for), its sections
-   (small grey capitals over their cards, `Group`) and their rows. (Command+K still finds a setting.) */
+/* Settings: the 7 consolidated pages in the sidebar, with collapsible Advanced sections inside AIs, Memory, and About. */
 import { useEffect, useRef } from "preact/hooks";
 import { useStore } from "../store";
 import { host } from "../host";
 import { Chevron } from "../ui/icons";
 import { NAV, PAGES } from "./nav";
-import { showPage, whenPageChanges } from "./state";
-import { skillsWaiting } from "./skills-data";
+import { resolvePage, showPage, whenPageChanges } from "./state";
+import { changed, skillsWaiting } from "./skills-data";
 import { General } from "./General";
 import { Appearance } from "./Appearance";
 import { Remote } from "./Remote";
@@ -17,17 +15,80 @@ import { Experts } from "./Experts";
 import { Permissions } from "./Permissions";
 import { Images } from "./Images";
 import { Skills } from "./Skills";
-import { Knowledge } from "./Knowledge";
+import { AboutYou } from "./AboutYou";
+import { Learning } from "./Learning";
+import { SkillsCleanup } from "./SkillsCleanup";
+import { History } from "./History";
+import { Rag } from "./Rag";
 import { Chats } from "./Chats";
 import { Guide } from "./Guide";
 import { About } from "./About";
+import { MemoryPanel } from "../routines/MemoryPanel";
 import { Brand } from "../ui/Brand";
+
+function AIsPage() {
+  return (
+    <>
+      <Connections />
+      <details class="st-adv">
+        <summary>Advanced (experts, permissions &amp; image generation)</summary>
+        <div class="st-adv-body">
+          <Experts />
+          <Permissions />
+          <Images />
+        </div>
+      </details>
+    </>
+  );
+}
+
+function MemoryPage() {
+  changed.use();
+  return (
+    <>
+      <section class="st-sec">
+        <div class="st-sec-head"><h2>Unified memory</h2></div>
+        <MemoryPanel />
+      </section>
+      <AboutYou />
+      <details class="st-adv">
+        <summary>Advanced (learning, saved chats, cleanup &amp; indexing)</summary>
+        <div class="st-adv-body">
+          <Learning />
+          <SkillsCleanup />
+          <History />
+          <Rag />
+          <Chats />
+        </div>
+      </details>
+    </>
+  );
+}
+
+function ComputersToolsPage() {
+  return <><Remote /><Tools /></>;
+}
+
+function AboutPage() {
+  return (
+    <>
+      <About />
+      <details class="st-adv">
+        <summary>Quick guide &amp; prompt examples</summary>
+        <div class="st-adv-body">
+          <Guide />
+        </div>
+      </details>
+    </>
+  );
+}
 
 export function Settings() {
   const { open, page, n } = useStore((s) => s.settings), status = useStore((s) => s.status);
   const waiting = skillsWaiting.use();
   const body = useRef<HTMLDivElement>(null), nav = useRef<HTMLDivElement>(null);
-  const here = PAGES.find((p) => p.id === page) || PAGES[0];
+  const currentId = resolvePage(page);
+  const here = PAGES.find((p) => p.id === currentId) || PAGES[0];
 
   useEffect(() => whenPageChanges(() => { if (body.current) body.current.scrollTop = 0; }), []);
   /* opened: the keyboard is on the page's button in the list */
@@ -45,7 +106,7 @@ export function Settings() {
   const version = "version" in status || "ai" in status ? "Version " + (status.version || "") : "";
   const sec = (id: string, name: string, Page: () => any) => {
     const lede = PAGES.find((p) => p.id === id)?.lede;
-    return <section key={id} data-s={id} data-name={name} class={page === id ? "on" : ""}><div class="st-page">
+    return <section key={id} data-s={id} data-name={name} class="on"><div class="st-page">
       <header class="st-title"><h1>{name}</h1>{lede && <p>{lede}</p>}</header><Page /></div></section>;
   };
 
@@ -58,7 +119,7 @@ export function Settings() {
             {NAV.map((g, gi) => (
               <div class="st-group"><h3 id={"st-g" + gi}>{g.title}</h3><ul class="st-menu" role="group" aria-labelledby={"st-g" + gi}>
                 {g.pages.map((p) => (
-                  <li><button data-s={p.id} class={page === p.id ? "on" : ""} aria-current={page === p.id ? "page" : undefined} onClick={() => showPage(p.id)}>{p.icon}<span>{p.name}</span>
+                  <li><button data-s={p.id} class={here.id === p.id ? "on" : ""} aria-current={here.id === p.id ? "page" : undefined} onClick={() => showPage(p.id)}>{p.icon}<span>{p.name}</span>
                     {p.id === "skills" && <span class="su-n" id="sk-nav-n" hidden={!waiting} title={waiting ? waiting + (waiting === 1 ? " decision waits" : " decisions wait") : undefined}>{waiting || ""}</span>}</button></li>
                 ))}
               </ul></div>
@@ -73,9 +134,8 @@ export function Settings() {
         </header>
         <div class="su-body" data-settings-page-scroll="" ref={body}>
           {sec(here.id, here.name, ({
-            general: General, appearance: Appearance, chats: Chats, connections: Connections,
-            experts: Experts, permissions: Permissions, images: Images, remote: Remote,
-            tools: Tools, skills: Skills, knowledge: Knowledge, guide: Guide, about: About,
+            general: General, appearance: Appearance, ais: AIsPage,
+            memory: MemoryPage, skills: Skills, computers: ComputersToolsPage, about: AboutPage,
           } as Record<string, () => any>)[here.id] || General)}
         </div>
       </div>
