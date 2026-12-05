@@ -3325,7 +3325,7 @@ impl Turn {
                         self.searches.insert(id.to_string(), d["input"]["path"].as_str().unwrap_or("").to_string());
                     }
                 }
-                step.outs.push(if name.starts_with("mcp__") { Out::ToolArgs(name, d["input"].clone()) } else { Out::Tool(name) });
+                step.outs.push(if d["input"].is_object() { Out::ToolArgs(name, d["input"].clone()) } else { Out::Tool(name) });
             }
             "session.tool.input.started" => {
                 // the name comes here; `session.tool.called` has only the call's id and input
@@ -4320,7 +4320,7 @@ mod tests {
     fn a_turn_reads_like_the_chat_shows_it() {
         let mut t = Turn::new("c1", &ours(), Some("opencode/big-pickle".into()));
         assert!(feed(&mut t, SHELL_STARTED).outs.is_empty(), "the name comes first, the call after");
-        assert!(matches!(&feed(&mut t, SHELL_CALLED).outs[..], [Out::Tool(n)] if n == "run_command"));
+        assert!(matches!(&feed(&mut t, SHELL_CALLED).outs[..], [Out::ToolArgs(n, a)] if n == "run_command" && a["command"] == "ls"));
         feed(&mut t, VAULT_STARTED);
         let vault = feed(&mut t, VAULT_CALLED).outs;
         assert!(matches!(&vault[..], [Out::ToolArgs(n, a)] if n == "mcp__rbxkit__rbx_vault" && a["action"] == "list"), "a server's tool comes with what it was asked");
@@ -4349,7 +4349,7 @@ mod tests {
         let mut t = Turn::new("c2", &ours(), None);
         t.feed(SID, &named(VAULT_STARTED));
         let out = t.feed(SID, &named(VAULT_CALLED)).outs;
-        assert!(matches!(&out[..], [Out::Tool(n)] if n.starts_with("fr") && !n.starts_with("mcp__")));
+        assert!(matches!(&out[..], [Out::ToolArgs(n, a)] if n.starts_with("fr") && !n.starts_with("mcp__") && a["action"] == "list"));
     }
 
     #[test]

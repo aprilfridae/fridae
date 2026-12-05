@@ -201,6 +201,7 @@ pub struct Routine {
     pub id: String,
     pub name: String,
     pub enabled: bool,
+    pub agent_id: Option<String>,
     pub project: Option<String>,
     pub schedule: Schedule,
     pub prompt: String,
@@ -267,6 +268,7 @@ impl Routine {
             id,
             name,
             enabled: v["enabled"].as_bool().unwrap_or(true),
+            agent_id: opt_str(&v["agent_id"]),
             project: opt_str(&v["project"]),
             schedule,
             prompt: v["prompt"].as_str().unwrap_or("").to_string(),
@@ -310,6 +312,7 @@ impl Routine {
             "id": self.id,
             "name": self.name,
             "enabled": self.enabled,
+            "agent_id": self.agent_id,
             "project": self.project,
             "schedule": self.schedule.to_json(),
             "schedule_label": describe_schedule(&self.schedule),
@@ -1084,7 +1087,7 @@ pub fn api_post(body: &Value) -> Value {
             st.routines.iter().find(|r| r.id == id).and_then(|r| r.running_chat_id.clone())
         };
         if let Some(cid) = chat_id.as_deref().filter(|c| !c.starts_with("pending-")) {
-            let own = !crate::server_agents::is_director_chat(cid)
+            let own = !crate::server_agents::is_standing_chat(cid)
                 || crate::server_agents::standing_turn_owned_by(cid, &format!("routine:{id}"));
             if own && let Some(a) = agents::get(cid) {
                 a.stop_with_helpers();
@@ -1126,7 +1129,7 @@ pub fn api_post(body: &Value) -> Value {
             }
         };
         if let Some(cid) = stop_chat.as_deref().filter(|c| !c.starts_with("pending-")) {
-            let own = !crate::server_agents::is_director_chat(cid)
+            let own = !crate::server_agents::is_standing_chat(cid)
                 || crate::server_agents::standing_turn_owned_by(cid, &format!("routine:{id}"));
             if own && let Some(a) = agents::get(cid) {
                 a.stop_with_helpers();
@@ -1178,6 +1181,54 @@ pub fn api_post(body: &Value) -> Value {
         }
         Err(e) => json!({"ok": false, "error": e}),
     }
+}
+
+/// Deletes every routine bound to `agent_id` (stopping any turn owned by those routines and cleaning worktrees).
+pub fn delete_for_agent(agent_id: &str) -> usize {
+    let target = agent_id.trim();
+    if target.is_empty() {
+        return 0;
+    }
+    let root = dir();
+    let now = paths::now_secs();
+    let (removed, stop_targets) = {
+        let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        ensure_loaded(&mut st, &root, now);
+        let mut kept = Vec::with_capacity(st.routines.len());
+        let mut stops: Vec<(String, Option<String>, Option<String>)> = Vec::new();
+        for r in st.routines.drain(..) {
+            if r.agent_id.as_deref() == Some(target) {
+                let cleanup_proj = r.worktree.then_some(r.project).flatten();
+                stops.push((r.id, r.running_chat_id, cleanup_proj));
+            } else {
+                kept.push(r);
+            }
+        }
+        st.routines = kept;
+        let count = stops.len();
+        if count > 0 {
+            save_to_dir(&root, &st.routines);
+        }
+        (count, stops)
+    };
+    for (rid, stop_chat, cleanup_proj) in stop_targets {
+        if let Some(cid) = stop_chat.as_deref().filter(|c| !c.starts_with("pending-")) {
+            let own = !crate::server_agents::is_standing_chat(cid)
+                || crate::server_agents::standing_turn_owned_by(cid, &format!("routine:{rid}"));
+            if own && let Some(a) = agents::get(cid) {
+                a.stop_with_helpers();
+            }
+        }
+        if let Some(proj) = cleanup_proj
+            && paths::on_local_disk(&proj)
+        {
+            cleanup_worktree_in(&routine_trees_dir(), &rid, Path::new(&proj));
+        }
+    }
+    if removed > 0 {
+        notify_changed();
+    }
+    removed
 }
 
 fn mutate_in(list: &mut Vec<Routine>, action: &str, body: &Value, now: f64) -> Result<(), String> {
@@ -1368,6 +1419,24 @@ fn build_routine_from_body(existing: Option<Routine>, all: &[Routine], body: &Va
     } else {
         existing.as_ref().map(|r| r.skills.clone()).unwrap_or_default()
     };
+    let agent_id = if let Some(val) = body.get("agent_id") {
+        match opt_str(val) {
+            None => None,
+            Some(raw) => {
+                if let Some(found) = crate::server_agents::find_by_name_or_id(&raw) {
+                    Some(found.id)
+                } else if raw.len() <= 64
+                    && raw.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                {
+                    Some(raw)
+                } else {
+                    return Err(format!("Invalid target agent id `{raw}`."));
+                }
+            }
+        }
+    } else {
+        existing.as_ref().and_then(|r| r.agent_id.clone())
+    };
     let project = if body.get("project").is_some() { opt_str(&body["project"]) } else { existing.as_ref().and_then(|r| r.project.clone()) };
     if let Some(p) = &project {
         if !project_allowed(p) {
@@ -1499,6 +1568,7 @@ fn build_routine_from_body(existing: Option<Routine>, all: &[Routine], body: &Va
         id,
         name,
         enabled,
+        agent_id,
         project,
         schedule,
         prompt,
@@ -2236,7 +2306,7 @@ fn dispatch_routine(id: &str, trigger: &str) -> Result<(), String> {
     };
 
     let prev_busy = prev_cid.as_deref().is_some_and(|cid| {
-        if crate::server_agents::is_director_chat(cid) {
+        if crate::server_agents::is_standing_chat(cid) {
             crate::server_agents::standing_turn_owned_by(cid, &format!("routine:{id}"))
         } else {
             agents::get(cid).is_some_and(|a| a.busy())
@@ -2406,14 +2476,40 @@ fn dispatch_routine(id: &str, trigger: &str) -> Result<(), String> {
     };
     let wt_branch_opt = worktree_info.as_ref().map(|(b, _)| b.clone());
 
-    let (agent_opt, reused_standing) = if crate::web_ui::ENABLED_ON_THIS_BUILD {
+    let target_agent = if crate::web_ui::ENABLED_ON_THIS_BUILD {
+        match resolve_routine_target_agent(routine_copy.agent_id.as_deref()) {
+            Ok(ag) => Some(ag),
+            Err(err) => {
+                let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(r) = st.routines.iter_mut().find(|x| x.id == id && x.running_chat_id.as_deref() == Some(&pending_tag)) {
+                    r.running_chat_id = None;
+                    r.last_status = Some("error".into());
+                    r.last_error = Some(err.clone());
+                    r.push_run(RunRecord {
+                        id: run_id,
+                        started_at: now,
+                        finished_at: Some(now),
+                        status: "error".into(),
+                        chat_id: None,
+                        trigger: trigger.into(),
+                        summary: None,
+                        error: Some(err.clone()),
+                        worktree_branch: wt_branch_opt,
+                    });
+                    save_to_dir(&root, &st.routines);
+                }
+                drop(st);
+                notify_changed();
+                return Err(err);
+            }
+        }
+    } else {
+        None
+    };
+
+    let (agent_opt, reused_standing) = if let Some(ref target) = target_agent {
         let _ = &chat_project;
-        (
-            crate::server_agents::ensure_director()
-                .ok()
-                .and_then(|d| crate::server_agents::ensure_standing_chat(&d.id)),
-            true,
-        )
+        (crate::server_agents::ensure_standing_chat(&target.id), true)
     } else {
         (
             agents::new_routine_chat(&routine_copy.name, chat_project, routine_copy.ai.clone(), routine_copy.model.clone()),
@@ -2485,8 +2581,8 @@ fn dispatch_routine(id: &str, trigger: &str) -> Result<(), String> {
     let ask = agents::Ask {
         autopilot: true,
         full: routine_copy.full_auto,
-        model: routine_copy.model.clone(),
-        effort: routine_copy.effort.clone(),
+        model: routine_copy.model.clone().or_else(|| target_agent.as_ref().and_then(|a| a.model.clone())),
+        effort: routine_copy.effort.clone().or_else(|| target_agent.as_ref().and_then(|a| a.effort.clone())),
         from: agents::Sender::App,
         ..Default::default()
     };
@@ -2705,6 +2801,22 @@ fn dispatch_routine(id: &str, trigger: &str) -> Result<(), String> {
     });
 
     Ok(())
+}
+
+/// Resolves which always-on server agent owns a routine's execution turn.
+/// Routines bound to a specialist `agent_id` never fall back to Director when missing or paused.
+fn resolve_routine_target_agent(agent_id: Option<&str>) -> Result<crate::server_agents::ServerAgent, String> {
+    match agent_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(aid) => {
+            let ag = crate::server_agents::get(aid)
+                .ok_or_else(|| "Target autonomous agent no longer exists.".to_string())?;
+            if ag.paused {
+                return Err(format!("Autonomous agent \"{}\" is paused.", ag.name));
+            }
+            Ok(ag)
+        }
+        None => crate::server_agents::ensure_director(),
+    }
 }
 
 #[cfg(test)]
@@ -3184,5 +3296,86 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(4), "should return promptly after timeout");
             let _ = fs::remove_dir_all(&tmp);
         }
+    }
+
+    #[test]
+    fn routine_agent_id_roundtrips_and_clears() {
+        let mut list = Vec::new();
+        mutate_in(
+            &mut list,
+            "create",
+            &json!({
+                "name": "Wake Watch",
+                "prompt": "Check reset",
+                "agent_id": "ag_worker1",
+                "schedule": {"kind": "interval", "every_minutes": 5},
+                "pre_check": "echo ok",
+                "pre_check_mode": "on_nonzero",
+            }),
+            1_000.0,
+        )
+        .unwrap();
+        assert_eq!(list[0].agent_id.as_deref(), Some("ag_worker1"));
+        assert_eq!(list[0].pre_check_mode, "on_nonzero");
+        let serialized = list[0].to_json();
+        assert_eq!(serialized["agent_id"], "ag_worker1");
+        let parsed = Routine::from_json(&serialized).expect("roundtrip");
+        assert_eq!(parsed.agent_id.as_deref(), Some("ag_worker1"));
+
+        // Preserves existing agent_id when omitted from update, clears when explicitly null
+        let rid = list[0].id.clone();
+        mutate_in(&mut list, "update", &json!({"id": rid, "name": "Wake Watch 2"}), 1_010.0).unwrap();
+        assert_eq!(list[0].agent_id.as_deref(), Some("ag_worker1"));
+        mutate_in(&mut list, "update", &json!({"id": rid, "agent_id": null}), 1_020.0).unwrap();
+        assert_eq!(list[0].agent_id, None);
+    }
+
+    #[test]
+    fn specialist_routine_never_falls_back_to_director_and_cleans_up_on_delete() {
+        let suffix = paths::random_hex(4);
+        let dir = crate::server_agents::find_by_name_or_id("Director").unwrap_or_else(|| {
+            let res = crate::server_agents::handle_post(&json!({"action": "create", "name": "Director"}));
+            assert_eq!(res["ok"], true, "create Director: {res}");
+            crate::server_agents::find_by_name_or_id("Director").expect("Director exists")
+        });
+        let dir_chat = crate::server_agents::ensure_standing_chat(&dir.id).expect("director chat");
+
+        let bot_name = format!("SpecBot-{suffix}");
+        let created = crate::server_agents::handle_post(&json!({
+            "action": "create",
+            "name": bot_name,
+            "role_summary": "Isolated test bot",
+        }));
+        assert_eq!(created["ok"], true);
+        let bot_id = created["agent"]["id"].as_str().unwrap().to_string();
+        let bot_chat = crate::server_agents::ensure_standing_chat(&bot_id).expect("bot chat");
+        assert_ne!(bot_chat.id, dir_chat.id);
+        if crate::web_ui::ENABLED_ON_THIS_BUILD {
+            assert!(crate::server_agents::is_standing_chat(&bot_chat.id));
+            assert!(!crate::server_agents::is_director_chat(&bot_chat.id));
+        }
+
+        let target = resolve_routine_target_agent(Some(&bot_id)).expect("target specialist");
+        assert_eq!(target.id, bot_id);
+
+        let err = resolve_routine_target_agent(Some("ag_does_not_exist")).unwrap_err();
+        assert!(err.contains("no longer exists"));
+
+        let plan_name = format!("BoundPlan-{suffix}");
+        let p_res = api_post(&json!({
+            "action": "create",
+            "name": plan_name,
+            "prompt": "Work",
+            "agent_id": bot_id,
+            "schedule": {"kind": "manual"},
+        }));
+        assert_eq!(p_res["ok"], true);
+        assert!(p_res["routines"].as_array().unwrap().iter().any(|r| r["name"] == plan_name && r["agent_id"] == bot_id));
+
+        let del = crate::server_agents::handle_post(&json!({"action": "delete", "id": bot_id}));
+        assert_eq!(del["ok"], true);
+        assert_eq!(del["deleted_plans"], 1);
+        let after = api_get();
+        assert!(!after["routines"].as_array().unwrap().iter().any(|r| r["agent_id"] == bot_id));
     }
 }

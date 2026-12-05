@@ -1426,6 +1426,16 @@ pub fn is_director_chat(chat_id: &str) -> bool {
         .any(|a| is_director_agent(a) && a.standing_chat_id.as_deref() == Some(chat_id))
 }
 
+/// Whether `chat_id` is any server agent's persistent standing chat (Director or specialist bot).
+pub fn is_standing_chat(chat_id: &str) -> bool {
+    if !crate::web_ui::ENABLED_ON_THIS_BUILD || chat_id.trim().is_empty() {
+        return false;
+    }
+    list()
+        .iter()
+        .any(|a| a.standing_chat_id.as_deref() == Some(chat_id))
+}
+
 const MAX_MENTION_TRANSCRIPT_CHARS: usize = 16_000;
 const MAX_MENTION_MSG_CHARS: usize = 4_000;
 
@@ -1651,6 +1661,7 @@ pub fn handle_post(body: &Value) -> Value {
     let now = now_unix();
 
     let mut sync_updated: Option<(Option<String>, ServerAgent)> = None;
+    let mut deleted_agent_id: Option<String> = None;
     let outcome = {
         let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
         ensure_loaded(&mut st, &path);
@@ -1679,6 +1690,7 @@ pub fn handle_post(body: &Value) -> Value {
                                 }
                             }
                             MutationResult::Deleted(id) => {
+                                deleted_agent_id = Some(id.clone());
                                 obj.insert("deleted_id".into(), json!(id));
                             }
                         }
@@ -1692,9 +1704,15 @@ pub fn handle_post(body: &Value) -> Value {
     };
 
     match outcome {
-        Ok(val) => {
+        Ok(mut val) => {
             if let Some((prev_ai, ag)) = sync_updated {
                 sync_live_agent_chats(prev_ai.as_deref(), &ag);
+            }
+            if let Some(del_id) = deleted_agent_id {
+                let removed_plans = crate::routines::delete_for_agent(&del_id);
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("deleted_plans".into(), json!(removed_plans));
+                }
             }
             notify_changed();
             val

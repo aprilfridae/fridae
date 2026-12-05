@@ -217,6 +217,15 @@ fn schema_agents() -> Value {
                 "type": "string",
                 "description": "Instructions executed on each scheduled run when spawning with `schedule`."
             },
+            "pre_check": {
+                "type": "string",
+                "description": "Optional zero-token shell pre-check command attached to the spawned bot's schedule."
+            },
+            "pre_check_mode": {
+                "type": "string",
+                "enum": ["on_change", "on_nonzero"],
+                "description": "When pre_check triggers a turn: `on_change` (stdout digest changed) or `on_nonzero` (exit != 0)."
+            },
             "key": {
                 "type": "string",
                 "maxLength": 80,
@@ -321,6 +330,10 @@ fn schema_plans() -> Value {
                 "description": "Instructions executed on each run (required for create)."
             },
             "schedule": schedule_prop(),
+            "agent_id": {
+                "type": "string",
+                "description": "Optional target autonomous agent id or name whose standing chat runs this plan (omit to run on Director)."
+            },
             "project": {
                 "type": "string",
                 "description": "Optional registered project folder path."
@@ -333,6 +346,11 @@ fn schema_plans() -> Value {
             "pre_check": {
                 "type": "string",
                 "description": "Optional zero-token single-line shell pre-check command."
+            },
+            "pre_check_mode": {
+                "type": "string",
+                "enum": ["on_change", "on_nonzero"],
+                "description": "When pre_check triggers a turn: `on_change` or `on_nonzero`."
             },
             "full_auto": {
                 "type": "boolean",
@@ -631,7 +649,11 @@ fn agents_tool(call: &Call, args: &Map<String, Value>) -> Outcome {
                 return Err(fail("invalid_request", res["error"].as_str().unwrap_or("Could not delete agent.")));
             }
             crate::task_queue::wake_dispatcher();
-            Ok(json!({"ok": true, "deleted_id": res["deleted_id"]}))
+            Ok(json!({
+                "ok": true,
+                "deleted_id": res["deleted_id"],
+                "deleted_plans": res["deleted_plans"],
+            }))
         }
         "memory_set" => {
             let _caller = check_director_writer(call, false, None)?;
@@ -690,6 +712,10 @@ fn spawn_agent(call: &Call, args: &Map<String, Value>) -> Outcome {
     let max_run_minutes = opt_int(args, "max_run_minutes", 0, 240)?;
     let max_consecutive_failures = opt_int(args, "max_consecutive_failures", 0, 20)?;
     let schedule_prompt_opt = opt_text(args, "schedule_prompt")?;
+    let pre_check = opt_text(args, "pre_check")?
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let pre_check_mode = opt_choice(args, "pre_check_mode", &["on_change", "on_nonzero"])?;
 
     // Validate model, schedule_prompt, and schedule up-front before mutating the agent store.
     if let Some(m) = &model
@@ -780,9 +806,16 @@ fn spawn_agent(call: &Call, args: &Map<String, Value>) -> Outcome {
         let mut plan_body = Map::new();
         plan_body.insert("action".into(), json!("create"));
         plan_body.insert("name".into(), json!(format!("{name} schedule")));
+        plan_body.insert("agent_id".into(), json!(ag_id));
         plan_body.insert("enabled".into(), json!(true));
         plan_body.insert("schedule".into(), schedule);
         plan_body.insert("prompt".into(), json!(prompt));
+        if let Some(ref pc) = pre_check {
+            plan_body.insert("pre_check".into(), json!(pc));
+        }
+        if let Some(ref pcm) = pre_check_mode {
+            plan_body.insert("pre_check_mode".into(), json!(pcm));
+        }
         if let Some(sk) = &skills {
             plan_body.insert("skills".into(), json!(sk));
         }
@@ -1004,10 +1037,24 @@ fn plans_tool(call: &Call, args: &Map<String, Value>) -> Outcome {
             let pre_check = opt_text(args, "pre_check")?
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty());
+            let pre_check_mode = opt_choice(args, "pre_check_mode", &["on_change", "on_nonzero"])?;
             let _caller = check_director_writer(call, full_auto || pre_check.is_some(), None)?;
 
             let name = text(args, "name").ok_or_else(|| fail("invalid_request", "Pass `name` to create a plan."))?;
             let prompt = text(args, "prompt").ok_or_else(|| fail("invalid_request", "Pass `prompt` to create a plan."))?;
+            let agent_id = match opt_text(args, "agent_id")? {
+                Some(raw) => {
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        let found = crate::server_agents::find_by_name_or_id(trimmed)
+                            .ok_or_else(|| fail("invalid_request", format!("No autonomous agent matching `{trimmed}`.")))?;
+                        Some(found.id)
+                    }
+                }
+                None => None,
+            };
             let enabled = opt_bool(args, "enabled")?.unwrap_or(true);
             let notify = opt_bool(args, "notify")?.unwrap_or(true);
             let project = opt_text(args, "project")?;
@@ -1034,6 +1081,9 @@ fn plans_tool(call: &Call, args: &Map<String, Value>) -> Outcome {
             body.insert("enabled".into(), json!(enabled));
             body.insert("full_auto".into(), json!(full_auto));
             body.insert("notify".into(), json!(notify));
+            if let Some(aid) = agent_id {
+                body.insert("agent_id".into(), json!(aid));
+            }
             if let Some(s) = schedule {
                 body.insert("schedule".into(), s);
             }
@@ -1045,6 +1095,9 @@ fn plans_tool(call: &Call, args: &Map<String, Value>) -> Outcome {
             }
             if let Some(pc) = pre_check {
                 body.insert("pre_check".into(), json!(pc));
+            }
+            if let Some(pcm) = pre_check_mode {
+                body.insert("pre_check_mode".into(), json!(pcm));
             }
             if let Some(a) = ai {
                 body.insert("ai".into(), json!(a));
@@ -1238,16 +1291,15 @@ mod tests {
         .expect("memory_set ok");
         assert_eq!(mem["agent"]["notepad"]["vip_sender"], "ceo@example.com");
 
-        // Cleanup agent + linked plan (both require confirmation cards).
+        // Deleting agent cascades to clean up its bound schedule (with confirmation card on delete).
         let card = answer_card(&a, true);
         let del_ag = invoke(&a, "director_agents", json!({"action": "delete", "id": agent_id})).expect("delete agent ok");
         assert_eq!(card.join().unwrap()["title"], "Delete autonomous agent");
         assert_eq!(del_ag["deleted_id"], agent_id);
+        assert_eq!(del_ag["deleted_plans"], 1);
 
-        let card = answer_card(&a, true);
-        let del_pl = invoke(&a, "director_plans", json!({"action": "delete", "id": plan_id})).expect("delete plan ok");
-        assert_eq!(card.join().unwrap()["title"], "Delete recurring plan");
-        assert_eq!(del_pl["deleted_id"], plan_id);
+        let plans_after = invoke(&a, "director_plans", json!({"action": "list"})).expect("list plans after delete");
+        assert!(!plans_after["plans"].as_array().unwrap().iter().any(|p| p["id"] == plan_id));
 
         crate::app_mcp::drop_chat(&a);
     }
@@ -1654,6 +1706,56 @@ mod tests {
             crate::server_agents::find_by_name_or_id(&bot_name).is_none(),
             "spawned agent must be rolled back when schedule creation fails"
         );
+
+        crate::app_mcp::drop_chat(&a);
+    }
+
+    #[test]
+    fn director_spawn_binds_agent_id_and_pre_check_mode_and_cleans_up_on_delete() {
+        let _turn = serial();
+        let a = caller(true);
+        let suffix = crate::remote_common::random_hex(4);
+        let bot_name = format!("WakeKeeper Test {suffix}");
+
+        let spawned = invoke(
+            &a,
+            "director_agents",
+            json!({
+                "action": "spawn",
+                "name": bot_name,
+                "role_summary": "Checks reset windows.",
+                "schedule": {"kind": "interval", "every_minutes": 5},
+                "pre_check": "echo ok",
+                "pre_check_mode": "on_nonzero",
+            }),
+        )
+        .expect("spawn with pre_check");
+        assert_eq!(spawned["ok"], true);
+        let agent_id = spawned["agent"]["id"].as_str().unwrap().to_string();
+        assert_eq!(spawned["plan"]["agent_id"], agent_id);
+        assert_eq!(spawned["plan"]["pre_check_mode"], "on_nonzero");
+
+        let extra_plan = invoke(
+            &a,
+            "director_plans",
+            json!({
+                "action": "create",
+                "name": format!("Extra Watch {suffix}"),
+                "agent_id": agent_id,
+                "prompt": "Check again.",
+                "schedule": {"kind": "manual"},
+                "pre_check": "exit 1",
+                "pre_check_mode": "on_nonzero",
+            }),
+        )
+        .expect("create bound plan");
+        assert_eq!(extra_plan["plan"]["agent_id"], agent_id);
+        assert_eq!(extra_plan["plan"]["pre_check_mode"], "on_nonzero");
+
+        // Delete requires approval card; test cardless cleanup directly via server_agents::handle_post.
+        let del = crate::server_agents::handle_post(&json!({"action": "delete", "id": agent_id}));
+        assert_eq!(del["ok"], true);
+        assert_eq!(del["deleted_plans"], 2);
 
         crate::app_mcp::drop_chat(&a);
     }
