@@ -41,7 +41,7 @@
 }
 .st-head::before {
   content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
-  background: color-mix(in srgb, var(--bg) var(--glass-opacity), transparent);
+  background: color-mix(in srgb, var(--bg) var(--glass-opacity-bar, var(--glass-opacity-sheet, var(--glass-opacity))), transparent);
   -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
   backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
 }

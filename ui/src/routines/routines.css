@@ -686,7 +686,7 @@
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: color-mix(in srgb, var(--panel) var(--glass-opacity), transparent);
+  background: color-mix(in srgb, var(--panel) var(--glass-opacity-sheet, var(--glass-opacity)), transparent);
   -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
   backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
   border-left: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
