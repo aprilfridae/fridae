@@ -985,14 +985,19 @@ fn forward_reply<S: Read + Write>(local: Watched, req_method: &str, out: &mut S,
 
 /// Headers never passed to the local server: who the request is for and how the connection is kept are its own, and
 /// the device's token stays here.
-const NOT_PASSED: &[&str] = &["host", "x-token", "authorization", "connection", "keep-alive", "transfer-encoding", "content-length", "te", "upgrade", "proxy-authorization", "proxy-connection"];
+const NOT_PASSED: &[&str] = &["host", "x-token", "x-remote-device", "authorization", "connection", "keep-alive", "transfer-encoding", "content-length", "te", "upgrade", "proxy-authorization", "proxy-connection"];
 
 /// Hand a paired device's request to the local server as its own page's request (its address, the page token). The
 /// answer is then read from the connection returned.
-fn forward(ctx: &Ctx, head: &Head, body: &[u8]) -> io::Result<TcpStream> {
+fn forward(ctx: &Ctx, head: &Head, body: &[u8], device: &str) -> io::Result<TcpStream> {
     let (port, token) = (ctx.backend)().ok_or_else(|| io::Error::other("the local server is not up"))?;
     let mut local = TcpStream::connect(("127.0.0.1", port))?;
-    let mut ask = format!("{} {} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Token: {token}\r\nConnection: close\r\nContent-Length: {}\r\n", head.method, head.target, body.len());
+    let mut ask = format!(
+        "{} {} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Token: {token}\r\nX-Remote-Device: {device}\r\nConnection: close\r\nContent-Length: {}\r\n",
+        head.method,
+        head.target,
+        body.len()
+    );
     for (k, v) in head.headers.iter().filter(|(k, _)| !NOT_PASSED.contains(&k.to_ascii_lowercase().as_str())) {
         ask.push_str(&format!("{k}: {v}\r\n"));
     }
@@ -1078,11 +1083,13 @@ fn kept_from_devices(path: &str) -> bool {
         "/api/open",
         "/api/notes-open",
         "/api/knowledge-open",
-        "/api/vault/reveal",
         "/api/pick-files",
         "/api/copy",
         "/api/github/open",
         "/api/export-chat",
+        "/api/user-theme",
+        "/api/web-auth",
+        "/api/web-signout",
     ]
     .iter()
     .any(|r| p == *r || p.starts_with(&format!("{r}?")))
@@ -1094,7 +1101,7 @@ fn kept_from_devices(path: &str) -> bool {
     if p == "/api/remote/asks" || p == "/api/remote/answer" {
         return false;
     }
-    p.starts_with("/api/remote") || p.starts_with("/remote/") || p == "/m" || p.starts_with("/m/") || p == "/mcp" || p.starts_with("/mcp?")
+    p.starts_with("/api/remote") || p.starts_with("/remote/") || p == "/m" || p.starts_with("/m/") || p == "/mcp" || p.starts_with("/mcp?") || p.starts_with("/api/hooks/in/")
 }
 
 fn kept_action_from_devices(path: &str, body: &[u8]) -> bool {
@@ -1267,7 +1274,7 @@ fn serve<S: Read + Write>(ctx: &Ctx, slot: &Slot, s: &mut S) {
                         if kept_action_from_devices(&path, &body) {
                             return answer(c.s, 403, &json!({"error": "not allowed from another computer"}));
                         }
-                        match forward(ctx, &head, &body) {
+                        match forward(ctx, &head, &body, &device) {
                             Ok(local) => {
                                 // long enough for the page's long wait for events (`/api/events?wait=20`)
                                 let local = slot.watch(local, ANSWER_IDLE);
@@ -1503,7 +1510,6 @@ impl Write for Watched {
 pub struct Listener {
     pub port: u16,
     /// the UDP port "who is there" is answered on (the tests listen on one the system picks)
-    #[cfg_attr(not(test), allow(dead_code))]
     pub discover_port: Option<u16>,
     stop: Arc<AtomicBool>,
     conns: Arc<Conns>,
@@ -2015,7 +2021,7 @@ mod tests {
         assert!(!kept_from_devices("/api/remote/answer") && !kept_from_devices("/api/remote/asks"));
         assert!(kept_from_devices("/api/remote/host") && kept_from_devices("/api/remote/pair"));
         assert!(kept_from_devices("/api/open-link") && kept_from_devices("/api/open-url") && kept_from_devices("/api/reveal") && !kept_from_devices("/api/signin") && !kept_from_devices("/api/opencode"));
-        assert!(kept_from_devices("/api/open") && kept_from_devices("/api/export-chat") && kept_from_devices("/api/copy") && kept_from_devices("/api/notes-open") && kept_from_devices("/api/knowledge-open") && kept_from_devices("/api/vault/reveal") && kept_from_devices("/api/pick-files") && kept_from_devices("/api/github/open"));
+        assert!(kept_from_devices("/api/open") && kept_from_devices("/api/export-chat") && kept_from_devices("/api/copy") && kept_from_devices("/api/notes-open") && kept_from_devices("/api/knowledge-open") && kept_from_devices("/api/pick-files") && kept_from_devices("/api/github/open"));
         assert!(kept_from_devices("/api/github//api/github/open"));
         assert!(kept_action_from_devices("/api/project", br#"{"action":"open"}"#) && kept_action_from_devices("/api/project", br#"{"action":"pick"}"#) && !kept_action_from_devices("/api/project", br#"{"action":"list"}"#));
         assert!(kept_action_from_devices("/api/promo", br#"{"action":"reveal"}"#) && kept_action_from_devices("/api/promo", br#"{"action":"save"}"#) && !kept_action_from_devices("/api/promo", br#"{"action":"status"}"#));

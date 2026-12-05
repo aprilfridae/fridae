@@ -675,12 +675,20 @@ class MemStore:
                     pass
         return False
 
-    def _leads_to(self, g, want, children, depth=0):
-        if g == want:
-            return True
-        if depth > 10000:
-            return False
-        return any(self._leads_to(c, want, children, depth + 1) for c in children.get(g, []))
+    def _leads_to(self, g, want, children):
+        stack = [g]
+        visited = set()
+        while stack:
+            cur = stack.pop()
+            if cur == want:
+                return True
+            if cur in visited:
+                continue
+            visited.add(cur)
+            for c in children.get(cur, ()):
+                if c not in visited:
+                    stack.append(c)
+        return False
 
     def _apply(self, name, docmap_from_head):
         """Add the rows of <name>.npy/.jsonl one line at a time (the vectors read through a memory map, so a load

@@ -7,7 +7,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import tempfile
 
@@ -71,7 +70,8 @@ def _run_node(script, *args):
 def _decode_16k(path, out_wav):
     r = subprocess.run([engine.ffmpeg(), "-nostdin", "-y", "-v", "error", "-i", path, "-vn", "-ac", "1", "-ar", "16000",
                         "-c:a", "pcm_s16le", "-f", "wav", out_wav],
-                       env=engine.tool_env(), stdin=subprocess.DEVNULL, capture_output=True, timeout=600)
+                       env=engine.tool_env(), stdin=subprocess.DEVNULL, capture_output=True, timeout=600,
+                       creationflags=rbxpaths.no_window())
     if r.returncode != 0:
         raise ValueError(f"Could not read audio from {path}: " + r.stderr.decode("utf-8", "replace").strip()[-300:])
 
@@ -79,7 +79,8 @@ def _decode_16k(path, out_wav):
 def _to_pcm16(src, dst):
     """Kokoro writes 32-bit float wav; 16-bit PCM at the same 24 kHz opens everywhere."""
     r = subprocess.run([engine.ffmpeg(), "-nostdin", "-y", "-v", "error", "-i", src, "-c:a", "pcm_s16le", "-f", "wav", dst],
-                       env=engine.tool_env(), stdin=subprocess.DEVNULL, capture_output=True, timeout=300)
+                       env=engine.tool_env(), stdin=subprocess.DEVNULL, capture_output=True, timeout=300,
+                       creationflags=rbxpaths.no_window())
     if r.returncode != 0:
         raise engine.EngineError("Could not convert the voice to wav: " + r.stderr.decode("utf-8", "replace").strip()[-300:])
 

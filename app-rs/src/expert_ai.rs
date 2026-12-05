@@ -82,11 +82,6 @@ pub fn model_id_ok(id: &str) -> bool {
 /// Why a Lead's own pick is refused while the user has switched that off.
 pub const LEAD_PICKS_OFF: &str = "The user has switched off \"The Lead may pick an AI for a job\" in Setup, so leave ai and model out: the expert then runs as the user set it in Setup > Experts, or like you.";
 
-/// The AIs an expert may run on: every AI offered here but ChatGPT, which the window no longer offers.
-pub fn expert_ais() -> Vec<&'static str> {
-    crate::caps::expert_ais()
-}
-
 pub fn ai_name(ai: &str) -> &'static str {
     match ai {
         "gemini" => "Gemini",
@@ -116,7 +111,7 @@ pub fn resolve(table: Want, request: Want, lead_ai: &str, lead_model: Option<&st
         "antigravity" => "gemini".to_string(),
         other => other.to_string(),
     };
-    let known = expert_ais();
+    let known = crate::caps::expert_ais();
     if !known.contains(&ai.as_str()) {
         let list = known.join(", ");
         return Err(if from_table {
@@ -232,7 +227,7 @@ pub fn why_more(ai: &str, set: Option<&str>, runs: Option<&str>) -> Option<More>
 /// The real computer: what is installed, and each AI's own models.
 pub fn world() -> World<'static> {
     World {
-        installed: &|ai| expert_ais().contains(&ai) && paths::find_ai(ai).is_some(),
+        installed: &|ai| crate::caps::expert_ais().contains(&ai) && paths::find_ai(ai).is_some(),
         models: &models_of,
         default_model: &default_of,
         nearest: &|ai, model| if ai == "opencode" { opencode::nearest_model(model) } else { None },
@@ -303,7 +298,7 @@ pub fn set_entry(expert: &str, ai: &str, model: &str) -> Result<Value, String> {
         return Err("Not an expert id.".into());
     }
     let ai = ai.trim().to_ascii_lowercase();
-    if !(ai.is_empty() || ai == "lead") && !expert_ais().contains(&ai.as_str()) {
+    if !(ai.is_empty() || ai == "lead") && !crate::caps::expert_ais().contains(&ai.as_str()) {
         return Err(format!("{} cannot run experts here.", ai_name(&ai)));
     }
     let model = model.trim();
@@ -331,7 +326,7 @@ pub fn set_entry(expert: &str, ai: &str, model: &str) -> Result<Value, String> {
 /// this in the work folder, where `rbx_team` action "models" reads it.
 pub fn for_lead() -> Value {
     let w = world();
-    let ais: Vec<Value> = expert_ais()
+    let ais: Vec<Value> = crate::caps::expert_ais()
         .into_iter()
         .map(|ai| json!({"id": ai, "name": ai_name(ai), "installed": (w.installed)(ai), "default": default_of(ai), "models": models_of(ai), "note": why_more(ai, None, None).map(|m| m.lead)}))
         .collect();
@@ -351,7 +346,7 @@ pub fn listing() -> Value {
         .collect();
     let cfg = paths::guarded_settings();
     let w = world();
-    let ais: Vec<Value> = expert_ais()
+    let ais: Vec<Value> = crate::caps::expert_ais()
         .into_iter()
         .map(|ai| {
             let models: Vec<Value> = match ai {

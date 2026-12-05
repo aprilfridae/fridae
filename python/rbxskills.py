@@ -31,7 +31,6 @@ import json
 import os
 import re
 import shutil
-import sys
 import time
 import uuid
 
@@ -47,15 +46,12 @@ FILES_MAX = 80       # files listed by `load`
 
 def kit_roots(kit=None):
     """The folders the app's skills ship in: [(folder under KIT with /, owner of a skill that does not say)], one per
-    category, vault/<Category>/Skills, found on the disk (Fridae's own first). When the user started their own vault
-    (rbxpaths.vault_mode() == "own"), only Fridae's own: the app's skills, team and guides stay, the vault's go."""
+    category, vault/<Category>/Skills, found on the disk (Fridae's own first)."""
     vault = os.path.join(kit or KIT, "vault")
     try:
         names = sorted(os.listdir(vault), key=lambda n: (n != "Fridae", n.casefold()))
     except OSError:
         return []
-    if rbxpaths.vault_mode() == "own":
-        names = [n for n in names if n == "Fridae"]
     return [("vault/%s/Skills" % n, "shipped") for n in names
             if not n.startswith((".", "_")) and os.path.isdir(os.path.join(vault, n, "Skills"))]
 
@@ -220,14 +216,40 @@ def old_user_dir():
 
 
 def vault_dir():
-    """Where the old layout kept the skills downloaded from the Fridae vault (Knowledge/Skills); the vault's skills now
-    sit in their category's Skills folder (rbxvaultsync.vault_skill_dirs)."""
     return os.path.join(rbxpaths.knowledge_dir(), "Skills")
 
 
-def vault_skill_dirs():
-    import rbxvaultsync
-    return rbxvaultsync.vault_skill_dirs(rbxpaths.knowledge_dir())
+def _read_base(root=None):
+    know = root or rbxpaths.knowledge_dir()
+    data = _read_json(os.path.join(know, ".fridae-vault", "base.json"), {})
+    if not isinstance(data, dict):
+        data = {}
+    return {
+        "files": data.get("files") if isinstance(data.get("files"), dict) else {},
+        "renamed": data.get("renamed") if isinstance(data.get("renamed"), dict) else {},
+        "patch": data.get("patch") if isinstance(data.get("patch"), dict) else {},
+    }
+
+
+def vault_skill_dirs(root=None):
+    know = root or rbxpaths.knowledge_dir()
+    base = _read_base(know)
+    out = set()
+    flat = os.path.join(know, "Skills")
+    if os.path.isdir(flat):
+        for n in os.listdir(flat):
+            p = os.path.join(flat, n)
+            if os.path.isdir(p) and not n.startswith(".") and not n.endswith(UPDATE_SUFFIX):
+                out.add(p)
+    for rel in base["files"]:
+        parts = rel.replace("\\", "/").split("/")
+        if len(parts) >= 4 and parts[1] == "Skills":
+            unit = "/".join(parts[:3])
+            local = base["renamed"].get(unit, unit)
+            p = os.path.join(know, *local.split("/"))
+            if os.path.isdir(p) and not os.path.basename(p).endswith(UPDATE_SUFFIX):
+                out.add(p)
+    return sorted(out)
 
 
 def user_skill_dirs():
@@ -259,12 +281,6 @@ def skill_home(root, name, description="", near=None, category=None):
     given = category or (category_of_skill(near) if near else "")
     filed = rbxcategories.file_into(given, name, description, kind="skill", root=root)
     return rbxcategories.free_skill_dir(root, filed["category"], _safe(name)), filed
-
-
-def vault_state_dir():
-    """The vault's base record and what it moved aside."""
-    import rbxvaultsync  # here, not at the top: rbxvaultsync imports this module lazily too
-    return rbxvaultsync.state_dir()
 
 
 def _list(val):
@@ -373,9 +389,8 @@ def library(project=None):
     the app's skills, those it ships, the user's, then the project's. One per name; a later one takes an earlier
     name, except an app skill's, which nothing can take. A shipped skill a user skill supersedes is left out, and so
     are the APP_ONLY names and an update waiting for a decision (<name> (update))."""
-    import rbxvaultsync  # here, not at the top: it is read only when a library is made
     kit = kit_skills()
-    patch = rbxvaultsync.read_base()["patch"]
+    patch = _read_base()["patch"]
     roots = [(os.path.join(project, sub, "skills"), "project") for sub in (".claude", ".agents")] if project else []
     found = sorted(kit, key=lambda e: e["origin"] != "app") + \
         [_entry(d, "vault", "community", patch=patch) for d in vault_skill_dirs()
@@ -685,7 +700,6 @@ IMPORT_EVERY = 60       # seconds: catalog() and index() import at most this oft
 LOCK_WAIT, LOCK_STALE = 5.0, 120.0
 SOURCE_FILE = ".fridae-source.json"   # in an imported copy: its import link
 DECISIONS = ".decisions.json"
-SHARED_FILE = ".fridae-shared.json"   # in a library skill the user sent to the vault: {"sent": [{name, hash, pr, at}]}
 INCOMING, REPLACED = ".incoming", ".replaced"
 STAMP = ".imported"                   # touched after each import
 UPDATE_SUFFIX = " (update)"           # <name> (update): a source's new version beside the user's edited copy
@@ -750,9 +764,16 @@ def _read_json(path, default):
 def _write_text(path, text):
     """Write through a temporary file and os.replace, so a reader never sees half a file."""
     tmp = "%s.%s.tmp" % (path, uuid.uuid4().hex[:8])
-    with open(tmp, "w", encoding="utf-8", newline="") as f:
-        f.write(text)
-    rbxpaths.replace(tmp, path)
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+        rbxpaths.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _write_json(path, data):
@@ -959,13 +980,9 @@ class _FridaeCopies:
         try:
             import install
             self.guides = {os.path.basename(d): d for d in install.core_guides(KIT)}
-        except Exception:
-            self.guides = {}
-        try:
-            import install
             folders, fm_names = install.CLAUDE_SKILL_NAMES, install.CLAUDE_FM_NAMES
         except Exception:
-            folders, fm_names = {}, {}
+            self.guides, folders, fm_names = {}, {}, {}
         self.names = {}
         for g in self.guides:
             for n in (g, folders.get(g, g), fm_names.get(g, g)):
@@ -1121,13 +1138,7 @@ def pending():
 
 def _waiting(d):
     """Whether a skill decision's newcomer is still waiting in its folder."""
-    if not (isinstance(d.get("b_dir"), str) and bool(d["b_dir"]) and os.path.isdir(d["b_dir"])):
-        return False
-    if d.get("from") == "vault":  # a vault newcomer waits only in the vault's incoming folder
-        import rbxvaultsync
-        return rbxvaultsync._inside(d["b_dir"], rbxvaultsync.incoming_dir()) \
-            and os.path.realpath(d["b_dir"]) != os.path.realpath(rbxvaultsync.incoming_dir())
-    return True
+    return isinstance(d.get("b_dir"), str) and bool(d["b_dir"]) and os.path.isdir(d["b_dir"])
 
 
 def _close_gone(ids):
@@ -1387,10 +1398,8 @@ OTHER_TOOL = ("This skill belongs to another tool's folder, which Fridae never r
 
 
 def _untouched_copy(d):
-    """Whether a skill folder in Knowledge is still exactly what Fridae put there: the copy of an app skill recorded in
-    shipped.json, or a vault skill whose files all match the vault's base record. Edited, it is the user's."""
+    """Whether a skill folder in Knowledge is still an unmodified shipped/base copy."""
     import rbxcategories
-    import rbxvaultsync
     know = rbxpaths.knowledge_dir()
     real = os.path.normcase(os.path.realpath(d))
     try:
@@ -1402,27 +1411,28 @@ def _untouched_copy(d):
     ship = rbxcategories.shipped()["skills"].get(rel)
     if isinstance(ship, str) and ship == folder_hash(d):
         return True
-    base = rbxvaultsync.read_base()
+    base = _read_base(know)
     files = {}
-    for p in base["files"]:
-        s = rbxvaultsync._skill_of(p)
-        if not s:
+    for p, sha in base["files"].items():
+        parts = p.replace("\\", "/").split("/")
+        if len(parts) < 4 or parts[1] != "Skills":
             continue
-        local = rbxvaultsync._unit_local(s[0], base["renamed"])
+        unit = "/".join(parts[:3])
+        local = base["renamed"].get(unit, unit)
         if os.path.normcase(os.path.realpath(os.path.join(know, *local.split("/")))) == real:
-            files[p[len(s[0]) + 1:]] = rbxvaultsync._cmp_hash(base, p)
+            files[p[len(unit) + 1:]] = str(sha).lower()
     if not files:
         return False
     have = {r: hashlib.sha256(_bytes(full)).hexdigest() for r, full in _tree(d)}
     return have == files
 
 
-def patch_skill(skill_id, old, new, by, read, project=None):
+def patch_skill(skill_id, old, new, by, read, project=None, chat=None, why=None):
     """An AI's fix to a skill in place (rbx_skill patch): `old`, found exactly once in its SKILL.md, becomes `new`.
     `read`: the skill names this chat loaded or read (a patch is made only against text the AI has seen). Only skills
     the user may edit: their own (and an edited copy of a vault or app skill), and the project's. The new text is
     scanned: the learning reviewer's patch with a finding is refused, an AI's is saved and flagged. Every patch is a
-    line in the change history (rbxlearn.record). Returns {ok, path, why?, flag?}."""
+    line in the change history (rbxlearn.record). Returns {ok, path, entry?, why?, flag?}."""
     import rbxlearn
     try:
         s = find(skill_id, project)
@@ -1436,6 +1446,10 @@ def patch_skill(skill_id, old, new, by, read, project=None):
         return {"ok": False, "path": path, "why": VAULT_SKILL}
     if s["origin"] not in ("user", "vault", "project"):
         return {"ok": False, "path": path, "why": OTHER_TOOL}
+    if os.path.islink(s["dir"]) or os.path.islink(path):
+        return {"ok": False, "path": path, "why": "That skill is a link; Fridae will not patch through it."}
+    if s["origin"] == "project" and project and not rbxpaths.is_inside(s["dir"], project):
+        return {"ok": False, "path": path, "why": "That skill lies outside the project folder."}
     if s["origin"] in ("user", "vault") and _untouched_copy(s["dir"]):
         return {"ok": False, "path": path, "why": VAULT_SKILL}
     if s["origin"] == "vault" and not _mine(s["dir"]):
@@ -1445,8 +1459,12 @@ def patch_skill(skill_id, old, new, by, read, project=None):
         return {"ok": False, "path": path, "why": "Give 'old': the exact text in the skill to change."}
     if old == new:
         return {"ok": False, "path": path, "why": "'new' is the same as 'old'."}
-    root = user_dir() if s["origin"] != "project" else s["dir"]
-    with _locked(root):
+    if s["origin"] != "project":
+        lock_root = user_dir()
+    else:
+        key = hashlib.sha256(os.path.normcase(os.path.realpath(s["dir"])).encode("utf-8")).hexdigest()[:16]
+        lock_root = os.path.join(rbxpaths.WORK, "locks", "skill-" + key)
+    with _locked(lock_root):
         try:
             with open(path, "rb") as f:
                 text = f.read().decode("utf-8")
@@ -1466,12 +1484,16 @@ def patch_skill(skill_id, old, new, by, read, project=None):
         if flag and by == "reviewer":
             return {"ok": False, "path": path, "why": "Not saved: the safety scan found %s." % ", ".join(flag)}
         _write_text(path, after)
-    chat = by[3:] if by.startswith("ai:") and by[3:] != "unknown" else None
+    if chat is None:
+        chat = by[3:] if by.startswith("ai:") and by[3:] != "unknown" else None
+    entry_id = None
     try:
-        rbxlearn.record("skill", "patch", path, text, after, by, chat=chat, flag=flag)
+        entry_id = rbxlearn.record("skill", "patch", path, text, after, by, chat=chat, why=why, flag=flag)
     except (OSError, rbxpaths.KitError):
         pass  # the history is a record of the patch, never a reason for it to fail
     out = {"ok": True, "path": path}
+    if entry_id:
+        out["entry"] = entry_id
     if flag:
         out["flag"] = flag
     return out
@@ -1711,12 +1733,6 @@ def decide(id, choice, merged_text=None):
     Refuses (ValueError) a choice that would change an owner: app skill. Returns the decision, now state "done"."""
     if choice not in CHOICES:
         raise ValueError("Choose keep, replace, merge or keep_both.")
-    # a decision about a skill from the Fridae vault is settled there, which takes the vault's lock first and then the
-    # library's: the one fixed order (this function must not hold the library's lock when it calls it)
-    peek = next((d for d in _decisions() if d.get("id") == id and d.get("state") == "open"), None)
-    if peek is not None and peek.get("from") == "vault" and peek.get("kind", "skill") == "skill":
-        import rbxvaultsync
-        return rbxvaultsync.decide_vault(peek, choice, merged_text)
     root = user_dir()
     with _locked(root):
         decs = _decisions()
@@ -1887,24 +1903,11 @@ def index(project=None, config=None):
 
 # ------------------------------------------------------------------ rbx skills (the app asks for the catalog)
 def register(sub):
-    p = sub.add_parser("skills", help="the user's skills, for every AI: catalog, list, load, read, import, pending, "
-                                      "decide, index, vault-apply, vault-clashes, vault-clash, shareable, pack, "
-                                      "pack-knowledge, mark-shared, compare, sort")
-    p.add_argument("action", choices=["catalog", "list", "load", "read", "import", "pending", "decide", "index", "vault-apply",
-                                      "vault-clashes", "vault-clash", "shareable", "pack", "pack-knowledge", "mark-shared", "compare",
-                                      "sort"])
-    p.add_argument("name", nargs="?", default="", help="load, read: the skill; decide: the decision's id; "
-                                                       "mark-shared: the skill; pack: the skills")
+    p = sub.add_parser("skills", help="the user's skills, for every AI: catalog, list, load, read, import, pending, decide, index")
+    p.add_argument("action", choices=["catalog", "list", "load", "read", "import", "pending", "decide", "index"])
+    p.add_argument("name", nargs="?", default="", help="load, read: the skill; decide: the decision's id")
     p.add_argument("path", nargs="?", default="", help="read: the file; decide: keep, replace, merge or keep_both "
                                                        "(advise: only store an AI's recommendation, from --json-file)")
-    p.add_argument("more", nargs="*", help="pack, pack-knowledge: more skills or units")
-    p.add_argument("--out", default="", help="pack: the folder to write Skills/<name>/ into; pack-knowledge: the "
-                                           "folder to write each unit into at its vault path")
-    p.add_argument("--login", default="", help="pack: the sender's GitHub login, for the credit")
-    p.add_argument("--new", default="", help="compare: the submitted skill's folder")
-    p.add_argument("--against", default="", help="compare: the folder of the vault's skills")
-    p.add_argument("--hash", default="", help="mark-shared: the skill's folder hash when it was sent")
-    p.add_argument("--pr", default="", help="mark-shared: the pull request's address")
     p.add_argument("--ai", default="", help="catalog: the AI it is for (claude leaves out what Claude Code loads itself)")
     p.add_argument("--project", default="", help="the project folder, for its own skills")
     p.add_argument("--claude-config", default="", help="catalog, index: the Claude config folder of a second account")
@@ -1913,15 +1916,9 @@ def register(sub):
                         "are left out")
     p.add_argument("--no-import", action="store_true",
                    help="catalog: do not import other tools' skills first (the app's call on a turn)")
-    p.add_argument("--staged", default="", help="vault-apply: the folder holding the fetched files")
-    p.add_argument("--manifest", default="", help="vault-apply: the release's manifest file")
-    p.add_argument("--unit", default="", help="vault-clash: the waiting unit (Skills/<name>, or a file's path); "
-                                            "mark-shared: the unit of Knowledge that was sent")
-    p.add_argument("--choice", default="", help="vault-clash: vault (Keep the vault's) or mine (Keep mine)")
     p.add_argument("--json", action="store_true", help="pending, decide: answer in JSON (import and index always do)")
     p.add_argument("--merged-file", default="", help="decide merge: the merged SKILL.md")
     p.add_argument("--json-file", default="", help="decide advise: the recommendation {choice, why, merged, by}")
-    p.add_argument("--backup", default="", help="sort: the app's data folder, for the backup of what moves")
     p.set_defaults(fn=cmd_skills)
 
 
@@ -1942,38 +1939,6 @@ def _decide_cli(a):
     return "Decided: %s (%s / %s)." % (dec["choice"], dec["a"], dec["b"])
 
 
-def _share_cli(a):
-    import rbxshare
-    try:
-        if a.action == "shareable":
-            return json.dumps(dict(rbxshare.shareable(), knowledge=rbxshare.knowledge_changes()), ensure_ascii=False)
-        if a.action == "pack-knowledge":
-            units = [n for n in [a.name, a.path] + list(a.more) if n]
-            if not units or not a.out:
-                raise ValueError("pack-knowledge needs units and --out.")
-            return json.dumps(rbxshare.pack_knowledge(units, a.out), ensure_ascii=False)
-        if a.unit:
-            if not a.hash or not a.pr:
-                raise ValueError("mark-shared --unit needs --hash and --pr.")
-            rbxshare.mark_shared_unit(a.unit, a.hash, a.pr)
-            return json.dumps({"ok": True}, ensure_ascii=False)
-        if a.action == "pack":
-            names = [n for n in [a.name, a.path] + list(a.more) if n]
-            if not names or not a.out or not a.login:
-                raise ValueError("pack needs skill names, --out and --login.")
-            return json.dumps(rbxshare.pack(names, a.out, a.login), ensure_ascii=False)
-        if not a.name or not a.hash or not a.pr:
-            raise ValueError("mark-shared needs a skill name, --hash and --pr.")
-        rbxshare.mark_shared(a.name, a.hash, a.pr)
-        return json.dumps({"ok": True}, ensure_ascii=False)
-    except (ValueError, LookupError) as e:
-        print(str(e), file=sys.stderr)
-        raise SystemExit(2)
-    except (OSError, rbxpaths.KitError) as e:
-        print("Sharing could not be prepared: %s" % e, file=sys.stderr)
-        raise SystemExit(1)
-
-
 def cmd_skills(a):
     project = a.project or None
     try:
@@ -1992,51 +1957,6 @@ def cmd_skills(a):
             out = json.dumps(items, ensure_ascii=False) if a.json else (
                 "\n".join("%s: %s / %s (%s)" % (d["id"], d["a"], d["b"], d.get("reason", "")) for d in items)
                 or "No skill decisions are waiting.")
-        elif a.action == "vault-apply":
-            import rbxvaultsync
-            try:
-                if not a.staged:
-                    raise ValueError(rbxvaultsync.BAD)
-                out = json.dumps(rbxvaultsync.apply(a.staged, _read_json(a.manifest, {})), ensure_ascii=False)
-            except ValueError as e:
-                print(str(e), file=sys.stderr)
-                raise SystemExit(2)
-            except (OSError, rbxpaths.KitError) as e:
-                print("The vault update could not be applied: %s" % e, file=sys.stderr)
-                raise SystemExit(1)
-        elif a.action == "vault-clashes":
-            import rbxvaultsync
-            out = json.dumps(rbxvaultsync.clashes(), ensure_ascii=False)
-        elif a.action == "sort":
-            import rbxsort
-            if not a.backup:
-                print("sort needs --backup (the app's data folder).", file=sys.stderr)
-                raise SystemExit(2)
-            try:
-                out = json.dumps(rbxsort.migrate(a.backup), ensure_ascii=False)
-            except rbxsort.SortError as e:  # its text says what is where
-                out = json.dumps({"ran": False, "error": str(e)}, ensure_ascii=False)
-            except (OSError, ValueError, rbxpaths.KitError) as e:  # before anything moved (the lock, the plan)
-                out = json.dumps({"ran": False, "error": "Nothing was moved: %s" % e}, ensure_ascii=False)
-        elif a.action == "vault-clash":
-            import rbxvaultsync
-            try:
-                out = json.dumps(dict({"ok": True}, **rbxvaultsync.decide_clash(a.unit, a.choice)), ensure_ascii=False)
-            except LookupError as e:
-                out = json.dumps({"ok": False, "error": str(e.args[0]) if e.args else rbxvaultsync.NOT_WAITING},
-                                 ensure_ascii=False)
-            except (ValueError, rbxpaths.KitError) as e:
-                out = json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False)
-            except OSError as e:
-                out = json.dumps({"ok": False, "error": "Fridae could not put the files in place: %s" % e},
-                                 ensure_ascii=False)
-        elif a.action == "compare":
-            import rbxshare
-            if not a.new or not a.against:
-                raise SystemExit("compare needs --new and --against.")
-            out = json.dumps(rbxshare.compare(a.new, a.against), ensure_ascii=False)
-        elif a.action in ("shareable", "pack", "pack-knowledge", "mark-shared"):
-            out = _share_cli(a)
         elif a.action == "index":
             out = json.dumps(index(project, a.claude_config or None), ensure_ascii=False)
         else:

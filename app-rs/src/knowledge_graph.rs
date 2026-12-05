@@ -233,10 +233,7 @@ fn found(sources: &[Source]) -> Vec<Found> {
         let (mut files, mut budget) = (Vec::new(), MAX_ENTRIES);
         walk(&s.root, &s.root, 0, &mut budget, &mut files);
         let shared = matches!(s.kind, Kind::Vault | Kind::App | Kind::Knowledge);
-        // the user's own vault: every note in Knowledge is theirs, whatever an old record says (`vault_mode`)
-        let given = (s.kind == Kind::Knowledge).then(|| {
-            if crate::paths::vault_mode() == crate::paths::VaultMode::Own { Default::default() } else { crate::categories::provenance(&s.root) }
-        });
+        let given = (s.kind == Kind::Knowledge).then(|| crate::categories::provenance(&s.root));
         for (path, rel) in files {
             if shared && !seen_rel.insert(rel.to_lowercase()) {
                 continue;
@@ -464,15 +461,86 @@ fn cache() -> std::sync::MutexGuard<'static, Option<Cache>> {
     CACHE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Signature hash over live unified memory entries so 3D Knowledge graph cache invalidates on memory writes.
+fn memory_signature(mem: &[crate::memory::MemoryEntry]) -> u64 {
+    let mut h = DefaultHasher::new();
+    for e in mem {
+        e.id.hash(&mut h);
+        e.hlc_ms.hash(&mut h);
+        e.hlc_seq.hash(&mut h);
+        e.title.hash(&mut h);
+    }
+    h.finish()
+}
+
+/// Appends unified memory entries (About you, House rules, Notes, Reflections) into a built graph JSON under
+/// `"About me & Memory"` / project categories so all knowledge lives inside the 3D Knowledge viewer too.
+fn append_unified_memory(value: &mut Value, mem: &[crate::memory::MemoryEntry]) {
+    if mem.is_empty() {
+        return;
+    }
+    let Some(obj) = value.as_object_mut() else { return };
+    let Some(notes_arr) = obj.get("notes").and_then(Value::as_array).cloned() else { return };
+    let Some(cats_arr) = obj.get("categories").and_then(Value::as_array).cloned() else { return };
+    let mut notes_vec = notes_arr;
+    let mut cats_vec: Vec<String> = cats_arr.iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
+    let mut next_id = notes_vec.len();
+    let mut sorted = mem.to_vec();
+    sorted.sort_by(|a, b| b.hlc_ms.cmp(&a.hlc_ms).then_with(|| a.id.cmp(&b.id)));
+    for e in sorted.into_iter().take(200) {
+        let (category, section) = match e.kind {
+            crate::memory::MemoryKind::About => ("About me".to_string(), "What everyone knows".to_string()),
+            crate::memory::MemoryKind::Rule => {
+                let sec = e.project.as_deref().and_then(|p| Path::new(p).file_name().and_then(|n| n.to_str())).unwrap_or("Global rules");
+                ("About me".to_string(), sec.to_string())
+            }
+            crate::memory::MemoryKind::Note | crate::memory::MemoryKind::Reflection => {
+                let sec = e.project.as_deref().and_then(|p| Path::new(p).file_name().and_then(|n| n.to_str())).unwrap_or(if e.kind == crate::memory::MemoryKind::Reflection { "Reflections" } else { "Notes" });
+                ("About me".to_string(), sec.to_string())
+            }
+        };
+        if !cats_vec.contains(&category) {
+            cats_vec.insert(0, category.clone());
+        }
+        let made_by = match e.source.as_str() {
+            "reviewer" | "ai" | "user" => json!(e.source),
+            _ => Value::Null,
+        };
+        notes_vec.push(json!({
+            "id": next_id,
+            "title": if e.title.trim().is_empty() { e.kind.as_str() } else { e.title.trim() },
+            "group": category,
+            "category": category,
+            "section": section,
+            "sectionKind": "memory",
+            "kind": e.kind.as_str(),
+            "shelf": "memory",
+            "path": format!("memory://{}", e.id),
+            "madeBy": made_by,
+            "uses": 0,
+            "state": "active",
+        }));
+        next_id += 1;
+    }
+    obj.insert("notes".into(), Value::Array(notes_vec));
+    obj.insert("categories".into(), json!(cats_vec));
+}
+
 /// GET /api/knowledge-graph. The folders are walked, and a changed map made, without holding the kept map, so a
 /// slow disk never holds up another call.
 pub fn graph() -> Value {
     let sources = sources();
-    let (notes, sig) = look(&sources);
+    let (notes, base_sig) = look(&sources);
+    let mem = crate::memory::MemoryStore::shared().all_live();
+    let mut h = DefaultHasher::new();
+    base_sig.hash(&mut h);
+    memory_signature(&mem).hash(&mut h);
+    let sig = h.finish();
     if let Some(c) = cache().as_ref().filter(|c| c.sig == Some(sig)) {
         return c.value.clone();
     }
-    let (value, targets) = build(&sources, &notes);
+    let (mut value, targets) = build(&sources, &notes);
+    append_unified_memory(&mut value, &mem);
     let mut guard = cache();
     let c = guard.get_or_insert_with(Cache::default);
     (c.value, c.targets, c.sig) = (value.clone(), targets, Some(sig));
@@ -525,6 +593,25 @@ pub fn read_note(path: &str, sources: &[Source]) -> Value {
 
 /// GET /api/knowledge-note?path=
 pub fn note(path: &str) -> Value {
+    if let Some(mem_id) = path.strip_prefix("memory://") {
+        let Some(entry) = crate::memory::MemoryStore::shared().get(mem_id) else {
+            return json!({"ok": false, "error": "Memory entry not found."});
+        };
+        let heading = if entry.title.trim().is_empty() { entry.kind.as_str() } else { entry.title.trim() };
+        let body = if entry.content.trim().is_empty() {
+            format!("# {heading}\n\n*(No content)*")
+        } else {
+            format!("# {heading}\n\n{}", entry.content)
+        };
+        return json!({
+            "ok": true,
+            "text": body,
+            "path": path,
+            "targets": {},
+            "memory_id": entry.id,
+            "memory_kind": entry.kind.as_str(),
+        });
+    }
     read_note(path, &sources())
 }
 
@@ -942,5 +1029,30 @@ mod tests {
         let by2: HashMap<String, Value> = v2["notes"].as_array().unwrap().iter().map(|n| (n["title"].as_str().unwrap().to_string(), n.clone())).collect();
         assert_eq!(by2["menu-fades"]["uses"], 5);
         assert_eq!(by2["menu-fades"]["state"], "active");
+    }
+
+    #[test]
+    fn unified_memory_entries_are_appended_and_readable_via_memory_scheme() {
+        let mut graph_val = json!({"notes": [], "links": [], "categories": []});
+        let entry = crate::memory::MemoryEntry {
+            id: "about/you".into(),
+            kind: crate::memory::MemoryKind::About,
+            title: "About you".into(),
+            content: "Prefers dark theme and concise diffs.".into(),
+            project: None,
+            tags: vec!["profile".into()],
+            hlc_ms: 1_700_000_000_000,
+            hlc_seq: 0,
+            node_id: "local".into(),
+            source: "user".into(),
+            deleted: false,
+        };
+        append_unified_memory(&mut graph_val, &[entry]);
+        let notes = graph_val["notes"].as_array().unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0]["path"], "memory://about/you");
+        assert_eq!(notes[0]["category"], "About me");
+        let missing = note("memory://definitely-missing-entry");
+        assert_eq!(missing["ok"], false);
     }
 }

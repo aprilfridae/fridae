@@ -33,8 +33,6 @@ from tests.test_rag_engine import FakeEmbedders, write
 
 
 def setUpModule():
-    if not HAS_NUMPY:
-        raise unittest.SkipTest("needs numpy")
     # a query reads the notes home's superseded.json: never the real one
     global _HOME, _PATCH
     _HOME = tempfile.mkdtemp(prefix="rag serve home ")
@@ -119,6 +117,7 @@ class Kit:
 
 
 @unittest.skipIf(QdrantClient is None, "qdrant-client not installed")
+@unittest.skipUnless(HAS_NUMPY, "needs numpy")
 class ServiceTests(unittest.TestCase):
     def start(self, service, token=TOKEN):
         srv = serve.make_server(service, token, 0)
@@ -390,6 +389,7 @@ class ParentWatchTests(unittest.TestCase):
         self.assertFalse(a.exit_with_stdin, "run by hand from a terminal it keeps going")
 
 
+@unittest.skipUnless(HAS_NUMPY, "needs numpy")
 class ServiceProcessTests(unittest.TestCase):
     """The real `rag serve --exit-with-stdin`, as the app starts it: a process of its own whose stdin is a pipe the app
     holds. It keeps serving while the pipe is open, and is gone within seconds of the app's end being closed (as the OS
@@ -435,6 +435,7 @@ class ServiceProcessTests(unittest.TestCase):
             p.stdout.close()
 
 
+@unittest.skipUnless(HAS_NUMPY, "needs numpy")
 class LightDenseTests(unittest.TestCase):
     def test_dense_sorts_cuts_and_keeps_the_order(self):
         seen = []
@@ -456,6 +457,7 @@ class LightDenseTests(unittest.TestCase):
 
 
 @unittest.skipIf(QdrantClient is None, "qdrant-client not installed")
+@unittest.skipUnless(HAS_NUMPY, "needs numpy")
 class NoNetworkTests(unittest.TestCase):
     def test_no_network_in_query(self):
         kit = Kit(self)

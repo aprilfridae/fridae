@@ -19,7 +19,8 @@ You need:
    edit your place; rbxkit adds everything around it.
 
 Then unzip this folder somewhere permanent and double-click **`install/install.bat`**
-(or run `python python/install.py`). It installs three Python libraries, finds
+(or run `python python/install.py`). It installs the required Python libraries
+(`numpy`, `pillow`, `opencv-python`, `fastembed`, `qdrant-client`, `graphifyy`), finds
 Blender, and connects rbxkit to the agents it finds on your computer. Restart
 your agent afterwards.
 
@@ -173,7 +174,7 @@ Where things live:
   - Idle cost, kept low on purpose: `index.html`'s `refresh()` shares one `/api/status` ask among calls that come
     close together and paints nothing when the answer did not change; it, the Review poll, usage and the paired
     computers' poll all rest while the window is hidden. `loadReview` keeps a project's object when its answer is
-    the same, so nothing redraws. In the app, Studio's `pgrep` is kept 15 s (`plugin.rs`), the request watchers
+    the same, so nothing redraws. In the app, Studio's `pgrep` is kept 60 s (`plugin.rs`), the request watchers
     (`team.rs`, `promo.rs`, `studio_undo.rs`, `studio_watch.rs`) look every 0.7 s only while a chat works and every
     2.5 s otherwise (`agents::watch_nap`), `studio_watch` reads only the projects' paths (`projects::paths`), a
     failing usage-limit probe backs off (30 s doubling to 5 min) and the search helper's model check reads a note
@@ -201,9 +202,10 @@ which makes byte-for-byte the same bundle): put it first on PATH and `ui/build.p
 
 To change a screen: edit its files under `ui/src`, run `python ui/build.py` (or `python ui/build.py --watch` while
 working), reload the window, and commit `ui/app.js` and `ui/app.css` (and `ui/graph3d.js`, for a change to `ui/src/graph3d`) with
-the change. `build_app.py` bundles again
+the change. The legacy inline script has moved from `ui/index.html` into `ui/src/app/`; `tsc -p ui/tsconfig.json --noEmit`
+type-checks the UI (run in CI alongside `ui/build.py` and `git diff --exit-code`). `build_app.py` bundles again
 before its page check and stops if the bundling fails; that check loads the page with `app.js` in a headless browser
-and refuses a page whose script, or whose `app.js`, does not start. Types are stripped, not checked (that needs Node).
+and refuses a page whose `window.fridae` or core DOM fails to mount.
 
 To move a screen: write it under `ui/src/<screen>/`, add it to `screens` in `main.tsx`, put what it needs into the
 store's `State` and have the old page write it there, add to `host.ts` what it needs the old page to do, call `fridaeDo((f) => f.mount("<screen>", element, props))`
@@ -253,10 +255,6 @@ empty elements for it (`#top` and `#chat-main`), mounts `chat-top` and `chat` in
   go, and sending (`send`, `studioSend`), all as before, with the same `localStorage` keys. Paste and drop are
   still listened for by the page (Promos shares them) and handed to `fridae.chat.addFile`.
 - `StartCard.tsx` is a new chat's setup card; its state is the chat's `p.start`, which `index.html` also sets.
-
-To check the chat: `H:/rust/tmp/rvwork-chat/run.sh old|new` (a stand-in server with a chat of every kind of row and
-one of 5,000 messages; `chat.js` presses through it and `cmp.py` compares the old page with the new, element by
-element and pixel by pixel), and `run.sh new perf.js` for the long chat's numbers.
 
 ## Using it
 
@@ -3466,7 +3464,7 @@ wry on WebKitGTK 4.1, arboard. `cargo build --no-default-features` has no window
   (exited, not yet reaped); a Mac says the group is empty. Stop waited out STOP_GRACE on every Linux turn until
   `paths::signal_group` read `/proc` for "-0" there, zombies left out. A test that checks an orphan is gone polls
   briefly: init reaps it a moment later.
-- **Build and test machine:** `packaging/linux/build.Dockerfile` (Debian 13 with the WebKitGTK headers, Xvfb, Rust).
+- **Build and test machine:** `packaging/linux/build.Dockerfile` (Ubuntu 22.04 with the WebKitGTK headers, Xvfb, Rust).
   Run it with `--init`: without a reaper as PID 1, killed orphans stay zombies and "is it gone" checks fail.
   The full app's window is checked under `Xvfb :99` with a screenshot (`PIL.ImageGrab.grab(xdisplay=":99")`).
 - **Packages:** `packaging/build_linux.py` (the desktop `.tar.gz`, and an AppImage when linuxdeploy is there) and
@@ -3484,16 +3482,17 @@ wry on WebKitGTK 4.1, arboard. `cargo build --no-default-features` has no window
 
 ## Folders
 
-- `app-rs/` - the window (Rust). `ui/` - the page it shows (`ui/src`, bundled into `ui/app.js` by `ui/build.py`).
+- `app-rs/` - the window and server (Rust), including `user_theme.rs` (live-reloaded user CSS from `~/.config/fridae` / `%APPDATA%\Fridae`, `SIGUSR2` reload, transparent WebView and Linux frameless settings) and `tray.rs` (system tray / menu-bar background mode). `ui/` - the page it shows (`ui/src`, bundled into `ui/app.js` by `ui/build.py`).
 - `python/` - the Python tools: `rbx.py` and the `rbx*.py` files, `rbxpromo/`, `rbxrag/`, `cli_main.py` (what the
   packaged `fridae-cli` runs), `install.py` (the from-source installer, also read by `rbxskills`) and `routing.txt`.
   From source, `rbxpaths.SRC` is this folder and `rbxpaths.KIT` the repo's top folder; packaged, both are the bundle.
 - `packaging/` - the builds: `build_app.py` and `build_exe.bat` (Windows), `build_mac.py`, `build_linux.py`,
-  `rbxkit.spec` (PyInstaller, run from the top folder), `build_datas.py`, `publish.py`, `make_release.py`, and
+  `rbxkit.spec` (PyInstaller, run from the top folder), `build_datas.py`, `publish.py`, and
   `docker/`, `linux/`. `publish.py` releases in two runs: the first bumps `VERSION` and stops; commit and push that,
   then run it again, and the tag is made from the pushed commit (so the Mac and Linux builds read the new version).
   `.github/workflows/checks.yml` runs clippy (only the `clippy.toml` bans fail it, such as spawning without
-  `paths::Start`) and the Python tests on every push.
+  `paths::Start`), Rust tests on Linux (window + headless), Windows, and macOS, UI `tsc --noEmit` + bundle freshness,
+  and the Python unit tests on every push.
 - The updater keeps a staged update in the app's private folder (`paths::private_dir()/update`, protected from the
   AIs), starts only a program inside it, and refuses a release with no SHA-256 or with a size or hash that doesn't
   match. Releases are not signed yet.
@@ -3501,7 +3500,7 @@ wry on WebKitGTK 4.1, arboard. `cargo build --no-default-features` has no window
   borrows the project's objects, with `GIT_CONFIG_NOSYSTEM=1` and an empty global config: nothing in the project's
   `.git/config`, `~/.gitconfig` or the system's git settings takes part in the push that holds the token (proxy
   environment variables still apply). It pushes `<sha>:refs/heads/<branch>` to the pinned `https://github.com/...` URL.
-- `install/` - from source on Windows: `install.bat`, `rbx.cmd`; and `START-HERE-app.txt` (the packaged app's
+- `install/` - from source on Windows: `install.bat`; and `START-HERE-app.txt` (the packaged app's
   `START HERE.txt`).
 - `blender/` - the Blender tools.
 - `python/rbxkit_mcp.py` - the MCP server agents connect to.

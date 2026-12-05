@@ -68,9 +68,6 @@ pub const IDLE: Duration = Duration::from_secs(24 * 3600);
 
 struct Record {
     scope: Scope,
-    /// When it was issued (kept as T3 keeps `issuedAt`).
-    #[allow(dead_code)]
-    issued: (Instant, SystemTime),
     alive: (Instant, SystemTime),
     expired: bool,
 }
@@ -149,7 +146,7 @@ impl Registry {
         crate::remote_common::random(&mut bytes);
         let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
         let scope = Scope { chat: chat.to_string(), ai: ai.to_string(), subagent, namespace: super::uuid_v4() };
-        inner.by_hash.insert(hash(&raw), Record { scope: scope.clone(), issued: now, alive: now, expired: false });
+        inner.by_hash.insert(hash(&raw), Record { scope: scope.clone(), alive: now, expired: false });
         inner.live.insert(chat.to_string(), (scope.clone(), raw.clone()));
         Credential { raw, scope }
     }

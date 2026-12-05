@@ -18,7 +18,7 @@ pub const MAX_PROXY_SCHEMA_BYTES: usize = 8_000;
 /// What a deferred-proxy client lists before it searches: the deferred tools, and the few a chat most often needs,
 /// with their full schemas, so starting or messaging a chat takes no search first (Fridae's own choice, for speed:
 /// T3 lists only the first three; the whole list stays well under Antigravity's ~10 KB, `http` tests).
-const PROXY_DIRECT_TOOLS: [&str; 7] = ["fridae_capabilities", TOOL_SEARCH, TOOL_CALL, "chat_launch", "chat_send", "chat_list", "project_list"];
+const PROXY_DIRECT_TOOLS: [&str; 3] = ["fridae_capabilities", TOOL_SEARCH, TOOL_CALL];
 
 /// How a client takes the tools: all of them, or (Antigravity) only a few plus tool_search/tool_call.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -148,7 +148,6 @@ pub fn defs() -> Vec<ToolDef> {
             hints: Hints { read_only: true, destructive: false, idempotent: false, open_world: true },
             access: reads_as_caller,
             labels: search_labels,
-            always_load: false,
             handler: search_handler,
         },
         ToolDef {
@@ -159,7 +158,6 @@ pub fn defs() -> Vec<ToolDef> {
             hints: Hints { read_only: false, destructive: true, idempotent: false, open_world: false },
             access: reads_as_caller,
             labels: call_labels,
-            always_load: false,
             handler: call_handler,
         },
     ]
@@ -244,12 +242,12 @@ mod tests {
 
     #[test]
     fn listing_by_mode() {
-        for t in ["chat_read", "chat_wait", "theme_set", "settings_update"] {
+        for t in ["chat_read", "chat_wait", "theme_set", "settings_update", "chat_launch", "chat_send", "chat_list", "project_list"] {
             assert!(listed(Mode::Full, t), "{t}");
             assert!(!listed(Mode::DeferredProxy, t), "{t}");
         }
         assert!(!listed(Mode::Full, TOOL_SEARCH) && !listed(Mode::Full, TOOL_CALL));
-        for t in ["fridae_capabilities", TOOL_SEARCH, TOOL_CALL, "chat_launch", "chat_send", "chat_list", "project_list"] {
+        for t in ["fridae_capabilities", TOOL_SEARCH, TOOL_CALL] {
             assert!(listed(Mode::DeferredProxy, t), "{t}");
         }
         assert!(listed(Mode::Full, "fridae_capabilities"));
@@ -340,7 +338,7 @@ mod tests {
         let body: Value = serde_json::from_slice(&r.body).unwrap();
         let names: Vec<String> = body["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
         let want: Vec<String> = crate::app_mcp::registry().iter().map(|d| d.name).filter(|n| PROXY_DIRECT_TOOLS.contains(n)).map(str::to_string).collect();
-        assert_eq!(want.len(), 7);
+        assert_eq!(want.len(), 3);
         assert_eq!(names, want);
         assert!(names.contains(&TOOL_SEARCH.to_string()) && names.contains(&TOOL_CALL.to_string()));
         drop_chat(&a);

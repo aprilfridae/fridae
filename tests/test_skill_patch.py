@@ -131,10 +131,12 @@ class SkillPatchTests(unittest.TestCase):
         path = self.skill("menu-polish")
         before = self.read(path)
         out = self.patch("menu-polish", "0.2 seconds", "0.15 seconds")
-        self.assertEqual(out, {"ok": True, "path": path})
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["path"], path)
         after = self.read(path)
         self.assertEqual(after, before.replace("0.2 seconds", "0.15 seconds"))
         top = self.learn.history()[0]
+        self.assertEqual(out.get("entry"), top["id"])
         self.assertEqual((top["kind"], top["action"], top["by"], top["chat"], top["path"]),
                          ("skill", "patch", "ai:c42", "c42", os.path.abspath(path)))
         self.assertEqual(top["before"], hashlib.sha256(before.encode("utf-8")).hexdigest())

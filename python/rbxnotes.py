@@ -102,7 +102,6 @@ def _where_expected(root, base):
         if os.path.normcase(os.path.realpath(root)) == os.path.normcase(os.path.normpath(want)):
             return True
         if n + 1 < tries:
-            import time
             time.sleep(0.01)
     return False
 
@@ -397,7 +396,7 @@ def _shipped_titles():
     import rbxvault
     files = []
     try:
-        if os.path.isdir(rbxvault.KB):
+        if os.path.isdir(rbxvault.kb_dir()):
             files += [(os.path.basename(p)[:-3], "vault") for p in rbxvault.note_files()]
         files += [(t, "guides") for t, _ in rbxvault.guide_files()]
         files += [(t, "team") for t, _ in rbxvault.team_files(rbxvault.kit_team_dir())]
@@ -642,7 +641,7 @@ def write_note(text, title=None, scope="all", project=None, by=None, kind="note"
     return title, path
 
 
-def add_rule(text, scope="all", project=None):
+def add_rule(text, scope="all", project=None, with_snapshot=False):
     rule = " ".join((text or "").split())
     if not rule:
         raise KitError("Give the rule in 'text', as one short sentence.")
@@ -652,6 +651,13 @@ def add_rule(text, scope="all", project=None):
     root = folder(scope, project)
     path = _note_path(root, RULES_NAME)
     with _locked(root):
+        before = None
+        if os.path.isfile(path) and not os.path.islink(path):
+            try:
+                with open(path, "rb") as f:
+                    before = f.read().decode("utf-8")
+            except (OSError, UnicodeDecodeError):
+                before = None
         old = rules_text(root).rstrip("\n")
         new = (old + "\n" if old else "# House rules\n\n") + "- " + rule + "\n"
         if len(new) > RULES_FILE_CAP:
@@ -659,7 +665,7 @@ def add_rule(text, scope="all", project=None):
                            "action 'rule_edit' (old: a fragment of the rule, text: the new wording, or empty to remove)." % (
                                "game's" if scope == "game" else "for-everything", RULES_FILE_CAP))
         _atomic_write(path, new)
-    return path
+    return (path, before, new) if with_snapshot else path
 
 
 def rule_edit(old, new, scope, project=None):
@@ -773,10 +779,10 @@ def _apply_profile_ops(lines, ops, allow_set):
     return work, set_mode, None
 
 
-def profile_ops(ops, by, chat=None):
+def profile_ops(ops, by, chat=None, why=None):
     """Apply a batch of edits (`add`, `replace`, `remove`; plus `set` for `by="user"`) to Knowledge/About you.md.
     Checks caps on the final text only, runs safety scan (`rbxlearn.scan`), writes atomically and records in ledger.
-    Returns {ok, text, used, cap, why?, flag?}."""
+    Returns {ok, text, used, cap, entry?, why?, flag?}."""
     import rbxlearn
     who = str(by or "")
     cur = about_text()
@@ -793,14 +799,15 @@ def profile_ops(ops, by, chat=None):
     if os.path.islink(path):
         return {"ok": False, "text": "", "used": 0, "cap": ABOUT_CAP,
                 "why": "About you.md is a link; Fridae will not write through it."}
+    entry_id = None
     with _locked(root):
         before_disk = rbxlearn._read(path)
         cur_body = before_disk.rstrip("\r\n") if (before_disk and before_disk.strip()) else ""
-        fail = lambda why: {"ok": False, "text": cur_body, "used": len(cur_body), "cap": ABOUT_CAP, "why": why}
+        fail = lambda why_msg: {"ok": False, "text": cur_body, "used": len(cur_body), "cap": ABOUT_CAP, "why": why_msg}
         cur_lines = [l for l in cur_body.splitlines() if l.strip()]
-        next_lines, set_mode, why = _apply_profile_ops(cur_lines, ops, allow_set=(who == "user"))
-        if why:
-            return fail(why)
+        next_lines, set_mode, err_why = _apply_profile_ops(cur_lines, ops, allow_set=(who == "user"))
+        if err_why:
+            return fail(err_why)
         final_body = ("\n".join(next_lines).strip("\n") if set_mode else "\n".join(next_lines)) if next_lines else ""
         if not final_body.strip():
             final_body = ""
@@ -821,8 +828,10 @@ def profile_ops(ops, by, chat=None):
         if before_disk != after_disk:
             _atomic_write(path, after_disk)
             action = "create" if before_disk is None else "edit"
-            rbxlearn.record("profile", action, path, before_disk, after_disk, by=who, chat=chat, flag=flags)
+            entry_id = rbxlearn.record("profile", action, path, before_disk, after_disk, by=who, chat=chat, why=why, flag=flags)
     out = {"ok": True, "text": final_body, "used": used, "cap": ABOUT_CAP}
+    if entry_id:
+        out["entry"] = entry_id
     if flags:
         out["flag"] = flags
     return out
@@ -892,13 +901,6 @@ def list_notes(scope=None, project=None):
             out.append((when, t, sc))
     out.sort(key=lambda x: x[0], reverse=True)
     return out
-
-
-def counts(project=None):
-    """{"all": {"notes", "rules", "folder"}, "game": {...} or None} for the app's Setup page."""
-    def one(root):
-        return {"notes": len(note_files(root)), "rules": len(rule_lines(rules_text(root))), "folder": root}
-    return {"all": one(home_notes()), "game": one(game_notes(project)) if project else None}
 
 
 # ------------------------------------------------------------------ rbx_vault actions

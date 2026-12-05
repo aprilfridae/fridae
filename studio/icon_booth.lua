@@ -18,11 +18,24 @@ function K.clear()
 	return "booth removed"
 end
 
-local function find(path)
-	local inst = game
-	for seg in path:gmatch("[^%.]+") do
-		if seg ~= "game" then inst = inst:FindFirstChild(seg) or error("not found: " .. seg .. " in " .. path) end
+local function resolve(path)
+	local cur = game
+	for name in string.gmatch(path, "[^%.]+") do
+		if cur == game and name == "game" then continue end
+		local nxt = cur:FindFirstChild(name)
+		if not nxt and cur == game then
+			pcall(function() nxt = game:FindService(name) end)
+			if not nxt and string.lower(name) == "workspace" then nxt = workspace end
+		end
+		if not nxt then return nil, name end
+		cur = nxt
 	end
+	return cur
+end
+
+local function find(path)
+	local inst, missing = resolve(path)
+	if not inst then error("not found: " .. tostring(missing) .. " in " .. path) end
 	return inst
 end
 

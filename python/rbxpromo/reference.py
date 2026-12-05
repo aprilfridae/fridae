@@ -10,7 +10,7 @@
 
 Fridae never downloads from a link: a URL is refused with a note to save the video file first.
 """
-import glob, hashlib, json, os, re, subprocess, tempfile
+import glob, hashlib, json, os, re, secrets, subprocess, tempfile
 
 import rbxpaths
 from rbxpromo import engine
@@ -86,7 +86,7 @@ def _decode_mono(path):
     import numpy as np
     r = subprocess.run([engine.ffmpeg(), "-nostdin", "-v", "error", "-i", path, "-vn", "-t", "1800", "-ac", "1", "-ar", str(BEAT_RATE),
                         "-c:a", "pcm_s16le", "-f", "wav", "-"], env=engine.tool_env(),
-                       stdin=subprocess.DEVNULL, capture_output=True, timeout=600)
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=600, creationflags=rbxpaths.no_window())
     if r.returncode != 0:
         raise RuntimeError("ffmpeg could not decode the audio of %s: %s"
                            % (path, r.stderr.decode("utf-8", "replace").strip()[-300:]))
@@ -247,7 +247,7 @@ def sample_clip(out_dir):
                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-an",
                    "-movflags", "+faststart", "-f", "mp4", writing]
             r = subprocess.run(cmd, env=engine.tool_env(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                               stderr=subprocess.PIPE, timeout=300)
+                               stderr=subprocess.PIPE, timeout=300, creationflags=rbxpaths.no_window())
         if r.returncode != 0:
             tail = r.stderr.decode("utf-8", "replace")[-400:].strip()
             raise engine.EngineError("Could not make the style preview clip: " + (tail or "ffmpeg exit code %s" % r.returncode))
@@ -345,7 +345,7 @@ def styles(out_dir):
             os.remove(still)                        # a broken cached still is rendered again
         if not os.path.isfile(still):
             clip = clip or sample_clip(out_dir)
-            part = os.path.join(out_dir, "%s-%s.part.jpg" % (name, tag))   # never a half-written still under the real name
+            part = os.path.join(out_dir, "%s-%s.%s.part.jpg" % (name, tag, secrets.token_hex(4)))   # never a half-written still under the real name
             try:
                 with tempfile.TemporaryDirectory() as tmp:
                     words = os.path.join(tmp, "words.json")

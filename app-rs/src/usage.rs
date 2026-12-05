@@ -204,13 +204,8 @@ fn file() -> std::path::PathBuf {
 }
 
 /// One line of the log: the turn's counts, when, which AI and chat, the game the chat belongs to (Review adds up a
-/// game's cost from it), and the Claude Code session with its running total when there is one.
-#[cfg_attr(not(test), allow(dead_code))]
-fn line(ai: &str, account: (u8, Option<&str>), chat: &str, project: Option<&str>, turn: &Turn, session: Option<&str>, t: f64) -> Value {
-    line_tagged(ai, account, chat, project, turn, session, None, t)
-}
-
-/// The same, with what the turn was for when it was not a chat's own (`"reviewer"`: the learning reviewer).
+/// game's cost from it), and the Claude Code session with its running total when there is one, with what the turn was
+/// for when it was not a chat's own (`"reviewer"`: the learning reviewer).
 #[allow(clippy::too_many_arguments)]
 fn line_tagged(ai: &str, account: (u8, Option<&str>), chat: &str, project: Option<&str>, turn: &Turn, session: Option<&str>, tag: Option<&str>, t: f64) -> Value {
     let mut line = turn.json();
@@ -420,6 +415,10 @@ pub fn tidy() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn line(ai: &str, account: (u8, Option<&str>), chat: &str, project: Option<&str>, turn: &Turn, session: Option<&str>, t: f64) -> Value {
+        line_tagged(ai, account, chat, project, turn, session, None, t)
+    }
 
     #[test]
     fn running_totals_become_per_turn_costs() {

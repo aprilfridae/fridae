@@ -12,6 +12,7 @@
 mod acp;
 mod ai_install;
 mod agents;
+mod agy_fast;
 mod alerts;
 mod app_mcp;
 mod antigravity;
@@ -22,6 +23,7 @@ mod caps;
 mod carry;
 mod categories;
 mod chat_index;
+mod chat_relay;
 mod claude_live;
 mod codemap;
 mod codex;
@@ -37,6 +39,7 @@ mod learning;
 mod limits;
 mod live;
 mod media;
+mod memory;
 mod notes;
 mod accounts;
 mod compact;
@@ -58,25 +61,26 @@ mod remote_common;
 mod remote_host;
 #[cfg(all(test, any(windows, unix)))]
 mod remote_e2e_tests;
-mod research;
+mod routines;
 mod search;
 mod server;
-mod share;
+mod server_agents;
+mod server_hooks;
+mod skill_marketplace;
 #[cfg(feature = "window")]
 mod splash;
 mod studio_run;
 mod studio_undo;
 mod studio_watch;
 mod swarm;
+mod task_queue;
 mod team;
 mod textures;
 mod turns;
 mod update;
-mod vault_git;
-mod vault_inbox;
-mod vault_mode;
-mod vault_sync;
+mod user_theme;
 mod usage;
+mod web_ui;
 #[cfg(feature = "window")]
 mod tray;
 #[cfg(feature = "window")]
@@ -148,6 +152,7 @@ fn app_start() -> Option<String> {
         return testing;
     }
     agents::restore_open();
+    memory::migrate::ensure_migrated();
     // the knowledge index chosen in Setup (Off / Light / Heavy): its service starts in the background, and is ended
     // on quit (`agents::shut_down` -> `rag::shut_down`)
     rag::start_on_launch();
@@ -156,10 +161,26 @@ fn app_start() -> Option<String> {
 
 /// The page's server and what runs beside it. The page's address.
 fn app_services() -> String {
-    let url = server::start(paths::random_hex(3));
+    app_services_with_web(None).expect("could not open a local port").0
+}
+
+fn app_services_with_web(web_cfg: Option<web_ui::WebConfig>) -> Result<(String, Option<std::sync::Arc<web_ui::WebState>>), String> {
+    let token = if web_cfg.as_ref().is_some_and(|c| c.enabled) {
+        remote_common::random_hex(32)
+    } else {
+        paths::random_hex(3)
+    };
+    let (url, web) = server::start_with_web(token, web_cfg)?;
     thread::spawn(remote_host::start); // network access for the user's other computers, when they left it on
-    thread::spawn(vault_sync::watch); // the shared skill vault: a check once a day, after the first Download
-    url
+    thread::spawn(memory::sync::watch); // silent background CRDT memory sync across paired computers
+    thread::spawn(chat_relay::watch); // stream desktop chats to server & poll incoming cross-computer chat commands
+    user_theme::start_watcher(); // live-reload ~/.config/fridae/{theme.css,custom.css,themes/*.css} (+ SIGUSR2)
+    routines::start_watcher(); // scheduled routines & notepad watcher
+    if web_ui::ENABLED_ON_THIS_BUILD {
+        task_queue::start_dispatcher(); // always-on persistent server agents + durable task queue (headless Linux ONLY)
+        server_hooks::start_telegram_poller(); // optional inbound Telegram bot commands (headless Linux ONLY)
+    }
+    Ok((url, web))
 }
 
 fn main() {
@@ -204,6 +225,12 @@ fn main() {
     if args.iter().any(|a| a == "--pair") {
         std::process::exit(headless::pair_main());
     }
+    if web_ui::ENABLED_ON_THIS_BUILD && args.iter().any(|a| a == "--web-url") {
+        std::process::exit(headless::web_url_main());
+    }
+    if web_ui::ENABLED_ON_THIS_BUILD && args.iter().any(|a| a == "--enqueue") {
+        std::process::exit(headless::enqueue_main(&args[1..]));
+    }
     let _ = fs::create_dir_all(&PATHS.work);
     if env::args().any(|a| a == "--version") {
         let _ = fs::write(paths::work("version.txt"), VERSION);
@@ -212,7 +239,7 @@ fn main() {
         return;
     }
     if !cfg!(feature = "window") || args.iter().any(|a| a == "--headless") {
-        std::process::exit(headless::run(VERSION));
+        std::process::exit(headless::run(VERSION, &args[1..]));
     }
     // one Fridae per user, the window's or a server's (headless.rs): a second would end the first one's agents
     // as a crash's leftovers just below

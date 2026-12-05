@@ -32,26 +32,9 @@ impl Runtime {
     }
 }
 
-/// A chat's interaction mode: Fridae has only T3's `default`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Interaction {
-    Default,
-}
-
-impl Interaction {
-    pub fn rank(self) -> u8 {
-        1
-    }
-
-    pub fn as_str(self) -> &'static str {
-        "default"
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Limits {
     pub runtime: Runtime,
-    pub interaction: Interaction,
 }
 
 /// The chat a call speaks for, with its modes as they are now.
@@ -66,14 +49,14 @@ pub struct Caller {
 pub fn limits_of(agent: &agents::Agent) -> Limits {
     let ask = agent.last_ask();
     let full = ask.full || ask.studio || agent.is_subagent();
-    Limits { runtime: if full { Runtime::FullAccess } else { Runtime::ApprovalRequired }, interaction: Interaction::Default }
+    Limits { runtime: if full { Runtime::FullAccess } else { Runtime::ApprovalRequired } }
 }
 
 /// A chat's modes as a caller. A helper acts under the chat that started it (T3: a subagent acts with its parent
 /// thread's credential and mode, threadAccess.ts): its rank is that chat's, followed up to the chat the user talks to;
 /// a helper whose starting chat is gone ranks approval-required. So an Ask-me chat gains nothing through an expert.
 pub fn caller_limits(agent: &agents::Agent) -> Limits {
-    const ASK: Limits = Limits { runtime: Runtime::ApprovalRequired, interaction: Interaction::Default };
+    const ASK: Limits = Limits { runtime: Runtime::ApprovalRequired };
     let mut at: Option<Arc<agents::Agent>> = None;
     for _ in 0..16 {
         let a: &agents::Agent = at.as_deref().unwrap_or(agent);
@@ -110,16 +93,14 @@ pub fn writing_caller(scope: &keys::Scope) -> Result<Caller, Failure> {
 pub fn target_within(caller: &Caller, target: &agents::Agent) -> Result<(), Failure> {
     let t = limits_of(target);
     let c = caller.limits;
-    if t.runtime.rank() > c.runtime.rank() || t.interaction.rank() > c.interaction.rank() {
+    if t.runtime.rank() > c.runtime.rank() {
         return Err(fail(
             "runtime_mode_escalation_denied",
             format!(
-                "Chat \"{}\" runs in {}/{}, above this caller's {}/{} limit. This call does not create an approval request. Have the user act directly in the target chat.",
+                "Chat \"{}\" runs in {}/default, above this caller's {}/default limit. This call does not create an approval request. Have the user act directly in the target chat.",
                 target.id,
                 t.runtime.as_str(),
-                t.interaction.as_str(),
-                c.runtime.as_str(),
-                c.interaction.as_str()
+                c.runtime.as_str()
             ),
         ));
     }
@@ -141,15 +122,11 @@ pub fn resolve_runtime(parent: Runtime, requested: Option<&str>) -> Result<Runti
 }
 
 /// The interaction mode of a chat the caller starts (always `default` in Fridae).
-pub fn resolve_interaction(parent: Interaction, requested: Option<&str>) -> Result<Interaction, Failure> {
-    let resolved = match requested.map(str::trim) {
-        None | Some("inherit") | Some("default") => Interaction::Default,
-        Some(v) => return Err(fail("invalid_request", format!("Unknown interaction mode \"{v}\". Use default or inherit."))),
-    };
-    if resolved.rank() > parent.rank() {
-        return Err(fail("interaction_mode_escalation_denied", format!("Child interaction mode {} is broader than parent mode {}.", resolved.as_str(), parent.as_str())));
+pub fn resolve_interaction(requested: Option<&str>) -> Result<(), Failure> {
+    match requested.map(str::trim) {
+        None | Some("inherit") | Some("default") => Ok(()),
+        Some(v) => Err(fail("invalid_request", format!("Unknown interaction mode \"{v}\". Use default or inherit."))),
     }
-    Ok(resolved)
 }
 
 /// A change to projects, settings or the look (T3's writesEnvironment, with Fridae's card where T3 refuses): in Full
@@ -218,7 +195,6 @@ mod tests {
     fn ranks_match_t3() {
         assert_eq!((Runtime::FullAccess.rank(), Runtime::ApprovalRequired.rank()), (3, 0));
         assert_eq!((Runtime::FullAccess.as_str(), Runtime::ApprovalRequired.as_str()), ("full-access", "approval-required"));
-        assert_eq!(Interaction::Default.as_str(), "default");
     }
 
     #[test]
@@ -245,9 +221,10 @@ mod tests {
         assert_eq!(e.message, "Child runtime mode full-access is broader than parent mode approval-required.");
         let e = resolve_runtime(Runtime::FullAccess, Some("auto")).unwrap_err();
         assert_eq!((e.code, e.message.as_str()), ("invalid_request", "Unknown runtime mode \"auto\". Use approval-required, full-access or inherit."));
-        assert_eq!(resolve_interaction(Interaction::Default, None), Ok(Interaction::Default));
-        assert_eq!(resolve_interaction(Interaction::Default, Some("inherit")), Ok(Interaction::Default));
-        assert_eq!(resolve_interaction(Interaction::Default, Some("plan")).unwrap_err().code, "invalid_request");
+        assert_eq!(resolve_interaction(None), Ok(()));
+        assert_eq!(resolve_interaction(Some("inherit")), Ok(()));
+        assert_eq!(resolve_interaction(Some("default")), Ok(()));
+        assert_eq!(resolve_interaction(Some("plan")).unwrap_err().code, "invalid_request");
     }
 
     #[test]

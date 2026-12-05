@@ -2,8 +2,9 @@
 #   mkdir -p ~/.config/systemd/user && cp fridae-headless.service ~/.config/systemd/user/
 #   systemctl --user daemon-reload && systemctl --user enable --now fridae-headless
 #   sudo loginctl enable-linger "$USER"     # so it runs while nobody is logged in
-# Its name, address and what pairing it waits for: journalctl --user -u fridae-headless. To pair: Settings > Other
-# computers on another Fridae, Pair beside it (or a code: ~/.local/opt/fridae/fridae-headless --pair).
+# Its name, local web UI link, and pairing info: journalctl --user -u fridae-headless
+# Print the web UI link anytime: ~/.local/opt/fridae/fridae-headless --web-url
+# To pair another Fridae: Settings > Other computers, Pair beside it (or: ~/.local/opt/fridae/fridae-headless --pair).
 [Unit]
 Description=Fridae (headless)
 After=network-online.target
@@ -12,6 +13,11 @@ Wants=network-online.target
 [Service]
 Type=simple
 ExecStart=%h/.local/opt/fridae/fridae-headless
+# Optional local web UI overrides (defaults: 127.0.0.1:47528; use SSH tunnel, Tailscale, or a local TLS proxy if exposing):
+# Environment=FRIDAE_WEB_HOST=127.0.0.1
+# Environment=FRIDAE_WEB_PORT=47528
+# Environment=FRIDAE_WEB_ALLOWED_HOSTS=fridae.example.com
+# Environment=FRIDAE_NO_WEB=1
 # a user service starts with a short PATH: the AIs it starts (claude, gemini, node ...) are found in the usual places
 Environment=PATH=%h/.local/bin:%h/.cargo/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
 # what it writes is for this user only, and it cannot gain more rights than it starts with.

@@ -3,6 +3,21 @@
 -- standard dummy (made temporarily, then removed). Save the returned JSON as
 -- work/rigs/<name>.json, then rbx.import_rig(path) in Blender.
 local RIG = "R15"
+local function resolve(path)
+	local cur = game
+	for name in string.gmatch(path, "[^%.]+") do
+		if cur == game and name == "game" then continue end
+		local nxt = cur:FindFirstChild(name)
+		if not nxt and cur == game then
+			pcall(function() nxt = game:FindService(name) end)
+			if not nxt and string.lower(name) == "workspace" then nxt = workspace end
+		end
+		if not nxt then return nil, name end
+		cur = nxt
+	end
+	return cur
+end
+
 local HttpService = game:GetService("HttpService")
 local model, temp
 if RIG == "R15" or RIG == "R6" then
@@ -11,10 +26,9 @@ if RIG == "R15" or RIG == "R6" then
 	model:PivotTo(CFrame.new(0, 0, 0))
 	temp = true
 else
-	model = game
-	for seg in RIG:gmatch("[^%.]+") do
-		if seg ~= "game" then model = model:FindFirstChild(seg) or error("not found: " .. seg) end
-	end
+	local missing
+	model, missing = resolve(RIG)
+	if not model then error("not found: " .. tostring(missing) .. " in " .. RIG) end
 end
 local function r(n) return math.round(n * 10000) / 10000 end
 local function cf(c)

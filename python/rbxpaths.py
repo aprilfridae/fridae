@@ -53,22 +53,6 @@ def setting(key, default=None):
     return data[key]
 
 
-VAULT_MODES = ("fridae", "own")
-
-
-def vault_mode():
-    """The knowledge vault the user chose: "fridae" (Fridae's shipped notes and skills) or "own" (only their own);
-    None when not chosen yet. An install that already made its shipped copy (Knowledge/.fridae-vault/sorted.json with
-    shipped: true) and has no setting reads as "fridae" (paths.rs `vault_mode`)."""
-    mode = setting("vault_mode")
-    if mode in VAULT_MODES:
-        return mode
-    record = read_json(os.path.join(knowledge_dir(), ".fridae-vault", "sorted.json"))
-    if isinstance(record, dict) and record.get("shipped") is True:
-        return "fridae"
-    return None
-
-
 # A project's own notes file (the project bible). Projects from before the rename have GAME.md; the app renames it to
 # PROJECT.md when it opens the project, and until then (or when both exist, PROJECT.md first) it is read as it is.
 BIBLE = "PROJECT.md"
@@ -158,7 +142,6 @@ def replace(src, dst, wait=2.0):
     is replacing it too (Unix lets both happen): retried there for up to `wait` seconds before giving up."""
     if os.name != "nt":
         return os.replace(src, dst)
-    import time
     deadline = time.monotonic() + wait
     while True:
         try:

@@ -155,29 +155,20 @@ pub(crate) fn known_secrets() -> Vec<String> {
     out
 }
 
-/// `mask`, and what else would say who a person is when text leaves the machine for a public place: email addresses
-/// become `[email]`, the home folder (as the start of a path) becomes `~`, and the login name (`USER`, else
-/// `USERNAME`, else the home folder's last part), where it stands as a word of its own and has 3 or more characters,
-/// becomes `[user]`. On Windows the home folder is found whatever the case and with either slash (`C:\Users\x\n`,
-/// `C:/Users/x/n`, `c:\users\x\n` and the doubled slashes of a JSON string all become `~` and the rest as written).
-/// Text with none of these is unchanged.
-pub fn mask_for_sharing(text: &str) -> String {
-    let home = paths::home_dir().to_string_lossy().to_string();
-    let user = login_name(std::env::var("USER").ok(), std::env::var("USERNAME").ok(), &home);
-    mask_for_sharing_with(text, &home, &user)
-}
-
 /// The login name: `USER` when set, else `USERNAME` (Windows), else the home folder's last part.
+#[cfg(test)]
 fn login_name(user: Option<String>, username: Option<String>, home: &str) -> String {
     let set = |v: Option<String>| v.filter(|u| !u.trim().is_empty());
     set(user).or_else(|| set(username)).unwrap_or_else(|| home.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("").to_string())
 }
 
 /// Whether a home folder is written the Windows way (a drive letter or a backslash): those are matched without case.
+#[cfg(test)]
 fn windows_style(home: &str) -> bool {
     home.contains('\\') || home.as_bytes().get(1) == Some(&b':')
 }
 
+#[cfg(test)]
 fn mask_for_sharing_with(text: &str, home: &str, user: &str) -> String {
     static EMAIL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+").unwrap());
     let mut out = text.to_string();
@@ -438,7 +429,7 @@ pub struct Try {
     pub account: u8,
     pub model: String,
     /// what it is asked (for the tests' stand-ins, which answer in its place)
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub prompt: String,
     /// writes the summary; told to give up through the flag it is handed
     pub run: Run,
@@ -567,13 +558,27 @@ fn tries(target: &str, account: (u8, Option<&str>), prompt: &str, means: &Means,
     let mut out: Vec<Try> = Vec::new();
     for model in &means.plan {
         let (writes, model, text) = (means.plan_writes.clone(), model.clone(), prompt.to_string());
-        out.push(Try { ai: "opencode", account: 1, model: model.clone(), prompt: prompt.to_string(), run: Box::new(move |cancel| writes(&model, &text, &cancel)) });
+        out.push(Try {
+            ai: "opencode",
+            account: 1,
+            model: model.clone(),
+            #[cfg(test)]
+            prompt: prompt.to_string(),
+            run: Box::new(move |cancel| writes(&model, &text, &cancel)),
+        });
     }
     if let Some(exe) = means.claude.clone().filter(|_| target == "claude") {
         let (writes, text, limit) = (means.claude_writes.clone(), prompt.to_string(), limits.one);
         // (the account it runs on goes by its name: its place is only for the usage record)
         let name = account.1.map(str::to_string);
-        out.push(Try { ai: "claude", account: account.0, model: CLAUDE_MODEL.to_string(), prompt: prompt.to_string(), run: Box::new(move |cancel| writes(&exe, name, text, limit, &cancel)) });
+        out.push(Try {
+            ai: "claude",
+            account: account.0,
+            model: CLAUDE_MODEL.to_string(),
+            #[cfg(test)]
+            prompt: prompt.to_string(),
+            run: Box::new(move |cancel| writes(&exe, name, text, limit, &cancel)),
+        });
     }
     out
 }
@@ -680,13 +685,6 @@ pub fn own_claude_command(exe: &Path, account: Option<&str>, session: &str, mode
     crate::accounts::env_of(&mut cmd, "claude", account).then_some(cmd)
 }
 
-/// Claude Code asked once for the summary of the chat as text (`prompt_for`): as the fork, but a conversation of
-/// its own that is never saved, on the chat's model and account (none of the user's customisations: `claude_command`).
-pub fn own_claude_text_command(exe: &Path, account: Option<&str>, model: Option<&str>, folder: &Path) -> Option<Command> {
-    // (a chat on Claude's default model: no `--model`, so the default it is)
-    claude_command(exe, account, folder, model)
-}
-
 /// A one-off run of the chat's own AI, to its end but no longer than `limit`, ended at once when told to give up:
 /// `input` on its stdin, and what it printed made into the summary by `read` (the AI's own output format).
 pub fn own_writes(cmd: Command, input: String, limit: Duration, cancel: &AtomicBool, read: &dyn Fn(&str) -> Result<(String, usage::Turn), String>) -> Wrote {
@@ -695,11 +693,6 @@ pub fn own_writes(cmd: Command, input: String, limit: Duration, cancel: &AtomicB
         Some((out, err, false)) => Err(read(&out).err().unwrap_or_else(|| err.trim().chars().take(300).collect()).into()),
         None => Err("It took too long, was told to give up, or could not be started.".into()),
     }
-}
-
-/// What Claude Code printed for a summary (`--output-format json`).
-pub fn claude_printed(printed: &str) -> Result<(String, usage::Turn), String> {
-    claude_answer(printed)
 }
 
 // ------------------------------------------------------- the swarm Librarian's answers
@@ -812,7 +805,7 @@ const CLAUDE_SYSTEM: &str = "You write summaries of conversations for another AI
 /// servers, custom commands and agents, output styles, ...) disabled", while the sign-in and the choice of model
 /// work as usual; `--bare` would refuse the plan's sign-in), and `--setting-sources ""` with it, so no settings
 /// file is read for anything either. No conversation is saved. In a folder of the app's own, on the given account.
-fn claude_command(exe: &Path, account: Option<&str>, folder: &Path, model: Option<&str>) -> Option<Command> {
+pub fn claude_command(exe: &Path, account: Option<&str>, folder: &Path, model: Option<&str>) -> Option<Command> {
     let mut cmd = Command::new(exe);
     cmd.arg("-p").arg("--safe-mode");
     if let Some(m) = model {
@@ -829,7 +822,7 @@ fn claude_command(exe: &Path, account: Option<&str>, folder: &Path, model: Optio
 }
 
 /// What Claude Code printed (`--output-format json`: its closing "result" event, alone or last in a list).
-fn claude_answer(printed: &str) -> Result<(String, usage::Turn), String> {
+pub fn claude_answer(printed: &str) -> Result<(String, usage::Turn), String> {
     let v: Value = serde_json::from_str(printed.trim()).map_err(|_| "Claude Code's answer could not be read.".to_string())?;
     let result = match &v {
         Value::Array(all) => all.iter().rev().find(|e| e["type"] == "result").cloned().unwrap_or(Value::Null),
@@ -1301,9 +1294,9 @@ mod tests {
     fn the_chats_own_claude_writes_on_its_model_or_its_default_and_forks_in_the_chats_folder() {
         let args = |c: &Command| c.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
         // from the text: the chat's model, or no `--model` at all for a chat on Claude's default
-        let none = own_claude_text_command(Path::new("/bin/claude"), None, None, Path::new("/app/writers")).unwrap();
+        let none = claude_command(Path::new("/bin/claude"), None, Path::new("/app/writers"), None).unwrap();
         assert!(!args(&none).contains(&"--model".to_string()), "{:?}", args(&none));
-        let opus = own_claude_text_command(Path::new("/bin/claude"), None, Some("opus"), Path::new("/app/writers")).unwrap();
+        let opus = claude_command(Path::new("/bin/claude"), None, Path::new("/app/writers"), Some("opus")).unwrap();
         assert!(args(&opus).windows(2).any(|w| w == ["--model", "opus"]));
         // the fork: in the chat's own folder, a fork of its conversation that is never saved, no tools
         let fork = own_claude_command(Path::new("/bin/claude"), None, "s-1", None, Path::new("/games/Castle")).unwrap();

@@ -25,6 +25,7 @@ use crate::remote_common as rc;
 
 pub const NOT_RUNNING: &str = "Fridae isn't running here (start it with --headless).";
 const LOCK_FILE: &str = "fridae.lock";
+const PID_FILE: &str = "fridae.pid";
 const REQUEST: &str = "pair-request";
 const ANSWER: &str = "pair-answer";
 
@@ -42,6 +43,11 @@ impl Lock {
         if !try_lock(&file) {
             let mut held = String::new();
             let _ = file.read_to_string(&mut held);
+            if held.trim().is_empty() {
+                // On Windows, reading a byte-range-locked file fails with ERROR_LOCK_VIOLATION;
+                // fall back to the companion pid file.
+                held = fs::read_to_string(dir.join(PID_FILE)).unwrap_or_default();
+            }
             let pid = held.trim();
             return Err(if pid.is_empty() {
                 "Fridae is already running for this user.".into()
@@ -49,10 +55,12 @@ impl Lock {
                 format!("Fridae is already running for this user (process {pid}). Stop it first, or use that one.")
             });
         }
+        let pid_str = std::process::id().to_string();
         let _ = file.set_len(0);
         let _ = file.rewind();
-        let _ = write!(file, "{}", std::process::id());
+        let _ = write!(file, "{pid_str}");
         let _ = file.flush();
+        let _ = fs::write(dir.join(PID_FILE), &pid_str);
         Ok(Lock { _file: file })
     }
 
@@ -132,10 +140,70 @@ fn code_for_terminal() -> Result<(String, u64), String> {
     crate::remote_host::fresh_code().ok_or_else(|| "Remote control isn't on.".into())
 }
 
-fn addresses() -> Vec<String> {
-    #[cfg(unix)]
-    return crate::remote_client::local_addresses().iter().map(|a| a.to_string()).collect();
-    #[allow(unreachable_code)]
+#[cfg(unix)]
+pub(crate) fn addresses() -> Vec<String> {
+    crate::remote_client::local_addresses().iter().map(|a| a.to_string()).collect()
+}
+
+#[cfg(windows)]
+pub(crate) fn addresses() -> Vec<String> {
+    use windows_sys::Win32::{
+        Foundation::ERROR_BUFFER_OVERFLOW,
+        NetworkManagement::{
+            IpHelper::{GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses, IF_TYPE_SOFTWARE_LOOPBACK, IP_ADAPTER_ADDRESSES_LH},
+            Ndis::IfOperStatusUp,
+        },
+        Networking::WinSock::AF_INET,
+    };
+    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    let mut size: u32 = 16 * 1024;
+    let mut buf: Vec<u64> = Vec::new();
+    // SAFETY: the buffer is as large as `size` says; the system fills a linked list inside it, which is only read
+    // while the buffer lives.
+    unsafe {
+        let mut tries = 0;
+        loop {
+            buf.resize((size as usize).div_ceil(8), 0);
+            let first = buf.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+            let r = GetAdaptersAddresses(AF_INET as u32, flags, std::ptr::null(), first, &mut size);
+            if r == 0 {
+                break;
+            }
+            tries += 1;
+            if r != ERROR_BUFFER_OVERFLOW || tries > 3 {
+                return Vec::new();
+            }
+        }
+        let mut out: Vec<String> = Vec::new();
+        let mut a = buf.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+        while !a.is_null() {
+            let ad = &*a;
+            if ad.OperStatus == IfOperStatusUp && ad.IfType != IF_TYPE_SOFTWARE_LOOPBACK {
+                let mut u = ad.FirstUnicastAddress;
+                while !u.is_null() {
+                    let ua = &*u;
+                    let sa = ua.Address.lpSockaddr.cast::<u8>();
+                    // a SOCKADDR_IN: family (2 bytes), port (2), then the address (4)
+                    if !sa.is_null() && ua.Address.iSockaddrLength >= 8 && *sa.cast::<u16>() == AF_INET {
+                        let ip = std::net::Ipv4Addr::new(*sa.add(4), *sa.add(5), *sa.add(6), *sa.add(7));
+                        if !ip.is_loopback() {
+                            let s = ip.to_string();
+                            if !out.contains(&s) {
+                                out.push(s);
+                            }
+                        }
+                    }
+                    u = ua.Next;
+                }
+            }
+            a = ad.Next;
+        }
+        out
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn addresses() -> Vec<String> {
     Vec::new()
 }
 
@@ -153,8 +221,122 @@ pub fn pair_main() -> i32 {
     }
 }
 
+/// `--web-url` (headless Linux): print the running server's local web UI address and sign-in link.
+pub fn web_url_main() -> i32 {
+    match crate::web_ui::ask_web_url(&crate::paths::private_dir(), &rc::dir(), Duration::from_secs(5)) {
+        Ok(v) => {
+            if let Some(url) = v["url"].as_str() {
+                println!("Local web UI: {url}");
+            }
+            if let Some(login) = v["login_url"].as_str() {
+                println!("Sign-in link: {login}");
+            }
+            if let Some(tok) = v["token"].as_str() {
+                println!("Access token: {tok}");
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
+/// `--enqueue` (headless Linux): enqueue a task into the running server's durable task queue over 0600 private IPC.
+/// Usage: `fridae-headless --enqueue [--agent <name|id>] [--project <dir>] [--priority urgent|high|normal|low] [--verify <cmd>] [--title <t>] <prompt>`
+pub fn enqueue_main(args: &[String]) -> i32 {
+    let mut agent_q: Option<String> = None;
+    let mut project: Option<String> = None;
+    let mut priority = "normal".to_string();
+    let mut verify_cmd: Option<String> = None;
+    let mut title: Option<String> = None;
+    let mut worktree_opt: Option<bool> = None;
+    let mut prompt_parts: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--enqueue" => {}
+            "--worktree" => worktree_opt = Some(true),
+            "--no-worktree" => worktree_opt = Some(false),
+            "--agent" if i + 1 < args.len() => {
+                i += 1;
+                agent_q = Some(args[i].clone());
+            }
+            "--project" if i + 1 < args.len() => {
+                i += 1;
+                project = Some(args[i].clone());
+            }
+            "--priority" if i + 1 < args.len() => {
+                i += 1;
+                priority = args[i].clone();
+            }
+            "--verify" if i + 1 < args.len() => {
+                i += 1;
+                verify_cmd = Some(args[i].clone());
+            }
+            "--title" if i + 1 < args.len() => {
+                i += 1;
+                title = Some(args[i].clone());
+            }
+            other => prompt_parts.push(other.to_string()),
+        }
+        i += 1;
+    }
+    let prompt = prompt_parts.join(" ").trim().to_string();
+    if prompt.is_empty() {
+        eprintln!("Usage: fridae-headless --enqueue [--agent <name|id>] [--project <dir>] [--priority normal] [--verify <cmd>] [--title <t>] <prompt>");
+        return 1;
+    }
+    let final_title = title.unwrap_or_else(|| prompt.chars().take(72).collect());
+    let mut payload = json!({
+        "action": "enqueue",
+        "title": final_title,
+        "prompt": prompt,
+        "priority": priority,
+    });
+    if let Some(wt) = worktree_opt {
+        payload["worktree"] = json!(wt);
+    }
+    if let Some(a) = agent_q {
+        payload["agent_id"] = json!(a);
+    }
+    if let Some(p) = project {
+        payload["project"] = json!(p);
+    }
+    if let Some(v) = verify_cmd {
+        payload["verify_cmd"] = json!(v);
+        payload["verify_mode"] = json!("command");
+    }
+    match crate::task_queue::ask_enqueue(&crate::paths::private_dir(), &rc::dir(), payload, Duration::from_secs(5)) {
+        Ok(v) if v["ok"] == true => {
+            println!("Queued task {} ({}).", v["task"]["id"].as_str().unwrap_or("?"), final_title);
+            0
+        }
+        Ok(v) => {
+            eprintln!("{}", v["error"].as_str().unwrap_or("Could not enqueue task."));
+            1
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
 /// Run with no window until told to stop. The exit code.
-pub fn run(version: &str) -> i32 {
+pub fn run(version: &str, args: &[String]) -> i32 {
+    let web_cfg = if crate::web_ui::ENABLED_ON_THIS_BUILD {
+        match crate::web_ui::parse_config(args, |k| std::env::var(k).ok()) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                eprintln!("{e}");
+                return 1;
+            }
+        }
+    } else {
+        None
+    };
     // the stop signals are waited for below, by this thread only: blocked before any thread starts, so every thread
     // the app starts inherits them blocked
     #[cfg(unix)]
@@ -170,7 +352,14 @@ pub fn run(version: &str) -> i32 {
         eprintln!("A developer self-test runs with the window only.");
         return 1;
     }
-    crate::app_services();
+    let web_state = match crate::app_services_with_web(web_cfg) {
+        Ok((_, ws)) => ws,
+        Err(e) => {
+            eprintln!("Local web server could not start: {e}");
+            crate::agents::shut_down();
+            return 1;
+        }
+    };
     // while none is paired, the first computer pairs with the code printed here, and what happens is said here
     crate::remote_host::set_headless();
     let port = match crate::remote_host::force_on() {
@@ -184,13 +373,49 @@ pub fn run(version: &str) -> i32 {
     let me = rc::identity();
     let paired = crate::remote_host::paired_count();
     let code = if paired == 0 { crate::remote_host::fresh_code() } else { None };
-    print!("{}", banner(version, me["name"].as_str().unwrap_or("this computer"), &addresses(), port, paired, code.as_ref()));
+    let addrs = addresses();
+    print!("{}", banner(version, me["name"].as_str().unwrap_or("this computer"), &addrs, port, paired, code.as_ref()));
+    if let Some(ws) = &web_state {
+        print!("{}", crate::web_ui::banner_lines(ws.bind_host, ws.port, &addrs, &ws.access_token));
+    }
     let _ = std::io::stdout().flush();
-    thread::spawn(|| {
+    let web_for_ipc = web_state.clone();
+    thread::spawn(move || {
         let dir = rc::dir();
         loop {
             if answer_request(&dir, code_for_terminal) {
                 println!("A new pairing code was asked for with --pair.");
+            }
+            if crate::web_ui::ENABLED_ON_THIS_BUILD {
+                crate::web_ui::answer_web_request(&dir, || match &web_for_ipc {
+                    Some(ws) => {
+                        let host_override = if ws.bind_host.is_unspecified() {
+                            addresses().into_iter().next()
+                        } else {
+                            None
+                        };
+                        Ok(json!({
+                            "url": ws.base_url(host_override.as_deref()),
+                            "login_url": ws.login_url(host_override.as_deref()),
+                            "token": ws.access_token,
+                        }))
+                    }
+                    None => Err("Local web UI is turned off (--no-web).".into()),
+                });
+                crate::task_queue::answer_enqueue(&dir, |mut payload| {
+                    if let Some(q) = payload["agent_id"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        let Some(ag) = crate::server_agents::find_by_name_or_id(q) else {
+                            return json!({"ok": false, "error": format!("No server agent matching `{q}` was found.")});
+                        };
+                        payload["agent_id"] = json!(ag.id);
+                    }
+                    let res = crate::task_queue::handle_post(&payload);
+                    if res["ok"] == true {
+                        crate::task_queue::wake_dispatcher();
+                        crate::agents::BUS.put("tasks_changed", json!({}));
+                    }
+                    res
+                });
             }
             thread::sleep(Duration::from_millis(400));
         }

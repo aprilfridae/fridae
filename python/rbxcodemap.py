@@ -17,7 +17,7 @@ The map folder holds:
   files.json  the slim per-file map Overview draws
   state.json  when it was built, how big it is, or why it failed
 """
-import io, json, os, re, shutil, sys, threading, time
+import io, json, os, re, sys, threading, time
 from contextlib import redirect_stdout, redirect_stderr
 
 import rbxpaths
@@ -434,7 +434,6 @@ def sync_shadow(project, out_dir):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump({"cleaner": CLEANER, "files": now}, f)
     # (another build saving its record at the same moment makes Windows refuse for an instant: retried there)
-    import rbxpaths
     rbxpaths.replace(tmp, record_path)
     return len(now), changed
 

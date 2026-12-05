@@ -275,8 +275,8 @@ function Lightning.silhouette(h, targets, options)
 			current = index
 			if index == 0 then clear() else build(frames[index]) end
 		end
-		if card then
-			local cam = workspace.CurrentCamera
+		local cam = workspace.CurrentCamera
+		if card and cam then
 			-- just in front of the camera, so it hides the whole world; the
 			-- AlwaysOnTop highlights still draw over it
 			card.CFrame = cam.CFrame * CFrame.new(0, 0, -1)

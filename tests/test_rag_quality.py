@@ -34,8 +34,6 @@ except ImportError:  # pragma: no cover
 
 
 def setUpModule():
-    if not HAS_NUMPY:
-        raise unittest.SkipTest("needs numpy")
     global _TMP, _PATCHES
     _TMP = tempfile.mkdtemp(prefix="rag quality é ")
     _PATCHES = [mock.patch.object(rbxpaths, "WORK", os.path.join(_TMP, "work")),
@@ -155,6 +153,7 @@ class ContextLineTests(Tmp):
             self.assertLessEqual(self.count(c["text"].split("\n")[0] + "\n" + c["text"].split("\n")[1] + "\n"),
                                  chunks.LIMIT // 4)
 
+    @unittest.skipUnless(HAS_NUMPY, "needs numpy")
     def test_format_version_bumped_so_old_indexes_rebuild_once(self):
         self.assertEqual(engine.FORMAT, 3)
         a = write(os.path.join(self.tmp, "kit", "Alpha.md"), "# Alpha\n\n## Coins\n\nShiny coins. [[Bravo]]\n")
@@ -339,6 +338,7 @@ class QdrantFilterTests(EngineFilterCases, unittest.TestCase):
         return QdrantStore(self.client)
 
 
+@unittest.skipUnless(HAS_NUMPY, "needs numpy")
 class MemFilterTests(EngineFilterCases, unittest.TestCase):
     def new_store(self):
         return MemStore(os.path.join(self.tmp, "rag", "light"))
@@ -397,6 +397,7 @@ class KeywordFilterTests(unittest.TestCase):
         self.assertNotIn("[guide ·", text)
 
 
+@unittest.skipUnless(HAS_NUMPY, "needs numpy")
 class ServiceFilterTests(unittest.TestCase):
     def test_filters_reach_the_engine_and_bad_ones_are_refused(self):
         seen = []
@@ -508,6 +509,7 @@ class QdrantLinkTests(LinkCases, unittest.TestCase):
         return QdrantStore(self.client)
 
 
+@unittest.skipUnless(HAS_NUMPY, "needs numpy")
 class MemLinkTests(LinkCases, unittest.TestCase):
     def new_store(self):
         return MemStore(os.path.join(self.tmp, "rag", "light"))

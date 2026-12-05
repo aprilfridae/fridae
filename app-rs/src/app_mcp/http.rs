@@ -106,15 +106,11 @@ fn lists(header: &str, media: &str) -> bool {
 
 /// A tool as tools/list shows it.
 fn listing(def: &ToolDef) -> Value {
-    let mut t = json!({
+    json!({
         "name": def.name, "title": def.title, "description": def.description, "inputSchema": (def.schema)(),
         "annotations": {"title": def.title, "readOnlyHint": def.hints.read_only, "destructiveHint": def.hints.destructive,
                         "idempotentHint": def.hints.idempotent, "openWorldHint": def.hints.open_world},
-    });
-    if def.always_load {
-        t["_meta"] = json!({"anthropic/alwaysLoad": true});
-    }
-    t
+    })
 }
 
 /// One request to `/mcp` from a tiny_http server (the app's local server, or a test's).
@@ -282,7 +278,10 @@ pub(crate) fn handle_parts(method: &str, headers: &[(String, String)], body: &[u
     // (8) the method
     let result = match rpc_method.unwrap_or("") {
         "ping" => json!({}),
-        "tools/list" => json!({"tools": listable().iter().filter(|d| exposure::listed(exposure, d.name)).map(listing).collect::<Vec<_>>()}),
+        "tools/list" => {
+            let is_dir = crate::server_agents::is_director_chat(&scope.chat);
+            json!({"tools": listable().iter().filter(|d| exposure::listed(exposure, d.name) && (!d.name.starts_with("director_") || is_dir)).map(listing).collect::<Vec<_>>()})
+        }
         "tools/call" => {
             let Some(name) = msg["params"]["name"].as_str() else {
                 return with_session(200, &json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": "Tool name is required."}}));
@@ -365,10 +364,10 @@ mod tests {
         // (with their full schemas, so no search first), well under ~10 KB
         let listed: Vec<Value> = crate::app_mcp::listable().iter().filter(|d| crate::app_mcp::exposure::listed(crate::app_mcp::exposure::Mode::DeferredProxy, d.name)).map(listing).collect();
         let names: Vec<&str> = listed.iter().map(|t| t["name"].as_str().unwrap()).collect();
-        for n in ["fridae_capabilities", "tool_search", "tool_call", "chat_launch", "chat_send", "chat_list", "project_list"] {
+        for n in ["fridae_capabilities", "tool_search", "tool_call"] {
             assert!(names.contains(&n), "{n} not in {names:?}");
         }
-        assert_eq!(names.len(), 7, "{names:?}");
+        assert_eq!(names.len(), 3, "{names:?}");
         assert!(listed.iter().all(|t| t["inputSchema"]["type"] == "object"));
         let size = serde_json::to_string(&json!({"tools": listed})).unwrap().len();
         assert!(size < 8_000, "{size} bytes");
@@ -671,7 +670,7 @@ mod tests {
                     "annotations": {"title": "Read a chat (test)", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true}})
         );
         let wait = tools.iter().find(|t| t["name"] == "test_wait").unwrap();
-        assert_eq!(wait["_meta"], json!({"anthropic/alwaysLoad": true}));
+        assert!(wait.get("_meta").is_none());
         assert!(tools.iter().all(|t| t["name"] != "tool_search" && t["name"] != "tool_call"));
         // without the test switch the test tools are never listed
         let r = post(Some(&key), Some(&sid), r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#);

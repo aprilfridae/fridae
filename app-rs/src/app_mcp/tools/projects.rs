@@ -18,7 +18,6 @@ pub fn defs() -> Vec<ToolDef> {
         hints: Hints::READ,
         access: reads,
         labels: labels_list,
-        always_load: false,
         handler: list,
     };
     vec![

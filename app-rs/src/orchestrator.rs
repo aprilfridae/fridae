@@ -270,13 +270,6 @@ impl EffectLane {
             map = self.cond.wait(map).unwrap_or_else(|e| e.into_inner());
         }
     }
-
-    /// Whether `chat_id` currently has queued or running capture work.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn has_pending(&self, chat_id: &str) -> bool {
-        let map = self.lanes.lock().unwrap_or_else(|e| e.into_inner());
-        map.get(chat_id).is_some_and(|l| l.pending > 0 || l.active)
-    }
 }
 
 pub static EFFECTS: LazyLock<EffectLane> = LazyLock::new(EffectLane::new);
@@ -359,13 +352,6 @@ impl LimitRecovery {
         let list = self.armed.lock().unwrap_or_else(|e| e.into_inner());
         let min_at = list.iter().map(|e| e.resume_at).reduce(f64::min)?;
         Some(Duration::from_secs_f64((min_at - now).max(0.0)))
-    }
-
-    /// Scheduled `resume_at` timestamp for `project`, if armed.
-    #[allow(dead_code)]
-    pub fn armed_for(&self, project: &str) -> Option<f64> {
-        let list = self.armed.lock().unwrap_or_else(|e| e.into_inner());
-        list.iter().find(|e| projects::same(&e.project, project)).map(|e| e.resume_at)
     }
 }
 
@@ -473,7 +459,7 @@ mod tests {
 
         TEST_LANE.await_pending("chat-a");
         assert_eq!(*order.lock().unwrap(), vec![1, 2]);
-        assert!(!TEST_LANE.has_pending("chat-a"));
+        assert!(!TEST_LANE.lanes.lock().unwrap().get("chat-a").is_some_and(|l| l.pending > 0 || l.active));
     }
 
     #[test]
@@ -494,8 +480,8 @@ mod tests {
         // After grace period elapses: /proj/a pops while /proj/b stays armed.
         let due = rec.take_due(now + 60.0 + RECOVERY_GRACE_SECS + 0.1);
         assert_eq!(due, vec![("/proj/a".to_string(), "lead-1".to_string())]);
-        assert!(rec.armed_for("/proj/a").is_none());
-        assert!(rec.armed_for("/proj/b").is_some());
+        assert!(!rec.armed.lock().unwrap().iter().any(|e| projects::same(&e.project, "/proj/a")));
+        assert!(rec.armed.lock().unwrap().iter().any(|e| projects::same(&e.project, "/proj/b")));
 
         assert!(rec.cancel_for_lead("lead-2"));
         assert!(rec.next_delay(now).is_none());

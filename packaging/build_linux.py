@@ -43,7 +43,10 @@ Exec=Fridae %U
 Icon=fridae
 Terminal=false
 Categories=Development;
-StartupWMClass=Fridae
+Keywords=ai;coding;roblox;assistant;
+StartupWMClass=fridae
+StartupNotify=true
+SingleMainWindow=true
 X-AppImage-Version={version}
 """
 # the AppImage's start: GTK's and WebKit's hooks from linuxdeploy's plugins, then the program. The working folder is
@@ -61,15 +64,24 @@ exec "$APPDIR/usr/lib/fridae/Fridae" "$@"
 
 # the .tar.gz's folder: adds Fridae to the desktop's app list, pointing at the folder wherever it was unpacked
 INSTALL_LAUNCHER = """#!/bin/sh
+set -eu
 # Adds Fridae to your desktop's list of apps (for this folder, wherever you unpacked it).
 HERE="$(cd "$(dirname "$0")" && pwd)"
 apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
-icons="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/256x256/apps"
+icon_root="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor"
+icons="$icon_root/256x256/apps"
 mkdir -p "$apps" "$icons"
 cp "$HERE/fridae.png" "$icons/fridae.png"
-# the folder's name goes into sed's replacement, where & and | and \\ mean something: each gets a backslash first
-esc="$(printf '%s' "$HERE" | sed 's/[&|\\\\]/\\\\&/g')"
+# Escape Desktop Entry Exec quoting characters (\\, ", $, `) and %, then sed replacement chars (&, |, \\)
+desk="$(printf '%s' "$HERE" | sed -e 's/\\\\/\\\\\\\\/g' -e 's/[\\"$`]/\\\\&/g' -e 's/%/%%/g')"
+esc="$(printf '%s' "$desk" | sed 's/[&|\\\\]/\\\\&/g')"
 sed "s|^Exec=.*|Exec=\\"$esc/Fridae\\" %U|" "$HERE/fridae.desktop" > "$apps/fridae.desktop"
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database -q "$apps" 2>/dev/null || true
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -q -t -f "$icon_root" 2>/dev/null || true
+fi
 echo "Fridae is in your apps now."
 """
 
@@ -108,16 +120,27 @@ def asset_name(ext, headless=False):
 # the server build's program: the app with no window (app-rs's `window` feature off), always headless
 HEADLESS_NAME = "fridae-headless"
 SERVICE = os.path.join(KIT, "packaging", "linux", "fridae-headless.service")
-HEADLESS_README = """Fridae for a server: no window, driven from Fridae on your other computers (home network only).
+HEADLESS_README = """Fridae for a server: no window, with a built-in local web UI and remote pairing (home network only).
 
-  ./fridae-headless               start it; it prints this computer's name and address
-  ./fridae-headless --pair        a one-time pairing code from the running one (for a computer added by address)
-  ./fridae-headless --unpair-all  forget every paired computer (while it is stopped)
+  ./fridae-headless                      start it; prints the local web UI sign-in link and pairing address
+  ./fridae-headless --web-url            print the running server's local web UI link and access token
+  ./fridae-headless --enqueue ...        queue a verified task for an always-on agent (--agent, --project, --verify)
+  ./fridae-headless --web-host 0.0.0.0   also expose the web UI on your LAN/Tailscale interface (default: 127.0.0.1)
+  ./fridae-headless --web-port 8080      use a specific port for the web UI (default: 47528)
+  ./fridae-headless --web-allowed-hosts  comma-separated hostnames allowed behind a local TLS reverse proxy
+  ./fridae-headless --no-web             disable the browser web UI (remote pairing only)
+  ./fridae-headless --pair               a one-time pairing code from the running one (for a computer added by address)
+  ./fridae-headless --unpair-all         forget every paired computer (while it is stopped)
 
-Then on your Mac or laptop: Settings > Other computers, press Pair beside this computer. A server with nothing
-paired prints a one-time code when it starts, and the first computer must enter it; after that, a new computer asks
-and you press Allow on one that is already paired. Pick this computer with the
-computer chip when you start a chat.
+Local website (browser):
+  By default, the web UI listens on 127.0.0.1:47528. Open the sign-in link printed at startup, or forward it over SSH:
+    ssh -L 47528:127.0.0.1:47528 <user>@<server>
+  Environment equivalents for systemd / Docker: FRIDAE_WEB_HOST, FRIDAE_WEB_PORT, FRIDAE_WEB_ALLOWED_HOSTS, FRIDAE_NO_WEB=1.
+
+Pairing from Fridae on your Mac or laptop:
+  Settings > Other computers, press Pair beside this computer. A server with nothing paired prints a one-time code when
+  it starts, and the first computer must enter it; after that, a new computer asks and you press Allow on one that is
+  already paired. Pick this computer with the computer chip when you start a chat.
 
 Sign in to each AI here first, over SSH, with its own login (for example run `claude`, then /login).
 

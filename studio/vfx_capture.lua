@@ -36,7 +36,20 @@ function K.start(effect, at, opts)
 	-- Nothing plays yet: the first to() call starts it, so particles are never
 	-- frozen at birth.
 	if opts.play then
-		local fn, err = loadstring("local Emit, effect, at, parent = ...\n" .. opts.play)
+		local fn, err
+		if type(opts.play) == "function" then
+			fn = opts.play
+		elseif type(opts.play) == "string" then
+			local okLoad, loaded, loadErr = pcall(loadstring, "local Emit, effect, at, parent = ...\n" .. opts.play)
+			if not okLoad then
+				K.stop()
+				error("play code could not be compiled (loadstring unavailable: " .. tostring(loaded) .. "); pass a Lua function in opts.play instead")
+			end
+			fn, err = loaded, loadErr
+		else
+			K.stop()
+			error("opts.play must be a Lua function or Luau code string")
+		end
 		if not fn then K.stop() error("play code: " .. tostring(err)) end
 		K.begin = function()
 			local h = fn(K.Emit, tpl, cf, K.folder)
@@ -77,10 +90,23 @@ function K.to(t, slow)
 	end
 	local h = K.h
 	if h.finished then return string.format("ended (t=%.3f): nothing left to see", h.time) end
+	local deadline = os.clock() + math.max(15, math.max(0, t - h.time) * 15 + 10)
 	h:setTimeScale(1)
-	while not h.finished and h.time < t - 0.06 do task.wait() end
+	while not h.finished and h.time < t - 0.06 do
+		if os.clock() > deadline then
+			h:setTimeScale(slow or 0)
+			return string.format("timed out waiting for t=%.3f (reached t=%.3f)", t, h.time)
+		end
+		task.wait()
+	end
 	h:setTimeScale(0.08)
-	while not h.finished and h.time < t do task.wait() end
+	while not h.finished and h.time < t do
+		if os.clock() > deadline then
+			h:setTimeScale(slow or 0)
+			return string.format("timed out waiting for t=%.3f (reached t=%.3f)", t, h.time)
+		end
+		task.wait()
+	end
 	if h.finished then return string.format("ended at t=%.3f", h.time) end
 	h:setTimeScale(slow or 0)
 	return string.format("holding at t=%.3f of %.2f", h.time, h.duration)

@@ -6,7 +6,6 @@ use tao::event_loop::EventLoopProxy;
 use crate::window::Ui;
 
 pub struct Tray {
-    #[allow(dead_code)]
     proxy: EventLoopProxy<Ui>,
     inner: Option<imp::Handle>,
 }
@@ -156,6 +155,10 @@ mod imp {
     use std::ffi::c_void;
     use std::mem::{size_of, zeroed};
     use std::ptr::null_mut;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
 
     use tao::event_loop::EventLoopProxy;
 
@@ -163,13 +166,13 @@ mod imp {
 
     const ICO_BYTES: &[u8] = include_bytes!("../../ui/fridae.ico");
 
+    const WM_NULL: u32 = 0x0000;
     const WM_APP: u32 = 0x8000;
     const WM_TRAY: u32 = WM_APP + 42;
     const WM_DESTROY: u32 = 0x0002;
     const WM_COMMAND: u32 = 0x0111;
     const WM_LBUTTONUP: u32 = 0x0202;
     const WM_LBUTTONDBLCLK: u32 = 0x0203;
-    const WM_RBUTTONUP: u32 = 0x0205;
     const WM_CONTEXTMENU: u32 = 0x007B;
 
     const NIM_ADD: u32 = 0x0000_0000;
@@ -259,6 +262,7 @@ mod imp {
         fn AppendMenuW(h_menu: isize, u_flags: u32, u_id_new_item: usize, lp_new_item: *const u16) -> i32;
         fn DestroyMenu(h_menu: isize) -> i32;
         fn TrackPopupMenuEx(h_menu: isize, u_flags: u32, x: i32, y: i32, hwnd: isize, lptpm: *const c_void) -> i32;
+        fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
         fn SetForegroundWindow(hwnd: isize) -> i32;
         fn GetCursorPos(lp_point: *mut Point) -> i32;
         fn CreateIconFromResourceEx(
@@ -283,13 +287,14 @@ mod imp {
         proxy: EventLoopProxy<Ui>,
         taskbar_msg: u32,
         icon: isize,
+        in_menu: AtomicBool,
     }
 
     pub struct Handle {
         hwnd: isize,
         icon: isize,
         hinst: isize,
-        state: *mut State,
+        state: *const State,
     }
 
     impl Drop for Handle {
@@ -297,13 +302,17 @@ mod imp {
             unsafe {
                 let mut nid = make_nid(self.hwnd, self.icon);
                 let _ = Shell_NotifyIconW(NIM_DELETE, &mut nid);
+                // Clear GWLP_USERDATA before DestroyWindow / releasing our Arc ref so no new
+                // wnd_proc frame can clone State, while any active TrackPopupMenuEx frame keeps
+                // its own Arc ref alive until it returns.
+                SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
                 let _ = DestroyWindow(self.hwnd);
                 if self.icon != 0 {
                     let _ = DestroyIcon(self.icon);
                 }
                 let cls = wide("FridaeTrayWindow");
                 let _ = UnregisterClassW(cls.as_ptr(), self.hinst);
-                drop(Box::from_raw(self.state));
+                drop(Arc::from_raw(self.state));
             }
         }
     }
@@ -360,7 +369,18 @@ mod imp {
         unsafe { CreateIconFromResourceEx(ICO_BYTES[off as usize..].as_ptr(), size, 1, 0x0003_0000, 32, 32, 0) }
     }
 
-    unsafe fn show_menu(hwnd: isize) {
+    struct MenuGuard<'a>(&'a AtomicBool);
+    impl Drop for MenuGuard<'_> {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::Release);
+        }
+    }
+
+    unsafe fn show_menu(hwnd: isize, st: &State) {
+        if st.in_menu.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let _guard = MenuGuard(&st.in_menu);
         unsafe {
             let menu = CreatePopupMenu();
             if menu == 0 {
@@ -375,6 +395,8 @@ mod imp {
             let _ = GetCursorPos(&mut pt);
             let _ = SetForegroundWindow(hwnd);
             let _ = TrackPopupMenuEx(menu, TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, hwnd, null_mut());
+            // Required per MSDN TrackPopupMenuEx docs to ensure the next task switch / dismiss works cleanly.
+            let _ = PostMessageW(hwnd, WM_NULL, 0, 0);
             let _ = DestroyMenu(menu);
         }
     }
@@ -383,7 +405,10 @@ mod imp {
         unsafe {
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const State;
             if !ptr.is_null() {
-                let st = &*ptr;
+                // Hold an Arc ref for the duration of this wnd_proc call (including any nested
+                // TrackPopupMenuEx modal loop) so Handle::drop cannot free State underneath us.
+                Arc::increment_strong_count(ptr);
+                let st = Arc::from_raw(ptr);
                 if msg == st.taskbar_msg && st.taskbar_msg != 0 {
                     let mut nid = make_nid(hwnd, st.icon);
                     if Shell_NotifyIconW(NIM_ADD, &mut nid) != 0 {
@@ -399,7 +424,10 @@ mod imp {
                             WM_LBUTTONUP | WM_LBUTTONDBLCLK => {
                                 let _ = st.proxy.send_event(Ui::Front);
                             }
-                            WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(hwnd),
+                            // Under NOTIFYICON_VERSION_4, right-click delivers WM_RBUTTONUP followed
+                            // by WM_CONTEXTMENU (and keyboard triggers WM_CONTEXTMENU); handle only
+                            // WM_CONTEXTMENU so the popup menu does not open twice.
+                            WM_CONTEXTMENU => show_menu(hwnd, &st),
                             _ => {}
                         }
                         return 0;
@@ -452,17 +480,18 @@ mod imp {
             let icon = load_icon();
             let tc = wide("TaskbarCreated");
             let taskbar_msg = RegisterWindowMessageW(tc.as_ptr());
-            let state = Box::into_raw(Box::new(State { proxy, taskbar_msg, icon }));
+            let state = Arc::into_raw(Arc::new(State { proxy, taskbar_msg, icon, in_menu: AtomicBool::new(false) }));
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, state as isize);
 
             let mut nid = make_nid(hwnd, icon);
             if Shell_NotifyIconW(NIM_ADD, &mut nid) == 0 {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 let _ = DestroyWindow(hwnd);
                 if icon != 0 {
                     let _ = DestroyIcon(icon);
                 }
                 let _ = UnregisterClassW(cls.as_ptr(), hinst);
-                drop(Box::from_raw(state));
+                drop(Arc::from_raw(state));
                 return None;
             }
             nid.u_version_or_timeout = NOTIFYICON_VERSION_4;
@@ -484,9 +513,19 @@ mod imp {
 
     const ICON_PNG: &[u8] = include_bytes!("../../ui/fridae-icon.png");
 
+    struct DlHandle(*mut c_void);
+
+    impl Drop for DlHandle {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { libc::dlclose(self.0) };
+            }
+        }
+    }
+
     struct GtkApi {
-        _gtk: *mut c_void,
-        _gobject: *mut c_void,
+        _gtk: DlHandle,
+        _gobject: DlHandle,
         menu_new: unsafe extern "C" fn() -> *mut c_void,
         menu_item_new: unsafe extern "C" fn(*const c_char) -> *mut c_void,
         sep_new: unsafe extern "C" fn() -> *mut c_void,
@@ -505,12 +544,14 @@ mod imp {
             *mut c_void,
             *const c_void,
             c_uint,
-        ) -> usize,
+        ) -> libc::c_ulong,
+        signal_disconnect: unsafe extern "C" fn(*mut c_void, libc::c_ulong),
+        object_ref_sink: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
         object_unref: unsafe extern "C" fn(*mut c_void),
     }
 
     struct AppIndApi {
-        _lib: *mut c_void,
+        _lib: DlHandle,
         new: unsafe extern "C" fn(*const c_char, *const c_char, c_int) -> *mut c_void,
         set_icon_theme_path: unsafe extern "C" fn(*mut c_void, *const c_char),
         set_icon_full: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char),
@@ -526,33 +567,61 @@ mod imp {
     }
 
     enum Kind {
-        AppIndicator { ind: *mut c_void, set_status: unsafe extern "C" fn(*mut c_void, c_int) },
-        StatusIcon { icon: *mut c_void, set_visible: unsafe extern "C" fn(*mut c_void, c_int) },
+        AppIndicator {
+            ind: *mut c_void,
+            set_status: unsafe extern "C" fn(*mut c_void, c_int),
+        },
+        StatusIcon {
+            icon: *mut c_void,
+            set_visible: unsafe extern "C" fn(*mut c_void, c_int),
+            activate_sig: libc::c_ulong,
+            popup_sig: libc::c_ulong,
+        },
     }
 
     pub struct Handle {
         kind: Kind,
         menu: *mut c_void,
-        gtk: GtkApi,
-        _ind: Option<AppIndApi>,
+        open_item: *mut c_void,
+        quit_item: *mut c_void,
+        open_sig: libc::c_ulong,
+        quit_sig: libc::c_ulong,
         cb: *mut CbData,
+        // Libraries stay loaded until after Handle::drop finishes calling GTK/AppIndicator/GObject
+        // teardown functions; Rust then drops these fields and `DlHandle::drop` calls `dlclose`.
+        _ind: Option<AppIndApi>,
+        gtk: GtkApi,
     }
 
     impl Drop for Handle {
         fn drop(&mut self) {
             unsafe {
+                // Disconnect all signal handlers before destroying/unreffing widgets or freeing `cb`.
+                if !self.open_item.is_null() && self.open_sig != 0 {
+                    (self.gtk.signal_disconnect)(self.open_item, self.open_sig);
+                }
+                if !self.quit_item.is_null() && self.quit_sig != 0 {
+                    (self.gtk.signal_disconnect)(self.quit_item, self.quit_sig);
+                }
                 match self.kind {
                     Kind::AppIndicator { ind, set_status } => {
                         set_status(ind, 0); // APP_INDICATOR_STATUS_PASSIVE
                         (self.gtk.object_unref)(ind);
                     }
-                    Kind::StatusIcon { icon, set_visible } => {
+                    Kind::StatusIcon { icon, set_visible, activate_sig, popup_sig } => {
+                        if activate_sig != 0 {
+                            (self.gtk.signal_disconnect)(icon, activate_sig);
+                        }
+                        if popup_sig != 0 {
+                            (self.gtk.signal_disconnect)(icon, popup_sig);
+                        }
                         set_visible(icon, 0);
                         (self.gtk.object_unref)(icon);
                     }
                 }
                 if !self.menu.is_null() {
                     (self.gtk.widget_destroy)(self.menu);
+                    (self.gtk.object_unref)(self.menu);
                 }
                 drop(Box::from_raw(self.cb));
             }
@@ -570,7 +639,7 @@ mod imp {
 
     unsafe fn open_any(names: &[&core::ffi::CStr]) -> *mut c_void {
         for n in names {
-            let p = unsafe { libc::dlopen(n.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL) };
+            let p = unsafe { libc::dlopen(n.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL | libc::RTLD_NODELETE) };
             if !p.is_null() {
                 return p;
             }
@@ -579,53 +648,76 @@ mod imp {
     }
 
     unsafe fn load_gtk() -> Option<GtkApi> {
-        let gtk = unsafe { open_any(&[c"libgtk-3.so.0", c"libgtk-3.so"]) };
-        let gobject = unsafe { open_any(&[c"libgobject-2.0.so.0", c"libgobject-2.0.so"]) };
-        if gtk.is_null() || gobject.is_null() {
+        let gtk = DlHandle(unsafe { open_any(&[c"libgtk-3.so.0", c"libgtk-3.so"]) });
+        let gobject = DlHandle(unsafe { open_any(&[c"libgobject-2.0.so.0", c"libgobject-2.0.so"]) });
+        if gtk.0.is_null() || gobject.0.is_null() {
             return None;
         }
         unsafe {
+            let menu_new = sym(gtk.0, c"gtk_menu_new")?;
+            let menu_item_new = sym(gtk.0, c"gtk_menu_item_new_with_label")?;
+            let sep_new = sym(gtk.0, c"gtk_separator_menu_item_new")?;
+            let menu_append = sym(gtk.0, c"gtk_menu_shell_append")?;
+            let widget_show_all = sym(gtk.0, c"gtk_widget_show_all")?;
+            let widget_destroy = sym(gtk.0, c"gtk_widget_destroy")?;
+            let status_new_file = sym(gtk.0, c"gtk_status_icon_new_from_file")?;
+            let status_set_visible = sym(gtk.0, c"gtk_status_icon_set_visible")?;
+            let status_set_title = sym(gtk.0, c"gtk_status_icon_set_title")?;
+            let status_set_tooltip = sym(gtk.0, c"gtk_status_icon_set_tooltip_text")?;
+            let menu_popup_at_pointer = sym(gtk.0, c"gtk_menu_popup_at_pointer")?;
+            let signal_connect = sym(gobject.0, c"g_signal_connect_data")?;
+            let signal_disconnect = sym(gobject.0, c"g_signal_handler_disconnect")?;
+            let object_ref_sink = sym(gobject.0, c"g_object_ref_sink")?;
+            let object_unref = sym(gobject.0, c"g_object_unref")?;
             Some(GtkApi {
                 _gtk: gtk,
                 _gobject: gobject,
-                menu_new: sym(gtk, c"gtk_menu_new")?,
-                menu_item_new: sym(gtk, c"gtk_menu_item_new_with_label")?,
-                sep_new: sym(gtk, c"gtk_separator_menu_item_new")?,
-                menu_append: sym(gtk, c"gtk_menu_shell_append")?,
-                widget_show_all: sym(gtk, c"gtk_widget_show_all")?,
-                widget_destroy: sym(gtk, c"gtk_widget_destroy")?,
-                status_new_file: sym(gtk, c"gtk_status_icon_new_from_file")?,
-                status_set_visible: sym(gtk, c"gtk_status_icon_set_visible")?,
-                status_set_title: sym(gtk, c"gtk_status_icon_set_title")?,
-                status_set_tooltip: sym(gtk, c"gtk_status_icon_set_tooltip_text")?,
-                menu_popup_at_pointer: sym(gtk, c"gtk_menu_popup_at_pointer")?,
-                signal_connect: sym(gobject, c"g_signal_connect_data")?,
-                object_unref: sym(gobject, c"g_object_unref")?,
+                menu_new,
+                menu_item_new,
+                sep_new,
+                menu_append,
+                widget_show_all,
+                widget_destroy,
+                status_new_file,
+                status_set_visible,
+                status_set_title,
+                status_set_tooltip,
+                menu_popup_at_pointer,
+                signal_connect,
+                signal_disconnect,
+                object_ref_sink,
+                object_unref,
             })
         }
     }
 
     unsafe fn load_ind() -> Option<AppIndApi> {
-        let lib = unsafe {
+        let lib = DlHandle(unsafe {
             open_any(&[
                 c"libayatana-appindicator3.so.1",
                 c"libayatana-appindicator3.so",
                 c"libappindicator3.so.1",
                 c"libappindicator3.so",
             ])
-        };
-        if lib.is_null() {
+        });
+        if lib.0.is_null() {
             return None;
         }
         unsafe {
+            let new = sym(lib.0, c"app_indicator_new")?;
+            let set_icon_theme_path = sym(lib.0, c"app_indicator_set_icon_theme_path")?;
+            let set_icon_full = sym(lib.0, c"app_indicator_set_icon_full")?;
+            let set_status = sym(lib.0, c"app_indicator_set_status")?;
+            let set_menu = sym(lib.0, c"app_indicator_set_menu")?;
+            let set_title = sym(lib.0, c"app_indicator_set_title")?;
             Some(AppIndApi {
                 _lib: lib,
-                new: sym(lib, c"app_indicator_new")?,
-                set_icon_theme_path: sym(lib, c"app_indicator_set_icon_theme_path")?,
-                set_icon_full: sym(lib, c"app_indicator_set_icon_full")?,
-                set_status: sym(lib, c"app_indicator_set_status")?,
-                set_menu: sym(lib, c"app_indicator_set_menu")?,
-                set_title: sym(lib, c"app_indicator_set_title")?,
+                new,
+                set_icon_theme_path,
+                set_icon_full,
+                set_status,
+                set_menu,
+                set_title,
             })
         }
     }
@@ -669,6 +761,12 @@ mod imp {
         let (dir_c, file_c) = ensure_icon_files()?;
         unsafe {
             let menu = (gtk.menu_new)();
+            if menu.is_null() {
+                return None;
+            }
+            // Sink the floating reference so Handle owns a balanced strong ref whether or not
+            // AppIndicator also refs `menu`.
+            (gtk.object_ref_sink)(menu);
             let open_lbl = c"Open Fridae";
             let quit_lbl = c"Quit Fridae";
             let open_item = (gtk.menu_item_new)(open_lbl.as_ptr());
@@ -680,8 +778,8 @@ mod imp {
             (gtk.widget_show_all)(menu);
 
             let cb = Box::into_raw(Box::new(CbData { proxy, menu, popup: gtk.menu_popup_at_pointer }));
-            (gtk.signal_connect)(open_item, c"activate".as_ptr(), on_open as *const c_void, cb as *mut c_void, null(), 0);
-            (gtk.signal_connect)(quit_item, c"activate".as_ptr(), on_quit as *const c_void, cb as *mut c_void, null(), 0);
+            let open_sig = (gtk.signal_connect)(open_item, c"activate".as_ptr(), on_open as *const c_void, cb as *mut c_void, null(), 0);
+            let quit_sig = (gtk.signal_connect)(quit_item, c"activate".as_ptr(), on_quit as *const c_void, cb as *mut c_void, null(), 0);
 
             if let Some(ind_api) = load_ind() {
                 // category 0 = APP_INDICATOR_CATEGORY_APPLICATION_STATUS
@@ -695,9 +793,13 @@ mod imp {
                     return Some(Handle {
                         kind: Kind::AppIndicator { ind, set_status: ind_api.set_status },
                         menu,
-                        gtk,
-                        _ind: Some(ind_api),
+                        open_item,
+                        quit_item,
+                        open_sig,
+                        quit_sig,
                         cb,
+                        _ind: Some(ind_api),
+                        gtk,
                     });
                 }
             }
@@ -708,20 +810,31 @@ mod imp {
                 if !icon.is_null() {
                     (gtk.status_set_title)(icon, c"Fridae".as_ptr());
                     (gtk.status_set_tooltip)(icon, c"Fridae".as_ptr());
-                    (gtk.signal_connect)(icon, c"activate".as_ptr(), on_open as *const c_void, cb as *mut c_void, null(), 0);
-                    (gtk.signal_connect)(icon, c"popup-menu".as_ptr(), on_popup as *const c_void, cb as *mut c_void, null(), 0);
+                    let activate_sig = (gtk.signal_connect)(icon, c"activate".as_ptr(), on_open as *const c_void, cb as *mut c_void, null(), 0);
+                    let popup_sig = (gtk.signal_connect)(icon, c"popup-menu".as_ptr(), on_popup as *const c_void, cb as *mut c_void, null(), 0);
                     (gtk.status_set_visible)(icon, 1);
                     return Some(Handle {
-                        kind: Kind::StatusIcon { icon, set_visible: gtk.status_set_visible },
+                        kind: Kind::StatusIcon { icon, set_visible: gtk.status_set_visible, activate_sig, popup_sig },
                         menu,
-                        gtk,
-                        _ind: None,
+                        open_item,
+                        quit_item,
+                        open_sig,
+                        quit_sig,
                         cb,
+                        _ind: None,
+                        gtk,
                     });
                 }
             }
 
+            if open_sig != 0 {
+                (gtk.signal_disconnect)(open_item, open_sig);
+            }
+            if quit_sig != 0 {
+                (gtk.signal_disconnect)(quit_item, quit_sig);
+            }
             (gtk.widget_destroy)(menu);
+            (gtk.object_unref)(menu);
             drop(Box::from_raw(cb));
             None
         }

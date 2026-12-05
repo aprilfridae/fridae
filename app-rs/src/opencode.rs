@@ -905,13 +905,6 @@ pub fn model_name(id: &str) -> String {
     })
 }
 
-/// What OpenCode can do in Full auto or in Studio that Claude Code cannot there, as one plain line the page shows under
-/// the message box. Nothing known: Claude Code runs both with every check off, while OpenCode keeps its deny rules
-/// (measured, see DEVELOPING.md). A gap found later goes here.
-pub fn gaps() -> Value {
-    json!({"full": null, "studio": null})
-}
-
 // -------------------------------------------------------------- permissions
 
 /// A path as a pattern: OpenCode's patterns know only `*` and `?`, so those characters in a path become `?` (one
@@ -1004,13 +997,35 @@ fn short_starts(name: &str) -> Option<(String, String)> {
 }
 
 /// Windows: the patterns of a protected path's short (8.3) spellings: for each part that has a short name, the path up
-/// to it, then that short name's start and `~` (`C:/Users/a/CLAUDE~*`, `C:/Users/a/CL????~*`), whatever follows (so
-/// every mix of long and short parts is covered by the first short one). A part `.*` (every hidden name) gives a name
-/// of one to six characters and `~`. Only names that start that way are refused, not every name with a `~`.
+/// to it, then that short name's start and `~` (`C:/Users/a/CLAUDE~*`, `C:/Users/a/CL????~*`). When the shortened part
+/// is an ancestor directory (such as a >8-char username `C:/Users/runneradmin`), the pattern still constrains the
+/// final protected component (in both its long and short forms) so shortening an ancestor never denies unrelated files
+/// under that ancestor (such as `%TEMP%` or `tool-output/tool_1` under `C:/Users/RUNNER~1/`). A part `.*` (every
+/// hidden name) gives a name of one to six characters and `~`. Only names that start that way are refused, not every
+/// name with a `~`.
 fn short_forms(pattern: &str) -> Vec<String> {
     let parts: Vec<&str> = pattern.split('/').collect();
+    // Ignore trailing `*` when finding the target component (e.g. `.opencode/*`, `*/.git/*`).
+    let Some(last_idx) = parts.iter().rposition(|p| *p != "*") else {
+        return Vec::new();
+    };
+    let last = parts[last_idx];
+    let tail_forms: Vec<String> = if last == ".*" {
+        let mut t = vec![".*".to_string()];
+        t.extend((1..=6).map(|n| format!("{}~*", "?".repeat(n))));
+        t
+    } else if let Some((six, two)) = short_starts(last) {
+        let mut t = vec![last.to_string(), format!("{last}/*"), format!("{six}~*")];
+        let hashed = format!("{two}????~*");
+        if !t.contains(&hashed) {
+            t.push(hashed);
+        }
+        t
+    } else {
+        vec![last.to_string(), format!("{last}/*")]
+    };
     let mut out: Vec<String> = Vec::new();
-    for (i, c) in parts.iter().enumerate() {
+    for (i, c) in parts[..=last_idx].iter().enumerate() {
         let head = if i == 0 { String::new() } else { format!("{}/", parts[..i].join("/")) };
         let starts: Vec<String> = if *c == ".*" {
             (1..=6).map(|n| "?".repeat(n)).collect()
@@ -1020,9 +1035,18 @@ fn short_forms(pattern: &str) -> Vec<String> {
             continue;
         };
         for st in starts {
-            let f = format!("{head}{st}~*");
-            if !out.contains(&f) {
-                out.push(f);
+            if i == last_idx {
+                let f = format!("{head}{st}~*");
+                if !out.contains(&f) {
+                    out.push(f);
+                }
+            } else {
+                for tail in &tail_forms {
+                    let f = format!("{head}{st}~*/{tail}");
+                    if !out.contains(&f) {
+                        out.push(f);
+                    }
+                }
             }
         }
     }
@@ -1070,15 +1094,15 @@ fn windows_open(a: &str) -> Vec<Value> {
     r
 }
 
-/// A folder's patterns, as written and as the system resolves it (/tmp is /private/tmp on a Mac): OpenCode matches
-/// the resolved path.
+/// A folder's patterns, as written and as the system resolves it (/tmp is /private/tmp on a Mac, and on Windows an
+/// 8.3 short ancestor like `RUNNER~1` resolves to `runneradmin` even when the leaf file does not exist yet): OpenCode
+/// matches the resolved path.
 fn spellings(dir: &Path) -> Vec<String> {
     let mut out = vec![as_pattern(dir)];
-    if let Ok(real) = dir.canonicalize() {
-        let r = as_pattern(&real);
-        if !out.contains(&r) {
-            out.push(r);
-        }
+    let real = paths::real_as_far_as_exists(dir);
+    let r = as_pattern(&real);
+    if !out.contains(&r) {
+        out.push(r);
     }
     out
 }
@@ -1506,10 +1530,23 @@ pub fn own_store() -> PathBuf {
 pub fn servers_config(agent_id: &str, servers: &Value, extra: &[(String, String)], toolbox: Option<&crate::app_mcp::Wire>) -> Vec<(String, Value)> {
     let mut out = Vec::new();
     for (name, s) in servers.as_object().unwrap_or(&Map::new()) {
+        let is_http = s["type"].as_str() == Some("http") || (s["url"].is_string() && s["command"].is_null());
+        if is_http {
+            let Some(url) = s["url"].as_str().filter(|u| !u.is_empty()) else { continue };
+            let mut remote = json!({"type": "remote", "url": url, "oauth": false, "timeout": {"execution": 900_000}});
+            if let Some(hdrs) = s["headers"].as_object().filter(|m| !m.is_empty()) {
+                remote["headers"] = Value::Object(hdrs.clone());
+            }
+            out.push((server_name(agent_id, name), remote));
+            continue;
+        }
         let mut command: Vec<Value> = vec![s["command"].clone()];
         command.extend(s["args"].as_array().cloned().unwrap_or_default());
         let mut environment = s["env"].as_object().cloned().unwrap_or_default();
         for (k, v) in extra {
+            if name != "rbxkit" && (k == "GEMINI_API_KEY" || k == "GOOGLE_API_KEY") {
+                continue;
+            }
             environment.entry(k.clone()).or_insert_with(|| json!(v));
         }
         // the server's password never reaches a tool server
@@ -2826,9 +2863,13 @@ pub fn exam_probe(ids: &[String]) -> Value {
     json!({"models": mine, "schemas_with_variant": with_variant, "shapes": shapes})
 }
 
-/// Whether two folders' names are one folder (as written, or once links in them are followed).
+/// Whether two folders' names are one folder (as written, or once links/8.3 names in them are followed).
 fn same_folder(a: &Path, b: &Path) -> bool {
-    a == b || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
+    if a == b {
+        return true;
+    }
+    let (ra, rb) = (paths::real_as_far_as_exists(a), paths::real_as_far_as_exists(b));
+    ra == rb || (cfg!(windows) && paths::compare_key(&ra) == paths::compare_key(&rb))
 }
 
 /// Sessions a writer left in the writers' folder (the app was closed, or the server ended, before it could remove
@@ -3903,10 +3944,10 @@ mod tests {
                 c.push((a, ok, "allow"));
             }
         }
-        // glob and grep are checked by their pattern; in Ask me they ask, and the app answers by their folder
-        // (`decide_search`)
+        // glob and grep are checked by their pattern; in every mode (Full auto too) they ask, and the app answers by
+        // their folder (`decide_search`)
         for (a, pat) in [("grep", "// TODO"), ("grep", "local x: number"), ("grep", "end "), ("glob", "*.lua"), ("glob", "src/**/*.")] {
-            c.push((a, pat, if full { "allow" } else { "ask" }));
+            c.push((a, pat, "ask"));
         }
         if full {
             for ok in ["D:/elsewhere/x", "../sibling/x.lua", "../../other/a/b.lua", "C:/Users/a/Documents/x~1/y.txt"] {
@@ -5039,15 +5080,26 @@ mod tests {
         deny_secrets(&mut r, &paths::app_secrets(), f.location);
         assert_eq!(decides(&r, "read", &format!("{}/token", as_pattern(&crate::github::folder()))), "deny");
         // OpenCode's own sign-in is, its data folder around it is not: it saves cut-off tool output there for the
-        // agent to read and search (a deny rule would beat every mode)
-        let data = own_store().join("data").join("opencode");
-        for a in ["read", "grep"] {
-            assert_eq!(decides(&r, a, &as_pattern(&data.join("auth.json"))), "deny", "{a}");
-            assert_eq!(decides(&r, a, &as_pattern(&data.join("mcp-auth.json"))), "deny", "{a}");
+        // agent to read and search (a deny rule would beat every mode). Checked for both raw and canonicalized store
+        // paths (on Windows CI, `%TEMP%` carries an 8.3 short component `RUNNER~1` while `USERPROFILE` uses `runneradmin`).
+        for base in [own_store(), paths::real_as_far_as_exists(&own_store())] {
+            let data = base.join("data").join("opencode");
+            for a in ["read", "grep"] {
+                assert_eq!(decides(&r, a, &as_pattern(&data.join("auth.json"))), "deny", "{a}: {}", data.display());
+                assert_eq!(decides(&r, a, &as_pattern(&data.join("mcp-auth.json"))), "deny", "{a}: {}", data.display());
+            }
+            for own in [data.join("tool-output/tool_1"), data.join("storage/part/x.json")] {
+                assert_ne!(decides(&r, "read", &as_pattern(&own)), "deny", "{}", own.display());
+            }
         }
-        for own in [data.join("tool-output/tool_1"), data.join("storage/part/x.json")] {
-            assert_ne!(decides(&r, "read", &as_pattern(&own)), "deny", "{}", own.display());
-        }
+        // Windows 8.3 short forms for an ancestor (>8-char username `runneradmin`) must still deny the secret's long
+        // and short names without denying unrelated working files under `RUNNER~1` (e.g. `%TEMP%` or `tool-output`).
+        let win_forms = short_forms("C:/Users/runneradmin/AppData/Local/Fridae Studios/opencode/data/opencode/auth.json");
+        let matches_any = |target: &str| win_forms.iter().any(|p| wild_match(&p.to_ascii_lowercase(), &target.to_ascii_lowercase()));
+        assert!(matches_any("C:/Users/RUNNER~1/AppData/Local/Fridae Studios/opencode/data/opencode/auth.json"));
+        assert!(matches_any("C:/Users/RUNNER~1/AppData/Local/FRIDAE~1/opencode/data/opencode/AUTH~1.JSO"));
+        assert!(!matches_any("C:/Users/RUNNER~1/AppData/Local/Temp/fridae-tests/1/opencode-store/data/opencode/tool-output/tool_1"));
+        assert!(!matches_any("C:/Users/RUNNER~1/AppData/Local/Fridae Studios/opencode/data/opencode/tool-output/tool_1"));
     }
 
     #[test]

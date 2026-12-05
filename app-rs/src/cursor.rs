@@ -151,13 +151,6 @@ fn default_of(list: &[(String, String)]) -> Option<String> {
     if list.is_empty() || list.iter().any(|(id, _)| id == DEFAULT_MODEL) { Some(DEFAULT_MODEL.to_string()) } else { list.first().map(|(id, _)| id.clone()) }
 }
 
-/// What Cursor can do in Full auto or in Studio that Claude Code cannot there, as one plain line the page shows under
-/// the message box. Nothing today: Claude Code runs both with every check off, while Cursor keeps its allow list and
-/// sandbox (measured, see DEVELOPING.md), so it can do less, never more. A gap found later goes here.
-pub fn gaps() -> Value {
-    json!({"full": null, "studio": null})
-}
-
 /// What the Experts table in Setup says beside Cursor: how an expert on Cursor differs from one on Claude. Experts
 /// run with Ask me's rules (the gap measured there).
 pub const EXPERT_GAP: &str = "On Cursor, an expert's file tools can also write into temp folders, which Claude's cannot, and a program you allowed may send its output into any file. Everything else follows the same rules.";
@@ -381,6 +374,10 @@ pub fn permissions(servers: &Value, allowed: &[String], theirs: &[String], prote
     // in Full auto either, but in Cursor's sandbox, which these tools (run by the tool server) would be outside of
     if ours.iter().any(|n| *n == "rbxkit") {
         deny.extend(crate::opencode::RUNS_CODE.iter().filter(|t| !allowed.iter().any(|a| a == *t)).map(|t| format!("Mcp(rbxkit:{t})")));
+    }
+    if ours.iter().any(|n| *n == crate::agy_fast::SERVER_NAME) {
+        deny.push(format!("Mcp({}:apply_edits)", crate::agy_fast::SERVER_NAME));
+        deny.push(format!("Mcp({}:run_checks)", crate::agy_fast::SERVER_NAME));
     }
     // never its own settings, permissions or tool lists, in any mode
     deny.push("Write(**/.cursor/**)".to_string());

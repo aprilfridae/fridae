@@ -1807,8 +1807,10 @@ mod tests {
             assert!(refused(&call("view", "read", json!({"Path": "~root/.ssh/id_rsa"}), &[])), "full {full}");
             // a file address in capitals is a file address
             let kit = root.join("kit/config.json");
+            let kit_str = kit.display().to_string();
+            let slash = if kit_str.starts_with('/') { "" } else { "/" };
             for scheme in ["FILE://", "File://", "file://"] {
-                let addr = format!("{scheme}{}", kit.display());
+                let addr = format!("{scheme}{slash}{kit_str}");
                 assert_eq!(resolve(&addr, None), Some(paths::real_as_far_as_exists(&kit)), "{scheme}");
                 assert!(refused(&call("editor", "edit", json!({"Uri": addr}), &[])), "full {full}: {scheme}");
             }

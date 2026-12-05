@@ -16,7 +16,6 @@ pub struct Finding {
 
 /// What the scan finds in `text`. Secrets are what `compact::mask` would hide, but not the user's name or home
 /// folder, which are fine in notes.
-#[allow(dead_code)] // the learning reviewer's checks (`learning::validate`, a later task)
 pub fn scan(text: &str) -> Vec<Finding> {
     let home = crate::paths::home_dir().to_string_lossy().to_string();
     let user = std::env::var("USER").ok().filter(|u| !u.trim().is_empty()).or_else(|| std::env::var("USERNAME").ok().filter(|u| !u.trim().is_empty()));

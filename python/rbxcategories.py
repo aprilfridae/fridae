@@ -17,12 +17,8 @@ What lives here:
   - what of Knowledge was copied from the app (the shipped manifest) and the one-time move into Knowledge (migrate).
 """
 import difflib
-import hashlib
-import json
 import os
 import re
-import shutil
-import time
 import unicodedata
 
 import rbxpaths
@@ -292,21 +288,6 @@ def is_game_path(path):
     return len(parts) >= 2 and parts[0] == ROBLOX and parts[1] == GAMES
 
 
-def category_of(path, root):
-    """(category, section) of a file inside a Knowledge-shaped folder: its top folder and the folder below it
-    ("Skills", or "Games/<Game>" for a game's notes); ("", "") for a file at the top."""
-    try:
-        rel = os.path.relpath(path, root).replace(os.sep, "/")
-    except ValueError:
-        return "", ""
-    parts = rel.split("/")
-    if len(parts) < 2 or parts[0].startswith("."):
-        return "", ""
-    if len(parts) >= 4 and parts[1] == GAMES:
-        return parts[0], GAMES + "/" + parts[2]
-    return parts[0], (parts[1] if len(parts) >= 3 else "")
-
-
 def skill_dirs(root, legacy_flat=True):
     """Every skill folder in a Knowledge-shaped folder: <root>/<Category>/Skills/<name>/ and, with legacy_flat, the
     old flat <root>/<name>/; each holding SKILL.md, sorted, never through a link or a dot-folder."""
@@ -482,14 +463,6 @@ def game_dir(project, name=None, root=None, save=True):
 
 
 # ------------------------------------------------------------------ what came from the app
-def _sha_file(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
 def shipped(root=None):
     data = rbxpaths.read_json(os.path.join(state_dir(root), SHIPPED_FILE))
     out = {"version": "", "made": "", "files": {}, "skills": {}}
@@ -526,9 +499,7 @@ def provenance(root=None):
 
 
 def is_yours(path, root=None):
-    """Whether a Markdown file in Knowledge is the user's own note: outside Skills/ and Games/, not copied from the app
-    and not given by the vault. When the user started their own vault (rbxpaths.vault_mode() == "own"), every note in
-    Knowledge is theirs: an empty shipped record must not put their notes under Roblox/ on the vault shelf."""
+    """Whether a Markdown file in Knowledge is the user's own note: outside Skills/ and Games/, not copied from the app."""
     root = root or knowledge()
     try:
         rel = os.path.relpath(path, root).replace(os.sep, "/")
@@ -536,7 +507,5 @@ def is_yours(path, root=None):
         return False
     if rel.startswith("../") or skill_unit(rel) or is_game_path(rel) or any(p.startswith(".") for p in rel.split("/")):
         return False
-    if rbxpaths.vault_mode() == "own":
-        return True
     ship, vault = provenance(root)
     return rel not in ship and rel not in vault

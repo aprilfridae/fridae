@@ -26,7 +26,7 @@ use crate::{
     claude_live::{self, Live},
     codex, cursor, opencode,
     paths::{self, PATHS},
-    plugin, projects, research, studio_undo, team, textures, usage,
+    plugin, projects, studio_undo, team, textures, usage,
 };
 
 pub const MAX_AGENTS: usize = 8;
@@ -62,7 +62,6 @@ const KICKOFF_NEW: &str = include_str!("text/kickoff_new.txt");
 const KICKOFF_EXISTING: &str = include_str!("text/kickoff_existing.txt");
 const WORKER_PROMPT: &str = include_str!("text/worker.txt");
 const CRITIC_PROMPT: &str = include_str!("text/critic.txt");
-const RESEARCH_PROMPT: &str = include_str!("text/research.txt");
 const OTHER_AI_PROMPT: &str = include_str!("text/other_ai.txt");
 /// The same in Full auto, where nothing is refused: its shell commands run (`antigravity::turn_args`,
 /// `codex::command`). Told that commands are refused, Gemini never tried one, on any system (seen on Windows,
@@ -104,6 +103,74 @@ const KICKOFF_STUDIO: &str = include_str!("text/kickoff_studio.txt");
 /// What Studio mode adds for a Roblox project (the one Studio place, Studio being open) and for any other project.
 const STUDIO_ROBLOX_PROMPT: &str = include_str!("text/studio_roblox.txt");
 const STUDIO_PLAIN_PROMPT: &str = include_str!("text/studio_plain.txt");
+/// Standing guidance appended to top-level chats so users can call any Fridae feature in plain English or via /command.
+const FEATURES_PROMPT: &str = "\n\n## Fridae Features (Plain English & /commands)\n\
+Keep regular project chats simple, natural, and back-and-forth. Whenever the user asks for any Fridae capability in plain English OR with a `/command`, act on it immediately:\n\
+- **Swarm (`/swarm` or \"swarm this\", \"run a swarm\", \"spin up workers\", \"do these in parallel\"):** Use `rbx_team` (`action: \"spawn\"` with distinct specialist roles, briefs, and isolated worktrees when editing; coordinate via `board`, `post`, `wait`). No special mode is required.\n\
+- **Permanent Memory (`/remember` or \"remember this\", \"note that...\", dropping random tidbits/facts/decisions):** Immediately save and organize it into Fridae's Knowledge Vault with `rbx_vault` (`action: \"note\"`) in the right category/project note (never store raw secrets/passwords).\n\
+- **Memory & History Recall (`/recall` or \"what did we decide\", \"check past chats/notes\"):** Search `rbx_vault` (`action: \"search\"`) and past chats (`chat_list` / `chat_read` with `summarize: true`).\n\
+- **Goal Verification (`/goal` or \"keep going until tests pass\"):** Work end-to-end and verify with real build/test commands (and critic/visual checks where relevant) before concluding.\n\
+- **Plan & Review (`/plan`, `/review`):** Inspect first before editing for `/plan`; run an adversarial bug/security review (using a read-only `rbx_team` critic when helpful) for `/review`.";
+
+/// Expands Fridae feature slash commands (`/swarm`, `/goal`, `/remember`, `/recall`, `/plan`, `/review`)
+/// into explicit tool/workflow directives before sending to the AI, while preserving the user's original
+/// clean `/command` text in the chat transcript. Native CLI commands (`/compact`, `/learn`, etc.) pass through unchanged.
+pub(crate) fn expand_feature_command(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let Some(rest_after_slash) = trimmed.strip_prefix('/') else {
+        return raw.to_string();
+    };
+    let (cmd, arg) = match rest_after_slash.find(char::is_whitespace) {
+        Some(idx) => (&rest_after_slash[..idx], rest_after_slash[idx..].trim()),
+        None => (rest_after_slash, ""),
+    };
+    match cmd.to_ascii_lowercase().as_str() {
+        "swarm" => {
+            if arg.is_empty() {
+                "Execute this as a Fridae Swarm: split the current task into independent specialist roles and spawn parallel workers using `rbx_team` (`action: \"spawn\"`, isolated worktrees for code edits, clear briefs), monitor with `board`/`wait`, review outputs, and synthesize the final result.".into()
+            } else {
+                format!("Execute this as a Fridae Swarm: split the request into independent specialist roles and spawn parallel workers using `rbx_team` (`action: \"spawn\"`, isolated worktrees for code edits, clear briefs), monitor with `board`/`wait`, review outputs, and synthesize the final result.\n\nRequest: {arg}")
+            }
+        }
+        "goal" => {
+            if arg.is_empty() {
+                "Execute this as a Fridae `/goal` verified run: work autonomously end-to-end and loop with real build/test/verification checks until everything passes cleanly before concluding.".into()
+            } else {
+                format!("Execute this as a Fridae `/goal` verified run: work autonomously end-to-end and loop with real build/test/verification checks until everything passes cleanly before concluding.\n\nGoal: {arg}")
+            }
+        }
+        "remember" => {
+            if arg.is_empty() {
+                "The user invoked `/remember`. Summarize and save the key decisions, facts, or preferences from our recent conversation into Fridae's Knowledge Vault using `rbx_vault` (`action: \"note\"`) and tell them where you saved it.".into()
+            } else {
+                format!("The user invoked `/remember`. Immediately organize and save this into Fridae's permanent Knowledge Vault using `rbx_vault` (`action: \"note\"`) in the right category or project note (never save raw passwords/secrets), and confirm concisely where it was stored.\n\nInformation to remember:\n{arg}")
+            }
+        }
+        "recall" => {
+            if arg.is_empty() {
+                "The user invoked `/recall`. Search Fridae's Knowledge Vault (`rbx_vault` `action: \"search\"`) and recent chats (`chat_list` / `chat_read` with `summarize: true`) to summarize our key active context and decisions.".into()
+            } else {
+                format!("The user invoked `/recall`. Search Fridae's Knowledge Vault (`rbx_vault` `action: \"search\"`) and past chats (`chat_list` / `chat_read` with `summarize: true`) to answer accurately with citations.\n\nQuery: {arg}")
+            }
+        }
+        "plan" => {
+            if arg.is_empty() {
+                "The user invoked `/plan`. Inspect the relevant files first and present a clear, step-by-step implementation plan (architecture, files, risks, verification) before making edits.".into()
+            } else {
+                format!("The user invoked `/plan`. Inspect the relevant files first and present a clear, step-by-step implementation plan (architecture, files, risks, verification) before making edits.\n\nTask: {arg}")
+            }
+        }
+        "review" => {
+            if arg.is_empty() {
+                "The user invoked `/review`. Perform an adversarial correctness, edge-case, and security review of the recent changes (using a read-only `rbx_team` critic if helpful), reporting concrete Blockers, Majors, and Minors with file and line numbers.".into()
+            } else {
+                format!("The user invoked `/review`. Perform an adversarial correctness, edge-case, and security review (using a read-only `rbx_team` critic if helpful), reporting concrete Blockers, Majors, and Minors with file and line numbers.\n\nScope: {arg}")
+            }
+        }
+        _ => raw.to_string(),
+    }
+}
+
 /// How long overnight mode keeps a chat going after the user's last message.
 const OVERNIGHT_SECS: f64 = 24.0 * 3600.0;
 /// How many times in a row autopilot may tell an agent to carry on before the user is needed again.
@@ -1114,81 +1181,9 @@ fn events_after_with(bus: &Bus, live_agents: &[Arc<Agent>], after: usize, wait: 
     let mut ceiling = last_id;
     let mut out: Vec<Value> = Vec::new();
     for agent in live_agents {
-        let (name, ai, role, parent, team, expert, expert_id, project, model, account, mut log, busy, queue, waiting, left, agent_bus_id) = {
-            let st = agent.st.lock().unwrap();
-            let (items, kept) = queue_shown(&st);
-            let q = (!items.is_empty()).then_some(json!({"agent": agent.id, "kind": "queued", "items": items, "paused": false, "kept": kept}));
-            (
-                st.name.clone(),
-                st.ai.clone().unwrap_or_else(paths::default_ai),
-                st.role.clone(),
-                st.parent.clone(),
-                st.team.clone(),
-                st.expert.as_ref().map(|_| st.name.split(':').next().unwrap_or(&st.name).trim().to_string()),
-                st.expert.clone(),
-                st.project.clone(),
-                st.model.clone(),
-                st.account,
-                st.log.clone(),
-                working(&st) || st.phase == TurnPhase::Ending,
-                q,
-                st.studio_waiting,
-                st.overnight_left,
-                st.last_bus_id,
-            )
-        };
+        let (events, agent_bus_id) = agent.replay_events_with_bus_id();
         ceiling = ceiling.max(agent_bus_id);
-        if !busy {
-            stop_open_rows(&mut log);
-        }
-        let mut new_ev = json!({"agent": agent.id, "kind": "agent_new", "name": name, "restored": true, "ai": ai});
-        if let Some(r) = role.filter(|s| !s.is_empty()) {
-            new_ev["role"] = json!(r);
-        }
-        if let Some(p) = parent.filter(|s| !s.is_empty()) {
-            new_ev["parent"] = json!(p);
-        }
-        if let Some(t) = team.filter(|s| !s.is_empty()) {
-            new_ev["team"] = json!(t);
-        }
-        if let Some(x) = expert.filter(|s| !s.is_empty()) {
-            new_ev["expert"] = json!(x);
-        }
-        if let Some(xid) = expert_id.filter(|s| !s.is_empty()) {
-            new_ev["expert_id"] = json!(xid);
-        }
-        out.push(new_ev);
-        if let Some(p) = project.filter(|p| !p.is_empty()) {
-            let mut pe = projects::describe(&p);
-            if let Some(o) = pe.as_object_mut() {
-                o.insert("agent".into(), json!(agent.id));
-                o.insert("kind".into(), json!("project"));
-            }
-            out.push(pe);
-        }
-        if let Some(m) = model.filter(|m| !m.is_empty()) {
-            out.push(json!({"agent": agent.id, "kind": "model", "name": m}));
-        }
-        if account > 0 {
-            out.push(json!({"agent": agent.id, "kind": "account", "account": account}));
-        }
-        let settled = log.last().is_some_and(|e| e["kind"] == "done");
-        for e in log {
-            let mut ev = e.as_object().cloned().unwrap_or_default();
-            ev.insert("agent".into(), json!(agent.id));
-            out.push(Value::Object(ev));
-        }
-        if busy {
-            out.push(json!({"agent": agent.id, "kind": "busy", "value": true}));
-        } else if !settled {
-            out.push(json!({"agent": agent.id, "kind": "done"}));
-        }
-        if let Some(q) = queue {
-            out.push(q);
-        }
-        if waiting {
-            out.push(json!({"agent": agent.id, "kind": "studio_waiting", "value": true, "left": left.round()}));
-        }
+        out.extend(events);
     }
     out.extend(globals);
     // nothing to catch up on (no chat open, no note left in the ring): the page waits for what comes next, as any poll
@@ -1258,6 +1253,10 @@ struct State {
     closed: bool,
     log: Vec<Value>,
     session: Option<String>,
+    last_turn_ai: Option<String>,
+    last_session_seen: Option<String>,
+    last_now_hash: Option<u64>,
+    last_switches_hash: Option<u64>,
     tools: HashMap<String, String>,
     /// The skills loaded in this chat (`rbx_skill load`, `rbx_guide`), lower case: never suggested again here
     /// (`skills::suggest`). Claude's calls wait in `skill_calls` (by tool call id) until their result is no error.
@@ -1311,6 +1310,9 @@ struct State {
     /// Archived (`archive_chat`): out of the sidebar and the chat list, kept in Settings › Chats. Saved with the
     /// chat; reopening it puts it back, so it is never read back in.
     archived: bool,
+    /// Permanent standing chat (e.g. Director): saved even when empty, restored at launch, and protected from
+    /// close/archive/delete (`is_protected_standing_chat`).
+    persistent: bool,
     /// The added account this chat has been told about (`keychain_warning`): the line is said once to a chat.
     keychain_warned: Option<String>,
     /// The turn ended on the usage limit and may move to the other account: the chat was kept counting as working
@@ -1468,7 +1470,7 @@ struct CompactRow {
 
 /// An expert, a helper or the researcher: a chat the app started for another chat, not one of the user's own.
 fn is_helper(st: &State) -> bool {
-    st.parent.is_some() || st.team.is_some() || st.role.as_deref() == Some("research")
+    st.parent.is_some() || st.team.is_some()
 }
 
 /// Whether a chat counts toward MAX_AGENTS. A helper that is not working (finished, failed or stopped) holds none: it
@@ -2639,9 +2641,18 @@ fn own_writer(w: &Writer, older: &str) -> crate::compact::Try {
     let ai = ai_id(&w.ai);
     let fork = w.session.clone().filter(|_| ai == "claude");
     // (keys and passwords masked in what any writer is sent, as in what comes back: `compact::mask`)
-    let asked = if fork.is_some() { crate::compact::OWN_PROMPT.to_string() } else { crate::compact::prompt_for(&crate::compact::mask(older)) };
-    let (who, text) = (w.clone(), asked.clone());
-    crate::compact::Try { ai, account: w.account, model: w.model.clone().unwrap_or_default(), prompt: asked, run: Box::new(move |cancel| own_writes(&who, fork.as_deref(), &text, &cancel)) }
+    let text = if fork.is_some() { crate::compact::OWN_PROMPT.to_string() } else { crate::compact::prompt_for(&crate::compact::mask(older)) };
+    #[cfg(test)]
+    let asked = text.clone();
+    let who = w.clone();
+    crate::compact::Try {
+        ai,
+        account: w.account,
+        model: w.model.clone().unwrap_or_default(),
+        #[cfg(test)]
+        prompt: asked,
+        run: Box::new(move |cancel| own_writes(&who, fork.as_deref(), &text, &cancel)),
+    }
 }
 
 /// See `own_writer`: the run itself, ended at once when told to give up.
@@ -2670,10 +2681,10 @@ pub(crate) fn own_writes_within(w: &Writer, fork: Option<&str>, text: &str, canc
             let cmd = match fork {
                 // in the chat's own folder, where its conversation is (never another folder's)
                 Some(session) => crate::compact::own_claude_command(&exe, name, session, model, w.folder.as_deref().ok_or("The chat's folder is not known.")?),
-                None => crate::compact::own_claude_text_command(&exe, name, model, &folder),
+                None => crate::compact::claude_command(&exe, name, &folder, model),
             };
             let cmd = cmd.ok_or("The account's folder is not there.")?;
-            return crate::compact::own_writes(cmd, text.to_string(), limit, cancel, &crate::compact::claude_printed);
+            return crate::compact::own_writes(cmd, text.to_string(), limit, cancel, &crate::compact::claude_answer);
         }
         "gemini" => {
             let mut cmd = Command::new(&exe);
@@ -2990,6 +3001,11 @@ impl ClaudeLaunch {
         args.push(s.mcp_config.into());
         let mut add = |a: &[&str]| args.extend(a.iter().map(std::ffi::OsString::from));
         add(&["--allowedTools", "mcp__rbxkit", "mcp__Roblox_Studio", "Read", "Write", "Edit", "Glob", "Grep", "WebSearch", "WebFetch"]);
+        if s.servers[crate::agy_fast::SERVER_NAME].is_object() {
+            if let Some(at) = args.iter().position(|a| a == "--allowedTools") {
+                args.insert(at + 1, format!("mcp__{}", crate::agy_fast::SERVER_NAME).into());
+            }
+        }
         // the programs the user allowed, through either shell
         args.extend(s.allowed.iter().flat_map(|p| [format!("Bash({p}:*)"), format!("PowerShell({p}:*)")]).map(Into::into));
         // the app's settings (allowed programs, keys) are never written by an agent, in any mode: deny rules
@@ -3968,6 +3984,111 @@ impl Agent {
         self.st.lock().unwrap().project.clone()
     }
 
+    pub fn is_persistent(&self) -> bool {
+        self.st.lock().unwrap().persistent
+    }
+
+    pub fn set_persistent(&self, on: bool) {
+        self.st.lock().unwrap().persistent = on;
+        BUS.put("agent_persistent", json!({"agent": self.id, "persistent": on}));
+    }
+
+    fn replay_events_with_bus_id(&self) -> (Vec<Value>, usize) {
+        let mut out = Vec::new();
+        let (name, ai, role, parent, team, expert, expert_id, project, model, account, persistent, mut log, busy, queue, waiting, left, agent_bus_id) = {
+            let st = self.st.lock().unwrap();
+            let (items, kept) = queue_shown(&st);
+            let q = (!items.is_empty()).then_some(json!({"agent": self.id, "kind": "queued", "items": items, "paused": false, "kept": kept}));
+            (
+                st.name.clone(),
+                st.ai.clone().unwrap_or_else(paths::default_ai),
+                st.role.clone(),
+                st.parent.clone(),
+                st.team.clone(),
+                st.expert.as_ref().map(|_| st.name.split(':').next().unwrap_or(&st.name).trim().to_string()),
+                st.expert.clone(),
+                st.project.clone(),
+                st.model.clone(),
+                st.account,
+                st.persistent,
+                st.log.clone(),
+                working(&st) || st.phase == TurnPhase::Ending,
+                q,
+                st.studio_waiting,
+                st.overnight_left,
+                st.last_bus_id,
+            )
+        };
+        if !busy {
+            stop_open_rows(&mut log);
+        }
+        let mut new_ev = json!({"agent": self.id, "kind": "agent_new", "name": name, "restored": true, "ai": ai, "persistent": persistent});
+        if let Some(r) = role.filter(|s| !s.is_empty()) {
+            new_ev["role"] = json!(r);
+        }
+        if let Some(p) = parent.filter(|s| !s.is_empty()) {
+            new_ev["parent"] = json!(p);
+        }
+        if let Some(t) = team.filter(|s| !s.is_empty()) {
+            new_ev["team"] = json!(t);
+        }
+        if let Some(x) = expert.filter(|s| !s.is_empty()) {
+            new_ev["expert"] = json!(x);
+        }
+        if let Some(xid) = expert_id.filter(|s| !s.is_empty()) {
+            new_ev["expert_id"] = json!(xid);
+        }
+        out.push(new_ev);
+        if let Some(p) = project.filter(|p| !p.is_empty()) {
+            let mut pe = projects::describe(&p);
+            if let Some(o) = pe.as_object_mut() {
+                o.insert("agent".into(), json!(self.id));
+                o.insert("kind".into(), json!("project"));
+            }
+            out.push(pe);
+        }
+        if let Some(m) = model.filter(|m| !m.is_empty()) {
+            out.push(json!({"agent": self.id, "kind": "model", "name": m}));
+        }
+        if account > 0 {
+            out.push(json!({"agent": self.id, "kind": "account", "account": account}));
+        }
+        let settled = log.last().is_some_and(|e| e["kind"] == "done");
+        for e in log {
+            let mut ev = e.as_object().cloned().unwrap_or_default();
+            ev.insert("agent".into(), json!(self.id));
+            out.push(Value::Object(ev));
+        }
+        if busy {
+            out.push(json!({"agent": self.id, "kind": "busy", "value": true}));
+        } else if !settled {
+            out.push(json!({"agent": self.id, "kind": "done"}));
+        }
+        if let Some(q) = queue {
+            out.push(q);
+        }
+        if waiting {
+            out.push(json!({"agent": self.id, "kind": "studio_waiting", "value": true, "left": left.round()}));
+        }
+        (out, agent_bus_id)
+    }
+
+    /// Full replay snapshot for immediate client hydration when opening or switching to this chat.
+    pub fn snapshot(&self) -> Value {
+        let (events, _) = self.replay_events_with_bus_id();
+        let st = self.st.lock().unwrap();
+        json!({
+            "id": self.id,
+            "name": st.name,
+            "project": st.project,
+            "ai": st.ai.clone().unwrap_or_else(paths::default_ai),
+            "model": st.model,
+            "persistent": st.persistent,
+            "busy": working(&st) || st.phase == TurnPhase::Ending,
+            "events": events,
+        })
+    }
+
     /// The request this agent was started for, and its role, if another agent started it.
     pub fn team(&self) -> Option<(String, String)> {
         let st = self.st.lock().unwrap();
@@ -4223,6 +4344,23 @@ impl Agent {
         let pick = |kind: &str| st.log[start..].iter().filter(|e| e["kind"] == kind).filter_map(|e| e["text"].as_str()).collect::<Vec<_>>().join("\n\n");
         let text = pick("text");
         if text.is_empty() { pick("error") } else { text }
+    }
+
+    /// Outcome of a routine's latest turn: `(status, snippet_or_error)` where status is `"stopped"`, `"error"`, or `"ok"`.
+    pub fn routine_outcome(&self) -> (&'static str, String) {
+        let st = self.st.lock().unwrap();
+        let start = st.log.iter().rposition(is_user).map(|i| i + 1).unwrap_or(0);
+        let slice = &st.log[start..];
+        let text: String = slice.iter().filter(|e| e["kind"] == "text").filter_map(|e| e["text"].as_str()).collect::<Vec<_>>().join("\n\n");
+        let err: String = slice.iter().filter(|e| e["kind"] == "error").filter_map(|e| e["text"].as_str()).collect::<Vec<_>>().join("\n\n");
+        let err_last = slice.iter().rposition(|e| e["kind"] == "error") > slice.iter().rposition(|e| e["kind"] == "text");
+        if st.halted {
+            ("stopped", if !err.is_empty() { err } else { text })
+        } else if !err.is_empty() && (text.is_empty() || err_last) {
+            ("error", err)
+        } else {
+            ("ok", if text.is_empty() { err } else { text })
+        }
     }
 
     /// Edit and resend, and Retry: the chat goes back to just before its `n`th message (every message counts, from
@@ -4534,6 +4672,20 @@ impl Agent {
         }
     }
 
+    /// Update a server-agent chat's pinned model override (`None` follows the AI's default) and persist it.
+    pub fn set_pinned_model(&self, model: Option<String>) {
+        {
+            let mut st = self.st.lock().unwrap();
+            let model = model.filter(|m| !m.is_empty());
+            st.model = model.clone();
+            st.last_ask.model = model.clone();
+            for (_, _, a) in st.queue.iter_mut() {
+                a.model = model.clone();
+            }
+        }
+        self.save();
+    }
+
     /// The user picks which of the chat's AI's accounts it runs on (the chat's account button): "" the user's own,
     /// else an added account's folder name, which must be one that is set up (`accounts::ready`: its folder is the
     /// app's and an account of its own is signed in there). It counts from the chat's next turn (`turn_account`),
@@ -4620,7 +4772,8 @@ impl Agent {
         // the pictures its words show (`![what](/path/to/it.png)`), copied where the page can show them: the words
         // stay as written, so the AI reading the chat back still sees the real path
         if kind == "text" && data.is_object() && data.get("pics").is_none() {
-            let pics = data["text"].as_str().map(attach::pictures_in).unwrap_or_default();
+            let ws = self.project().map(std::path::PathBuf::from);
+            let pics = data["text"].as_str().map(|t| attach::pictures_in(t, ws.as_deref())).unwrap_or_default();
             if !pics.is_empty() {
                 data["pics"] = Value::Object(pics);
             }
@@ -4665,6 +4818,9 @@ impl Agent {
                 remember_open();
             }
         }
+        if matches!(kind, "user" | "text" | "error" | "done" | "renamed" | "busy" | "moved") {
+            crate::chat_relay::notify();
+        }
         out
     }
 
@@ -4702,16 +4858,16 @@ impl Agent {
         }
     }
 
-    /// Write this chat to disk so it can be reopened later. Empty chats are not kept.
+    /// Write this chat to disk so it can be reopened later. Empty non-persistent chats are not kept.
     pub fn save(&self) {
         let (data, closed) = {
             let st = self.st.lock().unwrap();
-            if !st.log.iter().any(is_user) {
+            if !st.persistent && !st.log.iter().any(is_user) {
                 return;
             }
             let closed = st.closed;
             let queued = saved_queue(&st.queue);
-            let mut data = json!({"id": self.id, "name": st.name, "session": st.session, "project": st.project, "role": st.role, "expert": st.expert, "expert_text": st.expert_text, "parent": st.parent, "team": st.team, "result_written": st.result_written, "ai": st.ai, "model": st.model, "account": st.account, "account_name": st.account_name, "account_at": st.account_at, "account_pinned": st.account_pinned, "account_pick": st.account_pick, "handover": st.handover, "handover_summary": st.handover_summary.as_ref().map(Stored::json), "carry": st.carry.as_ref().map(CarryWaiting::json), "carry_fallback": st.carry_fallback.as_ref().and_then(|(h, _)| h.clone()), "pinned": st.pinned, "archived": st.archived, "updated": paths::now_secs(), "events": st.log});
+            let mut data = json!({"id": self.id, "name": st.name, "session": st.session, "project": st.project, "role": st.role, "expert": st.expert, "expert_text": st.expert_text, "parent": st.parent, "team": st.team, "result_written": st.result_written, "ai": st.ai, "model": st.model, "account": st.account, "account_name": st.account_name, "account_at": st.account_at, "account_pinned": st.account_pinned, "account_pick": st.account_pick, "handover": st.handover, "handover_summary": st.handover_summary.as_ref().map(Stored::json), "carry": st.carry.as_ref().map(CarryWaiting::json), "carry_fallback": st.carry_fallback.as_ref().and_then(|(h, _)| h.clone()), "pinned": st.pinned, "archived": st.archived, "persistent": st.persistent, "updated": paths::now_secs(), "events": st.log});
             if !queued.is_empty() {
                 data["queued"] = Value::Array(queued);
             }
@@ -5067,6 +5223,43 @@ impl Agent {
     /// A question card by its id (`card`: an event's own `id` is its number on the bus), read back whole (any state).
     pub fn question(&self, id: &str) -> Option<Value> {
         self.st.lock().unwrap().log.iter().rev().find(|e| e["kind"] == "question" && e["card"] == id).cloned()
+    }
+
+    /// Atomically claim a question card under a single `st` lock so concurrent clicks/retries cannot double-answer.
+    /// Returns the previous state on success (for reverting if sending fails), or an error message if already answered/busy.
+    pub fn claim_question(&self, id: &str, new_state: &str, extra: Value, is_skip: bool) -> Result<String, &'static str> {
+        let (prev_state, put_card) = {
+            let mut st = self.st.lock().unwrap();
+            let is_busy = working(&st);
+            let Some(card) = st.log.iter_mut().rev().find(|e| e["kind"] == "question" && e["card"] == id) else {
+                return Err("That question is gone.");
+            };
+            let prev = card["state"].as_str().unwrap_or("").to_string();
+            match prev.as_str() {
+                "open" => {}
+                "skipped" if !is_skip => {
+                    if is_busy {
+                        return Err("Wait until this chat has finished its turn.");
+                    }
+                }
+                _ => return Err("Already answered."),
+            }
+            card["state"] = json!(new_state);
+            if let Some(obj) = card.as_object_mut() {
+                obj.remove("answer");
+                obj.remove("in_chat");
+                for (k, v) in extra.as_object().into_iter().flatten() {
+                    obj.insert(k.clone(), v.clone());
+                }
+            }
+            let mut put_card = card.clone();
+            if let Some(obj) = put_card.as_object_mut() {
+                obj.remove("kind");
+            }
+            (prev, put_card)
+        };
+        self.put("question", put_card);
+        Ok(prev_state)
     }
 
     /// A question card answered, skipped or re-opened (`state`), with what was answered: kept in its place in the
@@ -5492,7 +5685,6 @@ impl Agent {
             st.claim += 1;
         }
         team::finished(self, stopped);
-        research::finished(self);
         let held = self.put_then("done", json!({}), |st| (!st.moving && !st.closed && !shutting()).then(|| take_held(st))).unwrap_or_default();
         if !held.is_empty() {
             if self.studio_lead() && self.paused_run() {
@@ -5886,7 +6078,6 @@ impl Agent {
             #[cfg(not(test))]
             {
                 team::finished(self, false);
-                research::finished(self);
             }
             self.put("done", json!({}));
             if !self.st.lock().unwrap().queue.is_empty() {
@@ -5950,6 +6141,9 @@ impl Agent {
         } {
             return self.end_compact_turn(false, Some(COMPACT_EMPTY.to_string()));
         }
+        // Expand Fridae feature slash commands (/swarm, /goal, /remember, /recall, /plan, /review)
+        // into explicit directives so they work consistently across every AI backend.
+        text = expand_feature_command(&text);
         // the message without the chat so far or the standing instructions, for an AI whose fallback starts a new
         // conversation and hands the chat over itself (`CursorLaunch::fall_back`)
         let body = text.clone();
@@ -5961,24 +6155,29 @@ impl Agent {
             let st = self.st.lock().unwrap();
             (st.project.clone().filter(|p| std::path::Path::new(p).is_dir()), st.role.clone(), st.expert_text.clone())
         };
+        let roblox = roblox_for(&self.id, project.as_deref());
         if let Some(p) = &project {
-            prompt = project_prompt(prompt, p, roblox_for(&self.id, Some(p)));
+            prompt = project_prompt(prompt, p, roblox);
         }
         match role.as_deref() {
             Some("critic") => prompt += CRITIC_PROMPT,
-            Some("research") => prompt += RESEARCH_PROMPT,
             Some(_) => prompt += WORKER_PROMPT,
             None => {}
         }
         if ask.studio && role.is_none() {
             // what a run means for this project: the Studio place's rules for a Roblox game, the general stages else
-            prompt += if roblox_for(&self.id, project.as_deref()) { STUDIO_ROBLOX_PROMPT } else { STUDIO_PLAIN_PROMPT };
+            prompt += if roblox { STUDIO_ROBLOX_PROMPT } else { STUDIO_PLAIN_PROMPT };
             prompt += &studio_lead_text(project.as_deref());
         }
         if let Some(text) = expert_text.filter(|t| !t.trim().is_empty()) {
             prompt += &format!("\n\n{}", text.trim());
         }
-        prompt += &team_prompt(self);
+        prompt += &team_prompt(self, roblox);
+        if role.is_none() {
+            prompt += FEATURES_PROMPT;
+        }
+        // permanent always-on server agent standing chat: inject its persona, notepad, reflections & Director role
+        prompt += &crate::server_agents::standing_chat_prompt(&self.id);
         // a member of a swarm: its name, its own copy, the board, the Studio turn, parking (`swarm::member_prompt`)
         prompt += &crate::swarm::member_prompt(&self.id);
         // the user's skills, for every AI (`skills`): the list and how to load one with rbx_skill. For Claude only
@@ -5989,11 +6188,25 @@ impl Agent {
         // the user's house rules come last, for every agent (the Lead and experts too), read fresh each turn
         prompt += &house_rules(&PATHS.home, project.as_deref());
         let _ = fs::create_dir_all(&PATHS.work);
-        let servers = mcp_servers(&self.id, &self.name(), project.as_deref(), role.as_deref());
+        let mut servers = mcp_servers(&self.id, &self.name(), project.as_deref(), role.as_deref());
         // Fridae's own toolbox (`app_mcp`): the chat's key, kept alive from every turn's start
         let toolbox = self.toolbox_wire(&kind);
         crate::app_mcp::keys::global().touch(&self.id);
-        let session = self.st.lock().unwrap().session.clone();
+        let (session, last_turn_ai, last_session_seen, last_now_hash, last_switches_hash) = {
+            let st = self.st.lock().unwrap();
+            (
+                st.session.clone(),
+                st.last_turn_ai.clone(),
+                st.last_session_seen.clone(),
+                st.last_now_hash,
+                st.last_switches_hash,
+            )
+        };
+        let can_reuse_turn = session.is_some()
+            && last_turn_ai.as_deref() == Some(kind.as_str())
+            && (last_session_seen.is_none() || last_session_seen.as_deref() == session.as_deref());
+        let switches_hash = hash_text(&switches);
+        let send_switches = !switches.is_empty() && (!can_reuse_turn || last_switches_hash != Some(switches_hash));
         // every AI but Claude Code takes its standing instructions inside the conversation, and works in a folder
         // of its own (the project, or one made for this chat) because that is where it looks for its tool servers.
         // Cursor always works in the app's folder for the chat, with the game added, so nothing is written in the game.
@@ -6002,6 +6215,16 @@ impl Agent {
             (_, Some(p)) => std::path::PathBuf::from(p),
             (_, None) => paths::work(&kind).join(&self.id),
         };
+        if project.is_some() && crate::agy_fast::enabled() {
+            let eff_ws = project.as_deref().map(std::path::Path::new).unwrap_or(&workspace);
+            // Cursor and Codex use `--sandbox` OS sandboxes where external MCP servers run unsandboxed: keep
+            // `agy_fast` strictly read-only on those backends even in Full auto.
+            let agy_full = ask.full && !matches!(kind.as_str(), "cursor" | "chatgpt");
+            if let Some(entry) = crate::agy_fast::mcp_entry(Some(eff_ws), agy_full) {
+                servers[crate::agy_fast::SERVER_NAME] = entry;
+                prompt += crate::agy_fast::prompt_hint(agy_full);
+            }
+        }
         if kind != "claude" {
             let _ = fs::create_dir_all(&workspace);
             // Cursor has its own text: it may run the programs the user allowed, and a refused one becomes a card
@@ -6022,15 +6245,25 @@ impl Agent {
             text = match &session {
                 _ if kind == "opencode" || compacting.is_some() => text,
                 None => antigravity::with_instructions(&prompt, &text),
-                Some(_) if !switches.is_empty() => antigravity::with_instructions(&switches, &text),
+                Some(_) if send_switches => antigravity::with_instructions(&switches, &text),
                 Some(_) => text,
             };
         }
-        // the app's projects and open chats with their ids, at the top of every turn's message (it changes from turn
-        // to turn, so never in standing instructions; a kept process gets it too), so the AI can act without listing
-        // first. Not for a slash command, which must stay at the start.
+        // the app's projects and open chats with their ids, on Turn 1 or whenever changed (`hash_text` delta gate).
+        let mut next_now_hash = last_now_hash;
         if let Some(now) = toolbox.as_ref().filter(|_| !body.trim_start().starts_with('/')).and_then(crate::app_mcp::now_for) {
-            text = format!("{now}\n\n{text}");
+            let nh = hash_text(&now);
+            next_now_hash = Some(nh);
+            if !can_reuse_turn || last_now_hash != Some(nh) {
+                text = format!("{now}\n\n{text}");
+            }
+        }
+        {
+            let mut st = self.st.lock().unwrap();
+            st.last_turn_ai = Some(kind.clone());
+            st.last_session_seen = session.clone();
+            st.last_switches_hash = Some(switches_hash);
+            st.last_now_hash = next_now_hash;
         }
         // OpenCode runs on the app's own OpenCode server, not as a program per turn
         if kind == "opencode" {
@@ -6301,7 +6534,6 @@ impl Agent {
         self.put("error", json!({"text": reason}));
         team::finished(self, stopped);
         self.st.lock().unwrap().jobs_lost = None;
-        research::finished(self);
         let held = if stopped {
             self.put_then("done", json!({}), |st| (!st.moving && !st.closed && !shutting()).then(|| take_held(st))).unwrap_or_default()
         } else {
@@ -7427,6 +7659,8 @@ impl Agent {
             (due, Writer { ai: kind.to_string(), session: None, ..Writer::of(&st) })
         };
         let Some(due) = due else { return true };
+        // Pre-compaction memory flush: capture any unreviewed preferences/lessons before older turns are compressed away
+        crate::learning::flush_before_compaction(self);
         // Stop, wherever the message is on its way: before a turn runs it halts the chat, while one runs (a kept
         // process that was lost) it marks the turn stopped
         let stop = || {
@@ -7522,6 +7756,7 @@ impl Agent {
             (writer, window, crate::compact::older_text(&lines), st.log.len(), cancel)
         };
         let me = self.clone();
+        crate::learning::flush_before_compaction(self);
         std::thread::spawn(move || {
             // Stop, close, delete and a move end it at once (`compact::summary` then tells its writer to give up, which
             // ends the writer's process), and so does the app's quitting
@@ -7621,7 +7856,6 @@ impl Agent {
         self.put("error", json!({"text": "Stopped."}));
         team::finished(self, true);
         self.st.lock().unwrap().jobs_lost = None;
-        research::finished(self);
         // (it moves to another computer now: what waits goes with it)
         let Some(held) = self.put_then("done", json!({}), |st| (!st.moving).then(|| take_held(st))) else { return };
         if let Some(p) = self.project() {
@@ -7973,7 +8207,6 @@ impl Agent {
         }
         team::finished(self, stopped);
         self.st.lock().unwrap().jobs_lost = None; // (a chat that is nobody's helper: said in the chat only)
-        research::finished(self);
         // Decouple slow post-turn git diff capture onto the per-chat effect lane so "done" settles immediately;
         // next-turn begin, rewind, fork, and revert await `EFFECTS.await_pending(&self.id)` first.
         if crate::turns::has_pending(&self.id) {
@@ -8348,14 +8581,15 @@ pub fn new_agent(ai: Option<&str>) -> Option<Arc<Agent>> {
 
 /// Start an agent with a role of its own: a worker or reviewer for another agent (`team_id` is that
 /// request), or the New project page's researcher.
+#[cfg(test)]
 pub fn spawn_helper(team_id: Option<&str>, role: &str, name: &str, project: Option<String>, ai: Option<String>, parent: Option<&str>) -> Option<Arc<Agent>> {
-    spawn_named(team_id, Some(role), name, project, ai, None, parent, None)
+    spawn_named(team_id, Some(role), name, project, ai, None, parent, None, false)
 }
 
 /// A chat for a helper Gemini started on its own (`agy_helpers`): an expert of `parent`'s, in its project, named for
 /// the helper's role, which the app shows but never runs (the role `GEMINI_HELPER` says so: nothing is sent to it).
 pub fn gemini_helper(parent: &Arc<Agent>, role: &str) -> Option<Arc<Agent>> {
-    spawn_named(None, Some(GEMINI_HELPER), role, parent.project(), Some("gemini".into()), parent.model(), Some(&parent.id), None)
+    spawn_named(None, Some(GEMINI_HELPER), role, parent.project(), Some("gemini".into()), parent.model(), Some(&parent.id), None, false)
 }
 
 /// The role of a chat that shows one of Gemini's own helpers.
@@ -8367,7 +8601,7 @@ pub const MIRROR_ONLY: &str = "This chat shows the work of one of Gemini's own h
 /// A helper or expert started by a chat's `rbx_team` spawn, on the AI and model `expert_ai::resolve` chose.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_on(team_id: &str, role: &str, title: &str, project: Option<String>, ai: String, model: Option<String>, parent: Option<&str>, expert: Option<Expert>) -> Option<Arc<Agent>> {
-    spawn_named(Some(team_id), Some(role), title, project, Some(ai), model, parent, expert)
+    spawn_named(Some(team_id), Some(role), title, project, Some(ai), model, parent, expert, false)
 }
 
 /// A named Studio expert: a helper whose chat also gets the expert's own instructions (`id`, display `name`, `text`).
@@ -8379,16 +8613,26 @@ pub struct Expert {
 
 #[cfg(test)]
 pub fn spawn_expert(team_id: &str, role: &str, title: &str, project: Option<String>, ai: Option<String>, parent: Option<&str>, expert: Expert) -> Option<Arc<Agent>> {
-    spawn_named(Some(team_id), Some(role), title, project, ai, None, parent, Some(expert))
+    spawn_named(Some(team_id), Some(role), title, project, ai, None, parent, Some(expert), false)
 }
 
 /// Start a chat of the user's own (no role) in the background, already named and in its project: the Promos tab's.
 pub fn new_background_chat(name: &str, project: Option<String>) -> Option<Arc<Agent>> {
-    spawn_named(None, None, name, project, None, None, None, None)
+    spawn_named(None, None, name, project, None, None, None, None, false)
+}
+
+/// Start a chat for a scheduled routine in the background, already named and pinned to its project, AI, and model.
+pub fn new_routine_chat(name: &str, project: Option<String>, ai: Option<String>, model: Option<String>) -> Option<Arc<Agent>> {
+    spawn_named(None, None, name, project, ai, model, None, None, false)
+}
+
+/// Start a persistent standing routine/Director chat whose `agent_new` event carries `"persistent": true` from birth.
+pub fn new_persistent_routine_chat(name: &str, project: Option<String>, ai: Option<String>, model: Option<String>) -> Option<Arc<Agent>> {
+    spawn_named(None, None, name, project, ai, model, None, None, true)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn spawn_named(team_id: Option<&str>, role: Option<&str>, name: &str, project: Option<String>, ai: Option<String>, model: Option<String>, parent: Option<&str>, expert: Option<Expert>) -> Option<Arc<Agent>> {
+fn spawn_named(team_id: Option<&str>, role: Option<&str>, name: &str, project: Option<String>, ai: Option<String>, model: Option<String>, parent: Option<&str>, expert: Option<Expert>, persistent: bool) -> Option<Arc<Agent>> {
     // before an expert or helper starts: a setting changed behind the app's back is put back, and the chat that
     // started it is told
     let back = paths::check_settings();
@@ -8419,6 +8663,7 @@ fn spawn_named(team_id: Option<&str>, role: Option<&str>, name: &str, project: O
             st.model = model;
             st.project = project;
             st.parent = parent.map(str::to_string);
+            st.persistent = persistent;
         }
         all.push(agent.clone());
         agent
@@ -8426,7 +8671,7 @@ fn spawn_named(team_id: Option<&str>, role: Option<&str>, name: &str, project: O
     // what it runs on, for its line, when that is not what the chat that started it runs on
     let lead = parent.and_then(get);
     let runs_on = lead.as_ref().and_then(|l| crate::expert_ai::runs_on(&agent.ai(), agent.model().as_deref(), &l.ai(), l.model().as_deref()));
-    let mut event = json!({"agent": agent.id, "name": agent.name(), "role": role, "background": true, "ai": agent.ai(), "parent": parent, "team": team_id, "runs_on": runs_on});
+    let mut event = json!({"agent": agent.id, "name": agent.name(), "role": role, "background": true, "persistent": persistent, "ai": agent.ai(), "parent": parent, "team": team_id, "runs_on": runs_on});
     if let Some(x) = &expert {
         event["expert"] = json!(x.name);
         event["expert_id"] = json!(x.id);
@@ -8505,13 +8750,13 @@ pub fn remember_open() {
     let dir = paths::work("chats");
     let _ = fs::create_dir_all(&dir);
     // experts, helpers and the researcher are not reopened as chats: their logs are read when their line is opened
-    let ids: Vec<String> = agents().iter().filter(|a| a.has_messages() && !is_helper(&a.st.lock().unwrap())).map(|a| a.id.clone()).collect();
+    let ids: Vec<String> = agents().iter().filter(|a| { let st = a.st.lock().unwrap(); (st.log.iter().any(is_user) || st.persistent) && !is_helper(&st) }).map(|a| a.id.clone()).collect();
     let _ = fs::write(dir.join("_open.txt"), ids.join("\n"));
 }
 
 /// Whether a saved chat is an expert, a helper or the researcher (see `is_helper`).
 fn saved_helper(d: &Value) -> bool {
-    d["parent"].is_string() || d["team"].is_string() || d["role"] == "research"
+    d["parent"].is_string() || d["team"].is_string()
 }
 
 /// Reopen the chats that were open last time.
@@ -8564,21 +8809,10 @@ struct SavedSummary {
 #[cfg(not(test))]
 static SAVED_SUMMARIES: LazyLock<Mutex<HashMap<PathBuf, (SystemTime, u64, SavedSummary)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn listed() -> Vec<Value> {
-    listed_and_archived().0
-}
-
 /// Both non-archived (`listed`) and archived (`archived`) saved chats, read in a single pass over `chats/`.
 pub fn listed_and_archived() -> (Vec<Value>, Vec<Value>) {
     let open: Vec<String> = agents().iter().map(|a| a.id.clone()).collect();
     saved_in_split(&paths::work("chats"), &open)
-}
-
-/// Archived chats (`archive_chat`), newest first: Settings › Chats lists them, to open or put back.
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn archived() -> Vec<Value> {
-    listed_and_archived().1
 }
 
 /// The chats pinned to the top of their project in the sidebar: the open ones, and the saved ones (they come back
@@ -8623,6 +8857,9 @@ pub fn set_pinned(chat_id: &str, on: bool) -> bool {
 /// chat that is not open is opened for it and closed again after, so it stays as the user left it.
 pub fn move_chat_project(chat_id: &str, to: &str) -> Result<bool, String> {
     let chat_id = paths::base_name(chat_id);
+    if is_protected_standing_chat(&chat_id) {
+        return Err("Director's standing chat cannot be moved to a project.".into());
+    }
     let was_open = get(&chat_id).is_some();
     let a = open_chat(&chat_id).ok_or("That chat is gone, or too many chats are open to move it now.")?;
     let r = a.move_to_project(to);
@@ -8632,10 +8869,75 @@ pub fn move_chat_project(chat_id: &str, to: &str) -> Result<bool, String> {
     r
 }
 
+pub fn is_protected_standing_chat(chat_id: &str) -> bool {
+    let cid = paths::base_name(chat_id);
+    if cid.is_empty() {
+        return false;
+    }
+    if crate::server_agents::is_director_chat(&cid) {
+        return true;
+    }
+    if get(&cid).is_some_and(|a| a.is_persistent()) {
+        return true;
+    }
+    fs::read_to_string(chat_file(&cid))
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .is_some_and(|d| d["persistent"] == true)
+}
+
+/// Clear a chat's conversation in place while keeping the same chat ID (e.g. Director's Clear conversation action).
+pub fn clear_chat(chat_id: &str) -> Result<(), String> {
+    let cid = paths::base_name(chat_id);
+    let agent = get(&cid).or_else(|| open_chat(&cid)).ok_or_else(|| "That chat was not found.".to_string())?;
+    {
+        let st = agent.st.lock().unwrap();
+        if not_free(&st) {
+            return Err("Wait until it finishes working before clearing.".into());
+        }
+    }
+    let left = {
+        let mut st = agent.st.lock().unwrap();
+        st.log.clear();
+        st.session = None;
+        st.ctx = Context::default();
+        st.handover = None;
+        st.handover_summary = None;
+        st.told.clear();
+        st.swap_told = None;
+        st.last_turn_ai = None;
+        st.last_session_seen = None;
+        st.last_now_hash = None;
+        st.last_switches_hash = None;
+        st.turned = false;
+        st.live.take()
+    };
+    if let Some(l) = left {
+        thread::spawn(move || l.close());
+    }
+    agent.save();
+    remember_open();
+    BUS.put("agent_cleared", json!({"agent": agent.id}));
+    Ok(())
+}
+
+/// Light metadata read of a saved chat JSON file without loading or occupying an open agent slot.
+pub fn saved_chat_meta(chat_id: &str) -> Option<(String, bool, f64)> {
+    let d: Value = serde_json::from_str(&fs::read_to_string(chat_file(chat_id)).ok()?).ok()?;
+    Some((
+        d["name"].as_str().filter(|s| !s.is_empty()).unwrap_or("Chat").to_string(),
+        d["persistent"] == true,
+        d["updated"].as_f64().unwrap_or(0.0),
+    ))
+}
+
 /// Archive a finished chat: it closes (as Close in the sidebar closes it) and leaves the sidebar and the chat list,
 /// without being deleted. Settings › Chats lists it, to open or put back. Never while it is working.
 pub fn archive_chat(chat_id: &str) -> Result<(), String> {
     let chat_id = paths::base_name(chat_id);
+    if is_protected_standing_chat(&chat_id) {
+        return Err("Director's permanent conversation cannot be archived. Use Clear conversation to reset it.".into());
+    }
     if let Some(a) = get(&chat_id) {
         {
             let mut st = a.st.lock().unwrap();
@@ -8687,7 +8989,7 @@ fn parse_saved_summary(path: &std::path::Path, stem: &str) -> Option<(bool, Valu
     let d: Value = serde_json::from_reader(BufReader::new(f)).ok()?;
     let archived = d["archived"] == true;
     let summary = json!({
-        "pinned": d["pinned"] == true, "archived": archived,
+        "pinned": d["pinned"] == true, "archived": archived, "persistent": d["persistent"] == true,
         "id": d["id"].as_str().unwrap_or(stem),
         "name": d["name"].as_str().filter(|s| !s.is_empty()).unwrap_or("Chat"),
         "updated": d["updated"].as_f64().unwrap_or(0.0),
@@ -8744,6 +9046,9 @@ fn saved_in_split(dir: &std::path::Path, open: &[String]) -> (Vec<Value>, Vec<Va
             continue;
         }
         let Some((is_arch, summary)) = load_saved_summary(&entry, stem) else { continue };
+        if summary["persistent"] == true {
+            continue;
+        }
         if is_arch {
             archived_out.push(summary);
         } else {
@@ -8763,7 +9068,7 @@ fn saved_in(dir: &std::path::Path, open: &[String], archived: Option<bool>) -> V
             continue;
         }
         let Some((is_arch, summary)) = load_saved_summary(&entry, stem) else { continue };
-        if archived.is_some_and(|want| want != is_arch) {
+        if summary["persistent"] == true || archived.is_some_and(|want| want != is_arch) {
             continue;
         }
         out.push(summary);
@@ -8774,7 +9079,7 @@ fn saved_in(dir: &std::path::Path, open: &[String], archived: Option<bool>) -> V
 /// The `agent_new` event for a reopened chat: its name and AI, and for a helper its role, the chat that started it,
 /// its request and its expert, so the window can fold it under that chat as it did before the restart.
 fn restored_event(id: &str, name: &str, d: &Value) -> Value {
-    let mut e = json!({"agent": id, "name": name, "restored": true, "ai": d["ai"].as_str().unwrap_or("claude")});
+    let mut e = json!({"agent": id, "name": name, "restored": true, "ai": d["ai"].as_str().unwrap_or("claude"), "persistent": d["persistent"] == true});
     for key in ["role", "parent", "team"] {
         if let Some(v) = d[key].as_str().filter(|v| !v.is_empty()) {
             e[key] = json!(v);
@@ -8829,6 +9134,7 @@ pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
         st.account_pick = d["account_pick"].as_str().map(str::to_string);
         // (not `archived`: a chat that is opened again is out of the archive)
         st.pinned = d["pinned"].as_bool().unwrap_or(false);
+        st.persistent = d["persistent"].as_bool().unwrap_or(false);
         st.log = events.iter().filter(|e| e["kind"].is_string()).cloned().collect();
         (st.swap_told, st.told) = told_from_log(&st.log);
         st.ctx = context_from_log(&st.log);
@@ -8882,7 +9188,7 @@ pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
     if agent.role().is_none() {
         crate::skills::warm(agent.project().as_deref()); // a reopened chat's skill index, made behind
     }
-    if agent.has_messages() && !is_helper(&agent.st.lock().unwrap()) {
+    if (agent.has_messages() || agent.is_persistent()) && !is_helper(&agent.st.lock().unwrap()) {
         remember_open();
     }
     // an idle fresh chat that was only a placeholder makes way for the reopened one: never a chat the app started with
@@ -8892,7 +9198,7 @@ pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
         .into_iter()
         .filter(|o| o.id != agent.id && !o.busy() && {
             let st = o.st.lock().unwrap();
-            st.log.is_empty() && !st.named && !is_helper(&st)
+            st.log.is_empty() && !st.named && !st.persistent && !is_helper(&st)
         })
         .collect();
     for other in placeholders {
@@ -9372,6 +9678,9 @@ pub fn moved_away(id: &str, mv: &str) -> Result<(), String> {
 /// Delete a saved chat. Nothing is erased: its file moves to the deleted folder, from where it can be put back.
 pub fn delete_chat(chat_id: &str) -> bool {
     let chat_id = paths::base_name(chat_id);
+    if is_protected_standing_chat(&chat_id) {
+        return false;
+    }
     let open = get(&chat_id);
     if open.is_some() {
         remove_agent(&chat_id);
@@ -9549,20 +9858,10 @@ fn format_comma(n: usize) -> String {
     out
 }
 
-/// The raw text of `Knowledge/About you.md` for the Settings editor (without following links), empty when missing.
-pub(crate) fn about_you_read(home: &std::path::Path) -> String {
-    let path = crate::notes::all_dir(home).join(ABOUT_YOU_FILE);
-    if !fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file()) {
-        return String::new();
-    }
-    let raw = fs::read_to_string(path).unwrap_or_default();
-    if raw.trim().is_empty() { String::new() } else { raw.trim_end_matches(['\r', '\n']).to_string() }
-}
-
 /// About you block placed in every AI's instructions right before House rules, with its fullness gauge; empty when
 /// missing or empty.
 fn about_you_part(home: &std::path::Path) -> String {
-    let raw = about_you_read(home);
+    let raw = crate::memory::read_about_you(home);
     let t = raw.lines().filter(|l| !l.trim_start().starts_with("# ")).collect::<Vec<_>>().join("\n").trim().to_string();
     if t.is_empty() {
         return String::new();
@@ -9628,26 +9927,32 @@ fn house_rules_block(all: Option<&str>, game: Option<&str>) -> String {
 /// `Knowledge/Roblox/Games/<Game>`, any other project's `.fridae/notes`: `projects::notes_dir`), so one game's rules
 /// never reach another game's chats. Read fresh every turn.
 fn house_rules(home: &std::path::Path, project: Option<&str>) -> String {
-    let all = fs::read_to_string(crate::notes::all_dir(home).join(HOUSE_RULES_FILE)).ok();
-    let game = project.and_then(|p| fs::read_to_string(crate::projects::notes_dir(home, p).join(HOUSE_RULES_FILE)).ok());
+    let (all, game) = crate::memory::read_house_rules(home, project);
     house_rules_block(all.as_deref(), game.as_deref())
 }
 
-/// Extra instructions when several agents share one Studio place.
-fn team_prompt(me: &Agent) -> String {
-    let others: Vec<String> = agents()
+fn hash_text(s: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
+}
+
+/// Extra instructions when several agents share one Roblox Studio place (cache-stable; no volatile peer names).
+fn team_prompt(me: &Agent, roblox: bool) -> String {
+    if !roblox {
+        return String::new();
+    }
+    let has_others = agents()
         .iter()
-        .filter(|a| a.id != me.id && (a.st.lock().unwrap().named || a.busy()))
-        .map(|a| format!("\"{}\"", a.name()))
-        .collect();
-    if others.is_empty() {
+        .any(|a| a.id != me.id && (a.st.lock().unwrap().named || a.busy()));
+    if !has_others {
         return String::new();
     }
     [
         "".to_string(),
         "".to_string(),
         format!("YOU ARE ONE OF SEVERAL AGENTS working at the same time in the same Roblox Studio place. You are \"{}\".", me.name()),
-        format!("The others are working on: {}.", others.join("; ")),
         "- Stay strictly inside your own task. Do not edit, move or delete anything you did not create unless your task names it.".to_string(),
         "- Give what you create distinct names, and use your own model names in Blender, so work does not collide.".to_string(),
         "- Studio has one playtest and one camera for everyone. Before start_stop_play, a VFX capture, the icon booth, or any".to_string(),
@@ -9692,6 +9997,12 @@ fn mcp_servers(agent_id: &str, agent_name: &str, project: Option<&str>, role: Op
     #[cfg(debug_assertions)]
     if std::env::var("FRIDAE_TEST_TOOLS").is_ok_and(|v| v == "1") {
         servers["rbxkit"]["env"]["RBXKIT_TEST_TOOLS"] = json!("1");
+    }
+    // Headless Linux always-on server agents: merge custom MCP servers configured in Server Integrations (never overwriting built-ins)
+    if let Some(obj) = servers.as_object_mut() {
+        for (k, v) in crate::server_hooks::extra_mcp_servers_for_chat(agent_id) {
+            obj.entry(k).or_insert(v);
+        }
     }
     servers
 }
@@ -9801,7 +10112,7 @@ pub(crate) fn write_mcp_config(agent_id: &str, servers: &Value) -> std::path::Pa
     let dir = PATHS.work.join("agent-tools");
     let _ = fs::create_dir_all(&dir);
     let path = dir.join(format!("{agent_id}.json"));
-    let _ = fs::write(&path, json!({"mcpServers": servers}).to_string());
+    let _ = crate::remote_common::write_private(&path, json!({"mcpServers": servers}).to_string().as_bytes());
     path
 }
 
@@ -10218,8 +10529,6 @@ mod tests {
         assert!(!holds_slot(&st), "an expert stopped or failed, with no result written");
         st.phase = TurnPhase::Running;
         assert!(holds_slot(&st), "while it works");
-        let st = State { role: Some("research".into()), turned: true, ..Default::default() };
-        assert!(!holds_slot(&st), "a researcher that is done");
         let fresh = State { parent: Some("lead".into()), ..Default::default() };
         assert!(holds_slot(&fresh), "one just started holds its slot until its first turn is under way");
     }
@@ -10227,7 +10536,6 @@ mod tests {
     #[test]
     fn helpers_are_not_reopened_as_chats() {
         assert!(saved_helper(&json!({"parent": "c1", "team": "w1"})));
-        assert!(saved_helper(&json!({"role": "research"})));
         assert!(saved_helper(&json!({"team": "w1"})));
         assert!(!saved_helper(&json!({"role": null, "parent": null, "name": "My chat"})));
     }
@@ -11769,7 +12077,7 @@ mod tests {
     fn a_picture_an_ai_shows_is_kept_with_its_words_and_moves_with_the_chat() {
         let _one = one_move_at_a_time();
         set_shutting(true);
-        let dir = std::env::temp_dir().join(format!("fridae-ai-pic {}", paths::random_hex(4)));
+        let dir = paths::work("shots").join(format!("fridae-ai-pic {}", paths::random_hex(4)));
         fs::create_dir_all(&dir).unwrap();
         let pic = dir.join("menu.png");
         image::RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255])).save(&pic).unwrap();
@@ -13820,8 +14128,8 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         a.st.lock().unwrap().log.push(json!({"kind": "user", "text": "Build the shop"}));
         AGENTS.lock().unwrap().push(a.clone());
         a.save();
-        let listed = |id: &str| listed().iter().any(|c| c["id"] == id);
-        let is_archived = |id: &str| archived().iter().any(|c| c["id"] == id);
+        let listed = |id: &str| listed_and_archived().0.iter().any(|c| c["id"] == id);
+        let is_archived = |id: &str| listed_and_archived().1.iter().any(|c| c["id"] == id);
         // pinned while open: listed as pinned, and saved so
         assert!(set_pinned(&a.id, true));
         assert!(pinned(&[]).contains(&a.id));
@@ -14925,25 +15233,61 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
             let a = chat_on_first(&format!("c-toolbox-now-{ai}"));
             a.st.lock().unwrap().ai = Some(ai.into());
             let raw = crate::app_mcp::keys::global().prepare(&a.id, ai, false).raw;
-            for msg in ["Rename my project", "And again"] {
-                let l = with_toolbox("http://127.0.0.1:4567/mcp", || launches(&a, msg));
-                assert!(l[0].4.contains("<fridae_now>") && l[0].4.contains("Open chats"), "{ai}: {}", l[0].4);
-                assert!(!l[0].4.contains(&raw), "{ai}: never the key");
-            }
+            let l1 = with_toolbox("http://127.0.0.1:4567/mcp", || launches(&a, "Rename my project"));
+            assert!(l1[0].4.contains("</fridae_now>") && l1[0].4.contains("Open chats"), "{ai}: {}", l1[0].4);
+            assert!(!l1[0].4.contains(&raw), "{ai}: never the key");
+            // unchanged Turn 2 on the same session skips duplicate <fridae_now>
+            let l2 = with_toolbox("http://127.0.0.1:4567/mcp", || launches(&a, "Turn 2 same state"));
+            assert!(!l2[0].4.contains("</fridae_now>"), "{ai}: unchanged Turn 2 must skip <fridae_now>");
+            // when state changes (hash differs) or session resets, Turn 3 re-injects <fridae_now>
+            a.st.lock().unwrap().last_now_hash = Some(0);
+            let l3 = with_toolbox("http://127.0.0.1:4567/mcp", || launches(&a, "Turn 3 state changed"));
+            assert!(l3[0].4.contains("</fridae_now>"), "{ai}: changed state must re-inject <fridae_now>");
+            a.st.lock().unwrap().session = None;
+            let l4 = with_toolbox("http://127.0.0.1:4567/mcp", || launches(&a, "Fresh session"));
+            assert!(l4[0].4.contains("</fridae_now>"), "{ai}: fresh session must inject <fridae_now>");
             // a slash command stays at the start
             let l = with_toolbox("http://127.0.0.1:4567/mcp", || launches(&a, "/compact"));
-            assert!(!l[0].4.contains("<fridae_now>"), "{ai}");
+            assert!(!l[0].4.contains("</fridae_now>"), "{ai}");
             // without the toolbox, no list
             let l = launches(&a, "No toolbox");
-            assert!(!l[0].4.contains("<fridae_now>"), "{ai}");
+            assert!(!l[0].4.contains("</fridae_now>"), "{ai}");
             crate::app_mcp::keys::global().revoke_chat(&a.id);
         }
+    }
+
+    #[test]
+    fn prompt_token_budget_stays_lean() {
+        let a = chat_on_first("c-token-budget");
+        a.st.lock().unwrap().ai = Some("claude".into());
+        // Plain chat without project or Roblox must skip team_prompt and stay compact
+        assert_eq!(team_prompt(&a, false), "");
+        let plain_servers = mcp_servers_with(&a.id, &a.name(), None, None, true, false);
+        assert!(plain_servers["rbxkit"].is_object());
+        assert!(plain_servers.get(crate::agy_fast::SERVER_NAME).is_none(), "no project => no agy_fast");
+        let l = launches(&a, "Hello");
+        let base_prompt = format!("{}{FEATURES_PROMPT}", &*SYSTEM_PROMPT);
+        assert!(base_prompt.len() < 16_000, "core system prompt bloated: {} bytes", base_prompt.len());
+        assert!(!l[0].4.contains("YOU ARE ONE OF SEVERAL AGENTS"));
     }
 
     #[test]
     fn autopilot_takes_an_app_action_as_confirmed_by_its_result() {
         assert!(AUTOPILOT_PROMPT.contains("Never call something done without having looked at it or run it."));
         assert!(AUTOPILOT_PROMPT.contains("A Fridae app action (a chat started or messaged, a project or setting changed) is confirmed by its tool's result"), "{AUTOPILOT_PROMPT}");
+    }
+
+    #[test]
+    fn feature_slash_commands_expand_cleanly_while_native_commands_pass_through() {
+        assert!(expand_feature_command("/swarm build auth and tests").contains("rbx_team"));
+        assert!(expand_feature_command("/swarm build auth and tests").contains("build auth and tests"));
+        assert!(expand_feature_command("/remember dockert1 is 10.0.1.8").contains("rbx_vault"));
+        assert!(expand_feature_command("/recall server architecture").contains("summarize: true"));
+        assert!(expand_feature_command("/goal make cargo test pass").contains("verification"));
+        assert!(expand_feature_command("/plan add webhooks").contains("step-by-step"));
+        assert!(expand_feature_command("/review src/server.rs").contains("adversarial"));
+        assert_eq!(expand_feature_command("/compact"), "/compact");
+        assert_eq!(expand_feature_command("just normal chat"), "just normal chat");
     }
 
     fn walk_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {

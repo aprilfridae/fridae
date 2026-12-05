@@ -9,14 +9,27 @@ local CONFIG = {
 	yaw = 0,                            -- degrees around the vertical axis
 	anchored = true,
 }
+local function resolve(path)
+	local cur = game
+	for name in string.gmatch(path, "[^%.]+") do
+		if cur == game and name == "game" then continue end
+		local nxt = cur:FindFirstChild(name)
+		if not nxt and cur == game then
+			pcall(function() nxt = game:FindService(name) end)
+			if not nxt and string.lower(name) == "workspace" then nxt = workspace end
+		end
+		if not nxt then return nil, name end
+		cur = nxt
+	end
+	return cur
+end
+
 local CHS = game:GetService("ChangeHistoryService")
 local rec = CHS:TryBeginRecording("Place " .. CONFIG.name)
 -- Everything runs inside pcall so an error cancels the open undo recording instead of leaving it open.
 local okRun, result = pcall(function()
-local inst = game
-for seg in CONFIG.path:gmatch("[^%.]+") do
-	if seg ~= "game" then inst = inst:FindFirstChild(seg) or error("not found: " .. seg) end
-end
+local inst, missing = resolve(CONFIG.path)
+if not inst then error("not found: " .. tostring(missing) .. " in " .. CONFIG.path) end
 local model = inst
 if not model:IsA("Model") then
 	local wrap = Instance.new("Model")
@@ -45,10 +58,17 @@ for _, p in ipairs(parts) do
 	if p.Size.Magnitude > primary.Size.Magnitude then primary = p end
 end
 model.PrimaryPart = primary
--- pivot at the centre of the base
-local cf, size2 = model:GetBoundingBox()
+-- pivot at the centre of the world-axis AABB base (works even when the model or PrimaryPart is rotated)
+local cf = model:GetBoundingBox()
+local minY = math.huge
+for _, p in ipairs(parts) do
+	local c, s = p.CFrame, p.Size
+	local halfY = 0.5 * (math.abs(c.RightVector.Y) * s.X + math.abs(c.UpVector.Y) * s.Y + math.abs(c.LookVector.Y) * s.Z)
+	local bottom = c.Position.Y - halfY
+	if bottom < minY then minY = bottom end
+end
 -- with a PrimaryPart set Roblox ignores WorldPivot, so the base is set through the primary part's PivotOffset
-local base = CFrame.new(cf.Position - Vector3.new(0, size2.Y / 2, 0))
+local base = CFrame.new(cf.Position.X, minY, cf.Position.Z)
 primary.PivotOffset = primary.CFrame:ToObjectSpace(base)
 -- rest it on whatever is below the requested position
 local params = RaycastParams.new()

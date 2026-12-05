@@ -21,7 +21,6 @@ pub fn defs() -> Vec<ToolDef> {
         hints: READ_IDEM,
         access: reads,
         labels,
-        always_load: true,
         handler,
     }]
 }

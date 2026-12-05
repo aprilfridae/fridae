@@ -66,48 +66,56 @@ def build_window():
 def webview_loader(env):
     """Microsoft's WebView2Loader.dll, which the window needs beside it (it ships inside the webview2-com-sys crate)."""
     cargo_home = env.get("CARGO_HOME") or os.path.join(os.path.expanduser("~"), ".cargo")
-    def version(path):
-        # 0.38.0 is newer than 0.9.0: compare the numbers, not the letters
-        found = re.search(r"webview2-com-sys-([\d.]+)", path)
-        return tuple(int(n) for n in found.group(1).split(".") if n) if found else ()
-    hits = sorted(glob.glob(os.path.join(cargo_home, "registry", "src", "*", "webview2-com-sys-*", "x64", "WebView2Loader.dll")), key=version)
+    lock_path = os.path.join(APP_RS, "Cargo.lock")
+    ver = None
+    if os.path.isfile(lock_path):
+        with open(lock_path, encoding="utf-8") as fh:
+            m = re.search(r'name\s*=\s*"webview2-com-sys"\s*\r?\n\s*version\s*=\s*"([^"]+)"', fh.read())
+            if m:
+                ver = m.group(1)
+    if not ver:
+        sys.exit("webview2-com-sys version was not found in %s" % lock_path)
+    hits = sorted(glob.glob(os.path.join(cargo_home, "registry", "src", "*", "webview2-com-sys-%s" % ver, "x64", "WebView2Loader.dll")))
     if not hits:
-        sys.exit("WebView2Loader.dll was not found in the cargo registry")
+        sys.exit("WebView2Loader.dll for webview2-com-sys %s was not found in the cargo registry" % ver)
     return hits[-1]
 
 
 def check_page():
     """Refuse to build if the window's page does not start cleanly: one bad line in its script leaves every
-    button dead. The real page is loaded in a headless Edge or Chrome with the server calls stubbed out, and
-    any error while it loads (a script that does not parse, or one that fails as it starts) stops the build.
-    The new screens' bundle (ui/app.js) is loaded with it and must start too."""
-    import pathlib, tempfile
-    with open(os.path.join(KIT, "ui", "index.html"), encoding="utf-8") as fh:
-        page = fh.read()
-    # the new screens' script goes into the probe whole: a page opened from a file may not load a module from one
-    module = '<script type="module" src="app.js"></script>'
-    if module not in page:
-        sys.exit("Cannot check the window's page: ui/index.html does not load app.js")
-    with open(os.path.join(KIT, "ui", "app.js"), encoding="utf-8") as fh:
-        app_js = fh.read().replace("</script", r"<\/script")
-    page = page.replace(module, '<script type="module">' + app_js + "</script>", 1)
+    button dead. Serves ui/ over loopback HTTP so ES module imports (app.js + chunks/) execute cleanly."""
+    import functools, http.server, tempfile, threading
+    ui_dir = os.path.join(KIT, "ui")
+    if not os.path.isfile(os.path.join(ui_dir, "app.js")):
+        sys.exit("Cannot check the window's page: ui/app.js is missing")
     browser = next((p for p in (r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
                                 r"C:\Program Files\Google\Chrome\Application\chrome.exe") if os.path.exists(p)), None)
-    if "<script>" not in page or not browser:
-        sys.exit("Cannot check the window's page: %s" % ("no <script> in ui/index.html" if browser else "Edge or Chrome is needed"))
+    if not browser:
+        sys.exit("Cannot check the window's page: Edge or Chrome is needed")
+    with open(os.path.join(ui_dir, "index.html"), encoding="utf-8") as fh:
+        page = fh.read()
     trap = ("<script>window.__errors = []; window.onerror = function (m, s, l) { if (/ResizeObserver loop/.test(m)) return; window.__errors.push(m + ' (line ' + l + ')'); };"
             "window.fetch = function () { return new Promise(function () {}); };</script>")
     verdict = ("<script>setTimeout(function () { document.title = window.__errors.length ? 'PAGE-BROKEN ' + window.__errors.join(' | ') : "
-               "(typeof poll !== 'function' || typeof boot !== 'function' ? 'PAGE-BROKEN the script did not finish loading' : "
-               "!window.fridae || !document.getElementById('light') || !document.getElementById('send') ? 'PAGE-BROKEN app.js did not start' : "
-               "!document.getElementById('proj-list') || !document.getElementById('o-canvas') ? 'PAGE-BROKEN the sidebar or Overview was not drawn' : 'PAGE-OK'); }, 300);</script>")
-    probe_page = page.replace("<script>", trap + "<script>", 1).replace("</body>", verdict + "</body>", 1)
-    with tempfile.TemporaryDirectory() as tmp:
-        probe = os.path.join(tmp, "probe.html")
-        with open(probe, "w", encoding="utf-8") as f:
-            f.write(probe_page)
-        out = subprocess.run([browser, "--headless=new", "--disable-gpu", "--user-data-dir=" + os.path.join(tmp, "profile"), "--virtual-time-budget=3000",
-                              "--dump-dom", pathlib.Path(probe).as_uri()], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90).stdout
+               "(!window.fridae ? 'PAGE-BROKEN window.fridae is missing' : "
+               "!document.getElementById('light') || !document.getElementById('send') || !document.getElementById('proj-list') ? 'PAGE-BROKEN app.js did not mount core DOM' : 'PAGE-OK'); }, 300);</script>")
+    probe_page = page.replace("<head>", "<head>" + trap, 1).replace("</body>", verdict + "</body>", 1)
+    probe_path = os.path.join(ui_dir, "_probe.html")
+    with open(probe_path, "w", encoding="utf-8") as f:
+        f.write(probe_page)
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=ui_dir)
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{srv.server_address[1]}/_probe.html"
+        with tempfile.TemporaryDirectory() as tmp:
+            out = subprocess.run([browser, "--headless=new", "--disable-gpu", "--user-data-dir=" + os.path.join(tmp, "profile"), "--virtual-time-budget=3000",
+                                  "--dump-dom", url], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90).stdout
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        if os.path.exists(probe_path):
+            os.remove(probe_path)
     title = re.search(r"<title>(.*?)</title>", out or "", flags=re.S)
     verdict = title.group(1) if title else "no answer from the browser"
     if verdict != "PAGE-OK":

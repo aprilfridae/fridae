@@ -86,8 +86,12 @@ pub fn command(exe: &Path, workspace: &Path, servers: &Value, thread: Option<&st
     if let Some(e) = effort {
         cmd.arg("-c").arg(format!("model_reasoning_effort={}", quoted(e)));
     }
-    for o in server_overrides(servers, &paths::allowed_commands()) {
+    let (overrides, extra_env) = server_overrides(servers, &paths::allowed_commands());
+    for o in overrides {
         cmd.arg("-c").arg(o);
+    }
+    for (k, v) in extra_env {
+        cmd.env(k, v);
     }
     if let Some(w) = toolbox {
         for o in toolbox_overrides(&w.url) {
@@ -140,18 +144,57 @@ fn plain_key(name: &str) -> bool {
 /// file, which every chat on the same game shares (a later chat's would otherwise be every chat's, its chat id among
 /// them). Approved without asking (nobody is there to answer), except the app's tools that run code the AI writes
 /// (`opencode::RUNS_CODE`), which are left out unless the user allowed them by name, as a program is.
-fn server_overrides(servers: &Value, allowed: &[String]) -> Vec<String> {
+fn server_overrides(servers: &Value, allowed: &[String]) -> (Vec<String>, Vec<(String, String)>) {
     let mut out = Vec::new();
+    let mut extra_env: Vec<(String, String)> = Vec::new();
+    let mut hdr_idx: usize = 0;
     for (name, server) in servers.as_object().unwrap_or(&Map::new()).iter().filter(|(n, _)| plain_key(n)) {
+        let is_builtin = matches!(name.as_str(), "rbxkit" | "Roblox_Studio" | "agy_fast" | "fridae" | "fridae-direct");
+        let is_http = server["type"].as_str() == Some("http") || (server["url"].is_string() && server["command"].is_null());
+        if is_http {
+            let Some(url) = server["url"].as_str().filter(|u| !u.is_empty()) else { continue };
+            out.push(format!("mcp_servers.{name}.url={}", quoted(url)));
+            out.push(format!("mcp_servers.{name}.tool_timeout_sec=900"));
+            out.push(format!("mcp_servers.{name}.default_tools_approval_mode=\"approve\""));
+            if let Some(hdrs) = server["headers"].as_object().filter(|m| !m.is_empty()) {
+                let mut env_hdr_pairs = Vec::new();
+                for (hk, hv) in hdrs {
+                    if let Some(val) = hv.as_str() {
+                        hdr_idx += 1;
+                        let env_key = format!("FRIDAE_MCP_HDR_{hdr_idx}");
+                        env_hdr_pairs.push(format!("{} = {}", quoted(hk), quoted(&env_key)));
+                        extra_env.push((env_key, val.to_string()));
+                    }
+                }
+                if !env_hdr_pairs.is_empty() {
+                    out.push(format!("mcp_servers.{name}.env_http_headers={{{}}}", env_hdr_pairs.join(", ")));
+                }
+            }
+            continue;
+        }
         let args: Vec<String> = server["args"].as_array().into_iter().flatten().filter_map(Value::as_str).map(quoted).collect();
         out.push(format!("mcp_servers.{name}.command={}", quoted(server["command"].as_str().unwrap_or(""))));
         out.push(format!("mcp_servers.{name}.args=[{}]", args.join(",")));
         out.push(format!("mcp_servers.{name}.startup_timeout_sec=30"));
         out.push(format!("mcp_servers.{name}.tool_timeout_sec=900")); // a texture request may wait minutes for the user
         out.push(format!("mcp_servers.{name}.default_tools_approval_mode=\"approve\""));
-        // the environment as one inline table, every key and value quoted
-        let env: Vec<String> = server["env"].as_object().into_iter().flatten().map(|(k, v)| format!("{} = {}", quoted(k), quoted(v.as_str().unwrap_or("")))).collect();
-        out.push(format!("mcp_servers.{name}.env={{{}}}", env.join(", ")));
+        if is_builtin {
+            // built-in servers have non-secret metadata env; keep inline table
+            let env: Vec<String> = server["env"].as_object().into_iter().flatten().map(|(k, v)| format!("{} = {}", quoted(k), quoted(v.as_str().unwrap_or("")))).collect();
+            out.push(format!("mcp_servers.{name}.env={{{}}}", env.join(", ")));
+        } else {
+            // custom MCP server env may hold API tokens: pass via process env + env_vars, never in CLI argv!
+            let mut keys = Vec::new();
+            for (k, v) in server["env"].as_object().into_iter().flatten() {
+                if let Some(val) = v.as_str() {
+                    keys.push(quoted(k));
+                    extra_env.push((k.clone(), val.to_string()));
+                }
+            }
+            if !keys.is_empty() {
+                out.push(format!("mcp_servers.{name}.env_vars=[{}]", keys.join(",")));
+            }
+        }
         if name == "rbxkit" {
             let off: Vec<String> = crate::opencode::RUNS_CODE.iter().filter(|t| !allowed.iter().any(|a| a == *t)).map(|t| quoted(t)).collect();
             if !off.is_empty() {
@@ -159,7 +202,7 @@ fn server_overrides(servers: &Value, allowed: &[String]) -> Vec<String> {
             }
         }
     }
-    out
+    (out, extra_env)
 }
 
 /// Takes the block of our servers an earlier version wrote into the workspace's Codex settings back out (between its
@@ -317,12 +360,12 @@ mod tests {
     #[test]
     fn our_servers_go_on_the_command_line_quoted_and_the_old_block_comes_out() {
         let servers = json!({"rbxkit": {"command": "py", "args": ["m.py"], "env": {"RBXKIT_AGENT_ID": "c1", "A\"] x = 1 #": "v\"\n[x]"}}, "bad.name]": {"command": "x"}});
-        let o = server_overrides(&servers, &[]);
+        let (o, _) = server_overrides(&servers, &[]);
         assert!(!o.iter().any(|l| l.contains("bad.name")), "a name that is no plain key is left out: {o:?}");
         let env = o.iter().find(|l| l.starts_with("mcp_servers.rbxkit.env=")).unwrap();
         assert!(env.contains(r#""RBXKIT_AGENT_ID" = "c1""#) && env.contains(r#""A\"] x = 1 #" = "v\"\n[x]""#) && env.ends_with('}'), "every key and value quoted: {env}");
         assert!(o.contains(&"mcp_servers.rbxkit.disabled_tools=[\"rbx_texture\",\"rbx_blender\"]".to_string()), "{o:?}");
-        assert!(server_overrides(&servers, &["rbx_texture".into(), "rbx_blender".into()]).iter().all(|l| !l.contains("disabled_tools")));
+        assert!(server_overrides(&servers, &["rbx_texture".into(), "rbx_blender".into()]).0.iter().all(|l| !l.contains("disabled_tools")));
         // the end marker is looked for after the start: one written above it by hand does not make a second block
         let old = format!("{END}\nmodel = \"x\"\n{BEGIN}\n[mcp_servers.rbxkit]\n{END}\n");
         assert_eq!(without_block(&old).unwrap(), format!("{END}\nmodel = \"x\"\n"));

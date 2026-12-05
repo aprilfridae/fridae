@@ -366,8 +366,7 @@ def write_scripts(src, place, scripts):
             unchanged += 1
             continue
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "wb") as f:
-            f.write(data)
+        rbxpaths.write_atomic(path, data)
         written.append(rel)
     for rel in old["files"]:
         path = _inside(src, rel)
@@ -380,8 +379,7 @@ def write_scripts(src, place, scripts):
                 folder = os.path.dirname(folder)
     attrs = os.path.join(src, ".gitattributes")
     if not os.path.exists(attrs):
-        with open(attrs, "w", encoding="utf-8") as f:
-            f.write("# keep script sources byte for byte, so restoring gives back exactly what was exported\n* -text\n")
+        rbxpaths.write_atomic(attrs, "# keep script sources byte for byte, so restoring gives back exactly what was exported\n* -text\n")
     write_json(os.path.join(src, MANIFEST), manifest_of(files, place), indent=1, ensure_ascii=False)
     unreadable = [dotted(s["path"]) for s in scripts if s["source"] is None]
     return {"folder": src, "place": place, "scripts": len(files), "written": len(written), "unchanged": unchanged,
@@ -487,11 +485,21 @@ def _saved(root, commit):
     if code != 0:
         raise ProjectError("Commit %s has no exported scripts (no src/%s in it), or does not exist." % (commit, MANIFEST))
     try:
-        files = json.loads(raw.decode("utf-8"))["files"]
-    except (ValueError, KeyError):
+        parsed = json.loads(raw.decode("utf-8"))
+        files = parsed["files"]
+        if not isinstance(files, dict):
+            raise ValueError("files must be an object")
+    except (ValueError, KeyError, TypeError):
         raise ProjectError("The script list saved in commit %s could not be read." % commit)
 
+    def _valid_rel(rel):
+        if not isinstance(rel, str) or not rel or rel.startswith("/") or "\\" in rel or ":" in rel or "\0" in rel:
+            return False
+        return all(seg not in ("", ".", "..") for seg in rel.split("/"))
+
     def read(rel):
+        if not _valid_rel(rel):
+            return None
         code, raw = git(["show", "%s:./src/%s" % (commit, rel), "--"], root, text=False)
         return raw.decode("utf-8", "replace") if code == 0 else None
     return files, read

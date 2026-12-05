@@ -201,32 +201,86 @@ fn find_browser() -> Option<std::path::PathBuf> {
     fixed.iter().map(std::path::PathBuf::from).find(|p| p.exists()).or_else(|| paths::BROWSERS.iter().find_map(|name| paths::which(name)))
 }
 
-/// Match the title bar to the page (Windows 11).
+/// Set GLib's program name and GDK's WM_CLASS before GTK/tao initializes so Wayland compositors
+/// (Hyprland, niri, Sway, GNOME) and X11 WMs consistently receive `app_id` / `WM_CLASS` = `"fridae"`.
+#[cfg(target_os = "linux")]
+fn set_linux_app_id() {
+    use std::ffi::{CStr, c_char, c_void};
+
+    unsafe fn call_str(libs: &[&CStr], sym_name: &CStr, value: &CStr) {
+        for lib_name in libs {
+            let lib = unsafe { libc::dlopen(lib_name.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL) };
+            if lib.is_null() {
+                continue;
+            }
+            let p: *mut c_void = unsafe { libc::dlsym(lib, sym_name.as_ptr()) };
+            if !p.is_null() {
+                let f: unsafe extern "C" fn(*const c_char) = unsafe { std::mem::transmute_copy(&p) };
+                unsafe { f(value.as_ptr()) };
+            }
+            unsafe { libc::dlclose(lib) };
+            if !p.is_null() {
+                return;
+            }
+        }
+    }
+
+    unsafe {
+        call_str(&[c"libglib-2.0.so.0", c"libglib-2.0.so"], c"g_set_prgname", c"fridae");
+        call_str(&[c"libgdk-3.so.0", c"libgdk-3.so"], c"gdk_set_program_class", c"fridae");
+    }
+}
+
+/// Match the title bar / backdrop to the page (Windows 10/11).
+/// When `transparent` is false, applies dark immersive mode and the opaque dark caption color (`DWMWA_CAPTION_COLOR`).
+/// When `transparent` is true, skips the opaque caption color, extends the DWM glass frame into the client area
+/// (`MARGINS { -1, -1, -1, -1 }`), and requests Windows 11 Acrylic (`DWMWA_SYSTEMBACKDROP_TYPE` attr 38 = 3, gracefully
+/// ignored on Windows 10 where attr 38 returns an error HRESULT).
 #[cfg(windows)]
-fn dark_caption(hwnd: isize) {
+fn style_win_frame(hwnd: isize, transparent: bool) {
+    #[repr(C)]
+    struct Margins {
+        left: i32,
+        right: i32,
+        top: i32,
+        bottom: i32,
+    }
     #[link(name = "dwmapi", kind = "raw-dylib")]
     unsafe extern "system" {
         fn DwmSetWindowAttribute(hwnd: isize, attr: u32, value: *const core::ffi::c_void, size: u32) -> i32;
+        fn DwmExtendFrameIntoClientArea(hwnd: isize, margins: *const Margins) -> i32;
     }
     let on: i32 = 1;
-    let color: u32 = 0x000D_0C0C; // BGR of #0c0c0d
     unsafe {
         for attr in [20, 19] {
-            DwmSetWindowAttribute(hwnd, attr, (&raw const on).cast(), 4);
+            let _ = DwmSetWindowAttribute(hwnd, attr, (&raw const on).cast(), 4);
         }
-        DwmSetWindowAttribute(hwnd, 35, (&raw const color).cast(), 4);
+        if transparent {
+            let margins = Margins { left: -1, right: -1, top: -1, bottom: -1 };
+            let _ = DwmExtendFrameIntoClientArea(hwnd, &raw const margins);
+            let acrylic: i32 = 3; // DWMWA_SYSTEMBACKDROP_TYPE (38) = DWMSBT_TRANSIENTWINDOW (Acrylic)
+            let _ = DwmSetWindowAttribute(hwnd, 38, (&raw const acrylic).cast(), 4);
+        } else {
+            let color: u32 = 0x000D_0C0C; // BGR of #0c0c0d (DWMWA_CAPTION_COLOR)
+            let _ = DwmSetWindowAttribute(hwnd, 35, (&raw const color).cast(), 4);
+        }
     }
 }
 
 /// Show the page at `url` in the window until it is closed.
 pub fn run(url: String) {
+    #[cfg(target_os = "linux")]
+    set_linux_app_id();
     let event_loop = EventLoopBuilder::<Ui>::with_user_event().build();
     let icon = window_icon();
+    let theme_prefs = crate::user_theme::load_prefs();
+    let transparent = theme_prefs.transparent;
     let builder = WindowBuilder::new()
         .with_title(APP)
         .with_inner_size(LogicalSize::new(1180.0, 820.0))
         .with_min_inner_size(LogicalSize::new(520.0, 480.0))
         .with_theme(Some(Theme::Dark))
+        .with_transparent(transparent)
         .with_window_icon(icon);
     // where the window was left last time, clamped onto an active screen; else the first time's size, centred
     let screens = screens_of(event_loop.available_monitors());
@@ -262,26 +316,32 @@ pub fn run(url: String) {
             .with_fullsize_content_view(true)
             .with_traffic_light_inset(tao::dpi::LogicalPosition::new(16.0, 24.0))
     };
+    #[cfg(target_os = "linux")]
+    let builder = if theme_prefs.frameless_linux { builder.with_decorations(false) } else { builder };
     let window = builder.build(&event_loop).expect("could not create the window");
     #[cfg(windows)]
     {
         use tao::platform::windows::WindowExtWindows;
-        dark_caption(window.hwnd() as isize);
+        style_win_frame(window.hwnd() as isize, transparent);
     }
     let data = if paths::packaged() { PATHS.home.join("webview") } else { paths::work("webview") };
     let mut context = WebContext::new(Some(data));
-    let builder = WebViewBuilder::new_with_web_context(&mut context).with_background_color((12, 12, 13, 255)).with_url(&url);
+    let bg = if transparent { (0, 0, 0, 0) } else { (12, 12, 13, 255) };
+    let builder = WebViewBuilder::new_with_web_context(&mut context)
+        .with_transparent(transparent)
+        .with_background_color(bg)
+        .with_url(&url);
     // every system: the page's messages to the window (its bar's buttons, the text-size zoom). Linux keeps the system's
     // own title bar (GTK draws it), so no __fridaeFrame there and the page draws no bar of its own.
     let builder = {
         let proxy = event_loop.create_proxy();
         // __fridaeZoom: this window zooms the page for the text-size setting (ui/index.html, setScale)
         let frame = if cfg!(windows) {
-            format!("window.__fridaeFrame = true; window.__fridaeZoom = true; window.__fridaeMax = {init_max};")
+            format!("window.__fridaeFrame = true; window.__fridaeZoom = true; window.__fridaeMax = {init_max}; window.__fridaeTransparent = {transparent};")
         } else if cfg!(target_os = "macos") {
-            format!("window.__fridaeFrame = 'mac'; window.__fridaeZoom = true; window.__fridaeMax = {init_max};")
+            format!("window.__fridaeFrame = 'mac'; window.__fridaeZoom = true; window.__fridaeMax = {init_max}; window.__fridaeTransparent = {transparent};")
         } else {
-            format!("window.__fridaeZoom = true; window.__fridaeMax = {init_max};")
+            format!("window.__fridaeZoom = true; window.__fridaeMax = {init_max}; window.__fridaeTransparent = {transparent};")
         };
         builder
             .with_initialization_script(&frame)

@@ -170,12 +170,11 @@ function Emit.check(effect)
 	local root = resolve(effect)
 	local out = {}
 	local function add(fmt, ...) table.insert(out, string.format(fmt, ...)) end
-	local parts, driven = 0, 0
+	local driven = 0
 	local all = root:GetDescendants()
 	table.insert(all, root)
 	for _, d in ipairs(all) do
 		if d:IsA("BasePart") then
-			parts += 1
 			if not d.Anchored then add("%s is not anchored: it will fall", d.Name) end
 			if d.CanCollide then add("%s has CanCollide on", d.Name) end
 		elseif d:IsA("ParticleEmitter") then

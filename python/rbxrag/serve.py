@@ -96,24 +96,36 @@ class Service:
         return True
 
     def _on_progress(self, step, fraction):
-        self.progress = {"step": step, "fraction": round(float(fraction), 4)}
+        with self._state:
+            self.progress = {"step": step, "fraction": round(float(fraction), 4)}
 
     def _build(self, full):
         try:
-            if self.engine is None:
+            with self._state:
+                eng = self.engine
+            if eng is None:
                 self._on_progress("load", 0.0)
-                self.engine = self.factory()
-            stats = self.engine.sync(None, self._on_progress, full=full)
-            self.last_stats = stats
-            self.chunks = stats["chunks"]
-            self.error = ""
-            self._last_sync = self.clock()
-            self.ready = True
+                eng = self.factory()
+                with self._state:
+                    self.engine = eng
+            stats = eng.sync(None, self._on_progress, full=full)
+            now = self.clock()
+            with self._state:
+                self.last_stats = stats
+                self.chunks = stats["chunks"]
+                self.error = ""
+                self._last_sync = now
+                self.ready = True
+                self.building = False
         except Exception as e:
-            self.error = str(e) or type(e).__name__
-            print(json.dumps({"error": self.error}), file=sys.stderr, flush=True)
+            err = str(e) or type(e).__name__
+            with self._state:
+                self.error = err
+                self.building = False
+            print(json.dumps({"error": err}), file=sys.stderr, flush=True)
         finally:
-            self.building = False
+            with self._state:
+                self.building = False
             self._touch()
 
     def _background(self, project):
@@ -126,10 +138,15 @@ class Service:
         def run():
             try:
                 stats = self.engine.sync(project, self._on_progress)
-                self.last_stats = stats
-                self.chunks = stats["chunks"]
+                if stats is not None:
+                    now = self.clock()
+                    with self._state:
+                        self.last_stats = stats
+                        self.chunks = stats["chunks"]
+                        self._last_sync = now
             except Exception as e:
-                self.error = "refresh failed: %s" % (str(e) or type(e).__name__)
+                with self._state:
+                    self.error = "refresh failed: %s" % (str(e) or type(e).__name__)
             finally:
                 with self._state:
                     self._bg = False
@@ -137,20 +154,39 @@ class Service:
         threading.Thread(target=run, daemon=True, name="rag-refresh").start()
 
     def status(self):
-        return {"mode": self.mode, "ready": self.ready, "building": self.building, "progress": dict(self.progress),
-                "chunks": self.chunks, "error": self.error}
+        with self._state:
+            return {"mode": self.mode, "ready": self.ready, "building": self.building, "progress": dict(self.progress),
+                    "chunks": self.chunks, "error": self.error}
 
     # ------------------------------------------------------------ querying
-    def _refresh(self, project):
+    def _needs_project(self, eng, project):
+        if not project:
+            return False
+        if hasattr(eng, "is_project_synced"):
+            return not eng.is_project_synced(project)
+        return project not in eng.synced_projects
+
+    def _refresh(self, project, wait=False):
         """The quick refresh before a search: small changes inline, big ones in the background, never a rebuild."""
-        if not self._quick.acquire(blocking=False):  # another query is already refreshing: do not wait for it
+        if not self._quick.acquire(blocking=wait):  # another query is already refreshing: skip unless new project
             return
         try:
-            self._last_sync = self.clock()
-            stats = self.engine.sync(project, quick=True, max_embed=self.big, blocking=False)
+            eng = self.engine
+            if eng is None:
+                return
+            if wait:
+                with self._state:
+                    last_sync = self._last_sync
+                due = last_sync is None or self.clock() - last_sync >= self.throttle
+                if not due and not self._needs_project(eng, project):
+                    return
+            stats = eng.sync(project, quick=True, max_embed=self.big, blocking=False)
             if stats is not None:  # None: a build or background refresh holds the index; try again later
-                self.last_stats = stats
-                self.chunks = stats["chunks"]
+                now = self.clock()
+                with self._state:
+                    self._last_sync = now
+                    self.last_stats = stats
+                    self.chunks = stats["chunks"]
         except NeedsRebuild:
             with self._state:
                 self.ready = False
@@ -159,7 +195,8 @@ class Service:
         except TooBig:
             self._background(project)
         except Exception as e:  # a failed refresh never stops a search of what is indexed
-            self.error = "refresh failed: %s" % (str(e) or type(e).__name__)
+            with self._state:
+                self.error = "refresh failed: %s" % (str(e) or type(e).__name__)
         finally:
             self._quick.release()
 
@@ -168,12 +205,14 @@ class Service:
             if not self.ready or self.engine is None:
                 raise NotReady()
             self._inflight += 1
+            eng = self.engine
+            last_sync = self._last_sync
         try:
             self._touch()
-            eng = self.engine
-            due = self._last_sync is None or self.clock() - self._last_sync >= self.throttle
-            if due or (project and project not in eng.synced_projects):  # a game is indexed on its first query
-                self._refresh(project)
+            due = last_sync is None or self.clock() - last_sync >= self.throttle
+            new_proj = self._needs_project(eng, project)
+            if due or new_proj:  # a game is indexed on its first query
+                self._refresh(project, wait=new_proj)
             return eng.query(q, shelves, k, project, filters) if filters else eng.query(q, shelves, k, project)
         finally:
             with self._state:
@@ -265,7 +304,13 @@ def make_handler(service, token):
             if path != "/query":
                 return self._send(404, {"error": "not found"})
             q = str(data.get("q") or "").strip()
-            shelves = [s for s in (data.get("shelves") or rbxvault.KNOWLEDGE) if s in rbxvault.SHELVES]
+            raw_shelves = data.get("shelves")
+            if raw_shelves is not None:
+                if not isinstance(raw_shelves, list):
+                    return self._send(400, {"error": "shelves must be a list"}, close=True)
+                shelves = [s for s in (raw_shelves or rbxvault.KNOWLEDGE) if s in rbxvault.SHELVES]
+            else:
+                shelves = list(rbxvault.KNOWLEDGE)
             try:
                 k = max(1, min(int(data.get("k") or 5), 20))
             except (TypeError, ValueError):

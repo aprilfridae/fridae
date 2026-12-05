@@ -306,6 +306,10 @@ fn tool_servers_are_removed_when_a_turn_ends_early() {
 
 type Calls = Vec<(String, String, Value)>;
 
+/// Serialises tests that call `write_only_on` so they do not contend on process-global `WRITER_SETUP.try_lock()`
+/// (especially on Windows where connecting to port 1 holds `WRITER_SETUP` for ~2 s during TCP SYN retries) or `WRITING`.
+static WRITER_TEST_LOCK: Mutex<()> = Mutex::new(());
+
 fn writers_folder() -> std::path::PathBuf {
     crate::paths::test_dir("opencode-writers")
 }
@@ -331,6 +335,7 @@ fn called(calls: &[(String, String, Value)], method: &str, end: &str) -> bool {
 
 #[test]
 fn a_writer_is_a_session_that_may_do_nothing_gets_the_text_once_and_is_removed() {
+    let _held = WRITER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (out, used, calls) = written("plain", |_| Twist::default(), false);
     assert_eq!(out, Ok("OK: hello there".to_string()), "what the model wrote");
     assert!(used.total() > 0, "and what writing it used, for the usage record");
@@ -354,6 +359,7 @@ fn a_writer_is_a_session_that_may_do_nothing_gets_the_text_once_and_is_removed()
 
 #[test]
 fn a_writer_that_fails_or_does_anything_but_write_gives_nothing_and_is_removed_all_the_same() {
+    let _held = WRITER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let removed = |calls: &[(String, String, Value)]| calls.iter().any(|(m, p, _)| m == "DELETE" && p.starts_with("/api/session/ses_fixture"));
     let models = |why: &str| Err(crate::compact::Failed { why: why.to_string(), server: false });
     // the model cannot be used (here: the free limit, as OpenCode really says it): the reason, and it is the
@@ -390,6 +396,7 @@ fn a_writer_that_fails_or_does_anything_but_write_gives_nothing_and_is_removed_a
 
 #[test]
 fn writers_left_behind_are_removed_by_the_next_and_nothing_else_is() {
+    let _held = WRITER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let folder = writers_folder();
     let here = json!({"directory": folder});
     let long_ago = 1_000_000.0;
