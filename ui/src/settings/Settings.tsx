@@ -24,6 +24,7 @@ import { Chats } from "./Chats";
 import { Guide } from "./Guide";
 import { About } from "./About";
 import { MemoryPanel } from "../routines/MemoryPanel";
+import { useHeadlessServers } from "../agents/servers";
 import { Brand } from "../ui/Brand";
 
 function AIsPage() {
@@ -44,13 +45,15 @@ function AIsPage() {
 
 function MemoryPage() {
   changed.use();
+  const { primary } = useHeadlessServers();
+  const machine = primary ? primary.id : "";
   return (
     <>
       <section class="st-sec">
         <div class="st-sec-head"><h2>Unified memory</h2></div>
-        <MemoryPanel />
+        <MemoryPanel machine={machine} serverName={primary?.name || ""} />
       </section>
-      <AboutYou />
+      <AboutYou machine={machine} />
       <details class="st-adv" id="st-adv-memory">
         <summary>Advanced (learning, saved chats, cleanup &amp; indexing)</summary>
         <div class="st-adv-body">

@@ -113,3 +113,47 @@ export function sideDrawerPaths(
     : trace(lineW, 0.5);
   return { fill, line };
 }
+
+/* Purely horizontal right-edge sliding drawer (SideDrawer.tsx): full viewport height `H` at all times
+   (zero vertical morphing). `dw` slides from 0 (shut) to panelW (open), while a constant-height curved
+   pull tab (`tabW` × `tabH`, centered vertically at `H / 2`) rides seamlessly on its left edge as one
+   continuous outline and frosted-glass shape. */
+export function sideSlidePaths(
+  dw: number,
+  H: number,
+  boxW: number,
+  tabW: number,
+  tabH: number,
+) {
+  const K = 0.5523;
+  const th = Math.max(32, Math.min(H, tabH));
+  const tw = Math.max(10, tabW);
+  const fy0 = (H - th) / 2, fy1 = fy0 + th;
+  const fr = Math.max(2, Math.min(7, tw / 2 - 0.5, th / 4));
+  const X = (v: number) => +(boxW - v).toFixed(2);
+  const Y = (v: number) => +v.toFixed(2);
+
+  const tabBump = (edgeX: number) => {
+    const fx1 = edgeX + fr, fx2 = edgeX + tw - fr, fx3 = edgeX + tw;
+    return (
+      `C${X(edgeX)} ${Y(fy0 + fr * K)} ${X(edgeX + fr - fr * K)} ${Y(fy0 + fr)} ${X(fx1)} ${Y(fy0 + fr)}` +
+      `H${X(fx2)}` +
+      `C${X(edgeX + tw - fr + fr * K)} ${Y(fy0 + fr)} ${X(fx3)} ${Y(fy0 + 2 * fr - fr * K)} ${X(fx3)} ${Y(fy0 + 2 * fr)}` +
+      `V${Y(fy1 - 2 * fr)}` +
+      `C${X(fx3)} ${Y(fy1 - 2 * fr + fr * K)} ${X(edgeX + tw - fr + fr * K)} ${Y(fy1 - fr)} ${X(fx2)} ${Y(fy1 - fr)}` +
+      `H${X(fx1)}` +
+      `C${X(edgeX + fr - fr * K)} ${Y(fy1 - fr)} ${X(edgeX)} ${Y(fy1 - fr * K)} ${X(edgeX)} ${Y(fy1)}`
+    );
+  };
+
+  if (dw < 0.5) {
+    /* Fully shut: only the curved pull tab protrudes from the right edge (no stray vertical line along the viewport edge). */
+    const fill = `M${X(0)} ${Y(fy0)}${tabBump(0)}L${X(0)} ${Y(fy0)}Z`;
+    const line = `M${X(0.5)} ${Y(fy0)}${tabBump(0.5)}`;
+    return { fill, line };
+  }
+  const fill = `M${X(0)} 0H${X(dw)}V${Y(fy0)}${tabBump(dw)}V${Y(H)}H${X(0)}Z`;
+  const edgeLine = Math.max(0.5, dw - 0.5);
+  const line = `M${X(edgeLine)} 0V${Y(fy0)}${tabBump(edgeLine)}V${Y(H)}`;
+  return { fill, line };
+}

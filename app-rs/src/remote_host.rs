@@ -985,14 +985,19 @@ fn forward_reply<S: Read + Write>(local: Watched, req_method: &str, out: &mut S,
 
 /// Headers never passed to the local server: who the request is for and how the connection is kept are its own, and
 /// the device's token stays here.
-const NOT_PASSED: &[&str] = &["host", "x-token", "authorization", "connection", "keep-alive", "transfer-encoding", "content-length", "te", "upgrade", "proxy-authorization", "proxy-connection"];
+const NOT_PASSED: &[&str] = &["host", "x-token", "x-remote-device", "authorization", "connection", "keep-alive", "transfer-encoding", "content-length", "te", "upgrade", "proxy-authorization", "proxy-connection"];
 
 /// Hand a paired device's request to the local server as its own page's request (its address, the page token). The
 /// answer is then read from the connection returned.
-fn forward(ctx: &Ctx, head: &Head, body: &[u8]) -> io::Result<TcpStream> {
+fn forward(ctx: &Ctx, head: &Head, body: &[u8], device: &str) -> io::Result<TcpStream> {
     let (port, token) = (ctx.backend)().ok_or_else(|| io::Error::other("the local server is not up"))?;
     let mut local = TcpStream::connect(("127.0.0.1", port))?;
-    let mut ask = format!("{} {} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Token: {token}\r\nConnection: close\r\nContent-Length: {}\r\n", head.method, head.target, body.len());
+    let mut ask = format!(
+        "{} {} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Token: {token}\r\nX-Remote-Device: {device}\r\nConnection: close\r\nContent-Length: {}\r\n",
+        head.method,
+        head.target,
+        body.len()
+    );
     for (k, v) in head.headers.iter().filter(|(k, _)| !NOT_PASSED.contains(&k.to_ascii_lowercase().as_str())) {
         ask.push_str(&format!("{k}: {v}\r\n"));
     }
@@ -1269,7 +1274,7 @@ fn serve<S: Read + Write>(ctx: &Ctx, slot: &Slot, s: &mut S) {
                         if kept_action_from_devices(&path, &body) {
                             return answer(c.s, 403, &json!({"error": "not allowed from another computer"}));
                         }
-                        match forward(ctx, &head, &body) {
+                        match forward(ctx, &head, &body, &device) {
                             Ok(local) => {
                                 // long enough for the page's long wait for events (`/api/events?wait=20`)
                                 let local = slot.watch(local, ANSWER_IDLE);

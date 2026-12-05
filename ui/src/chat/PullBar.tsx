@@ -46,7 +46,7 @@ const DOWN = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="cur
    `stay`: a selector for what a press does not close it on (Find: the chat itself, whose matches it shows).
    `dismiss`: how it is closed. A drawer that has one is a menu: a press anywhere outside it closes it, and a small tab
    with an arrow hangs from its foot (one outline with it) that closes it too, for whoever doesn't think of Escape. */
-export type Drawer = { w: number; h: number | "fit"; body: any; most?: number; fill?: boolean; dim?: boolean; align?: "center" | "left"; noFoot?: boolean; dismiss?(): void; stay?: string } | null;
+export type Drawer = { w: number; h: number | "fit"; body: any; most?: number; fill?: boolean; dim?: boolean; align?: "center" | "left" | "right"; noFoot?: boolean; dismiss?(): void; stay?: string } | null;
 /* how far down the window an open drawer reaches once grown (0: none), so what it would cover is brought below it */
 const reaches = new Map<HTMLElement, number>();
 /* (two bars can be on the page, the chat's and the Overview's: only the one in view answers) */
@@ -90,8 +90,8 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
   const dimEl = useRef<HTMLDivElement>(null), sayEl = useRef<HTMLSpanElement>(null), foot = useRef<HTMLButtonElement>(null);
   /* whether the drawer out (or the last one, shrinking away) is a menu, with a close tab */
   const menu = useRef(false);
-  /* whether the drawer out (or shrinking away) is anchored under the bar's left end (e.g. ConvMenu under chat title) */
-  const leftMode = useRef(false);
+  /* alignment of the active (or closing) drawer: center (default), left (flush-left), or right (top-right ··· menu) */
+  const alignMode = useRef<"center" | "left" | "right">("center");
   /* the palette, when it is this bar's tab it grows out of: over any other drawer asked for */
   const ps = pal.use(), P = palView.Body;
   if (ps.open && ps.host === keep && P) drawer = { w: 660, h: "fit", most: 560, fill: true, dim: true, dismiss: () => closePalette(true), body: <P drawer /> };
@@ -137,15 +137,17 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
   const want = () => {
     if (!layout.current.ready) measureLayout();
     const d = live.current, W = layout.current.width || 800;
-    const closingLeft = leftMode.current && (!d || d.align !== "left");
-    if (closingLeft) {
+    const mode = alignMode.current;
+    const targetAlign: "center" | "left" | "right" = (d && d.align) || "center";
+    const closingSide = mode !== "center" && (!d || targetAlign !== mode);
+    if (closingSide) {
       /* shrink smoothly from full height down to a small tab first (p=1), then flatten cleanly into the line (p=0)
          so oh = dh * out never collapses quadratically in two frames */
       return { w: 120, h: TAB_H, p: size.current.h < 38 ? 0 : 1 };
     }
-    const closingCenter = !leftMode.current && !!d && d.align === "left";
+    const closingCenter = mode === "center" && !!d && targetAlign !== "center";
     if (closingCenter) {
-      /* retract any active centered drawer or visible center tab in center coordinates before leftMode opens */
+      /* retract any active centered drawer or visible center tab in center coordinates before side alignment opens */
       return { w: TAB_W, h: TAB_H, p: size.current.h < 38 ? 0 : 1 };
     }
     if (!d) {
@@ -157,7 +159,8 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
       const kid = box.current && (box.current.firstElementChild as HTMLElement | null);
       h = Math.min(room(), d.most || Infinity, Math.max(60, kid ? (d.fill ? fitOf(kid) : kid.offsetHeight) + 1 : 200));
     }
-    return { w: Math.max(TAB_W, Math.min(d.w, W - (d.align === "left" ? 24 : 32))), h, p: 1 };
+    const pad = targetAlign === "center" ? 32 : 24;
+    return { w: Math.max(TAB_W, Math.min(d.w, W - pad)), h, p: 1 };
   };
 
   /* the glass is cut to the top bar, the bar and the tab (or the drawer it grew into) as one shape, drawn again as the
@@ -168,8 +171,9 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
     if (!layout.current.ready) measureLayout();
     const b = layout.current, w = b.width, h = b.height, s = size.current;
     const dw = Math.max(TAB_W * 0.6, s.w), dh = Math.max(TAB_H * 0.6, s.h);
-    const flushLeft = leftMode.current;
-    const x = flushLeft ? 0 : +((w - dw) / 2).toFixed(2);
+    const mode = alignMode.current;
+    const flushLeft = mode === "left";
+    const x = flushLeft ? 0 : mode === "right" ? Math.max(8, +(w - dw - 12).toFixed(2)) : +((w - dw) / 2).toFixed(2);
     /* how far out of the line it stands (flat while the top bar is not pointed at), and so how tall it is now */
     const out = Math.max(0, s.p), oh = dh * out;
     /* the tab follows the outline: wider when it holds a name, and as tall as it is now, so its arrow rides the
@@ -177,9 +181,10 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
     if (tab.current) { tab.current.style.left = x + "px"; tab.current.style.width = dw + "px"; tab.current.style.height = oh.toFixed(2) + "px"; }
     /* what the drawer holds: in its shape, seen once it has mostly grown; the tab's arrow goes as it grows */
     /* (shrinking away, it fades against the height it had grown to) */
-    const closingLeft = leftMode.current && (!live.current || live.current.align !== "left");
-    const closingCenter = !leftMode.current && !!live.current && live.current.align === "left";
-    const closing = closingLeft || closingCenter;
+    const targetAlign: "center" | "left" | "right" = (live.current && live.current.align) || "center";
+    const closingSide = mode !== "center" && (!live.current || targetAlign !== mode);
+    const closingCenter = mode === "center" && !!live.current && targetAlign !== "center";
+    const closing = closingSide || closingCenter;
     const t = want(); if (live.current && !closing) peak.current = t.h;
     const full = peak.current;
     const kind = closing ? null : live.current ? live.current.body.type : null;
@@ -206,21 +211,22 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
       /* while it is not there, it is not for the keyboard or a screen reader either */
       const hidden = f <= 0.6; foot.current.toggleAttribute("inert", hidden); foot.current.setAttribute("aria-hidden", hidden ? "true" : "false");
     }
-    const innerW = flushLeft ? Math.max(0, dw - r - 1) : dw;
+    const boxLeft = mode === "right" ? x + r : x;
+    const innerW = flushLeft ? Math.max(0, dw - r - 1) : mode === "right" ? Math.max(0, dw - 2 * r) : dw;
     const cornerR = flushLeft ? `${Math.max(0, r - 0.5).toFixed(2)}px ${Math.max(0, (r - 0.5) * out).toFixed(2)}px` : "";
     if (box.current) {
       /* (shrinking onto a smaller drawer, what it holds comes only as the outline nears its size) */
       const op = (there ? 1 : Math.max(0, Math.min((k - 0.55) / 0.45, live.current && !closing ? 1 - Math.max(0, dh - t.h) / 40 : 1))) * (closing ? out : 1);
-      const st = box.current.style; st.left = x + "px"; st.width = innerW + "px"; st.height = oh + "px"; st.borderBottomRightRadius = cornerR; st.opacity = String(op); opNow.current = op;
+      const st = box.current.style; st.left = boxLeft + "px"; st.width = innerW + "px"; st.height = oh + "px"; st.borderBottomRightRadius = cornerR; st.opacity = String(op); opNow.current = op;
       const kid = box.current.firstElementChild as HTMLElement | null;
       if (kid && live.current && !closing) kid.style.maxHeight = live.current.h === "fit" && !live.current.fill ? Math.min(room(), live.current.most || Infinity) + "px" : "";
     }
     /* what the drawer it took the place of held, fading out in the same shape */
     const lv = leavingRef.current, gone = lv ? Math.max(0, 1 - (performance.now() - lv.at) / SWAP_FADE) : 0;
-    if (lv && leaveBox.current) { const st = leaveBox.current.style; st.left = x + "px"; st.width = innerW + "px"; st.height = oh + "px"; st.borderBottomRightRadius = cornerR; st.opacity = String(lv.op * gone); }
+    if (lv && leaveBox.current) { const st = leaveBox.current.style; st.left = boxLeft + "px"; st.width = innerW + "px"; st.height = oh + "px"; st.borderBottomRightRadius = cornerR; st.opacity = String(lv.op * gone); }
     if (lv && !gone) { leavingRef.current = null; redraw((n) => n + 1); }
     if (tab.current) {
-      const hideTab = leftMode.current;
+      const hideTab = mode !== "center";
       tab.current.style.opacity = hideTab ? "0" : String(Math.max(0, 1 - k * 2.5) * Math.min(1, Math.max(0, out - 0.3) / 0.6));
       tab.current.style.pointerEvents = hideTab || k > 0.05 || out < 0.5 ? "none" : "";
       tab.current.classList.toggle("saying", !hideTab && !!sayRef.current && !live.current && dh < TAB_H + 6);
@@ -237,7 +243,7 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
   const run = () => {
     const s = size.current;
     if (still()) {
-      leftMode.current = !!(live.current && live.current.align === "left");
+      alignMode.current = (live.current && live.current.align) || "center";
       leavingRef.current = null;
       const t = want(); s.w = t.w; s.h = t.h; s.p = t.p; s.vw = s.vh = s.vp = 0; drawRef.current();
       setShown(live.current);
@@ -258,9 +264,11 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
         s.vh += (STIFF * (t.h - s.h) - DAMP * s.vh) * dt; s.h += s.vh * dt;
         s.vp += (STIFF * (t.p - s.p) - DAMP * s.vp) * dt; s.p += s.vp * dt;
       }
-      const closingLeft = leftMode.current && (!live.current || live.current.align !== "left");
-      const closingCenter = !leftMode.current && !!live.current && live.current.align === "left";
-      const flatEnough = (closingLeft || closingCenter) && t.p === 0 && s.p <= 0.005;
+      const mode = alignMode.current;
+      const targetAlign: "center" | "left" | "right" = (live.current && live.current.align) || "center";
+      const closingSide = mode !== "center" && (!live.current || targetAlign !== mode);
+      const closingCenter = mode === "center" && !!live.current && targetAlign !== "center";
+      const flatEnough = (closingSide || closingCenter) && t.p === 0 && s.p <= 0.005;
       const done = flatEnough || (Math.abs(t.w - s.w) < 0.3 && Math.abs(t.h - s.h) < 0.3 && Math.abs(s.vw) < 2 && Math.abs(s.vh) < 2 && Math.abs(t.p - s.p) < 0.01 && Math.abs(s.vp) < 0.1);
       if (done) { s.w = t.w; s.h = t.h; s.p = t.p; s.vw = s.vh = s.vp = 0; }
       const fading = !!leavingRef.current;
@@ -268,12 +276,12 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
       if (!done || fading) raf.current = requestAnimationFrame(step);
       else {
         running.current = false;
-        if (closingLeft) {
-          leftMode.current = false;
+        if (closingSide) {
+          alignMode.current = live.current ? targetAlign : "center";
           leavingRef.current = null;
           if (live.current) {
             setShown(live.current);
-            s.w = TAB_W; s.h = TAB_H; s.p = 0; s.vw = s.vh = s.vp = 0;
+            s.w = targetAlign === "center" ? TAB_W : 120; s.h = TAB_H; s.p = 0; s.vw = s.vh = s.vp = 0;
             drawRef.current();
             runRef.current();
             return;
@@ -285,7 +293,7 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
           return;
         }
         if (closingCenter) {
-          leftMode.current = true;
+          alignMode.current = targetAlign;
           leavingRef.current = null;
           setShown(live.current);
           s.w = 120; s.h = TAB_H; s.p = 0; s.vw = s.vh = s.vp = 0;
@@ -346,10 +354,11 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
     const down = (ev: PointerEvent) => {
       const d = live.current, el = me.current, t = ev.target as Element | null;
       if (!d || !d.dismiss || !el || !t || !t.closest) return;
-      const inside = d.align === "left"
+      const inside = d.align === "left" || d.align === "right"
         ? (box.current && box.current.contains(t)) || (foot.current && foot.current.contains(t))
         : el.contains(t);
-      if (inside || t.closest(".menu, .ctx, [role=menu], [role=dialog], .modal, .toast, [data-opens-drawer]")) return;
+      const overlay = t.closest(".modal, [role=dialog]");
+      if (inside || (overlay && !overlay.contains(el)) || t.closest(".menu, .ctx, [role=menu], .toast, [data-opens-drawer]")) return;
       if (d.stay && t.closest(d.stay)) return;
       d.dismiss();
     };
@@ -361,28 +370,25 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
 
   /* the drawer asked for (or let go, or another in its place): sprung to its size, then the body is let go once it is a
      tab again. One that fits what it holds grows again as that changes (its files arrive, a fold opens). */
-  const open = !!drawer, dW = drawer ? drawer.w : 0, dH = drawer ? drawer.h : 0, dAlign = drawer ? drawer.align || "center" : "", body0 = drawer ? drawer.body.type : null;
+  const open = !!drawer, dW = drawer ? drawer.w : 0, dH = drawer ? drawer.h : 0, dAlign: "center" | "left" | "right" = drawer ? drawer.align || "center" : "center", body0 = drawer ? drawer.body.type : null;
   useLayoutEffect(() => {
     if (open) {
-      const wantLeft = dAlign === "left";
-      if (wantLeft) {
-        if (!leftMode.current) {
+      if (dAlign !== "center") {
+        if (alignMode.current !== dAlign) {
           const s = size.current;
           if (still() || (!shownRef.current && s.p <= 0.01)) {
-            leftMode.current = true;
+            alignMode.current = dAlign;
             s.w = 120; s.h = TAB_H; s.p = 0; s.vw = s.vh = s.vp = 0;
             setShown(drawer!);
           }
-          /* otherwise let the active centered drawer or visible center tab retract cleanly in center coordinates
-             first; `step()` switches into leftMode and sprouts this drawer once center is flat */
+          /* otherwise let the active drawer or visible center tab retract cleanly first; `step()` switches
+             into dAlign and sprouts this drawer once flat */
         } else {
           setShown(drawer!);
         }
-      } else if (!leftMode.current) {
+      } else if (alignMode.current === "center") {
         setShown(drawer!);
       }
-      /* if leftMode is currently open and a centered drawer (e.g. Jump to latest) replaces it, keep the left drawer
-         in `shown` until it finishes morphing shut, then hand off smoothly to the centered drawer in `run()` */
     }
     runRef.current();
   }, [open, dW, dH, dAlign, body0, say && say.n]);
@@ -409,9 +415,9 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
     if (!v && onTuck) onTuck();
     try { localStorage.setItem(keep, v ? "1" : "0"); } catch (e) {}
   };
-  const isClosingLeft = leftMode.current && (!drawer || drawer.align !== "left");
-  const isClosingCenter = !leftMode.current && !!drawer && drawer.align === "left" && !still() && (!!shown || size.current.p > 0.01);
-  const now = isClosingLeft || isClosingCenter ? shown : drawer || shown;
+  const isClosingSide = alignMode.current !== "center" && (!drawer || (drawer.align || "center") !== alignMode.current);
+  const isClosingCenter = alignMode.current === "center" && !!drawer && (drawer.align || "center") !== "center" && !still() && (!!shown || size.current.p > 0.01);
+  const now = isClosingSide || isClosingCenter ? shown : drawer || shown;
   const body = now ? now.body : null;
   /* another drawer in the place of the one drawn (seen at all, in the same alignment): the old one goes on being drawn, as it was, fading out */
   const was = drawn.current;

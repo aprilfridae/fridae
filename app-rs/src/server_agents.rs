@@ -65,7 +65,7 @@ const DEP_TOTAL_CHAR_CAP: usize = 12_000;
 /// Maximum length in characters stored for `last_error`.
 const MAX_LAST_ERROR_CHARS: usize = 1_000;
 
-const VALID_EFFORTS: [&str; 4] = ["low", "medium", "high", "max"];
+const VALID_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 const VALID_WORKTREE_MODES: [&str; 3] = ["per_task", "always", "off"];
 
 static UNTRUSTED_CLOSE_RE: LazyLock<Regex> =
@@ -2263,7 +2263,7 @@ fn build_agent_from_body(
     if let Some(ef) = &effort
         && !VALID_EFFORTS.contains(&ef.as_str())
     {
-        return Err("`effort` must be one of: low, medium, high, max.".into());
+        return Err("`effort` must be one of: low, medium, high, xhigh, max.".into());
     }
 
     let full_auto = match body.get("full_auto") {

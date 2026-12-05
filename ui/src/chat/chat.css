@@ -44,8 +44,8 @@
   mask: linear-gradient(to right, #000 var(--gap1l), transparent var(--gap1l) var(--gap1r), #000 var(--gap1r) var(--gap2l), transparent var(--gap2l) var(--gap2r), #000 var(--gap2r)) 0 0 / 100% 1px no-repeat,
     linear-gradient(#000, #000) 0 1px / 100% calc(100% - 1px) no-repeat; }
 /* the AI's logo on the model chip, so it is known at a glance (the picker's rail is in ui/index.html) */
-#model .ai-logo { margin-left: -2px; }
-#model #model-name { overflow: hidden; text-overflow: ellipsis; }
+#model .ai-logo, .chip.model-chip .ai-logo { margin-left: -2px; }
+#model #model-name, .chip.model-chip .model-name { overflow: hidden; text-overflow: ellipsis; }
 
 /* the account part of the model picker (AccountChip.tsx AccountSection), under the effort; and the account a reply ran
    on, beside its model */
@@ -95,15 +95,18 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
 .dir-top-badge b { font-weight: 600; }
 .dir-top-meta { color: var(--dim); font-size: 12px; }
 .pname.loose { color: var(--dim); cursor: default; }
-.chat-title-text { display: inline-flex; align-items: center; min-width: 0; max-width: 46ch; font-size: 14px; font-weight: 500; padding: 4px 2px; color: var(--text); }
+.chathead .conv { flex: 1 1 auto; min-width: 0; }
+.chat-title-text { display: flex; align-items: center; min-width: 0; max-width: 100%; font-size: 14px; font-weight: 500; padding: 4px 0; color: var(--text); }
 .chat-title-text span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.chat-act-wrap { position: relative; flex: none; margin-left: auto; }
-.menu.chat-act-menu { left: auto; right: 0; width: 220px; padding: 6px; }
-.menu.chat-act-menu button { display: flex; align-items: center; width: 100%; height: 30px; padding: 0 10px; border-radius: var(--r-s); font-size: 13px; text-align: left; color: var(--text); }
-.menu.chat-act-menu button:hover:not(:disabled) { background: var(--hover); }
-.menu.chat-act-menu button.danger { color: var(--bad-ink); }
-.menu.chat-act-menu button.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--bad-ink) 12%, transparent); }
-.menu.chat-act-menu hr { margin: 4px 6px; border: 0; border-top: 1px solid var(--line); }
+/* Shared morphing top-bar ··· menu list (reused by Chat TopBar PullBar and Agents/Director Sprout) */
+.top .icon.on, .st-head .icon.on { color: var(--text); background: var(--ctl-hover); }
+.top-morph-menu { display: flex; flex-direction: column; width: 100%; min-width: 188px; padding: 6px 6px 8px; }
+.top-morph-menu button { display: flex; align-items: center; width: 100%; height: 30px; padding: 0 10px; border-radius: calc(var(--r-s) * 0.75); font-size: 13px; text-align: left; color: var(--text); white-space: nowrap; transition: background-color var(--t-fast) ease, color var(--t-fast) ease; }
+.top-morph-menu button:hover:not(:disabled) { background: var(--hover); }
+.top-morph-menu button:disabled { opacity: 0.45; }
+.top-morph-menu button.danger { color: var(--bad-ink); }
+.top-morph-menu button.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--bad-ink) 12%, transparent); }
+.top-morph-menu hr { margin: 4px 6px; border: 0; border-top: 1px solid var(--line); }
 
 /* How full the chat's context is, in the chat's pull-down bar (Context.tsx, compact.ts): T3 Code's context row (MIT; see
    THIRD_PARTY.md), a 3px bar with a tick where it compacts by itself and "{used} / {max}", amber from 80 % and red
@@ -127,7 +130,7 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
 .ctx-btn:disabled { opacity: 0.45; }
 /* When you return: "Compact 640k" or "Keep 640k", pressed while the next message compacts first */
 /* in the chat's pull-down bar (Head.tsx): T3's "Context" row, its label muted, at the bar's right before the chat's state */
-.chathead .ctx-top { margin-left: auto; gap: 4px; }
+.chathead .ctx-top { margin-left: auto; gap: 6px; }
 .chathead .ctx-top:last-child, .chathead .ctx-top:has(+ .meta:empty) { margin-right: -8px; }
 .chathead .ctx-top + .meta { margin-left: 0; }
 .ctx-l { font-size: 12px; color: var(--faint); white-space: nowrap; }
@@ -161,6 +164,7 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
 /* something growing up out of the message box's top edge (Sprout.tsx): the box's glass cut to the outline, the box's
    line drawn round it, and the stretch of the box's edge under it covered so the two are one shape */
 .sprout { position: absolute; left: var(--r-l); bottom: 100%; z-index: 5; pointer-events: none; }
+.sprout.down { top: 100%; bottom: auto; }
 .sprout.on { pointer-events: auto; }
 .sprout .sp-glass { position: absolute; inset: 0; background: color-mix(in srgb, var(--panel) var(--glass-opacity), transparent);
   -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation)); backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation)); }
@@ -168,8 +172,9 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
 .sprout .sp-shape .s { fill: none; stroke: var(--cm-line, var(--line-strong)); stroke-width: 1; transition: stroke 160ms ease; }
 /* what it holds is cut to the outline with the glass; it stands on the box's edge, in the middle (Sprout.tsx sets its
    left), as wide as it needs, never as wide as the outline happens to be while it reshapes */
-.sprout .sp-clip { position: absolute; inset: 0; }
+.sprout .sp-clip { position: absolute; inset: 0; overflow: hidden; }
 .sprout .sp-body { position: absolute; left: 0; bottom: 0; width: max-content; opacity: 0; will-change: opacity; }
+.sprout.down .sp-body { top: 0; bottom: auto; }
 .sprout .sp-leaving { pointer-events: none; }
 
 /* /btw's answers (Btw.tsx), in the shape that grows out of the message box */
@@ -233,15 +238,16 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
    of the middle of the box's top edge in the same shape as the commands (Sprout.tsx #pop-wrap). Inside it a menu is no
    longer a card of its own: no border, shadow or glass (the shape has the box's), and it is simply there; a menu
    taking another's place fades in as the shape reshapes round it, the last fading out. */
-#pop-wrap .menu { position: relative; left: auto; bottom: auto; z-index: auto; opacity: 1; transform: none; visibility: visible; pointer-events: auto;
+#pop-wrap .menu, .sprout.pop .menu { position: relative; left: auto; bottom: auto; z-index: auto; opacity: 1; transform: none; visibility: visible; pointer-events: auto;
   background: none; border: 0; border-radius: 0; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; transition: none; }
-#pop-wrap .menu:not(.picker) { padding: 8px 4px 6px; }
+#pop-wrap .menu:not(.picker), .sprout.pop .menu:not(.picker) { padding: 8px 4px 6px; }
 /* never wider than the box has room for between its rounded ends (Sprout.tsx sets --sp-room on the box) */
-.composer .sprout .sp-body > *, #pop-wrap .pop-in > .menu { max-width: var(--sp-room, none); }
+.composer .sprout .sp-body > *, #pop-wrap .pop-in > .menu, .sprout.pop .pop-in > .menu { max-width: var(--sp-room, none); }
 /* the picker in the shape: its columns on the shape's own glass (no tints of their own), and its dividers ending short
    of the top edge and of the feet */
-#pop-wrap .picker { padding: 8px 0; }
-#pop-wrap .pk-ais, #pop-wrap .pk-models, #pop-wrap .pk-effort { background: none; }
+#pop-wrap .picker, .sprout.pop .picker { padding: 8px 0; }
+#pop-wrap .pk-ais, #pop-wrap .pk-models, #pop-wrap .pk-effort,
+.sprout.pop .pk-ais, .sprout.pop .pk-models, .sprout.pop .pk-effort { background: none; }
 
 /* the "/" and "@" lists: one column for the names, as wide as the longest (within reason), and the words after
    them; a short heading where the commands give way to the user's skills, or the files to the notes. A long list

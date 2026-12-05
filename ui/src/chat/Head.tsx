@@ -7,7 +7,7 @@ import { H } from "./host";
 import { poke, useTick } from "./chatStore";
 import { closePops } from "./compose";
 import { isHome, machineOf } from "../remote/route";
-import { useStore } from "../store";
+import { cell, useStore } from "../store";
 import { clearDirectorChat, directorForChat, isDirectorChatId, useHeadlessServers } from "../agents/servers";
 import { openRoutines } from "../windows";
 import { archiveChat } from "../sidebar/ProjectMenu";
@@ -18,18 +18,20 @@ import { ChangesSheet, changesShown, changesClose, sheet, peek, peekShown, SeeCh
 import { ContextTop } from "./Context";
 import { ovMode } from "../overview/mode";
 import { lib, promoPick, promoTitle } from "../promos/lib";
-import { Chevron } from "../ui/icons";
+import { Chevron, MoreDots } from "../ui/icons";
 import { askDeleteChat } from "../sidebar/DeleteChat";
 import { exportChat } from "./convo";
 import { Stars } from "./Twinkle";
 
-const DOTS = <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><circle cx="3.5" cy="8" r="1.25" /><circle cx="8" cy="8" r="1.25" /><circle cx="12.5" cy="8" r="1.25" /></svg>;
+/* Shared open state between TopBar's ··· button and PullBar's right-aligned morphing menu */
+const chatActOpen = cell(false);
 
 /* ---------- the bar over the page: where you are (the project's name, or Director live badge, and in Promos or 3D Map which part), and at
-   its right, while the project in front has a studio run going, the run's play/pause and its menu, always in sight.
-   The places themselves are chosen in the sidebar's foot, the control center (sidebar/Foot.tsx). ---------- */
+   its right, the run's controls (when active) and the chat's ··· actions button (morphing out of the glass edge,
+   matching the Agents/Director top bar). ---------- */
 export function TopBar() {
   useTick(); promoPick.use(); lib.use(); const mode = ovMode.use();
+  const actOpen = chatActOpen.use();
   const nav = useStore((s) => s.nav);
   const directorChatIds = useStore((s) => s.directorChatIds);
   const { primary, servers } = useHeadlessServers();
@@ -55,6 +57,30 @@ export function TopBar() {
     <span class="grow" />
     {isDir && <button type="button" class="pill sm" id="b-dir-panel" onClick={() => openRoutines("overview")}>Open Agent Panel</button>}
     {going && <span class="top-run"><RunPlay path={curProj} /><RunBar /></span>}
+    {view === "chat" && cur && (
+      <button
+        type="button"
+        class={"icon" + (actOpen ? " on" : "")}
+        id="chat-actions"
+        aria-label="Chat actions"
+        aria-haspopup="menu"
+        aria-expanded={actOpen ? "true" : "false"}
+        title="Chat actions"
+        onClick={(ev) => {
+          ev.stopPropagation();
+          const next = !chatActOpen.get();
+          if (next) {
+            closePops();
+            head.closeRun();
+            findClose();
+            changesClose();
+          }
+          chatActOpen.set(next);
+        }}
+      >
+        {MoreDots}
+      </button>
+    )}
   </>;
 }
 
@@ -128,25 +154,92 @@ function Latest({ busy }: { busy: boolean }) {
 /* what the conversation's own menus do when another opens, or Escape is pressed */
 export const head = { closeConv: () => {}, closeRun: (_refocus?: boolean) => {} };
 
+/* Morphing top-bar ··· actions menu (same .top-morph-menu style & keyboard nav as Agents/Director) */
+function ChatActionsMenu({
+  p,
+  isDir,
+  clearing,
+  sureClear,
+  onRename,
+  onClear,
+  onClose,
+}: {
+  p: any;
+  isDir: boolean;
+  clearing: boolean;
+  sureClear: string;
+  onRename: () => void;
+  onClear: () => void;
+  onClose: () => void;
+}) {
+  const menuRef = useRef<HTMLDivElement>(null);
+  const onKeyDown = (ev: KeyboardEvent) => {
+    const items = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>("button:not([disabled])") || [])];
+    const i = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      ev.stopPropagation();
+      onClose();
+      document.getElementById("chat-actions")?.focus({ preventScroll: true });
+    } else if (ev.key === "Tab") {
+      onClose();
+    } else if (items.length && (ev.key === "ArrowDown" || ev.key === "ArrowUp")) {
+      ev.preventDefault();
+      items[(i + (ev.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus();
+    } else if (items.length && (ev.key === "Home" || ev.key === "End")) {
+      ev.preventDefault();
+      items[ev.key === "Home" ? 0 : items.length - 1].focus();
+    }
+  };
+  const hasTop = (!isDir && !H.isHelper(p)) || !!p.started;
+  return (
+    <div ref={menuRef} class="top-morph-menu" id="chat-actions-menu" role="menu" aria-label="Chat actions" onKeyDown={onKeyDown}>
+      {!isDir && !H.isHelper(p) && (
+        <button type="button" role="menuitem" onClick={onRename}>Rename</button>
+      )}
+      {p.started && (
+        <button type="button" role="menuitem" onClick={() => { onClose(); exportChat(p); }}>Export as Markdown</button>
+      )}
+      {!isDir && !H.isHelper(p) && !p.busy && !machineOf(p.id) && (
+        <button type="button" role="menuitem" onClick={() => { onClose(); void archiveChat(p.id, p.name); }}>Archive</button>
+      )}
+      {hasTop && <hr />}
+      {isDir ? (
+        <button type="button" role="menuitem" class="danger" disabled={clearing} onClick={onClear}>
+          {clearing ? "Clearing…" : sureClear === p.id ? "Confirm clear conversation" : "Clear conversation…"}
+        </button>
+      ) : (
+        <button type="button" role="menuitem" class="danger" onClick={() => { onClose(); askDeleteChat(p.id); }}>
+          {H.isHelper(p) ? "Delete expert…" : "Delete chat…"}
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function ChatHead() {
   useTick();
+  const actOpen = chatActOpen.use();
   const p = H.agents.get(H.current);
   const directorChatIds = useStore((s) => s.directorChatIds);
   const { primary } = useHeadlessServers();
   const isDir = !!p && (!!p.persistent || isDirectorChatId(p.id) || directorChatIds.includes(p.id));
-  const [actOpen, setActOpen] = useState(false), [renaming, setRenaming] = useState(false), [clearing, setClearing] = useState(false);
+  const [renaming, setRenaming] = useState(false), [clearing, setClearing] = useState(false);
   const [sureClear, askClear] = useSure(4000);
-  const input = useRef<HTMLInputElement>(null), actWrap = useRef<HTMLSpanElement>(null), done = useRef(false);
-  const close = () => setActOpen(false);
+  const input = useRef<HTMLInputElement>(null), done = useRef(false);
+  const close = () => chatActOpen.set(false);
   head.closeConv = close;
-  useEffect(() => {
-    const out = (ev: MouseEvent) => { if (actWrap.current && !actWrap.current.contains(ev.target as Node)) setActOpen(false); };
-    document.addEventListener("mousedown", out);
-    return () => document.removeEventListener("mousedown", out);
-  }, []);
-  useEffect(() => { setActOpen(false); }, [H.current]);
+  useEffect(() => { chatActOpen.set(false); }, [H.current]);
   useEffect(() => { if (renaming && input.current) { input.current.value = p ? p.name : ""; input.current.focus(); input.current.select(); } }, [renaming]);
-  const rename = () => { if (!p || isDir || H.isHelper(p)) return; close(); done.current = false; setRenaming(true); };
+  const rename = () => {
+    if (!p || isDir || H.isHelper(p)) return;
+    close();
+    /* if the details bar is tucked away, pull it down so the inline rename input is visible */
+    const tucked = document.querySelector<HTMLButtonElement>('#chat-main > .headfold:not(.out) > .hf-tab');
+    if (tucked) tucked.click();
+    done.current = false;
+    setRenaming(true);
+  };
   const finish = async (save: boolean) => {
     if (done.current) return; done.current = true;
     const name = input.current ? input.current.value.trim() : ""; setRenaming(false);
@@ -165,9 +258,30 @@ export function ChatHead() {
     if (res.ok) H.say("Director conversation cleared.");
     else H.say(res.error || "Could not clear Director conversation.");
   };
+  const actDrawer = actOpen && p
+    ? {
+        w: 224,
+        h: "fit" as const,
+        align: "right" as const,
+        noFoot: true,
+        stay: "#chat-actions",
+        dismiss: close,
+        body: (
+          <ChatActionsMenu
+            p={p}
+            isDir={isDir}
+            clearing={clearing}
+            sureClear={sureClear}
+            onRename={rename}
+            onClear={() => void handleClearDirector()}
+            onClose={close}
+          />
+        ),
+      }
+    : null;
   return (
     <PullBar keep="headout" what="the chat's bar" bar="chathead" onTuck={() => { close(); closePops(); }}
-      drawer={cs ? { w: 1240, h: "fit", dismiss: changesClose, body: <ChangesSheet /> } : fo && H.current ? { w: 540, h: 46, dismiss: findClose, stay: ".scroll-frame", body: <FindBar /> } : pk ? { w: 150, h: 30, body: <SeeChanges /> } : latest && H.current ? { w: p && p.busy ? 148 : 164, h: 30, body: <Latest busy={!!(p && p.busy)} /> } : null}>
+      drawer={actDrawer || (cs ? { w: 1240, h: "fit", dismiss: changesClose, body: <ChangesSheet /> } : fo && H.current ? { w: 540, h: 46, dismiss: findClose, stay: ".scroll-frame", body: <FindBar /> } : pk ? { w: 150, h: 30, body: <SeeChanges /> } : latest && H.current ? { w: p && p.busy ? 148 : 164, h: 30, body: <Latest busy={!!(p && p.busy)} /> } : null)}>
       <span class="conv">
         <span
           class="chat-title-text"
@@ -181,57 +295,10 @@ export function ChatHead() {
         {renaming && <input class="title-edit" ref={input} aria-label="Chat name" onBlur={() => finish(true)}
           onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); finish(true); } else if (e.key === "Escape") { e.stopPropagation(); finish(false); } }} />}
       </span>
-      {/* how full the chat's context is, and Compact (Context.tsx): in the bar the tab brings down */}
+      {/* how full the chat's context is, and Compact (Context.tsx): right-aligned in the pull-down bar */}
       <ContextTop p={p} />
-      {/* (the run's own controls are on the top bar, always in sight) */}
+      {/* (the run's own controls and ··· actions live in the actual top bar, always in sight) */}
       <span class="meta" id="chat-meta">{p && H.leadsRun(p) ? null : !text ? null : review ? <button class="linkish" title="Show what waits for you" onClick={() => H.openWaiting(path)}>{text}</button> : text}</span>
-      {p && (
-        <span class="chat-act-wrap" ref={actWrap}>
-          <button
-            type="button"
-            class="icon"
-            id="chat-actions"
-            aria-label="Chat actions"
-            aria-haspopup="menu"
-            aria-expanded={actOpen ? "true" : "false"}
-            title="Chat actions"
-            onClick={(ev) => {
-              ev.stopPropagation();
-              if (!actOpen) { closePops(); head.closeRun(); }
-              setActOpen(!actOpen);
-            }}
-          >
-            {DOTS}
-          </button>
-          <div class={"menu down chat-act-menu" + (actOpen ? " on" : "")} id="chat-actions-menu" role="menu" aria-label="Chat actions">
-            {!isDir && !H.isHelper(p) && (
-              <button type="button" role="menuitem" onClick={() => rename()}>Rename</button>
-            )}
-            {p.started && (
-              <button type="button" role="menuitem" onClick={() => { close(); exportChat(p); }}>Export as Markdown</button>
-            )}
-            {!isDir && !H.isHelper(p) && !p.busy && !machineOf(p.id) && (
-              <button type="button" role="menuitem" onClick={() => { close(); void archiveChat(p.id, p.name); }}>Archive</button>
-            )}
-            <hr />
-            {isDir ? (
-              <button
-                type="button"
-                role="menuitem"
-                class="danger"
-                disabled={clearing}
-                onClick={() => void handleClearDirector()}
-              >
-                {clearing ? "Clearing…" : sureClear === p.id ? "Confirm clear conversation" : "Clear conversation…"}
-              </button>
-            ) : (
-              <button type="button" role="menuitem" class="danger" onClick={() => { close(); askDeleteChat(p.id); }}>
-                {H.isHelper(p) ? "Delete expert…" : "Delete chat…"}
-              </button>
-            )}
-          </div>
-        </span>
-      )}
     </PullBar>
   );
 }

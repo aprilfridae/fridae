@@ -1,18 +1,35 @@
-/* A few choices side by side, one of them on. */
+/* A few choices side by side, one of them on: backed by the shared sliding-highlight SlideTabs component. */
 import type { ComponentChildren } from "preact";
+import { SlideTabs } from "./SlideTabs";
+
 type Option<T> = { value: T; label: ComponentChildren; say?: string; data?: Record<string, string> };
 type Props<T> = {
   id?: string; cls?: string; label?: string; labelledBy?: string; busy?: boolean; disabled?: boolean;
   options: Option<T>[]; value: T | null; onPick(value: T): void;
-  pressed?: boolean;   /* also say which is on with aria-pressed */
+  pressed?: boolean;   /* kept for caller compatibility; SlideTabs uses role="tab" + aria-selected */
 };
+
 export function Segmented<T>(p: Props<T>) {
+  const curIdx = p.value === null ? -1 : p.options.findIndex((o) => o.value === p.value);
   return (
-    <div class={"seg" + (p.cls ? " " + p.cls : "")} id={p.id} role="group" aria-label={p.label} aria-labelledby={p.labelledBy} aria-busy={p.busy === undefined ? undefined : p.busy ? "true" : "false"}>
-      {p.options.map((o) => {
-        const on = o.value === p.value;
-        return <button type="button" {...(o.data || {})} class={on ? "on" : ""} aria-label={o.say} aria-pressed={p.pressed ? (on ? "true" : "false") : undefined} disabled={p.disabled} onClick={() => p.onPick(o.value)}>{o.label}</button>;
-      })}
-    </div>
+    <SlideTabs<string>
+      id={p.id}
+      cls={"compact" + (p.cls ? " " + p.cls : "")}
+      label={p.label}
+      labelledBy={p.labelledBy}
+      busy={p.busy}
+      disabled={p.disabled}
+      value={curIdx >= 0 ? String(curIdx) : null}
+      onChange={(k) => {
+        const opt = p.options[Number(k)];
+        if (opt) p.onPick(opt.value);
+      }}
+      items={p.options.map((o, i) => ({
+        id: String(i),
+        label: o.label,
+        say: o.say,
+        data: o.data,
+      }))}
+    />
   );
 }

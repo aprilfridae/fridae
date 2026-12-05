@@ -20,4 +20,4 @@ body.framed .drawer { top: 52px; }
 body.mac-frame [data-drag] { -webkit-user-select: none; user-select: none; }
 /* Settings and Usage take the whole window as the page does: on the Mac their way back sits beside the window's
    buttons, where the logo was; on Windows their Close keeps clear of the window's controls */
-body.framed .modal .st-head { padding-right: 146px; }
+body.framed .modal .st-head { padding-right: 154px; }

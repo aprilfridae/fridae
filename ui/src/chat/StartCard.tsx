@@ -23,7 +23,7 @@ export function StartCard({ p }: { p: any }) {
   /* On another of the user's computers (ui/src/remote) a new folder is made there by that computer's app, in its usual
      folder for projects (its answer to GET /api/projects, read once for the card); an existing folder could only be
      picked on that computer's own screen, so the card offers its projects instead. */
-  const m = machineOf(p.draft ? p.key : p.id), mine = projects.projects.filter((x: any) => (x.machine || "") === m);
+  const m = machineOf(p.draft ? p.key : p.id);
   if (m && st.there === undefined) { st.there = null; api(at(m, "/api/projects")).then((r) => { st.there = r || {}; st.paint(); }).catch(() => { st.there = {}; st.paint(); }); }
   const there = m ? st.there || {} : null, hasGit = there ? !!there.git : !!projects.git;
   const usual = (k: string) => (there ? (k === "plain" ? there.default_parent_plain : there.default_parent) || (k === "plain" ? "its projects folder" : "its Roblox games folder") : H.parentFor(k));
@@ -64,11 +64,9 @@ export function StartCard({ p }: { p: any }) {
   };
   let body;
   if (st.step === "folder") {
-    body = <>
-      <h4>{m ? "Start a folder for this project on " + nameOf(m) + "?" : "Start a folder for this project?"}</h4><p>A folder keeps the project's notes, files and history in one place.</p>
-      <div class="act"><button class="pill main" onClick={acts.new}>New folder</button>{!m && <button class="pill" onClick={acts.pick}>Existing folder</button>}<button class="pill" onClick={acts.skip}>Skip, just chat</button></div>
-      {mine.length > 0 && <><p class="sub">Or carry on with a project:</p><div class="act">{mine.slice(0, 6).map((x: any) => <button class="pill" onClick={() => (p.draft ? H.showProject(x.path, "chat") : use({ action: "use", path: x.path }))}>{x.name}</button>)}</div></>}
-    </>;
+    /* Pressing + on Chats starts a plain chat directly; only show the onboarding Welcome card on a brand-new install. */
+    if (m) return null;
+    return <FirstRun card={null} welcome={<Welcome newFolder={acts.new} pick={acts.pick} skip={acts.skip} msg={st.msg} />} />;
   } else if (st.step === "new") {
     body = <>
       <h4>New project folder</h4>
@@ -96,9 +94,7 @@ export function StartCard({ p }: { p: any }) {
       {game ? <div class="act"><button class="pill" onClick={acts.ke}>Read through the game again</button></div> : <div class="act"><button class="pill" onClick={acts.kp}>Read through the project</button></div>}
     </>;
   }
-  const card = <div class="ask start">{body}{st.msg && <p class="sub warn">{st.msg}</p>}</div>;
-  if (st.step === "folder" && !m) return <FirstRun card={card} welcome={<Welcome newFolder={acts.new} pick={acts.pick} skip={acts.skip} msg={st.msg} />} />;
-  return card;
+  return <div class="ask start">{body}{st.msg && <p class="sub warn">{st.msg}</p>}</div>;
 }
 
 /* ---------- the welcome card: a brand-new install's first screen ---------- */

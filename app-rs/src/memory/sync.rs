@@ -1,7 +1,8 @@
-//! Silent CRDT peer sync over the paired TLS/remote_client transport.
+//! Server-authoritative memory transport & offline fallback cache sync over paired TLS (`remote_client`).
 //!
-//! No manual "Sync" button or vault mode switch exists: writes nudge a Condvar and a periodic sweep
-//! reconciles with online paired machines using `(hlc_ms, hlc_seq, node_id)` LWW + tombstones.
+//! Canonical memory lives on the always-on headless server. Desktop clients read/write over the
+//! network (`primary_server_peer` + `remote_get` / `remote_post`) and keep a read-only local
+//! fallback cache updated via cursor-paginated pull-only sync (`entries: []`) for offline use.
 
 use std::{
     collections::BTreeMap,
@@ -19,9 +20,129 @@ use crate::remote_common;
 const SYNC_STATE_FILE: &str = "sync_state.json";
 const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 const DEBOUNCE: Duration = Duration::from_secs(2);
+#[cfg(all(feature = "window", not(test)))]
+const SERVER_CACHE_HIT_TTL: Duration = Duration::from_secs(30);
+#[cfg(all(feature = "window", not(test)))]
+const SERVER_CACHE_MISS_TTL: Duration = Duration::from_secs(10);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerPeer {
+    pub id: String,
+    pub name: String,
+}
 
 static WAKE: LazyLock<(Mutex<bool>, Condvar)> = LazyLock::new(|| (Mutex::new(false), Condvar::new()));
 static LAST_STATS: Mutex<(u64, usize, usize)> = Mutex::new((0, 0, 0));
+#[cfg(feature = "window")]
+static SERVER_CACHE: Mutex<Option<(std::time::Instant, Option<ServerPeer>)>> = Mutex::new(None);
+
+/// Picks the first paired, online always-on server (`always_on_capable == true`).
+pub fn select_always_on_peer<F>(machines: &Value, mut fetch_status: F) -> Option<ServerPeer>
+where
+    F: FnMut(&str) -> Option<Value>,
+{
+    let list = machines["machines"].as_array()?;
+    for m in list {
+        if m["paired"].as_bool() != Some(true) || m["online"].as_bool() != Some(true) {
+            continue;
+        }
+        let Some(id) = m["id"].as_str().filter(|s| !s.is_empty()) else { continue };
+        let Some(st) = fetch_status(id) else { continue };
+        if st["always_on_capable"].as_bool() == Some(true) {
+            let name = m["name"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| st["here"].as_str().filter(|s| !s.trim().is_empty()))
+                .unwrap_or(id)
+                .to_string();
+            return Some(ServerPeer { id: id.to_string(), name });
+        }
+    }
+    None
+}
+
+/// Clears the cached server peer after a transport failure so the next call re-probes immediately.
+pub fn invalidate_server_peer() {
+    #[cfg(feature = "window")]
+    {
+        if let Ok(mut g) = SERVER_CACHE.lock() {
+            *g = None;
+        }
+    }
+}
+
+/// Non-blocking snapshot of the currently cached authoritative server peer (desktop only).
+pub fn cached_server_peer() -> Option<ServerPeer> {
+    #[cfg(feature = "window")]
+    {
+        SERVER_CACHE.lock().ok().and_then(|g| g.as_ref().and_then(|(_, p)| p.clone()))
+    }
+    #[cfg(not(feature = "window"))]
+    {
+        None
+    }
+}
+
+/// Resolves the paired always-on memory server on desktop builds; always `None` on headless servers
+/// (which host canonical memory locally) and in unit tests.
+pub fn primary_server_peer() -> Option<ServerPeer> {
+    #[cfg(any(not(feature = "window"), test))]
+    {
+        None
+    }
+    #[cfg(all(feature = "window", not(test)))]
+    {
+        let now = std::time::Instant::now();
+        if let Ok(g) = SERVER_CACHE.lock() {
+            if let Some((checked_at, ref peer)) = *g {
+                let ttl = if peer.is_some() { SERVER_CACHE_HIT_TTL } else { SERVER_CACHE_MISS_TTL };
+                if now.duration_since(checked_at) < ttl {
+                    return peer.clone();
+                }
+            }
+        }
+        let machines = crate::remote_client::api_machines();
+        let peer = select_always_on_peer(&machines, |id| remote_get(id, "/api/status"));
+        if let Ok(mut g) = SERVER_CACHE.lock() {
+            *g = Some((std::time::Instant::now(), peer.clone()));
+        }
+        peer
+    }
+}
+
+/// Forwards a `GET` request to a paired peer over pinned TLS.
+pub fn remote_get(peer_id: &str, path: &str) -> Option<Value> {
+    let book = crate::remote_client::book();
+    let ans = crate::remote_client::forward(book, peer_id, "GET", path, &[], &[]);
+    if ans.status != 200 {
+        if ans.status == 0 || ans.status >= 500 {
+            invalidate_server_peer();
+        }
+        return None;
+    }
+    serde_json::from_reader::<_, Value>(ans.body).ok()
+}
+
+/// Forwards a JSON `POST` request to a paired peer over pinned TLS.
+pub fn remote_post(peer_id: &str, path: &str, body: &Value) -> Option<Value> {
+    let book = crate::remote_client::book();
+    let raw = body.to_string().into_bytes();
+    let ans = crate::remote_client::forward(
+        book,
+        peer_id,
+        "POST",
+        path,
+        &[("Content-Type".into(), "application/json".into())],
+        &raw,
+    );
+    if ans.status != 200 {
+        if ans.status == 0 || ans.status >= 500 {
+            invalidate_server_peer();
+        }
+        return None;
+    }
+    serde_json::from_reader::<_, Value>(ans.body).ok()
+}
 
 /// Nudges the background sync loop after any local memory write or delete.
 pub fn notify() {
@@ -34,10 +155,21 @@ pub fn notify() {
 
 pub fn status_json() -> Value {
     let (last_ms, peers, merged) = *LAST_STATS.lock().unwrap_or_else(|e| e.into_inner());
+    let is_server_host = !cfg!(feature = "window");
+    let peer = cached_server_peer();
+    let source = if is_server_host {
+        "server"
+    } else if peer.is_some() {
+        "network"
+    } else {
+        "local"
+    };
     json!({
         "last_sync_ms": last_ms,
         "peers_synced": peers,
         "last_merged": merged,
+        "source": source,
+        "server": peer.map(|p| p.name),
     })
 }
 
@@ -113,7 +245,8 @@ pub fn handle_sync_post_on(store: &MemoryStore, body: &Value) -> Value {
 }
 
 /// Syncs `store` against a list of `(peer_id, transport_fn)` pairs; injectable so unit tests run
-/// bidirectional sync without sockets while production uses `remote_client::forward`.
+/// bidirectional sync without sockets.
+#[cfg(test)]
 pub fn sync_with_transport<F>(store: &MemoryStore, peer_ids: &[String], mut call: F) -> (usize, usize)
 where
     F: FnMut(&str, Value) -> Option<Value>,
@@ -199,32 +332,86 @@ where
     (peers_ok, total_merged)
 }
 
-fn sync_once() {
-    let book = crate::remote_client::book();
-    let online_ids: Vec<String> = crate::remote_client::api_machines()["machines"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|m| m["paired"] == true && m["online"] == true)
-        .filter_map(|m| m["id"].as_str().map(str::to_string))
-        .collect();
-    let (peers, merged) = sync_with_transport(MemoryStore::shared(), &online_ids, |peer_id, body| {
-        let raw = body.to_string().into_bytes();
-        let ans = crate::remote_client::forward(
-            book,
-            peer_id,
-            "POST",
-            "/api/memory/sync",
-            &[("Content-Type".into(), "application/json".into())],
-            &raw,
-        );
-        if ans.status != 200 {
-            return None;
+/// Pull-only cache refresh from the authoritative server: desktop sends `entries: []` so stale
+/// local copies never overwrite canonical server memory, while keeping the offline cache warm.
+pub fn pull_from_server_with_transport<F>(store: &MemoryStore, peer_id: &str, mut call: F) -> (usize, usize)
+where
+    F: FnMut(&str, Value) -> Option<Value>,
+{
+    let mut marks = load_watermarks(store.dir());
+    let initial_since = *marks.get(peer_id).unwrap_or(&0);
+    let mut in_ms = initial_since;
+    let mut in_seq = 0u32;
+    let mut in_id = String::new();
+    let mut in_more = true;
+    let mut final_server_ms = None;
+    let mut any_ok = false;
+    let mut total_merged = 0usize;
+
+    for _ in 0..MAX_SYNC_PAGES {
+        if !in_more {
+            break;
         }
-        serde_json::from_reader::<_, Value>(ans.body).ok()
-    });
-    if let Ok(mut g) = LAST_STATS.lock() {
-        *g = (now_ms(), peers, merged);
+        let payload = json!({
+            "node_id": local_node_id(),
+            "since": in_ms,
+            "since_seq": in_seq,
+            "since_id": in_id,
+            "entries": [],
+        });
+        let Some(reply) = call(peer_id, payload) else { break };
+        if reply["ok"].as_bool() != Some(true) {
+            break;
+        }
+        any_ok = true;
+        let remote_entries: Vec<MemoryEntry> = reply["entries"]
+            .as_array()
+            .map(|a| a.iter().filter_map(MemoryEntry::from_json).collect())
+            .unwrap_or_default();
+        total_merged += store.merge_remote(&remote_entries).unwrap_or(0);
+        let reply_more = reply["has_more"].as_bool().unwrap_or(remote_entries.len() >= SYNC_BATCH_LIMIT);
+        if let Some(last_in) = remote_entries.last() {
+            in_ms = last_in.hlc_ms;
+            in_seq = last_in.hlc_seq;
+            in_id = last_in.id.clone();
+        }
+        in_more = reply_more && !remote_entries.is_empty();
+        final_server_ms = reply["server_ms"].as_u64();
+    }
+
+    if any_ok {
+        let new_mark = if !in_more {
+            final_server_ms.unwrap_or_else(now_ms)
+        } else {
+            in_ms
+        };
+        if new_mark > initial_since {
+            marks.insert(peer_id.to_string(), new_mark);
+            save_watermarks(store.dir(), &marks);
+        }
+        (1, total_merged)
+    } else {
+        (0, 0)
+    }
+}
+
+fn sync_once() {
+    #[cfg(not(feature = "window"))]
+    {
+        // Headless server hosts canonical memory locally and never pulls from desktop clients.
+    }
+    #[cfg(feature = "window")]
+    {
+        let (peers, merged) = if let Some(peer) = primary_server_peer() {
+            pull_from_server_with_transport(MemoryStore::shared(), &peer.id, |peer_id, body| {
+                remote_post(peer_id, "/api/memory/sync", &body)
+            })
+        } else {
+            (0, 0)
+        };
+        if let Ok(mut g) = LAST_STATS.lock() {
+            *g = (now_ms(), peers, merged);
+        }
     }
 }
 
@@ -316,6 +503,47 @@ mod tests {
         sync_with_transport(&a, &peers_for_a, |_peer, req| Some(handle_sync_post_on(&b, &req)));
         assert!(b.get("note/bulk/0549").is_some(), "550th entry must sync via cursor pagination");
         assert!(b.get(&unix_rule_id).is_some(), "Unix project rule must sync to peer");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn select_always_on_peer_ignores_desktops_and_offline_hosts() {
+        let machines = json!({
+            "machines": [
+                { "id": "mac-1", "name": "MacBook", "paired": true, "online": true },
+                { "id": "srv-off", "name": "OfflineSrv", "paired": true, "online": false },
+                { "id": "srv-unpaired", "name": "NewSrv", "paired": false, "online": true },
+                { "id": "dockert1", "name": "dockert1", "paired": true, "online": true }
+            ]
+        });
+        let picked = select_always_on_peer(&machines, |id| match id {
+            "mac-1" => Some(json!({"ok": true, "always_on_capable": false, "here": "MacBook"})),
+            "dockert1" => Some(json!({"ok": true, "always_on_capable": true, "here": "dockert1"})),
+            _ => None,
+        });
+        assert_eq!(picked, Some(ServerPeer { id: "dockert1".into(), name: "dockert1".into() }));
+        assert_eq!(primary_server_peer(), None, "headless server and tests never proxy");
+    }
+
+    #[test]
+    fn pull_from_server_never_pushes_stale_desktop_entries() {
+        let tmp = std::env::temp_dir().join(format!("fridae_mem_pull_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let server = MemoryStore::open(&tmp.join("server"));
+        let desktop = MemoryStore::open(&tmp.join("desktop"));
+
+        server.upsert("about/you", MemoryKind::About, "About you", "Canonical server bio", None, vec![], "user").unwrap();
+        desktop.upsert("note/local-stale", MemoryKind::Note, "Stale", "Should not upload", None, vec![], "user").unwrap();
+
+        let (ok, merged) = pull_from_server_with_transport(&desktop, "dockert1", |_peer, req| {
+            assert_eq!(req["entries"].as_array().map(Vec::len), Some(0), "desktop pull must send empty entries");
+            Some(handle_sync_post_on(&server, &req))
+        });
+        assert_eq!(ok, 1);
+        assert_eq!(merged, 1);
+        assert_eq!(desktop.get("about/you").unwrap().content, "Canonical server bio");
+        assert!(server.get("note/local-stale").is_none(), "server must not be polluted by desktop cache");
 
         let _ = fs::remove_dir_all(&tmp);
     }

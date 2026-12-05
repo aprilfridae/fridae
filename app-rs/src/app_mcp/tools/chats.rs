@@ -160,6 +160,7 @@ fn schema_list() -> Value {
     json!({"type": "object", "properties": {
         "projectId": {"type": "string", "description": "A project's id from project_list."},
         "allProjects": {"type": "boolean"},
+        "machine": {"type": "string", "maxLength": 80, "description": "Filter to chats on a paired computer (by machine id or name)."},
         "statuses": {"type": "array", "maxItems": 3, "items": {"type": "string", "enum": ["working", "idle", "closed"]}},
         "titleContains": {"type": "string", "maxLength": 200},
         "includeSubagents": {"type": "boolean"},
@@ -210,6 +211,7 @@ fn schema_launch() -> Value {
     json!({"type": "object", "properties": {
         "projectId": {"type": "string", "description": "A project's id from project_list."},
         "scratch": {"type": "boolean", "description": "No project: the chat works in its own folder. Not with `projectId`."},
+        "machine": {"type": "string", "maxLength": 80, "description": "Optional paired computer (id or name) to launch the chat on."},
         "title": {"type": "string", "maxLength": 60},
         "modelSelection": model_selection_prop(),
         "runtimeMode": {"type": "string", "enum": ["approval-required", "full-access", "inherit"]},
@@ -405,10 +407,25 @@ fn in_scope(scope: &Option<Option<String>>, project: Option<&str>) -> bool {
 
 // ------------------------------------------------------------------------------------------------------- reads
 
+fn relay_err((code, message): (String, String)) -> Failure {
+    let safe_code: &'static str = match code.as_str() {
+        "chat_not_found" => "chat_not_found",
+        "runtime_mode_escalation_denied" => "runtime_mode_escalation_denied",
+        "capability_denied" => "capability_denied",
+        _ => "invalid_request",
+    };
+    fail(safe_code, message)
+}
+
 pub(super) fn list(call: &Call, args: &Map<String, Value>) -> Outcome {
     let caller = access::read_caller(call.scope)?;
     let all = opt_bool(args, "allProjects")?.unwrap_or(false);
-    let scope = project_scope(&caller, args, all)?;
+    let machine_filter = opt_text(args, "machine")?.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let scope = if machine_filter.is_some() && text(args, "projectId").is_none() {
+        None
+    } else {
+        project_scope(&caller, args, all)?
+    };
     let statuses: Vec<String> = match args.get("statuses") {
         None => vec!["working".into(), "idle".into(), "closed".into()],
         Some(Value::Array(v)) if v.len() <= 3 && v.iter().all(|s| matches!(s.as_str(), Some("working" | "idle" | "closed"))) => v.iter().filter_map(|s| s.as_str().map(str::to_string)).collect(),
@@ -417,8 +434,30 @@ pub(super) fn list(call: &Call, args: &Map<String, Value>) -> Outcome {
     let title_has = opt_text(args, "titleContains")?.map(|t| t.trim().to_lowercase()).filter(|t| !t.is_empty());
     let subagents = opt_bool(args, "includeSubagents")?.unwrap_or(false);
     let limit = opt_int(args, "limit", 1, 100)?.unwrap_or(10) as usize;
-    let mut chats: Vec<Value> = agents::agents().iter().filter(|a| in_scope(&scope, a.project().as_deref())).map(|a| open_item(a)).collect();
-    chats.extend(agents::history().iter().filter(|c| in_scope(&scope, c["project"].as_str())).map(|c| saved_item(c, None)));
+    let mut chats: Vec<Value> = if machine_filter.is_none() {
+        let mut local: Vec<Value> = agents::agents().iter().filter(|a| in_scope(&scope, a.project().as_deref())).map(|a| open_item(a)).collect();
+        local.extend(agents::history().iter().filter(|c| in_scope(&scope, c["project"].as_str())).map(|c| saved_item(c, None)));
+        local
+    } else {
+        Vec::new()
+    };
+    let want_pid = match &scope {
+        Some(Some(p)) => Some(Some(project_id(p))),
+        Some(None) => Some(None),
+        None => None,
+    };
+    if all || machine_filter.is_some() || text(args, "projectId").is_some() {
+        for rc in crate::chat_relay::list_remote_chats(machine_filter.as_deref()) {
+            let matches_proj = match &want_pid {
+                None => true,
+                Some(None) => rc["projectId"].is_null(),
+                Some(Some(pid)) => rc["projectId"].as_str() == Some(pid.as_str()),
+            };
+            if matches_proj {
+                chats.push(rc);
+            }
+        }
+    }
     chats.retain(|c| {
         statuses.iter().any(|s| c["status"] == s.as_str())
             && (subagents || c["subagent"] != true)
@@ -591,6 +630,13 @@ fn read_item(position: usize, e: &Value, offset: usize, max: usize) -> Value {
 fn read(call: &Call, args: &Map<String, Value>) -> Outcome {
     access::read_caller(call.scope)?;
     let id = text(args, "chatId").ok_or_else(|| fail("target_required", "Pass chatId."))?;
+    if let Some((machine_id, raw_id)) = crate::chat_relay::split_qualified(id) {
+        let out = crate::chat_relay::read_remote_chat(machine_id, raw_id, args).map_err(relay_err)?;
+        let qid = crate::chat_relay::qualify(machine_id, raw_id);
+        let title = out["chat"]["title"].as_str().unwrap_or("Chat");
+        call.links(vec![chat_chip(&qid, title)]);
+        return Ok(out);
+    }
     let (mut chat, events, closed) = match agents::get(id) {
         Some(a) => {
             let mut item = open_item(&a);
@@ -682,6 +728,12 @@ fn wait(call: &Call, args: &Map<String, Value>) -> Outcome {
     let id = text(args, "chatId").ok_or_else(|| fail("target_required", "Pass chatId."))?;
     let timeout = wait_ms(args.get("timeoutMs").and_then(Value::as_i64));
     let timeout = Duration::from_millis(if cfg!(test) { timeout.min(300) } else { timeout });
+    if let Some((machine_id, raw_id)) = crate::chat_relay::split_qualified(id) {
+        let out = crate::chat_relay::wait_remote_chat(machine_id, raw_id, text(args, "runId"), timeout).map_err(relay_err)?;
+        let qid = crate::chat_relay::qualify(machine_id, raw_id);
+        call.links(vec![chat_chip(&qid, raw_id)]);
+        return Ok(out);
+    }
     let Some(target) = agents::get(id) else {
         // a closed chat runs nothing
         return match saved_file(id) {
@@ -782,6 +834,29 @@ fn launch(call: &Call, args: &Map<String, Value>) -> Outcome {
         max_len("message", m, MAX_MESSAGE)?;
     }
     let scratch = opt_bool(args, "scratch")?.unwrap_or(false);
+    if let Some(machine) = opt_text(args, "machine")?.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        if text(args, "projectId").is_some() && scratch {
+            return Err(fail("invalid_request", "Pass projectId or scratch, not both."));
+        }
+        let (ai, model, effort, _account) = selection_arg(args)?;
+        let res = crate::chat_relay::launch_remote_chat(
+            &machine,
+            &title,
+            text(args, "projectId"),
+            ai.as_deref(),
+            model.as_deref(),
+            effort.as_deref(),
+            runtime.as_str(),
+            message.as_deref(),
+            &caller.agent.id,
+            caller.limits.runtime.as_str(),
+        )
+        .map_err(relay_err)?;
+        if let Some(qid) = res["chatId"].as_str() {
+            call.links(vec![chat_chip(qid, res["title"].as_str().unwrap_or(&title))]);
+        }
+        return Ok(res);
+    }
     let project = match (text(args, "projectId"), scratch) {
         (Some(_), true) => return Err(fail("invalid_request", "Pass projectId or scratch, not both.")),
         (Some(id), false) => Some(path_of(id).ok_or_else(project_not_found)?),
@@ -828,6 +903,25 @@ fn launch(call: &Call, args: &Map<String, Value>) -> Outcome {
 
 fn send(call: &Call, args: &Map<String, Value>) -> Outcome {
     let caller = access::writing_caller(call.scope)?;
+    let message = opt_text(args, "message")?.filter(|m| !m.trim().is_empty()).ok_or_else(|| fail("invalid_request", "Pass a message."))?;
+    max_len("message", &message, MAX_MESSAGE)?;
+    let mode_str = opt_choice(args, "mode", &["auto", "restart"])?.unwrap_or_else(|| "auto".into());
+    if let Some(raw_target) = text(args, "chatId")
+        && let Some((machine_id, raw_id)) = crate::chat_relay::split_qualified(raw_target)
+    {
+        let res = crate::chat_relay::send_remote_chat(
+            machine_id,
+            raw_id,
+            &message,
+            &mode_str,
+            &caller.agent.id,
+            caller.limits.runtime.as_str(),
+        )
+        .map_err(relay_err)?;
+        let qid = crate::chat_relay::qualify(machine_id, raw_id);
+        call.links(vec![chat_chip(&qid, res["title"].as_str().unwrap_or("Chat"))]);
+        return Ok(res);
+    }
     let target = access::resolve_chat(&caller, text(args, "chatId"), false)?;
     if target.id == caller.agent.id {
         return Err(fail("invalid_request", "A chat cannot send to itself."));
@@ -837,9 +931,7 @@ fn send(call: &Call, args: &Map<String, Value>) -> Outcome {
     if let Some(why) = target.refuses_messages() {
         return Err(fail("invalid_request", why));
     }
-    let message = opt_text(args, "message")?.filter(|m| !m.trim().is_empty()).ok_or_else(|| fail("invalid_request", "Pass a message."))?;
-    max_len("message", &message, MAX_MESSAGE)?;
-    let restart = opt_choice(args, "mode", &["auto", "restart"])?.as_deref() == Some("restart");
+    let restart = mode_str == "restart";
     call.links(vec![chip(&target)]);
     // the target's own mode, never the caller's
     let own = target.last_ask();
@@ -871,10 +963,24 @@ fn send(call: &Call, args: &Map<String, Value>) -> Outcome {
 
 fn interrupt(call: &Call, args: &Map<String, Value>) -> Outcome {
     let caller = access::writing_caller(call.scope)?;
-    let target = access::resolve_chat(&caller, text(args, "chatId"), false)?;
-    access::target_within(&caller, &target)?;
     opt_text(args, "reason")?;
     opt_bool(args, "stop")?;
+    if let Some(raw_target) = text(args, "chatId")
+        && let Some((machine_id, raw_id)) = crate::chat_relay::split_qualified(raw_target)
+    {
+        let res = crate::chat_relay::interrupt_remote_chat(
+            machine_id,
+            raw_id,
+            &caller.agent.id,
+            caller.limits.runtime.as_str(),
+        )
+        .map_err(relay_err)?;
+        let qid = crate::chat_relay::qualify(machine_id, raw_id);
+        call.links(vec![chat_chip(&qid, res["title"].as_str().unwrap_or("Chat"))]);
+        return Ok(res);
+    }
+    let target = access::resolve_chat(&caller, text(args, "chatId"), false)?;
+    access::target_within(&caller, &target)?;
     call.links(vec![chip(&target)]);
     let current = run_id(target.turn_started());
     if !target.is_working() {

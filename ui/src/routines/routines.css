@@ -212,12 +212,14 @@
 /* ---------- Pure Agent Panel Workspace (.agp-nav + .agp-main inside #rd .modal) ---------- */
 .agp-main {
   position: relative;
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-rows: 48px auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   width: 100%;
   height: 100%;
   min-width: 0;
   min-height: 0;
+  overflow: clip;
   background: var(--bg);
   color: var(--text);
   pointer-events: auto;
@@ -268,6 +270,7 @@
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--warn) 24%, transparent);
 }
 .agp-dir-copy {
+  flex: 1;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -391,6 +394,12 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.agp-ai {
+  flex: none;
+  display: grid;
+  place-items: center;
+  opacity: 0.65;
+}
 .agp-badge {
   flex: none;
   padding: 0 5px;
@@ -431,22 +440,12 @@
   color: var(--side-ink);
   font-weight: 500;
 }
-.agp-chat-btn span:last-child {
+.agp-chat-btn span:first-child {
   flex: 1;
   min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.agp-chat-dot {
-  flex: none;
-  width: 5px;
-  height: 5px;
-  border-radius: 999px;
-  background: var(--faint);
-}
-.agp-chat-dot.busy {
-  background: var(--warn);
 }
 .agp-chat-empty {
   padding: 4px 8px;
@@ -460,10 +459,19 @@
   color: var(--side-ink);
 }
 
-/* Header (.st-head.agp-topbar): z-index above SideDrawer (3) so overflow menu never clips behind it */
-.agp-topbar {
-  z-index: 10;
-  justify-content: space-between;
+/* Top bar + PullBar: exact same 48px .top + .headfold continuous frosted glass & hairline as Chat */
+.agp-main > .top {
+  grid-row: 1;
+  grid-column: 1;
+  position: relative;
+  z-index: 12;
+  isolation: isolate;
+  border-bottom-color: transparent;
+}
+.agp-main > .headfold {
+  grid-row: 2;
+  grid-column: 1;
+  z-index: 11;
 }
 
 .dir-top-left {
@@ -475,9 +483,9 @@
 
 .dir-title {
   margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
+  padding: 0;
+  max-width: none;
+  color: var(--text);
   white-space: nowrap;
 }
 
@@ -495,35 +503,20 @@
   font-size: 12.5px;
 }
 
-.dir-top-actions {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  flex: none;
-}
-
-.dir-more-wrap {
-  position: relative;
-}
-
-.menu.ctx.dir-more-menu {
-  position: absolute;
-  left: auto;
-  right: 0;
-  top: calc(100% + 6px);
-  bottom: auto;
-  width: 176px;
-  transform-origin: top right;
-}
-
 .dir-banner {
+  grid-row: 2;
+  grid-column: 1;
+  align-self: start;
+  position: relative;
+  z-index: 2;
   margin: 10px 18px 0;
 }
 
-/* Workspace: chat column + optional fold-away SideDrawer (matches .body.with-board) */
+/* Workspace: spans full height behind the 48px .top + PullBar frosted glass (matching .main) */
 .dir-workspace {
+  grid-row: 1 / 4;
+  grid-column: 1;
   position: relative;
-  flex: 1;
   min-height: 0;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -532,33 +525,52 @@
 .dir-workspace.with-side {
   grid-template-columns: minmax(0, 1fr) auto;
 }
+.dir-workspace > .board {
+  margin-top: 48px;
+}
 
-/* Center pane: Persistent standing chat stream + inline composer */
+/* Center pane: Exact same floating frosted-glass chat grid as .main (.scroll-frame + .dock) */
 .dir-chat-pane {
-  display: flex;
-  flex-direction: column;
+  position: relative;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
   min-width: 0;
   min-height: 0;
   background: var(--bg);
 }
 
-.dir-stream {
-  flex: 1;
+.dir-chat-pane > .scroll-frame {
+  grid-row: 1 / 3;
+  grid-column: 1;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  min-width: 0;
   min-height: 0;
-  overflow-y: auto;
-  padding: 18px 24px 12px;
 }
 
-.dir-rows {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  max-width: 800px;
-  width: 100%;
-  margin: 0 auto;
+.dir-chat-pane > .scroll-frame > .scroll {
+  padding-top: 72px;
+  scroll-padding-top: 72px;
 }
-.dir-rows .turn { margin-bottom: 18px; }
-.dir-rows .tag { margin: 14px 0 4px; }
+
+.dir-chat-pane > .dock {
+  grid-row: 2;
+  grid-column: 1;
+  position: relative;
+  z-index: 2;
+  align-self: end;
+  pointer-events: none;
+}
+
+.dir-chat-pane > .dock > * {
+  pointer-events: auto;
+}
+
+.dir-boot-err {
+  max-width: 800px;
+  margin: 0 auto 14px;
+}
 
 .dir-welcome,
 .dir-local-empty {
@@ -621,136 +633,22 @@
 
 .dir-ask-err {
   max-width: 800px;
-  width: calc(100% - 48px);
   margin: 0 auto 8px;
+  padding: 0 4px;
 }
 
-.dir-dock {
+/* Fold-away Jobs | Plans side drawer interior (uses shared SlideTabs .wg-tabs/.wg-tab/.wg-tab-hi from settings.css) */
+.dir-side-head {
   flex: none;
-  padding: 8px 24px 16px;
-}
-
-.composer.dir-composer {
-  width: 100%;
-}
-
-.dir-composer .c-write {
-  padding: 8px 8px 8px 0;
-}
-
-textarea.dir-composer-in {
-  display: block;
-  flex: 1;
-  min-width: 0;
-  width: 100%;
-  resize: none;
-  overflow-x: hidden;
-  overflow-y: auto;
-  overflow-wrap: anywhere;
-  border: 0;
-  outline: 0;
-  background: none;
-  line-height: 1.5;
-  padding: 5px 8px 6px 16px;
-  min-height: var(--h-m);
-  max-height: 160px;
-  -webkit-user-select: text;
-  user-select: text;
-}
-
-.dir-composer-bar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  padding: 4px 10px 8px 12px;
-  border-top: 1px solid var(--line-soft, rgba(128, 128, 128, 0.14));
-}
-
-.dir-model-sel {
-  height: 26px;
-  padding: 0 22px 0 8px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--ink-2);
-  background: var(--bg-soft, rgba(128, 128, 128, 0.08));
-  border: 1px solid var(--line);
-  border-radius: var(--r-s);
-  cursor: pointer;
-  outline: none;
-  max-width: 140px;
-  text-overflow: ellipsis;
-}
-
-.dir-model-sel-wide {
-  max-width: 240px;
-}
-
-.dir-model-sel:hover:not(:disabled) {
-  color: var(--ink);
-  border-color: var(--line-hi, var(--line));
-}
-
-.dir-model-sel:focus-visible {
-  box-shadow: 0 0 0 2px var(--accent-soft, rgba(99, 102, 241, 0.35));
-}
-
-.dir-model-sel:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
-
-.dir-model-saving {
-  font-size: 11px;
-  color: var(--ink-3);
-}
-
-/* Fold-away Jobs | Plans side drawer interior (outer chrome is .board / .bd-* via SideDrawer) */
-.dir-side-tabs {
-  flex: none;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px;
-  min-height: 44px;
-  align-items: center;
-  padding: 6px 12px;
+  padding: 8px 12px;
   border-bottom: 1px solid var(--line);
 }
-
-.dir-side-tab {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 8px;
-  border-radius: var(--r-s);
-  border: 1px solid transparent;
-  background: transparent;
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--dim);
-  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+.wg-tabs.dir-side-tabs {
+  margin: 0;
 }
-.dir-side-tab:hover {
-  color: var(--text);
-  background: var(--hover);
+.wg-tabs.dir-side-tabs .wg-tab {
+  flex: 1 1 0;
 }
-.dir-side-tab.on {
-  color: var(--text);
-  background: var(--press);
-  border-color: var(--line);
-}
-.dir-side-tab small {
-  font-family: var(--mono);
-  font-size: 11px;
-  color: var(--faint);
-  font-variant-numeric: tabular-nums;
-}
-.dir-side-tab.on small {
-  color: var(--dim);
-}
-
 .dir-side-body {
   flex: 1;
   min-height: 0;
@@ -788,11 +686,16 @@ textarea.dir-composer-in {
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: var(--bg);
-  border-left: 1px solid var(--line-strong);
-  box-shadow: -12px 0 36px rgb(0 0 0 / 0.25);
+  background: color-mix(in srgb, var(--panel) var(--glass-opacity), transparent);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  border-left: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
+  box-shadow: var(--shadow-dialog);
   min-width: 0;
   min-height: 0;
+}
+@supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+  .dir-drawer { background: var(--panel); }
 }
 
 .dir-drawer-head {
@@ -800,9 +703,9 @@ textarea.dir-composer-in {
   display: flex;
   align-items: center;
   gap: 12px;
-  flex-wrap: wrap;
-  padding: 10px 12px 10px 18px;
-  border-bottom: 1px solid var(--line);
+  height: 48px;
+  padding: 0 16px 0 24px;
+  border-bottom: 1px solid var(--fold-line);
 }
 .dir-drawer-head h2 {
   margin: 0;
@@ -818,9 +721,8 @@ textarea.dir-composer-in {
 }
 
 @media (max-width: 760px) {
-  .dir-stream { padding: 12px; }
-  .dir-dock { padding: 8px 12px 12px; }
-  .dir-ask-err { width: calc(100% - 24px); }
+  .dir-chat-pane > .scroll-frame > .scroll { padding: 64px 12px calc(var(--dock-h, 112px) + 12px); }
+  .dir-chat-pane > .dock { padding: 8px 12px 12px; }
   .dir-welcome,
   .dir-local-empty {
     margin: 16px auto;

@@ -250,12 +250,14 @@ Both were checked against the npm registry's sha512 when they were added (2026-1
 
 ## Icons from the Noun Project
 
-Three icons in the sidebar's foot (`ui/src/sidebar/Foot.tsx`) are from the Noun Project (https://thenounproject.com),
+Five icons in the sidebar's foot (`ui/src/sidebar/Foot.tsx`) are from the Noun Project (https://thenounproject.com),
 used under Creative Commons Attribution (CC BY 3.0), their makers' credit lines taken off the drawings and kept here:
 
 - Chat: "chat" by NAPISAH, from the Noun Project (icon 7131528)
+- 3D Overview / Knowledge: "Book" by iconpro86, from the Noun Project (icon 6252926)
 - Usage: "graph chart" by Saeful Muslim, from the Noun Project (icon 1258526)
 - Settings: "Settings" by Win Ningsih, from the Noun Project (icon 8502052)
+- Agents: "agent" by Singlar, from the Noun Project (icon 6892250)
 
 ## Ideas from cloudroom
 

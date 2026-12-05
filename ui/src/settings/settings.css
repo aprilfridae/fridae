@@ -27,21 +27,52 @@
 .st-group h3 { margin: 0; padding: 0 8px; font-size: 12px; line-height: 16px; font-weight: 500; color: color-mix(in srgb, var(--dim) 80%, transparent); }
 .st-nav-foot { flex: none; padding: 8px 18px 12px; }
 .st-nav-foot .ver { font-size: 12px; color: var(--faint); }
-/* the header (where you are, Close) and the page under it */
+/* Unified 48px frosted-glass top bar across Settings, Usage, and Agents/Director (matches .stage > .top):
+   content scrolls behind it, and ::after draws the 1px hairline with --gap1l/--gap1r mask for morphing menus. */
 .st-main { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
-.st-head { position: relative; z-index: 1; display: flex; flex: none; align-items: center; gap: 12px; height: 48px; padding: 0 8px 0 20px; border-bottom: 1px solid var(--line); }
+.st-head {
+  position: relative; z-index: 10; isolation: isolate;
+  display: flex; flex: none; align-items: center; gap: 12px;
+  height: 48px; padding: 0 16px 0 24px;
+  border-bottom: 1px solid transparent;
+  --cm-line: var(--fold-line);
+  --gap1l: calc(100% + 2px); --gap1r: calc(100% + 2px);
+  --gap2l: calc(100% + 2px); --gap2r: calc(100% + 2px);
+}
+.st-head::before {
+  content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  background: color-mix(in srgb, var(--bg) var(--glass-opacity), transparent);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+}
+.st-head::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px;
+  background: var(--cm-line); pointer-events: none;
+  -webkit-mask: linear-gradient(to right, #000 var(--gap1l), transparent var(--gap1l) var(--gap1r), #000 var(--gap1r) var(--gap2l), transparent var(--gap2l) var(--gap2r), #000 var(--gap2r));
+  mask: linear-gradient(to right, #000 var(--gap1l), transparent var(--gap1l) var(--gap1r), #000 var(--gap1r) var(--gap2l), transparent var(--gap2l) var(--gap2r), #000 var(--gap2r));
+}
+@supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+  .st-head::before { background: var(--bg); }
+}
 .st-head > nav { min-width: 0; }
+.st-head > .sprout.down .sp-glass {
+  background: color-mix(in srgb, var(--bg) var(--glass-opacity), transparent);
+}
+@supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+  .st-head > .sprout.down .sp-glass { background: var(--bg); }
+}
 .st-crumb { display: flex; align-items: center; gap: 12px; min-width: 0; margin: 0; padding: 0; list-style: none; font-size: 14px; line-height: 20px; font-weight: 500; }
 .st-crumb li { display: flex; flex: none; align-items: center; color: var(--dim); }
 .st-crumb li[aria-current] { flex: 0 1 auto; min-width: 0; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .st-crumb .st-sep { color: var(--faint); }
 .st-head-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--dim); }
 /* overflow-y: scroll keeps the scroll bar's room even when nothing scrolls: the app's styled bar is 10px wide in the
-   Mac's WebKit, which does not keep a gutter, so a page growing past the window would get 10px narrower and back */
-.su-body { flex: 1; min-height: 0; overflow-y: scroll; scrollbar-gutter: stable both-edges; }
+   Mac's WebKit, which does not keep a gutter, so a page growing past the window would get 10px narrower and back.
+   Runs up behind the 48px frosted-glass .st-head so scrolling content blurs smoothly through the top bar. */
+.su-body { flex: 1; min-height: 0; margin-top: -48px; overflow-y: scroll; scrollbar-gutter: stable both-edges; }
 .su-body > section { display: none; }
 .su-body > section.on { display: block; }
-.st-page { display: flex; flex-direction: column; gap: 28px; width: 100%; max-width: 896px; margin: 0 auto; padding: 28px 24px 48px; }
+.st-page { display: flex; flex-direction: column; gap: 28px; width: 100%; max-width: 896px; margin: 0 auto; padding: 76px 24px 48px; }
 /* the first of the three levels: the page's own title, and a line on what it is for */
 .st-title { display: flex; flex-direction: column; gap: 6px; margin-bottom: 2px; padding: 0 4px; }
 .st-title h1 { margin: 0; font-size: 22px; line-height: 28px; font-weight: 600; letter-spacing: -0.01em; color: var(--text); }
@@ -247,7 +278,7 @@
 .scale-row output { min-width: 48px; text-align: center; font-variant-numeric: tabular-nums; font-size: 14px; }
 .scale-row input[type=range] { flex: 1; min-width: 120px; max-width: 280px; accent-color: var(--main); }
 @media (max-width: 760px) {
-  .st-page { padding: 24px 20px 48px; }
+  .st-page { padding: 72px 20px 48px; }
 }
 /* Other computers: the pairing code, large, with what is left of its five minutes */
 .rm-pair { margin-top: 12px; }
@@ -281,6 +312,12 @@
 .wg-tab-name::after { content: attr(data-t); font-weight: 500; visibility: hidden; height: 0; }
 /* the highlight under the tab picked: it slides and stretches to the next one */
 .wg-tab-hi { position: absolute; z-index: 0; will-change: transform, width; top: 3px; bottom: 3px; left: 0; width: 0; border-radius: calc(var(--r-s) * 0.75); background: color-mix(in srgb, var(--text) 10%, transparent); box-shadow: 0 1px 2px rgb(0 0 0 / .12); transition: transform var(--t-slow) cubic-bezier(.2, .8, .2, 1), width var(--t-slow) cubic-bezier(.2, .8, .2, 1); }
+/* Compact inline variant for top-bar, section-header, and Settings segmented switches */
+.wg-tabs.compact { display: inline-flex; margin: 0; padding: 2px; gap: 2px; max-width: 100%; }
+.wg-tabs.compact .wg-tab { flex: 0 0 auto; min-width: 0; height: 24px; padding: 0 10px; font-size: 12px; }
+.wg-tabs.compact .wg-tab-hi { top: 2px; bottom: 2px; }
+.wg-tab-count { font-family: var(--mono); font-size: 11px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.wg-tab.on .wg-tab-count { color: var(--dim); }
 .wg-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); }
 .wg-dot.off { background: var(--faint); }
 /* the list: switching computers, its height moves from the old list's to the new one's, and the new one fades in */
@@ -389,7 +426,7 @@
 .mem-search-wrap { display: flex; align-items: center; gap: 8px; }
 .mem-search { flex: 1; min-width: 0; }
 .mem-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-.mem-kinds { display: flex; flex-wrap: wrap; gap: 5px; }
+.mem-kinds { max-width: 100%; }
 .mem-panel .rt-chip.on { background: color-mix(in srgb, var(--accent) 16%, transparent); border-color: var(--accent); color: var(--text); }
 .mem-sync-quiet { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--dim); }
 .mem-form { display: flex; flex-direction: column; gap: 8px; padding: 12px; }

@@ -11,6 +11,7 @@ import { SettingsRow } from "../ui/SettingsRow";
 import { Switch } from "../ui/Switch";
 import { Press } from "../ui/Press";
 import { AiLogo } from "../ui/AiLogo";
+import { SlideTabs } from "../ui/SlideTabs";
 import { at, nameOf, troubleOf } from "../remote/route";
 
 /* one Add or Remove at a time: the rows move up when one is removed, so a second click must never land on the next
@@ -240,46 +241,20 @@ function AiRow({ ai, on }: { ai: Ai; on: On }) {
 
 /* The computers' tabs, on one line (scrolling only when there are very many); the highlight slides to the one picked. */
 function Tabs({ comps, cur, pick }: { comps: { id: string; name: string; dot: boolean; off: boolean }[]; cur: string; pick: (id: string) => void }) {
-  const list = useRef<HTMLDivElement>(null), hi = useRef<HTMLSpanElement>(null), placed = useRef(false);
-  /* (slid to a tab picked; put straight there the first time, and when the page's width changes) */
-  const place = (slide: boolean) => {
-    const l = list.current, h = hi.current, on = l && (l.querySelector(".wg-tab.on") as HTMLElement | null);
-    if (!l || !h || !on) return;
-    if (!slide) h.style.transition = "none";
-    h.style.width = on.offsetWidth + "px"; h.style.transform = "translateX(" + on.offsetLeft + "px)";
-    if (!slide) { void h.offsetWidth; h.style.transition = ""; }
-    placed.current = true;
-    if (l.scrollWidth > l.clientWidth) on.scrollIntoView({ block: "nearest", inline: "nearest" });
-  };
-  useLayoutEffect(() => place(placed.current));
-  useEffect(() => {
-    if (typeof ResizeObserver !== "function" || !list.current) return;
-    /* the page's width changed: straight there (nothing to watch slide); a tab's own size changed (a dot came or
-       went): it slides with it */
-    let w = list.current.clientWidth;
-    const ro = new ResizeObserver(() => { const now = list.current ? list.current.clientWidth : w; place(now === w); w = now; });
-    ro.observe(list.current);
-    list.current.querySelectorAll(".wg-tab").forEach((t) => ro.observe(t));
-    return () => ro.disconnect();
-  }, [comps.map((c) => c.id + c.name).join("|")]);
-  const key = (e: KeyboardEvent) => {
-    const i = comps.findIndex((c) => c.id === cur), n = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
-    if (!n) return;
-    e.preventDefault();
-    const next = comps[(i + n + comps.length) % comps.length];
-    pick(next.id);
-    requestAnimationFrame(() => { const b = list.current && (list.current.querySelector(".wg-tab.on") as HTMLElement | null); if (b) b.focus(); });
-  };
   return (
-    <div class="wg-tabs" role="tablist" aria-label="Computers" ref={list} onKeyDown={key}>
-      <span class="wg-tab-hi" ref={hi} aria-hidden="true"></span>
-      {comps.map((c) => (
-        <button key={c.id} class={"wg-tab" + (c.id === cur ? " on" : "") + (c.off ? " off" : "")} role="tab" aria-selected={c.id === cur} tabIndex={c.id === cur ? 0 : -1} data-m={c.id} onClick={() => pick(c.id)}
-          title={c.off ? c.name + " is offline" : c.dot ? "Something on " + c.name + " needs you" : undefined}>
-          {c.dot && <span class={"wg-dot" + (c.off ? " off" : "")} aria-hidden="true"></span>}<span class="wg-tab-name" data-t={c.name}><span>{c.name}</span></span>
-        </button>
-      ))}
-    </div>
+    <SlideTabs
+      label="Computers"
+      value={cur}
+      onChange={pick}
+      items={comps.map((c) => ({
+        id: c.id,
+        label: c.name,
+        dot: c.dot,
+        off: c.off,
+        dataM: c.id,
+        title: c.off ? c.name + " is offline" : c.dot ? "Something on " + c.name + " needs you" : undefined,
+      }))}
+    />
   );
 }
 /* The list under the tabs: whenever its height changes (another computer picked, or its AIs arriving after

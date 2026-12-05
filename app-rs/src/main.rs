@@ -23,6 +23,7 @@ mod caps;
 mod carry;
 mod categories;
 mod chat_index;
+mod chat_relay;
 mod claude_live;
 mod codemap;
 mod codex;
@@ -172,6 +173,7 @@ fn app_services_with_web(web_cfg: Option<web_ui::WebConfig>) -> Result<(String, 
     let (url, web) = server::start_with_web(token, web_cfg)?;
     thread::spawn(remote_host::start); // network access for the user's other computers, when they left it on
     thread::spawn(memory::sync::watch); // silent background CRDT memory sync across paired computers
+    thread::spawn(chat_relay::watch); // stream desktop chats to server & poll incoming cross-computer chat commands
     user_theme::start_watcher(); // live-reload ~/.config/fridae/{theme.css,custom.css,themes/*.css} (+ SIGUSR2)
     routines::start_watcher(); // scheduled routines & notepad watcher
     if web_ui::ENABLED_ON_THIS_BUILD {

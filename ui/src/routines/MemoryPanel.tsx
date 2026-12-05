@@ -1,7 +1,9 @@
-/* Unified Memory browser (`GET/POST /api/memory`): BM25 search, kind filters, add/edit/delete, silent peer sync status. */
+/* Unified Memory browser (`GET/POST /api/memory`): BM25 search, kind filters, add/edit/delete, server-backed memory status. */
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { at } from "../remote/route";
+import { useStore } from "../store";
+import { SlideTabs } from "../ui/SlideTabs";
 
 export type MemoryKind = "about" | "rule" | "note" | "reflection";
 
@@ -25,6 +27,8 @@ type SyncInfo = {
   last_sync_ms?: number | null;
   last_merged?: number;
   error?: string | null;
+  server?: string | null;
+  source?: string | null;
 };
 
 const KIND_LABELS: Record<string, string> = {
@@ -35,7 +39,8 @@ const KIND_LABELS: Record<string, string> = {
   reflection: "Reflections",
 };
 
-export function MemoryPanel({ machine = "", compact = false }: { machine?: string; compact?: boolean }) {
+export function MemoryPanel({ machine = "", serverName = "", compact = false }: { machine?: string; serverName?: string; compact?: boolean }) {
+  const isServerHost = useStore((s) => !!s.status?.web_mode || !!s.status?.always_on_capable);
   const [kind, setKind] = useState<string>("all");
   const [query, setQuery] = useState("");
   const [entries, setEntries] = useState<MemoryItem[]>([]);
@@ -180,35 +185,41 @@ export function MemoryPanel({ machine = "", compact = false }: { machine?: strin
             value={query}
             onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
           />
-          <button type="button" class="pill sm main" onClick={() => (adding ? setAdding(false) : startNew())}>
+          <button type="button" class="pill main" onClick={() => (adding ? setAdding(false) : startNew())}>
             {adding ? "Cancel" : "+ Remember"}
           </button>
         </div>
 
         <div class="mem-bar">
-          <div class="mem-kinds" role="tablist" aria-label="Memory categories">
-            {(["all", "about", "rule", "note", "reflection"] as const).map((k) => {
-              const count = k === "all" ? total : (byKind[k] ?? 0);
-              return (
-                <button
-                  key={k}
-                  type="button"
-                  role="tab"
-                  aria-selected={kind === k ? "true" : "false"}
-                  class={"rt-chip" + (kind === k ? " on" : "")}
-                  onClick={() => setKind(k)}
-                >
-                  {KIND_LABELS[k]}{count > 0 ? ` (${count})` : ""}
-                </button>
-              );
+          <SlideTabs
+            cls="compact mem-kinds"
+            label="Memory categories"
+            value={kind}
+            onChange={setKind}
+            items={(["all", "about", "rule", "note", "reflection"] as const).map((k) => {
+              const count = k === "all" ? 0 : (byKind[k] ?? 0);
+              return {
+                id: k,
+                label: KIND_LABELS[k],
+                count: count > 0 ? count : undefined,
+              };
             })}
-          </div>
-          {sync && (() => {
-            const synced = sync.peers_synced ?? sync.peers ?? 0;
+          />
+          {(() => {
+            const remoteName = machine ? (serverName || machine) : (sync?.server || "");
+            const onServer = !!remoteName || isServerHost;
+            const label = remoteName
+              ? `Server · ${remoteName}`
+              : isServerHost
+                ? "Server memory"
+                : "Local fallback · offline";
+            const title = onServer
+              ? "Memory lives on the server and desktop clients read it over the network"
+              : "No paired server is online right now; showing local fallback";
             return (
-              <span class="mem-sync-quiet" title="Memory syncs silently in the background across paired computers">
-                <span class="rt-dot ok" aria-hidden="true"></span>
-                {synced ? `Silent sync · ${synced} peer${synced === 1 ? "" : "s"}` : "Private local store"}
+              <span class="mem-sync-quiet" title={title}>
+                <span class={"rt-dot " + (onServer ? "ok" : "warn")} aria-hidden="true"></span>
+                {label}
               </span>
             );
           })()}

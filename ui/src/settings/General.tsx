@@ -1,11 +1,12 @@
 /* Settings, General: the AI new chats start on, desktop alerts, the output folder, and your notes. */
+import { useState } from "preact/hooks";
 import { api } from "../api";
 import { cell, store, useStore } from "../store";
 import { host } from "../host";
 import { defaultAi } from "../ai";
 import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
-import { Press } from "../ui/Press";
+import { SlideTabs } from "../ui/SlideTabs";
 import { Segmented } from "../ui/Segmented";
 import { Switch } from "../ui/Switch";
 import { setFollowUp } from "../chat/compose";
@@ -30,6 +31,17 @@ export function General() {
   const webMode = !!st.web_mode;
   const followUp = useStore((s) => s.followUp);
   const start = defaultAi();
+  const [pendingAi, setPendingAi] = useState<string | null>(null);
+  const activeAi = pendingAi ?? start;
+  const pickAi = async (id: string) => {
+    setPendingAi(id);
+    try {
+      await api("/api/ai", { choice: id });
+      await host.refresh();
+    } finally {
+      setPendingAi(null);
+    }
+  };
   const signOutWeb = async () => {
     try { await api("/api/web-signout", {}); } catch {}
     location.replace("/");
@@ -38,7 +50,17 @@ export function General() {
     <>
       <Group id="set-chats-start" title="New chats">
         <SettingsRow id="set-default-ai" title="New chats start on" desc="A chat's AI can be changed at any time from its message box."
-          ctl={<div class="r-pills" id="ai-default">{ais.map(([id, name]) => <Press cls={"pill" + (start === id ? " on" : "")} pressed={start === id} onPress={async () => { await api("/api/ai", { choice: id }); await host.refresh(); }}>{name}</Press>)}</div>} />
+          ctl={
+            <SlideTabs
+              id="ai-default"
+              cls="compact"
+              label="New chats start on"
+              busy={pendingAi !== null}
+              value={activeAi}
+              onChange={(id) => void pickAi(id)}
+              items={ais.map(([id, name]) => ({ id, label: name }))}
+            />
+          } />
         <SettingsRow id="set-followup" find="steer queue follow-up busy interrupt" title="When sending while a chat works"
           desc="Queue waits for the current turn to finish; Steer injects at the next step (or interrupts if the AI has no steering hook). Press Cmd/Ctrl+Enter for the opposite."
           ctl={<Segmented id="followup-seg" label="Follow-up behavior" pressed value={followUp} onPick={setFollowUp}

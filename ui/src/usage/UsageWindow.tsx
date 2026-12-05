@@ -6,7 +6,7 @@ import { host } from "../host";
 import { aiName, caps } from "../ai";
 import { More } from "../ui/More";
 import { AiLogo } from "../ui/AiLogo";
-import { Segmented } from "../ui/Segmented";
+import { SlideTabs } from "../ui/SlideTabs";
 import { Chevron } from "../ui/icons";
 import { ago, fmtTokens } from "../util";
 import { LimitWindows, useNow } from "./Bars";
@@ -117,8 +117,14 @@ export function UsageWindow() {
           <nav aria-label="Usage breadcrumb"><ol class="st-crumb"><li>Usage</li><li aria-hidden="true" class="st-sep">{Chevron}</li><li aria-current="page">{here === "all" ? "Every AI" : aiName(here)}</li></ol></nav>
           <span class="st-head-note" id="us-checked">{newest ? "Limits checked " + ago(newest) : ""}</span>
           <span class="grow"></span>
-          <Segmented<WindowDays> id="us-win-seg" cls="us-win-seg" label="Time window" pressed value={winDays} onPick={setUsageWindow}
-            options={[{ value: 7, label: "7d" }, { value: 14, label: "14d" }, { value: 30, label: "30d" }]} />
+          <SlideTabs<string>
+            id="us-win-seg"
+            cls="compact us-win-seg"
+            label="Time window"
+            value={String(winDays)}
+            onChange={(v) => setUsageWindow(Number(v) as WindowDays)}
+            items={[{ id: "7", label: "7d" }, { id: "14", label: "14d" }, { id: "30", label: "30d" }]}
+          />
           <button class={"icon" + (busy ? " busy" : "")} id="us-refresh" aria-label="Check again" title="Check again" onClick={again}><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9" /><path d="M13.5 2.5v3h-3" /></svg></button>
         </header>
         <div class="su-body" id="us-body"><div class="st-page wide us-page" key={here}>
@@ -160,8 +166,19 @@ export function UsageWindow() {
           <section class="us-sec" aria-labelledby="us-h-days">
             <header class="us-sec-head">
               <h2 id="us-h-days">Last {winDays} days</h2>
-              <Segmented<UsageMetric> id="us-metric-seg" cls="us-metric-seg" label="Chart metric" pressed value={metric} onPick={setUsageMetric}
-                options={[{ value: "new", label: "New tokens" }, { value: "total", label: "Total" }, { value: "turns", label: "Turns" }, { value: "cost", label: "API est." }]} />
+              <SlideTabs<UsageMetric>
+                id="us-metric-seg"
+                cls="compact us-metric-seg"
+                label="Chart metric"
+                value={metric}
+                onChange={setUsageMetric}
+                items={[
+                  { id: "new", label: "New tokens" },
+                  { id: "total", label: "Total" },
+                  { id: "turns", label: "Turns" },
+                  { id: "cost", label: "API est." },
+                ]}
+              />
               <span class="us-big-n">{formatMetric(chartTotal, metric)}<small>{metric === "cost" ? " est." : metric === "turns" ? " turns" : metric === "total" ? " total" : " new tokens"}</small></span>
             </header>
             <div class="us-card">

@@ -55,7 +55,21 @@ function gatedLazy<P extends Record<string, any>>(
       if (!active || Cached) return;
       let alive = true;
       pending = pending || load().then((c) => { Cached = c; return c; });
-      void pending.then((c) => { if (alive) setComp(() => c); });
+      void pending.then(
+        (c) => { if (alive) setComp(() => c); },
+        () => {
+          /* Stale chunk hash after an in-place UI update: never leave pending poisoned; reload once cleanly. */
+          pending = null;
+          try {
+            const k = "fridae_chunk_reload";
+            const last = Number(sessionStorage.getItem(k) || "0");
+            if (Date.now() - last > 5000) {
+              sessionStorage.setItem(k, String(Date.now()));
+              location.reload();
+            }
+          } catch {}
+        },
+      );
       return () => { alive = false; };
     }, [active]);
     return active && Comp ? <Comp {...props} /> : null;

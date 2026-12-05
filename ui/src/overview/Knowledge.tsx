@@ -7,6 +7,7 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { at } from "../remote/route";
+import { useHeadlessServers } from "../agents/servers";
 import { cell, store } from "../store";
 import { md } from "../chat/md";
 import { wireChips } from "../chat/appTools";
@@ -79,13 +80,12 @@ function stripMemHeading(raw: string, title: string) {
   return body === "*(No content)*" ? "" : body;
 }
 
-function Panel({ map, i, go, close, reload }: { map: KnowledgeMap; i: number; go(i: number): void; close(): void; reload(): void }) {
+function Panel({ map, i, go, close, reload, machine = "" }: { map: KnowledgeMap; i: number; go(i: number): void; close(): void; reload(): void; machine?: string }) {
   const note = map.g.notes[i], [text, setText] = useState<string | null>(null), targets = useRef<Record<string, number>>({}), [err, setErr] = useState(""), [said, setSaid] = useState("");
   const [editing, setEditing] = useState(false), [draft, setDraft] = useState(""), [confirmDel, setConfirmDel] = useState(false), [busy, setBusy] = useState(false);
   const body = useRef<HTMLDivElement>(null), box = useRef<HTMLElement>(null), ta = useRef<HTMLTextAreaElement>(null);
   const pathRef = useRef(note.path), memKind = useRef(""), memMeta = useRef<MemMeta | null>(null);
   pathRef.current = note.path;
-  const machine = "";
   /* the map's middle moves to the part the panel leaves uncovered, so a note flown to is not behind it (none when
      the panel lies across the whole width, on a narrow window) */
   useEffect(() => {
@@ -97,13 +97,13 @@ function Panel({ map, i, go, close, reload }: { map: KnowledgeMap; i: number; go
   const linked = useMemo(() => map.near[i].slice().sort((a, b) => map.g.notes[a].title.localeCompare(map.g.notes[b].title)), [map, i]);
   useEffect(() => {
     let live = true; setText(null); setErr(""); setSaid(""); setEditing(false); setConfirmDel(false); setBusy(false); setDraft(""); memKind.current = note.kind || ""; memMeta.current = null;
-    api("/api/knowledge-note?path=" + encodeURIComponent(note.path)).then((r) => {
+    api(at(machine, "/api/knowledge-note?path=" + encodeURIComponent(note.path))).then((r) => {
       if (!live) return;
       if (r && r.ok) { targets.current = mapped(r.targets); if (typeof r.memory_kind === "string" && r.memory_kind) memKind.current = r.memory_kind; setText(r.text || ""); }
       else setErr((r && r.error) || "That note could not be read.");
     }, () => live && setErr("That note could not be read."));
     return () => { live = false; };
-  }, [note.path]);
+  }, [note.path, machine]);
   useEffect(() => { if (!editing && body.current) { body.current.innerHTML = text === null ? "" : render(text, note.title, targets.current); wireChips(body.current, ""); (body.current.parentElement as HTMLElement).scrollTop = 0; } }, [text, editing]);
   const click = (ev: MouseEvent) => {
     const a = (ev.target as HTMLElement).closest("a.kn-link") as HTMLElement | null;
@@ -200,9 +200,9 @@ function Panel({ map, i, go, close, reload }: { map: KnowledgeMap; i: number; go
                 <button class="pill sm" onClick={() => { setConfirmDel(true); setSaid(""); }} disabled={busy}>Delete</button>
               )}
             </>
-          ) : (
+          ) : !machine ? (
             <button class="pill sm" onClick={openEditor} title={note.path}>Open in editor</button>
-          )}
+          ) : null}
         </div>
       )}
       {said && <p class="kn-said" role="status">{said}</p>}
@@ -315,6 +315,8 @@ export function NoteFind() {
 }
 
 export function Knowledge() {
+  const { primary, loading: serversLoading } = useHeadlessServers();
+  const machine = primary ? primary.id : "";
   const host = useRef<HTMLDivElement>(null), again = useRef<() => void>(() => {});
   const [map, setMap] = useState<KnowledgeMap | null>(null), [state, setState] = useState<"loading" | "ready" | "empty" | "no3d" | "error">("loading");
   const [open, setOpen] = useState(-1), opened = useRef(open); opened.current = open;
@@ -325,13 +327,17 @@ export function Knowledge() {
     return () => { finder.set(null); noteFindClose(); };
   }, [map]);
   useEffect(() => {
+    if (serversLoading) return;
     let live = true, km: KnowledgeMap | null = null, begun = false, seq = 0;
-    /* the notes are fetched, and the 3D code loaded, the first time the map is in front */
+    setMap(null);
+    setOpen(-1);
+    setState("loading");
+    /* the notes are fetched from the paired server (when available) and the 3D code loaded the first time the map is in front */
     const begin = () => {
       if (begun || store.get().nav.view !== "all") return;
       begun = true;
       const my = ++seq;
-      api("/api/knowledge-graph").then(async (g: Graph) => {
+      api(at(machine, "/api/knowledge-graph")).then(async (g: Graph) => {
         if (!live || my !== seq) return;
         if (!g || !Array.isArray(g.notes)) { begun = false; setState("error"); return; }
         if (!g.notes.length) { setState("empty"); return; }
@@ -360,7 +366,7 @@ export function Knowledge() {
     let view = store.get().nav.view;
     const off = store.subscribe(() => { const v = store.get().nav.view; if (v !== view) { view = v; begin(); km?.wake(); } });
     return () => { live = false; off(); km?.dispose(); if (current === km) current = null; };
-  }, []);
+  }, [machine, serversLoading]);
   useEffect(() => { if (map) map.pick(open, open >= 0); }, [open, map]);
   /* Escape closes the note; with no note open, it steps back out one level (a section to its category, a category to
      everything) */
@@ -379,7 +385,7 @@ export function Knowledge() {
       <div class="g3 kn-host" ref={host} role="img" aria-label={map ? "Map of " + map.g.notes.length + " notes in " + map.cats.length + (map.cats.length === 1 ? " category" : " categories") + " (" + map.cats.join(", ") + "), and " + map.g.links.length + " links between them" : "Map of your notes"} />
       {words && <p class="kn-state">{words}{state === "error" && <> <button class="linkish" onClick={() => again.current()}>Try again</button></>}</p>}
       {map && <LearnedChip map={map} />}
-      {map && open >= 0 && <Panel map={map} i={open} go={(i) => setOpen(i)} close={() => setOpen(-1)} reload={() => again.current()} />}
+      {map && open >= 0 && <Panel map={map} i={open} go={(i) => setOpen(i)} close={() => setOpen(-1)} reload={() => again.current()} machine={machine} />}
     </div>
   );
 }

@@ -1,16 +1,15 @@
-/* Reusable right-edge fold-away side drawer matching the Team board (app/board.ts + ui/index.html):
-   collapsed it is the curved frosted-glass tab on the right edge (with an optional count bubble);
-   pressed, the same outline and glass spring open into the panel with a spliced close tab on its left
-   edge, and shrink back into the tab when closed. */
+/* Reusable right-edge sliding side drawer: full height at all times, sliding purely horizontally out
+   from the right edge (zero vertical morphing) with a curved frosted-glass pull tab riding seamlessly
+   along its left edge. */
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { STIFF, TAB_H, TAB_W } from "../chat/PullBar";
-import { sideDrawerPaths } from "../chat/tab";
+import { STIFF } from "../chat/PullBar";
+import { sideSlidePaths } from "../chat/tab";
 import "./side-drawer.css";
 
-const FOOT_H = 64;
-const FOOT_W = 16;
-/* critically damped (matching chat/Sprout.tsx & app/board.ts): just as quick, without overshooting */
+const TAB_BASE_W = 16;
+const TAB_SIDE_H = 84;
+/* critically damped (matching chat/Sprout.tsx): quick horizontal slide without overshoot */
 const DAMP = 2 * Math.sqrt(STIFF);
 const prefersReducedMotion = () =>
   typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -26,9 +25,9 @@ export type SideDrawerProps = {
   badge?: number;
   /** Accessible landmark label for the aside */
   label: string;
-  /** Tooltip / aria-label for the collapsed tab */
+  /** Tooltip / aria-label for the tab when closed */
   openTitle?: string;
-  /** Tooltip / aria-label for the spliced close tab */
+  /** Tooltip / aria-label for the tab when open */
   closeTitle?: string;
   /** Optional id for the panel (used by aria-controls) */
   panelId?: string;
@@ -74,41 +73,39 @@ export function SideDrawer({
   const pathRef = useRef<SVGPathElement>(null);
   const clipRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
-  const railRef = useRef<HTMLButtonElement>(null);
-  const footRef = useRef<HTMLButtonElement>(null);
+  const tabRef = useRef<HTMLButtonElement>(null);
+  const chevRef = useRef<SVGSVGElement>(null);
   const badgeRef = useRef<HTMLSpanElement>(null);
 
   const animateNextRef = useRef(false);
   const prevBadgeRef = useRef({ shown: false, text: "" });
+  /* 1D horizontal spring: `x` is the exposed drawer width (0 = shut, panelW = open); height is always H. */
   const spring = useRef({
-    w: TAB_H,
-    h: TAB_W,
-    vw: 0,
-    vh: 0,
+    x: 0,
+    vx: 0,
+    tw: TAB_BASE_W,
+    vtw: 0,
     raf: 0,
     running: false,
     ready: false,
     open: false,
-    arrived: false,
-    side: 0,
-    peak: width,
   });
 
   const want = () => {
     const aside = asideRef.current;
     const host = aside?.parentElement;
-    const H = Math.max(TAB_W, (host && host.clientHeight) || 500);
+    const H = Math.max(TAB_SIDE_H, (aside && aside.clientHeight) || (host && host.clientHeight) || 500);
     const bw = (host && host.clientWidth) || 900;
     const panelW = narrowRef.current
       ? Math.max(240, Math.min(300, Math.round(bw * 0.42)))
       : widthRef.current;
+    const open = openRef.current;
     const u = badgeRef.current;
-    const badgeW = u && !u.hidden
+    const badgeW = !open && u && !u.hidden
       ? Math.max(16, Math.ceil(Math.max(u.offsetWidth, u.scrollWidth) || (u.textContent || "").length * 7 + 6))
       : 0;
-    const tabW = badgeW ? Math.max(24, badgeW + 8) : TAB_H;
-    const open = openRef.current;
-    return { w: open ? panelW : tabW, h: open ? H : Math.min(TAB_W, H), open, panelW, tabW, H };
+    const tabW = badgeW ? Math.max(24, badgeW + 8) : TAB_BASE_W;
+    return { x: open ? panelW : 0, tabW, open, panelW, H };
   };
 
   const draw = () => {
@@ -117,22 +114,14 @@ export function SideDrawer({
     const t = want();
     const s = spring.current;
     board.style.setProperty("--bd-w", t.panelW + "px");
-    if (t.open) s.peak = t.panelW;
-    const dw = Math.max(TAB_H * 0.6, s.w);
-    const dh = Math.max(TAB_W * 0.6, Math.min(t.H, s.h));
-    if (t.open && !s.arrived) {
-      const sd = Math.abs(dw - t.w) < 0.8 ? 0 : Math.sign(dw - t.w);
-      if (sd === 0 || (s.side && sd !== s.side)) s.arrived = true;
-      else s.side = sd;
-    }
-    const there = t.open && s.arrived;
-    const k = there ? 1 : Math.max(0, Math.min(1, (dw - t.tabW) / Math.max(1, s.peak - t.tabW)));
-    const f = Math.max(0, Math.min(1, (k - 0.6) / 0.4));
-    const boxW = Math.ceil(dw + FOOT_W + 2);
-    const p = sideDrawerPaths(dw, dh, t.H, boxW, { h: FOOT_H, w: FOOT_W, f });
 
-    const colW = !t.open && k < 0.01 ? 0 : Math.round(Math.max(0, dw - t.tabW * (1 - k)));
-    board.style.width = colW + "px";
+    const dw = Math.max(0, Math.min(t.panelW, s.x));
+    const tw = Math.max(TAB_BASE_W, s.tw);
+    const k = t.panelW > 0 ? Math.max(0, Math.min(1, dw / t.panelW)) : 0;
+    const boxW = Math.ceil(dw + tw + 2);
+    const p = sideSlidePaths(dw, t.H, boxW, tw, TAB_SIDE_H);
+
+    board.style.width = Math.round(dw) + "px";
 
     const glass = glassRef.current;
     if (glass) {
@@ -157,38 +146,33 @@ export function SideDrawer({
 
     const panel = panelRef.current;
     if (panel) {
-      const op = there ? 1 : Math.max(0, Math.min((k - 0.55) / 0.45, t.open ? 1 - Math.max(0, dw - t.w) / 40 : 1));
+      /* Pure horizontal slide: panel rides directly with the drawer edge from right -> left */
+      const shift = Math.max(0, t.panelW - dw);
       panel.style.left = "";
       panel.style.right = "0";
-      panel.style.opacity = String(op);
-      panel.style.pointerEvents = op > 0.2 ? "auto" : "none";
+      panel.style.transform = `translate3d(${shift.toFixed(2)}px, 0, 0)`;
+      panel.style.opacity = dw > 1 ? "1" : "0";
+      panel.style.pointerEvents = t.open && k > 0.25 ? "auto" : "none";
       panel.toggleAttribute("inert", !t.open);
     }
 
-    const rail = railRef.current;
-    if (rail) {
-      const y0 = Math.max(0, (t.H - dh) / 2);
-      rail.style.top = y0.toFixed(2) + "px";
-      rail.style.width = dw.toFixed(2) + "px";
-      rail.style.height = dh.toFixed(2) + "px";
-      rail.style.opacity = String(Math.max(0, 1 - k * 2.5));
-      const railGone = k > 0.05;
-      rail.style.pointerEvents = railGone ? "none" : "";
-      rail.toggleAttribute("inert", t.open);
+    const tab = tabRef.current;
+    if (tab) {
+      const th = Math.min(t.H, TAB_SIDE_H);
+      tab.style.right = dw.toFixed(2) + "px";
+      tab.style.top = ((t.H - th) / 2).toFixed(2) + "px";
+      tab.style.width = tw.toFixed(2) + "px";
+      tab.style.height = th + "px";
     }
 
-    const foot = footRef.current;
-    if (foot) {
-      foot.style.right = (dw - 0.5).toFixed(2) + "px";
-      foot.style.top = ((t.H - FOOT_H) / 2).toFixed(2) + "px";
-      foot.style.width = (FOOT_W * f).toFixed(2) + "px";
-      foot.style.height = FOOT_H + "px";
-      foot.style.opacity = String(Math.max(0, (f - 0.4) / 0.6));
-      const hidden = f <= 0.6;
-      foot.style.pointerEvents = hidden ? "none" : "auto";
-      foot.tabIndex = hidden ? -1 : 0;
-      foot.toggleAttribute("inert", hidden);
-      foot.setAttribute("aria-hidden", hidden ? "true" : "false");
+    const chev = chevRef.current;
+    if (chev) {
+      chev.style.transform = `rotate(${(k * 180).toFixed(1)}deg)`;
+    }
+
+    const badgeEl = badgeRef.current;
+    if (badgeEl) {
+      badgeEl.style.opacity = String(Math.max(0, 1 - k * 3));
     }
   };
 
@@ -204,21 +188,17 @@ export function SideDrawer({
     const t = want();
     board.style.setProperty("--bd-w", t.panelW + "px");
     const flipped = t.open !== s.open;
-    if (flipped) {
-      s.open = t.open;
-      s.arrived = false;
-      s.side = 0;
-    }
+    if (flipped) s.open = t.open;
+
     if (!animate && s.running && !flipped) return;
     if (!animate || !s.ready || prefersReducedMotion()) {
       cancelAnimationFrame(s.raf);
       s.running = false;
-      s.w = t.w;
-      s.h = t.h;
-      s.vw = 0;
-      s.vh = 0;
+      s.x = t.x;
+      s.vx = 0;
+      s.tw = t.tabW;
+      s.vtw = 0;
       s.ready = true;
-      if (t.open) s.arrived = true;
       draw();
       return;
     }
@@ -232,20 +212,21 @@ export function SideDrawer({
       while (left > 0) {
         const dt = Math.min(0.004, left);
         left -= dt;
-        s.vw += (STIFF * (goal.w - s.w) - DAMP * s.vw) * dt;
-        s.w += s.vw * dt;
-        s.vh += (STIFF * (goal.h - s.h) - DAMP * s.vh) * dt;
-        s.h += s.vh * dt;
+        s.vx += (STIFF * (goal.x - s.x) - DAMP * s.vx) * dt;
+        s.x += s.vx * dt;
+        s.vtw += (STIFF * (goal.tabW - s.tw) - DAMP * s.vtw) * dt;
+        s.tw += s.vtw * dt;
       }
       const done =
-        Math.abs(goal.w - s.w) < 0.3 && Math.abs(goal.h - s.h) < 0.3 &&
-        Math.abs(s.vw) < 2 && Math.abs(s.vh) < 2;
+        Math.abs(goal.x - s.x) < 0.3 &&
+        Math.abs(s.vx) < 2 &&
+        Math.abs(goal.tabW - s.tw) < 0.3 &&
+        Math.abs(s.vtw) < 2;
       if (done) {
-        s.w = goal.w;
-        s.h = goal.h;
-        s.vw = 0;
-        s.vh = 0;
-        if (goal.open) s.arrived = true;
+        s.x = goal.x;
+        s.vx = 0;
+        s.tw = goal.tabW;
+        s.vtw = 0;
       }
       draw();
       if (!done) s.raf = requestAnimationFrame(step);
@@ -254,7 +235,7 @@ export function SideDrawer({
     s.raf = requestAnimationFrame(step);
   };
 
-  const setOpen = (on: boolean) => {
+  const setOpen = (on: boolean, byKeyboard = false) => {
     animateNextRef.current = true;
     if (narrowRef.current) {
       setNarrowOpen(on);
@@ -267,17 +248,16 @@ export function SideDrawer({
         const panel = panelRef.current;
         if (!panel) return;
         panel.removeAttribute("inert");
-        const first = panel.querySelector<HTMLElement>(
-          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-        );
-        first?.focus({ preventScroll: true });
+        if (byKeyboard) {
+          const first = panel.querySelector<HTMLElement>(
+            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          );
+          first?.focus({ preventScroll: true });
+        }
       });
-    } else {
+    } else if (byKeyboard) {
       requestAnimationFrame(() => {
-        const rail = railRef.current;
-        if (!rail) return;
-        rail.removeAttribute("inert");
-        rail.focus({ preventScroll: true });
+        tabRef.current?.focus({ preventScroll: true });
       });
     }
   };
@@ -325,16 +305,18 @@ export function SideDrawer({
     if (e.key === "Escape" && openRef.current) {
       e.preventDefault();
       e.stopPropagation();
-      setOpen(false);
+      setOpen(false, true);
     }
   };
 
-  const railLabel = badge > 0 ? `${openTitle} (${badge})` : openTitle;
+  const tabLabel = isOpen
+    ? closeTitle
+    : badge > 0 ? `${openTitle} (${badge})` : openTitle;
 
   return (
     <aside
       ref={asideRef}
-      class={"board" + (narrow ? " narrow" : "") + (!isOpen ? " shut" : "") + (cls ? " " + cls : "")}
+      class={"board sd-slide" + (narrow ? " narrow" : "") + (!isOpen ? " shut" : "") + (cls ? " " + cls : "")}
       aria-label={label}
       onKeyDown={onKeyDown}
     >
@@ -344,32 +326,18 @@ export function SideDrawer({
       </svg>
       <button
         type="button"
-        class="bd-rail"
-        ref={railRef}
+        class="bd-rail sd-tab"
+        ref={tabRef}
         aria-expanded={isOpen ? "true" : "false"}
         aria-controls={panelId}
-        aria-label={railLabel}
-        title={railLabel}
-        onClick={() => setOpen(true)}
+        aria-label={tabLabel}
+        title={tabLabel}
+        onClick={(e) => setOpen(!openRef.current, e.detail === 0)}
       >
-        <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <svg ref={chevRef} width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M5.5 2 3 4.5 5.5 7" />
         </svg>
         <span class="bd-unread" ref={badgeRef} hidden={!showBadge}>{badgeText}</span>
-      </button>
-      <button
-        type="button"
-        class="bd-foot"
-        ref={footRef}
-        tabIndex={-1}
-        aria-hidden="true"
-        aria-label={closeTitle}
-        title={closeTitle}
-        onClick={() => setOpen(false)}
-      >
-        <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M3.5 2 6 4.5 3.5 7" />
-        </svg>
       </button>
       <div class="bd-clip" ref={clipRef}>
         <div class="bd-panel sd-panel" ref={panelRef} id={panelId}>

@@ -11,7 +11,7 @@ import { H } from "./host";
 import { poke, useTick } from "./chatStore";
 import { keep } from "./keep";
 import { C, EFFORT_NAMES, SLASH, addClips, addFile, closePops, editNewestQueued, effortChoice, effortOf, fit, fuzzy, typed, wayName, mentionAt, mentionsFor, modelOf, modelParts, modelRows,
-  pickRow, projectOf, putMention, rowOf, removeAtt, send, setGeminiMode, setSelfTest, setText, skillsFor, steerOldestQueued, switchAi, tellPick, text, togglePop } from "./compose";
+  pickRow, projectOf, putMention, rowOf, removeAtt, send, setGeminiMode, setSelfTest, setText, skillsFor, steerOldestQueued, switchAi, tellPick, text, togglePop, type EffortChoice, type ModelRow } from "./compose";
 import { FileTile } from "./Rows";
 import { relayout } from "./Timeline";
 import { pointerMoved, useSlideOn } from "../ui/slide";
@@ -28,10 +28,10 @@ import { openRoutines } from "../windows";
 const TICK = <span class="tick"><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 5.5l2.5 2.5 4.5-5.5" /></svg></span>;
 const byId = (id: string) => document.getElementById(id);
 /* the effort's one word (High), as its row in the picker names it */
-const effortWord = (id: string) => wayName(id);
+export const effortWord = (id: string) => wayName(id);
 const EFFORT_TIPS: Record<string, string> = { low: "Quick answers, least thinking", medium: "Some thinking", high: "Thinks things through (the usual choice)", xhigh: "Extra-high: more thinking for hard problems", max: "Thinks as long as it needs; slowest and uses the most" };
 /* a way of a model (compose.ts splitWay): its effort's line, and what thinking and fast add */
-const wayTip = (way: string) => {
+export const wayTip = (way: string) => {
   const w = way.split("-"), lv = w.find((x) => EFFORT_TIPS[x]);
   return [lv ? EFFORT_TIPS[lv] : w.includes("thinking") ? "" : "The model as it comes", w.includes("thinking") ? "thinks before it answers" : "", w.includes("fast") ? "runs faster (it may use more of your plan)" : ""]
     .filter(Boolean).join(", ").replace(/^./, (c) => c.toUpperCase());
@@ -151,36 +151,68 @@ function NoticeButton({ ai, label, action }: { ai: string; label: string; action
   return <button class="pill sm" disabled={off} onClick={press}>{label}</button>;
 }
 
-/* The picker: the AIs down the left, the chosen AI's models on the right, effort under them. It is painted only while
-   it is open (and stays as it was while it sinks back into the box). */
-const Picker = keep(PickerBody, () => C.pop !== "model");
-function PickerBody({ p }: { p: any }) {
-  const ai = H.chatAi(p), list = modelRows(ai), chosen = modelOf(p), effort = effortOf(p), have = (H.status.ai || {}).installed || {};
+/* Reusable T3-style AI + Model + Effort picker (used by both the main chat Dock and the Director/Agent Panel). */
+export type ModelPickerProps = {
+  ais: [string, string][];
+  ai: string;
+  have: Record<string, boolean>;
+  list: ModelRow[];
+  chosen: string;
+  eff: EffortChoice | null;
+  aiStatus?: any;
+  notice?: any;
+  effortExtra?: any;
+  disabled?: boolean;
+  aiDisabled?: boolean;
+  onSwitchAi: (id: string) => void;
+  onPickRow: (r: ModelRow) => void;
+  onPickEffort?: (id: string) => void;
+  aiTitle?: (id: string, name: string, missing: boolean) => string;
+  ids?: { aiPick?: string; modelMenu?: string; effortWrap?: string; effort?: string };
+};
+
+export function ModelPickerPanel({
+  ais,
+  ai,
+  have,
+  list,
+  chosen,
+  eff,
+  aiStatus,
+  notice,
+  effortExtra,
+  disabled,
+  aiDisabled,
+  onSwitchAi,
+  onPickRow,
+  onPickEffort,
+  aiTitle,
+  ids,
+}: ModelPickerProps) {
   const [find, setFind] = useState({ ai: "", q: "" });
   const q = find.ai === ai ? find.q : "";
-  /* the search at the top narrows the list (Cursor offers hundreds); the list scrolls in a box of its own */
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
   const shown = list.filter((r) => words.every((w) => (r.id + " " + r.name).toLowerCase().includes(w)));
-  const eff = effortChoice(ai, chosen, effort);
   let group = "";
-  /* Laid out after T3 Code's model picker (MIT; see THIRD_PARTY.md): the AIs as logos in a narrow rail on the left
-     with a bar beside the chosen one, a search over the models, one row per model with its logo and a tick after the
-     chosen name, and effort as a column of its own on the right. */
+  const aiLabel = ais.find(([id]) => id === ai)?.[1] || H.aiName(ai);
+
   return <>
-    <div class="pk-ais" id="ai-pick" role="radiogroup" aria-label="Which AI this chat uses">
-      {H.AIS.map(([id, name]: [string, string]) => (
-        <button class={"pk-ai" + (have[id] === false ? " missing" : "")} role="radio" aria-checked={id === ai ? "true" : "false"} aria-label={name + (have[id] === false ? ", not installed" : "")} onClick={() => switchAi(id, () => byId("model")!.focus())}
-          title={(id === ai ? "This chat uses " + name + "." : (p && p.started ? "Carry on this chat with " + name + ". It is handed the chat so far." : "Use " + name + " for this chat.")) + (have[id] === false ? " " + name + " is not set up on this computer yet: Settings, Connections says how." : "")}>
+    <div class="pk-ais" id={ids?.aiPick} role="radiogroup" aria-label="Which AI this chat uses">
+      {ais.map(([id, name]) => (
+        <button type="button" key={id} class={"pk-ai" + (have[id] === false ? " missing" : "")} role="radio" aria-checked={id === ai ? "true" : "false"} aria-label={name + (have[id] === false ? ", not installed" : "")}
+          disabled={!!disabled || (!!aiDisabled && id !== ai)}
+          onClick={() => onSwitchAi(id)}
+          title={aiTitle ? aiTitle(id, name, have[id] === false) : (id === ai ? "This chat uses " + name + "." : "Use " + name + " for this chat.")}>
           <AiLogo ai={id} size={20} />
         </button>
       ))}
     </div>
     <div class="pk-models">
-      <Notice ai={ai} />
-      <div id="model-menu" role="listbox" aria-label="Model">
+      {notice}
+      <div class="model-menu" id={ids?.modelMenu} role="listbox" aria-label="Model">
         <label class="mfind">
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.5 14 14" /></svg>
-          <input type="search" placeholder={"Search " + H.aiName(ai) + " models"} aria-label="Search models" value={q} onInput={(e) => setFind({ ai, q: e.currentTarget.value })} />
+          <input type="search" placeholder={"Search " + aiLabel + " models"} aria-label="Search models" value={q} onInput={(e) => setFind({ ai, q: e.currentTarget.value })} />
         </label>
         <div class="mlist">
           {!list.length && <p class="m-empty">Its model list has not arrived yet.</p>}
@@ -188,29 +220,63 @@ function PickerBody({ p }: { p: any }) {
           {/* a heading per provider, the model under it */}
           {shown.map((r) => {
             const { id, name, note } = r, on = r.levels ? Object.values(r.levels).includes(chosen) : id === chosen;
-            const [g, rest] = modelParts(ai, name), head = g && g !== group ? ((group = g), <p class="mgroup">{g}</p>) : null;
-            return <>{head}<button class="pk-m" role="option" aria-selected={on ? "true" : "false"} title={note && note !== id ? rest + " · " + note : rest}
-              onClick={() => Promise.resolve(pickRow(ai, r, effort, chosen)).then(() => tellPick(p))}>
-              <AiLogo ai={ai} size={16} /><span class="pk-m-t"><b>{rest}</b>{TICK}{note && note !== id && <small>{note}</small>}</span></button></>;
+            const [g, rest] = modelParts(ai, name, aiStatus), head = g && g !== group ? ((group = g), <p class="mgroup">{g}</p>) : null;
+            return <Fragment key={id}>{head}<button type="button" class="pk-m" role="option" aria-selected={on ? "true" : "false"} disabled={!!disabled} title={note && note !== id ? rest + " · " + note : rest}
+              onClick={() => onPickRow(r)}>
+              <AiLogo ai={ai} size={16} /><span class="pk-m-t"><b>{rest}</b>{TICK}{note && note !== id && <small>{note}</small>}</span></button></Fragment>;
           })}
         </div>
       </div>
     </div>
     {/* the right column: the effort (a family's own levels: compose.ts effortChoice; none where the models carry their
-        own, as Cursor's do), then which account (AccountChip.tsx), while there is a choice of either */}
-    <div class="pk-effort" id="effort-wrap" hidden={!eff && !accountChoice(p, ai)}>
+        own, as Cursor's do), then optional extra (AccountSection in main chat) */}
+    <div class="pk-effort" id={ids?.effortWrap} hidden={!eff && !effortExtra}>
       {eff && <>
         <div class="pk-eh"><span>Effort</span><em>{effortWord(eff.on)}</em></div>
-        <div class="pk-er-list" id="effort" role="radiogroup" aria-label="Effort">{eff.levels.map(([id, name]) => <button class="pk-er" role="radio" aria-checked={id === eff.on ? "true" : "false"} title={wayTip(id)} onClick={() => Promise.resolve(eff.pick(id)).then(() => tellPick(p))}><span>{name}</span>{TICK}</button>)}</div>
+        <div class="pk-er-list" id={ids?.effort} role="radiogroup" aria-label="Effort">{eff.levels.map(([id, name]) => (
+          <button type="button" key={id} class="pk-er" role="radio" aria-checked={id === eff.on ? "true" : "false"} disabled={!!disabled} title={wayTip(id)}
+            onClick={() => onPickEffort ? onPickEffort(id) : eff.pick(id)}>
+            <span>{name}</span>{TICK}
+          </button>
+        ))}</div>
       </>}
-      <AccountSection p={p} ai={ai} />
+      {effortExtra}
     </div>
   </>;
 }
 
+/* The picker: the AIs down the left, the chosen AI's models on the right, effort under them. It is painted only while
+   it is open (and stays as it was while it sinks back into the box). */
+const Picker = keep(PickerBody, () => C.pop !== "model");
+function PickerBody({ p }: { p: any }) {
+  const ai = H.chatAi(p), list = modelRows(ai), chosen = modelOf(p), effort = effortOf(p), have = (H.status.ai || {}).installed || {};
+  const eff = effortChoice(ai, chosen, effort);
+  const acct = accountChoice(p, ai);
+  return (
+    <ModelPickerPanel
+      ais={H.AIS}
+      ai={ai}
+      have={have}
+      list={list}
+      chosen={chosen}
+      eff={eff}
+      notice={<Notice ai={ai} />}
+      effortExtra={acct ? <AccountSection p={p} ai={ai} /> : null}
+      ids={{ aiPick: "ai-pick", modelMenu: "model-menu", effortWrap: "effort-wrap", effort: "effort" }}
+      onSwitchAi={(id) => switchAi(id, () => byId("model")!.focus())}
+      onPickRow={(r) => { void Promise.resolve(pickRow(ai, r, effort, chosen)).then(() => tellPick(p)); }}
+      onPickEffort={(id) => { if (eff) void Promise.resolve(eff.pick(id)).then(() => tellPick(p)); }}
+      aiTitle={(id, name, missing) =>
+        (id === ai ? "This chat uses " + name + "." : (p && p.started ? "Carry on this chat with " + name + ". It is handed the chat so far." : "Use " + name + " for this chat.")) +
+        (missing ? " " + name + " is not set up on this computer yet: Settings, Connections says how." : "")
+      }
+    />
+  );
+}
+
 /* bring a row of a list into view by scrolling that list alone (scrollIntoView would scroll the page too, for a
    frame, while the menu holding it is still growing out of the box) */
-function showRow(list: Element | null, row: Element | null) {
+export function showRow(list: Element | null, row: Element | null) {
   if (!list || !row) return;
   const l = list.getBoundingClientRect(), r = row.getBoundingClientRect();
   if (r.top < l.top) list.scrollTop += r.top - l.top; else if (r.bottom > l.bottom) list.scrollTop += r.bottom - l.bottom;

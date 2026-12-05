@@ -13,10 +13,11 @@
    box's edge it stands on is covered, so the two read as one shape. With reduced motion it is simply there or not. */
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { drawerPaths } from "./tab";
-import { TAB_W, TAB_H, STIFF, SWAP_FADE } from "./PullBar";
+import { TAB_W, TAB_H, STIFF, DAMP as PULL_DAMP, SWAP_FADE } from "./PullBar";
 
-/* the top bar's spring, as quick, but damped just enough that it never goes past its size and back */
+/* composer sprouts settle without overshoot; downward top-bar sprouts share PullBar's lively spring (DAMP = 30) */
 const DAMP = 2 * Math.sqrt(STIFF);
+const SIDE_START_W = 120;
 
 /* the room each foot's hollow curve takes beside what it holds */
 export const FOOT = 12;
@@ -25,9 +26,9 @@ export const FOOT = 12;
 const END = 24;
 const still = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-/* The inside of the outline, feet included, down to the top of the box's line (the box's own glass covers the line
-   itself, so the two glasses meet edge to edge and never overlap). */
-function inside(w: number, h: number, k: number) {
+/* The inside of the outline, feet included, meeting the host's edge cleanly (never overlapping the host's glass). */
+function inside(w: number, h: number, k: number, down = false) {
+  if (down) return drawerPaths(w, h, { up: false, k }).fill;
   const p = drawerPaths(w, h, { up: true, k }), base = (h - 1).toFixed(2);
   return `${p.line}L${w.toFixed(2)} ${base}L0 ${base}Z`;
 }
@@ -41,28 +42,30 @@ function paintGaps(host: HTMLElement) {
   const at = (i: number, side: "l" | "r") => (list[i] ? list[i][side] + "px" : "calc(100% + 2px)");
   for (const i of [0, 1]) { host.style.setProperty("--gap" + (i + 1) + "l", at(i, "l")); host.style.setProperty("--gap" + (i + 1) + "r", at(i, "r")); }
 }
-/* (the line is drawn 1px outside the box's inner edge, where it stands is measured from that inner edge) */
-function edgeGap(el: HTMLElement, x: number, w: number) {
-  const host = el.parentElement, was = gaps.get(el);
-  if (!host || (was && was.l === x + 1 && was.r === x + 1 + w)) return;
-  gaps.set(el, { host, l: x + 1, r: x + 1 + w }); paintGaps(host);
+/* (upward composer::after sits at inset: -1px so offset is 1; downward st-head::after sits at left: 0 so offset is 0) */
+function edgeGap(el: HTMLElement, x: number, w: number, down = false) {
+  const host = el.parentElement, was = gaps.get(el), off = down ? 0 : 1;
+  if (!host || (was && was.l === x + off && was.r === x + off + w)) return;
+  gaps.set(el, { host, l: x + off, r: x + off + w }); paintGaps(host);
 }
 function dropGap(el: HTMLElement | null) {
   const was = el && gaps.get(el);
   if (el && was) { gaps.delete(el); paintGaps(was.host); }
 }
 
-/* `kind`: which thing it holds (a menu's name); another kind in its place fades in over the last as the shape reshapes */
-export function Sprout({ open, id, cls, kind = "", align = "center", children, onGone }: { open: boolean; id?: string; cls?: string; kind?: string; align?: "center" | "left"; children: any; onGone?(): void }) {
+/* `kind`: which thing it holds (a menu's name); another kind in its place fades in over the last as the shape reshapes.
+   `down`: grows downward out of a top bar's bottom edge instead of upward out of the message box's top edge. */
+export function Sprout({ open, id, cls, kind = "", align = "center", down = false, children, onGone }: { open: boolean; id?: string; cls?: string; kind?: string; align?: "center" | "left" | "right"; down?: boolean; children: any; onGone?(): void }) {
   const box = useRef<HTMLDivElement>(null), body = useRef<HTMLDivElement>(null), glass = useRef<HTMLDivElement>(null), clip = useRef<HTMLDivElement>(null);
   const shape = useRef<SVGPathElement>(null), svg = useRef<SVGSVGElement>(null), leaveEl = useRef<HTMLDivElement>(null);
+  const startW = down && align !== "center" ? SIDE_START_W : TAB_W;
   /* the outline now (w, h; p: how far out of the edge it stands, 0 flat to 1 out) and how fast each is changing */
-  const s = useRef({ w: TAB_W, h: TAB_H, p: 0, vw: 0, vh: 0, vp: 0 }), raf = useRef(0), running = useRef(false);
+  const s = useRef({ w: startW, h: TAB_H, p: 0, vw: 0, vh: 0, vp: 0 }), raf = useRef(0), running = useRef(false);
   /* the size of what it holds, a foot's room each side; `peak`: the height it grew to (shrinking away, what it holds
      fades against that) */
   const goal = useRef({ w: 0, h: 0 }), peak = useRef(TAB_H + 1);
-  const live = useRef({ open, kind, align, onGone }), placed = useRef<HTMLDivElement | null>(null);
-  live.current = { open, kind, align, onGone };
+  const live = useRef({ open, kind, align, down, onGone }), placed = useRef<HTMLDivElement | null>(null);
+  live.current = { open, kind, align, down, onGone };
   /* what it holds, kept while it shrinks away after `open` went false */
   const kept = useRef<any>(children);
   if (open) kept.current = children;
@@ -85,27 +88,34 @@ export function Sprout({ open, id, cls, kind = "", align = "center", children, o
   }
   if (open) lastKids.current = children;
 
-  /* the size wanted now: what it holds while open, else back to a tab's size lying flat in the edge */
-  const want = () => live.current.open && goal.current.w
-    ? { w: goal.current.w, h: goal.current.h, p: 1 }
-    : { w: Math.min(TAB_W, goal.current.w || TAB_W), h: TAB_H, p: 0 };
+  /* the size wanted now: what it holds while open, else back to a tab's size lying flat in the edge.
+     Downward top-bar sprouts mirror PullBar's two-stage close (shrink to a tab at p=1 while h >= 38, then flatten to p=0). */
+  const want = () => {
+    const isDown = live.current.down;
+    const baseW = isDown && live.current.align !== "center" ? SIDE_START_W : Math.min(TAB_W, goal.current.w || TAB_W);
+    if (live.current.open && goal.current.w) return { w: goal.current.w, h: goal.current.h, p: 1 };
+    return { w: baseW, h: TAB_H, p: isDown ? (s.current.h < 38 ? 0 : 1) : 0 };
+  };
 
   const draw = () => {
     const el = box.current, host = el && el.parentElement;
     if (!el || !host || !goal.current.w) return;
     const S = s.current, t = want();
-    /* whole pixels, so its feet meet the box's line exactly where the line stops (see edgeGap) */
-    const w = Math.round(Math.max(TAB_W * 0.6, S.w)), h = Math.max(1, Math.round(Math.max(TAB_H * 0.6, S.h))), out = Math.max(0, S.p);
-    const left = live.current.align === "left", room = host.clientWidth, x = left ? END : Math.round((room - w) / 2);
-    el.style.width = w + "px"; el.style.height = h + "px"; el.style.left = x + "px";
-    svg.current!.setAttribute("viewBox", `0 0 ${w} ${h}`);
-    svg.current!.setAttribute("width", String(w)); svg.current!.setAttribute("height", String(h));
-    shape.current!.setAttribute("d", drawerPaths(w, h, { up: true, k: out }).line);
+    /* whole pixels for w/x so feet meet the host's masked edge cleanly; downward top-bar sprouts use PullBar's oh = dh * out */
+    const w = Math.round(Math.max(TAB_W * 0.6, S.w)), dh = Math.max(TAB_H * 0.6, S.h), h = Math.max(1, Math.round(dh)), out = Math.max(0, S.p);
+    const left = live.current.align === "left", right = live.current.align === "right", isDown = live.current.down;
+    const boxH = isDown ? Math.max(1, Math.ceil(dh * out)) : h;
+    const room = host.clientWidth;
+    const x = left ? END : right ? Math.max(8, room - w - 12) : Math.round((room - w) / 2);
+    el.style.width = w + "px"; el.style.height = boxH + "px"; el.style.left = x + "px";
+    svg.current!.setAttribute("viewBox", `0 0 ${w} ${boxH}`);
+    svg.current!.setAttribute("width", String(w)); svg.current!.setAttribute("height", String(boxH));
+    shape.current!.setAttribute("d", drawerPaths(w, isDown ? dh : h, { up: !isDown, k: out }).line);
     /* the glass, and what it holds, are the outline, feet and all, down to the box's line, where the box's own glass
        takes over: nothing in it ever crosses the line or the feet */
-    const cut = `path('${inside(w, h, out)}')`;
+    const cut = `path('${inside(w, isDown ? dh : h, out, isDown)}')`;
     glass.current!.style.clipPath = cut; clip.current!.style.clipPath = cut;
-    edgeGap(el, x, w);
+    edgeGap(el, x, w, isDown);
     /* how far it has grown toward what it holds, and how much of that is seen (as PullBar.tsx draw) */
     if (live.current.open) peak.current = t.h;
     const kindNow = live.current.open ? live.current.kind : null;
@@ -121,11 +131,13 @@ export function Sprout({ open, id, cls, kind = "", align = "center", children, o
     }
     const there = kindNow !== null && arrived.current;
     const k = there ? 1 : Math.max(0, Math.min(1, (S.h - TAB_H) / Math.max(1, peak.current - TAB_H)));
-    /* growing out of the edge it shows once mostly grown; taking another's place, as the outline nears its new size */
-    const op = there ? 1 : Math.max(0, live.current.open && swapped.current ? near : Math.min((k - 0.55) / 0.45, live.current.open ? 1 - Math.max(0, S.h - t.h) / 40 : 1)) * Math.min(1, out);
-    /* what it holds stands still in the middle of the box: placed from the box, not from the outline (each rounded on
-       its own, the two would disagree by a pixel from frame to frame, and the words would shiver as it grows) */
-    const b = body.current!, bw = goal.current.w - 2 * FOOT, mid = (v: number) => (left ? FOOT : Math.round((room - v) / 2) - x);
+    /* growing out of the edge it shows once mostly grown; downward top-bar sprouts match PullBar's exact fade curve */
+    const op = isDown
+      ? (there ? 1 : Math.max(0, live.current.open && swapped.current ? near : Math.min((k - 0.55) / 0.45, live.current.open ? 1 - Math.max(0, dh - t.h) / 40 : 1))) * (!live.current.open ? Math.min(1, out) : 1)
+      : (there ? 1 : Math.max(0, live.current.open && swapped.current ? near : Math.min((k - 0.55) / 0.45, live.current.open ? 1 - Math.max(0, S.h - t.h) / 40 : 1)) * Math.min(1, out));
+    /* what it holds stands still relative to its anchor edge; downward right-aligned menus track the left edge like PullBar */
+    const b = body.current!, bw = goal.current.w - 2 * FOOT;
+    const mid = (v: number) => (left || (isDown && right) ? FOOT : right ? Math.round(room - 12 - FOOT - v) - x : Math.round((room - v) / 2) - x);
     b.style.left = mid(bw) + "px"; b.style.opacity = String(op); opNow.current = op;
     /* (shrinking onto a smaller menu, the last one fades out where it stood, in the middle) */
     const lv = leaving.current, gone = lv ? Math.max(0, 1 - (performance.now() - lv.at) / SWAP_FADE) : 0;
@@ -136,7 +148,8 @@ export function Sprout({ open, id, cls, kind = "", align = "center", children, o
 
   /* gone: the stretch of the box's edge is the box's again, and the outline starts from a flat tab next time */
   const gone = () => {
-    dropGap(box.current); s.current = { w: TAB_W, h: TAB_H, p: 0, vw: 0, vh: 0, vp: 0 }; leaving.current = null; swapped.current = false;
+    const resetW = live.current.down && live.current.align !== "center" ? SIDE_START_W : TAB_W;
+    dropGap(box.current); s.current = { w: resetW, h: TAB_H, p: 0, vw: 0, vh: 0, vp: 0 }; leaving.current = null; swapped.current = false;
     setShown(false); live.current.onGone && live.current.onGone();
   };
 
@@ -155,13 +168,15 @@ export function Sprout({ open, id, cls, kind = "", align = "center", children, o
       raf.current = 0;
       let left = Math.min(1 / 30, Math.max(0, (now - then) / 1000)); then = now;
       const t = want();
+      const damp = live.current.down ? PULL_DAMP : DAMP;
       while (left > 0) {
         const dt = Math.min(0.004, left); left -= dt;
-        S.vw += (STIFF * (t.w - S.w) - DAMP * S.vw) * dt; S.w += S.vw * dt;
-        S.vh += (STIFF * (t.h - S.h) - DAMP * S.vh) * dt; S.h += S.vh * dt;
-        S.vp += (STIFF * (t.p - S.p) - DAMP * S.vp) * dt; S.p += S.vp * dt;
+        S.vw += (STIFF * (t.w - S.w) - damp * S.vw) * dt; S.w += S.vw * dt;
+        S.vh += (STIFF * (t.h - S.h) - damp * S.vh) * dt; S.h += S.vh * dt;
+        S.vp += (STIFF * (t.p - S.p) - damp * S.vp) * dt; S.p += S.vp * dt;
       }
-      const done = Math.abs(t.w - S.w) < 0.3 && Math.abs(t.h - S.h) < 0.3 && Math.abs(S.vw) < 2 && Math.abs(S.vh) < 2 && Math.abs(t.p - S.p) < 0.01 && Math.abs(S.vp) < 0.1;
+      const flatEnough = live.current.down && !live.current.open && t.p === 0 && S.p <= 0.005;
+      const done = flatEnough || (Math.abs(t.w - S.w) < 0.3 && Math.abs(t.h - S.h) < 0.3 && Math.abs(S.vw) < 2 && Math.abs(S.vh) < 2 && Math.abs(t.p - S.p) < 0.01 && Math.abs(S.vp) < 0.1);
       if (done) { S.w = t.w; S.h = t.h; S.p = t.p; S.vw = S.vh = S.vp = 0; }
       drawRef.current();
       if (!done || leaving.current) { raf.current = requestAnimationFrame(step); return; }
@@ -201,7 +216,7 @@ export function Sprout({ open, id, cls, kind = "", align = "center", children, o
   if (!drawn) return null;
   const lv = leaving.current;
   return (
-    <div class={"sprout" + (cls ? " " + cls : "") + (open ? " on" : "")} id={id} ref={box}>
+    <div class={"sprout" + (down ? " down" : "") + (cls ? " " + cls : "") + (open ? " on" : "")} id={id} ref={box}>
       <div class="sp-glass" ref={glass} aria-hidden="true" />
       <svg class="sp-shape" ref={svg} aria-hidden="true"><path class="s" ref={shape} /></svg>
       <div class="sp-clip" ref={clip}>

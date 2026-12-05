@@ -53,7 +53,12 @@ pub fn now_block(projects: &[Value], chats: &[Value], current: &str) -> String {
             let id = s(c, "chatId");
             let title = if id == current { "(this chat)".to_string() } else { s(c, "title") };
             let project = c["projectId"].as_str().unwrap_or("no project");
-            format!("- {title} · {id} · {project} · {}", s(c, "ai"))
+            let where_suffix = c["machineName"]
+                .as_str()
+                .filter(|m| !m.is_empty())
+                .map(|m| format!(" · on {}", m.replace(['\n', '\r'], " ")))
+                .unwrap_or_default();
+            format!("- {title} · {id} · {project} · {}{where_suffix}", s(c, "ai"))
         })
         .collect();
     // up to half the room for the projects, the chats taking what they leave

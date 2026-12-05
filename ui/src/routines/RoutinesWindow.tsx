@@ -1,18 +1,25 @@
 /* Agent Panel (#rd): Pure Agents sidebar on the left (Director pinned at top + specialist agents
    expanding directly into their own chats) + selected agent chat + fold-away Jobs | Plans side drawer. */
 import type { JSX, ComponentType } from "preact";
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api, reqId } from "../api";
-import { aiName } from "../ai";
 import { host } from "../host";
 import { H } from "../chat/host";
 import { tlOf, useTick, type Timeline as Tl } from "../chat/chatStore";
-import { RowBody } from "../chat/Rows";
+import { ChatTimeline } from "../chat/Timeline";
+import { ModelPickerPanel, effortWord, showRow } from "../chat/Composer";
+import { EFFORT_NAMES, effortChoiceFor, modelParts, resolveRowPick, rowOf, wayName } from "../chat/compose";
+import { Sprout } from "../chat/Sprout";
+import { PullBar } from "../chat/PullBar";
+import { ContextTop } from "../chat/Context";
+import { Stars } from "../chat/Twinkle";
+import { AiLogo } from "../ui/AiLogo";
 import { useAgain, useStore } from "../store";
 import { closeRoutines, openSetup } from "../windows";
 import { Brand } from "../ui/Brand";
-import { X } from "../ui/icons";
+import { AgentIcon, Chevron, MoreDots, X } from "../ui/icons";
 import { SideDrawer } from "../ui/SideDrawer";
+import { SlideTabs } from "../ui/SlideTabs";
 import { AgentsTab, TaskQueueTab } from "../agents/AgentsHub";
 import type { IntegrationsTabProps } from "../agents/IntegrationsTab";
 import type { MarketplaceTabProps } from "../agents/MarketplaceTab";
@@ -40,10 +47,14 @@ import {
   useHeadlessServers,
 } from "../agents/servers";
 import {
+  pressServerAiNotice,
+  refreshServerAiCatalog,
   resolveAgentAiModel,
+  serverAiNotice,
   serverAis,
-  serverModelsFor,
+  serverModelRowsFor,
   useServerAiCatalog,
+  type ServerAiCatalog,
 } from "../agents/serverModels";
 import { at, bare } from "../remote/route";
 import { loadRoutines, setRoutinesMachine } from "./routines";
@@ -66,6 +77,38 @@ function LazyChunk<P extends Record<string, any>>({
   return Comp ? <Comp {...props} /> : <p class="rt-hint">Loading…</p>;
 }
 
+function ServerNotice({ machine, ai, cat }: { machine: string; ai: string; cat: ServerAiCatalog | null }) {
+  const [off, setOff] = useState(false);
+  const s = serverAiNotice(ai, cat);
+  return (
+    <div class="notice">
+      {s && (
+        <span class="nt">
+          <span>{s.text}</span>
+          {s.buttons.map(([label, action]) => (
+            <button
+              type="button"
+              key={action}
+              class="pill sm"
+              disabled={off}
+              onClick={async () => {
+                setOff(true);
+                try {
+                  await pressServerAiNotice(machine, ai, action, cat);
+                } finally {
+                  setOff(false);
+                }
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </span>
+      )}
+    </div>
+  );
+}
+
 type SideTab = "jobs" | "plans";
 type Drawer = "connections" | "skills" | "agent-new" | "agent-edit" | null;
 
@@ -83,12 +126,10 @@ const svg = (d: JSX.Element) => (
 );
 
 const I = {
-  director: svg(<><circle cx="8" cy="8" r="5.5" /><circle cx="8" cy="8" r="1.8" fill="currentColor" stroke="none" /></>),
-  chat: svg(<path d="M2.5 4A1.5 1.5 0 0 1 4 2.5h8A1.5 1.5 0 0 1 13.5 4v5.5A1.5 1.5 0 0 1 12 11H7l-3 2.5V11a1.5 1.5 0 0 1-1.5-1.5z" />),
-  more: svg(<><circle cx="3.5" cy="8" r="1.15" fill="currentColor" stroke="none" /><circle cx="8" cy="8" r="1.15" fill="currentColor" stroke="none" /><circle cx="12.5" cy="8" r="1.15" fill="currentColor" stroke="none" /></>),
   plus: svg(<path d="M8 3.5v9M3.5 8h9" />),
-  chev: <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 2l3.4 3-3.4 3" /></svg>,
 };
+
+const cachedAgentsByMachine = new Map<string, ServerAgent[]>();
 
 function agentChatsList(agent: ServerAgent, machine: string): { chatId: string; rawId: string; label: string; busy: boolean }[] {
   const list: AgentChatSummary[] = Array.isArray(agent.chats) ? agent.chats : [];
@@ -135,8 +176,9 @@ export function RoutinesWindow() {
   const [sideTab, setSideTab] = useState<SideTab>(() => routeInitialView(requestedTab, hasServer).side);
   const [drawer, setDrawer] = useState<Drawer>(() => routeInitialView(requestedTab, hasServer).drawer);
   const [menuOpen, setMenuOpen] = useState(false);
+  const menuByKeyRef = useRef(false);
 
-  const [serverAgents, setServerAgents] = useState<ServerAgent[]>([]);
+  const [serverAgents, setServerAgents] = useState<ServerAgent[]>(() => cachedAgentsByMachine.get(machine) || []);
   const [agentLimits, setAgentLimits] = useState<ServerAgentLimits | undefined>(undefined);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [hubLoading, setHubLoading] = useState(false);
@@ -152,9 +194,13 @@ export function RoutinesWindow() {
   const [askText, setAskText] = useState("");
   const [askBusy, setAskBusy] = useState(false);
   const [askErr, setAskErr] = useState("");
-  const streamRef = useRef<HTMLDivElement>(null);
+  const [modelPopOpen, setModelPopOpen] = useState(false);
+  const chatPaneRef = useRef<HTMLElement>(null);
+  const dockRef = useRef<HTMLDivElement>(null);
+  const tlRelayoutRef = useRef<() => void>(() => {});
   const composerRef = useRef<HTMLTextAreaElement>(null);
-  const moreWrapRef = useRef<HTMLDivElement>(null);
+  const modelBtnRef = useRef<HTMLButtonElement>(null);
+  const modelPopRef = useRef<HTMLDivElement>(null);
   const moreBtnRef = useRef<HTMLButtonElement>(null);
   const moreMenuRef = useRef<HTMLDivElement>(null);
 
@@ -162,12 +208,13 @@ export function RoutinesWindow() {
     const el = composerRef.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = Math.min(el.scrollHeight, 160) + "px";
+    el.style.height = Math.min(el.scrollHeight, 168) + "px";
   };
 
   useEffect(() => {
     if (!open) {
       setMenuOpen(false);
+      setModelPopOpen(false);
       return;
     }
     const routed = routeInitialView(requestedTab, hasServer);
@@ -175,25 +222,16 @@ export function RoutinesWindow() {
     setDrawer(routed.drawer);
   }, [open, requestedTab, hasServer]);
 
-  /* Close overflow menu on outside click, blur, or resize */
+  /* Keyboard focus on first menuitem when opened via keyboard (PullBar owns outside-click & Escape dismiss) */
   useEffect(() => {
     if (!menuOpen) return;
-    const onDown = (ev: MouseEvent) => {
-      if (moreWrapRef.current && !moreWrapRef.current.contains(ev.target as Node)) setMenuOpen(false);
-    };
-    const shut = () => setMenuOpen(false);
-    document.addEventListener("mousedown", onDown);
-    window.addEventListener("blur", shut);
-    window.addEventListener("resize", shut);
-    requestAnimationFrame(() => {
-      const first = moreMenuRef.current?.querySelector<HTMLButtonElement>("button:not([disabled])");
-      first?.focus({ preventScroll: true });
-    });
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      window.removeEventListener("blur", shut);
-      window.removeEventListener("resize", shut);
-    };
+    if (menuByKeyRef.current) {
+      menuByKeyRef.current = false;
+      requestAnimationFrame(() => {
+        const first = moreMenuRef.current?.querySelector<HTMLButtonElement>("button:not([disabled])");
+        first?.focus({ preventScroll: true });
+      });
+    }
   }, [menuOpen]);
 
   const reloadHub = async (targetMachine: string, quiet = false) => {
@@ -206,6 +244,7 @@ export function RoutinesWindow() {
       ]);
       if (hubReqRef.current !== req) return;
       if (agRes.ok) {
+        cachedAgentsByMachine.set(targetMachine, agRes.agents);
         setServerAgents(agRes.agents);
         if (agRes.limits) setAgentLimits(agRes.limits);
         const dir = findDirectorAgent(agRes.agents);
@@ -321,15 +360,60 @@ export function RoutinesWindow() {
     return () => { activeTl.subs.delete(again); };
   }, [open, activeTl, again]);
 
-  const rowCount = activeTl ? activeTl.rows.length : 0;
-  useEffect(() => {
-    const el = streamRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [open, activeChatId, rowCount]);
-
   useEffect(() => {
     fitComposer();
   }, [askText, open, activeChatId]);
+
+  /* Keep the chat timeline's bottom padding synced with the floating frosted-glass composer height (same as Dock) */
+  useLayoutEffect(() => {
+    const d = dockRef.current, pane = chatPaneRef.current;
+    if (!open || !hasServer || !d || !pane || typeof ResizeObserver === "undefined") return;
+    const sync = () => {
+      pane.style.setProperty("--dock-h", d.offsetHeight + "px");
+      tlRelayoutRef.current();
+    };
+    const ro = new ResizeObserver(sync);
+    ro.observe(d);
+    sync();
+    return () => ro.disconnect();
+  }, [open, hasServer]);
+
+  /* Close the morphing model picker on outside click or Escape (same as main chat Composer) */
+  useEffect(() => {
+    if (!open || !modelPopOpen) return;
+    const onOut = (ev: MouseEvent) => {
+      if (
+        !ev.composedPath().some(
+          (n: any) =>
+            n === modelBtnRef.current ||
+            (n && n.classList && (n.classList.contains("dir-model-pick") || n.classList.contains("dir-pop-wrap")))
+        )
+      ) {
+        setModelPopOpen(false);
+      }
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setModelPopOpen(false);
+        modelBtnRef.current?.focus();
+      }
+    };
+    document.addEventListener("click", onOut);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("click", onOut);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [open, modelPopOpen]);
+
+  /* Scroll the selected model row into view when the morphing picker opens */
+  useEffect(() => {
+    if (!modelPopOpen) return;
+    const m = modelPopRef.current?.querySelector(".model-menu");
+    if (m) showRow(m.querySelector(".mlist"), m.querySelector('.mlist [aria-selected="true"]'));
+  }, [modelPopOpen]);
 
   useEffect(() => {
     const el = composerRef.current;
@@ -545,45 +629,64 @@ export function RoutinesWindow() {
 
   const resolvedModel = resolveAgentAiModel(selectedAgent, activeChatPane?.ai || null, aiCatalog);
   const availableAis = serverAis(aiCatalog);
-  const availableModels = serverModelsFor(aiCatalog, resolvedModel.effectiveAi);
-  const hasCustomSelectedModel = !!(
-    selectedAgent?.model && !availableModels.some(([id]) => id === selectedAgent.model)
-  );
+  const pickerRows = serverModelRowsFor(aiCatalog, resolvedModel.effectiveAi);
+  const currentEffort = selectedAgent?.effort || "high";
+  const curModelRow = rowOf(resolvedModel.effectiveAi, resolvedModel.effectiveModelId, aiCatalog?.rawAi);
 
-  const updateAgentModel = async (nextAi: string, nextModel: string | null) => {
+  const updateAgentModel = async (nextAi: string, nextModel: string | null, nextEffort?: string | null) => {
     if (!selectedAgent || modelSaving) return;
+    const targetId = selectedAgent.id;
+    const prevAgents = serverAgents;
+    const effVal = nextEffort === undefined ? (selectedAgent.effort || null) : nextEffort;
+    /* Optimistic update so switching AI/model/effort inside the morphing picker feels instant. */
+    setServerAgents((list) =>
+      list.map((a) =>
+        a.id === targetId
+          ? { ...a, ai: nextAi || null, model: nextModel || null, effort: effVal }
+          : a
+      )
+    );
     setModelSaving(true);
     setAskErr("");
     try {
-      const res = await postServerAgent(machine, {
+      const payload: Record<string, any> = {
         action: "update",
-        id: selectedAgent.id,
+        id: targetId,
         ai: nextAi || null,
         model: nextModel || null,
-      });
+      };
+      if (nextEffort !== undefined) payload.effort = nextEffort;
+      const res = await postServerAgent(machine, payload);
       if (!res || res.ok === false) {
+        setServerAgents(prevAgents);
         setAskErr((res && res.error) || "Could not update model.");
         return;
       }
-      await reloadHub(machine, true);
-      if (activeChatId) {
-        const snapRes = await api(at(machine, "/api/server-agents"), {
-          action: isDirectorSelected ? "director_chat" : "chat_open",
-          ...(isDirectorSelected ? {} : { id: selectedAgent.id }),
-        }).catch(() => null);
-        if (snapRes?.snapshot && snapRes.chat_id) {
-          const cid = qualifyId(machine, snapRes.chat_id);
-          const pane = H.agents.get(cid);
-          if (pane && snapRes.snapshot.ai) pane.ai = snapRes.snapshot.ai;
-        }
+      if (activeChatId && nextAi) {
+        const pane = H.agents.get(activeChatId);
+        if (pane) pane.ai = nextAi;
       }
+      await reloadHub(machine, true);
     } finally {
       setModelSaving(false);
     }
   };
 
+  const effChoice = effortChoiceFor(
+    resolvedModel.effectiveAi,
+    resolvedModel.effectiveModelId,
+    currentEffort,
+    aiCatalog?.rawAi || {},
+    (id, way) => {
+      const lv = way.split("-").find((w) => w === "low" || w === "medium" || w === "high" || w === "xhigh" || w === "max") || null;
+      void updateAgentModel(resolvedModel.effectiveAi, id, lv);
+    },
+    (id) => {
+      void updateAgentModel(resolvedModel.effectiveAi, selectedAgent?.model || null, id);
+    }
+  );
+
   const agentNameTitle = isDirectorSelected ? (director?.name || "Director") : (selectedAgent?.name || "Agent");
-  const visibleRows = activeTl ? activeTl.rows.filter((r) => r.k !== "hello") : [];
   const metaParts: string[] = [];
   if (hasServer) metaParts.push(activeChatPane?.busy ? "Working" : agentStatusLabel(selStatus));
   if (hasServer && selectedAgent) {
@@ -597,6 +700,16 @@ export function RoutinesWindow() {
   const chatBusy = !!activeChatPane?.busy;
   const hasAskText = !!askText.trim();
   const showStop = chatBusy && !hasAskText;
+  const chipLabel = curModelRow
+    ? modelParts(resolvedModel.effectiveAi, curModelRow.name, aiCatalog?.rawAi)[1]
+    : (resolvedModel.effectiveModelLabel || resolvedModel.effectiveAiLabel);
+  const composerNow = chatBusy
+    ? (activeChatPane?.now && activeChatPane.now === activeChatPane.startLabel
+        ? <span class="now starting"><AiLogo ai={resolvedModel.effectiveAi} size={14} />{activeChatPane.now}</span>
+        : <span class="now">{activeChatPane?.now || "Starting"}</span>)
+    : modelSaving
+      ? <span class="now">Saving</span>
+      : null;
 
   return (
     <>
@@ -640,11 +753,15 @@ export function RoutinesWindow() {
                 aria-current={isDirectorSelected ? "page" : undefined}
                 onClick={selectDirector}
               >
-                <span class={"dot-live" + (directorStatus === "working" || !!activeChatPane?.busy ? " busy" : "")} aria-hidden="true"></span>
                 <span class="agp-dir-copy">
                   <b>{director?.name || "Director"}</b>
                   <small>{dirActiveJobs > 0 ? `${dirActiveJobs} active` : "Standing chat"}</small>
                 </span>
+                {(directorStatus === "working" || (isDirectorSelected && !!activeChatPane?.busy)) ? (
+                  <span class="s-ind" aria-hidden="true"><Stars variant="mini" size={16} /></span>
+                ) : (
+                  <span class="dot-live" aria-hidden="true"></span>
+                )}
               </button>
 
               <div class="agp-sec-head">
@@ -665,9 +782,6 @@ export function RoutinesWindow() {
                 {specialistAgents.length === 0 ? (
                   <li class="agp-empty-nav">
                     <span>No agents yet.</span>
-                    <button type="button" class="linkish" onClick={() => setDrawer("agent-new")}>
-                      + New agent
-                    </button>
                   </li>
                 ) : (
                   specialistAgents.map((agent) => {
@@ -688,7 +802,7 @@ export function RoutinesWindow() {
                             aria-label={(isExpanded ? "Collapse " : "Expand ") + agent.name}
                             onClick={() => setExpandedAgents((prev) => ({ ...prev, [agent.id]: !isExpanded }))}
                           >
-                            {I.chev}
+                            {Chevron}
                           </button>
                           <button
                             type="button"
@@ -696,9 +810,14 @@ export function RoutinesWindow() {
                             title={agent.role_summary || agent.name}
                             onClick={() => selectAgent(agent)}
                           >
-                            <span class={"ag-dot " + cls} aria-hidden="true"></span>
                             <b>{agent.name}</b>
                             {activeJobs > 0 && <small class="agp-badge">{activeJobs}</small>}
+                            {st === "working" ? (
+                              <span class="s-ind" aria-hidden="true"><Stars variant="mini" size={16} /></span>
+                            ) : (
+                              <span class={"ag-dot " + cls} aria-hidden="true"></span>
+                            )}
+                            <span class="agp-ai" aria-hidden="true"><AiLogo ai={agent.ai || aiCatalog?.defaultAi || "claude"} size={12} /></span>
                           </button>
                           <button
                             type="button"
@@ -740,8 +859,8 @@ export function RoutinesWindow() {
                                     aria-current={isChatOn ? "page" : undefined}
                                     onClick={() => selectAgent(agent, c.chatId)}
                                   >
-                                    <span class={"agp-chat-dot" + (isBusy ? " busy" : "")} aria-hidden="true"></span>
                                     <span>{displayName}</span>
+                                    {isBusy && <span class="s-ind" aria-hidden="true"><Stars variant="mini" size={16} /></span>}
                                   </button>
                                 );
                               })
@@ -765,42 +884,62 @@ export function RoutinesWindow() {
         </div>
       </nav>
 
-      {/* Right .st-main: Header + conversation + fold-away Jobs | Plans drawer */}
+      {/* Right .st-main: Exact same .top + PullBar component as Chat, over conversation + SideDrawer */}
       <div class="st-main agp-main" id="dir-shell">
-        <header class="st-head agp-topbar" data-drag>
+        <header class="top agp-topbar" data-drag>
           <div class="dir-top-left">
             <span class={"ag-dot " + (activeChatPane?.busy ? "working" : selStatusCls)} aria-hidden="true"></span>
-            <h1 class="dir-title">{agentNameTitle}</h1>
+            <span class="pname dir-title">{agentNameTitle}</span>
             {metaParts.length > 0 && (
               <span class="dir-top-meta">{metaParts.join(" · ")}</span>
             )}
           </div>
 
-          <div class="dir-top-actions">
-            {hasServer && selectedAgent && selTripped && (
-              <button type="button" class="pill sm main" disabled={actionBusy} onClick={() => void resetCircuit()}>
-                Reset circuit
-              </button>
-            )}
+          <span class="grow" />
 
-            <div class="dir-more-wrap" ref={moreWrapRef} onKeyDown={onMoreMenuKey}>
-              <button
-                type="button"
-                ref={moreBtnRef}
-                class="icon"
-                aria-label="More actions"
-                title="More actions"
-                aria-haspopup="menu"
-                aria-expanded={menuOpen ? "true" : "false"}
-                onClick={() => setMenuOpen((v) => !v)}
-              >
-                {I.more}
-              </button>
+          {hasServer && selectedAgent && selTripped && (
+            <button type="button" class="pill sm main" disabled={actionBusy} onClick={() => void resetCircuit()}>
+              Reset circuit
+            </button>
+          )}
+
+          <button
+            type="button"
+            ref={moreBtnRef}
+            id="agent-actions"
+            class={"icon" + (menuOpen ? " on" : "")}
+            aria-label="More actions"
+            title="More actions"
+            aria-haspopup="menu"
+            aria-expanded={menuOpen ? "true" : "false"}
+            onClick={(ev) => {
+              ev.stopPropagation();
+              menuByKeyRef.current = ev.detail === 0;
+              setMenuOpen((v) => !v);
+            }}
+          >
+            {MoreDots}
+          </button>
+        </header>
+
+        <PullBar
+          keep="fridae-agent-head"
+          what="the agent's bar"
+          bar="chathead"
+          drawer={menuOpen ? {
+            w: 212,
+            h: "fit",
+            align: "right",
+            noFoot: true,
+            dismiss: () => setMenuOpen(false),
+            stay: "#agent-actions",
+            body: (
               <div
                 ref={moreMenuRef}
-                class={"menu ctx dir-more-menu" + (menuOpen ? " on" : "")}
+                class="top-morph-menu"
                 role="menu"
                 aria-label="Agent actions"
+                onKeyDown={onMoreMenuKey}
               >
                 {hasServer && selectedAgent && !isDirectorSelected && (
                   <button
@@ -845,38 +984,36 @@ export function RoutinesWindow() {
                   Skills
                 </button>
               </div>
-            </div>
-
-            <button
-              type="button"
-              class="icon"
-              aria-label="Close"
-              title="Close"
-              onClick={closeRoutines}
-            >
-              {X}
-            </button>
+            ),
+          } : null}
+        >
+          <div class="conv">
+            <span class="chat-title-text">
+              <span>
+                {activeChatPane?.name && activeChatPane.name !== "New chat"
+                  ? activeChatPane.name
+                  : agentNameTitle}
+              </span>
+            </span>
           </div>
-        </header>
+          {activeChatPane && <ContextTop p={activeChatPane} />}
+          {metaParts.length > 0 && <span class="meta">{metaParts.join(" · ")}</span>}
+        </PullBar>
 
         {hubErr && <div class="rt-err-banner dir-banner" role="alert">{hubErr}</div>}
 
         <div class={"dir-workspace agp-workspace" + (hasServer ? " with-side" : "")}>
-          {/* Center pane: Active conversation */}
-          <section class="dir-chat-pane" aria-label={`${agentNameTitle} conversation`}>
+          {/* Center pane: Active conversation (exact main chat Timeline + floating frosted-glass Composer + Sprout morphing picker) */}
+          <section class="dir-chat-pane" ref={chatPaneRef} aria-label={`${agentNameTitle} conversation`}>
             {hasServer ? (
               <>
-                <div class="dir-stream" ref={streamRef}>
-                  {chatBootErr && <div class="rt-err-banner" role="alert">{chatBootErr}</div>}
-                  {visibleRows.length > 0 ? (
-                    <div class="dir-rows">
-                      {visibleRows.map((row) => (
-                        <RowBody key={row.id} row={row} />
-                      ))}
-                    </div>
-                  ) : (
+                <ChatTimeline
+                  tl={activeTl}
+                  relayoutRef={tlRelayoutRef}
+                  banner={chatBootErr ? <div class="rt-err-banner dir-boot-err" role="alert">{chatBootErr}</div> : null}
+                  empty={
                     <div class="dir-welcome">
-                      <div class="dir-welcome-orb">{I.director}</div>
+                      <div class="dir-welcome-orb">{AgentIcon}</div>
                       <h2>{agentNameTitle}</h2>
                       <p>
                         {selectedAgent?.role_summary ||
@@ -897,24 +1034,50 @@ export function RoutinesWindow() {
                         ))}
                       </div>
                     </div>
-                  )}
-                </div>
+                  }
+                />
 
-                {askErr && <p class="rt-card-err dir-ask-err" role="alert">{askErr}</p>}
+                <div class="dock" ref={dockRef}>
+                  {askErr && <p class="rt-card-err dir-ask-err" role="alert">{askErr}</p>}
+                  <div class="composer">
+                    {/* Top bar of the composer: ONLY the model button (no computer selection) + live status */}
+                    <div class="c-bar">
+                      <span class="c-picks">
+                        <span class="pick dir-model-pick">
+                          <button
+                            type="button"
+                            ref={modelBtnRef}
+                            id="dir-model-btn"
+                            class="chip model-chip"
+                            aria-haspopup="dialog"
+                            aria-expanded={modelPopOpen ? "true" : "false"}
+                            disabled={!selectedAgent}
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              setModelPopOpen((v) => {
+                                const next = !v;
+                                if (next) void refreshServerAiCatalog(machine);
+                                return next;
+                              });
+                            }}
+                            title={[
+                              resolvedModel.effectiveAiLabel,
+                              curModelRow ? curModelRow.name : resolvedModel.effectiveModelLabel,
+                              effChoice && effChoice.on ? EFFORT_NAMES[effChoice.on] || wayName(effChoice.on) : "",
+                            ].filter(Boolean).join(" · ") + ". Press to change the AI, its model or the effort."}
+                          >
+                            <AiLogo ai={resolvedModel.effectiveAi} size={16} />
+                            <span class="model-name">{chipLabel}</span>
+                            {effChoice && effChoice.on && <span class="m-eff">{effortWord(effChoice.on)}</span>}
+                          </button>
+                        </span>
+                      </span>
+                      <span class="c-now" title={chatBusy ? activeChatPane?.now || "" : ""}>{composerNow}</span>
+                    </div>
 
-                <div class="dock dir-dock">
-                  <form
-                    class="composer dir-composer"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      if (showStop) void stopActive();
-                      else void submitMessage();
-                    }}
-                  >
                     <div class="c-write">
                       <textarea
                         ref={composerRef}
-                        class="dir-composer-in"
                         rows={1}
                         aria-label={isDirectorSelected ? "Message Director" : `Message ${agentNameTitle}`}
                         placeholder={isDirectorSelected ? "Message Director" : `Message ${agentNameTitle}`}
@@ -932,12 +1095,15 @@ export function RoutinesWindow() {
                         }}
                       />
                       <button
-                        type={showStop ? "button" : "submit"}
+                        type="button"
                         class={"send" + (showStop ? " stop" : "")}
                         aria-label={showStop ? "Stop" : "Send"}
                         title={showStop ? "Stop" : "Send"}
                         disabled={!showStop && (askBusy || !hasAskText)}
-                        onClick={showStop ? () => void stopActive() : undefined}
+                        onClick={() => {
+                          if (showStop) void stopActive();
+                          else void submitMessage();
+                        }}
                       >
                         <span class="stars" aria-hidden="true"></span>
                         <svg class="i-send" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -948,57 +1114,60 @@ export function RoutinesWindow() {
                         </svg>
                       </button>
                     </div>
-                    {selectedAgent && (
-                      <div class="dir-composer-bar">
-                        <select
-                          id="dir-ai-pick"
-                          class="dir-model-sel"
-                          aria-label="AI provider"
-                          disabled={modelSaving || chatBusy}
-                          title={chatBusy ? "Wait for the current reply to finish before switching AI" : "Choose AI provider"}
-                          value={resolvedModel.effectiveAi}
-                          onChange={(e) => {
-                            const nextAi = (e.target as HTMLSelectElement).value;
-                            void updateAgentModel(nextAi, null);
-                          }}
-                        >
-                          {availableAis.map(([id, label]) => (
-                            <option key={id} value={id}>{label}</option>
-                          ))}
-                        </select>
-                        <select
-                          id="dir-model-pick"
-                          class="dir-model-sel dir-model-sel-wide"
-                          aria-label="Model"
-                          disabled={modelSaving}
-                          title="Choose model (applies to chat, @director, Telegram, and jobs)"
-                          value={selectedAgent.model || ""}
-                          onChange={(e) => {
-                            const nextModel = (e.target as HTMLSelectElement).value;
-                            void updateAgentModel(resolvedModel.effectiveAi, nextModel || null);
-                          }}
-                        >
-                          <option value="">
-                            {resolvedModel.defaultModelLabel
-                              ? `Default (${resolvedModel.defaultModelLabel})`
-                              : "Default model"}
-                          </option>
-                          {availableModels.map(([id, label]) => (
-                            <option key={id} value={id}>{label}</option>
-                          ))}
-                          {hasCustomSelectedModel && selectedAgent.model && (
-                            <option value={selectedAgent.model}>{selectedAgent.model}</option>
-                          )}
-                        </select>
-                        {modelSaving && <span class="dir-model-saving">Saving…</span>}
-                      </div>
-                    )}
-                  </form>
+
+                    {/* Exact same Sprout morphing UI as the main chat composer */}
+                    <Sprout open={modelPopOpen && !!selectedAgent} cls="pop dir-pop-wrap" kind="model">
+                      {modelPopOpen && selectedAgent && (
+                        <div class="pop-in" ref={modelPopRef}>
+                          <div class={"menu picker" + (!effChoice ? " own" : "")} role="dialog" aria-label="AI and model">
+                            <ModelPickerPanel
+                              ais={availableAis}
+                              ai={resolvedModel.effectiveAi}
+                              have={aiCatalog?.installed || {}}
+                              list={pickerRows}
+                              chosen={resolvedModel.effectiveModelId}
+                              eff={effChoice}
+                              aiStatus={aiCatalog?.rawAi}
+                              disabled={modelSaving}
+                              aiDisabled={chatBusy}
+                              notice={<ServerNotice machine={machine} ai={resolvedModel.effectiveAi} cat={aiCatalog} />}
+                              onSwitchAi={(nextAi) => {
+                                if (nextAi === resolvedModel.effectiveAi) return;
+                                if (chatBusy) {
+                                  setModelPopOpen(false);
+                                  modelBtnRef.current?.focus();
+                                  setAskErr("Wait until it finishes, or stop it, then switch.");
+                                  return;
+                                }
+                                void updateAgentModel(nextAi, null, null);
+                              }}
+                              onPickRow={(r) => {
+                                const picked = resolveRowPick(r, currentEffort, resolvedModel.effectiveModelId);
+                                void updateAgentModel(
+                                  resolvedModel.effectiveAi,
+                                  picked.id,
+                                  picked.effort !== undefined ? picked.effort : (selectedAgent.effort || null)
+                                );
+                              }}
+                              onPickEffort={(id) => {
+                                if (effChoice) effChoice.pick(id);
+                              }}
+                              aiTitle={(id, name, missing) =>
+                                (id === resolvedModel.effectiveAi ? `${agentNameTitle} uses ${name}.` : `Use ${name} for ${agentNameTitle}.`) +
+                                (chatBusy && id !== resolvedModel.effectiveAi ? " Wait for the current reply to finish before switching AI." : "") +
+                                (missing ? ` ${name} is not installed on ${activeServer?.name || "this server"}.` : "")
+                              }
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </Sprout>
+                  </div>
                 </div>
               </>
             ) : (
               <div class="dir-local-empty">
-                <div class="dir-welcome-orb">{I.director}</div>
+                <div class="dir-welcome-orb">{AgentIcon}</div>
                 <p>
                   {serversLoading
                     ? "Checking servers…"
@@ -1026,27 +1195,17 @@ export function RoutinesWindow() {
               closeTitle="Hide jobs and plans"
               panelId="dir-side-panel"
             >
-              <div class="dir-side-tabs" role="tablist" aria-label="Jobs and plans">
-                <button
-                  type="button"
-                  role="tab"
-                  id="rt-tab-jobs"
-                  aria-selected={sideTab === "jobs" ? "true" : "false"}
-                  class={"dir-side-tab" + (sideTab === "jobs" ? " on" : "")}
-                  onClick={() => setSideTab("jobs")}
-                >
-                  Jobs{openQueueCount ? <small>{openQueueCount}</small> : null}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  id="rt-tab-plans"
-                  aria-selected={sideTab === "plans" ? "true" : "false"}
-                  class={"dir-side-tab" + (sideTab === "plans" ? " on" : "")}
-                  onClick={() => setSideTab("plans")}
-                >
-                  Plans{routines.length ? <small>{routines.length}</small> : null}
-                </button>
+              <div class="dir-side-head">
+                <SlideTabs<SideTab>
+                  label="Jobs and plans"
+                  cls="dir-side-tabs"
+                  value={sideTab}
+                  onChange={setSideTab}
+                  items={[
+                    { id: "jobs", domId: "rt-tab-jobs", label: "Jobs", count: openQueueCount || undefined },
+                    { id: "plans", domId: "rt-tab-plans", label: "Plans", count: routines.length || undefined },
+                  ]}
+                />
               </div>
 
               <div class="dir-side-body">

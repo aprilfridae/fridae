@@ -105,13 +105,13 @@ textarea { overflow-x: hidden; overflow-wrap: anywhere; word-wrap: break-word; }
 .light.on img { transform: none; }
 
 /* ---------- shared controls ---------- */
-.pill { height: var(--h-m); padding: 0 16px; border-radius: 999px; font-size: 13px; background: var(--hover); border: 1px solid var(--line); white-space: nowrap; transition: background-color var(--t-fast) ease, border-color var(--t-fast) ease, transform var(--t-fast) var(--ease), opacity var(--t-mid) ease; }
+.pill { height: 30px; padding: 0 12px; border-radius: 999px; font-size: 12px; background: var(--hover); border: 1px solid var(--line); white-space: nowrap; transition: background-color var(--t-fast) ease, border-color var(--t-fast) ease, transform var(--t-fast) var(--ease), opacity var(--t-mid) ease; }
 .pill:hover { background: var(--press); border-color: var(--line-strong); }
 .pill:active { transform: scale(0.97); }
 .pill:disabled { opacity: 0.45; transform: none; }
 .pill:disabled:hover { background: var(--hover); border-color: var(--line); }
 .pill.main:disabled:hover { background: var(--main); }
-.pill.sm { height: var(--h-s); padding: 0 12px; font-size: 12px; }
+.pill.sm { height: 26px; padding: 0 10px; font-size: 12px; }
 /* display: the layout rule `.main` (a grid) also matches these buttons and would push the label to the top */
 .pill.main { display: inline-block; background: var(--main); color: var(--main-ink); border-color: transparent; font-weight: 500; }
 .pill.main:hover { background: var(--main-hover); }
@@ -378,7 +378,7 @@ html[data-transparent="1"] .step::before { background: var(--quiet); }
 .composer:focus-within { --cm-line: color-mix(in srgb, var(--text) 40%, transparent); }
 .composer.drop { --cm-line: var(--focus); }
 /* the message box wraps every line, so it never scrolls sideways (the Mac's web view drew a sideways bar under it) */
-textarea#box { display: block; flex: 1; min-width: 0; width: 100%; resize: none; overflow-x: hidden; overflow-wrap: anywhere; border: 0; outline: 0; background: none; line-height: 1.5; padding: 6px 8px 10px 16px; max-height: 200px; min-height: 40px; }
+textarea#box, .composer .c-write textarea { display: block; flex: 1; min-width: 0; width: 100%; resize: none; overflow-x: hidden; overflow-wrap: anywhere; border: 0; outline: 0; background: none; line-height: 1.5; padding: 6px 8px 10px 16px; max-height: 200px; min-height: 40px; }
 .c-write { display: flex; align-items: flex-end; gap: 4px; padding: 0 8px 8px 0; }
 textarea::placeholder, input::placeholder { color: var(--placeholder); opacity: 1; }
 .c-bar { display: flex; align-items: center; gap: 4px; padding: 8px 8px 2px; min-width: 0; }
@@ -398,11 +398,11 @@ textarea::placeholder, input::placeholder { color: var(--placeholder); opacity: 
 .chip:active:not([aria-haspopup]), .c-add:active:not([aria-haspopup]) { transform: scale(0.97); }
 .chip .extra { font: 500 12px/1 var(--mono); color: var(--text); }
 .chip .m-eff { flex: none; font-size: 12px; font-weight: 400; color: var(--dim); }
-#now { flex: 1; min-width: 0; padding: 0 8px; text-align: right; font-size: 13px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#now .now, #now .sel { color: var(--dim); }
+#now, .composer .c-now { flex: 1; min-width: 0; padding: 0 8px; text-align: right; font-size: 13px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#now .now, #now .sel, .composer .c-now .now, .composer .c-now .sel { color: var(--dim); }
 /* the AI's start step after its logo (T3 Code's starting line) */
-#now .now.starting { display: inline-flex; align-items: center; gap: 6px; }
-#now .now.starting > :first-child { flex: none; }
+#now .now.starting, .composer .c-now .now.starting { display: inline-flex; align-items: center; gap: 6px; }
+#now .now.starting > :first-child, .composer .c-now .now.starting > :first-child { flex: none; }
 /* the send button: a flat disc in the theme's main colour with a few faint stars on it; under the pointer the stars
    brighten and turn. No shine. Pressed, it squashes a little; a quiet grey while there is nothing to send */
 .send { flex: none; position: relative; overflow: hidden; width: var(--h-m); height: var(--h-m); border-radius: 50%; display: grid; place-items: center; color: var(--main-ink); background: var(--main); box-shadow: none;
@@ -493,15 +493,15 @@ textarea::placeholder, input::placeholder { color: var(--placeholder); opacity: 
 .pk-models { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--line); background: color-mix(in srgb, var(--muted-bg) 40%, transparent); }
 .pk-models .notice { margin: 8px 8px 0; }
 .pk-models .notice:empty { display: none; }
-#model-menu { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-#model-menu .mfind { position: relative; display: block; flex: none; margin: 10px 12px 0; padding-bottom: 6px; border-bottom: 1px solid var(--line); cursor: text; transition: border-color 140ms ease; }
-#model-menu .mfind:focus-within { border-color: var(--focus); }
-#model-menu .mfind svg { position: absolute; left: 0; top: 5px; color: var(--faint); pointer-events: none; }
-#model-menu .mfind input { display: block; width: 100%; height: 26px; padding: 0 0 0 22px; font-size: 14px; background: transparent; border: 0; outline: 0; }
-#model-menu .mfind input::-webkit-search-cancel-button { display: none; }
-#model-menu .mlist { flex: 1; min-height: 0; padding: 6px 4px 6px 8px; overflow-y: auto; overscroll-behavior: contain; }
-#model-menu .mgroup { margin: 0; padding: 6px 8px 4px; font-size: 12px; font-weight: 500; color: var(--dim); }
-#model-menu .m-empty { margin: 0; padding: 8px; font-size: 13px; color: var(--dim); }
+#model-menu, .model-menu { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+#model-menu .mfind, .model-menu .mfind { position: relative; display: block; flex: none; margin: 10px 12px 0; padding-bottom: 6px; border-bottom: 1px solid var(--line); cursor: text; transition: border-color 140ms ease; }
+#model-menu .mfind:focus-within, .model-menu .mfind:focus-within { border-color: var(--focus); }
+#model-menu .mfind svg, .model-menu .mfind svg { position: absolute; left: 0; top: 5px; color: var(--faint); pointer-events: none; }
+#model-menu .mfind input, .model-menu .mfind input { display: block; width: 100%; height: 26px; padding: 0 0 0 22px; font-size: 14px; background: transparent; border: 0; outline: 0; }
+#model-menu .mfind input::-webkit-search-cancel-button, .model-menu .mfind input::-webkit-search-cancel-button { display: none; }
+#model-menu .mlist, .model-menu .mlist { flex: 1; min-height: 0; padding: 6px 4px 6px 8px; overflow-y: auto; overscroll-behavior: contain; }
+#model-menu .mgroup, .model-menu .mgroup { margin: 0; padding: 6px 8px 4px; font-size: 12px; font-weight: 500; color: var(--dim); }
+#model-menu .m-empty, .model-menu .m-empty { margin: 0; padding: 8px; font-size: 13px; color: var(--dim); }
 .pk-m { display: flex; align-items: center; gap: 8px; width: 100%; min-height: var(--h-s); padding: 4px 8px; border-radius: calc(var(--r-s) * 0.5); text-align: left; transition: background-color var(--t-fast) ease; }
 .pk-m:hover, .pk-m:focus-visible { background: color-mix(in srgb, var(--text) 9%, transparent); outline: 0; }
 .pk-m:active { background: var(--press); }
@@ -787,13 +787,20 @@ body.setup .side > .mark, body.usage .side > .mark, body.routines .side > .mark 
    the list (a version line, say) just fades in. Only where things are and how clear they are change, which the
    computer's graphics chip moves on its own, so it stays smooth while the new screen is still being set up. The
    switch, the sidebar and the window stay still. ---------- */
-html[data-slide] body:not(.setup):not(.usage):not(.routines) .stage,
-html[data-slide] body.setup #sd > .st-main, html[data-slide] body.usage #ud > .st-main, html[data-slide] body.routines #rd > .st-main {
+html[data-slide="prep"] body:not(.setup):not(.usage):not(.routines) .stage,
+html[data-slide="prep"] body.setup #sd > .st-main, html[data-slide="prep"] body.usage #ud > .st-main, html[data-slide="prep"] body.routines #rd > .st-main,
+html[data-slide="prep"] body.setup #sd > .st-nav > .st-nav-foot, html[data-slide="prep"] body.usage #ud > .st-nav > .st-nav-foot, html[data-slide="prep"] body.routines #rd > .st-nav > .st-nav-foot,
+html[data-slide="prep"] .side-list :is(.s-sec, .p-cat, .proj, .s-chat, .s-x, .s-earlier-btn, .s-past),
+html[data-slide="prep"] .st-nav-in :is(h3, li, .dir-srv-pill, .agp-srv-pick, .agp-dir-pin, .agp-sec-head, .agp-empty-nav) {
+  opacity: 0; }
+html[data-slide="on"] body:not(.setup):not(.usage):not(.routines) .stage,
+html[data-slide="on"] body.setup #sd > .st-main, html[data-slide="on"] body.usage #ud > .st-main, html[data-slide="on"] body.routines #rd > .st-main {
   animation: scr-rise 380ms cubic-bezier(0.22, 1, 0.36, 1) both; }
-html[data-slide] body.setup #sd > .st-nav > :not(.side-head), html[data-slide] body.usage #ud > .st-nav > :not(.side-head), html[data-slide] body.routines #rd > .st-nav > :not(.side-head) {
+html[data-slide="on"] body.setup #sd > .st-nav > .st-nav-foot, html[data-slide="on"] body.usage #ud > .st-nav > .st-nav-foot, html[data-slide="on"] body.routines #rd > .st-nav > .st-nav-foot {
   animation: scr-fade 200ms ease both; }
-/* the rows (screen.ts's ROWS) */
-html[data-slide] .side-list > :not(.pbox), html[data-slide] .side-list > .pbox > *, html[data-slide] .st-nav-in h3, html[data-slide] .st-nav-in li {
+/* the rows across EVERY screen's nav bar (Chat, 3D Overview, Settings, Usage, Agents, Promos) share the exact same top-to-bottom rise */
+html[data-slide="on"] .side-list :is(.s-sec, .p-cat, .proj, .s-chat, .s-x, .s-earlier-btn, .s-past),
+html[data-slide="on"] .st-nav-in :is(h3, li, .dir-srv-pill, .agp-srv-pick, .agp-dir-pin, .agp-sec-head, .agp-empty-nav) {
   animation: scr-row 300ms cubic-bezier(0.22, 1, 0.36, 1) both; animation-delay: calc(40ms + var(--i, 0) * 28ms); }
 /* a Settings page's own way in (when another page of it is picked) is over at once meanwhile, so there is one motion;
    only its length is held back, not the animation itself, so it does not play again once the rise is over */
@@ -813,19 +820,19 @@ body.setup #sd, body.usage #ud, body.routines #rd { pointer-events: none; }
 body.setup #sd > *, body.usage #ud > *, body.routines #rd > * { pointer-events: auto; }
 .modal > .st-nav { margin-bottom: var(--foot-h, 52px); }
 
-/* the window's own controls: --r-s corners, 32px tall, a hairline and a faint fill */
-.modal .pill { height: 32px; padding: 0 11px; border-radius: var(--r-s); font-size: 14px; font-weight: 500; border: 1px solid var(--line-strong); background: color-mix(in srgb, var(--line-strong) 32%, transparent); box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05); }
+/* the window's own controls: --r-s corners, 30px tall / 12px type (matching shared SlideTabs .wg-tabs.compact) */
+.modal .pill { height: 30px; padding: 0 12px; border-radius: var(--r-s); font-size: 12px; font-weight: 500; border: 1px solid var(--line-strong); background: color-mix(in srgb, var(--line-strong) 32%, transparent); box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05); }
 .modal .pill:hover { background: color-mix(in srgb, var(--line-strong) 64%, transparent); border-color: var(--line-strong); }
 .modal .pill:disabled:hover { background: color-mix(in srgb, var(--line-strong) 32%, transparent); }
-.modal .pill.sm { height: 28px; padding: 0 9px; font-size: 13px; }
+.modal .pill.sm { height: 26px; padding: 0 10px; font-size: 12px; }
 .modal .pill.main { background: var(--main); color: var(--main-ink); border-color: var(--main); box-shadow: inset 0 1px rgb(255 255 255 / 0.16), 0 1px 2px 0 rgb(0 0 0 / 0.05); }
 .modal .pill.main:hover { background: var(--main-hover); }
 .modal .pill.on { background: color-mix(in srgb, var(--text) 14%, transparent); border-color: color-mix(in srgb, var(--text) 30%, transparent); }
 .modal .icon { border-radius: var(--r-s); }
 .modal .keyrow { margin: 0; max-width: 480px; }
-.modal .keyrow input, .modal .field { height: 32px; padding: 0 11px; border-radius: var(--r-s); border: 1px solid var(--line-strong); background: color-mix(in srgb, var(--line-strong) 32%, transparent); font-size: 14px; box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05); }
+.modal .keyrow input, .modal .field { height: 30px; padding: 0 11px; border-radius: var(--r-s); border: 1px solid var(--line-strong); background: color-mix(in srgb, var(--line-strong) 32%, transparent); font-size: 13px; box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05); }
 .modal .keyrow input:focus, .modal .field:focus { border-color: var(--focus); }
-.modal .r-sel { border-radius: var(--r-s); background: color-mix(in srgb, var(--line-strong) 32%, transparent); }
+.modal .r-sel { height: 30px; font-size: 12px; border-radius: var(--r-s); background: color-mix(in srgb, var(--line-strong) 32%, transparent); }
 
 .modal .seg { padding: 2px; border-radius: var(--r-s); border-color: var(--line-strong); background: color-mix(in srgb, var(--line-strong) 32%, transparent); }
 .modal .seg button { height: 26px; padding: 0 10px; border-radius: calc(var(--r-s) * 0.75); font-weight: 500; }

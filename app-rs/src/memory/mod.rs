@@ -483,9 +483,50 @@ pub fn project_rule_id(project: &str) -> String {
     normalize_or_hash_id("rule/project", &clean_project_key(project))
 }
 
-/// Reads About You from unified memory (falling back to `<home>/Knowledge/About you.md` when missing).
+/// RFC 3986 percent-encoding for URL query parameter values.
+pub fn encode_query_component(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// Builds `/api/memory?...` query path for forwarding desktop reads to the paired server.
+pub fn build_memory_query(kind: Option<&str>, project: Option<&str>, q: Option<&str>, include_guides: bool, limit: usize) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(k) = kind.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(format!("kind={}", encode_query_component(k)));
+    }
+    if let Some(p) = project.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(format!("project={}", encode_query_component(p)));
+    }
+    if let Some(qs) = q.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(format!("q={}", encode_query_component(qs)));
+    }
+    if include_guides {
+        parts.push("include_guides=1".into());
+    }
+    parts.push(format!("limit={}", limit.clamp(1, 50)));
+    format!("/api/memory?{}", parts.join("&"))
+}
+
+/// Reads About You from the paired server over the network (falling back to local unified memory
+/// and `<home>/Knowledge/About you.md` only when offline or no server is paired).
 pub fn read_about_you(home: &Path) -> String {
     if home == PATHS.home {
+        if let Some(peer) = sync::primary_server_peer() {
+            if let Some(v) = sync::remote_get(&peer.id, "/api/about-you") {
+                if let Some(t) = v["text"].as_str() {
+                    let clean = t.trim_end_matches(['\r', '\n']);
+                    return if clean.trim().is_empty() { String::new() } else { clean.to_string() };
+                }
+            }
+        }
         if let Some(entry) = MemoryStore::shared().get("about/you") {
             return entry.content;
         }
@@ -498,8 +539,39 @@ pub fn read_about_you(home: &Path) -> String {
     if raw.trim().is_empty() { String::new() } else { raw.trim_end_matches(['\r', '\n']).to_string() }
 }
 
-/// Reads global and per-project House Rules `(global, project)` from unified memory with disk fallback.
+/// Extracts `(global, project)` house rules from a server `GET /api/memory?kind=rule` JSON payload.
+pub fn extract_house_rules_from_json(v: &Value, project: Option<&str>) -> Option<(Option<String>, Option<String>)> {
+    if v["ok"].as_bool() != Some(true) {
+        return None;
+    }
+    let entries = v["entries"].as_array()?;
+    let proj_id = project.map(project_rule_id);
+    let mut all = None;
+    let mut game = None;
+    for item in entries {
+        let Some(id) = item["id"].as_str() else { continue };
+        let Some(content) = item["content"].as_str() else { continue };
+        if id == "rule/global" {
+            all = Some(content.to_string());
+        } else if proj_id.as_deref() == Some(id) {
+            game = Some(content.to_string());
+        }
+    }
+    Some((all, game))
+}
+
+/// Reads global and per-project House Rules `(global, project)` from the paired server over the
+/// network, with local unified memory + disk fallback when offline.
 pub fn read_house_rules(home: &Path, project: Option<&str>) -> (Option<String>, Option<String>) {
+    if home == PATHS.home {
+        if let Some(peer) = sync::primary_server_peer() {
+            if let Some(v) = sync::remote_get(&peer.id, "/api/memory?kind=rule&limit=50") {
+                if let Some(rules) = extract_house_rules_from_json(&v, project) {
+                    return rules;
+                }
+            }
+        }
+    }
     let mem_global = if home == PATHS.home {
         MemoryStore::shared().get("rule/global").map(|e| e.content)
     } else {
@@ -515,9 +587,27 @@ pub fn read_house_rules(home: &Path, project: Option<&str>) -> (Option<String>, 
     (all, game)
 }
 
-/// Saves About You into unified memory (`about/you`) and wakes background peer sync.
+/// Saves About You to the paired server (canonical) and mirrors to local cache, or saves locally when offline.
 pub fn write_about_you(text: &str) -> Result<Value, String> {
     let cleaned = text.trim_end_matches(['\r', '\n']);
+    if let Some(peer) = sync::primary_server_peer() {
+        if let Some(v) = sync::remote_post(&peer.id, "/api/about-you", &json!({"text": text})) {
+            if v["ok"].as_bool() == Some(true) {
+                // Best-effort offline cache mirror; canonical copy is already on the server.
+                if cleaned.trim().is_empty() {
+                    let _ = MemoryStore::shared().delete("about/you");
+                } else {
+                    let _ = MemoryStore::shared().upsert("about/you", MemoryKind::About, "About you", cleaned, None, vec!["profile".into()], "user");
+                }
+                return Ok(v);
+            }
+            return Err(v["why"]
+                .as_str()
+                .or_else(|| v["error"].as_str())
+                .unwrap_or("Could not save About you on server.")
+                .to_string());
+        }
+    }
     if cleaned.trim().is_empty() {
         let _ = MemoryStore::shared().delete("about/you")?;
         sync::notify();
@@ -528,8 +618,22 @@ pub fn write_about_you(text: &str) -> Result<Value, String> {
     Ok(json!({"ok": true, "used": entry.content.chars().count(), "cap": crate::agents::ABOUT_YOU_CAP}))
 }
 
-/// HTTP `GET /api/memory` handler.
+/// HTTP `GET /api/memory` handler (proxies to paired always-on server on desktop, local on server/offline).
 pub fn api_get(kind: Option<&str>, project: Option<&str>, q: Option<&str>, include_guides: bool, limit: usize) -> Value {
+    if let Some(peer) = sync::primary_server_peer() {
+        let path = build_memory_query(kind, project, q, include_guides, limit);
+        if let Some(mut v) = sync::remote_get(&peer.id, &path) {
+            if v["ok"].as_bool() == Some(true) {
+                if let Some(sync_obj) = v.get_mut("sync").and_then(Value::as_object_mut) {
+                    sync_obj.insert("source".into(), json!("network"));
+                    sync_obj.insert("server".into(), json!(peer.name));
+                } else {
+                    v["sync"] = json!({"source": "network", "server": peer.name});
+                }
+                return v;
+            }
+        }
+    }
     let mem = MemoryStore::shared();
     if let Some(query_str) = q.map(str::trim).filter(|s| !s.is_empty()) {
         let hits = search::search(mem, Some(&PATHS.kit), query_str, project, include_guides, limit.clamp(1, 50));
@@ -544,10 +648,30 @@ pub fn api_get(kind: Option<&str>, project: Option<&str>, q: Option<&str>, inclu
     mem.list_json(kind_filter, project)
 }
 
-/// HTTP `POST /api/memory` handler.
+/// HTTP `POST /api/memory` handler (proxies writes/searches to paired always-on server on desktop).
 pub fn api_post(body: &Value) -> Value {
-    let mem = MemoryStore::shared();
     let action = body["action"].as_str().unwrap_or("upsert").trim().to_ascii_lowercase();
+    if let Some(peer) = sync::primary_server_peer() {
+        if let Some(v) = sync::remote_post(&peer.id, "/api/memory", body) {
+            if v["ok"].as_bool() == Some(true) {
+                match action.as_str() {
+                    "delete" => {
+                        if let Some(id) = body["id"].as_str() {
+                            let _ = MemoryStore::shared().delete(id);
+                        }
+                    }
+                    "upsert" => {
+                        if let Some(entry) = MemoryEntry::from_json(&v["entry"]) {
+                            let _ = MemoryStore::shared().merge_remote(&[entry]);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            return v;
+        }
+    }
+    let mem = MemoryStore::shared();
     match action.as_str() {
         "search" => {
             let q = body["query"].as_str().unwrap_or("");
@@ -594,5 +718,35 @@ pub fn api_post(body: &Value) -> Value {
             }
         }
         _ => json!({"ok": false, "error": "Unknown memory action."}),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_query_percent_encodes_parameters() {
+        let q = build_memory_query(Some("note"), Some("/Users/a b/proj"), Some("hello world & more"), true, 25);
+        assert_eq!(
+            q,
+            "/api/memory?kind=note&project=%2FUsers%2Fa%20b%2Fproj&q=hello%20world%20%26%20more&include_guides=1&limit=25"
+        );
+    }
+
+    #[test]
+    fn extract_house_rules_parses_global_and_project_entries() {
+        let proj = "/work/demo";
+        let pid = project_rule_id(proj);
+        let payload = json!({
+            "ok": true,
+            "entries": [
+                { "id": "rule/global", "kind": "rule", "content": "Global rule" },
+                { "id": pid, "kind": "rule", "content": "Project rule" }
+            ]
+        });
+        let (all, game) = extract_house_rules_from_json(&payload, Some(proj)).unwrap();
+        assert_eq!(all.as_deref(), Some("Global rule"));
+        assert_eq!(game.as_deref(), Some("Project rule"));
     }
 }

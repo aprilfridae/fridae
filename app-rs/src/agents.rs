@@ -4809,6 +4809,9 @@ impl Agent {
                 remember_open();
             }
         }
+        if matches!(kind, "user" | "text" | "error" | "done" | "renamed" | "busy" | "moved") {
+            crate::chat_relay::notify();
+        }
         out
     }
 

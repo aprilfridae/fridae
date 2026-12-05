@@ -1780,8 +1780,19 @@ fn handle_with_web(mut req: Request, token: &str, web: Option<&crate::web_ui::We
         let _ = req.respond(resp);
         return;
     }
+    let remote_dev = if web.is_none() { head(&req, "X-Remote-Device") } else { String::new() };
+    let remote_dev_opt = (!remote_dev.is_empty()).then_some(remote_dev.as_str());
     let mut resp = if !allowed {
         forbidden()
+    } else if path.starts_with("/api/chat-relay/") {
+        if *req.method() == Method::Get {
+            send_json(crate::chat_relay::api_get(&path, &url, remote_dev_opt))
+        } else if *req.method() == Method::Post {
+            let body = body_json(&mut req, body_limit(&path));
+            send_json(crate::chat_relay::api_post(&path, &body, remote_dev_opt))
+        } else {
+            not_found()
+        }
     } else if *req.method() == Method::Get {
         let inm = head(&req, "If-None-Match");
         get(&path, &url, &inm)

@@ -126,10 +126,11 @@ function speedBlur(sc: HTMLElement, ours: () => boolean) {
   return () => { sc.removeEventListener("scroll", onScroll); clearTimeout(idle); mbShow(sc, 0); };
 }
 
-function List({ tl }: { tl: Tl }) {
+function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: Tl; standalone?: boolean; hideHello?: boolean; relayoutRef?: { current: () => void } }) {
   const again = useAgain(), col = useRef<HTMLDivElement>(null);
-  const rows = tl.rows, n = rows.length;
+  const rows = hideHello ? tl.rows.filter((r) => r.k !== "hello") : tl.rows, n = rows.length;
   const w = useRef<{ a: number; b: number; top: number; bot: number } | null>(null);
+  const reportAway = (on: boolean) => { if (!standalone) setAway(on); };
   /* the rows to draw, from where the reader is; before anything is laid out, the end (or around the kept row) */
   const range = () => {
     const sc = col.current && (col.current.parentElement as HTMLElement);
@@ -218,7 +219,7 @@ function List({ tl }: { tl: Tl }) {
       sc.scrollTop = Math.max(0, wel.offsetTop - pad, wel.offsetTop + inner - Math.max(pad, sc.clientHeight / 3)); ours.current = sc.scrollTop;
       tl.follow = false; tl.anchor = { row: wanted.row, dy: wel.offsetTop - sc.scrollTop };
       if (--wanted.left <= 0) want.current = null;
-      setAway(true); return;
+      reportAway(true); return;
     }
     if (tl.follow) { if (!gliding && sc.scrollHeight - sc.scrollTop - sc.clientHeight > 0.5) { sc.scrollTop = sc.scrollHeight; ours.current = sc.scrollTop; } }
     else if (tl.anchor) {
@@ -226,7 +227,7 @@ function List({ tl }: { tl: Tl }) {
       if (el && el.parentElement === c) { const d = el.offsetTop - sc.scrollTop - tl.anchor.dy; if (Math.abs(d) >= 1) { sc.scrollTop += d; ours.current = sc.scrollTop; } }
       else grab(c, sc, cur);   /* the reader jumped far (the scrollbar): the kept row is one of those now drawn */
     } else grab(c, sc, cur);
-    setAway(!tl.follow);
+    reportAway(!tl.follow);
   };
   const fixRef = useRef(fix); fixRef.current = fix;
   useLayoutEffect(() => { fix(); });
@@ -236,7 +237,7 @@ function List({ tl }: { tl: Tl }) {
     tl.subs.add(onChange);
     /* the reader scrolled: any move up lets go of the end at once (a wheel scrolls smoothly, a little at a time, and
        the chat must not pull it back while it grows); moving down to near the end follows it again */
-    const leave = () => { if (tl.follow) { tl.follow = false; grab(c, sc, w.current!); setAway(true); } };
+    const leave = () => { if (tl.follow) { tl.follow = false; grab(c, sc, w.current!); reportAway(true); } };
     const onScroll = () => {
       if (!sc.clientHeight) return;
       const top = sc.scrollTop, mine = Math.abs(top - ours.current) < 1, gap = sc.scrollHeight - top - sc.clientHeight;
@@ -247,12 +248,12 @@ function List({ tl }: { tl: Tl }) {
       last.current = top;
       if (tl.follow) tl.anchor = null;
       else grab(c, sc, w.current!);
-      setAway(!tl.follow);
+      reportAway(!tl.follow);
       const was = w.current!, now = pick();
       if (now.a !== was.a || now.b !== was.b) again();
     };
     /* the reader's own scroll stops a run to the end at once */
-    const onWheel = (e: WheelEvent) => { unglide(); if (e.deltaY < 0) leave(); };
+    const onWheel = (e: WheelEvent) => { if (!standalone) unglide(); if (e.deltaY < 0) leave(); };
     const onKey = (e: KeyboardEvent) => { if (["PageUp", "ArrowUp", "Home"].includes(e.key) && !(e.target as HTMLElement).closest("textarea,input")) leave(); };
     /* a press on the scrollbar (the column's own edge, not a row) */
     const onDown = (e: PointerEvent) => { if (e.target === sc && e.offsetX > sc.clientWidth) leave(); };
@@ -263,22 +264,37 @@ function List({ tl }: { tl: Tl }) {
     sc.addEventListener("pointerdown", onDown);
     const ro = new ResizeObserver(() => fixRef.current());
     ro.observe(c); ro.observe(sc);
-    relayout = () => fixRef.current();
-    revealRow = (row: Row, inner?: (el: HTMLElement) => number) => {
-      const i = tl.rows.indexOf(row);
-      if (i < 0) return;
-      unglide(); tl.follow = false;
-      let y = 0; for (let k = 0; k < i; k++) y += tall(tl.rows[k]);
-      const el = (row as any).el as HTMLElement | undefined;
-      sc.scrollTop = Math.max(0, (el && el.parentElement === c ? el.offsetTop : c.offsetTop + y) - REVEAL_DY); ours.current = sc.scrollTop; last.current = sc.scrollTop;
-      want.current = { row, left: 3, inner };
-      again();
+    if (relayoutRef) relayoutRef.current = () => fixRef.current();
+    if (!standalone) {
+      relayout = () => fixRef.current();
+      revealRow = (row: Row, inner?: (el: HTMLElement) => number) => {
+        const i = rows.indexOf(row);
+        if (i < 0) return;
+        unglide(); tl.follow = false;
+        let y = 0; for (let k = 0; k < i; k++) y += tall(rows[k]);
+        const el = (row as any).el as HTMLElement | undefined;
+        sc.scrollTop = Math.max(0, (el && el.parentElement === c ? el.offsetTop : c.offsetTop + y) - REVEAL_DY); ours.current = sc.scrollTop; last.current = sc.scrollTop;
+        want.current = { row, left: 3, inner };
+        again();
+      };
+      away.go = () => glide(sc, c, () => { tl.follow = true; tl.anchor = null; again(); });
+    }
+    return () => {
+      if (!standalone) unglide();
+      offBlur();
+      tl.subs.delete(onChange);
+      sc.removeEventListener("scroll", onScroll);
+      sc.removeEventListener("wheel", onWheel);
+      sc.removeEventListener("keydown", onKey);
+      sc.removeEventListener("pointerdown", onDown);
+      ro.disconnect();
+      for (let i = 0; i < tl.rows.length; i++) (tl.rows[i] as any).el = undefined;
+      if (relayoutRef) relayoutRef.current = () => {};
+      if (!standalone) { relayout = () => {}; revealRow = () => {}; setAway(false); }
     };
-    away.go =() => glide(sc, c, () => { tl.follow = true; tl.anchor = null; again(); });
-    return () => { unglide(); offBlur(); tl.subs.delete(onChange); sc.removeEventListener("scroll", onScroll); sc.removeEventListener("wheel", onWheel); sc.removeEventListener("keydown", onKey); sc.removeEventListener("pointerdown", onDown); ro.disconnect(); for (let i = 0; i < tl.rows.length; i++) (tl.rows[i] as any).el = undefined; relayout = () => {}; revealRow = () => {}; setAway(false); };
-  }, [tl]);
+  }, [tl, standalone]);
   const out = [];
-  for (let i = cur.a; i <= cur.b; i++) out.push(<RowView key={rows[i].id} row={rows[i]} />);
+  for (let i = cur.a; i <= cur.b; i++) if (rows[i]) out.push(<RowView key={rows[i].id} row={rows[i]} />);
   return (
     <div class="col" ref={col}>
       {cur.a > 0 && <div key="top" aria-hidden="true" style={{ height: cur.top + "px" }} />}
@@ -291,13 +307,43 @@ function List({ tl }: { tl: Tl }) {
 /* The list is drawn again only by its own chat's changes (`tl.subs`, a row added or gone) and its own measuring,
    not each time anything else on the page is drawn (a key typed in the message box): drawing it again measured
    every row shown, a forced layout per key in a long chat. */
-const KeptList = keep(List, (a: { tl: Tl }, b: { tl: Tl }) => a.tl === b.tl);
+const KeptList = keep(
+  List,
+  (
+    a: { tl: Tl; standalone?: boolean; hideHello?: boolean; relayoutRef?: { current: () => void } },
+    b: { tl: Tl; standalone?: boolean; hideHello?: boolean; relayoutRef?: { current: () => void } }
+  ) => a.tl === b.tl && a.standalone === b.standalone && a.hideHello === b.hideHello
+);
 
 export function Timeline() {
   useTick();
   const tl = frontTl();
   /* the frame stays still round the scrolling box: the motion blur is put on it (mbShow) */
   return <div class="scroll-frame"><div class="scroll" id="scroll">{tl && <KeptList key={tl.id} tl={tl} />}</div></div>;
+}
+
+/* Reusable chat timeline for secondary chat surfaces (e.g. the Agent Panel) using the exact same virtualized rows,
+   NowLine atom, scroll-follow, and motion blur without touching the main chat's global handlers. */
+export function ChatTimeline({
+  tl,
+  empty,
+  banner,
+  relayoutRef,
+}: {
+  tl: Tl | null;
+  empty?: any;
+  banner?: any;
+  relayoutRef?: { current: () => void };
+}) {
+  const hasVisible = !!tl && tl.rows.some((r) => r.k !== "hello");
+  return (
+    <div class="scroll-frame">
+      <div class="scroll">
+        {banner}
+        {hasVisible && tl ? <KeptList key={tl.id} tl={tl} standalone hideHello relayoutRef={relayoutRef} /> : empty}
+      </div>
+    </div>
+  );
 }
 
 /* the way back to the end of a chat the reader has scrolled up in: it grows out of the chat bar's tab (Head.tsx), the

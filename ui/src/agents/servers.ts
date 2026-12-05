@@ -339,6 +339,8 @@ export async function sendToDirector(
       agent: res.rawChatId,
       text: trimmed,
       full: res.agent ? res.agent.full_auto !== false : true,
+      ...(res.agent?.model ? { model: res.agent.model } : {}),
+      ...(res.agent?.effort ? { effort: res.agent.effort } : {}),
       attachments: [],
       client_request_id: reqId(),
     });

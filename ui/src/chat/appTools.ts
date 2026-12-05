@@ -28,8 +28,8 @@ const ID = /^[\w.~-]{1,120}$/;
    by their own ids, which the page knows with the computer in front */
 function inPage(kind: string, id: string, from: string): string {
   const m = machineOf(from);
-  if (!m || kind === "project") return id;
-  return id.startsWith(m + SEP) ? id : m + SEP + id;
+  if (!m || kind === "project" || id.includes(SEP)) return id;
+  return m + SEP + id;
 }
 function projectOf(id: string, from: string) {
   const m = machineOf(from), list: any[] = (H.projects && H.projects.projects) || [];

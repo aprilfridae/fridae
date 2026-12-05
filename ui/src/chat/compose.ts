@@ -79,11 +79,12 @@ export function closePops(but?: string) { if (C.pop && C.pop !== but) { C.pop = 
 export function togglePop(name: string) { C.pop = C.pop === name ? "" : name; if (C.pop !== "machine") dropChipNote(); poke(); return C.pop === name; }
 
 /* ---------- the AI's model and effort ---------- */
-/* Each AI has its own models: Claude's are fixed, Gemini's, ChatGPT's, Cursor's and OpenCode's are whatever their tools list on this computer. */
-export function modelsFor(ai: string): [string, string, string][] {
+/* Each AI has its own models: Claude's are fixed, Gemini's, ChatGPT's, Cursor's and OpenCode's are whatever their tools list on this computer (or a target server's `aiStatus`). */
+export function modelsFor(ai: string, aiStatus?: any): [string, string, string][] {
   if (ai === "claude") return MODELS;
-  const listed: [string, string][] = placeModels(ai) || (((H.status.ai || {}).models || {})[ai]) || [];
-  if (ai === "opencode") return openCodeModels(listed);
+  const st = aiStatus !== undefined ? (aiStatus || {}) : (H.status.ai || {});
+  const listed: [string, string][] = (aiStatus === undefined ? placeModels(ai) : null) || ((st.models || {})[ai]) || [];
+  if (ai === "opencode") return openCodeModels(listed, st);
   return listed.map(([id, name]) => [id, name.replace(/^Gemini /, ""), id]);
 }
 /* A Gemini chat's menu is its own account's (Google offers an account whose allowance is used up Gemini 4 Hydrogen
@@ -115,8 +116,9 @@ export function prettyModel(m: string): string {
   }
   return out.join(" ") + (free ? " (free)" : "");
 }
-function openCodeModels(listed: [string, string][]): [string, string, string][] {
-  const go = listed.some(([id]) => id.startsWith("opencode-go/")), using = ((H.status.ai || {}).default_models || {}).opencode;
+export function openCodeModels(listed: [string, string][], aiStatus?: any): [string, string, string][] {
+  const st = aiStatus !== undefined ? (aiStatus || {}) : (H.status.ai || {});
+  const go = listed.some(([id]) => id.startsWith("opencode-go/")), using = (st.default_models || {}).opencode;
   if (!go) return listed.map(([id, name]) => [id, name, id]);
   return listed
     .filter(([id]) => !go || id.startsWith("opencode-go/") || id === using)
@@ -201,8 +203,8 @@ const wayRank = (way: string) => {
 };
 /* a row of the picker: a model, or a family (`levels`: each way it has, to the model that is it) */
 export type ModelRow = { id: string; name: string; note: string; levels: Record<string, string> | null };
-export function modelRows(ai: string): ModelRow[] {
-  const list = modelsFor(ai), count: Record<string, number> = {};
+export function modelRows(ai: string, aiStatus?: any): ModelRow[] {
+  const list = modelsFor(ai, aiStatus), count: Record<string, number> = {};
   for (const [id] of list) { const b = splitWay(id)[0]; count[b] = (count[b] || 0) + 1; }
   const out: ModelRow[] = [], fam: Record<string, ModelRow> = {};
   for (const [id, name, note] of list) {
@@ -216,8 +218,8 @@ export function modelRows(ai: string): ModelRow[] {
   return out;
 }
 /* the row `model` is on */
-export function rowOf(ai: string, model: string): ModelRow | undefined {
-  return modelRows(ai).find((r) => (r.levels ? Object.values(r.levels).includes(model) : r.id === model));
+export function rowOf(ai: string, model: string, aiStatus?: any): ModelRow | undefined {
+  return modelRows(ai, aiStatus).find((r) => (r.levels ? Object.values(r.levels).includes(model) : r.id === model));
 }
 /* picks a model, and with a way that names an effort, that effort (so the button and the next model keep it) */
 export function chooseModel(ai: string, id: string, way?: string): Promise<void> | void {
@@ -226,10 +228,9 @@ export function chooseModel(ai: string, id: string, way?: string): Promise<void>
   if (ai === "opencode") return pickOpenCodeModel(id);
   pickModel(ai, id);
 }
-/* a family's row picks its model the way the one in use works (its effort, thinking and speed), else the nearest way it
-   has: the same thinking and speed first, then the nearest effort, the higher on a tie */
-export function pickRow(ai: string, r: ModelRow, effort: string, model: string): Promise<void> | void {
-  if (!r.levels) return chooseModel(ai, r.id);
+/* resolve which model id & way a family row selects, preserving the current effort/thinking/speed where possible */
+export function resolveRowPick(r: ModelRow, effort: string, model: string): { id: string; way?: string; effort?: string } {
+  if (!r.levels) return { id: r.id };
   const now = splitWay(model)[1], lv = now.split("-").find((w) => LEVELS.includes(w)) || effort;
   const want = LEVELS.indexOf(lv) < 0 ? 2 : LEVELS.indexOf(lv), think = now.includes("thinking"), fast = now.includes("fast");
   const cost = (w: string) => {
@@ -237,24 +238,46 @@ export function pickRow(ai: string, r: ModelRow, effort: string, model: string):
     return (w.includes("thinking") !== think ? 20 : 0) + (w.includes("fast") !== fast ? 10 : 0) + Math.abs(i - want) - i / 100;
   };
   const best = Object.keys(r.levels).sort((a, b) => cost(a) - cost(b))[0];
-  return chooseModel(ai, r.levels[best], best);
+  const bestLv = best.split("-").find((w) => LEVELS.includes(w));
+  return { id: r.levels[best], way: best, effort: bestLv };
+}
+/* a family's row picks its model the way the one in use works (its effort, thinking and speed), else the nearest way it
+   has: the same thinking and speed first, then the nearest effort, the higher on a tie */
+export function pickRow(ai: string, r: ModelRow, effort: string, model: string): Promise<void> | void {
+  const picked = resolveRowPick(r, effort, model);
+  return chooseModel(ai, picked.id, picked.way);
+}
+export type EffortChoice = { levels: [string, string][]; on: string; pick(id: string): Promise<void> | void };
+/* the Effort column for this model (works with either local H.status.ai or a target server's `aiStatus`) */
+export function effortChoiceFor(
+  ai: string,
+  model: string,
+  effort: string,
+  aiStatus: any,
+  onPickModel: (id: string, way: string) => Promise<void> | void,
+  onPickEffort: (id: string) => Promise<void> | void,
+): EffortChoice | null {
+  const r = rowOf(ai, model, aiStatus);
+  if (r && r.levels) {
+    const ways = Object.keys(r.levels).sort((a, b) => wayRank(a) - wayRank(b));
+    return { levels: ways.map((w) => [w, wayName(w)] as [string, string]), on: levelOf(model), pick: (id) => onPickModel(r.levels![id], id) };
+  }
+  const caps = aiStatus !== undefined ? ((aiStatus?.caps || {})[ai] || {}) : H.caps(ai);
+  if (caps.effort === false || (aiStatus !== undefined && ai !== "claude" && caps.effort !== true)) return null;
+  /* Gemini's orchestrators think as hard as they choose: no effort is picked for them (antigravity.rs takes_effort) */
+  if (ai === "gemini" && /orchestrator/i.test(model)) return null;
+  return { levels: EFFORTS, on: effort, pick: onPickEffort };
 }
 /* the Effort column for this model: the family's own ways, else every effort where the AI takes one, else none (an
    AI whose models carry their own) */
-export function effortChoice(ai: string, model: string, effort: string): { levels: [string, string][]; on: string; pick(id: string): Promise<void> | void } | null {
-  const r = rowOf(ai, model);
-  if (r && r.levels) {
-    const ways = Object.keys(r.levels).sort((a, b) => wayRank(a) - wayRank(b));
-    return { levels: ways.map((w) => [w, wayName(w)] as [string, string]), on: levelOf(model), pick: (id) => chooseModel(ai, r.levels![id], id) };
-  }
-  if (H.caps(ai).effort === false) return null;
-  /* Gemini's orchestrators think as hard as they choose: no effort is picked for them (antigravity.rs takes_effort) */
-  if (ai === "gemini" && /orchestrator/i.test(model)) return null;
-  return { levels: EFFORTS, on: effort, pick: (id) => pickEffort(ai, id) };
+export function effortChoice(ai: string, model: string, effort: string): EffortChoice | null {
+  return effortChoiceFor(ai, model, effort, undefined, (id, way) => chooseModel(ai, id, way), (id) => pickEffort(ai, id));
 }
 /* OpenCode's models come from several providers ("OpenCode Go · glm-5.3"): [the provider, the model], or ["", name] */
-export function modelParts(ai: string, name: string): [string, string] {
-  const at = H.caps(ai).grouped_models ? name.indexOf(" · ") : -1;
+export function modelParts(ai: string, name: string, aiStatus?: any): [string, string] {
+  const caps = aiStatus !== undefined ? ((aiStatus?.caps || {})[ai] || {}) : H.caps(ai);
+  const grouped = caps.grouped_models ?? (ai === "opencode");
+  const at = grouped ? name.indexOf(" · ") : -1;
   return at < 0 ? ["", name] : [name.slice(0, at), name.slice(at + 3)];
 }
 /* The picker's left side: a chat that has started carries on with the other AI, handed the chat so far. */
