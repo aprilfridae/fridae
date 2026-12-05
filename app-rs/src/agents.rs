@@ -2641,9 +2641,18 @@ fn own_writer(w: &Writer, older: &str) -> crate::compact::Try {
     let ai = ai_id(&w.ai);
     let fork = w.session.clone().filter(|_| ai == "claude");
     // (keys and passwords masked in what any writer is sent, as in what comes back: `compact::mask`)
-    let asked = if fork.is_some() { crate::compact::OWN_PROMPT.to_string() } else { crate::compact::prompt_for(&crate::compact::mask(older)) };
-    let (who, text) = (w.clone(), asked.clone());
-    crate::compact::Try { ai, account: w.account, model: w.model.clone().unwrap_or_default(), prompt: asked, run: Box::new(move |cancel| own_writes(&who, fork.as_deref(), &text, &cancel)) }
+    let text = if fork.is_some() { crate::compact::OWN_PROMPT.to_string() } else { crate::compact::prompt_for(&crate::compact::mask(older)) };
+    #[cfg(test)]
+    let asked = text.clone();
+    let who = w.clone();
+    crate::compact::Try {
+        ai,
+        account: w.account,
+        model: w.model.clone().unwrap_or_default(),
+        #[cfg(test)]
+        prompt: asked,
+        run: Box::new(move |cancel| own_writes(&who, fork.as_deref(), &text, &cancel)),
+    }
 }
 
 /// See `own_writer`: the run itself, ended at once when told to give up.
@@ -2672,10 +2681,10 @@ pub(crate) fn own_writes_within(w: &Writer, fork: Option<&str>, text: &str, canc
             let cmd = match fork {
                 // in the chat's own folder, where its conversation is (never another folder's)
                 Some(session) => crate::compact::own_claude_command(&exe, name, session, model, w.folder.as_deref().ok_or("The chat's folder is not known.")?),
-                None => crate::compact::own_claude_text_command(&exe, name, model, &folder),
+                None => crate::compact::claude_command(&exe, name, &folder, model),
             };
             let cmd = cmd.ok_or("The account's folder is not there.")?;
-            return crate::compact::own_writes(cmd, text.to_string(), limit, cancel, &crate::compact::claude_printed);
+            return crate::compact::own_writes(cmd, text.to_string(), limit, cancel, &crate::compact::claude_answer);
         }
         "gemini" => {
             let mut cmd = Command::new(&exe);
@@ -8800,21 +8809,10 @@ struct SavedSummary {
 #[cfg(not(test))]
 static SAVED_SUMMARIES: LazyLock<Mutex<HashMap<PathBuf, (SystemTime, u64, SavedSummary)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn listed() -> Vec<Value> {
-    listed_and_archived().0
-}
-
 /// Both non-archived (`listed`) and archived (`archived`) saved chats, read in a single pass over `chats/`.
 pub fn listed_and_archived() -> (Vec<Value>, Vec<Value>) {
     let open: Vec<String> = agents().iter().map(|a| a.id.clone()).collect();
     saved_in_split(&paths::work("chats"), &open)
-}
-
-/// Archived chats (`archive_chat`), newest first: Settings › Chats lists them, to open or put back.
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn archived() -> Vec<Value> {
-    listed_and_archived().1
 }
 
 /// The chats pinned to the top of their project in the sidebar: the open ones, and the saved ones (they come back
@@ -9860,15 +9858,10 @@ fn format_comma(n: usize) -> String {
     out
 }
 
-/// The raw text of `About you` from unified memory (falling back to `Knowledge/About you.md` when absent).
-pub(crate) fn about_you_read(home: &std::path::Path) -> String {
-    crate::memory::read_about_you(home)
-}
-
 /// About you block placed in every AI's instructions right before House rules, with its fullness gauge; empty when
 /// missing or empty.
 fn about_you_part(home: &std::path::Path) -> String {
-    let raw = about_you_read(home);
+    let raw = crate::memory::read_about_you(home);
     let t = raw.lines().filter(|l| !l.trim_start().starts_with("# ")).collect::<Vec<_>>().join("\n").trim().to_string();
     if t.is_empty() {
         return String::new();
@@ -14135,8 +14128,8 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         a.st.lock().unwrap().log.push(json!({"kind": "user", "text": "Build the shop"}));
         AGENTS.lock().unwrap().push(a.clone());
         a.save();
-        let listed = |id: &str| listed().iter().any(|c| c["id"] == id);
-        let is_archived = |id: &str| archived().iter().any(|c| c["id"] == id);
+        let listed = |id: &str| listed_and_archived().0.iter().any(|c| c["id"] == id);
+        let is_archived = |id: &str| listed_and_archived().1.iter().any(|c| c["id"] == id);
         // pinned while open: listed as pinned, and saved so
         assert!(set_pinned(&a.id, true));
         assert!(pinned(&[]).contains(&a.id));

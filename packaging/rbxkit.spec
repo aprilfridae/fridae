@@ -19,13 +19,16 @@ for folder, dirs, files in os.walk(os.path.join(HERE, "ui")):
 # go in, the Roblox guides whole (the one-time move copies them into Knowledge)
 datas += build_datas.vault_datas(HERE)
 datas.append((os.path.join(HERE, "README.md"), "."))
-datas.append((os.path.join(SRC, "routing.txt"), "."))
 datas.append((os.path.join(HERE, "THIRD_PARTY.md"), "."))
 # the promo engine's install copies this Remotion project into the engine folder; its node_modules are
 # installed there by npm, never shipped (from source, `npm` may have left one here)
 for folder, dirs, files in os.walk(os.path.join(HERE, "promo")):
     dirs[:] = [d for d in dirs if d != "node_modules"]
-    datas += [(os.path.join(folder, f), os.path.relpath(folder, HERE)) for f in files if f != ".DS_Store"]
+    datas += [
+        (os.path.join(folder, f), os.path.relpath(folder, HERE))
+        for f in files
+        if f not in (".DS_Store", "font_metrics.py") and not f.endswith((".test.mjs", ".test.ts"))
+    ]
 hidden = ["rbx", "rbxtex", "rbximg", "rbximage", "rbxvideo", "rbxpack", "rbxgen", "rbxkit_mcp", "rbxpaths",
           "rbxstudio", "rbxproject", "rbxeconomy", "rbxmarket", "rbxresearch", "rbxteam", "rbxboard", "rbxstage", "rbxroster", "rbxvault", "rbxnotes", "rbxupkeep", "rbxskills", "rbxlearn", "rbxcodemap", "rbxcategories",
           "rbxpromo", "rbxpromo.cli", "rbxpromo.tool", "rbxpromo.engine", "rbxpromo.probe", "rbxpromo.reference",

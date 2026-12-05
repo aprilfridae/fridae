@@ -905,13 +905,6 @@ pub fn model_name(id: &str) -> String {
     })
 }
 
-/// What OpenCode can do in Full auto or in Studio that Claude Code cannot there, as one plain line the page shows under
-/// the message box. Nothing known: Claude Code runs both with every check off, while OpenCode keeps its deny rules
-/// (measured, see DEVELOPING.md). A gap found later goes here.
-pub fn gaps() -> Value {
-    json!({"full": null, "studio": null})
-}
-
 // -------------------------------------------------------------- permissions
 
 /// A path as a pattern: OpenCode's patterns know only `*` and `?`, so those characters in a path become `?` (one

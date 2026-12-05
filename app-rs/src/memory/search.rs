@@ -4,11 +4,15 @@ use std::{
     collections::{BTreeMap, HashSet},
     fs,
     path::Path,
+    sync::{
+        Arc, LazyLock, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use serde_json::{Value, json};
 
-use super::{MemoryEntry, MemoryStore};
+use super::MemoryStore;
 use crate::categories;
 
 #[derive(Clone, Debug)]
@@ -92,6 +96,43 @@ fn build_doc(id: String, kind: String, title: String, body: String, project: Opt
     Doc { id, kind, title, body, project, tags, readonly, tf, len: len.max(1.0) }
 }
 
+/// One tokenized build of the store, reused until the store's next write. Building it means tokenizing
+/// every memory entry, which used to happen on each search (tens of milliseconds with a few hundred notes).
+struct Index {
+    dir: std::path::PathBuf,
+    rev: u64,
+    docs: Arc<Vec<Doc>>,
+}
+
+/// The most documents one search scores: the store's entries first, bundled guides for the rest.
+const MAX_DOCS: usize = 400;
+
+static INDEX: LazyLock<Mutex<Option<Index>>> = LazyLock::new(|| Mutex::new(None));
+static INDEX_BUILDS: AtomicU64 = AtomicU64::new(0);
+
+fn memory_docs(store: &MemoryStore) -> Arc<Vec<Doc>> {
+    let rev = store.revision();
+    if let Some(index) = INDEX.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if index.rev == rev && index.dir == store.dir() {
+            return index.docs.clone();
+        }
+    }
+    let docs: Vec<Doc> = store
+        .all_live()
+        .into_iter()
+        .map(|e| build_doc(e.id, e.kind.as_str().into(), e.title, e.content, e.project, e.tags, false))
+        .collect();
+    INDEX_BUILDS.fetch_add(1, Ordering::Relaxed);
+    let docs = Arc::new(docs);
+    *INDEX.lock().unwrap_or_else(|e| e.into_inner()) = Some(Index { dir: store.dir().to_path_buf(), rev, docs: docs.clone() });
+    docs
+}
+
+#[cfg(test)]
+fn index_builds() -> u64 {
+    INDEX_BUILDS.load(Ordering::Relaxed)
+}
+
 fn snippet_of(body: &str, terms: &[String]) -> String {
     let collapsed = body.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
     if collapsed.chars().count() <= 240 {
@@ -109,8 +150,8 @@ fn snippet_of(body: &str, terms: &[String]) -> String {
     if start_byte > 0 { format!("...{slice}...") } else { format!("{slice}...") }
 }
 
-fn collect_guides(dir: &Path, root: &Path, out: &mut Vec<Doc>, depth: usize) {
-    if depth > 4 || out.len() >= 400 {
+fn collect_guides(dir: &Path, root: &Path, out: &mut Vec<Doc>, depth: usize, limit: usize) {
+    if depth > 4 || out.len() >= limit {
         return;
     }
     let Ok(rd) = fs::read_dir(dir) else { return };
@@ -122,7 +163,7 @@ fn collect_guides(dir: &Path, root: &Path, out: &mut Vec<Doc>, depth: usize) {
         }
         let Ok(ft) = entry.file_type() else { continue };
         if ft.is_dir() {
-            collect_guides(&p, root, out, depth + 1);
+            collect_guides(&p, root, out, depth + 1, limit);
         } else if ft.is_file() && name.ends_with(".md") {
             if let Ok(content) = fs::read_to_string(&p) {
                 let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/");
@@ -159,22 +200,22 @@ pub fn search(
         let mut seen = HashSet::new();
         tokenize(query).into_iter().filter(|t| seen.insert(t.clone())).collect()
     };
-    let live: Vec<MemoryEntry> = store.all_live();
+    let live = memory_docs(store);
     let proj_key = project.map(str::trim).filter(|s| !s.is_empty()).map(categories::path_key);
 
-    let mut docs: Vec<Doc> = live
-        .into_iter()
-        .map(|e| build_doc(e.id, e.kind.as_str().into(), e.title, e.content, e.project, e.tags, false))
-        .collect();
-
+    let mut guides: Vec<Doc> = Vec::new();
     if include_roblox_guides {
         if let Some(kit) = kit_dir {
             let bundled = kit.join("vault");
             if bundled.is_dir() {
-                collect_guides(&bundled, &bundled, &mut docs, 0);
+                // Keep the old ceiling on the whole document set: the guides only take the room the
+                // store's own entries leave under `MAX_DOCS`, so a large store cannot make search read
+                // every guide file.
+                collect_guides(&bundled, &bundled, &mut guides, 0, MAX_DOCS.saturating_sub(live.len()));
             }
         }
     }
+    let docs: Vec<&Doc> = live.iter().chain(guides.iter()).collect();
 
     if docs.is_empty() {
         return Vec::new();
@@ -186,12 +227,12 @@ pub fn search(
             .filter(|d| !d.readonly)
             .take(limit)
             .map(|d| SearchHit {
-                id: d.id,
-                kind: d.kind,
-                title: d.title,
+                id: d.id.clone(),
+                kind: d.kind.clone(),
+                title: d.title.clone(),
                 snippet: snippet_of(&d.body, &[]),
-                project: d.project,
-                tags: d.tags,
+                project: d.project.clone(),
+                tags: d.tags.clone(),
                 readonly: d.readonly,
                 score: 1.0,
             })
@@ -209,8 +250,8 @@ pub fn search(
         df.insert(term.as_str(), count);
     }
 
-    let mut scored = Vec::new();
-    for doc in docs {
+    let mut scored: Vec<(usize, f64)> = Vec::new();
+    for (i, doc) in docs.iter().enumerate() {
         let mut score = 0.0;
         for term in &q_terms {
             let tf = *doc.tf.get(term.as_str()).unwrap_or(&0.0);
@@ -232,21 +273,27 @@ pub fn search(
                 None => {}
             }
         }
-        scored.push(SearchHit {
-            id: doc.id,
-            kind: doc.kind,
-            title: doc.title,
-            snippet: snippet_of(&doc.body, &q_terms),
-            project: doc.project,
-            tags: doc.tags,
-            readonly: doc.readonly,
-            score,
-        });
+        scored.push((i, score));
     }
 
-    scored.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.id.cmp(&b.id)));
+    scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| docs[a.0].id.cmp(&docs[b.0].id)));
     scored.truncate(limit);
     scored
+        .into_iter()
+        .map(|(i, score)| {
+            let doc = docs[i];
+            SearchHit {
+                id: doc.id.clone(),
+                kind: doc.kind.clone(),
+                title: doc.title.clone(),
+                snippet: snippet_of(&doc.body, &q_terms),
+                project: doc.project.clone(),
+                tags: doc.tags.clone(),
+                readonly: doc.readonly,
+                score,
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -254,8 +301,12 @@ mod tests {
     use super::*;
     use crate::memory::MemoryKind;
 
+    /// The index cache is one process-wide slot, so tests that search must not run side by side.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
     #[test]
     fn bm25_searches_memory_and_optional_bundled_guides() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = std::env::temp_dir().join(format!("fridae_mem_search_{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         let store = MemoryStore::open(&tmp.join("mem"));
@@ -276,6 +327,32 @@ mod tests {
         let with_guides = search(&store, Some(&kit), "Atmosphere FogEnd", None, true, 10);
         assert_eq!(with_guides.len(), 1);
         assert!(with_guides[0].readonly);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn the_index_is_rebuilt_only_when_the_store_changes() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("fridae_mem_index_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let store = MemoryStore::open(&tmp.join("mem"));
+        store.upsert("note/a", MemoryKind::Note, "Alpha", "alpha body about loops", None, vec![], "test").unwrap();
+
+        let before = index_builds();
+        let first = search(&store, None, "alpha", None, false, 5);
+        assert_eq!(first.len(), 1);
+        let built = index_builds();
+        assert_eq!(built, before + 1, "the first search builds the index");
+
+        let second = search(&store, None, "alpha", None, false, 5);
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].id, first[0].id);
+        assert_eq!(index_builds(), built, "an unchanged store reuses the index");
+
+        store.upsert("note/b", MemoryKind::Note, "Beta", "alpha again", None, vec![], "test").unwrap();
+        assert_eq!(search(&store, None, "alpha", None, false, 5).len(), 2);
+        assert_eq!(index_builds(), built + 1, "a write rebuilds it once");
 
         let _ = fs::remove_dir_all(&tmp);
     }

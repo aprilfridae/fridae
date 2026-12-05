@@ -5,7 +5,7 @@
 import json, os, secrets, sys
 
 import rbxpaths
-from rbxpaths import KIT, WORK
+from rbxpaths import WORK
 
 _WORK_AT_START = WORK
 MIN_SIZE, MAX_SIZE = 16, 4096   # pixels a side an icon may be made at

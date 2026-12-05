@@ -3487,7 +3487,7 @@ wry on WebKitGTK 4.1, arboard. `cargo build --no-default-features` has no window
   packaged `fridae-cli` runs), `install.py` (the from-source installer, also read by `rbxskills`) and `routing.txt`.
   From source, `rbxpaths.SRC` is this folder and `rbxpaths.KIT` the repo's top folder; packaged, both are the bundle.
 - `packaging/` - the builds: `build_app.py` and `build_exe.bat` (Windows), `build_mac.py`, `build_linux.py`,
-  `rbxkit.spec` (PyInstaller, run from the top folder), `build_datas.py`, `publish.py`, `make_release.py`, and
+  `rbxkit.spec` (PyInstaller, run from the top folder), `build_datas.py`, `publish.py`, and
   `docker/`, `linux/`. `publish.py` releases in two runs: the first bumps `VERSION` and stops; commit and push that,
   then run it again, and the tag is made from the pushed commit (so the Mac and Linux builds read the new version).
   `.github/workflows/checks.yml` runs clippy (only the `clippy.toml` bans fail it, such as spawning without
@@ -3500,7 +3500,7 @@ wry on WebKitGTK 4.1, arboard. `cargo build --no-default-features` has no window
   borrows the project's objects, with `GIT_CONFIG_NOSYSTEM=1` and an empty global config: nothing in the project's
   `.git/config`, `~/.gitconfig` or the system's git settings takes part in the push that holds the token (proxy
   environment variables still apply). It pushes `<sha>:refs/heads/<branch>` to the pinned `https://github.com/...` URL.
-- `install/` - from source on Windows: `install.bat`, `rbx.cmd`; and `START-HERE-app.txt` (the packaged app's
+- `install/` - from source on Windows: `install.bat`; and `START-HERE-app.txt` (the packaged app's
   `START HERE.txt`).
 - `blender/` - the Blender tools.
 - `python/rbxkit_mcp.py` - the MCP server agents connect to.

@@ -2,7 +2,7 @@
 
 Machine actions print JSON to stdout. Errors exit non-zero with the message on stderr.
 """
-import json, os, sys
+import json, sys
 
 
 def _show(data):

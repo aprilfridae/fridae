@@ -33,7 +33,6 @@ BLOBS = "blobs"
 TRASH = ".trash"
 LOCK_WAIT, LOCK_STALE = 5.0, 10.0
 BLOB_DAYS = 90
-BY_VALUES = ("reviewer", "user", "cleanup")  # and "ai:<chat id>"
 
 
 def learn_dir():
@@ -979,11 +978,8 @@ def expire(now):
 
 
 # ------------------------------------------------------------ rbx learn
-def _print(data, as_json):
-    if as_json:
-        print(json.dumps(data, ensure_ascii=False, indent=1))
-    else:
-        print(data if isinstance(data, str) else json.dumps(data, ensure_ascii=False, indent=1))
+def _print(data, as_json=True):
+    print(json.dumps(data, ensure_ascii=False, indent=1))
 
 
 def cmd_history(a):

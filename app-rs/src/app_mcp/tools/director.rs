@@ -79,7 +79,6 @@ fn all_defs() -> Vec<ToolDef> {
             hints: Hints::READ,
             access: reads,
             labels: labels_overview,
-            always_load: false,
             handler: overview,
         },
         ToolDef {
@@ -90,7 +89,6 @@ fn all_defs() -> Vec<ToolDef> {
             hints: Hints::WRITE,
             access: director_access,
             labels: labels_agents,
-            always_load: false,
             handler: agents_tool,
         },
         ToolDef {
@@ -101,7 +99,6 @@ fn all_defs() -> Vec<ToolDef> {
             hints: Hints::WRITE,
             access: director_access,
             labels: labels_jobs,
-            always_load: false,
             handler: jobs_tool,
         },
         ToolDef {
@@ -112,7 +109,6 @@ fn all_defs() -> Vec<ToolDef> {
             hints: Hints::WRITE,
             access: director_access,
             labels: labels_plans,
-            always_load: false,
             handler: plans_tool,
         },
     ]
@@ -1171,7 +1167,6 @@ mod tests {
         let names: Vec<&str> = test_defs.iter().map(|d| d.name).collect();
         assert_eq!(names, ["director_overview", "director_agents", "director_jobs", "director_plans"]);
         for d in &test_defs {
-            assert!(!d.always_load, "{} must be on-demand", d.name);
             let schema = (d.schema)();
             assert_eq!(schema["type"], "object", "{}", d.name);
             assert!(schema["properties"].is_object(), "{}", d.name);

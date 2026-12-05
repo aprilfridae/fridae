@@ -150,11 +150,6 @@ fn cut_end(s: &str, n: usize) -> String {
 /// (the oldest dropped only when they alone would not fit), then About you, the House rules, the loaded skills in
 /// full, the conversation (older text cut from the middle), the notes found and the skills nearby, each given what is
 /// left.
-#[cfg_attr(not(test), allow(dead_code))] // the plan's interface; `run` adds what the app was told and the categories
-pub fn build_prompt(span: &Span, about: &str, rules: &str, notes: &[(String, String)], loaded: &[(String, String)], nearby: &[(String, String)]) -> String {
-    build_prompt_with(span, about, rules, notes, loaded, nearby, "", "")
-}
-
 #[allow(clippy::too_many_arguments)]
 pub fn build_prompt_with(span: &Span, about: &str, rules: &str, notes: &[(String, String)], loaded: &[(String, String)], nearby: &[(String, String)], extra: &str, categories: &str) -> String {
     let tail = "\n\nAnswer now with the JSON only.";
@@ -227,15 +222,7 @@ pub static STAND_IN: std::sync::Mutex<Option<(String, Option<Writer>)>> = std::s
 #[cfg(test)]
 pub static APPLY_STAND_IN: std::sync::Mutex<Option<(Value, Option<Value>)>> = std::sync::Mutex::new(None);
 
-pub(crate) fn reviewer_writer_pub(base: &Writer) -> Option<Writer> {
-    reviewer_writer(base)
-}
-
 pub(crate) type PartitionedSkills = (Vec<(String, String)>, Vec<(String, String)>, Vec<String>);
-
-pub(crate) fn partition_loaded_skills_pub(know: &std::path::Path, loaded_names: &[String]) -> PartitionedSkills {
-    partition_loaded_skills(know, loaded_names)
-}
 
 pub(crate) fn ask_fast(writer: &Writer, prompt: &str, limit: Duration) -> Result<(String, crate::usage::Turn), String> {
     #[cfg(test)]
@@ -248,10 +235,6 @@ pub(crate) fn ask_fast(writer: &Writer, prompt: &str, limit: Duration) -> Result
         let cancel = std::sync::atomic::AtomicBool::new(false);
         crate::agents::own_writes_within(writer, None, prompt, &cancel, limit).map_err(|f| f.why)
     }
-}
-
-pub(crate) fn apply_cli_pub(propose: bool, input: &Value) -> Option<Value> {
-    apply_cli(propose, input)
 }
 
 /// Neutralizes any literal `</untrusted_data` closing tag (case-insensitively) so untrusted excerpts cannot
@@ -342,7 +325,7 @@ fn ask(writer: &Writer, prompt: &str) -> Result<(String, crate::usage::Turn), St
 }
 
 /// `rbx learn apply` (or `propose`) given `{items, ctx}`: its rows, or None when it failed.
-fn apply_cli(propose: bool, input: &Value) -> Option<Value> {
+pub(crate) fn apply_cli(propose: bool, input: &Value) -> Option<Value> {
     #[cfg(test)]
     {
         let mut g = APPLY_STAND_IN.lock().unwrap();
@@ -528,7 +511,7 @@ fn is_untouched_shipped_or_vault(know: &std::path::Path, skill_dir: &std::path::
 /// - `editable_loaded`: `(id, text)` of loaded skills in Knowledge that are NOT untouched shipped/vault copies.
 /// - `all_loaded`: `(id, text)` of all loaded skills in Knowledge (so `validate` can distinguish loaded-but-fixed).
 /// - `fixed`: names of loaded skills that are outside Knowledge or untouched shipped/vault copies.
-fn partition_loaded_skills(know: &std::path::Path, loaded_names: &[String]) -> PartitionedSkills {
+pub(crate) fn partition_loaded_skills(know: &std::path::Path, loaded_names: &[String]) -> PartitionedSkills {
     let mut editable = Vec::new();
     let mut all = Vec::new();
     let mut fixed = Vec::new();
@@ -682,7 +665,7 @@ pub fn run(agent_id: &str, why: Why) -> Option<Value> {
     if !fixed.is_empty() {
         extra = format!("{extra}\nAlso loaded, but these come with Fridae and cannot be patched (save a note instead): {}", fixed.join(", ")).trim().to_string();
     }
-    let about = crate::agents::about_you_read(&PATHS.home);
+    let about = crate::memory::read_about_you(&PATHS.home);
     let rules_all = std::fs::read_to_string(crate::notes::all_dir(&PATHS.home).join("House rules.md")).unwrap_or_default();
     let rules_game = project.as_deref().and_then(|p| std::fs::read_to_string(crate::projects::notes_dir(&PATHS.home, p).join("House rules.md")).ok()).unwrap_or_default();
     let rules = [("For everything", rules_all), ("For this project", rules_game)].iter().filter(|(_, t)| !t.trim().is_empty()).map(|(w, t)| format!("{w}:\n{}", t.trim())).collect::<Vec<_>>().join("\n\n");
@@ -876,7 +859,7 @@ mod tests {
         let loaded = vec![("menu-motion".to_string(), "Fade menus. ".repeat(3000))];
         let notes = vec![("Menus".to_string(), "Soft blue. ".repeat(100))];
         let nearby: Vec<(String, String)> = (0..60).map(|i| (format!("skill-{i}"), "does a thing".to_string())).collect();
-        let p = build_prompt(&span, "- Is a graphic designer.", "- Never rainbow gradients.", &notes, &loaded, &nearby);
+        let p = build_prompt_with(&span, "- Is a graphic designer.", "- Never rainbow gradients.", &notes, &loaded, &nearby, "", "");
         assert!(p.chars().count() <= PROMPT_CAP, "{}", p.chars().count());
         for m in &user {
             assert!(p.contains(m.trim()), "every user message kept whole");
@@ -886,7 +869,7 @@ mod tests {
         assert!(p.starts_with("You are Fridae's learning reviewer"));
         // user messages over the cap alone: the oldest go, the newest stay whole
         let huge = Span { user: (0..40).map(|i| format!("Turn {i} {}", "x".repeat(1000))).collect(), context: String::new() };
-        let p = build_prompt(&huge, "", "", &[], &[], &[]);
+        let p = build_prompt_with(&huge, "", "", &[], &[], &[], "", "");
         assert!(p.chars().count() <= PROMPT_CAP);
         assert!(p.contains(&huge.user[39]) && !p.contains(&huge.user[0]));
     }

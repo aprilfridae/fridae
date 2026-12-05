@@ -599,14 +599,14 @@ fn run_trajectory_sync_in(
         }
     };
 
-    // Always preserve `reviewer_writer_pub`'s chosen smaller reviewer model (never overwrite with the chat's primary model).
-    let Some(writer) = review::reviewer_writer_pub(&base) else {
+    // Always preserve `reviewer_writer`'s chosen smaller reviewer model (never overwrite with the chat's primary model).
+    let Some(writer) = review::reviewer_writer(&base) else {
         return;
     };
 
     let transcript = format_transcript(&log);
     let (editable_ids, prompt) = if ctx.verified_passed {
-        let (editable_loaded, _all_loaded, _fixed) = review::partition_loaded_skills_pub(know, &ctx.loaded_skills);
+        let (editable_loaded, _all_loaded, _fixed) = review::partition_loaded_skills(know, &ctx.loaded_skills);
         let editable_ids: Vec<String> = editable_loaded.into_iter().map(|(id, _)| id).collect();
         let existing_skills: Vec<String> = crate::skills::names(ctx.project.as_deref())
             .into_iter()
@@ -667,12 +667,12 @@ fn run_trajectory_sync_in(
             "by": "trajectory",
         }
     });
-    let _ = review::apply_cli_pub(propose, &input);
+    let _ = review::apply_cli(propose, &input);
 }
 
 /// Runs trajectory synthesis asynchronously on a background thread.
 ///
-/// Uses the smaller reviewer model without tools (`review::reviewer_writer_pub` + `review::ask_fast`),
+/// Uses the smaller reviewer model without tools (`review::reviewer_writer` + `review::ask_fast`),
 /// validates all items with `validate_trajectory_items`, applies or proposes via `rbx learn apply|propose`
 /// (respecting `auto_save` and the user's "Ask me first" setting), and invokes `on_notepad` when
 /// sanitized notepad updates are returned. At most one trajectory review runs per `chat_id` at a time.
@@ -956,7 +956,7 @@ mod tests {
         let asked = review::STAND_IN.lock().unwrap().take().unwrap().1.expect("model should be called");
         let applied = review::APPLY_STAND_IN.lock().unwrap().take().unwrap().1;
         assert_eq!(asked.model, review::reviewer_model("claude"), "must preserve reviewer_writer's smaller model");
-        assert!(applied.is_none(), "unverified mid-run must NEVER call apply_cli_pub: {applied:?}");
+        assert!(applied.is_none(), "unverified mid-run must NEVER call apply_cli: {applied:?}");
         assert_eq!(
             *captured.lock().unwrap(),
             vec![("checkpoint".to_string(), "Completed schema migration, running tests next".to_string())]

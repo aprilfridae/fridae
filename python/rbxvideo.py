@@ -7,7 +7,7 @@
 import json, os, sys
 
 import rbxpaths
-from rbxpaths import KIT, WORK
+from rbxpaths import WORK
 
 
 def imwrite(path, img, params=None):

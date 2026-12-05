@@ -9,7 +9,6 @@
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     fs,
-    hash::{Hash, Hasher},
     path::{Path, PathBuf},
     sync::{Condvar, LazyLock, Mutex},
     time::{Duration, Instant},
@@ -34,7 +33,9 @@ const MAX_SAVED_STREAMED: usize = 25;
 const ONLINE_GRACE_MS: u64 = 75_000;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
 const PERSIST_MIN_INTERVAL: Duration = Duration::from_secs(2);
+#[cfg(all(feature = "window", not(test)))]
 const STREAM_DEBOUNCE: Duration = Duration::from_millis(250);
+#[cfg(all(feature = "window", not(test)))]
 const STREAM_HEARTBEAT: Duration = Duration::from_secs(25);
 const READ_BUDGET: usize = 30_000;
 
@@ -1125,7 +1126,7 @@ fn open_agent_to_streamed(a: &Agent, include_events: bool) -> StreamedChat {
         ai: a.ai(),
         model: a.model(),
         runtime_mode: limits.runtime.as_str().to_string(),
-        interaction_mode: limits.interaction.as_str().to_string(),
+        interaction_mode: "default".into(),
         parent_chat_id: a.parent_id(),
         subagent: a.is_subagent(),
         updated_at: a.last_activity(),
@@ -1487,6 +1488,10 @@ fn unescape(s: &str) -> String {
 
 // ------------------------------------------------------------------------------------------------ desktop streaming & poll worker
 
+#[cfg(all(feature = "window", not(test)))]
+use std::hash::{Hash, Hasher};
+
+#[cfg(all(feature = "window", not(test)))]
 static WAKE: LazyLock<(Mutex<bool>, Condvar)> = LazyLock::new(|| (Mutex::new(false), Condvar::new()));
 
 /// Nudges the desktop chat-relay streamer after any local chat event or lifecycle change.

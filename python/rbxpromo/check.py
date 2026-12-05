@@ -13,7 +13,6 @@ median luminance of the rendered frame inside a box (the text is a minority of t
 drawn on a container such as the glass pill or ticket label see the container) with the text colour.
 """
 import json
-import math
 import os
 import re
 import subprocess

@@ -43,10 +43,6 @@ def kb_dir():
     return guides_dir()
 
 
-def own_mode():
-    return False
-
-
 def has_guides():
     """Whether bundled or local Roblox guides exist on disk."""
     return os.path.isdir(kb_dir())
@@ -135,8 +131,6 @@ def note_files():
     game's own notes, on that game's shelf only), not the user's own notes filed among them (the yours shelf)."""
     import rbxcategories
     files = []
-    if own_mode():  # the user's own vault: every note in Knowledge is theirs, on the yours shelf
-        return files
     kb = kb_dir()
     know = os.path.dirname(os.path.abspath(kb))
     mine = os.path.normcase(os.path.abspath(kb)) == os.path.normcase(os.path.abspath(os.path.join(rbxpaths.knowledge_dir(), "Roblox")))
@@ -279,7 +273,6 @@ class Docs(list):
     list's (the same floating-point operations in the same order). Never changed after it is made."""
 
     def stats(self, fields):
-        import threading
         from array import array
 
         import numpy as np
@@ -558,12 +551,6 @@ def main(idx=None):
         print(__doc__)
         return
     idx = idx or load_index()
-    if args[0] == "--read":
-        print_section(args[1], args[2] if len(args) > 2 else None, idx)
-        return
-    if args[0] == "--sections":
-        print_section(args[1], None, idx)
-        return
     if args[0] == "--api":  # check API names against the dated snapshot: --api TeleportService.ReserveServer AwardBadge
         for m in re.finditer(r"([A-Za-z0-9]+)(?:[.:]([A-Za-z0-9]+))?", " ".join(args[1:])):
             cls, mem = m.group(1), m.group(2)
@@ -574,7 +561,7 @@ def main(idx=None):
                 state = "current" if not st else "deprecated" + (f", use {st}" if isinstance(st, str) else "")
                 print(f"{c + '.' if c else ''}{mem or cls}: {state}")
         return
-    k, mode, words = 3, "compact", []
+    k, words = 3, []
     it = iter(args)
     for a in it:
         if a == "--":       # everything after it is the words to look for, even one that looks like an option
@@ -582,41 +569,17 @@ def main(idx=None):
             break
         if a == "-k":
             k = int(next(it))
-        elif a in ("--paths", "--json", "--full", "--brief"):
-            mode = a[2:]
         else:
             words.append(a)
     results, symptoms = search(" ".join(words), k, idx)
-    if mode == "json":
-        print(json.dumps({"results": [{"title": d["title"], "path": d["path"], "score": round(s, 2),
-                                       "tldr": d["tldr"] or d["summary"]} for s, d in results],
-                          "symptoms": [s["line"] for s in symptoms]}, indent=1))
-        return
     if not results:
         print("no match; try other words")
-        return
-    if mode == "paths":
-        for s, d in results:
-            print(f"{d['title']} | {d['path']}")
-        return
-    if mode == "full":
-        for s, d in results:
-            print(f"## {d['title']}  ({d['path']}, {d['kb']} KB)")
-            print(d["tldr"] or ("> " + d["summary"] if d["summary"] else "> (no summary)"))
-            print()
-        if symptoms:
-            print("Symptom matches (symptom | cause | fix | note):")
-            for s in symptoms:
-                print("- " + s["line"])
-            print()
-        print('Next: python "LihFolk Vault V2/_tools/vault.py" --read "<title>" "<heading words>"  (one section only)')
         return
     shown = set()
     for rank, (s, d) in enumerate(results, 1):
         bullets, more = tldr_parts(d)
         print(f"{rank}. {d['title']}")
-        brief = mode == "brief" and rank > 1
-        bullets = [b for b in (bullets[:2] if brief else bullets) if b not in shown]  # no repeats across notes
+        bullets = [b for b in bullets if b not in shown]  # no repeats across notes
         shown.update(bullets)
         if bullets:
             print("\n".join(bullets))
@@ -2261,7 +2224,6 @@ def _lookup_one(q, shelves, k, end, corpora):
 def lookup(queries, k=LOOKUP_K):
     """Passages for several questions at once, every part searched at the same time: [{query, via, hits:
     [{shelf, title, heading, text}]}] in the order asked, or a part's {"error"} when its search failed."""
-    import threading
     from concurrent.futures import ThreadPoolExecutor
     queries = [" ".join(str(q).split()) for q in queries if str(q).strip()][:LOOKUP_MAX]
     if not queries:

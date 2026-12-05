@@ -26,5 +26,5 @@ RUN set -eu; arch="$(uname -m)-unknown-linux-gnu"; \
     rm -f /tmp/rustup-init /tmp/rustup-init.sha256; \
     chmod -R a+rX /opt/rustup /opt/rust; \
     mkdir -p /opt/rustup/tmp /opt/rustup/downloads; chmod 1777 /opt/rustup/tmp /opt/rustup/downloads
-ENV PATH=/cargo/bin:/opt/rust/bin:$PATH CARGO_HOME=/cargo HOME=/tmp/home
+ENV HOME=/tmp/home
 RUN mkdir -p /tmp/home /cargo && chmod 1777 /tmp/home /cargo

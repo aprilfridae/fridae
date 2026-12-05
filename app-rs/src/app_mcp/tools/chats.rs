@@ -30,7 +30,6 @@ pub fn defs() -> Vec<ToolDef> {
         hints: READ_IDEM,
         access: reads,
         labels: labels_list,
-        always_load: false,
         handler: list,
     };
     let write = Hints::WRITE;
@@ -359,7 +358,7 @@ fn open_item(a: &Agent) -> Value {
     let limits = access::limits_of(a);
     json!({"chatId": a.id, "projectId": a.project().map(|p| project_id(&p)), "title": title, "link": chat_link(&a.id, &title),
            "status": status_of(a), "latestRunId": run_id(a.turn_started()), "ai": a.ai(), "model": a.model(),
-           "runtimeMode": limits.runtime.as_str(), "interactionMode": limits.interaction.as_str(), "parentChatId": a.parent_id(),
+           "runtimeMode": limits.runtime.as_str(), "interactionMode": "default", "parentChatId": a.parent_id(),
            "subagent": a.is_subagent(), "itemCount": a.log_snapshot().len(), "updatedAt": a.last_activity()})
 }
 
@@ -828,7 +827,7 @@ fn launch(call: &Call, args: &Map<String, Value>) -> Outcome {
     let caller = access::writing_caller(call.scope)?;
     let title = text(args, "title").ok_or_else(|| fail("invalid_request", "Pass a title."))?.to_string();
     let runtime = access::resolve_runtime(caller.limits.runtime, opt_text(args, "runtimeMode")?.as_deref())?;
-    access::resolve_interaction(caller.limits.interaction, opt_text(args, "interactionMode")?.as_deref())?;
+    access::resolve_interaction(opt_text(args, "interactionMode")?.as_deref())?;
     let message = opt_text(args, "message")?.filter(|m| !m.trim().is_empty());
     if let Some(m) = &message {
         max_len("message", m, MAX_MESSAGE)?;
@@ -1077,7 +1076,7 @@ fn configure(call: &Call, args: &Map<String, Value>) -> Outcome {
         }
     }
     let limits = access::limits_of(&target);
-    Ok(json!({"chatId": target.id, "modelSelection": selection_of(&target), "runtimeMode": limits.runtime.as_str(), "interactionMode": limits.interaction.as_str()}))
+    Ok(json!({"chatId": target.id, "modelSelection": selection_of(&target), "runtimeMode": limits.runtime.as_str(), "interactionMode": "default"}))
 }
 
 fn queue(call: &Call, args: &Map<String, Value>) -> Outcome {

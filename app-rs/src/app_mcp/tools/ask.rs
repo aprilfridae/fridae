@@ -31,7 +31,6 @@ pub fn defs() -> Vec<ToolDef> {
         hints: Hints::WRITE,
         access: writes_threads,
         labels,
-        always_load: false,
         handler: ask,
     }]
 }

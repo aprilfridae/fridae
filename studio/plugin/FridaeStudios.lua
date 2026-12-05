@@ -547,7 +547,6 @@ end
 -- ------------------------------------------------------------------ the link
 local results = {}
 local MAX_RESULTS = 200
-local syncSeq = 0
 local pushInFlight = false
 local function restoreLogs(sentLogs)
 	for i = #sentLogs, 1, -1 do
@@ -559,8 +558,6 @@ local function restoreLogs(sentLogs)
 end
 
 local function sync(longWait)
-	syncSeq += 1
-	local mySeq = syncSeq
 	local body = { dm = DM, version = VERSION, place = { name = game.Name, id = game.PlaceId }, logs = logs, results = results }
 	local sentSelectionVer = nil
 	if EDIT then
@@ -611,9 +608,6 @@ local function sync(longWait)
 	end
 	if sentSelectionVer and sentSelectionVer > selectionAcked then
 		selectionAcked = sentSelectionVer
-	end
-	if mySeq ~= syncSeq then
-		return true, {}
 	end
 	local decoded
 	pcall(function()

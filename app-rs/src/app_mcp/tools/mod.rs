@@ -353,7 +353,7 @@ mod tests {
         assert_eq!(desc("project_delete"), "Delete one project. Nonempty needs `force: true`. Folder on disk stays. Its result confirms it.");
         assert_eq!(desc("ask_user"), "Ask the user one question as a card with 2 to 4 choices, your pick first. Then end your turn: the answer comes as the user's next message. One question at a time.");
         let caps = defs().into_iter().next().unwrap();
-        assert!(!caps.always_load && caps.hints.read_only && caps.hints.idempotent);
+        assert!(caps.hints.read_only && caps.hints.idempotent);
         for d in defs() {
             let schema = (d.schema)();
             assert_eq!(schema["type"], "object", "{}", d.name);

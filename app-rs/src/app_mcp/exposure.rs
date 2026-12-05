@@ -148,7 +148,6 @@ pub fn defs() -> Vec<ToolDef> {
             hints: Hints { read_only: true, destructive: false, idempotent: false, open_world: true },
             access: reads_as_caller,
             labels: search_labels,
-            always_load: false,
             handler: search_handler,
         },
         ToolDef {
@@ -159,7 +158,6 @@ pub fn defs() -> Vec<ToolDef> {
             hints: Hints { read_only: false, destructive: true, idempotent: false, open_world: false },
             access: reads_as_caller,
             labels: call_labels,
-            always_load: false,
             handler: call_handler,
         },
     ]

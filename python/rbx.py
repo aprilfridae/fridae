@@ -255,7 +255,6 @@ def cmd_doctor(a):
     else:
         row(False, "Blender", "not found", "install from blender.org, or: rbx doctor --blender <path to blender.exe>")
 
-    import rbxpaths
     studio = rbxpaths.studio_content_dir()
     if not rbxpaths.STUDIO_HERE:
         detail = "not available on Linux (Roblox makes no Linux version; everything that doesn't need Studio still works)"

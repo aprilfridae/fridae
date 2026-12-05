@@ -12,7 +12,7 @@ What the numbers can and cannot say: "players" is how many are in a game at this
 chart shows only about its top hundred; a game that is in a chart has already succeeded, so the failures are
 invisible; nothing here measures how long players stay or what a game earns, only that it is in Top Earning.
 """
-import datetime, json, statistics, time, uuid
+import datetime, statistics, time, uuid
 
 from rbxmarket import GAMES, MarketError, _get
 

@@ -8,12 +8,12 @@ In a script run by `rbx.py tex`, everything here is on the `rbx` object:
     rbx.draw_texture("Puff", a, size=256)
     rbx.draw_flipbook("Burst", lambda t, size: ..., grid=4)
 """
-import glob, hashlib, json, math, os, secrets, shutil, sys, types
+import hashlib, json, math, os, secrets, sys, types
 import numpy as np
 from PIL import Image, ImageDraw
 
 import rbxpaths
-from rbxpaths import KIT, WORK
+from rbxpaths import WORK
 _WORK_AT_START = WORK
 Image.MAX_IMAGE_PIXELS = 64_000_000
 SHEET = 1024
@@ -450,7 +450,6 @@ def contact_sheet(paths, out, tile=384):
 # ------------------------------------------------------------------- preview
 def studio_content_dir():
     """Studio's textures folder on this computer (Windows or Mac), or None."""
-    import rbxpaths
     content = rbxpaths.studio_content_dir()
     return os.path.join(content, "textures") if content else None
 

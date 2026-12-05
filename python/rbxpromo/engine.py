@@ -281,9 +281,6 @@ def require_ready():
                           "it continues where it stopped.")
 
 
-_require_ready = require_ready      # old name
-
-
 # ---------------------------------------------------------------- running things
 
 def node_env():

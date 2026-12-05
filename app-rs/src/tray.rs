@@ -6,7 +6,6 @@ use tao::event_loop::EventLoopProxy;
 use crate::window::Ui;
 
 pub struct Tray {
-    #[allow(dead_code)]
     proxy: EventLoopProxy<Ui>,
     inner: Option<imp::Handle>,
 }

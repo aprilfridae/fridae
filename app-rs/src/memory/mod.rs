@@ -13,7 +13,10 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::{LazyLock, Mutex},
+    sync::{
+        LazyLock, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -219,7 +222,12 @@ pub struct MemoryStore {
     dir: PathBuf,
     entries: Mutex<BTreeMap<String, MemoryEntry>>,
     hlc_last: Mutex<(u64, u32)>,
+    /// Changes on every write, so derived indexes (search) can reuse one build until the next change.
+    rev: AtomicU64,
 }
+
+/// Source of every store revision, so two stores opened on one folder (a reopen) never share a revision number.
+static NEXT_REV: AtomicU64 = AtomicU64::new(1);
 
 static SHARED: LazyLock<MemoryStore> = LazyLock::new(|| MemoryStore::open(&store_dir()));
 
@@ -247,7 +255,13 @@ impl MemoryStore {
             dir: dir.to_path_buf(),
             entries: Mutex::new(map),
             hlc_last: Mutex::new(max_hlc),
+            rev: AtomicU64::new(NEXT_REV.fetch_add(1, Ordering::Relaxed)),
         }
+    }
+
+    /// Changes on every store write (unique across stores in this process); an unchanged value means a derived index is still current.
+    pub fn revision(&self) -> u64 {
+        self.rev.load(Ordering::Relaxed)
     }
 
     pub fn dir(&self) -> &Path {
@@ -275,6 +289,8 @@ impl MemoryStore {
     }
 
     fn persist_locked(&self, map: &BTreeMap<String, MemoryEntry>) -> Result<(), String> {
+        // The map has already changed, so bump before writing: a failed write still invalidates derived indexes.
+        self.rev.store(NEXT_REV.fetch_add(1, Ordering::Relaxed), Ordering::Relaxed);
         ensure_private_dir(&self.dir)?;
         let entries: Vec<Value> = map.values().map(MemoryEntry::to_json).collect();
         let payload = json!({

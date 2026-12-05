@@ -78,16 +78,6 @@ def _eval_mesh_bounds(obj):
     return lo, hi
 
 
-def _eval_mesh_points(obj):
-    dg = bpy.context.evaluated_depsgraph_get()
-    ev = obj.evaluated_get(dg)
-    me = ev.to_mesh()
-    mw = obj.matrix_world
-    pts = [mw @ v.co for v in me.vertices]
-    ev.to_mesh_clear()
-    return pts
-
-
 def bounds(obj_or_list):
     """World-space (min, max) Vectors of one object or a list, modifiers applied."""
     objs = obj_or_list if isinstance(obj_or_list, (list, tuple)) else [obj_or_list]
@@ -377,7 +367,6 @@ def render_icons(collections, out_dir, size=512, view="iso", ortho=True, transpa
     done = []
     try:
         _workbench(scene, size, background, transparent)
-        scene.display.shading.show_shadows = False
         cam = _camera()
         for cname in collections:
             objs = meshes(cname)

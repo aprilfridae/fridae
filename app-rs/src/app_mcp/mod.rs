@@ -136,8 +136,6 @@ pub struct ToolDef {
     pub access: fn(&Map<String, Value>) -> Access,
     /// Per call (tools with an `action`).
     pub labels: fn(&Map<String, Value>) -> (Labels, Summary),
-    /// `_meta {"anthropic/alwaysLoad": true}` in tools/list (Claude defers the rest).
-    pub always_load: bool,
     pub handler: fn(&Call, &Map<String, Value>) -> Outcome,
 }
 
@@ -180,13 +178,12 @@ pub fn fail(code: &'static str, message: impl Into<String>) -> Failure {
 }
 
 /// T3's failure codes (contracts/orchestratorMcp.ts) and Fridae's card's three.
-pub const CODES: [&str; 19] = [
+pub const CODES: [&str; 18] = [
     "capability_denied",
     "parent_not_active",
     "provider_unavailable",
     "model_unavailable",
     "runtime_mode_escalation_denied",
-    "interaction_mode_escalation_denied",
     "task_not_found",
     "task_not_cancellable",
     "thread_not_found",
@@ -220,14 +217,6 @@ pub fn crash_result() -> Value {
 const MAX_NAMED_ARGUMENTS: usize = 5;
 const MAX_ARGUMENT_NAME_CHARS: usize = 64;
 
-/// T3's cutText: at most `max` characters, then "…".
-fn cut_text(text: &str, max: usize) -> String {
-    match text.char_indices().nth(max) {
-        Some((at, _)) => format!("{}…", &text[..at]),
-        None => text.to_string(),
-    }
-}
-
 /// The arguments a tool accepts (the keys of its schema's `properties`), with null fields dropped (optional fields
 /// accept null). An argument it does not list is refused by name, as T3's advertisedArgumentsOnly does.
 pub fn check_args(def: &ToolDef, args: &Map<String, Value>) -> Result<Map<String, Value>, String> {
@@ -235,7 +224,7 @@ pub fn check_args(def: &ToolDef, args: &Map<String, Value>) -> Result<Map<String
     let accepted: Vec<String> = schema["properties"].as_object().map(|p| p.keys().cloned().collect()).unwrap_or_default();
     let unknown: Vec<&String> = args.keys().filter(|k| !accepted.contains(k)).collect();
     if !unknown.is_empty() {
-        let named: Vec<String> = unknown.iter().take(MAX_NAMED_ARGUMENTS).map(|k| Value::String(cut_text(k, MAX_ARGUMENT_NAME_CHARS)).to_string()).collect();
+        let named: Vec<String> = unknown.iter().take(MAX_NAMED_ARGUMENTS).map(|k| Value::String(tools::cut(k, MAX_ARGUMENT_NAME_CHARS)).to_string()).collect();
         let more = if unknown.len() > named.len() { format!(" and {} more", unknown.len() - named.len()) } else { String::new() };
         let accepted_text = if accepted.is_empty() { "none".to_string() } else { accepted.join(", ") };
         return Err(format!("Unknown argument{} {}{more}. Accepted arguments: {accepted_text}.", if unknown.len() == 1 { "" } else { "s" }, named.join(", ")));
@@ -570,7 +559,6 @@ fn test_defs() -> Vec<ToolDef> {
         hints: Hints::READ,
         access: reads,
         labels: labels_read,
-        always_load: false,
         handler: read,
     };
     vec![
@@ -579,7 +567,7 @@ fn test_defs() -> Vec<ToolDef> {
         ToolDef { name: "test_panic", schema: schema_none, handler: panicking, ..base },
         ToolDef { name: "test_count", schema: schema_count, hints: Hints::WRITE, access: starts, handler: counting, ..base },
         ToolDef { name: "test_write", schema: schema_none, hints: Hints::WRITE, access: writes, handler: writing, ..base },
-        ToolDef { name: "test_wait", schema: schema_none, always_load: true, handler: waiting, ..base },
+        ToolDef { name: "test_wait", schema: schema_none, handler: waiting, ..base },
         ToolDef { name: "test_count_badlabels", schema: schema_count, labels: bad_labels, handler: counting, ..base },
     ]
 }
@@ -625,7 +613,7 @@ mod tests {
         let text: Value = serde_json::from_str(f["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(text, json!({"_tag": "FridaeToolFailure", "code": "thread_not_found", "message": "x"}));
         assert_eq!(crash_result()["content"][0]["text"], "Tool execution failed due to an internal server error.");
-        assert_eq!(CODES.len(), 19);
+        assert_eq!(CODES.len(), 18);
         assert!(CODES.contains(&"timed_out") && CODES.contains(&"target_required"));
     }
 

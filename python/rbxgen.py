@@ -16,7 +16,7 @@ Where the image comes from, in order:
 A source that fails falls through to the next. The result is processed and
 checked the same way whichever one made it.
 """
-import base64, io, json, os, re, shutil, subprocess, sys, urllib.error, urllib.request
+import base64, json, os, re, shutil, subprocess, sys, urllib.error, urllib.request
 
 import rbxpaths
 from rbxpaths import WORK, CONFIG, KitError

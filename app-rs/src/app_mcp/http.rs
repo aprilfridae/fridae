@@ -106,15 +106,11 @@ fn lists(header: &str, media: &str) -> bool {
 
 /// A tool as tools/list shows it.
 fn listing(def: &ToolDef) -> Value {
-    let mut t = json!({
+    json!({
         "name": def.name, "title": def.title, "description": def.description, "inputSchema": (def.schema)(),
         "annotations": {"title": def.title, "readOnlyHint": def.hints.read_only, "destructiveHint": def.hints.destructive,
                         "idempotentHint": def.hints.idempotent, "openWorldHint": def.hints.open_world},
-    });
-    if def.always_load {
-        t["_meta"] = json!({"anthropic/alwaysLoad": true});
-    }
-    t
+    })
 }
 
 /// One request to `/mcp` from a tiny_http server (the app's local server, or a test's).
@@ -674,7 +670,7 @@ mod tests {
                     "annotations": {"title": "Read a chat (test)", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true}})
         );
         let wait = tools.iter().find(|t| t["name"] == "test_wait").unwrap();
-        assert_eq!(wait["_meta"], json!({"anthropic/alwaysLoad": true}));
+        assert!(wait.get("_meta").is_none());
         assert!(tools.iter().all(|t| t["name"] != "tool_search" && t["name"] != "tool_call"));
         // without the test switch the test tools are never listed
         let r = post(Some(&key), Some(&sid), r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#);

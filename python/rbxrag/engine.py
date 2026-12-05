@@ -18,11 +18,11 @@ import json
 import os
 import tempfile
 import threading
-from typing import Callable, Protocol
+from typing import Callable
 
 import rbxpaths
 from rbxrag import chunks
-from rbxrag.stores import FUSED, PREFETCH, MemStore, QdrantStore  # noqa: F401 (re-exported)
+from rbxrag.stores import FUSED, QdrantStore
 
 FORMAT = 3  # 2: every chunk carries its context lines and labels, and the manifest each file's [[links]]; 3: dates only from front matter (an undated note has none in its context line)
 KEYWORD_DEPTH = 20  # how many of the keyword search's results join the fusion
@@ -50,18 +50,6 @@ RELEASE_AFTER = 1000  # after embedding more than this many chunks, the embedder
 LINK_CANDIDATES = 24  # linked notes looked at per query at most
 LINK_SIM = 0.9  # a linked passage qualifies when it is at least this close to the query, relative to the best direct
 LINK_COVER = 0.5  # ... or holds at least half of the query's words
-
-
-class Embedders(Protocol):
-    dim: int
-    model: str
-
-    def dense(self, texts: list[str]) -> list[list[float]]: ...
-    def dense_query(self, text: str) -> list[float]: ...
-    def sparse(self, texts: list[str]) -> list[tuple[list[int], list[float]]]: ...
-    def sparse_query(self, text: str) -> tuple[list[int], list[float]]: ...
-    def rerank(self, query: str, texts: list[str], max_tokens: int | None = None) -> list[float]: ...
-    def count_tokens(self, text: str) -> int: ...
 
 
 class KeywordRanker:

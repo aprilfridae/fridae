@@ -407,16 +407,6 @@ impl QueueStore {
         Self { path, tasks }
     }
 
-    #[allow(dead_code)]
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    #[allow(dead_code)]
-    pub fn tasks(&self) -> &[TaskItem] {
-        &self.tasks
-    }
-
     pub fn get(&self, task_id: &str) -> Option<&TaskItem> {
         self.tasks.iter().find(|t| t.id == task_id)
     }
@@ -504,16 +494,6 @@ impl QueueStore {
         task.depends_on
             .iter()
             .all(|dep_id| self.tasks.iter().any(|t| t.id == *dep_id && t.state == TaskState::Done))
-    }
-
-    /// True when any dependency in `task.depends_on` has ended in `TaskState::Failed` or `TaskState::Cancelled`.
-    #[allow(dead_code)]
-    pub fn dep_failed(&self, task: &TaskItem) -> bool {
-        task.depends_on.iter().any(|dep_id| {
-            self.tasks
-                .iter()
-                .any(|t| t.id == *dep_id && matches!(t.state, TaskState::Failed | TaskState::Cancelled))
-        })
     }
 
     /// Re-queues or blocks active tasks (`Claimed | Running | Verifying`) whose lease has expired
@@ -1522,92 +1502,12 @@ pub fn handle_post(body: &Value) -> Value {
 
 // ------------------------------------------------------------------ Deterministic /goal Verifier
 
-#[allow(dead_code)]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct GoalVerifier {
-    pub task_id: Option<String>,
-    pub verify_cmd: Option<String>,
-    pub verify_critic: bool,
-    pub max_attempts: u32,
-    pub attempts: u32,
-    pub timeout_secs: u64,
-    pub work_dir: String,
-}
-
-#[allow(dead_code)]
-impl GoalVerifier {
-    pub fn from_task(task: &TaskItem, work_dir: impl Into<String>) -> Option<Self> {
-        if task.verify_mode == VerifyMode::None {
-            return None;
-        }
-        Some(Self {
-            task_id: Some(task.id.clone()),
-            verify_cmd: if task.verify_mode.uses_command() { task.verify_cmd.clone() } else { None },
-            verify_critic: task.verify_mode.uses_critic(),
-            max_attempts: task.max_verify_attempts.clamp(1, MAX_VERIFY_ATTEMPTS),
-            attempts: task.verify_attempts,
-            timeout_secs: task.verify_timeout_secs.clamp(MIN_VERIFY_TIMEOUT_SECS, MAX_VERIFY_TIMEOUT_SECS),
-            work_dir: work_dir.into(),
-        })
-    }
-
-    pub fn can_retry(&self) -> bool {
-        self.attempts < self.max_attempts
-    }
-
-    pub fn to_json(&self) -> Value {
-        json!({
-            "task_id": self.task_id,
-            "verify_cmd": self.verify_cmd,
-            "verify_critic": self.verify_critic,
-            "max_attempts": self.max_attempts,
-            "attempts": self.attempts,
-            "timeout_secs": self.timeout_secs,
-            "work_dir": self.work_dir,
-        })
-    }
-
-    pub fn from_json(v: &Value) -> Option<Self> {
-        let work_dir = opt_str(&v["work_dir"])?;
-        Some(Self {
-            task_id: opt_str(&v["task_id"]),
-            verify_cmd: opt_str(&v["verify_cmd"]),
-            verify_critic: v["verify_critic"].as_bool().unwrap_or(false),
-            max_attempts: v["max_attempts"].as_u64().unwrap_or(DEFAULT_MAX_VERIFY_ATTEMPTS as u64).clamp(1, MAX_VERIFY_ATTEMPTS as u64) as u32,
-            attempts: v["attempts"].as_u64().unwrap_or(0).min(100) as u32,
-            timeout_secs: v["timeout_secs"].as_u64().unwrap_or(DEFAULT_VERIFY_TIMEOUT_SECS).clamp(1, MAX_VERIFY_TIMEOUT_SECS),
-            work_dir,
-        })
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifyOutcome {
     pub passed: bool,
     pub exit_code: Option<i32>,
     pub timed_out: bool,
     pub output_tail: String,
-}
-
-#[allow(dead_code)]
-impl VerifyOutcome {
-    pub fn to_json(&self) -> Value {
-        json!({
-            "passed": self.passed,
-            "exit_code": self.exit_code,
-            "timed_out": self.timed_out,
-            "output_tail": self.output_tail,
-        })
-    }
-
-    pub fn from_json(v: &Value) -> Option<Self> {
-        Some(Self {
-            passed: v["passed"].as_bool()?,
-            exit_code: v["exit_code"].as_i64().map(|n| n as i32),
-            timed_out: v["timed_out"].as_bool().unwrap_or(false),
-            output_tail: v["output_tail"].as_str().unwrap_or("").to_string(),
-        })
-    }
 }
 
 /// Runs a deterministic verification command (`sh -c <cmd>` on Unix, `cmd /D /S /C "<cmd>"` on Windows)
@@ -2491,7 +2391,7 @@ fn run_critic_verify(
     diff_stat: Option<&str>,
 ) -> CriticVerdict {
     let base = chat.chat_writer();
-    let Some(writer) = crate::learning::review::reviewer_writer_pub(&base) else {
+    let Some(writer) = crate::learning::review::reviewer_writer(&base) else {
         return CriticVerdict {
             passed: false,
             feedback: "No read-only Critic reviewer model is available for this AI.".into(),
@@ -3219,9 +3119,8 @@ mod tests {
         let next = store.claim_next("agent-a", &[], 31, 60).unwrap();
         assert_eq!(next.id, b.id);
 
-        // Fail B -> D sees dep_failed and gets blocked cleanly.
+        // Fail B -> D gets blocked cleanly.
         assert!(store.mark_failed(&b.id, "compile error", 40));
-        assert!(store.dep_failed(store.get(&d.id).unwrap()));
         let blocked = store.block_failed_dependents(41);
         assert_eq!(blocked, vec![d.id.clone()]);
         assert_eq!(store.get(&d.id).unwrap().state, TaskState::Blocked);
@@ -3334,7 +3233,7 @@ mod tests {
         // Corrupt JSON gets backed up to `.bad`.
         fs::write(&path, b"{not-valid-json").unwrap();
         let mut store = QueueStore::open(path.clone());
-        assert!(store.tasks().is_empty());
+        assert!(store.tasks.is_empty());
         assert!(dir.join("task-queue.json.bad").exists());
 
         // Enqueue, save, reload roundtrip.
@@ -3368,7 +3267,7 @@ mod tests {
             let item = big.enqueue(&json!({"title": format!("T{i}"), "prompt": "p"}), i).unwrap();
             assert!(big.mark_done(&item.id, None, None, i + 10));
         }
-        let terminal_count = big.tasks().iter().filter(|x| x.state.is_terminal()).count();
+        let terminal_count = big.tasks.iter().filter(|x| x.state.is_terminal()).count();
         assert_eq!(terminal_count, MAX_TERMINAL_TASKS);
     }
 

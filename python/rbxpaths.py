@@ -142,7 +142,6 @@ def replace(src, dst, wait=2.0):
     is replacing it too (Unix lets both happen): retried there for up to `wait` seconds before giving up."""
     if os.name != "nt":
         return os.replace(src, dst)
-    import time
     deadline = time.monotonic() + wait
     while True:
         try:

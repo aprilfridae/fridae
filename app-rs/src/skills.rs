@@ -589,7 +589,7 @@ fn within(hits: Vec<(usize, f64)>, min: f64, rel: f64) -> Vec<(usize, f64)> {
 /// The suggestion line for one message of the user's (`text`), or None: up to three skills that fit it, for a
 /// project of `kind` ("game", "plain"; anything else: either), for the AI `ai` ("claude" leaves out what Claude Code
 /// lists itself), leaving out the skills in `already` (loaded in this chat). The user's own library, no project.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub fn suggest(text: &str, kind: &str, ai: &str, already: &[String]) -> Option<String> {
     suggest_for(text, kind, ai, already, None, None)
 }
@@ -702,10 +702,6 @@ pub fn skill_loads(tool: &str, input: &Value) -> Vec<String> {
 /// How long one `rbx skills` call for the page may take (an import's first run copies every skill it finds).
 #[cfg_attr(test, allow(dead_code))]
 const CLI_LIMIT: Duration = Duration::from_secs(120);
-/// The one-time move into Knowledge copies about 1,300 notes and may move a large library: it is never cut short
-/// (rbxsort puts back a move that is, but only at the next start).
-#[cfg_attr(test, allow(dead_code))]
-const SORT_LIMIT: Duration = Duration::from_secs(6 * 60 * 60);
 /// The user's choices on a decision; a recommendation is one of the first three.
 const CHOICES: [&str; 4] = ["keep", "replace", "merge", "keep_both"];
 const ADVICE: [&str; 3] = ["keep", "replace", "merge"];
@@ -763,42 +759,6 @@ pub fn api_get() -> Value {
 /// The setting that holds the one-time line saying how the skills and notes were sorted into Knowledge's categories,
 /// `{message, at}`, until Setup's Skills area has shown it (`{action: "sorted_seen"}`).
 pub const SORTED_KEY: &str = "knowledge_sorted";
-
-/// At start, on a thread of its own: `rbx skills sort` moves the old skill library, notes folder and each Roblox game's
-/// notes into Knowledge (backed up first in the app's own data folder, `paths::private_dir`/backups), and copies the
-/// app's shipped notes and skills in once; it does nothing when nothing waits. Then the skill index is made.
-#[cfg_attr(test, allow(dead_code))]
-pub fn sort_at_start() {
-    let backup = paths::private_dir().display().to_string();
-    let args = ["sort", "--backup", backup.as_str()];
-    #[cfg(test)]
-    let said = cli(&args);
-    #[cfg(not(test))]
-    let said = run(command(&args), SORT_LIMIT);
-    match said.and_then(|s| serde_json::from_str::<Value>(s.trim()).ok()) {
-        Some(out) => remember_sort(&out),
-        None => eprintln!("Knowledge: the sort into categories could not run; the old folders stay as they are"),
-    }
-    warm(None);
-}
-
-/// The sort's answer: a log line, and its message kept for Setup when it moved or copied something.
-fn remember_sort(out: &Value) {
-    if let Some(e) = out["error"].as_str() {
-        eprintln!("Knowledge: {e}");
-        return;
-    }
-    if out["ran"] != true {
-        return;
-    }
-    let msg = out["message"].as_str().unwrap_or("").to_string();
-    eprintln!("Knowledge: {msg} (backup: {})", out["backup"].as_str().filter(|b| !b.is_empty()).unwrap_or("nothing moved"));
-    if !msg.is_empty() {
-        paths::update_config(|c| {
-            c.insert(SORTED_KEY.to_string(), json!({"message": msg, "at": paths::now_secs()}));
-        });
-    }
-}
 
 /// POST /api/skills, only ever on the user's click: `{action: "decide", id, choice, merged?}`, `{action:
 /// "accept_all"}` (every open recommendation that has a choice), `{action: "import"}`, `{action: "check_notes"}` or
@@ -1807,16 +1767,13 @@ mod tests {
 
     #[test]
     fn the_sort_line_is_kept_until_seen() {
-        remember_sort(&json!({"ran": false}));
-        assert!(paths::load_config().get(SORTED_KEY).is_none(), "nothing to do: no line");
-        remember_sort(&json!({"ran": true, "message": "Sorted 3 skills and 2 notes into 2 categories.", "backup": "/b"}));
-        assert_eq!(paths::load_config()[SORTED_KEY]["message"], "Sorted 3 skills and 2 notes into 2 categories.");
+        paths::update_config(|c| {
+            c.insert(SORTED_KEY.to_string(), json!({"message": "Sorted 3 skills and 2 notes into 2 categories.", "at": 1.0}));
+        });
         CLI.with(|c| *c.borrow_mut() = Some(Box::new(|_: &[String]| Some("[]".to_string()))));
         assert_eq!(api_get()["sorted"]["message"], "Sorted 3 skills and 2 notes into 2 categories.");
         assert_eq!(api_post(&json!({"action": "sorted_seen"}))["ok"], true);
         assert!(api_get()["sorted"].is_null());
-        remember_sort(&json!({"error": "Nothing was moved: disk full"}));
-        assert!(paths::load_config().get(SORTED_KEY).is_none());
     }
 
     #[test]

@@ -102,7 +102,6 @@ def _where_expected(root, base):
         if os.path.normcase(os.path.realpath(root)) == os.path.normcase(os.path.normpath(want)):
             return True
         if n + 1 < tries:
-            import time
             time.sleep(0.01)
     return False
 
@@ -902,13 +901,6 @@ def list_notes(scope=None, project=None):
             out.append((when, t, sc))
     out.sort(key=lambda x: x[0], reverse=True)
     return out
-
-
-def counts(project=None):
-    """{"all": {"notes", "rules", "folder"}, "game": {...} or None} for the app's Setup page."""
-    def one(root):
-        return {"notes": len(note_files(root)), "rules": len(rule_lines(rules_text(root))), "folder": root}
-    return {"all": one(home_notes()), "game": one(game_notes(project)) if project else None}
 
 
 # ------------------------------------------------------------------ rbx_vault actions

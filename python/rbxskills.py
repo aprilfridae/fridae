@@ -31,7 +31,6 @@ import json
 import os
 import re
 import shutil
-import sys
 import time
 import uuid
 
@@ -282,10 +281,6 @@ def skill_home(root, name, description="", near=None, category=None):
     given = category or (category_of_skill(near) if near else "")
     filed = rbxcategories.file_into(given, name, description, kind="skill", root=root)
     return rbxcategories.free_skill_dir(root, filed["category"], _safe(name)), filed
-
-
-def vault_state_dir():
-    return os.path.join(rbxpaths.knowledge_dir(), ".fridae-vault")
 
 
 def _list(val):
@@ -705,7 +700,6 @@ IMPORT_EVERY = 60       # seconds: catalog() and index() import at most this oft
 LOCK_WAIT, LOCK_STALE = 5.0, 120.0
 SOURCE_FILE = ".fridae-source.json"   # in an imported copy: its import link
 DECISIONS = ".decisions.json"
-SHARED_FILE = ".fridae-shared.json"   # in a library skill the user sent to the vault: {"sent": [{name, hash, pr, at}]}
 INCOMING, REPLACED = ".incoming", ".replaced"
 STAMP = ".imported"                   # touched after each import
 UPDATE_SUFFIX = " (update)"           # <name> (update): a source's new version beside the user's edited copy
@@ -986,13 +980,9 @@ class _FridaeCopies:
         try:
             import install
             self.guides = {os.path.basename(d): d for d in install.core_guides(KIT)}
-        except Exception:
-            self.guides = {}
-        try:
-            import install
             folders, fm_names = install.CLAUDE_SKILL_NAMES, install.CLAUDE_FM_NAMES
         except Exception:
-            folders, fm_names = {}, {}
+            self.guides, folders, fm_names = {}, {}, {}
         self.names = {}
         for g in self.guides:
             for n in (g, folders.get(g, g), fm_names.get(g, g)):

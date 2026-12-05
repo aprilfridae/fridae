@@ -3,6 +3,7 @@ KeyframeSequence animations."""
 import json, os, sys
 from xml.sax.saxutils import escape
 
+import rbxpaths
 from rbxpaths import KIT, WORK, slurp
 HEAD = '<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4">\n'
 _ref = [0]
@@ -73,7 +74,6 @@ def stage(path):
     """Copy a .rbxmx into this computer's Studio content folder so Studio can
     load it locally with game:GetObjects (no upload). Returns the rbxasset url."""
     import shutil
-    import rbxpaths
     content = rbxpaths.studio_content_dir()
     if not content:
         return None
@@ -100,7 +100,6 @@ def _cmd_package(a):
 
 
 def _cmd_anim(a):
-    import rbxpaths
     with open(a.json, encoding="utf-8") as f:
         data = json.load(f)
     out = a.out or os.path.splitext(a.json)[0] + ".rbxmx"

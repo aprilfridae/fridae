@@ -1510,7 +1510,6 @@ impl Write for Watched {
 pub struct Listener {
     pub port: u16,
     /// the UDP port "who is there" is answered on (the tests listen on one the system picks)
-    #[cfg_attr(not(test), allow(dead_code))]
     pub discover_port: Option<u16>,
     stop: Arc<AtomicBool>,
     conns: Arc<Conns>,

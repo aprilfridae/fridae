@@ -232,7 +232,6 @@ fn status() -> Value {
         "agent": paths::find_ai(&default_ai).is_some(),
         "ai": {"default": default_ai, "installed": {"claude": paths::find_agent().is_some(), "gemini": paths::find_antigravity().is_some(), "chatgpt": paths::find_codex().is_some(), "cursor": paths::find_cursor().is_some(), "opencode": paths::find_opencode().is_some()}, "install": crate::ai_install::state(),
                "offered": paths::AIS,
-               "gaps": {"cursor": cursor::gaps(), "opencode": opencode::gaps()},
                "caps": crate::caps::table(),
                "opencode": opencode::state(),
                "sign_in": crate::signin::state(),
@@ -391,7 +390,7 @@ fn learning_get(path: &str, url: &str) -> Option<Reply> {
         }
         // Settings › Knowledge › About you: the profile text and character count
         "/api/about-you" => {
-            let text = crate::agents::about_you_read(&PATHS.home);
+            let text = crate::memory::read_about_you(&PATHS.home);
             let used = text.chars().count();
             send_json(json!({"text": text, "used": used, "cap": crate::agents::ABOUT_YOU_CAP}))
         }
@@ -452,7 +451,6 @@ fn learning_get(path: &str, url: &str) -> Option<Reply> {
             let refresh = matches!(query(url, "refresh").as_deref(), Some("1" | "true"));
             send_json(crate::skill_marketplace::catalog_json(q.as_deref(), cat.as_deref(), refresh))
         }
-        "/api/learning/sync/export" => send_json(crate::learning::synthesis::export_sync_bundle()),
         // past-chat search (chat_index.rs): Command+K's "Search every chat", ranked as chat_search ranks
         "/api/chats/search" => {
             let q = unescape(&query(url, "q").unwrap_or_default().replace('+', " "));
@@ -1398,25 +1396,15 @@ fn post(path: &str, body: Value) -> Reply {
             send_json(crate::server_hooks::handle_post(&body))
         }
         "/api/marketplace" => send_json(crate::skill_marketplace::handle_post(&body)),
-        "/api/learning/sync/import" => match crate::learning::synthesis::import_sync_bundle(&body) {
-            Ok(v) => send_json(v),
-            Err(e) => send_json(json!({"ok": false, "error": e})),
-        },
         "/api/learning/synthesize" => {
             static SYNTH_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if SYNTH_BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
                 return send_json(json!({"ok": false, "error": "Pattern synthesis is already running."}));
             }
-            struct SynthGuard;
-            impl Drop for SynthGuard {
-                fn drop(&mut self) {
-                    SYNTH_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
-                }
-            }
-            let _guard = SynthGuard;
+            let _guard = paths::Lowers(&SYNTH_BUSY);
             let agent_id = body["agent_id"].as_str().map(str::trim).filter(|s| !s.is_empty());
             let ag = agent_id.and_then(crate::server_agents::get);
-            let about = crate::agents::about_you_read(&PATHS.home);
+            let about = crate::memory::read_about_you(&PATHS.home);
             let hist = crate::learning::synthesis::read_change_history_tail(80);
             let mut recent_notes = Vec::new();
             if let Ok(rd) = fs::read_dir(crate::notes::all_dir(&PATHS.home)) {
@@ -1444,7 +1432,7 @@ fn post(path: &str, body: Value) -> Reply {
                 session: None,
                 folder: None,
             };
-            let Some(writer) = crate::learning::review::reviewer_writer_pub(&base) else {
+            let Some(writer) = crate::learning::review::reviewer_writer(&base) else {
                 return send_json(json!({"ok": false, "error": "No reviewer model is configured for synthesis."}));
             };
             match crate::learning::review::ask_fast(&writer, &prompt, Duration::from_secs(45)) {
@@ -1528,11 +1516,6 @@ fn login_reply(code: u16, err_msg: Option<&str>) -> Reply {
 
 fn web_auth_required() -> Reply {
     with_web_headers(reply(401, json!({"error": "Sign in required.", "web_auth_required": true}).to_string().into_bytes(), "application/json"))
-}
-
-#[allow(dead_code)]
-fn handle(req: Request, token: &str) {
-    handle_with_web(req, token, None, true);
 }
 
 fn handle_with_web(mut req: Request, token: &str, web: Option<&crate::web_ui::WebState>, allow_mcp: bool) {
@@ -1887,11 +1870,6 @@ fn bind_web_listener(host: std::net::IpAddr, explicit_port: Option<u16>) -> Resu
 /// the page's own port, next to remote control's (47529, 47530); see start
 pub const PAGE_PORT: u16 = 47528;
 
-#[allow(dead_code)]
-pub fn start(token: String) -> String {
-    start_with_web(token, None).expect("could not open a local port").0
-}
-
 /// Start serving, optionally enabling the headless Linux web UI (`web_cfg`).
 /// Guarantees `127.0.0.1` stays reachable for `remote_host` and `/mcp` even when `--web-host` targets a specific LAN IP.
 pub fn start_with_web(token: String, web_cfg: Option<crate::web_ui::WebConfig>) -> Result<(String, Option<Arc<crate::web_ui::WebState>>), String> {
@@ -1931,9 +1909,8 @@ pub fn start_with_web(token: String, web_cfg: Option<crate::web_ui::WebConfig>) 
     thread::spawn(studio_watch::watch);
     thread::spawn(crate::studio_undo::watch);
     thread::spawn(crate::skills::upkeep_watch); // the user's notes checked once a week while no agent works
-    // the old skill library and notes moved into Knowledge's category folders (once; again only for new loose items),
-    // then the skill index made behind, so the first message after launch has suggestions
-    thread::spawn(crate::skills::sort_at_start);
+    // warm the skill index behind, so the first message after launch has suggestions
+    thread::spawn(|| crate::skills::warm(None));
     plugin::start();
     crate::signin::start(); // who is signed in to Claude Code, Cursor and Gemini (Gemini's answer is its model list)
     let default_ai = paths::default_ai();
@@ -2019,7 +1996,7 @@ mod tests {
         let s = server.clone();
         thread::spawn(move || {
             while let Ok(req) = s.recv() {
-                thread::spawn(move || handle(req, token));
+                thread::spawn(move || handle_with_web(req, token, None, true));
             }
         });
         (port, server)

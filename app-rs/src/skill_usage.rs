@@ -197,7 +197,7 @@ impl Record {
     /// clock; after that it runs when idle for 2 hours and 7 days after the last run. Skills the reviewer or an AI
     /// made, not pinned, unused 14 days go stale, unused 30 days are archived (the state set here; the caller moves
     /// the folder and puts the state back if that fails).
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn tick(&mut self, made: &HashMap<String, (String, f64)>, now: f64, idle: f64) -> Vec<Change> {
         self.tick_with_exempt(made, now, idle, &HashSet::new())
     }
@@ -249,7 +249,7 @@ impl Record {
         out
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     fn state(&self, key: &str) -> SkillState {
         self.skills.get(key).map(|i| i.state).unwrap_or_default()
     }
@@ -418,7 +418,6 @@ pub fn bump(name: &str) {
 
 /// Records an execution outcome (`ok == true` for verified pass, `false` for failure) for a skill key or name.
 /// Queues in memory and debounces disk writes just like `bump`, never blocking the chat.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn record_outcome(key: &str, ok: bool) {
     if key.trim().is_empty() {
         return;
@@ -461,12 +460,6 @@ fn flush_in(know: &Path) {
             rec.outcome_at(k, *ok, *at);
         }
     });
-}
-
-/// A skill's state (active when it has no line). For the knowledge galaxy and the Usage page (Task 24).
-#[allow(dead_code)]
-pub fn state(key: &str) -> SkillState {
-    load_in(&knowledge()).state(key)
 }
 
 /// The keys of the stale skills, for the suggestions to put last.
@@ -539,14 +532,13 @@ fn commit_archives(rec: &mut Record, results: &[(String, SkillState, Option<Stri
 
 /// Moves each skill the cleanup archived into its `.archive` folder (`rbx learn archive`, recorded by `cleanup`); a
 /// move that fails puts the skill's state back. Returns how many went.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 fn apply_in(know: &Path, rec: &mut Record, changes: &[Change], now: f64) -> usize {
     let results = run_archives(know, changes);
     commit_archives(rec, &results, now)
 }
 
 /// Records a skill archived outside the periodic cleanup (such as the merge pass) in `skills.json`.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn mark_archived_in(know: &Path, key: &str, archived_path: &Path, now: f64) {
     let Some(to) = key_of(know, archived_path) else {
         return;
@@ -571,7 +563,7 @@ pub(crate) fn mark_archived_in(know: &Path, key: &str, archived_path: &Path, now
 /// One look of the watch, on the files at `know`: the cleanup when it is due (`Record::tick`), the moves, and the
 /// record written. Releases `WRITING` before spawning subprocesses or LLM merge calls, and gates `merge_pass()` on
 /// the same idle + 7-day cadence as `tick()`. Returns the changes made.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 fn check_in(know: &Path, now: f64, idle: f64) -> Vec<Change> {
     check_in_with(know, now, idle, &HashSet::new())
 }

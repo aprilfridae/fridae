@@ -8,7 +8,7 @@ recipe the renderer got: generated voice, caption words and auto-tracked focus f
 cover.jpg, caption.txt, sheet.jpg, layout.json and, when the recipe has voice text, voice.wav. The card
 WORK/promo-cards/<id>.json is written last, after the self-check ran.
 """
-import copy, datetime, hashlib, json, ntpath, os, re, shutil, subprocess, tempfile
+import copy, datetime, hashlib, json, os, re, shutil, subprocess, tempfile
 
 import rbxpaths
 from rbxpromo import engine

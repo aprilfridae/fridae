@@ -874,8 +874,6 @@ pub fn update_config<R>(change: impl FnOnce(&mut Map<String, Value>) -> R) -> R 
 /// - `opencode_model`, `opencode_model_signed_in`: the model every OpenCode chat and expert runs on when none is
 ///   named (`opencode::default_model`; one billed per use costs money, a free one undoes the user's plan)
 /// - `remote_listen`: other computers the user paired may run chats here over the network (`remote_host`)
-/// - `vault_mode`: "fridae" | "own" (`vault_mode`): whether Fridae's shipped notes and skills are copied, listed and
-///   searched; switching moves copies to the Trash, so it stays the user's choice
 /// - `learning`, `learning_save`, `learning_models`: the learning reviewer ("on" | "off", "now" | "ask", `{ai: model}`):
 ///   it spends the user's plan and writes to their notes and skills (`learning_on`, `learning_ask_first`,
 ///   `learning_model`)
@@ -2620,7 +2618,6 @@ fn learning_ask_first_of(v: &Value) -> bool {
 }
 
 /// The model the reviewer runs on for one AI, when the user picked one (else the caller uses that AI's smaller model).
-#[allow(dead_code)] // the learning reviewer's (`learning::review`, a later task)
 pub fn learning_model(ai: &str) -> Option<String> {
     learning_model_of(&setting("learning_models"), ai)
 }

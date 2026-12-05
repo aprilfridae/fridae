@@ -17,12 +17,8 @@ What lives here:
   - what of Knowledge was copied from the app (the shipped manifest) and the one-time move into Knowledge (migrate).
 """
 import difflib
-import hashlib
-import json
 import os
 import re
-import shutil
-import time
 import unicodedata
 
 import rbxpaths
@@ -292,21 +288,6 @@ def is_game_path(path):
     return len(parts) >= 2 and parts[0] == ROBLOX and parts[1] == GAMES
 
 
-def category_of(path, root):
-    """(category, section) of a file inside a Knowledge-shaped folder: its top folder and the folder below it
-    ("Skills", or "Games/<Game>" for a game's notes); ("", "") for a file at the top."""
-    try:
-        rel = os.path.relpath(path, root).replace(os.sep, "/")
-    except ValueError:
-        return "", ""
-    parts = rel.split("/")
-    if len(parts) < 2 or parts[0].startswith("."):
-        return "", ""
-    if len(parts) >= 4 and parts[1] == GAMES:
-        return parts[0], GAMES + "/" + parts[2]
-    return parts[0], (parts[1] if len(parts) >= 3 else "")
-
-
 def skill_dirs(root, legacy_flat=True):
     """Every skill folder in a Knowledge-shaped folder: <root>/<Category>/Skills/<name>/ and, with legacy_flat, the
     old flat <root>/<name>/; each holding SKILL.md, sorted, never through a link or a dot-folder."""
@@ -482,14 +463,6 @@ def game_dir(project, name=None, root=None, save=True):
 
 
 # ------------------------------------------------------------------ what came from the app
-def _sha_file(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
 def shipped(root=None):
     data = rbxpaths.read_json(os.path.join(state_dir(root), SHIPPED_FILE))
     out = {"version": "", "made": "", "files": {}, "skills": {}}

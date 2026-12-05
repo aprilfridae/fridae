@@ -35,7 +35,6 @@ def _general_instructions():
         + extra
     )
 
-GENERAL_INSTRUCTIONS = _general_instructions()
 
 # The tools only a Roblox project gets: Studio, Blender, textures and effects, the place's scripts, Roblox's market and
 # charts, the game's numbers, guides, stages, doctor and promos.
@@ -767,7 +766,6 @@ def t_package(a):
 def t_lock(a):
     """A simple shared lock so several agents take turns with Studio's one playtest and camera. The file is made
     exclusively, so two agents asking at the same moment cannot both get it."""
-    import time
     from rbxpaths import WORK
     me = os.environ.get("RBXKIT_AGENT_ID") or "pid-%d" % os.getppid()
     name = os.environ.get("RBXKIT_AGENT_NAME") or me
@@ -1243,7 +1241,6 @@ def _note_job(line):
                 # the app rewrites this file under the same lock (Mac and Linux), so a line is never lost between its
                 # read and its rewrite
                 if os.name != "nt":
-                    import fcntl
                     fcntl.flock(f.fileno(), fcntl.LOCK_EX)
                 f.write(json.dumps(line) + "\n")
     except OSError:
@@ -1288,11 +1285,6 @@ def _read_turn_events(path, offset=0):
         if isinstance(line, dict) and line.get("turn") == "ended" and isinstance(line.get("at"), (int, float)):
             out.append(line["at"])
     return out, len(chunk)
-
-
-def _turn_lines(path):
-    """Compat wrapper returning all recorded turn-ended timestamps in `path`."""
-    return _read_turn_events(path, 0)[0]
 
 
 def _watch_turns(path):

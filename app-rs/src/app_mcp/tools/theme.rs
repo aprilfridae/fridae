@@ -17,7 +17,6 @@ pub fn defs() -> Vec<ToolDef> {
             hints: Hints::READ,
             access: reads,
             labels: labels_read,
-            always_load: false,
             handler: read,
         },
         ToolDef {
@@ -28,7 +27,6 @@ pub fn defs() -> Vec<ToolDef> {
             hints: Hints::WRITE,
             access: writes_environment,
             labels: labels_set,
-            always_load: false,
             handler: set,
         },
     ]
