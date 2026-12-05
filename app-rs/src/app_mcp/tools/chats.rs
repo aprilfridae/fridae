@@ -210,6 +210,7 @@ fn schema_launch() -> Value {
     json!({"type": "object", "properties": {
         "projectId": {"type": "string", "description": "A project's id from project_list."},
         "scratch": {"type": "boolean", "description": "No project: the chat works in its own folder. Not with `projectId`."},
+        "userChat": {"type": "boolean", "description": "Keep in the user's personal chat sidebar even when launched by an autonomous agent (use only when the user explicitly asks to open/manage their own chat)."},
         "machine": {"type": "string", "maxLength": 80, "description": "Optional paired computer (id or name) to launch the chat on."},
         "title": {"type": "string", "maxLength": 60},
         "modelSelection": model_selection_prop(),
@@ -833,15 +834,22 @@ fn launch(call: &Call, args: &Map<String, Value>) -> Outcome {
         max_len("message", m, MAX_MESSAGE)?;
     }
     let scratch = opt_bool(args, "scratch")?.unwrap_or(false);
+    let user_chat = opt_bool(args, "userChat")?.unwrap_or(false);
+    let explicit_project_id = text(args, "projectId");
+    let owner_agent_id = if explicit_project_id.is_none() && !user_chat {
+        crate::server_agents::owner_of_chat(&caller.agent.id)
+    } else {
+        None
+    };
     if let Some(machine) = opt_text(args, "machine")?.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-        if text(args, "projectId").is_some() && scratch {
+        if explicit_project_id.is_some() && scratch {
             return Err(fail("invalid_request", "Pass projectId or scratch, not both."));
         }
         let (ai, model, effort, _account) = selection_arg(args)?;
         let res = crate::chat_relay::launch_remote_chat(
             &machine,
             &title,
-            text(args, "projectId"),
+            explicit_project_id,
             ai.as_deref(),
             model.as_deref(),
             effort.as_deref(),
@@ -856,7 +864,7 @@ fn launch(call: &Call, args: &Map<String, Value>) -> Outcome {
         }
         return Ok(res);
     }
-    let project = match (text(args, "projectId"), scratch) {
+    let project = match (explicit_project_id, scratch) {
         (Some(_), true) => return Err(fail("invalid_request", "Pass projectId or scratch, not both.")),
         (Some(id), false) => Some(path_of(id).ok_or_else(project_not_found)?),
         (None, true) => None,
@@ -882,6 +890,11 @@ fn launch(call: &Call, args: &Map<String, Value>) -> Outcome {
         }
     }
     chat.set_mode_for_launch(full);
+    if let Some(ref owner_id) = owner_agent_id {
+        chat.set_agent_owner(Some(owner_id));
+        crate::server_agents::add_agent_chat(owner_id, &chat.id);
+        crate::server_hooks::register_chat_agent(&chat.id, owner_id);
+    }
     call.links(vec![chip(&chat)]);
     let run = match &message {
         Some(m) => {
@@ -896,8 +909,17 @@ fn launch(call: &Call, args: &Map<String, Value>) -> Outcome {
         let (id, name) = (project_id(p), crate::projects::describe(p)["name"].as_str().unwrap_or("").to_string());
         json!({"projectId": id, "name": name, "link": crate::app_mcp::project_link(&id, &name)})
     });
-    Ok(json!({"chatId": chat.id, "link": link_of(&chat), "projectId": project.as_deref().map(project_id), "project": project_item, "modelSelection": selection_of(&chat),
-              "runId": run, "status": if message.is_some() { "running" } else { "idle" }}))
+    Ok(json!({
+        "chatId": chat.id,
+        "link": link_of(&chat),
+        "projectId": project.as_deref().map(project_id),
+        "project": project_item,
+        "modelSelection": selection_of(&chat),
+        "runId": run,
+        "status": if message.is_some() { "running" } else { "idle" },
+        "agentOwned": owner_agent_id.is_some(),
+        "ownerAgentId": owner_agent_id,
+    }))
 }
 
 fn send(call: &Call, args: &Map<String, Value>) -> Outcome {
@@ -1508,6 +1530,46 @@ mod tests {
         assert!(agents::agents().len() <= before + 1, "one chat made for two calls");
         drop_id(first["chatId"].as_str().unwrap());
         drop_chat(&a);
+    }
+
+    #[test]
+    fn chat_launch_scopes_agent_owner_unless_project_or_user_chat() {
+        let _serial = serial();
+        let dir = project_dir("agent-owner-scope");
+        crate::projects::add(&dir, Some("plain")).unwrap();
+        let pid = crate::app_mcp::project_id(&dir);
+
+        let agent_caller = caller(false);
+        agent_caller.set_agent_owner(Some("dir-test-owner"));
+
+        // Default launch from an agent-owned caller tags the child chat for the Agents tab
+        let owned = launch_ok(&agent_caller, json!({"title": "Wake Worker"}));
+        let owned_id = owned["chatId"].as_str().unwrap().to_string();
+        assert_eq!(owned["agentOwned"], true, "{owned}");
+        assert_eq!(owned["ownerAgentId"], "dir-test-owner", "{owned}");
+        let owned_chat = agents::get(&owned_id).unwrap();
+        assert_eq!(owned_chat.agent_owner().as_deref(), Some("dir-test-owner"));
+        assert_eq!(owned_chat.snapshot()["agent_owner"], "dir-test-owner");
+        drop_id(&owned_id);
+
+        // Explicit projectId routes back to the user's project sidebar
+        let proj_chat = launch_ok(&agent_caller, json!({"title": "User Project Task", "projectId": pid}));
+        let proj_chat_id = proj_chat["chatId"].as_str().unwrap().to_string();
+        assert_eq!(proj_chat["agentOwned"], false, "{proj_chat}");
+        assert!(proj_chat["ownerAgentId"].is_null());
+        assert_eq!(agents::get(&proj_chat_id).unwrap().agent_owner(), None);
+        drop_id(&proj_chat_id);
+
+        // Explicit userChat: true routes to user sidebar even without a projectId
+        let user_chat = launch_ok(&agent_caller, json!({"title": "Personal Check", "userChat": true}));
+        let user_chat_id = user_chat["chatId"].as_str().unwrap().to_string();
+        assert_eq!(user_chat["agentOwned"], false, "{user_chat}");
+        assert!(user_chat["ownerAgentId"].is_null());
+        assert_eq!(agents::get(&user_chat_id).unwrap().agent_owner(), None);
+        drop_id(&user_chat_id);
+
+        drop_chat(&agent_caller);
+        crate::projects::forget(&dir);
     }
 
     #[test]

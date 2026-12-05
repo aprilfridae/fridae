@@ -17,15 +17,24 @@ export const boxOfProject = (x: { box?: string; kind?: string; type?: string }) 
 export const nameKey = (x: { name?: string; path: string }) => (x.name || "").trim().toLowerCase() || x.path;
 
 /* the part of the store the sidebar reads */
-export type Slice = Pick<State, "nav" | "chats" | "projects" | "review" | "reviewDone" | "saved" | "teams" | "ais" | "machines" | "directorChatIds"> & { defaultAi: string };
+export type Slice = Pick<State, "nav" | "chats" | "projects" | "review" | "reviewDone" | "saved" | "teams" | "ais" | "machines" | "directorChatIds" | "agentChatIds"> & { defaultAi: string };
 
 /* the page in front is a project's tab, or one of the pages of no one project: Overview and New project */
 export const isPage = (v: string) => v === "newproj" || v === "all";
-/* the user's own chats (not experts, helpers, or standing Director chats) */
-export const isChat = (p: Chat, directorIds?: string[]) =>
-  !p.helper && !p.persistent && !(directorIds && directorIds.includes(p.id)) && (p.name || "").trim().toLowerCase() !== "director";
-const isSavedDirector = (c: any, directorIds: string[]) =>
-  !!c.persistent || directorIds.includes(c.id) || (c.name || "").trim().toLowerCase() === "director";
+/* the user's own chats (not experts, helpers, standing Director chats, or server-agent spawned chats) */
+export const isChat = (p: Chat, directorIds?: string[], agentIds?: string[]) =>
+  !p.helper &&
+  !p.persistent &&
+  !p.agentOwner &&
+  !(directorIds && directorIds.includes(p.id)) &&
+  !(agentIds && agentIds.includes(p.id)) &&
+  (p.name || "").trim().toLowerCase() !== "director";
+const isSavedAgentOwned = (c: any, directorIds: string[], agentIds?: string[]) =>
+  !!c.persistent ||
+  !!c.agent_owner ||
+  directorIds.includes(c.id) ||
+  !!(agentIds && agentIds.includes(c.id)) ||
+  (c.name || "").trim().toLowerCase() === "director";
 
 /* one mark per project: how much waits for the user, and whether anything works on it */
 export function projState(s: Pick<State, "review" | "reviewDone" | "chats">, path: string) {
@@ -33,9 +42,9 @@ export function projState(s: Pick<State, "review" | "reviewDone" | "chats">, pat
   return { n: needsCount(r, s.reviewDone), strong: needsStrong(r, s.reviewDone), working: s.chats.some((p) => p.busy && p.project === path) };
 }
 /* the chats listed for a project: started ones, plus the one in front */
-export function projectChats(s: Pick<State, "chats" | "nav" | "directorChatIds">, key: string) {
+export function projectChats(s: Pick<State, "chats" | "nav" | "directorChatIds" | "agentChatIds">, key: string) {
   return s.chats.filter(
-    (p) => isChat(p, s.directorChatIds) && p.project === key && (p.started || p.busy || p.id === s.nav.chat || (!!key && !p.started))
+    (p) => isChat(p, s.directorChatIds, s.agentChatIds) && p.project === key && (p.started || p.busy || p.id === s.nav.chat || (!!key && !p.started))
   );
 }
 
@@ -158,7 +167,7 @@ export function rowsOf(s: Slice, now: number): Row[] {
     if (earlierScope) {
       const keySet = new Set(keys);
       const past = (s.saved.chats || [])
-        .filter((c: any) => !c.parent && !isSavedDirector(c, s.directorChatIds) && keySet.has(c.project || "") && !byId.has(c.id))
+        .filter((c: any) => !c.parent && !isSavedAgentOwned(c, s.directorChatIds, s.agentChatIds) && keySet.has(c.project || "") && !byId.has(c.id))
         .slice(0, 30);
       if (past.length) {
         const isOpen = earlierOpen(earlierScope);
@@ -176,12 +185,12 @@ export function rowsOf(s: Slice, now: number): Row[] {
   /* 1. Chats section directly below pinned Director: loose (unattached) chats + inline collapsible Earlier */
   const homeKeys = ["", ...s.machines.map((m) => m.id + "~")];
   const openLoose = homeKeys.flatMap((k) =>
-    chats.filter((p) => isChat(p, s.directorChatIds) && p.project === k && !p.own && !p.want && (p.started || p.busy || p.id === front))
+    chats.filter((p) => isChat(p, s.directorChatIds, s.agentChatIds) && p.project === k && !p.own && !p.want && (p.started || p.busy || p.id === front))
   );
   openLoose.sort((a, b) => (+pins.has(b.id) - +pins.has(a.id)) || bornAt(bare(b.id)) - bornAt(bare(a.id)));
   const homeKeySet = new Set(homeKeys);
   const earlierLoose = (s.saved.chats || [])
-    .filter((c: any) => !c.parent && !isSavedDirector(c, s.directorChatIds) && homeKeySet.has(c.project || "") && !byId.has(c.id))
+    .filter((c: any) => !c.parent && !isSavedAgentOwned(c, s.directorChatIds, s.agentChatIds) && homeKeySet.has(c.project || "") && !byId.has(c.id))
     .slice(0, 30);
 
   top.push({ t: "sec", key: "sec:chats", label: "Chats", action: "new-loose", tip: "Start a new chat" });

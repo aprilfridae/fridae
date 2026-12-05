@@ -29,7 +29,7 @@ function draw(r: Row, menuAt: string): any {
 
 export function List() {
   const nav = useStore((s) => s.nav), chats = useStore((s) => s.chats), projects = useStore((s) => s.projects), review = useStore((s) => s.review), reviewDone = useStore((s) => s.reviewDone);
-  const saved = useStore((s) => s.saved), teams = useStore((s) => s.teams), ais = useStore((s) => s.ais), machines = useStore((s) => s.machines), directorChatIds = useStore((s) => s.directorChatIds), defaultAi = useStore((s) => { const d = ((s.status || {}).ai || {}).default; return s.ais.some((a) => a[0] === d) ? d : "claude"; });
+  const saved = useStore((s) => s.saved), teams = useStore((s) => s.teams), ais = useStore((s) => s.ais), machines = useStore((s) => s.machines), directorChatIds = useStore((s) => s.directorChatIds), agentChatIds = useStore((s) => s.agentChatIds), defaultAi = useStore((s) => { const d = ((s.status || {}).ai || {}).default; return s.ais.some((a) => a[0] === d) ? d : "claude"; });
   const m = menu.use(), list = useRef<HTMLElement>(null), front = useRef<string | null>(null), addWas = useRef<number | null>(null);
   redraw.use();
   /* an expert in front is shown in the sidebar transiently under its chat (without persisting xpFold) */
@@ -43,7 +43,7 @@ export function List() {
   if (grow.size && list.current) endEase();
   /* the row the keyboard is on, noted before anything moves (an expert's row may change lists) */
   const at = document.activeElement as HTMLElement | null, had = list.current && at && list.current.contains(at) ? at.dataset.k || "" : "";
-  const rows = rowsOf({ nav, chats, projects, review, reviewDone, saved, teams, ais, machines, directorChatIds, defaultAi }, Date.now());
+  const rows = rowsOf({ nav, chats, projects, review, reviewDone, saved, teams, ais, machines, directorChatIds, agentChatIds, defaultAi }, Date.now());
   useLayoutEffect(() => {
     const el = list.current; if (!el) return;
     const now = document.activeElement as HTMLElement | null;

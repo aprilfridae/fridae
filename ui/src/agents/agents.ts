@@ -74,6 +74,7 @@ export type ServerAgent = {
   tasks_done?: number;
   tasks_failed?: number;
   standing_chat_id?: string | null;
+  chat_ids?: string[];
   chat_id?: string | null;
   last_chat_id?: string | null;
   chats?: AgentChatSummary[];

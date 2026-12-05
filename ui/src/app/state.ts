@@ -1,5 +1,5 @@
 import { api as apiCall } from "../api";
-import { isDirectorChatId } from "../agents/servers";
+import { isAgentChatId, isDirectorChatId } from "../agents/servers";
 
 export const docEl = (id: string) => document.getElementById(id) as any;
 
@@ -177,7 +177,8 @@ export const homeOf = (id: string | null | undefined) => (fridaeApp() && id ? fr
 export const isHome = (key: string | null | undefined) => !!(fridaeApp() && key && fridaeApp().remote.isHome(key));
 export const machineOf = (key: string | null | undefined) => (fridaeApp() && key ? fridaeApp().remote.machineOf(key) : "");
 export const isHelper = (p: any) => !!(p && (p.parent || p.team));
-export const isChat = (p: any) => !!p && !isHelper(p) && !p.persistent && !isDirectorChatId(p.id);
+export const isChat = (p: any) =>
+  !!p && !isHelper(p) && !p.persistent && !p.agentOwner && !isDirectorChatId(p.id) && !isAgentChatId(p.id);
 export const isPage = (v: string) => v === "newproj" || v === "all";
 export const gameTab = (v: string) => v === "promos";
 
@@ -201,7 +202,9 @@ export function projectChats(key: string) {
     (p) =>
       isChat(p) &&
       !p.persistent &&
+      !p.agentOwner &&
       !isDirectorChatId(p.id) &&
+      !isAgentChatId(p.id) &&
       projKey(p) === key &&
       (p.started || p.busy || p.id === app.current || (key && !p.started))
   );

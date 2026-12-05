@@ -1313,6 +1313,9 @@ struct State {
     /// Permanent standing chat (e.g. Director): saved even when empty, restored at launch, and protected from
     /// close/archive/delete (`is_protected_standing_chat`).
     persistent: bool,
+    /// Server agent id (`Director` or specialist bot) that spawned/owns this chat so UI routes it to the Agents tab
+    /// rather than the user's personal CHATS sidebar.
+    agent_owner: Option<String>,
     /// The added account this chat has been told about (`keychain_warning`): the line is said once to a chat.
     keychain_warned: Option<String>,
     /// The turn ended on the usage limit and may move to the other account: the chat was kept counting as working
@@ -3993,9 +3996,19 @@ impl Agent {
         BUS.put("agent_persistent", json!({"agent": self.id, "persistent": on}));
     }
 
+    pub fn agent_owner(&self) -> Option<String> {
+        self.st.lock().unwrap().agent_owner.clone()
+    }
+
+    pub fn set_agent_owner(&self, owner: Option<&str>) {
+        let clean = owner.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        self.st.lock().unwrap().agent_owner = clean.clone();
+        BUS.put("agent_owner", json!({"agent": self.id, "agent_owner": clean}));
+    }
+
     fn replay_events_with_bus_id(&self) -> (Vec<Value>, usize) {
         let mut out = Vec::new();
-        let (name, ai, role, parent, team, expert, expert_id, project, model, account, persistent, mut log, busy, queue, waiting, left, agent_bus_id) = {
+        let (name, ai, role, parent, team, expert, expert_id, project, model, account, persistent, agent_owner, mut log, busy, queue, waiting, left, agent_bus_id) = {
             let st = self.st.lock().unwrap();
             let (items, kept) = queue_shown(&st);
             let q = (!items.is_empty()).then_some(json!({"agent": self.id, "kind": "queued", "items": items, "paused": false, "kept": kept}));
@@ -4011,6 +4024,7 @@ impl Agent {
                 st.model.clone(),
                 st.account,
                 st.persistent,
+                st.agent_owner.clone(),
                 st.log.clone(),
                 working(&st) || st.phase == TurnPhase::Ending,
                 q,
@@ -4023,6 +4037,9 @@ impl Agent {
             stop_open_rows(&mut log);
         }
         let mut new_ev = json!({"agent": self.id, "kind": "agent_new", "name": name, "restored": true, "ai": ai, "persistent": persistent});
+        if let Some(owner) = agent_owner.filter(|s| !s.is_empty()) {
+            new_ev["agent_owner"] = json!(owner);
+        }
         if let Some(r) = role.filter(|s| !s.is_empty()) {
             new_ev["role"] = json!(r);
         }
@@ -4084,6 +4101,7 @@ impl Agent {
             "ai": st.ai.clone().unwrap_or_else(paths::default_ai),
             "model": st.model,
             "persistent": st.persistent,
+            "agent_owner": st.agent_owner,
             "busy": working(&st) || st.phase == TurnPhase::Ending,
             "events": events,
         })
@@ -4867,7 +4885,7 @@ impl Agent {
             }
             let closed = st.closed;
             let queued = saved_queue(&st.queue);
-            let mut data = json!({"id": self.id, "name": st.name, "session": st.session, "project": st.project, "role": st.role, "expert": st.expert, "expert_text": st.expert_text, "parent": st.parent, "team": st.team, "result_written": st.result_written, "ai": st.ai, "model": st.model, "account": st.account, "account_name": st.account_name, "account_at": st.account_at, "account_pinned": st.account_pinned, "account_pick": st.account_pick, "handover": st.handover, "handover_summary": st.handover_summary.as_ref().map(Stored::json), "carry": st.carry.as_ref().map(CarryWaiting::json), "carry_fallback": st.carry_fallback.as_ref().and_then(|(h, _)| h.clone()), "pinned": st.pinned, "archived": st.archived, "persistent": st.persistent, "updated": paths::now_secs(), "events": st.log});
+            let mut data = json!({"id": self.id, "name": st.name, "session": st.session, "project": st.project, "role": st.role, "expert": st.expert, "expert_text": st.expert_text, "parent": st.parent, "team": st.team, "result_written": st.result_written, "ai": st.ai, "model": st.model, "account": st.account, "account_name": st.account_name, "account_at": st.account_at, "account_pinned": st.account_pinned, "account_pick": st.account_pick, "handover": st.handover, "handover_summary": st.handover_summary.as_ref().map(Stored::json), "carry": st.carry.as_ref().map(CarryWaiting::json), "carry_fallback": st.carry_fallback.as_ref().and_then(|(h, _)| h.clone()), "pinned": st.pinned, "archived": st.archived, "persistent": st.persistent, "agent_owner": st.agent_owner, "updated": paths::now_secs(), "events": st.log});
             if !queued.is_empty() {
                 data["queued"] = Value::Array(queued);
             }
@@ -8839,6 +8857,20 @@ fn mark_saved(chat_id: &str, key: &str, value: Value) -> bool {
     ok
 }
 
+/// Updates `agent_owner` on an open or saved chat so server-agent spawned chats stay grouped under their agent.
+pub fn set_chat_agent_owner(chat_id: &str, owner: Option<&str>) -> bool {
+    let chat_id = paths::base_name(chat_id);
+    let clean = owner.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    match get(&chat_id) {
+        Some(a) => {
+            a.set_agent_owner(clean.as_deref());
+            a.save();
+            true
+        }
+        None => mark_saved(&chat_id, "agent_owner", match clean { Some(v) => json!(v), None => Value::Null }),
+    }
+}
+
 /// Pin a chat to the top of its project in the sidebar, or unpin it. Kept with the chat, open or saved.
 pub fn set_pinned(chat_id: &str, on: bool) -> bool {
     let chat_id = paths::base_name(chat_id);
@@ -8990,6 +9022,7 @@ fn parse_saved_summary(path: &std::path::Path, stem: &str) -> Option<(bool, Valu
     let archived = d["archived"] == true;
     let summary = json!({
         "pinned": d["pinned"] == true, "archived": archived, "persistent": d["persistent"] == true,
+        "agent_owner": d["agent_owner"],
         "id": d["id"].as_str().unwrap_or(stem),
         "name": d["name"].as_str().filter(|s| !s.is_empty()).unwrap_or("Chat"),
         "updated": d["updated"].as_f64().unwrap_or(0.0),
@@ -9046,7 +9079,7 @@ fn saved_in_split(dir: &std::path::Path, open: &[String]) -> (Vec<Value>, Vec<Va
             continue;
         }
         let Some((is_arch, summary)) = load_saved_summary(&entry, stem) else { continue };
-        if summary["persistent"] == true {
+        if summary["persistent"] == true || summary["agent_owner"].as_str().is_some_and(|s| !s.trim().is_empty()) {
             continue;
         }
         if is_arch {
@@ -9068,7 +9101,7 @@ fn saved_in(dir: &std::path::Path, open: &[String], archived: Option<bool>) -> V
             continue;
         }
         let Some((is_arch, summary)) = load_saved_summary(&entry, stem) else { continue };
-        if summary["persistent"] == true || archived.is_some_and(|want| want != is_arch) {
+        if summary["persistent"] == true || summary["agent_owner"].as_str().is_some_and(|s| !s.trim().is_empty()) || archived.is_some_and(|want| want != is_arch) {
             continue;
         }
         out.push(summary);
@@ -9080,7 +9113,7 @@ fn saved_in(dir: &std::path::Path, open: &[String], archived: Option<bool>) -> V
 /// its request and its expert, so the window can fold it under that chat as it did before the restart.
 fn restored_event(id: &str, name: &str, d: &Value) -> Value {
     let mut e = json!({"agent": id, "name": name, "restored": true, "ai": d["ai"].as_str().unwrap_or("claude"), "persistent": d["persistent"] == true});
-    for key in ["role", "parent", "team"] {
+    for key in ["role", "parent", "team", "agent_owner"] {
         if let Some(v) = d[key].as_str().filter(|v| !v.is_empty()) {
             e[key] = json!(v);
         }
@@ -9135,6 +9168,7 @@ pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
         // (not `archived`: a chat that is opened again is out of the archive)
         st.pinned = d["pinned"].as_bool().unwrap_or(false);
         st.persistent = d["persistent"].as_bool().unwrap_or(false);
+        st.agent_owner = d["agent_owner"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
         st.log = events.iter().filter(|e| e["kind"].is_string()).cloned().collect();
         (st.swap_told, st.told) = told_from_log(&st.log);
         st.ctx = context_from_log(&st.log);

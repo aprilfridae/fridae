@@ -930,12 +930,10 @@ pub fn chats_for_agent(agent: &ServerAgent) -> Vec<Value> {
     {
         ordered.push((sc.to_string(), true));
     }
-    if !is_director_agent(agent) {
-        for id in &agent.chat_ids {
-            let clean = id.trim();
-            if !clean.is_empty() && seen.insert(clean.to_string()) {
-                ordered.push((clean.to_string(), false));
-            }
+    for id in agent.chat_ids.iter().rev() {
+        let clean = id.trim();
+        if !clean.is_empty() && seen.insert(clean.to_string()) {
+            ordered.push((clean.to_string(), false));
         }
     }
     ordered
@@ -971,6 +969,33 @@ pub fn chats_for_agent(agent: &ServerAgent) -> Vec<Value> {
             }
         })
         .collect()
+}
+
+/// Returns the owning server agent ID for `chat_id` (standing chat, spawned child chat, or tagged `agent_owner`).
+pub fn owner_of_chat(chat_id: &str) -> Option<String> {
+    let clean = chat_id.trim();
+    if clean.is_empty() {
+        return None;
+    }
+    if let Some(live) = agents::get(clean)
+        && let Some(owner) = live.agent_owner().filter(|s| !s.trim().is_empty())
+    {
+        return Some(owner);
+    }
+    let st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let path = store_path();
+    let list_ref: Vec<ServerAgent> = if st.loaded {
+        st.agents.clone()
+    } else {
+        drop(st);
+        let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        ensure_loaded(&mut guard, &path);
+        guard.agents.clone()
+    };
+    list_ref
+        .into_iter()
+        .find(|a| a.standing_chat_id.as_deref() == Some(clean) || a.chat_ids.iter().any(|x| x == clean))
+        .map(|a| a.id)
 }
 
 /// Clears any stale `active_task_ids` left over from a prior process crash.
@@ -1257,7 +1282,7 @@ pub fn ensure_director() -> Result<ServerAgent, String> {
         "action": "create",
         "name": "Director",
         "role_summary": "Your permanent always-on cross-project Director: remembers every tidbit, spawns autonomous specialist bots, manages jobs and watches, and coordinates swarms across all projects.",
-        "system_prompt": "You are the user's permanent always-on Director on this headless Linux server. Talk naturally and take real action immediately: use director_agents to spawn specialist autonomous bots (like an Email Summarizer, PR Reviewer, or Monitor), director_jobs to queue verified background work, director_plans to create/pause recurring watches, rbx_vault to organize and remember every tidbit, and rbx_team to run parallel swarms.",
+        "system_prompt": "You are the user's permanent always-on Director on this headless Linux server. Talk naturally and take real action immediately: use director_agents to spawn specialist autonomous bots (like an Email Summarizer, PR Reviewer, or Monitor), director_jobs to queue verified background work, director_plans to create/pause recurring watches, rbx_vault to organize and remember every tidbit, and rbx_team to run parallel swarms. Chats you launch with chat_launch stay grouped in the user's Agents tab by default unless the user explicitly asks you to open/manage a chat in their personal sidebar or project (in which case pass projectId or userChat: true).",
         "full_auto": true,
         "worktree_mode": "per_task",
         "concurrency": 2,
@@ -1361,9 +1386,12 @@ pub fn ensure_standing_chat(agent_id: &str) -> Option<Arc<agents::Agent>> {
     {
         if is_dir {
             chat.set_persistent(true);
+            chat.set_agent_owner(Some(&ag.id));
             chat.save();
             agents::remember_open();
             let _ = dedupe_director_chats(Some(&chat.id));
+        } else {
+            chat.set_agent_owner(Some(&ag.id));
         }
         crate::server_hooks::register_chat_agent(&chat.id, &ag.id);
         set_standing_chat(&ag.id, &chat.id);
@@ -1374,6 +1402,7 @@ pub fn ensure_standing_chat(agent_id: &str) -> Option<Arc<agents::Agent>> {
         && let Some(chat) = agents::get(&saved_id).or_else(|| agents::open_chat(&saved_id))
     {
         chat.set_persistent(true);
+        chat.set_agent_owner(Some(&ag.id));
         chat.save();
         agents::remember_open();
         let _ = dedupe_director_chats(Some(&chat.id));
@@ -1387,6 +1416,7 @@ pub fn ensure_standing_chat(agent_id: &str) -> Option<Arc<agents::Agent>> {
     } else {
         agents::new_routine_chat(&ag.name, proj, ag.ai.clone(), ag.model.clone())?
     };
+    chat.set_agent_owner(Some(&ag.id));
     if is_dir {
         chat.save();
         agents::remember_open();
@@ -1411,6 +1441,7 @@ pub fn create_agent_chat(agent_id: &str, title: Option<&str>) -> Option<Arc<agen
         .unwrap_or_else(|| ag.name.clone());
     let proj = ag.projects.first().cloned();
     let chat = agents::new_routine_chat(&label, proj, ag.ai.clone(), ag.model.clone())?;
+    chat.set_agent_owner(Some(&ag.id));
     crate::server_hooks::register_chat_agent(&chat.id, &ag.id);
     add_agent_chat(&ag.id, &chat.id);
     Some(chat)
@@ -1646,7 +1677,7 @@ fn render_standing_chat_prompt(agent: &ServerAgent, all: &[ServerAgent]) -> Stri
 /// Dispatches mutating HTTP POST actions for server agents.
 ///
 /// Supported actions: `create`, `update`, `delete`, `pause`, `resume`, `reset_circuit`,
-/// `notepad_set`, `notepad_delete`, `reflection_add`, `reflection_remove`.
+/// `notepad_set`, `notepad_delete`, `reflection_add`, `reflection_remove`, `attach_chat`.
 pub fn handle_post(body: &Value) -> Value {
     #[cfg(not(test))]
     if !crate::web_ui::ENABLED_ON_THIS_BUILD {
@@ -1714,6 +1745,16 @@ pub fn handle_post(body: &Value) -> Value {
                     obj.insert("deleted_plans".into(), json!(removed_plans));
                 }
             }
+            if action == "attach_chat"
+                && let Some(ag_id) = val["agent"]["id"].as_str().map(str::to_string)
+                && let Some(raw_cid) = body.get("chat_id").or_else(|| body.get("chatId")).and_then(Value::as_str)
+            {
+                let cid = crate::paths::base_name(raw_cid);
+                if !cid.is_empty() {
+                    let _ = agents::set_chat_agent_owner(&cid, Some(&ag_id));
+                    crate::server_hooks::register_chat_agent(&cid, &ag_id);
+                }
+            }
             notify_changed();
             val
         }
@@ -1730,9 +1771,11 @@ fn sync_live_agent_chats(prev_ai: Option<&str>, ag: &ServerAgent) {
     {
         chat_ids.push(sid.clone());
     }
-    for cid in &ag.chat_ids {
-        if !cid.trim().is_empty() && !chat_ids.iter().any(|x| x == cid) {
-            chat_ids.push(cid.clone());
+    if !is_director_agent(ag) {
+        for cid in &ag.chat_ids {
+            if !cid.trim().is_empty() && !chat_ids.iter().any(|x| x == cid) {
+                chat_ids.push(cid.clone());
+            }
         }
     }
     let default_ai = if ag.ai.is_none() && prev_ai.is_some() {
@@ -1932,6 +1975,49 @@ fn mutate_in(list: &mut Vec<ServerAgent>, action: &str, body: &Value, now: i64) 
             }
             ag.updated_at = now;
             Ok(MutationResult::Agent(id.to_string()))
+        }
+        "attach_chat" => {
+            let raw_id = required_id(body)?;
+            let raw_cid = body
+                .get("chat_id")
+                .or_else(|| body.get("chatId"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "Missing `chat_id`.".to_string())?;
+            let clean_cid = crate::paths::base_name(raw_cid);
+            if clean_cid.is_empty() || (agents::get(&clean_cid).is_none() && agents::saved_chat_meta(&clean_cid).is_none()) {
+                return Err("Chat not found.".into());
+            }
+            let target_idx = list
+                .iter()
+                .position(|a| a.id == raw_id || (raw_id.eq_ignore_ascii_case("director") && is_director_agent(a)))
+                .ok_or_else(|| "Server agent not found.".to_string())?;
+            let target_id = list[target_idx].id.clone();
+            if list.iter().any(|a| a.id != target_id && a.standing_chat_id.as_deref() == Some(clean_cid.as_str())) {
+                return Err("Cannot reassign another agent's standing chat.".into());
+            }
+            for (idx, a) in list.iter_mut().enumerate() {
+                if idx != target_idx {
+                    a.chat_ids.retain(|x| x != &clean_cid);
+                }
+            }
+            let ag = &mut list[target_idx];
+            if ag.standing_chat_id.as_deref() != Some(clean_cid.as_str()) && !ag.chat_ids.iter().any(|x| x == &clean_cid) {
+                ag.chat_ids.push(clean_cid.clone());
+                if ag.chat_ids.len() > 64 {
+                    let keep_standing = ag.standing_chat_id.clone();
+                    while ag.chat_ids.len() > 64 {
+                        if let Some(pos) = ag.chat_ids.iter().position(|id| keep_standing.as_deref() != Some(id.as_str())) {
+                            ag.chat_ids.remove(pos);
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+            ag.updated_at = now;
+            Ok(MutationResult::Agent(target_id))
         }
         other => Err(format!("Unknown server_agents action `{other}`.")),
     }
@@ -3260,5 +3346,57 @@ mod tests {
         let snap2 = chat.snapshot();
         assert_eq!(snap2["ai"], "claude");
         assert_eq!(snap2["model"], "opus");
+    }
+
+    #[test]
+    fn director_chats_and_attach_chat_move_spawned_chats_under_agent() {
+        let _env = TestEnv::new("attach-chat");
+        let created = handle_post(&json!({"action": "create", "name": "Director"}));
+        assert_eq!(created["ok"], true);
+        let dir_id = created["agent"]["id"].as_str().unwrap().to_string();
+        let standing = ensure_standing_chat(&dir_id).expect("standing chat");
+        assert_eq!(owner_of_chat(&standing.id).as_deref(), Some(dir_id.as_str()));
+
+        // Live chat attached via handle_post("attach_chat") receives agent_owner and shows under Director
+        let wake_live = agents::new_agent(Some("claude")).expect("wake live");
+        wake_live.rename("Wake · Claude");
+        wake_live.put("user", json!({"text": "Wake now", "from": "you"}));
+        let res_live = handle_post(&json!({
+            "action": "attach_chat",
+            "id": "Director",
+            "chat_id": wake_live.id,
+        }));
+        assert_eq!(res_live["ok"], true, "{res_live}");
+        assert_eq!(wake_live.agent_owner().as_deref(), Some(dir_id.as_str()));
+        assert_eq!(owner_of_chat(&wake_live.id).as_deref(), Some(dir_id.as_str()));
+
+        // Saved-on-disk chat (closed) also updates agent_owner via attach_chat
+        let wake_saved = agents::new_agent(Some("gemini")).expect("wake saved");
+        let wake_saved_id = wake_saved.id.clone();
+        wake_saved.rename("Wake · Gemini");
+        wake_saved.put("user", json!({"text": "Saved wake", "from": "you"}));
+        wake_saved.save();
+        agents::remove_agent(&wake_saved_id);
+        let res_saved = handle_post(&json!({
+            "action": "attach_chat",
+            "id": dir_id,
+            "chat_id": wake_saved_id,
+        }));
+        assert_eq!(res_saved["ok"], true, "{res_saved}");
+        let meta_chats = chats_for_agent(&get(&dir_id).unwrap());
+        assert_eq!(meta_chats.len(), 3, "{meta_chats:?}");
+        assert_eq!(meta_chats[0]["id"], standing.id);
+        assert_eq!(meta_chats[0]["standing"], true);
+        assert!(meta_chats.iter().any(|c| c["id"] == wake_live.id && c["standing"] == false));
+        assert!(meta_chats.iter().any(|c| c["id"] == wake_saved_id && c["standing"] == false));
+
+        // Reopening the saved chat restores agent_owner and snapshot preserves it
+        let reopened = agents::open_chat(&wake_saved_id).expect("reopen saved wake chat");
+        assert_eq!(reopened.agent_owner().as_deref(), Some(dir_id.as_str()));
+        assert_eq!(reopened.snapshot()["agent_owner"], dir_id);
+
+        agents::remove_agent(&wake_live.id);
+        agents::remove_agent(&wake_saved_id);
+        agents::remove_agent(&standing.id);
     }
 }

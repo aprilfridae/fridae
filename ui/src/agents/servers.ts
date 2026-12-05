@@ -40,9 +40,65 @@ const probeCache = new Map<string, ProbeEntry>();
 const probeInFlight = new Set<string>();
 const probeSubs = new Set<() => void>();
 
-/* Registry mapping qualified standing Director chat IDs -> serverId so the sidebar, header,
-   and menu know immediately which chat IDs are protected standing Director threads. */
+/* Registry mapping qualified server-agent chat IDs -> serverId/owner so the sidebar,
+   Earlier list, settings, and Agents view know immediately which chats belong to server agents. */
 const directorChatServer = new Map<string, string>();
+const agentChatServer = new Map<string, string>();
+
+export function registerAgentChatId(serverId: string, rawOrQualifiedId?: string | null) {
+  if (!rawOrQualifiedId) return;
+  const clean = qualifyId(serverId, bare(rawOrQualifiedId));
+  if (!clean) return;
+  agentChatServer.set(clean, serverId);
+  const cur = store.get().agentChatIds;
+  if (!cur.includes(clean)) {
+    store.set({ agentChatIds: [...cur, clean] });
+  }
+}
+
+export function registerAgentChatIds(serverId: string, rawOrQualifiedIds: Array<string | null | undefined>) {
+  const next = new Set(store.get().agentChatIds);
+  let added = false;
+  for (const raw of rawOrQualifiedIds) {
+    if (!raw) continue;
+    const clean = qualifyId(serverId, bare(raw));
+    if (!clean) continue;
+    agentChatServer.set(clean, serverId);
+    if (!next.has(clean)) {
+      next.add(clean);
+      added = true;
+    }
+  }
+  if (added) {
+    store.set({ agentChatIds: [...next] });
+  }
+}
+
+export function isAgentChatId(chatId?: string | null): boolean {
+  if (!chatId) return false;
+  if (agentChatServer.has(chatId)) return true;
+  return store.get().agentChatIds.includes(chatId);
+}
+
+export function syncServerAgentChatIds(serverId: string, agents: ServerAgent[]) {
+  if (!Array.isArray(agents) || !agents.length) return;
+  const dir = findDirectorAgent(agents);
+  if (dir) {
+    const rawDir = dir.standing_chat_id || dir.chat_id || dir.last_chat_id || "";
+    if (rawDir) registerDirectorChatId(serverId, rawDir);
+  }
+  const allIds: string[] = [];
+  for (const ag of agents) {
+    if (ag.standing_chat_id) allIds.push(ag.standing_chat_id);
+    if (ag.chat_id) allIds.push(ag.chat_id);
+    if (ag.last_chat_id) allIds.push(ag.last_chat_id);
+    if (Array.isArray(ag.chat_ids)) allIds.push(...ag.chat_ids);
+    if (Array.isArray(ag.chats)) {
+      for (const c of ag.chats) if (c?.id) allIds.push(c.id);
+    }
+  }
+  registerAgentChatIds(serverId, allIds);
+}
 
 export function registerDirectorChatId(serverId: string, qualifiedChatId?: string | null) {
   if (!qualifiedChatId) return;
@@ -53,6 +109,7 @@ export function registerDirectorChatId(serverId: string, qualifiedChatId?: strin
   if (!cur.includes(clean)) {
     store.set({ directorChatIds: [...cur, clean] });
   }
+  registerAgentChatId(serverId, clean);
 }
 
 export function isDirectorChatId(chatId?: string | null): boolean {
@@ -86,7 +143,13 @@ async function probeMachine(id: string): Promise<void> {
       !(typeof st.error === "string" && st.error);
     if (isRealStatus) {
       /* STRICT check: only `always_on_capable === true` qualifies as a headless Linux server. */
-      probeCache.set(id, { capable: st.always_on_capable === true, definitive: true, at: Date.now() });
+      const capable = st.always_on_capable === true;
+      probeCache.set(id, { capable, definitive: true, at: Date.now() });
+      if (capable) {
+        void loadServerAgents(id).then((agRes) => {
+          if (agRes.ok) syncServerAgentChatIds(id, agRes.agents);
+        });
+      }
     } else {
       probeCache.set(id, { capable: false, definitive: false, at: Date.now() });
     }
@@ -124,6 +187,15 @@ export function useHeadlessServers(): {
     () => machines.filter((m) => m.online).map((m) => m.id).sort().join("|"),
     [machines]
   );
+
+  useEffect(() => {
+    if (!localHeadless) return;
+    let alive = true;
+    void loadServerAgents("").then((agRes) => {
+      if (alive && agRes.ok) syncServerAgentChatIds("", agRes.agents);
+    });
+    return () => { alive = false; };
+  }, [localHeadless]);
 
   useEffect(() => {
     if (localHeadless) return;
@@ -317,6 +389,7 @@ export async function createAgentChat(
   }
   const cleanRaw = bare(raw);
   const chatId = qualifyId(serverId, cleanRaw);
+  registerAgentChatId(serverId, chatId);
   const snapshot = extractSnapshotEvents((r as any).snapshot);
   if (snapshot.length) host.hydrateSnapshot(chatId, snapshot);
   window.dispatchEvent(new CustomEvent("fridae-agents-refresh"));

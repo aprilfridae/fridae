@@ -44,6 +44,7 @@ import {
   findDirectorAgent,
   registerDirectorChatId,
   sendToDirector,
+  syncServerAgentChatIds,
   useHeadlessServers,
 } from "../agents/servers";
 import {
@@ -245,6 +246,7 @@ export function RoutinesWindow() {
       if (hubReqRef.current !== req) return;
       if (agRes.ok) {
         cachedAgentsByMachine.set(targetMachine, agRes.agents);
+        syncServerAgentChatIds(targetMachine, agRes.agents);
         setServerAgents(agRes.agents);
         if (agRes.limits) setAgentLimits(agRes.limits);
         const dir = findDirectorAgent(agRes.agents);
@@ -323,6 +325,14 @@ export function RoutinesWindow() {
   }, [open, hasServer, machine]);
 
   const director = useMemo(() => findDirectorAgent(serverAgents), [serverAgents]);
+  const directorChats = useMemo(
+    () => (director ? agentChatsList(director, machine) : []),
+    [director, machine]
+  );
+  const directorSpawnedChats = useMemo(
+    () => directorChats.filter((c) => c.chatId !== dirChatId),
+    [directorChats, dirChatId]
+  );
   const specialistAgents = useMemo(
     () => (director ? serverAgents.filter((a) => a.id !== director.id) : serverAgents),
     [serverAgents, director]
@@ -339,12 +349,17 @@ export function RoutinesWindow() {
     : specialistAgents.find((a) => a.id === selectedAgentId) || director;
 
   const activeChatId: string | null = useMemo(() => {
-    if (isDirectorSelected) return dirChatId;
+    if (isDirectorSelected) {
+      if (selectedChatId && (selectedChatId === dirChatId || directorChats.some((c) => c.chatId === selectedChatId))) {
+        return selectedChatId;
+      }
+      return dirChatId;
+    }
     if (!selectedAgent) return null;
     const list = agentChatsList(selectedAgent, machine);
     if (selectedChatId && list.some((c) => c.chatId === selectedChatId)) return selectedChatId;
     return list[0]?.chatId || null;
-  }, [isDirectorSelected, dirChatId, selectedAgent, selectedChatId, machine]);
+  }, [isDirectorSelected, dirChatId, directorChats, selectedAgent, selectedChatId, machine]);
 
   /* Hydrate active chat pane immediately on selection if not yet populated locally. */
   useEffect(() => {
@@ -544,7 +559,7 @@ export function RoutinesWindow() {
     setAskBusy(true);
     setAskErr("");
     try {
-      if (isDirectorSelected) {
+      if (isDirectorSelected && (!activeChatId || activeChatId === dirChatId)) {
         const res = await sendToDirector(machine, msg, false);
         if (res.ok) {
           if (!textOverride) setAskText("");
@@ -561,6 +576,7 @@ export function RoutinesWindow() {
       }
 
       if (!selectedAgent) return;
+      const isDirSpawned = isDirectorSelected && !!activeChatId && activeChatId !== dirChatId;
       let targetChatId = activeChatId;
       if (!targetChatId) {
         const created = await createAgentChat(machine, selectedAgent.id);
@@ -578,8 +594,8 @@ export function RoutinesWindow() {
         agent: bare(targetChatId),
         text: msg,
         full: selectedAgent.full_auto !== false,
-        ...(selectedAgent.model ? { model: selectedAgent.model } : {}),
-        ...(selectedAgent.effort ? { effort: selectedAgent.effort } : {}),
+        ...(!isDirSpawned && selectedAgent.model ? { model: selectedAgent.model } : {}),
+        ...(!isDirSpawned && selectedAgent.effort ? { effort: selectedAgent.effort } : {}),
         attachments: [],
         client_request_id: reqId(),
       });
@@ -686,7 +702,12 @@ export function RoutinesWindow() {
     }
   );
 
-  const agentNameTitle = isDirectorSelected ? (director?.name || "Director") : (selectedAgent?.name || "Agent");
+  const dirSpawnedActive = isDirectorSelected && activeChatId ? directorSpawnedChats.find((c) => c.chatId === activeChatId) || null : null;
+  const agentNameTitle = dirSpawnedActive
+    ? ((activeChatPane?.name && activeChatPane.name !== "New chat" ? activeChatPane.name : dirSpawnedActive.label) || (director?.name || "Director"))
+    : isDirectorSelected
+      ? (director?.name || "Director")
+      : (selectedAgent?.name || "Agent");
   const metaParts: string[] = [];
   if (hasServer) metaParts.push(activeChatPane?.busy ? "Working" : agentStatusLabel(selStatus));
   if (hasServer && selectedAgent) {
@@ -749,20 +770,48 @@ export function RoutinesWindow() {
               <button
                 type="button"
                 id="agp-dir-pin"
-                class={"agp-dir-pin" + (isDirectorSelected ? " on" : "")}
-                aria-current={isDirectorSelected ? "page" : undefined}
+                class={"agp-dir-pin" + (isDirectorSelected && activeChatId === dirChatId ? " on" : "")}
+                aria-current={isDirectorSelected && activeChatId === dirChatId ? "page" : undefined}
                 onClick={selectDirector}
               >
                 <span class="agp-dir-copy">
                   <b>{director?.name || "Director"}</b>
                   <small>{dirActiveJobs > 0 ? `${dirActiveJobs} active` : "Standing chat"}</small>
                 </span>
-                {(directorStatus === "working" || (isDirectorSelected && !!activeChatPane?.busy)) ? (
+                {(directorStatus === "working" || (isDirectorSelected && activeChatId === dirChatId && !!activeChatPane?.busy)) ? (
                   <span class="s-ind" aria-hidden="true"><Stars variant="mini" size={16} /></span>
                 ) : (
                   <span class="dot-live" aria-hidden="true"></span>
                 )}
               </button>
+
+              {directorSpawnedChats.length > 0 && (
+                <div id="agp-dir-chats" class="agp-agent-chats" role="group" aria-label="Director chats">
+                  {directorSpawnedChats.map((c) => {
+                    const isChatOn = isDirectorSelected && activeChatId === c.chatId;
+                    const livePane = H.agents.get(c.chatId);
+                    const isBusy = c.busy || !!livePane?.busy;
+                    const displayName = livePane?.name && livePane.name !== "New chat" ? livePane.name : c.label;
+                    return (
+                      <button
+                        key={c.chatId}
+                        type="button"
+                        class={"agp-chat-btn" + (isChatOn ? " on" : "")}
+                        aria-current={isChatOn ? "page" : undefined}
+                        onClick={() => {
+                          setSelectedAgentId(director?.id || "__director__");
+                          setSelectedChatId(c.chatId);
+                          setAskErr("");
+                          setChatBootErr("");
+                        }}
+                      >
+                        <span>{displayName}</span>
+                        {isBusy && <span class="s-ind" aria-hidden="true"><Stars variant="mini" size={16} /></span>}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
               <div class="agp-sec-head">
                 <span>Agents</span>

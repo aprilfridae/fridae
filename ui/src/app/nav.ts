@@ -5,7 +5,7 @@ import {
 } from "./state";
 import { paintBoard, stepsToStore, swarmFocus, swarmPrime } from "./board";
 import { host } from "../host";
-import { isDirectorChatId } from "../agents/servers";
+import { isAgentChatId, isDirectorChatId } from "../agents/servers";
 
 export const chatPoke = () => fridaeApp().chat.poke();
 export const paintComposer = () => chatPoke();
@@ -39,7 +39,7 @@ export function sideToStore() {
       id: p.id, name: p.name || "", project: projKey(p), own: !!p.project, want: !!app.wantProj[p.id],
       parent: p.parent || "", helper: isHelper(p),
       started: !!p.started, busy: !!p.busy, now: p.now || "", last: p.last || "", ai: p.ai || "",
-      runsOn: p.runsOn || "", expert: p.expert || "", replay: !!p.replay, persistent: !!p.persistent,
+      runsOn: p.runsOn || "", expert: p.expert || "", replay: !!p.replay, persistent: !!p.persistent, agentOwner: p.agentOwner || "",
       asking: !!p.asking,   /* an AI's question waits for the user there (ask_user): the sidebar's dot */
       when: app.xpWhen.get(p.id) || 0,
       xps: Object.values(p.xps || {}).map((x: any) => ({ id: x.id, name: x.name, expert: x.expert, runsOn: x.runsOn, at: x.at })),
@@ -173,7 +173,9 @@ export async function ensureChat(key: string, fresh?: boolean) {
             !x.project &&
             !x.seed &&
             !x.persistent &&
+            !x.agentOwner &&
             !isDirectorChatId(x.id) &&
+            !isAgentChatId(x.id) &&
             machineOf(x.id) === m
         );
     let id = p && p.id;

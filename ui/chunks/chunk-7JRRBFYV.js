@@ -1,1 +1,0 @@
-import{a as r}from"./chunk-6SA6HV52.js";function e(n){return r("details",{class:"moreinfo"+(n.cls?" "+n.cls:""),id:n.id,hidden:n.hidden,children:[r("summary",{children:n.word||"More"}),typeof n.children=="string"?r("p",{children:n.children}):n.children]})}export{e as a};

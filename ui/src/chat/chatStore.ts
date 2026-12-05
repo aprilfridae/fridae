@@ -281,6 +281,7 @@ export function event(p: any, e: any): string | void {
     if (e.restored) p.replay = true;   /* put back from a saved chat: what follows is its log, until it works again */
     p.name = e.name; if (e.ai) p.ai = e.ai; if (e.role) p.role = e.role; if (e.parent) p.parent = e.parent; if (e.expert) p.expert = e.expert; if (e.team) p.team = e.team; if (e.runs_on) p.runsOn = e.runs_on;
     if (e.persistent !== undefined) p.persistent = !!e.persistent;
+    if (e.agent_owner !== undefined) p.agentOwner = typeof e.agent_owner === "string" ? e.agent_owner : "";
     /* an expert's chat has no welcome */
     if (H.isHelper(p)) { drop(tl, tl.rows.find((r) => r.k === "hello")); p.start = null; }
   } else if (e.kind === "agent_cleared") {
@@ -296,6 +297,11 @@ export function event(p: any, e: any): string | void {
     return;
   } else if (e.kind === "agent_persistent") {
     p.persistent = !!e.persistent;
+    statusTick(p);
+    if (e.agent === H.current) poke();
+    return;
+  } else if (e.kind === "agent_owner") {
+    p.agentOwner = typeof e.agent_owner === "string" ? e.agent_owner : "";
     statusTick(p);
     if (e.agent === H.current) poke();
     return;

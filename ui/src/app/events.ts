@@ -5,7 +5,7 @@ import {
   setScale, slideMark, splitExpert, stageName, startStep, thingOf, xpState, memberOf, machineOf,
 } from "./state";
 import { eventFrom } from "../remote/route";
-import { extractSnapshotEvents, isDirectorChatId } from "../agents/servers";
+import { extractSnapshotEvents, isAgentChatId, isDirectorChatId } from "../agents/servers";
 import { addClips, attachedHere, bindBoardAndGlobalListeners, paintBoard, panelClosed, panelOpened, stepsSoon, swarmFocus, swarmPrime, swarmSoon } from "./board";
 import {
   allowCommands, closePops, closeProject, closeRoutines, closeSetup, closeUsage, ensureChat, helloNeeds,
@@ -129,7 +129,7 @@ function onEvent(e: any) {
       if (t) setView(t);
     }
     loadHistory();
-  } else if (e.kind === "agent_cleared" || e.kind === "agent_persistent") {
+  } else if (e.kind === "agent_cleared" || e.kind === "agent_persistent" || e.kind === "agent_owner") {
     sideToStore();
     loadHistory();
   } else if (e.kind === "helper_started") {
@@ -189,7 +189,7 @@ function bootView() {
   const list = app.projects.projects || [];
   const known = (k: string) =>
     k === ""
-      ? [...app.agents.values()].some((p) => isChat(p) && !p.persistent && !isDirectorChatId(p.id) && !p.project && p.started)
+      ? [...app.agents.values()].some((p) => isChat(p) && !p.persistent && !p.agentOwner && !isDirectorChatId(p.id) && !isAgentChatId(p.id) && !p.project && p.started)
       : list.some((x: any) => x.path === k);
   let key = app.curProj !== null && known(app.curProj) ? app.curProj : null;
   if (key === null) {
