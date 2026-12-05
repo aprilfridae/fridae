@@ -2,7 +2,7 @@
 
 <img src="ui/fridae-icon.png" width="96" alt="Fridays" />
 
-# Friday
+# Fridae
 
 **Every AI that codes for you, in one place.**
 
