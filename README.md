@@ -1,16 +1,14 @@
 <div align="center">
 
-<img src="ui/fridae-icon.png" width="96" alt="Fridae" />
+<img src="ui/fridae-icon.png" width="96" alt="Fridays" />
 
-# Fridae
+# Friday
 
 **Every AI that codes for you, in one place.**
 
 Claude Code, Gemini, Cursor, Codex and OpenCode in one place: projects, chats, a team of helpers working at
 the same time, your notes and skills, and a map of everything you know. You say what you want in plain words,
 and it shows you what it did.
-
-ps. this shit is completely vibe coded
 
 [![Latest release](https://img.shields.io/github/v/release/aprilfridae/fridae?style=flat-square&label=release&color=111112)](../../releases/latest)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-111112?style=flat-square)
