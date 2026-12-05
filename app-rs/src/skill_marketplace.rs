@@ -31,7 +31,9 @@ pub const PROVENANCE_FILE: &str = ".marketplace.json";
 /// Maximum allowed `SKILL.md` response size (256 KiB).
 pub const MAX_SKILL_BYTES: usize = 256 * 1024;
 /// Maximum allowed GitHub git-tree JSON response size (4 MiB).
-pub const MAX_TREE_BYTES: usize = 4 * 1024 * 1024;
+/// The GitHub tree for the Hermes repo is already ~8 MB (185 skills), so the old 4 MB ceiling made every
+/// catalog fetch fail and the marketplace silently fall back to the 19-skill built-in list. Keep room to grow.
+pub const MAX_TREE_BYTES: usize = 24 * 1024 * 1024;
 /// Disk/memory cache TTL for the live GitHub catalog (6 hours).
 pub const CACHE_TTL_SECS: u64 = 6 * 60 * 60;
 
