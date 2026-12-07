@@ -1669,7 +1669,7 @@ pub fn wake_dispatcher() {
 }
 
 #[cfg_attr(test, allow(dead_code))]
-fn notify_queue_changed() {
+pub(crate) fn notify_queue_changed() {
     crate::agents::BUS.put("tasks_changed", json!({}));
     crate::agents::BUS.put("server_agents_changed", json!({}));
 }
@@ -2005,6 +2005,16 @@ fn wait_poll_with_lease<T>(
         renew_lease_if_due(task_id, last_lease);
         thread::sleep(Duration::from_millis(250));
     }
+}
+
+#[cfg(test)]
+pub(crate) fn bench_wait_poll_with_lease<T>(
+    abort_if: impl Fn() -> bool,
+    poll: impl FnMut() -> Option<T>,
+) -> Option<T> {
+    let mut active_guard = ActiveTaskGuard { agent_id: "bench-agent".into(), task_id: "bench-task".into(), chat_id: None, finished: true, tokens_recorded: true };
+    let mut last_lease = Instant::now();
+    wait_poll_with_lease("bench-task", &mut last_lease, &mut active_guard, abort_if, poll)
 }
 
 #[cfg_attr(test, allow(dead_code))]

@@ -81,6 +81,8 @@ mod turns;
 mod update;
 mod user_theme;
 mod usage;
+#[cfg(test)]
+mod bench_internal;
 mod web_ui;
 #[cfg(feature = "window")]
 mod tray;

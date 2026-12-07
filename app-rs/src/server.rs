@@ -251,7 +251,7 @@ fn blender_found() -> bool {
     }
 }
 
-fn status() -> Value {
+pub(crate) fn status() -> Value {
     cursor::refresh_models(); // asks Cursor again while its list is empty (signed out or offline when the app started)
     opencode::refresh_models();
     crate::signin::refresh(); // who is signed in to Claude Code, Cursor and Gemini: asked again every few minutes at most
