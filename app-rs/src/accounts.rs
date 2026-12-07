@@ -51,6 +51,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{LazyLock, Mutex},
+    time::SystemTime,
 };
 
 use regex::Regex;
@@ -376,6 +377,7 @@ pub fn remove(ai: &str, name: &str) -> Option<PathBuf> {
     if let Some(d) = &dir {
         KEYCHAIN_FAILED.lock().unwrap_or_else(|e| e.into_inner()).retain(|f| f != d);
         KEYCHAIN_CHANGED.lock().unwrap_or_else(|e| e.into_inner()).retain(|f| f != d);
+        UNLOCKED_KEYCHAINS.lock().unwrap_or_else(|e| e.into_inner()).remove(&d.join("Library").join("Keychains").join(KEYCHAIN));
     }
     // only a folder of its checked name, directly in the accounts folder, and only when that folder is the app's
     // own (not a link to somewhere else, where a folder of the same name would be somebody else's)
@@ -1063,6 +1065,15 @@ fn security(home: &Path, feed: String, stop: &dyn Fn() -> bool) -> bool {
 #[cfg(test)]
 pub static SECURITY_FOR_TEST: Mutex<(Vec<(PathBuf, String)>, SecurityFails)> = Mutex::new((Vec::new(), Vec::new()));
 
+/// Cache of already-unlocked and non-auto-locking macOS account keychains keyed by keychain file path +
+/// `(modified, len)` metadata signature, avoiding two `security -i` subprocess forks on every Gemini turn.
+static UNLOCKED_KEYCHAINS: LazyLock<Mutex<HashMap<PathBuf, Option<(SystemTime, u64)>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn keychain_sig(path: &Path) -> Option<(SystemTime, u64)> {
+    let m = fs::metadata(path).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
 #[cfg(test)]
 type SecurityFails = Vec<(PathBuf, &'static str)>;
 
@@ -1131,7 +1142,28 @@ fn keychain_open_in(home: &Path, stop: &dyn Fn() -> bool) -> bool {
     };
     // the keychain as it is now, made in this moment or long ago, is checked like everything else in the home;
     // then unlocked; then, unlocked, told never to lock by itself: each in a run of its own, and each must succeed
-    real_file(&file) && !keychain_changed_in(home) && security(home, unlock_feed(&key), stop) && security(home, settings_feed(), stop)
+    if !real_file(&file) || keychain_changed_in(home) {
+        return false;
+    }
+    let sig = keychain_sig(&file);
+    #[cfg(not(test))]
+    if sig.is_some()
+        && UNLOCKED_KEYCHAINS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&file)
+            .is_some_and(|prev| *prev == sig)
+    {
+        return true;
+    }
+    let ok = security(home, unlock_feed(&key), stop) && security(home, settings_feed(), stop);
+    if ok && sig.is_some() {
+        UNLOCKED_KEYCHAINS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(file, sig);
+    }
+    ok
 }
 
 /// What of the user's own home a Gemini turn on the second account gets as well, by links: the git identity, so a
@@ -1527,13 +1559,23 @@ pub fn freshly_reset(ai: &str, added: &[String], slots: &[bool], since: f64, cur
 }
 
 /// An account hit its usage limit: used up until `until`. By its name (None: the user's own).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn mark_used_of(ai: &str, account: Option<&str>, until: f64) {
+    mark_used_for(ai, account, None, until);
+}
+
+/// An account hit its usage limit on `model` (if known): used up until `until` and persisted into `limits.json`
+/// so spent state survives headless/app restarts.
+pub fn mark_used_for(ai: &str, account: Option<&str>, model: Option<&str>, until: f64) {
     let key = used_key(ai, account);
     #[cfg(test)]
     if STAND_IN.with(|s| s.borrow().as_ref().map(|s| s.used.lock().unwrap().insert(key.clone(), until)).is_some()) {
         return;
     }
     USED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(key, until);
+    if until <= 0.0 || until > paths::now_secs() {
+        crate::limits::mark_exhausted(ai, account, model, until);
+    }
     crate::limits::wake_watch();
 }
 
@@ -1585,22 +1627,77 @@ pub fn used_until(ai: &str, account: u8, now: f64) -> Option<f64> {
 /// used up; a Gemini account whose own models' allowance is spent counts as used up, `quietly_spent`). `added` is
 /// the list as the caller read it (`list`), once: what it then does with a place it reads from that same list. The order is the list's: whoever wants another order reorders that list, nothing here.
 pub fn slots(ai: &str, added: &[String], now: f64) -> Vec<bool> {
-    let mut out = vec![used_until_of(ai, None, now).is_none() && !quietly_spent(ai, None, now)];
+    slots_for(ai, added, None, now)
+}
+
+/// Model-aware version of `slots`: checks Account 1 sign-in status (in production), cooldowns, and persisted
+/// limit windows matching `(ai, model)` on both Gemini and Claude.
+pub fn slots_for(ai: &str, added: &[String], model: Option<&str>, now: f64) -> Vec<bool> {
+    #[cfg(not(test))]
+    let own_signed_in = !crate::signin::known_out(ai);
+    #[cfg(test)]
+    let own_signed_in = true;
+    let mut out = vec![own_signed_in && used_until_of(ai, None, now).is_none() && !is_spent(ai, None, model, now)];
     for name in added {
-        out.push(ready(ai, name) && used_until_of(ai, Some(name), now).is_none() && !quietly_spent(ai, Some(name), now));
+        out.push(ready(ai, name) && used_until_of(ai, Some(name), now).is_none() && !is_spent(ai, Some(name), model, now));
     }
     out
 }
 
-/// A Gemini account whose own models are used up (`limits::gemini_spent`): Google never refuses its turns, it only
-/// offers Hydrogen alone, so it takes no new chat while an account that has room can. A chat already on it stays
-/// (`agents::account_for`) until it is moved by hand or a limit refuses its turn.
-fn quietly_spent(ai: &str, account: Option<&str>, now: f64) -> bool {
+/// Whether an account's applicable limit window (for `model`, or core limits if `None`) is exhausted.
+fn is_spent(ai: &str, account: Option<&str>, model: Option<&str>, now: f64) -> bool {
     #[cfg(test)]
     if STAND_IN.with(|s| s.borrow().is_some()) {
         return false;
     }
-    ai == "gemini" && crate::limits::gemini_spent(account, now)
+    matches!(ai, "gemini" | "claude") && crate::limits::account_spent(ai, account, model, now)
+}
+
+/// Whether `(ai, account)` is confirmed exhausted or signed out according to persisted `limits.json` / sign-in
+/// state (excludes transient in-memory `STAND_IN` test mocks so existing rollover unit tests stay deterministic).
+pub fn probed_spent(ai: &str, account: Option<&str>, model: Option<&str>, now: f64) -> bool {
+    #[cfg(test)]
+    if STAND_IN.with(|s| s.borrow().is_some()) {
+        return false;
+    }
+    #[cfg(not(test))]
+    if account.is_none() && crate::signin::known_out(ai) {
+        return true;
+    }
+    is_spent(ai, account, model, now)
+}
+
+/// Best usable account place among `slots`, preferring accounts with more remaining usage headroom
+/// (lowest `limits::max_used` for `(ai, model)`), falling back to `pick(slots)` on ties or missing limits.
+pub fn pick_best(ai: &str, added: &[String], slots: &[bool], model: Option<&str>, now: f64) -> u8 {
+    next_best(ai, added, slots, model, now, 0, &[]).unwrap_or_else(|| pick(slots))
+}
+
+/// Best usable account place other than `from` and `tried`, preferring lowest utilization for `(ai, model)`.
+pub fn next_best(ai: &str, added: &[String], slots: &[bool], model: Option<&str>, now: f64, from: u8, tried: &[u8]) -> Option<u8> {
+    #[cfg(test)]
+    let use_limits = STAND_IN.with(|s| s.borrow().is_none()) && matches!(ai, "gemini" | "claude");
+    #[cfg(not(test))]
+    let use_limits = matches!(ai, "gemini" | "claude");
+    if !use_limits {
+        return if from == 0 && tried.is_empty() {
+            slots.iter().position(|usable| *usable).and_then(|i| u8::try_from(i + 1).ok())
+        } else {
+            next(slots, from, tried)
+        };
+    }
+    let mut best: Option<(u8, f64)> = None;
+    for n in 1..=u8::try_from(slots.len()).unwrap_or(u8::MAX) {
+        if !slots[n as usize - 1] || n == from || tried.contains(&n) {
+            continue;
+        }
+        let name = if n >= 2 { added.get(n as usize - 2).map(String::as_str) } else { None };
+        let used = crate::limits::max_used(ai, name, model, now).unwrap_or(0.0);
+        if best.is_none_or(|(_, bu)| used + 0.02 < bu) {
+            best = Some((n, used));
+        }
+    }
+    best.map(|(n, _)| n)
 }
 
 /// Whether an added account is set up to take a chat at all, used up or not: its folder is one the app uses and an

@@ -113,14 +113,14 @@ function expiresAt(c: Ctx | null): number {
 /* The next message compacts the chat first: When you return is chosen, the chat is over 200,000 tokens, its cache
    has run out, and it is not at work. */
 export function idleDue(p: any): boolean {
-  if (!p || p.busy || p.compacting || idleSetting() !== "on_return" || H.isHelper(p)) return false;
+  if (!p || p.busy || p.compacting || p.lastCompacted || idleSetting() !== "on_return" || H.isHelper(p)) return false;
   const until = expiresAt(ctxOf(p));
   return !!until && Date.now() / 1000 >= until;
 }
 /* the message box is drawn again the moment the chat's cache runs out, so the send button changes by itself */
 let timer = 0, timerFor = 0;
 export function wakeAtExpiry(p: any) {
-  const until = p && !p.busy && idleSetting() === "on_return" ? expiresAt(ctxOf(p)) : 0;
+  const until = p && !p.busy && !p.lastCompacted && idleSetting() === "on_return" ? expiresAt(ctxOf(p)) : 0;
   const ms = until ? until * 1000 - Date.now() : -1;
   if (ms <= 0) { if (timer) { clearTimeout(timer); timer = 0; timerFor = 0; } return; }
   if (timer && timerFor === until) return;

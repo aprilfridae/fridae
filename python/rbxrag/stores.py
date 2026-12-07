@@ -96,6 +96,23 @@ class QdrantStore:
             for n in range(0, len(ids), 512):
                 self.client.delete(self.collection, points_selector=m.PointIdsList(points=ids[n:n + 512]), wait=True)
 
+    def repath(self, mapping):
+        if not mapping:
+            return 0
+        m = self._m()
+        changed = 0
+        with self._db:
+            for old_p, new_p in mapping.items():
+                if old_p != new_p:
+                    self.client.set_payload(
+                        self.collection,
+                        payload={"path": new_p},
+                        points=m.Filter(must=[m.FieldCondition(key="path", match=m.MatchValue(value=old_p))]),
+                        wait=True,
+                    )
+                    changed += 1
+        return changed
+
     def commit(self):
         return None  # every write already waited for the server
 
@@ -329,6 +346,7 @@ class MemStore:
         self._chain = []  # [base generation, delta generations...] that _gen is
         self._swap = threading.Lock()
         self._empty(0)
+        self._need_compact = False
         self._snap = _Snapshot(np, self, self.shelves)
 
     def close(self):
@@ -370,6 +388,7 @@ class MemStore:
         self._tpos = 0
         self._new_rows, self._deleted = [], []  # since the last commit
         self._delta_sizes = []  # rows in each delta on the base
+        self._need_compact = False
 
     def _grow(self, need):
         if need <= self.cap:
@@ -601,6 +620,26 @@ class MemStore:
                 self._deleted.append(pid)
                 self._kill(pid)
 
+    def repath(self, mapping):
+        """Replace doc entries with updated path strings (index 2, and index 3 for skills) when bundled files move."""
+        if not mapping:
+            return 0
+        changed = 0
+        new_docs = []
+        for d in self.docs:
+            new_p = mapping.get(d[2])
+            if new_p is not None and new_p != d[2]:
+                rel = new_p if d[3] in mapping else d[3]
+                new_docs.append((d[0], d[1], new_p, rel) + d[4:])
+                changed += 1
+            else:
+                new_docs.append(d)
+        if changed:
+            self.docs = new_docs
+            self.doc_index = {d: i for i, d in enumerate(new_docs)}
+            self._need_compact = True
+        return changed
+
     def commit(self):
         """Make everything upserted and deleted since the last commit durable (a delta, or a new base when it is
         time) and visible to queries; returns the new generation."""
@@ -611,9 +650,10 @@ class MemStore:
         gen = uuid.uuid4().hex
         base_rows = self.n - self.dead - len(self._new_rows)
         delta_rows = sum(self._delta_sizes) + len(self._new_rows)
-        if (len(self._chain) > MAX_DELTAS or self.dead > COMPACT_DEAD * max(self.n, 1)
+        if (self._need_compact or len(self._chain) > MAX_DELTAS or self.dead > COMPACT_DEAD * max(self.n, 1)
                 or delta_rows > max(base_rows, 4096)):
             self._compact(gen)
+            self._need_compact = False
         else:
             rows = [r for r in self._new_rows if self.alive[r]]
             docs = sorted({int(self.doc_of[r]) for r in rows})

@@ -327,10 +327,26 @@ pub fn run(url: String) {
     let data = if paths::packaged() { PATHS.home.join("webview") } else { paths::work("webview") };
     let mut context = WebContext::new(Some(data));
     let bg = if transparent { (0, 0, 0, 0) } else { (12, 12, 13, 255) };
-    let builder = WebViewBuilder::new_with_web_context(&mut context)
+    let mut builder = WebViewBuilder::new_with_web_context(&mut context)
         .with_transparent(transparent)
-        .with_background_color(bg)
         .with_url(&url);
+    if should_set_wry_bg_color(cfg!(target_os = "macos"), transparent) {
+        builder = builder.with_background_color(bg);
+    }
+    #[cfg(target_os = "macos")]
+    let builder = {
+        use wry::WebViewBuilderExtMacos;
+        let builder = builder.with_background_throttling(wry::BackgroundThrottlingPolicy::Disabled);
+        match make_mac_high_refresh_config() {
+            Some((cfg, disabled)) => {
+                if !disabled {
+                    eprintln!("[fridae] warning: could not disable WebKit 60fps throttle in pre-init WKPreferences");
+                }
+                builder.with_webview_configuration(cfg)
+            }
+            None => builder,
+        }
+    };
     // every system: the page's messages to the window (its bar's buttons, the text-size zoom). Linux keeps the system's
     // own title bar (GTK draws it), so no __fridaeFrame there and the page draws no bar of its own.
     let builder = {
@@ -408,6 +424,13 @@ pub fn run(url: String) {
             return;
         }
     };
+    #[cfg(target_os = "macos")]
+    {
+        if !enable_mac_high_refresh(&_webview) {
+            eprintln!("[fridae] warning: could not verify WebKit 60fps throttle disabled on WKWebView");
+        }
+        apply_mac_opaque_backdrop(&window, &_webview, transparent);
+    }
 
     // developer aids: say where the page is, and close after a while through the normal closing path
     if let Ok(path) = env::var("FRIDAE_URL_FILE") {
@@ -712,6 +735,160 @@ fn place_mac_buttons(window: &tao::window::Window, z: f64) {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn disable_wk_60fps_in_prefs_with_class(
+    prefs_cls: &objc2::runtime::AnyClass,
+    prefs: &objc2::runtime::AnyObject,
+) -> bool {
+    use objc2::{
+        exception, msg_send,
+        runtime::{AnyObject, Bool},
+        sel,
+    };
+    use objc2_foundation::NSString;
+    use std::panic::AssertUnwindSafe;
+
+    exception::catch(AssertUnwindSafe(|| unsafe {
+        const KEY: &str = "PreferPageRenderingUpdatesNear60FPSEnabled";
+        let key_sel = sel!(key);
+
+        let has_feats: Bool = msg_send![prefs_cls, respondsToSelector: sel!(_features)];
+        let has_set_feat: Bool = msg_send![prefs, respondsToSelector: sel!(_setEnabled:forFeature:)];
+        if has_feats.as_bool() && has_set_feat.as_bool() {
+            let list: *mut AnyObject = msg_send![prefs_cls, _features];
+            if !list.is_null() {
+                let count: usize = msg_send![&*list, count];
+                for i in 0..count {
+                    let feat: *mut AnyObject = msg_send![&*list, objectAtIndex: i];
+                    if feat.is_null() {
+                        continue;
+                    }
+                    let has_key: Bool = msg_send![&*feat, respondsToSelector: key_sel];
+                    if !has_key.as_bool() {
+                        continue;
+                    }
+                    let key: *mut NSString = msg_send![&*feat, key];
+                    if !key.is_null() && (&*key).to_string() == KEY {
+                        let _: () = msg_send![prefs, _setEnabled: Bool::NO, forFeature: &*feat];
+                        return true;
+                    }
+                }
+            }
+        }
+
+        let has_exp: Bool = msg_send![prefs_cls, respondsToSelector: sel!(_experimentalFeatures)];
+        let has_set_exp: Bool = msg_send![prefs, respondsToSelector: sel!(_setEnabled:forExperimentalFeature:)];
+        if has_exp.as_bool() && has_set_exp.as_bool() {
+            let list: *mut AnyObject = msg_send![prefs_cls, _experimentalFeatures];
+            if !list.is_null() {
+                let count: usize = msg_send![&*list, count];
+                for i in 0..count {
+                    let feat: *mut AnyObject = msg_send![&*list, objectAtIndex: i];
+                    if feat.is_null() {
+                        continue;
+                    }
+                    let has_key: Bool = msg_send![&*feat, respondsToSelector: key_sel];
+                    if !has_key.as_bool() {
+                        continue;
+                    }
+                    let key: *mut NSString = msg_send![&*feat, key];
+                    if !key.is_null() && (&*key).to_string() == KEY {
+                        let _: () = msg_send![prefs, _setEnabled: Bool::NO, forExperimentalFeature: &*feat];
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }))
+    .unwrap_or(false)
+}
+
+/// Disable WebKit's default 60fps rendering throttle (`PreferPageRenderingUpdatesNear60FPSEnabled`) on a
+/// `WKPreferences` instance so ProMotion displays (120Hz) drive `requestAnimationFrame`, scrolling, springs,
+/// and transitions at full native refresh rate. Guards every private selector with `respondsToSelector:` and
+/// catches Objective-C exceptions so any macOS version lacking the feature degrades cleanly to 60Hz.
+#[cfg(target_os = "macos")]
+fn disable_wk_60fps_in_prefs(prefs: &objc2::runtime::AnyObject) -> bool {
+    let Some(prefs_cls) = objc2::runtime::AnyClass::get(c"WKPreferences") else {
+        return false;
+    };
+    disable_wk_60fps_in_prefs_with_class(prefs_cls, prefs)
+}
+
+/// Whether `WebViewBuilder::with_background_color` should be passed explicitly. On macOS, passing any
+/// `background_color` causes `wry` to set `drawsBackground = NO`, forcing full-window alpha compositing on every
+/// frame (dropping ProMotion 120Hz under blurred glass); opaque windows keep `drawsBackground = YES` and set
+/// `NSWindow.backgroundColor` + `WKWebView.underPageBackgroundColor` separately.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn should_set_wry_bg_color(is_mac: bool, transparent: bool) -> bool {
+    !is_mac || transparent
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn make_mac_high_refresh_config() -> Option<(objc2::rc::Retained<objc2_web_kit::WKWebViewConfiguration>, bool)> {
+    use objc2::{MainThreadMarker, exception, runtime::AnyObject};
+    use std::panic::AssertUnwindSafe;
+
+    let mtm = MainThreadMarker::new()?;
+    exception::catch(AssertUnwindSafe(|| unsafe {
+        let cfg = objc2_web_kit::WKWebViewConfiguration::new(mtm);
+        let prefs = cfg.preferences();
+        let prefs_obj: &AnyObject = &*(&*prefs as *const objc2_web_kit::WKPreferences).cast::<AnyObject>();
+        let ok = disable_wk_60fps_in_prefs(prefs_obj);
+        Some((cfg, ok))
+    }))
+    .ok()
+    .flatten()
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn apply_mac_opaque_backdrop(window: &Window, webview: &wry::WebView, transparent: bool) {
+    use objc2::{exception, msg_send, runtime::AnyObject, sel};
+    use std::panic::AssertUnwindSafe;
+    use tao::platform::macos::WindowExtMacOS;
+    use wry::WebViewExtMacOS;
+
+    if transparent {
+        return;
+    }
+    let _ = exception::catch(AssertUnwindSafe(|| unsafe {
+        let color = objc2_app_kit::NSColor::colorWithSRGBRed_green_blue_alpha(12.0 / 255.0, 12.0 / 255.0, 13.0 / 255.0, 1.0);
+        let ns_win_ptr = window.ns_window() as *mut objc2_app_kit::NSWindow;
+        if !ns_win_ptr.is_null() {
+            (*ns_win_ptr).setBackgroundColor(Some(&color));
+        }
+        let wv = webview.webview();
+        let wv_obj: &AnyObject = &wv;
+        let has_under: objc2::runtime::Bool = msg_send![wv_obj, respondsToSelector: sel!(setUnderPageBackgroundColor:)];
+        if has_under.as_bool() {
+            let _: () = msg_send![wv_obj, setUnderPageBackgroundColor: &*color];
+        }
+    }));
+}
+
+#[cfg(target_os = "macos")]
+fn enable_mac_high_refresh(webview: &wry::WebView) -> bool {
+    use objc2::{exception, msg_send, runtime::AnyObject};
+    use std::panic::AssertUnwindSafe;
+    use wry::WebViewExtMacOS;
+
+    exception::catch(AssertUnwindSafe(|| unsafe {
+        let wv = webview.webview();
+        let wv_obj: &AnyObject = &wv;
+        let cfg: *mut AnyObject = msg_send![wv_obj, configuration];
+        if cfg.is_null() {
+            return false;
+        }
+        let prefs: *mut AnyObject = msg_send![&*cfg, preferences];
+        if prefs.is_null() {
+            return false;
+        }
+        disable_wk_60fps_in_prefs(&*prefs)
+    }))
+    .unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -750,5 +927,178 @@ mod tests {
         let wl = Place { x: 0.0, y: 0.0, w: 2400.0, h: 1300.0, max: false, has_pos: false };
         let wl_fitted = fit_to_screen(wl, &screens).unwrap();
         assert!(!wl_fitted.has_pos && wl_fitted.w == 1512.0 && wl_fitted.h <= 982.0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_high_refresh_disables_60fps_preference() {
+        use objc2::{
+            AnyThread, ClassType, DefinedClass, define_class, msg_send,
+            rc::Retained,
+            runtime::{AnyClass, AnyObject, Bool, NSObject},
+        };
+        use objc2_foundation::NSString;
+        use std::sync::{Mutex, OnceLock};
+
+        assert!(AnyClass::get(c"WKPreferences").is_some(), "WKPreferences class should be registered");
+
+        define_class!(
+            #[unsafe(super(NSObject))]
+            #[thread_kind = AnyThread]
+            #[ivars = Retained<NSString>]
+            struct FakeWkFeature;
+
+            impl FakeWkFeature {
+                #[unsafe(method(key))]
+                fn key(&self) -> *const NSString {
+                    Retained::as_ptr(self.ivars())
+                }
+            }
+        );
+
+        impl FakeWkFeature {
+            fn new(key: &str) -> Retained<Self> {
+                let this = Self::alloc().set_ivars(NSString::from_str(key));
+                unsafe { msg_send![super(this), init] }
+            }
+        }
+
+        define_class!(
+            #[unsafe(super(NSObject))]
+            #[thread_kind = AnyThread]
+            #[ivars = Vec<Retained<FakeWkFeature>>]
+            struct FakeWkArray;
+
+            impl FakeWkArray {
+                #[unsafe(method(count))]
+                fn count(&self) -> usize {
+                    self.ivars().len()
+                }
+
+                #[unsafe(method(objectAtIndex:))]
+                fn object_at_index(&self, idx: usize) -> *const AnyObject {
+                    Retained::as_ptr(&self.ivars()[idx]).cast::<AnyObject>()
+                }
+            }
+        );
+
+        impl FakeWkArray {
+            fn leaked_raw(keys: &[&str]) -> *const AnyObject {
+                let items = keys.iter().map(|k| FakeWkFeature::new(k)).collect::<Vec<_>>();
+                let this = Self::alloc().set_ivars(items);
+                let arr: Retained<Self> = unsafe { msg_send![super(this), init] };
+                Retained::into_raw(arr).cast::<AnyObject>()
+            }
+        }
+
+        fn key_of(feat: &AnyObject) -> String {
+            unsafe {
+                let key: *const NSString = msg_send![feat, key];
+                assert!(!key.is_null());
+                (&*key).to_string()
+            }
+        }
+
+        static FEAT_ARR: OnceLock<usize> = OnceLock::new();
+        static EXP_ARR: OnceLock<usize> = OnceLock::new();
+
+        define_class!(
+            #[unsafe(super(NSObject))]
+            #[thread_kind = AnyThread]
+            #[ivars = Mutex<Option<(bool, String)>>]
+            struct FakeWkPrefsFeatures;
+
+            impl FakeWkPrefsFeatures {
+                #[unsafe(method(_features))]
+                fn features() -> *const AnyObject {
+                    *FEAT_ARR.get_or_init(|| {
+                        FakeWkArray::leaked_raw(&["OtherFeature", "PreferPageRenderingUpdatesNear60FPSEnabled"])
+                            as usize
+                    }) as *const AnyObject
+                }
+
+                #[unsafe(method(_setEnabled:forFeature:))]
+                fn set_enabled_for_feature(&self, enabled: Bool, feature: &AnyObject) {
+                    *self.ivars().lock().unwrap() = Some((enabled.as_bool(), key_of(feature)));
+                }
+            }
+        );
+
+        define_class!(
+            #[unsafe(super(NSObject))]
+            #[thread_kind = AnyThread]
+            #[ivars = Mutex<Option<(bool, String)>>]
+            struct FakeWkPrefsExperimental;
+
+            impl FakeWkPrefsExperimental {
+                #[unsafe(method(_experimentalFeatures))]
+                fn experimental_features() -> *const AnyObject {
+                    *EXP_ARR.get_or_init(|| {
+                        FakeWkArray::leaked_raw(&["OtherExperimental", "PreferPageRenderingUpdatesNear60FPSEnabled"])
+                            as usize
+                    }) as *const AnyObject
+                }
+
+                #[unsafe(method(_setEnabled:forExperimentalFeature:))]
+                fn set_enabled_for_experimental_feature(&self, enabled: Bool, feature: &AnyObject) {
+                    *self.ivars().lock().unwrap() = Some((enabled.as_bool(), key_of(feature)));
+                }
+            }
+        );
+
+        define_class!(
+            #[unsafe(super(NSObject))]
+            #[thread_kind = AnyThread]
+            struct FakeWkPrefsUnsupported;
+        );
+
+        let feats_prefs: Retained<FakeWkPrefsFeatures> = {
+            let this = FakeWkPrefsFeatures::alloc().set_ivars(Mutex::new(None));
+            unsafe { msg_send![super(this), init] }
+        };
+        let feats_obj = unsafe { &*(Retained::as_ptr(&feats_prefs).cast::<AnyObject>()) };
+        assert!(disable_wk_60fps_in_prefs_with_class(FakeWkPrefsFeatures::class(), feats_obj));
+        assert_eq!(
+            *feats_prefs.ivars().lock().unwrap(),
+            Some((false, "PreferPageRenderingUpdatesNear60FPSEnabled".to_string()))
+        );
+
+        let exp_prefs: Retained<FakeWkPrefsExperimental> = {
+            let this = FakeWkPrefsExperimental::alloc().set_ivars(Mutex::new(None));
+            unsafe { msg_send![super(this), init] }
+        };
+        let exp_obj = unsafe { &*(Retained::as_ptr(&exp_prefs).cast::<AnyObject>()) };
+        assert!(disable_wk_60fps_in_prefs_with_class(
+            FakeWkPrefsExperimental::class(),
+            exp_obj
+        ));
+        assert_eq!(
+            *exp_prefs.ivars().lock().unwrap(),
+            Some((false, "PreferPageRenderingUpdatesNear60FPSEnabled".to_string()))
+        );
+
+        let unsup_prefs: Retained<FakeWkPrefsUnsupported> =
+            unsafe { msg_send![FakeWkPrefsUnsupported::class(), new] };
+        let unsup_obj = unsafe { &*(Retained::as_ptr(&unsup_prefs).cast::<AnyObject>()) };
+        assert!(!disable_wk_60fps_in_prefs_with_class(
+            FakeWkPrefsUnsupported::class(),
+            unsup_obj
+        ));
+    }
+
+    #[test]
+    fn mac_opaque_window_keeps_draws_background_and_preinit_config_handles_main_thread() {
+        assert!(!should_set_wry_bg_color(true, false));
+        assert!(should_set_wry_bg_color(true, true));
+        assert!(should_set_wry_bg_color(false, false));
+        assert!(should_set_wry_bg_color(false, true));
+        // On non-main cargo test threads MainThreadMarker::new() is None, so make_mac_high_refresh_config
+        // degrades cleanly to None without panicking.
+        if objc2::MainThreadMarker::new().is_none() {
+            assert!(make_mac_high_refresh_config().is_none());
+        } else {
+            let (_cfg, ok) = make_mac_high_refresh_config().expect("pre-init WKWebViewConfiguration on main thread");
+            assert!(ok, "WKPreferences should disable 60fps cap before WKWebView creation");
+        }
     }
 }

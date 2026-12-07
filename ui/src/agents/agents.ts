@@ -51,6 +51,7 @@ export type ServerAgent = {
   role_summary: string;
   system_prompt: string;
   ai?: string | null;
+  account?: string | null;
   model?: string | null;
   effort?: string | null;
   full_auto: boolean;

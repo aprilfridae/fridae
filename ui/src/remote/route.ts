@@ -118,10 +118,11 @@ export function back(m: string, rest: string, r: any): any {
    output, the promo engine, dropped files, its usage count, and its settings, accounts and theme changed by an AI) is
    left out. `live`: it happened after that computer's first batch, so it is new to the page; the first batch is
    history (the page compares an event's id with the id of this computer's first batch, `bootMark`). */
-const HERE_ONLY = new Set(["setup", "promo_engine", "rag_setup", "mode", "clips", "attached", "promo", "usage", "settings_changed", "accounts_changed", "theme_set", "alert_open"]);
+const HERE_ONLY = new Set(["setup", "promo_engine", "rag_setup", "mode", "clips", "attached", "promo", "usage", "settings_changed", "theme_set", "alert_open"]);
 export function eventFrom(m: string, e: any, live: boolean): any {
   if (!e || HERE_ONLY.has(e.kind)) return null;
   const x = { ...e, id: live ? Number.MAX_SAFE_INTEGER : 0 }, pre = (v: string) => m + SEP + v;
+  if (e.kind === "accounts_changed") x.machine = m;
   for (const k of ["agent", "parent", "helper", "lead", "team", "req"]) if (typeof x[k] === "string" && x[k]) x[k] = pre(x[k]);
   if (x.kind === "project" && typeof x.path === "string") { x.path = pre(x.path); x.machine = m; }
   if (typeof x.project === "string" && x.project) x.project = pre(x.project);

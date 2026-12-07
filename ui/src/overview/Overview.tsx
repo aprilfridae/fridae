@@ -7,6 +7,7 @@ import { store, useStore, type State } from "../store";
 import { runActive } from "../review/model";
 import { skillsWaiting } from "../settings/skills-data";
 import { projState } from "../sidebar/model";
+import { groupProjects } from "../sidebar/ProjectBar";
 import { openSetup } from "../windows";
 import { attach, tick, watch } from "./graph";
 import { ovMode } from "./mode";
@@ -22,21 +23,45 @@ const plural = (n: number, one: string, many: string) => n + (n === 1 ? one : ma
 /* how much is going, in one line; nothing is worked out while Overview is not in front */
 function totals(s: State) {
   if (s.nav.view !== "all") return "";
-  const list = s.projects, st = list.map((x) => projState(s, x.path));
+  const groups = groupProjects(s.projects, s.machines);
+  const st = groups.map((g) => {
+    let n = 0, working = false, activeRun = false;
+    for (const p of g.paths) {
+      const ps = projState(s, p);
+      n += ps.n;
+      if (ps.working) working = true;
+      if (runActive(((s.review[p] || {}) as any).run)) activeRun = true;
+    }
+    return { n, working, activeRun };
+  });
   /* at work: something waits for the user, a chat is working, or a run is going */
-  const going = list.filter((x, i) => st[i].n || st[i].working || runActive(((s.review[x.path] || {}) as any).run)).length;
+  const going = st.filter((x) => x.n || x.working || x.activeRun).length;
   const working = s.chats.filter((p) => p.busy).length, wait = st.reduce((n, x) => n + x.n, 0);
-  return [!list.length ? "No projects yet" : going ? plural(going, " project at work", " projects at work") : "Nothing going", working ? plural(working, " agent working", " agents working") : "", wait ? plural(wait, " thing waits for you", " things wait for you") : ""].filter(Boolean).join(" · ");
+  return [!groups.length ? "No projects yet" : going ? plural(going, " project at work", " projects at work") : "Nothing going", working ? plural(working, " agent working", " agents working") : "", wait ? plural(wait, " thing waits for you", " things wait for you") : ""].filter(Boolean).join(" · ");
 }
 /* each project in a few words, those with something going first: whether a chat of it is working, what waits for the
    user, and its studio run's state */
 function projects(s: State) {
   if (s.nav.view !== "all") return [];
-  return s.projects.map((x) => {
-    const st = projState(s, x.path), r: any = s.review[x.path] || {}, run = r.run;
-    const busy = s.chats.filter((p) => p.busy && p.project === x.path).length;
-    const going = runActive(run), rs = going && H.runState ? H.runState(r, run) : null;
-    return { path: x.path, name: x.name, busy, n: st.n, run: rs ? rs[0] : "", why: rs ? rs[1] : "", live: !!(busy || st.n || going) };
+  return groupProjects(s.projects, s.machines).map((g) => {
+    let busy = 0, n = 0, run = "", why = "", openPath = g.primary.path, anyGoing = false, foundActive = false;
+    for (const path of g.paths) {
+      const st = projState(s, path), r: any = s.review[path] || {}, rRun = r.run;
+      const pBusy = s.chats.filter((p) => p.busy && p.project === path).length;
+      busy += pBusy;
+      n += st.n;
+      const going = runActive(rRun), rs = going && H.runState ? H.runState(r, rRun) : null;
+      if (going) anyGoing = true;
+      if ((going || pBusy > 0) && !foundActive) {
+        foundActive = true;
+        openPath = path;
+      }
+      if (!run && rs) {
+        run = rs[0];
+        why = rs[1];
+      }
+    }
+    return { key: g.key, path: openPath, name: g.name, busy, n, run, why, live: !!(busy || n || anyGoing) };
   }).sort((a, b) => +b.live - +a.live);
 }
 /* the bar behind the Overview's tab: how much is going and the way to stop it all, then each project in one row */
@@ -44,8 +69,8 @@ function OvBar() {
   /* Find a note grows out of the tab while the Knowledge map is in front (once its notes are in) */
   const nfOpen = noteFind.use().open, mode = ovMode.use(), ready = useNoteMap(), nf = nfOpen && mode === "knowledge" && ready;
   const text = useStore(totals), working = useStore((s) => s.nav.view === "all" && s.chats.some((p) => p.busy)), n = skillsWaiting.use(), last = useRef("");
-  const view = useStore((s) => s.nav.view), proj = useStore((s) => s.projects), chats = useStore((s) => s.chats), rev = useStore((s) => s.review);
-  const list = useMemo(() => projects(store.get()), [view, proj, chats, rev]);
+  const view = useStore((s) => s.nav.view), proj = useStore((s) => s.projects), machines = useStore((s) => s.machines), chats = useStore((s) => s.chats), rev = useStore((s) => s.review);
+  const list = useMemo(() => projects(store.get()), [view, proj, machines, chats, rev]);
   if (text) last.current = text;
   const stop = () => { for (const p of store.get().chats) if (p.busy) api("/api/stop", { agent: p.id }); };
   return (
@@ -56,7 +81,7 @@ function OvBar() {
       </div>
       {list.length > 0 && <ul class="fold-pills" aria-label="Every project">
         {list.map((x) => (
-          <li key={x.path}>
+          <li key={x.key}>
             <button class={"fp" + (x.live ? " live" : "")} title={"Open " + x.name + (x.why ? ". " + x.why : "")} onClick={() => host.showProject(x.path)}>{x.name}</button>
           </li>
         ))}

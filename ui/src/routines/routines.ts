@@ -8,6 +8,7 @@ export type Schedule =
   | { kind: "daily"; hour: number; minute: number; days: number[] }
   | { kind: "weekly"; hour: number; minute: number; days: number[] }
   | { kind: "cron"; expr: string }
+  | { kind: "once"; at: number }
   | { kind: "manual" };
 
 export type RunRecord = {

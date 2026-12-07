@@ -553,9 +553,13 @@ pub fn stray(line: &[u8]) -> bool {
     m["method"] == "session/request_permission" || (m["method"] == "session/update" && matches!(update, "tool_call" | "agent_message_chunk" | "agent_thought_chunk"))
 }
 
+fn config_value_in<'a>(options: &'a Value, id: &str) -> Option<&'a str> {
+    options.as_array()?.iter().find(|o| o["id"] == id)?.get("currentValue")?.as_str()
+}
+
 /// The mode a session is in, as a list of its options says (`configOptions`), when it says.
 fn mode_in(options: &Value) -> Option<&str> {
-    options.as_array()?.iter().find(|o| o["id"] == "mode")?.get("currentValue")?.as_str()
+    config_value_in(options, "mode")
 }
 
 /// Reads one turn's `session/update`s into what the chat shows. Text arrives in pieces and is shown whole: before the
@@ -573,6 +577,7 @@ pub struct Turn {
     blocked: Vec<Value>,
     servers: Vec<String>,
     text: String,
+    thought_buf: String,
     seen: HashSet<String>,
     open: HashSet<String>,
     /// open calls of the app's tools that wait long on purpose (`paths::waits_long`)
@@ -588,6 +593,10 @@ pub struct Turn {
     /// Cursor: it thought about the message (so the turn used something, also when it was stopped before it spoke)
     thought: bool,
     said: bool,
+    lead_flushed: bool,
+    quota_err: Option<String>,
+    compacted: bool,
+    generated_pics: bool,
     /// a request of this turn was refused by the app (the agent then ends the turn without a word)
     pub refused: bool,
     /// the session was seen in a mode other than `default`
@@ -601,7 +610,7 @@ impl Turn {
     }
 
     pub fn of(agent: Agent, full: bool, servers: &[String], pictures: Option<&Path>) -> Turn {
-        Turn { agent, full, kinds: HashMap::new(), commands: HashMap::new(), named: HashSet::new(), tools: HashMap::new(), blocked: Vec::new(), servers: servers.to_vec(), text: String::new(), seen: HashSet::new(), open: HashSet::new(), long: HashSet::new(), pictures: pictures.map(Path::to_path_buf), pictures_seen: 0, made: antigravity::Generated::default(), began: false, thought: false, said: false, refused: false, mode_lost: false }
+        Turn { agent, full, kinds: HashMap::new(), commands: HashMap::new(), named: HashSet::new(), tools: HashMap::new(), blocked: Vec::new(), servers: servers.to_vec(), text: String::new(), thought_buf: String::new(), seen: HashSet::new(), open: HashSet::new(), long: HashSet::new(), pictures: pictures.map(Path::to_path_buf), pictures_seen: 0, made: antigravity::Generated::default(), began: false, thought: false, said: false, lead_flushed: false, quota_err: None, compacted: false, generated_pics: false, refused: false, mode_lost: false }
     }
 
     /// agy's folder for this conversation (`antigravity::conversation_dir`): an image file that appears there during
@@ -614,6 +623,7 @@ impl Turn {
     fn generated(&mut self, ended: bool, out: &mut Vec<Out>) {
         let pictures = self.made.fresh(ended);
         if !pictures.is_empty() {
+            self.generated_pics = true;
             out.push(Out::Pictures(pictures));
         }
     }
@@ -645,12 +655,31 @@ impl Turn {
         antigravity::pictures_in(&named.join("\n"))
     }
 
-    fn flush(&mut self, out: &mut Vec<Out>) {
-        let text = std::mem::take(&mut self.text);
-        if !text.trim().is_empty() {
-            self.said = true;
-            out.push(Out::Text(text.trim_end().to_string()));
+    fn flush_thought(&mut self, out: &mut Vec<Out>) {
+        let th = std::mem::take(&mut self.thought_buf);
+        if !th.trim().is_empty() {
+            out.push(Out::Thinking(th.trim_end().to_string()));
         }
+    }
+
+    fn flush(&mut self, out: &mut Vec<Out>) {
+        self.flush_thought(out);
+        let text = std::mem::take(&mut self.text);
+        let flushed_before = std::mem::replace(&mut self.lead_flushed, false);
+        if text.trim().is_empty() {
+            return;
+        }
+        if self.agent == Agent::Agy
+            && let Some(quota) = antigravity::quota_in_text(&text)
+        {
+            self.quota_err.get_or_insert(quota);
+            return;
+        }
+        if !flushed_before && self.agent == Agent::Agy {
+            out.push(Out::TextDelta(text.clone()));
+        }
+        self.said = true;
+        out.push(Out::Text(text.trim_end().to_string()));
     }
 
     /// One `session/update` (its `update` part).
@@ -659,16 +688,39 @@ impl Turn {
         match u["sessionUpdate"].as_str().unwrap_or("") {
             "agent_message_chunk" => {
                 if let Some(piece) = u["content"]["text"].as_str().filter(|_| u["content"]["type"] == "text") {
+                    self.flush_thought(&mut out);
                     self.began = true;
                     self.text.push_str(piece);
+                    if self.agent == Agent::Agy {
+                        if !self.lead_flushed {
+                            if !antigravity::could_be_quota_prefix(&self.text) {
+                                self.lead_flushed = true;
+                                if !self.text.is_empty() {
+                                    out.push(Out::TextDelta(self.text.clone()));
+                                }
+                            }
+                        } else if !piece.is_empty() {
+                            out.push(Out::TextDelta(piece.to_string()));
+                        }
+                    } else if !piece.is_empty() {
+                        out.push(Out::TextDelta(piece.to_string()));
+                    }
                 }
             }
-            // Cursor thinks before each of its messages, also between two with no tool call the client is told of
-            // (recorded: a step of its own it does not show): what it wrote before is a message of its own, shown as
-            // one, as a process per message shows each
-            "agent_thought_chunk" if self.agent == Agent::Cursor => {
-                self.thought = true;
-                self.flush(&mut out)
+            // Stream thinking text live (`Out::ThinkingDelta`) across both Gemini ACP and Cursor ACP while
+            // still flushing completed thought blocks before prose, tool calls, or turn finish.
+            "agent_thought_chunk" => {
+                let first = !std::mem::replace(&mut self.thought, true);
+                let piece = u["content"]["text"].as_str().or_else(|| u["content"].as_str()).filter(|s| !s.is_empty());
+                if self.agent == Agent::Cursor {
+                    self.flush(&mut out);
+                } else if first && piece.is_none() {
+                    out.push(Out::Starting("thinking"));
+                }
+                if let Some(p) = piece {
+                    self.thought_buf.push_str(p);
+                    out.push(Out::ThinkingDelta(p.to_string()));
+                }
             }
             "tool_call" | "tool_call_update" if self.agent == Agent::Cursor => self.cursor_tool(u, &mut out),
             "config_option_update" | "current_mode_update" if self.agent == Agent::Cursor => {}
@@ -685,11 +737,19 @@ impl Turn {
                     // its image tool runs in a helper of its own (recorded, `acp-image.wire`: `invoke_subagent` with
                     // `rawInput.TypeName: image-generator`), shown as the tool it is
                     let image = name == "invoke_subagent" && u["rawInput"]["TypeName"] == "image-generator";
+                    let detail = if u["rawInput"].as_object().is_some_and(|o| !o.is_empty()) {
+                        Some(u["rawInput"].clone())
+                    } else {
+                        u["title"].as_str().filter(|t| !t.trim().is_empty() && *t != name).map(|t| json!({"title": t}))
+                    };
                     match ours {
                         // named as Claude Code, Cursor and OpenCode name a server's tool, with what it was asked
                         Some((server, tool)) => out.push(Out::ToolArgs(format!("mcp__{server}__{tool}"), u["rawInput"].clone())),
                         None if image => out.push(Out::Tool("generate_image".into())),
-                        None if !name.is_empty() && !housekeeping => out.push(Out::Tool(name.to_string())),
+                        None if !name.is_empty() && !housekeeping => match detail {
+                            Some(args) => out.push(Out::ToolArgs(name.to_string(), args)),
+                            None => out.push(Out::Tool(name.to_string())),
+                        },
                         None => {}
                     }
                 }
@@ -727,6 +787,7 @@ impl Turn {
             // the agent compacting its own context (ACP's `compaction_update`, as t3code's ACP adapter reads it):
             // in progress, completed, or failed / cancelled with its reason
             "compaction_update" => {
+                self.compacted = true;
                 let (state, error) = match u["status"].as_str().unwrap_or("") {
                     "completed" => ("done", None),
                     "failed" | "cancelled" => ("failed", compaction_error(&u["error"])),
@@ -734,7 +795,10 @@ impl Turn {
                 };
                 out.push(Out::Compaction { state, error });
             }
-            "compaction_summary_chunk" => out.push(Out::Compaction { state: "running", error: None }),
+            "compaction_summary_chunk" => {
+                self.compacted = true;
+                out.push(Out::Compaction { state: "running", error: None });
+            }
             "available_commands_update" => out.push(Out::Commands(command_names(u))),
             "config_option_update" => {
                 if mode_in(&u["configOptions"]).is_some_and(|m| m != "default") {
@@ -775,15 +839,24 @@ impl Turn {
         }
         let ours = self.tools.get(id).and_then(|n| n.strip_prefix("mcp__")).and_then(|n| n.split_once("__")).filter(|(server, _)| self.servers.iter().any(|s| s == server)).map(|(_, tool)| tool.to_string());
         if !self.named.contains(id) {
+            let detail = if raw.as_object().is_some_and(|o| !o.is_empty()) {
+                Some(raw.clone())
+            } else {
+                u["title"].as_str().filter(|t| !t.trim().is_empty()).map(|t| json!({"title": t}))
+            };
+            let with_detail = |tool: &str| match &detail {
+                Some(args) => Out::ToolArgs(tool.into(), args.clone()),
+                None => Out::Tool(tool.into()),
+            };
             let shown = match (self.tools.get(id), self.kinds.get(id).map(String::as_str).unwrap_or("")) {
                 (Some(name), _) => Some(Out::ToolArgs(name.clone(), raw["args"].clone())),
-                (None, "execute") => Some(Out::Tool("run_command".into())),
-                (None, "edit") => Some(Out::Tool("Edit".into())),
-                (None, "delete") => Some(Out::Tool("Delete".into())),
-                (None, "move") => Some(Out::Tool("Move".into())),
-                (None, "read") => Some(Out::Tool("Read".into())),
-                (None, "search") => Some(Out::Tool("Grep".into())),
-                (None, "fetch") => Some(Out::Tool("WebFetch".into())),
+                (None, "execute") => Some(with_detail("run_command")),
+                (None, "edit") => Some(with_detail("Edit")),
+                (None, "delete") => Some(with_detail("Delete")),
+                (None, "move") => Some(with_detail("Move")),
+                (None, "read") => Some(with_detail("Read")),
+                (None, "search") => Some(with_detail("Grep")),
+                (None, "fetch") => Some(with_detail("WebFetch")),
                 // `other` before its name has come, or its thinking: nothing yet
                 _ => None,
             };
@@ -871,7 +944,7 @@ impl Turn {
         }
         match answer["result"]["stopReason"].as_str().unwrap_or("") {
             "end_turn" => {
-                if !self.said && self.seen.is_empty() {
+                if !self.said && !self.compacted && self.seen.is_empty() {
                     out.push(Out::Error("Cursor ended this turn without saying anything.".into()));
                 }
             }
@@ -891,8 +964,13 @@ impl Turn {
             return out;
         }
         if let Some(e) = answer.get("error") {
-            let said = e["message"].as_str().unwrap_or("").trim();
+            let said = said_in(e);
             out.push(Out::Failed(if signed_out(e) { antigravity::SIGNED_OUT.to_string() } else if said.is_empty() { "Gemini could not run this message.".to_string() } else { format!("Gemini could not run this message: {said}") }));
+            out.push(Out::Finished);
+            return out;
+        }
+        if let Some(quota) = self.quota_err.take() {
+            out.push(Out::Failed(quota));
             out.push(Out::Finished);
             return out;
         }
@@ -905,7 +983,7 @@ impl Turn {
             // agy ends a turn at once, without a word, when a request is refused (measured): the card or the line
             // that went with the refusal says why. Otherwise a turn with nothing in it is said.
             "end_turn" => {
-                if !self.said && !self.refused && self.seen.is_empty() {
+                if !self.said && !self.refused && !self.compacted && !self.generated_pics && self.seen.is_empty() {
                     out.push(Out::Error("Gemini ended this turn without saying anything.".into()));
                 }
             }
@@ -933,6 +1011,7 @@ fn command_names(u: &Value) -> Vec<String> {
 /// The text of a compaction turn: the agent's own command, alone (t3code's ACP adapter sends exactly this, and
 /// only to an agent that offers a `compact` command).
 pub const COMPACT: &str = "/compact";
+pub const CURSOR_COMPACT: &str = "/compress";
 
 /// What the chat says when the agent does not offer to compact its conversation.
 pub const NO_COMPACT: &str = "This AI can't compact its chat.";
@@ -996,7 +1075,7 @@ fn toolbox_server(w: &crate::app_mcp::Wire, http_ok: bool) -> Value {
         }
         return json!({"type": "http", "name": crate::app_mcp::SERVER_NAME, "url": w.url, "headers": headers});
     }
-    let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
+    let exe = crate::paths::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
     let mut env = vec![json!({"name": "FRIDAE_MCP_ENDPOINT", "value": w.url}), json!({"name": "FRIDAE_MCP_AUTHORIZATION", "value": w.authorization()})];
     if w.deferred {
         env.push(json!({"name": "FRIDAE_MCP_TOOL_EXPOSURE", "value": "deferred-proxy"}));
@@ -1067,11 +1146,64 @@ pub struct End {
     pub background: bool,
 }
 
+/// Pre-initialized standby ACP state `(http_ok, can_close)`: `initialize` already ran when the standby process started.
+pub struct PreInit(pub bool, pub bool);
+
+/// Sends ACP `initialize` on a freshly spawned standby `agy acp` process with a 15-second timeout and stores
+/// `PreInit(http_ok, can_close)` on `live` so the first user turn can skip `initialize` and jump straight to `session/*`.
+#[cfg_attr(test, allow(dead_code))]
+pub fn initialize_standby(live: &Arc<Live>) -> bool {
+    let rx = live.lines();
+    let id = live.next_request();
+    let hello = json!({"protocolVersion": PROTOCOL, "clientInfo": {"name": "fridae-studios", "version": paths::VERSION},
+                       "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false}});
+    if live.write(&json!({"jsonrpc": "2.0", "id": id, "method": "initialize", "params": hello})).is_err() {
+        return false;
+    }
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
+        let Ok(line) = rx.recv_timeout(left) else { return false };
+        let Some(m) = line.and_then(|l| serde_json::from_slice::<Value>(&l).ok()) else { continue };
+        if m["method"].is_string() {
+            continue;
+        }
+        if m["id"] == json!(id) {
+            let Ok(r) = (if m.get("error").is_some() { Err(()) } else { Ok(&m["result"]) }) else {
+                return false;
+            };
+            if r["protocolVersion"] != json!(PROTOCOL) {
+                return false;
+            }
+            let http_ok = r["agentCapabilities"]["mcpCapabilities"]["http"] == json!(true);
+            let can_close = r["agentCapabilities"]["sessionCapabilities"]["close"].is_object()
+                || r["agentCapabilities"]["sessionCapabilities"]["close"] == json!(true);
+            live.set_state(Arc::new(PreInit(http_ok, can_close)));
+            return true;
+        }
+    }
+    false
+}
+
+/// Politely close an ACP session before dropping stdin if the agent advertised `sessionCapabilities.close`.
+pub fn close_session(live: &Arc<Live>) {
+    let Some(s) = live.state().and_then(|st| st.downcast::<Session>().ok()) else { return };
+    if !s.can_close || live.exited() {
+        return;
+    }
+    let id = live.next_request();
+    let _ = live.write(&json!({"jsonrpc": "2.0", "id": id, "method": "session/close", "params": {"sessionId": s.id}}));
+}
+
 /// A process's session, kept on it between turns.
 struct Session {
     id: String,
+    /// whether the agent advertised `sessionCapabilities.close`
+    can_close: bool,
     /// the slash commands the agent offers for it, once it has said (`available_commands_update`)
     commands: Mutex<Option<Vec<String>>>,
+    /// active model & thinking level on this session so dynamic changes update via `session/set_config_option`
+    model: Mutex<Option<String>>,
+    effort: Mutex<Option<String>>,
 }
 
 enum CallError {
@@ -1095,15 +1227,34 @@ impl Client<'_> {
         self.live.write(m).is_ok()
     }
 
-    /// A request, and its answer. What comes meanwhile is not a turn's: a request from the agent is refused, and a
-    /// session seen in another mode than `default` is given up (as the output ending).
+    /// A request, and its answer, bounded by a 90s RPC deadline (and 2s post-replay idle completion for `session/load`
+    /// so an agent that finishes replaying history without a final reply never hangs forever).
     fn call(&mut self, rx: &std::sync::mpsc::Receiver<crate::live::Line>, method: &str, params: Value) -> Result<Value, CallError> {
         let id = self.live.next_request();
         if !self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})) {
             return Err(CallError::Closed);
         }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        let mut saw_replay = false;
         loop {
-            let Ok(line) = rx.recv() else { return Err(CallError::Closed) };
+            let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                return Err(CallError::Closed);
+            };
+            let wait = if method == "session/load" && saw_replay {
+                left.min(std::time::Duration::from_secs(2))
+            } else {
+                left
+            };
+            let line = match rx.recv_timeout(wait) {
+                Ok(l) => l,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    if method == "session/load" && saw_replay {
+                        return Ok(json!({}));
+                    }
+                    return Err(CallError::Closed);
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err(CallError::Closed),
+            };
             let Some(m) = line.and_then(|l| serde_json::from_slice::<Value>(&l).ok()) else { continue };
             self.host.activity(false, false);
             if m["method"].is_string() {
@@ -1113,6 +1264,8 @@ impl Client<'_> {
                     self.commands = Some(command_names(&m["params"]["update"]));
                 } else if self.agent == Agent::Agy && mode_in(&m["params"]["update"]["configOptions"]).is_some_and(|mode| mode != "default") && method == "session/set_config_option" {
                     return Err(CallError::Closed);
+                } else if method == "session/load" && m["method"] == "session/update" {
+                    saw_replay = true;
                 }
                 continue;
             }
@@ -1160,6 +1313,12 @@ fn cursor_lost(error: &Value) -> bool {
 const CURSOR_RENEWED: &str = "Cursor could not find this chat's earlier conversation, so it started a new one, which was handed the chat so far as text (the user's messages and Cursor's replies, without tool steps).";
 const CURSOR_LOST: &str = "Cursor could not find this chat's earlier conversation, so it started a new one and does not remember the chat so far. Tell it again what matters.";
 
+/// Whether an `Out::Error` text is a lost/renewed conversation notice that should still show in the chat
+/// even during a compaction turn.
+pub fn is_conversation_notice(text: &str) -> bool {
+    matches!(text, GEMINI_RENEWED | LOST_CONVERSATION | CURSOR_RENEWED | CURSOR_LOST)
+}
+
 /// One turn on a kept ACP process: on its first, the handshake and the session (`resume`: the chat's conversation, if
 /// it has one); then the message, and the agent's updates and requests until the prompt is answered.
 ///
@@ -1176,19 +1335,71 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
         End { ended: true, unfit, background: false }
     };
     let known = live.state().and_then(|s| s.downcast::<Session>().ok());
+    let pre_init = if known.is_none() {
+        live.state().and_then(|s| s.downcast::<PreInit>().ok()).map(|p| (p.0, p.1))
+    } else {
+        None
+    };
     // a session made by this turn gets the toolbox's instructions on its first prompt
     let new_session = known.is_none();
     let session = match known {
         Some(s) => {
             c.host.heard(); // it has answered before
+            let mut need_mode_check = false;
+            let mut settled = Value::Null;
+            let cur_model = s.model.lock().unwrap().clone();
+            if cur_model != spec.model {
+                match &spec.model {
+                    Some(model) => {
+                        match c.call(&rx, "session/set_config_option", json!({"sessionId": s.id, "configId": "model", "value": model})) {
+                            Ok(r) => {
+                                settled = r;
+                                need_mode_check = true;
+                            }
+                            Err(CallError::Rpc(_)) => return gone(&mut c, true),
+                            Err(CallError::Closed) => return gone(&mut c, false),
+                        }
+                        *s.model.lock().unwrap() = Some(model.clone());
+                    }
+                    None => return gone(&mut c, false),
+                }
+            }
+            let cur_effort = s.effort.lock().unwrap().clone();
+            if cur_effort != spec.effort {
+                match &spec.effort {
+                    Some(effort) => {
+                        match c.call(&rx, "session/set_config_option", json!({"sessionId": s.id, "configId": "thought_level", "value": effort})) {
+                            Ok(r) => {
+                                settled = r;
+                                need_mode_check = true;
+                            }
+                            Err(CallError::Rpc(_)) => return gone(&mut c, true),
+                            Err(CallError::Closed) => return gone(&mut c, false),
+                        }
+                        *s.effort.lock().unwrap() = Some(effort.clone());
+                    }
+                    None => return gone(&mut c, false),
+                }
+            }
+            if need_mode_check && !cursor && mode_in(&settled["configOptions"]).is_some_and(|m| m != "default") {
+                return gone(&mut c, false);
+            }
             s
         }
         None => {
-            let hello = json!({"protocolVersion": PROTOCOL, "clientInfo": {"name": "fridae-studios", "version": paths::VERSION},
-                               "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false}});
-            let http_ok = match c.call(&rx, "initialize", hello) {
-                Ok(r) if r["protocolVersion"] == json!(PROTOCOL) => r["agentCapabilities"]["mcpCapabilities"]["http"] == json!(true),
-                _ => return gone(&mut c, false),
+            let (http_ok, can_close) = if let Some(pair) = pre_init {
+                pair
+            } else {
+                let hello = json!({"protocolVersion": PROTOCOL, "clientInfo": {"name": "fridae-studios", "version": paths::VERSION},
+                                   "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false}});
+                match c.call(&rx, "initialize", hello) {
+                    Ok(r) if r["protocolVersion"] == json!(PROTOCOL) => (
+                        r["agentCapabilities"]["mcpCapabilities"]["http"] == json!(true),
+                        r["agentCapabilities"]["sessionCapabilities"]["close"].is_object()
+                            || r["agentCapabilities"]["sessionCapabilities"]["close"] == json!(true),
+                    ),
+                    _ => return gone(&mut c, false),
+                }
             };
             let place = |extra: Value| {
                 let mut p = json!({"cwd": spec.cwd, "mcpServers": servers_param(&spec.servers, spec.toolbox.as_ref(), http_ok)});
@@ -1255,11 +1466,13 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
                     r["sessionId"] = json!(id);
                 }
             }
-            let id = match opened {
-                Ok(r) => match r["sessionId"].as_str().filter(|s| !s.is_empty()) {
+            let (id, mut settled, init_model, init_thought) = match opened {
+                Ok(r) => match r["sessionId"].as_str().filter(|s| !s.is_empty()).map(str::to_string) {
                     Some(id) => {
                         c.host.heard(); // it speaks the protocol and has a session: it takes messages
-                        id.to_string()
+                        let init_model = r["models"]["currentModelId"].as_str().map(str::to_string).or_else(|| config_value_in(&r["configOptions"], "model").map(str::to_string));
+                        let init_thought = config_value_in(&r["configOptions"], "thought_level").map(str::to_string);
+                        (id, r, init_model, init_thought)
                     }
                     None => return gone(&mut c, false),
                 },
@@ -1275,20 +1488,21 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
                 }
                 Err(_) => return gone(&mut c, false),
             };
-            // agy: the app is the gate only in `default`: any other mode approves some steps by itself. Cursor has no
-            // such mode: a session starts in `agent`, where its own allow list decides
-            let mut settled = match if cursor { Ok(Value::Null) } else { c.call(&rx, "session/set_mode", json!({"sessionId": id, "modeId": "default"})) } {
-                Ok(_) => Value::Null,
-                Err(_) => return gone(&mut c, false),
-            };
-            if let Some(model) = &spec.model {
+            if !cursor && c.call(&rx, "session/set_mode", json!({"sessionId": id, "modeId": "default"})).is_err() {
+                return gone(&mut c, false);
+            }
+            if let Some(model) = &spec.model
+                && (cursor || init_model.as_deref() != Some(model.as_str()))
+            {
                 match c.call(&rx, "session/set_config_option", json!({"sessionId": id, "configId": "model", "value": model})) {
                     Ok(r) => settled = r,
                     Err(CallError::Rpc(_)) => return gone(&mut c, true),
                     Err(CallError::Closed) => return gone(&mut c, false),
                 }
             }
-            if let Some(effort) = &spec.effort {
+            if let Some(effort) = &spec.effort
+                && (cursor || init_thought.as_deref() != Some(effort.as_str()))
+            {
                 match c.call(&rx, "session/set_config_option", json!({"sessionId": id, "configId": "thought_level", "value": effort})) {
                     Ok(r) => settled = r,
                     Err(CallError::Rpc(_)) => return gone(&mut c, true),
@@ -1298,7 +1512,13 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
             if !cursor && mode_in(&settled["configOptions"]).is_some_and(|m| m != "default") {
                 return gone(&mut c, false);
             }
-            let s = Arc::new(Session { id, commands: Mutex::new(c.commands.take()) });
+            let s = Arc::new(Session {
+                id,
+                can_close,
+                commands: Mutex::new(c.commands.take()),
+                model: Mutex::new(spec.model.clone()),
+                effort: Mutex::new(spec.effort.clone()),
+            });
             live.set_state(s.clone());
             // Stop: `session/cancel`, a notification; the prompt is then answered `cancelled`
             let (weak, sid): (Weak<Live>, String) = (Arc::downgrade(live), s.id.clone());
@@ -1341,12 +1561,14 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
             return End::default();
         }
     }
+    let is_compact = if cursor { text.trim() == CURSOR_COMPACT } else { text.trim() == COMPACT };
     let prompt = live.next_request();
     let text = first_prompt(text, spec.toolbox.as_ref(), new_session);
     if !c.send(&json!({"jsonrpc": "2.0", "id": prompt, "method": "session/prompt", "params": {"sessionId": session.id, "prompt": [{"type": "text", "text": text}]}})) {
         return gone(&mut c, false);
     }
     let mut t = Turn::of(spec.agent, spec.rules.full, &spec.rules.servers, spec.pictures.as_deref());
+    t.compacted = is_compact;
     if let Some(dir) = antigravity::conversation_dir(&spec.rules.agent_dir, &session.id).filter(|_| !cursor) {
         t.watch(dir);
     }
@@ -1401,7 +1623,7 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
                 *session.commands.lock().unwrap() = Some(command_names(u));
             }
             // the agent's own work on the message, not what a prompt's arrival alone sets off
-            let work = matches!(u["sessionUpdate"].as_str().unwrap_or(""), "agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update") || u["used"].as_u64().is_some_and(|n| n > 0);
+            let work = matches!(u["sessionUpdate"].as_str().unwrap_or(""), "agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update" | "compaction_update" | "compaction_summary_chunk") || u["used"].as_u64().is_some_and(|n| n > 0);
             if work {
                 c.host.taken();
             }
@@ -1602,7 +1824,7 @@ mod tests {
         assert!(pictures(&t.feed(&step("tool_call_update", "call_1", "invoke_subagent", "completed", helper))).is_empty(), "the helper has only been started");
         // another kind of helper is shown by its own name
         let outs = t.feed(&step("tool_call", "call_2", "invoke_subagent", "in_progress", json!({"TypeName": "researcher"})));
-        assert!(matches!(&outs[..], [Out::Tool(n)] if n == "invoke_subagent"));
+        assert!(matches!(&outs[..], [Out::Tool(n) | Out::ToolArgs(n, _)] if n == "invoke_subagent"));
         // the picture lands while the model waits; agy's next word on usage is when it is looked for, and it is shown once
         old(&dir.join("red_apple_1.jpg"), 5);
         let u = json!({"sessionUpdate": "usage_update", "used": 9724, "size": 1048576});
@@ -2034,9 +2256,9 @@ mod tests {
         let done = t.feed(&v(CURSOR_MCP[3]));
         assert!(matches!(&done[..], [Out::Pictures(p)] if p == &[png.display().to_string()]), "the result is not in the stream: the tool server's notes are");
         assert!(!t.tool_open() && !t.long_open());
-        // a command and a file edit, by Claude Code's names for them
-        assert!(matches!(&t.feed(&v(CURSOR_COMMAND))[..], [Out::Tool(n)] if n == "run_command"));
-        assert!(matches!(&t.feed(&v(CURSOR_EDIT[0]))[..], [Out::Tool(n)] if n == "Edit"));
+        // a command and a file edit, by Claude Code's names for them, carrying command/path details
+        assert!(matches!(&t.feed(&v(CURSOR_COMMAND))[..], [Out::ToolArgs(n, a)] if n == "run_command" && a["command"] == "touch /fridae-probe-am.txt"));
+        assert!(matches!(&t.feed(&v(CURSOR_EDIT[0]))[..], [Out::ToolArgs(n, a)] if n == "Edit" && a["title"] == "Edit File"));
         assert!(t.feed(&v(CURSOR_EDIT[1])).is_empty());
         // another server's tool is shown under its own name and its pictures are not ours to show
         let other = CURSOR_MCP[1].replace("rbxkit", "notion").replace("rbx_texture", "draw");
@@ -2100,10 +2322,10 @@ mod tests {
         assert!(matches!(&end(json!({"result": {"stopReason": "end_turn"}}))[..], [Out::Error(e), Out::Finished] if e == "Cursor ended this turn without saying anything."));
         assert!(matches!(&end(json!({"result": {"stopReason": "max_turn_requests"}}))[..], [Out::Error(e), Out::Finished] if e == "Cursor stopped: max_turn_requests."));
         assert!(matches!(&end(json!({"result": {"stopReason": "cancelled"}}))[..], [Out::Finished]));
-        // one it thought about and was stopped in is
+        // one it thought about and was stopped in flushes Thinking and reports unreported usage
         let mut thought = Turn::of(Agent::Cursor, false, &[], None);
-        thought.feed(&json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "The"}}));
-        assert!(matches!(&thought.finish(&json!({"result": {"stopReason": "cancelled"}}))[..], [Out::Usage(u), Out::Finished] if u.unreported));
+        assert!(matches!(&thought.feed(&json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "The"}}))[..], [Out::ThinkingDelta(s)] if s == "The"));
+        assert!(matches!(&thought.finish(&json!({"result": {"stopReason": "cancelled"}}))[..], [Out::Thinking(t), Out::Usage(u), Out::Finished] if t == "The" && u.unreported));
         // an error's words are in `data.message` (measured: `message` is only "Invalid params")
         let failed = end(json!({"error": {"code": -32602, "message": "Invalid params", "data": {"message": "Invalid model value: auto"}}}));
         assert!(matches!(&failed[..], [Out::Failed(e), Out::Finished] if e == "Cursor could not run this message: Invalid model value: auto"));
@@ -2125,7 +2347,7 @@ mod tests {
             servers_param(&json!({}), Some(&gemini), true),
             json!([{"type": "http", "name": "fridae", "url": "http://127.0.0.1:5/mcp", "headers": [{"name": "Authorization", "value": "Bearer k-acp"}, {"name": "fridae-tool-exposure", "value": "deferred-proxy"}]}])
         );
-        let exe = std::env::current_exe().unwrap().display().to_string();
+        let exe = crate::paths::current_exe().unwrap().display().to_string();
         let bridge = servers_param(&json!({"rbxkit": {"command": "python3", "args": []}}), Some(&gemini), false);
         assert_eq!(bridge[0]["name"], "rbxkit");
         assert_eq!(
@@ -2154,5 +2376,77 @@ mod tests {
         assert_eq!(first_prompt("/compact", Some(&w), true), "/compact");
         let cursor = crate::app_mcp::Wire { deferred: false, ..w };
         assert!(!first_prompt("x", Some(&cursor), true).contains("Deferred Fridae tools"));
+    }
+
+    #[test]
+    fn gemini_thought_chunks_emit_thinking_and_in_text_quota_fails_turn() {
+        let mut t = Turn::of(Agent::Agy, false, &[], None);
+        let t1 = t.feed(&json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "Checking workspace"}}));
+        assert!(matches!(&t1[..], [Out::ThinkingDelta(s)] if s == "Checking workspace"));
+        let t2 = t.feed(&json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": " still"}}));
+        assert!(matches!(&t2[..], [Out::ThinkingDelta(s)] if s == " still"));
+
+        let d1 = t.feed(&json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "\n⚠ Individual quota reached. "}}));
+        let d2 = t.feed(&json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Resets in 2h6m48s."}}));
+        assert!(matches!(&d1[..], [Out::Thinking(s)] if s == "Checking workspace still"), "thought flushes before first message chunk and quota banner stays suppressed");
+        assert!(d2.is_empty(), "quota banner suppressed from deltas");
+
+        let fin = t.finish(&json!({"result": {"stopReason": "end_turn"}}));
+        assert!(fin.iter().any(|o| matches!(o, Out::Failed(s) if s.contains("Individual quota reached") && s.contains("2h6m48s"))));
+        assert!(!fin.iter().any(|o| matches!(o, Out::Text(_))));
+    }
+
+    #[test]
+    fn compaction_turns_do_not_emit_empty_turn_error() {
+        let errs = |o: &[Out]| o.iter().filter_map(|x| match x { Out::Error(e) => Some(e.clone()), _ => None }).collect::<Vec<_>>();
+
+        // Gemini with compaction_update
+        let mut t = Turn::of(Agent::Agy, false, &[], None);
+        t.feed(&json!({"sessionUpdate": "compaction_update", "status": "completed"}));
+        let fin = t.finish(&json!({"result": {"stopReason": "end_turn"}}));
+        assert!(errs(&fin).is_empty(), "{:?}", errs(&fin));
+
+        // Gemini with compaction_summary_chunk
+        let mut t = Turn::of(Agent::Agy, false, &[], None);
+        t.feed(&json!({"sessionUpdate": "compaction_summary_chunk"}));
+        let fin = t.finish(&json!({"result": {"stopReason": "end_turn"}}));
+        assert!(errs(&fin).is_empty(), "{:?}", errs(&fin));
+
+        // Gemini silent compaction (no compaction_update, only usage_update)
+        let mut t = Turn::of(Agent::Agy, false, &[], None);
+        t.compacted = true;
+        t.feed(&json!({"sessionUpdate": "usage_update", "used": 45_000, "size": 1_048_576}));
+        let fin = t.finish(&json!({"result": {"stopReason": "end_turn"}}));
+        assert!(errs(&fin).is_empty(), "{:?}", errs(&fin));
+
+        // Cursor with compaction_update and silent compaction
+        let mut tc = Turn::of(Agent::Cursor, false, &[], None);
+        tc.feed(&json!({"sessionUpdate": "compaction_update", "status": "completed"}));
+        let fin = tc.finish(&json!({"result": {"stopReason": "end_turn"}}));
+        assert!(errs(&fin).is_empty(), "{:?}", errs(&fin));
+
+        let mut tc_silent = Turn::of(Agent::Cursor, false, &[], None);
+        tc_silent.compacted = true;
+        let fin = tc_silent.finish(&json!({"result": {"stopReason": "end_turn"}}));
+        assert!(errs(&fin).is_empty(), "{:?}", errs(&fin));
+
+        // Normal empty turns still report the empty-turn error
+        let agy_empty = Turn::of(Agent::Agy, false, &[], None).finish(&json!({"result": {"stopReason": "end_turn"}}));
+        assert!(agy_empty.iter().any(|o| matches!(o, Out::Error(e) if e == "Gemini ended this turn without saying anything.")));
+        let cur_empty = Turn::of(Agent::Cursor, false, &[], None).finish(&json!({"result": {"stopReason": "end_turn"}}));
+        assert!(cur_empty.iter().any(|o| matches!(o, Out::Error(e) if e == "Cursor ended this turn without saying anything.")));
+    }
+
+    #[test]
+    fn config_value_in_reads_mode_model_and_thought_level_to_skip_redundant_rpcs() {
+        let opts = json!([
+            {"id": "mode", "currentValue": "default"},
+            {"id": "model", "currentValue": "gemini-3-pro"},
+            {"id": "thought_level", "currentValue": "high"}
+        ]);
+        assert_eq!(config_value_in(&opts, "mode"), Some("default"));
+        assert_eq!(config_value_in(&opts, "model"), Some("gemini-3-pro"));
+        assert_eq!(config_value_in(&opts, "thought_level"), Some("high"));
+        assert_eq!(config_value_in(&opts, "missing"), None);
     }
 }

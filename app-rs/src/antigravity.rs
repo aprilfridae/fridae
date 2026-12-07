@@ -672,6 +672,14 @@ pub enum Out {
     Tool(String),
     /// A tool server's tool with its arguments (Cursor), so a status check is not taken for progress.
     ToolArgs(String, Value),
+    /// An incremental streamed piece of thinking summary (ephemeral on the event bus; `Thinking` delivers the block).
+    ThinkingDelta(String),
+    /// A completed thinking block or summary persisted in the chat log.
+    Thinking(String),
+    /// Thinking token progress metric emitted before/during reasoning blocks.
+    ThinkingTokens(u64),
+    /// An incremental streamed piece of assistant text (ephemeral on the event bus; `Text` delivers the final block).
+    TextDelta(String),
     Text(String),
     /// Image files a tool reported making, to show as thumbnails.
     Pictures(Vec<String>),
@@ -812,9 +820,11 @@ impl Generated {
 pub struct Turn {
     texts: HashMap<i64, String>,
     shown: HashSet<i64>,
+    lead_flushed: HashSet<i64>,
     /// the steps whose refused command has had its card
     carded: HashSet<i64>,
     said_something: bool,
+    quota_err: Option<String>,
     made: Generated,
     /// agy's data folder when it is not the app's own home's (a turn on the second account: its home's)
     pub data: Option<PathBuf>,
@@ -892,12 +902,30 @@ impl Turn {
                     }
                     "agent_response" => {
                         if let Some(piece) = step["text_delta"].as_str() {
-                            self.texts.entry(index).or_default().push_str(piece);
+                            let buf = self.texts.entry(index).or_default();
+                            buf.push_str(piece);
+                            if !self.lead_flushed.contains(&index) {
+                                if !could_be_quota_prefix(buf) {
+                                    self.lead_flushed.insert(index);
+                                    if !buf.is_empty() {
+                                        out.push(Out::TextDelta(buf.clone()));
+                                    }
+                                }
+                            } else if !piece.is_empty() {
+                                out.push(Out::TextDelta(piece.to_string()));
+                            }
                         }
                         if done && self.shown.insert(index) {
                             if let Some(text) = self.texts.remove(&index).filter(|t| !t.trim().is_empty()) {
-                                self.said_something = true;
-                                out.push(Out::Text(text.trim_end().to_string()));
+                                if let Some(quota) = quota_in_text(&text) {
+                                    self.quota_err.get_or_insert(quota);
+                                } else {
+                                    if self.lead_flushed.insert(index) {
+                                        out.push(Out::TextDelta(text.clone()));
+                                    }
+                                    self.said_something = true;
+                                    out.push(Out::Text(text.trim_end().to_string()));
+                                }
                             }
                         }
                     }
@@ -910,17 +938,30 @@ impl Turn {
                 // anything written but never marked done still belongs to the reply
                 let mut left: Vec<(i64, String)> = self.texts.drain().filter(|(_, t)| !t.trim().is_empty()).collect();
                 left.sort_by_key(|(i, _)| *i);
-                for (_, text) in left {
-                    self.said_something = true;
-                    out.push(Out::Text(text.trim_end().to_string()));
-                }
-                if !self.said_something {
-                    if let Some(text) = r["response"].as_str().filter(|t| !t.trim().is_empty()) {
+                for (index, text) in left {
+                    if let Some(quota) = quota_in_text(&text) {
+                        self.quota_err.get_or_insert(quota);
+                    } else {
+                        if self.lead_flushed.insert(index) {
+                            out.push(Out::TextDelta(text.clone()));
+                        }
+                        self.said_something = true;
                         out.push(Out::Text(text.trim_end().to_string()));
                     }
                 }
+                if !self.said_something && self.quota_err.is_none() {
+                    if let Some(text) = r["response"].as_str().filter(|t| !t.trim().is_empty()) {
+                        if let Some(quota) = quota_in_text(text) {
+                            self.quota_err.get_or_insert(quota);
+                        } else {
+                            out.push(Out::Text(text.trim_end().to_string()));
+                        }
+                    }
+                }
                 let status = r["status"].as_str().unwrap_or("");
-                if !matches!(status, "SUCCESS" | "") {
+                if let Some(quota) = self.quota_err.take() {
+                    out.push(Out::Failed(quota));
+                } else if !matches!(status, "SUCCESS" | "") {
                     let why = r["error"]["message"].as_str().or(r["error"].as_str()).filter(|s| !s.is_empty());
                     match why.filter(|w| quota_reached(w)) {
                         // the plan's quota: a failed turn (not just a line in the chat), so the account is marked used
@@ -942,6 +983,75 @@ impl Turn {
 /// from a process per message). The one line known.
 pub fn quota_reached(said: &str) -> bool {
     said.to_lowercase().contains("quota reached")
+}
+
+/// Whether a leading assistant text buffer might turn into Antigravity's in-text quota banner once more chunks
+/// arrive. Diverges within a few characters for normal replies so regular streaming is not held back.
+pub fn could_be_quota_prefix(buf: &str) -> bool {
+    let trimmed = buf.trim_start();
+    if trimmed.is_empty() {
+        return buf.len() < 16;
+    }
+    if trimmed.starts_with('⚠') || trimmed.starts_with('\u{fe0f}') {
+        return buf.len() <= 260;
+    }
+    let clean = trimmed
+        .strip_prefix("Error:")
+        .or_else(|| trimmed.strip_prefix("Warning:"))
+        .map(str::trim_start)
+        .unwrap_or(trimmed);
+    let low = clean.to_ascii_lowercase();
+    if low.starts_with("individual quota reached") {
+        return buf.len() <= 260;
+    }
+    const PREFIXES: &[&str] = &[
+        "error:",
+        "warning:",
+        "individual quota reached",
+        "quota reached",
+        "model quota reached",
+        "weekly quota reached",
+        "daily quota reached",
+    ];
+    PREFIXES.iter().any(|p| p.starts_with(&low) || low.starts_with(p)) && buf.len() <= 260
+}
+
+/// Recognise Antigravity's in-text quota-reached banner (e.g. `\n⚠ Individual quota reached. Please upgrade your
+/// subscription to increase your limits. Resets in 2h6m48s.`) returned inside assistant message text instead of
+/// an RPC error, and return the normalized message without leading warning icons.
+///
+/// Only matches an isolated banner or a warning-prefixed line so normal prose discussing "quota reached" is never
+/// misclassified as a failed turn.
+pub fn quota_in_text(text: &str) -> Option<String> {
+    if !quota_reached(text) {
+        return None;
+    }
+    let whole = text.trim();
+    for line in whole.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let had_warn = line.starts_with('⚠') || line.starts_with("Error:") || line.starts_with("Warning:");
+        let clean = line
+            .trim_start_matches(|c: char| matches!(c, '⚠' | '\u{fe0f}') || c.is_whitespace())
+            .trim();
+        let clean = clean
+            .strip_prefix("Error:")
+            .or_else(|| clean.strip_prefix("Warning:"))
+            .map(str::trim)
+            .unwrap_or(clean);
+        let low = clean.to_ascii_lowercase();
+        let is_banner_start = low.starts_with("individual quota reached")
+            || low.starts_with("quota reached")
+            || low.starts_with("model quota reached")
+            || low.starts_with("weekly quota reached")
+            || low.starts_with("daily quota reached");
+        let is_banner_body = low.contains("individual quota reached")
+            && (had_warn || low.contains("upgrade your subscription") || low.contains("resets in "));
+        if (whole.len() <= 400 && (is_banner_start || is_banner_body))
+            || (had_warn && (low.contains("resets in ") || low.contains("upgrade your subscription")))
+        {
+            return Some(clean.to_string());
+        }
+    }
+    None
 }
 
 /// That line in a turn's error output (where a process per message that fails before it has a result says why),
@@ -1349,5 +1459,26 @@ mod tests {
         let cfg: Value = serde_json::from_str(&std::fs::read_to_string(ws.join(".agents").join("mcp_config.json")).unwrap()).unwrap();
         assert!(cfg["mcpServers"].get("fridae").is_none() && cfg["mcpServers"].get("rbxkit").is_none() && cfg["mcpServers"]["mine"].is_object());
         let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn in_text_quota_banner_emits_failed_instead_of_text() {
+        let mut t = Turn::default();
+        let d1 = t.feed(&json!({"event": "step_update", "step_update": {"step_index": 0, "step_type": "agent_response", "state": "ACTIVE", "text_delta": "\n⚠ "}}));
+        assert!(d1.is_empty(), "leading warning delta waits");
+        let d2 = t.feed(&json!({"event": "step_update", "step_update": {"step_index": 0, "step_type": "agent_response", "state": "DONE", "text_delta": "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h6m48s."}}));
+        assert!(!d2.iter().any(|o| matches!(o, Out::Text(_) | Out::TextDelta(_))), "banner must not surface as prose");
+        let fin = t.feed(&json!({"event": "result", "result": {"status": "SUCCESS", "response": "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h6m48s."}}));
+        assert!(fin.iter().any(|o| matches!(o, Out::Failed(s) if s.starts_with("Individual quota reached") && s.contains("2h6m48s"))));
+        assert!(!fin.iter().any(|o| matches!(o, Out::Text(_))));
+
+        // Normal prose discussing "quota reached" streams immediately and succeeds.
+        let mut normal = Turn::default();
+        let n1 = normal.feed(&json!({"event": "step_update", "step_update": {"step_index": 0, "step_type": "agent_response", "state": "ACTIVE", "text_delta": "I fixed "}}));
+        assert!(n1.iter().any(|o| matches!(o, Out::TextDelta(s) if s == "I fixed ")), "normal reply must not stall");
+        let n2 = normal.feed(&json!({"event": "step_update", "step_update": {"step_index": 0, "step_type": "agent_response", "state": "DONE", "text_delta": "the quota reached handling in antigravity.rs."}}));
+        assert!(n2.iter().any(|o| matches!(o, Out::Text(_))));
+        let nfin = normal.feed(&json!({"event": "result", "result": {"status": "SUCCESS"}}));
+        assert!(!nfin.iter().any(|o| matches!(o, Out::Failed(_))));
     }
 }

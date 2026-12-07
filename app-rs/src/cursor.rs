@@ -684,11 +684,19 @@ fn refused_call(result: &Value) -> bool {
 #[derive(Default)]
 pub struct Turn {
     said_something: bool,
+    thought_buf: String,
     shown: HashSet<String>,
     blocked: Vec<Value>,
 }
 
 impl Turn {
+    fn flush_thought(&mut self, out: &mut Vec<Out>) {
+        let th = std::mem::take(&mut self.thought_buf);
+        if !th.trim().is_empty() {
+            out.push(Out::Thinking(th.trim_end().to_string()));
+        }
+    }
+
     pub fn feed(&mut self, e: &Value) -> Vec<Out> {
         let mut out = Vec::new();
         match e["type"].as_str().unwrap_or("") {
@@ -699,15 +707,43 @@ impl Turn {
                 let model = e["model"].as_str().map(str::trim).filter(|m| !m.is_empty()).unwrap_or("Auto");
                 out.push(Out::Model(if model.eq_ignore_ascii_case("auto") { "Cursor (Auto)".to_string() } else { model.to_string() }));
             }
+            "thinking" => {
+                if e["subtype"] == "completed" {
+                    let done = if !self.thought_buf.trim().is_empty() {
+                        std::mem::take(&mut self.thought_buf)
+                    } else {
+                        e["text"].as_str().unwrap_or("").to_string()
+                    };
+                    if !done.trim().is_empty() {
+                        out.push(Out::Thinking(done.trim_end().to_string()));
+                    }
+                } else if let Some(piece) = e["text"].as_str().filter(|s| !s.is_empty()) {
+                    self.thought_buf.push_str(piece);
+                    out.push(Out::ThinkingDelta(piece.to_string()));
+                }
+            }
             "assistant" => {
                 for b in e["message"]["content"].as_array().into_iter().flatten() {
-                    if let Some(t) = b["text"].as_str().filter(|t| b["type"] == "text" && !t.trim().is_empty()) {
-                        self.said_something = true;
-                        out.push(Out::Text(t.trim_end().to_string()));
+                    match b["type"].as_str().unwrap_or("") {
+                        "thinking" => {
+                            if let Some(t) = b["thinking"].as_str().or_else(|| b["text"].as_str()).filter(|t| !t.trim().is_empty()) {
+                                self.thought_buf.clear();
+                                out.push(Out::Thinking(t.trim_end().to_string()));
+                            }
+                        }
+                        "text" => {
+                            if let Some(t) = b["text"].as_str().filter(|t| !t.trim().is_empty()) {
+                                self.flush_thought(&mut out);
+                                self.said_something = true;
+                                out.push(Out::Text(t.trim_end().to_string()));
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
             "tool_call" => {
+                self.flush_thought(&mut out);
                 let Some((kind, body)) = step(e) else { return out };
                 let id = e["call_id"].as_str().filter(|s| !s.is_empty()).or(body["toolCallId"].as_str()).or(e["tool_call"]["toolCallId"].as_str()).unwrap_or("").to_string();
                 let args = &body["args"];
@@ -742,6 +778,8 @@ impl Turn {
                 if let Some(name) = name.filter(|_| first) {
                     if kind == "mcpToolCall" {
                         out.push(Out::ToolArgs(name, args["args"].clone()));
+                    } else if args.as_object().is_some_and(|o| !o.is_empty()) {
+                        out.push(Out::ToolArgs(name, args.clone()));
                     } else {
                         out.push(Out::Tool(name));
                     }
@@ -787,6 +825,7 @@ impl Turn {
                 }
             }
             "result" => {
+                self.flush_thought(&mut out);
                 out.push(Out::Usage(crate::usage::Turn::from_cursor(&e["usage"])));
                 if !self.said_something {
                     if let Some(text) = e["result"].as_str().filter(|t| !t.trim().is_empty() && e["is_error"] != true) {
@@ -882,8 +921,11 @@ mod tests {
         let init = feed(&mut t, INIT);
         assert!(matches!(&init[0], Out::Conversation(id) if id == "ff455855-e83e-4480-9d3c-b80cfc773520"));
         assert!(matches!(&init[1], Out::Model(m) if m == "Cursor (Auto)"));
-        assert!(feed(&mut t, THINKING).is_empty(), "thinking is not shown");
-        assert!(matches!(&feed(&mut t, SAY)[0], Out::Text(s) if s.starts_with("I'll call")));
+        let think_out = feed(&mut t, THINKING);
+        assert!(matches!(&think_out[..], [Out::ThinkingDelta(s)] if s.contains("simple greeting")));
+        let say_out = feed(&mut t, SAY);
+        assert!(matches!(&say_out[0], Out::Thinking(_)));
+        assert!(matches!(&say_out[1], Out::Text(s) if s.starts_with("I'll call")));
         assert!(feed(&mut t, DESCRIBE).is_empty(), "reading a tool's description is housekeeping");
         let start = feed(&mut t, MCP_START);
         assert!(matches!(&start[..], [Out::ToolArgs(n, a)] if n == "mcp__rbxkit__rbx_vault" && a["action"] == "search"), "a server's tool comes with what it was asked");
@@ -913,9 +955,9 @@ mod tests {
     fn a_refused_command_is_offered_to_allow() {
         let mut t = Turn::default();
         let out = feed(&mut t, SHELL_REFUSED);
-        assert!(matches!(&out[..], [Out::Tool(n)] if n == "run_command"));
+        assert!(matches!(&out[..], [Out::Tool(n) | Out::ToolArgs(n, _)] if n == "run_command"));
         assert!(feed(&mut t, &SHELL_REFUSED.replace("call-4ff8-3", "call-again")).len() == 1, "the same program is offered once");
-        assert!(feed(&mut t, EDIT_DENIED).iter().all(|o| matches!(o, Out::Tool(n) if n == "Edit")), "a refused write is no program");
+        assert!(feed(&mut t, EDIT_DENIED).iter().all(|o| matches!(o, Out::Tool(n) | Out::ToolArgs(n, _) if n == "Edit")), "a refused write is no program");
         let end = feed(&mut t, RESULT);
         let Some(Out::Blocked(list)) = end.iter().find(|o| matches!(o, Out::Blocked(_))) else { panic!("blocked expected") };
         assert_eq!(list.len(), 1);

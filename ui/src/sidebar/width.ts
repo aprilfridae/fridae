@@ -3,7 +3,7 @@
    on the sidebar's edge (Grip.tsx) and by Settings, Appearance. */
 import { store } from "../store";
 
-export const MIN = 200, MAX = 480, BASE = 232;
+export const MIN = 200, MAX = 480, BASE = 260;
 let w = BASE;
 export const sideW = () => w;
 /* `keep`: also remember it (a drag keeps only where it ends) */

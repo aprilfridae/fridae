@@ -7,6 +7,7 @@ import { boxOf, grow, redraw, setProjOpen, shrink } from "./fold";
 
 export const sideCalm = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 let sideEase: { anims: Animation[]; tidy(): void } | null = null;   /* the ease going on */
+export const isEasing = () => !!sideEase;
 /* what waits until the list has been drawn again (List.tsx runs these after each draw) */
 export const afterDraw: (() => void)[] = [];
 /* lists whose way out starts once the list is drawn with them inert */
@@ -24,7 +25,7 @@ const drop = (key: string) => { shrink.delete(key); };
    (open and shut) and what puts the box back as it was. */
 function gapless(parent: HTMLElement, els: HTMLElement[]) {
   const cs = getComputedStyle(parent), gap = /grid|flex/.test(cs.display) ? parseFloat(cs.rowGap) || 0 : 0;
-  const kids = [...parent.children] as HTMLElement[];
+  const kids = ([...parent.children] as HTMLElement[]).filter((k) => !k.classList.contains("slide-hi"));
   const own = new Map(els.map((e) => { const c = getComputedStyle(e); return [e, { mt: parseFloat(c.marginTop) || 0, mb: parseFloat(c.marginBottom) || 0 }] as const; }));
   const was: [HTMLElement, string][] = [];
   if (gap) {

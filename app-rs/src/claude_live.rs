@@ -9,11 +9,9 @@
 //! task keeps its process, and that turn is the chat's own (`Agent::woke`); any other turn it begins by itself is ended
 //! where it begins (`turn_line`, `Live::strayed`).
 
-#[cfg(test)]
-use crate::paths::Start;
 use std::{process::Command, sync::Arc};
 #[cfg(test)]
-use std::{process::Stdio, time::Duration};
+use std::time::Duration;
 
 use serde_json::json;
 
@@ -36,6 +34,27 @@ impl Live {
     pub fn say(&self, uuid: &str, text: &str) -> std::io::Result<()> {
         self.write(&json!({"type": "user", "uuid": uuid, "session_id": "", "parent_tool_use_id": null,
                            "message": {"role": "user", "content": [{"type": "text", "text": text}]}}))
+    }
+
+    /// Steers a running Claude turn directly over stdin (`priority: "next"` avoids cancelling in-flight tools).
+    pub fn steer(&self, uuid: &str, text: &str) -> std::io::Result<()> {
+        self.write(&json!({"type": "user", "uuid": uuid, "session_id": "", "parent_tool_use_id": null,
+                           "priority": "next",
+                           "message": {"role": "user", "content": [{"type": "text", "text": text}]}}))
+    }
+
+    /// Switches model live on a warm Claude CLI without respawning the process or its MCP servers.
+    pub fn set_model(&self, model: &str) -> bool {
+        let n = self.next_request();
+        self.write(&json!({"type": "control_request", "request_id": format!("fridae_{n}"),
+                           "request": {"subtype": "set_model", "model": model}})).is_ok()
+    }
+
+    /// Applies flag settings (such as `effortLevel`) live on a warm Claude CLI without respawning.
+    pub fn apply_flag_settings(&self, settings: serde_json::Value) -> bool {
+        let n = self.next_request();
+        self.write(&json!({"type": "control_request", "request_id": format!("fridae_{n}"),
+                           "request": {"subtype": "apply_flag_settings", "settings": settings}})).is_ok()
     }
 
     /// Asks it to end the turn it is running. It answers with a `control_response`, then ends the turn with a `result`.
@@ -127,7 +146,13 @@ mod tests {
         let child: String = String::from_utf8_lossy(&live.lines().recv_timeout(Duration::from_secs(5)).unwrap().unwrap()).trim().to_string();
         live.kill();
         // (a killed orphan is reaped by init a moment later on Linux: until then it is a zombie that still answers)
-        let gone = |pid: &str| (0..40).any(|_| Command::new("kill").args(["-0", pid]).stderr(Stdio::null()).run_status().is_ok_and(|s| !s.success()) || { std::thread::sleep(Duration::from_millis(50)); false });
+        let gone = |pid: &str| {
+            let p: libc::pid_t = pid.parse().unwrap_or(0);
+            (0..40).any(|_| {
+                let alive = p > 0 && unsafe { libc::kill(p, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) };
+                !alive || { std::thread::sleep(Duration::from_millis(50)); false }
+            })
+        };
         assert!(gone(&live.pid.to_string()));
         assert!(gone(&child), "what it started went with it");
     }

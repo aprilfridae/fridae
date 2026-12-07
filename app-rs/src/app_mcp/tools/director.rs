@@ -126,7 +126,7 @@ fn schema_overview() -> Value {
 fn schedule_prop() -> Value {
     json!({
         "type": "object",
-        "description": "Recurring schedule: {\"kind\":\"daily\",\"hour\":9,\"minute\":0,\"days\":[1,2,3,4,5]}, {\"kind\":\"interval\",\"every_minutes\":30}, {\"kind\":\"weekly\",\"day\":1,\"hour\":9,\"minute\":0}, {\"kind\":\"cron\",\"expr\":\"0 9 * * 1-5\"}, or {\"kind\":\"manual\"}."
+        "description": "Schedule: {\"kind\":\"once\",\"in_minutes\":30} or {\"kind\":\"once\",\"at\":<unix_secs>} for a one-shot reminder, {\"kind\":\"daily\",\"hour\":9,\"minute\":0,\"days\":[1,2,3,4,5]}, {\"kind\":\"interval\",\"every_minutes\":30}, {\"kind\":\"weekly\",\"day\":1,\"hour\":9,\"minute\":0}, {\"kind\":\"cron\",\"expr\":\"0 9 * * 1-5\"}, or {\"kind\":\"manual\"}."
     })
 }
 
@@ -136,12 +136,12 @@ fn schema_agents() -> Value {
         "properties": {
             "action": {
                 "type": "string",
-                "enum": ["list", "spawn", "update", "pause", "resume", "delete", "memory_set", "memory_delete"],
-                "description": "Operation to perform on autonomous server agents/bots."
+                "enum": ["list", "spawn", "update", "pause", "resume", "delete", "memory_set", "memory_delete", "notify"],
+                "description": "Operation to perform on autonomous server agents/bots (or `notify` to message the user directly on Telegram/outbound channels)."
             },
             "id": {
                 "type": "string",
-                "description": "Agent id (or exact name) for update, pause, resume, delete, memory_set, or memory_delete."
+                "description": "Agent id (or exact name) for update, pause, resume, delete, memory_set, memory_delete, or notify."
             },
             "name": {
                 "type": "string",
@@ -234,6 +234,10 @@ fn schema_agents() -> Value {
             "value": {
                 "type": "string",
                 "description": "Memory notepad value for memory_set."
+            },
+            "message": {
+                "type": "string",
+                "description": "Direct message or reminder text to send to the user via this agent's Telegram/notification channel (for action: notify)."
             }
         },
         "required": ["action"]
@@ -394,6 +398,7 @@ fn labels_agents(args: &Map<String, Value>) -> (Labels, Summary) {
         Some("delete") => words("Delete", "Deleting", "Deleted", "an autonomous agent", "Deleted", "autonomous agent", "autonomous agents"),
         Some("memory_set") => words("Save", "Saving", "Saved", "agent memory", "Saved", "memory entry", "memory entries"),
         Some("memory_delete") => words("Delete", "Deleting", "Deleted", "agent memory", "Deleted", "memory entry", "memory entries"),
+        Some("notify") => words("Send", "Sending", "Sent", "user message", "Sent", "message", "messages"),
         _ => words("Manage", "Managing", "Managed", "autonomous agents", "Managed", "autonomous agent", "autonomous agents"),
     }
 }
@@ -458,7 +463,7 @@ fn normalize_schedule(raw: &Value) -> Result<Value, Failure> {
         }
         Some(_) => return Err(fail("invalid_request", "`schedule.kind` must be a string.")),
     };
-    if !matches!(kind.as_str(), "interval" | "daily" | "weekly" | "cron" | "manual") {
+    if !matches!(kind.as_str(), "interval" | "daily" | "weekly" | "cron" | "once" | "manual") {
         return Err(fail("invalid_request", format!("Unsupported schedule kind: {kind}")));
     }
 
@@ -610,9 +615,9 @@ fn agents_tool(call: &Call, args: &Map<String, Value>) -> Outcome {
     let action = opt_choice(
         args,
         "action",
-        &["list", "spawn", "update", "pause", "resume", "delete", "memory_set", "memory_delete"],
+        &["list", "spawn", "update", "pause", "resume", "delete", "memory_set", "memory_delete", "notify"],
     )?
-    .ok_or_else(|| fail("invalid_request", "Pass `action` (list, spawn, update, pause, resume, delete, memory_set, or memory_delete)."))?;
+    .ok_or_else(|| fail("invalid_request", "Pass `action` (list, spawn, update, pause, resume, delete, memory_set, memory_delete, or notify)."))?;
 
     if action == "list" {
         let _caller = access::read_caller(call.scope)?;
@@ -686,6 +691,38 @@ fn agents_tool(call: &Call, args: &Map<String, Value>) -> Outcome {
                 return Err(fail("invalid_request", res["error"].as_str().unwrap_or("Could not delete agent memory.")));
             }
             Ok(json!({"ok": true, "agent": res["agent"]}))
+        }
+        "notify" => {
+            let caller = check_director_writer(call, false, None)?;
+            let message = text(args, "message")
+                .or_else(|| text(args, "value"))
+                .ok_or_else(|| fail("invalid_request", "Pass `message` to notify the user."))?;
+            let target_raw = opt_text(args, "id")?
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .or_else(|| caller.agent.agent_owner());
+            let (agent_id, agent_name) = if let Some(ref raw) = target_raw {
+                let ag = crate::server_agents::find_by_name_or_id(raw)
+                    .ok_or_else(|| fail("invalid_request", format!("No autonomous agent matching `{raw}`.")))?;
+                (ag.id, ag.name)
+            } else if let Ok(dir) = crate::server_agents::ensure_director() {
+                (dir.id, dir.name)
+            } else {
+                (String::new(), "Fridae".to_string())
+            };
+            let title = opt_text(args, "name")?
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| agent_name.clone());
+            match crate::server_hooks::send_agent_message(&agent_id, &agent_name, &title, message) {
+                Ok(count) => Ok(json!({
+                    "ok": true,
+                    "delivered_channels": count,
+                    "agent_id": agent_id,
+                    "agent_name": agent_name,
+                })),
+                Err(why) => Err(fail("invalid_request", why)),
+            }
         }
         _ => Err(fail("invalid_request", "Unsupported `action`.")),
     }
@@ -1046,14 +1083,14 @@ fn plans_tool(call: &Call, args: &Map<String, Value>) -> Outcome {
                 Some(raw) => {
                     let trimmed = raw.trim();
                     if trimmed.is_empty() {
-                        None
+                        _caller.agent.agent_owner().filter(|aid| crate::server_agents::get(aid).is_some())
                     } else {
                         let found = crate::server_agents::find_by_name_or_id(trimmed)
                             .ok_or_else(|| fail("invalid_request", format!("No autonomous agent matching `{trimmed}`.")))?;
                         Some(found.id)
                     }
                 }
-                None => None,
+                None => _caller.agent.agent_owner().filter(|aid| crate::server_agents::get(aid).is_some()),
             };
             let enabled = opt_bool(args, "enabled")?.unwrap_or(true);
             let notify = opt_bool(args, "notify")?.unwrap_or(true);
@@ -1757,6 +1794,51 @@ mod tests {
         assert_eq!(del["ok"], true);
         assert_eq!(del["deleted_plans"], 2);
 
+        crate::app_mcp::drop_chat(&a);
+    }
+
+    #[test]
+    fn director_plans_defaults_to_calling_agent_owner_and_accepts_once_reminder() {
+        let _turn = serial();
+        let a = caller(true);
+        let suffix = crate::remote_common::random_hex(4);
+        let spawned = crate::server_agents::handle_post(&json!({
+            "action": "create",
+            "name": format!("Planner Test {suffix}"),
+            "role_summary": "Planner test bot",
+        }));
+        assert_eq!(spawned["ok"], true);
+        let planner_id = spawned["agent"]["id"].as_str().unwrap().to_string();
+        a.set_agent_owner(Some(&planner_id));
+
+        let created = invoke(
+            &a,
+            "director_plans",
+            json!({
+                "action": "create",
+                "name": format!("One-shot Reminder {suffix}"),
+                "prompt": "Remind the user to review notes.",
+                "schedule": {"kind": "once", "in_minutes": 10},
+            }),
+        )
+        .expect("create once reminder");
+        assert_eq!(created["plan"]["agent_id"], planner_id);
+        assert_eq!(created["plan"]["schedule"]["kind"], "once");
+
+        // Unknown target in notify fails cleanly
+        let err = invoke(
+            &a,
+            "director_agents",
+            json!({
+                "action": "notify",
+                "id": format!("missing-agent-{suffix}"),
+                "message": "Ping"
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "invalid_request");
+
+        let _ = crate::server_agents::handle_post(&json!({"action": "delete", "id": planner_id}));
         crate::app_mcp::drop_chat(&a);
     }
 }

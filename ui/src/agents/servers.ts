@@ -269,6 +269,8 @@ export function findDirectorAgent(agents: ServerAgent[]): ServerAgent | null {
   return agents.find((a) => (a.name || "").trim().toLowerCase() === "director") || null;
 }
 
+const directorChatCache: Record<string, { rawChatId: string; chatId: string; agent?: ServerAgent }> = {};
+
 export async function ensureDirectorChat(
   serverId: string
 ): Promise<{ ok: boolean; rawChatId?: string; chatId?: string; agent?: ServerAgent; snapshot?: any[]; snapshotAi?: string; error?: string }> {
@@ -282,6 +284,7 @@ export async function ensureDirectorChat(
     const cleanRaw = bare(directRaw);
     const chatId = qualifyId(serverId, cleanRaw);
     registerDirectorChatId(serverId, chatId);
+    directorChatCache[serverId] = { rawChatId: cleanRaw, chatId, agent: direct.agent };
     const rawSnap = (direct as any).snapshot;
     return {
       ok: true,
@@ -336,6 +339,7 @@ export async function ensureDirectorChat(
   const cleanRaw = bare(rawChatId);
   const chatId = qualifyId(serverId, cleanRaw);
   registerDirectorChatId(serverId, chatId);
+  directorChatCache[serverId] = { rawChatId: cleanRaw, chatId, agent: opened.agent || target };
   return {
     ok: true,
     rawChatId: cleanRaw,
@@ -366,11 +370,15 @@ export async function openDirectorChat(
 export async function clearDirectorChat(
   serverId: string
 ): Promise<{ ok: boolean; chatId?: string; agent?: ServerAgent; error?: string }> {
+  delete directorChatCache[serverId];
   const r = await postServerAgent(serverId, { action: "director_clear" });
   if (!r.ok) return { ok: false, error: r.error || "Could not clear Director conversation." };
   const rawId = r.chat_id || r.agent?.standing_chat_id || "";
   const chatId = rawId ? qualifyId(serverId, bare(rawId)) : undefined;
-  if (chatId) registerDirectorChatId(serverId, chatId);
+  if (chatId) {
+    registerDirectorChatId(serverId, chatId);
+    directorChatCache[serverId] = { rawChatId: bare(rawId), chatId, agent: r.agent };
+  }
   window.dispatchEvent(new CustomEvent("fridae-agents-refresh"));
   return { ok: true, chatId, agent: r.agent };
 }
@@ -399,26 +407,43 @@ export async function createAgentChat(
 export async function sendToDirector(
   serverId: string,
   text: string,
-  navigate = true
+  navigate = true,
+  steer?: boolean
 ): Promise<{ ok: boolean; chat_id?: string; agent?: ServerAgent; error?: string }> {
   const trimmed = text.trim();
   if (!trimmed) return { ok: false, error: "Enter a message for Director." };
-  const res = await ensureDirectorChat(serverId);
-  if (!res.ok || !res.rawChatId || !res.chatId) {
-    return { ok: false, error: res.error || "Could not reach Director." };
+  let target = directorChatCache[serverId];
+  if (!target) {
+    const res = await ensureDirectorChat(serverId);
+    if (!res.ok || !res.rawChatId || !res.chatId) {
+      return { ok: false, error: res.error || "Could not reach Director." };
+    }
+    target = { rawChatId: res.rawChatId, chatId: res.chatId, agent: res.agent };
   }
-  try {
-    const sent = await api(at(serverId, "/api/send"), {
-      agent: res.rawChatId,
+  const sendWith = async (t: { rawChatId: string; chatId: string; agent?: ServerAgent }) =>
+    api(at(serverId, "/api/send"), {
+      agent: t.rawChatId,
       text: trimmed,
-      full: res.agent ? res.agent.full_auto !== false : true,
-      ...(res.agent?.model ? { model: res.agent.model } : {}),
-      ...(res.agent?.effort ? { effort: res.agent.effort } : {}),
+      full: t.agent ? t.agent.full_auto !== false : true,
+      ...(steer !== undefined ? { steer } : {}),
+      ...(t.agent?.model ? { model: t.agent.model } : {}),
+      ...(t.agent?.effort ? { effort: t.agent.effort } : {}),
       attachments: [],
       client_request_id: reqId(),
     });
+  try {
+    let sent = await sendWith(target);
     if (!sent || sent.ok === false) {
-      return { ok: false, error: (sent && sent.error) || "Could not send message to Director." };
+      delete directorChatCache[serverId];
+      const fresh = await ensureDirectorChat(serverId);
+      if (!fresh.ok || !fresh.rawChatId || !fresh.chatId) {
+        return { ok: false, error: (sent && sent.error) || fresh.error || "Could not send message to Director." };
+      }
+      target = { rawChatId: fresh.rawChatId, chatId: fresh.chatId, agent: fresh.agent };
+      sent = await sendWith(target);
+      if (!sent || sent.ok === false) {
+        return { ok: false, error: (sent && sent.error) || "Could not send message to Director." };
+      }
     }
   } catch {
     return { ok: false, error: "Could not reach server." };
@@ -427,8 +452,8 @@ export async function sendToDirector(
     closeSetup();
     closeUsage();
     closeRoutines();
-    host.openChatById(res.chatId);
+    host.openChatById(target.chatId);
   }
   window.dispatchEvent(new CustomEvent("fridae-agents-refresh"));
-  return { ok: true, chat_id: res.chatId, agent: res.agent };
+  return { ok: true, chat_id: target.chatId, agent: target.agent };
 }

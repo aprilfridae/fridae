@@ -381,22 +381,109 @@ fn probe_remaining(max_age: Duration) -> Option<Duration> {
     max_age.checked_sub(elapsed).filter(|d| !d.is_zero())
 }
 
+/// Whether one stored limit window (`w`) applies when `pinned_model` (if any) is selected. Core windows always
+/// apply; scoped windows (e.g. `seven_day_opus`, `five_hour_claude_and_gpt`) apply only when a model family
+/// token matches the window id or label.
+pub fn window_applies(window: &Value, pinned_model: Option<&str>) -> bool {
+    let id = window["id"].as_str().unwrap_or("");
+    let is_core = matches!(id, "five_hour" | "seven_day" | "monthly" | "session" | "primary" | "secondary") || !id.contains('_');
+    if is_core {
+        return true;
+    }
+    let Some(pm) = pinned_model.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let pm_low = pm.to_ascii_lowercase();
+    let label_low = window["label"].as_str().unwrap_or("").to_ascii_lowercase();
+    let id_low = id.to_ascii_lowercase();
+    pm_low
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|tok| tok.len() >= 3 && !matches!(*tok, "pro" | "max" | "high" | "low" | "mini" | "fast"))
+        .any(|tok| id_low.contains(tok) || label_low.contains(tok))
+}
+
+fn active_window(w: &Value, now: f64) -> bool {
+    w["resets"].as_f64().is_none_or(|r| r <= 0.0 || r > now)
+}
+
+/// Whether `(ai, account)` is currently out of quota for `model` (`None`: core windows only). Checks every
+/// active window (`resets <= 0 || resets > now`) that applies to `(ai, model)` with `used >= 0.99`.
+pub fn account_spent_in(store: &Map<String, Value>, ai: &str, account: &str, model: Option<&str>, now: f64) -> bool {
+    store.get(&key(ai, account)).and_then(|e| e["windows"].as_array()).is_some_and(|ws| {
+        ws.iter()
+            .any(|w| window_applies(w, model) && w["used"].as_f64().is_some_and(|u| u >= 0.99) && active_window(w, now))
+    })
+}
+
+/// `account_spent_in` against the persisted `limits.json` store (`account`: added account name, or `None` for own).
+pub fn account_spent(ai: &str, account: Option<&str>, model: Option<&str>, now: f64) -> bool {
+    account_spent_in(&read(), ai, account.unwrap_or(OWN), model, now)
+}
+
+/// Highest utilization (`0.0..=1.0`) across active applicable windows of `(ai, account)` in `store`.
+pub fn max_used_in(store: &Map<String, Value>, ai: &str, account: &str, model: Option<&str>, now: f64) -> Option<f64> {
+    let ws = store.get(&key(ai, account)).and_then(|e| e["windows"].as_array())?;
+    ws.iter()
+        .filter(|w| window_applies(w, model) && active_window(w, now))
+        .filter_map(|w| w["used"].as_f64())
+        .reduce(f64::max)
+}
+
+/// `max_used_in` against the persisted `limits.json` store.
+pub fn max_used(ai: &str, account: Option<&str>, model: Option<&str>, now: f64) -> Option<f64> {
+    max_used_in(&read(), ai, account.unwrap_or(OWN), model, now)
+}
+
+/// Persists an exhausted (`used = 1.0`) limit window for `(ai, account)` so account headroom survives restarts.
+pub fn mark_exhausted(ai: &str, account: Option<&str>, model: Option<&str>, resets: f64) {
+    let now = paths::now_secs();
+    let acct = account.unwrap_or(OWN);
+    let gemini_claude_gpt = ai == "gemini"
+        && model.is_some_and(|m| {
+            let low = m.to_ascii_lowercase();
+            low.contains("claude") || low.contains("gpt")
+        });
+    let session = resets > now && (resets - now) <= 6.0 * HOUR;
+    let (id, label, length) = match (gemini_claude_gpt, session) {
+        (true, true) => ("five_hour_claude_and_gpt", "Session · Claude and GPT", SESSION),
+        (true, false) => ("seven_day_claude_and_gpt", "Weekly · Claude and GPT", WEEK),
+        (false, true) => ("five_hour", "Session", SESSION),
+        (false, false) => ("seven_day", "Weekly", WEEK),
+    };
+    let fresh = window(id, label, 1.0, resets, length);
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut store = read();
+    let k = key(ai, acct);
+    let entry = store.entry(k).or_insert_with(|| json!({"ai": ai, "account": acct, "checked": now.round(), "windows": []}));
+    if !entry["windows"].is_array() {
+        entry["windows"] = json!([]);
+    }
+    if let Some(ws) = entry["windows"].as_array_mut() {
+        match ws.iter_mut().find(|w| w["id"] == id) {
+            Some(existing) => {
+                existing["used"] = json!(1.0);
+                if resets.is_finite() && resets > 0.0 {
+                    existing["resets"] = json!(resets.round());
+                }
+            }
+            None => ws.push(fresh),
+        }
+    }
+    entry["checked"] = json!(now.round());
+    write(&store);
+}
+
 /// Whether a Gemini account's own models are used up now: its plain "Session" or "Weekly" window (the "Gemini
 /// Models" group, `gemini_windows`) is full and has not reset. Google does not refuse the turn then: it quietly
 /// offers Gemini 4 Hydrogen alone (measured, 2026-12-02), so a chat is never told and never rolls over by itself.
 /// The other groups ("Weekly · Claude and GPT") are those models' own limits. `account`: an added account's name,
 /// or `OWN`.
 pub fn gemini_spent_in(store: &Map<String, Value>, account: &str, now: f64) -> bool {
-    store.get(&key("gemini", account)).and_then(|e| e["windows"].as_array()).is_some_and(|ws| {
-        ws.iter().any(|w| {
-            matches!(w["id"].as_str(), Some("seven_day" | "five_hour"))
-                && w["used"].as_f64().is_some_and(|u| u >= 0.99)
-                && w["resets"].as_f64().is_none_or(|r| r <= 0.0 || r > now)
-        })
-    })
+    account_spent_in(store, "gemini", account, None, now)
 }
 
 /// `gemini_spent_in` as last checked (`account`: an added account's name, None for the user's own).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn gemini_spent(account: Option<&str>, now: f64) -> bool {
     gemini_spent_in(&read(), account.unwrap_or(OWN), now)
 }
@@ -1153,5 +1240,49 @@ mod tests {
                 other => println!("{who}: {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn account_spent_and_max_used_check_claude_and_gemini_model_windows() {
+        let now = 1_000_000.0;
+        let mut store = Map::new();
+        apply(
+            &mut store,
+            "claude",
+            OWN,
+            Said::Probed(vec![
+                window("seven_day", "Weekly", 0.35, now + WEEK, WEEK),
+                window("seven_day_opus", "Weekly · Opus", 1.0, now + WEEK, WEEK),
+            ]),
+            now,
+        );
+        assert!(!account_spent_in(&store, "claude", OWN, None, now));
+        assert!(!account_spent_in(&store, "claude", OWN, Some("claude-sonnet-4-6"), now));
+        assert!(account_spent_in(&store, "claude", OWN, Some("claude-opus-4-6"), now));
+        assert_eq!(max_used_in(&store, "claude", OWN, Some("claude-sonnet-4-6"), now), Some(0.35));
+        assert_eq!(max_used_in(&store, "claude", OWN, Some("claude-opus-4-6"), now), Some(1.0));
+
+        apply(
+            &mut store,
+            "gemini",
+            "gemini-2-cg",
+            Said::Probed(vec![
+                window("seven_day", "Weekly", 0.12, now + WEEK, WEEK),
+                window("five_hour_claude_and_gpt", "Session · Claude and GPT", 1.0, now + SESSION, SESSION),
+            ]),
+            now,
+        );
+        assert!(!account_spent_in(&store, "gemini", "gemini-2-cg", Some("gemini-3-pro"), now));
+        assert!(account_spent_in(&store, "gemini", "gemini-2-cg", Some("claude-sonnet-4-6-thinking"), now));
+        assert_eq!(max_used_in(&store, "gemini", "gemini-2-cg", Some("gemini-3-pro"), now), Some(0.12));
+
+        let mut test_dir = paths::test_dir("limits-mark-exhausted");
+        let _ = std::fs::remove_dir_all(&test_dir);
+        std::fs::create_dir_all(&test_dir).unwrap();
+        test_dir.push("marker");
+        let now_real = paths::now_secs();
+        mark_exhausted("gemini", Some("gemini-2-ex"), None, now_real + 3600.0);
+        assert!(account_spent("gemini", Some("gemini-2-ex"), None, now_real));
+        forget("gemini", "gemini-2-ex");
     }
 }

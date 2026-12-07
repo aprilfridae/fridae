@@ -58,7 +58,7 @@ pub fn dir() -> PathBuf {
 /// private to the user already): written beside and renamed over, so a crash mid-write never leaves half a file.
 pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let tmp = private_tmp(path, bytes)?;
-    let done = fs::rename(&tmp, path);
+    let done = crate::paths::rename_over(&tmp, path);
     if done.is_err() {
         let _ = fs::remove_file(&tmp);
     }
@@ -83,7 +83,10 @@ fn private_tmp(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
     open.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
-    let written = open.open(&tmp).and_then(|mut f| io::Write::write_all(&mut f, bytes));
+    let written = open.open(&tmp).and_then(|mut f| {
+        io::Write::write_all(&mut f, bytes)?;
+        f.sync_all()
+    });
     if let Err(e) = written {
         let _ = fs::remove_file(&tmp);
         return Err(e);

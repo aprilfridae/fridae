@@ -26,7 +26,7 @@ pub const SETTING_KEY: &str = "agy_fast";
 
 const READ_ONLY_TOOLS: &str = "batch_search,quick_outline,read_slices";
 const FULL_TOOLS: &str = "batch_search,quick_outline,read_slices,apply_edits,run_checks";
-const NODE_CACHE_TTL: Duration = Duration::from_secs(30);
+const NODE_CACHE_TTL: Duration = Duration::from_secs(600);
 
 static NODE_CACHE: Mutex<Option<(Instant, Option<(PathBuf, u32, String)>)>> = Mutex::new(None);
 
@@ -49,11 +49,13 @@ fn runtime_present() -> bool {
     dir.join("fridae-guard.mjs").is_file() && dir.join("dist").join("mcp-server.mjs").is_file()
 }
 
-/// Finds `node` and returns `(exe, major_version, raw_version_tag)` when Node.js >= 20 is available (30s cache).
+/// Finds `node` and returns `(exe, major_version, raw_version_tag)` when Node.js >= 20 is available (600s cache).
 pub fn node_info() -> Option<(PathBuf, u32, String)> {
-    let mut cache = NODE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((at, val)) = cache.as_ref() {
-        if at.elapsed() < NODE_CACHE_TTL {
+    {
+        let cache = NODE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, val)) = cache.as_ref()
+            && (val.is_some() && at.elapsed() < NODE_CACHE_TTL || at.elapsed() < Duration::from_secs(30))
+        {
             return val.clone();
         }
     }
@@ -69,7 +71,7 @@ pub fn node_info() -> Option<(PathBuf, u32, String)> {
         let major: u32 = raw.trim_start_matches('v').split('.').next()?.parse().ok()?;
         Some((exe, major, raw))
     })();
-    *cache = Some((Instant::now(), val.clone()));
+    *NODE_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), val.clone()));
     val
 }
 

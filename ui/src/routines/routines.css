@@ -210,6 +210,7 @@
 }
 
 /* ---------- Pure Agent Panel Workspace (.agp-nav + .agp-main inside #rd .modal) ---------- */
+.modal > .agp-main,
 .agp-main {
   position: relative;
   display: grid;
@@ -228,6 +229,14 @@
 .agp-nav-in {
   gap: 6px !important;
   padding: 6px 8px 24px !important;
+}
+.agp-nav-in > .slide-hi.agp-hi {
+  border: 1px solid transparent;
+  transition: border-radius 140ms var(--ease), border-color 140ms ease;
+}
+.agp-nav-in > .slide-hi.agp-hi.is-pin {
+  border-radius: var(--r-m);
+  border-color: var(--line-strong);
 }
 
 .agp-srv-pick {
@@ -256,6 +265,11 @@
 .agp-dir-pin.on {
   background: var(--side-on);
   border-color: var(--line-strong);
+}
+.agp-dir-pin.agp-hi-on,
+.agp-dir-pin.agp-hi-on:hover {
+  background: transparent;
+  border-color: transparent;
 }
 .agp-dir-pin .dot-live {
   flex: none;
@@ -354,7 +368,10 @@
   background: var(--side-hover);
 }
 .agp-agent-row.on {
-  background: color-mix(in srgb, var(--side-on) 72%, transparent);
+  background: transparent;
+}
+.agp-agent-row.agp-hi-on:hover {
+  background: transparent;
 }
 .agp-tw {
   flex: none;
@@ -439,6 +456,10 @@
   background: var(--side-on);
   color: var(--side-ink);
   font-weight: 500;
+}
+.agp-chat-btn.agp-hi-on,
+.agp-chat-btn.agp-hi-on:hover {
+  background: transparent;
 }
 .agp-chat-btn span:first-child {
   flex: 1;
@@ -527,6 +548,10 @@
 }
 .dir-workspace > .board {
   margin-top: 48px;
+  transition: margin-top 280ms var(--ease);
+}
+.agp-main:has(> .headfold.out) .dir-workspace > .board {
+  margin-top: 93px;
 }
 
 /* Center pane: Exact same floating frosted-glass chat grid as .main (.scroll-frame + .dock) */
@@ -687,9 +712,9 @@
   display: flex;
   flex-direction: column;
   background: color-mix(in srgb, var(--panel) var(--glass-opacity-sheet, var(--glass-opacity)), transparent);
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
-  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
-  border-left: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
+  -webkit-backdrop-filter: var(--glass-filter, blur(var(--glass-blur)) saturate(var(--glass-saturation)));
+  backdrop-filter: var(--glass-filter, blur(var(--glass-blur)) saturate(var(--glass-saturation)));
+  border-left: 1px solid var(--outline);
   box-shadow: var(--shadow-dialog);
   min-width: 0;
   min-height: 0;
@@ -727,5 +752,10 @@
   .dir-local-empty {
     margin: 16px auto;
     padding: 16px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .agp-nav-in > .slide-hi.agp-hi {
+    transition: none;
   }
 }

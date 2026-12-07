@@ -1,6 +1,6 @@
 /* What a row of the conversation looks like: your message, the app's lines, the agent's turn with its steps, words
    and cards. Each is the markup the old page built by hand, so the page's CSS applies as it is. */
-import { useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api, withToken } from "../api";
 import { zoom } from "../review/Lightbox";
 import { Waiting } from "../review/Waiting";
@@ -9,6 +9,7 @@ import { H } from "./host";
 import { askNight, drop, fresh, frontCard, nightOpen, paintNightTag, partChanged, tlOf, touch, useChatStatusTick, useTick, type Part, type Row } from "./chatStore";
 import { sendApp } from "./compose";
 import { extOf, md } from "./md";
+import { patchStreamingProse, resetStreamingProse } from "./streamMd";
 import { canRewind, forkFrom, resendFrom } from "./convo";
 import { keep } from "./keep";
 import { StartCard } from "./StartCard";
@@ -32,23 +33,126 @@ function queueCall(ev: Event, path: string, agent: string, qid: string, what: st
   api(path, { agent, qid }).then((r: any) => { if (r && r.ok === false) failed(typeof r.error === "string" ? r.error : ""); }, () => failed()).then(() => { b.disabled = false; });
 }
 
-const en = (x: { born: number }) => (fresh(x.born) ? " enter" : "");
+const en = (x: { born: number; wasStreaming?: boolean }) => (fresh(x.born) && !x.wasStreaming ? " enter" : "");
+const REDUCED_MOTION = typeof matchMedia !== "undefined" ? matchMedia("(prefers-reduced-motion: reduce)") : null;
 const FOLD = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 1.5l3 3-3 3" /></svg>;
 
 /* a file as a small tile: its kind and its name */
 export function FileTile({ label }: { label: string }) { return <><span class="ext">{extOf(label)}</span><span class="fname">{label}</span></>; }
 
-/* the agent's words: markdown, made into markup when the words first come into view */
-function Prose({ pt, from }: { pt: Part; from: string }) {
+/* Zero-reflow visibility guard for per-frame 120Hz rAF checks: avoids offsetWidth/getComputedStyle layout flushes. */
+const isProseVisible = (el: HTMLElement) =>
+  el.isConnected &&
+  (typeof document === "undefined" || !document.hidden) &&
+  !document.body.classList.contains("setup") &&
+  !document.body.classList.contains("usage") &&
+  !document.body.classList.contains("routines") &&
+  !el.closest("[hidden]");
+
+/* the agent's words: smoothly paced rAF reveal + incremental markdown patching while streaming, then finalized with chips & zoom */
+function Prose({ pt, from, v, streaming }: { pt: Part; from: string; v: number; streaming: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
+  const rafRef = useRef<number>(0);
+  const ptRef = useRef<Part | null>(null);
+  const targetRef = useRef<string>("");
+  const shownLenRef = useRef<number>(0);
+  const lastStepRef = useRef<number>(0);
+  const streamingRef = useRef<boolean>(streaming);
+
+  useEffect(() => () => {
+    if (rafRef.current) { cancelAnimationFrame(rafRef.current); rafRef.current = 0; }
+    lastStepRef.current = 0;
+    const cur = ptRef.current;
+    if (cur && cur.streaming) cur.shownLen = (cur.text || "").length;
+    if (ref.current) resetStreamingProse(ref.current);
+  }, []);
+
   useLayoutEffect(() => {
-    const b = ref.current!;
-    b.innerHTML = pt.html || (pt.html = md(pt.text, 0, pt.pics || null));
-    wireChips(b, from);
-    /* the pictures its words show (md.ts picture): pressed, seen large */
-    b.querySelectorAll<HTMLButtonElement>(".md-pic").forEach((x) => { x.onclick = () => { const i = x.querySelector("img"); if (i) zoom(i.src, undefined, x); }; });
-  }, [pt]);
-  return <div class={"prose" + en(pt)} ref={ref} />;
+    const b = ref.current;
+    if (!b) return;
+    streamingRef.current = streaming;
+    const full = pt.text || "";
+    const switched = ptRef.current !== pt;
+    if (switched) {
+      if (rafRef.current) { cancelAnimationFrame(rafRef.current); rafRef.current = 0; }
+      lastStepRef.current = 0;
+      resetStreamingProse(b);
+      ptRef.current = pt;
+      shownLenRef.current = streaming ? Math.min(full.length, typeof pt.shownLen === "number" ? pt.shownLen : 0) : full.length;
+    }
+
+    if (!streaming) {
+      if (rafRef.current) { cancelAnimationFrame(rafRef.current); rafRef.current = 0; }
+      resetStreamingProse(b);
+      targetRef.current = full;
+      shownLenRef.current = full.length;
+      pt.shownLen = full.length;
+      b.innerHTML = pt.html || (pt.html = md(full, 0, pt.pics || null));
+      wireChips(b, from);
+      /* the pictures its words show (md.ts picture): pressed, seen large */
+      b.querySelectorAll<HTMLButtonElement>(".md-pic").forEach((x) => { x.onclick = () => { const i = x.querySelector("img"); if (i) zoom(i.src, undefined, x); }; });
+      return;
+    }
+
+    targetRef.current = full;
+    if (shownLenRef.current > full.length) shownLenRef.current = full.length;
+
+    if (REDUCED_MOTION?.matches || !isProseVisible(b)) {
+      if (rafRef.current) { cancelAnimationFrame(rafRef.current); rafRef.current = 0; }
+      shownLenRef.current = full.length;
+      pt.shownLen = full.length;
+      patchStreamingProse(b, full, null, false);
+      return;
+    }
+
+    if (switched && shownLenRef.current > 0) {
+      patchStreamingProse(b, full.slice(0, shownLenRef.current), null, false);
+    }
+
+    const step = (now?: number) => {
+      rafRef.current = 0;
+      const el = ref.current;
+      if (!el || !streamingRef.current) return;
+      const target = targetRef.current;
+      if (!isProseVisible(el)) {
+        lastStepRef.current = 0;
+        shownLenRef.current = target.length;
+        pt.shownLen = target.length;
+        patchStreamingProse(el, target, null, false);
+        return;
+      }
+      const t = typeof now === "number" ? now : performance.now();
+      const dt = lastStepRef.current ? Math.min(50, Math.max(1, t - lastStepRef.current)) : 16.667;
+      lastStepRef.current = t;
+      const lag = target.length - shownLenRef.current;
+      if (lag <= 0) { lastStepRef.current = 0; return; }
+      const frac = 1 - Math.pow(1 - 0.28, dt / 16.667);
+      const adv = lag <= 3 ? lag : Math.max(1, Math.ceil(lag * frac));
+      let nextLen = Math.min(target.length, shownLenRef.current + adv);
+      if (nextLen < target.length) {
+        const code = target.charCodeAt(nextLen - 1);
+        if (code >= 0xd800 && code <= 0xdbff) nextLen++;
+      }
+      shownLenRef.current = nextLen;
+      pt.shownLen = nextLen;
+      patchStreamingProse(el, target.slice(0, nextLen), null, true);
+      if (shownLenRef.current < targetRef.current.length && streamingRef.current) {
+        rafRef.current = requestAnimationFrame(step);
+      } else {
+        lastStepRef.current = 0;
+      }
+    };
+
+    if (shownLenRef.current === 0 && full.length > 0) {
+      step();
+    } else if (shownLenRef.current < full.length && !rafRef.current) {
+      rafRef.current = requestAnimationFrame(step);
+    } else if (full.length === 0) {
+      patchStreamingProse(b, "", null, false);
+    }
+  }, [pt, v, streaming]);
+
+  return <div class={"prose" + (streaming ? " streaming" : "") + (streaming || pt.wasStreaming ? "" : en(pt))} ref={ref} />;
 }
 /* A chat or project an app toolbox call named: a chip that opens it, or its name in plain words when the page does
    not know it (the same element md.ts makes for links in the agent's words) */
@@ -202,12 +306,55 @@ function CompactLine({ c }: { c: any }) {
   );
 }
 
+/* Ephemeral live thinking text: one quiet block of text that animates in while reasoning streams,
+   then smoothly animates out and unmounts once the reply or next step takes over. */
+const THINK_OUT_MS = 280;
+function ThinkingBlock({ pt }: { pt: Part }) {
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const text = String(pt.text || "").trimEnd();
+  const active = !!pt.streaming && text.length > 0;
+  const [shown, setShown] = useState(active);
+  const [leaving, setLeaving] = useState(false);
+  const lastTextRef = useRef(text);
+  if (text.length > 0) lastTextRef.current = text;
+
+  useEffect(() => {
+    if (active) {
+      setShown(true);
+      setLeaving(false);
+      return;
+    }
+    if (!shown) return;
+    setLeaving(true);
+    const t = window.setTimeout(() => {
+      setShown(false);
+      setLeaving(false);
+    }, THINK_OUT_MS);
+    return () => clearTimeout(t);
+  }, [active]);
+
+  useLayoutEffect(() => {
+    const el = bodyRef.current;
+    if (el && active) el.scrollTop = el.scrollHeight;
+  }, [text, active]);
+
+  if (!shown && !active) return null;
+  return (
+    <div class={"thinking-ephemeral" + (leaving ? " leaving" : "")} aria-live="polite">
+      <div class="thinking-ephemeral-in">
+        <div class="thinking-ephemeral-text" ref={bodyRef}>{text || lastTextRef.current}</div>
+      </div>
+    </div>
+  );
+}
+
 /* one thing in a turn; drawn again only when it changed (pt.v) */
 const PartView = keep(function PartView({ pt, row }: { pt: Part; row: Row; v: number }) {
   const p = row.p;
   switch (pt.k) {
-    case "steps": return null;   /* the steps show only as the line at the turn's foot (Working), one at a time */
-    case "prose": return <Prose pt={pt} from={p.id || ""} />;
+    case "thinking": return <ThinkingBlock pt={pt} />;
+    case "steps": return null;
+    case "prose": return <Prose pt={pt} from={p.id || ""} v={pt.v} streaming={!!pt.streaming} />;
     /* one card at a time in a chat: an open card behind a newer one waits as a line (chatStore frontCard) */
     case "appcard": return !pt.said && !pt.shut && frontCard(p) !== pt ? <CardWaits title={pt.title} /> : <AppCard pt={pt} row={row} p={p} />;
     case "question": return pt.state === "open" && frontCard(p) !== pt ? <CardWaits title={pt.question} /> : <Question pt={pt} row={row} p={p} />;
@@ -237,7 +384,7 @@ const PartView = keep(function PartView({ pt, row }: { pt: Part; row: Row; v: nu
 function EmptyTurn({ row }: { row: Row }) {
   useChatStatusTick(row.p);
   const p = row.p;
-  if (!p || !p.busy || p.turn !== row) return null;
+  if (!p || !p.busy || p.turn !== row) return <div class="turn-empty" style="height:0;margin:0;padding:0;overflow:hidden" aria-hidden="true" />;
   return (
     <div class={"turn" + en(row)}>
       <div class="label">{row.label}{row.acct && <span class="acct">{" · " + row.acct}</span>}</div>
@@ -249,8 +396,8 @@ function EmptyTurn({ row }: { row: Row }) {
 /* the agent's turn: who answered, then its steps, words and cards in the order they came */
 function Turn({ row }: { row: Row }) {
   const p = row.p, u = row.undo;
-  const hasVisible = row.parts.some((pt: Part) => pt.k !== "steps" && (pt.k !== "prose" || !!String(pt.text || "").trim()) && (pt.k !== "tag" || !!String(pt.text || "").trim()));
-  if (H.isHelper(p) && !u && !hasVisible) return <EmptyTurn row={row} />;
+  const hasVisible = row.parts.some((pt: Part) => pt.k !== "steps" && (pt.k !== "thinking" || !!pt.streaming) && (pt.k !== "prose" || !!String(pt.text || "").trim()) && (pt.k !== "tag" || !!String(pt.text || "").trim()));
+  if (!u && !hasVisible && !(p && p.busy && p.turn === row)) return <EmptyTurn row={row} />;
   const undo = async () => {
     if (u.said || u.working) return;   /* one undo at a time: a second press would undo the turn before too */
     u.working = true;
@@ -277,7 +424,7 @@ function Turn({ row }: { row: Row }) {
 function Working({ row }: { row: Row }) {
   useTick();
   const p = row.p, last = row.parts[row.parts.length - 1];
-  const on = !!p && !!p.busy && p.turn === row && !(last && last.k === "prose");
+  const on = !!p && !!p.busy && p.turn === row && !(last && last.k === "prose" && last.streaming);
   const stepItem = last && last.k === "steps" && last.live && last.list.length ? last.list[last.list.length - 1] : null;
   let text = p && p.now && p.now !== "Writing" && p.now !== "Working" ? p.now : "Thinking";
   let tip = text;

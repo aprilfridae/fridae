@@ -2,8 +2,9 @@
    and Usage. New promo first, then the promos still being made (Making now), then the finished ones by day: each
    with a tiny cover and its length, or "Check" in the warning colour when its check found something. The page shows
    what is picked (Promos.tsx). */
-import { useEffect } from "preact/hooks";
+import { useEffect, useRef } from "preact/hooks";
 import { useStore } from "../store";
+import { useNavSlide } from "../ui/slide";
 import { chatState, dayGroups, herePromos, lib, makingNow, pickNow, prChats, promoLen, promoName, promoPick, promoSrc, setChats } from "./lib";
 import "./promos.css";
 
@@ -18,11 +19,14 @@ export function PromoNav() {
     if (list.some((x) => madeBy.has(x.agent))) setChats(list.filter((x) => !madeBy.has(x.agent)));
   });
   const on = pickNow(), making = makingNow(), groups = dayGroups(herePromos(), Date.now());
+  const nav = useRef<HTMLElement>(null), pill = useRef<HTMLSpanElement>(null);
+  useNavSlide(nav, pill, "button.on", on);
   const row = (id: string, inner: any, label?: string) => (
     <li><button class={on === id ? "on" : ""} aria-current={on === id ? "page" : undefined} aria-label={label} onClick={() => promoPick.set(id)}>{inner}</button></li>
   );
   return (
-    <nav class="st-nav-in pr-nav" aria-label="Promos">
+    <nav class="st-nav-in pr-nav" ref={nav} aria-label="Promos">
+      <span class="slide-hi" ref={pill} aria-hidden="true" />
       <ul class="st-menu">{row("new", [PLUS, <span>New promo</span>])}</ul>
       {making.length > 0 && (
         <div class="st-group"><h3 id="pr-g-making">Making now</h3>

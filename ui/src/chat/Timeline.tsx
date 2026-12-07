@@ -15,7 +15,7 @@ import { keep } from "./keep";
 /* OVER: how far past the view, each way, rows are drawn ready. A fast flick scrolls on ahead of the page's own drawing
    (the window moves what is already drawn by itself), so this must be more than a flick covers before the next rows
    are drawn: they are drawn again once the reader is within half of it of either edge (`covered`) */
-const ALL = 40, OVER = 2000;
+const ALL = 40, OVER = 3200;
 
 /* one row: drawn again when touch(row) says so, and not when the list around it moves */
 const RowView = keep(function RowView({ row }: { row: Row }) {
@@ -27,8 +27,19 @@ const RowView = keep(function RowView({ row }: { row: Row }) {
 /* how tall a row is: as last measured (to the top of the next row), else a guess from what is in it */
 function tall(row: Row): number {
   if (row.h !== undefined) return row.h;
-  if (row.k === "you") return 82 + 24 * Math.floor((row.text || "").length / 70) + (row.images ? 100 : 0);
-  if (row.k === "turn") { let n = 52; for (const pt of row.parts) n += pt.k === "prose" ? 34 + 0.34 * pt.text.length : pt.k === "steps" ? 0 : 64; return n; }
+  if (row.k === "you") return 68 + 24 * Math.floor((row.text || "").length / 64) + (row.images ? 100 : 0);
+  if (row.k === "turn") {
+    let n = 52;
+    for (const pt of row.parts) {
+      if (pt.k === "prose") n += 34 + 0.34 * (pt.text || "").length;
+      else if (pt.k === "steps") n += 0;
+      else if (pt.k === "thinking") n += pt.streaming ? 72 : 0;
+      else if (pt.k === "app") n += 26;
+      else if (pt.k === "compact") n += 34;
+      else n += 64;
+    }
+    return n;
+  }
   return row.k === "tag" || row.k === "night" ? 22 : row.k === "hello" ? 320 : row.k === "queue" ? 60 * row.items.length : 44;
 }
 
@@ -42,32 +53,32 @@ export let relayout = () => {};
 export let revealRow = (_row: Row, _inner?: (el: HTMLElement) => number) => {};
 const REVEAL_DY = 96;
 
-/* Motion blur: the chat smeared up and down only (the way it moves), never sideways, as a fast-moving page looks. A few
-   strengths are made once (a blur of 0 by N px, in plain sRGB, which is the quick way to work it out) and the chat is
-   switched between them as its speed changes: nothing is made again while it moves. Measured in Safari's engine on a
-   chat-sized view, it keeps 60 frames a second at every strength, and while switching between them. */
-const MB = [2, 4, 6, 8, 11, 14];
-function mbFilters() {
-  if (document.getElementById("tl-mb2")) return;
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("aria-hidden", "true"); svg.setAttribute("width", "0"); svg.setAttribute("height", "0"); svg.style.position = "absolute";
-  svg.innerHTML = MB.map((n) => `<filter id="tl-mb${n}" x="0" y="0" width="1" height="1" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="0 ${n}" edgeMode="duplicate" /></filter>`).join("");
-  document.body.appendChild(svg);
+/* Per-container scroll helpers so expanding cards (e.g. LearnedChip) advance scroll in lockstep with
+   their spring without breaking `tl.follow` or triggering "Jump to latest". */
+type ScrollCtl = { pinBottom: () => void; nudgeBy: (dy: number) => void; syncBottom: () => void };
+const scrollCtls = new WeakMap<HTMLElement, ScrollCtl>();
+export function followScrollBottom(sc: HTMLElement | null) {
+  if (!sc) return;
+  const ctl = scrollCtls.get(sc);
+  if (ctl) ctl.pinBottom();
+  else sc.scrollTop = Math.max(0, sc.scrollHeight - sc.clientHeight);
 }
-/* the strongest made strength no more than `px` (0: none) */
-function mbFor(px: number) { let n = 0; for (const m of MB) if (m <= px) n = m; return n; }
-/* The smear goes on the still frame round the scrolling box (Timeline), never on the scrolling box itself: on that,
-   Safari's engine (the Mac app's) works out where to draw the smear from where the chat has scrolled to, not from
-   where the box is on the screen, so once scrolled it drew nothing at all, and the chat went blank while it moved. */
-function mbShow(sc: HTMLElement, n: number) { const el = sc.parentElement || sc, f = n ? `url(#tl-mb${n})` : ""; if (el.style.filter !== f) el.style.filter = f; }
+export function nudgeScrollBy(sc: HTMLElement | null, dy: number) {
+  if (!sc || dy <= 0) return;
+  const ctl = scrollCtls.get(sc);
+  if (ctl) ctl.nudgeBy(dy);
+  else sc.scrollTop = Math.min(Math.max(0, sc.scrollHeight - sc.clientHeight), sc.scrollTop + dy);
+}
+export function syncScrollIfFollowing(sc: HTMLElement | null) {
+  if (!sc) return;
+  scrollCtls.get(sc)?.syncBottom();
+}
 
-/* Jump to latest: the chat runs down to its end fast and settles, smeared while it moves fast and sharp again as it
-   slows. Only the rows near what is seen are drawn, so the end is drawn first, in the same moment as the press
-   (before anything is shown), and then the end comes in from below, at most SHORT away, and slows to a stop. The move
-   is one animation the browser plays by itself; each frame only looks how fast it is going now and picks the smear
-   for that speed (most at the start, none by the time it creeps). With reduced motion it just jumps. */
-const SHORT = 900, GLIDE_B = 2.4;
-/* ease-out (cubic): where it is at `p` of the way through is 1 - (1 - p)^3, so its speed is 3 (1 - p)^2 */
+/* Jump to latest: the chat runs down to its end smoothly and settles. Only the rows near what is seen are drawn, so
+   the end is drawn first, in the same moment as the press (before anything is shown), and then the end comes in from
+   below, at most SHORT away, and slows to a stop. With reduced motion it just jumps. */
+const SHORT = 900;
+/* ease-out (cubic): where it is at `p` of the way through is 1 - (1 - p)^3 */
 const EASE = "cubic-bezier(0.33, 1, 0.68, 1)";
 /* while it runs, the moved column makes the chat seem taller than it is, so the chat does not keep itself at the end
    then (it would go past it); it catches up once the run is over */
@@ -75,10 +86,9 @@ let unglide = () => {}, gliding = false;
 function glide(sc: HTMLElement, col: HTMLElement, land: () => void) {
   unglide();
   if (!sc.clientHeight || typeof col.animate !== "function" || matchMedia("(prefers-reduced-motion: reduce)").matches) { land(); return; }
-  mbFilters();
   const from = sc.scrollTop;
   let live = true, runs: Animation[] = [];
-  unglide = () => { live = false; runs.forEach((a) => a.cancel()); runs = []; mbShow(sc, 0); unglide = () => {}; if (gliding) { gliding = false; relayout(); } };
+  unglide = () => { live = false; runs.forEach((a) => a.cancel()); runs = []; unglide = () => {}; if (gliding) { gliding = false; relayout(); } };
   land();
   /* once the chat has been drawn at its end (that may take a few rounds, each queued after the last): still before the
      screen is drawn, so the jump itself is never seen */
@@ -92,39 +102,13 @@ function glide(sc: HTMLElement, col: HTMLElement, land: () => void) {
     gliding = true;
     const run = col.animate([{ transform: `translate3d(0, ${d}px, 0)` }, { transform: "translate3d(0, 0, 0)" }], { duration: ms, easing: EASE });
     runs = [run];
-    /* the smear for how fast it is going now (px a millisecond, from the ease-out above) */
-    const smear = () => {
-      if (!live) return;
-      const p = Math.min(1, Number(run.currentTime || 0) / ms), speed = 3 * (1 - p) * (1 - p) * d / ms;
-      mbShow(sc, mbFor(speed * GLIDE_B));
-      if (p < 1) requestAnimationFrame(smear);
-    };
-    mbShow(sc, mbFor(3 * d / ms * GLIDE_B)); requestAnimationFrame(smear);
     /* over when it finishes, or by the clock if the window is hidden (it is not played then, so never finishes) */
     const over = () => { if (live) unglide(); };
     run.onfinish = over; setTimeout(over, ms + 80);
   });
 }
 
-/* The reader's own fast scroll smears the chat as a run to the end does: none at a reading pace, more the faster it
-   goes (past FAST px a millisecond), less as it slows and none the moment it stops. The speed is smoothed over a few
-   frames so one big step does not flash it; the list's own moves (keeping to the end, keeping a row still) do not
-   count. */
-const FAST = 2, SCROLL_B = 1.6;
 const still = matchMedia("(prefers-reduced-motion: reduce)");
-function speedBlur(sc: HTMLElement, ours: () => boolean) {
-  let y0 = sc.scrollTop, t0 = performance.now(), v = 0, idle = 0;
-  const onScroll = () => {
-    const t = performance.now(), y = sc.scrollTop, fast = ours() ? 0 : Math.abs(y - y0) / Math.max(4, t - t0);
-    y0 = y; t0 = t; v = v * 0.55 + fast * 0.45;
-    clearTimeout(idle); idle = window.setTimeout(() => { v = 0; if (!gliding) mbShow(sc, 0); }, 80);
-    if (gliding) return;
-    if (still.matches) { mbShow(sc, 0); return; }
-    mbFilters(); mbShow(sc, mbFor((v - FAST) * SCROLL_B));
-  };
-  sc.addEventListener("scroll", onScroll, { passive: true });
-  return () => { sc.removeEventListener("scroll", onScroll); clearTimeout(idle); mbShow(sc, 0); };
-}
 
 function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: Tl; standalone?: boolean; hideHello?: boolean; relayoutRef?: { current: () => void } }) {
   const again = useAgain(), col = useRef<HTMLDivElement>(null);
@@ -172,26 +156,59 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
   };
   const cur = pick(); w.current = cur;
   const drawn = useRef<{ a: number; b: number } | null>(null);
-  const first = useRef(true), tries = useRef(0), want = useRef<{ row: Row; left: number; inner?: (el: HTMLElement) => number } | null>(null);
+  const first = useRef(true), firstSnap = useRef(true), tries = useRef(0), want = useRef<{ row: Row; left: number; inner?: (el: HTMLElement) => number } | null>(null);
   /* where this list last put the scroll itself (its own moves are not the reader's), and where the reader last was */
-  const ours = useRef(-1), last = useRef(0);
+  const ours = useRef(-1), last = useRef(0), followRaf = useRef(0), scrollRaf = useRef(0);
+  /* anchor element's last-known offsetTop inside .col, so layout shifts above the viewport are compensated by exact
+     content delta without ever rewinding user scroll when ResizeObserver fires before onScroll */
+  const anchorRow = useRef<Row | null>(null), anchorTop = useRef<number | null>(null);
+  const seenColH = useRef(-1), seenScH = useRef(-1);
+  const stopFollow = () => {
+    if (followRaf.current) {
+      cancelAnimationFrame(followRaf.current);
+      followRaf.current = 0;
+    }
+  };
   /* the row at the top of what is seen, and how far down it sits: what is kept still while the chat changes around it */
   const grab = (c: HTMLElement, sc: HTMLElement, at: { a: number; b: number }) => {
-    const kids = c.children, off = at.a > 0 ? 1 : 0;
-    for (let i = at.a; i <= at.b; i++) {
-      const el = kids[off + i - at.a] as HTMLElement | undefined;
-      if (el && el.offsetTop + el.offsetHeight > sc.scrollTop) { tl.anchor = { row: tl.rows[i], dy: el.offsetTop - sc.scrollTop }; return; }
+    const kids = c.children, off = at.a > 0 ? 1 : 0, top = sc.scrollTop;
+    let lo = at.a, hi = at.b, found = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const el = kids[off + mid - at.a] as HTMLElement | undefined;
+      if (!el) { hi = mid - 1; continue; }
+      if (el.offsetTop + el.offsetHeight > top) { found = mid; hi = mid - 1; }
+      else lo = mid + 1;
     }
+    if (found >= 0) {
+      const el = kids[off + found - at.a] as HTMLElement;
+      tl.anchor = { row: rows[found], dy: el.offsetTop - top };
+      anchorRow.current = rows[found];
+      anchorTop.current = el.offsetTop;
+      return;
+    }
+    tl.anchor = null;
+    anchorRow.current = null;
+    anchorTop.current = null;
   };
   const fix = () => {
     const c = col.current, sc = c && (c.parentElement as HTMLElement);
     if (!c || !sc || !sc.clientHeight) return;
     const kids = c.children, off = cur.a > 0 ? 1 : 0;
     /* a chat shown again: back to where the reader was in it */
-    if (first.current) {
+    const isFirst = first.current;
+    if (isFirst) {
       first.current = false;
       const at = tl.follow || !tl.anchor ? -1 : rows.indexOf(tl.anchor.row), el = at >= cur.a && at <= cur.b ? (kids[off + at - cur.a] as HTMLElement) : null;
-      if (el) sc.scrollTop = el.offsetTop - tl.anchor!.dy; else { tl.follow = true; tl.anchor = null; }
+      if (el) {
+        sc.scrollTop = el.offsetTop - tl.anchor!.dy;
+        ours.current = sc.scrollTop;
+        last.current = sc.scrollTop;
+        anchorRow.current = tl.anchor!.row;
+        anchorTop.current = el.offsetTop;
+      } else {
+        tl.follow = true; tl.anchor = null; anchorRow.current = null; anchorTop.current = null;
+      }
     }
     /* rows no longer drawn let go of their element, so a long chat scrolled through does not keep every row's old page
        (its pictures and words) alive */
@@ -203,12 +220,14 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
       const el = kids[off + i - cur.a] as HTMLElement | undefined, next = kids[off + i - cur.a + 1] as HTMLElement | undefined;
       if (!el) break;
       (rows[i] as any).el = el;
-      if (i < cur.b && next) rows[i].h = next.offsetTop - el.offsetTop;
-      else if (i === n - 1) rows[i].h = el.offsetHeight;
+      if (next) rows[i].h = next.offsetTop - el.offsetTop;
+      else rows[i].h = el.offsetHeight;
     }
     const now = pick();
     if ((now.a !== cur.a || now.b !== cur.b || Math.abs(now.top - cur.top) > 0.5 || Math.abs(now.bot - cur.bot) > 0.5) && tries.current++ < 8) { again(); return; }
     tries.current = 0;
+    const snapFirst = isFirst || firstSnap.current;
+    firstSnap.current = false;
     /* a row asked for (revealRow): put it in place once it is drawn, for the next few rounds while heights settle */
     const wanted = want.current, wel = wanted && ((wanted.row as any).el as HTMLElement | undefined);
     if (wanted && wel && wel.parentElement === c) {
@@ -216,20 +235,83 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
       const inner = wanted.inner ? wanted.inner(wel) : 0;
       /* clear of an open drawer over the chat's top (Find, grown out of the bar's tab) */
       const pad = Math.max(REVEAL_DY, drawerReach() - sc.getBoundingClientRect().top + 16);
-      sc.scrollTop = Math.max(0, wel.offsetTop - pad, wel.offsetTop + inner - Math.max(pad, sc.clientHeight / 3)); ours.current = sc.scrollTop;
+      sc.scrollTop = Math.max(0, wel.offsetTop - pad, wel.offsetTop + inner - Math.max(pad, sc.clientHeight / 3));
+      ours.current = sc.scrollTop; last.current = sc.scrollTop;
       tl.follow = false; tl.anchor = { row: wanted.row, dy: wel.offsetTop - sc.scrollTop };
+      anchorRow.current = wanted.row; anchorTop.current = wel.offsetTop;
+      seenColH.current = c.offsetHeight; seenScH.current = sc.clientHeight;
       if (--wanted.left <= 0) want.current = null;
       reportAway(true); return;
     }
-    if (tl.follow) { if (!gliding && sc.scrollHeight - sc.scrollTop - sc.clientHeight > 0.5) { sc.scrollTop = sc.scrollHeight; ours.current = sc.scrollTop; } }
-    else if (tl.anchor) {
-      const el = (tl.anchor.row as any).el as HTMLElement | undefined;
-      if (el && el.parentElement === c) { const d = el.offsetTop - sc.scrollTop - tl.anchor.dy; if (Math.abs(d) >= 1) { sc.scrollTop += d; ours.current = sc.scrollTop; } }
-      else grab(c, sc, cur);   /* the reader jumped far (the scrollbar): the kept row is one of those now drawn */
-    } else grab(c, sc, cur);
+    if (tl.follow) {
+      anchorRow.current = null;
+      anchorTop.current = null;
+      const target = Math.max(0, sc.scrollHeight - sc.clientHeight);
+      const rem = target - sc.scrollTop;
+      if (!gliding && rem > 0.5) {
+        if (still.matches || snapFirst || rem > sc.clientHeight * 2.5) {
+          stopFollow();
+          sc.scrollTop = target;
+          ours.current = sc.scrollTop;
+          last.current = sc.scrollTop;
+        } else if (!followRaf.current) {
+          let prevFollow = 0, carry = 0;
+          const tickFollow = (now: number) => {
+            followRaf.current = 0;
+            const dt = prevFollow && now > prevFollow ? Math.min(50, Math.max(1, now - prevFollow)) : 8.333;
+            prevFollow = now;
+            const elem = col.current?.parentElement as HTMLElement | null;
+            if (!elem || !tl.follow || gliding) return;
+            const end = Math.max(0, elem.scrollHeight - elem.clientHeight);
+            const diff = end - elem.scrollTop;
+            if (diff <= 1.2 || still.matches) {
+              elem.scrollTop = end;
+              carry = 0;
+              ours.current = elem.scrollTop;
+              last.current = elem.scrollTop;
+              return;
+            }
+            const scale = dt / 16.667;
+            const k = 1 - Math.pow(1 - 0.32, scale);
+            const delta = Math.max(1.2 * scale, diff * k) + carry;
+            const whole = Math.floor(delta);
+            carry = delta - whole;
+            if (whole > 0) elem.scrollTop += whole;
+            ours.current = elem.scrollTop;
+            last.current = elem.scrollTop;
+            followRaf.current = requestAnimationFrame(tickFollow);
+          };
+          followRaf.current = requestAnimationFrame(tickFollow);
+        }
+      }
+    } else {
+      stopFollow();
+      if (tl.anchor) {
+        const el = (tl.anchor.row as any).el as HTMLElement | undefined;
+        if (el && el.parentElement === c) {
+          if (anchorRow.current === tl.anchor.row && anchorTop.current !== null) {
+            const shift = el.offsetTop - anchorTop.current;
+            if (Math.abs(shift) >= 2) {
+              sc.scrollTop += shift;
+              ours.current = sc.scrollTop;
+              last.current = sc.scrollTop;
+            }
+            anchorTop.current = el.offsetTop;
+            tl.anchor.dy = el.offsetTop - sc.scrollTop;
+          } else {
+            anchorRow.current = tl.anchor.row;
+            anchorTop.current = el.offsetTop;
+            tl.anchor.dy = el.offsetTop - sc.scrollTop;
+          }
+        } else grab(c, sc, cur);   /* the reader jumped far (the scrollbar): the kept row is one of those now drawn */
+      } else grab(c, sc, cur);
+    }
+    seenColH.current = c.offsetHeight;
+    seenScH.current = sc.clientHeight;
     reportAway(!tl.follow);
   };
   const fixRef = useRef(fix); fixRef.current = fix;
+  const liveRef = useRef({ rows, n, pick, grab }); liveRef.current = { rows, n, pick, grab };
   useLayoutEffect(() => { fix(); });
   useLayoutEffect(() => {
     const c = col.current!, sc = c.parentElement as HTMLElement;
@@ -237,56 +319,116 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
     tl.subs.add(onChange);
     /* the reader scrolled: any move up lets go of the end at once (a wheel scrolls smoothly, a little at a time, and
        the chat must not pull it back while it grows); moving down to near the end follows it again */
-    const leave = () => { if (tl.follow) { tl.follow = false; grab(c, sc, w.current!); reportAway(true); } };
-    const onScroll = () => {
-      if (!sc.clientHeight) return;
-      const top = sc.scrollTop, mine = Math.abs(top - ours.current) < 1, gap = sc.scrollHeight - top - sc.clientHeight;
-      if (!mine) {
-        if (top < last.current - 0.5) tl.follow = gap < 2;
-        else if (gap < 80) tl.follow = true;
+    const leave = () => { stopFollow(); clearPressed(); if (tl.follow) { tl.follow = false; liveRef.current.grab(c, sc, w.current!); reportAway(true); } };
+    const settleScroll = () => {
+      scrollRaf.current = 0;
+      if (!sc.clientHeight || !w.current) return;
+      if (tl.follow) {
+        tl.anchor = null;
+        anchorRow.current = null;
+        anchorTop.current = null;
+      } else {
+        liveRef.current.grab(c, sc, w.current);
       }
-      last.current = top;
-      if (tl.follow) tl.anchor = null;
-      else grab(c, sc, w.current!);
-      reportAway(!tl.follow);
-      const was = w.current!, now = pick();
+      const was = w.current, now = liveRef.current.pick();
       if (now.a !== was.a || now.b !== was.b) again();
     };
+    const onScroll = () => {
+      if (!sc.clientHeight) return;
+      const top = sc.scrollTop, mine = ours.current >= 0 && Math.abs(top - ours.current) < 1, gap = sc.scrollHeight - top - sc.clientHeight;
+      if (mine) {
+        ours.current = -1;
+      } else {
+        ours.current = -1;
+        if (top < last.current - 0.1) {
+          stopFollow();
+          if (gap >= 2) { clearPressed(); tl.follow = false; }
+          else if (gap < 1) tl.follow = true;
+        } else if (top > last.current + 0.5 && gap < 24) {
+          tl.follow = true;
+        } else if (gap < 1) {
+          tl.follow = true;
+        }
+      }
+      last.current = top;
+      if (tl.follow) {
+        tl.anchor = null;
+        anchorRow.current = null;
+        anchorTop.current = null;
+      }
+      reportAway(!tl.follow);
+      if (!scrollRaf.current) scrollRaf.current = requestAnimationFrame(settleScroll);
+    };
     /* the reader's own scroll stops a run to the end at once */
-    const onWheel = (e: WheelEvent) => { if (!standalone) unglide(); if (e.deltaY < 0) leave(); };
+    const onWheel = (e: WheelEvent) => { if (!standalone) unglide(); if (e.deltaY < 0 && (sc.scrollTop > 0 || sc.scrollHeight > sc.clientHeight + 2)) leave(); };
     const onKey = (e: KeyboardEvent) => { if (["PageUp", "ArrowUp", "Home"].includes(e.key) && !(e.target as HTMLElement).closest("textarea,input")) leave(); };
-    /* a press on the scrollbar (the column's own edge, not a row) */
-    const onDown = (e: PointerEvent) => { if (e.target === sc && e.offsetX > sc.clientWidth) leave(); };
+    /* a press on the scrollbar (works for macOS overlay scrollbars where offsetX <= clientWidth) */
+    const onDown = (e: PointerEvent) => { if (e.target === sc && e.offsetX >= sc.clientWidth - 14) leave(); };
     sc.addEventListener("scroll", onScroll, { passive: true });
-    const offBlur = speedBlur(sc, () => Math.abs(sc.scrollTop - ours.current) < 1);
     sc.addEventListener("wheel", onWheel, { passive: true });
     sc.addEventListener("keydown", onKey);
     sc.addEventListener("pointerdown", onDown);
-    const ro = new ResizeObserver(() => fixRef.current());
+    const ro = new ResizeObserver(() => {
+      if (c.offsetHeight === seenColH.current && sc.clientHeight === seenScH.current) return;
+      fixRef.current();
+    });
     ro.observe(c); ro.observe(sc);
+    scrollCtls.set(sc, {
+      pinBottom: () => {
+        stopFollow();
+        if (!standalone) unglide();
+        tl.follow = true;
+        tl.anchor = null;
+        sc.scrollTop = Math.max(0, sc.scrollHeight - sc.clientHeight);
+        ours.current = sc.scrollTop;
+        last.current = sc.scrollTop;
+        reportAway(false);
+      },
+      nudgeBy: (dy: number) => {
+        stopFollow();
+        const maxTop = Math.max(0, sc.scrollHeight - sc.clientHeight);
+        sc.scrollTop = Math.min(maxTop, sc.scrollTop + dy);
+        ours.current = sc.scrollTop;
+        last.current = sc.scrollTop;
+        if (!tl.follow && w.current) liveRef.current.grab(c, sc, w.current);
+      },
+      syncBottom: () => {
+        if (tl.follow) {
+          stopFollow();
+          const end = Math.max(0, sc.scrollHeight - sc.clientHeight);
+          sc.scrollTop = end;
+          ours.current = sc.scrollTop;
+          last.current = sc.scrollTop;
+          reportAway(false);
+        }
+      },
+    });
     if (relayoutRef) relayoutRef.current = () => fixRef.current();
     if (!standalone) {
       relayout = () => fixRef.current();
       revealRow = (row: Row, inner?: (el: HTMLElement) => number) => {
-        const i = rows.indexOf(row);
+        const curRows = liveRef.current.rows;
+        const i = curRows.indexOf(row);
         if (i < 0) return;
-        unglide(); tl.follow = false;
-        let y = 0; for (let k = 0; k < i; k++) y += tall(rows[k]);
+        stopFollow(); unglide(); tl.follow = false;
+        let y = 0; for (let k = 0; k < i; k++) y += tall(curRows[k]);
         const el = (row as any).el as HTMLElement | undefined;
         sc.scrollTop = Math.max(0, (el && el.parentElement === c ? el.offsetTop : c.offsetTop + y) - REVEAL_DY); ours.current = sc.scrollTop; last.current = sc.scrollTop;
         want.current = { row, left: 3, inner };
         again();
       };
-      away.go = () => glide(sc, c, () => { tl.follow = true; tl.anchor = null; again(); });
+      away.go = () => { stopFollow(); glide(sc, c, () => { tl.follow = true; tl.anchor = null; again(); }); };
     }
     return () => {
+      stopFollow();
+      if (scrollRaf.current) { cancelAnimationFrame(scrollRaf.current); scrollRaf.current = 0; }
       if (!standalone) unglide();
-      offBlur();
       tl.subs.delete(onChange);
       sc.removeEventListener("scroll", onScroll);
       sc.removeEventListener("wheel", onWheel);
       sc.removeEventListener("keydown", onKey);
       sc.removeEventListener("pointerdown", onDown);
+      scrollCtls.delete(sc);
       ro.disconnect();
       for (let i = 0; i < tl.rows.length; i++) (tl.rows[i] as any).el = undefined;
       if (relayoutRef) relayoutRef.current = () => {};
@@ -318,12 +460,12 @@ const KeptList = keep(
 export function Timeline() {
   useTick();
   const tl = frontTl();
-  /* the frame stays still round the scrolling box: the motion blur is put on it (mbShow) */
+  /* the frame stays still round the scrolling box */
   return <div class="scroll-frame"><div class="scroll" id="scroll">{tl && <KeptList key={tl.id} tl={tl} />}</div></div>;
 }
 
 /* Reusable chat timeline for secondary chat surfaces (e.g. the Agent Panel) using the exact same virtualized rows,
-   NowLine atom, scroll-follow, and motion blur without touching the main chat's global handlers. */
+   NowLine atom, and scroll-follow without touching the main chat's global handlers. */
 export function ChatTimeline({
   tl,
   empty,
@@ -351,6 +493,7 @@ export function ChatTimeline({
    its end (and comes back should that be stopped, the reader scrolling up again) */
 let pressed = false, pressT = 0;
 const tell = () => away.subs.forEach((f) => f());
+const clearPressed = () => { if (pressed) { pressed = false; clearTimeout(pressT); tell(); } };
 export function useLatest() {
   const again = useAgain();
   useEffect(() => { away.subs.add(again); return () => { away.subs.delete(again); }; }, []);

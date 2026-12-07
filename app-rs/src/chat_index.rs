@@ -46,7 +46,7 @@ const AROUND_CHARS: usize = 1_500;
 /// The most words a query is searched for.
 const MAX_TERMS: usize = 32;
 /// The cache's own format: another number makes every chat's words again.
-const CACHE_VERSION: u64 = 3;
+const CACHE_VERSION: u64 = 4;
 /// The title's document has no place in the chat.
 const TITLE_INDEX: u32 = u32::MAX;
 
@@ -181,11 +181,25 @@ fn is_cjk(c: char) -> bool {
         0x3040..=0x30FF | 0x31F0..=0x31FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0xAC00..=0xD7AF | 0x1100..=0x11FF | 0x20000..=0x2FFFF)
 }
 
-/// A word's token: lower case already; one letter dropped (a digit kept), a plural "s" folded (`rbxvault.stem`'s
-/// rule for "s": words of more than 4 letters).
+/// Pure hex commit SHA / UUID segment noise: 7+ ASCII hex chars containing both digits and a-f (or 12+ pure hex).
+fn is_hex_noise(word: &str) -> bool {
+    let len = word.len();
+    if len < 7 || !word.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return false;
+    }
+    if len >= 12 {
+        return true;
+    }
+    let has_digit = word.bytes().any(|b| b.is_ascii_digit());
+    let has_hex_alpha = word.bytes().any(|b| matches!(b, b'a'..=b'f'));
+    has_digit && has_hex_alpha
+}
+
+/// A word's token: lower case already; one letter dropped (a digit kept), hex SHAs dropped, and a plural "s" folded
+/// (`rbxvault.stem`'s rule for "s": words of more than 4 letters).
 fn finish_word(word: &str) -> Option<String> {
     let n = word.chars().count();
-    if n == 0 || (n == 1 && !word.chars().all(char::is_numeric)) {
+    if n == 0 || (n == 1 && !word.chars().all(char::is_numeric)) || is_hex_noise(word) {
         return None;
     }
     if n > 4 && word.ends_with('s') {
@@ -194,11 +208,13 @@ fn finish_word(word: &str) -> Option<String> {
     Some(word.to_string())
 }
 
-/// The tokens in `s`, each with the byte range it came from.
+/// The tokens in `s`, each with the byte range it came from. Splits CamelCase / acronym boundaries (`fooBar` ->
+/// `foo`, `bar`; `HTTPServer` -> `http`, `server`) while preserving exact byte offsets for match highlighting.
 fn spans(s: &str) -> Vec<(String, usize, usize)> {
     let mut out = Vec::new();
     let mut word = String::new();
     let mut word_at = 0;
+    let mut prev_ascii: Option<u8> = None;
     let mut cjk: Vec<(usize, char)> = Vec::new();
     fn flush_word(out: &mut Vec<(String, usize, usize)>, word: &mut String, at: usize, end: usize) {
         if let Some(t) = finish_word(word) {
@@ -216,16 +232,30 @@ fn spans(s: &str) -> Vec<(String, usize, usize)> {
         }
         run.clear();
     }
+    let bytes = s.as_bytes();
     for (i, c) in s.char_indices() {
         if c.is_ascii() {
             if c.is_ascii_alphanumeric() {
                 if !cjk.is_empty() {
                     flush_cjk(&mut out, &mut cjk);
                 }
+                let b = c as u8;
+                let next_lower = bytes.get(i + 1).is_some_and(u8::is_ascii_lowercase);
+                let camel_split = !word.is_empty()
+                    && b.is_ascii_uppercase()
+                    && match prev_ascii {
+                        Some(p) if p.is_ascii_lowercase() => true,
+                        Some(p) if p.is_ascii_uppercase() && next_lower => true,
+                        _ => false,
+                    };
+                if camel_split {
+                    flush_word(&mut out, &mut word, word_at, i);
+                }
                 if word.is_empty() {
                     word_at = i;
                 }
                 word.push(c.to_ascii_lowercase());
+                prev_ascii = Some(b);
             } else {
                 if !word.is_empty() {
                     flush_word(&mut out, &mut word, word_at, i);
@@ -233,12 +263,14 @@ fn spans(s: &str) -> Vec<(String, usize, usize)> {
                 if !cjk.is_empty() {
                     flush_cjk(&mut out, &mut cjk);
                 }
+                prev_ascii = None;
             }
         } else if is_cjk(c) {
             if !word.is_empty() {
                 flush_word(&mut out, &mut word, word_at, i);
             }
             cjk.push((i, c));
+            prev_ascii = None;
         } else if c.is_alphanumeric() {
             if !cjk.is_empty() {
                 flush_cjk(&mut out, &mut cjk);
@@ -247,6 +279,7 @@ fn spans(s: &str) -> Vec<(String, usize, usize)> {
                 word_at = i;
             }
             word.extend(c.to_lowercase());
+            prev_ascii = None;
         } else {
             if !word.is_empty() {
                 flush_word(&mut out, &mut word, word_at, i);
@@ -254,6 +287,7 @@ fn spans(s: &str) -> Vec<(String, usize, usize)> {
             if !cjk.is_empty() {
                 flush_cjk(&mut out, &mut cjk);
             }
+            prev_ascii = None;
         }
     }
     if !word.is_empty() {
@@ -699,13 +733,7 @@ fn load_or_build(chats_dir: &Path, cache_dir: &Path, id: &str, stamp: Stamp) -> 
     // (the file may have changed while it was read: the stamp after reading is the one kept)
     let stamp = stamp_of(&path).unwrap_or(stamp);
     let b = build(id, &d, stamp);
-    let _ = fs::create_dir_all(cache_dir);
-    let tmp = cache_dir.join(format!("{id}.tmp.{}.{:?}", std::process::id(), std::thread::current().id()).replace(['(', ')'], ""));
-    if fs::write(&tmp, to_json(&b).to_string()).is_ok() {
-        let _ = fs::rename(&tmp, &cache);
-    } else {
-        let _ = fs::remove_file(&tmp);
-    }
+    let _ = paths::write_atomic_file(&cache, to_json(&b).to_string().as_bytes(), false);
     Some(b)
 }
 
@@ -994,7 +1022,20 @@ impl Index {
                 b.2 = s;
             }
         }
-        let mut ranked: Vec<(u32, f64, u32)> = best.into_iter().map(|(slot, (b, unit, second))| (slot, b + SECOND_BEST * second, unit)).collect();
+        let now = paths::now_secs() as u64;
+        let recency = |slot: u32| -> f64 {
+            let u = self.slots[slot as usize].as_ref().map(|e| e.meta.updated).unwrap_or(0);
+            if u == 0 {
+                return 1.0;
+            }
+            let age_days = now.saturating_sub(u) as f64 / 86_400.0;
+            // Smooth +15% recency boost over a 14-day exponential decay (evaluates to exact 1.0 for ancient dates).
+            1.0 + 0.15 * (-age_days / 14.0).exp()
+        };
+        let mut ranked: Vec<(u32, f64, u32)> = best
+            .into_iter()
+            .map(|(slot, (b, unit, second))| (slot, (b + SECOND_BEST * second) * recency(slot), unit))
+            .collect();
         let updated = |slot: u32| self.slots[slot as usize].as_ref().map(|e| e.meta.updated).unwrap_or(0);
         let id = |slot: u32| self.slots[slot as usize].as_ref().map(|e| e.id.as_str()).unwrap_or("");
         ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| updated(b.0).cmp(&updated(a.0))).then_with(|| id(b.0).cmp(id(a.0))));
@@ -1052,20 +1093,77 @@ impl Index {
     }
 }
 
-/// Up to 200 characters of `text` on one line around its first matched word, with the matched words' places.
-fn snippet_of(text: &str, terms: &HashSet<String>) -> (String, Vec<[usize; 2]>) {
-    let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let first = spans(&flat).into_iter().find(|(t, _, _)| terms.contains(t)).map(|(_, at, _)| flat[..at].chars().count()).unwrap_or(0);
-    let total = flat.chars().count();
-    let start = if total <= SNIPPET_CHARS { 0 } else { first.saturating_sub(60).min(total - SNIPPET_CHARS) };
-    let mut s: String = flat.chars().skip(start).take(SNIPPET_CHARS).collect();
-    let cut_end = start + SNIPPET_CHARS < total;
-    if start > 0 {
-        s = format!("…{}", s.chars().skip(1).collect::<String>());
+/// Strip noisy inline markdown delimiters and flatten whitespace into a single readable snippet line.
+fn clean_snippet_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len().min(4096));
+    let mut prev_space = true;
+    for line in text.lines() {
+        let trimmed = line.trim_start().trim_start_matches('#').trim_start_matches('>').trim_start();
+        let mut chars = trimmed.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '`' {
+                continue;
+            }
+            if (c == '*' || c == '_') && chars.peek() == Some(&c) {
+                chars.next();
+                continue;
+            }
+            if c.is_whitespace() {
+                if !prev_space {
+                    out.push(' ');
+                    prev_space = true;
+                }
+            } else {
+                out.push(c);
+                prev_space = false;
+            }
+        }
+        if !prev_space {
+            out.push(' ');
+            prev_space = true;
+        }
     }
+    while out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+/// Up to 200 characters of `text` on one line around its first matched word, snapped to word boundaries, with marks.
+fn snippet_of(text: &str, terms: &HashSet<String>) -> (String, Vec<[usize; 2]>) {
+    let flat = clean_snippet_text(text);
+    let chars: Vec<char> = flat.chars().collect();
+    let total = chars.len();
+    let first = spans(&flat).into_iter().find(|(t, _, _)| terms.contains(t)).map(|(_, at, _)| flat[..at].chars().count()).unwrap_or(0);
+    let mut start = if total <= SNIPPET_CHARS { 0 } else { first.saturating_sub(60).min(total - SNIPPET_CHARS) };
+    // Snap start forward to the next word boundary if one is within 18 chars and before the matched token.
+    if start > 0 && start < first {
+        if let Some(off) = chars[start..first.min(start + 18)].iter().position(|c| *c == ' ') {
+            if start + off + 1 <= first {
+                start += off + 1;
+            }
+        }
+    }
+    let avail = SNIPPET_CHARS - usize::from(start > 0);
+    let mut end = (start + avail).min(total);
+    let cut_end = end < total;
     if cut_end {
-        let keep = s.chars().count() - 1;
-        s = format!("{}…", s.chars().take(keep).collect::<String>());
+        end = (start + avail.saturating_sub(1)).min(total);
+        // Snap end back to a word boundary if one is within 18 chars and still past the matched token.
+        let floor = end.saturating_sub(18).max(first + 1);
+        if floor < end {
+            if let Some(off) = chars[floor..end].iter().rposition(|c| *c == ' ') {
+                end = floor + off;
+            }
+        }
+    }
+    let mut s = String::with_capacity(SNIPPET_CHARS + 4);
+    if start > 0 {
+        s.push('…');
+    }
+    s.extend(&chars[start..end]);
+    if cut_end {
+        s.push('…');
     }
     let marks = marks_in(&s, terms);
     (s, marks)
@@ -1192,6 +1290,7 @@ pub fn note_restored(id: &str) {
 pub fn warm() {
     let _ = std::thread::Builder::new().name("chat-index-warm".into()).spawn(|| {
         index().refresh();
+        paths::return_freed_memory();
         start_worker();
     });
 }
@@ -1259,6 +1358,26 @@ mod tests {
         assert_eq!(tokens("The Menu palettes, a 7 x CAFÉ"), ["the", "menu", "palette", "7", "café"]);
         assert_eq!(tokens("東京タワー"), ["東京", "京タ", "タワ", "ワー"]);
         assert_eq!(tokens("is gas glass"), ["is", "gas", "glas"]);
+        // CamelCase / acronym splitting and hex-SHA noise suppression
+        assert_eq!(tokens("fooBar HTTPServer parseURL"), ["foo", "bar", "http", "server", "parse", "url"]);
+        assert_eq!(tokens("commit a1b2c3d 0123456789abcdef0123456789abcdef01234567 defaced"), ["commit", "defaced"]);
+    }
+
+    #[test]
+    fn recency_boosts_fresh_chats_and_snippets_strip_markdown() {
+        let d = temp("recency");
+        let now = paths::now_secs() as u64;
+        write(&d.0, "c1000000000001-1", "Old", now.saturating_sub(60 * 86_400), vec![user("phoenix engine tuning")]);
+        write(&d.0, "c1000000000002-1", "New", now, vec![user("phoenix engine tuning")]);
+        let mut i = ix(&d);
+        i.refresh();
+        let (h, _) = i.find(&Query::new("phoenix"));
+        assert_eq!(h[0].chat, "c1000000000002-1");
+        assert!(h[0].score > h[1].score, "fresh chat outranks 60-day-old identical match");
+        let terms: HashSet<String> = ["http", "server"].into_iter().map(str::to_string).collect();
+        let (snip, marks) = snippet_of("## **Heading** check `HTTPServer` config now", &terms);
+        assert!(!snip.contains("**") && !snip.contains('`') && !snip.starts_with('#'), "{snip}");
+        assert!(!marks.is_empty());
     }
 
     #[test]

@@ -37,6 +37,18 @@ function notifyCatalogSubs() {
   subs.forEach((fn) => fn());
 }
 
+if (typeof window !== "undefined") {
+  window.addEventListener("fridae-remote-status", (ev: Event) => {
+    const detail = (ev as CustomEvent<{ machine?: string; status?: any }>).detail;
+    if (!detail?.machine || !detail.status?.ai) return;
+    const parsed = parseAiStatus(detail.status.ai);
+    if (parsed) {
+      cache.set(detail.machine, parsed);
+      notifyCatalogSubs();
+    }
+  });
+}
+
 function parseAiStatus(aiObj: any): ServerAiCatalog | null {
   if (!aiObj || typeof aiObj !== "object") return null;
   const modelsRaw = aiObj.models && typeof aiObj.models === "object" ? aiObj.models : {};

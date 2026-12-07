@@ -1,7 +1,9 @@
 /* Standalone 3D Viewer sidebar navigation (`view === "all"`): Chats, Knowledge (with category fly-to),
    and What Fridae knows (About you + unified memory all in one place). */
+import { useRef } from "preact/hooks";
 import { ovMode, setMode, type Mode } from "./mode";
 import { useKnowCats } from "./Knowledge";
+import { useNavSlide } from "../ui/slide";
 
 const I = (d: any) => (
   <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -16,6 +18,8 @@ const DOT = I(<circle cx="8" cy="8" r="2.2" />);
 export function OvNav() {
   const mode = ovMode.use();
   const cats = useKnowCats();
+  const nav = useRef<HTMLElement>(null), pill = useRef<HTMLSpanElement>(null);
+  useNavSlide(nav, pill, "button.on", mode);
   const row = (m: Mode, ico: any, name: string, tip: string) => (
     <li>
       <button
@@ -32,7 +36,8 @@ export function OvNav() {
     </li>
   );
   return (
-    <nav class="st-nav-in pr-nav" aria-label="3D Map">
+    <nav class="st-nav-in pr-nav" ref={nav} aria-label="3D Map">
+      <span class="slide-hi" ref={pill} aria-hidden="true" />
       <div class="st-group">
         <h3 id="ov-g-maps">3D Viewer</h3>
         <ul class="st-menu" role="group" aria-labelledby="ov-g-maps">

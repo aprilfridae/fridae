@@ -1,4 +1,4 @@
-/* the highlight that slides from row to row in every list the keyboard moves through (slide.ts): the same pill
-   everywhere, under the rows, in the theme's main colour */
+/* the highlight that slides from row to row in every list and panel navbar (slide.ts): one neutral grey pill
+   everywhere, under the rows, never accent-tinted */
 .slide-hi { position: absolute; z-index: 0; left: 0; top: 0; height: 0; opacity: 0; border-radius: var(--r-s); pointer-events: none; will-change: transform, height;
-  background: color-mix(in srgb, var(--main) 15%, transparent); }
+  background: color-mix(in srgb, var(--text) 10%, transparent); }

@@ -75,9 +75,10 @@
 @media (prefers-reduced-motion: reduce) { .pair-dots i { animation: none; opacity: .6; } }
 /* a computer asks to connect: a card that drops down from the top, over everything, until it is answered */
 .asks { position: fixed; top: 12px; left: 50%; z-index: 60; display: flex; flex-direction: column; gap: 8px; width: min(520px, calc(100vw - 32px)); transform: translateX(-50%); }
-.ask-card { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 14px 16px; border: 1px solid var(--line-strong, var(--line)); border-radius: var(--r-l);
-  background: color-mix(in srgb, var(--raised) 18%, color-mix(in srgb, var(--raised) var(--glass-opacity), transparent));
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation)); backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+.ask-card { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 14px 16px; border: 1px solid var(--outline); border-radius: var(--r-l);
+  background: var(--lg-sheen), color-mix(in srgb, var(--raised) 18%, color-mix(in srgb, var(--raised) var(--glass-opacity), transparent));
+  -webkit-backdrop-filter: var(--glass-filter, blur(var(--glass-blur)) saturate(var(--glass-saturation)));
+  backdrop-filter: var(--glass-filter, blur(var(--glass-blur)) saturate(var(--glass-saturation)));
   box-shadow: var(--shadow-pop); animation: ask-in .32s cubic-bezier(.2, .8, .2, 1); }
 @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) { .ask-card { background: var(--raised, var(--card, var(--bg))); } }
 .ask-t { display: flex; flex: 1 1 240px; flex-direction: column; gap: 3px; min-width: 0; }

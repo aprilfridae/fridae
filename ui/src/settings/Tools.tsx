@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { cell, store, useStore } from "../store";
+import { shown } from "./state";
 import { host } from "../host";
 import { ghAct } from "../project/github";
 import { engineInstall } from "../promos/engine";
@@ -103,7 +104,8 @@ function Engine() {
   );
 }
 function AgyFast() {
-  const open = useStore((s) => s.settings.open && s.settings.page === "tools");
+  const _s = useStore((s) => s.settings);
+  const open = !!_s && shown("tools");
   const polls = useStore((s) => s.polls);
   const [st, setSt] = useState<any>(null);
   const [note, setNote] = useState("");

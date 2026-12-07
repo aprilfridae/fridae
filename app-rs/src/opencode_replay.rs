@@ -135,6 +135,10 @@ fn replay_with(case: &str, resume: bool, twist: impl FnOnce(&str) -> Twist) -> (
             Out::Conversation(s) => format!("conversation {s}"),
             Out::Model(m) => format!("model {m}"),
             Out::Tool(t) | Out::ToolArgs(t, _) => format!("tool {t}"),
+            Out::ThinkingDelta(t) => format!("thinking_delta {t}"),
+            Out::Thinking(t) => format!("thinking {t}"),
+            Out::ThinkingTokens(n) => format!("thinking_tokens {n}"),
+            Out::TextDelta(t) => format!("text_delta {t}"),
             Out::Text(t) => format!("text {t}"),
             Out::Pictures(p) => format!("pictures {}", p.len()),
             Out::Encoded(p) => format!("encoded {}", p.len()),
@@ -172,6 +176,9 @@ fn a_plain_reply() {
     assert!(pos("POST /api/session") < pos("GET /api/session"));
     assert!(pos("GET /api/event") < calls.iter().position(|(_, p, _)| p.ends_with("/prompt")).unwrap());
     assert!(calls.iter().any(|(m, p, b)| m == "PUT" && p.ends_with("/environment") && b["variables"].as_object().is_some_and(|v| !v.keys().any(|k| k.starts_with("OPENCODE_")))));
+    let d_pos = outs.iter().position(|o| o.starts_with("text_delta OK: hello there"));
+    let t_pos = outs.iter().position(|o| o == "text OK: hello there");
+    assert!(matches!((d_pos, t_pos), (Some(d), Some(t)) if d < t), "streamed delta arrives before completed text: {outs:?}");
 }
 
 #[test]
@@ -275,33 +282,47 @@ fn a_request_asked_while_the_stream_was_down_is_answered_after_it_is_back() {
 }
 
 #[test]
-fn tool_servers_are_removed_when_a_turn_ends_early() {
-    // the message is refused (a 404 from the stand-in for an unknown prompt path is enough): the servers added are
-    // removed all the same
+fn warm_mcp_servers_are_reused_across_turns_and_diffed_on_change() {
     let (sse, session) = recording("plain");
-    let (port, seen) = stand_in(sse, session);
+    let (port, seen) = stand_in(sse, session.clone());
     let conn = Conn { port, auth: "Basic dGVzdA==".into() };
-    let spec = Spec {
-        agent_id: "replay-early".into(),
+    let loc = crate::paths::test_dir("opencode-warm-mcp");
+    let mut spec = Spec {
+        agent_id: "replay-warm".into(),
         title: "x".into(),
-        location: crate::paths::test_dir("opencode-early"),
+        location: loc.clone(),
         project: None,
-        servers: json!({"rbxkit": {"command": "python3", "args": ["x.py"]}}),
+        servers: json!({"rbxkit": {"command": "python3", "args": ["x.py"]}, "web": {"command": "fridae-mcp-web", "args": []}}),
         session: None,
-        model: None,
+        model: Some("mock/scripted".into()),
         full: false,
         instructions: "x".into(),
         text: "x".into(),
         toolbox: None,
     };
     let me = Active::default();
-    me.cancelled.store(true, std::sync::atomic::Ordering::SeqCst); // Stop before the message: an early end
-    let ended = turn_on(&conn, &spec, &me, &mut |_| {});
-    assert!(ended.err.is_empty());
-    let calls = seen.lock().unwrap().clone();
-    let put = calls.iter().filter(|(m, p, _)| m == "PUT" && p.starts_with("/api/experimental/mcp/")).count();
-    let del = calls.iter().filter(|(m, p, _)| m == "DELETE" && p.starts_with("/api/experimental/mcp/")).count();
-    assert!(put > 0 && put == del, "{put} added, {del} removed");
+    // Turn 1: registers both MCPs + sends environment once.
+    assert!(turn_on(&conn, &spec, &me, &mut |_| {}).err.is_empty());
+    let calls1 = std::mem::take(&mut *seen.lock().unwrap());
+    assert_eq!(calls1.iter().filter(|(m, p, _)| m == "PUT" && p.starts_with("/api/experimental/mcp/")).count(), 2);
+    assert_eq!(calls1.iter().filter(|(m, p, _)| m == "DELETE" && p.starts_with("/api/experimental/mcp/")).count(), 0);
+    assert!(calls1.iter().any(|(m, p, _)| m == "PUT" && p.ends_with("/environment")));
+
+    // Turn 2 (resumed, identical config): 0 MCP PUT/DELETE, 0 PUT /environment, 0 POST /model.
+    spec.session = Some(session);
+    assert!(turn_on(&conn, &spec, &me, &mut |_| {}).err.is_empty());
+    let calls2 = std::mem::take(&mut *seen.lock().unwrap());
+    assert_eq!(calls2.iter().filter(|(m, p, _)| matches!(m.as_str(), "PUT" | "DELETE") && p.starts_with("/api/experimental/mcp/")).count(), 0, "{calls2:?}");
+    assert!(!calls2.iter().any(|(m, p, _)| m == "PUT" && p.ends_with("/environment")));
+    assert!(!calls2.iter().any(|(m, p, _)| m == "POST" && p.ends_with("/model")));
+
+    // Turn 3 (removed `web`, kept `rbxkit` unchanged): only 1 DELETE, 0 PUT.
+    spec.servers = json!({"rbxkit": {"command": "python3", "args": ["x.py"]}});
+    assert!(turn_on(&conn, &spec, &me, &mut |_| {}).err.is_empty());
+    let calls3 = std::mem::take(&mut *seen.lock().unwrap());
+    assert_eq!(calls3.iter().filter(|(m, p, _)| m == "PUT" && p.starts_with("/api/experimental/mcp/")).count(), 0);
+    assert_eq!(calls3.iter().filter(|(m, p, _)| m == "DELETE" && p.starts_with("/api/experimental/mcp/")).count(), 1);
+    clear_server_caches(port);
 }
 
 type Calls = Vec<(String, String, Value)>;

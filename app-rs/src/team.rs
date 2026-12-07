@@ -442,8 +442,9 @@ pub fn watch() {
     let _ = fs::remove_dir_all(&dir);
     let mut wrote: Option<std::time::Instant> = None;
     loop {
-        thread::sleep(crate::agents::watch_nap());
-        let pace = if crate::agents::agents().iter().any(|a| a.busy()) { Duration::from_secs(5) } else { Duration::from_secs(30) };
+        let busy = crate::agents::agents().iter().any(|a| a.busy());
+        thread::sleep(Duration::from_millis(if busy { 30 } else { 400 }));
+        let pace = if busy { Duration::from_secs(5) } else { Duration::from_secs(30) };
         if wrote.is_none_or(|t| t.elapsed() >= pace) {
             write_models(&paths::work("team-models.json"), &expert_ai::for_lead());
             wrote = Some(std::time::Instant::now());
@@ -456,7 +457,7 @@ pub fn watch() {
             let req = fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok());
             let _ = fs::remove_file(&path);
             if let Some(req) = req {
-                start(&req);
+                thread::spawn(move || start(&req));
             }
         }
     }

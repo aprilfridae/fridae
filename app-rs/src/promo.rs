@@ -247,18 +247,9 @@ fn tmp_beside(path: &Path) -> PathBuf {
     path.with_file_name(format!(".{name}.{}-{}.tmp", std::process::id(), N.fetch_add(1, Ordering::Relaxed)))
 }
 
-/// Write `bytes` to `path` through a temporary file, so a reader never finds half of it.
+/// Write `bytes` to `path` crash-safely through a synced temporary file, so a reader never finds half or empty bytes.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> bool {
-    let tmp = tmp_beside(path);
-    // a new file of our own: never through something already there under that name
-    let made = fs::OpenOptions::new().write(true).create_new(true).open(&tmp).and_then(|mut f| std::io::Write::write_all(&mut f, bytes));
-    let ok = made.is_ok() && fs::rename(&tmp, path).is_ok();
-    if !ok {
-        if made.is_ok() {
-            let _ = fs::remove_file(&tmp);
-        }
-    }
-    ok
+    crate::paths::write_atomic_file(path, bytes, false).is_ok()
 }
 
 /// Write the edited post caption back to caption.txt in the card's own folder.

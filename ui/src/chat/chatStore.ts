@@ -30,6 +30,7 @@ export function startLabel(phase: string, ai: string) {
     case "skills": return "Loading " + ai + " rules and skills";
     case "resume": return "Resuming " + ai + " session";
     case "connecting": return "Connecting to " + ai;
+    case "thinking": return "Thinking";
     default: return "Starting " + ai;
   }
 }
@@ -134,18 +135,105 @@ function newTurn(p: any) {
 const turnOf = (p: any): Row => p.turn || newTurn(p);
 const part = (k: string, more?: Record<string, any>) => mk(k, more) as Part;
 /* into the chat's turn; whatever comes after it starts a new list of steps */
-function add(p: any, pt: Part) { const t = turnOf(p); t.parts.push(pt); t.steps = null; touch(t); return pt; }
+function add(p: any, pt: Part) { closeStreamingProse(p); const t = turnOf(p); t.parts.push(pt); t.steps = null; touch(t); return pt; }
 export function partChanged(row: Row | null | undefined, pt: Part) { pt.v++; touch(row); }
 function steps(p: any): Part {
   const t = turnOf(p);
-  if (!t.steps || t.parts[t.parts.length - 1] !== t.steps) { t.steps = part("steps", { list: [] as { t: string; born: number }[], live: false, done: false, open: false }); t.parts.push(t.steps); }
+  if (!t.steps || t.parts[t.parts.length - 1] !== t.steps) { t.steps = part("steps", { list: [] as { t: string; born: number }[], live: false, done: false, open: false, userToggled: false }); t.parts.push(t.steps); }
   return t.steps;
 }
-function calmSteps(t: Row | null) { if (!t) return; for (const s of t.parts) if (s.k === "steps" && s.live) { s.live = false; s.v++; } }
+function calmSteps(t: Row | null) {
+  if (!t) return;
+  for (const s of t.parts) if (s.k === "steps" && s.live) { s.live = false; if (!s.userToggled) s.open = false; s.v++; }
+}
+function closeStreamingThinking(p: any) {
+  const t = p.turn as Row | null;
+  if (!t || !t.parts.length) return;
+  let changedAny = false;
+  for (const s of t.parts) {
+    if (s.k === "thinking" && s.streaming) {
+      s.streaming = false;
+      s.wasStreaming = true;
+      s.v = (s.v || 0) + 1;
+      changedAny = true;
+    }
+  }
+  if (changedAny) touch(t);
+}
 function settle(p: any) {
   const t = p.turn as Row | null; if (!t) return;
-  for (const s of t.parts) if (s.k === "steps") { s.live = false; s.done = true; s.v++; }
+  for (const s of t.parts) {
+    if (s.k === "steps") { s.live = false; s.done = true; s.v++; }
+    else if (s.k === "thinking" && s.streaming) { s.streaming = false; s.wasStreaming = true; s.v++; }
+    else if (s.k === "prose" && s.streaming) { s.streaming = false; s.wasStreaming = true; s.v++; }
+  }
   touch(t);
+}
+function closeStreamingProse(p: any) {
+  const t = p.turn as Row | null;
+  if (!t || !t.parts.length) return;
+  let changedAny = false;
+  for (const s of t.parts) {
+    if (s.k === "prose" && s.streaming) {
+      s.streaming = false;
+      s.wasStreaming = true;
+      s.v = (s.v || 0) + 1;
+      changedAny = true;
+    }
+  }
+  if (changedAny) touch(t);
+}
+/* Snaps all active streaming prose parts in a timeline to their full text length so returning to a chat never replays settled text as fresh tokens. */
+export function snapStreamingProse(tl: Timeline | null) {
+  if (!tl) return;
+  for (const row of tl.rows) {
+    if (row.k !== "turn" || !Array.isArray(row.parts)) continue;
+    for (const pt of row.parts) {
+      if (pt.k === "prose" && pt.streaming) pt.shownLen = (pt.text || "").length;
+    }
+  }
+}
+/* Optimistically appends the user's message and mounts the active turn immediately on Enter before /api/send completes. */
+export function optimisticUser(id: string, text: string): boolean {
+  const p = H.agents && H.agents.get(id);
+  if (!p || p.busy || !text.trim()) return false;
+  const tl = tlOf(p);
+  drop(tl, tl.rows.find((r) => r.k === "hello"));
+  put(tl, mk("you", { p, n: p.userN || 0, typed: true, text, images: null, files: null, optimistic: true }));
+  p.started = true;
+  p.busy = true;
+  p.last = "Done";
+  p.since = Date.now();
+  p.startLabel = startLabel("start", H.aiName(H.chatAi(p)));
+  p.now = p.startLabel || "Starting";
+  const t = newTurn(p);
+  t.optimistic = true;
+  toLatest(tl);
+  statusTick(p);
+  poke();
+  return true;
+}
+/* Reverts an unconfirmed optimistic user/turn row if /api/send failed before the backend accepted the turn. */
+export function rollbackOptimistic(id: string) {
+  const p = H.agents && H.agents.get(id);
+  if (!p) return;
+  const tl = tlOf(p);
+  let removed = false;
+  for (let i = tl.rows.length - 1; i >= 0; i--) {
+    const r = tl.rows[i];
+    if ((r.k === "you" || (r.k === "turn" && !r.parts?.length && !r.undo)) && r.optimistic) {
+      tl.rows.splice(i, 1);
+      if (p.turn === r) p.turn = null;
+      if (p.lastTurn === r) p.lastTurn = null;
+      removed = true;
+    }
+  }
+  if (removed) {
+    changed(tl);
+    if (!p.turn) { p.busy = false; p.startLabel = ""; p.now = ""; }
+    statusTick(p);
+    poke();
+  }
 }
 
 /* ---------- experts: the line for expert `hid` in chat `p`'s conversation, put where the chat's log says the expert
@@ -288,8 +376,8 @@ export function event(p: any, e: any): string | void {
     /* Standing chat cleared in place: wipe messages while keeping the same chat id & pane intact. */
     tl.rows.splice(0, tl.rows.length);
     p.turn = null; p.lastTurn = null; p.userN = 0; p.lastYou = null; p.changes = []; p.compacts = {}; p.asks = {};
-    p.appCalls = {}; p.questions = {}; p.asking = false; p.q = null; p.ctx = null; p.xps = {};
-    p.keepHistory = false; p.compacting = false; p.nightRow = null; p.undoRow = null;
+    p.appCalls = {}; p.questions = {}; p.asking = false; p.q = null; p.ctx = null; p.xps = {}; p.btw = { open: false, items: [] };
+    p.keepHistory = false; p.compacting = false; p.lastCompacted = false; p.nightRow = null; p.undoRow = null;
     p.started = false; p.busy = false; p.now = ""; p.last = "Idle"; p.replay = false;
     opened(p);
     statusTick(p);
@@ -314,6 +402,7 @@ export function event(p: any, e: any): string | void {
   } else if (e.kind === "ai") {
     p.ai = e.ai;
     if (e.from) {
+      p.ctx = null; p.lastCompacted = false;
       const last = tl.rows[tl.rows.length - 1];
       if (last && last.k === "tag" && last.cls === "tag ai-tag" && last.aiFrom) {
         if (last.aiFrom === e.ai) drop(tl, last);
@@ -386,7 +475,7 @@ export function event(p: any, e: any): string | void {
   } else if (e.kind === "learned_item") {
     learnedItem(p, e);
   } else if (e.kind === "btw") {
-    btwEvent(p, e);
+    btwEvent(p, e, live && !p.replay);
   } else if (e.kind === "queued") {
     paintQueue(p, e.items || [], !!e.paused, !!e.kept);
   } else if (e.kind === "context") {
@@ -398,16 +487,24 @@ export function event(p: any, e: any): string | void {
     p.compacts = p.compacts || {};
     const was = p.compacts[e.cid], more = { state: e.state || "running", why: e.why || "manual", before: e.before ?? null, after: e.after ?? null, error: e.error || null };
     p.compacting = more.state === "running" && !p.replay;
+    const inTurn = was ? was.row !== was : (more.why === "auto" && !!p.turn);
+    if (more.state === "done" && !inTurn) {
+      p.lastCompacted = true;
+      if (typeof more.after === "number" && p.ctx) p.ctx = { ...p.ctx, used: more.after, at: Date.now() / 1000 };
+    }
     if (was && was.row) { Object.assign(was, more); if (was.row === was) touch(was); else partChanged(was.row, was); }
     else if (more.why === "auto" && p.turn) { const pt = add(p, part("compact", more)); pt.row = p.turn; p.compacts[e.cid] = pt; }
     else { const r = put(tl, mk("compact", { p, ...more })); r.row = r; p.compacts[e.cid] = r; p.turn = null; }
   } else if (e.kind === "user" && e.steered) {
     /* written to a Lead while it works: given to it at its next step, so the turn it is on carries on */
+    p.lastCompacted = false;
     put(tl, mk("you", { text: e.text })); put(tl, mk("tag", { text: "Given to it at its next step" }));
     p.turn = null;
   } else if (e.kind === "user") {
     drop(tl, tl.rows.find((r) => r.k === "hello"));
-    p.turn = null; p.started = true; p.autopilot = !!e.autopilot; p.overnight = e.overnight && e.until ? e.until : 0;
+    const keptOptimistic = p.turn && p.turn.optimistic && !p.turn.parts.length && !e.auto ? p.turn : null;
+    if (!keptOptimistic && p.turn && p.turn.optimistic && !p.turn.parts.length) drop(tl, p.turn);
+    p.turn = null; p.started = true; p.autopilot = !!e.autopilot; p.overnight = e.overnight && e.until ? e.until : 0; p.lastCompacted = false;
     p.studio = !!e.studio; studioWaitLine(p, !!e.studio_waiting);
     p.carried = e.auto ? (p.carried || 0) + 1 : 0;
     if (e.auto) {
@@ -416,12 +513,35 @@ export function event(p: any, e: any): string | void {
     }
     p.lastAsk = e.text || "";   /* what the next turn's changes are named by */
     /* n: its place among the chat's messages; only one the user typed can be edited and sent again */
-    const you = put(tl, mk("you", { p, n: p.userN - 1, typed: !e.app, text: e.text, images: e.images && e.images.length ? e.images : null, files: e.files && e.files.length ? e.files : null }));
+    let you: Row | null = null;
+    for (let i = tl.rows.length - 1; i >= 0; i--) {
+      const r = tl.rows[i];
+      if (r.k === "you" && r.optimistic && ((r.text || "").trim() === (e.text || "").trim() || !you)) {
+        you = r;
+        if ((r.text || "").trim() === (e.text || "").trim()) break;
+      }
+    }
+    if (you) {
+      you.optimistic = false; you.p = p; you.n = p.userN - 1; you.typed = !e.app; you.text = e.text;
+      you.images = e.images && e.images.length ? e.images : null;
+      you.files = e.files && e.files.length ? e.files : null;
+      touch(you);
+    } else {
+      you = put(tl, mk("you", { p, n: p.userN - 1, typed: !e.app, text: e.text, images: e.images && e.images.length ? e.images : null, files: e.files && e.files.length ? e.files : null }));
+    }
     p.lastYou = you;
     /* (no line of what model and mode it went with under each message: the reply's own label names the model) */
     if (e.fallback) put(tl, mk("tag", { text: e.fallback }));
     /* which model ran and why, when that is not what was set (from the app: one line, two short sentences at most) */
     if (e.model_note) put(tl, mk("tag", { text: e.model_note }));
+    if (keptOptimistic) {
+      keptOptimistic.optimistic = false;
+      keptOptimistic.nUser = p.userN || 0;
+      toEnd(tl, keptOptimistic);
+      p.turn = keptOptimistic;
+      p.lastTurn = keptOptimistic;
+      touch(keptOptimistic);
+    }
   } else if (e.kind === "appcard") {
     /* the app toolbox asks before an AI changes something of the app's (app-rs/src/app_mcp/card.rs): a card that
        holds the AI's call until it is answered here. In a chat put back from its log nobody is waiting on it any more */
@@ -455,6 +575,8 @@ export function event(p: any, e: any): string | void {
     else { const pt = add(p, part("apptool", { call: e.call, ...more })); pt.row = p.turn; p.appCalls[e.call] = pt; }
     if (e.status === "running") p.now = e.label || p.now;
   } else if (e.kind === "tool") {
+    closeStreamingThinking(p);
+    closeStreamingProse(p);
     const s = steps(p), t = p.turn as Row;
     /* d: what the step was asked (a command, a file), call: the AI's id for it, which its output (tool_out) names */
     s.list.push({ t: e.label, born: performance.now(), d: e.detail || "", call: e.call || "", out: "", open: false }); s.live = true; s.v++; touch(t);
@@ -466,16 +588,98 @@ export function event(p: any, e: any): string | void {
       const it = s.k === "steps" && e.call ? s.list.find((x: any) => x.call === e.call) : null;
       if (it) { it.out = e.tail || ""; it.bad = !!e.error; partChanged(t, s); break; }
     }
+  } else if (e.kind === "thinking_delta") {
+    const chunk = typeof e.text === "string" ? e.text : "";
+    if (!chunk) return;
+    closeStreamingProse(p);
+    const t = turnOf(p);
+    calmSteps(t);
+    const last = t.parts.length ? t.parts[t.parts.length - 1] : null;
+    const steady = !!(p.busy && p.now === "Thinking" && !p.startLabel && last && last.k === "thinking" && last.streaming);
+    if (last && last.k === "thinking" && last.streaming) {
+      last.text = (last.text || "") + chunk;
+      last.v = (last.v || 0) + 1;
+      touch(t);
+    } else {
+      add(p, part("thinking", { text: chunk, tokens: 0, streaming: true, open: live, userToggled: false, startedAt: live ? Date.now() : 0, durationMs: 0 }));
+    }
+    p.startLabel = "";
+    p.now = "Thinking";
+    p.busy = true;
+    if (!steady) statusTick(p);
+    if (steady) return;
+  } else if (e.kind === "thinking_meta") {
+    const tokens = typeof e.tokens === "number" && Number.isFinite(e.tokens) ? Math.max(0, Math.round(e.tokens)) : 0;
+    if (live) {
+      closeStreamingProse(p);
+      const t = turnOf(p);
+      calmSteps(t);
+      const last = t.parts.length ? t.parts[t.parts.length - 1] : null;
+      if (last && last.k === "thinking" && last.streaming) {
+        if (tokens > 0) last.tokens = tokens;
+        last.v = (last.v || 0) + 1;
+        touch(t);
+      } else {
+        add(p, part("thinking", { text: "", tokens, streaming: true, open: true, userToggled: false, startedAt: Date.now(), durationMs: 0 }));
+      }
+      p.startLabel = "";
+      p.now = "Thinking";
+      p.busy = true;
+      statusTick(p);
+    }
+  } else if (e.kind === "thinking") {
+    const text = typeof e.text === "string" ? e.text.trimEnd() : "";
+    if (!text.trim()) return;
+    closeStreamingProse(p);
+    const tcur = p.turn as Row | null;
+    const last = tcur && tcur.parts.length ? tcur.parts[tcur.parts.length - 1] : null;
+    if (last && last.k === "thinking" && last.streaming) {
+      last.text = text;
+      last.streaming = false;
+      last.wasStreaming = true;
+      if (last.startedAt && !last.durationMs) last.durationMs = Math.max(100, Date.now() - last.startedAt);
+      if (!last.userToggled) last.open = false;
+      last.v = (last.v || 0) + 1;
+      touch(tcur!);
+    } else {
+      add(p, part("thinking", { text, tokens: 0, streaming: false, open: false, userToggled: false, startedAt: 0, durationMs: 0 }));
+    }
   } else if (e.kind === "rewound") {
     /* The chat went back to one of its messages (Edit and resend, Retry): everything is drawn again from its log,
        which the app sends next, as for a chat opened again. What waits at its end is put back by its own events. */
     const kept = tl.rows.filter((r) => r.k === "wait");
     tl.rows.splice(0, tl.rows.length, ...kept);
     p.turn = null; p.lastTurn = null; p.userN = 0; p.lastYou = null; p.changes = []; p.compacts = {}; p.asks = {}; p.appCalls = {}; p.questions = {}; p.asking = false;
-    p.q = null; p.ctx = null; p.xps = {}; p.keepHistory = false; p.compacting = false;
+    p.q = null; p.ctx = null; p.xps = {}; p.keepHistory = false; p.compacting = false; p.lastCompacted = false;
     p.nightRow = null; p.undoRow = null; p.replay = true;
     toLatest(tl);
+  } else if (e.kind === "text_delta") {
+    closeStreamingThinking(p);
+    const chunk = typeof e.text === "string" ? e.text : "";
+    if (!chunk) return;
+    const t = turnOf(p);
+    const last = t.parts.length ? t.parts[t.parts.length - 1] : null;
+    const wasWriting = !!(p.busy && p.now === "Writing" && !p.startLabel);
+    const steady = wasWriting && !!(last && last.k === "prose" && last.streaming);
+    const mounted = tl.subs.size > 0;
+    if (last && last.k === "prose" && last.streaming) {
+      last.text = (last.text || "") + chunk;
+      last.html = "";
+      if (!mounted) last.shownLen = last.text.length;
+      last.v = (last.v || 0) + 1;
+      touch(t);
+    } else {
+      add(p, part("prose", { text: chunk, pics: null, streaming: true, shownLen: mounted ? 0 : chunk.length }));
+    }
+    calmSteps(t);
+    p.startLabel = "";
+    p.now = "Writing";
+    p.busy = true;
+    if (!steady) statusTick(p);
+    if (steady) return;
   } else if (e.kind === "text") {
+    closeStreamingThinking(p);
+    p.lastCompacted = false;
     /* The agent's last line "STATUS: <WORD>" is for the app, not the reader: it is never shown as written (the saved
        chat keeps it). DONE, CONTINUE, and bare WAITING stay hidden from the turn body/tags, while NEEDS YOU and any
        custom status word or reason ("WAITING: ...", "BLOCKED: ...") are shown as plain-word tags so nothing the agent
@@ -494,7 +698,23 @@ export function event(p: any, e: any): string | void {
       p.last = needs ? "Needs you" : word === "DONE" ? "Finished" : word === "CONTINUE" ? "Carrying on" : word === "WAITING" ? "Waiting for you" : p.last;
     }
     /* a message that was only the STATUS line, with nothing to say in its place, starts no turn */
-    if (text || plain) {
+    const tcur = p.turn as Row | null;
+    const last = tcur && tcur.parts.length ? tcur.parts[tcur.parts.length - 1] : null;
+    if (last && last.k === "prose" && last.streaming) {
+      if (text) {
+        last.text = text;
+        last.pics = e.pics && typeof e.pics === "object" ? e.pics : null;
+        last.html = "";
+        last.streaming = false;
+        last.wasStreaming = true;
+        last.v = (last.v || 0) + 1;
+        touch(tcur!);
+      } else {
+        tcur!.parts.pop();
+        touch(tcur!);
+      }
+      if (plain) { const t = turnOf(p); t.parts.push(part("tag", { text: plain })); touch(t); }
+    } else if (text || plain) {
       /* (`pics`: where the app keeps the pictures its words show, md.ts) */
       if (text) add(p, part("prose", { text, pics: e.pics && typeof e.pics === "object" ? e.pics : null }));
       if (plain) { const t = turnOf(p); t.parts.push(part("tag", { text: plain })); touch(t); }
@@ -502,6 +722,7 @@ export function event(p: any, e: any): string | void {
     if (p.turn) { calmSteps(p.turn); touch(p.turn); }
     p.now = "Writing";
   } else if (e.kind === "images") {
+    closeStreamingProse(p);
     add(p, part("shots", { urls: e.urls || [] }));
   } else if (e.kind === "blocked" || e.kind === "refused") {
     const commands = e.commands || [], names = commands.map((c: any) => c.name);
@@ -511,6 +732,7 @@ export function event(p: any, e: any): string | void {
     approval(p, pt);
     p.last = "Needs you";
   } else if (e.kind === "error") {
+    closeStreamingProse(p);
     /* the turn failed because nobody is signed in to this chat's AI: the same Sign in as in the picker, beside the
        line (not on lines from before the app was opened: they are history) */
     add(p, part("err", { text: e.text, signIn: e.sign_in && live ? e.sign_in : "" }));
@@ -528,8 +750,10 @@ export function event(p: any, e: any): string | void {
     else { if (was) p.now = "Working"; p.startLabel = ""; }
   } else if (e.kind === "busy") {
     p.busy = !!e.value; p.startLabel = p.busy ? startLabel("start", H.aiName(H.chatAi(p))) : ""; p.now = p.startLabel || "Starting";
-    if (p.busy) { p.last = "Done"; p.since = Date.now(); }
-    if (p.busy) { p.replay = false; p.handedBack = false; pastApprovals(p); }   /* it has gone on: what it asked before is history */
+    if (p.busy) {
+      p.last = "Done"; p.since = Date.now(); p.replay = false; p.handedBack = false; pastApprovals(p);
+      if (live && !p.turn) newTurn(p);
+    }
   } else if (e.kind === "done") {
     if (live) replyOver(p.id);   /* a move to another computer that waited for this reply goes now */
     const t = p.turn as Row | null, st = H.status;
@@ -539,15 +763,21 @@ export function event(p: any, e: any): string | void {
       t.undo = { text: "Undo this turn in Studio", said: false }; p.undoRow = t;
     }
     if (t) { const folded = foldAppTools(t.parts, part); if (folded.length !== t.parts.length) { t.parts = folded; t.steps = null; } }
-    settle(p); p.busy = false; p.now = ""; p.turn = null; p.appCalls = {}; p.compacting = false;
-    if (t) touch(t);
+    settle(p);
+    if (t && !t.parts.length && !t.undo && !t.learned) {
+      drop(tl, t);
+      if (p.lastTurn === t) p.lastTurn = null;
+    }
+    p.busy = false; p.now = ""; p.turn = null; p.appCalls = {}; p.compacting = false;
+    if (t && t.parts.length) touch(t);
   }
   if (p.q && p.q.items.length && tl.rows[tl.rows.length - 1] !== p.q) toEnd(tl, p.q);   /* waiting messages stay last */
   /* an expert: the dot on its line in the chat that started it */
   if (H.isHelper(p)) paintExpert(p);
   if (p.nightRow) paintNightTag(p);   /* where its undo is depends on its project, and on whether it is at work */
-  if (e.kind === "busy" || e.kind === "done" || e.kind === "user" || e.kind === "compact" || e.kind === "moved" || e.kind === "rollover" || e.kind === "woke" || e.kind === "account" || e.kind === "handed_back" || e.kind === "rewound" || e.kind === "error" || e.kind === "agent_new") statusTick(p);
+  if (e.kind === "busy" || e.kind === "done" || e.kind === "user" || e.kind === "queued" || e.kind === "starting" || e.kind === "compact" || e.kind === "moved" || e.kind === "rollover" || e.kind === "woke" || e.kind === "account" || e.kind === "handed_back" || e.kind === "rewound" || e.kind === "error" || e.kind === "agent_new") statusTick(p);
   if (e.agent === H.current) { poke(); if (e.kind === "user" || e.kind === "queued") toLatest(tl); }
+  else if (live && tl.subs.size > 0 && (e.kind === "user" || e.kind === "queued")) { toLatest(tl); }
 }
 /* ---------- one card at a time in a chat (spec §14): of the cards still waiting for an answer (an AI's question, the
    app toolbox's ask), only the newest shows; the others wait as a line, in order, and show when it is answered ---------- */

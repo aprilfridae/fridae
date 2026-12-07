@@ -39,7 +39,7 @@ pub fn now_text(scope: &super::keys::Scope) -> String {
     let call = super::Call::new(scope, &flag, super::exposure::Mode::Full);
     let arg = |v: Value| v.as_object().cloned().unwrap_or_default();
     let projects = projects::list(&call, &arg(json!({"limit": 100}))).ok().and_then(|v| v["projects"].as_array().cloned()).unwrap_or_default();
-    let chats = chats::list(&call, &arg(json!({"allProjects": true, "statuses": ["working", "idle"], "limit": 100}))).ok().and_then(|v| v["chats"].as_array().cloned()).unwrap_or_default();
+    let chats = chats::list_fast(&call, &arg(json!({"allProjects": true, "statuses": ["working", "idle"], "limit": 100}))).ok().and_then(|v| v["chats"].as_array().cloned()).unwrap_or_default();
     now_block(&projects, &chats, &scope.chat)
 }
 

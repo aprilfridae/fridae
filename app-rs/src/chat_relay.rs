@@ -10,7 +10,10 @@ use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     fs,
     path::{Path, PathBuf},
-    sync::{Condvar, LazyLock, Mutex},
+    sync::{
+        Condvar, LazyLock, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -482,11 +485,8 @@ impl RelayHub {
         }
         if let Some(removed) = body["removed"].as_array() {
             for r in removed {
-                if let Some(cid) = r.as_str().map(paths::base_name)
-                    && let Some(c) = entry.chats.get_mut(&cid)
-                {
-                    c.closed = true;
-                    c.status = "closed".into();
+                if let Some(cid) = r.as_str().map(paths::base_name) {
+                    entry.chats.remove(&cid);
                 }
             }
         }
@@ -611,6 +611,7 @@ impl RelayHub {
 
     /// Lists all streamed chats across other paired computers plus (optionally) this server's own chats.
     pub fn list_chats(&self, exclude_machine: Option<&str>, machine_filter: Option<&str>, include_local_server: bool) -> Value {
+        let local_open: std::collections::HashSet<String> = agents::agents().into_iter().map(|a| a.id.clone()).collect();
         let now = now_ms();
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let mut machines_out = Vec::new();
@@ -636,6 +637,9 @@ impl RelayHub {
                 continue;
             }
             for c in m.chats.values() {
+                if c.closed && local_open.contains(&c.chat_id) {
+                    continue;
+                }
                 chats_out.push(c.list_item(&m.machine_id, &m.machine_name, online));
             }
         }
@@ -1217,6 +1221,75 @@ fn collect_local_chats(max_saved: usize, include_events: bool) -> Vec<StreamedCh
 }
 
 // ------------------------------------------------------------------------------------------------ client-facing helpers for app_mcp
+
+const REMOTE_CHATS_TTL: Duration = Duration::from_secs(20);
+static REMOTE_CHATS_CACHE: LazyLock<Mutex<(Option<Instant>, Vec<Value>)>> = LazyLock::new(|| Mutex::new((None, Vec::new())));
+static REMOTE_CHATS_REFRESHING: AtomicBool = AtomicBool::new(false);
+
+fn refresh_remote_chats_async() {
+    if REMOTE_CHATS_REFRESHING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    std::thread::spawn(|| {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                REMOTE_CHATS_REFRESHING.store(false, Ordering::Release);
+            }
+        }
+        let _reset = Reset;
+        let own = local_node_id();
+        if let Some(peer) = mem_sync::primary_server_peer() {
+            let path = format!("/api/chat-relay/chats?exclude_machine={}", encode_query_component(&own));
+            if let Some(v) = mem_sync::remote_get(&peer.id, &path)
+                && v["ok"].as_bool() == Some(true)
+            {
+                let items = v["chats"].as_array().cloned().unwrap_or_default();
+                let mut g = REMOTE_CHATS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                *g = (Some(Instant::now()), items);
+            }
+        } else {
+            let mut g = REMOTE_CHATS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            *g = (Some(Instant::now()), Vec::new());
+        }
+    });
+}
+
+/// Non-blocking remote chat listing for per-turn prompt construction (`app_mcp::now_for`): uses the local
+/// `RelayHub` on headless servers, or a 20s stale-while-revalidate cache on paired desktop clients.
+pub fn list_remote_chats_cached(machine_filter: Option<&str>) -> Vec<Value> {
+    #[cfg(not(all(feature = "window", not(test))))]
+    {
+        return list_remote_chats(machine_filter);
+    }
+    #[cfg(all(feature = "window", not(test)))]
+    {
+        if let Some(peer) = mem_sync::cached_server_peer() {
+            let _ = peer;
+            let (stale, items) = {
+                let g = REMOTE_CHATS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                let stale = g.0.is_none_or(|at| at.elapsed() >= REMOTE_CHATS_TTL);
+                (stale, g.1.clone())
+            };
+            if stale {
+                refresh_remote_chats_async();
+            }
+            return match machine_filter.filter(|s| !s.is_empty()) {
+                Some(mf) => items.into_iter().filter(|c| c["machineId"].as_str() == Some(mf)).collect(),
+                None => items,
+            };
+        }
+        // Trigger background peer check / populate without blocking turn send.
+        if REMOTE_CHATS_CACHE.lock().unwrap_or_else(|e| e.into_inner()).0.is_none_or(|at| at.elapsed() >= REMOTE_CHATS_TTL) {
+            refresh_remote_chats_async();
+        }
+        RelayHub::shared()
+            .list_chats(Some(&local_node_id()), machine_filter, false)["chats"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    }
+}
 
 /// Returns streamed chats from other computers (directly from local `RelayHub` on the server, or
 /// fetched over the network from the paired always-on server on desktop clients).
@@ -1885,6 +1958,55 @@ mod tests {
         assert_eq!(waited["status"], "idle");
         assert_eq!(waited["chatId"], "sam-pc~c77");
 
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn removed_prunes_ghost_and_list_chats_suppresses_closed_duplicate_of_open_local() {
+        let tmp = std::env::temp_dir().join(format!("fridae_chat_relay_removed_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let hub = RelayHub::open(&tmp);
+
+        let local = agents::new_background_chat("Moved here", None).unwrap();
+        let local_id = local.id.clone();
+
+        hub.handle_push(
+            &json!({
+                "machine_name": "Mac",
+                "chats": [
+                    {
+                        "chat_id": local_id,
+                        "title": "Moved here",
+                        "status": "closed",
+                        "closed": true,
+                        "updated_at": 100.0,
+                        "events": [{"kind": "user", "text": "hi"}]
+                    },
+                    {
+                        "chat_id": "c_other",
+                        "title": "Stays",
+                        "status": "idle",
+                        "closed": false,
+                        "updated_at": 200.0,
+                        "events": [{"kind": "user", "text": "yo"}]
+                    }
+                ]
+            }),
+            Some("mac-1"),
+        );
+
+        let listed1 = hub.list_chats(None, None, false);
+        let ids1: Vec<&str> = listed1["chats"].as_array().unwrap().iter().filter_map(|c| c["chatId"].as_str()).collect();
+        assert!(!ids1.iter().any(|id| id.ends_with(&local_id)), "closed duplicate of open local chat must be suppressed: {ids1:?}");
+        assert!(ids1.contains(&"mac-1~c_other"));
+
+        // Now test removed array prunes entry completely
+        hub.handle_push(&json!({"machine_name": "Mac", "removed": ["c_other"]}), Some("mac-1"));
+        let listed2 = hub.list_chats(None, None, false);
+        let ids2: Vec<&str> = listed2["chats"].as_array().unwrap().iter().filter_map(|c| c["chatId"].as_str()).collect();
+        assert!(!ids2.contains(&"mac-1~c_other"), "removed chat must be pruned from hub: {ids2:?}");
+
+        agents::remove_agent(&local_id);
         let _ = fs::remove_dir_all(&tmp);
     }
 }

@@ -66,6 +66,7 @@ type AgentDraft = {
   role_summary: string;
   system_prompt: string;
   ai: string;
+  account: string;
   model: string;
   effort: string;
   full_auto: boolean;
@@ -88,6 +89,7 @@ const EMPTY_AGENT_DRAFT = (): AgentDraft => ({
   role_summary: "",
   system_prompt: "",
   ai: "",
+  account: "",
   model: "",
   effort: "",
   full_auto: true,
@@ -109,6 +111,7 @@ function draftFromAgent(a: ServerAgent): AgentDraft {
     role_summary: a.role_summary || "",
     system_prompt: a.system_prompt || "",
     ai: a.ai || "",
+    account: a.account === null || a.account === undefined ? "" : a.account === "" ? "__own__" : a.account,
     model: a.model || "",
     effort: a.effort || "",
     full_auto: a.full_auto !== false,
@@ -519,6 +522,7 @@ export function AgentsTab({
         role_summary: draft.role_summary.trim(),
         system_prompt: draft.system_prompt.trim(),
         ai: draft.ai || null,
+        account: draft.account === "" ? null : draft.account === "__own__" ? "" : draft.account,
         model: draft.model.trim() || null,
         effort: draft.effort || null,
         full_auto: draft.full_auto,
@@ -717,7 +721,7 @@ export function AgentsTab({
                   id="ag-ai"
                   class="r-sel ag-select-sm"
                   value={draft.ai}
-                  onChange={(e) => setDraft({ ...draft, ai: (e.target as HTMLSelectElement).value, model: "" })}
+                  onChange={(e) => setDraft({ ...draft, ai: (e.target as HTMLSelectElement).value, account: "", model: "" })}
                 >
                   <option value="">Default ({aiName(aiCatalog?.defaultAi || "claude")})</option>
                   {editAis.map(([id, label]) => (
@@ -753,6 +757,32 @@ export function AgentsTab({
                   <option value="high">High</option>
                   <option value="max">Max</option>
                 </select>
+                {(() => {
+                  const effAi = draft.ai || aiCatalog?.defaultAi || "claude";
+                  const rawAi = aiCatalog?.rawAi || {};
+                  const signIn = rawAi.sign_in || {};
+                  const readyAccts = (((rawAi.accounts || {})[effAi] || {}).accounts || []).filter((a: any) => a.ready);
+                  const showAcct = readyAccts.length > 0 || (draft.account !== "" && draft.account !== "__own__");
+                  if (!showAcct) return null;
+                  return (
+                    <select
+                      class="r-sel ag-select-sm"
+                      aria-label="Account"
+                      value={draft.account}
+                      onChange={(e) => setDraft({ ...draft, account: (e.target as HTMLSelectElement).value })}
+                    >
+                      <option value="">Auto (best available)</option>
+                      <option value="__own__">
+                        {"Account 1" + (signIn[effAi]?.who ? ` · ${signIn[effAi].who}` : "")}
+                      </option>
+                      {readyAccts.map((a: any) => (
+                        <option key={a.name} value={a.name}>
+                          {`Account ${a.n}` + (signIn[a.id]?.who ? ` · ${signIn[a.id].who}` : "") + (a.used ? " · Out of usage" : "")}
+                        </option>
+                      ))}
+                    </select>
+                  );
+                })()}
               </>
             }
           />

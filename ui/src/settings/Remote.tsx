@@ -6,6 +6,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { api } from "../api";
 import { cell, useStore } from "../store";
+import { shown } from "./state";
 import { ago } from "../util";
 import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
@@ -80,8 +81,8 @@ function NameRow({ h }: { h: Host }) {
 }
 
 export function Remote() {
-  const s = useStore((st) => st.settings), h = host.use();
-  const here = s.open && s.page === "remote";
+  const _s = useStore((st) => st.settings), h = host.use();
+  const here = !!_s && shown("remote");
   /* finding computers on the network runs while this page is in front */
   useEffect(() => { pairShown(here); return () => pairShown(false); }, [here]);
   useEffect(() => {

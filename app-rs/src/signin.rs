@@ -376,26 +376,92 @@ pub fn check(ai: &str, now: bool) {
         return;
     }
     std::thread::spawn(move || {
+        let mut forced = now;
         loop {
             let answer = ask(ai);
-            if with(ai, |e| take_answer(e, answer)) != Some(true) {
+            let again = with(ai, |e| take_answer_with(e, answer, forced));
+            #[cfg(not(test))]
+            save_boot_cache();
+            if again != Some(true) {
                 break;
             }
+            forced = true;
         }
     });
 }
 
 /// An answer has come: kept, unless the tool was asked for again meanwhile (then it is asked once more: true).
+#[cfg(test)]
 fn take_answer(e: &mut Entry, answer: Answer) -> bool {
+    take_answer_with(e, answer, true)
+}
+
+/// Like `take_answer`, but on non-forced periodic background checks (`!forced`), a transient `Unknown` over a
+/// previously-signed-in provider is deferred (keeping `Known::In(_)`) and scheduled for recheck in 30s instead of
+/// flapping the UI to unknown on a brief offline/timeout blip.
+fn take_answer_with(e: &mut Entry, answer: Answer, forced: bool) -> bool {
     if std::mem::take(&mut e.again) {
         e.asked = Some(Instant::now());
         return true;
+    }
+    if !forced && matches!(e.known, Known::In(_)) && matches!(answer.known, Known::Unknown) && !answer.verify {
+        // Defer downgrade: recheck in 30s
+        e.asked = Instant::now().checked_sub(AGAIN_SIGNED_IN.saturating_sub(Duration::from_secs(30)));
+        e.asking = false;
+        return false;
     }
     e.known = answer.known;
     e.by_key = answer.by_key;
     e.verify = answer.verify;
     e.asking = false;
     false
+}
+
+#[cfg(not(test))]
+fn save_boot_cache() {
+    let mut map = serde_json::Map::new();
+    {
+        let g = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(st) = g.as_ref() {
+            for (k, e) in st {
+                let (state_str, account) = match &e.known {
+                    Known::In(who) => ("in", who.clone()),
+                    Known::Out => ("out", None),
+                    Known::Unknown => continue,
+                };
+                map.insert(
+                    (*k).to_string(),
+                    json!({"state": state_str, "account": account, "by_key": e.by_key, "verify": e.verify}),
+                );
+            }
+        }
+    }
+    if !map.is_empty() {
+        let bytes = serde_json::to_vec(&Value::Object(map)).unwrap_or_default();
+        let _ = paths::write_atomic_file(&paths::work("signin-cache.json"), &bytes, true);
+    }
+}
+
+#[cfg(not(test))]
+fn hydrate_boot_cache() {
+    let Ok(raw) = std::fs::read_to_string(paths::work("signin-cache.json")) else { return };
+    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) else { return };
+    for (k, v) in map {
+        let known = match v["state"].as_str() {
+            Some("in") => Known::In(v["account"].as_str().map(str::to_string)),
+            Some("out") => Known::Out,
+            _ => continue,
+        };
+        let by_key = v["by_key"].as_bool().unwrap_or(false);
+        let verify = v["verify"].as_bool().unwrap_or(false);
+        with(&k, |e| {
+            if matches!(e.known, Known::Unknown) {
+                e.known = known;
+                e.by_key = by_key;
+                e.verify = verify;
+            }
+        });
+    }
 }
 
 /// A command run to its end, but no longer than `limit`: what it printed (output, error output) and whether it ended
@@ -531,8 +597,10 @@ fn tool_env(cmd: &mut Command, id: &str) -> bool {
     }
 }
 
-/// At start: every tool is asked once.
+/// At start: hydrate the cached sign-in snapshot immediately for instant UI readiness, then refresh every tool.
 pub fn start() {
+    #[cfg(not(test))]
+    hydrate_boot_cache();
     for ai in ids() {
         check(ai, true);
     }
@@ -1982,5 +2050,19 @@ mod tests {
         // one route on the server and one call in the page's source, no more
         assert_eq!(uses.get("server.rs"), Some(&1), "{uses:?}");
         assert_eq!(uses.get("ai.ts"), Some(&1), "{uses:?}");
+    }
+
+    #[test]
+    fn periodic_transient_unknown_preserves_signed_in_state_until_forced() {
+        let mut e = Entry {
+            known: Known::In(Some("dev@example.com".into())),
+            asked: Some(Instant::now()),
+            ..Entry::default()
+        };
+        let unknown = Answer { known: Known::Unknown, by_key: false, verify: false };
+        assert!(!take_answer_with(&mut e, unknown.clone(), false), "periodic transient Unknown must not clobber Known::In");
+        assert_eq!(e.known, Known::In(Some("dev@example.com".into())));
+        assert!(!take_answer_with(&mut e, unknown, true), "explicit forced check updates state without re-queuing");
+        assert_eq!(e.known, Known::Unknown);
     }
 }

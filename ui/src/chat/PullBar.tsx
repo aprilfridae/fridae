@@ -121,9 +121,10 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
     const el = me.current, main = el && el.parentElement;
     if (!el || !main) return;
     const b = el.getBoundingClientRect();
-    const dock = main.querySelector(":scope > .dock") as HTMLElement | null;
+    if (b.width <= 0) return;
+    const dock = main.querySelector(":scope > .dock, .dir-chat-pane > .dock") as HTMLElement | null;
     const bottom = dock ? dock.getBoundingClientRect().top : main.getBoundingClientRect().bottom;
-    layout.current = { left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width || 800, height: b.height, dockTop: bottom, ready: true };
+    layout.current = { left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height, dockTop: bottom, ready: true };
   };
   /* the room under the bar, above the message box (the chat's dock), with a little air */
   const room = () => {
@@ -165,10 +166,13 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
 
   /* the glass is cut to the top bar, the bar and the tab (or the drawer it grew into) as one shape, drawn again as the
      bar slides and as the drawer grows (over the page, which stays still under it) */
-  const draw = () => {
+  const draw = (prefit?: { w: number; h: number; p: number }) => {
     const el = me.current, g = glass.current;
     if (!el || !g) return;
     if (!layout.current.ready) measureLayout();
+    if (!layout.current.ready) return;
+    /* Read target dimensions before any DOM style writes to avoid mid-frame layout thrash at 120Hz. */
+    const t = prefit ?? want();
     const b = layout.current, w = b.width, h = b.height, s = size.current;
     const dw = Math.max(TAB_W * 0.6, s.w), dh = Math.max(TAB_H * 0.6, s.h);
     const mode = alignMode.current;
@@ -185,7 +189,7 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
     const closingSide = mode !== "center" && (!live.current || targetAlign !== mode);
     const closingCenter = mode === "center" && !!live.current && targetAlign !== "center";
     const closing = closingSide || closingCenter;
-    const t = want(); if (live.current && !closing) peak.current = t.h;
+    if (live.current && !closing) peak.current = t.h;
     const full = peak.current;
     const kind = closing ? null : live.current ? live.current.body.type : null;
     if (watch.current !== kind) { watch.current = kind; arrived.current = false; side.current = 0; }
@@ -201,8 +205,12 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
     const r = drawerRadius(dw, dh);
     const p = withFoot(dw, dh, { dx: x, k: out, flushLeft }, f);
     if (edge.current) edge.current.setAttribute("d", (flushLeft ? p.line : `M0 0.5H${x}L` + p.line.slice(1)) + `H${w.toFixed(2)}`);
-    g.style.bottom = -(oh - 1 + FOOT_H * f) + "px";
-    g.style.clipPath = `path('M0 0H${w}V${(TOP + h).toFixed(2)}H0Z${withFoot(dw, dh, { dx: x, dy: TOP + h - 1, k: out, flushLeft }, f).fill}')`;
+    g.style.bottom = -Math.ceil(Math.max(0, oh + FOOT_H * f + 2)) + "px";
+    const gEdge = withFoot(dw, dh, { dx: x, dy: TOP + h - 1, k: out, flushLeft }, f);
+    const bottomLine = (flushLeft ? gEdge.line : `M0 ${(TOP + h - 0.5).toFixed(2)}H${x}L` + gEdge.line.slice(1)) + `H${w.toFixed(2)}`;
+    const cut = `path('${bottomLine}V0H0Z')`;
+    g.style.clipPath = cut;
+    (g.style as any).webkitClipPath = cut;
     if (foot.current) {
       const st = foot.current.style;
       st.left = (x + (flushLeft ? (dw - 2 * r - FOOT_W) / 2 : (dw - FOOT_W) / 2)) + "px"; st.top = `calc(100% + ${(oh - 1.5).toFixed(2)}px)`; st.height = (FOOT_H * f).toFixed(2) + "px";
@@ -245,7 +253,7 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
     if (still()) {
       alignMode.current = (live.current && live.current.align) || "center";
       leavingRef.current = null;
-      const t = want(); s.w = t.w; s.h = t.h; s.p = t.p; s.vw = s.vh = s.vp = 0; drawRef.current();
+      const t = want(); s.w = t.w; s.h = t.h; s.p = t.p; s.vw = s.vh = s.vp = 0; drawRef.current(t);
       setShown(live.current);
       return;
     }
@@ -272,7 +280,7 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
       const done = flatEnough || (Math.abs(t.w - s.w) < 0.3 && Math.abs(t.h - s.h) < 0.3 && Math.abs(s.vw) < 2 && Math.abs(s.vh) < 2 && Math.abs(t.p - s.p) < 0.01 && Math.abs(s.vp) < 0.1);
       if (done) { s.w = t.w; s.h = t.h; s.p = t.p; s.vw = s.vh = s.vp = 0; }
       const fading = !!leavingRef.current;
-      drawRef.current();
+      drawRef.current(t);
       if (!done || fading) raf.current = requestAnimationFrame(step);
       else {
         running.current = false;
@@ -286,7 +294,7 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
             runRef.current();
             return;
           }
-          setShown(null);
+          setShown(() => (live.current ? live.current : null));
           s.w = TAB_W; s.h = TAB_H; s.p = 0; s.vw = s.vh = s.vp = 0;
           drawRef.current();
           if (outRef.current || hov.current || keys.current || noHover()) runRef.current();
@@ -301,7 +309,7 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
           runRef.current();
           return;
         }
-        if (!live.current) setShown(null);
+        if (!live.current) setShown(() => (live.current ? live.current : null));
         /* a name held by the tab: a moment, then a tab again */
         const sy = sayRef.current;
         if (sy && !live.current) setTimeout(() => { if (said.get() === sy) said.set(null); }, 1400);
@@ -314,9 +322,9 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
   useLayoutEffect(() => {
     measureLayout();
     drawRef.current();
-    const onResize = () => { measureLayout(); drawRef.current(); if (live.current) runRef.current(); };
+    const onResize = () => { measureLayout(); if (layout.current.ready) drawRef.current(); if (live.current) runRef.current(); };
     const ro = new ResizeObserver(onResize);
-    const el = me.current!, main = el.parentElement, dock = main && main.querySelector(":scope > .dock");
+    const el = me.current!, main = el.parentElement, dock = main && main.querySelector(":scope > .dock, .dir-chat-pane > .dock");
     ro.observe(el);
     if (main) ro.observe(main);
     if (dock) ro.observe(dock);
@@ -390,6 +398,7 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
         setShown(drawer!);
       }
     }
+    drawRef.current();
     runRef.current();
   }, [open, dW, dH, dAlign, body0, say && say.n]);
   /* (a drawer fading out keeps the spring's frames coming until it has gone) */
@@ -419,9 +428,14 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
   const isClosingCenter = alignMode.current === "center" && !!drawer && (drawer.align || "center") !== "center" && !still() && (!!shown || size.current.p > 0.01);
   const now = isClosingSide || isClosingCenter ? shown : drawer || shown;
   const body = now ? now.body : null;
+  const bodyId = body ? bodyKey(body.type) : "";
+  useLayoutEffect(() => {
+    if (box.current) drawRef.current();
+  }, [bodyId]);
   /* another drawer in the place of the one drawn (seen at all, in the same alignment): the old one goes on being drawn, as it was, fading out */
   const was = drawn.current;
   if (was && now && was.body.type !== now.body.type && (was.align || "center") === (now.align || "center") && opNow.current > 0.02 && !still()) leavingRef.current = { d: was, at: performance.now(), op: opNow.current, dim: dimNow.current };
+  if (leavingRef.current && now && leavingRef.current.d.body.type === now.body.type) leavingRef.current = null;
   drawn.current = now;
   const lv = leavingRef.current;
   return (
@@ -432,8 +446,8 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
       <div class="hf-in" inert={!out}><div class={bar}>{children}</div></div>
       <button class="hf-tab" ref={tab} aria-expanded={out ? "true" : "false"} aria-label={(out ? "Tuck away " : "Show ") + what} title={(out ? "Tuck away " : "Show ") + what} onClick={fold} onFocus={() => onKeys(true)} onBlur={() => onKeys(false)}><TabShape w={TAB_W} h={TAB_H} />{DOWN}<span class="hf-say" ref={sayEl} aria-live="polite">{say ? say.text : ""}</span></button>
       <button class="hf-foot" ref={foot} tabIndex={-1} inert aria-hidden="true" aria-label="Close" title="Close" onClick={() => { const d = live.current; if (d && d.dismiss) d.dismiss(); }}>{UP}</button>
-      {lv && <div key={bodyKey(lv.d.body.type)} class={"hf-drawer" + (lv.d.fill ? " fill" : "")} ref={leaveBox} inert>{lv.d.body}</div>}
-      {body && <div key={bodyKey(body.type)} class={"hf-drawer" + (now && now.fill ? " fill" : "")} ref={box}>{body}</div>}
+      {lv && <div key={"lv:" + bodyKey(lv.d.body.type)} class={"hf-drawer" + (lv.d.fill ? " fill" : "")} ref={leaveBox} inert>{lv.d.body}</div>}
+      {body && <div key={bodyId} class={"hf-drawer" + (now && now.fill ? " fill" : "")} ref={box}>{body}</div>}
     </div>
   );
 }

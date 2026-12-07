@@ -190,11 +190,11 @@ function Added({ ai, x, on }: { ai: string; x: any; on: On }) {
   const usable = !x.broken && !x.changed;
   const signIn = !usable ? null
     : here ? line.buttons.map(([label, action]) => <SignIn ai={id} label={label} action={action} busy={on.busy} />)
-    : s.state === "out" && s.offered && !waiting && <Press onPress={() => on.act(id, "login")}>Sign in</Press>;
+    : (s.state === "out" || (s.state !== "in" && s.checked)) && s.offered && !waiting && <Press onPress={() => on.act(id, "login")}>Sign in</Press>;
   const mark = s.state === "in" ? <Av who={s.who || "Account " + x.n} /> : <span class="wg-av none" aria-hidden="true">{x.n}</span>;
   return <Row sub id={id} mark={mark} name={"Account " + x.n} line={text}
     act={<>{signIn}{!waiting && <button class="pill sm" disabled={on.busy} onClick={() => account(on.m, ai, "remove", x.name, on.again)}>Remove</button>}</>}
-    steps={here ? null : stepsAt(on.m, id, on.a, on.act)} />;
+    steps={here ? stepsHere(id) : stepsAt(on.m, id, on.a, on.act)} />;
 }
 /* Claude, Gemini, Cursor or ChatGPT on one computer: the account signed in there (with how many more), Sign in when
    none is, + Add account for one that can have more; its added accounts under it. */
@@ -211,13 +211,14 @@ function AiRow({ ai, on }: { ai: Ai; on: On }) {
     : waiting ? <><Dots />Signing in...</>
     : mine !== null ? (mine || "Signed in") + (others.length ? " + " + others.length + " more" : "")
     : s.state === "out" ? "Not signed in"
+    : s.checked ? "Couldn't check the sign-in just now."
     : "Checking...";
   const steps = here ? stepsHere(id) : stepsAt(on.m, id, a, on.act);
   const notes = [here ? accError[id] : "", here && (acc.left || []).length ? "A removed account's folder could not be deleted and may still hold its sign-in. Delete it yourself: " + acc.left.join(", ") : "",
     mine !== null && !acc.offered && acc.why_not ? acc.why_not : ""].filter(Boolean);
   const signIn = s && s.state === "out" && s.offered && !waiting
     && (here ? !steps && <SignIn ai={id} label="Sign in" action="login" main /> : !(elsewhereSaid.get()[on.m + "|" + id] || {}).confirm && <Press cls="pill sm main" onPress={() => on.act(id, "login")}>Sign in</Press>);
-  const add = mine !== null && acc.offered && list.length < (acc.most || 20)
+  const add = acc.offered && list.length < (acc.most || 20)
     && <button class="pill sm wg-add" disabled={on.busy} onClick={() => account(on.m, id, "add", "", on.again)}>+ Add account</button>;
   /* Sign out on the AI's own account: asks first, under the row (it signs that computer's terminal out too) */
   const where = here ? "this computer" : nameOf(on.m), key = on.m + "|" + id;

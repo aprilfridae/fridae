@@ -20,7 +20,7 @@ import { bornAt, memberOf, splitExpert } from "../sidebar/team";
 import { g3, load3d } from "./load3d";
 import { ovMode } from "./mode";
 import { api } from "../api";
-import { nameOf } from "../remote/route";
+import { bare, nameOf } from "../remote/route";
 import type { Layout, Space } from "../graph3d/index";
 
 type Node = { id: string; kind: "project" | "chat" | "expert" | "saved" | "step" | "code"; label: string;
@@ -77,7 +77,17 @@ function wanted() {
   const xpShown = (id: string, parent: string, busy: boolean) => !parent || busy || id === current || xpOld.has(parent);
   const open = chats.filter((p) => (p.started || p.busy) && (!p.helper || xpShown(p.id, p.parent || p.id, p.busy)));
   const openIds = new Set(open.map((p) => p.id));
-  const savedChats = saved.filter((c: any) => !byId.has(c.id) && xpShown(c.id, c.parent, false)).slice(0, 60);
+  const openBareIds = new Set(chats.map((p) => bare(p.id)));
+  const seenSavedBare = new Set<string>();
+  const savedChats = saved
+    .filter((c: any) => {
+      if (byId.has(c.id) || !xpShown(c.id, c.parent, false)) return false;
+      const raw = bare(c.id);
+      if (openBareIds.has(raw) || seenSavedBare.has(raw)) return false;
+      seenSavedBare.add(raw);
+      return true;
+    })
+    .slice(0, 60);
   const isLeadName = (name: string) => /^lead\b/i.test(name || "");
   /* a project on more than one of the user's computers (a chat moved there took it along) is one star, as it is one
      row in the side list: this computer's copy, else the first, and every copy's chats hang from it */
@@ -253,12 +263,18 @@ function sharp() {
   const density = window.devicePixelRatio || 1, scale = store.get().scale, z = (scale > 0 ? scale : 100) / 100;
   return cssZoom() !== 1 ? density * cssZoom() : Math.min(3, Math.max(density, density * z));
 }
-/* one frame's worth of layout: 1 while it moves, 0 at rest. With less motion it goes straight to rest before
-   anything is drawn (2: not yet). */
-function step(): number {
-  const L = og.layout; if (!L || L.asleep) return 0;
-  if (og.still) { const t0 = performance.now(); while (L.step() && performance.now() - t0 < 12); return L.asleep ? 1 : 2; }
-  return L.step() ? 1 : 0;
+let stepLast = 0, stepAcc = 0;
+/* one frame's worth of layout: 1 while it moves, 0 at rest, paced to 60Hz ticks even on 120Hz displays. With less motion
+   it goes straight to rest before anything is drawn (2: not yet). */
+function step(now: number): number {
+  const L = og.layout; if (!L || L.asleep) { stepLast = 0; stepAcc = 0; return 0; }
+  if (og.still) { stepLast = 0; stepAcc = 0; const t0 = performance.now(); while (L.step() && performance.now() - t0 < 5); return L.asleep ? 1 : 2; }
+  const dt = stepLast && now > stepLast ? Math.min(50, now - stepLast) : 16.667;
+  stepLast = now;
+  stepAcc = Math.min(34, stepAcc + dt);
+  let steps = 0, alive = !L.asleep;
+  while (stepAcc >= 16.667 && steps < 2) { stepAcc -= 16.667; alive = L.step(); steps++; if (!alive) break; }
+  return alive ? 1 : 0;
 }
 /* the 3D view, once its code is here, in the graph's place as it is then (Overview may have switched away and back
    while the code came); its code is fetched the first time the graph is in front. A load that failed, or a window

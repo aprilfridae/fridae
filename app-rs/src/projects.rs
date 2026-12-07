@@ -5,16 +5,13 @@
 
 use crate::paths::Start;
 use std::{
+    collections::HashMap,
     fs,
     io::Read,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    thread,
-};
-#[cfg(not(test))]
-use std::{
-    collections::HashMap,
     sync::{LazyLock, Mutex},
+    thread,
     time::{Duration, Instant, SystemTime},
 };
 
@@ -46,13 +43,32 @@ fn read_capped(mut r: impl Read, cap: u64) -> Vec<u8> {
     out
 }
 
+const GIT_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// Run git in a folder. Never runs the game's hooks, fsmonitor, auto-signing, pager, or `ext::` transport helpers:
 /// checkpoints run outside any agent's hooks while leaving user SSH keys, keychains, and Git LFS working.
 fn run_git(dir: &Path, args: &[&str]) -> (bool, String) {
     run_git_bounded(dir, args, GIT_READ_CAP)
 }
 
+/// Run a mutating git command with exponential backoff retry on transient `index.lock` contention (Ferrum pattern).
+fn run_git_retry_lock(dir: &Path, args: &[&str]) -> (bool, String) {
+    let mut attempt = 0u32;
+    loop {
+        let res = run_git_bounded(dir, args, GIT_READ_CAP);
+        if res.0 || attempt >= 4 || !(res.1.contains("index.lock") && res.1.contains("File exists")) {
+            return res;
+        }
+        thread::sleep(Duration::from_millis(100u64 << attempt));
+        attempt += 1;
+    }
+}
+
 fn run_git_bounded(dir: &Path, args: &[&str], cap: u64) -> (bool, String) {
+    run_git_with_timeout(dir, args, cap, GIT_TIMEOUT)
+}
+
+fn run_git_with_timeout(dir: &Path, args: &[&str], cap: u64, timeout: Duration) -> (bool, String) {
     let mut cmd = Command::new("git");
     cmd.args(GIT_SAFE)
         .args(args)
@@ -60,7 +76,11 @@ fn run_git_bounded(dir: &Path, args: &[&str], cap: u64) -> (bool, String) {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .env("GIT_TERMINAL_PROMPT", "0");
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never")
+        .env("GIT_ASKPASS", "")
+        .env("SSH_ASKPASS", "")
+        .env("SSH_ASKPASS_REQUIRE", "never");
     paths::quiet(&mut cmd);
     let mut child = match cmd.start() {
         Ok(c) => c,
@@ -68,9 +88,34 @@ fn run_git_bounded(dir: &Path, args: &[&str], cap: u64) -> (bool, String) {
     };
     let out_h = child.stdout.take().map(|r| thread::spawn(move || read_capped(r, cap)));
     let err_h = child.stderr.take().map(|r| thread::spawn(move || read_capped(r, 64 * 1024)));
-    let status = child.wait();
+    let deadline = Instant::now() + timeout;
+    let mut polls = 0u8;
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Ok(s),
+            Ok(None) if Instant::now() >= deadline => {
+                timed_out = true;
+                let _ = child.kill();
+                break child.wait();
+            }
+            Ok(None) => {
+                polls = polls.saturating_add(1);
+                let ms = match polls {
+                    1..=5 => 4,
+                    6..=20 => 15,
+                    _ => 50,
+                };
+                thread::sleep(Duration::from_millis(ms));
+            }
+            Err(e) => break Err(e),
+        }
+    };
     let stdout = out_h.and_then(|h| h.join().ok()).unwrap_or_default();
     let stderr = err_h.and_then(|h| h.join().ok()).unwrap_or_default();
+    if timed_out {
+        return (false, "Git timed out while running.".to_string());
+    }
     match status {
         Ok(s) => {
             let mut text = String::from_utf8_lossy(&stdout).trim_end().to_string();
@@ -801,6 +846,72 @@ fn open_in(app: &Opener, dir: &Path) -> bool {
 }
 
 // ---------------------------------------------------------------------- git
+
+type GitStamp = Option<(SystemTime, u64)>;
+
+#[derive(Clone, PartialEq, Eq)]
+struct GitFingerprint {
+    head: GitStamp,
+    logs_head: GitStamp,
+    index: GitStamp,
+    packed_refs: GitStamp,
+}
+
+struct CachedGitState {
+    fp: GitFingerprint,
+    at: Instant,
+    value: Value,
+}
+
+const GIT_STATE_TTL: Duration = Duration::from_secs(2);
+static GIT_STATE_CACHE: LazyLock<Mutex<HashMap<PathBuf, CachedGitState>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn file_stamp(p: &Path) -> GitStamp {
+    let m = fs::metadata(p).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
+/// Resolve `.git` directory for a repo or worktree (`gitdir: ...` file).
+fn resolve_git_dir(dir: &Path) -> Option<PathBuf> {
+    let dot = dir.join(".git");
+    if dot.is_dir() {
+        return Some(dot);
+    }
+    if dot.is_file() {
+        let text = fs::read_to_string(&dot).ok()?;
+        let rel = text.lines().next()?.strip_prefix("gitdir:")?.trim();
+        let p = PathBuf::from(rel);
+        return Some(if p.is_absolute() { p } else { dir.join(p) });
+    }
+    None
+}
+
+fn git_fingerprint(dir: &Path) -> Option<GitFingerprint> {
+    let gd = resolve_git_dir(dir)?;
+    let common = fs::read_to_string(gd.join("commondir"))
+        .ok()
+        .map(|s| {
+            let p = PathBuf::from(s.trim());
+            if p.is_absolute() { p } else { gd.join(p) }
+        })
+        .unwrap_or_else(|| gd.clone());
+    Some(GitFingerprint {
+        head: file_stamp(&gd.join("HEAD")),
+        logs_head: file_stamp(&gd.join("logs").join("HEAD")),
+        index: file_stamp(&gd.join("index")),
+        packed_refs: file_stamp(&common.join("packed-refs")),
+    })
+}
+
+/// Drop the cached `git_state` for `dir` after a mutation or completed agent turn.
+pub fn invalidate_git_state(dir: &Path) {
+    let key = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    if let Ok(mut cache) = GIT_STATE_CACHE.lock() {
+        cache.remove(&key);
+        cache.remove(dir);
+    }
+}
+
 /// The repository's state: branch, changed files, recent commits and the remote.
 pub fn git_state(path: &str) -> Value {
     let dir = PathBuf::from(path);
@@ -809,6 +920,17 @@ pub fn git_state(path: &str) -> Value {
     }
     if !dir.join(".git").exists() {
         return json!({"installed": true, "repo": false});
+    }
+    let cache_key = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+    let fp = git_fingerprint(&dir);
+    if let Some(ref cur_fp) = fp {
+        if let Ok(cache) = GIT_STATE_CACHE.lock() {
+            if let Some(hit) = cache.get(&cache_key) {
+                if hit.fp == *cur_fp && hit.at.elapsed() < GIT_STATE_TTL {
+                    return hit.value.clone();
+                }
+            }
+        }
     }
     let (_, status) = run_git(&dir, &["status", "--porcelain=v1", "-b"]);
     let mut lines = status.lines();
@@ -841,11 +963,20 @@ pub fn git_state(path: &str) -> Value {
     }
     // `ahead_by`, `behind_by`: commits not on the branch's online copy and commits only there, as git last saw it
     // (from the local tracking branch: nothing is fetched for them); `branches`: the local ones, to switch to
-    json!({
+    let val = json!({
         "installed": true, "repo": true, "branch": track.branch, "ahead": track.ahead > 0, "ahead_by": track.ahead, "behind_by": track.behind,
         "upstream": track.upstream, "branches": branches(&dir), "changes": changes, "commits": commits,
         "remote": remote, "identity": has_name,
-    })
+    });
+    if let Some(cur_fp) = fp {
+        if let Ok(mut cache) = GIT_STATE_CACHE.lock() {
+            if cache.len() >= 128 && !cache.contains_key(&cache_key) {
+                cache.clear();
+            }
+            cache.insert(cache_key, CachedGitState { fp: cur_fp, at: Instant::now(), value: val.clone() });
+        }
+    }
+    val
 }
 
 /// The branch line of `git status -b` read: the branch, the branch it tracks online ("" for none) and how many
@@ -1045,9 +1176,10 @@ fn commit_all(dir: &Path, message: &str) -> Option<String> {
     }
     let mut commit = args.clone();
     commit.extend(["commit", "--allow-empty", "--no-verify", "-q", "-m", message]);
-    if !run_git(dir, &commit).0 {
+    if !run_git_retry_lock(dir, &commit).0 {
         return None;
     }
+    invalidate_git_state(dir);
     let (ok, id) = run_git(dir, &["rev-parse", "HEAD"]);
     ok.then(|| id.trim().to_string()).filter(|id| !id.is_empty())
 }
@@ -1099,17 +1231,32 @@ pub fn restore_with(path: &str, commit: &str, w: &Undoing) -> Result<String, Str
     if !commit.chars().all(|c| c.is_ascii_hexdigit()) || commit.len() < 7 {
         return Err("The checkpoint id is not valid.".to_string());
     }
+    // Verify the target commit's tree exists before touching the working tree or creating any snapshot commit.
+    if !run_git(dir, &["cat-file", "-e", &format!("{commit}^{{tree}}")]).0 {
+        return Err("That checkpoint is no longer in git history.".to_string());
+    }
     let end = commit_all(dir, w.end_commit).ok_or_else(|| format!("Could not record the {} files before undoing them.", w.whose))?;
     if end == commit {
         return Ok("The project's files had not changed.".to_string());
     }
     let (changed, list) = run_git(dir, &["diff", "--name-only", commit, &end, "--", ".", ":(exclude).fridae"]);
     let count = if changed { list.lines().filter(|l| !l.trim().is_empty()).count() } else { 0 };
-    let (ok, out) = run_git(dir, &["restore", "--source", commit, "--staged", "--worktree", "--", ".", ":(exclude).fridae"]);
+    let (ok, out) = run_git_retry_lock(dir, &["restore", "--source", commit, "--staged", "--worktree", "--", ".", ":(exclude).fridae"]);
     if !ok {
+        // Transactional rollback: restore working tree back to the pre-undo snapshot if restore failed partway.
+        let _ = run_git_retry_lock(dir, &["reset", "--hard", &end]);
+        invalidate_git_state(dir);
         return Err(format!("Git could not put the files back: {out}"));
     }
+    // Up to 4 clean passes so files newly un-ignored when `.gitignore` is reverted are also cleaned (keep `.fridae`).
+    for _ in 0..4 {
+        let (clean_ok, cleaned) = run_git_retry_lock(dir, &["clean", "-fd", "-e", ".fridae"]);
+        if !clean_ok || cleaned.trim().is_empty() {
+            break;
+        }
+    }
     commit_all(dir, w.undo_commit).ok_or("The files were put back, but git could not record it.")?;
+    invalidate_git_state(dir);
     Ok(match count {
         0 => "The project's files had not changed.".to_string(),
         1 => format!("1 file in the project was put back. The {} version is still in git history.", w.whose),
@@ -1188,6 +1335,9 @@ pub fn git(path: &str, action: &str, body: &Value) -> Value {
         "pull" => run_git(&dir, &["pull", "--ff-only"]),
         _ => (false, "Unknown action.".to_string()),
     };
+    if action != "status" {
+        invalidate_git_state(&dir);
+    }
     let text = if !ok && text.contains("tell me who you are") {
         "Git does not know who you are yet. Fill in your name and email below, then commit again.".to_string()
     } else {

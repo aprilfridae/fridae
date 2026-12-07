@@ -2,7 +2,7 @@ import {
   SW, aiName, api, app, composerEl, docEl, el, esc, fridaeApp, hooks,
   isHelper, projKey, putAttr, putText, putTitle, setScale, swTip, swarmOf, thingOf,
 } from "./state";
-import { STIFF, TAB_W, TAB_H } from "../chat/PullBar";
+import { TAB_W, TAB_H } from "../chat/PullBar";
 import { sideDrawerPaths } from "../chat/tab";
 
 export function teamsToStore() {
@@ -85,11 +85,13 @@ export function swarmFocus(p: any) {
 let bdShut = false, bdNarrow = false, bdNarrowOpen = false;
 try { bdShut = localStorage.getItem("board-shut") === "1"; } catch {}
 const BD_FOOT_H = 64, BD_FOOT_W = 16;
-/* critically damped (matching chat/Sprout.tsx): just as quick, without overshooting and bouncing back */
-const BD_DAMP = 2 * Math.sqrt(STIFF);
+const BD_OPEN_MS = 260, BD_CLOSE_MS = 220;
+const bdEase = (u: number) => (u >= 1 ? 1 : u <= 0 ? 0 : 1 - Math.pow(1 - u, 2.1));
 const bdStill = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+let bdMetrics = { w: TAB_H, h: TAB_W, open: false, panelW: 340, tabW: TAB_H, H: 500, boxW: 360 };
+let bdBoxDim = { w: 0, h: 0 };
 const bdSpring = {
-  w: TAB_H, h: TAB_W, vw: 0, vh: 0,
+  w: TAB_H, h: TAB_W, fromW: TAB_H, fromH: TAB_W, toW: TAB_H, toH: TAB_W, t0: 0, dur: BD_OPEN_MS,
   raf: 0, running: false, ready: false,
   open: false, arrived: false, side: 0, peak: 340,
 };
@@ -103,13 +105,14 @@ function bdWant() {
   const badgeW = u && !u.hidden ? Math.max(16, Math.ceil(Math.max(u.offsetWidth, u.scrollWidth) || (u.textContent || "").length * 7 + 6)) : 0;
   const tabW = badgeW ? Math.max(24, badgeW + 8) : TAB_H;
   const open = bdNarrow ? bdNarrowOpen : !bdShut;
-  return { w: open ? panelW : tabW, h: open ? H : Math.min(TAB_W, H), open, panelW, tabW, H };
+  const boxW = Math.ceil(panelW + BD_FOOT_W + Math.max(tabW, 48) + 4);
+  bdMetrics = { w: open ? panelW : tabW, h: open ? H : Math.min(TAB_W, H), open, panelW, tabW, H, boxW };
+  return bdMetrics;
 }
 
-function bdDraw() {
+function bdDraw(t = bdMetrics) {
   const board = docEl("board") as HTMLElement | null;
   if (!board || board.hidden) return;
-  const t = bdWant();
   const s = bdSpring;
   board.style.setProperty("--bd-w", t.panelW + "px");
   if (t.open) s.peak = t.panelW;
@@ -123,30 +126,44 @@ function bdDraw() {
   const there = t.open && s.arrived;
   const k = there ? 1 : Math.max(0, Math.min(1, (dw - t.tabW) / Math.max(1, s.peak - t.tabW)));
   const f = Math.max(0, Math.min(1, (k - 0.6) / 0.4));
-  const boxW = Math.ceil(dw + BD_FOOT_W + 2);
+  const boxW = Math.max(t.boxW, Math.ceil(dw + BD_FOOT_W + 4));
   const p = sideDrawerPaths(dw, dh, t.H, boxW, { h: BD_FOOT_H, w: BD_FOOT_W, f });
 
-  const colW = !t.open && k < 0.01 ? 0 : Math.round(Math.max(0, dw - t.tabW * (1 - k)));
-  board.style.width = colW + "px";
+  const colW = !t.open && k < 0.01 ? 0 : Math.max(0, dw - t.tabW * (1 - k));
+  board.style.width = colW.toFixed(2) + "px";
 
+  const dimsChanged = bdBoxDim.w !== boxW || bdBoxDim.h !== t.H;
   const glass = docEl("bd-glass") as HTMLElement | null;
-  if (glass) { glass.style.width = boxW + "px"; glass.style.clipPath = `path('${p.fill}')`; }
+  if (glass) {
+    if (dimsChanged) glass.style.width = boxW + "px";
+    const cut = `path('${p.fill}')`;
+    glass.style.clipPath = cut;
+    (glass.style as any).webkitClipPath = cut;
+  }
 
   const edge = docEl("bd-edge") as unknown as SVGSVGElement | null;
   const path = docEl("bd-edge-path") as unknown as SVGPathElement | null;
   if (edge && path) {
-    edge.setAttribute("width", String(boxW));
-    edge.setAttribute("height", String(t.H));
-    edge.setAttribute("viewBox", `0 0 ${boxW} ${t.H}`);
+    if (dimsChanged) {
+      edge.setAttribute("width", String(boxW));
+      edge.setAttribute("height", String(t.H));
+      edge.setAttribute("viewBox", `0 0 ${boxW} ${t.H}`);
+    }
     path.setAttribute("d", p.line);
   }
 
   const clip = docEl("bd-clip") as HTMLElement | null;
-  if (clip) { clip.style.width = boxW + "px"; clip.style.clipPath = `path('${p.fill}')`; }
+  if (clip) {
+    if (dimsChanged) clip.style.width = boxW + "px";
+    const cut = `path('${p.fill}')`;
+    clip.style.clipPath = cut;
+    (clip.style as any).webkitClipPath = cut;
+  }
+  if (dimsChanged) bdBoxDim = { w: boxW, h: t.H };
 
   const panel = docEl("bd-panel") as HTMLElement | null;
   if (panel) {
-    const op = there ? 1 : Math.max(0, Math.min((k - 0.55) / 0.45, t.open ? 1 - Math.max(0, dw - t.w) / 40 : 1));
+    const op = there ? 1 : Math.max(0, Math.min(1, (k - 0.35) / 0.55, t.open ? 1 - Math.max(0, dw - t.w) / 40 : 1));
     panel.style.left = "";
     panel.style.right = "0";
     panel.style.opacity = String(op);
@@ -194,36 +211,35 @@ function bdSync(animate: boolean) {
   board.style.setProperty("--bd-w", t.panelW + "px");
   const flipped = t.open !== s.open;
   if (flipped) { s.open = t.open; s.arrived = false; s.side = 0; }
-  if (!animate && s.running && !flipped) return;
+  if (!animate && s.running && !flipped) {
+    s.toW = t.w; s.toH = t.h;
+    return;
+  }
   if (!animate || !s.ready || bdStill()) {
     cancelAnimationFrame(s.raf);
     s.running = false;
-    s.w = t.w; s.h = t.h; s.vw = 0; s.vh = 0;
+    s.w = t.w; s.h = t.h; s.fromW = t.w; s.fromH = t.h; s.toW = t.w; s.toH = t.h;
     s.ready = true;
     if (t.open) s.arrived = true;
-    bdDraw();
+    bdDraw(t);
     return;
   }
+  s.fromW = s.w; s.fromH = s.h; s.toW = t.w; s.toH = t.h;
+  s.t0 = performance.now();
+  const frac = t.panelW > 0 ? Math.abs(t.w - s.w) / Math.max(1, t.panelW - t.tabW) : 1;
+  s.dur = Math.max(110, Math.round((t.open ? BD_OPEN_MS : BD_CLOSE_MS) * Math.max(0.4, frac)));
   if (s.running) return;
   s.running = true;
-  let then = performance.now();
   const step = (now: number) => {
-    let left = Math.min(1 / 30, Math.max(0, (now - then) / 1000));
-    then = now;
-    const goal = bdWant();
-    while (left > 0) {
-      const dt = Math.min(0.004, left);
-      left -= dt;
-      s.vw += (STIFF * (goal.w - s.w) - BD_DAMP * s.vw) * dt;
-      s.w += s.vw * dt;
-      s.vh += (STIFF * (goal.h - s.h) - BD_DAMP * s.vh) * dt;
-      s.h += s.vh * dt;
-    }
-    const done =
-      Math.abs(goal.w - s.w) < 0.3 && Math.abs(goal.h - s.h) < 0.3 &&
-      Math.abs(s.vw) < 2 && Math.abs(s.vh) < 2;
-    if (done) { s.w = goal.w; s.h = goal.h; s.vw = 0; s.vh = 0; if (goal.open) s.arrived = true; }
-    bdDraw();
+    s.raf = 0;
+    const goal = bdMetrics;
+    const u = Math.max(0, Math.min(1, (now - s.t0) / Math.max(1, s.dur)));
+    const e = bdEase(u);
+    s.w = s.fromW + (s.toW - s.fromW) * e;
+    s.h = s.fromH + (s.toH - s.fromH) * e;
+    const done = u >= 1;
+    if (done) { s.w = s.toW; s.h = s.toH; if (goal.open) s.arrived = true; }
+    bdDraw(goal);
     if (!done) s.raf = requestAnimationFrame(step);
     else s.running = false;
   };

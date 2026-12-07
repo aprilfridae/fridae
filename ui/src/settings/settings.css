@@ -2,29 +2,33 @@
    veil), and the controls the rest of the page shares (buttons, fields, switches), are the page's (ui/index.html). */
 /* the list of pages */
 .st-nav { position: relative; display: flex; flex: none; flex-direction: column; min-width: 0; min-height: 0; border-right: 0; background: transparent; color: var(--side-ink); }
-.st-nav-in { flex: 1; min-height: 0; overflow: hidden auto; display: flex; flex-direction: column; gap: 8px; padding: 8px; scrollbar-width: none; }
+.st-nav-in { position: relative; isolation: isolate; flex: 1; min-height: 0; overflow: hidden auto; display: flex; flex-direction: column; gap: 8px; padding: 8px; scrollbar-width: none; }
 /* it scrolls but draws no scrollbar, like the chats' list (Overview, Settings, Usage and Promos all use this list) */
 .st-nav-in::-webkit-scrollbar { display: none; }
 /* the list fades out where it runs under the version line, rather than being cut off by it; the room at its end
    lets the last page scroll clear of the fade */
 .st-nav-in { padding-bottom: 24px; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent); }
+.st-nav-in > :not(.slide-hi), .st-groups > :not(.slide-hi) { position: relative; z-index: 1; }
 .st-menu { display: flex; flex-direction: column; gap: 4px; width: 100%; min-width: 0; margin: 0; padding: 0; list-style: none; }
-.st-menu li { position: relative; }
+.st-menu li { position: relative; z-index: 1; }
 .st-menu button { display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 6px 10px; overflow: hidden; border-radius: var(--r-s); text-align: left; font-size: 14px; line-height: 20px; font-weight: 500; color: color-mix(in srgb, var(--dim) 80%, transparent); outline: none; }
 .st-menu button { transition: background-color var(--t-fast) ease, color var(--t-fast) ease; }
 .st-menu button > svg { transition: color var(--t-fast) ease; }
 .st-menu button:hover { background: var(--hover); color: var(--text); }
 .st-menu button:active { background: var(--press); color: var(--text); }
 .st-menu button:focus-visible { box-shadow: inset 0 0 0 2px var(--focus); }
-.st-menu button.on { background: color-mix(in srgb, var(--text) 6%, transparent); color: var(--text); }
+.st-menu button.on, .st-menu button.on:hover { background: transparent; color: var(--text); }
 /* the search's results: the result the keyboard (or the pointer) is on has the sliding highlight (ui/slide.ts) */
 .st-menu button > svg { flex: none; color: color-mix(in srgb, var(--dim) 85%, transparent); }
 .st-menu button:hover > svg, .st-menu button.on > svg, .st-menu button[aria-selected="true"] > svg { color: var(--text); }
 .st-menu button > span:not(.su-n) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .st-menu .su-n { margin-left: auto; }
-.st-groups { display: flex; flex-direction: column; gap: 16px; }
+.st-groups { position: relative; isolation: isolate; display: flex; flex-direction: column; gap: 16px; }
 .st-group { display: flex; flex-direction: column; gap: 4px; }
-.st-group h3 { margin: 0; padding: 0 8px; font-size: 12px; line-height: 16px; font-weight: 500; color: color-mix(in srgb, var(--dim) 80%, transparent); }
+.st-group h3 { position: relative; z-index: 1; margin: 0; padding: 0 8px; font-size: 12px; line-height: 16px; font-weight: 500; color: color-mix(in srgb, var(--dim) 80%, transparent); }
+html[data-slide="prep"] .st-nav-in .slide-hi { opacity: 0 !important; }
+html[data-slide="on"] .st-nav-in .slide-hi { animation: scr-fade 220ms ease 60ms both; }
+@media (prefers-reduced-motion: reduce) { .st-nav-in .slide-hi { animation: none; } }
 .st-nav-foot { flex: none; padding: 8px 18px 12px; }
 .st-nav-foot .ver { font-size: 12px; color: var(--faint); }
 /* Unified 48px frosted-glass top bar across Settings, Usage, and Agents/Director (matches .stage > .top):
@@ -42,8 +46,8 @@
 .st-head::before {
   content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
   background: color-mix(in srgb, var(--bg) var(--glass-opacity-bar, var(--glass-opacity-sheet, var(--glass-opacity))), transparent);
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
-  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  -webkit-backdrop-filter: var(--glass-filter, blur(var(--glass-blur)) saturate(var(--glass-saturation)));
+  backdrop-filter: var(--glass-filter, blur(var(--glass-blur)) saturate(var(--glass-saturation)));
 }
 .st-head::after {
   content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px;
@@ -56,7 +60,7 @@
 }
 .st-head > nav { min-width: 0; }
 .st-head > .sprout.down .sp-glass {
-  background: color-mix(in srgb, var(--bg) var(--glass-opacity), transparent);
+  background: color-mix(in srgb, var(--bg) var(--glass-opacity-bar, var(--glass-opacity)), transparent);
 }
 @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
   .st-head > .sprout.down .sp-glass { background: var(--bg); }

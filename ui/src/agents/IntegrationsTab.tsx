@@ -44,6 +44,7 @@ export type OutboundChannel = {
   telegram_bot_token?: string;
   telegram_chat_id?: string;
   telegram_inbound?: boolean;
+  telegram_agent_id?: string | null;
   last_sent_at?: number | null;
   last_error?: string | null;
 };
@@ -65,18 +66,35 @@ export type InboundWebhook = {
   last_hit_at?: number | null;
 };
 
+export type SiteCredential = {
+  id: string;
+  label: string;
+  domain: string;
+  login_url?: string;
+  username: string;
+  password?: string;
+  has_password?: boolean;
+  has_totp?: boolean;
+  notes?: string;
+  agent_ids?: string[];
+  created_at?: number;
+  updated_at?: number;
+};
+
 type HooksReply = {
   ok: boolean;
   capable?: boolean;
   inbound?: InboundWebhook[];
   outbound?: OutboundChannel[];
   mcp_servers?: McpIntegration[];
+  site_credentials?: SiteCredential[];
   error?: string;
 };
 
 export type IntegrationsTabProps = {
   machine: string;
   agents: ServerAgent[];
+  selectedAgentId?: string | null;
 };
 
 type AppCat = "all" | "alerts" | "productivity" | "design" | "dev";
@@ -96,6 +114,7 @@ type AppSpec = {
   name: string;
   cat: Exclude<AppCat, "all">;
   kind: "channel" | "mcp" | "local";
+  perBot?: boolean;
   tagline: string;
   whereHint?: string;
   iconBg?: string;
@@ -134,6 +153,9 @@ const APP_ICONS: Record<string, JSX.Element> = {
   blender: iconSvg(<><circle cx="8" cy="8.5" r="4" /><circle cx="8" cy="8.5" r="1.4" fill="currentColor" /><path d="M8 2.5v2M3.2 5l1.6 1M12.8 5l-1.6 1" /></>),
   roblox: iconSvg(<><rect x="3.4" y="3.4" width="9.2" height="9.2" rx="1.4" transform="rotate(14 8 8)" /><rect x="6.7" y="6.7" width="2.6" height="2.6" transform="rotate(14 8 8)" /></>),
   github: iconSvg(<><circle cx="5.2" cy="4.2" r="1.5" /><circle cx="11" cy="6" r="1.5" /><circle cx="5.2" cy="11.8" r="1.5" /><path d="M5.2 5.7v4.6M11 7.5c0 2-2.2 2.2-5.8 2.2" /></>),
+  instagram: iconSvg(<><rect x="2.5" y="2.5" width="11" height="11" rx="3.2" /><circle cx="8" cy="8" r="2.6" /><circle cx="11.3" cy="4.7" r=".6" fill="currentColor" /></>),
+  browser: iconSvg(<><circle cx="8" cy="8" r="5.5" /><circle cx="8" cy="8" r="2.1" /><path d="M8 5.9h5.1M6.2 9.1 3.7 4.7M9.8 9.1l-2.5 4.4" /></>),
+  web: iconSvg(<><circle cx="8" cy="8" r="5.5" /><path d="M2.8 8h10.4M8 2.5a8.5 8.5 0 0 1 0 11M8 2.5a8.5 8.5 0 0 0 0 11" /></>),
   playwright: iconSvg(<><circle cx="8" cy="8" r="5.5" /><path d="M2.8 8h10.4M8 2.5a8.5 8.5 0 0 1 0 11M8 2.5a8.5 8.5 0 0 0 0 11" /></>),
   docker: iconSvg(<><rect x="2" y="7" width="12" height="5" rx="1.5" /><path d="M5 7V4.5h3V7M8 4.5h3V7" /></>),
   postgres: iconSvg(<><ellipse cx="8" cy="4" rx="5" ry="2" /><path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2" /></>),
@@ -147,8 +169,9 @@ const APPS: AppSpec[] = [
     name: "Discord",
     cat: "alerts",
     kind: "channel",
+    perBot: true,
     channelKind: "discord",
-    tagline: "Post updates & alerts to a channel.",
+    tagline: "Give any bot a Discord channel webhook.",
     whereHint: "In Discord: Server Settings → Integrations → Webhooks → New Webhook → Copy URL.",
     fields: [{ key: "url", label: "Webhook URL", placeholder: "https://discord.com/api/webhooks/...", required: true }],
   },
@@ -157,8 +180,9 @@ const APPS: AppSpec[] = [
     name: "Telegram",
     cat: "alerts",
     kind: "channel",
+    perBot: true,
     channelKind: "telegram",
-    tagline: "Message Director or get phone alerts.",
+    tagline: "Give any bot its own 2-way Telegram bot.",
     whereHint: "Create a bot with @BotFather on Telegram to get your Bot Token, then message @userinfobot for your Chat ID.",
     fields: [
       { key: "token", label: "Bot Token", placeholder: "123456:ABC-DEF...", secret: true, required: true },
@@ -170,8 +194,9 @@ const APPS: AppSpec[] = [
     name: "Slack",
     cat: "alerts",
     kind: "channel",
+    perBot: true,
     channelKind: "slack",
-    tagline: "Send status messages to Slack.",
+    tagline: "Send a bot's messages to Slack.",
     whereHint: "Create an Incoming Webhook app for your workspace and paste the webhook URL.",
     fields: [{ key: "url", label: "Webhook URL", placeholder: "https://hooks.slack.com/services/...", required: true }],
   },
@@ -180,8 +205,9 @@ const APPS: AppSpec[] = [
     name: "ntfy",
     cat: "alerts",
     kind: "channel",
+    perBot: true,
     channelKind: "ntfy",
-    tagline: "Simple push alerts to your phone.",
+    tagline: "Push alerts per bot to your phone.",
     whereHint: "Pick any ntfy topic URL (e.g. https://ntfy.sh/my-fridae-alerts).",
     fields: [{ key: "url", label: "Topic URL", placeholder: "https://ntfy.sh/fridae-alerts", required: true }],
   },
@@ -191,14 +217,55 @@ const APPS: AppSpec[] = [
     name: "Gmail",
     cat: "productivity",
     kind: "mcp",
-    tagline: "Read, search, and draft emails.",
-    mcp: { name: "gmail", transport: "stdio", command: "npx", args: ["-y", "@gongrzhe/server-gmail-autoauth-mcp"] },
+    perBot: true,
+    tagline: "Read, search, draft, and send emails per bot.",
+    whereHint: "Google Account → Security → 2-Step Verification → App passwords (myaccount.google.com/apppasswords). Or provide an OAuth JSON path.",
+    mcp: {
+      name: "gmail",
+      transport: "stdio",
+      command: "fridae-mcp-gmail",
+      args: [],
+      envMap: {
+        GMAIL_EMAIL: "email",
+        GMAIL_APP_PASSWORD: "appPassword",
+        GMAIL_OAUTH_CREDENTIALS: "creds",
+      },
+    },
+    fields: [
+      { key: "email", label: "Gmail Address", placeholder: "you@gmail.com" },
+      { key: "appPassword", label: "Google App Password", placeholder: "xxxx xxxx xxxx xxxx", secret: true },
+      { key: "creds", label: "OAuth JSON path (optional)", placeholder: "/home/river/.gmail-mcp/credentials.json" },
+    ],
+  },
+  {
+    id: "instagram",
+    name: "Instagram",
+    cat: "productivity",
+    kind: "mcp",
+    perBot: true,
+    tagline: "Posts, insights, comments & publishing per bot.",
+    whereHint: "Paste a Meta Graph API token for Business/Creator accounts. For personal Instagram accounts or DMs, add a login scoped to that bot under Website Logins below and use Real Chrome.",
+    mcp: {
+      name: "instagram",
+      transport: "stdio",
+      command: "fridae-mcp-instagram",
+      args: [],
+      envMap: {
+        INSTAGRAM_ACCESS_TOKEN: "token",
+        INSTAGRAM_ACCOUNT_ID: "accountId",
+      },
+    },
+    fields: [
+      { key: "token", label: "Graph API Access Token", placeholder: "EAAB...", secret: true, required: true },
+      { key: "accountId", label: "Instagram Business Account ID (optional)", placeholder: "1784140..." },
+    ],
   },
   {
     id: "google-calendar",
     name: "Google Calendar",
     cat: "productivity",
     kind: "mcp",
+    perBot: true,
     tagline: "Check events and schedule time.",
     whereHint: "Optional path to your Google OAuth credentials JSON on this server.",
     mcp: {
@@ -215,6 +282,7 @@ const APPS: AppSpec[] = [
     name: "Notion",
     cat: "productivity",
     kind: "mcp",
+    perBot: true,
     tagline: "Search pages and update notes.",
     whereHint: "Create an internal integration at notion.so/my-integrations and copy its secret.",
     mcp: {
@@ -231,6 +299,7 @@ const APPS: AppSpec[] = [
     name: "Linear",
     cat: "productivity",
     kind: "mcp",
+    perBot: true,
     tagline: "Track issues, bugs, and sprints.",
     whereHint: "Linear → Settings → API → Personal API keys.",
     mcp: {
@@ -250,6 +319,7 @@ const APPS: AppSpec[] = [
     name: "Figma",
     cat: "design",
     kind: "mcp",
+    perBot: true,
     tagline: "Inspect frames, styles, and tokens.",
     whereHint: "Figma → Account Settings → Security → Generate new personal access token.",
     mcp: {
@@ -282,6 +352,7 @@ const APPS: AppSpec[] = [
     name: "GitHub",
     cat: "dev",
     kind: "mcp",
+    perBot: true,
     tagline: "Issues, PRs, branches, and code.",
     whereHint: "GitHub → Settings → Developer settings → Personal access tokens.",
     mcp: {
@@ -294,12 +365,20 @@ const APPS: AppSpec[] = [
     fields: [{ key: "token", label: "Personal Access Token", placeholder: "ghp_... or github_pat_...", secret: true, required: true }],
   },
   {
-    id: "playwright",
-    name: "Browser",
+    id: "browser",
+    name: "Browser (Real Chrome)",
     cat: "dev",
     kind: "mcp",
-    tagline: "Visit websites, click, and take screenshots.",
-    mcp: { name: "playwright", transport: "stdio", command: "npx", args: ["-y", "@playwright/mcp@latest", "--headless"] },
+    tagline: "Persistent Chrome with logins, screenshots & viewer.",
+    mcp: { name: "browser", transport: "stdio", command: "fridae-mcp-browser", args: [] },
+  },
+  {
+    id: "web",
+    name: "Web Search & Fetch",
+    cat: "dev",
+    kind: "mcp",
+    tagline: "Search the web and read pages without API keys.",
+    mcp: { name: "web", transport: "stdio", command: "fridae-mcp-web", args: [] },
   },
   {
     id: "docker",
@@ -328,6 +407,7 @@ const APPS: AppSpec[] = [
     name: "Home Assistant",
     cat: "dev",
     kind: "mcp",
+    perBot: true,
     tagline: "Control smart-home devices & sensors.",
     whereHint: "Home Assistant → Profile → Long-lived access tokens.",
     mcp: {
@@ -373,19 +453,26 @@ async function copyText(text: string): Promise<boolean> {
   } catch { return false; }
 }
 
-function uniqueMcpName(base: string, existing: McpIntegration[]): string {
-  const taken = new Set(existing.map((m) => m.name.toLowerCase()));
-  if (!taken.has(base.toLowerCase())) return base;
-  for (let n = 2; n < 99; n++) {
-    const cand = `${base}-${n}`;
-    if (!taken.has(cand.toLowerCase())) return cand;
-  }
-  return `${base}-${Date.now() % 1000}`;
+function slugify(s: string): string {
+  return s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 }
 
-export function IntegrationsTab({ machine, agents }: IntegrationsTabProps) {
+function uniqueMcpName(base: string, existing: McpIntegration[], ownerName?: string): string {
+  const slug = ownerName ? slugify(ownerName) : "";
+  const seed = slug ? `${base}-${slug}` : base;
+  const taken = new Set(existing.map((m) => m.name.toLowerCase()));
+  if (!taken.has(seed.toLowerCase())) return seed;
+  for (let n = 2; n < 99; n++) {
+    const cand = `${seed}-${n}`;
+    if (!taken.has(cand.toLowerCase())) return cand;
+  }
+  return `${seed}-${Date.now() % 1000}`;
+}
+
+export function IntegrationsTab({ machine, agents, selectedAgentId }: IntegrationsTabProps) {
   const projects = useStore((s) => s.projects);
   const status = useStore((s) => s.status);
+  const machines = useStore((s) => s.machines);
 
   const [capable, setCapable] = useState(true);
   const [loading, setLoading] = useState(true);
@@ -395,16 +482,58 @@ export function IntegrationsTab({ machine, agents }: IntegrationsTabProps) {
   const [mcpServers, setMcpServers] = useState<McpIntegration[]>([]);
   const [outbound, setOutbound] = useState<OutboundChannel[]>([]);
   const [inbound, setInbound] = useState<InboundWebhook[]>([]);
+  const [siteCredentials, setSiteCredentials] = useState<SiteCredential[]>([]);
 
   const [cat, setCat] = useState<AppCat>("all");
+  const [agentFilter, setAgentFilter] = useState("");
   const [query, setQuery] = useState("");
   const [pending, setPending] = useState<Record<string, boolean>>({});
   const [testFb, setTestFb] = useState<Record<string, { ok: boolean; msg: string }>>({});
+
+  /* Website Logins vault state */
+  const [credFormOpen, setCredFormOpen] = useState(false);
+  const [credEditId, setCredEditId] = useState<string | null>(null);
+  const [credLabel, setCredLabel] = useState("");
+  const [credDomain, setCredDomain] = useState("");
+  const [credLoginUrl, setCredLoginUrl] = useState("");
+  const [credUser, setCredUser] = useState("");
+  const [credPass, setCredPass] = useState("");
+  const [credTotp, setCredTotp] = useState("");
+  const [credNotes, setCredNotes] = useState("");
+  const [credAgentId, setCredAgentId] = useState("");
+  const [credErr, setCredErr] = useState("");
+  const [credSaving, setCredSaving] = useState(false);
+
+  const liveChromeUrl = useMemo(() => {
+    const m = machine ? machines.find((x) => x.id === machine) : null;
+    let host = (m && m.addr ? m.addr : "").trim();
+    if (/^https?:\/\//i.test(host)) {
+      try { host = new URL(host).hostname; } catch {}
+    } else if (host) {
+      host = host.split("/")[0].replace(/:\d+$/, "");
+    }
+    if (!host) host = (typeof window !== "undefined" && window.location.hostname) || "127.0.0.1";
+    const h = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+    return `http://${h}:6080/vnc.html?autoconnect=true&resize=scale`;
+  }, [machine, machines]);
+
+  const openExternalUrl = (url: string) => {
+    const isOwn = !status?.web_mode && /^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname);
+    if (!isOwn) {
+      window.open(url, "_blank", "noopener,noreferrer");
+      return;
+    }
+    void api("/api/open-url", { url }).then(
+      (r) => { if (!r || !r.ok) window.open(url, "_blank", "noopener,noreferrer"); },
+      () => { window.open(url, "_blank", "noopener,noreferrer"); }
+    );
+  };
 
   /* Guided connect modal/card state */
   const [setupApp, setSetupApp] = useState<AppSpec | null>(null);
   const [fieldVals, setFieldVals] = useState<Record<string, string>>({});
   const [tgInbound, setTgInbound] = useState(true);
+  const [ownerAgentId, setOwnerAgentId] = useState("");
   const [scopeAgents, setScopeAgents] = useState<string[]>([]);
   const [setupErr, setSetupErr] = useState("");
   const [saving, setSaving] = useState(false);
@@ -447,6 +576,7 @@ export function IntegrationsTab({ machine, agents }: IntegrationsTabProps) {
       setMcpServers(Array.isArray(r.mcp_servers) ? r.mcp_servers : []);
       setOutbound(Array.isArray(r.outbound) ? r.outbound : []);
       setInbound(Array.isArray(r.inbound) ? r.inbound : []);
+      setSiteCredentials(Array.isArray(r.site_credentials) ? r.site_credentials : []);
     } catch {
       setErr("Could not reach server.");
     } finally {
@@ -486,13 +616,14 @@ export function IntegrationsTab({ machine, agents }: IntegrationsTabProps) {
     return mcpServers.some((m) => m.name.toLowerCase() === target || m.name.toLowerCase().startsWith(target + "-"));
   };
 
-  const connectImmediateMcp = async (app: AppSpec, vals: Record<string, string>, selectedAgents: string[]) => {
+  const connectImmediateMcp = async (app: AppSpec, vals: Record<string, string>, selectedAgents: string[], owner?: ServerAgent | null) => {
     if (!app.mcp) return { ok: false, error: "Missing app config." };
-    const name = uniqueMcpName(app.mcp.name, mcpServers);
+    const name = uniqueMcpName(app.mcp.name, mcpServers, owner?.name);
+    const desc = owner ? `${owner.name} · ${app.tagline}` : app.tagline;
     const payload: Record<string, unknown> = {
       action: "create_mcp",
       name,
-      description: app.tagline,
+      description: desc,
       transport: app.mcp.transport,
       agent_ids: selectedAgents,
     };
@@ -522,6 +653,24 @@ export function IntegrationsTab({ machine, agents }: IntegrationsTabProps) {
     return postHook(payload);
   };
 
+  const specialistChoices = useMemo(
+    () => agents.filter((a) => a.name.trim().toLowerCase() !== "director"),
+    [agents]
+  );
+  const directorAgent = useMemo(
+    () => agents.find((a) => a.name.trim().toLowerCase() === "director") || null,
+    [agents]
+  );
+  const preferredDefaultBotId = useMemo(() => {
+    if (agentFilter) return agentFilter;
+    if (selectedAgentId && specialistChoices.some((a) => a.id === selectedAgentId)) return selectedAgentId;
+    return specialistChoices[0]?.id || directorAgent?.id || "";
+  }, [agentFilter, selectedAgentId, specialistChoices, directorAgent]);
+  const resolvedOwner = useMemo(
+    () => (ownerAgentId ? agents.find((a) => a.id === ownerAgentId) || null : null),
+    [ownerAgentId, agents]
+  );
+
   const openAppSetup = (app: AppSpec) => {
     setErr("");
     setNotice("");
@@ -532,9 +681,11 @@ export function IntegrationsTab({ machine, agents }: IntegrationsTabProps) {
     }
     if ((!app.fields || app.fields.length === 0) && app.kind === "mcp") {
       void withBusy("app:" + app.id, async () => {
-        const r = await connectImmediateMcp(app, {}, []);
+        const targetId = app.perBot ? preferredDefaultBotId : "";
+        const targetAg = targetId ? agents.find((a) => a.id === targetId) || null : null;
+        const r = await connectImmediateMcp(app, {}, targetId ? [targetId] : [], targetAg);
         if (!r.ok) { setErr(r.error || `Could not connect ${app.name}.`); return; }
-        setNotice(`Connected ${app.name}.`);
+        setNotice(targetAg ? `Connected ${app.name} for ${targetAg.name}.` : `Connected ${app.name}.`);
         await load();
       });
       return;
@@ -543,6 +694,14 @@ export function IntegrationsTab({ machine, agents }: IntegrationsTabProps) {
     for (const f of app.fields || []) init[f.key] = f.defaultVal || "";
     setFieldVals(init);
     setTgInbound(true);
+    if (app.channelKind === "telegram") {
+      const tgDef = agentFilter && specialistChoices.some((a) => a.id === agentFilter)
+        ? agentFilter
+        : (selectedAgentId && specialistChoices.some((a) => a.id === selectedAgentId) ? selectedAgentId : "");
+      setOwnerAgentId(tgDef);
+    } else {
+      setOwnerAgentId(app.perBot ? preferredDefaultBotId : "");
+    }
     setScopeAgents([]);
     setSetupErr("");
     setSetupApp(app);
@@ -551,6 +710,14 @@ export function IntegrationsTab({ machine, agents }: IntegrationsTabProps) {
   const submitSetup = async (e: Event) => {
     e.preventDefault();
     if (!setupApp) return;
+    if (setupApp.id === "gmail" && !(fieldVals.email || "").trim() && !(fieldVals.creds || "").trim()) {
+      setSetupErr("Enter Gmail Address + App Password, or an OAuth JSON path.");
+      return;
+    }
+    if (setupApp.id === "gmail" && (fieldVals.email || "").trim() && !(fieldVals.appPassword || "").trim() && !(fieldVals.creds || "").trim()) {
+      setSetupErr("Enter your Google App Password (16 characters).");
+      return;
+    }
     for (const f of setupApp.fields || []) {
       if (f.required && !(fieldVals[f.key] || "").trim()) {
         setSetupErr(`Enter ${f.label}.`);
@@ -561,24 +728,29 @@ export function IntegrationsTab({ machine, agents }: IntegrationsTabProps) {
     setSetupErr("");
     try {
       let r: any;
+      const finalAgentIds = ownerAgentId
+        ? (scopeAgents.length ? (scopeAgents.includes(ownerAgentId) ? scopeAgents : [ownerAgentId, ...scopeAgents]) : [ownerAgentId])
+        : scopeAgents;
       if (setupApp.kind === "channel") {
+        const chName = resolvedOwner ? `${setupApp.name} · ${resolvedOwner.name}` : setupApp.name;
         const payload: Record<string, unknown> = {
           action: "create_outbound",
-          name: setupApp.name,
+          name: chName,
           kind: setupApp.channelKind,
           events: DEFAULT_EVENTS,
-          agent_ids: scopeAgents,
+          agent_ids: finalAgentIds,
         };
         if (setupApp.channelKind === "telegram") {
           payload.telegram_bot_token = (fieldVals.token || "").trim();
           payload.telegram_chat_id = (fieldVals.chatId || "").trim();
           payload.telegram_inbound = tgInbound;
+          payload.telegram_agent_id = ownerAgentId || null;
         } else {
           payload.url = (fieldVals.url || "").trim();
         }
         r = await postHook(payload);
       } else {
-        r = await connectImmediateMcp(setupApp, fieldVals, scopeAgents);
+        r = await connectImmediateMcp(setupApp, fieldVals, finalAgentIds, resolvedOwner);
       }
       if (!r || r.ok === false) {
         setSetupErr((r && r.error) || `Could not connect ${setupApp.name}.`);
@@ -586,10 +758,81 @@ export function IntegrationsTab({ machine, agents }: IntegrationsTabProps) {
       }
       const name = setupApp.name;
       setSetupApp(null);
-      setNotice(`Connected ${name}.`);
+      setNotice(resolvedOwner ? `Connected ${name} for ${resolvedOwner.name}.` : `Connected ${name}.`);
       await load();
     } finally {
       setSaving(false);
+    }
+  };
+
+  const openNewCred = () => {
+    setCredEditId(null);
+    setCredLabel("");
+    setCredDomain("");
+    setCredLoginUrl("");
+    setCredUser("");
+    setCredPass("");
+    setCredTotp("");
+    setCredNotes("");
+    setCredAgentId(preferredDefaultBotId);
+    setCredErr("");
+    setCredFormOpen(true);
+  };
+
+  const openEditCred = (c: SiteCredential) => {
+    setCredEditId(c.id);
+    setCredLabel(c.label || "");
+    setCredDomain(c.domain || "");
+    setCredLoginUrl(c.login_url || "");
+    setCredUser(c.username || "");
+    setCredPass("");
+    setCredTotp("");
+    setCredNotes(c.notes || "");
+    setCredAgentId(c.agent_ids && c.agent_ids.length === 1 ? c.agent_ids[0] : "");
+    setCredErr("");
+    setCredFormOpen(true);
+  };
+
+  const submitCred = async (e: Event) => {
+    e.preventDefault();
+    setCredErr("");
+    if (!credDomain.trim()) { setCredErr("Enter a domain (e.g. instagram.com)."); return; }
+    if (!credUser.trim()) { setCredErr("Enter a username or email."); return; }
+    if (!credEditId && !credPass.trim()) { setCredErr("Enter a password."); return; }
+    setCredSaving(true);
+    try {
+      const payload: Record<string, unknown> = credEditId
+        ? {
+            action: "update_cred",
+            id: credEditId,
+            label: credLabel.trim(),
+            domain: credDomain.trim(),
+            login_url: credLoginUrl.trim(),
+            username: credUser.trim(),
+            notes: credNotes.trim(),
+            agent_ids: credAgentId ? [credAgentId] : [],
+          }
+        : {
+            action: "create_cred",
+            label: credLabel.trim() || credDomain.trim(),
+            domain: credDomain.trim(),
+            login_url: credLoginUrl.trim(),
+            username: credUser.trim(),
+            password: credPass,
+            totp_secret: credTotp.trim(),
+            notes: credNotes.trim(),
+            agent_ids: credAgentId ? [credAgentId] : [],
+          };
+      if (credEditId && credPass.trim()) payload.password = credPass;
+      if (credEditId && credTotp.trim()) payload.totp_secret = credTotp.trim();
+      const r = await postHook(payload);
+      if (!r.ok) { setCredErr(r.error || "Could not save login."); return; }
+      setCredFormOpen(false);
+      setCredEditId(null);
+      setNotice(credEditId ? "Updated saved login." : "Saved website login.");
+      await load();
+    } finally {
+      setCredSaving(false);
     }
   };
 
@@ -602,7 +845,32 @@ export function IntegrationsTab({ machine, agents }: IntegrationsTabProps) {
     });
   }, [cat, query]);
 
-  const connectedCount = outbound.length + mcpServers.length;
+  const matchesBotFilter = (agentIds?: string[] | null, explicitId?: string | null): boolean => {
+    if (!agentFilter) return true;
+    if (explicitId && explicitId === agentFilter) return true;
+    if (agentIds && agentIds.length > 0) return agentIds.includes(agentFilter);
+    return true; /* shared items are available to every bot */
+  };
+
+  const visibleOutbound = useMemo(
+    () => outbound.filter((ch) => matchesBotFilter(ch.agent_ids, ch.telegram_agent_id)),
+    [outbound, agentFilter]
+  );
+  const visibleMcpServers = useMemo(
+    () => mcpServers.filter((srv) => matchesBotFilter(srv.agent_ids)),
+    [mcpServers, agentFilter]
+  );
+  const visibleCredentials = useMemo(
+    () => siteCredentials.filter((c) => matchesBotFilter(c.agent_ids)),
+    [siteCredentials, agentFilter]
+  );
+
+  const singleOwnerOf = (agentIds?: string[] | null, explicitId?: string | null): ServerAgent | null => {
+    const id = explicitId || (agentIds && agentIds.length === 1 ? agentIds[0] : "") || "";
+    return id ? agents.find((a) => a.id === id) || null : null;
+  };
+
+  const connectedCount = visibleOutbound.length + visibleMcpServers.length;
 
   const submitCustomMcp = async (e: Event) => {
     e.preventDefault();
@@ -705,6 +973,44 @@ export function IntegrationsTab({ machine, agents }: IntegrationsTabProps) {
             </button>
           ))}
         </div>
+        {agents.length > 1 && (
+          <div class="cn-bot-bar" role="tablist" aria-label="Filter connections by bot">
+            <span class="cn-bot-bar-lbl">Bot:</span>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={agentFilter === "" ? "true" : "false"}
+              class={"ag-chip" + (agentFilter === "" ? " on" : "")}
+              onClick={() => setAgentFilter("")}
+            >
+              All bots
+            </button>
+            {specialistChoices.map((a) => (
+              <button
+                key={a.id}
+                type="button"
+                role="tab"
+                aria-selected={agentFilter === a.id ? "true" : "false"}
+                class={"ag-chip" + (agentFilter === a.id ? " on" : "")}
+                onClick={() => setAgentFilter(a.id)}
+              >
+                {a.name}
+              </button>
+            ))}
+            {directorAgent && (
+              <button
+                key={directorAgent.id}
+                type="button"
+                role="tab"
+                aria-selected={agentFilter === directorAgent.id ? "true" : "false"}
+                class={"ag-chip" + (agentFilter === directorAgent.id ? " on" : "")}
+                onClick={() => setAgentFilter(directorAgent.id)}
+              >
+                {directorAgent.name}
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Focused 1-2 field connect card when connecting an app that requires credentials */}
@@ -741,16 +1047,51 @@ export function IntegrationsTab({ machine, agents }: IntegrationsTabProps) {
             })}
           </div>
 
+          {agents.length > 0 && (
+            <div class="ag-field">
+              <label for="cn-owner-agent">{setupApp.channelKind === "telegram" ? "Agent for this bot" : "Bot / Agent"}</label>
+              <select
+                id="cn-owner-agent"
+                class="r-sel"
+                value={ownerAgentId}
+                onChange={(e) => setOwnerAgentId((e.target as HTMLSelectElement).value)}
+              >
+                {setupApp.channelKind === "telegram" ? (
+                  <>
+                    <option value="">Director (default)</option>
+                    {specialistChoices.map((a) => (
+                      <option key={a.id} value={a.id}>{a.name}</option>
+                    ))}
+                  </>
+                ) : (
+                  <>
+                    {specialistChoices.map((a) => (
+                      <option key={a.id} value={a.id}>{a.name}</option>
+                    ))}
+                    {directorAgent && (
+                      <option value={directorAgent.id}>{directorAgent.name}</option>
+                    )}
+                    <option value="">All bots (shared)</option>
+                  </>
+                )}
+              </select>
+            </div>
+          )}
+
           {setupApp.channelKind === "telegram" && (
             <label class="cn-tg-row">
-              <Switch on={tgInbound} label="Let me chat with Director from Telegram" onChange={setTgInbound} />
-              <span>Let me chat with Director directly from Telegram</span>
+              <Switch
+                on={tgInbound}
+                label={`Let me chat with ${resolvedOwner?.name || "Director"} from Telegram`}
+                onChange={setTgInbound}
+              />
+              <span>Let me chat with {resolvedOwner?.name || "Director"} directly from Telegram</span>
             </label>
           )}
 
           {setupApp.whereHint && <p class="cn-hint">{setupApp.whereHint}</p>}
 
-          {agents.length > 1 && (
+          {agents.length > 1 && !ownerAgentId && setupApp.channelKind !== "telegram" && (
             <div class="cn-scope">
               <span class="cn-scope-lbl">Available to:</span>
               <button type="button" class={"ag-chip" + (scopeAgents.length === 0 ? " on" : "")} onClick={() => setScopeAgents([])}>
@@ -786,9 +1127,13 @@ export function IntegrationsTab({ machine, agents }: IntegrationsTabProps) {
         <section class="cn-sec" aria-label="Connected apps">
           <h3 class="cn-sec-title">Connected ({connectedCount})</h3>
           <div class="cn-connected">
-            {outbound.map((ch) => {
+            {visibleOutbound.map((ch) => {
               const busy = !!pending["ch:" + ch.id] || !!pending["ch-del:" + ch.id] || !!pending["ch-test:" + ch.id];
               const fb = testFb[ch.id];
+              const rawBound = ch.telegram_agent_id || (ch.agent_ids && ch.agent_ids.length === 1 ? ch.agent_ids[0] : "") || "";
+              const boundVal = ch.kind === "telegram" && directorAgent && rawBound === directorAgent.id ? "" : rawBound;
+              const boundAgent = singleOwnerOf(ch.agent_ids, ch.kind === "telegram" ? ch.telegram_agent_id : null);
+              const baseAppName = APPS.find((a) => a.channelKind === ch.kind)?.name || ch.kind;
               return (
                 <div class="cn-conn-item" key={ch.id}>
                   <div class="cn-conn-row">
@@ -798,15 +1143,71 @@ export function IntegrationsTab({ machine, agents }: IntegrationsTabProps) {
                       <b>{ch.name}</b>
                       <small>
                         {ch.kind === "telegram"
-                          ? `Telegram chat ${ch.telegram_chat_id || ""}${ch.telegram_inbound ? " · 2-way active" : ""}`
-                          : ch.last_error
-                            ? ch.last_error
-                            : ch.last_sent_at
-                              ? `Alert channel · Last sent ${ago(ch.last_sent_at)}`
-                              : "Alert channel · Ready"}
+                          ? `${boundAgent?.name || "Director"} · Chat ${ch.telegram_chat_id || ""}${ch.telegram_inbound ? " · 2-way active" : ""}`
+                          : `${boundAgent?.name || "Shared"} · ${ch.last_error || (ch.last_sent_at ? `Last sent ${ago(ch.last_sent_at)}` : "Alert channel · Ready")}`}
                       </small>
                     </div>
                     <div class="cn-conn-acts">
+                      {agents.length > 0 && (
+                        <select
+                          class="r-sel cn-agent-sel cn-tg-agent-sel"
+                          aria-label={`Assigned bot for ${ch.name}`}
+                          value={boundVal}
+                          disabled={busy}
+                          onChange={(e) => {
+                            const nextId = (e.target as HTMLSelectElement).value;
+                            const nextAg = agents.find((a) => a.id === nextId) || null;
+                            const isAutoNamed = ch.name === baseAppName || ch.name.startsWith(baseAppName + " · ");
+                            const nextName = isAutoNamed ? (nextAg ? `${baseAppName} · ${nextAg.name}` : baseAppName) : ch.name;
+                            void withBusy("ch:" + ch.id, async () => {
+                              const payload: Record<string, unknown> = {
+                                action: "update_outbound",
+                                id: ch.id,
+                                name: nextName,
+                                agent_ids: nextId ? [nextId] : [],
+                              };
+                              if (ch.kind === "telegram") payload.telegram_agent_id = nextId || null;
+                              const r = await postHook(payload);
+                              if (r.ok) {
+                                setOutbound((cur) =>
+                                  cur.map((x) =>
+                                    x.id === ch.id
+                                      ? {
+                                          ...x,
+                                          name: nextName,
+                                          ...(ch.kind === "telegram" ? { telegram_agent_id: nextId || null } : {}),
+                                          agent_ids: nextId ? [nextId] : [],
+                                        }
+                                      : x
+                                  )
+                                );
+                                setNotice(`Assigned ${nextName} to ${nextAg?.name || (ch.kind === "telegram" ? "Director" : "All bots")}.`);
+                              } else {
+                                setErr(r.error || "Could not reassign channel.");
+                              }
+                            });
+                          }}
+                        >
+                          {ch.kind === "telegram" ? (
+                            <>
+                              <option value="">Director</option>
+                              {specialistChoices.map((a) => (
+                                <option key={a.id} value={a.id}>{a.name}</option>
+                              ))}
+                            </>
+                          ) : (
+                            <>
+                              <option value="">Shared</option>
+                              {specialistChoices.map((a) => (
+                                <option key={a.id} value={a.id}>{a.name}</option>
+                              ))}
+                              {directorAgent && (
+                                <option value={directorAgent.id}>{directorAgent.name}</option>
+                              )}
+                            </>
+                          )}
+                        </select>
+                      )}
                       <button
                         type="button"
                         class="pill sm quiet"
@@ -856,19 +1257,84 @@ export function IntegrationsTab({ machine, agents }: IntegrationsTabProps) {
               );
             })}
 
-            {mcpServers.map((srv) => {
-              const busy = !!pending["mcp:" + srv.id] || !!pending["mcp-del:" + srv.id];
+            {visibleMcpServers.map((srv) => {
+              const busy = !!pending["mcp:" + srv.id] || !!pending["mcp-del:" + srv.id] || !!pending["mcp-test:" + srv.id];
               const appMatch = APPS.find((a) => srv.name.toLowerCase() === a.id || srv.name.toLowerCase().startsWith(a.id + "-"));
+              const fb = testFb[srv.id];
+              const isBrowser = appMatch?.id === "browser" || srv.name.toLowerCase() === "browser";
+              const ownerAg = singleOwnerOf(srv.agent_ids);
+              const boundVal = ownerAg ? ownerAg.id : "";
+              const ownerText = ownerAg ? ownerAg.name : srv.agent_ids && srv.agent_ids.length > 1 ? `${srv.agent_ids.length} bots` : "Shared";
               return (
                 <div class="cn-conn-item" key={srv.id}>
                   <div class="cn-conn-row">
                     <span class={"ag-dot " + (srv.enabled ? "ok" : "paused")} />
                     <span class="cn-conn-ico">{APP_ICONS[appMatch?.id || ""] || APP_ICONS.github}</span>
                     <div class="cn-conn-meta">
-                      <b>{appMatch?.name || srv.name}</b>
-                      <small>{srv.description || (srv.transport === "http" ? srv.url : `${srv.command} ${(srv.args || []).join(" ")}`)}</small>
+                      <b>{(appMatch?.name || srv.name) + (ownerAg ? ` · ${ownerAg.name}` : "")}</b>
+                      <small>{`${ownerText} · ${srv.description || (srv.transport === "http" ? srv.url : `${srv.command} ${(srv.args || []).join(" ")}`)}`}</small>
                     </div>
                     <div class="cn-conn-acts">
+                      {agents.length > 0 && (
+                        <select
+                          class="r-sel cn-agent-sel"
+                          aria-label={`Assigned bot for ${srv.name}`}
+                          value={boundVal}
+                          disabled={busy}
+                          onChange={(e) => {
+                            const nextId = (e.target as HTMLSelectElement).value;
+                            const nextAg = agents.find((a) => a.id === nextId) || null;
+                            void withBusy("mcp:" + srv.id, async () => {
+                              const r = await postHook({
+                                action: "update_mcp",
+                                id: srv.id,
+                                agent_ids: nextId ? [nextId] : [],
+                              });
+                              if (r.ok) {
+                                setMcpServers((cur) =>
+                                  cur.map((x) => (x.id === srv.id ? { ...x, agent_ids: nextId ? [nextId] : [] } : x))
+                                );
+                                setNotice(`Assigned ${appMatch?.name || srv.name} to ${nextAg?.name || "All bots"}.`);
+                              } else {
+                                setErr(r.error || "Could not reassign integration.");
+                              }
+                            });
+                          }}
+                        >
+                          <option value="">Shared</option>
+                          {specialistChoices.map((a) => (
+                            <option key={a.id} value={a.id}>{a.name}</option>
+                          ))}
+                          {directorAgent && (
+                            <option value={directorAgent.id}>{directorAgent.name}</option>
+                          )}
+                        </select>
+                      )}
+                      {isBrowser && capable && (
+                        <button
+                          type="button"
+                          class="pill sm quiet"
+                          onClick={() => openExternalUrl(liveChromeUrl)}
+                        >
+                          Live Chrome
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        class="pill sm quiet"
+                        disabled={busy}
+                        onClick={() =>
+                          void withBusy("mcp-test:" + srv.id, async () => {
+                            const r = await postHook({ action: "test_mcp", id: srv.id });
+                            setTestFb((cur) => ({
+                              ...cur,
+                              [srv.id]: { ok: !!r.ok, msg: r.ok ? (r.message || "Connected.") : (r.error || "Check failed.") },
+                            }));
+                          })
+                        }
+                      >
+                        {pending["mcp-test:" + srv.id] ? "Testing…" : "Test"}
+                      </button>
                       <Switch
                         label={`Enable ${srv.name}`}
                         on={!!srv.enabled}
@@ -897,12 +1363,170 @@ export function IntegrationsTab({ machine, agents }: IntegrationsTabProps) {
                       </button>
                     </div>
                   </div>
+                  {fb && <div class={"hk-test-fb " + (fb.ok ? "is-ok" : "is-bad")}>{fb.msg}</div>}
                 </div>
               );
             })}
           </div>
         </section>
       )}
+
+      {/* Website Logins Vault (0600 server storage, never plaintext to agents) */}
+      <section class="cn-sec" aria-label="Website Logins">
+        <div class="cn-sec-head">
+          <h3 class="cn-sec-title">Website Logins ({visibleCredentials.length})</h3>
+          <div class="cn-sec-acts">
+            {capable && (
+              <button type="button" class="pill sm quiet" onClick={() => openExternalUrl(liveChromeUrl)}>
+                Open Live Chrome
+              </button>
+            )}
+            <button type="button" class="pill sm main" disabled={!capable} onClick={openNewCred}>
+              + Add login
+            </button>
+          </div>
+        </div>
+        <p class="cn-hint">Stored privately on the server so Chrome fills forms per bot without exposing passwords in chat. Or sign in visually with Open Live Chrome.</p>
+
+        {credFormOpen && (
+          <form class="sg cn-setup" onSubmit={submitCred}>
+            <div class="cn-setup-head">
+              <div class="cn-setup-title">
+                <h3>{credEditId ? "Edit Website Login" : "Add Website Login"}</h3>
+              </div>
+              <button type="button" class="icon" aria-label="Close login form" onClick={() => setCredFormOpen(false)}>{X}</button>
+            </div>
+            {credErr && <div class="ag-err-banner" role="alert">{credErr}</div>}
+            <div class="cn-setup-fields">
+              <div class="ag-field">
+                <label for="cn-cr-label">Site name</label>
+                <input id="cn-cr-label" class="field" placeholder="Instagram" value={credLabel} onInput={(e) => setCredLabel((e.target as HTMLInputElement).value)} />
+              </div>
+              <div class="ag-field">
+                <label for="cn-cr-dom">Domain</label>
+                <input id="cn-cr-dom" class="field" placeholder="instagram.com" value={credDomain} onInput={(e) => setCredDomain((e.target as HTMLInputElement).value)} />
+              </div>
+              <div class="ag-field">
+                <label for="cn-cr-url">Login URL (optional)</label>
+                <input id="cn-cr-url" class="field" placeholder="https://www.instagram.com/accounts/login/" value={credLoginUrl} onInput={(e) => setCredLoginUrl((e.target as HTMLInputElement).value)} />
+              </div>
+              <div class="ag-field">
+                <label for="cn-cr-user">Username or email</label>
+                <input id="cn-cr-user" class="field" placeholder="you@example.com" value={credUser} onInput={(e) => setCredUser((e.target as HTMLInputElement).value)} />
+              </div>
+              <div class="ag-field">
+                <label for="cn-cr-pass">{credEditId ? "New password (leave blank to keep)" : "Password"}</label>
+                <input id="cn-cr-pass" type="password" class="field" placeholder={credEditId ? "•••••••• (unchanged)" : "••••••••"} value={credPass} onInput={(e) => setCredPass((e.target as HTMLInputElement).value)} />
+              </div>
+              <div class="ag-field">
+                <label for="cn-cr-totp">2FA / TOTP Secret (optional)</label>
+                <input id="cn-cr-totp" type="password" class="field" placeholder={credEditId ? "Base32 secret (blank to keep)" : "Base32 authenticator secret"} value={credTotp} onInput={(e) => setCredTotp((e.target as HTMLInputElement).value)} />
+              </div>
+              {agents.length > 0 && (
+                <div class="ag-field">
+                  <label for="cn-cr-agent">Bot / Agent</label>
+                  <select
+                    id="cn-cr-agent"
+                    class="r-sel"
+                    value={credAgentId}
+                    onChange={(e) => setCredAgentId((e.target as HTMLSelectElement).value)}
+                  >
+                    {specialistChoices.map((a) => (
+                      <option key={a.id} value={a.id}>{a.name}</option>
+                    ))}
+                    {directorAgent && (
+                      <option value={directorAgent.id}>{directorAgent.name}</option>
+                    )}
+                    <option value="">All bots (shared)</option>
+                  </select>
+                </div>
+              )}
+            </div>
+            <div class="ag-field">
+              <label for="cn-cr-notes">Notes (optional)</label>
+              <input id="cn-cr-notes" class="field" placeholder="Which account this is for" value={credNotes} onInput={(e) => setCredNotes((e.target as HTMLInputElement).value)} />
+            </div>
+            <div class="cn-setup-foot">
+              <button type="button" class="pill sm quiet" onClick={() => setCredFormOpen(false)}>Cancel</button>
+              <button type="submit" class="pill sm main" disabled={credSaving || !capable}>{credSaving ? "Saving…" : "Save login"}</button>
+            </div>
+          </form>
+        )}
+
+        {visibleCredentials.length > 0 && (
+          <div class="cn-connected">
+            {visibleCredentials.map((c) => {
+              const busy = !!pending["cr:" + c.id] || !!pending["cr-del:" + c.id];
+              const ownerAg = singleOwnerOf(c.agent_ids);
+              const boundVal = ownerAg ? ownerAg.id : "";
+              return (
+                <div class="cn-conn-item" key={c.id}>
+                  <div class="cn-conn-row">
+                    <span class="ag-dot ok" />
+                    <span class="cn-conn-ico">{APP_ICONS.browser}</span>
+                    <div class="cn-conn-meta">
+                      <b>{c.label} · {c.domain}</b>
+                      <small>{ownerAg?.name || "Shared"} · {c.username}{c.has_totp ? " · 2FA TOTP" : ""}{c.notes ? " · " + c.notes : ""}</small>
+                    </div>
+                    <div class="cn-conn-acts">
+                      {agents.length > 0 && (
+                        <select
+                          class="r-sel cn-agent-sel"
+                          aria-label={`Assigned bot for ${c.label}`}
+                          value={boundVal}
+                          disabled={busy}
+                          onChange={(e) => {
+                            const nextId = (e.target as HTMLSelectElement).value;
+                            const nextAg = agents.find((a) => a.id === nextId) || null;
+                            void withBusy("cr:" + c.id, async () => {
+                              const r = await postHook({
+                                action: "update_cred",
+                                id: c.id,
+                                agent_ids: nextId ? [nextId] : [],
+                              });
+                              if (r.ok) {
+                                setSiteCredentials((cur) =>
+                                  cur.map((x) => (x.id === c.id ? { ...x, agent_ids: nextId ? [nextId] : [] } : x))
+                                );
+                                setNotice(`Assigned ${c.label} login to ${nextAg?.name || "All bots"}.`);
+                              } else {
+                                setErr(r.error || "Could not reassign login.");
+                              }
+                            });
+                          }}
+                        >
+                          <option value="">Shared</option>
+                          {specialistChoices.map((a) => (
+                            <option key={a.id} value={a.id}>{a.name}</option>
+                          ))}
+                          {directorAgent && (
+                            <option value={directorAgent.id}>{directorAgent.name}</option>
+                          )}
+                        </select>
+                      )}
+                      <button type="button" class="pill sm quiet" disabled={busy} onClick={() => openEditCred(c)}>Edit</button>
+                      <button
+                        type="button"
+                        class="pill sm ag-danger-btn"
+                        disabled={busy}
+                        onClick={() =>
+                          void withBusy("cr-del:" + c.id, async () => {
+                            const r = await postHook({ action: "delete_cred", id: c.id });
+                            if (r.ok) setSiteCredentials((cur) => cur.filter((x) => x.id !== c.id));
+                            else setErr(r.error || "Could not remove saved login.");
+                          })
+                        }
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
 
       {/* Clean 2-column 1-click app buttons */}
       <section class="cn-sec" aria-label="Popular apps">

@@ -194,9 +194,10 @@ export class KnowledgeMap {
     this.grow = Float64Array.from(this.catSecs, (list) => { const k = list.reduce((t, s) => t + this.secs[s].notes.length, 0); return Math.min(4, Math.max(1, Math.sqrt(200 / Math.max(1, k)))); });
     this.grown = Float64Array.from(this.grow);
     this.secAt = new Float64Array(this.secs.length * 3); this.secR = new Float64Array(this.secs.length);
+    this.stepLast = 0; this.stepAcc = 0;
     try {
       this.space = new m.Space(this.host, {
-        seen: this.seen, still: () => this.still, density: sharp, step: () => this.step(),
+        seen: this.seen, still: () => this.still, density: sharp, step: (now: number) => this.step(now),
         pulsing: () => false, pick: (i) => this.onPick(i), hover: (i) => { this.hover = i; this.look(); this.onHover(i); },
         labels: () => this.names(), label: (key) => this.press(key),
       });
@@ -210,14 +211,22 @@ export class KnowledgeMap {
     return true;
   }
   /* look again whether it can be seen (Overview came back, the window was shown or hidden) */
-  wake() { if (!this.space) return; if (this.seen()) this.space.need(); else this.space.sleep(); }
+  wake() { if (!this.space) return; this.stepLast = 0; if (this.seen()) this.space.need(); else this.space.sleep(); }
 
-  /* one frame's worth of layout (see graph.ts' `step`) */
-  private step(): number {
-    const L = this.layout; if (!L || L.asleep) { if (L && !this.kept) { this.kept = true; keepRest(this.g.notes, L.pos); } if (!this.placed) this.clusters(); return 0; }
+  private stepLast = 0; private stepAcc = 0;
+  /* one frame's worth of layout (see graph.ts' `step`), paced to 60Hz steps regardless of 120Hz ProMotion refresh */
+  private step(now: number): number {
+    const L = this.layout; if (!L || L.asleep) { this.stepLast = 0; this.stepAcc = 0; if (L && !this.kept) { this.kept = true; keepRest(this.g.notes, L.pos); } if (!this.placed) this.clusters(); return 0; }
     let r: number; this.kept = false;
-    if (this.still) { const t0 = performance.now(); while (L.step() && performance.now() - t0 < 12); r = L.asleep ? 1 : 2; }
-    else r = L.step() ? 1 : 0;
+    if (this.still) { this.stepLast = 0; this.stepAcc = 0; const t0 = performance.now(); while (L.step() && performance.now() - t0 < 5); r = L.asleep ? 1 : 2; }
+    else {
+      const dt = this.stepLast && now > this.stepLast ? Math.min(50, now - this.stepLast) : 16.667;
+      this.stepLast = now;
+      this.stepAcc = Math.min(34, this.stepAcc + dt);
+      let steps = 0, alive = !L.asleep;
+      while (this.stepAcc >= 16.667 && steps < 2) { this.stepAcc -= 16.667; alive = L.step(); steps++; if (!alive) break; }
+      r = alive ? 1 : 0;
+    }
     this.placed = false;
     return r;
   }

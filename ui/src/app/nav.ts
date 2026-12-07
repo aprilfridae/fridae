@@ -6,6 +6,8 @@ import {
 import { paintBoard, stepsToStore, swarmFocus, swarmPrime } from "./board";
 import { host } from "../host";
 import { isAgentChatId, isDirectorChatId } from "../agents/servers";
+import { nameKey } from "../sidebar/model";
+import { setProjectScope } from "../sidebar/scope";
 
 export const chatPoke = () => fridaeApp().chat.poke();
 export const paintComposer = () => chatPoke();
@@ -87,6 +89,7 @@ export function paintView() {
 export function select(id: string) {
   const p = app.agents.get(id);
   if (!p) return;
+  if (app.current !== id) fridaeApp().chat.closeBtw();
   app.openSeq++;
   if (app.pendingSelect && app.pendingSelect.id !== id) app.pendingSelect = null;
   app.current = id;
@@ -104,6 +107,7 @@ export function select(id: string) {
 }
 
 export function showDraft(key: string) {
+  fridaeApp().chat.closeBtw();
   app.openSeq++;
   app.current = null;
   app.draftOn = true;
@@ -151,18 +155,20 @@ function setViewNow(v: string) {
   paintView();
   sideToStore();
   paintBoard();
-  if (v !== "chat") { closeSetup(); closeUsage(); closeRoutines(); closeProject(); }
+  if (v !== "chat") { fridaeApp().chat.closeBtw(); closeSetup(); closeUsage(); closeRoutines(); closeProject(); }
   if (v === "promos") fridaeApp().promos.open();
   else if (v === "newproj") fridaeApp().newProject.open();
   else if (v === "all") openAll();
   else fridaeApp().chat.focus();
 }
 
-export async function ensureChat(key: string, fresh?: boolean) {
+export async function ensureChat(key: string, fresh?: boolean, account?: string) {
   if (app.ensuring) return null;
   app.ensuring = true;
   try {
     const m = machineOf(key), there = isHome(key) ? "" : key;
+    const wantAi = app.draftAi || defaultAi();
+    app.draftAi = null;
     const p = fresh
       ? null
       : [...app.agents.values()].find(
@@ -179,23 +185,44 @@ export async function ensureChat(key: string, fresh?: boolean) {
             machineOf(x.id) === m
         );
     let id = p && p.id;
+    let createdProject: any = null;
     if (!id) {
-      const r = await api(m ? fridaeApp().remote.at(m, "/api/new") : "/api/new", { ai: defaultAi() });
+      const r = await api(m ? fridaeApp().remote.at(m, "/api/new") : "/api/new", {
+        ai: wantAi,
+        project: there || undefined,
+        account: account || undefined,
+      });
       if (!r.ok) { note("All eight agents are busy. Close a chat you are done with, then try again."); return; }
       id = r.agent;
-    }
-    if (there) app.wantProj[id] = key;
-    const wantAi = app.draftAi || defaultAi();
-    app.draftAi = null;
-    if (chatAi(pane(id)) !== wantAi) { await api("/api/ai", { agent: id, choice: wantAi }); pane(id).ai = wantAi; }
-    if (app.draftSeed[key]) { pane(id).seed = app.draftSeed[key]; delete app.draftSeed[key]; }
-    if (there) {
-      const r = await api("/api/project", { agent: id, action: "use", path: key });
-      if (r && r.ok && r.project) {
-        const q = pane(id);
-        q.project = r.project;
-        if (q.start) { q.start.step = startStep(r.project); q.start.paint(); }
+      createdProject = r.project || null;
+      if (there) app.wantProj[id] = key;
+      const q = pane(id);
+      q.ai = wantAi;
+      if (createdProject) {
+        q.project = createdProject;
+        if (q.start) { q.start.step = startStep(createdProject); q.start.paint(); }
       }
+      if (app.draftSeed[key]) { q.seed = app.draftSeed[key]; delete app.draftSeed[key]; }
+    } else {
+      if (there) app.wantProj[id] = key;
+      if (app.draftSeed[key]) { pane(id).seed = app.draftSeed[key]; delete app.draftSeed[key]; }
+      const ops: Promise<any>[] = [];
+      if (chatAi(pane(id)) !== wantAi) {
+        ops.push(api("/api/ai", { agent: id, choice: wantAi }).then(() => { pane(id).ai = wantAi; }));
+      }
+      if (there) {
+        ops.push(api("/api/project", { agent: id, action: "use", path: key }).then((r) => {
+          if (r && r.ok && r.project) {
+            const q = pane(id);
+            q.project = r.project;
+            if (q.start) { q.start.step = startStep(r.project); q.start.paint(); }
+          }
+        }));
+      }
+      if (account) {
+        ops.push(api("/api/chat-account", { agent: id, account }).catch(() => {}));
+      }
+      if (ops.length) await Promise.all(ops);
     }
     if (app.curProj === key) select(id);
     return id;
@@ -260,8 +287,20 @@ export async function projectRenamed(path: string, name: string) {
 export async function projectDeleted(path: string) {
   try { app.projects = await readProjects(); } catch {}
   delete app.rvAll[path];
-  if (app.curProj === path || app.homeProj === path) { app.homeProj = null; showAll(); }
-  else { sideToStore(); paintView(); }
+  if (app.curProj === path || app.homeProj === path) {
+    const rest = projList();
+    if (rest.length > 0) {
+      setProjectScope(nameKey(rest[0]));
+      showProject(rest[0].path, "chat");
+    } else {
+      setProjectScope("");
+      app.homeProj = null;
+      showNewProject();
+    }
+  } else {
+    sideToStore();
+    paintView();
+  }
   reviewToStore();
 }
 

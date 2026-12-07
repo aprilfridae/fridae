@@ -282,6 +282,86 @@ class Build(unittest.TestCase):
         finally:
             shutil.rmtree(out, ignore_errors=True)
 
+    def test_walk_filters_bundles_gitignore_minified_and_caps_docs(self):
+        project = tempfile.mkdtemp()
+        try:
+            write(project, ".gitignore", "ignored_dir/\n*.gen.py\n")
+            write(project, "sub/.gitignore", "sub_ignored.py\n")
+            write(project, "src/app.py", "def ok(): return 1\n")
+            write(project, "build-out/App/_internal/py/x.py", "def skip1(): pass\n")
+            write(project, "SomeApp.app/Contents/MacOS/foo.py", "def skip2(): pass\n")
+            write(project, "ignored_dir/a.py", "def skip3(): pass\n")
+            write(project, "src/x.gen.py", "def skip4(): pass\n")
+            write(project, "sub/keep.py", "def keep(): return 2\n")
+            write(project, "sub/sub_ignored.py", "def skip5(): pass\n")
+            write(project, "web/app.min.js", "function a(){return 1}\n")
+            write(project, "web/bigbundle.js", ("var x=1;" * 1500))
+            write(project, "web/clean.js", "export function hi() {\n  return 1;\n}\n")
+            write(project, "README.md", "# Root Doc\n")
+            for i in range(cm.MAX_DOCS + 15):
+                write(project, "notes/n%03d.md" % i, "# Note %d\n" % i)
+            rels = [r for r, _ in cm._walk(project)]
+            self.assertIn("src/app.py", rels)
+            self.assertIn("sub/keep.py", rels)
+            self.assertIn("web/clean.js", rels)
+            self.assertIn("README.md", rels)
+            for gone in ("build-out/App/_internal/py/x.py", "SomeApp.app/Contents/MacOS/foo.py",
+                         "ignored_dir/a.py", "src/x.gen.py", "sub/sub_ignored.py",
+                         "web/app.min.js", "web/bigbundle.js"):
+                self.assertNotIn(gone, rels)
+            docs = [r for r in rels if os.path.splitext(r)[1].lower() in cm.DOC_EXTS]
+            self.assertEqual(len(docs), cm.MAX_DOCS)
+            self.assertIn("README.md", docs)
+        finally:
+            shutil.rmtree(project, ignore_errors=True)
+
+    def test_zero_change_skips_graphify_and_upgrade_cleans_shadow(self):
+        from unittest import mock
+        project, out = tempfile.mkdtemp(), tempfile.mkdtemp()
+        try:
+            write(project, "main.py", "def hello():\n    return 42\n")
+            st1 = cm.build(project, out)
+            self.assertTrue(st1["ok"], st1)
+            with mock.patch.object(cm, "run_graphify", side_effect=AssertionError("must not re-run")) as _:
+                st2 = cm.build(project, out)
+            self.assertTrue(st2["ok"], st2)
+            self.assertEqual(st2["changed"], 0)
+
+            seen_argvs = []
+            real_run = cm.run_graphify
+
+            def track(argv):
+                seen_argvs.append(list(argv))
+                if len(seen_argvs) == 1:
+                    return 1, "simulated incremental failure"
+                return real_run(argv)
+
+            write(project, "extra.py", "def extra():\n    return 1\n")
+            with mock.patch.object(cm, "run_graphify", side_effect=track):
+                st3 = cm.build(project, out)
+            self.assertTrue(st3["ok"], st3)
+            self.assertEqual(seen_argvs[0], ["update", os.path.join(out, "shadow")])
+            self.assertEqual(seen_argvs[1], ["update", os.path.join(out, "shadow"), "--force"])
+
+            # Simulate an older CLEANER record holding a stale excluded file in shadow/
+            stale_shadow = os.path.join(out, "shadow", "build-out", "old.py")
+            os.makedirs(os.path.dirname(stale_shadow), exist_ok=True)
+            with open(stale_shadow, "w", encoding="utf-8") as f:
+                f.write("x = 1\n")
+            sync_path = os.path.join(out, "sync.json")
+            with open(sync_path, encoding="utf-8") as f:
+                rec = json.load(f)
+            rec["cleaner"] = cm.CLEANER - 1
+            rec["files"]["build-out/old.py"] = "1:1"
+            with open(sync_path, "w", encoding="utf-8") as f:
+                json.dump(rec, f)
+            cm.sync_shadow(project, out)
+            self.assertFalse(os.path.exists(stale_shadow))
+            self.assertFalse(os.path.exists(os.path.join(out, "shadow", "build-out")))
+        finally:
+            shutil.rmtree(project, ignore_errors=True)
+            shutil.rmtree(out, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

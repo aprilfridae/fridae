@@ -273,7 +273,7 @@ pub fn askpass_main() -> Option<i32> {
 /// The program git runs as its askpass helper: this app. (Tests run the app built beside the test program: cargo
 /// builds it for `tests/askpass.rs`.)
 fn askpass_program() -> Option<PathBuf> {
-    let me = std::env::current_exe().ok()?;
+    let me = crate::paths::current_exe()?;
     #[cfg(test)]
     return me.ancestors().skip(1).map(|d| d.join(if cfg!(windows) { "fridae.exe" } else { "fridae" })).find(|p| p.is_file());
     #[allow(unreachable_code)]

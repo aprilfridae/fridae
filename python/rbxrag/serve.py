@@ -21,6 +21,7 @@ import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import rbxpaths
 import rbxvault
 from rbxrag.engine import NeedsRebuild, TooBig
 
@@ -34,7 +35,7 @@ class NotReady(Exception):
 
 
 class Service:
-    def __init__(self, mode, factory, clock=time.monotonic, throttle=THROTTLE, big=BIG_CHANGE, idle_unload=480.0):
+    def __init__(self, mode, factory, clock=time.monotonic, throttle=THROTTLE, big=BIG_CHANGE, idle_unload=180.0):
         self.mode = mode
         self.factory = factory  # () -> rbxrag.engine.Engine; loads the models and opens the index
         self.clock = clock
@@ -81,8 +82,13 @@ class Service:
             if self.clock() - self._last_use < self.idle_unload:
                 return
             emb = getattr(self.engine, "emb", None)
+            kw = getattr(self.engine, "keyword", None)
         if emb is not None and hasattr(emb, "release"):
             emb.release()
+        if kw is not None and hasattr(kw, "release"):
+            kw.release()
+        import gc
+        gc.collect()
 
     # ------------------------------------------------------------ building
     def start(self, full=False):
@@ -100,6 +106,7 @@ class Service:
             self.progress = {"step": step, "fraction": round(float(fraction), 4)}
 
     def _build(self, full):
+        rbxpaths.lower_priority(qos=True)
         try:
             with self._state:
                 eng = self.engine
@@ -136,6 +143,7 @@ class Service:
             self._bg = True
 
         def run():
+            rbxpaths.lower_priority(qos=True)
             try:
                 stats = self.engine.sync(project, self._on_progress)
                 if stats is not None:
@@ -444,6 +452,12 @@ def run(mode, data, port, token_file, qdrant_url=None, qdrant_key_file=None, oll
     # set before fastembed (and huggingface_hub) are imported: a query never reaches the network
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
+    # cap tokenizer / BLAS thread fan-out before fastembed, tokenizers or numpy load
+    for k, v in (("TOKENIZERS_PARALLELISM", "false"), ("RAYON_NUM_THREADS", "1"),
+                 ("OMP_NUM_THREADS", "2"), ("OPENBLAS_NUM_THREADS", "2"),
+                 ("MKL_NUM_THREADS", "2"), ("VECLIB_MAXIMUM_THREADS", "2")):
+        os.environ.setdefault(k, v)
+    rbxpaths.lower_priority(qos=False)
     out = out or (lambda line: print(line, flush=True))
     token = read_token(token_file)
     key = read_token(qdrant_key_file) if qdrant_key_file else None

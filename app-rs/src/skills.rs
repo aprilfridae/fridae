@@ -37,6 +37,32 @@ struct Kept {
 type Print = (Vec<Option<SystemTime>>, u64);
 
 static CACHE: Mutex<Option<HashMap<(String, String, String), Kept>>> = Mutex::new(None);
+static CATALOG_REFRESHING: Mutex<Option<HashSet<(String, String, String)>>> = Mutex::new(None);
+static PRINT_CACHE: Mutex<Option<HashMap<String, (Instant, Print)>>> = Mutex::new(None);
+
+/// Resolves a swarm git worktree path back to its main repository root so worktree agents share the warm skill cache.
+fn canonical_project(project: Option<&str>) -> Option<String> {
+    let raw = project?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let git_file = Path::new(raw).join(".git");
+    if git_file.is_file()
+        && let Ok(txt) = std::fs::read_to_string(&git_file)
+        && let Some(dir) = txt.lines().next().and_then(|l| l.strip_prefix("gitdir:"))
+    {
+        let dir = PathBuf::from(dir.trim());
+        let resolved = if dir.is_absolute() { dir } else { Path::new(raw).join(dir) };
+        let s = resolved.to_string_lossy();
+        if let Some(at) = s.find("/.git/worktrees/").or_else(|| s.find("\\.git\\worktrees\\")) {
+            let root = Path::new(&s[..at]);
+            if root.is_dir() {
+                return Some(root.to_string_lossy().into_owned());
+            }
+        }
+    }
+    Some(raw.to_string())
+}
 
 /// The user's own Claude Code folder (`CLAUDE_CONFIG_DIR` when the app was started with one), as `accounts` reads it.
 fn users_claude() -> PathBuf {
@@ -52,7 +78,6 @@ fn watched(project: Option<&str>) -> Vec<PathBuf> {
         claude.join("skills"),
         claude.join("settings.json"),
         claude.join("plugins").join("installed_plugins.json"),
-        home.join(".claude.json"),
     ];
     for base in [claude.join("plugins").join("synced"), claude.join("skills").join("synced")] {
         out.push(base.clone());
@@ -137,8 +162,21 @@ fn library_names(dir: &Path) -> u64 {
 /// The print of the skills for a project: taken after a list or the index was made, so what the making itself wrote
 /// (an import once a minute) is part of the kept print and does not make the next turn make it again.
 fn print_of(project: Option<&str>) -> Print {
+    let canon = canonical_project(project);
+    let key = canon.clone().unwrap_or_default();
+    if cfg!(not(test)) {
+        if let Some((at, p)) = PRINT_CACHE.lock().unwrap().as_ref().and_then(|m| m.get(&key)).cloned()
+            && at.elapsed() < Duration::from_secs(3)
+        {
+            return p;
+        }
+    }
     // the user's library (Knowledge's category folders, and the old <home>/skills until it is moved), counted by names
-    (fingerprint(&watched(project)), library_names(&PATHS.home.join("skills")).wrapping_mul(31).wrapping_add(knowledge_names(&PATHS.home.join("Knowledge"))))
+    let p = (fingerprint(&watched(canon.as_deref())), library_names(&PATHS.home.join("skills")).wrapping_mul(31).wrapping_add(knowledge_names(&PATHS.home.join("Knowledge"))));
+    if cfg!(not(test)) {
+        PRINT_CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert(key, (Instant::now(), p.clone()));
+    }
+    p
 }
 
 /// The command that prints the catalog: the module itself when the kit runs from source, else the bundled program.
@@ -215,16 +253,39 @@ pub fn catalog(ai: &str, kind: &str, project: Option<&str>, claude_config: Optio
     // every AI but Claude gets the same list
     let who = if ai == "claude" { "claude" } else { "other" };
     let kind = if matches!(kind, "game" | "plain") { kind } else { "" };
-    let key = (format!("{who}/{kind}"), project.unwrap_or("").to_string(), claude_config.map(|p| p.display().to_string()).unwrap_or_default());
-    if let Some(k) = CACHE.lock().unwrap().as_ref().and_then(|c| c.get(&key)) {
-        if k.print == print_of(project) && k.made.elapsed() < KEEP {
-            return k.text.clone();
+    let canon = canonical_project(project);
+    let eff_project = canon.as_deref();
+    let key = (format!("{who}/{kind}"), eff_project.unwrap_or("").to_string(), claude_config.map(|p| p.display().to_string()).unwrap_or_default());
+    let cached = CACHE.lock().unwrap().as_ref().and_then(|c| c.get(&key)).map(|k| (k.print.clone(), k.made, k.text.clone()));
+    if let Some((old_print, made, cached_text)) = cached {
+        let stale = made.elapsed() >= KEEP || old_print != print_of(eff_project);
+        if stale {
+            let first = CATALOG_REFRESHING.lock().unwrap().get_or_insert_with(HashSet::new).insert(key.clone());
+            if first {
+                let (who_s, kind_s, proj_s, cfg_s, key_c) = (who.to_string(), kind.to_string(), eff_project.map(str::to_string), claude_config.map(Path::to_path_buf), key.clone());
+                std::thread::spawn(move || {
+                    struct Reset((String, String, String));
+                    impl Drop for Reset {
+                        fn drop(&mut self) {
+                            if let Some(m) = CATALOG_REFRESHING.lock().unwrap().as_mut() {
+                                m.remove(&self.0);
+                            }
+                        }
+                    }
+                    let _reset = Reset(key_c.clone());
+                    if let Some(text) = make(&who_s, &kind_s, proj_s.as_deref(), cfg_s.as_deref()) {
+                        let print = print_of(proj_s.as_deref());
+                        CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert(key_c, Kept { made: Instant::now(), print, text });
+                    }
+                });
+            }
         }
+        return cached_text;
     }
-    let Some(text) = make(who, kind, project, claude_config) else {
+    let Some(text) = make(who, kind, eff_project, claude_config) else {
         return String::new();
     };
-    let print = print_of(project);
+    let print = print_of(eff_project);
     CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert(key, Kept { made: Instant::now(), print, text: text.clone() });
     text
 }
@@ -249,7 +310,7 @@ const SUGGEST_MAX: usize = 3;
 const GATE_WORDS: usize = 3;
 /// How long the index service may take to answer before the keywords do.
 #[cfg_attr(test, allow(dead_code))]
-const SUGGEST_WAIT: Duration = Duration::from_millis(300);
+const SUGGEST_WAIT: Duration = Duration::from_millis(120);
 /// Light's (BAAI/bge-small-en-v1.5) floor and band: a hit's cosine at least this, and within this of the best one.
 /// Measured: 23/34 hit, 1.44 shown and 0.71 off-target a turn, 0/6 follow-ups. No floor met the aim of under one
 /// off-target in three turns with useful hits (0.67 does at 9/34), so this is the trade-off: 0.59 lets a follow-up
@@ -546,8 +607,24 @@ fn index_for(project: Option<&str>, claude_config: Option<&Path>) -> Option<Arc<
 /// finds it ready. The key is the one `suggest_for` reads: a project folder that is not there is no project. Called
 /// when the server starts and when a chat is made, reopened or given a project.
 pub fn warm(project: Option<&str>) {
-    let project = project.filter(|p| Path::new(p).is_dir());
-    let _ = index_for(project, None);
+    let proj = project.filter(|p| Path::new(p).is_dir()).map(str::to_string);
+    if cfg!(test) {
+        let _ = index_for(proj.as_deref(), None);
+        return;
+    }
+    std::thread::spawn(move || {
+        let _ = index_for(proj.as_deref(), None);
+        let canon = canonical_project(proj.as_deref());
+        let kinds: &[&str] = match canon.as_deref() {
+            Some(p) if crate::projects::is_game(p) => &["game"],
+            Some(_) => &["plain"],
+            None => &["plain", "game"],
+        };
+        for k in kinds {
+            let _ = catalog("gemini", k, canon.as_deref(), None);
+            let _ = catalog("claude", k, canon.as_deref(), None);
+        }
+    });
 }
 
 /// The message box's `/` list (`/api/skill-list`): each library skill's id, description, which kind of project it is
@@ -1966,5 +2043,20 @@ mod tests {
         let w = watched(Some("/tmp/some game"));
         assert!(w.contains(&PathBuf::from("/tmp/some game/.claude/skills")) && w.contains(&PathBuf::from("/tmp/some game/.agents/skills")));
         assert!(!watched(None).iter().any(|p| p.starts_with("/tmp/some game")));
+    }
+
+    #[test]
+    fn canonical_project_resolves_git_worktree_to_main_repo() {
+        let base = crate::paths::test_dir("skills-wt");
+        let _ = std::fs::remove_dir_all(&base);
+        let main = base.join("repo");
+        let wt_git = main.join(".git/worktrees/w1");
+        let wt = base.join("w1");
+        std::fs::create_dir_all(&wt_git).unwrap();
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(wt.join(".git"), format!("gitdir: {}\n", wt_git.display())).unwrap();
+
+        assert_eq!(canonical_project(Some(wt.to_str().unwrap())), Some(main.to_string_lossy().into_owned()));
+        assert_eq!(canonical_project(Some(main.to_str().unwrap())), Some(main.to_string_lossy().into_owned()));
     }
 }

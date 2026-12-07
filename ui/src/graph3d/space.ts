@@ -161,7 +161,8 @@ export class Space {
   /* px on the right covered by a panel: the view's middle (what the camera looks at) moves to the middle of the
      part left uncovered, easing there (`inset` now, `insetTo` where it goes) */
   private inset = 0; private insetTo = 0;
-  raf = 0; private tm = 0; private asked = false; private zoomGoal = 0; private then = 0; frames = 0; drawn = 0; private last = 0; private down: null | { x: number; y: number; moved: boolean } = null; hovered = -1;
+  private baseDamping = 0.12;
+  raf = 0; private asked = false; private zoomGoal = 0; private then = 0; frames = 0; drawn = 0; private last = 0; private down: null | { x: number; y: number; moved: boolean } = null; hovered = -1;
   private off: (() => void)[] = [];
   private v = new Vector3();
 
@@ -492,12 +493,13 @@ export class Space {
     this.go(t, near, ms);
   }
   /* while the user has not moved the camera, it keeps everything in view as the points settle: true while it eases */
-  private follow() {
+  private follow(dt: number) {
     if (this.mine || this.anim || !this.n) return false;
     const b = this.bounds(), c = this.controls, want = this.distFor(b.r);
     const dir = this.camera.position.clone().sub(c.target); const d = dir.length() || 1; dir.divideScalar(d);
     const near = Math.abs(want - d) < want * 0.004 && c.target.distanceTo(b.c) < want * 0.002;
-    const k = this.hooks.still() || near ? 1 : 0.08;
+    const scale = dt > 0 ? dt / 16.667 : 1;
+    const k = this.hooks.still() || near ? 1 : (1 - Math.pow(1 - 0.08, scale));
     c.target.lerp(b.c, k);
     this.camera.position.copy(c.target).addScaledVector(dir, d + (want - d) * k);
     return !near;
@@ -506,10 +508,12 @@ export class Space {
   /* a panel now covers `px` on the right of the view (0: none) */
   setInset(px: number) { px = Math.max(0, Math.round(px)); if (px === this.insetTo) return; this.insetTo = px; this.need(); }
   /* the camera's picture slid so its middle is the uncovered part's middle; true while it is still sliding */
-  private slide() {
+  private slide(dt: number) {
     if (this.inset === this.insetTo) return false;
     const d = this.insetTo - this.inset;
-    this.inset = this.hooks.still() || Math.abs(d) < 0.5 ? this.insetTo : this.inset + d * 0.15;
+    const scale = dt > 0 ? dt / 16.667 : 1;
+    const k = this.hooks.still() || Math.abs(d) < 0.5 ? 1 : (1 - Math.pow(1 - 0.15, scale));
+    this.inset = k === 1 ? this.insetTo : this.inset + d * k;
     this.view();
     return this.inset !== this.insetTo;
   }
@@ -521,26 +525,19 @@ export class Space {
 
   /* Draw once more soon (something changed). Only while the view can be seen. */
   need() { this.asked = true; this.ask(); }
-  /* (a frame soon, without saying anything changed: the view's own next step, or a twinkle) */
+  /* (the view's own next rAF step: motion or twinkle rendered at full display refresh rate) */
   private ask() {
-    if (this.tm) { clearTimeout(this.tm); this.tm = 0; }
     if (!this.raf && this.hooks.seen()) this.raf = requestAnimationFrame((t) => this.frame(t));
-  }
-  /* the next twinkle: only the sky and the stars' own light changing, so it waits for its turn instead of waking the
-     window every time the screen is refreshed */
-  private twinkle(wait: number) {
-    if (this.tm || this.raf) return;
-    this.tm = window.setTimeout(() => { this.tm = 0; this.ask(); }, Math.max(0, wait));
   }
   /* Move the names once more soon, without drawing the picture again (the pointer moved: names near it come and go) */
   needLabels() {
     if (this.raf || this.lraf || !this.hooks.seen()) return;
     this.lraf = requestAnimationFrame(() => { this.lraf = 0; if (this.raf || !this.hooks.seen()) return; this.camera.updateMatrixWorld(); this.place(); });
   }
-  /* a frame (or the next twinkle) is waiting to be drawn */
-  get waiting() { return !!(this.raf || this.tm); }
+  /* a frame is waiting to be drawn */
+  get waiting() { return !!this.raf; }
   /* the view went out of sight: no frame is waiting */
-  sleep() { if (this.tm) clearTimeout(this.tm); this.tm = 0; if (this.raf) cancelAnimationFrame(this.raf); this.raf = 0; if (this.lraf) cancelAnimationFrame(this.lraf); this.lraf = 0; if (this.hraf) cancelAnimationFrame(this.hraf); this.hraf = 0; }
+  sleep() { if (this.raf) cancelAnimationFrame(this.raf); this.raf = 0; if (this.lraf) cancelAnimationFrame(this.lraf); this.lraf = 0; if (this.hraf) cancelAnimationFrame(this.hraf); this.hraf = 0; }
 
   private frame(now: number) {
     this.raf = 0; this.frames++;
@@ -563,14 +560,15 @@ export class Space {
       if (t >= 1) this.anim = null; else flying = true;
     }
     const zooming = this.zoom(dt, still);
-    const easing = this.follow() || this.slide();
+    const easing = this.follow(dt) || this.slide(dt);
+    this.controls.dampingFactor = still ? this.baseDamping : (1 - Math.pow(1 - this.baseDamping, (dt || 16.667) / 16.667));
     const turning = this.controls.update();
-    /* (the dark sky's stars twinkle: drawn on, 25 times a second, while the view is seen) */
+    /* (the dark sky's stars twinkle smoothly at native display refresh rate while the view is seen) */
     const pulsing = !still && (!light() || this.hooks.pulsing() || this.icons.some((ic) => ic.spin));
     const busy = moving || flying || easing || turning || zooming;
     /* (a frame only for the twinkle moves nothing, so the names are left where they are; a quarter second at most) */
-    if (busy || asked || !pulsing || now - this.last >= 36) { this.last = now; this.draw(now, busy || asked || !pulsing || now - this.placed > 250); }
-    if (busy) this.ask(); else if (pulsing) this.twinkle(40 - (performance.now() - this.last));
+    if (busy || asked || !pulsing || true) { this.last = now; this.draw(now, busy || asked || !pulsing || now - this.placed > 250); }
+    if (busy || pulsing) this.ask();
   }
 
   /* The wheel brings the camera nearer or farther smoothly: each turn of it moves where the camera is going

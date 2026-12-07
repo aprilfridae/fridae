@@ -259,6 +259,40 @@ class EngineCases:
             hits = eng.query("build a rocket from scrap metal", ["vault", "yours", "guides"], 3, None)
         self.assertEqual(hits[0]["title"], "Charlie")
 
+    def test_kit_relocation_repaths_without_reembedding(self):
+        app_a_note = write(os.path.join(self.tmp, "AppA", "_internal", "vault", "Reloc.md"),
+                           "# Reloc\n\n## Portals\n\nRelocation keeps crystal embeddings intact.\n")
+        app_a_skill = write(os.path.join(self.tmp, "AppA", "_internal", "skills", "reloc-skill", "SKILL.md"),
+                            "---\nname: reloc-skill\ndescription: Relocate crystal embeddings cleanly.\n"
+                            "examples: [relocate crystals]\n---\nBody.\n")
+        self.files = [("vault", "Reloc", app_a_note), ("skills", "reloc-skill", app_a_skill + chunks.SKILL_KEY)]
+        emb = FakeEmbedders()
+        eng = self.engine(emb=emb)
+        first = eng.sync()
+        self.assertGreater(first["embedded"], 0)
+        embedded_before = emb.dense_calls
+
+        app_b_note = write(os.path.join(self.tmp, "AppB", "_internal", "vault", "Reloc.md"),
+                           "# Reloc\n\n## Portals\n\nRelocation keeps crystal embeddings intact.\n")
+        app_b_skill = write(os.path.join(self.tmp, "AppB", "_internal", "skills", "reloc-skill", "SKILL.md"),
+                            "---\nname: reloc-skill\ndescription: Relocate crystal embeddings cleanly.\n"
+                            "examples: [relocate crystals]\n---\nBody.\n")
+        shutil.rmtree(os.path.join(self.tmp, "AppA"))
+        self.files = [("vault", "Reloc", app_b_note), ("skills", "reloc-skill", app_b_skill + chunks.SKILL_KEY)]
+
+        stats = eng.sync()
+        self.assertEqual(stats["embedded"], 0)
+        self.assertEqual(stats["removed"], 0)
+        self.assertEqual(emb.dense_calls, embedded_before)
+        hits = eng.query("crystal embeddings portals", ["vault"], 2, None)
+        self.assertEqual(hits[0]["path"], app_b_note)
+        sug = eng.suggest("relocate crystals", "", 2)
+        self.assertEqual(sug[0]["id"], "reloc-skill")
+
+        again = self.engine()
+        self.assertEqual(again.sync()["embedded"], 0)
+        self.assertEqual(again.query("crystal embeddings portals", ["vault"], 2, None)[0]["path"], app_b_note)
+
     def test_superseded_through_the_sidecar(self):
         # the sidecar marks shipped notes (Bravo is the vault's); an entry names no note of the user's of that title
         home = os.path.join(self.tmp, "home")
@@ -736,3 +770,23 @@ class OllamaHiccupTest(unittest.TestCase):
         d, calls = self._dense([])
         self.assertEqual(len(d.embed(["x"] * 150)), 150)
         self.assertEqual(calls, [64, 64, 22])
+
+
+class KeywordRankerReleaseTests(unittest.TestCase):
+    def test_release_drops_and_reloads_cleanly(self):
+        tmp = tempfile.mkdtemp(prefix="kw-rel-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        kb = os.path.join(tmp, "Knowledge", "Roblox")
+        write(os.path.join(kb, "Saving.md"), "# Saving\n\n## DataStores\n\nUse UpdateAsync for coins.\n")
+        import rbxvault
+        with mock.patch.object(rbxvault, "KB", kb), mock.patch.object(rbxpaths, "HOME_DIR", tmp):
+            kw = engine.KeywordRanker(background=False)
+            hits1 = kw("UpdateAsync coins", ["vault"], 5, "")
+            self.assertTrue(hits1)
+            self.assertIsNotNone(kw._idx)
+            kw.release()
+            self.assertIsNone(kw._idx)
+            self.assertEqual(kw._docs, {})
+            hits2 = kw("UpdateAsync coins", ["vault"], 5, "")
+            self.assertEqual(hits1, hits2)
+            self.assertIsNotNone(kw._idx)

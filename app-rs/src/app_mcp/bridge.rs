@@ -78,10 +78,14 @@ pub fn main() -> i32 {
     main_with(|k| std::env::var(k).ok(), std::io::stdin(), out, &mut std::io::stderr())
 }
 
+static HTTP_AGENT: std::sync::LazyLock<ureq::Agent> = std::sync::LazyLock::new(|| {
+    ureq::Agent::config_builder().http_status_as_error(false).proxy(None).build().into()
+});
+
 /// One request over HTTP: no time limit (an Allow/Don't card waits up to 10 minutes) and no proxy (the endpoint is on
 /// 127.0.0.1). A non-2xx status is an answer, not an error.
 pub fn http_send(method: &str, cfg: &BridgeConfig, headers: &Headers, body: &str) -> Result<HttpAnswer, String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).proxy(None).build().into();
+    let agent: &ureq::Agent = &HTTP_AGENT;
     let answer = if method == "DELETE" {
         let mut req = agent.delete(&cfg.endpoint);
         for (n, v) in headers {

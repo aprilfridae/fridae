@@ -11,6 +11,7 @@
      project, and "away" closes it where it was (kept there, out of the lists).
    Nothing is put away until the other computer has it: a failure leaves the chat where it was. */
 import { api } from "../api";
+import { host } from "../host";
 import { H } from "../chat/host";
 import { poke } from "../chat/chatStore";
 import { sayChip } from "./notice";
@@ -127,6 +128,7 @@ async function go(id: string, tries = 0) {
   const away = await call(from, { action: "away", agent: bare(id), move: want.move });
   delete pending[id];
   if (!away || !away.ok) sayChip("The chat runs on " + nameOf(to) + " now, but " + nameOf(from) + " couldn't put its old copy away. You can delete that one.");
+  await Promise.resolve(host.reloadSaved()).catch(() => {});
   /* a project made there for the copy is in the list at once, so the chat stays under its project */
   if (there && H.loadProjects) await Promise.resolve(H.loadProjects()).catch(() => {});
   /* (api() already gives ids of another computer's answer in the page's names) */
@@ -134,5 +136,6 @@ async function go(id: string, tries = 0) {
   /* its events come in with the other computer's next poll: shown in front as soon as it is there */
   for (let i = 0; i < 100 && !(H.agents && H.agents.has(next)); i++) await new Promise((r) => setTimeout(r, 150));
   if (front && H.agents && H.agents.has(next)) H.select(next);
+  if (H.loadHistory) H.loadHistory();
   poke();
 }

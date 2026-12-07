@@ -123,12 +123,21 @@ fn self_test(message: &str) {
     agents::shut_down();
 }
 
-/// Apps opened from Finder, the Dock or a Linux desktop launcher get a bare PATH; add the places Claude Code, Cursor,
-/// OpenCode, Homebrew, npm and snaps put their programs (`paths::gui_path`).
+/// Apps opened from Finder, the Dock or a Linux desktop launcher get a bare PATH; hydrate `PATH`, `__MISE_DIFF`, and
+/// `JAVA_HOME` from the user's real login shell (merged with `paths::gui_path` as safety net) before any threads spawn.
 #[cfg(unix)]
 fn widen_path() {
-    let now: Vec<std::path::PathBuf> = env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect();
-    if let Ok(p) = env::join_paths(paths::gui_path(&paths::home_dir(), cfg!(target_os = "macos"), &now)) {
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    for (k, v) in paths::capture_login_env() {
+        if k == "PATH" {
+            dirs.extend(env::split_paths(&v));
+        } else if env::var_os(&k).is_none() {
+            // SAFETY: called first thing in main, before any other thread starts
+            unsafe { env::set_var(&k, &v) };
+        }
+    }
+    dirs.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
+    if let Ok(p) = env::join_paths(paths::gui_path(&paths::home_dir(), cfg!(target_os = "macos"), &dirs)) {
         // SAFETY: called first thing in main, before any other thread starts
         unsafe { env::set_var("PATH", p) };
     }
@@ -184,6 +193,7 @@ fn app_services_with_web(web_cfg: Option<web_ui::WebConfig>) -> Result<(String, 
 }
 
 fn main() {
+    paths::tune_allocator();
     // started by git as its askpass helper for a GitHub push the user pressed (github.rs): answer and end
     if let Some(code) = github::askpass_main() {
         std::process::exit(code);
@@ -247,7 +257,7 @@ fn main() {
         Ok(l) => l,
         Err(e) => {
             eprintln!("{e}");
-            std::process::exit(1);
+            std::process::exit(headless::EXIT_CODE_STATE_DIR_OWNED);
         }
     };
     // an update that finished downloading last time goes in before anything starts: no agent, knowledge index or

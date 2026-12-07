@@ -418,6 +418,14 @@ fn relay_err((code, message): (String, String)) -> Failure {
 }
 
 pub(super) fn list(call: &Call, args: &Map<String, Value>) -> Outcome {
+    list_inner(call, args, false)
+}
+
+pub(super) fn list_fast(call: &Call, args: &Map<String, Value>) -> Outcome {
+    list_inner(call, args, true)
+}
+
+fn list_inner(call: &Call, args: &Map<String, Value>, cached_remote: bool) -> Outcome {
     let caller = access::read_caller(call.scope)?;
     let all = opt_bool(args, "allProjects")?.unwrap_or(false);
     let machine_filter = opt_text(args, "machine")?.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
@@ -436,7 +444,9 @@ pub(super) fn list(call: &Call, args: &Map<String, Value>) -> Outcome {
     let limit = opt_int(args, "limit", 1, 100)?.unwrap_or(10) as usize;
     let mut chats: Vec<Value> = if machine_filter.is_none() {
         let mut local: Vec<Value> = agents::agents().iter().filter(|a| in_scope(&scope, a.project().as_deref())).map(|a| open_item(a)).collect();
-        local.extend(agents::history().iter().filter(|c| in_scope(&scope, c["project"].as_str())).map(|c| saved_item(c, None)));
+        if statuses.iter().any(|s| s == "closed") {
+            local.extend(agents::history().iter().filter(|c| in_scope(&scope, c["project"].as_str())).map(|c| saved_item(c, None)));
+        }
         local
     } else {
         Vec::new()
@@ -447,7 +457,12 @@ pub(super) fn list(call: &Call, args: &Map<String, Value>) -> Outcome {
         None => None,
     };
     if all || machine_filter.is_some() || text(args, "projectId").is_some() {
-        for rc in crate::chat_relay::list_remote_chats(machine_filter.as_deref()) {
+        let remote = if cached_remote {
+            crate::chat_relay::list_remote_chats_cached(machine_filter.as_deref())
+        } else {
+            crate::chat_relay::list_remote_chats(machine_filter.as_deref())
+        };
+        for rc in remote {
             let matches_proj = match &want_pid {
                 None => true,
                 Some(None) => rc["projectId"].is_null(),

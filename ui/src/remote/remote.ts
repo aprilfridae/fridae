@@ -2,7 +2,7 @@
    beside this computer's, and their status for the message box. This computer's own polling, projects and history
    stay as they were in ui/index.html; what comes from another computer is added to them there (withProjects,
    withHistory, host.remoteEvents). */
-import { api } from "../api";
+import { api, streamSse } from "../api";
 import { host } from "../host";
 import { H } from "../chat/host";
 import { poke } from "../chat/chatStore";
@@ -19,6 +19,10 @@ const stat: Record<string, { at: number; s: any }> = {};   /* machine -> its GET
 const known = (m: string) => store.get().machines.some((x) => x.id === m);
 
 /* GET /api/remote/machines (every 20 s): a machine is online as its own long-poll last found it, once one runs */
+const muxDown: Record<string, boolean> = {};
+let muxUnsupported = false;
+let muxStarted = false;
+
 export async function loadMachines() {
   let r: any = null;
   try { r = await api("/api/remote/machines"); } catch (e) { return; }
@@ -27,12 +31,66 @@ export async function loadMachines() {
   if (here && here !== store.get().here) store.set({ here });
   const was = store.get().machines;
   const list: Machine[] = r.machines.map((x: any) => {
-    const old = was.find((w) => w.id === x.id), ours = !!old && following.has(x.id);
+    const old = was.find((w) => w.id === x.id), ours = !!old && (following.has(x.id) || (muxStarted && !muxUnsupported));
     /* the client says when a machine no longer knows this computer; a changed identity is only known from a call */
     return { ...x, online: ours ? old!.online : !!x.online, trouble: x.paired === false ? "unpaired" : ours ? old!.trouble || "" : "" };
   });
   if (JSON.stringify(list) !== JSON.stringify(was)) store.set({ machines: list });
-  for (const x of list) if (!following.has(x.id)) follow(x.id);
+  if (muxUnsupported) {
+    for (const x of list) if (!following.has(x.id)) follow(x.id);
+  }
+}
+
+function onMuxBatch(msg: any) {
+  const m = typeof msg?.machine === "string" ? msg.machine : "";
+  if (!m || !known(m)) return;
+  if (!msg.online) {
+    markOnline(m, false);
+    muxDown[m] = true;
+    return;
+  }
+  const boot = typeof msg.boot === "string" ? msg.boot : "";
+  const prevBoot = boots[m] || "";
+  const bootChanged = !!prevBoot && boot !== prevBoot;
+  if (boot) boots[m] = boot;
+  markOnline(m, true, "");
+  const wasDown = !(m in muxDown) || !!muxDown[m];
+  muxDown[m] = false;
+  const evs = Array.isArray(msg.events) ? msg.events : [];
+  if (evs.length) {
+    const first = !(m in cursor) || !!msg.first;
+    let after = cursor[m] || 0;
+    const list: any[] = [];
+    for (const e of evs) {
+      if (typeof e.id === "number" && e.id > after) after = e.id;
+      const x = eventFrom(m, e, !first);
+      if (x) list.push(x);
+    }
+    cursor[m] = after;
+    if (list.length) host.remoteEvents(list);
+  }
+  if (msg.resync || bootChanged || wasDown) {
+    host.loadProjects();
+    host.reloadSaved();
+  }
+}
+
+async function followMux() {
+  if (muxStarted) return;
+  muxStarted = true;
+  for (;;) {
+    try {
+      const st = await streamSse("/api/remote/events/stream", onMuxBatch);
+      if (st === "unsupported") {
+        muxUnsupported = true;
+        for (const x of store.get().machines) if (!following.has(x.id)) follow(x.id);
+        return;
+      }
+      await new Promise((ok) => setTimeout(ok, 500));
+    } catch {
+      await new Promise((ok) => setTimeout(ok, 1000));
+    }
+  }
 }
 
 /* One long-poll per machine. Its first batch is the chats it has open (history to the page); what follows is new.
@@ -123,15 +181,18 @@ export function boxStatus(): any {
   return s ? s.s : null;
 }
 const asking = new Set<string>();
-async function readStatus(m: string) {
-  if (asking.has(m)) return;
+export async function readStatus(m: string, force = false) {
+  if (!force && asking.has(m)) return;
   asking.add(m);
   let r: any = null;
   try { r = await api(at(m, "/api/status")); } catch (e) {}
   /* a failed read is kept as a time too, so it is not asked again on every paint */
   stat[m] = { at: Date.now(), s: r && r.ai ? r : stat[m] ? stat[m].s : null };
   asking.delete(m);
-  if (r && r.ai) poke();
+  if (r && r.ai) {
+    poke();
+    window.dispatchEvent(new CustomEvent("fridae-remote-status", { detail: { machine: m, status: r } }));
+  }
 }
 
 /* The chip's choice, before the first message: an empty page on that machine's own No project. Coming back to this
@@ -141,9 +202,9 @@ export function choose(m: string) {
   const now = boxMachine();
   if (m === now) return;
   if (!now && H.curProj !== null) cameFrom = H.curProj;
-  /* files added for one computer were sent to it: they do not go with a message to another, and nor does an AI
-     picked for that one (the other may not offer it) */
-  C.pending = []; H.setDraftAi(null);
+  /* files added for one computer were sent to it: they do not go with a message to another, and nor does an AI or
+     account picked for that one (the other may not offer it) */
+  C.pending = []; C.draftAccount = null; H.setDraftAi(null);
   host.newChat(m ? withM(m, "") : cameFrom !== null && !machineOf(cameFrom) ? cameFrom : "");
 }
 
@@ -166,4 +227,4 @@ export async function forget(m: string) {
 
 let started = false;
 /* (once: the page may call it again) */
-export function start() { loadMachines(); if (started) return; started = true; setInterval(() => { if (!document.hidden) loadMachines(); }, 20000); }
+export function start() { loadMachines().then(() => { followMux(); }); if (started) return; started = true; setInterval(() => { if (!document.hidden) loadMachines(); }, 20000); }

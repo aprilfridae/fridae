@@ -17,18 +17,25 @@ The map folder holds:
   files.json  the slim per-file map Overview draws
   state.json  when it was built, how big it is, or why it failed
 """
-import io, json, os, re, sys, threading, time
+import fnmatch, io, json, os, re, sys, threading, time
+from collections import deque
 from contextlib import redirect_stdout, redirect_stderr
 
 import rbxpaths
 
-CLEANER = 3                     # bump when clean_luau changes, so the copies are made again
+CLEANER = 4                     # bump when clean_luau or walk filters change, so copies stay in step
 MAX_FILES = 3000                # files copied into the map
+MAX_DOCS = 80                   # markdown/doc cap (shallowest first) so doc vaults do not crowd out code
 MAX_BYTES = 512 * 1024          # a bigger file is left out (generated or data)
 DRAW_FILES = 140                # files Overview draws, the most connected first
 SKIP_DIRS = {"node_modules", "Packages", "DevPackages", "ServerPackages", "venv", ".venv", "env", "__pycache__",
              "build", "dist", "target", "out", "art", "promo", "store_art", "work", "mockups", "vendor",
-             "graphify-out", "site-packages", "Pods", "DerivedData"}
+             "graphify-out", "site-packages", "Pods", "DerivedData",
+             "build-out", "_internal", "coverage", "obj", "bin", "Intermediate", "Saved", "Library",
+             "logs", "tmp", "temp", "__pypackages__", "storybook-static", "wheels", "htmlcov"}
+SKIP_DIR_SUFFIXES = (".egg-info", ".dist-info", ".app", ".framework", ".xcframework", ".dSYM",
+                     ".xcarchive", ".xcodeproj", ".xcworkspace", ".bundle")
+MINIFIED_SUFFIXES = (".min.js", ".min.mjs", ".min.cjs", ".bundle.js", ".bundle.mjs", ".chunk.js")
 DOC_EXTS = {".md", ".mdx"}
 LEAVE_OUT = {".json", ".yaml", ".yml", ".txt", ".css", ".sql", ".sln", ".csproj", ".xaml", ".html"}
 LUAU = {".lua", ".luau"}
@@ -371,42 +378,198 @@ def clean_luau(src):
 # ---------------------------------------------------------------------------------------------------------------
 # The copy Graphify reads
 
+def _is_minified(path, name, ext, size):
+    """Skip generated/minified JS bundles that bloat AST extraction without helping code navigation."""
+    if ext not in (".js", ".mjs", ".cjs"):
+        return False
+    if name.lower().endswith(MINIFIED_SUFFIXES):
+        return True
+    if size <= 8192:
+        return False
+    try:
+        with open(path, "rb") as f:
+            sample = f.read(4096).decode("utf-8", errors="ignore")
+    except OSError:
+        return False
+    if not sample:
+        return False
+    newlines = sample.count("\n")
+    if newlines == 0 or (len(sample) / (newlines + 1)) > 400:
+        return True
+    return any(len(line) > 2000 for line in sample.splitlines())
+
+
+def _load_gitignore(dirpath):
+    """Parse one .gitignore file into (negated, dir_only, has_slash, pattern) rules."""
+    p = os.path.join(dirpath, ".gitignore")
+    if not os.path.isfile(p):
+        return ()
+    rules = []
+    try:
+        with open(p, encoding="utf-8", errors="replace") as f:
+            for raw in f:
+                line = raw.rstrip("\r\n")
+                if not line.strip() or line.lstrip().startswith("#"):
+                    continue
+                if not line.endswith("\\ "):
+                    line = line.rstrip(" \t")
+                line = line.replace("\\#", "#").replace("\\!", "!").replace("\\ ", " ")
+                negated = line.startswith("!")
+                if negated:
+                    line = line[1:]
+                dir_only = line.endswith("/")
+                if dir_only:
+                    line = line.rstrip("/")
+                anchored = line.startswith("/")
+                if anchored:
+                    line = line.lstrip("/")
+                if not line:
+                    continue
+                has_slash = anchored or ("/" in line)
+                rules.append((negated, dir_only, has_slash, line))
+    except OSError:
+        return ()
+    return tuple(rules)
+
+
+def _match_pattern(target, pat):
+    fn = fnmatch.fnmatchcase if os.name != "nt" else fnmatch.fnmatch
+    if fn(target, pat):
+        return True
+    if pat.startswith("**/") and fn(target, pat[3:]):
+        return True
+    if pat.endswith("/**"):
+        prefix = pat[:-3]
+        if target == prefix or target.startswith(prefix + "/"):
+            return True
+    return False
+
+
+def _gitignored(rel_from_root, is_dir, rule_stack):
+    """Whether `rel_from_root` is ignored by the active .gitignore stack (last matching rule wins)."""
+    if not rule_stack:
+        return False
+    ignored = False
+    for base_prefix, rules in rule_stack:
+        if base_prefix:
+            if not rel_from_root.startswith(base_prefix + "/"):
+                continue
+            sub = rel_from_root[len(base_prefix) + 1:]
+        else:
+            sub = rel_from_root
+        base = sub.rsplit("/", 1)[-1]
+        for negated, dir_only, has_slash, pat in rules:
+            if dir_only and not is_dir:
+                continue
+            target = sub if has_slash else base
+            if _match_pattern(target, pat):
+                ignored = not negated
+    return ignored
+
+
 def _walk(project):
+    """Breadth-first project scan returning [(rel, os.stat_result)], bounded by MAX_FILES and MAX_DOCS."""
     exts = code_exts() | DOC_EXTS
     found = []
-    for root, dirs, files in os.walk(project):
-        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in SKIP_DIRS and not d.endswith(".egg-info"))
-        for f in sorted(files):
-            ext = os.path.splitext(f)[1].lower()
-            if ext not in exts or f.startswith("."):
+    docs_count = 0
+    q = deque([("", ())])
+    while q:
+        rel_dir, stack = q.popleft()
+        cur_dir = project if not rel_dir else os.path.join(project, rel_dir)
+        rules = _load_gitignore(cur_dir)
+        if rules:
+            stack = stack + ((rel_dir, rules),)
+        try:
+            with os.scandir(cur_dir) as it:
+                entries = sorted(it, key=lambda e: e.name)
+        except OSError:
+            continue
+        subdirs = []
+        for e in entries:
+            name = e.name
+            if name.startswith("."):
                 continue
-            p = os.path.join(root, f)
             try:
-                st = os.stat(p)
+                if e.is_symlink():
+                    continue
+                is_dir = e.is_dir(follow_symlinks=False)
+            except OSError:
+                continue
+            rel = name if not rel_dir else (rel_dir + "/" + name)
+            if is_dir:
+                if name in SKIP_DIRS or name.endswith(SKIP_DIR_SUFFIXES):
+                    continue
+                if _gitignored(rel, True, stack):
+                    continue
+                subdirs.append((rel, stack))
+                continue
+            ext = os.path.splitext(name)[1].lower()
+            if ext not in exts:
+                continue
+            if ext in DOC_EXTS and docs_count >= MAX_DOCS:
+                continue
+            if _gitignored(rel, False, stack):
+                continue
+            try:
+                st = e.stat(follow_symlinks=False)
             except OSError:
                 continue
             if st.st_size > MAX_BYTES:
                 continue
-            found.append((os.path.relpath(p, project).replace(os.sep, "/"), st))
+            if _is_minified(e.path, name, ext, st.st_size):
+                continue
+            if ext in DOC_EXTS:
+                docs_count += 1
+            found.append((rel, st))
             if len(found) >= MAX_FILES:
                 return found
+        for item in subdirs:
+            q.append(item)
     return found
 
 
-def sync_shadow(project, out_dir):
-    """Bring shadow/ up to date with the project's code and notes. Returns (files copied in total, files changed)."""
+def _prune_empty_parents(path, stop_dir):
+    cur = os.path.dirname(path)
+    stop_abs = os.path.abspath(stop_dir)
+    while os.path.abspath(cur) != stop_abs and os.path.abspath(cur).startswith(stop_abs + os.sep):
+        try:
+            os.rmdir(cur)
+        except OSError:
+            break
+        cur = os.path.dirname(cur)
+
+
+def _rojo_sig(project):
+    try:
+        names = sorted(f for f in os.listdir(project) if f.endswith(".project.json"))
+    except OSError:
+        return []
+    out = []
+    for n in names[:1]:
+        try:
+            st = os.stat(os.path.join(project, n))
+            out.append([n, st.st_size, int(st.st_mtime)])
+        except OSError:
+            pass
+    return out
+
+
+def _sync_shadow(project, out_dir):
+    """Bring shadow/ up to date with the project's code and notes. Returns (total, changed, rels)."""
     shadow = os.path.join(out_dir, "shadow")
     record_path = os.path.join(out_dir, "sync.json")
     try:
         with open(record_path, encoding="utf-8") as f:
-            record = json.load(f)
-        if record.get("cleaner") != CLEANER:
-            record = {}
+            old_record = json.load(f)
     except (OSError, ValueError):
-        record = {}
+        old_record = {}
+    upgrade = bool(old_record) and old_record.get("cleaner") != CLEANER
+    record = {} if upgrade else old_record
+    prev_files = set(old_record.get("files", ()))
     seen = record.get("files", {})
-    now, changed = {}, 0
+    now, rels, changed = {}, [], 0
     for rel, st in _walk(project):
+        rels.append(rel)
         key = "%d:%d" % (st.st_size, int(st.st_mtime))
         now[rel] = key
         dst = os.path.join(shadow, rel)
@@ -423,26 +586,55 @@ def sync_shadow(project, out_dir):
         with open(dst, "w", encoding="utf-8") as f:
             f.write(text)
         changed += 1
-    for rel in set(seen) - set(now):
+    stale = set(prev_files) - set(now)
+    if upgrade and os.path.isdir(shadow):
+        for root, _, fs in os.walk(shadow):
+            for f in fs:
+                p = os.path.join(root, f)
+                rel = os.path.relpath(p, shadow).replace(os.sep, "/")
+                if rel not in now:
+                    stale.add(rel)
+    for rel in stale:
+        dst = os.path.join(shadow, rel)
         try:
-            os.remove(os.path.join(shadow, rel))
+            os.remove(dst)
             changed += 1
+            _prune_empty_parents(dst, shadow)
         except OSError:
             pass
+    rojo = _rojo_sig(project)
+    if old_record and old_record.get("rojo", []) != rojo:
+        changed += 1
     os.makedirs(shadow, exist_ok=True)
     tmp = "%s.%d.%d.tmp" % (record_path, os.getpid(), threading.get_ident())
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"cleaner": CLEANER, "files": now}, f)
+        json.dump({"cleaner": CLEANER, "rojo": rojo, "files": now}, f)
     # (another build saving its record at the same moment makes Windows refuse for an instant: retried there)
     rbxpaths.replace(tmp, record_path)
-    return len(now), changed
+    return len(now), changed, rels
+
+
+def sync_shadow(project, out_dir):
+    """Bring shadow/ up to date with the project's code and notes. Returns (files copied in total, files changed)."""
+    total, changed, _ = _sync_shadow(project, out_dir)
+    return total, changed
 
 
 # ---------------------------------------------------------------------------------------------------------------
 # Running Graphify (in this process, quietly; never its installer, its update check or its query log)
 
 def _graphify_env(out_dir):
-    os.environ["GRAPHIFY_OUT"] = os.path.join(out_dir, "out")
+    out_val = os.path.join(out_dir, "out")
+    os.environ["GRAPHIFY_OUT"] = out_val
+    out_name = os.path.basename(os.path.normpath(out_val))
+    for name, mod in list(sys.modules.items()):
+        if name == "graphify" or name.startswith("graphify."):
+            if hasattr(mod, "GRAPHIFY_OUT"):
+                setattr(mod, "GRAPHIFY_OUT", out_val)
+            if hasattr(mod, "_GRAPHIFY_OUT"):
+                setattr(mod, "_GRAPHIFY_OUT", out_val)
+            if hasattr(mod, "GRAPHIFY_OUT_NAME"):
+                setattr(mod, "GRAPHIFY_OUT_NAME", out_name)
     for k, v in {"GRAPHIFY_BACKEND": "none", "GRAPHIFY_QUERY_LOG_DISABLE": "1", "GRAPHIFY_NO_CTA": "1",
                  "GRAPHIFY_NO_TIPS": "1", "GRAPHIFY_NO_AUTO_REFRESH": "1", "GRAPHIFY_VIZ_NODE_LIMIT": "0",
                  "GRAPHIFY_MAX_WORKERS": "1", "PYTHONHASHSEED": os.environ.get("PYTHONHASHSEED", "0")}.items():
@@ -856,11 +1048,14 @@ def slim(graph):
     return {"files": out_files, "links": out_links, "total_files": len(files)}
 
 
-def _write_json(path, data):
+def _write_json(path, data, compact=False):
     tmp = "%s.%d.%d.tmp" % (path, os.getpid(), threading.get_ident())
     try:
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False)
+            if compact:
+                json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
+            else:
+                json.dump(data, f, ensure_ascii=False)
         rbxpaths.replace(tmp, path)
     except BaseException:
         try:
@@ -924,28 +1119,54 @@ def _build(project, out_dir):
     try:
         if not os.path.isdir(project):
             raise RuntimeError("The project folder is not on this computer.")
-        total, changed = sync_shadow(project, out_dir)
+        total, changed, rels = _sync_shadow(project, out_dir)
         shadow = os.path.join(out_dir, "shadow")
         graph_path = os.path.join(out_dir, "out", "graph.json")
+        files_path = os.path.join(out_dir, "files.json")
+        state_path = os.path.join(out_dir, "state.json")
+        if changed == 0 and total > 0 and os.path.exists(graph_path) and os.path.exists(files_path):
+            try:
+                with open(state_path, encoding="utf-8") as f:
+                    prev_state = json.load(f)
+            except (OSError, ValueError):
+                prev_state = None
+            if isinstance(prev_state, dict) and prev_state.get("ok") is True and prev_state.get("cleaner") == CLEANER:
+                prev_state["started"] = int(started)
+                prev_state["built"] = int(time.time())
+                prev_state["changed"] = 0
+                prev_state["seconds"] = round(time.time() - started, 2)
+                _write_json(state_path, prev_state)
+                return prev_state
+        tmp_graph = os.path.join(out_dir, "out", ".graph.tmp.json")
+        if os.path.exists(tmp_graph):
+            try:
+                os.remove(tmp_graph)
+            except OSError:
+                pass
         if total == 0:
             graph = {"nodes": [], "links": []}
         else:
-            code, said = run_graphify(["update", shadow, "--force"])
+            code, said = run_graphify(["update", shadow])
+            if code != 0 or not os.path.exists(graph_path):
+                code, said = run_graphify(["update", shadow, "--force"])
             if code != 0 or not os.path.exists(graph_path):
                 raise RuntimeError("Graphify could not read the code: " + said.strip()[-400:])
             with open(graph_path, encoding="utf-8") as f:
                 graph = json.load(f)
-        rels = [rel for rel, _ in _walk(project)]
-        if any(os.path.splitext(r)[1].lower() in LUAU for r in rels):
-            requires, remotes = roblox_links(project, rels)
+        has_luau = any(os.path.splitext(r)[1].lower() in LUAU for r in rels)
+        had_fridae = any(n.get("_origin") == "fridae" for n in graph.get("nodes", [])) or any(
+            l.get("_origin") == "fridae" for l in graph.get("links", []))
+        if has_luau or had_fridae:
+            requires, remotes = roblox_links(project, rels) if has_luau else ([], {})
             graph = add_roblox(graph, requires, remotes)
-            state["requires"], state["remotes"] = len(requires), len(remotes)
-        if total:
-            _write_json(graph_path, graph)
+            if has_luau:
+                state["requires"], state["remotes"] = len(requires), len(remotes)
+            if total:
+                _write_json(graph_path, graph, compact=True)
         s = slim(graph)
-        _write_json(os.path.join(out_dir, "files.json"), s)
-        state.update(ok=True, files=total, nodes=len(graph.get("nodes", [])), links=len(graph.get("links", [])),
-                     changed=changed)
+        _write_json(files_path, s)
+        state.update(ok=True, cleaner=CLEANER, files=total, nodes=len(graph.get("nodes", [])),
+                     links=len(graph.get("links", [])), changed=changed)
     except Exception as e:  # the map is a help, never a reason for a chat to fail: say why and carry on
         state["error"] = str(e) or e.__class__.__name__
     state["built"] = int(time.time())
@@ -982,6 +1203,7 @@ def ask(out_dir, what, text, to=None, budget=1500):
 
 
 def _cmd_build(a):
+    rbxpaths.lower_priority(qos=True)
     st = build(a.project, a.out)
     print(json.dumps(st))
     if not st.get("ok"):

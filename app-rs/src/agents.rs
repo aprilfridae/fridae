@@ -5,7 +5,7 @@ use crate::paths::Start;
 use std::{
     collections::{HashMap, VecDeque},
     fs,
-    io::{BufReader, BufWriter, Write},
+    io::{BufReader, Write},
     process::{Command, Stdio},
     sync::{
         Arc, Condvar, LazyLock, Mutex,
@@ -405,7 +405,7 @@ fn begin_send(st: &mut State, ask: &Ask, auto: bool, now: f64) -> Option<bool> {
 /// The queue as the page shows it, and whether the chat is idle (messages kept while it is are held for later).
 fn queue_shown(st: &State) -> (Vec<Value>, bool) {
     // (a "Compact and send" message waits for a compaction that may not be running yet: not kept for later)
-    (st.queue.iter().map(|(id, text, _)| json!({"qid": id, "text": text})).collect(), !(matches!(st.phase, TurnPhase::Running | TurnPhase::Making) || st.compact_then.is_some()))
+    (st.queue.iter().map(|(id, text, _)| json!({"qid": id, "text": text})).collect(), !(not_free(st) || st.compact_then.is_some()))
 }
 
 fn working(st: &State) -> bool {
@@ -1006,21 +1006,31 @@ const REMOVE_WAIT: Duration = if cfg!(test) { Duration::from_millis(300) } else 
 /// - Its account is gone (removed, or removed and added again): the user's own.
 /// - Its account's sign-in is gone: the first account that can take a chat, the user's own before any added one;
 ///   when none can (all used up or signed out too), it stays, and the turn says to sign in.
-fn account_for(was: u8, here: Option<u8>, signed_out: bool, has_conversation: bool, slots: &[bool], reset_to: Option<u8>, pinned: bool) -> u8 {
+fn account_for_spent(was: u8, here: Option<u8>, signed_out: bool, cur_spent: bool, has_conversation: bool, slots: &[bool], reset_to: Option<u8>, pinned: bool, best: u8) -> u8 {
     if !pinned && let Some(to) = reset_to && slots.get(to as usize - 1).copied().unwrap_or(false) {
         return to;
     }
+    let usable = |n: u8| n >= 1 && slots.get(n as usize - 1).copied().unwrap_or(false);
+    let fallback = |cur: u8| if usable(best) { best } else { cur };
     match (was, here) {
-        (2.., Some(now)) if !signed_out => now,
-        (2.., Some(now)) => {
-            let to = crate::accounts::pick(slots);
-            if slots.get(to as usize - 1).copied().unwrap_or(false) { to } else { now }
-        }
+        (2.., Some(now)) if signed_out || cur_spent => fallback(now),
+        (2.., Some(now)) => now,
         (2.., None) => 1,
+        (1, _) if cur_spent => fallback(1),
         (1, _) => 1,
+        _ if has_conversation && cur_spent => fallback(1),
         _ if has_conversation => 1,
-        _ => crate::accounts::pick(slots),
+        _ => if usable(best) { best } else { crate::accounts::pick(slots) },
     }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn account_for(was: u8, here: Option<u8>, signed_out: bool, has_conversation: bool, slots: &[bool], reset_to: Option<u8>, pinned: bool) -> u8 {
+    account_for_spent(was, here, signed_out, false, has_conversation, slots, reset_to, pinned, crate::accounts::pick(slots))
+}
+
+fn account_pick_place(ai: &str, pick: &str) -> u8 {
+    if pick.is_empty() { 1 } else { crate::accounts::position(ai, pick).unwrap_or(0) }
 }
 
 /// Whether a message starts a night checkpoint (a plugin pin and a "Before the overnight run" commit). Not for the
@@ -1146,9 +1156,14 @@ impl Bus {
         self.cond.notify_all();
     }
 
+    pub fn wake_all(&self) {
+        let _state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.cond.notify_all();
+    }
+
     pub fn after(&self, n: usize, wait: f64) -> Vec<Value> {
         let mut state = self.state.lock().unwrap();
-        if state.next_id.saturating_sub(1) <= n && wait > 0.0 {
+        if !shutting() && state.next_id.saturating_sub(1) <= n && wait > 0.0 {
             state = self.cond.wait_timeout(state, Duration::from_secs_f64(wait.min(60.0))).unwrap().0;
         }
         let start = n.saturating_sub(state.base_id);
@@ -1449,6 +1464,10 @@ struct State {
     commands: Option<Vec<String>>,
     /// Highest `BUS` event sequence id recorded while mutating `log`, closing the hydration/snapshot race.
     last_bus_id: usize,
+    /// Accumulated live thinking deltas for the active turn, flushed into `st.log` if ended before a finalized block.
+    turn_thinking: String,
+    /// Last thinking block flushed early (e.g. when text_delta begins) so a following `assistant` thinking block does not duplicate it.
+    turn_thinking_flushed: Option<String>,
 }
 
 /// How full an AI's context is, as it reported it. Nothing here is ever guessed: what the AI did not say is None.
@@ -1533,12 +1552,64 @@ pub fn slots_used() -> usize {
     slots_taken(&AGENTS.lock().unwrap())
 }
 
+/// Per-agent live delta buffer: emits the first token immediately (0ms TTFT) and coalesces subsequent rapid
+/// text/thinking tokens over a 40ms window (or 1 KiB threshold) before pushing onto the global `BUS`.
+#[derive(Default)]
+struct DeltaBuf {
+    text: String,
+    thinking: String,
+    last_flush: Option<std::time::Instant>,
+}
+
+const DELTA_COALESCE_MS: u64 = 40;
+const DELTA_COALESCE_BYTES: usize = 1024;
+
+static DELTA_FLUSHER: std::sync::LazyLock<Arc<(Mutex<std::collections::HashSet<String>>, Condvar)>> = std::sync::LazyLock::new(|| {
+    let pair = Arc::new((Mutex::new(std::collections::HashSet::<String>::new()), Condvar::new()));
+    let bg = pair.clone();
+    let _ = thread::Builder::new().name("delta-flush".into()).spawn(move || {
+        let (lock, cv) = &*bg;
+        let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            while g.is_empty() && !shutting() {
+                g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
+            }
+            if shutting() {
+                break;
+            }
+            let (ng, _) = cv.wait_timeout(g, Duration::from_millis(DELTA_COALESCE_MS)).unwrap_or_else(|e| e.into_inner());
+            g = ng;
+            let ids: Vec<String> = g.drain().collect();
+            drop(g);
+            for id in ids {
+                if let Some(a) = get(&id) {
+                    a.flush_deltas();
+                }
+            }
+            g = lock.lock().unwrap_or_else(|e| e.into_inner());
+        }
+    });
+    pair
+});
+
+fn arm_delta_flush(agent_id: &str) {
+    let (lock, cv) = &**DELTA_FLUSHER;
+    let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let was_empty = g.is_empty();
+    g.insert(agent_id.to_string());
+    if was_empty {
+        cv.notify_one();
+    }
+}
+
 /// One chat. One turn at a time (Claude Code's on a process kept open for the chat, see `claude_live`); events go
 /// to the bus.
 pub struct Agent {
     pub id: String,
     st: Mutex<State>,
+    delta_buf: Mutex<DeltaBuf>,
     save_lock: Mutex<()>,
+    saving: Arc<AtomicBool>,
     /// Tests only: the test (its thread) that made this chat. The chats of all tests are in one list, and a free
     /// slot wakes every waiting Lead in it (`team::slot_freed`): a test's Lead is woken by its own test alone.
     #[cfg(test)]
@@ -1562,6 +1633,13 @@ fn set_shutting(on: bool) {
     SHUTTING.store(on, Ordering::SeqCst);
     #[cfg(test)]
     SHUTTING.with(|s| s.set(on));
+    if on {
+        BUS.wake_all();
+        crate::remote_client::wake_events();
+        let (lock, cv) = &**DELTA_FLUSHER;
+        let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
+        cv.notify_all();
+    }
 }
 
 pub(crate) fn shutting() -> bool {
@@ -1627,7 +1705,28 @@ const STEP_TAIL_LINES: usize = 8;
 /// What a step was asked, for the line under it when it is opened in the window: the command it ran, the file it read
 /// or wrote, what it searched for or the page it fetched. None for a step that says none of these.
 fn step_detail(input: &Value) -> Option<String> {
-    let text = ["command", "cmd", "file_path", "filePath", "notebook_path", "path", "url", "query", "pattern"].iter().find_map(|k| match &input[*k] {
+    let text = [
+        "command",
+        "CommandLine",
+        "cmd",
+        "file_path",
+        "filePath",
+        "notebook_path",
+        "path",
+        "Path",
+        "TargetFile",
+        "url",
+        "Url",
+        "query",
+        "Query",
+        "pattern",
+        "Pattern",
+        "toolSummary",
+        "title",
+        "description",
+    ]
+    .iter()
+    .find_map(|k| match &input[*k] {
         Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
         // a command given as its words (["git", "status"])
         Value::Array(words) if !words.is_empty() && words.iter().all(Value::is_string) => Some(words.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")),
@@ -2953,6 +3052,68 @@ struct ClaudeLaunch {
     /// "Compact after" (Settings), given to Claude Code as `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, as t3code gives it:
     /// Claude compacts by itself 33,000 tokens short of it. None: Claude's own default.
     auto_compact: Option<u64>,
+    /// Model & effort for this turn: applied live via `control_request` (`set_model` / `apply_flag_settings`) on a warm
+    /// kept process instead of cold-restarting Claude CLI + MCP servers.
+    model: Option<String>,
+    effort: Option<String>,
+}
+
+/// Active model & effort tracked on a warm kept Claude Code `Live` process.
+struct ClaudeLiveState {
+    model: Mutex<Option<String>>,
+    effort: Mutex<Option<String>>,
+}
+
+/// Check whether Claude Code's local transcript `.jsonl` for `session_id` exists and contains at least one real
+/// `"user"` or `"assistant"` entry. Returns `true` when the `projects/` folder does not exist (fresh/synthetic env)
+/// so tests and non-standard homes are never disrupted.
+fn claude_transcript_valid(config_dir: Option<&std::path::Path>, session_id: &str) -> bool {
+    if session_id.is_empty() || session_id.contains(['/', '\\']) {
+        return true;
+    }
+    if cfg!(test) && config_dir.is_none() {
+        return true;
+    }
+    let root = config_dir
+        .map(|d| d.to_path_buf())
+        .unwrap_or_else(|| claude_home().unwrap_or_else(paths::home_dir).join(".claude"));
+    let projects = root.join("projects");
+    let Ok(entries) = fs::read_dir(&projects) else {
+        return true;
+    };
+    let needle = format!("{session_id}.jsonl");
+    for entry in entries.flatten() {
+        let candidate = entry.path().join(&needle);
+        if candidate.is_file() {
+            let Ok(f) = fs::File::open(&candidate) else { return false };
+            use std::io::BufRead;
+            for line in std::io::BufReader::new(f).lines().take(256).flatten() {
+                if line.contains("\"type\":\"user\"")
+                    || line.contains("\"type\": \"user\"")
+                    || line.contains("\"type\":\"assistant\"")
+                    || line.contains("\"type\": \"assistant\"")
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+    false
+}
+
+/// Try to steer a running kept Claude Code turn directly over stdin (`priority: "next"`), working even while Claude
+/// is reasoning or writing prose without calling a tool.
+fn try_steer_claude_live(st: &State, text: &str) -> bool {
+    let ai = st.ai.as_deref().map(str::to_string).unwrap_or_else(paths::default_ai);
+    if ai != "claude" || st.phase != TurnPhase::Running || st.compact_turn.is_some() {
+        return false;
+    }
+    let Some(live) = st.live.as_ref() else { return false };
+    if live.exited() {
+        return false;
+    }
+    live.steer(&claude_live::message_id(), text).is_ok()
 }
 
 /// The settings for one Claude Code session (`--settings`): the board's hook (`hooks`), and in Ask me an "ask" rule
@@ -2966,6 +3127,16 @@ fn claude_session_settings(hooks: Option<&str>, full: bool, allowed: &[String]) 
         v["permissions"] = json!({"ask": ask});
     }
     v.as_object().is_some_and(|o| !o.is_empty()).then(|| v.to_string())
+}
+
+/// Extends `claude_session_settings` with `showThinkingSummaries: true` for live reasoning display during turns.
+fn claude_launch_settings(hooks: Option<&str>, full: bool, allowed: &[String]) -> String {
+    let mut v = claude_session_settings(hooks, full, allowed)
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    v["showThinkingSummaries"] = json!(true);
+    v.to_string()
 }
 
 /// Everything a Claude Code turn's start depends on, as `send` has it for a message.
@@ -3000,7 +3171,7 @@ impl ClaudeLaunch {
     fn new(s: &ClaudeSettings) -> ClaudeLaunch {
         let mut args: Vec<std::ffi::OsString> = Vec::new();
         let mut add = |a: &[&str]| args.extend(a.iter().map(std::ffi::OsString::from));
-        add(&["--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--mcp-config"]);
+        add(&["--output-format", "stream-json", "--verbose", "--include-partial-messages", "--strict-mcp-config", "--mcp-config"]);
         args.push(s.mcp_config.into());
         let mut add = |a: &[&str]| args.extend(a.iter().map(std::ffi::OsString::from));
         add(&["--allowedTools", "mcp__rbxkit", "mcp__Roblox_Studio", "Read", "Write", "Edit", "Glob", "Grep", "WebSearch", "WebFetch"]);
@@ -3030,14 +3201,24 @@ impl ClaudeLaunch {
         if let Some(e) = s.effort {
             args.extend(["--effort".into(), e.into()]);
         }
-        // the board's hook: what is new for this chat on its swarm's board, and what the user wrote to it while it
-        // worked, at its next step (`swarm::live`). Per session only, never the user's own settings
-        if let Some(st) = claude_session_settings(s.settings, s.full, s.allowed) {
-            args.extend(["--settings".into(), st.into()]);
-        }
+        // the board's hook and live thinking summaries: per session only, never the user's own settings
+        args.extend(["--settings".into(), claude_launch_settings(s.settings, s.full, s.allowed).into()]);
         // the conversation lives in the project folder when there is one, so the agent works among the game's files
         let cwd = s.project.map(std::path::PathBuf::from).unwrap_or_else(|| s.work.to_path_buf());
-        ClaudeLaunch { exe: s.exe.to_path_buf(), first: Vec::new(), args, cwd, servers: s.servers.to_string(), prompt: s.prompt.to_string(), keys_on: s.keys_on, config_dir: s.config_dir.map(std::path::Path::to_path_buf), mcp_key: None, auto_compact: None }
+        ClaudeLaunch {
+            exe: s.exe.to_path_buf(),
+            first: Vec::new(),
+            args,
+            cwd,
+            servers: s.servers.to_string(),
+            prompt: s.prompt.to_string(),
+            keys_on: s.keys_on,
+            config_dir: s.config_dir.map(std::path::Path::to_path_buf),
+            mcp_key: None,
+            auto_compact: None,
+            model: s.model.map(str::to_string),
+            effort: s.effort.map(str::to_string),
+        }
     }
 
     /// Fridae's toolbox for this launch: its tools pre-allowed (`mcp__fridae`, as `mcp__rbxkit`), its key for the
@@ -3092,10 +3273,38 @@ impl ClaudeLaunch {
         cmd
     }
 
-    /// Everything a kept process was started with that a later message could need otherwise. The account is part of
-    /// it: a process started under one account is never sent a message meant for the other.
+    /// Everything a kept process was started with that a later message could need otherwise. Model and effort values
+    /// are excluded so switching model/effort applies live via `control_request` without restarting Claude + MCP; only
+    /// dropping effort from `Some` to `None` changes the key (per Ferrum's `can_apply_live`).
     fn key(&self) -> String {
-        json!([self.exe, self.first.iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>(), self.args.iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>(), self.cwd, self.servers, self.prompt, self.keys_on, self.config_dir, self.auto_compact]).to_string()
+        let mut servers_v: Value = serde_json::from_str(&self.servers).unwrap_or(Value::Null);
+        if let Some(env) = servers_v["rbxkit"]["env"].as_object_mut() {
+            env.remove("RBXKIT_AGENT_NAME");
+        }
+        let mut key_args: Vec<String> = Vec::with_capacity(self.args.len());
+        let mut i = 0;
+        while i < self.args.len() {
+            let s = self.args[i].to_string_lossy();
+            if (s == "--model" && self.model.is_some()) || (s == "--effort" && self.effort.is_some()) {
+                i += 2;
+                continue;
+            }
+            key_args.push(s.into_owned());
+            i += 1;
+        }
+        json!([
+            self.exe,
+            self.first.iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>(),
+            key_args,
+            self.model.is_some(),
+            self.effort.is_some(),
+            self.cwd,
+            servers_v.to_string(),
+            self.prompt,
+            self.keys_on,
+            self.config_dir,
+            self.auto_compact
+        ]).to_string()
     }
 }
 
@@ -3210,7 +3419,12 @@ impl Kept for ClaudeLaunch {
     }
 
     fn start(&self, session: Option<&str>, key: String) -> std::io::Result<Arc<Live>> {
-        Live::start(self.command(true, session), key)
+        let live = Live::start(self.command(true, session), key)?;
+        live.set_state(Arc::new(ClaudeLiveState {
+            model: Mutex::new(self.model.clone()),
+            effort: Mutex::new(self.effort.clone()),
+        }));
+        Ok(live)
     }
 
     fn per_turn(&self, session: Option<&str>, text: &str) -> (Command, String) {
@@ -3218,6 +3432,26 @@ impl Kept for ClaudeLaunch {
     }
 
     fn turn(&self, a: &Arc<Agent>, live: &Arc<Live>, tp: &Arc<TurnProc>, text: &str, last: &Mutex<(std::time::Instant, bool, bool)>, first: bool) -> TurnEnd {
+        if !first {
+            if let Some(cs) = live.state().and_then(|s| s.downcast::<ClaudeLiveState>().ok()) {
+                let mut active_m = cs.model.lock().unwrap_or_else(|e| e.into_inner());
+                if self.model != *active_m {
+                    if let Some(m) = self.model.as_deref() {
+                        if live.set_model(m) {
+                            *active_m = self.model.clone();
+                        }
+                    }
+                }
+                let mut active_e = cs.effort.lock().unwrap_or_else(|e| e.into_inner());
+                if self.effort != *active_e {
+                    if let Some(e) = self.effort.as_deref() {
+                        if live.apply_flag_settings(json!({"effortLevel": e})) {
+                            *active_e = self.effort.clone();
+                        }
+                    }
+                }
+            }
+        }
         let message = claude_live::message_id();
         if live.say(&message, text).is_err() {
             tp.end(); // its output then ends, and the turn with it (`read_live`: nothing shown, so it is sent again)
@@ -3329,7 +3563,7 @@ impl GeminiLaunch {
         // answer inside that, and keeps longer work going as a job (`jobs`)
         crate::jobs::set(&mut servers, crate::caps::call_budget("gemini", true), s.jobs);
         let spec = crate::acp::Spec { agent: crate::acp::Agent::Agy, cwd: s.workspace.to_path_buf(), servers, model: s.model.map(str::to_string), effort: s.effort.map(str::to_string), rules, pictures: s.pictures.map(std::path::Path::to_path_buf), toolbox: None };
-        let guarded = guarded_print(s.guarded);
+        let guarded = gemini_env_print(s.guarded);
         GeminiLaunch { exe: s.exe.to_path_buf(), first: Vec::new(), data_dir: s.data_dir.map(std::path::Path::to_path_buf), home: s.home_env.map(std::path::Path::to_path_buf), own_home: None, spec, keys_on: s.keys_on, allowed: s.allowed.to_vec(), guarded, jobs: s.jobs.map(std::path::Path::to_path_buf), prompt: String::new(), body: String::new() }
     }
 
@@ -3378,12 +3612,113 @@ impl GeminiLaunch {
         }
     }
 
-    /// Everything a kept process was started with, or answers requests by, that a later message could need otherwise.
+    /// Everything a kept process was started with (binary, account home, workspace, tool servers, and Gemini env keys);
+    /// model, effort, and approval mode/rules travel per turn over ACP so changing them reuses the live process.
     fn key(&self) -> String {
         let r = &self.spec.rules;
-        json!([self.exe, self.first.iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>(), self.data_dir, self.home, self.own_home, self.spec.cwd, self.spec.servers.to_string(), self.spec.model, self.spec.effort,
-               r.full, r.agent_id, r.servers, r.writes, r.reads, r.protected, r.hidden_in, r.agent_dir, r.images, self.spec.pictures, self.keys_on, self.allowed, self.guarded, toolbox_print(&self.spec)])
+        let mut servers_norm = self.spec.servers.clone();
+        if let Some(env) = servers_norm["rbxkit"]["env"].as_object_mut() {
+            env.remove("RBXKIT_AGENT_NAME");
+        }
+        json!([self.exe, self.first.iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>(), self.data_dir, self.home, self.own_home, self.spec.cwd, servers_norm.to_string(),
+               r.agent_id, r.servers, r.agent_dir, self.spec.pictures, self.keys_on, self.guarded, toolbox_print(&self.spec)])
         .to_string()
+    }
+}
+
+#[cfg_attr(test, allow(dead_code))]
+struct WarmAcp {
+    exe: std::path::PathBuf,
+    home: Option<std::path::PathBuf>,
+    keys_on: bool,
+    live: Arc<Live>,
+    made: std::time::Instant,
+}
+
+#[cfg_attr(test, allow(dead_code))]
+static WARM_ACP: LazyLock<Mutex<Vec<WarmAcp>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+#[cfg_attr(test, allow(dead_code))]
+const WARM_ACP_CAP: usize = 3;
+#[cfg_attr(test, allow(dead_code))]
+const WARM_ACP_TTL: Duration = Duration::from_secs(10 * 60);
+
+fn drain_warm_acp() {
+    let all: Vec<WarmAcp> = WARM_ACP.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect();
+    for w in all {
+        w.live.close();
+    }
+}
+
+/// Pre-spawns and initializes one standby `agy acp` process on the best ready Gemini account so the next Gemini
+/// turn wakes straight into `session/new` or `session/resume` without waiting for cold process + MCP init.
+pub fn warm_gemini_standby() {
+    #[cfg(not(test))]
+    {
+        if shutting() {
+            return;
+        }
+        let Some(exe) = paths::find_ai("gemini") else { return };
+        let list = crate::accounts::list("gemini");
+        let now = paths::now_secs();
+        let slots = crate::accounts::slots_for("gemini", &list, None, now);
+        let n = crate::accounts::pick_best("gemini", &list, &slots, None, now);
+        let home = (n >= 2)
+            .then(|| list.get(n as usize - 2))
+            .flatten()
+            .and_then(|name| crate::accounts::ready_of_until("gemini", name, &shutting));
+        if n >= 2 && home.is_none() {
+            return;
+        }
+        let keys_on = paths::env_keys_on();
+        let stale: Vec<WarmAcp> = {
+            let mut pool = WARM_ACP.lock().unwrap_or_else(|e| e.into_inner());
+            let mut stale = Vec::new();
+            let mut i = 0;
+            while i < pool.len() {
+                if pool[i].made.elapsed() >= WARM_ACP_TTL || pool[i].live.exited() || pool[i].live.reaped() {
+                    stale.push(pool.remove(i));
+                } else {
+                    i += 1;
+                }
+            }
+            let same_count = pool.iter().filter(|w| w.exe == exe && w.home == home && w.keys_on == keys_on).count();
+            if pool.len() >= WARM_ACP_CAP || same_count >= 2 {
+                return;
+            }
+            stale
+        };
+        for w in stale {
+            w.live.close();
+        }
+        let mut cmd = Command::new(&exe);
+        cmd.arg("acp");
+        let _ = fs::create_dir_all(&PATHS.work);
+        cmd.current_dir(&PATHS.work);
+        cmd.env("MCP_TOOL_TIMEOUT", "900000");
+        paths::quiet(&mut cmd);
+        paths::own_group(&mut cmd);
+        paths::child_env(&mut cmd, "gemini");
+        cmd.env("SHELL", antigravity::shell_override().unwrap_or_else(|| "/bin/sh".into()));
+        for (k, _) in std::env::vars_os() {
+            if k.to_str().is_some_and(paths::shell_injected) {
+                cmd.env_remove(k);
+            }
+        }
+        if let Some(h) = &home {
+            crate::accounts::home(&mut cmd, h);
+        }
+        let Ok(live) = Live::start_as(cmd, String::new(), "gemini", crate::acp::stray) else { return };
+        if shutting() || !crate::acp::initialize_standby(&live) || shutting() {
+            live.close();
+            return;
+        }
+        let mut pool = WARM_ACP.lock().unwrap_or_else(|e| e.into_inner());
+        if pool.len() >= WARM_ACP_CAP || shutting() {
+            drop(pool);
+            live.close();
+            return;
+        }
+        pool.push(WarmAcp { exe, home, keys_on, live, made: std::time::Instant::now() });
     }
 }
 
@@ -3445,6 +3780,47 @@ impl Kept for GeminiLaunch {
     }
 
     fn start(&self, _session: Option<&str>, key: String) -> std::io::Result<Arc<Live>> {
+        #[cfg(not(test))]
+        if self.first.is_empty()
+            && self.data_dir.is_none()
+            && self.own_home.is_none()
+            && self.spec.servers["rbxkit"]["env"]["RBXKIT_AGENT_ROLE"].as_str().is_none_or(|s| s.is_empty())
+        {
+            let mut stale = Vec::new();
+            let candidate = {
+                let mut pool = WARM_ACP.lock().unwrap_or_else(|e| e.into_inner());
+                let mut i = 0;
+                let mut found: Option<Arc<Live>> = None;
+                while i < pool.len() {
+                    let expired = pool[i].made.elapsed() >= WARM_ACP_TTL || pool[i].live.exited() || pool[i].live.reaped();
+                    if expired {
+                        stale.push(pool.remove(i).live);
+                        continue;
+                    }
+                    if pool[i].exe == self.exe && pool[i].home == self.home && pool[i].keys_on == self.keys_on {
+                        found = Some(pool.remove(i).live);
+                        break;
+                    }
+                    i += 1;
+                }
+                found
+            };
+            if !stale.is_empty() {
+                thread::spawn(move || {
+                    for l in stale {
+                        l.close();
+                    }
+                });
+            }
+            thread::spawn(warm_gemini_standby);
+            if let Some(live) = candidate {
+                if live.drain() && !live.exited() {
+                    live.set_key(key);
+                    return Ok(live);
+                }
+                thread::spawn(move || live.close());
+            }
+        }
         // the conversation is resumed over the protocol, not by an argument (`acp::turn`)
         Live::start_as(self.command(), key, "gemini", crate::acp::stray)
     }
@@ -3864,10 +4240,23 @@ fn agy_dir() -> Option<std::path::PathBuf> {
     antigravity::dir_override()
 }
 
+#[cfg(test)]
+thread_local! {
+    static SWITCH_FOR_TEST: std::cell::RefCell<std::collections::HashMap<String, String>> = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+fn switch_var(name: &str) -> Option<String> {
+    #[cfg(test)]
+    if let Some(v) = SWITCH_FOR_TEST.with(|m| m.borrow().get(name).cloned()) {
+        return Some(v);
+    }
+    std::env::var(name).ok()
+}
+
 /// The switch that turns keeping a process off for an AI: `FRIDAE_CLAUDE_PER_TURN=1`, `FRIDAE_GEMINI_PER_TURN=1`,
 /// `FRIDAE_CURSOR_PER_TURN=1`.
 fn per_turn_forced(ai: &str) -> bool {
-    std::env::var(format!("FRIDAE_{}_PER_TURN", ai.to_ascii_uppercase())).is_ok_and(|v| v == "1")
+    switch_var(&format!("FRIDAE_{}_PER_TURN", ai.to_ascii_uppercase())).is_some_and(|v| v == "1")
 }
 
 /// AIs whose kept process is built and tested but not the default yet, with why. Each is kept open only when asked
@@ -3885,15 +4274,18 @@ fn per_turn_forced(ai: &str) -> bool {
 /// over ACP (measured), so only Ask me messages on the model Auto can run on the kept process at all
 /// (`CursorLaunch::fits`), a chat moves off it for good with its first Full auto message, and its turns report no
 /// usage there.
-const KEPT_ON_REQUEST: &[&str] = &["gemini", "cursor"];
+const KEPT_ON_REQUEST: &[&str] = &["cursor"];
 
 /// Whether an AI the table says can be kept open is kept open on this run of the app.
 fn kept_wanted(ai: &str) -> bool {
-    kept_wanted_with(ai, std::env::var(format!("FRIDAE_{}_KEPT", ai.to_ascii_uppercase())).ok().as_deref())
+    kept_wanted_with(ai, switch_var(&format!("FRIDAE_{}_KEPT", ai.to_ascii_uppercase())).as_deref())
 }
 
-/// The rule itself: an AI not on the list is kept open by default; one on it only when its switch is exactly "1".
+/// The rule itself: an AI not on the list is kept open by default (unless explicitly `"0"`); one on it only when `"1"`.
 fn kept_wanted_with(ai: &str, switch: Option<&str>) -> bool {
+    if switch == Some("0") {
+        return false;
+    }
     !KEPT_ON_REQUEST.contains(&ai) || switch == Some("1")
 }
 
@@ -3967,7 +4359,9 @@ impl Agent {
         Arc::new(Agent {
             id,
             st: Mutex::new(State { name: name.to_string(), ..Default::default() }),
+            delta_buf: Mutex::new(DeltaBuf::default()),
             save_lock: Mutex::new(()),
+            saving: Arc::new(AtomicBool::new(false)),
             #[cfg(test)]
             maker: thread::current().id(),
         })
@@ -4008,7 +4402,7 @@ impl Agent {
 
     fn replay_events_with_bus_id(&self) -> (Vec<Value>, usize) {
         let mut out = Vec::new();
-        let (name, ai, role, parent, team, expert, expert_id, project, model, account, persistent, agent_owner, mut log, busy, queue, waiting, left, agent_bus_id) = {
+        let (name, ai, role, parent, team, expert, expert_id, project, model, account, account_pick, persistent, agent_owner, mut log, busy, queue, waiting, left, agent_bus_id) = {
             let st = self.st.lock().unwrap();
             let (items, kept) = queue_shown(&st);
             let q = (!items.is_empty()).then_some(json!({"agent": self.id, "kind": "queued", "items": items, "paused": false, "kept": kept}));
@@ -4023,6 +4417,7 @@ impl Agent {
                 st.project.clone(),
                 st.model.clone(),
                 st.account,
+                st.account_pick.clone(),
                 st.persistent,
                 st.agent_owner.clone(),
                 st.log.clone(),
@@ -4069,6 +4464,12 @@ impl Agent {
         }
         if account > 0 {
             out.push(json!({"agent": self.id, "kind": "account", "account": account}));
+        }
+        if let Some(ref pick) = account_pick {
+            let place = account_pick_place(&ai, pick);
+            if place > 0 {
+                out.push(json!({"agent": self.id, "kind": "account_pick", "account": place}));
+            }
         }
         let settled = log.last().is_some_and(|e| e["kind"] == "done");
         for e in log {
@@ -4648,6 +5049,9 @@ impl Agent {
             }
             st.session = None;
             st.ai = Some(kind.to_string());
+            st.ctx = Context::default();
+            st.ctx_fresh = false;
+            st.last_compacted = false;
             // an account picked by hand was the old AI's
             st.account_pick = None;
             // the last message's model and effort were the old AI's: the app's own messages (a run's wakes, board
@@ -4709,6 +5113,19 @@ impl Agent {
     /// app's and an account of its own is signed in there). It counts from the chat's next turn (`turn_account`),
     /// whether or not the chat is working now; until then the chat shows it as picked (`account_pick`). Returns the
     /// account's place (1: the user's own).
+    /// Whether the chat already uses (or has a pending pick for) `choice` ("" = Account 1, else folder name).
+    pub fn account_matches(&self, choice: &str) -> bool {
+        let st = self.st.lock().unwrap();
+        if let Some(pick) = &st.account_pick {
+            return pick == choice;
+        }
+        if choice.is_empty() {
+            st.account <= 1
+        } else {
+            st.account_name.as_deref() == Some(choice)
+        }
+    }
+
     pub fn pick_account(&self, choice: &str) -> Result<u8, String> {
         let kind = self.ai();
         if !crate::accounts::AIS.contains(&kind.as_str()) {
@@ -4785,6 +5202,7 @@ impl Agent {
 
     /// `put`, and `then` done under the same lock in which the event is kept ("done" clears `State::ending` there).
     fn put_then<R>(&self, kind: &str, mut data: Value, then: impl FnOnce(&mut State) -> R) -> R {
+        self.flush_deltas();
         // no toolbox key in anything a chat shows or keeps (an agent's shell can print its environment)
         crate::app_mcp::keys::global().redact_value(&mut data);
         // the pictures its words show (`![what](/path/to/it.png)`), copied where the page can show them: the words
@@ -4830,16 +5248,172 @@ impl Agent {
         };
         // saved as the chat goes, so nothing is lost if the window is closed or the app is killed; high-frequency
         // streaming text, tool, and context events coalesce to once every 3s while turn boundaries flush immediately
-        if matches!(kind, "user" | "images" | "error" | "done" | "renamed" | "texdone" | "night" | "night_undone" | "studio_waiting" | "helper_steps" | "run_undone" | "rollover" | "moved" | "compact" | "changes" | "question") || (matches!(kind, "text" | "tool" | "context") && stale) {
+        let terminal = matches!(kind, "images" | "error" | "done" | "renamed" | "texdone" | "night" | "night_undone" | "studio_waiting" | "helper_steps" | "run_undone" | "rollover" | "moved" | "compact" | "changes" | "question");
+        let debounced = matches!(kind, "user" | "text" | "thinking" | "tool" | "context") && (kind == "user" || stale);
+        if terminal {
             self.save();
             if first_user {
                 remember_open();
+            }
+        } else if debounced {
+            if !cfg!(test)
+                && let Some(me) = get(&self.id)
+            {
+                if !self.saving.swap(true, Ordering::AcqRel) {
+                    thread::spawn(move || {
+                        struct Reset(Arc<Agent>);
+                        impl Drop for Reset {
+                            fn drop(&mut self) {
+                                self.0.saving.store(false, Ordering::Release);
+                            }
+                        }
+                        let _reset = Reset(me.clone());
+                        me.save();
+                        if first_user {
+                            remember_open();
+                        }
+                    });
+                } else if first_user {
+                    thread::spawn(remember_open);
+                }
+            } else {
+                self.save();
+                if first_user {
+                    remember_open();
+                }
             }
         }
         if matches!(kind, "user" | "text" | "error" | "done" | "renamed" | "busy" | "moved") {
             crate::chat_relay::notify();
         }
         out
+    }
+
+    /// Flush any buffered live text/thinking deltas onto `BUS` immediately (called before any non-delta event or by
+    /// the 40ms coalescing timer).
+    pub(crate) fn flush_deltas(&self) {
+        let (text, thinking) = {
+            let mut db = self.delta_buf.lock().unwrap_or_else(|e| e.into_inner());
+            if db.text.is_empty() && db.thinking.is_empty() {
+                return;
+            }
+            db.last_flush = Some(std::time::Instant::now());
+            (std::mem::take(&mut db.text), std::mem::take(&mut db.thinking))
+        };
+        let mut max_bus = 0usize;
+        if !thinking.is_empty() {
+            let mut data = json!({"text": thinking});
+            crate::app_mcp::keys::global().redact_value(&mut data);
+            let mut shown = data.as_object().cloned().unwrap_or_default();
+            shown.insert("agent".into(), json!(self.id));
+            max_bus = max_bus.max(BUS.put_id("thinking_delta", Value::Object(shown)));
+        }
+        if !text.is_empty() {
+            let mut data = json!({"text": text});
+            crate::app_mcp::keys::global().redact_value(&mut data);
+            let mut shown = data.as_object().cloned().unwrap_or_default();
+            shown.insert("agent".into(), json!(self.id));
+            max_bus = max_bus.max(BUS.put_id("text_delta", Value::Object(shown)));
+        }
+        if max_bus > 0 {
+            let mut st = self.st.lock().unwrap();
+            st.last_bus_id = st.last_bus_id.max(max_bus);
+            st.last_event = paths::now_secs();
+        }
+    }
+
+    /// Streams an ephemeral incremental text chunk to live UI listeners without appending to `st.log` or writing disk.
+    /// Emits the first token at t=0 (zero TTFT overhead) and coalesces subsequent rapid chunks over 40ms / 1 KiB.
+    pub(crate) fn put_delta(&self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.starting(None);
+        let flush_now = {
+            let mut db = self.delta_buf.lock().unwrap_or_else(|e| e.into_inner());
+            let switch = !db.thinking.is_empty();
+            db.text.push_str(text);
+            switch
+                || db.last_flush.is_none_or(|t| t.elapsed() >= Duration::from_millis(DELTA_COALESCE_MS))
+                || db.text.len() >= DELTA_COALESCE_BYTES
+                || get(&self.id).is_none()
+        };
+        if flush_now {
+            self.flush_deltas();
+        } else {
+            arm_delta_flush(&self.id);
+        }
+    }
+
+    /// Streams an ephemeral thinking summary delta and accumulates it for history persistence on flush.
+    pub(crate) fn put_thinking_delta(&self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.starting(None);
+        let mut data = json!({"text": text});
+        crate::app_mcp::keys::global().redact_value(&mut data);
+        let piece = data["text"].as_str().unwrap_or(text).to_string();
+        {
+            let mut st = self.st.lock().unwrap();
+            st.turn_thinking_flushed = None;
+            st.turn_thinking.push_str(&piece);
+            st.last_event = paths::now_secs();
+        }
+        let flush_now = {
+            let mut db = self.delta_buf.lock().unwrap_or_else(|e| e.into_inner());
+            let switch = !db.text.is_empty();
+            db.thinking.push_str(&piece);
+            switch
+                || db.last_flush.is_none_or(|t| t.elapsed() >= Duration::from_millis(DELTA_COALESCE_MS))
+                || db.thinking.len() >= DELTA_COALESCE_BYTES
+                || get(&self.id).is_none()
+        };
+        if flush_now {
+            self.flush_deltas();
+        } else {
+            arm_delta_flush(&self.id);
+        }
+    }
+
+    /// Streams lightweight thinking-token metadata on the live event bus.
+    pub(crate) fn put_thinking_tokens(&self, tokens: u64) {
+        self.flush_deltas();
+        self.starting(None);
+        let bus_id = BUS.put_id("thinking_meta", json!({"agent": self.id, "tokens": tokens}));
+        let mut st = self.st.lock().unwrap();
+        st.last_bus_id = st.last_bus_id.max(bus_id);
+        st.last_event = paths::now_secs();
+    }
+
+    /// Emits and persists a completed thinking block, clearing any pending delta accumulator and deduping early flush.
+    pub(crate) fn put_thinking(&self, text: &str) {
+        let trimmed = text.trim_end();
+        if trimmed.trim().is_empty() {
+            return;
+        }
+        self.starting(None);
+        {
+            let mut st = self.st.lock().unwrap();
+            st.turn_thinking.clear();
+            if st.turn_thinking_flushed.take().as_deref() == Some(trimmed) {
+                return;
+            }
+        }
+        self.put("thinking", json!({"text": trimmed}));
+    }
+
+    /// Flushes any accumulated thinking deltas into a persisted `"thinking"` log event if not already finalized.
+    fn flush_thinking(&self) {
+        let th = {
+            let mut st = self.st.lock().unwrap();
+            std::mem::take(&mut st.turn_thinking)
+        };
+        let trimmed = th.trim_end();
+        if !trimmed.trim().is_empty() {
+            self.st.lock().unwrap().turn_thinking_flushed = Some(trimmed.to_string());
+            self.put("thinking", json!({"text": trimmed}));
+        }
     }
 
     /// A helper Gemini started on its own (`agy_helpers`), shown as this chat: its task, as a message to it.
@@ -4878,18 +5452,45 @@ impl Agent {
 
     /// Write this chat to disk so it can be reopened later. Empty non-persistent chats are not kept.
     pub fn save(&self) {
-        let (data, closed) = {
+        let (bytes, closed) = {
             let st = self.st.lock().unwrap();
             if !st.persistent && !st.log.iter().any(is_user) {
                 return;
             }
             let closed = st.closed;
             let queued = saved_queue(&st.queue);
-            let mut data = json!({"id": self.id, "name": st.name, "session": st.session, "project": st.project, "role": st.role, "expert": st.expert, "expert_text": st.expert_text, "parent": st.parent, "team": st.team, "result_written": st.result_written, "ai": st.ai, "model": st.model, "account": st.account, "account_name": st.account_name, "account_at": st.account_at, "account_pinned": st.account_pinned, "account_pick": st.account_pick, "handover": st.handover, "handover_summary": st.handover_summary.as_ref().map(Stored::json), "carry": st.carry.as_ref().map(CarryWaiting::json), "carry_fallback": st.carry_fallback.as_ref().and_then(|(h, _)| h.clone()), "pinned": st.pinned, "archived": st.archived, "persistent": st.persistent, "agent_owner": st.agent_owner, "updated": paths::now_secs(), "events": st.log});
+            let user_count = st.log.iter().filter(|e| is_user(e)).count();
+            let mut header = json!({
+                "id": self.id, "name": st.name, "session": st.session, "project": st.project,
+                "role": st.role, "expert": st.expert, "expert_text": st.expert_text, "parent": st.parent,
+                "team": st.team, "result_written": st.result_written, "ai": st.ai, "model": st.model,
+                "account": st.account, "account_name": st.account_name, "account_at": st.account_at,
+                "account_pinned": st.account_pinned, "account_pick": st.account_pick,
+                "handover": st.handover, "handover_summary": st.handover_summary.as_ref().map(Stored::json),
+                "carry": st.carry.as_ref().map(CarryWaiting::json),
+                "carry_fallback": st.carry_fallback.as_ref().and_then(|(h, _)| h.clone()),
+                "pinned": st.pinned, "archived": st.archived, "persistent": st.persistent,
+                "agent_owner": st.agent_owner, "updated": paths::now_secs(), "user_count": user_count,
+            });
             if !queued.is_empty() {
-                data["queued"] = Value::Array(queued);
+                header["queued"] = Value::Array(queued);
             }
-            (data, closed)
+            // Stream `st.log` directly from borrowed elements instead of deep-cloning the entire log into `json!`.
+            let mut buf = Vec::with_capacity(4096 + st.log.len().saturating_mul(128));
+            if serde_json::to_writer(&mut buf, &header).is_err() || buf.pop() != Some(b'}') {
+                return;
+            }
+            buf.extend_from_slice(b",\"events\":[");
+            for (i, ev) in st.log.iter().enumerate() {
+                if i > 0 {
+                    buf.push(b',');
+                }
+                if serde_json::to_writer(&mut buf, ev).is_err() {
+                    return;
+                }
+            }
+            buf.extend_from_slice(b"]}");
+            (buf, closed)
         };
         #[cfg(test)]
         if let Some(f) = BEFORE_SAVE_LOCK_FOR_TEST.with(|f| f.borrow_mut().take()) {
@@ -4904,18 +5505,8 @@ impl Agent {
             if closed && !chat_file(&self.id).exists() {
                 return;
             }
-            let dir = paths::work("chats");
-            let _ = fs::create_dir_all(&dir);
-            let tmp = dir.join(format!("{}.tmp", self.id));
-            let wrote = fs::File::create(&tmp).ok().is_some_and(|f| {
-                let mut w = BufWriter::new(f);
-                serde_json::to_writer(&mut w, &data).is_ok() && w.flush().is_ok()
-            });
-            if wrote {
-                let _ = fs::rename(&tmp, dir.join(format!("{}.json", self.id)));
-            } else {
-                let _ = fs::remove_file(&tmp);
-            }
+            let target = paths::work("chats").join(format!("{}.json", self.id));
+            let _ = paths::write_atomic_file(&target, &bytes, true);
             crate::chat_index::note_saved(&self.id);
             self.st.lock().unwrap().saved_at = paths::now_secs();
         }
@@ -5028,7 +5619,8 @@ impl Agent {
             if !holds_slot(&st) && other_taken >= MAX_AGENTS {
                 Outcome::Refused
             } else if working(&st) || st.phase == TurnPhase::Ending || hold || (st.moving && paths::now_secs() < st.move_until) {
-                if want_steer && hook_ready && ask.attachments.is_empty() && st.phase == TurnPhase::Running && st.compact_turn.is_none() && crate::swarm::steer_now(&self.id, text, ask) {
+                let live_steered = want_steer && ask.attachments.is_empty() && try_steer_claude_live(&st, text);
+                if live_steered || (want_steer && hook_ready && ask.attachments.is_empty() && st.phase == TurnPhase::Running && st.compact_turn.is_none() && crate::swarm::steer_now(&self.id, text, ask)) {
                     Outcome::SteeredHook
                 } else {
                     let qid = paths::random_hex(1)[..8].to_string();
@@ -5352,7 +5944,10 @@ impl Agent {
             let (id, text, ask) = st.queue.remove(at);
             if !not_free(&st) {
                 Now::Idle(text, ask)
-            } else if hook && ask.attachments.is_empty() && st.phase == TurnPhase::Running && st.compact_turn.is_none() && crate::swarm::steer_now(&self.id, &text, &ask) {
+            } else if ask.attachments.is_empty()
+                && (try_steer_claude_live(&st, &text)
+                    || (hook && st.phase == TurnPhase::Running && st.compact_turn.is_none() && crate::swarm::steer_now(&self.id, &text, &ask)))
+            {
                 Now::Steered(text, st.queue.is_empty(), sender_for(&ask))
             } else {
                 // first in line, then the turn ends. Sent now by the user, it is theirs to send: Stop, which drops the
@@ -5551,6 +6146,9 @@ impl Agent {
     /// "Compact and send": the chat is compacted first, and the message goes once that has finished (also when it
     /// failed, which its row says). A chat that cannot be compacted now gets the message as it is.
     pub fn compact_then_ask(self: &Arc<Self>, text: &str, ask: &Ask) {
+        if self.st.lock().unwrap().last_compacted {
+            return self.ask(text, ask);
+        }
         match self.compact_ask("before_send") {
             Ok((command, cask)) => {
                 // the message waits in the queue, shown as any message sent while the chat works is (and Stop drops it)
@@ -5856,9 +6454,19 @@ impl Agent {
         if !resend && compacting.is_none() {
             self.name_from(text.split_whitespace().collect::<Vec<_>>().join(" "));
         }
+        // Surface busy + starting immediately before board/plugin/snapshot work runs.
+        self.st.lock().unwrap().start_phase = Some("start");
+        self.put("busy", json!({"value": true}));
         if let Some(p) = self.project().filter(|_| !resend && compacting.is_none()) {
             let task = if auto { None } else { Some(board::gist(text, 90)) };
-            board::track(&p, &self.id, &self.name(), "doing", task.as_deref(), if auto { None } else { Some("") }, self.in_a_run());
+            if cfg!(not(test)) {
+                let id = self.id.clone();
+                let name = self.name();
+                let in_run = self.in_a_run();
+                thread::spawn(move || board::track(&p, &id, &name, "doing", task.as_deref(), if auto { None } else { Some("") }, in_run));
+            } else {
+                board::track(&p, &self.id, &self.name(), "doing", task.as_deref(), if auto { None } else { Some("") }, self.in_a_run());
+            }
         }
         // each AI has its own models: Claude's four families, or whatever Antigravity, Codex or Cursor lists
         // each AI starts on a set model rather than whatever its own program defaults to
@@ -5967,7 +6575,7 @@ impl Agent {
             _ => {}
         }
         // what is selected in Studio and any new errors there, when the Studio plugin is connected (Roblox projects)
-        {
+        let plugin_begin = {
             let seen = self.st.lock().unwrap().log_seq;
             // only for a Roblox project: no other chat has anything to do with Studio
             let roblox = roblox_for(&self.id, self.project().as_deref());
@@ -5984,12 +6592,18 @@ impl Agent {
                     st.turn_started
                 })
             };
-            // Studio takes its snapshot (waiting a moment for it) with the chat let go of, so nothing else that
-            // reads the chat waits behind Studio
-            if let Some(t) = began {
-                plugin::begin(t);
+            // Overlap Studio snapshot with prompt/skill/MCP prep on Roblox chats; joined before starting the AI.
+            if let Some(t) = began && roblox {
+                if cfg!(not(test)) {
+                    Some(thread::spawn(move || plugin::begin(t)))
+                } else {
+                    plugin::begin(t);
+                    None
+                }
+            } else {
+                None
             }
-        }
+        };
         // an overnight run starts with a checkpoint, so the whole night can be undone in the morning
         // (a Studio run going on after a gate is the same run, so it keeps its first checkpoint)
         if !resend && compacting.is_none() && takes_night_checkpoint(ask, auto, resumed, run.started) {
@@ -6015,17 +6629,10 @@ impl Agent {
         if !notes.is_empty() {
             text += &format!("\n\n[{}]", notes.join("\n"));
         }
-        // the chat shows it is working before the suggestion is looked for (at most the index service's 300 ms; the
-        // skill index is never made on the turn: `skills::index_for`)
-        // (the page then says "Starting" with the AI's name: the first of its start steps, `starting`)
-        self.st.lock().unwrap().start_phase = Some("start");
-        self.put("busy", json!({"value": true}));
-        // the project's files as the turn begins, so its end can show what the turn changed (`turns`). A message sent
-        // again is the same turn, and a compaction changes no files
+        // Capture pre-turn file tree asynchronously (awaits any pending EFFECTS write inside the worker thread so launch never stalls).
         if !resend && compacting.is_none() {
-            crate::orchestrator::EFFECTS.await_pending(&self.id);
             let n = crate::turns::next_turn(&self.st.lock().unwrap().log);
-            crate::turns::begin(&self.id, self.project().as_deref(), n);
+            crate::turns::begin_async(&self.id, self.project().as_deref(), n);
         }
         // a compaction is shown as its row from now, not as a message
         if let Some(why) = &compacting {
@@ -6062,7 +6669,7 @@ impl Agent {
         // (`before_it_goes`) is run here for them, and the message noted as it would have gone
         #[cfg(test)]
         {
-            if self.before_it_goes(&kind).is_none() {
+            if self.before_it_goes_for(&kind, model).is_none() {
                 return self.stopped_before_start();
             }
             let mut st = self.st.lock().unwrap();
@@ -6112,8 +6719,8 @@ impl Agent {
             self.put("ai", json!({"ai": kind}));
         }
         // the account it runs on, a conversation its AI has lost, and the summary of a chat too long to hand over
-        // whole (`before_it_goes`). Stop while that summary is written: the message does not go
-        let Some((account, account_name)) = self.before_it_goes(&kind) else {
+        // whole (`before_it_goes_for`). Stop while that summary is written: the message does not go
+        let Some((account, account_name)) = self.before_it_goes_for(&kind, model) else {
             return self.stopped_before_start();
         };
         // the second account's folder, read once for the turn. Gone in this very moment (Remove was pressed): the
@@ -6198,15 +6805,37 @@ impl Agent {
         prompt += &crate::server_agents::standing_chat_prompt(&self.id);
         // a member of a swarm: its name, its own copy, the board, the Studio turn, parking (`swarm::member_prompt`)
         prompt += &crate::swarm::member_prompt(&self.id);
-        // the user's skills, for every AI (`skills`): the list and how to load one with rbx_skill. For Claude only
-        // what Claude Code does not list itself (on a second account, by that account's own synced skills)
+        // the user's skills, for every AI (`skills`): the list and how to load one with rbx_skill. Skip redundant
+        // catalog builds on already-started kept sessions (Gemini/Cursor/ChatGPT) where Turn 1 already received it;
+        // Claude kept sessions keep their prompt identical to avoid invalidating ClaudeLaunch::key.
         let sort = sort_for(&self.id, project.as_deref());
-        prompt += &crate::skills::catalog(&kind, sort, project.as_deref(), second_dir.as_deref().filter(|_| kind == "claude"));
+        let has_session = self.st.lock().unwrap().session.is_some();
+        if !has_session || matches!(kind.as_str(), "claude" | "opencode") {
+            prompt += &crate::skills::catalog(&kind, sort, project.as_deref(), second_dir.as_deref().filter(|_| kind == "claude"));
+        }
         prompt += &about_you_part(&PATHS.home);
         // the user's house rules come last, for every agent (the Lead and experts too), read fresh each turn
         prompt += &house_rules(&PATHS.home, project.as_deref());
         let _ = fs::create_dir_all(&PATHS.work);
         let mut servers = mcp_servers(&self.id, &self.name(), project.as_deref(), role.as_deref());
+        if crate::web_ui::ENABLED_ON_THIS_BUILD
+            && let Some(obj) = servers.as_object()
+            && !crate::server_hooks::extra_mcp_servers_for_chat(&self.id).is_empty()
+        {
+            let names: Vec<&str> = obj
+                .keys()
+                .map(String::as_str)
+                .filter(|k| !matches!(*k, "rbxkit" | "Roblox_Studio" | "fridae" | "agy_fast"))
+                .collect();
+            if !names.is_empty() {
+                prompt += &format!(
+                    "\n\nConnected integrations ready in this session: {}.\n\
+                     - Use `browser_*` tools directly for websites (persistent real Chrome) and `web_search` / `web_fetch` for fast web lookup.\n\
+                     - For website logins, call `credentials_list` and `browser_fill_login` — NEVER ask the user to paste passwords in chat; tell them to add/edit logins in Agents -> Connections -> Website Logins or use the Live Chrome Viewer URL (`browser_status`) for CAPTCHA/2FA.\n",
+                    names.join(", ")
+                );
+            }
+        }
         // Fridae's own toolbox (`app_mcp`): the chat's key, kept alive from every turn's start
         let toolbox = self.toolbox_wire(&kind);
         crate::app_mcp::keys::global().touch(&self.id);
@@ -6282,6 +6911,9 @@ impl Agent {
             st.last_session_seen = session.clone();
             st.last_switches_hash = Some(switches_hash);
             st.last_now_hash = next_now_hash;
+        }
+        if let Some(h) = plugin_begin {
+            let _ = h.join();
         }
         // OpenCode runs on the app's own OpenCode server, not as a program per turn
         if kind == "opencode" {
@@ -6416,6 +7048,30 @@ impl Agent {
                 if let Some(w) = &toolbox {
                     servers[crate::app_mcp::SERVER_NAME] = claude_toolbox_entry(w);
                     prompt += &crate::app_mcp::instructions::system_text();
+                }
+                // Pre-launch Claude transcript validation (Ferrum pattern): if no warm process is held and the stored
+                // session's .jsonl transcript is missing or empty, skip a doomed `--resume` spawn and hand over history
+                // cleanly on the first try.
+                let mut text = text;
+                let missing_transcript = if ask.compact.is_some() {
+                    None
+                } else {
+                    let st = self.st.lock().unwrap();
+                    let no_live = st.live.as_ref().is_none_or(|l| l.exited());
+                    match st.session.as_deref() {
+                        Some(sid) if no_live && !claude_transcript_valid(second_dir.as_deref(), sid) => {
+                            let upto = st.log.iter().rposition(is_user).unwrap_or(st.log.len());
+                            let history = handover_text(&st.log[..upto], "Claude", HANDOVER_CAP);
+                            Some(history)
+                        }
+                        _ => None,
+                    }
+                };
+                if let Some(history) = missing_transcript {
+                    self.st.lock().unwrap().session = None;
+                    if !history.trim().is_empty() {
+                        text = format!("{}\n\n{text}", same_ai_handover(&history));
+                    }
                 }
                 let mut launch = ClaudeLaunch::new(&ClaudeSettings {
                     exe: &exe,
@@ -6666,15 +7322,18 @@ impl Agent {
         let key = launch.key();
         let held = self.st.lock().unwrap().live.take();
         let live = match held {
-            Some(l) if l.key == key && l.drain() && !l.exited() => Some(l),
+            Some(l) if l.matches_key(&key) && l.drain() && !l.exited() => Some(l),
             Some(l) => {
-                if l.key == key && !l.strayed() {
+                if l.matches_key(&key) && !l.strayed() {
                     self.st.lock().unwrap().live_fails += 1; // it died between two turns
                 }
                 // closed beside the new one, so Stop is never kept waiting for it (the new one's turn waits for it
                 // to be gone before it resumes the conversation, where the AI needs that: `Kept::alone`)
                 retire(&mut self.st.lock().unwrap(), &l);
-                thread::spawn(move || l.close());
+                thread::spawn(move || {
+                    crate::acp::close_session(&l);
+                    l.close();
+                });
                 None
             }
             None => None,
@@ -6871,6 +7530,7 @@ impl Agent {
                 return;
             }
         }
+        limit_in_error_output(kind, &mut t, &err);
         let stopped = self.turn_over_at(kind, &t);
         if killed {
             self.put("error", json!({"text": paths::killed_message(ai_label(kind))}));
@@ -6934,7 +7594,7 @@ impl Agent {
     /// as the process takes to exit (about a second): call it off the page's thread.
     fn close_live(&self) {
         let live = {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
             let live = if matches!(st.phase, TurnPhase::Running | TurnPhase::Preparing) { None } else { st.live.take() };
             if let Some(l) = &live {
                 retire(&mut st, l);
@@ -7116,7 +7776,7 @@ impl Agent {
                         continue;
                     }
                     // left over from the turn before: its answer, its tools, its good result
-                    if !mine && (matches!(kind, "assistant" | "user") || (kind == "result" && result_ok(&e))) {
+                    if !mine && (matches!(kind, "assistant" | "user" | "stream_event") || (kind == "result" && result_ok(&e))) {
                         continue;
                     }
                     // tasks of the turn's own left running in the background
@@ -7134,9 +7794,13 @@ impl Agent {
                 if let Some(s) = e["session_id"].as_str().filter(|s| !s.is_empty()) {
                     got_session(&mut self.st.lock().unwrap(), s.to_string());
                 }
-                // the reply has begun: the conversation's own answer, its tools, its end (t3code clears the start
-                // step there; a helper's lines inside a tool call are not it)
-                if matches!(e["type"].as_str(), Some("assistant" | "user" | "stream_event" | "result")) && e["parent_tool_use_id"].is_null() && e["isReplay"] != true {
+                // the reply has begun: keep `start_phase` through `message_start` so connecting shows until content starts
+                let clears_start = match e["type"].as_str() {
+                    Some("assistant" | "user" | "result") => true,
+                    Some("stream_event") => matches!(e["event"]["type"].as_str(), Some("content_block_start" | "content_block_delta")),
+                    _ => false,
+                };
+                if clears_start && e["parent_tool_use_id"].is_null() && e["isReplay"] != true {
                     self.starting(None);
                 }
                 match e["type"].as_str().unwrap_or("") {
@@ -7154,6 +7818,11 @@ impl Agent {
                             .collect();
                         if !bad.is_empty() {
                             self.put("error", json!({"text": format!("Could not connect to: {}. Open Setup to see what is missing.", bad.join(", "))}));
+                        }
+                    }
+                    "system" if e["subtype"] == "thinking_tokens" => {
+                        if let Some(n) = e["tokens"].as_u64().or_else(|| e["thinking_tokens"].as_u64()) {
+                            self.put_thinking_tokens(n);
                         }
                     }
                     // Claude compacting its context (t3code's reading): `status: "compacting"` starts it, a status with
@@ -7201,6 +7870,27 @@ impl Agent {
                             self.st.lock().unwrap().compact_echo = Some(said.to_string());
                         }
                     }
+                    "stream_event" if e["parent_tool_use_id"].is_null() => {
+                        let ev = &e["event"];
+                        match ev["type"].as_str().unwrap_or("") {
+                            "content_block_start" if ev["content_block"]["type"] == "thinking" => {
+                                self.put_thinking_tokens(0);
+                            }
+                            "content_block_delta" if ev["delta"]["type"] == "thinking_delta" => {
+                                if let Some(piece) = ev["delta"]["thinking"].as_str().or_else(|| ev["delta"]["text"].as_str()).filter(|s| !s.is_empty()) {
+                                    self.put_thinking_delta(piece);
+                                }
+                            }
+                            "content_block_delta" if ev["delta"]["type"] == "text_delta" => {
+                                if let Some(piece) = ev["delta"]["text"].as_str().filter(|s| !s.is_empty()) {
+                                    self.flush_thinking();
+                                    t.began = true;
+                                    self.put_delta(piece);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
                     "assistant" => {
                         t.began = true;
                         // the context the conversation's own request left (a helper's, inside a tool call, is its own)
@@ -7215,12 +7905,19 @@ impl Agent {
                         }
                         for b in e["message"]["content"].as_array().into_iter().flatten() {
                             match b["type"].as_str().unwrap_or("") {
+                                "thinking" => {
+                                    if let Some(th) = b["thinking"].as_str().or_else(|| b["text"].as_str()).filter(|t| !t.trim().is_empty()) {
+                                        self.put_thinking(th);
+                                    }
+                                }
                                 "text" => {
                                     if let Some(t) = b["text"].as_str().filter(|t| !t.trim().is_empty()) {
+                                        self.flush_thinking();
                                         self.put("text", json!({"text": t}));
                                     }
                                 }
                                 "tool_use" => {
+                                    self.flush_thinking();
                                     let full = b["name"].as_str().unwrap_or("");
                                     let short = full.rsplit("__").next().unwrap_or("").to_string();
                                     if let Some(id) = b["id"].as_str() {
@@ -7374,6 +8071,7 @@ impl Agent {
         self.put_list_back();
         let mut t = t;
         limit_in_error_output(kind, &mut t, &err);
+        limit_in_error_output(kind, &mut t, &err);
         let stopped = self.turn_over_at(kind, &t);
         if tp.killed.load(Ordering::SeqCst) {
             self.put("error", json!({"text": paths::killed_message(ai_label(kind))}));
@@ -7438,7 +8136,7 @@ impl Agent {
     fn take(self: &Arc<Self>, out: Out, t: &mut TurnEnd) {
         match out {
             // the reply has begun: the start steps are over (`starting`)
-            Out::Tool(_) | Out::ToolArgs(..) | Out::Text(_) | Out::Failed(_) | Out::Finished => {
+            Out::Tool(_) | Out::ToolArgs(..) | Out::ThinkingDelta(_) | Out::Thinking(_) | Out::ThinkingTokens(_) | Out::TextDelta(_) | Out::Text(_) | Out::Failed(_) | Out::Finished => {
                 self.starting(None);
                 self.take_reply(out, t)
             }
@@ -7453,7 +8151,11 @@ impl Agent {
             // Gemini's own helpers, as chats under this one
             Out::Helpers(dir, since) => crate::agy_helpers::watch(self, dir, since),
             Out::Model(name) => self.put("model", json!({"name": name})),
+            Out::ThinkingDelta(text) => self.put_thinking_delta(&text),
+            Out::Thinking(text) => self.put_thinking(&text),
+            Out::ThinkingTokens(tokens) => self.put_thinking_tokens(tokens),
             Out::Tool(name) => {
+                self.flush_thinking();
                 // these AIs do not say what a tool was asked, so any rbxkit, Studio or file tool counts
                 if progress_call(&name, &Value::Null) {
                     self.st.lock().unwrap().turn_progress = true;
@@ -7466,6 +8168,7 @@ impl Agent {
                 self.show_tool(&short, studio_tool(&name))
             }
             Out::ToolArgs(name, input) => {
+                self.flush_thinking();
                 if progress_call(&name, &input) {
                     self.st.lock().unwrap().turn_progress = true;
                 }
@@ -7480,7 +8183,14 @@ impl Agent {
                 let short = name.rsplit("__").next().unwrap_or(&name).to_string();
                 self.show_step(&short, studio_tool(&name), &input, None)
             }
-            Out::Text(text) => self.put("text", json!({"text": text})),
+            Out::TextDelta(text) => {
+                self.flush_thinking();
+                self.put_delta(&text);
+            }
+            Out::Text(text) => {
+                self.flush_thinking();
+                self.put("text", json!({"text": text}));
+            }
             Out::Pictures(paths) => {
                 let urls: Vec<String> = paths.iter().filter_map(|p| antigravity::read_picture(std::path::Path::new(p))).filter_map(|bytes| attach::save_chat_image(&bytes)).collect();
                 if !urls.is_empty() {
@@ -7503,7 +8213,18 @@ impl Agent {
                 }
             }
             Out::Refused(commands) => self.put("refused", json!({"commands": commands})),
-            Out::Error(text) => self.put("error", json!({"text": text})),
+            Out::Error(text) => {
+                if self.st.lock().unwrap().compact_turn.is_some() && !crate::acp::is_conversation_notice(&text) {
+                    // a compaction's error belongs on its row (`end_compact_turn`), never as a phantom reply turn
+                    t.result_error = true;
+                    t.result_said = true;
+                    if t.result_text.is_empty() {
+                        t.result_text = text;
+                    }
+                } else {
+                    self.put("error", json!({"text": text}));
+                }
+            }
             Out::Failed(text) => {
                 t.result_error = true;
                 t.result_said = true;
@@ -7517,16 +8238,28 @@ impl Agent {
                 }
             }
             Out::Usage(turn) => self.used(&turn),
-            Out::Context { used, max } => self.set_context(|c| {
-                c.used = Some(used);
-                if max.is_some() {
-                    c.max = max;
+            Out::Context { used, max } => {
+                let skip = {
+                    let st = self.st.lock().unwrap();
+                    st.compact_turn.as_ref().and_then(|r| r.before).is_some_and(|before| used >= before)
+                };
+                if !skip {
+                    self.set_context(|c| {
+                        c.used = Some(used);
+                        c.cache_until = None;
+                        if max.is_some() {
+                            c.max = max;
+                        }
+                    });
                 }
-            }),
+            }
             Out::Compaction { state, error } => self.ai_compaction(state, None, None, error),
             Out::Commands(list) => self.st.lock().unwrap().commands = Some(list),
             Out::Starting(phase) => self.starting(Some(phase)),
-            Out::Finished => t.got_result = true,
+            Out::Finished => {
+                self.flush_thinking();
+                t.got_result = true;
+            }
         }
     }
 
@@ -7578,15 +8311,21 @@ impl Agent {
     /// on the account it goes to, handed the chat so far: the account was removed (or removed and added again:
     /// another folder, which has none of its conversations), or its sign-in is known to be gone and another account
     /// can take the chat.
+    #[cfg_attr(not(test), allow(dead_code))]
     fn turn_account(&self, kind: &str) -> (u8, Option<String>) {
+        self.turn_account_for(kind, None)
+    }
+
+    fn turn_account_for(&self, kind: &str, model: Option<&str>) -> (u8, Option<String>) {
         if !crate::accounts::AIS.contains(&kind) {
             return (1, None);
         }
         let list = crate::accounts::list(kind);
         let now = paths::now_secs();
-        let slots = crate::accounts::slots(kind, &list, now);
+        let slots = crate::accounts::slots_for(kind, &list, model, now);
+        let best = crate::accounts::pick_best(kind, &list, &slots, model, now);
         let place = |i: usize| u8::try_from(i + 2).unwrap_or(u8::MAX);
-        let (account, name, was, picked, reset_switched) = {
+        let (account, name, was, picked, reset_switched, spent_switched) = {
             let mut st = self.st.lock().unwrap();
             let was = st.account;
             // where the chat's account is now: by its name (a chat saved before names were kept: by its place)
@@ -7606,13 +8345,16 @@ impl Agent {
             let cur = match (was, here) {
                 (2.., Some(n)) => n,
                 (1, _) => 1,
-                _ => 0,
+                _ => st.session.is_some().then_some(1).unwrap_or(0),
             };
+            let cur_name = (cur >= 2).then(|| list.get(cur as usize - 2).map(String::as_str)).flatten();
+            let cur_spent = picked.is_none() && cur > 0 && crate::accounts::probed_spent(kind, cur_name, model, now);
             let reset_to = (cur > 0 && picked.is_none() && !st.account_pinned)
                 .then(|| crate::accounts::freshly_reset(kind, &list, &slots, st.account_at, cur, &st.tried))
                 .flatten();
-            let account = picked.unwrap_or_else(|| account_for(was, here, signed_out, st.session.is_some(), &slots, reset_to, st.account_pinned));
-            let reset_switched = reset_to == Some(account) && account != was;
+            let account = picked.unwrap_or_else(|| account_for_spent(was, here, signed_out, cur_spent, st.session.is_some(), &slots, reset_to, st.account_pinned, best));
+            let reset_switched = picked.is_none() && reset_to == Some(account) && account != was;
+            let spent_switched = picked.is_none() && cur_spent && !reset_switched && account != cur && cur > 0;
             if picked.is_some() {
                 st.account_pinned = true;
                 st.account_at = now;
@@ -7641,7 +8383,7 @@ impl Agent {
             }
             st.account = account;
             st.account_name = (account >= 2).then(|| list.get(account as usize - 2).cloned()).flatten();
-            (account, st.account_name.clone(), was, pick.is_some(), reset_switched)
+            (account, st.account_name.clone(), was, pick.is_some(), reset_switched, spent_switched)
         };
         if picked {
             // (always, so the window lets go of the pick it showed, whatever came of it)
@@ -7650,6 +8392,9 @@ impl Agent {
             self.put("account", json!({"account": account}));
             if reset_switched {
                 self.put("rollover", json!({"text": reset_switch_line(kind, account), "from": was, "to": account}));
+            } else if spent_switched {
+                let from_n = (was >= 1).then_some(was).or(Some(1));
+                self.put("rollover", json!({"text": rollover_line(kind, from_n, account, None), "from": was, "to": account}));
             }
         }
         (account, name)
@@ -7817,8 +8562,13 @@ impl Agent {
     /// lost starts an empty one under that id without a word, and OpenCode's server may have been cleared), and
     /// the summary for a chat too long to hand over whole (`compact_handover`). The account, or None when Stop was
     /// pressed while the summary was written.
+    #[allow(dead_code)]
     fn before_it_goes(self: &Arc<Self>, kind: &str) -> Option<(u8, Option<String>)> {
-        let account = self.turn_account(kind);
+        self.before_it_goes_for(kind, None)
+    }
+
+    fn before_it_goes_for(self: &Arc<Self>, kind: &str, model: Option<&str>) -> Option<(u8, Option<String>)> {
+        let account = self.turn_account_for(kind, model);
         #[cfg(test)]
         AFTER_ACCOUNT_FOR_TEST.with(|f| {
             if let Some(f) = f.borrow().as_ref() {
@@ -7953,9 +8703,13 @@ impl Agent {
         }
         let now = paths::now_secs();
         // the account that ran out: its name is what the chat keeps, and what it is marked by
-        let from_name = self.st.lock().unwrap().account_name.clone();
+        let (from_name, model) = {
+            let st = self.st.lock().unwrap();
+            let m = st.sent.as_ref().and_then(|(_, _, ask)| ask.model.clone()).or_else(|| st.model.clone());
+            (st.account_name.clone(), m)
+        };
         let (until, told) = crate::accounts::back_at(said, event_reset, now, crate::accounts::day_secs(now));
-        crate::accounts::mark_used_of(kind, from_name.as_deref(), until);
+        crate::accounts::mark_used_for(kind, from_name.as_deref(), model.as_deref(), until);
         // one reading of the list for everything decided here: where the account stands, who can take the chat, and
         // the name of the one it goes to
         let list = crate::accounts::list(kind);
@@ -7966,7 +8720,7 @@ impl Agent {
             Some(name) => at(name),
             None => Some(1),
         };
-        let slots = crate::accounts::slots(kind, &list, now);
+        let slots = crate::accounts::slots_for(kind, &list, model.as_deref(), now);
         // decided, and the chat taken for the message that goes again, under one lock
         let (to, ask) = {
             let mut st = self.st.lock().unwrap();
@@ -7979,7 +8733,7 @@ impl Agent {
             let Some((raw, body, ask)) = st.sent.clone() else { return false };
             // the next account in the order that can take the chat, and that this message has not been on
             let tried: Vec<u8> = st.tried.iter().filter_map(|name| if name.is_empty() { Some(1) } else { at(name) }).collect();
-            let Some(to) = crate::accounts::next(&slots, from.unwrap_or(0), &tried) else { return false };
+            let Some(to) = crate::accounts::next_best(kind, &list, &slots, model.as_deref(), now, from.unwrap_or(0), &tried) else { return false };
             // the chat so far, without the message that goes out again. A chat whose conversation had not begun (its
             // first message, or the first after a switch of AI) keeps what it was to be handed, or nothing
             let upto = st.log.iter().rposition(is_user).unwrap_or(st.log.len());
@@ -8594,6 +9348,9 @@ pub fn new_agent(ai: Option<&str>) -> Option<Arc<Agent>> {
     agent.st.lock().unwrap().ai = ai.map(str::to_string);
     agent.put("agent_new", json!({"name": agent.name(), "ai": ai}));
     crate::skills::warm(None); // its first message finds the skill index made (never waits)
+    if ai == Some("gemini") && cfg!(not(test)) {
+        thread::spawn(warm_gemini_standby);
+    }
     Some(agent)
 }
 
@@ -8849,12 +9606,7 @@ fn mark_saved(chat_id: &str, key: &str, value: Value) -> bool {
         return false;
     }
     d[key] = value;
-    let tmp = file.with_extension(format!("tmp.{}", paths::random_hex(4)));
-    let ok = fs::write(&tmp, d.to_string()).is_ok() && fs::rename(&tmp, &file).is_ok();
-    if !ok {
-        let _ = fs::remove_file(&tmp);
-    }
-    ok
+    paths::write_atomic_file(&file, d.to_string().as_bytes(), true).is_ok()
 }
 
 /// Updates `agent_owner` on an open or saved chat so server-agent spawned chats stay grouped under their agent.
@@ -9015,10 +9767,207 @@ pub fn deleted() -> Vec<Value> {
     saved_in(&deleted_dir(), &[], None)
 }
 
+/// Advance past a JSON string starting at the opening `"` and return the index after the closing `"`.
+fn json_skip_string(b: &[u8], mut i: usize) -> Option<usize> {
+    if b.get(i) != Some(&b'"') {
+        return None;
+    }
+    i += 1;
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 2,
+            b'"' => return Some(i + 1),
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// Advance past any JSON value starting at `i` (whitespace already skipped) and return the index after it.
+fn json_skip_value(b: &[u8], mut i: usize) -> Option<usize> {
+    match *b.get(i)? {
+        b'"' => json_skip_string(b, i),
+        b'{' | b'[' => {
+            let mut depth = 0usize;
+            while i < b.len() {
+                match b[i] {
+                    b'"' => i = json_skip_string(b, i)?,
+                    b'{' | b'[' => {
+                        depth += 1;
+                        i += 1;
+                    }
+                    b'}' | b']' => {
+                        depth -= 1;
+                        i += 1;
+                        if depth == 0 {
+                            return Some(i);
+                        }
+                    }
+                    _ => i += 1,
+                }
+            }
+            None
+        }
+        _ => {
+            while i < b.len() && !matches!(b[i], b',' | b'}' | b']' | b' ' | b'\t' | b'\r' | b'\n') {
+                i += 1;
+            }
+            Some(i)
+        }
+    }
+}
+
+/// Count `{"kind":"user",...}` items in a JSON array slice without allocating a DOM for event bodies.
+fn count_user_events_slice(b: &[u8]) -> Option<usize> {
+    let ws = |mut i: usize| {
+        while b.get(i).is_some_and(u8::is_ascii_whitespace) {
+            i += 1;
+        }
+        i
+    };
+    let mut i = ws(0);
+    if b.get(i) != Some(&b'[') {
+        return None;
+    }
+    i = ws(i + 1);
+    let mut count = 0usize;
+    while i < b.len() && b[i] != b']' {
+        if b[i] == b'{' {
+            i = ws(i + 1);
+            let mut is_u = false;
+            while i < b.len() && b[i] != b'}' {
+                let ks = i;
+                let ke = json_skip_string(b, ks)?;
+                i = ws(ke);
+                if b.get(i) != Some(&b':') {
+                    return None;
+                }
+                i = ws(i + 1);
+                let vs = i;
+                let ve = json_skip_value(b, vs)?;
+                if &b[ks..ke] == b"\"kind\"" && &b[vs..ve] == b"\"user\"" {
+                    is_u = true;
+                }
+                i = ws(ve);
+                if b.get(i) == Some(&b',') {
+                    i = ws(i + 1);
+                }
+            }
+            if b.get(i) != Some(&b'}') {
+                return None;
+            }
+            i = ws(i + 1);
+            if is_u {
+                count += 1;
+            }
+        } else {
+            i = ws(json_skip_value(b, i)?);
+        }
+        if b.get(i) == Some(&b',') {
+            i = ws(i + 1);
+        }
+    }
+    (b.get(i) == Some(&b']')).then_some(count)
+}
+
+/// Parse only the small header fields of a saved chat JSON file, skipping the multi-MB `events` DOM.
+fn parse_saved_summary_fast(b: &[u8], stem: &str) -> Option<(bool, Value)> {
+    let ws = |mut i: usize| {
+        while b.get(i).is_some_and(u8::is_ascii_whitespace) {
+            i += 1;
+        }
+        i
+    };
+    let mut i = ws(0);
+    if b.get(i) != Some(&b'{') {
+        return None;
+    }
+    i = ws(i + 1);
+    let mut pinned = false;
+    let mut archived = false;
+    let mut persistent = false;
+    let mut agent_owner = Value::Null;
+    let mut id: Option<String> = None;
+    let mut name: Option<String> = None;
+    let mut updated = 0.0f64;
+    let mut ai: Option<String> = None;
+    let mut project = Value::Null;
+    let mut role = Value::Null;
+    let mut parent = Value::Null;
+    let mut team = Value::Null;
+    let mut expert_is_str = false;
+    let mut user_count: Option<usize> = None;
+    let mut events_span: Option<(usize, usize)> = None;
+
+    while i < b.len() && b[i] != b'}' {
+        let ks = i;
+        let ke = json_skip_string(b, ks)?;
+        i = ws(ke);
+        if b.get(i) != Some(&b':') {
+            return None;
+        }
+        i = ws(i + 1);
+        let vs = i;
+        let ve = json_skip_value(b, vs)?;
+        let val = &b[vs..ve];
+        match &b[ks..ke] {
+            b"\"pinned\"" => pinned = val == b"true",
+            b"\"archived\"" => archived = val == b"true",
+            b"\"persistent\"" => persistent = val == b"true",
+            b"\"agent_owner\"" => agent_owner = serde_json::from_slice(val).ok()?,
+            b"\"id\"" => id = serde_json::from_slice::<Option<String>>(val).ok()?,
+            b"\"name\"" => name = serde_json::from_slice::<Option<String>>(val).ok()?,
+            b"\"updated\"" => updated = serde_json::from_slice::<Value>(val).ok()?.as_f64().unwrap_or(0.0),
+            b"\"ai\"" => ai = serde_json::from_slice::<Option<String>>(val).ok()?,
+            b"\"project\"" => project = serde_json::from_slice(val).ok()?,
+            b"\"role\"" => role = serde_json::from_slice(val).ok()?,
+            b"\"parent\"" => parent = serde_json::from_slice(val).ok()?,
+            b"\"team\"" => team = serde_json::from_slice(val).ok()?,
+            b"\"expert\"" => expert_is_str = val.first() == Some(&b'"'),
+            b"\"user_count\"" => user_count = serde_json::from_slice::<Option<usize>>(val).ok()?,
+            b"\"events\"" => events_span = Some((vs, ve)),
+            _ => {}
+        }
+        i = ws(ve);
+        if b.get(i) == Some(&b',') {
+            i = ws(i + 1);
+        }
+    }
+    if b.get(i) != Some(&b'}') {
+        return None;
+    }
+    let messages = match user_count {
+        Some(n) => n,
+        None => match events_span {
+            Some((s, e)) => count_user_events_slice(&b[s..e]).unwrap_or(0),
+            None => 0,
+        },
+    };
+    let raw_name = name.as_deref().unwrap_or("");
+    let shown_name = if raw_name.is_empty() { "Chat" } else { raw_name };
+    let expert = if expert_is_str { json!(raw_name.split(':').next().unwrap_or("").trim()) } else { Value::Null };
+    let summary = json!({
+        "pinned": pinned, "archived": archived, "persistent": persistent,
+        "agent_owner": agent_owner,
+        "id": id.as_deref().unwrap_or(stem),
+        "name": shown_name,
+        "updated": updated,
+        "messages": messages,
+        "ai": ai.as_deref().unwrap_or("claude"),
+        "project": project, "role": role, "parent": parent,
+        "team": team,
+        "expert": expert,
+    });
+    Some((archived, summary))
+}
+
 /// Parse one saved chat summary, returning `(archived, summary_json)`.
 fn parse_saved_summary(path: &std::path::Path, stem: &str) -> Option<(bool, Value)> {
-    let f = fs::File::open(path).ok()?;
-    let d: Value = serde_json::from_reader(BufReader::new(f)).ok()?;
+    let bytes = fs::read(path).ok()?;
+    if let Some(fast) = parse_saved_summary_fast(&bytes, stem) {
+        return Some(fast);
+    }
+    let d: Value = serde_json::from_slice(&bytes).ok()?;
     let archived = d["archived"] == true;
     let summary = json!({
         "pinned": d["pinned"] == true, "archived": archived, "persistent": d["persistent"] == true,
@@ -9026,7 +9975,7 @@ fn parse_saved_summary(path: &std::path::Path, stem: &str) -> Option<(bool, Valu
         "id": d["id"].as_str().unwrap_or(stem),
         "name": d["name"].as_str().filter(|s| !s.is_empty()).unwrap_or("Chat"),
         "updated": d["updated"].as_f64().unwrap_or(0.0),
-        "messages": d["events"].as_array().map(|e| e.iter().filter(|e| is_user(e)).count()).unwrap_or(0),
+        "messages": d["user_count"].as_u64().map(|n| n as usize).unwrap_or_else(|| d["events"].as_array().map(|e| e.iter().filter(|e| is_user(e)).count()).unwrap_or(0)),
         "ai": d["ai"].as_str().unwrap_or("claude"),
         // the window lists a game's earlier chats under the game, and never an expert's
         "project": d["project"], "role": d["role"], "parent": d["parent"],
@@ -9051,7 +10000,13 @@ fn load_saved_summary(entry: &fs::DirEntry, stem: &str) -> Option<(bool, Value)>
             let parsed = parse_saved_summary(&path, stem)?;
             let mut cache = SAVED_SUMMARIES.lock().unwrap_or_else(|e| e.into_inner());
             if cache.len() >= 4096 && !cache.contains_key(&path) {
-                cache.clear();
+                // Evict the oldest half by mtime instead of a full cliff clear, then return freed arenas.
+                let mut by_age: Vec<(SystemTime, PathBuf)> = cache.iter().map(|(p, (t, _, _))| (*t, p.clone())).collect();
+                by_age.sort_by_key(|(t, _)| *t);
+                for (_, old_path) in by_age.into_iter().take(cache.len() / 2) {
+                    cache.remove(&old_path);
+                }
+                paths::return_freed_memory();
             }
             cache.insert(path, (sig.0, sig.1, SavedSummary { archived: parsed.0, value: parsed.1.clone() }));
             return Some(parsed);
@@ -9191,8 +10146,15 @@ pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
         all.push(agent.clone());
     }
     // with who started it, so the window folds an expert's chat under its Lead's
-    let mut batch: Vec<(String, Value)> = Vec::with_capacity(replayed.len() + 2);
+    let mut batch: Vec<(String, Value)> = Vec::with_capacity(replayed.len() + 3);
     batch.push(("agent_new".into(), restored_event(&agent.id, &agent.name(), &d)));
+    if let Some(pick) = agent.st.lock().unwrap().account_pick.clone() {
+        let ai_now = d["ai"].as_str().unwrap_or("claude");
+        let place = account_pick_place(ai_now, &pick);
+        if place > 0 {
+            batch.push(("account_pick".into(), json!({"agent": agent.id, "account": place})));
+        }
+    }
     for e in &replayed {
         let Some(kind) = e["kind"].as_str() else { continue };
         let mut shown = e.as_object().cloned().unwrap_or_default();
@@ -9221,6 +10183,9 @@ pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
     BUS.put_batch(batch);
     if agent.role().is_none() {
         crate::skills::warm(agent.project().as_deref()); // a reopened chat's skill index, made behind
+        if d["ai"].as_str() == Some("gemini") && cfg!(not(test)) {
+            thread::spawn(warm_gemini_standby);
+        }
     }
     if (agent.has_messages() || agent.is_persistent()) && !is_helper(&agent.st.lock().unwrap()) {
         remember_open();
@@ -9597,11 +10562,18 @@ fn kept_on_move(e: &Value) -> bool {
     e["kind"].is_string() && e["kind"] != "project" && e["kind"] != "account_pick"
 }
 
+fn valid_chat_id(given: &str) -> bool {
+    given.len() <= 40
+        && given.starts_with('c')
+        && given[1..]
+            .split_once('-')
+            .is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && a.bytes().chain(b.bytes()).all(|c| c.is_ascii_digit()))
+}
+
 /// The id a moved chat keeps: its own (ids are made from the time and a count, so two computers' never meet), unless
 /// a chat of this computer's already has it.
 fn moved_id(given: &str) -> String {
-    let ok = given.len() <= 40 && given.starts_with('c') && given[1..].split_once('-').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && a.bytes().chain(b.bytes()).all(|c| c.is_ascii_digit()));
-    if ok && !chat_file(given).exists() && get(given).is_none() {
+    if valid_chat_id(given) && !chat_file(given).exists() && get(given).is_none() {
         return given.to_string();
     }
     let n = COUNT.fetch_add(1, Ordering::SeqCst) + 1;
@@ -9626,7 +10598,16 @@ pub fn move_in(chat: &Value, project: Option<&str>, here: &str, mv: &str) -> Res
     }
     let was = chat["ai"].as_str().filter(|a| paths::AIS.contains(a)).unwrap_or("claude").to_string();
     let ai = if paths::find_ai(&was).is_some() { was.clone() } else { paths::default_ai() };
-    let id = moved_id(chat["id"].as_str().unwrap_or(""));
+    let given = chat["id"].as_str().unwrap_or("");
+    if valid_chat_id(given) && get(given).is_none() && chat_file(given).exists() {
+        let _ = fs::create_dir_all(moved_dir());
+        let dst = moved_dir().join(format!("{given}.json"));
+        let _ = fs::remove_file(&dst);
+        if fs::rename(chat_file(given), &dst).is_ok() {
+            crate::chat_index::note_deleted(given);
+        }
+    }
+    let id = moved_id(given);
     let renamed = take_in_files(&chat["files"]);
     let mut kept = moved_events(events, here, &was, &ai);
     kept.iter_mut().for_each(|e| point_to_renamed(e, &renamed));
@@ -9696,16 +10677,28 @@ pub fn moved_away(id: &str, mv: &str) -> Result<(), String> {
         }
         this_move(&agent.st.lock().unwrap(), mv)?;
         agent.st.lock().unwrap().moving = false;
-        remove_agent(&id);
     }
+    let removed_id = if open.is_some() {
+        remove_agent_inner(&id, false)
+    } else {
+        None
+    };
     let _ = fs::create_dir_all(moved_dir());
-    // under the chat's own save lock, so a save at its turn's end never puts the file back (`Agent::save`)
-    let _guard = open.as_ref().map(|a| a.save_lock.lock().unwrap_or_else(|e| e.into_inner()));
-    fs::rename(chat_file(&id), moved_dir().join(format!("{id}.json"))).map_err(|_| "That chat is gone.".to_string())?;
-    crate::chat_index::note_deleted(&id);
-    // (a conversation that came with it and waited here went on with it)
-    let _ = fs::remove_dir_all(carried_dir(&id));
-    remember_open();
+    {
+        // under the chat's own save lock, so a save at its turn's end never puts the file back (`Agent::save`)
+        let _guard = open.as_ref().map(|a| a.save_lock.lock().unwrap_or_else(|e| e.into_inner()));
+        let dst = moved_dir().join(format!("{id}.json"));
+        let _ = fs::remove_file(&dst);
+        fs::rename(chat_file(&id), &dst).map_err(|_| "That chat is gone.".to_string())?;
+        crate::chat_index::note_deleted(&id);
+        // (a conversation that came with it and waited here went on with it)
+        let _ = fs::remove_dir_all(carried_dir(&id));
+        remember_open();
+    }
+    if let Some(rid) = removed_id {
+        BUS.put("agent_removed", json!({"agent": rid}));
+    }
+    crate::chat_relay::notify();
     Ok(())
 }
 
@@ -9716,16 +10709,29 @@ pub fn delete_chat(chat_id: &str) -> bool {
         return false;
     }
     let open = get(&chat_id);
-    if open.is_some() {
-        remove_agent(&chat_id);
-    }
+    let removed_id = if open.is_some() {
+        remove_agent_inner(&chat_id, false)
+    } else {
+        None
+    };
     let _ = fs::create_dir_all(deleted_dir());
-    // under the chat's own save lock, so a save at its turn's end never puts the file back (`Agent::save`)
-    let _guard = open.as_ref().map(|a| a.save_lock.lock().unwrap_or_else(|e| e.into_inner()));
-    let moved = fs::rename(chat_file(&chat_id), deleted_dir().join(format!("{chat_id}.json"))).is_ok();
-    crate::chat_index::note_deleted(&chat_id);
-    remember_open();
-    moved
+    let ok = {
+        // under the chat's own save lock, so a save at its turn's end never puts the file back (`Agent::save`)
+        let _guard = open.as_ref().map(|a| a.save_lock.lock().unwrap_or_else(|e| e.into_inner()));
+        let dst = deleted_dir().join(format!("{chat_id}.json"));
+        let _ = fs::remove_file(&dst);
+        let moved = fs::rename(chat_file(&chat_id), &dst).is_ok();
+        crate::chat_index::note_deleted(&chat_id);
+        let removed_ref = crate::server_agents::remove_agent_chat(&chat_id);
+        crate::opencode::forget_chat(&chat_id);
+        remember_open();
+        moved || removed_ref
+    };
+    if let Some(rid) = removed_id {
+        BUS.put("agent_removed", json!({"agent": rid}));
+    }
+    crate::chat_relay::notify();
+    ok
 }
 
 /// Put a deleted chat back among the saved ones.
@@ -9754,6 +10760,10 @@ pub fn delete_project(path: &str, trash: bool) -> Result<(), String> {
 }
 
 pub fn remove_agent(agent_id: &str) {
+    remove_agent_inner(agent_id, true);
+}
+
+fn remove_agent_inner(agent_id: &str, emit_event: bool) -> Option<String> {
     let found = {
         let mut all = AGENTS.lock().unwrap();
         let hit = all.iter().find(|a| a.id == agent_id).cloned();
@@ -9763,6 +10773,8 @@ pub fn remove_agent(agent_id: &str) {
     // its toolbox key stops working (`app_mcp::keys`)
     crate::app_mcp::keys::global().revoke_chat(agent_id);
     crate::orchestrator::LIMIT_RECOVERY.cancel_for_lead(agent_id);
+    crate::opencode::forget_chat(agent_id);
+    let mut removed_id = None;
     if let Some(agent) = found {
         agent.st.lock().unwrap().closed = true;
         // its turn ends on its own thread: until it has, the app's own ending still ends it (`shut_down`)
@@ -9783,17 +10795,23 @@ pub fn remove_agent(agent_id: &str) {
         team::release(&agent);
         opencode::clear_once(agent_id);
         agent.save();
-        BUS.put("agent_removed", json!({"agent": agent.id}));
+        if emit_event {
+            BUS.put("agent_removed", json!({"agent": agent.id}));
+        } else {
+            removed_id = Some(agent.id.clone());
+        }
         // closing a Lead (or any chat) closes the experts it started: none is left holding a slot unseen
         for helper in helpers_of(&agent.id) {
             remove_agent(&helper.id);
         }
         remember_open();
         team::slot_freed(); // a waiting studio run may have been short of a slot
+        paths::return_freed_memory();
     }
     if AGENTS.lock().unwrap().is_empty() {
         new_agent(None);
     }
+    removed_id
 }
 
 /// Quitting: ends the Claude Code processes kept open between turns, with all they started. Those with a turn running
@@ -9824,6 +10842,7 @@ fn agents_and_closing() -> Vec<Arc<Agent>> {
 /// Stop every agent and save every chat: called when the window closes.
 pub fn shut_down() {
     set_shutting(true); // first: a turn ended below must not send its held messages as a new agent
+    crate::server::begin_shutdown(); // stop accepting HTTP requests & drain SSE/long-polls immediately
     crate::limits::wake_watch();
     crate::plugin::wake_sync();
     crate::promo::stop_install();
@@ -9843,6 +10862,7 @@ pub fn shut_down() {
         paths::end_trees(&groups);
     }
     end_kept(&all, &turns);
+    drain_warm_acp();
     crate::app_mcp::keys::global().revoke_all(); // no toolbox key outlives the app
     opencode::shut_down(); // the app's OpenCode server, with every OpenCode turn
     crate::signin::shut_down(); // a sign-in that waits for the browser
@@ -10054,6 +11074,18 @@ pub(crate) fn guarded_print(guarded: &serde_json::Map<String, Value>) -> String 
     paths::hex(&Sha256::digest(Value::Object(g).to_string().as_bytes()))
 }
 
+/// Process-env fingerprint for Gemini ACP standby/reuse: changes ONLY when Gemini env/API keys change.
+pub(crate) fn gemini_env_print(guarded: &serde_json::Map<String, Value>) -> String {
+    use sha2::{Digest, Sha256};
+    let mut g = serde_json::Map::new();
+    for k in ["use_env_keys", "gemini_use_api", "gemini_key"] {
+        if let Some(v) = guarded.get(k) {
+            g.insert(k.to_string(), v.clone());
+        }
+    }
+    paths::hex(&Sha256::digest(Value::Object(g).to_string().as_bytes()))
+}
+
 /// `roblox`: the chat's project is a Roblox project. Only then does the agent get Roblox Studio's server, and the
 /// app's own tool server its Roblox tools (`RBXKIT_ROBLOX`, which `rbxkit_mcp.py` reads); every other chat gets the
 /// general tools only (the vault, skills, guides, the board, helpers, images, video).
@@ -10069,7 +11101,7 @@ fn mcp_servers_with(agent_id: &str, agent_name: &str, project: Option<&str>, rol
             "FRIDAE_SETTINGS_FROM_APP": "1", "FRIDAE_GEMINI_USE_API": if paths::gemini_api_on() { "1" } else { "0" },
             // whether agents may generate images on the user's Gemini plan (`rbx_image generate`; Setup, Images)
             "FRIDAE_GEMINI_IMAGES": if paths::gemini_images_on() { "1" } else { "0" },
-            "RBXKIT_BLENDER": paths::find_blender().map(|p| p.display().to_string()).unwrap_or_default(),
+            "RBXKIT_BLENDER": if roblox { paths::find_blender().map(|p| p.display().to_string()).unwrap_or_default() } else { String::new() },
         }}
     });
     // the knowledge index (`rag`): one constant path, where the app keeps the service's address and key while it is
@@ -15817,6 +16849,53 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
     }
 
     #[test]
+    fn compaction_out_error_goes_to_row_and_context_clears_stale_cache_until() {
+        let a = chat_on_first("c-compact-fixes");
+        a.st.lock().unwrap().ctx.cache_until = Some(9_999_999.0);
+        let mut t = TurnEnd::default();
+        a.take(crate::antigravity::Out::Context { used: 250_000, max: Some(1_048_576) }, &mut t);
+        {
+            let st = a.st.lock().unwrap();
+            assert_eq!(st.ctx.used, Some(250_000));
+            assert_eq!(st.ctx.cache_until, None, "non-Claude Out::Context must clear stale cache_until");
+        }
+
+        // During an active compaction turn, pre-compaction context usage >= before is ignored
+        mid_compaction(&a, "r-mid");
+        a.take(crate::antigravity::Out::Context { used: 260_000, max: None }, &mut t);
+        assert_eq!(a.st.lock().unwrap().ctx.used, Some(250_000));
+        a.take(crate::antigravity::Out::Context { used: 20_000, max: None }, &mut t);
+        assert_eq!(a.st.lock().unwrap().ctx.used, Some(20_000));
+
+        // During an active compaction turn, Out::Error routes to TurnEnd rather than emitting a chat error event
+        let errs_before = a.st.lock().unwrap().log.iter().filter(|e| e["kind"] == "error").count();
+        a.take(crate::antigravity::Out::Error("Gemini stopped: max_tokens.".into()), &mut t);
+        assert!(t.result_error && t.result_said);
+        assert_eq!(t.result_text, "Gemini stopped: max_tokens.");
+        assert_eq!(a.st.lock().unwrap().log.iter().filter(|e| e["kind"] == "error").count(), errs_before);
+
+        a.end_compact_turn(false, Some(t.result_text.clone()));
+        assert!(a.st.lock().unwrap().last_compacted);
+
+        // After a compaction just ended (last_compacted == true), compact_then_ask sends the message directly
+        a.st.lock().unwrap().ai = Some("claude".into());
+        LAUNCHES_FOR_TEST.with(|l| *l.borrow_mut() = Some(Vec::new()));
+        with_toolbox("http://127.0.0.1:4567/mcp", || a.compact_then_ask("Add a door", &Ask::default()));
+        let went = LAUNCHES_FOR_TEST.with(|l| l.borrow_mut().take()).unwrap();
+        assert_eq!(went.len(), 1);
+        assert!(went[0].4.contains("Add a door"), "must send directly without re-compacting: {:?}", went[0].4);
+
+        // Switching AI resets stale context / cache_until / last_compacted
+        a.st.lock().unwrap().ctx = Context { used: Some(250_000), max: Some(1_000_000), cache_until: Some(9_999_999.0), at: 100.0 };
+        a.st.lock().unwrap().ctx_fresh = true;
+        a.st.lock().unwrap().last_compacted = true;
+        a.carry_on_with("gemini");
+        let st = a.st.lock().unwrap();
+        assert_eq!(st.ctx, Context::default());
+        assert!(!st.ctx_fresh && !st.last_compacted);
+    }
+
+    #[test]
     fn btw_is_answered_aside_and_never_joins_the_chat() {
         let _held = BTW_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let a = new_background_chat("Side question", None).unwrap();
@@ -16252,6 +17331,8 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         a.ask("steer me first", &Ask { steer: Some(true), ..Default::default() });
         assert!(a.st.lock().unwrap().stopped, "steered non-hook turn must stop to pick up front of queue");
         assert_eq!(a.queue_items().iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>(), ["steer me first", "queued one", "queued two"]);
+        let bus_q = BUS.after(0, 0.0).into_iter().rev().find(|e| e["agent"] == a.id.as_str() && e["kind"] == "queued").unwrap();
+        assert_eq!(bus_q["kept"], json!(false), "busy chat queued items must emit kept: false");
         crate::app_mcp::drop_chat(&a);
     }
     #[test]
@@ -16296,5 +17377,200 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         let back = load_queue(&json!(saved_queue(&q)));
         assert_eq!(back.iter().map(|(_, _, a)| a.from.clone()).collect::<Vec<_>>(), [Sender::Chat("x".into()), Sender::You]);
         assert_eq!(load_queue(&json!([{"text": "old"}]))[0].2.from, Sender::You);
+    }
+
+    #[test]
+    fn rapid_deltas_coalesce_on_registered_agent_and_flush_before_put() {
+        let a = new_agent(None).unwrap();
+        let mark = BUS.after(0, 0.0).last().and_then(|e| e["id"].as_u64()).unwrap_or(0) as usize;
+        a.put_delta("First"); // t=0 immediate TTFT flush
+        a.put_delta(" two");  // buffered
+        a.put_delta(" three"); // buffered + coalesced with " two"
+        a.put("text", json!({"text": "First two three"})); // flushes coalesced buffer before "text"
+        let emitted: Vec<Value> = BUS.after(mark, 0.0).into_iter().filter(|e| e["agent"] == a.id.as_str()).collect();
+        let deltas: Vec<&str> = emitted.iter().filter(|e| e["kind"] == "text_delta").filter_map(|e| e["text"].as_str()).collect();
+        assert_eq!(deltas, vec!["First", " two three"], "rapid deltas should coalesce into one event before put: {emitted:?}");
+        let idx_last_delta = emitted.iter().rposition(|e| e["kind"] == "text_delta").unwrap();
+        let idx_text = emitted.iter().position(|e| e["kind"] == "text").unwrap();
+        assert!(idx_last_delta < idx_text, "buffered delta must flush strictly before text event");
+        remove_agent(&a.id);
+    }
+
+    #[test]
+    fn text_delta_streams_on_bus_across_providers_without_polluting_log() {
+        let a = Agent::detached_for_test("stream-delta", None);
+        let mark = BUS.after(0, 0.0).last().and_then(|e| e["id"].as_u64()).unwrap_or(0) as usize;
+        a.st.lock().unwrap().start_phase = Some("start");
+
+        // Claude partial stream_event
+        let claude_delta = json!({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hel"}}});
+        let claude_stream_raw = serde_json::to_vec(&claude_delta).unwrap();
+        let claude_msg = format!("{}\n{}\n{}\n",
+            String::from_utf8_lossy(&claude_stream_raw),
+            json!({"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"Hello world"}]}}),
+            json!({"type":"result","is_error":false,"subtype":"success"}));
+        let end = a.consume(claude_msg.as_bytes(), "claude", &Mutex::new((std::time::Instant::now(), false, false)), || ());
+        assert!(end.got_result && !end.result_error);
+
+        // Gemini per-turn text_delta
+        let mut gem = crate::antigravity::Turn::default();
+        let g_outs = gem.feed(&json!({"event":"step_update","step_update":{"conversation_id":"c","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"lo "}}));
+        let mut t = TurnEnd::default();
+        for o in g_outs {
+            a.take(o, &mut t);
+        }
+
+        // ACP agent_message_chunk
+        let mut acp = crate::acp::Turn::new(&[], None);
+        let a_outs = acp.feed(&json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ACP!"}}));
+        for o in a_outs {
+            a.take(o, &mut t);
+        }
+
+        let emitted: Vec<Value> = BUS.after(mark, 0.0).into_iter().filter(|e| e["agent"] == a.id.as_str()).collect();
+        let deltas: Vec<&str> = emitted.iter().filter(|e| e["kind"] == "text_delta").filter_map(|e| e["text"].as_str()).collect();
+        assert_eq!(deltas, vec!["Hel", "lo ", "ACP!"], "emitted={emitted:?}");
+        let log_has_delta = a.st.lock().unwrap().log.iter().any(|e| e["kind"] == "text_delta");
+        assert!(!log_has_delta, "text_delta must remain ephemeral and never be saved to st.log");
+        assert!(a.st.lock().unwrap().start_phase.is_none(), "streaming delta clears start_phase");
+        crate::app_mcp::drop_chat(&a);
+    }
+
+    #[test]
+    fn live_thinking_deltas_stream_ephemerally_and_persist_once_as_thinking() {
+        let _h = crate::app_mcp::tools::testing::serial();
+        let a = Agent::new("c-think-live".into(), "Live Think");
+        let mark = BUS.after(0, 0.0).last().and_then(|e| e["id"].as_u64()).unwrap_or(0) as usize;
+        a.st.lock().unwrap().start_phase = Some("connecting");
+
+        // Claude stream_event message_start keeps start_phase, then thinking_delta + text_delta + assistant dedup
+        let claude_msg = format!(
+            "{}\n{}\n{}\n{}\n{}\n{}\n",
+            json!({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start"}}),
+            json!({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_start","content_block":{"type":"thinking"}}}),
+            json!({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"Plan A"}}}),
+            json!({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Ok"}}}),
+            json!({"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"thinking","thinking":"Plan A"},{"type":"text","text":"Ok"}]}}),
+            json!({"type":"result","is_error":false,"subtype":"success"})
+        );
+        let end = a.consume(claude_msg.as_bytes(), "claude", &Mutex::new((std::time::Instant::now(), false, false)), || ());
+        assert!(end.got_result && !end.result_error);
+
+        let emitted: Vec<Value> = BUS.after(mark, 0.0).into_iter().filter(|e| e["agent"] == a.id.as_str()).collect();
+        let td: Vec<&str> = emitted.iter().filter(|e| e["kind"] == "thinking_delta").filter_map(|e| e["text"].as_str()).collect();
+        assert_eq!(td, vec!["Plan A"]);
+        let persisted: Vec<_> = a.st.lock().unwrap().log.iter().filter(|e| e["kind"] == "thinking").cloned().collect();
+        assert_eq!(persisted.len(), 1, "thinking must persist exactly once in st.log: {persisted:?}");
+        assert_eq!(persisted[0]["text"], "Plan A");
+        let st_json: Value = serde_json::from_str(&claude_launch_settings(None, true, &[])).unwrap();
+        assert_eq!(st_json["showThinkingSummaries"], true);
+        crate::app_mcp::drop_chat(&a);
+    }
+
+    #[test]
+    fn spent_current_account_switches_proactively_and_chat_rename_keeps_gemini_key() {
+        assert_eq!(account_for_spent(1, None, false, true, true, &[false, true], None, false, 2), 2);
+        assert_eq!(account_for_spent(1, None, false, true, true, &[false, false], None, false, 1), 1);
+        assert_eq!(account_for_spent(2, Some(2), false, true, true, &[true, false], None, true, 1), 1);
+
+        let dir = paths::test_dir("gemini-rename-key");
+        let s1 = json!({"rbxkit": {"command": "python3", "args": [], "env": {"RBXKIT_AGENT_ID": "c1", "RBXKIT_AGENT_NAME": "New Chat"}}});
+        let s2 = json!({"rbxkit": {"command": "python3", "args": [], "env": {"RBXKIT_AGENT_ID": "c1", "RBXKIT_AGENT_NAME": "Renamed Title"}}});
+        let guarded = serde_json::Map::new();
+        let make = |servers: &Value| GeminiLaunch::new(&GeminiSettings {
+            exe: std::path::Path::new("/usr/bin/agy"),
+            agent_id: "c1",
+            workspace: &dir,
+            servers,
+            model: Some("gemini-3-pro"),
+            effort: None,
+            full: false,
+            kit: std::path::Path::new("/kit"),
+            work: &dir,
+            protected: &[],
+            hidden_in: &[],
+            pictures: None,
+            jobs: None,
+            allowed: &[],
+            guarded: &guarded,
+            keys_on: false,
+            home: &dir,
+            data_dir: None,
+            home_env: None,
+        });
+        assert_eq!(make(&s1).key(), make(&s2).key(), "renaming a chat must keep its kept Gemini ACP process alive");
+    }
+
+    #[test]
+    fn moved_away_roundtrip_and_bus_order_prevent_saved_duplicates() {
+        let _one = one_move_at_a_time();
+        let a = new_background_chat("Roundtrip move", None).unwrap();
+        a.put("user", json!({"text": "Roundtrip start"}));
+        a.put("done", json!({}));
+        let id = a.id.clone();
+
+        let out1 = move_out(&id, "").unwrap();
+        let mark = BUS.after(0, 0.0).last().and_then(|e| e["id"].as_u64()).unwrap_or(0) as usize;
+        moved_away(&id, "").unwrap();
+        assert!(!chat_file(&id).exists(), "chats/<id>.json must already be moved before agent_removed");
+        assert!(history().iter().all(|c| c["id"] != id.as_str()), "history() must not see moved chat");
+        let evs = BUS.after(mark, 0.0);
+        assert!(evs.iter().any(|e| e["kind"] == "agent_removed" && e["agent"] == id.as_str()));
+
+        // Move back in and away a second time (overwriting existing moved/<id>.json cleanly)
+        let id2 = move_in(&out1, None, "Server", "").unwrap();
+        assert_eq!(id2, id);
+        let mark2 = BUS.after(0, 0.0).last().and_then(|e| e["id"].as_u64()).unwrap_or(0) as usize;
+        moved_away(&id2, "").unwrap();
+        assert!(!chat_file(&id2).exists());
+        assert!(moved_dir().join(format!("{id2}.json")).is_file());
+        assert!(BUS.after(mark2, 0.0).iter().any(|e| e["kind"] == "agent_removed" && e["agent"] == id2.as_str()));
+    }
+
+    #[test]
+    fn move_in_retires_stale_closed_duplicate_and_keeps_original_id() {
+        let _one = one_move_at_a_time();
+        let a = new_background_chat("Stale closed move", None).unwrap();
+        a.put("user", json!({"text": "Hello server"}));
+        a.put("done", json!({}));
+        let id = a.id.clone();
+        let out = move_out(&id, "").unwrap();
+        // Close normally without moved_away so a closed chat_file(&id) lingers on disk
+        remove_agent(&id);
+        assert!(chat_file(&id).exists());
+        assert!(history().iter().any(|c| c["id"] == id.as_str()));
+
+        let landed = move_in(&out, None, "Server", "").unwrap();
+        assert_eq!(landed, id, "move_in must reuse id instead of minting a duplicate");
+        assert!(history().iter().all(|c| c["id"] != id.as_str()), "stale closed duplicate must leave history()");
+        assert!(moved_dir().join(format!("{id}.json")).is_file());
+        remove_agent(&landed);
+    }
+
+    #[test]
+    fn fast_saved_summary_and_claude_transcript_validation_cover_edge_cases() {
+        let with_count = br#"{"id":"c1","name":"Fast Chat","updated":42.5,"ai":"claude","pinned":true,"archived":false,"persistent":false,"agent_owner":null,"project":"/tmp/p","role":null,"parent":null,"team":null,"expert":"coder","user_count":3,"events":[{"kind":"user","text":"ignored when user_count present"}]}"#;
+        let (arch, sum) = parse_saved_summary_fast(with_count, "fallback").unwrap();
+        assert!(!arch);
+        assert_eq!(sum["id"], "c1");
+        assert_eq!(sum["name"], "Fast Chat");
+        assert_eq!(sum["messages"], 3);
+        assert_eq!(sum["pinned"], true);
+        assert_eq!(sum["expert"], "Fast Chat");
+
+        let legacy = br#"{"id":"c2","name":"","updated":10,"events":[{"kind":"user","text":"hi \"quoted\""},{"kind":"text","text":"reply"},{"kind":"user","text":"second"}]}"#;
+        let (_, leg) = parse_saved_summary_fast(legacy, "c2").unwrap();
+        assert_eq!(leg["name"], "Chat");
+        assert_eq!(leg["messages"], 2);
+
+        let dir = std::env::temp_dir().join(format!("fridae-transcript-test-{}-{}", std::process::id(), paths::random_hex(3)));
+        let proj = dir.join("projects").join("-tmp-proj");
+        fs::create_dir_all(&proj).unwrap();
+        assert!(!claude_transcript_valid(Some(&dir), "missing-sess"));
+        fs::write(proj.join("empty-sess.jsonl"), "{\"type\":\"system\",\"subtype\":\"init\"}\n").unwrap();
+        assert!(!claude_transcript_valid(Some(&dir), "empty-sess"));
+        fs::write(proj.join("good-sess.jsonl"), "{\"type\":\"system\"}\n{\"type\":\"assistant\",\"message\":{}}\n").unwrap();
+        assert!(claude_transcript_valid(Some(&dir), "good-sess"));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

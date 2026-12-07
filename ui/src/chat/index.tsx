@@ -1,7 +1,8 @@
 /* The chat: the bar over the tabs, the bar above the conversation, the conversation itself and the message box.
    `chat` is what the old page (ui/index.html) reaches it through, as fridae.chat. */
 import { setChatHost, H } from "./host";
-import { calm, closed, draft, event, frontTl, goWaiting, leadLine, opened, placeWaiting, poke, showDraft, toLatest, tlOf } from "./chatStore";
+import { calm, closed, draft, event, frontTl, goWaiting, leadLine, opened, placeWaiting, poke, showDraft, snapStreamingProse, toLatest, tlOf } from "./chatStore";
+import { closeAllBtw } from "./Btw";
 import { C, addClips, addFile, attachedHere, closePops, focusBox, moveOpenCodePick, setGeminiMode, setText } from "./compose";
 import { ChatHead, TopBar, head } from "./Head";
 import { Timeline } from "./Timeline";
@@ -18,7 +19,7 @@ export const chat = {
   opened, closed, event,                  /* a chat was made; a chat was closed; an agent's event (chatStore.ts) */
   draft: showDraft,                       /* the empty page of a project with no chat yet */
   /* a chat came to the front: it is simply there (nothing fades in), and the keyboard goes to the message box */
-  front(focus: boolean) { calm(); poke(); if (focus) focusBox(); },
+  front(focus: boolean) { calm(); snapStreamingProse(frontTl()); poke(); if (focus) focusBox(); },
   calm,
   toLatest() { const tl = frontTl(); if (tl) toLatest(tl); },
   refreshed() { moveOpenCodePick(); poke(); },   /* the app's status was asked for again */
@@ -26,7 +27,7 @@ export const chat = {
   waiting: placeWaiting,                  /* what waits for the user was looked at again: each project's box to its chat */
   goWaiting,                              /* to what waits on a project (and one thing in it) */
   setGemini: setGeminiMode, addClips, attached: attachedHere, addFile, setBox: (v: string) => setText(v, true), focus: focusBox,
-  closePops: () => closePops(), closeConv: () => head.closeConv(), closeRun: () => head.closeRun(),
+  closePops: () => { closePops(); closeAllBtw(); }, closeBtw: closeAllBtw, closeConv: () => head.closeConv(), closeRun: () => head.closeRun(),
   /* Escape: the menus close, and one of the message box's that had the keyboard hands it back to its button */
   escape() {
     const m = C.pop && document.getElementById({ add: "add-menu", model: "settings-panel", mode: "mode-menu", machine: "machine-menu" }[C.pop as "add"]);

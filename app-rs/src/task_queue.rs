@@ -2628,7 +2628,7 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
     };
 
     if reused_standing {
-        while chat.busy() {
+        while chat.busy() || chat.queued() > 0 {
             if crate::agents::shutting() {
                 return;
             }
@@ -2727,7 +2727,7 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
                     })),
                 );
             }
-            thread::sleep(Duration::from_secs(2));
+            thread::sleep(Duration::from_millis(250));
         }
 
         if crate::agents::shutting() {

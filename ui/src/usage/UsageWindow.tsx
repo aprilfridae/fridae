@@ -1,121 +1,373 @@
-/* Usage: each AI's plan limits, hero KPI strip, interactive 7d/14d/30d activity chart, token-mix / AI / project
-   breakdowns, and today's snapshot. Everything stays truthful to actual numbers recorded in work/usage.jsonl. */
-import { useEffect, useState } from "preact/hooks";
-import { useStore, type Sum } from "../store";
+/* Usage: unified across all computers (no per-device tabs). Calm 2-section layout reusing Group, .sg,
+   MorphPane, SlideTabs, useSlide, .wg-grow, LimitWindows, and Days:
+   1) Accounts — deduplicated accounts across all computers with sleek quota bars & click-to-expand details.
+   2) Activity — Today + window summary strip with hover details, morphing daily chart (Tokens | Turns),
+      and compact clickable AI legend when viewing All. */
+import { useEffect, useRef, useState } from "preact/hooks";
+import { useStore } from "../store";
 import { host } from "../host";
 import { aiName, caps } from "../ai";
-import { More } from "../ui/More";
+import { HERE } from "../remote/route";
+import { openSetup } from "../windows";
 import { AiLogo } from "../ui/AiLogo";
+import { Brand } from "../ui/Brand";
+import { Group } from "../ui/Group";
+import { MorphPane } from "../ui/MorphPane";
 import { SlideTabs } from "../ui/SlideTabs";
+import { useNavSlide } from "../ui/slide";
 import { Chevron } from "../ui/icons";
 import { ago, fmtTokens } from "../util";
 import { LimitWindows, useNow } from "./Bars";
-import { aiColor, Days, Ring, ShareBar, type ShareSeg } from "./Charts";
-import { checkedLine, limitAccounts, overallLeft, type Account } from "./limits";
+import { aiColor, Days } from "./Charts";
+import { checkedLine, formatResetsIn, mergeLimitAccounts, overallLeft, type LimitSource, type MergedAccount } from "./limits";
 import {
-  emptySum, formatMetric, learningIn, loadUsage, newTokens, setUsageMetric, setUsageWindow,
-  summarizeWindow, usageAis, usageId, usageMetric, usagePick, usageWindow,
-  type UsageMetric, type WindowDays,
+  loadAllRemoteUsage,
+  loadUsage,
+  mergeUsageRecords,
+  newTokens,
+  remoteUsageCache,
+  setUsageMetric,
+  setUsageWindow,
+  summarizeWindow,
+  usageAis,
+  usageId,
+  usageMetric,
+  usagePick,
+  usageWindow,
+  type UsageMetric,
+  type WindowDays,
 } from "./usage";
-import { Brand } from "../ui/Brand";
 
-const ALL_ICON = <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M3 13.5V9M8 13.5V3M13 13.5V6.5" /></svg>;
-
-const metricTile = (label: string, value: string, sub?: string) => (
-  <div class="us-tile">
-    <dt>{label}</dt>
-    <dd>{value}</dd>
-    {sub && <span class="us-tile-sub">{sub}</span>}
-  </div>
+const ALL_ICON = (
+  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+    <path d="M3 13.5V9M8 13.5V3M13 13.5V6.5" />
+  </svg>
 );
 
-function Today({ s, first }: { s: Sum; first?: boolean }) {
-  const newTok = first ? "…" : fmtTokens(newTokens(s));
+const ROW_CHEV = (
+  <svg class="us-chev" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M4.2 2.5L7.8 6L4.2 9.5" />
+  </svg>
+);
+
+const HUES = ["a1", "a2", "a3", "a4"];
+const hueOf = (k: string) => HUES[[...k].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7) % HUES.length];
+const initialOf = (who: string) => (who.match(/[a-z0-9]/i) || ["?"])[0].toUpperCase();
+
+function Grow({ open, children }: { open: boolean; children: any }) {
+  const kept = useRef<any>(null);
+  const [, redo] = useState(0);
+  if (open) kept.current = children;
+  const shut = (e: TransitionEvent) => {
+    if (e.target === e.currentTarget && !open && kept.current) {
+      kept.current = null;
+      redo((n) => n + 1);
+    }
+  };
   return (
-    <div class="us-card">
-      <dl class="us-metrics">
-        {metricTile("New tokens", newTok)}
-        {metricTile("Fresh input", fmtTokens(s.input))}
-        {metricTile("Written", fmtTokens(s.output))}
-        {metricTile("Cache write", fmtTokens(s.cacheWrite))}
-        {metricTile("Read from cache", fmtTokens(s.cached))}
-        {metricTile("About, at API prices", s.cost ? "$" + s.cost.toFixed(2) : "–")}
-      </dl>
-      <p class="us-note us-today-note">
-        {s.turns + (s.turns === 1 ? " turn" : " turns") + (s.quiet ? " · " + s.quiet + " not reported" : "") + ". New tokens, as each AI reports them: a guide, not a bill."}
-      </p>
+    <div class={"wg-grow us-grow" + (open ? " open" : "")} onTransitionEnd={shut}>
+      <div class="wg-grow-in">{open ? children : kept.current}</div>
     </div>
   );
 }
 
-const plural = (n: number, w: string) => n + w + (n === 1 ? "" : "s");
-/* "3 notes · 1 rule · 2 skills · About you": what was learned, by kind */
-function learnedLine(l: ReturnType<typeof learningIn>) {
-  const parts = [l.notes ? plural(l.notes, " note") : "", l.rules ? plural(l.rules, " rule") : "", l.skills ? plural(l.skills, " skill") : "", l.profile ? "About you" + (l.profile > 1 ? " ×" + l.profile : "") : ""].filter(Boolean);
-  return parts.length ? parts.join(" · ") : "Nothing new yet";
+function accountSubtitle(a: MergedAccount, showAi: boolean, now: number): string {
+  const prefix = showAi ? aiName(a.aiId) + " · " : "";
+  if (a.tightest) {
+    const resets = formatResetsIn(a.tightest, now);
+    return prefix + a.tightest.label + (resets ? " · " + resets : "");
+  }
+  if (a.error) {
+    return prefix + (a.error.toLowerCase().includes("verif") ? "Verification needed" : "Issue checking limits");
+  }
+  if (a.pending) return prefix + "Signed in · waiting for limits";
+  return prefix + "No limits reported";
 }
 
+function AccountRow({
+  acc,
+  showAi,
+  expanded,
+  onToggle,
+  now,
+}: {
+  acc: MergedAccount;
+  showAi: boolean;
+  expanded: boolean;
+  onToggle: () => void;
+  now: number;
+}) {
+  const low = acc.remaining !== null && acc.remaining <= 20;
+  const hasBar = acc.windows.length > 0 && acc.remaining !== null;
+  const sub = accountSubtitle(acc, showAi, now);
+  const meta = [checkedLine(acc), acc.sources.length ? "On " + acc.sources.join(", ") : ""].filter(Boolean).join(" · ");
+  const fullTip = [acc.label, acc.tightest ? `${acc.tightest.label}: ${acc.remaining}% left` : acc.error || "", meta].filter(Boolean).join("\n");
+
+  return (
+    <div class={"us-item" + (expanded ? " open" : "")} data-k={acc.key}>
+      <button
+        type="button"
+        class="us-row"
+        aria-expanded={expanded ? "true" : "false"}
+        title={fullTip}
+        onClick={onToggle}
+      >
+        {showAi ? (
+          <span class="wg-mark us-mark">
+            <AiLogo ai={acc.aiId} size={15} />
+          </span>
+        ) : (
+          <span class={"wg-av us-av " + hueOf(acc.key)} aria-hidden="true">
+            {initialOf(acc.who)}
+          </span>
+        )}
+        <span class="us-id">
+          <strong class="us-who">{acc.who}</strong>
+          <span class={"us-sub" + (acc.error && !hasBar ? " warn" : "")}>{sub}</span>
+        </span>
+        <span class="us-right">
+          {hasBar ? (
+            <>
+              <span class="us-meter" aria-hidden="true">
+                <span class={"us-meter-fill" + (low ? " low" : "")} style={{ width: acc.remaining + "%" }} />
+              </span>
+              <span class={"us-pct" + (low ? " low" : "")}>{acc.remaining}%</span>
+            </>
+          ) : acc.error ? (
+            <span class="us-pill warn">{acc.error.toLowerCase().includes("verif") ? "Verify" : "Issue"}</span>
+          ) : (
+            <span class="us-pct muted">–</span>
+          )}
+          {ROW_CHEV}
+        </span>
+      </button>
+      <Grow open={expanded}>
+        <div class="us-detail">
+          {acc.windows.length > 0 && <LimitWindows windows={acc.windows} now={now} compact />}
+          {acc.error && (
+            <div class="us-detail-err">
+              <span>{acc.error}</span>
+              <button type="button" class="pill sm" onClick={() => openSetup("connections")}>
+                Open Connections
+              </button>
+            </div>
+          )}
+          {!acc.windows.length && !acc.error && (
+            <p class="us-note">Signed in. Quota windows appear after your next turn or limit refresh.</p>
+          )}
+          {meta && <p class="us-detail-meta">{meta}</p>}
+        </div>
+      </Grow>
+    </div>
+  );
+}
 
 export function UsageWindow() {
-  const status = useStore((s) => s.status), ais = useStore((s) => s.ais), usage = useStore((s) => s.usage), projects = useStore((s) => s.projects), open = useStore((s) => s.usageOpen), now = useNow(open);
-  const pick = usagePick.use(), winDays = usageWindow.use(), metric = usageMetric.use(), [busy, setBusy] = useState(false);
-  const accounts = limitAccounts(status), newest = Math.max(0, ...accounts.map((a) => a.checked));
-  const records = usage ? usage.records : [];
-  const today = usage ? usage.today : {};
-  const list = usageAis(ais.map((a) => a[0]), accounts.map((a) => a.ai), (usage ? usage.days : []).flatMap((d) => Object.keys(d.by)));
+  const status = useStore((s) => s.status);
+  const ais = useStore((s) => s.ais);
+  const usage = useStore((s) => s.usage);
+  const projects = useStore((s) => s.projects);
+  const machines = useStore((s) => s.machines);
+  const hereName = useStore((s) => s.here) || HERE;
+  const open = useStore((s) => s.usageOpen);
+  const now = useNow(open);
+  const remCache = remoteUsageCache.use();
+
+  const pick = usagePick.use();
+  const winDays = usageWindow.use();
+  const rawMetric = usageMetric.use();
+  const metric: UsageMetric = rawMetric === "turns" ? "turns" : "new";
+  const [busy, setBusy] = useState(false);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+
+  const navWrap = useRef<HTMLDivElement>(null);
+  const navPill = useRef<HTMLSpanElement>(null);
+
+  const onlineIdsKey = machines
+    .filter((m) => m.online)
+    .map((m) => m.id)
+    .sort()
+    .join(",");
+
+  useEffect(() => {
+    if (!open) return;
+    void loadAllRemoteUsage(machines);
+  }, [open, onlineIdsKey]);
+
+  const limitSources: LimitSource[] = [
+    { machineId: "", machineName: hereName, status },
+    ...machines.map((m) => ({
+      machineId: m.id,
+      machineName: m.name,
+      status: remCache[m.id]?.status || null,
+    })),
+  ];
+  const mergedAccounts = mergeLimitAccounts(limitSources);
+
+  const usageSources = [
+    { machineId: "", usage },
+    ...machines.map((m) => ({
+      machineId: m.id,
+      usage: remCache[m.id]?.usage || null,
+    })),
+  ];
+  const mergedUsage = mergeUsageRecords(usageSources);
+
+  const offeredAll = [
+    ...ais.map((a) => a[0]),
+    ...machines.flatMap((m) => {
+      const o = remCache[m.id]?.status?.ai?.offered;
+      return Array.isArray(o) ? (o as string[]) : [];
+    }),
+  ];
+  const list = usageAis(
+    offeredAll,
+    mergedAccounts.map((a) => a.aiId),
+    mergedUsage.days.flatMap((d) => Object.keys(d.by)),
+  );
   const here = pick !== "all" && list.includes(pick) ? pick : "all";
-  /* opened: the keyboard is on the page in the list */
-  useEffect(() => { if (open) host.panelOpened(document.querySelector("#us-list button.on") as HTMLElement); }, [open]);
+
+  useNavSlide(navWrap, navPill, "button.on", here, { open, freshKey: list.join(",") });
+
+  useEffect(() => {
+    if (open) host.panelOpened(document.querySelector("#us-list button.on") as HTMLElement);
+  }, [open]);
+
   if (!open) return null;
 
-  const again = async () => { setBusy(true); try { await Promise.all([host.refresh(), loadUsage()]); } finally { setBusy(false); } };
+  const again = async () => {
+    setBusy(true);
+    try {
+      await Promise.all([host.refresh(), loadUsage(), loadAllRemoteUsage(machines)]);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const navKey = (e: KeyboardEvent) => {
+    const t = e.target;
+    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || !(t instanceof HTMLElement) || !t.matches("[data-u]")) return;
+    const all = [...navWrap.current!.querySelectorAll<HTMLElement>("[data-u]")];
+    const i = all.indexOf(t);
+    const next =
+      e.key === "ArrowDown"
+        ? Math.min(i + 1, all.length - 1)
+        : e.key === "ArrowUp"
+          ? Math.max(i - 1, 0)
+          : e.key === "Home"
+            ? 0
+            : e.key === "End"
+              ? all.length - 1
+              : -1;
+    if (next < 0) return;
+    e.preventDefault();
+    all[next].scrollIntoView({ block: "nearest" });
+    all[next].focus({ preventScroll: true });
+  };
+
   const row = (id: string, name: string, icon: any, note: string, low?: boolean) => (
-    <li><button data-u={id} class={here === id ? "on" : ""} aria-current={here === id ? "page" : undefined} onClick={() => usagePick.set(id)}>
-      {icon}<span>{name}</span>{note && <small class={"us-left" + (low ? " low" : "")}>{note}</small>}</button></li>
+    <li key={id}>
+      <button
+        type="button"
+        data-u={id}
+        class={here === id ? "on" : ""}
+        aria-current={here === id ? "page" : undefined}
+        onClick={() => usagePick.set(id)}
+      >
+        {icon}
+        <span>{name}</span>
+        {note && <small class={"us-left" + (low ? " low" : "")}>{note}</small>}
+      </button>
+    </li>
   );
 
-  const win = summarizeWindow(records, winDays, projects, here);
+  const visibleAccounts = here === "all" ? mergedAccounts : mergedAccounts.filter((a) => a.aiId === here);
+  const newest = Math.max(0, ...visibleAccounts.map((a) => a.checked));
+  const errCount = visibleAccounts.filter((a) => a.error && !a.windows.length).length;
+  const accountsAside = visibleAccounts.length
+    ? errCount
+      ? `${visibleAccounts.length} · ${errCount} need attention`
+      : String(visibleAccounts.length)
+    : undefined;
+
+  const syncedNames = [hereName, ...machines.filter((m) => m.online && remCache[m.id]).map((m) => m.name)];
+  const offlineNames = machines.filter((m) => !m.online).map((m) => m.name);
+  const refreshTitle =
+    "Check all accounts" +
+    (syncedNames.length ? " · Synced: " + syncedNames.join(", ") : "") +
+    (offlineNames.length ? " · Offline: " + offlineNames.join(", ") : "");
+
+  const win = summarizeWindow(mergedUsage.records, winDays, projects, here);
   const avgDailyNew = newTokens(win.all) / Math.max(win.activeDays || 1, 1);
-  const todaySum = here === "all" ? (usage ? usage.all : emptySum()) : (today[here] || emptySum());
-  const learn = learningIn(records, (usage && usage.learned) || [], winDays, here);
+  const todaySum = here === "all" ? mergedUsage.all : mergedUsage.today[here] || { total: 0, input: 0, output: 0, cached: 0, cacheWrite: 0, cost: 0, turns: 0, quiet: 0 };
   const cachePct = win.cacheHitRate !== null ? Math.round(win.cacheHitRate * 100) + "%" : "–";
-
   const chartAis = here === "all" ? win.byAi.map(([id]) => id) : [here];
-  const chartTotal = win.byAi.reduce((acc, [, s]) => acc + (metric === "new" ? newTokens(s) : metric === "total" ? s.total : metric === "turns" ? s.turns : s.cost), 0);
 
-  const tokenMix: ShareSeg[] = [
-    { label: "Fresh input", value: win.all.input, color: "var(--accent)" },
-    { label: "Written output", value: win.all.output, color: "oklch(0.70 0.145 156)" },
-    { label: "Cache write", value: win.all.cacheWrite, color: "oklch(0.72 0.145 72)" },
-    { label: "Read from cache", value: win.all.cached, color: "color-mix(in srgb, var(--dim) 55%, transparent)" },
-  ];
+  const todayTip = [
+    todaySum.turns + (todaySum.turns === 1 ? " turn" : " turns"),
+    fmtTokens(todaySum.input) + " fresh in",
+    fmtTokens(todaySum.output) + " written",
+    todaySum.cached ? fmtTokens(todaySum.cached) + " cached" : "",
+    todaySum.cost > 0 ? "About $" + todaySum.cost.toFixed(2) + " at API prices" : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
-  const aiShare: ShareSeg[] = win.byAi.map(([id, s]) => ({
-    id,
-    label: aiName(id),
-    value: newTokens(s),
-    color: aiColor(id),
-  }));
+  const winTip = [
+    win.activeDays ? fmtTokens(Math.round(avgDailyNew)) + "/active day" : "No activity yet",
+    `${win.activeDays}/${winDays} active days`,
+    win.chats ? win.chats + (win.chats === 1 ? " chat" : " chats") : "",
+    cachePct !== "–" ? "Cache hit " + cachePct : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
-  const maxProjTokens = Math.max(...win.projects.map((p) => newTokens(p.sum)), 1);
+  const toggleExpanded = (key: string) => setExpanded((prev) => ({ ...prev, [key]: !prev[key] }));
 
   return (
     <>
-      <nav class="st-nav us-nav" aria-label="Usage of each AI">
-        <div class="side-head" data-drag><Brand /></div>
+      <nav class="st-nav us-nav" aria-label="Usage by AI">
+        <div class="side-head" data-drag>
+          <Brand />
+        </div>
         <div class="st-nav-in" id="us-list">
-          <ul class="st-menu">{row("all", "Every AI", ALL_ICON, "")}</ul>
-          <div class="st-group"><h3 id="us-g-ais">Your AIs</h3>
-            <ul class="st-menu" role="group" aria-labelledby="us-g-ais">
-              {list.map((id) => { const left = overallLeft(accounts, id, usageId); return row(id, aiName(id), <span class="us-dot"><AiLogo ai={id} size={14} /></span>, left === null ? "" : left + "%", left !== null && left <= 20); })}
-            </ul>
+          <div class="us-nav-wrap" ref={navWrap} onKeyDown={navKey}>
+            <span class="slide-hi" ref={navPill} aria-hidden="true"></span>
+            <ul class="st-menu">{row("all", "All accounts", ALL_ICON, "")}</ul>
+            <div class="st-group">
+              <h3 id="us-g-ais">Your AIs</h3>
+              <ul class="st-menu" role="group" aria-labelledby="us-g-ais">
+                {list.map((id) => {
+                  const left = overallLeft(mergedAccounts, id, (ai) => usageId(ai));
+                  return row(
+                    id,
+                    aiName(id),
+                    <span class="us-dot">
+                      <AiLogo ai={id} size={14} />
+                    </span>,
+                    left === null ? "" : left + "%",
+                    left !== null && left <= 20,
+                  );
+                })}
+              </ul>
+            </div>
           </div>
         </div>
       </nav>
       <div class="st-main">
         <header class="st-head" data-drag>
-          <nav aria-label="Usage breadcrumb"><ol class="st-crumb"><li>Usage</li><li aria-hidden="true" class="st-sep">{Chevron}</li><li aria-current="page">{here === "all" ? "Every AI" : aiName(here)}</li></ol></nav>
-          <span class="st-head-note" id="us-checked">{newest ? "Limits checked " + ago(newest) : ""}</span>
+          <nav aria-label="Usage breadcrumb">
+            <ol class="st-crumb">
+              <li>Usage</li>
+              <li aria-hidden="true" class="st-sep">
+                {Chevron}
+              </li>
+              <li aria-current="page">{here === "all" ? "All accounts" : aiName(here)}</li>
+            </ol>
+          </nav>
+          <span class="st-head-note" id="us-checked" title={syncedNames.length > 1 ? "Synced across " + syncedNames.join(", ") : undefined}>
+            {newest ? "Checked " + ago(newest) : ""}
+          </span>
           <span class="grow"></span>
           <SlideTabs<string>
             id="us-win-seg"
@@ -123,149 +375,131 @@ export function UsageWindow() {
             label="Time window"
             value={String(winDays)}
             onChange={(v) => setUsageWindow(Number(v) as WindowDays)}
-            items={[{ id: "7", label: "7d" }, { id: "14", label: "14d" }, { id: "30", label: "30d" }]}
+            items={[
+              { id: "7", label: "7d" },
+              { id: "14", label: "14d" },
+              { id: "30", label: "30d" },
+            ]}
           />
-          <button class={"icon" + (busy ? " busy" : "")} id="us-refresh" aria-label="Check again" title="Check again" onClick={again}><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9" /><path d="M13.5 2.5v3h-3" /></svg></button>
+          <button
+            type="button"
+            class={"icon" + (busy ? " busy" : "")}
+            id="us-refresh"
+            aria-label="Check again"
+            title={refreshTitle}
+            onClick={again}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9" />
+              <path d="M13.5 2.5v3h-3" />
+            </svg>
+          </button>
         </header>
-        <div class="su-body" id="us-body"><div class="st-page wide us-page" key={here}>
-          {here === "all" ? <Every accounts={accounts} list={list} now={now} /> : <One id={here} accounts={accounts.filter((a) => usageId(a.ai) === here)} now={now} />}
-
-          {/* Hero KPI summary strip for the selected time window */}
-          <section class="us-sec" aria-label={`Last ${winDays} days overview`}>
-            <div class="us-kpis">
-              <div class="us-kpi">
-                <span class="us-kpi-lbl">New tokens · {winDays}d</span>
-                <strong class="us-kpi-val">{fmtTokens(newTokens(win.all))}</strong>
-                <span class="us-kpi-sub">{win.activeDays ? fmtTokens(Math.round(avgDailyNew)) + " / active day" : "No activity yet"}</span>
-              </div>
-              <div class="us-kpi">
-                <span class="us-kpi-lbl">Turns &amp; chats</span>
-                <strong class="us-kpi-val">{win.all.turns}</strong>
-                <span class="us-kpi-sub">{win.chats ? win.chats + (win.chats === 1 ? " chat · " : " chats · ") : ""}{win.activeDays}/{winDays} active days</span>
-              </div>
-              <div class="us-kpi">
-                <span class="us-kpi-lbl">Cache efficiency</span>
-                <strong class="us-kpi-val">{cachePct}</strong>
-                <span class="us-kpi-sub">{win.all.cached ? fmtTokens(win.all.cached) + " read from cache" : "No cached reads yet"}</span>
-              </div>
-              <div class="us-kpi">
-                <span class="us-kpi-lbl">Est. API value</span>
-                <strong class="us-kpi-val">{win.all.cost > 0 ? "$" + win.all.cost.toFixed(2) : "–"}</strong>
-                <span class="us-kpi-sub">{todaySum.cost > 0 ? "Today $" + todaySum.cost.toFixed(2) : win.all.quiet ? win.all.quiet + " turns unreported" : "Estimated from reported cost"}</span>
-              </div>
-              <div class="us-kpi us-kpi-learn" id="us-learning">
-                <span class="us-kpi-lbl">Learning · {winDays}d</span>
-                <strong class="us-kpi-val">{learn.total}<small> learned</small></strong>
-                <span class="us-kpi-sub">{learnedLine(learn)}</span>
-                <span class="us-kpi-sub">{learn.reviews ? plural(learn.reviews, " review") + " · " + fmtTokens(learn.tokens) + " tokens" + (here === "all" && learn.byAi.length > 1 ? " · " + learn.byAi.map(([id, n]) => aiName(id) + " " + n).join(", ") : "") : "No reviews yet"}</span>
-              </div>
-            </div>
-          </section>
-
-          {/* Daily activity chart with metric switcher */}
-          <section class="us-sec" aria-labelledby="us-h-days">
-            <header class="us-sec-head">
-              <h2 id="us-h-days">Last {winDays} days</h2>
-              <SlideTabs<UsageMetric>
-                id="us-metric-seg"
-                cls="compact us-metric-seg"
-                label="Chart metric"
-                value={metric}
-                onChange={setUsageMetric}
-                items={[
-                  { id: "new", label: "New tokens" },
-                  { id: "total", label: "Total" },
-                  { id: "turns", label: "Turns" },
-                  { id: "cost", label: "API est." },
-                ]}
-              />
-              <span class="us-big-n">{formatMetric(chartTotal, metric)}<small>{metric === "cost" ? " est." : metric === "turns" ? " turns" : metric === "total" ? " total" : " new tokens"}</small></span>
-            </header>
-            <div class="us-card">
-              <Days days={win.days} ais={chartAis} metric={metric} label={(metric === "cost" ? "Estimated cost" : metric === "turns" ? "Turns" : "Tokens") + " each day" + (here === "all" ? "" : ", " + aiName(here))} />
-            </div>
-          </section>
-
-          {/* Proportional Breakdowns: Token Mix, AI Share (on Every AI), and Top Projects */}
-          {(win.all.total > 0 || win.projects.length > 0) && (
-            <section class="us-sec" aria-label="Usage breakdowns">
-              <div class="us-split">
-                {win.all.total > 0 && (
-                  <div class="us-card">
-                    <ShareBar label="Token mix" aside={fmtTokens(win.all.total) + " total"} segments={tokenMix} format={fmtTokens} />
-                  </div>
+        <div class="su-body" id="us-body">
+          <div class="st-page us-page">
+            <Group
+              id="us-sec-accts"
+              title="Accounts"
+              titleId="us-h-limits"
+              act={accountsAside ? <span class="us-sec-aside">{accountsAside}</span> : undefined}
+            >
+              <MorphPane k={here} cls="us-accts-pane">
+                {visibleAccounts.length > 0 ? (
+                  visibleAccounts.map((acc) => (
+                    <AccountRow
+                      key={acc.key}
+                      acc={acc}
+                      showAi={here === "all"}
+                      expanded={!!expanded[acc.key]}
+                      onToggle={() => toggleExpanded(acc.key)}
+                      now={now}
+                    />
+                  ))
+                ) : (
+                  <p class="us-empty" data-k={"empty:" + here}>
+                    {here !== "all" && caps(here).limits === false
+                      ? aiName(here) + " does not report plan limits."
+                      : here === "all"
+                        ? "Signed-in account quotas appear here after a turn or refresh."
+                        : "Quota windows for " + aiName(here) + " appear after its next turn."}
+                  </p>
                 )}
-                {here === "all" && aiShare.length > 0 && (
-                  <div class="us-card">
-                    <ShareBar label="By AI" aside={win.byAi.length + (win.byAi.length === 1 ? " active AI" : " AIs")} segments={aiShare} format={fmtTokens} onPick={(id) => usagePick.set(id)} />
-                  </div>
-                )}
-              </div>
-              {win.projects.length > 0 && (
-                <div class="us-card us-proj-card">
-                  <div class="us-share-head"><h3>Top projects · {winDays}d</h3><span>{win.projects.length} {win.projects.length === 1 ? "project" : "projects"}</span></div>
-                  <ul class="us-proj-list">
-                    {win.projects.map((pr) => {
-                      const val = newTokens(pr.sum);
-                      const pct = Math.max(2, Math.round((val / maxProjTokens) * 100));
-                      return (
-                        <li class="us-proj-row" title={pr.path || "No project assigned"}>
-                          <div class="us-proj-info">
-                            <span class="us-proj-name">{pr.name}</span>
-                            <span class="us-proj-meta">{pr.sum.turns} {pr.sum.turns === 1 ? "turn" : "turns"}{pr.sum.cost > 0 ? " · $" + pr.sum.cost.toFixed(2) : ""}</span>
-                            <strong class="us-proj-val">{fmtTokens(val)}</strong>
-                          </div>
-                          <div class="us-proj-track" aria-hidden="true"><div class="us-proj-fill" style={{ width: pct + "%" }} /></div>
-                        </li>
-                      );
-                    })}
-                  </ul>
+              </MorphPane>
+            </Group>
+
+            <Group
+              id="us-sec-activity"
+              title="Activity"
+              titleId="us-h-days"
+              act={
+                <SlideTabs<UsageMetric>
+                  id="us-metric-seg"
+                  cls="compact us-metric-seg"
+                  label="Activity metric"
+                  value={metric}
+                  onChange={setUsageMetric}
+                  items={[
+                    { id: "new", label: "Tokens" },
+                    { id: "turns", label: "Turns" },
+                  ]}
+                />
+              }
+            >
+              <div class="us-summary">
+                <div class="us-stat" title={todayTip}>
+                  <span class="us-stat-lbl">Today</span>
+                  <strong class="us-stat-val">
+                    {metric === "turns" ? String(todaySum.turns) : mergedUsage.first ? "…" : fmtTokens(newTokens(todaySum))}
+                  </strong>
                 </div>
-              )}
-            </section>
-          )}
-
-          <section class="us-sec" aria-labelledby="us-h-today">
-            <h2 id="us-h-today">Today</h2>
-            <Today s={todaySum} first={here === "all" && usage ? usage.first : false} />
-            {here === "all" && <More>Tokens read, written and stored in cache are counted after every turn. Re-reads from cache are listed separately so your active prompt volume stands out. Cost is summed only where the AI reports it.</More>}
-          </section>
-        </div></div>
+                <div class="us-stat" title={winTip}>
+                  <span class="us-stat-lbl">Last {winDays}d</span>
+                  <strong class="us-stat-val">
+                    {metric === "turns" ? String(win.all.turns) : fmtTokens(newTokens(win.all))}
+                  </strong>
+                </div>
+                {win.all.cost > 0 ? (
+                  <div
+                    class="us-stat"
+                    title={`${win.activeDays}/${winDays} active days · Today $${todaySum.cost.toFixed(2)} (reported at API rates)`}
+                  >
+                    <span class="us-stat-lbl">Est. API value</span>
+                    <strong class="us-stat-val">${win.all.cost.toFixed(2)}</strong>
+                  </div>
+                ) : (
+                  <div class="us-stat" title={`${win.chats} chats · ${win.all.turns} turns across ${win.activeDays} active days`}>
+                    <span class="us-stat-lbl">Active days</span>
+                    <strong class="us-stat-val">
+                      {win.activeDays}/{winDays}
+                    </strong>
+                  </div>
+                )}
+              </div>
+              <div class="us-chart-wrap">
+                <Days
+                  days={win.days}
+                  ais={chartAis}
+                  metric={metric}
+                  label={(metric === "turns" ? "Turns" : "Tokens") + " each day" + (here === "all" ? "" : ", " + aiName(here))}
+                />
+                {here === "all" && win.byAi.length > 1 && (
+                  <ul class="us-legend" aria-label="Filter by AI">
+                    {win.byAi.map(([id, s]) => (
+                      <li key={id}>
+                        <button type="button" class="us-leg-btn" onClick={() => usagePick.set(id)} title={`Show ${aiName(id)} only`}>
+                          <i class="us-sw" style={{ background: aiColor(id) }} aria-hidden="true" />
+                          <span>{aiName(id)}</span>
+                          <em>{metric === "turns" ? String(s.turns) : fmtTokens(newTokens(s))}</em>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </Group>
+          </div>
+        </div>
       </div>
     </>
-  );
-}
-
-/* every AI together: each account's limits, small, as bars */
-function Every({ accounts, list, now }: { accounts: Account[]; list: string[]; now: number }) {
-  const quiet = list.filter((id) => !accounts.some((a) => usageId(a.ai) === id)).map(aiName);
-  return (
-    <section class="us-sec" aria-labelledby="us-h-limits">
-      <h2 id="us-h-limits">How much is left</h2>
-      {accounts.length ? (
-        <div class="us-grid">
-          {accounts.map((a) => (
-            <article class="us-acct"><header><h3><span class="us-dot"><AiLogo ai={usageId(a.ai)} size={14} /></span>{a.label}</h3><span>{checkedLine(a)}</span></header>
-              {a.windows.length > 0 ? <LimitWindows windows={a.windows} now={now} /> : <p class="us-note">{a.error || "No limits reported."}</p>}</article>
-          ))}
-        </div>
-      ) : <p class="us-note">Shown after Claude’s next turn: it reports them each time it answers.</p>}
-      {quiet.length > 0 && <p class="us-note">{quiet.join(", ").replace(/, ([^,]*)$/, " and $1") + (quiet.length > 1 ? " do not report their limits." : " does not report its limits.")}</p>}
-    </section>
-  );
-}
-
-/* one AI: each of its limits as a ring, account by account */
-function One({ id, accounts, now }: { id: string; accounts: Account[]; now: number }) {
-  return (
-    <section class="us-sec" aria-labelledby="us-h-limits">
-      <h2 id="us-h-limits">How much is left</h2>
-      {accounts.length ? accounts.map((a) => (
-        <div class="us-card us-rings-card">
-          {(accounts.length > 1 || a.checked) && <header class="us-card-head"><h3>{a.label}</h3><span>{checkedLine(a)}</span></header>}
-          {a.windows.length ? <div class="us-rings">{a.windows.map((w) => <Ring w={w} now={now} />)}</div> : <p class="us-note">{a.error || "No limits reported."}</p>}
-        </div>
-      )) : <p class="us-note">{caps(id).limits === false ? aiName(id) + " does not report its limits, so only what it used is shown." : "Shown after " + aiName(id) + "’s next turn: it reports them each time it answers."}</p>}
-    </section>
   );
 }

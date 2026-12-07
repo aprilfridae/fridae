@@ -37,6 +37,7 @@ use sha2::{Digest, Sha256};
 use crate::{agents, paths, remote_common as rc, server_agents, task_queue, web_ui};
 
 const FILE_NAME: &str = "server-hooks.json";
+const CREDENTIALS_FILE: &str = "site-credentials.json";
 
 /// Maximum number of configured inbound webhooks.
 pub const MAX_INBOUND: usize = 64;
@@ -44,6 +45,8 @@ pub const MAX_INBOUND: usize = 64;
 pub const MAX_OUTBOUND: usize = 64;
 /// Maximum number of configured MCP server integrations.
 pub const MAX_MCP_SERVERS: usize = 64;
+/// Maximum number of stored Website Logins credentials.
+pub const MAX_SITE_CREDENTIALS: usize = 128;
 
 pub const MAX_NAME_CHARS: usize = 80;
 pub const MAX_DESCRIPTION_CHARS: usize = 400;
@@ -304,9 +307,9 @@ fn is_obfuscated_blocked_ipv4(host: &str) -> bool {
 
 /// Validates that `raw` is a clean `http://` or `https://` URL with a non-empty host.
 /// Rejects `file://`, `javascript:`, `ftp://`, `data:`, control characters, whitespace,
-/// userinfo (`@`), loopback addresses (`localhost`, `*.localhost`, `127.*`, `::1`, `0.0.0.0`, `::`),
-/// and link-local / cloud metadata addresses (`169.254.*`, `fe80:*`, `fd00:ec2::254`).
-pub fn validate_http_url(raw: &str) -> Result<String, String> {
+/// userinfo (`@`), and link-local / cloud metadata addresses (`169.254.*`, `fe80:*`, `fd00:ec2::254`).
+/// When `allow_local` is false (webhooks & outbound alerts), also rejects loopback/private/unspecified hosts.
+fn validate_http_url_opts(raw: &str, allow_local: bool) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("URL cannot be empty.".into());
@@ -342,29 +345,48 @@ pub fn validate_http_url(raw: &str) -> Result<String, String> {
     }
     let host_lc = host.trim_end_matches('.').to_ascii_lowercase();
     let host_no_zone = host_lc.split('%').next().unwrap_or(&host_lc);
-    if host_no_zone == "localhost"
-        || host_no_zone.ends_with(".localhost")
-        || host_no_zone == "0.0.0.0"
+    if host_no_zone == "0.0.0.0"
         || host_no_zone == "::"
-        || host_no_zone == "::1"
-        || host_no_zone.starts_with("127.")
         || host_no_zone.starts_with("169.254.")
         || host_no_zone.starts_with("fe80:")
         || host_no_zone == "fd00:ec2::254"
-        || is_obfuscated_blocked_ipv4(host_no_zone)
     {
+        return Err("Unspecified and link-local/metadata addresses are not allowed.".into());
+    }
+    let is_loopback_name = host_no_zone == "localhost"
+        || host_no_zone.ends_with(".localhost")
+        || host_no_zone == "::1"
+        || host_no_zone.starts_with("127.");
+    if !allow_local && (is_loopback_name || is_obfuscated_blocked_ipv4(host_no_zone)) {
         return Err("Loopback, unspecified, and link-local/metadata addresses are not allowed.".into());
     }
     if let Ok(ip) = host_no_zone.parse::<IpAddr>() {
-        let blocked = match ip {
-            IpAddr::V4(v4) => is_blocked_ipv4(v4),
-            IpAddr::V6(v6) => is_blocked_ipv6(v6),
+        let blocked = if allow_local {
+            match ip {
+                IpAddr::V4(v4) => v4.is_unspecified() || v4.is_link_local() || (v4.octets()[0] == 169 && v4.octets()[1] == 254),
+                IpAddr::V6(v6) => v6.is_unspecified() || ((v6.segments()[0] & 0xffc0) == 0xfe80),
+            }
+        } else {
+            match ip {
+                IpAddr::V4(v4) => is_blocked_ipv4(v4),
+                IpAddr::V6(v6) => is_blocked_ipv6(v6),
+            }
         };
         if blocked {
             return Err("Loopback, unspecified, and link-local/metadata addresses are not allowed.".into());
         }
     }
     Ok(trimmed.to_string())
+}
+
+pub fn validate_http_url(raw: &str) -> Result<String, String> {
+    validate_http_url_opts(raw, false)
+}
+
+/// Validates an HTTP URL for an MCP integration (permits localhost/LAN self-hosted MCP services
+/// while blocking non-HTTP schemes, userinfo, and cloud metadata endpoints).
+pub fn validate_mcp_http_url(raw: &str) -> Result<String, String> {
+    validate_http_url_opts(raw, true)
 }
 
 /// Validates an outbound channel URL, enforcing provider-specific HTTPS + host + path rules
@@ -779,6 +801,7 @@ pub struct OutboundChannel {
     pub telegram_chat_id: String,
     pub telegram_inbound: bool,
     pub telegram_allowed_chats: Vec<String>,
+    pub telegram_agent_id: Option<String>,
     pub agent_ids: Vec<String>,
     pub events: Vec<String>,
     pub last_sent_at: Option<i64>,
@@ -789,6 +812,17 @@ pub struct OutboundChannel {
 impl OutboundChannel {
     pub fn matches_agent(&self, agent_id: &str) -> bool {
         self.agent_ids.is_empty() || (!agent_id.is_empty() && self.agent_ids.iter().any(|a| a == agent_id))
+    }
+
+    pub fn effective_telegram_agent_id(&self) -> Option<&str> {
+        if let Some(id) = self.telegram_agent_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(id)
+        } else if self.agent_ids.len() == 1 {
+            let only = self.agent_ids[0].trim();
+            (!only.is_empty()).then_some(only)
+        } else {
+            None
+        }
     }
 
     pub fn matches_event(&self, event: &str) -> bool {
@@ -816,6 +850,7 @@ impl OutboundChannel {
             "telegram_chat_id": self.telegram_chat_id,
             "telegram_inbound": self.telegram_inbound,
             "telegram_allowed_chats": self.telegram_allowed_chats,
+            "telegram_agent_id": self.telegram_agent_id,
             "agent_ids": self.agent_ids,
             "events": self.events,
             "last_sent_at": self.last_sent_at,
@@ -839,6 +874,7 @@ impl OutboundChannel {
             "telegram_chat_id": self.telegram_chat_id,
             "telegram_inbound": self.telegram_inbound,
             "telegram_allowed_chats": self.telegram_allowed_chats,
+            "telegram_agent_id": self.telegram_agent_id,
             "agent_ids": self.agent_ids,
             "events": self.events,
             "last_sent_at": self.last_sent_at,
@@ -872,6 +908,7 @@ impl OutboundChannel {
             .unwrap_or_default();
         let telegram_inbound = v["telegram_inbound"].as_bool().unwrap_or(false);
         let telegram_allowed_chats = parse_string_list(&v["telegram_allowed_chats"], MAX_ALLOWED_CHATS, 128);
+        let telegram_agent_id = opt_str(&v["telegram_agent_id"]).map(|s| sanitize_single_line(&s, 80)).filter(|s| !s.is_empty());
         let agent_ids = parse_string_list(&v["agent_ids"], MAX_AGENT_IDS, 80);
         let events = parse_outbound_events(&v["events"])
             .unwrap_or_else(|_| DEFAULT_OUTBOUND_EVENTS.iter().map(|s| (*s).to_string()).collect());
@@ -889,6 +926,7 @@ impl OutboundChannel {
             telegram_chat_id,
             telegram_inbound,
             telegram_allowed_chats,
+            telegram_agent_id,
             agent_ids,
             events,
             last_sent_at,
@@ -967,7 +1005,7 @@ impl McpIntegration {
         let env = parse_env_map(&v["env"], None).unwrap_or_default();
         let url = v["url"]
             .as_str()
-            .and_then(|u| validate_http_url(u).ok())
+            .and_then(|u| validate_mcp_http_url(u).ok())
             .unwrap_or_default();
         let headers = parse_headers_map(&v["headers"], None).unwrap_or_default();
         let agent_ids = parse_string_list(&v["agent_ids"], MAX_AGENT_IDS, 80);
@@ -990,6 +1028,112 @@ impl McpIntegration {
             agent_ids,
             description,
             created_at,
+        })
+    }
+}
+
+/// Normalizes a website domain or URL to a clean lowercase host (`instagram.com`, `app.notion.so`, `127.0.0.1`).
+pub fn normalize_cred_domain(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return Err("Domain is required (e.g. instagram.com).".into());
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("Domain cannot contain whitespace or control characters.".into());
+    }
+    let after_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(&trimmed);
+    let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    let host = if authority.starts_with('[') {
+        authority
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    let clean = host.trim_start_matches('.').trim_end_matches('.');
+    if clean.is_empty() || clean.len() > 255 {
+        return Err("Enter a valid domain name (e.g. instagram.com).".into());
+    }
+    Ok(clean.to_string())
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SiteCredential {
+    pub id: String,
+    pub label: String,
+    pub domain: String,
+    pub login_url: String,
+    pub username: String,
+    pub password: String,
+    pub totp_secret: String,
+    pub notes: String,
+    pub agent_ids: Vec<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+impl SiteCredential {
+    pub fn to_storage_json(&self) -> Value {
+        json!({
+            "id": self.id,
+            "label": self.label,
+            "domain": self.domain,
+            "login_url": self.login_url,
+            "username": self.username,
+            "password": self.password,
+            "totp_secret": self.totp_secret,
+            "notes": self.notes,
+            "agent_ids": self.agent_ids,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+        })
+    }
+
+    pub fn to_api_json(&self) -> Value {
+        json!({
+            "id": self.id,
+            "label": self.label,
+            "domain": self.domain,
+            "login_url": self.login_url,
+            "username": self.username,
+            "password": if self.password.is_empty() { String::new() } else { secret_masked(&self.password) },
+            "has_password": !self.password.is_empty(),
+            "has_totp": !self.totp_secret.is_empty(),
+            "notes": self.notes,
+            "agent_ids": self.agent_ids,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+        })
+    }
+
+    pub fn from_json(v: &Value) -> Option<Self> {
+        let id = opt_str(&v["id"])?;
+        let domain = normalize_cred_domain(v["domain"].as_str()?).ok()?;
+        let label = sanitize_single_line(v["label"].as_str().unwrap_or(&domain), MAX_NAME_CHARS);
+        let login_url = v["login_url"]
+            .as_str()
+            .and_then(|u| validate_mcp_http_url(u).ok())
+            .unwrap_or_default();
+        let username = sanitize_single_line(v["username"].as_str().unwrap_or(""), 320);
+        let password = truncate_chars(v["password"].as_str().unwrap_or(""), 1_024);
+        let totp_secret = sanitize_single_line(v["totp_secret"].as_str().unwrap_or(""), 256);
+        let notes = truncate_chars(v["notes"].as_str().unwrap_or(""), MAX_DESCRIPTION_CHARS);
+        let agent_ids = parse_string_list(&v["agent_ids"], MAX_AGENT_IDS, 80);
+        let created_at = v["created_at"].as_i64().unwrap_or(0);
+        let updated_at = v["updated_at"].as_i64().unwrap_or(created_at);
+        Some(Self {
+            id,
+            label: if label.is_empty() { domain.clone() } else { label },
+            domain,
+            login_url,
+            username,
+            password,
+            totp_secret,
+            notes,
+            agent_ids,
+            created_at,
+            updated_at,
         })
     }
 }
@@ -1018,9 +1162,14 @@ pub struct HookStore {
     pub inbound: Vec<InboundWebhook>,
     pub outbound: Vec<OutboundChannel>,
     pub mcp_servers: Vec<McpIntegration>,
+    pub site_credentials: Vec<SiteCredential>,
 }
 
 impl HookStore {
+    fn creds_path(&self) -> PathBuf {
+        self.path.with_file_name(CREDENTIALS_FILE)
+    }
+
     /// Opens the hook store at `path`. Missing files start empty without touching disk.
     /// Corrupt JSON is preserved atomically at `<path>.bad` (`0600` on Unix) before starting empty.
     pub fn open(path: PathBuf) -> Self {
@@ -1081,7 +1230,48 @@ impl HookStore {
             },
             Err(_) => (Vec::new(), Vec::new(), Vec::new()),
         };
-        Self { path, inbound, outbound, mcp_servers }
+        let cred_path = path.with_file_name(CREDENTIALS_FILE);
+        let site_credentials = match fs::read(&cred_path) {
+            Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+                Ok(Value::Object(obj)) => obj
+                    .get("credentials")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        let mut seen = HashSet::new();
+                        arr.iter()
+                            .filter_map(SiteCredential::from_json)
+                            .filter(|c| seen.insert(c.id.clone()))
+                            .take(MAX_SITE_CREDENTIALS)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            },
+            Err(_) => Vec::new(),
+        };
+        Self { path, inbound, outbound, mcp_servers, site_credentials }
+    }
+
+    pub fn save_credentials(&self) -> Result<(), String> {
+        let cpath = self.creds_path();
+        if let Some(parent) = cpath.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).map_err(|e| format!("Could not create credentials directory: {e}"))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+            }
+        }
+        let body = json!({
+            "version": 1,
+            "credentials": self.site_credentials.iter().map(SiteCredential::to_storage_json).collect::<Vec<_>>(),
+        });
+        let text = serde_json::to_string_pretty(&body)
+            .map_err(|e| format!("Could not serialize site credentials: {e}"))?;
+        rc::write_private(&cpath, text.as_bytes())
+            .map_err(|e| format!("Could not write {}: {e}", cpath.display()))
     }
 
     /// Atomically persists the store to `self.path` with `0600` permissions on Unix.
@@ -1116,11 +1306,12 @@ impl HookStore {
             "outbound": self.outbound.iter().map(OutboundChannel::to_api_json).collect::<Vec<_>>(),
             "mcp_servers": self.mcp_servers.iter().map(McpIntegration::to_api_json).collect::<Vec<_>>(),
             "mcp_presets": mcp_presets_json(),
+            "site_credentials": self.site_credentials.iter().map(SiteCredential::to_api_json).collect::<Vec<_>>(),
         })
     }
 
     /// Handles store-mutating API actions (`create_*`, `update_*`, `delete_*`, `toggle_*`, `rotate_secret`).
-    /// (`test_outbound` performs network I/O and is handled by the module-level `handle_post`.)
+    /// (`test_outbound` and `test_mcp` perform I/O and are handled by the module-level `handle_post`.)
     pub fn handle_post(&mut self, body: &Value, now: i64) -> Value {
         let action = body["action"].as_str().unwrap_or("").trim();
         match action {
@@ -1137,6 +1328,9 @@ impl HookStore {
             "update_mcp" => self.update_mcp(body),
             "delete_mcp" => self.delete_mcp(body),
             "toggle_mcp" => self.toggle_mcp(body),
+            "create_cred" => self.create_cred(body, now),
+            "update_cred" => self.update_cred(body, now),
+            "delete_cred" => self.delete_cred(body),
             other => json!({"ok": false, "error": format!("Unknown server hooks action `{other}`.")}),
         }
     }
@@ -1347,7 +1541,7 @@ impl HookStore {
             return json!({"ok": false, "error": "Channel kind must be discord, slack, telegram, ntfy, or webhook."});
         }
         let enabled = body["enabled"].as_bool().unwrap_or(true);
-        let (url, telegram_bot_token, telegram_chat_id, telegram_inbound, telegram_allowed_chats) =
+        let (url, telegram_bot_token, telegram_chat_id, telegram_inbound, telegram_allowed_chats, telegram_agent_id) =
             if kind == "telegram" {
                 let raw_token = body["telegram_bot_token"].as_str().unwrap_or("");
                 let token = match validate_telegram_bot_token(raw_token) {
@@ -1360,17 +1554,26 @@ impl HookStore {
                 if chat_id.is_empty() && (!inbound || allowed.is_empty()) {
                     return json!({"ok": false, "error": "Provide a Telegram chat ID (or enable inbound with allowed chat IDs)."});
                 }
-                (String::new(), token, chat_id, inbound, allowed)
+                let tg_agent = opt_str(&body["telegram_agent_id"])
+                    .map(|s| sanitize_single_line(&s, 80))
+                    .filter(|s| !s.is_empty());
+                (String::new(), token, chat_id, inbound, allowed, tg_agent)
             } else {
                 let raw_url = body["url"].as_str().unwrap_or("");
                 let valid_url = match validate_outbound_url(&kind, raw_url) {
                     Ok(u) => u,
                     Err(e) => return json!({"ok": false, "error": e}),
                 };
-                (valid_url, String::new(), String::new(), false, Vec::new())
+                (valid_url, String::new(), String::new(), false, Vec::new(), None)
             };
 
-        let agent_ids = parse_string_list(&body["agent_ids"], MAX_AGENT_IDS, 80);
+        let mut agent_ids = parse_string_list(&body["agent_ids"], MAX_AGENT_IDS, 80);
+        if let Some(ref aid) = telegram_agent_id
+            && !agent_ids.iter().any(|x| x == aid)
+            && agent_ids.len() < MAX_AGENT_IDS
+        {
+            agent_ids.push(aid.clone());
+        }
         let events = match parse_outbound_events(&body["events"]) {
             Ok(ev) => ev,
             Err(e) => return json!({"ok": false, "error": e}),
@@ -1386,6 +1589,7 @@ impl HookStore {
             telegram_chat_id,
             telegram_inbound,
             telegram_allowed_chats,
+            telegram_agent_id,
             agent_ids,
             events,
             last_sent_at: None,
@@ -1454,6 +1658,15 @@ impl HookStore {
         }
         if let Some(v) = body.get("telegram_allowed_chats") {
             next.telegram_allowed_chats = parse_string_list(v, MAX_ALLOWED_CHATS, 128);
+        }
+        if let Some(v) = body.get("telegram_agent_id") {
+            next.telegram_agent_id = if v.is_null() {
+                None
+            } else {
+                opt_str(v)
+                    .map(|s| sanitize_single_line(&s, 80))
+                    .filter(|s| !s.is_empty())
+            };
         }
         if let Some(v) = body.get("agent_ids") {
             next.agent_ids = parse_string_list(v, MAX_AGENT_IDS, 80);
@@ -1558,7 +1771,7 @@ impl HookStore {
             };
             (cmd, args, env, String::new(), BTreeMap::new())
         } else {
-            let url = match validate_http_url(body["url"].as_str().unwrap_or("")) {
+            let url = match validate_mcp_http_url(body["url"].as_str().unwrap_or("")) {
                 Ok(u) => u,
                 Err(e) => return json!({"ok": false, "error": e}),
             };
@@ -1647,7 +1860,7 @@ impl HookStore {
             } else if looks_masked(trimmed) || trimmed == mask_url_secret(&self.mcp_servers[idx].url) {
                 // Preserve existing stored URL secret when UI echoes the masked display URL
             } else {
-                match validate_http_url(trimmed) {
+                match validate_mcp_http_url(trimmed) {
                     Ok(u) => next.url = u,
                     Err(e) => return json!({"ok": false, "error": e}),
                 }
@@ -1670,7 +1883,7 @@ impl HookStore {
             if next.command.is_empty() {
                 return json!({"ok": false, "error": "MCP `command` is required for stdio transport."});
             }
-        } else if let Err(e) = validate_http_url(&next.url) {
+        } else if let Err(e) = validate_mcp_http_url(&next.url) {
             return json!({"ok": false, "error": e});
         }
 
@@ -1716,6 +1929,141 @@ impl HookStore {
             Ok(()) => json!({"ok": true, "mcp_server": api_val}),
             Err(e) => {
                 self.mcp_servers[idx].enabled = prev;
+                json!({"ok": false, "error": e})
+            }
+        }
+    }
+
+    fn create_cred(&mut self, body: &Value, now: i64) -> Value {
+        if self.site_credentials.len() >= MAX_SITE_CREDENTIALS {
+            return json!({"ok": false, "error": format!("Maximum of {MAX_SITE_CREDENTIALS} saved logins reached.")});
+        }
+        let domain = match normalize_cred_domain(body["domain"].as_str().unwrap_or("")) {
+            Ok(d) => d,
+            Err(e) => return json!({"ok": false, "error": e}),
+        };
+        let label = sanitize_single_line(body["label"].as_str().unwrap_or(""), MAX_NAME_CHARS);
+        let login_url = match opt_str(&body["login_url"]) {
+            Some(u) => match validate_mcp_http_url(&u) {
+                Ok(ok) => ok,
+                Err(e) => return json!({"ok": false, "error": e}),
+            },
+            None => format!("https://{domain}"),
+        };
+        let username = sanitize_single_line(body["username"].as_str().unwrap_or(""), 320);
+        if username.is_empty() {
+            return json!({"ok": false, "error": "Username or email is required."});
+        }
+        let password = truncate_chars(body["password"].as_str().unwrap_or(""), 1_024);
+        if password.is_empty() {
+            return json!({"ok": false, "error": "Password is required."});
+        }
+        let totp_secret = sanitize_single_line(body["totp_secret"].as_str().unwrap_or(""), 256);
+        let notes = truncate_chars(body["notes"].as_str().unwrap_or(""), MAX_DESCRIPTION_CHARS);
+        let agent_ids = parse_string_list(&body["agent_ids"], MAX_AGENT_IDS, 80);
+
+        let cred = SiteCredential {
+            id: format!("cred_{}", rc::random_hex(6)),
+            label: if label.is_empty() { domain.clone() } else { label },
+            domain,
+            login_url,
+            username,
+            password,
+            totp_secret,
+            notes,
+            agent_ids,
+            created_at: now,
+            updated_at: now,
+        };
+        let api_val = cred.to_api_json();
+        self.site_credentials.push(cred);
+        match self.save_credentials() {
+            Ok(()) => json!({"ok": true, "credential": api_val}),
+            Err(e) => {
+                self.site_credentials.pop();
+                json!({"ok": false, "error": e})
+            }
+        }
+    }
+
+    fn update_cred(&mut self, body: &Value, now: i64) -> Value {
+        let Some(id) = opt_str(&body["id"]) else {
+            return json!({"ok": false, "error": "Missing credential id."});
+        };
+        let Some(idx) = self.site_credentials.iter().position(|c| c.id == id) else {
+            return json!({"ok": false, "error": "Saved login not found."});
+        };
+        let mut next = self.site_credentials[idx].clone();
+        if let Some(raw_dom) = body.get("domain").and_then(Value::as_str) {
+            match normalize_cred_domain(raw_dom) {
+                Ok(d) => next.domain = d,
+                Err(e) => return json!({"ok": false, "error": e}),
+            }
+        }
+        if let Some(raw_lbl) = body.get("label").and_then(Value::as_str) {
+            let lbl = sanitize_single_line(raw_lbl, MAX_NAME_CHARS);
+            next.label = if lbl.is_empty() { next.domain.clone() } else { lbl };
+        }
+        if let Some(raw_url) = body.get("login_url").and_then(Value::as_str) {
+            let trimmed = raw_url.trim();
+            if trimmed.is_empty() {
+                next.login_url.clear();
+            } else {
+                match validate_mcp_http_url(trimmed) {
+                    Ok(u) => next.login_url = u,
+                    Err(e) => return json!({"ok": false, "error": e}),
+                }
+            }
+        }
+        if let Some(raw_u) = body.get("username").and_then(Value::as_str) {
+            let u = sanitize_single_line(raw_u, 320);
+            if u.is_empty() {
+                return json!({"ok": false, "error": "Username or email cannot be empty."});
+            }
+            next.username = u;
+        }
+        if let Some(raw_pw) = body.get("password").and_then(Value::as_str) {
+            if !raw_pw.is_empty() && !looks_masked(raw_pw) {
+                next.password = truncate_chars(raw_pw, 1_024);
+            }
+        }
+        if let Some(raw_totp) = body.get("totp_secret").and_then(Value::as_str) {
+            if raw_totp.trim().is_empty() {
+                next.totp_secret.clear();
+            } else if !looks_masked(raw_totp) {
+                next.totp_secret = sanitize_single_line(raw_totp, 256);
+            }
+        }
+        if let Some(raw_notes) = body.get("notes").and_then(Value::as_str) {
+            next.notes = truncate_chars(raw_notes, MAX_DESCRIPTION_CHARS);
+        }
+        if let Some(v) = body.get("agent_ids") {
+            next.agent_ids = parse_string_list(v, MAX_AGENT_IDS, 80);
+        }
+        next.updated_at = now;
+        let prev = std::mem::replace(&mut self.site_credentials[idx], next);
+        let api_val = self.site_credentials[idx].to_api_json();
+        match self.save_credentials() {
+            Ok(()) => json!({"ok": true, "credential": api_val}),
+            Err(e) => {
+                self.site_credentials[idx] = prev;
+                json!({"ok": false, "error": e})
+            }
+        }
+    }
+
+    fn delete_cred(&mut self, body: &Value) -> Value {
+        let Some(id) = opt_str(&body["id"]) else {
+            return json!({"ok": false, "error": "Missing credential id."});
+        };
+        let Some(idx) = self.site_credentials.iter().position(|c| c.id == id) else {
+            return json!({"ok": false, "error": "Saved login not found."});
+        };
+        let removed = self.site_credentials.remove(idx);
+        match self.save_credentials() {
+            Ok(()) => json!({"ok": true, "deleted": removed.id}),
+            Err(e) => {
+                self.site_credentials.insert(idx, removed);
                 json!({"ok": false, "error": e})
             }
         }
@@ -2413,6 +2761,111 @@ pub fn notify_task_event(event: &str, agent_id: &str, agent_name: &str, task_tit
     });
 }
 
+/// Picks the best enabled channels for delivering a direct agent message or reminder.
+fn matching_agent_message_channels(channels: &[OutboundChannel], agent_id: &str, agent_name: &str) -> Vec<OutboundChannel> {
+    let aid = agent_id.trim();
+    let aname = agent_name.trim();
+    let scoped: Vec<OutboundChannel> = channels
+        .iter()
+        .filter(|ch| {
+            if !ch.enabled {
+                return false;
+            }
+            if ch.kind == "telegram" {
+                !ch.telegram_chat_id.trim().is_empty()
+                    && validate_telegram_bot_token(&ch.telegram_bot_token).is_ok()
+                    && ch.effective_telegram_agent_id().is_some_and(|bound| {
+                        (!aid.is_empty() && bound == aid) || (!aname.is_empty() && bound.eq_ignore_ascii_case(aname))
+                    })
+            } else {
+                !aid.is_empty() && ch.agent_ids.iter().any(|a| a == aid)
+            }
+        })
+        .cloned()
+        .collect();
+    if !scoped.is_empty() {
+        return scoped;
+    }
+    channels
+        .iter()
+        .filter(|ch| ch.enabled && ch.matches_agent(aid))
+        .cloned()
+        .collect()
+}
+
+/// Sends a direct message or reminder from a server agent to the user via that agent's bound
+/// Telegram bot (or matching outbound channel).
+pub fn send_agent_message(agent_id: &str, agent_name: &str, title: &str, text: &str) -> Result<usize, String> {
+    let clean = text.trim();
+    if clean.is_empty() {
+        return Err("Message text cannot be empty.".into());
+    }
+    if !web_ui::ENABLED_ON_THIS_BUILD {
+        return Err("Agent messaging runs only on a headless Linux server (fridae-headless).".into());
+    }
+    let targets = with_store(|s| matching_agent_message_channels(&s.outbound, agent_id, agent_name));
+    if targets.is_empty() {
+        return Err("No enabled Telegram or notification channel is configured for this agent.".into());
+    }
+
+    let ts = now_unix();
+    let mut sent = 0usize;
+    let mut results: Vec<(String, Result<(), String>)> = Vec::with_capacity(targets.len());
+    for ch in &targets {
+        if ch.kind == "telegram" {
+            let token = match validate_telegram_bot_token(&ch.telegram_bot_token) {
+                Ok(t) => t,
+                Err(e) => {
+                    results.push((ch.id.clone(), Err(e)));
+                    continue;
+                }
+            };
+            if ch.telegram_chat_id.trim().is_empty() {
+                results.push((ch.id.clone(), Err("Telegram chat_id is missing.".into())));
+                continue;
+            }
+            telegram_send_message(&token, ch.telegram_chat_id.trim(), clean);
+            sent += 1;
+            results.push((ch.id.clone(), Ok(())));
+        } else {
+            let res = deliver_outbound(ch, "reminder", agent_id, agent_name, title, clean, ts);
+            if res.is_ok() {
+                sent += 1;
+            }
+            results.push((ch.id.clone(), res));
+        }
+    }
+
+    let updated = with_store(|s| {
+        let mut any = false;
+        for (id, res) in results {
+            if let Some(ch) = s.outbound.iter_mut().find(|c| c.id == id) {
+                match res {
+                    Ok(()) => {
+                        ch.last_sent_at = Some(ts);
+                        ch.last_error = None;
+                    }
+                    Err(e) => {
+                        ch.last_error = Some(e);
+                    }
+                }
+                any = true;
+            }
+        }
+        if any {
+            let _ = s.save();
+        }
+        any
+    });
+    if updated {
+        notify_changed();
+    }
+    if sent == 0 {
+        return Err("Failed to deliver message to any matching channel.".into());
+    }
+    Ok(sent)
+}
+
 /// Synchronously sends a test notification to the specified outbound channel and updates its status.
 pub fn test_outbound_channel(id: &str) -> Value {
     #[cfg(not(test))]
@@ -2552,7 +3005,8 @@ fn split_telegram_chunks(text: &str, max_chars: usize) -> Vec<String> {
     out
 }
 
-fn format_telegram_director_reply(status: &str, raw: &str) -> String {
+pub fn format_telegram_agent_reply(agent_name: &str, status: &str, raw: &str) -> String {
+    let who = if agent_name.trim().is_empty() { "Director" } else { agent_name.trim() };
     let mut cleaned = raw.trim();
     // Strip trailing standalone autopilot status lines so Telegram replies read naturally.
     if let Some((head, last)) = cleaned.rsplit_once('\n') {
@@ -2570,26 +3024,31 @@ fn format_telegram_director_reply(status: &str, raw: &str) -> String {
     match status {
         "error" => {
             if cleaned.is_empty() {
-                "Director ran into an error while replying.".to_string()
+                format!("{who} ran into an error while replying.")
             } else {
-                format!("Director ran into an error:\n{cleaned}")
+                format!("{who} ran into an error:\n{cleaned}")
             }
         }
         "stopped" => {
             if cleaned.is_empty() {
-                "Director stopped before finishing its reply.".to_string()
+                format!("{who} stopped before finishing its reply.")
             } else {
                 format!("{cleaned}\n\n(Stopped early.)")
             }
         }
         _ => {
             if cleaned.is_empty() {
-                "Director finished without a text reply.".to_string()
+                format!("{who} finished without a text reply.")
             } else {
                 cleaned.to_string()
             }
         }
     }
+}
+
+#[cfg(test)]
+fn format_telegram_director_reply(status: &str, raw: &str) -> String {
+    format_telegram_agent_reply("Director", status, raw)
 }
 
 fn telegram_send_typing(bot_token: &str, chat_id: &str) {
@@ -2643,24 +3102,42 @@ fn telegram_send_message(bot_token: &str, chat_id: &str, text: &str) {
     }
 }
 
-fn run_telegram_director_chat(bot_token: String, chat_id: String, message: String) {
+fn resolve_telegram_target_agent(target_agent_id: Option<&str>) -> Result<server_agents::ServerAgent, String> {
+    if let Some(aid) = target_agent_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let ag = server_agents::find_by_name_or_id(aid)
+            .ok_or_else(|| "The agent assigned to this Telegram bot is no longer available.".to_string())?;
+        if ag.paused {
+            return Err(format!("{} is currently paused in Fridae.", ag.name));
+        }
+        return Ok(ag);
+    }
+    server_agents::ensure_director().map_err(|err| format!("Director is unavailable: {err}"))
+}
+
+fn run_telegram_agent_chat(
+    bot_token: String,
+    chat_id: String,
+    target_agent_id: Option<String>,
+    message: String,
+) {
     telegram_send_typing(&bot_token, &chat_id);
     let mut last_typing = Instant::now();
     let started = Instant::now();
     let max_wait = Duration::from_secs(15 * 60);
 
-    let ag = match server_agents::ensure_director() {
+    let ag = match resolve_telegram_target_agent(target_agent_id.as_deref()) {
         Ok(ag) => ag,
         Err(err) => {
-            telegram_send_message(&bot_token, &chat_id, &format!("Director is unavailable: {err}"));
+            telegram_send_message(&bot_token, &chat_id, &err);
             return;
         }
     };
+    let agent_name = ag.name.clone();
     let Some(chat) = server_agents::ensure_standing_chat(&ag.id) else {
         telegram_send_message(
             &bot_token,
             &chat_id,
-            "Director is busy right now (all agent slots are full). Try again in a moment.",
+            &format!("{agent_name} is busy right now (all agent slots are full). Try again in a moment."),
         );
         return;
     };
@@ -2676,7 +3153,7 @@ fn run_telegram_director_chat(bot_token: String, chat_id: String, message: Strin
             telegram_send_message(
                 &bot_token,
                 &chat_id,
-                "Director has been busy for a while. Check the Director chat in Fridae.",
+                &format!("{agent_name} has been busy for a while. Check the {agent_name} chat in Fridae."),
             );
             return;
         }
@@ -2687,7 +3164,7 @@ fn run_telegram_director_chat(bot_token: String, chat_id: String, message: Strin
         thread::sleep(Duration::from_millis(250));
     };
 
-    while chat.busy() {
+    while chat.busy() || chat.queued() > 0 {
         if agents::shutting() {
             return;
         }
@@ -2695,7 +3172,7 @@ fn run_telegram_director_chat(bot_token: String, chat_id: String, message: Strin
             telegram_send_message(
                 &bot_token,
                 &chat_id,
-                "Director is still finishing an earlier turn. Check the Director chat in Fridae.",
+                &format!("{agent_name} is still finishing an earlier turn. Check the {agent_name} chat in Fridae."),
             );
             return;
         }
@@ -2712,7 +3189,7 @@ fn run_telegram_director_chat(bot_token: String, chat_id: String, message: Strin
     chat.set_pinned_model(ag.model.clone());
 
     let prompt = format!(
-        "[From Telegram chat {chat_id}]\n{message}\n\n(The user messaged you from Telegram. Reply directly and concisely — your reply will be sent back to their Telegram chat.)"
+        "[From Telegram chat {chat_id}]\n{message}\n\n(The user messaged you directly on Telegram. Reply directly and concisely — your reply will be sent straight back to their Telegram chat.)"
     );
     let ask = agents::Ask {
         full: ag.full_auto,
@@ -2726,7 +3203,7 @@ fn run_telegram_director_chat(bot_token: String, chat_id: String, message: Strin
         telegram_send_message(
             &bot_token,
             &chat_id,
-            "Director couldn't accept that message right now (all agent slots may be busy).",
+            &format!("{agent_name} couldn't accept that message right now (all agent slots may be busy)."),
         );
         return;
     }
@@ -2742,7 +3219,7 @@ fn run_telegram_director_chat(bot_token: String, chat_id: String, message: Strin
             telegram_send_message(
                 &bot_token,
                 &chat_id,
-                "Director is still working on that — check the Director chat in Fridae for progress.",
+                &format!("{agent_name} is still working on that — check the {agent_name} chat in Fridae for progress."),
             );
             return;
         }
@@ -2754,7 +3231,7 @@ fn run_telegram_director_chat(bot_token: String, chat_id: String, message: Strin
     }
 
     let (status, raw_reply) = chat.routine_outcome();
-    let reply = format_telegram_director_reply(status, &raw_reply);
+    let reply = format_telegram_agent_reply(&agent_name, status, &raw_reply);
     telegram_send_message(&bot_token, &chat_id, &reply);
 }
 
@@ -2790,22 +3267,32 @@ fn build_telegram_status_reply() -> String {
     )
 }
 
-fn handle_telegram_message(bot_token: &str, chat_id: &str, text: &str) {
+fn handle_telegram_message(bot_token: &str, chat_id: &str, target_agent_id: Option<&str>, text: &str) {
     match parse_telegram_command(text) {
         TelegramCommand::Ignore => {}
         TelegramCommand::Help => {
+            let agent_name = target_agent_id
+                .and_then(|aid| server_agents::find_by_name_or_id(aid).map(|a| a.name))
+                .unwrap_or_else(|| "Director".to_string());
             telegram_send_message(
                 bot_token,
                 chat_id,
-                "Message me anything to chat directly with Director.\n\nCommands:\n/status - Show live agent & task counts\n/task <prompt> - Queue a background task\n@<agent_name> <prompt> - Queue a task for a specific agent",
+                &format!(
+                    "Message me anything to chat directly with {agent_name}.\n\n\
+                     Commands:\n\
+                     /status - Show live agent & task counts\n\
+                     /task <prompt> - Queue a background task\n\
+                     @<agent_name> <prompt> - Queue a task for a specific agent"
+                ),
             );
         }
         TelegramCommand::Chat { message } => {
             let tok = bot_token.to_string();
             let cid = chat_id.to_string();
+            let aid = target_agent_id.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
             let _ = thread::Builder::new()
                 .name("fridae-telegram-chat".into())
-                .spawn(move || run_telegram_director_chat(tok, cid, message));
+                .spawn(move || run_telegram_agent_chat(tok, cid, aid, message));
         }
         TelegramCommand::Status => {
             let reply = build_telegram_status_reply();
@@ -2922,6 +3409,82 @@ fn save_telegram_offsets(path: &Path, offsets: &HashMap<String, i64>) -> Result<
         .map_err(|e| format!("Could not write {}: {e}", path.display()))
 }
 
+fn poll_telegram_channel(
+    ch: &OutboundChannel,
+    agent: &ureq::Agent,
+    offsets: &Mutex<&mut HashMap<String, i64>>,
+    offsets_path: &Path,
+) -> bool {
+    let Ok(token) = validate_telegram_bot_token(&ch.telegram_bot_token) else {
+        return false;
+    };
+    let allowed_chats = ch.effective_telegram_allowed_chats();
+    if allowed_chats.is_empty() {
+        return false;
+    }
+    let token_key = telegram_token_key(&token);
+    let offset = {
+        let guard = offsets.lock().unwrap_or_else(|e| e.into_inner());
+        *guard.get(&token_key).unwrap_or(&0)
+    };
+    let url = format!(
+        "https://api.telegram.org/bot{token}/getUpdates?timeout=15&offset={offset}"
+    );
+    let resp = agent.get(&url).header("User-Agent", "fridae-server-hooks").call();
+    let Ok(mut resp) = resp else {
+        return false;
+    };
+    let status_code = resp.status().as_u16();
+    if status_code != 200 {
+        eprintln!("Telegram getUpdates returned HTTP {status_code}");
+        return false;
+    }
+    let body_text = resp.body_mut().read_to_string().unwrap_or_default();
+    let Ok(parsed) = serde_json::from_str::<Value>(&body_text) else {
+        return false;
+    };
+    if parsed["ok"].as_bool() != Some(true) {
+        return false;
+    }
+    let Some(updates) = parsed["result"].as_array() else {
+        return false;
+    };
+    let mut got_updates = false;
+    let target_agent_id = ch.effective_telegram_agent_id().map(str::to_string);
+    for upd in updates {
+        if let Some(uid) = upd["update_id"].as_i64() {
+            let next = uid.saturating_add(1);
+            let mut guard = offsets.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = guard.entry(token_key.clone()).or_insert(0);
+            if next > *entry {
+                *entry = next;
+                let _ = save_telegram_offsets(offsets_path, &guard);
+            }
+            got_updates = true;
+        }
+        let msg = &upd["message"];
+        if !msg.is_object() {
+            continue;
+        }
+        let chat_id = msg["chat"]["id"]
+            .as_i64()
+            .map(|n| n.to_string())
+            .or_else(|| msg["chat"]["id"].as_str().map(str::to_string));
+        let Some(chat_id) = chat_id else {
+            continue;
+        };
+        if !allowed_chats.iter().any(|allowed| allowed == &chat_id) {
+            eprintln!("Telegram inbound ignored message from unauthorized chat_id={chat_id}");
+            continue;
+        }
+        let Some(text) = msg["text"].as_str().or_else(|| msg["caption"].as_str()) else {
+            continue;
+        };
+        handle_telegram_message(&token, &chat_id, target_agent_id.as_deref(), text);
+    }
+    got_updates
+}
+
 fn poll_telegram_once(offsets: &mut HashMap<String, i64>, offsets_path: &Path) -> bool {
     let active: Vec<OutboundChannel> = with_store(|s| {
         let mut seen_tokens = HashSet::new();
@@ -2944,73 +3507,25 @@ fn poll_telegram_once(offsets: &mut HashMap<String, i64>, offsets_path: &Path) -
     }
 
     let agent = http_agent(TELEGRAM_POLL_TIMEOUT_SECS);
-    let mut got_updates = false;
-
-    for ch in active {
-        let Ok(token) = validate_telegram_bot_token(&ch.telegram_bot_token) else {
-            continue;
-        };
-        let allowed_chats = ch.effective_telegram_allowed_chats();
-        if allowed_chats.is_empty() {
-            continue;
-        }
-        let token_key = telegram_token_key(&token);
-        let offset = *offsets.get(&token_key).unwrap_or(&0);
-        let url = format!(
-            "https://api.telegram.org/bot{token}/getUpdates?timeout=15&offset={offset}"
-        );
-        let resp = agent.get(&url).header("User-Agent", "fridae-server-hooks").call();
-        let Ok(mut resp) = resp else {
-            continue;
-        };
-        let status_code = resp.status().as_u16();
-        if status_code != 200 {
-            eprintln!("Telegram getUpdates returned HTTP {status_code}");
-            continue;
-        }
-        let body_text = resp.body_mut().read_to_string().unwrap_or_default();
-        let Ok(parsed) = serde_json::from_str::<Value>(&body_text) else {
-            continue;
-        };
-        if parsed["ok"].as_bool() != Some(true) {
-            continue;
-        }
-        let Some(updates) = parsed["result"].as_array() else {
-            continue;
-        };
-        for upd in updates {
-            if let Some(uid) = upd["update_id"].as_i64() {
-                let next = uid.saturating_add(1);
-                let entry = offsets.entry(token_key.clone()).or_insert(0);
-                if next > *entry {
-                    *entry = next;
-                    let _ = save_telegram_offsets(offsets_path, offsets);
-                }
-                got_updates = true;
-            }
-            let msg = &upd["message"];
-            if !msg.is_object() {
-                continue;
-            }
-            let chat_id = msg["chat"]["id"]
-                .as_i64()
-                .map(|n| n.to_string())
-                .or_else(|| msg["chat"]["id"].as_str().map(str::to_string));
-            let Some(chat_id) = chat_id else {
-                continue;
-            };
-            if !allowed_chats.iter().any(|allowed| allowed == &chat_id) {
-                eprintln!("Telegram inbound ignored message from unauthorized chat_id={chat_id}");
-                continue;
-            }
-            let Some(text) = msg["text"].as_str().or_else(|| msg["caption"].as_str()) else {
-                continue;
-            };
-            handle_telegram_message(&token, &chat_id, text);
-        }
+    let offsets_lock = Mutex::new(offsets);
+    if active.len() == 1 {
+        return poll_telegram_channel(&active[0], &agent, &offsets_lock, offsets_path);
     }
 
-    got_updates
+    let got_any = std::sync::atomic::AtomicBool::new(false);
+    thread::scope(|s| {
+        for ch in &active {
+            let ag = agent.clone();
+            let lock_ref = &offsets_lock;
+            let any_ref = &got_any;
+            s.spawn(move || {
+                if poll_telegram_channel(ch, &ag, lock_ref, offsets_path) {
+                    any_ref.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            });
+        }
+    });
+    got_any.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 fn telegram_poller_loop() {
@@ -3044,7 +3559,11 @@ pub fn start_telegram_poller() {
 ///
 /// Formats stdio servers as `{"command", "args", "env"}` and HTTP servers as
 /// `{"type": "http", "url", "headers"}`. Never emits reserved built-in server names.
-pub fn extra_mcp_servers_from(servers: &[McpIntegration], agent_id: &str) -> Map<String, Value> {
+pub fn extra_mcp_servers_from_with_creds(
+    servers: &[McpIntegration],
+    agent_id: &str,
+    creds_file: Option<&Path>,
+) -> Map<String, Value> {
     let mut out = Map::new();
     let aid = agent_id.trim();
     for srv in servers {
@@ -3063,11 +3582,24 @@ pub fn extra_mcp_servers_from(servers: &[McpIntegration], agent_id: &str) -> Map
                 if srv.command.trim().is_empty() {
                     continue;
                 }
-                let safe_env: BTreeMap<&String, &String> = srv
+                let mut safe_env: BTreeMap<String, String> = srv
                     .env
                     .iter()
                     .filter(|(k, _)| validate_env_key(k).is_ok())
+                    .map(|(k, v)| (k.clone(), v.clone()))
                     .collect();
+                if let Some(cp) = creds_file
+                    && (name == "browser"
+                        || srv.command.contains("fridae-mcp-browser")
+                        || srv.command.contains("mcp_browser"))
+                {
+                    if !safe_env.contains_key("FRIDAE_SITE_CREDS_FILE") {
+                        safe_env.insert("FRIDAE_SITE_CREDS_FILE".into(), cp.display().to_string());
+                    }
+                    if !aid.is_empty() && !safe_env.contains_key("FRIDAE_AGENT_ID") {
+                        safe_env.insert("FRIDAE_AGENT_ID".into(), aid.to_string());
+                    }
+                }
                 json!({
                     "type": "stdio",
                     "command": srv.command,
@@ -3076,7 +3608,7 @@ pub fn extra_mcp_servers_from(servers: &[McpIntegration], agent_id: &str) -> Map
                 })
             }
             "http" => {
-                if validate_http_url(&srv.url).is_err() {
+                if validate_mcp_http_url(&srv.url).is_err() {
                     continue;
                 }
                 json!({
@@ -3092,18 +3624,72 @@ pub fn extra_mcp_servers_from(servers: &[McpIntegration], agent_id: &str) -> Map
     out
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn extra_mcp_servers_from(servers: &[McpIntegration], agent_id: &str) -> Map<String, Value> {
+    extra_mcp_servers_from_with_creds(servers, agent_id, None)
+}
+
 /// Returns enabled MCP server integrations matching `agent_id` (or global `agent_ids.is_empty()`),
 /// formatted for Claude/Gemini/OpenCode MCP configs. Gated on `crate::web_ui::ENABLED_ON_THIS_BUILD`.
 pub fn extra_mcp_servers_for_agent(agent_id: &str) -> Map<String, Value> {
     if !web_ui::ENABLED_ON_THIS_BUILD {
         return Map::new();
     }
-    with_store(|s| extra_mcp_servers_from(&s.mcp_servers, agent_id))
+    let creds = paths::private_dir().join(CREDENTIALS_FILE);
+    with_store(|s| extra_mcp_servers_from_with_creds(&s.mcp_servers, agent_id, Some(&creds)))
 }
 
 /// Returns 1-click MCP integration preset definitions for the Server UI.
 pub fn mcp_presets_json() -> Value {
     json!([
+        {
+            "id": "browser",
+            "label": "Browser (Real Chrome)",
+            "name": "browser",
+            "transport": "stdio",
+            "command": "fridae-mcp-browser",
+            "args": [],
+            "env": {},
+            "url": "",
+            "headers": {},
+            "description": "Persistent Chromium browser with Website Logins fill and live viewer."
+        },
+        {
+            "id": "web",
+            "label": "Web Search & Fetch",
+            "name": "web",
+            "transport": "stdio",
+            "command": "fridae-mcp-web",
+            "args": [],
+            "env": {},
+            "url": "",
+            "headers": {},
+            "description": "Search the web, read clean pages, and make HTTP requests with zero API keys."
+        },
+        {
+            "id": "gmail",
+            "label": "Gmail",
+            "name": "gmail",
+            "transport": "stdio",
+            "command": "fridae-mcp-gmail",
+            "args": [],
+            "env": {"GMAIL_EMAIL": "", "GMAIL_APP_PASSWORD": ""},
+            "url": "",
+            "headers": {},
+            "description": "Read, search, draft, and send Gmail messages via App Password or OAuth."
+        },
+        {
+            "id": "instagram",
+            "label": "Instagram",
+            "name": "instagram",
+            "transport": "stdio",
+            "command": "fridae-mcp-instagram",
+            "args": [],
+            "env": {"INSTAGRAM_ACCESS_TOKEN": "", "INSTAGRAM_ACCOUNT_ID": ""},
+            "url": "",
+            "headers": {},
+            "description": "Manage Business/Creator posts, comments, insights, and publish media."
+        },
         {
             "id": "github",
             "label": "GitHub",
@@ -3139,18 +3725,6 @@ pub fn mcp_presets_json() -> Value {
             "url": "",
             "headers": {},
             "description": "Inspect containers, logs, images, and Docker Compose stacks."
-        },
-        {
-            "id": "playwright",
-            "label": "Playwright",
-            "name": "playwright",
-            "transport": "stdio",
-            "command": "npx",
-            "args": ["-y", "@playwright/mcp@latest", "--headless"],
-            "env": {},
-            "url": "",
-            "headers": {},
-            "description": "Automate headless Chromium browsing, testing, and page inspection."
         },
         {
             "id": "home-assistant",
@@ -3201,18 +3775,6 @@ pub fn mcp_presets_json() -> Value {
             "description": "Expose an explicit host directory tree over the MCP Filesystem server."
         },
         {
-            "id": "gmail",
-            "label": "Gmail",
-            "name": "gmail",
-            "transport": "stdio",
-            "command": "npx",
-            "args": ["-y", "@gongrzhe/server-gmail-autoauth-mcp"],
-            "env": {},
-            "url": "",
-            "headers": {},
-            "description": "Read, search, draft, and organize Gmail messages."
-        },
-        {
             "id": "google-calendar",
             "label": "Google Calendar",
             "name": "google-calendar",
@@ -3249,6 +3811,18 @@ pub fn mcp_presets_json() -> Value {
             "description": "Create, inspect, and edit 3D scenes in Blender."
         },
         {
+            "id": "playwright",
+            "label": "Playwright",
+            "name": "playwright",
+            "transport": "stdio",
+            "command": "npx",
+            "args": ["-y", "@playwright/mcp@latest", "--headless"],
+            "env": {},
+            "url": "",
+            "headers": {},
+            "description": "Automate headless Chromium browsing, testing, and page inspection."
+        },
+        {
             "id": "custom",
             "label": "Custom",
             "name": "custom-mcp",
@@ -3261,6 +3835,132 @@ pub fn mcp_presets_json() -> Value {
             "description": "Connect any custom stdio or HTTP MCP server."
         }
     ])
+}
+
+/// Runs a live MCP handshake + `tools/list` probe on a configured `McpIntegration`.
+pub fn test_mcp_integration(id: &str) -> Value {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc;
+    use crate::paths::Start;
+
+    let Some(srv) = with_store(|s| s.mcp_servers.iter().find(|m| m.id == id).cloned()) else {
+        return json!({"ok": false, "error": "MCP integration not found."});
+    };
+
+    if srv.transport == "http" {
+        let Ok(url) = validate_mcp_http_url(&srv.url) else {
+            return json!({"ok": false, "error": "Invalid MCP HTTP URL."});
+        };
+        let mut req = http_agent(10)
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/event-stream");
+        for (k, v) in &srv.headers {
+            req = req.header(k, v);
+        }
+        let init = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "fridae-probe", "version": "1.0"}}
+        });
+        return match req.send_json(init) {
+            Ok(resp) => {
+                let code = resp.status().as_u16();
+                if (200..300).contains(&code) {
+                    json!({"ok": true, "message": format!("HTTP {code} · MCP reachable")})
+                } else {
+                    json!({"ok": false, "error": format!("HTTP {code} from MCP endpoint")})
+                }
+            }
+            Err(e) => json!({"ok": false, "error": format!("HTTP probe failed: {e}")}),
+        };
+    }
+
+    let mut cmd = Command::new(&srv.command);
+    cmd.args(&srv.args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (k, v) in &srv.env {
+        if validate_env_key(k).is_ok() {
+            cmd.env(k, v);
+        }
+    }
+    if (srv.name == "browser" || srv.command.contains("fridae-mcp-browser") || srv.command.contains("mcp_browser"))
+        && !srv.env.contains_key("FRIDAE_SITE_CREDS_FILE")
+    {
+        cmd.env("FRIDAE_SITE_CREDS_FILE", paths::private_dir().join(CREDENTIALS_FILE));
+    }
+
+    let mut child = match cmd.start() {
+        Ok(c) => c,
+        Err(e) => return json!({"ok": false, "error": format!("Failed to start `{}`: {e}", srv.command)}),
+    };
+
+    if let Some(mut stdin) = child.stdin.take() {
+        let reqs = concat!(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"fridae\",\"version\":\"1.0\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}\n"
+        );
+        let _ = stdin.write_all(reqs.as_bytes());
+        let _ = stdin.flush();
+    }
+
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let (tx, rx) = mpsc::channel::<String>();
+    if let Some(out) = stdout {
+        let _ = thread::Builder::new().name("mcp-probe-out".into()).spawn(move || {
+            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let mut tool_names: Vec<String> = Vec::new();
+    let mut got_list = false;
+    while Instant::now() < deadline {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(rem.min(Duration::from_millis(500))) {
+            Ok(line) => {
+                if let Ok(val) = serde_json::from_str::<Value>(&line)
+                    && val["id"] == json!(2)
+                {
+                    if let Some(arr) = val["result"]["tools"].as_array() {
+                        tool_names = arr.iter().filter_map(|t| t["name"].as_str().map(str::to_string)).collect();
+                    }
+                    got_list = true;
+                    break;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+
+    let _ = child.kill();
+    let _ = child.wait();
+    if got_list {
+        let count = tool_names.len();
+        return json!({
+            "ok": true,
+            "tools": count,
+            "tool_names": tool_names,
+            "message": format!("Connected · {count} tools ready"),
+        });
+    }
+    let err_tail = stderr
+        .and_then(|s| std::io::read_to_string(s).ok())
+        .map(|s| truncate_chars(s.trim(), 240))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "MCP server did not reply to tools/list within 12s.".to_string());
+    json!({"ok": false, "error": err_tail})
 }
 
 // ------------------------------------------------------------------ HTTP API Handlers
@@ -3290,6 +3990,12 @@ pub fn handle_post(body: &Value) -> Value {
             return json!({"ok": false, "error": "Missing channel id."});
         };
         return test_outbound_channel(&id);
+    }
+    if action == "test_mcp" {
+        let Some(id) = opt_str(&body["id"]) else {
+            return json!({"ok": false, "error": "Missing MCP server id."});
+        };
+        return test_mcp_integration(&id);
     }
     let now = now_unix();
     let resp = with_store(|s| s.handle_post(body, now));
@@ -3362,7 +4068,7 @@ pub fn extra_mcp_servers_for_chat(chat_id: &str) -> Map<String, Value> {
         None => {
             let found = crate::server_agents::list()
                 .into_iter()
-                .find(|a| a.standing_chat_id.as_deref() == Some(chat_id))
+                .find(|a| a.standing_chat_id.as_deref() == Some(chat_id) || a.chat_ids.iter().any(|c| c == chat_id))
                 .map(|a| a.id);
             if let Some(ref aid) = found {
                 register_chat_agent(chat_id, aid);
@@ -3372,7 +4078,8 @@ pub fn extra_mcp_servers_for_chat(chat_id: &str) -> Map<String, Value> {
     };
     match agent_id {
         Some(aid) => extra_mcp_servers_for_agent(&aid),
-        None => Map::new(),
+        // Regular chats still receive globally-enabled MCP integrations (`agent_ids.is_empty()`).
+        None => extra_mcp_servers_for_agent(""),
     }
 }
 
@@ -4217,6 +4924,7 @@ mod tests {
             telegram_chat_id: "5551234".into(),
             telegram_inbound: true,
             telegram_allowed_chats: Vec::new(),
+            telegram_agent_id: Some("ag_planner".into()),
             agent_ids: Vec::new(),
             events: vec!["done".into()],
             last_sent_at: None,
@@ -4224,6 +4932,52 @@ mod tests {
             created_at: 0,
         };
         assert_eq!(ch.effective_telegram_allowed_chats(), vec!["5551234".to_string()]);
+        assert_eq!(ch.effective_telegram_agent_id(), Some("ag_planner"));
+        let ch_fallback = OutboundChannel {
+            telegram_agent_id: None,
+            agent_ids: vec!["ag_coder".into()],
+            ..ch.clone()
+        };
+        assert_eq!(ch_fallback.effective_telegram_agent_id(), Some("ag_coder"));
+        assert_eq!(
+            format_telegram_agent_reply("Planner", "ok", "Organized your notes.\n\nSTATUS: DONE"),
+            "Organized your notes."
+        );
+        assert_eq!(
+            format_telegram_agent_reply("Planner", "error", "Quota reached"),
+            "Planner ran into an error:\nQuota reached"
+        );
+        let picked = matching_agent_message_channels(&[ch.clone(), ch_fallback.clone()], "ag_planner", "Planner");
+        assert_eq!(picked.len(), 1);
+        assert_eq!(picked[0].effective_telegram_agent_id(), Some("ag_planner"));
+
+        // Non-Telegram bot-scoped outbound channel (e.g. Discord) beats shared global channels for that bot
+        let shared_discord = OutboundChannel {
+            id: "ch_shared".into(),
+            name: "Discord Shared".into(),
+            enabled: true,
+            kind: "discord".into(),
+            url: "https://discord.com/api/webhooks/1/shared".into(),
+            telegram_bot_token: String::new(),
+            telegram_chat_id: String::new(),
+            telegram_inbound: false,
+            telegram_allowed_chats: Vec::new(),
+            telegram_agent_id: None,
+            agent_ids: Vec::new(),
+            events: vec!["done".into()],
+            last_sent_at: None,
+            last_error: None,
+            created_at: 0,
+        };
+        let coder_discord = OutboundChannel {
+            id: "ch_coder_dc".into(),
+            name: "Discord · Coder".into(),
+            agent_ids: vec!["ag_coder".into()],
+            ..shared_discord.clone()
+        };
+        let picked_dc = matching_agent_message_channels(&[shared_discord, coder_discord], "ag_coder", "Coder");
+        assert_eq!(picked_dc.len(), 1);
+        assert_eq!(picked_dc[0].id, "ch_coder_dc");
 
         // Telegram offsets atomic 0600 round-trip
         let path = temp_store_path("tg-offsets").with_file_name(TELEGRAM_OFFSETS_FILE);
@@ -4239,6 +4993,83 @@ mod tests {
             let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn site_credentials_vault_and_mcp_injection() {
+        let path = temp_store_path("creds-vault");
+        let mut store = HookStore::open(path.clone());
+        let created = store.handle_post(
+            &json!({
+                "action": "create_cred",
+                "label": "Instagram",
+                "domain": "https://www.instagram.com/accounts/login/",
+                "login_url": "https://www.instagram.com/accounts/login/",
+                "username": "fridae.studio",
+                "password": "super-secret-password-99",
+                "totp_secret": "JBSWY3DPEHPK3PXP",
+                "notes": "Main creator handle",
+            }),
+            1_700_000_000,
+        );
+        assert_eq!(created["ok"], true, "{created}");
+        assert_eq!(created["credential"]["domain"], "www.instagram.com");
+        assert_eq!(created["credential"]["has_password"], true);
+        assert_eq!(created["credential"]["has_totp"], true);
+        let listed = store.list_json();
+        let serialized = listed.to_string();
+        assert!(!serialized.contains("super-secret-password-99"));
+        assert!(!serialized.contains("JBSWY3DPEHPK3PXP"));
+
+        let cid = created["credential"]["id"].as_str().unwrap().to_string();
+        // Updating with masked password preserves stored password & totp_secret
+        let updated = store.handle_post(
+            &json!({
+                "action": "update_cred",
+                "id": cid,
+                "domain": "instagram.com",
+                "password": created["credential"]["password"],
+            }),
+            1_700_000_010,
+        );
+        assert_eq!(updated["ok"], true);
+        let reloaded = HookStore::open(path.clone());
+        assert_eq!(reloaded.site_credentials.len(), 1);
+        assert_eq!(reloaded.site_credentials[0].password, "super-secret-password-99");
+        assert_eq!(reloaded.site_credentials[0].totp_secret, "JBSWY3DPEHPK3PXP");
+
+        // validate_mcp_http_url allows localhost while validate_http_url still blocks it
+        assert!(validate_mcp_http_url("http://127.0.0.1:8123/mcp").is_ok());
+        assert!(validate_http_url("http://127.0.0.1:8123/mcp").is_err());
+
+        // Browser MCP receives auto-injected FRIDAE_SITE_CREDS_FILE env var
+        let mcp = McpIntegration {
+            id: "mcp_br".into(),
+            name: "browser".into(),
+            enabled: true,
+            transport: "stdio".into(),
+            command: "fridae-mcp-browser".into(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            url: String::new(),
+            headers: BTreeMap::new(),
+            agent_ids: Vec::new(),
+            description: "Real Chrome".into(),
+            created_at: 0,
+        };
+        let cpath = path.with_file_name(CREDENTIALS_FILE);
+        let global_map = extra_mcp_servers_from_with_creds(std::slice::from_ref(&mcp), "", Some(&cpath));
+        assert_eq!(
+            global_map["browser"]["env"]["FRIDAE_SITE_CREDS_FILE"],
+            json!(cpath.display().to_string())
+        );
+        assert!(global_map["browser"]["env"].get("FRIDAE_AGENT_ID").is_none());
+
+        let scoped_map = extra_mcp_servers_from_with_creds(&[mcp], "ag_insta", Some(&cpath));
+        assert_eq!(scoped_map["browser"]["env"]["FRIDAE_AGENT_ID"], json!("ag_insta"));
+
+        let _ = store.handle_post(&json!({"action": "delete_cred", "id": cid}), 1_700_000_020);
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 }

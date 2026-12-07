@@ -20,10 +20,18 @@ export function Grip() {
     let moved = false;
     grip.classList.add("drag"); document.body.classList.add("side-drag");
     try { grip.setPointerCapture(ev.pointerId); } catch (e) {}
-    const move = (e: PointerEvent) => { if (!moved && Math.abs(e.clientX - x0) < 3) return; moved = true; setSideW(Math.min(cap, w0 + (e.clientX - x0) / z)); };
+    let raf = 0, pending: number | null = null;
+    const move = (e: PointerEvent) => {
+      if (!moved && Math.abs(e.clientX - x0) < 3) return;
+      moved = true;
+      pending = Math.min(cap, w0 + (e.clientX - x0) / z);
+      if (!raf) raf = requestAnimationFrame(() => { raf = 0; if (pending !== null) setSideW(pending); });
+    };
     const end = () => {
+      if (raf) { cancelAnimationFrame(raf); raf = 0; }
       grip.removeEventListener("pointermove", move); grip.removeEventListener("pointerup", end); grip.removeEventListener("pointercancel", end);
-      grip.classList.remove("drag"); document.body.classList.remove("side-drag"); setSideW(sideW(), true);
+      grip.classList.remove("drag"); document.body.classList.remove("side-drag");
+      setSideW(pending !== null ? pending : sideW(), true);
     };
     grip.addEventListener("pointermove", move); grip.addEventListener("pointerup", end); grip.addEventListener("pointercancel", end);
   };

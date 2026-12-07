@@ -14,7 +14,10 @@ import { api } from "../api";
 import { openSetup } from "../windows";
 import { touch, type Row } from "./chatStore";
 import { STIFF, DAMP } from "./PullBar";
+import { followScrollBottom, nudgeScrollBy, syncScrollIfFollowing } from "./Timeline";
 import "./learned.css";
+
+const DAMP_CLOSE = Math.ceil(2 * Math.sqrt(STIFF));
 
 type Item = { id: string; kind: string; title: string; summary: string; because?: string; status: string; entry?: string; undo?: string; path?: string; flag?: string; why?: string; busy?: boolean };
 export type Learned = { review: string; items: Item[]; by?: string; ask?: boolean; asked?: boolean; nothing?: boolean; quiet?: boolean; error?: string; source?: boolean; open?: boolean };
@@ -95,25 +98,66 @@ export function LearnedChip({ row }: { row: Row }) {
     w: 0, h: 0, vw: 0, vh: 0,
     cw: 0, ch: 28, fw: 0, fh: 0, fr: 12, peak: 29, measuredKey: "",
     opening: false, closing: false, arrived: false, side: 0,
-    raf: 0, running: false, pendingOpen: false, focusChip: false,
+    raf: 0, running: false, pendingOpen: false, pendingPin: false, focusChip: false,
+    scrollEl: null as HTMLElement | null,
+    followMode: "none" as "none" | "bottom" | "reveal",
+    padBot: 124,
+    ghostEl: null as HTMLElement | null,
+    innerEl: null as HTMLElement | null,
+    offCancel: null as (() => void) | null,
   });
 
+  const detachCancel = () => {
+    const fn = sp.current.offCancel;
+    if (fn) { sp.current.offCancel = null; fn(); }
+  };
+
+  const attachCancel = (sc: HTMLElement) => {
+    detachCancel();
+    const cancel = () => { sp.current.followMode = "none"; detachCancel(); };
+    const onWheel = (e: WheelEvent) => { if (e.deltaY < 0) cancel(); };
+    const onDown = (e: PointerEvent) => { if (e.target === sc && e.offsetX > sc.clientWidth) cancel(); };
+    sc.addEventListener("wheel", onWheel, { passive: true });
+    sc.addEventListener("pointerdown", onDown);
+    sp.current.offCancel = () => {
+      sc.removeEventListener("wheel", onWheel);
+      sc.removeEventListener("pointerdown", onDown);
+    };
+  };
+
+  const applyFollow = (preOverflow?: number) => {
+    const s = sp.current, sc = s.scrollEl;
+    if (!sc || s.followMode === "none") return;
+    if (s.followMode === "bottom") {
+      followScrollBottom(sc);
+    } else if (typeof preOverflow === "number") {
+      if (preOverflow > 0.5) nudgeScrollBy(sc, preOverflow);
+    } else if (card.current) {
+      const visBottom = sc.getBoundingClientRect().bottom - (s.padBot || 124);
+      const overflow = card.current.getBoundingClientRect().bottom - visBottom;
+      if (overflow > 0.5) nudgeScrollBy(sc, overflow);
+    }
+  };
+
   const clearInline = () => {
-    const w = wrap.current, c = card.current;
+    const w = wrap.current, c = card.current, s = sp.current;
     if (w) w.style.height = "";
     if (c) {
       c.style.width = ""; c.style.height = ""; c.style.borderRadius = "";
-      const inner = c.querySelector<HTMLElement>(".lc-in"), ghost = c.querySelector<HTMLElement>(".lc-ghost");
+      const inner = s.innerEl || c.querySelector<HTMLElement>(".lc-in"), ghost = s.ghostEl || c.querySelector<HTMLElement>(".lc-ghost");
       if (inner) { inner.style.width = ""; inner.style.opacity = ""; }
       if (ghost) ghost.style.opacity = "";
     }
+    s.innerEl = null;
+    s.ghostEl = null;
   };
 
   const drawFrame = () => {
     const w = wrap.current, c = card.current, s = sp.current;
     if (!w || !c) return;
     const tw = s.opening ? s.fw : s.cw, th = s.opening ? s.fh : s.ch;
-    const dw = Math.max(s.cw * 0.6, s.w), dh = Math.max(s.ch * 0.6, s.h);
+    const dw = s.opening ? Math.max(s.cw * 0.6, s.w) : Math.max(s.cw, s.w);
+    const dh = s.opening ? Math.max(s.ch * 0.6, s.h) : Math.max(s.ch, s.h);
     if (s.opening && !s.arrived) {
       const sd = Math.abs(dh - th) < 0.5 ? 0 : Math.sign(dh - th);
       if (sd === 0 || (s.side && sd !== s.side)) s.arrived = true;
@@ -122,11 +166,20 @@ export function LearnedChip({ row }: { row: Row }) {
     const there = s.opening && s.arrived;
     const k = there ? 1 : Math.max(0, Math.min(1, (dh - s.ch) / Math.max(1, s.peak - s.ch)));
     const rad = s.ch / 2 + (s.fr - s.ch / 2) * k;
+    /* Read rects BEFORE style writes so 120Hz frame ticks never trigger post-write forced layout. */
+    let preOverflow: number | undefined;
+    if (s.opening && s.followMode === "reveal" && s.scrollEl) {
+      const visBottom = s.scrollEl.getBoundingClientRect().bottom - (s.padBot || 124);
+      preOverflow = c.getBoundingClientRect().top + dh - visBottom;
+    }
+    const ghost = s.ghostEl || (s.ghostEl = c.querySelector<HTMLElement>(".lc-ghost"));
+    const inner = s.innerEl || (s.innerEl = c.querySelector<HTMLElement>(".lc-in"));
     c.style.width = dw.toFixed(2) + "px";
     c.style.height = dh.toFixed(2) + "px";
     c.style.borderRadius = rad.toFixed(2) + "px";
     w.style.height = dh.toFixed(2) + "px";
-    const ghost = c.querySelector<HTMLElement>(".lc-ghost"), inner = c.querySelector<HTMLElement>(".lc-in");
+    if (s.opening && s.followMode !== "none") applyFollow(preOverflow);
+    else if (s.closing && s.scrollEl) syncScrollIfFollowing(s.scrollEl);
     if (ghost) ghost.style.opacity = String(Math.max(0, 1 - k * 2.5));
     if (inner) {
       const op = there ? 1 : Math.max(0, Math.min((k - 0.55) / 0.45, s.opening ? 1 - Math.max(0, dh - th) / 40 : 1));
@@ -144,12 +197,13 @@ export function LearnedChip({ row }: { row: Row }) {
       let left = Math.min(1 / 30, Math.max(0, (now - then) / 1000));
       then = now;
       const tw = s.opening ? s.fw : s.cw, th = s.opening ? s.fh : s.ch;
+      const damp = s.opening ? DAMP : DAMP_CLOSE;
       while (left > 0) {
         const dt = Math.min(0.004, left);
         left -= dt;
-        s.vw += (STIFF * (tw - s.w) - DAMP * s.vw) * dt;
+        s.vw += (STIFF * (tw - s.w) - damp * s.vw) * dt;
         s.w += s.vw * dt;
-        s.vh += (STIFF * (th - s.h) - DAMP * s.vh) * dt;
+        s.vh += (STIFF * (th - s.h) - damp * s.vh) * dt;
         s.h += s.vh * dt;
       }
       const done =
@@ -160,8 +214,16 @@ export function LearnedChip({ row }: { row: Row }) {
       if (!done) s.raf = requestAnimationFrame(step);
       else {
         s.running = false;
-        clearInline();
-        if (!s.opening) {
+        if (s.opening) {
+          clearInline();
+          if (s.followMode !== "none") {
+            applyFollow();
+            detachCancel();
+            s.followMode = "none";
+          }
+        } else {
+          syncScrollIfFollowing(s.scrollEl);
+          detachCancel();
           s.closing = false;
           s.focusChip = true;
           setClosing(false);
@@ -175,6 +237,7 @@ export function LearnedChip({ row }: { row: Row }) {
   useEffect(() => () => {
     const s = sp.current;
     cancelAnimationFrame(s.raf);
+    detachCancel();
     if (s.closing && rowRef.current.learned) rowRef.current.learned.open = false;
     s.running = false;
     s.closing = false;
@@ -189,14 +252,27 @@ export function LearnedChip({ row }: { row: Row }) {
       s.fh = c.offsetHeight;
       const r = parseFloat(getComputedStyle(c).borderTopLeftRadius);
       s.fr = Number.isFinite(r) ? r : 12;
+      s.padBot = s.scrollEl ? parseFloat(getComputedStyle(s.scrollEl).paddingBottom) || 124 : 124;
+      s.ghostEl = c.querySelector<HTMLElement>(".lc-ghost");
+      s.innerEl = c.querySelector<HTMLElement>(".lc-in");
       s.peak = Math.max(s.ch + 1, s.fh);
       s.w = s.cw; s.h = s.ch; s.vw = 0; s.vh = 0;
       s.opening = true; s.arrived = false; s.side = 0;
       drawFrame();
       runSpring();
       c.focus({ preventScroll: true });
+    } else if (s.pendingPin && c) {
+      s.pendingPin = false;
+      applyFollow();
+      s.followMode = "none";
+      c.focus({ preventScroll: true });
     } else if (s.focusChip && ch) {
       s.focusChip = false;
+      if (wrap.current) {
+        void wrap.current.offsetHeight;
+        wrap.current.style.height = "";
+      }
+      if (s.scrollEl) syncScrollIfFollowing(s.scrollEl);
       ch.focus({ preventScroll: true });
     }
   });
@@ -233,7 +309,17 @@ export function LearnedChip({ row }: { row: Row }) {
   const open = () => {
     const ch = chip.current, w = wrap.current, s = sp.current;
     s.closing = false;
-    if (still() || !ch || !w) { l.open = true; touch(row); requestAnimationFrame(() => card.current?.focus({ preventScroll: true })); return; }
+    const sc = w?.closest<HTMLElement>(".scroll") || null;
+    const gap = sc ? sc.scrollHeight - sc.scrollTop - sc.clientHeight : Infinity;
+    s.scrollEl = sc;
+    s.followMode = sc ? (gap <= 96 ? "bottom" : "reveal") : "none";
+    if (still() || !ch || !w) {
+      s.pendingPin = s.followMode !== "none";
+      l.open = true;
+      touch(row);
+      return;
+    }
+    if (sc && s.followMode !== "none") attachCancel(sc);
     s.cw = ch.offsetWidth || 132;
     s.ch = ch.offsetHeight || 28;
     s.measuredKey = pillKey;
@@ -243,7 +329,23 @@ export function LearnedChip({ row }: { row: Row }) {
   };
   const close = () => {
     const c = card.current, w = wrap.current, s = sp.current;
-    if (still() || !c || !w) { cancelAnimationFrame(s.raf); s.running = false; s.closing = false; clearInline(); setClosing(false); l.open = false; touch(row); requestAnimationFrame(() => chip.current?.focus()); return; }
+    detachCancel();
+    s.followMode = "none";
+    s.scrollEl = w?.closest<HTMLElement>(".scroll") || null;
+    if (still() || !c || !w) {
+      cancelAnimationFrame(s.raf);
+      s.running = false;
+      s.closing = false;
+      measurePill();
+      if (w) w.style.height = (s.ch || 28) + "px";
+      if (c) c.style.height = (s.ch || 28) + "px";
+      syncScrollIfFollowing(s.scrollEl);
+      s.focusChip = true;
+      setClosing(false);
+      l.open = false;
+      touch(row);
+      return;
+    }
     if (s.closing && s.running) return;
     measurePill();
     if (!s.running) {

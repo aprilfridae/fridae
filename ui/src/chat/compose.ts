@@ -3,11 +3,11 @@
 import { api, reqId, TOKEN } from "../api";
 import { store, type FollowUp } from "../store";
 import { H } from "./host";
-import { poke } from "./chatStore";
+import { optimisticUser, poke, rollbackOptimistic } from "./chatStore";
 import { HERE, at, troubleOf, troubleSaid } from "../remote/route";
 import { openPair } from "../remote/Pair";
 import { dropChipNote, sayChip } from "../remote/notice";
-import { boxMachine } from "../remote/remote";
+import { boxMachine, boxStatus } from "../remote/remote";
 import { compactNow, idleDue, keeps, setKeep } from "./compact";
 import { askBtw } from "./Btw";
 import { dispatchDirectorMention, hasDirectorMention } from "./directorMention";
@@ -82,7 +82,7 @@ export function togglePop(name: string) { C.pop = C.pop === name ? "" : name; if
 /* Each AI has its own models: Claude's are fixed, Gemini's, ChatGPT's, Cursor's and OpenCode's are whatever their tools list on this computer (or a target server's `aiStatus`). */
 export function modelsFor(ai: string, aiStatus?: any): [string, string, string][] {
   if (ai === "claude") return MODELS;
-  const st = aiStatus !== undefined ? (aiStatus || {}) : (H.status.ai || {});
+  const st = aiStatus !== undefined ? (aiStatus || {}) : (boxStatus()?.ai || H.status.ai || {});
   const listed: [string, string][] = (aiStatus === undefined ? placeModels(ai) : null) || ((st.models || {})[ai]) || [];
   if (ai === "opencode") return openCodeModels(listed, st);
   return listed.map(([id, name]) => [id, name.replace(/^Gemini /, ""), id]);
@@ -91,12 +91,13 @@ export function modelsFor(ai: string, aiStatus?: any): [string, string, string][
    alone): the account the open chat runs on, or the one picked for the next new chat. Nothing known: the app's list,
    which is the account a new chat starts on. */
 function placeModels(ai: string): [string, string][] | null {
-  const by = (((H.status.ai || {}).models_by_place || {})[ai]) as Record<string, [string, string][]> | undefined;
+  const rootAi = boxStatus()?.ai || H.status.ai || {};
+  const by = ((rootAi.models_by_place || {})[ai]) as Record<string, [string, string][]> | undefined;
   if (!by) return null;
   const p = cur();
   let n: number = p && H.chatAi(p) === ai ? (p.accountPick || p.account || 0) : 0;
   if (!n && !p && C.draftAccount && C.draftAccount.ai === ai) {
-    const accts: any[] = ((((H.status.ai || {}).accounts || {})[ai]) || {}).accounts || [];
+    const accts: any[] = ((rootAi.accounts || {})[ai] || {}).accounts || [];
     n = C.draftAccount.name ? (accts.find((a) => a.name === C.draftAccount!.name) || {}).n || 0 : 1;
   }
   const list = n ? by[String(n)] : null;
@@ -452,12 +453,15 @@ async function sendFromDraft() {
   if (rawDraft === "/compact") { note("Start a conversation before compacting this chat."); return; }
   if (/^\/btw(\s|$)/i.test(rawDraft)) { note("Start a conversation first: a side question is about what a chat is doing."); return; }
   if (/^\/learn$/i.test(rawDraft)) { note("Start a conversation first: /learn reviews what a chat taught Fridae."); return; }
-  const id = await H.ensureChat(H.curProj);
-  if (!id) return;
-  /* an account picked on the empty page goes to the new chat before its first message (AccountChip) */
   const acct = C.draftAccount; C.draftAccount = null;
-  if (acct && acct.ai === H.chatAi(H.agents.get(id))) await api("/api/chat-account", { agent: id, account: acct.name }).catch(() => {});
-  if (H.current === id && H.agents.get(id)) send();
+  const id = await H.ensureChat(H.curProj, false, acct ? acct.name : undefined);
+  if (!id) return;
+  const pane = H.agents.get(id);
+  if (acct && pane && acct.ai === H.chatAi(pane) && !pane.account) {
+    /* fallback only if reused placeholder wasn't already configured with account */
+    void api("/api/chat-account", { agent: id, account: acct.name }).catch(() => {});
+  }
+  if (H.current === id && pane) send();
 }
 /* /learn: a review of this chat (the Learned chip shows what it saved), or with a folder or link, a turn that saves one
    skill from it; the words go back in the box if the app refuses */
@@ -474,8 +478,10 @@ function learnNow(p: any, source: string) {
 /* a message in the chosen ordinary mode (Full auto) */
 function plainSend(p: any, said: string, ready: Att[], compactFirst?: boolean, steer?: boolean) {
   const names = ready.map((a) => a.name);
+  const hadOpt = !compactFirst && typeof steer !== "boolean" ? optimisticUser(p.id, said) : false;
+  const revert = () => { if (hadOpt) rollbackOptimistic(p.id); unsent(p, said, ready); };
   api("/api/send", Object.assign({ agent: p.id, text: said, selftest: C.selfTest, gemini: C.geminiMode, autopilot: C.autoPilot, overnight: C.overNight, full: C.fullAuto, model: modelOf(p) || null, effort: effortOf(p), attachments: names, client_request_id: reqId() }, compactFirst ? { compact_first: true } : {}, typeof steer === "boolean" ? { steer } : {}))
-    .then((r) => { if (!r || !r.ok) unsent(p, said, ready); }, () => unsent(p, said, ready));
+    .then((r) => { if (!r || !r.ok) revert(); }, revert);
 }
 /* a message that did not get through (the app, or the other computer, did not answer, or answered that it could not
    take it): its words and files go back in the box for another try. If something new was typed meanwhile, that stays

@@ -27,12 +27,38 @@ function groupsOf(list: HTMLElement): Group[] {
   return out;
 }
 
+/* Frame-rate-independent edge auto-scroll helper shared across sidebar drag handlers so 120Hz ProMotion keeps 60Hz scroll velocity. */
+function makeEdgeScroller(list: HTMLElement, getY: () => number, isOn: () => boolean, onScrolled: () => void) {
+  let raf = 0, prev = 0, acc = 0;
+  const tick = (now: number) => {
+    raf = 0;
+    if (!isOn()) { prev = 0; acc = 0; return; }
+    const lr = list.getBoundingClientRect(), y = getY(), up = y - lr.top, down = lr.bottom - y;
+    const v = up < EDGE ? -Math.ceil((EDGE - up) / 4) : down < EDGE ? Math.ceil((EDGE - down) / 4) : 0;
+    if (!v) { prev = 0; acc = 0; return; }
+    const dt = prev && now > prev ? Math.min(50, Math.max(1, now - prev)) : 8.333;
+    prev = now;
+    acc += v * (dt / 16.667);
+    const whole = Math.trunc(acc);
+    if (whole !== 0) {
+      acc -= whole;
+      list.scrollTop += whole;
+      onScrolled();
+    }
+    raf = requestAnimationFrame(tick);
+  };
+  return {
+    kick() { if (!raf) { prev = 0; raf = requestAnimationFrame(tick); } },
+    stop() { if (raf) { cancelAnimationFrame(raf); raf = 0; } prev = 0; acc = 0; },
+  };
+}
+
 /* A thing dragged among others in a column: each unit is one or more elements moved as one. `withMargin`: a unit's
    top includes its first element's top margin (a box heading's air above it). `land(to)` saves the new place. */
 function dragAmong(ev: PointerEvent, list: HTMLElement, units: HTMLElement[][], i: number, withMargin: boolean, land: (to: number) => void) {
   const y0 = ev.clientY, id = ev.pointerId, mine = units[i], all = units.flat();
   let s0 = list.scrollTop;
-  let on = false, to = i, raf = 0, lastY = y0;
+  let on = false, to = i, lastY = y0;
   let rects: { top: number; bottom: number }[] = [], lift = 0;
   const dy = () => lastY - y0 + (list.scrollTop - s0);
   const each = (u: HTMLElement[], f: (el: HTMLElement) => void) => u.forEach(f);
@@ -50,12 +76,7 @@ function dragAmong(ev: PointerEvent, list: HTMLElement, units: HTMLElement[][], 
     });
   };
   /* near the list's top or bottom edge, it scrolls on its own while the pointer is held there */
-  const scroll = () => {
-    raf = 0; if (!on) return;
-    const lr = list.getBoundingClientRect(), up = lastY - lr.top, down = lr.bottom - lastY;
-    const v = up < EDGE ? -Math.ceil((EDGE - up) / 4) : down < EDGE ? Math.ceil((EDGE - down) / 4) : 0;
-    if (v) { list.scrollTop += v; place(); raf = requestAnimationFrame(scroll); }
-  };
+  const edge = makeEdgeScroller(list, () => lastY, () => on, place);
   const begin = () => {
     on = true; s0 = list.scrollTop;
     rects = units.map((u) => {
@@ -70,13 +91,14 @@ function dragAmong(ev: PointerEvent, list: HTMLElement, units: HTMLElement[][], 
     const slide = reduced() ? "" : SLIDE;
     all.forEach((el) => { if (!mine.includes(el)) el.style.transition = slide; });
   };
+  let moveRaf = 0;
   const move = (e: PointerEvent) => {
     if (e.pointerId !== id) return;
     lastY = e.clientY;
     if (!on) { if (Math.abs(lastY - y0) < START) return; begin(); }
     e.preventDefault();
-    place();
-    if (!raf) raf = requestAnimationFrame(scroll);
+    if (!moveRaf) moveRaf = requestAnimationFrame(() => { moveRaf = 0; if (on) place(); });
+    edge.kick();
   };
   /* everything back where it was drawn, nothing slid */
   const clear = () => {
@@ -84,9 +106,10 @@ function dragAmong(ev: PointerEvent, list: HTMLElement, units: HTMLElement[][], 
     each(mine, (el) => el.classList.remove("dragging")); document.body.classList.remove("p-dragging");
   };
   const done = (keep: boolean) => {
+    if (moveRaf) { cancelAnimationFrame(moveRaf); moveRaf = 0; }
     removeEventListener("pointermove", move, true); removeEventListener("pointerup", up, true); removeEventListener("pointercancel", cancel, true);
     removeEventListener("keydown", key, true); removeEventListener("blur", cancel);
-    if (raf) cancelAnimationFrame(raf);
+    edge.stop();
     try { list.releasePointerCapture(id); } catch (e) {}
     if (!on) return;
     /* the click that ends a drag opens nothing; after Escape it comes when the button is let go */
@@ -124,7 +147,7 @@ function dragAmong(ev: PointerEvent, list: HTMLElement, units: HTMLElement[][], 
    losing focus or the pointer being taken away leave it where it was; a drag swallows the click that ends it. */
 function dragChat(ev: PointerEvent, list: HTMLElement, row: HTMLElement, id: string) {
   const x0 = ev.clientX, y0 = ev.clientY, pid = ev.pointerId;
-  let on = false, ghost: HTMLElement | null = null, over: HTMLElement | null = null, to: string | null = null, raf = 0, lastX = x0, lastY = y0;
+  let on = false, ghost: HTMLElement | null = null, over: HTMLElement | null = null, to: string | null = null, lastX = x0, lastY = y0;
   const mark = (el: HTMLElement | null) => { if (over === el) return; if (over) over.classList.remove("drop-on"); over = el; if (el) el.classList.add("drop-on"); };
   /* the project row under the pointer: a project's own row, or the row of the box the pointer is in */
   const aim = () => {
@@ -138,12 +161,7 @@ function dragChat(ev: PointerEvent, list: HTMLElement, row: HTMLElement, id: str
     mark(to !== null ? target : null);
     if (ghost) ghost.classList.toggle("can", to !== null);
   };
-  const scroll = () => {
-    raf = 0; if (!on) return;
-    const lr = list.getBoundingClientRect(), upBy = lastY - lr.top, downBy = lr.bottom - lastY;
-    const v = upBy < EDGE ? -Math.ceil((EDGE - upBy) / 4) : downBy < EDGE ? Math.ceil((EDGE - downBy) / 4) : 0;
-    if (v) { list.scrollTop += v; aim(); raf = requestAnimationFrame(scroll); }
-  };
+  const edge = makeEdgeScroller(list, () => lastY, () => on, aim);
   const begin = () => {
     on = true;
     ghost = document.createElement("div");
@@ -155,18 +173,20 @@ function dragChat(ev: PointerEvent, list: HTMLElement, row: HTMLElement, id: str
     row.classList.add("dragging");
     try { list.setPointerCapture(pid); } catch (e) {}
   };
+  let moveRaf = 0;
   const move = (e: PointerEvent) => {
     if (e.pointerId !== pid) return;
     lastX = e.clientX; lastY = e.clientY;
     if (!on) { if (Math.hypot(lastX - x0, lastY - y0) < START) return; begin(); }
     e.preventDefault();
-    aim();
-    if (!raf) raf = requestAnimationFrame(scroll);
+    if (!moveRaf) moveRaf = requestAnimationFrame(() => { moveRaf = 0; if (on) aim(); });
+    edge.kick();
   };
   const done = (keep: boolean) => {
+    if (moveRaf) { cancelAnimationFrame(moveRaf); moveRaf = 0; }
     removeEventListener("pointermove", move, true); removeEventListener("pointerup", up, true); removeEventListener("pointercancel", cancel, true);
     removeEventListener("keydown", key, true); removeEventListener("blur", cancel);
-    if (raf) cancelAnimationFrame(raf);
+    edge.stop();
     try { list.releasePointerCapture(pid); } catch (e) {}
     if (!on) return;
     const swallow = (c: Event) => { c.stopPropagation(); c.preventDefault(); };
@@ -189,9 +209,11 @@ function dragChat(ev: PointerEvent, list: HTMLElement, row: HTMLElement, id: str
 export function startDrag(ev: PointerEvent, list: HTMLElement) {
   if (ev.button !== 0 || ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
   const t = ev.target as Element;
-  /* a chat's row: to another project */
+  if (t.closest(".t3-xp-btn")) return;
+  /* a chat's row: to another project (only when project rows are present in the sidebar) */
   const chat = t.closest<HTMLElement>(".s-chat > .s-row");
   if (chat) {
+    if (!list.querySelector(".proj")) return;
     const k = chat.dataset.k || "";
     if (k.startsWith("c:")) dragChat(ev, list, chat, k.slice(2));
     return;

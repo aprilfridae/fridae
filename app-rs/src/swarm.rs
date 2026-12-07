@@ -742,32 +742,41 @@ pub fn prepare(lead: &Agent, hint: &str, writer: bool) -> Option<Prepared> {
     if !projects::git_installed() || is_member(&lead.id) {
         return None;
     }
-    let mut all = runs();
-    let at = match all.iter().position(|r| r.lead == lead.id && projects::same(&r.project, &project)) {
-        Some(i) => i,
-        None => {
-            let run = new_run(&lead.id, &project).ok()?;
-            all.push(run);
-            all.len() - 1
+    let (run_id, run_project, integration, name, tree, branch) = {
+        let mut all = runs();
+        let at = match all.iter().position(|r| r.lead == lead.id && projects::same(&r.project, &project)) {
+            Some(i) => i,
+            None => {
+                let run = new_run(&lead.id, &project).ok()?;
+                all.push(run);
+                all.len() - 1
+            }
+        };
+        let run = &mut all[at];
+        let name = unique_name(run, hint);
+        let mut m = Member::new(&name, "worker");
+        if !writer {
+            let prepared = Prepared { run: run.id.clone(), name: name.clone(), tree: None };
+            run.members.push(m);
+            return Some(prepared);
         }
-    };
-    let run = &mut all[at];
-    let name = unique_name(run, hint);
-    let mut m = Member::new(&name, "worker");
-    if writer {
         let branch = format!("{}-{name}", run.integration);
         let tree = trees().join(&run.id).join(&name);
-        let (ok, _) = git(Path::new(&run.project), &["worktree", "add", "-q", "-b", &branch, &tree.display().to_string(), &run.integration]);
-        if !ok {
-            return None;
-        }
         m.writer = true;
-        m.branch = Some(branch);
-        m.tree = Some(tree);
+        m.branch = Some(branch.clone());
+        m.tree = Some(tree.clone());
+        run.members.push(m);
+        (run.id.clone(), run.project.clone(), run.integration.clone(), name, tree, branch)
+    };
+    let (ok, _) = git(Path::new(&run_project), &["worktree", "add", "-q", "-b", &branch, &tree.display().to_string(), &integration]);
+    if !ok {
+        let mut all = runs();
+        if let Some(run) = all.iter_mut().find(|r| r.id == run_id) {
+            run.members.retain(|m| m.name != name);
+        }
+        return None;
     }
-    let prepared = Prepared { run: run.id.clone(), name: name.clone(), tree: m.tree.clone() };
-    run.members.push(m);
-    Some(prepared)
+    Some(Prepared { run: run_id, name, tree: Some(tree) })
 }
 
 /// The member's chat started: it joins the run.

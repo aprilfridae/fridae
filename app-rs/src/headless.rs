@@ -24,23 +24,55 @@ use serde_json::{Value, json};
 use crate::remote_common as rc;
 
 pub const NOT_RUNNING: &str = "Fridae isn't running here (start it with --headless).";
+/// Distinct exit code when another Fridae instance already owns the state directory (mirrors Ferrum/sysexits EX_CONFIG=78).
+pub const EXIT_CODE_STATE_DIR_OWNED: i32 = 78;
 const LOCK_FILE: &str = "fridae.lock";
 const PID_FILE: &str = "fridae.pid";
 const REQUEST: &str = "pair-request";
 const ANSWER: &str = "pair-answer";
+const LOCK_BUSY_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// This user's one running Fridae. Held while it lives; the file stays, the lock goes with the process.
 pub struct Lock {
     _file: File,
+    pid_path: std::path::PathBuf,
+    pid_str: String,
+    #[cfg(unix)]
+    stop_watch: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    #[cfg(unix)]
+    watcher: Option<thread::JoinHandle<()>>,
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            let (lock, cv) = &*self.stop_watch;
+            *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            cv.notify_all();
+            if let Some(h) = self.watcher.take() {
+                let _ = h.join();
+            }
+        }
+        if fs::read_to_string(&self.pid_path).ok().as_deref().map(str::trim) == Some(self.pid_str.as_str()) {
+            let _ = fs::remove_file(&self.pid_path);
+        }
+    }
 }
 
 impl Lock {
-    /// Take the lock in `dir`, or say which copy holds it.
+    /// Take the lock in `dir` (retrying briefly for 250ms against transient `--pair`/`--web-url` probes), or say which copy holds it.
     pub fn take(dir: &Path) -> Result<Lock, String> {
         let _ = fs::create_dir_all(dir);
         let path = dir.join(LOCK_FILE);
         let mut file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path).map_err(|e| format!("Couldn't open {}: {e}", path.display()))?;
-        if !try_lock(&file) {
+        let deadline = Instant::now() + LOCK_BUSY_TIMEOUT;
+        let mut acquired = try_lock(&file);
+        while !acquired && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+            acquired = try_lock(&file);
+        }
+        if !acquired {
             let mut held = String::new();
             let _ = file.read_to_string(&mut held);
             if held.trim().is_empty() {
@@ -60,8 +92,44 @@ impl Lock {
         let _ = file.rewind();
         let _ = write!(file, "{pid_str}");
         let _ = file.flush();
-        let _ = fs::write(dir.join(PID_FILE), &pid_str);
-        Ok(Lock { _file: file })
+        let pid_path = dir.join(PID_FILE);
+        let _ = crate::paths::write_atomic_file(&pid_path, pid_str.as_bytes(), false);
+        #[cfg(unix)]
+        let (stop_watch, watcher) = {
+            use std::os::unix::fs::MetadataExt;
+            let orig = file.metadata().ok().map(|m| (m.dev(), m.ino()));
+            let stop = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+            let handle = orig.map(|(orig_dev, orig_ino)| {
+                let stop_bg = stop.clone();
+                let watch_path = path.clone();
+                thread::spawn(move || {
+                    let (lock, cv) = &*stop_bg;
+                    let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    while !*g {
+                        let (ng, _) = cv.wait_timeout(g, Duration::from_secs(5)).unwrap_or_else(|e| e.into_inner());
+                        g = ng;
+                        if *g {
+                            break;
+                        }
+                        let ok = fs::metadata(&watch_path).ok().is_some_and(|m| m.dev() == orig_dev && m.ino() == orig_ino);
+                        if !ok {
+                            eprintln!("warning: ownership lock {} was removed or replaced while running", watch_path.display());
+                            break;
+                        }
+                    }
+                })
+            });
+            (stop, handle)
+        };
+        Ok(Lock {
+            _file: file,
+            pid_path,
+            pid_str,
+            #[cfg(unix)]
+            stop_watch,
+            #[cfg(unix)]
+            watcher,
+        })
     }
 
     /// Whether a running copy holds the lock in `dir` (looked at without keeping it).
@@ -345,7 +413,7 @@ pub fn run(version: &str, args: &[String]) -> i32 {
         Ok(l) => l,
         Err(e) => {
             eprintln!("{e}");
-            return 1;
+            return EXIT_CODE_STATE_DIR_OWNED;
         }
     };
     if crate::app_start().is_some() {

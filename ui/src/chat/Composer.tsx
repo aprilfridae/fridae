@@ -5,6 +5,7 @@ import { Fragment } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { noticeOf, pressOpenCode, pressSignIn } from "../ai";
+import { pressServerAiNotice, serverAiNotice } from "../agents/serverModels";
 import { MAC } from "../palette/keys";
 import { useStore } from "../store";
 import { H } from "./host";
@@ -17,11 +18,11 @@ import { relayout } from "./Timeline";
 import { pointerMoved, useSlideOn } from "../ui/slide";
 import { MachineChip, MachineMenu } from "../remote/Machines";
 import { AccountSection, accountChoice } from "./AccountChip";
-import { boxMachine } from "../remote/remote";
+import { boxMachine, boxStatus, readStatus } from "../remote/remote";
 import { HERE } from "../remote/route";
 import { CompactWake, compactSend } from "./Context";
 import { Sprout } from "./Sprout";
-import { BtwCard, closeBtw } from "./Btw";
+import { BtwCard, closeBtw, openBtw } from "./Btw";
 import { openRoutines } from "../windows";
 
 /* the chosen row of a menu */
@@ -84,6 +85,7 @@ function slashHits(p: any): Hit[] {
         pick: () => {
           if (cmd === "/director" || cmd === "/agents") { setText("", false); openRoutines("overview"); return; }
           if (cmd === "/skills") { setText("", false); openRoutines("skills"); return; }
+          if (cmd === "/btw") { setText("/btw ", true); closePops(); openBtw(p); return; }
           setText(put || (WHOLE.has(cmd) ? cmd : cmd + " "), true);
         },
       }));
@@ -140,14 +142,23 @@ function ExpertBar({ h }: { h: any }) {
    sign-in one press away (the words are ui/src/ai.ts). Empty, it takes no room. */
 let presses = 0;
 function Notice({ ai }: { ai: string }) {
-  const s = noticeOf(ai);
-  return <div class="notice" id="model-notice">{s && <span class="nt" key={presses + s.text}><span>{s.text}</span>{s.buttons.map(([label, action]) => <NoticeButton ai={ai} label={label} action={action} />)}</span>}</div>;
+  const m = boxMachine(), bs = m ? boxStatus() : null;
+  const cat = m && bs && bs.ai ? { defaultAi: bs.ai.default || "claude", offered: bs.ai.offered || [], installed: bs.ai.installed || {}, defaultModels: bs.ai.default_models || {}, models: bs.ai.models || {}, effortSupported: {}, rawAi: bs.ai } : null;
+  const s = m ? serverAiNotice(ai, cat) : noticeOf(ai);
+  return <div class="notice" id="model-notice">{s && <span class="nt" key={presses + s.text}><span>{s.text}</span>{s.buttons.map(([label, action]) => <NoticeButton machine={m} cat={cat} ai={ai} label={label} action={action} />)}</span>}</div>;
 }
-function NoticeButton({ ai, label, action }: { ai: string; label: string; action: string }) {
+function NoticeButton({ machine, cat, ai, label, action }: { machine: string; cat: any; ai: string; label: string; action: string }) {
   const [off, setOff] = useState(false);
   /* a pressed button stays greyed until the notice is painted again with what the press did */
   /* (and it is let go again when the press is over, or has failed, so it never stays greyed for good) */
-  const press = async () => { setOff(true); presses++; try { if (ai === "opencode") await pressOpenCode(action); else await pressSignIn(ai, action); } finally { setOff(false); } };
+  const press = async () => {
+    setOff(true); presses++;
+    try {
+      if (machine) { await pressServerAiNotice(machine, ai, action, cat); await readStatus(machine, true); }
+      else if (ai === "opencode") await pressOpenCode(action);
+      else await pressSignIn(ai, action);
+    } finally { setOff(false); }
+  };
   return <button class="pill sm" disabled={off} onClick={press}>{label}</button>;
 }
 
@@ -327,7 +338,7 @@ export function Dock() {
   useSlideOn(slashList, slashPill, "button.sel", slash.sel, hits.map((h) => h.key).join(" "));
   useEffect(() => { const l = slashList.current; if (l) showRow(l, l.querySelector("button.sel")); }, [slash.sel, hits.length]);
   const cs = compactSend(p);   /* When you return: the next message compacts the chat first */
-  const pickSlash = (h: Hit) => { h.pick(); box.current!.focus(); slash.on = false; poke(); };
+  const pickSlash = (h: Hit) => { slash.on = false; h.pick(); box.current!.focus(); poke(); };
   const onKey = (e: KeyboardEvent) => {
     /* while the commands are offered these keys never reach "Enter sends the message" */
     if (slash.on && hits.length && !e.isComposing) {
@@ -378,6 +389,7 @@ export function Dock() {
     <div class="dock" ref={dock}>
       <ExpertBar h={p} />
       <div class="composer" hidden={helper}>
+        <div class="cm-glass" aria-hidden="true" />
         {/* along the top: the buttons and what it is doing now */}
         <div class="c-bar">
           {/* the buttons; each one's menu grows up out of the middle of the box */}

@@ -92,8 +92,52 @@ fn is_scriptable_type(ctype: &str) -> bool {
         || base.contains("script")
 }
 
-fn send_file_with(path: PathBuf, if_none_match: &str, cache_ctl: &str, sandbox: bool, as_attachment: bool) -> Reply {
-    let ctype = match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase().as_str() {
+fn is_compressible_type(ctype: &str) -> bool {
+    let base = ctype.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    base.starts_with("text/")
+        || matches!(
+            base.as_str(),
+            "application/json" | "application/javascript" | "application/xml" | "image/svg+xml" | "application/wasm"
+        )
+}
+
+fn accepts_gzip(accept_encoding: &str) -> bool {
+    accept_encoding.split(',').any(|part| {
+        let mut it = part.trim().split(';');
+        let enc = it.next().unwrap_or("").trim();
+        if !enc.eq_ignore_ascii_case("gzip") {
+            return false;
+        }
+        // Reject explicit q=0
+        !it.any(|p| p.trim().strip_prefix("q=").is_some_and(|q| q.trim().parse::<f32>().ok() == Some(0.0)))
+    })
+}
+
+/// RFC 5987 Content-Disposition header with ASCII fallback + UTF-8 percent-encoded `filename*`.
+fn attachment_disposition(path: &Path) -> String {
+    let raw = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let ascii: String = raw
+        .chars()
+        .filter(|c| (c.is_ascii_graphic() || *c == ' ') && *c != '"' && *c != '\\' && *c != ';')
+        .collect();
+    let fallback = if ascii.is_empty() { "attachment".to_string() } else { ascii };
+    let needs_utf8 = !raw.is_empty() && raw != fallback;
+    if !needs_utf8 {
+        return format!("attachment; filename=\"{fallback}\"");
+    }
+    let mut enc = String::with_capacity(raw.len() * 3);
+    for b in raw.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(*b, b'-' | b'_' | b'.' | b'~') {
+            enc.push(*b as char);
+        } else {
+            enc.push_str(&format!("%{:02X}", b));
+        }
+    }
+    format!("attachment; filename=\"{fallback}\"; filename*=UTF-8''{enc}")
+}
+
+fn content_type_for(path: &Path) -> &'static str {
+    match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase().as_str() {
         "html" | "htm" => "text/html; charset=utf-8",
         "js" | "mjs" => "text/javascript; charset=utf-8",
         "css" => "text/css; charset=utf-8",
@@ -106,51 +150,152 @@ fn send_file_with(path: PathBuf, if_none_match: &str, cache_ctl: &str, sandbox: 
         "ico" => "image/x-icon",
         "svg" => "image/svg+xml",
         "xml" => "application/xml; charset=utf-8",
-        "txt" | "md" | "log" | "json" | "csv" => "text/plain; charset=utf-8",
+        "json" => "application/json; charset=utf-8",
+        "txt" | "md" | "log" | "csv" => "text/plain; charset=utf-8",
         _ => "application/octet-stream",
-    };
-    let scriptable = sandbox && is_scriptable_type(ctype);
-    let effective_ctype = if scriptable { "text/plain; charset=utf-8" } else { ctype };
-    let etag = fs::metadata(&path).ok().map(|m| {
-        let secs = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
-        format!("\"{secs:x}-{:x}\"", m.len())
-    });
-    if let Some(ref tag) = etag {
-        if !if_none_match.is_empty() && if_none_match.split(',').any(|p| p.trim() == tag) {
-            return Response::from_data(Vec::new())
-                .with_status_code(304)
-                .with_header(header("ETag", tag))
-                .with_header(header("Cache-Control", cache_ctl));
-        }
-    }
-    match fs::read(&path) {
-        Ok(bytes) => {
-            let mut resp = Response::from_data(bytes).with_status_code(200).with_header(header("Content-Type", effective_ctype)).with_header(header("Cache-Control", cache_ctl));
-            if let Some(tag) = etag {
-                resp = resp.with_header(header("ETag", &tag));
-            }
-            if sandbox {
-                resp = resp.with_header(header("Content-Security-Policy", "sandbox")).with_header(header("X-Content-Type-Options", "nosniff"));
-                if as_attachment && scriptable {
-                    let fname = path
-                        .file_name()
-                        .map(|n| n.to_string_lossy())
-                        .unwrap_or_default()
-                        .chars()
-                        .filter(|c| (c.is_ascii_graphic() || *c == ' ') && *c != '"' && *c != '\\' && *c != ';')
-                        .collect::<String>();
-                    let fname = if fname.is_empty() { "attachment".to_string() } else { fname };
-                    resp = resp.with_header(header("Content-Disposition", &format!("attachment; filename=\"{fname}\"")));
-                }
-            }
-            resp
-        }
-        Err(_) => not_found(),
     }
 }
 
-fn send_file(path: PathBuf, if_none_match: &str, cache_ctl: &str) -> Reply {
-    send_file_with(path, if_none_match, cache_ctl, false, false)
+/// Stream a file from disk (never buffering whole large files in RAM), with `gzip` compression for compressible
+/// assets >= 1024B, `ETag`/`304`, `Last-Modified`, RFC-correct `Range`/`If-Range`, `HEAD`, `nosniff`, and RFC 5987
+/// attachment names.
+fn send_file_stream(
+    path: PathBuf,
+    if_none_match: &str,
+    accept_encoding: &str,
+    range: &str,
+    if_range: &str,
+    cache_ctl: &str,
+    sandbox: bool,
+    as_attachment: bool,
+    head_only: bool,
+) -> media::Streamed {
+    use std::io::{Seek, SeekFrom};
+    let ctype = content_type_for(&path);
+    let scriptable = sandbox && is_scriptable_type(ctype);
+    let effective_ctype = if scriptable { "text/plain; charset=utf-8" } else { ctype };
+    let Ok(mut file) = fs::File::open(&path) else {
+        return media::missing();
+    };
+    let Ok(meta) = file.metadata() else {
+        return media::missing();
+    };
+    if !meta.is_file() {
+        return media::missing();
+    }
+    let len = meta.len();
+    let tag = media::file_etag(&meta);
+    let last_mod = meta.modified().ok().map(media::http_date);
+
+    if !if_none_match.is_empty() && if_none_match.split(',').any(|p| p.trim() == tag) {
+        let mut headers = vec![
+            header("ETag", &tag),
+            header("Cache-Control", cache_ctl),
+            header("X-Content-Type-Options", "nosniff"),
+        ];
+        if let Some(ref lm) = last_mod {
+            headers.push(header("Last-Modified", lm));
+        }
+        return Response::new(tiny_http::StatusCode(304), headers, Box::new(std::io::empty()), Some(0), None);
+    }
+
+    let mut headers = vec![
+        header("Content-Type", effective_ctype),
+        header("Cache-Control", cache_ctl),
+        header("ETag", &tag),
+        header("Accept-Ranges", "bytes"),
+        header("X-Content-Type-Options", "nosniff"),
+    ];
+    if let Some(ref lm) = last_mod {
+        headers.push(header("Last-Modified", lm));
+    }
+    if sandbox {
+        headers.push(header("Content-Security-Policy", "sandbox"));
+        if as_attachment && scriptable {
+            headers.push(header("Content-Disposition", &attachment_disposition(&path)));
+        }
+    }
+
+    let if_range_ok = {
+        let ir = if_range.trim();
+        ir.is_empty() || ir == tag || last_mod.as_deref() == Some(ir)
+    };
+    let parsed_range = if if_range_ok { media::byte_range(range, len) } else { None };
+    if let Some(res) = parsed_range {
+        match res {
+            Err(()) => {
+                return Response::new(
+                    tiny_http::StatusCode(416),
+                    vec![header("Content-Range", &format!("bytes */{len}")), header("Content-Type", "text/plain")],
+                    Box::new(std::io::empty()),
+                    Some(0),
+                    None,
+                );
+            }
+            Ok((start, end)) => {
+                let n = end - start + 1;
+                headers.push(header("Content-Range", &format!("bytes {start}-{end}/{len}")));
+                if head_only {
+                    return Response::new(tiny_http::StatusCode(206), headers, Box::new(std::io::empty()), Some(n as usize), None);
+                }
+                if file.seek(SeekFrom::Start(start)).is_err() {
+                    return media::missing();
+                }
+                return Response::new(tiny_http::StatusCode(206), headers, Box::new(file.take(n)), Some(n as usize), None);
+            }
+        }
+    }
+
+    let compressible = len >= 1024 && is_compressible_type(effective_ctype);
+    if compressible {
+        headers.push(header("Vary", "Accept-Encoding"));
+    }
+    if head_only {
+        return Response::new(tiny_http::StatusCode(200), headers, Box::new(std::io::empty()), Some(len as usize), None);
+    }
+    if compressible && accepts_gzip(accept_encoding) {
+        headers.push(header("Content-Encoding", "gzip"));
+        let gz = flate2::read::GzEncoder::new(file, flate2::Compression::new(6));
+        return Response::new(tiny_http::StatusCode(200), headers, Box::new(gz), None, None);
+    }
+    Response::new(tiny_http::StatusCode(200), headers, Box::new(file), Some(len as usize), None)
+}
+
+/// Resolve static UI / image / attachment routes to `(path, cache_control, sandbox, as_attachment)`.
+fn resolve_static_file(path: &str) -> Option<(PathBuf, &'static str, bool, bool)> {
+    let ui = PATHS.kit.join("ui");
+    let name = paths::base_name(path);
+    if path == "/" {
+        Some((ui.join("index.html"), "no-cache", false, false))
+    } else if path.starts_with("/fonts/") {
+        Some((ui.join("fonts").join(name), "public, max-age=3600", false, false))
+    } else if path == "/logo.png" {
+        Some((ui.join("logo.png"), "public, max-age=3600", false, false))
+    } else if path == "/app.js" || path == "/app.css" || path == "/graph3d.js" || path == "/themes.js" {
+        Some((ui.join(name), "no-cache", false, false))
+    } else if let Some(rest) = path.strip_prefix("/chunks/") {
+        safe_segment(rest).map(|seg| (ui.join("chunks").join(seg), "public, max-age=31536000, immutable", false, false))
+    } else if let Some(rest) = path.strip_prefix("/img/") {
+        safe_segment(rest).map(|seg| (paths::work("chat-images").join(seg), "public, max-age=3600", true, false))
+    } else if let Some(rest) = path.strip_prefix("/att/") {
+        safe_segment(rest).map(|seg| (paths::work("attachments").join(seg), "public, max-age=3600", true, true))
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+fn send_file_with(path: PathBuf, if_none_match: &str, cache_ctl: &str, sandbox: bool, as_attachment: bool) -> Reply {
+    let resp = send_file_stream(path, if_none_match, "", "", "", cache_ctl, sandbox, as_attachment, false);
+    let code = resp.status_code().0;
+    let headers: Vec<Header> = resp.headers().to_vec();
+    let mut body = Vec::new();
+    let _ = resp.into_reader().read_to_end(&mut body);
+    let mut out = Response::from_data(body).with_status_code(code);
+    for h in headers {
+        out = out.with_header(h);
+    }
+    out
 }
 
 fn same(a: &str, b: &str) -> bool {
@@ -178,29 +323,29 @@ fn unescape(s: &str) -> String {
 }
 
 /// GET /media/promo/<card id>/<video|cover>: only the file the card names, streamed with byte ranges.
-fn promo_media(path: &str, range: &str) -> media::Streamed {
+fn promo_media(path: &str, range: &str, if_range: &str, head_only: bool) -> media::Streamed {
     let mut parts = path.strip_prefix("/media/promo/").unwrap_or("").splitn(2, '/');
     let (id, what) = (unescape(parts.next().unwrap_or("")), parts.next().unwrap_or(""));
     match promo::media(&id, what) {
-        Some((file, ctype)) => media::serve(&file, ctype, range),
+        Some((file, ctype)) => media::serve_with(&file, ctype, range, if_range, head_only),
         None => media::missing(),
     }
 }
 
 /// GET /media/promo-style/<name>: a style's still from the tool's cache, for a known style name only.
-fn style_media(path: &str, range: &str) -> media::Streamed {
+fn style_media(path: &str, range: &str, if_range: &str, head_only: bool) -> media::Streamed {
     match promo_tab::style_still(&unescape(path.strip_prefix("/media/promo-style/").unwrap_or(""))) {
-        Some(file) => media::serve(&file, "image/jpeg", range),
+        Some(file) => media::serve_with(&file, "image/jpeg", range, if_range, head_only),
         None => media::missing(),
     }
 }
 
 /// GET /media/review/<project key>/<item id>/<file>: only a picture or clip the review item lists, from its folder.
-fn review_media(path: &str, range: &str) -> media::Streamed {
+fn review_media(path: &str, range: &str, if_range: &str, head_only: bool) -> media::Streamed {
     let mut parts = path.strip_prefix("/media/review/").unwrap_or("").splitn(3, '/');
     let (key, id, file) = (unescape(parts.next().unwrap_or("")), unescape(parts.next().unwrap_or("")), unescape(parts.next().unwrap_or("")));
     match studio_run::media(&key, &id, &file) {
-        Some((file, ctype)) => media::serve(&file, ctype, range),
+        Some((file, ctype)) => media::serve_with(&file, ctype, range, if_range, head_only),
         None => media::missing(),
     }
 }
@@ -209,15 +354,28 @@ fn query(url: &str, key: &str) -> Option<String> {
     url.split_once('?')?.1.split('&').find_map(|kv| kv.split_once('=').filter(|(k, _)| *k == key).map(|(_, v)| v.to_string()))
 }
 
-/// Blender is looked for at most every half minute: the page asks for the status often.
+/// Stale-While-Revalidate cache for Blender discovery (60s TTL, single-flight off-thread refresh so `/api/status`
+/// never stalls holding a global mutex across disk probes).
 fn blender_found() -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
     static CACHE: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
-    let mut c = CACHE.lock().unwrap();
-    match *c {
-        Some((at, found)) if at.elapsed().as_secs() < 30 => found,
-        _ => {
+    static REFRESHING: AtomicBool = AtomicBool::new(false);
+    let cached = *CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    match cached {
+        Some((at, found)) if at.elapsed().as_secs() < 60 => found,
+        Some((_, found)) => {
+            if REFRESHING.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                thread::spawn(|| {
+                    let next = paths::find_blender().is_some();
+                    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), next));
+                    REFRESHING.store(false, Ordering::Release);
+                });
+            }
+            found
+        }
+        None => {
             let found = paths::find_blender().is_some();
-            *c = Some((Instant::now(), found));
+            *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), found));
             found
         }
     }
@@ -254,40 +412,80 @@ fn status() -> Value {
     })
 }
 
-fn get(path: &str, url: &str, if_none_match: &str) -> Reply {
-    let ui = PATHS.kit.join("ui");
-    let name = paths::base_name(path);
-    if path == "/" {
-        send_file(ui.join("index.html"), if_none_match, "no-cache")
-    } else if path.starts_with("/fonts/") {
-        send_file(ui.join("fonts").join(name), if_none_match, "public, max-age=3600")
-    } else if path == "/logo.png" {
-        send_file(ui.join("logo.png"), if_none_match, "public, max-age=3600")
-    } else if path == "/app.js" || path == "/app.css" || path == "/graph3d.js" || path == "/themes.js" {
-        // the screens that have moved to ui/src, bundled by ui/build.py (graph3d.js: Overview's 3D views and
-        // Three.js, loaded the first time one opens; themes.js: secondary colour palettes loaded on demand)
-        send_file(ui.join(name), if_none_match, "no-cache")
-    } else if let Some(rest) = path.strip_prefix("/chunks/") {
-        match safe_segment(rest) {
-            Some(seg) => send_file(ui.join("chunks").join(seg), if_none_match, "public, max-age=31536000, immutable"),
-            None => not_found(),
+static BOOT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| crate::remote_common::random_hex(8));
+
+/// Writes the initial SSE response headers onto a raw `tiny_http` writer so chunks flush immediately with zero 8 KB buffering.
+pub(crate) fn write_sse_head(w: &mut dyn std::io::Write, web_mode: bool) -> std::io::Result<()> {
+    let mut hdr = String::from(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache, no-store\r\nTransfer-Encoding: chunked\r\nX-Accel-Buffering: no\r\n",
+    );
+    if web_mode {
+        hdr.push_str("X-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n");
+    }
+    hdr.push_str("\r\n");
+    w.write_all(hdr.as_bytes())?;
+    w.flush()
+}
+
+pub(crate) fn write_sse_chunk(w: &mut dyn std::io::Write, payload: &[u8]) -> std::io::Result<()> {
+    if payload.is_empty() {
+        return Ok(());
+    }
+    write!(w, "{:x}\r\n", payload.len())?;
+    w.write_all(payload)?;
+    w.write_all(b"\r\n")?;
+    w.flush()
+}
+
+pub(crate) fn write_sse_end(w: &mut dyn std::io::Write) {
+    let _ = w.write_all(b"0\r\n\r\n");
+    let _ = w.flush();
+}
+
+fn serve_events_stream(req: Request, url: &str, web_mode: bool) {
+    let mut cursor = query(url, "after").and_then(|v| v.parse().ok()).unwrap_or(0usize);
+    let mut w = req.into_writer();
+    if write_sse_head(&mut *w, web_mode).is_err() {
+        return;
+    }
+    if write_sse_chunk(&mut *w, b": ok\n\n").is_err() {
+        return;
+    }
+    while !agents::shutting() {
+        let mut evs = agents::events_after(cursor, 15.0);
+        if agents::shutting() {
+            break;
         }
-    } else if let Some(rest) = path.strip_prefix("/img/") {
-        match safe_segment(rest) {
-            Some(seg) => send_file_with(paths::work("chat-images").join(seg), if_none_match, "public, max-age=3600", true, false),
-            None => not_found(),
+        if !evs.is_empty() {
+            if let Some(max_id) = evs.iter().filter_map(|e| e["id"].as_u64()).max() {
+                cursor = cursor.max(max_id as usize);
+            }
+            // Brief 20ms burst-gather window when streaming deltas so rapid multi-chat events coalesce into one chunk.
+            let terminal = evs.iter().any(|e| matches!(e["kind"].as_str(), Some("done" | "error" | "user" | "ask" | "appcard" | "question")));
+            if !terminal && evs.len() < 64 {
+                let more = agents::events_after(cursor, 0.02);
+                if !more.is_empty() {
+                    if let Some(max_id) = more.iter().filter_map(|e| e["id"].as_u64()).max() {
+                        cursor = cursor.max(max_id as usize);
+                    }
+                    evs.extend(more);
+                }
+            }
+            let frame = format!("data: {}\n\n", json!({"events": evs, "boot": *BOOT}));
+            if write_sse_chunk(&mut *w, frame.as_bytes()).is_err() {
+                return;
+            }
+        } else if write_sse_chunk(&mut *w, b": ping\n\n").is_err() {
+            return;
         }
-    } else if let Some(rest) = path.strip_prefix("/att/") {
-        match safe_segment(rest) {
-            Some(seg) => send_file_with(paths::work("attachments").join(seg), if_none_match, "public, max-age=3600", true, true),
-            None => not_found(),
-        }
-    } else if path == "/api/events" {
+    }
+    write_sse_end(&mut *w);
+}
+
+fn get(path: &str, url: &str) -> Reply {
+    if path == "/api/events" {
         let after = query(url, "after").and_then(|v| v.parse().ok()).unwrap_or(0);
         let wait = query(url, "wait").and_then(|v| v.parse().ok()).unwrap_or(20.0);
-        // `boot`: made once per run of the app, so a page that follows this computer from another one can tell
-        // it was started again (its events are then numbered from 1 again)
-        static BOOT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| crate::remote_common::random_hex(8));
         send_json(json!({"events": agents::events_after(after, wait), "boot": *BOOT}))
     } else if path == "/api/history" {
         // `archived`: Settings › Chats' archived chats; `pinned`: the chats pinned to the top of their project
@@ -441,7 +639,7 @@ fn learning_get(path: &str, url: &str) -> Option<Reply> {
         }
         "/api/hooks" => {
             if !crate::web_ui::ENABLED_ON_THIS_BUILD {
-                return Some(send_json(json!({"ok": true, "capable": false, "inbound": [], "outbound": [], "mcp_servers": [], "mcp_presets": []})));
+                return Some(send_json(json!({"ok": true, "capable": false, "inbound": [], "outbound": [], "mcp_servers": [], "mcp_presets": [], "site_credentials": []})));
             }
             send_json(crate::server_hooks::list_json())
         }
@@ -690,13 +888,7 @@ fn post(path: &str, body: Value) -> Reply {
                     let compact_first = body["compact_first"].as_bool().unwrap_or(false);
                     thread::spawn(move || {
                         let _standing_guard = if crate::server_agents::is_director_chat(&agent.id) {
-                            let Some(g) = crate::server_agents::acquire_standing_turn(&agent.id, "user") else {
-                                return;
-                            };
-                            while agent.busy() && !crate::agents::shutting() {
-                                thread::sleep(Duration::from_millis(200));
-                            }
-                            Some(g)
+                            crate::server_agents::try_acquire_standing_turn(&agent.id, "user")
                         } else {
                             None
                         };
@@ -774,7 +966,24 @@ fn post(path: &str, body: Value) -> Reply {
         }
         "/api/new" => {
             let agent = agents::new_agent(body["ai"].as_str());
-            send_json(json!({"ok": agent.is_some(), "agent": agent.map(|a| a.id.clone())}))
+            let mut proj_json: Option<Value> = None;
+            let mut account_num: Option<u8> = None;
+            if let Some(a) = &agent {
+                if let Some(proj) = body["project"].as_str().map(str::trim).filter(|p| !p.is_empty())
+                    && let Ok(p) = projects::add(proj, body["kind"].as_str())
+                {
+                    if let Some(pp) = p["path"].as_str() {
+                        a.set_project(pp);
+                    }
+                    proj_json = Some(p);
+                }
+                if let Some(acct) = body["account"].as_str().map(str::trim).filter(|s| !s.is_empty())
+                    && let Ok(n) = a.pick_account(acct)
+                {
+                    account_num = Some(n);
+                }
+            }
+            send_json(json!({"ok": agent.is_some(), "agent": agent.map(|a| a.id.clone()), "project": proj_json, "account": account_num}))
         }
         "/api/project" => {
             let path = text_of("path");
@@ -1743,25 +1952,58 @@ fn handle_with_web(mut req: Request, token: &str, web: Option<&crate::web_ui::We
         crate::remote_client::serve(req, &url);
         return;
     }
+    if allowed && *req.method() == Method::Get && path == "/api/events/stream" {
+        serve_events_stream(req, &url, web.is_some());
+        return;
+    }
+    if allowed && *req.method() == Method::Get && path == "/api/remote/events/stream" {
+        crate::remote_client::serve_events_stream(req, web.is_some());
+        return;
+    }
     let media_path = ["/media/promo/", "/media/promo-style/", "/media/review/"].iter().any(|p| path.starts_with(p));
-    if allowed && *req.method() == Method::Get && media_path {
+    if allowed && is_read && media_path {
         // a <video> or <img> carries the token in the address, like the chat's images (or HttpOnly session cookie in web mode)
         let range = head(&req, "Range");
+        let if_range = head(&req, "If-Range");
+        let head_only = *req.method() == Method::Head;
         let mut resp = if path.starts_with("/media/promo/") {
-            promo_media(&path, &range)
+            promo_media(&path, &range, &if_range, head_only)
         } else if path.starts_with("/media/review/") {
-            review_media(&path, &range)
+            review_media(&path, &range, &if_range, head_only)
         } else {
-            style_media(&path, &range)
+            style_media(&path, &range, &if_range, head_only)
         };
         if web.is_some() {
             resp = resp
                 .with_header(header("X-Frame-Options", "DENY"))
-                .with_header(header("X-Content-Type-Options", "nosniff"))
                 .with_header(header("Referrer-Policy", "no-referrer"));
         }
         let _ = req.respond(resp);
         return;
+    }
+    if allowed && is_read {
+        if let Some((file_path, cache_ctl, sandbox, as_attachment)) = resolve_static_file(&path) {
+            let inm = head(&req, "If-None-Match");
+            let ae = head(&req, "Accept-Encoding");
+            let range = head(&req, "Range");
+            let if_range = head(&req, "If-Range");
+            let head_only = *req.method() == Method::Head;
+            let mut resp = send_file_stream(file_path, &inm, &ae, &range, &if_range, cache_ctl, sandbox, as_attachment, head_only);
+            if web.is_some() {
+                resp = resp
+                    .with_header(header("X-Frame-Options", "DENY"))
+                    .with_header(header("Referrer-Policy", "no-referrer"));
+            }
+            let _ = req.respond(resp);
+            return;
+        } else if path.starts_with("/chunks/") || path.starts_with("/img/") || path.starts_with("/att/") {
+            let mut resp = not_found();
+            if web.is_some() {
+                resp = with_web_headers(resp);
+            }
+            let _ = req.respond(resp);
+            return;
+        }
     }
     let remote_dev = if web.is_none() { head(&req, "X-Remote-Device") } else { String::new() };
     let remote_dev_opt = (!remote_dev.is_empty()).then_some(remote_dev.as_str());
@@ -1777,8 +2019,16 @@ fn handle_with_web(mut req: Request, token: &str, web: Option<&crate::web_ui::We
             not_found()
         }
     } else if *req.method() == Method::Get {
-        let inm = head(&req, "If-None-Match");
-        get(&path, &url, &inm)
+        get(&path, &url)
+    } else if *req.method() == Method::Head {
+        let r = get(&path, &url);
+        let code = r.status_code().0;
+        let headers: Vec<Header> = r.headers().to_vec();
+        let mut out = Response::from_data(Vec::new()).with_status_code(code);
+        for h in headers {
+            out = out.with_header(h);
+        }
+        out
     } else if *req.method() == Method::Post {
         let body = body_json(&mut req, body_limit(&path));
         post(&path, body)
@@ -1825,6 +2075,25 @@ impl Drop for Busy {
 /// requests to this server as the page's own (`remote_host`).
 static LOCAL: std::sync::OnceLock<(u16, String)> = std::sync::OnceLock::new();
 static WEB: std::sync::OnceLock<Arc<crate::web_ui::WebState>> = std::sync::OnceLock::new();
+static SERVERS: Mutex<Vec<Arc<Server>>> = Mutex::new(Vec::new());
+
+/// Unblock all HTTP accept loops immediately on shutdown and wait up to 3s for in-flight requests to drain.
+pub fn begin_shutdown() {
+    let list: Vec<Arc<Server>> = {
+        let mut g = SERVERS.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *g)
+    };
+    for srv in &list {
+        srv.unblock();
+    }
+    if list.is_empty() {
+        return;
+    }
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while SERVING.load(std::sync::atomic::Ordering::SeqCst) > 0 && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(25));
+    }
+}
 
 pub fn local() -> Option<(u16, String)> {
     LOCAL.get().cloned()
@@ -1835,6 +2104,7 @@ pub fn web_state() -> Option<Arc<crate::web_ui::WebState>> {
 }
 
 fn spawn_accept_loop(server: Arc<Server>, token: String, web: Option<Arc<crate::web_ui::WebState>>, allow_mcp: bool) {
+    SERVERS.lock().unwrap_or_else(|e| e.into_inner()).push(server.clone());
     thread::spawn(move || {
         // one thread per request, so a waiting long-poll never holds up anything else; at most `MOST_AT_ONCE` at
         // once, so a program on this computer that opens connections without end cannot run the app out of threads
@@ -1909,15 +2179,20 @@ pub fn start_with_web(token: String, web_cfg: Option<crate::web_ui::WebConfig>) 
     thread::spawn(studio_watch::watch);
     thread::spawn(crate::studio_undo::watch);
     thread::spawn(crate::skills::upkeep_watch); // the user's notes checked once a week while no agent works
-    // warm the skill index behind, so the first message after launch has suggestions
+    // warm the skill index, node discovery, and standby AI processes behind, so the first message after launch is fast
     thread::spawn(|| crate::skills::warm(None));
+    thread::spawn(|| { let _ = crate::agy_fast::node_info(); });
+    thread::spawn(crate::agents::warm_gemini_standby);
     plugin::start();
     crate::signin::start(); // who is signed in to Claude Code, Cursor and Gemini (Gemini's answer is its model list)
     let default_ai = paths::default_ai();
     match default_ai.as_str() {
         "chatgpt" => codex::load_models(),
         "cursor" => cursor::load_models(),
-        "opencode" => opencode::load_models(),
+        "opencode" => {
+            opencode::load_models();
+            thread::spawn(opencode::warm);
+        }
         _ => {}
     }
     thread::spawn(move || {
@@ -1947,6 +2222,42 @@ pub fn start_with_web(token: String, web_cfg: Option<crate::web_ui::WebConfig>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streaming_assets_support_gzip_head_ranges_and_utf8_disposition() {
+        let dir = crate::paths::test_dir("stream-assets");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let js = dir.join("bundle.js");
+        let big = "console.log('fridae 120hz');\n".repeat(120);
+        fs::write(&js, big.as_bytes()).unwrap();
+
+        // Gzip compression for compressible >= 1024B
+        let resp = send_file_stream(js.clone(), "", "gzip, deflate", "", "", "no-cache", false, false, false);
+        assert_eq!(resp.status_code().0, 200);
+        assert!(resp.headers().iter().any(|h| h.field.equiv("Content-Encoding") && h.value.as_str() == "gzip"));
+        assert!(resp.headers().iter().any(|h| h.field.equiv("Vary") && h.value.as_str() == "Accept-Encoding"));
+        assert!(resp.headers().iter().any(|h| h.field.equiv("Last-Modified")));
+        let mut gz_bytes = Vec::new();
+        resp.into_reader().read_to_end(&mut gz_bytes).unwrap();
+        assert!(gz_bytes.len() < big.len() / 2, "gzip should compress repetitive JS significantly");
+        let mut decoded = String::new();
+        flate2::read::GzDecoder::new(&gz_bytes[..]).read_to_string(&mut decoded).unwrap();
+        assert_eq!(decoded, big);
+
+        // HEAD returns empty body with real headers
+        let head_resp = send_file_stream(js.clone(), "", "gzip", "", "", "no-cache", false, false, true);
+        assert_eq!(head_resp.status_code().0, 200);
+        assert!(!head_resp.headers().iter().any(|h| h.field.equiv("Content-Encoding")));
+        let mut head_body = Vec::new();
+        head_resp.into_reader().read_to_end(&mut head_body).unwrap();
+        assert!(head_body.is_empty());
+
+        // RFC 5987 UTF-8 filename* for non-ASCII attachment names
+        let disp = attachment_disposition(Path::new("/tmp/café report.html"));
+        assert!(disp.contains("filename*=UTF-8''caf%C3%A9%20report.html"), "disp={disp}");
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn only_web_pages_open_in_the_browser() {

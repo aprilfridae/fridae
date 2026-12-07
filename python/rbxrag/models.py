@@ -25,7 +25,7 @@ LIGHT = {"dense": "BAAI/bge-small-en-v1.5", "dim": 384, "sparse": "Qdrant/bm25",
          # the dense model reads each chunk's first 256 tokens (a chunk holds up to 480): the build is CPU-bound by
          # tokens, and this is about a third faster with less working memory (measured; the integration report)
          "dense_tokens": 256}
-DENSE_BATCH = 32  # texts per ONNX run (length-sorted, so little padding); bigger ones only grow the working memory
+DENSE_BATCH = 16  # texts per ONNX run (length-sorted, so little padding); smaller batch trims peak activation RAM
 HEAVY = {"dense": "mxbai-embed-large", "dim": 1024, "sparse": "Qdrant/bm25", "rerank": "BAAI/bge-reranker-base"}
 KEEP_ALIVE = "30m"
 MXBAI_QUERY = "Represent this sentence for searching relevant passages: "
@@ -48,17 +48,18 @@ def _quiet_fastembed():
 
 
 def onnx_threads():
-    """Threads for a model run: the performance cores on a Mac with two kinds (on an M2 Pro, 8 threads embed about
-    15% faster than onnxruntime's default and 12 three times slower, as the efficiency cores hold the rest back);
-    elsewhere None (onnxruntime's default)."""
+    """Threads for a model run: half the performance cores (capped at 3) on hybrid Macs, or half of CPUs (2..4)
+    elsewhere, so background indexing does not saturate every core and spin fans."""
     try:
         import subprocess
         out = subprocess.run(["sysctl", "-n", "hw.perflevel0.physicalcpu", "hw.perflevel1.physicalcpu"],
                              capture_output=True, text=True, timeout=5).stdout.split()
         perf, eff = int(out[0]), int(out[1])
-        return perf if perf > 0 and eff > 0 else None
+        if perf > 0 and eff > 0:
+            return min(3, max(2, perf // 2))
     except Exception:
-        return None
+        pass
+    return min(4, max(2, (os.cpu_count() or 4) // 2))
 
 
 def load_fastembed(kind, name, cache_dir, local_only=True, lazy=False, threads=None):
@@ -177,7 +178,7 @@ class LightEmbedders(_FastembedParts):
     def __init__(self, cache_dir=None, dense=None, sparse=None, reranker=None):
         self._threads = onnx_threads() if dense is None else None
         self._load = threading.Lock()   # the models are loaded, and given back, one thread at a time
-        self._dense_obj = dense or load_fastembed("dense", LIGHT["dense"], cache_dir, threads=self._threads)
+        self._dense_obj = dense or load_fastembed("dense", LIGHT["dense"], cache_dir, lazy=True, threads=self._threads)
         self._sparse_obj = sparse  # Light's plan uses none (engine.PLANS); loaded only if a plan asks for one
         self._cache_dir = cache_dir
         self._reranker_obj = reranker  # Light's plan uses none (engine.PLANS); loaded only if a plan asks for one
@@ -192,14 +193,16 @@ class LightEmbedders(_FastembedParts):
     def _dense(self):
         with self._load:
             if self._dense_obj is None:  # given back after a big build (release); loaded again on use
-                self._dense_obj = load_fastembed("dense", LIGHT["dense"], self._cache_dir, threads=self._threads)
+                self._dense_obj = load_fastembed("dense", LIGHT["dense"], self._cache_dir, lazy=True,
+                                                 threads=self._threads)
             return self._dense_obj
 
     @property
     def _sparse(self):
         with self._load:
             if self._sparse_obj is None:
-                self._sparse_obj = load_fastembed("sparse", LIGHT["sparse"], self._cache_dir)
+                self._sparse_obj = load_fastembed("sparse", LIGHT["sparse"], self._cache_dir, lazy=True,
+                                                  threads=self._threads)
             return self._sparse_obj
 
     def release(self):
@@ -216,7 +219,8 @@ class LightEmbedders(_FastembedParts):
     def _reranker(self):
         with self._load:
             if self._reranker_obj is None:
-                self._reranker_obj = load_fastembed("rerank", LIGHT["rerank"], self._cache_dir)
+                self._reranker_obj = load_fastembed("rerank", LIGHT["rerank"], self._cache_dir, lazy=True,
+                                                    threads=self._threads)
             return self._reranker_obj
 
     def dense(self, texts):
@@ -332,11 +336,12 @@ class HeavyEmbedders(_FastembedParts):
         self.model = "heavy:ollama/%s+%s" % (HEAVY["dense"], HEAVY["sparse"])
         self._ollama = OllamaDense(ollama_url, HEAVY["dense"], timeout)
         self._cache_dir = cache_dir
+        self._threads = onnx_threads() if reranker is None else None
         self._load = threading.Lock()
         self._sparse_obj, self._reranker_obj = sparse, reranker
         self.count_tokens = make_token_counter(None)
         if cache_dir is not None and reranker is None:  # loaded now so a missing model shows at start, not mid-query
-            self._reranker_obj = load_fastembed("rerank", HEAVY["rerank"], cache_dir)
+            self._reranker_obj = load_fastembed("rerank", HEAVY["rerank"], cache_dir, lazy=True, threads=self._threads)
         # Sparse BM25 is unused under PLANS["heavy"] (sparse=False); lazy-load on first sparse query.
         if self._reranker_obj is not None:
             # chunks are counted with the reranker's tokenizer: the reranker reads every candidate whole
@@ -346,14 +351,16 @@ class HeavyEmbedders(_FastembedParts):
     def _sparse(self):
         with self._load:
             if self._sparse_obj is None:
-                self._sparse_obj = load_fastembed("sparse", HEAVY["sparse"], self._cache_dir)
+                self._sparse_obj = load_fastembed("sparse", HEAVY["sparse"], self._cache_dir, lazy=True,
+                                                  threads=self._threads)
             return self._sparse_obj
 
     @property
     def _reranker(self):
         with self._load:
             if self._reranker_obj is None:
-                self._reranker_obj = load_fastembed("rerank", HEAVY["rerank"], self._cache_dir)
+                self._reranker_obj = load_fastembed("rerank", HEAVY["rerank"], self._cache_dir, lazy=True,
+                                                    threads=self._threads)
             return self._reranker_obj
 
     def release(self):

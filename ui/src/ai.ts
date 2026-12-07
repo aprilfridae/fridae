@@ -112,6 +112,7 @@ export async function signOutAt(m: string, id: string): Promise<string> {
 export async function pressAccountAt(m: string, id: string, action: string, name: string) {
   const r = await quiet(at(m, "/api/accounts"), action === "add" ? { ai: id, action, name: "", elsewhere: true } : { ai: id, action, name });
   if (!r) return saidAt(m, id, "Couldn't reach " + nameOf(m) + ". Try again.");
+  if (action === "remove" && r.ok === false) return saidAt(m, id, (r.error || "Could not remove this account.") + " Try again.");
   if (action === "add" && r.ok === false && !r.id) return saidAt(m, id, (r.error || "The account could not be added.") + " Try again.");
   if (action === "add" && r.ok === false && r.id && !r.confirm) saidAt(m, r.id, (r.error || "The sign-in could not start.") + " Try again.");
   else if (r.id && r.confirm) saidAt(m, r.id, r.error, true);
@@ -162,6 +163,7 @@ export async function pressAccount(id: string, action: string, name: string) {
   const r = await quiet("/api/accounts", { ai: id, action, name });
   if (r && r.id) sgConfirm[r.id] = null;
   accError[id] = !r ? "Could not reach the app. Try again." : r.ok === false && action === "add" && !r.id ? (r.error || "The account could not be added.") + " Try again." : "";
+  if (action === "add" && r && r.ok !== false && r.login && r.login.url) await openLink(r.login.url);
   try { await host.refresh(); } catch (e) {}
   watchSignIns();
 }

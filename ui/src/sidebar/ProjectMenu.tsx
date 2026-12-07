@@ -28,7 +28,9 @@ export const menu = cell<{ kind: MenuKind; path: string; name: string; serverId?
 export const menuPath = () => (menu.get().on && menu.get().kind === "p" ? menu.get().path : "");
 /* a row's data-k in the sidebar */
 export const keyOf = (kind: MenuKind, path: string) => (kind === "none" ? (path ? "none:" + path.slice(0, -1) : "none") : kind + ":" + path);
-export const rowOf = (k: string) => [...document.querySelectorAll<HTMLElement>("#proj-list [data-k]")].find((b) => b.dataset.k === k);
+export const rowOf = (k: string) =>
+  [...document.querySelectorAll<HTMLElement>("#proj-list [data-k], #t3-proj-pop [data-k]")].find((b) => b.dataset.k === k) ||
+  (k.startsWith("p:") ? document.getElementById("t3-proj-btn") || undefined : undefined);
 /* a project's row in the sidebar */
 export const projRow = (path: string) => rowOf("p:" + path);
 

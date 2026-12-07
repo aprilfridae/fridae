@@ -177,7 +177,7 @@ pub fn hook_command(ai: &str, agent: &str) -> Option<String> {
     if !plain(agent) {
         return None;
     }
-    let exe = std::env::current_exe().ok()?.display().to_string();
+    let exe = crate::paths::current_exe()?.display().to_string();
     let exe = if ai == "claude" { exe.replace('\\', "/") } else { exe };
     quoted_hook(&exe, ai, agent)
 }

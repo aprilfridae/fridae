@@ -195,7 +195,7 @@ pub fn run(args: &[String]) {
     let Some(target) = args.get(1).map(PathBuf::from) else { return };
     let version = args.get(2).cloned().unwrap_or_default();
     let relaunch = args.iter().any(|a| a == "relaunch");
-    let Some(source) = env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) else { return };
+    let Some(source) = crate::paths::current_exe().and_then(|e| e.parent().map(Path::to_path_buf)) else { return };
     if same_folder(&source, &target) {
         return;
     }
@@ -245,7 +245,21 @@ pub fn run(args: &[String]) {
     let data = env::temp_dir().join(format!("fridae-update-webview-{}", crate::paths::random_hex(1)));
     let _ = make_private_dir(&data);
     let mut context = WebContext::new(Some(data));
-    let builder = WebViewBuilder::new_with_web_context(&mut context).with_background_color((12, 12, 13, 255)).with_html(page(&version));
+    #[allow(unused_mut)]
+    let mut builder = WebViewBuilder::new_with_web_context(&mut context).with_html(page(&version));
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.with_background_color((12, 12, 13, 255));
+    }
+    #[cfg(target_os = "macos")]
+    let builder = {
+        use wry::WebViewBuilderExtMacos;
+        let builder = builder.with_background_throttling(wry::BackgroundThrottlingPolicy::Disabled);
+        match crate::window::make_mac_high_refresh_config() {
+            Some((cfg, _)) => builder.with_webview_configuration(cfg),
+            None => builder,
+        }
+    };
     // Linux: inside the window's GTK box (Wayland and X11), as in main.rs
     #[cfg(target_os = "linux")]
     let view = {
@@ -259,6 +273,10 @@ pub fn run(args: &[String]) {
     .ok();
     #[cfg(not(target_os = "linux"))]
     let view = builder.build(&window).ok();
+    #[cfg(target_os = "macos")]
+    if let Some(ref wv) = view {
+        crate::window::apply_mac_opaque_backdrop(&window, wv, false);
+    }
     thread::spawn(worker);
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;

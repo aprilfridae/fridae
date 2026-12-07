@@ -12,14 +12,33 @@ import { useEffect, useRef, useState } from "preact/hooks";
 /* `born`: when it started (in seconds, the page's clock), so each one begins as the atom */
 type Atom = { c: HTMLCanvasElement; size: number; variant: "full" | "mini"; run: boolean; vis: boolean; drawn: boolean; born: number };
 const atoms = new Set<Atom>();
-let frame = 0, lastFrame = 0;
+const atomByEl = new WeakMap<Element, Atom>();
+let visObs: IntersectionObserver | null = null;
+function ensureVisObs(): IntersectionObserver | null {
+  if (visObs || typeof IntersectionObserver !== "function") return visObs;
+  visObs = new IntersectionObserver(
+    (entries) => {
+      let woke = false;
+      for (const e of entries) {
+        const a = atomByEl.get(e.target);
+        if (!a) continue;
+        a.vis = e.isIntersecting;
+        if (a.vis && (a.run || !a.drawn)) woke = true;
+      }
+      if (woke) wake();
+    },
+    { rootMargin: "64px" }
+  );
+  return visObs;
+}
+let frame = 0, healFrame = 0, hiddenTimer = 0, lastDraw = 0;
 const still = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 const visible = () => typeof document === "undefined" || document.visibilityState === "visible";
 const drawAtom = (a: Atom, t: number) => (a.variant === "mini" ? drawMini(a, t) : draw(a, t));
 
 /* the theme's accent as r, g, b, and whether the page is light; read again when the theme changes */
-let ink = { r: 236, g: 236, b: 237, light: false }, inkRead = false;
-let glowSprites: { key: string; star: HTMLCanvasElement; core: HTMLCanvasElement } | null = null;
+let ink = { r: 236, g: 236, b: 237, light: false, baseRgb: "rgb(236,236,237)", hotRgb: "rgb(246,246,247)" }, inkRead = false;
+let glowSprites: { key: string; star: HTMLCanvasElement; core: HTMLCanvasElement; crossH: HTMLCanvasElement } | null = null;
 function makeGlow(rad: number, r: number, g: number, b: number, stops: [number, number][]): HTMLCanvasElement {
   const s = Math.ceil(rad * 2) + 2, cv = document.createElement("canvas");
   cv.width = cv.height = s;
@@ -29,14 +48,29 @@ function makeGlow(rad: number, r: number, g: number, b: number, stops: [number, 
   ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(c, c, rad, 0, Math.PI * 2); ctx.fill();
   return cv;
 }
+function makeCrossH(hotRgb: string, r: number, g: number, b: number, peak: number): HTMLCanvasElement {
+  const cv = document.createElement("canvas");
+  cv.width = 128; cv.height = 4;
+  const ctx = cv.getContext("2d")!;
+  const gr = ctx.createLinearGradient(0, 2, 128, 2);
+  gr.addColorStop(0, `rgba(${r},${g},${b},0)`);
+  gr.addColorStop(0.5, hotRgb.replace("rgb(", "rgba(").replace(")", `,${peak})`));
+  gr.addColorStop(1, `rgba(${r},${g},${b},0)`);
+  ctx.fillStyle = gr; ctx.fillRect(0, 0, 128, 4);
+  return cv;
+}
 function ensureGlows() {
   const key = `${ink.r},${ink.g},${ink.b},${ink.light ? 1 : 0}`;
   if (glowSprites && glowSprites.key === key) return glowSprites;
   const haze = ink.light ? 0.35 : 1;
+  const hr = ink.light ? ink.r : Math.round(ink.r + (255 - ink.r) * 0.45);
+  const hg = ink.light ? ink.g : Math.round(ink.g + (255 - ink.g) * 0.45);
+  const hb = ink.light ? ink.b : Math.round(ink.b + (255 - ink.b) * 0.45);
   glowSprites = {
     key,
     star: makeGlow(32, ink.r, ink.g, ink.b, [[0, 0.5 * haze], [1, 0]]),
     core: makeGlow(48, ink.r, ink.g, ink.b, [[0, 0.7 * haze], [0.4, 0.22 * haze], [1, 0]]),
+    crossH: makeCrossH(ink.hotRgb, hr, hg, hb, ink.light ? 0.7 : 0.8),
   };
   return glowSprites;
 }
@@ -78,7 +112,10 @@ function resolveAccentRgb(light: boolean): [number, number, number] {
 function readInk() {
   const root = document.documentElement, light = root.dataset.appearance === "light";
   const [r, g, b] = resolveAccentRgb(light);
-  ink = { r, g, b, light };
+  const hr = light ? r : Math.round(r + (255 - r) * 0.45);
+  const hg = light ? g : Math.round(g + (255 - g) * 0.45);
+  const hb = light ? b : Math.round(b + (255 - b) * 0.45);
+  ink = { r, g, b, light, baseRgb: `rgb(${r},${g},${b})`, hotRgb: `rgb(${hr},${hg},${hb})` };
   inkRead = true;
   glowSprites = null;
   atoms.forEach((a) => { a.drawn = false; });
@@ -86,7 +123,8 @@ function readInk() {
 }
 if (typeof window !== "undefined") {
   window.addEventListener("themechange", readInk);
-  document.addEventListener("visibilitychange", () => { if (visible()) wake(); });
+  document.addEventListener("visibilitychange", () => { if (visible()) { healAtoms(); wake(); } });
+  window.addEventListener("resize", scheduleHeal, { passive: true });
 }
 
 /* The shapes it goes through, one into the next, round and round: the atom, three dots bobbing in a line, the atom
@@ -123,7 +161,7 @@ function stepped(t: number, every: number, take: number, ease: (x: number) => nu
   return n + (f < 1 ? ease(f) : 1);
 }
 const LOOP = PLAN.reduce((n, p) => n + p[1] + MOVE, 0);
-const K = 8, TRAIL = 24, DT = 0.028;   /* stars, pieces of a trail, and how far back in time each piece is */
+const K = 8, TRAIL = 16, BUCKET = 4, DT = 0.042;   /* stars, trail samples batched into polylines of BUCKET segments */
 
 /* the atom's three orbits: how far each plane leans, which way it faces, how fast its star goes and where it starts */
 const ORBITS = [
@@ -186,13 +224,13 @@ function form(id: number, i: number, t: number, o: P) {
 type Pt = { x: number; y: number; z: number; f: number; a: number; s: number };
 const PTS: Pt[][] = Array.from({ length: K }, () => Array.from({ length: TRAIL + 1 }, () => ({ x: 0, y: 0, z: 0, f: 1, a: 0, s: 1 })));
 const PA: P = { x: 0, y: 0, z: 0, a: 0, s: 1 }, PB: P = { x: 0, y: 0, z: 0, a: 0, s: 1 }, NOW: St = { a: 0, b: 0, w: 0 }, THEN: St = { a: 0, b: 0, w: 0 };
-type Item = { kind: 0 | 1 | 2; o: number; k: number; z: number };
+type Item = { kind: 0 | 1 | 2; o: number; k: number; kEnd: number; z: number };
 const ITEMS: Item[] = [];
 for (let o = 0; o < K; o++) {
-  for (let k = TRAIL; k >= 1; k--) ITEMS.push({ kind: 0, o, k, z: 0 });
-  ITEMS.push({ kind: 1, o, k: 0, z: 0 });
+  for (let k = TRAIL; k >= 1; k -= BUCKET) ITEMS.push({ kind: 0, o, k, kEnd: Math.max(0, k - BUCKET), z: 0 });
+  ITEMS.push({ kind: 1, o, k: 0, kEnd: 0, z: 0 });
 }
-ITEMS.push({ kind: 2, o: 0, k: 0, z: 0 });
+ITEMS.push({ kind: 2, o: 0, k: 0, kEnd: 0, z: 0 });
 const mix = (p: number, q: number, w: number) => p + (q - p) * w;
 const clamp01 = (al: number) => Math.max(0, Math.min(1, al));
 /* Shared accent palette for both the full chat atom and the mini sidebar atom: pure `--accent` on trails and in light
@@ -210,11 +248,11 @@ function draw(a: Atom, now: number) {
   if (!inkRead) readInk();
   const t = now - a.born;
   const S = a.size, pr = Math.min(2, window.devicePixelRatio || 1), W = Math.round(S * pr);
-  if (a.c.width !== W) { a.c.width = W; a.c.height = W; }
+  if (a.c.width !== W || a.c.height !== W) { a.c.width = W; a.c.height = W; }
   const g = a.c.getContext("2d"); if (!g) return;
   g.setTransform(W / S, 0, 0, W / S, 0, 0);
   g.clearRect(0, 0, S, S);
-  const { light } = ink, col = atomCol, hot = atomHot;
+  const { light, baseRgb, hotRgb } = ink;
   g.globalCompositeOperation = light ? "source-over" : "lighter";
   const c = S / 2, R = S * 0.33;
   const sprites = ensureGlows();
@@ -237,9 +275,10 @@ function draw(a: Atom, now: number) {
   const lines = (list: [number, number][], al: number) => {
     if (al < 0.01) return;
     g.lineWidth = 0.6;
+    g.strokeStyle = baseRgb;
     for (const [p, q] of list) {
       const P0 = PTS[p][0], Q0 = PTS[q][0];
-      g.strokeStyle = col(al * Math.min(P0.a, Q0.a) * (0.5 + 0.25 * (P0.z + Q0.z + 2) / 2));
+      g.globalAlpha = clamp01(al * Math.min(P0.a, Q0.a) * (0.5 + 0.25 * (P0.z + Q0.z + 2) / 2));
       g.beginPath(); g.moveTo(c + P0.x, c + P0.y); g.lineTo(c + Q0.x, c + Q0.y); g.stroke();
     }
   };
@@ -248,44 +287,52 @@ function draw(a: Atom, now: number) {
   lines(RUNGS, shown(HELIX) * (light ? 0.3 : 0.24));
   for (let i = 0; i < ITEMS.length; i++) {
     const it = ITEMS[i];
-    it.z = it.kind === 0 ? (PTS[it.o][it.k].z + PTS[it.o][it.k - 1].z) * 0.5 : it.kind === 1 ? PTS[it.o][0].z : 0;
+    it.z = it.kind === 0 ? (PTS[it.o][it.k].z + PTS[it.o][it.kEnd].z) * 0.5 : it.kind === 1 ? PTS[it.o][0].z : 0;
   }
   ITEMS.sort((x, y) => x.z - y.z);
   g.lineCap = "round";
+  g.lineJoin = "round";
+  g.strokeStyle = baseRgb;
+  g.fillStyle = hotRgb;
   for (let i = 0; i < ITEMS.length; i++) {
     const it = ITEMS[i];
     if (it.kind === 0) {
-      const p = PTS[it.o][it.k], q = PTS[it.o][it.k - 1], shows = Math.min(p.a, q.a) * trailW;
+      const p = PTS[it.o][it.k], q = PTS[it.o][it.kEnd], shows = Math.min(p.a, q.a) * trailW;
       if (shows < 0.01) continue;
-      const fade = 1 - it.k / (TRAIL + 1), near = 0.45 + 0.55 * ((p.z + q.z) / 4 + 0.5);
-      g.strokeStyle = col(Math.pow(fade, 1.6) * near * (light ? 0.6 : 0.8) * shows);
+      const midK = (it.k + it.kEnd) * 0.5;
+      const fade = 1 - midK / (TRAIL + 1), near = 0.45 + 0.55 * ((p.z + q.z) / 4 + 0.5);
+      g.globalAlpha = clamp01(Math.pow(fade, 1.6) * near * (light ? 0.6 : 0.8) * shows);
       g.lineWidth = (0.2 + 1.0 * fade) * p.f * p.s;
-      g.beginPath(); g.moveTo(c + p.x, c + p.y); g.lineTo(c + q.x, c + q.y); g.stroke();
+      g.beginPath();
+      g.moveTo(c + p.x, c + p.y);
+      for (let k = it.k - 1; k >= it.kEnd; k--) {
+        const pt = PTS[it.o][k];
+        g.lineTo(c + pt.x, c + pt.y);
+      }
+      g.stroke();
     } else if (it.kind === 1) {
       const p = PTS[it.o][0];
       if (p.a < 0.01) continue;
       const near = (p.z + 1) / 2, rad = (0.95 * p.f + 0.3 * Math.max(0, p.z)) * p.s, al = (0.45 + 0.55 * near) * p.a;
       const gr = rad * 2.2;
-      g.globalAlpha = Math.max(0, Math.min(1, al));
+      g.globalAlpha = clamp01(al);
       g.drawImage(sprites.star, c + p.x - gr, c + p.y - gr, gr * 2, gr * 2);
-      g.globalAlpha = 1;
-      g.fillStyle = hot(al); g.beginPath(); g.arc(c + p.x, c + p.y, rad, 0, Math.PI * 2); g.fill();
+      g.beginPath(); g.arc(c + p.x, c + p.y, rad, 0, Math.PI * 2); g.fill();
     } else if (coreW > 0.01) {
       const breathe = 1 + 0.12 * Math.sin(t * 2.3), rc = S * 0.1 * breathe * (0.35 + 0.65 * coreW), gr = rc * 2.4;
-      g.globalAlpha = coreW;
+      g.globalAlpha = clamp01(coreW);
       g.drawImage(sprites.core, c - gr, c - gr, gr * 2, gr * 2);
       g.save(); g.translate(c, c); g.rotate(t * 0.6);
       const arm = rc * (2.1 + 0.4 * Math.sin(t * 1.7));
-      for (const [w, h] of [[arm, 0.4], [0.4, arm]] as const) {
-        const lg = w > h ? g.createLinearGradient(-w, 0, w, 0) : g.createLinearGradient(0, -h, 0, h);
-        lg.addColorStop(0, col(0)); lg.addColorStop(0.5, hot(light ? 0.7 : 0.8)); lg.addColorStop(1, col(0));
-        g.fillStyle = lg; g.fillRect(-w, -h, w * 2, h * 2);
-      }
+      g.drawImage(sprites.crossH, -arm, -0.4, arm * 2, 0.8);
+      g.rotate(Math.PI / 2);
+      g.drawImage(sprites.crossH, -arm, -0.4, arm * 2, 0.8);
       g.restore();
-      g.fillStyle = hot(1); g.beginPath(); g.arc(c, c, rc * 0.62, 0, Math.PI * 2); g.fill();
       g.globalAlpha = 1;
+      g.beginPath(); g.arc(c, c, rc * 0.62, 0, Math.PI * 2); g.fill();
     }
   }
+  g.globalAlpha = 1;
   a.drawn = true;
 }
 
@@ -293,17 +340,17 @@ function draw(a: Atom, now: number) {
 
 /* Three evenly-spaced comet-tailed particles gliding around a tilted 3D orbit that executes a weighted 60°
    gyroscope snap-turn every 2.2s (no static wireframe rings), sharing the full atom's exact accent palette. */
-const MINI_N = 3, MINI_TRAIL = 14, MINI_DT = 0.022;
+const MINI_N = 3, MINI_TRAIL = 9, MINI_BUCKET = 3, MINI_DT = 0.034;
 type MiniPt = { x: number; y: number; z: number; f: number };
 const MINI_PTS: MiniPt[][] = Array.from({ length: MINI_N }, () =>
   Array.from({ length: MINI_TRAIL + 1 }, () => ({ x: 0, y: 0, z: 0, f: 1 }))
 );
 const MINI_ITEMS: Item[] = [];
 for (let o = 0; o < MINI_N; o++) {
-  for (let k = MINI_TRAIL; k >= 1; k--) MINI_ITEMS.push({ kind: 0, o, k, z: 0 });
-  MINI_ITEMS.push({ kind: 1, o, k: 0, z: 0 });
+  for (let k = MINI_TRAIL; k >= 1; k -= MINI_BUCKET) MINI_ITEMS.push({ kind: 0, o, k, kEnd: Math.max(0, k - MINI_BUCKET), z: 0 });
+  MINI_ITEMS.push({ kind: 1, o, k: 0, kEnd: 0, z: 0 });
 }
-MINI_ITEMS.push({ kind: 2, o: 0, k: 0, z: 0 });
+MINI_ITEMS.push({ kind: 2, o: 0, k: 0, kEnd: 0, z: 0 });
 
 function drawMini(a: Atom, now: number) {
   if (!inkRead) readInk();
@@ -314,7 +361,7 @@ function drawMini(a: Atom, now: number) {
   const g = a.c.getContext("2d"); if (!g) return;
   g.setTransform(W / S, 0, 0, W / S, 0, 0);
   g.clearRect(0, 0, S, S);
-  const { light } = ink, col = atomCol, hot = atomHot;
+  const { light, baseRgb, hotRgb } = ink;
   g.globalCompositeOperation = light ? "source-over" : "lighter";
   const c = S / 2, R = S * 0.37, scale = S / 16;
   const sprites = ensureGlows();
@@ -340,55 +387,119 @@ function drawMini(a: Atom, now: number) {
   for (let i = 0; i < MINI_ITEMS.length; i++) {
     const it = MINI_ITEMS[i];
     if (it.kind === 0) {
-      it.z = it.k > maxK ? -2 : (MINI_PTS[it.o][it.k].z + MINI_PTS[it.o][it.k - 1].z) * 0.5;
+      it.z = it.k > maxK ? -2 : (MINI_PTS[it.o][it.k].z + MINI_PTS[it.o][it.kEnd].z) * 0.5;
     } else {
       it.z = it.kind === 1 ? MINI_PTS[it.o][0].z : 0;
     }
   }
   MINI_ITEMS.sort((x, y) => x.z - y.z);
   g.lineCap = "round";
+  g.lineJoin = "round";
+  g.strokeStyle = baseRgb;
+  g.fillStyle = hotRgb;
   for (let i = 0; i < MINI_ITEMS.length; i++) {
     const it = MINI_ITEMS[i];
     if (it.kind === 0) {
       if (it.k > maxK) continue;
-      const p = MINI_PTS[it.o][it.k], q = MINI_PTS[it.o][it.k - 1];
-      const fade = 1 - it.k / (maxK + 1), near = 0.45 + 0.55 * ((p.z + q.z) / 4 + 0.5);
-      g.strokeStyle = col(Math.pow(fade, 1.5) * near * (light ? 0.72 : 0.88));
+      const p = MINI_PTS[it.o][it.k], q = MINI_PTS[it.o][it.kEnd];
+      const midK = (it.k + it.kEnd) * 0.5;
+      const fade = 1 - midK / (maxK + 1), near = 0.45 + 0.55 * ((p.z + q.z) / 4 + 0.5);
+      g.globalAlpha = clamp01(Math.pow(fade, 1.5) * near * (light ? 0.72 : 0.88));
       g.lineWidth = (0.28 + 0.92 * fade) * p.f * scale;
-      g.beginPath(); g.moveTo(c + p.x, c + p.y); g.lineTo(c + q.x, c + q.y); g.stroke();
+      g.beginPath();
+      g.moveTo(c + p.x, c + p.y);
+      for (let k = it.k - 1; k >= it.kEnd; k--) {
+        const pt = MINI_PTS[it.o][k];
+        g.lineTo(c + pt.x, c + pt.y);
+      }
+      g.stroke();
     } else if (it.kind === 1) {
       const p = MINI_PTS[it.o][0];
       const near = (p.z + 1) / 2, rad = (0.95 * p.f + 0.24 * Math.max(0, p.z)) * scale, al = 0.45 + 0.55 * near;
       const gr = rad * 2.1;
       g.globalAlpha = clamp01(al);
       g.drawImage(sprites.star, c + p.x - gr, c + p.y - gr, gr * 2, gr * 2);
-      g.globalAlpha = 1;
-      g.fillStyle = hot(al); g.beginPath(); g.arc(c + p.x, c + p.y, rad, 0, Math.PI * 2); g.fill();
+      g.beginPath(); g.arc(c + p.x, c + p.y, rad, 0, Math.PI * 2); g.fill();
     } else {
       const breathe = reduced ? 1 : 1 + 0.1 * Math.sin(t * 2.6), rc = S * 0.13 * breathe, gr = rc * 2.2;
       g.globalAlpha = light ? 0.6 : 0.9;
       g.drawImage(sprites.core, c - gr, c - gr, gr * 2, gr * 2);
       g.globalAlpha = 1;
-      g.fillStyle = hot(1); g.beginPath(); g.arc(c, c, rc * 0.65, 0, Math.PI * 2); g.fill();
+      g.beginPath(); g.arc(c, c, rc * 0.65, 0, Math.PI * 2); g.fill();
     }
   }
+  g.globalAlpha = 1;
   a.drawn = true;
 }
 
-/* one clock for every atom on the page; it stops when none is going, none is visible, or the page is hidden */
+function inViewport(el: HTMLElement): boolean {
+  if (!el.isConnected) return false;
+  const r = el.getBoundingClientRect();
+  if (r.width <= 0 || r.height <= 0) return false;
+  const pad = 64;
+  const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+  const vh = window.innerHeight || document.documentElement.clientHeight || 820;
+  return r.bottom >= -pad && r.top <= vh + pad && r.right >= -pad && r.left <= vw + pad;
+}
+function healAtoms() {
+  let woke = false, hiddenRun = false;
+  atoms.forEach((a) => {
+    if (!a.c.isConnected) return;
+    const vis = inViewport(a.c);
+    a.vis = vis;
+    if (vis && (a.run || !a.drawn)) woke = true;
+    else if (a.run && !vis) hiddenRun = true;
+  });
+  if (woke) wake();
+  else if (hiddenRun && !frame) ensureHiddenWatch();
+}
+function ensureHiddenWatch() {
+  if (hiddenTimer || frame || still() || !visible()) return;
+  hiddenTimer = window.setInterval(() => {
+    if (!visible()) return;
+    let stillHidden = false, woke = false;
+    atoms.forEach((a) => {
+      if (!a.c.isConnected) return;
+      const vis = inViewport(a.c);
+      a.vis = vis;
+      if (vis && (a.run || !a.drawn)) woke = true;
+      else if (a.run && !vis) stillHidden = true;
+    });
+    if (woke) { clearInterval(hiddenTimer); hiddenTimer = 0; wake(); }
+    else if (!stillHidden) { clearInterval(hiddenTimer); hiddenTimer = 0; }
+  }, 250);
+}
+function scheduleHeal() {
+  if (!atoms.size || healFrame) return;
+  healFrame = requestAnimationFrame(() => {
+    healFrame = 0;
+    healAtoms();
+  });
+}
+
+/* one clock for every atom on the page; capped to ~60Hz so 16-24px spinners do not flood WebKit.GPU XPC at 120Hz */
 function tick(now: number) {
   frame = 0;
-  if (!visible()) return;
-  const due = now - lastFrame >= 15;
+  if (hiddenTimer) { clearInterval(hiddenTimer); hiddenTimer = 0; }
+  if (!visible()) { lastDraw = 0; return; }
+  if (lastDraw && now - lastDraw < 15.5) {
+    frame = requestAnimationFrame(tick);
+    return;
+  }
+  lastDraw = now;
   const t = now / 1000;
-  let any = false;
+  let any = false, hiddenRun = false;
   atoms.forEach((a) => {
-    if (!a.c.isConnected || !a.vis) return;
-    if (a.run) { if (due || !a.drawn) drawAtom(a, t); any = true; }
+    if (!a.c.isConnected) return;
+    if (!a.vis) { if (a.run) hiddenRun = true; return; }
+    if (a.run) { drawAtom(a, t); any = true; }
     else if (!a.drawn) drawAtom(a, t);
   });
-  if (due) lastFrame = now;
   if (any && !still()) frame = requestAnimationFrame(tick);
+  else {
+    lastDraw = 0;
+    if (hiddenRun && !still() && !ensureVisObs()) ensureHiddenWatch();
+  }
 }
 const wake = () => { if (!frame && visible()) frame = requestAnimationFrame(tick); };
 
@@ -397,27 +508,35 @@ export function Stars({ run = true, size = 24, variant = "full" }: { run?: boole
   const ref = useRef<HTMLCanvasElement>(null), me = useRef<Atom | null>(null);
   useEffect(() => {
     const el = ref.current!;
-    const a: Atom = { c: el, size, variant, run, vis: true, drawn: false, born: performance.now() / 1000 };
+    const obs = ensureVisObs();
+    const vis = inViewport(el);
+    const a: Atom = { c: el, size, variant, run, vis, drawn: false, born: performance.now() / 1000 };
     me.current = a; atoms.add(a);
-    let io: IntersectionObserver | null = null;
-    if (typeof IntersectionObserver === "function") {
-      io = new IntersectionObserver((entries) => {
-        const vis = entries.some((e) => e.isIntersecting);
-        if (a.vis !== vis) { a.vis = vis; if (vis && (a.run || !a.drawn)) wake(); }
-      });
-      io.observe(el);
+    atomByEl.set(el, a);
+    if (obs) obs.observe(el);
+    if (el.isConnected && visible()) drawAtom(a, performance.now() / 1000);
+    if (run || !a.drawn) {
+      if (vis) wake();
+      else if (!obs) ensureHiddenWatch();
     }
-    wake();
-    return () => { io?.disconnect(); atoms.delete(a); };
+    return () => {
+      atoms.delete(a);
+      atomByEl.delete(el);
+      if (visObs) visObs.unobserve(el);
+    };
   }, []);
   useEffect(() => {
     const a = me.current;
     if (!a) return;
     if (a.size !== size || a.variant !== variant) { a.size = size; a.variant = variant; a.drawn = false; }
     a.run = run;
-    if ((run || !a.drawn) && a.vis) wake();
+    if (run || !a.drawn) {
+      if (!ensureVisObs()) a.vis = inViewport(a.c);
+      if (a.vis) wake();
+      else if (!visObs) ensureHiddenWatch();
+    }
   }, [run, size, variant]);
-  return <canvas class="stars" ref={ref} width={size} height={size} style={{ width: size + "px", height: size + "px" }} aria-hidden="true" />;
+  return <canvas class="stars" ref={ref} style={{ width: size + "px", height: size + "px" }} aria-hidden="true" />;
 }
 
 /* ---------- the line ---------- */

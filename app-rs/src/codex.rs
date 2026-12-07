@@ -252,7 +252,29 @@ impl Turn {
             }
             kind @ ("item.started" | "item.completed") => {
                 let id = item["id"].as_str().unwrap_or("").to_string();
+                let mut tool_args: Option<Value> = None;
                 let tool = match item["type"].as_str().unwrap_or("") {
+                    "reasoning" => {
+                        if kind == "item.completed" {
+                            let th = item["text"]
+                                .as_str()
+                                .map(str::to_string)
+                                .or_else(|| {
+                                    let joined: String = item["summary"]
+                                        .as_array()?
+                                        .iter()
+                                        .filter_map(|s| s.as_str().or_else(|| s["text"].as_str()))
+                                        .collect::<Vec<_>>()
+                                        .join("\n");
+                                    (!joined.trim().is_empty()).then_some(joined)
+                                })
+                                .unwrap_or_default();
+                            if !th.trim().is_empty() {
+                                out.push(Out::Thinking(th.trim_end().to_string()));
+                            }
+                        }
+                        None
+                    }
                     "agent_message" => {
                         if kind == "item.completed" {
                             if let Some(text) = item["text"].as_str().filter(|t| !t.trim().is_empty()) {
@@ -261,9 +283,24 @@ impl Turn {
                         }
                         None
                     }
-                    "command_execution" => Some("run_command".to_string()),
-                    "file_change" => Some("Edit".to_string()),
-                    "web_search" => Some("WebSearch".to_string()),
+                    "command_execution" => {
+                        if let Some(c) = item["command"].as_str().filter(|s| !s.trim().is_empty()) {
+                            tool_args = Some(serde_json::json!({"command": c}));
+                        }
+                        Some("run_command".to_string())
+                    }
+                    "file_change" => {
+                        if let Some(p) = item["changes"].as_array().and_then(|a| a.first()).and_then(|c| c["path"].as_str()).filter(|s| !s.trim().is_empty()) {
+                            tool_args = Some(serde_json::json!({"path": p}));
+                        }
+                        Some("Edit".to_string())
+                    }
+                    "web_search" => {
+                        if let Some(q) = item["query"].as_str().filter(|s| !s.trim().is_empty()) {
+                            tool_args = Some(serde_json::json!({"query": q}));
+                        }
+                        Some("WebSearch".to_string())
+                    }
                     "mcp_tool_call" => {
                         // its tool results arrive as text too: show the pictures our tools report making
                         let tool = item["tool"].as_str().or(item["name"].as_str()).unwrap_or("a tool");
@@ -273,6 +310,9 @@ impl Turn {
                                 out.push(Out::Tool(format!("{server}.{tool}")));
                             }
                             return out;
+                        }
+                        if item["arguments"].as_object().is_some_and(|o| !o.is_empty()) {
+                            tool_args = Some(item["arguments"].clone());
                         }
                         if kind == "item.completed" && (tool.starts_with("rbx_") || tool.starts_with("screen_capture")) {
                             let pictures = pictures_in(&item["result"].to_string());
@@ -286,7 +326,10 @@ impl Turn {
                 };
                 // a step is announced once, whether we first hear of it starting or finishing
                 if let Some(name) = tool.filter(|_| self.shown.insert(id)) {
-                    out.push(Out::Tool(name));
+                    match tool_args {
+                        Some(args) => out.push(Out::ToolArgs(name, args)),
+                        None => out.push(Out::Tool(name)),
+                    }
                 }
             }
             "turn.completed" => {

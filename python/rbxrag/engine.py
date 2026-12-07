@@ -18,6 +18,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 from typing import Callable
 
 import rbxpaths
@@ -46,7 +47,7 @@ PLANS = {
 }
 BATCH = 1024  # chunks embedded and upserted together (Light sorts each batch by length: far less padding)
 CHECKPOINT_BATCHES = 4  # save the manifest (and Light's new rows) every 4,096 embedded chunks
-RELEASE_AFTER = 1000  # after embedding more than this many chunks, the embedders may give back their working memory
+RELEASE_AFTER = 200  # after embedding more than this many chunks, the embedders may give back their working memory
 LINK_CANDIDATES = 24  # linked notes looked at per query at most
 LINK_SIM = 0.9  # a linked passage qualifies when it is at least this close to the query, relative to the best direct
 LINK_COVER = 0.5  # ... or holds at least half of the query's words
@@ -147,6 +148,12 @@ class KeywordRanker:
             idx, docs = self._idx, dict(self._docs)
         if self.background and idx is not None:
             threading.Thread(target=self._warm, args=(idx, docs), name="keyword-warm", daemon=True).start()
+
+    def release(self):
+        """Drop cached BM25/vault doc structures so idle memory returns to the OS; reloads on next query."""
+        with self._lock:
+            self._idx = self._kit = self._sig = self._at = None
+            self._docs = {}
 
     def __call__(self, q, shelves, depth, project):
         import rbxvault
@@ -255,6 +262,22 @@ def _is_store(x):
     return all(hasattr(x, a) for a in ("reset", "open", "commit", "rankings", "count_path"))
 
 
+def _kit_rel(path, shelf=None):
+    """Canonical relative path under KIT for shared bundled shelves, or None for user/project files."""
+    if shelf is not None and shelf not in ("vault", "guides", "team", "skills"):
+        return None
+    real = chunks.real_path(path)
+    is_skill = real != path
+    if rbxpaths.is_inside(real, rbxpaths.KIT):
+        return (os.path.relpath(real, rbxpaths.KIT).replace(os.sep, "/"), is_skill)
+    norm = real.replace("\\", "/")
+    if "/_internal/" in norm:
+        return (norm.split("/_internal/", 1)[1], is_skill)
+    if "/vault/" in norm:
+        return ("vault/" + norm.split("/vault/", 1)[1], is_skill)
+    return None
+
+
 class Engine:
     def __init__(self, store, emb, manifest_path, collection="fridae", corpus=None, project_files=None, keyword=None,
                  plan=None):
@@ -328,11 +351,6 @@ class Engine:
             stats = self._sync(project, progress or (lambda step, fraction: None), full, quick, max_embed)
         finally:
             self._sync_lock.release()
-        if not quick and not self.ready and hasattr(self.keyword, "warm"):
-            try:  # the keyword side loads before the first search, not during it
-                self.keyword.warm()
-            except Exception:
-                pass
         self.ready = True
         if project:
             with self._projects_lock:
@@ -374,7 +392,16 @@ class Engine:
         for shelf, title, path in listed:
             files.setdefault(path, (shelf, title))
         progress("scan", 0.0)
-        new_entries, work = {}, []  # work: the files to embed again, (path, shelf, title, project, stat, sha1)
+        old_kit = {}
+        if hasattr(self.store, "repath"):
+            for op, oe in old.items():
+                if op in files or oe.get("project", "") or not oe.get("sha1"):
+                    continue
+                kr = _kit_rel(op)
+                if kr is not None:
+                    k = (kr, oe["sha1"])
+                    old_kit[k] = None if k in old_kit else op
+        new_entries, work, repathed = {}, [], {}  # work: files to embed again, repathed: old bundled path -> new path
         restamped = False
         for path, (shelf, title) in files.items():
             try:
@@ -393,8 +420,15 @@ class Engine:
                 new_entries[path] = dict(prev, mtime_ns=st.st_mtime_ns, size=st.st_size)
                 restamped = True
                 continue
+            if prev is None and not proj and digest and old_kit:
+                kr = _kit_rel(path, shelf)
+                cand = old_kit.get((kr, digest)) if kr is not None else None
+                if cand and cand not in repathed:
+                    repathed[cand] = path
+                    new_entries[path] = dict(old[cand], mtime_ns=st.st_mtime_ns, size=st.st_size)
+                    continue
             work.append((path, shelf, title, proj, st, digest))
-        listed_now = set(new_entries) | {w[0] for w in work}
+        listed_now = set(new_entries) | {w[0] for w in work} | set(repathed)
         metas = {}  # path -> {"links": [...]} for the files chunked in this sync
         # a file is gone when it was indexed for the shared shelves or for this project and is no longer listed
         gone = [p for p, e in old.items() if p not in listed_now and e.get("project", "") in ("", project or "")]
@@ -409,7 +443,7 @@ class Engine:
                 n += len(pre[path])
                 if max_embed is not None and n > max_embed:
                     raise TooBig("more than %d chunks to embed" % max_embed)
-        if not work and not gone and not rebuilt:
+        if not work and not gone and not rebuilt and not repathed:
             # nothing changed: the store stays as it is (and the manifest too, unless files were only touched)
             if restamped:
                 self._write_manifest({"format": FORMAT, "dim": self.emb.dim, "model": self.model,
@@ -452,6 +486,8 @@ class Engine:
             if (self.checkpoint_batches and state["batches"] % self.checkpoint_batches == 0
                     and len(finished) < len(work_paths)):
                 self._checkpoint(man, keep, old, new_entries, gone, work_paths, finished)
+            if not quick and batch:
+                time.sleep(0.02)
 
         queued = 0
         for path, shelf, title, proj, st, digest in work:
@@ -476,6 +512,8 @@ class Engine:
         rest = [i for ids in stale.values() for i in ids] + [i for p in gone for i in old[p].get("ids", [])]
         if rest:
             self.store.delete(rest)
+        if repathed:
+            self.store.repath({chunks.real_path(o): chunks.real_path(n) for o, n in repathed.items()})
         man["files"] = dict(keep, **new_entries)
         self._commit(man)
         self._link_graph(files, man["files"])

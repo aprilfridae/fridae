@@ -35,9 +35,9 @@ use crate::{paths, procs};
 /// How long a process whose stdin was closed gets to exit by itself before its tree is ended.
 pub const CLOSE_WAIT: Duration = Duration::from_secs(5);
 /// A user's chat or a Lead idle this long has its process closed (the next message starts one that resumes).
-pub const IDLE: Duration = Duration::from_secs(10 * 60);
+pub const IDLE: Duration = Duration::from_secs(30 * 60);
 /// At most this many idle processes stay open; the longest idle goes first.
-pub const KEEP: usize = 3;
+pub const KEEP: usize = 10;
 
 /// A line of output (None: one over the line cap, dropped), as `paths::CappedLines` gives them.
 pub type Line = Option<Vec<u8>>;
@@ -85,7 +85,7 @@ type State = Arc<dyn std::any::Any + Send + Sync>;
 pub struct Live {
     pub pid: u32,
     /// What it was started with (see `Agent::send`): a message whose start arguments differ gets a new process.
-    pub key: String,
+    key: Mutex<String>,
     /// The AI it is ("claude", "gemini"), as the process ledger and the chat name it.
     pub owner: &'static str,
     child: Mutex<Option<Child>>,
@@ -195,7 +195,7 @@ impl Live {
         let stdin = child.stdin.take();
         Ok(Arc::new(Live {
             pid,
-            key,
+            key: Mutex::new(key),
             owner,
             child: Mutex::new(Some(child)),
             ending,
@@ -240,6 +240,17 @@ impl Live {
     /// Asks it that way. None when its protocol set none.
     pub fn ask_stop(&self) -> Option<bool> {
         self.stopper.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|stop| stop())
+    }
+
+    /// Checks whether this process's launch key matches `k`.
+    pub fn matches_key(&self, k: &str) -> bool {
+        *self.key.lock().unwrap_or_else(|e| e.into_inner()) == k
+    }
+
+    /// Assigns a new launch key (used when claiming a pre-warmed standby process).
+    #[cfg_attr(test, allow(dead_code))]
+    pub fn set_key(&self, k: String) {
+        *self.key.lock().unwrap_or_else(|e| e.into_inner()) = k;
     }
 
     /// What its protocol keeps between turns (an ACP session), once it has one.

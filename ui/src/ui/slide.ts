@@ -35,8 +35,8 @@ export function useSlide(list: Ref<HTMLElement>, pill: Ref<HTMLElement>, row: st
     const h = s.current; h.raf = 0;
     const el = pill.current, r = list.current && (list.current.querySelector(row) as HTMLElement | null);
     if (!el) return;
-    if (!r) { el.style.opacity = "0"; h.on = false; return; }
-    const at = placeIn(r, el.offsetParent), T = at.t, B = T + r.offsetHeight;
+    if (!r || !r.offsetHeight) { el.style.opacity = "0"; el.style.height = "0px"; el.style.transform = "none"; h.on = false; return; }
+    const at = placeIn(r, el.offsetParent), T = at.t, B = T + r.offsetHeight, rw = r.offsetWidth;
     /* (a frame held up moves it a 30th of a second at most, so it slides rather than jumps) */
     let left = Math.min(1 / 30, Math.max(0, (now - h.then) / 1000)); h.then = now;
     if (!h.on || still()) { h.t = T; h.b = B; h.vt = h.vb = 0; h.on = true; }
@@ -48,7 +48,7 @@ export function useSlide(list: Ref<HTMLElement>, pill: Ref<HTMLElement>, row: st
     }
     const moving = Math.abs(T - h.t) > 0.3 || Math.abs(B - h.b) > 0.3 || Math.abs(h.vt) > 2 || Math.abs(h.vb) > 2;
     if (!moving) { h.t = T; h.b = B; h.vt = h.vb = 0; }
-    el.style.opacity = "1"; el.style.left = at.l + "px"; el.style.width = r.offsetWidth + "px";
+    el.style.opacity = "1"; el.style.left = at.l + "px"; el.style.width = rw + "px";
     el.style.transform = `translateY(${h.t.toFixed(2)}px)`; el.style.height = Math.max(10, h.b - h.t).toFixed(2) + "px";
     /* (kept going a moment after a change: a row opening in place grows) */
     if (moving || now < h.until) h.raf = requestAnimationFrame(step);
@@ -73,5 +73,75 @@ export function useSlideOn(list: Ref<HTMLElement>, pill: Ref<HTMLElement>, row: 
     const r = list.current && (list.current.querySelector(row) as HTMLElement | null);
     if (r) r.scrollIntoView({ block: "nearest" });
   }, [sel]);
+  return slide;
+}
+
+/* Shared panel-navbar wiring: snaps on initial open, list reset (`freshKey`), or pure container-width resize;
+   glides with bidirectional spring stretch when switching rows or when `track` signals rows shifted. */
+export function useNavSlide(
+  list: Ref<HTMLElement>,
+  pill: Ref<HTMLElement>,
+  row: string,
+  activeKey?: string | null,
+  opts?: { open?: boolean; freshKey?: unknown; track?: boolean | (() => boolean); onRow?: (el: HTMLElement | null) => void },
+) {
+  const open = opts?.open ?? true;
+  const slide = useSlide(list, pill, row);
+  const prev = useRef<{ key: string | null; top: number; h: number; w: number; fresh: unknown }>({
+    key: null, top: 0, h: 0, w: 0, fresh: opts?.freshKey,
+  });
+
+  useEffect(() => {
+    if (!open) {
+      prev.current.key = null;
+      return;
+    }
+    const el = list.current;
+    if (!el || typeof ResizeObserver !== "function") return;
+    let lastW = el.clientWidth;
+    const ro = new ResizeObserver(() => {
+      if (!list.current) return;
+      const nowW = list.current.clientWidth;
+      if (nowW !== lastW) {
+        lastW = nowW;
+        slide(true);
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [open]);
+
+  useLayoutEffect(() => {
+    const el = list.current;
+    if (!open || !el) {
+      prev.current = { key: null, top: 0, h: 0, w: 0, fresh: opts?.freshKey };
+      return;
+    }
+    const activeRow = el.querySelector<HTMLElement>(row);
+    opts?.onRow?.(activeRow);
+    const p = prev.current;
+    const freshChanged = p.fresh !== opts?.freshKey;
+    if (!activeRow) {
+      if (p.key !== null || freshChanged) slide(true);
+      prev.current = { key: null, top: 0, h: 0, w: 0, fresh: opts?.freshKey };
+      return;
+    }
+    const key = activeKey ?? activeRow.dataset.k ?? activeRow.id ?? "__on__";
+    const at = placeIn(activeRow, pill.current ? pill.current.offsetParent : el);
+    const top = at.t, h = activeRow.offsetHeight, w = activeRow.offsetWidth;
+    const dir = top > p.top ? 1 : top < p.top ? -1 : 0;
+    const tracking = typeof opts?.track === "function" ? opts.track() : !!opts?.track;
+    if (freshChanged || p.key === null) {
+      slide(true);
+    } else if (key !== p.key) {
+      slide(false, dir);
+    } else if (Math.abs(w - p.w) > 0.5 && Math.abs(top - p.top) <= 0.5 && Math.abs(h - p.h) <= 0.5) {
+      slide(true);
+    } else if (tracking || Math.abs(top - p.top) > 0.5 || Math.abs(h - p.h) > 0.5) {
+      slide(false, dir);
+    }
+    prev.current = { key, top, h, w, fresh: opts?.freshKey };
+  });
+
   return slide;
 }

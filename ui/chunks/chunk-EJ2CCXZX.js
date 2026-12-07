@@ -1,1 +1,0 @@
-import{q as t}from"./chunk-KA3LCPL4.js";var r="overview-mode";function c(){try{let e=localStorage.getItem(r);return e==="knowledge"||e==="about"?e:"chats"}catch{return"chats"}}var o=t(c());function d(e){if(o.get()!==e){o.set(e);try{localStorage.setItem(r,e)}catch{}}}export{o as a,d as b};

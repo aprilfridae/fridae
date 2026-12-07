@@ -96,7 +96,7 @@ export type EngineRow = { text: string; short: string; button: string; error: st
 
 let state: State = { projects: [], projReply: { projects: [] }, review: {}, reviewDone: {}, reviewJump: null, light: null,
   status: {}, polls: 0, ais: [], curProj: "", settings: { open: false, page: "general", n: 0 }, usageOpen: false, usage: null, routinesOpen: false, routines: null, gh: null, ghNote: "", ghBusy: false,
-  engine: null, saved: { chats: [], deleted: [] }, setupOut: "", scale: 100, sideW: 232, theme: { id: "fridae", mode: "dark" },
+  engine: null, saved: { chats: [], deleted: [] }, setupOut: "", scale: 100, sideW: 260, theme: { id: "fridae", mode: "dark" },
   followUp: (() => { try { return localStorage.getItem("followup") === "steer" ? "steer" : "queue"; } catch { return "queue"; } })() as FollowUp,
   nav: { view: "chat", proj: null, chat: null, home: null }, chats: [], steps: {}, teams: {}, notConnected: null, machines: [], here: "", directorChatIds: [], agentChatIds: [] };
 const subs = new Set<() => void>();

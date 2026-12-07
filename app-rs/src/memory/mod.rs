@@ -15,9 +15,9 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         LazyLock, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use serde_json::{Map, Value, json};
@@ -531,16 +531,74 @@ pub fn build_memory_query(kind: Option<&str>, project: Option<&str>, q: Option<&
     format!("/api/memory?{}", parts.join("&"))
 }
 
-/// Reads About You from the paired server over the network (falling back to local unified memory
-/// and `<home>/Knowledge/About you.md` only when offline or no server is paired).
+const REMOTE_PROMPT_TTL: Duration = Duration::from_secs(60);
+static REMOTE_ABOUT_CACHE: LazyLock<Mutex<(Option<Instant>, Option<String>)>> = LazyLock::new(|| Mutex::new((None, None)));
+static REMOTE_RULES_CACHE: LazyLock<Mutex<(Option<Instant>, Value)>> = LazyLock::new(|| Mutex::new((None, Value::Null)));
+static REFRESHING_ABOUT: AtomicBool = AtomicBool::new(false);
+static REFRESHING_RULES: AtomicBool = AtomicBool::new(false);
+
+fn refresh_about_async() {
+    if REFRESHING_ABOUT.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    std::thread::spawn(|| {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                REFRESHING_ABOUT.store(false, Ordering::Release);
+            }
+        }
+        let _reset = Reset;
+        let fetched = sync::primary_server_peer()
+            .and_then(|peer| sync::remote_get(&peer.id, "/api/about-you"))
+            .and_then(|v| v["text"].as_str().map(|t| {
+                let clean = t.trim_end_matches(['\r', '\n']);
+                if clean.trim().is_empty() { String::new() } else { clean.to_string() }
+            }));
+        let mut g = REMOTE_ABOUT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let next_val = fetched.or_else(|| g.1.clone());
+        *g = (Some(Instant::now()), next_val);
+    });
+}
+
+fn refresh_rules_async() {
+    if REFRESHING_RULES.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    std::thread::spawn(|| {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                REFRESHING_RULES.store(false, Ordering::Release);
+            }
+        }
+        let _reset = Reset;
+        let fetched = sync::primary_server_peer()
+            .and_then(|peer| sync::remote_get(&peer.id, "/api/memory?kind=rule&limit=50"))
+            .filter(|v| v["ok"].as_bool() == Some(true));
+        let mut g = REMOTE_RULES_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let next_val = fetched.unwrap_or_else(|| g.1.clone());
+        *g = (Some(Instant::now()), next_val);
+    });
+}
+
+/// Reads About You non-blockingly: on desktop builds paired with an always-on server, serves the
+/// cached server copy (refreshing asynchronously in the background when older than 60s) and
+/// falls back immediately to local unified memory / `About you.md`.
 pub fn read_about_you(home: &Path) -> String {
     if home == PATHS.home {
-        if let Some(peer) = sync::primary_server_peer() {
-            if let Some(v) = sync::remote_get(&peer.id, "/api/about-you") {
-                if let Some(t) = v["text"].as_str() {
-                    let clean = t.trim_end_matches(['\r', '\n']);
-                    return if clean.trim().is_empty() { String::new() } else { clean.to_string() };
-                }
+        #[cfg(all(feature = "window", not(test)))]
+        {
+            let (stale, cached) = {
+                let g = REMOTE_ABOUT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                let stale = g.0.is_none_or(|at| at.elapsed() >= REMOTE_PROMPT_TTL);
+                (stale, g.1.clone())
+            };
+            if stale {
+                refresh_about_async();
+            }
+            if let Some(t) = cached {
+                return t;
             }
         }
         if let Some(entry) = MemoryStore::shared().get("about/you") {
@@ -576,15 +634,23 @@ pub fn extract_house_rules_from_json(v: &Value, project: Option<&str>) -> Option
     Some((all, game))
 }
 
-/// Reads global and per-project House Rules `(global, project)` from the paired server over the
-/// network, with local unified memory + disk fallback when offline.
+/// Reads global and per-project House Rules `(global, project)` non-blockingly from the
+/// cached paired server snapshot (refreshing asynchronously when older than 60s), with immediate
+/// local unified memory + disk fallback.
 pub fn read_house_rules(home: &Path, project: Option<&str>) -> (Option<String>, Option<String>) {
     if home == PATHS.home {
-        if let Some(peer) = sync::primary_server_peer() {
-            if let Some(v) = sync::remote_get(&peer.id, "/api/memory?kind=rule&limit=50") {
-                if let Some(rules) = extract_house_rules_from_json(&v, project) {
-                    return rules;
-                }
+        #[cfg(all(feature = "window", not(test)))]
+        {
+            let (stale, cached) = {
+                let g = REMOTE_RULES_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                let stale = g.0.is_none_or(|at| at.elapsed() >= REMOTE_PROMPT_TTL);
+                (stale, g.1.clone())
+            };
+            if stale {
+                refresh_rules_async();
+            }
+            if !cached.is_null() && let Some(rules) = extract_house_rules_from_json(&cached, project) {
+                return rules;
             }
         }
     }

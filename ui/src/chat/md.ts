@@ -113,6 +113,55 @@ export function md(src: string, depth = 0, shows?: Record<string, string> | null
   }
   return out;
 }
+/* Splits markdown into top-level blocks matching md()'s own block rules (fences, blockquotes, headings, tables, lists, paragraphs). */
+export function splitMdBlocks(src: string): string[] {
+  const lines = src.replace(/\r/g, "").split("\n");
+  const blocks: string[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    const fm = line.trim().match(/^(`{3,})(.*)$/);
+    if (fm) {
+      const start = i++;
+      const closeRe = new RegExp("^`{" + fm[1].length + ",}\\s*$");
+      while (i < lines.length && !closeRe.test(lines[i].trim())) i++;
+      if (i < lines.length) i++;
+      blocks.push(lines.slice(start, i).join("\n"));
+      continue;
+    }
+    if (/^\s*>/.test(line)) {
+      const start = i;
+      while (i < lines.length && /^\s*>/.test(lines[i])) i++;
+      blocks.push(lines.slice(start, i).join("\n"));
+      continue;
+    }
+    if (/^#{1,4}\s/.test(line)) {
+      blocks.push(line);
+      i++;
+      continue;
+    }
+    if (/^\s*\|.*\|\s*$/.test(line) && i + 1 < lines.length && /^\s*\|[\s:|-]+\|\s*$/.test(lines[i + 1])) {
+      const start = i;
+      i += 2;
+      while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) i++;
+      blocks.push(lines.slice(start, i).join("\n"));
+      continue;
+    }
+    const bullet = /^\s*[-*•]\s+/, num = /^\s*\d+[.)]\s+/;
+    if (bullet.test(line) || num.test(line)) {
+      const re = num.test(line) ? num : bullet;
+      const start = i;
+      while (i < lines.length && re.test(lines[i])) i++;
+      blocks.push(lines.slice(start, i).join("\n"));
+      continue;
+    }
+    if (!line.trim()) { i++; continue; }
+    const start = i++;
+    while (i < lines.length && lines[i].trim() && !/^(`{3,}|#{1,4}\s|\s*[-*•]\s+|\s*\d+[.)]\s+|\s*\||\s*>)/.test(lines[i])) i++;
+    blocks.push(lines.slice(start, i).join("\n"));
+  }
+  return blocks;
+}
 /* sentence case for words that arrive in lower case */
 export function cap(s: string) { return s ? String(s).charAt(0).toUpperCase() + String(s).slice(1) : s; }
 export const extOf = (name: string) => { const m = /\.([A-Za-z0-9]{1,5})$/.exec(name || ""); return m ? m[1].toLowerCase() : "file"; };

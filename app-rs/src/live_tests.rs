@@ -319,9 +319,8 @@ fn the_launch_key_changes_with_everything_a_turn_is_started_with() {
         ("an allowed program", ClaudeSettings { allowed: &more_allowed, ..base() }),
         ("a refused file", ClaudeSettings { denied: &more_denied, ..base() }),
         ("the instructions (a mode's text, a house rule, the team)", ClaudeSettings { prompt: "the rules\n\nNever use red.", ..base() }),
-        ("the model", ClaudeSettings { model: Some("haiku"), ..base() }),
         ("no model", ClaudeSettings { model: None, ..base() }),
-        ("the effort", ClaudeSettings { effort: Some("low"), ..base() }),
+        ("no effort", ClaudeSettings { effort: None, ..base() }),
         ("the game folder", ClaudeSettings { project: Some("/games/b"), ..base() }),
         ("no game folder", ClaudeSettings { project: None, ..base() }),
         ("the tool servers (a setting they are handed)", ClaudeSettings { servers: &other_servers, ..base() }),
@@ -339,6 +338,9 @@ fn the_launch_key_changes_with_everything_a_turn_is_started_with() {
         assert!(!seen.contains(&k), "{what} must start another process");
         seen.push(k);
     }
+    // Switching between concrete models or effort levels applies live over control_request without restarting Claude
+    assert_eq!(key(ClaudeSettings { model: Some("haiku"), ..base() }), same, "concrete model switch keeps the warm process");
+    assert_eq!(key(ClaudeSettings { effort: Some("low"), ..base() }), same, "concrete effort switch keeps the warm process");
     // and the two commands a launch gives differ only in how the message goes in and the conversation resumed
     let l = ClaudeLaunch::new(&base());
     let args = |c: Command| c.get_args().map(|a| a.to_string_lossy().to_string()).collect::<Vec<_>>();
@@ -423,7 +425,7 @@ done
         }
 
         fn launch(&self, extra: &[&str]) -> ClaudeLaunch {
-            ClaudeLaunch { exe: "/bin/sh".into(), first: vec![self.script.clone().into()], args: extra.iter().map(Into::into).collect(), cwd: self.script.parent().unwrap().into(), servers: String::new(), prompt: String::new(), keys_on: false, config_dir: None, mcp_key: None, auto_compact: None }
+            ClaudeLaunch { exe: "/bin/sh".into(), first: vec![self.script.clone().into()], args: extra.iter().map(Into::into).collect(), cwd: self.script.parent().unwrap().into(), servers: String::new(), prompt: String::new(), keys_on: false, config_dir: None, mcp_key: None, auto_compact: None, model: None, effort: None }
         }
 
         /// Sends a message the kept way and waits for the turn to end, its "done" too. False: it went to no kept

@@ -1,7 +1,7 @@
 /* The chat's own additions to the page's CSS (the rest of the chat's look is still in ui/index.html). */
 /* the rows in view are placed by the list itself, so the browser's own scroll anchoring stays out of it; rows are
    measured from the scrolling box */
-.scroll-frame > .scroll { position: relative; overflow-anchor: none; }
+.scroll-frame > .scroll { position: relative; overflow-anchor: none; contain: layout paint style; will-change: scroll-position; }
 .main > .dock { position: relative; }
 /* Jump to latest, in the drawer grown out of the chat bar's tab (Head.tsx Latest) */
 .hf-peek { display: flex; align-items: center; justify-content: center; height: 100%; padding: 1px 6px 0; }
@@ -35,7 +35,6 @@
 @media (prefers-reduced-motion: reduce) { .jl-dots, .jl-arrow, .jl-text { transition: none; } }
 /* the box's glass covers its (see-through) outline row too; its outline is drawn over it */
 .composer { border-color: transparent; --gap1l: calc(100% + 2px); --gap1r: calc(100% + 2px); --gap2l: calc(100% + 2px); --gap2r: calc(100% + 2px); }
-.composer::before { inset: -1px; border-radius: inherit; }
 .composer::after { content: ""; position: absolute; inset: -1px; border-radius: inherit; border: 1px solid var(--cm-line); pointer-events: none; transition: border-color 160ms ease;
   /* where something grows out of the box (Sprout.tsx), its top line is left out and the grown shape's outline carries
      it on: up to two stretches, --gap1l to --gap1r and --gap2l to --gap2r, set by the shapes themselves */
@@ -49,8 +48,8 @@
 
 /* the account part of the model picker (AccountChip.tsx AccountSection), under the effort; and the account a reply ran
    on, beside its model */
-.pk-effort { overflow-y: auto; scrollbar-width: none; }
-.pk-effort::-webkit-scrollbar { display: none; }
+.picker:has(.pk-acct) { max-height: min(488px, 78vh); }
+.pk-effort { overflow-y: auto; scrollbar-width: thin; }
 .pk-effort > .pk-er-list { flex: none; }
 .pk-acct { display: flex; flex-direction: column; flex: none; }
 .pk-acct .pk-er { height: auto; min-height: 32px; padding: 4px 8px; }
@@ -155,25 +154,26 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
 .compact-line .cl-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .compact-line.failed { color: var(--bad-ink); }
 .compact-line.failed::before, .compact-line.failed::after { background: color-mix(in srgb, var(--bad) 30%, transparent); }
-.compact-line.running .cl-t { color: transparent; background: linear-gradient(90deg, var(--faint) 0%, var(--faint) 35%, var(--text) 50%, var(--faint) 65%, var(--faint) 100%) 0 0 / 250% 100%;
-  -webkit-background-clip: text; background-clip: text; animation: cl-shimmer 2.2s linear infinite; }
-@keyframes cl-shimmer { from { background-position: 100% 0; } to { background-position: 0% 0; } }
-@media (prefers-reduced-motion: reduce) { .compact-line.running .cl-t { animation: none; color: var(--dim); background: none; } }
+.compact-line.running .cl-t { color: var(--dim); will-change: opacity; animation: cl-shimmer 2s ease-in-out infinite; }
+@keyframes cl-shimmer { 0%, 100% { opacity: 0.56; } 50% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .compact-line.running .cl-t { animation: none; opacity: 1; color: var(--dim); } }
 .turn .compact-line { margin: 8px 0; }
 
 /* something growing up out of the message box's top edge (Sprout.tsx): the box's glass cut to the outline, the box's
    line drawn round it, and the stretch of the box's edge under it covered so the two are one shape */
 .sprout { position: absolute; left: var(--r-l); bottom: 100%; z-index: 5; pointer-events: none; }
 .sprout.down { top: 100%; bottom: auto; }
-.sprout.on { pointer-events: auto; }
-.sprout .sp-glass { position: absolute; inset: 0; background: color-mix(in srgb, var(--panel) var(--glass-opacity), transparent);
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation)); backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation)); }
+.sprout.on { z-index: 6; pointer-events: auto; }
+.sprout.down .sp-glass { position: absolute; inset: 0; pointer-events: none;
+  background: color-mix(in srgb, var(--panel) var(--glass-opacity), transparent);
+  -webkit-backdrop-filter: var(--glass-filter, blur(var(--glass-blur)) saturate(var(--glass-saturation)));
+  backdrop-filter: var(--glass-filter, blur(var(--glass-blur)) saturate(var(--glass-saturation))); }
 .sprout .sp-shape { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
-.sprout .sp-shape .s { fill: none; stroke: var(--cm-line, var(--line-strong)); stroke-width: 1; transition: stroke 160ms ease; }
+.sprout .sp-shape .s { fill: none; stroke: var(--cm-line, var(--outline)); stroke-width: 1; transition: stroke 160ms ease; }
 /* what it holds is cut to the outline with the glass; it stands on the box's edge, in the middle (Sprout.tsx sets its
    left), as wide as it needs, never as wide as the outline happens to be while it reshapes */
 .sprout .sp-clip { position: absolute; inset: 0; overflow: hidden; }
-.sprout .sp-body { position: absolute; left: 0; bottom: 0; width: max-content; opacity: 0; will-change: opacity; }
+.sprout .sp-body { position: absolute; left: 0; bottom: 0; width: max-content; opacity: 0; will-change: opacity, transform; }
 .sprout.down .sp-body { top: 0; bottom: auto; }
 .sprout .sp-leaving { pointer-events: none; }
 
@@ -191,8 +191,10 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
 .btw-a { font-size: 14px; line-height: 1.5; margin-top: 2px; }
 .btw-a.md p { margin: 4px 0; }
 .btw-a.wait { color: var(--faint); }
-.btw-a.wait .dots::after { content: ""; animation: dots 1.2s steps(4) infinite; }
+.btw-a.wait .dots::after { content: "…"; display: inline-block; width: 1.2em; text-align: left; will-change: opacity; animation: dots-pulse 1.2s ease-in-out infinite; }
 .btw-a.err { color: var(--warn); font-size: 13px; }
+.btw-empty { font-size: 13px; line-height: 1.45; color: var(--faint); padding: 2px 0 4px; }
+.btw-empty code { font-family: var(--mono); font-size: 12px; color: var(--dim); background: var(--hover); padding: 1px 5px; border-radius: 4px; }
 /* Code colours (highlight.ts), for code in the chat and lines in the changes sheet. Each is a hue mixed with the
    theme's own text colour, so it comes out light on a dark theme and deep on a light one and keeps its contrast in both;
    comments are the quiet text colour. */
@@ -259,18 +261,47 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
 .slash .sl-list button > span { min-width: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .slash .sl-h { grid-column: 1 / -1; margin: 0; padding: 8px 12px 2px; font-size: 12px; font-weight: 500; color: var(--faint); }
 .slash .slide-hi + .sl-h { padding-top: 2px; }
-/* A step that knows what it ran: its words are a button that opens a small look at the command or file, and at the
-   end of what it printed (Rows.tsx Step). Closed until pressed. */
-.step-t { display: inline-flex; align-items: center; gap: 5px; font: inherit; color: inherit; text-align: left; border-radius: 4px; }
+/* Ephemeral live thinking block: one quiet block of text that animates in while thinking and animates out when done. */
+.thinking-ephemeral {
+  display: grid;
+  grid-template-rows: 1fr;
+  margin: 2px 0 8px;
+  animation: thinking-in 260ms var(--ease) both;
+  transition: grid-template-rows 260ms var(--ease), opacity 220ms ease, margin 260ms var(--ease), transform 240ms var(--ease);
+}
+.thinking-ephemeral.leaving {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  margin: 0;
+  transform: translateY(-3px);
+  pointer-events: none;
+}
+.thinking-ephemeral-in {
+  min-height: 0;
+  overflow: hidden;
+}
+.thinking-ephemeral-text {
+  max-height: 168px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  padding: 2px 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--faint);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.thinking-ephemeral-text::-webkit-scrollbar { display: none; }
+@keyframes thinking-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+.step-t { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; border: 0; background: none; padding: 1px 0; font: inherit; color: inherit; text-align: left; border-radius: 4px; cursor: pointer; }
 .step-t:hover { color: var(--text); }
-.step-t svg { flex: none; opacity: 0; transition: opacity var(--t-fast) ease, transform 180ms var(--ease); }
-.step-t:hover svg, .step-t:focus-visible svg, .step.open .step-t svg { opacity: 1; }
-.step.open .step-t svg { transform: rotate(90deg); }
+.step-t svg { flex: none; opacity: 0.5; transition: opacity var(--t-fast) ease, transform 180ms var(--ease); }
+.step-t:hover svg, .step-t:focus-visible svg { opacity: 1; }
 .step-more { margin: 4px 0 6px; display: grid; gap: 4px; animation: arrive var(--t-mid) var(--ease) backwards; }
-.step-d, .step-out { margin: 0; padding: 6px 10px; border-radius: var(--r-s); background: var(--code-bg); border: 1px solid var(--line);
-  font: 12px/1.5 var(--mono); color: var(--dim); white-space: pre-wrap; word-break: break-word; max-height: 168px; overflow: auto; }
-.step-out { color: var(--faint); }
-.step-out.bad { border-color: color-mix(in srgb, var(--bad) 35%, transparent); color: color-mix(in srgb, var(--bad) 55%, var(--text)); }
 /* Past-chat search in a reply (PastChats.tsx): chat_search's step line opens to the chats it found, best first, the
    top one with the messages around the match; the matched words in --text, the rest --dim */
 .app-tool.past .step-t { padding: 0; font-size: inherit; line-height: inherit; }
@@ -341,7 +372,7 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
 .you-acts .linkish:hover, .turn-acts .linkish:hover, .turn-acts.shown .retry { color: var(--text); text-decoration: none; }
 /* the bubble opened for editing: the same bubble, grown to take the words, with what will happen said under it */
 .you > .you-edit { width: min(80%, 680px); max-width: 80%; padding: 0; background: none; border-radius: 0; white-space: normal; animation: arrive var(--t-mid) var(--ease) backwards; }
-.you-edit textarea { display: block; width: 100%; min-height: 44px; padding: 10px 16px; border-radius: var(--r-l); border: 1px solid var(--line-strong);
+.you-edit textarea { display: block; width: 100%; min-height: 44px; padding: 10px 16px; border-radius: var(--r-l); border: 1px solid var(--outline);
   background: var(--msg-bg); color: var(--msg-ink); font: inherit; line-height: 1.6; resize: none; outline: none; transition: border-color var(--t-fast) ease; }
 .you-edit textarea:focus { border-color: color-mix(in srgb, var(--text) 35%, transparent); }
 .you-note { margin: 6px 4px 0; font-size: 12px; line-height: 1.5; color: var(--faint); text-align: right; }
@@ -358,18 +389,51 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
 .now-line.leaving { overflow: hidden; animation: now-out 300ms ease forwards; pointer-events: none; }
 @keyframes now-in { from { opacity: 0; } }
 @keyframes now-out { from { opacity: 1; max-height: 30px; min-height: var(--h-s); padding: 2px 0; } to { opacity: 0; max-height: 0; min-height: 0; padding: 0; margin: 0; } }
-.now-words { display: inline-grid; min-width: 0; }
+.now-words { display: inline-grid; min-width: 0; will-change: opacity; animation: cl-shimmer 2s ease-in-out infinite; }
 .now-words > .now-t { grid-area: 1 / 1; }
-.now-line .now-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: transparent;
-  background: linear-gradient(90deg, var(--faint) 0%, var(--faint) 35%, var(--text) 50%, var(--faint) 65%, var(--faint) 100%) 0 0 / 250% 100%;
-  -webkit-background-clip: text; background-clip: text; animation: cl-shimmer 2.2s linear infinite; }
-.now-line .now-t.in { animation: cl-shimmer 2.2s linear infinite, now-t-in 300ms var(--ease) both; }
-.now-line .now-t.out { animation: cl-shimmer 2.2s linear infinite, now-t-out 300ms ease both; }
+.now-line .now-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
+.now-line .now-t.in { animation: now-t-in 300ms var(--ease) both; }
+.now-line .now-t.out { animation: now-t-out 300ms ease both; }
 @keyframes now-t-in { from { opacity: 0; transform: translateY(4px); } }
 @keyframes now-t-out { to { opacity: 0; transform: translateY(-4px); } }
 .now-line .now-time { flex: none; color: var(--faint); font-variant-numeric: tabular-nums; }
+
+/* Incremental streaming reveal: newly appended tokens and blocks settle smoothly without re-animating settled text */
+@keyframes stream-in-kf {
+  from { opacity: 0; transform: translateY(2px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes stream-block-kf {
+  from { opacity: 0; transform: translateY(3px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes stream-dot-pulse {
+  0%, 100% { opacity: 0.28; transform: scale(0.86); }
+  50% { opacity: 0.85; transform: scale(1); }
+}
+.prose .stream-in {
+  display: inline;
+  animation: stream-in-kf 180ms cubic-bezier(.22, 1, .36, 1) both;
+}
+.prose .stream-block-in {
+  animation: stream-block-kf 200ms cubic-bezier(.22, 1, .36, 1) both;
+}
+.prose .stream-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 5px;
+  border-radius: 50%;
+  background: var(--dim);
+  vertical-align: 1px;
+  animation: stream-dot-pulse 1.1s ease-in-out infinite;
+  pointer-events: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .now-line, .now-line .now-t { animation: none; }
-  .now-line .now-t { color: var(--dim); background: none; }
+  .now-line, .now-words, .now-line .now-t, .thinking-ephemeral { animation: none; transition: none; }
+  .now-words { opacity: 1; }
+  .now-line .now-t { color: var(--dim); }
   .now-line .now-t.out { display: none; }
+  .prose .stream-in, .prose .stream-block-in, .prose .stream-dot { animation: none; }
 }

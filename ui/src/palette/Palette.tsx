@@ -25,6 +25,8 @@ import { chatHasChanges, changesClose } from "../changes/Changes";
 import { sayInTab } from "../chat/PullBar";
 import { ProjectIcon, isGame } from "../ui/projectIcon";
 import { unarchive } from "../settings/Chats";
+import { bare } from "../remote/route";
+import { groupProjects } from "../sidebar/ProjectBar";
 import "./palette.css";
 
 /* `say`: the name the tab holds a moment once it is picked (a chat, a project: what the page then shows) */
@@ -69,16 +71,30 @@ function actions(): Item[] {
 
 /* every chat of the user's (open first, then saved, newest first): not experts' or the researcher's */
 function chats(): { id: string; name: string; project: string; busy: boolean; updated: number; open: boolean }[] {
-  const s = store.get(), seen = new Set<string>(), out: any[] = [];
+  const s = store.get(), byBare = new Map<string, { id: string; name: string; project: string; busy: boolean; updated: number; open: boolean }>();
   const isAgentOwned = (c: any) =>
     !!c.persistent ||
     !!c.agentOwner ||
     !!c.agent_owner ||
     s.directorChatIds.includes(c.id) ||
     s.agentChatIds.includes(c.id);
-  for (const c of s.chats) if (!c.helper && !isAgentOwned(c) && (c.started || c.busy)) { seen.add(c.id); out.push({ id: c.id, name: c.name, project: c.project, busy: c.busy, updated: 0, open: true }); }
-  for (const c of (s.saved.chats || []) as any[]) if (!c.parent && !isAgentOwned(c) && !seen.has(c.id)) { seen.add(c.id); out.push({ id: c.id, name: c.name, project: c.project || "", busy: false, updated: c.updated || 0, open: false }); }
-  return out;
+  const openRank = (c: { id: string; busy: boolean }) => (c.id === H.current ? 4 : 0) + (c.busy ? 2 : 0);
+  for (const c of s.chats) {
+    if (c.helper || isAgentOwned(c) || !(c.started || c.busy)) continue;
+    const rawId = bare(c.id);
+    const cand = { id: c.id, name: c.name, project: c.project, busy: c.busy, updated: 0, open: true };
+    const prev = byBare.get(rawId);
+    if (!prev || openRank(cand) > openRank(prev)) byBare.set(rawId, cand);
+  }
+  for (const c of (s.saved.chats || []) as any[]) {
+    if (c.parent || isAgentOwned(c)) continue;
+    const rawId = bare(c.id);
+    const cand = { id: c.id, name: c.name, project: c.project || "", busy: false, updated: c.updated || 0, open: false };
+    const prev = byBare.get(rawId);
+    if (prev && (prev.open || prev.updated >= cand.updated)) continue;
+    byBare.set(rawId, cand);
+  }
+  return [...byBare.values()];
 }
 const projName = (path: string) => { if (!path) return "Chats"; const pr = store.get().projects.find((x) => x.path === path); return pr ? pr.name : H.prName(path); };
 
@@ -111,7 +127,18 @@ function build(mode: Mode, q: string, hits: Hit[]): { group: string; items: Item
   }
   const acts = actions().map((x: any) => ({ ...x, score: score(x.title, typed, x.also) })).filter((x) => x.score > 0);
   const named = chats().map((c) => chatItem(c, score(c.name, typed, projName(c.project)))).filter((x) => x.score > 0);
-  const projs: Item[] = store.get().projects.map((p) => ({ key: "p:" + p.path, group: "Projects", title: p.name, icon: <ProjectIcon game={isGame(p)} w={1.5} />, sub: p.machine ? "On another computer" : "Project", score: score(p.name, typed), say: p.name, go: () => { leaveWindows(); host.showProject(p.path, "chat"); } })).filter((x) => x.score > 0);
+  const projs: Item[] = groupProjects(store.get().projects, store.get().machines)
+    .map((g) => ({
+      key: "p:" + g.primary.path,
+      group: "Projects",
+      title: g.name,
+      icon: <ProjectIcon game={isGame(g.primary)} w={1.5} />,
+      sub: g.where ? "On " + g.where : "Project",
+      score: score(g.name, typed),
+      say: g.name,
+      go: () => { leaveWindows(); host.showProject(g.primary.path, "chat"); },
+    }))
+    .filter((x) => x.score > 0);
   /* archived chats are found by name only: choosing one takes it out of the archive and opens it */
   const kept: Item[] = (((store.get().saved as any).archived || []) as any[]).map((c) => ({ key: "r:" + c.id, group: "Archived chats", title: "Archived: " + (c.name || "Chat"), icon: I.chat, say: c.name || "Chat",
     sub: projName(c.project || "") + (c.updated ? " · " + ago(c.updated) : "") + " · Opens it and puts it back in the sidebar", score: score(c.name || "", typed), go: () => { leaveWindows(); unarchive(c.id, true); } })).filter((x) => x.score > 0);
@@ -147,7 +174,7 @@ const still = () => typeof matchMedia === "function" && matchMedia("(prefers-red
 /* the palette: the box to type in, the rows found, and the keys at its foot. `drawer`: held by the tab's drawer, where
    it stays drawn (as it was) while the drawer shrinks back into the tab */
 export function PaletteBody({ drawer }: { drawer?: boolean }) {
-  const st = pal.use(), projects = useStore((s) => s.projects), saved = useStore((s) => s.saved), open = useStore((s) => s.chats);
+  const st = pal.use(), projects = useStore((s) => s.projects), machines = useStore((s) => s.machines), saved = useStore((s) => s.saved), open = useStore((s) => s.chats);
   const [q, setQ] = useState(""), [at, setAt] = useState(0), [hits, setHits] = useState<Hit[]>([]), [looking, setLooking] = useState(false), [picked, setPicked] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null), list = useRef<HTMLDivElement>(null), pill = useRef<HTMLDivElement>(null), chip = useRef<HTMLButtonElement>(null), asked = useRef(0);
   const slide = useSlide(list, pill, ".pal-row.on");
@@ -174,7 +201,7 @@ export function PaletteBody({ drawer }: { drawer?: boolean }) {
 
   /* (closed, the rows stay as they were while the drawer shrinks away) */
   const last = useRef<{ group: string; items: Item[] }[]>([]);
-  const groups = useMemo(() => (st.open ? build(st.mode, q, hits) : last.current), [st.open, st.mode, q, hits, projects, saved, open]);
+  const groups = useMemo(() => (st.open ? build(st.mode, q, hits) : last.current), [st.open, st.mode, q, hits, projects, machines, saved, open]);
   last.current = groups;
   const flat = groups.flatMap((g) => g.items);
   const sel = Math.min(at, Math.max(0, flat.length - 1));

@@ -8,7 +8,8 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::Command,
-    sync::LazyLock,
+    sync::{LazyLock, Mutex, OnceLock},
+    time::{Duration, Instant, SystemTime},
 };
 
 use serde_json::{Map, Value, json};
@@ -43,8 +44,45 @@ pub struct Paths {
     pub cli_exe: Option<PathBuf>,
 }
 
+static STARTUP_EXE: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+/// The running program's path on disk, resilient to in-place binary replacement on Linux.
+/// When a running Linux executable is overwritten/unlinked without restarting the process,
+/// `/proc/self/exe` (`std::env::current_exe()`) has `" (deleted)"` appended to its filename,
+/// causing child spawns (`--mcp-bridge`, `--board-hook`, git askpass) to fail with ENOENT.
+/// Strips trailing `" (deleted)"` when the underlying file exists, and falls back to the
+/// path observed at startup if the binary was renamed before being unlinked.
+pub fn current_exe() -> Option<PathBuf> {
+    let startup = STARTUP_EXE.get_or_init(|| env::current_exe().ok().map(|p| resolve_current_exe(p, None)));
+    match (env::current_exe().ok(), startup.as_deref()) {
+        (Some(raw), s) => Some(resolve_current_exe(raw, s)),
+        (None, Some(s)) => Some(s.to_path_buf()),
+        (None, None) => None,
+    }
+}
+
+fn resolve_current_exe(raw: PathBuf, startup: Option<&Path>) -> PathBuf {
+    if raw.is_file() {
+        return raw;
+    }
+    if let Some(stripped) = raw
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_suffix(" (deleted)"))
+        .filter(|n| !n.is_empty())
+        .map(|n| raw.with_file_name(n))
+        && stripped.is_file()
+    {
+        return stripped;
+    }
+    if let Some(s) = startup.filter(|s| s.is_file()) {
+        return s.to_path_buf();
+    }
+    raw
+}
+
 pub static PATHS: LazyLock<Paths> = LazyLock::new(|| {
-    let mut install = env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
+    let mut install = current_exe().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
     // the Mac app keeps the packaged tools in Contents/Resources/tools (code signing wants only programs in Contents/MacOS)
     let mac_tools = install.join("..").join("Resources").join("tools");
     if cfg!(target_os = "macos") && mac_tools.join("fridae-cli").exists() {
@@ -100,7 +138,7 @@ fn test_run_alive(pid: u32, folder: &Path) -> bool {
     #[cfg(unix)]
     {
         let _ = folder;
-        Command::new("kill").args(["-0", &pid.to_string()]).stderr(std::process::Stdio::null()).run_status().is_ok_and(|s| s.success())
+        unsafe { libc::kill(pid as libc::pid_t, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) }
     }
     #[cfg(not(unix))]
     {
@@ -226,6 +264,26 @@ pub fn own_group(c: &mut Command) {
     }
     #[cfg(not(unix))]
     let _ = c;
+}
+
+/// Lowers the spawned process's scheduling priority so background indexing spares interactive work.
+pub fn low_priority(c: &mut Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: `libc::setpriority` is a direct syscall and safe between fork and exec.
+        unsafe {
+            c.pre_exec(|| {
+                libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+                Ok(())
+            });
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(NO_WINDOW | 0x0000_4000);
+    }
 }
 
 /// Ends what a finished turn left running in its process group (Cursor's worker-server), without holding up the turn.
@@ -380,12 +438,16 @@ pub fn signal_group(group: u32, sig: &str) -> bool {
         if sig == "-0" {
             return group_has_live_member(group);
         }
-        Command::new("kill")
-            .args([sig, "--", &format!("-{group}")])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .run_status()
-            .is_ok_and(|s| s.success())
+        let sig_num = match sig {
+            "-0" | "0" => 0,
+            "-TERM" | "TERM" | "-15" => libc::SIGTERM,
+            "-KILL" | "KILL" | "-9" => libc::SIGKILL,
+            "-INT" | "INT" | "-2" => libc::SIGINT,
+            "-HUP" | "HUP" | "-1" => libc::SIGHUP,
+            _ => return false,
+        };
+        let rc = unsafe { libc::kill(-(group as libc::pid_t), sig_num) };
+        rc == 0
     }
     #[cfg(not(unix))]
     {
@@ -560,9 +622,24 @@ impl<R: std::io::BufRead> Iterator for CappedLines<R> {
     }
 }
 
-/// Variables of a Claude Code that runs the app (while developing it): a Claude child given them would think it runs
-/// inside that one (nested-session checks, its messaging socket). Removed from every AI's process.
-pub const CLAUDE_SESSION_VARS: [&str; 6] = ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_PID", "CLAUDE_AGENT_SDK_VERSION"];
+/// Variables of a host Claude Code or Electron desktop session that runs the app: a child given them would inherit
+/// nested-session guards, forced effort overrides (`CLAUDE_EFFORT`), host messaging sockets, or `ELECTRON_RUN_AS_NODE`.
+/// Removed from every AI's process.
+pub const CLAUDE_SESSION_VARS: [&str; 13] = [
+    "CLAUDECODE",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_HOST_SESSION_ID",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_SESSION_ATTENDED",
+    "CLAUDE_CODE_MESSAGING_SOCKET",
+    "CLAUDE_CODE_MESSAGING_TOKEN",
+    "CLAUDE_CODE_EXECPATH",
+    "CLAUDE_CODE_DESKTOP_APP_VERSION",
+    "CLAUDE_PID",
+    "CLAUDE_AGENT_SDK_VERSION",
+    "CLAUDE_EFFORT",
+    "ELECTRON_RUN_AS_NODE",
+];
 
 /// Provider API keys that would make an AI bill an API account instead of the plan the user signed in with. Removed
 /// from that AI's process. The Gemini keys stay where nothing else would use them: the app's textures read them
@@ -770,6 +847,8 @@ pub fn app_secrets() -> Vec<PathBuf> {
         crate::github::folder(),
         // remote control: this host's private key, the key the saved tokens are sealed with, and the paired computers
         crate::remote_common::folder(),
+        // Website Logins vault for browser automation (never readable by agents via file tools)
+        private_dir().join("site-credentials.json"),
     ]
     .into_iter()
     // the second accounts' and Fridae's own OpenCode sign-in files: those files only, never the folders around them,
@@ -923,6 +1002,12 @@ fn store() -> Store {
 }
 
 /// What one running app knows of the guarded settings.
+type FileStamp = Option<(Option<SystemTime>, u64)>;
+
+fn file_stamp(p: &Path) -> FileStamp {
+    fs::metadata(p).ok().map(|m| (m.modified().ok(), m.len()))
+}
+
 #[derive(Default)]
 pub struct Guard {
     known: Map<String, Value>,
@@ -930,6 +1015,8 @@ pub struct Guard {
     version: u64,
     /// what was put back at start, for the page, until the user answers it
     at_start: Option<StartNote>,
+    /// Cached `(config_stamp, copy_stamp)` so repeated `check_settings()` turns skip disk `CopyLock` + JSON parse.
+    last_meta: Option<(FileStamp, FileStamp)>,
 }
 
 #[derive(Clone)]
@@ -1224,7 +1311,7 @@ fn start_in(st: &Store) -> Guard {
             write_with(st, &file);
         }
         write_copy(st, 1, &file);
-        return Guard { known: file, version: 1, at_start: None };
+        return Guard { known: file, version: 1, at_start: None, last_meta: Some((file_stamp(&st.config), file_stamp(&st.copy))) };
     };
     let mut changes: Vec<(String, String)> = GUARDED.iter().filter(|k| file.get(**k) != copy.get(**k)).map(|k| (k.to_string(), describe_change(k, file.get(*k), copy.get(*k)))).collect();
     let mut at_start = None;
@@ -1238,7 +1325,7 @@ fn start_in(st: &Store) -> Guard {
         }
         at_start = Some(StartNote { changes, file: file_ok, kept: copy.clone(), unreadable: broken });
     }
-    Guard { known: copy, version, at_start }
+    Guard { known: copy, version, at_start, last_meta: Some((file_stamp(&st.config), file_stamp(&st.copy))) }
 }
 
 fn update_in<R>(g: &mut Guard, st: &Store, change: impl FnOnce(&mut Map<String, Value>) -> R) -> R {
@@ -1269,6 +1356,7 @@ fn update_in<R>(g: &mut Guard, st: &Store, change: impl FnOnce(&mut Map<String, 
         write_copy(st, g.version, &g.known);
     }
     write_config(&st.config, &cfg);
+    g.last_meta = Some((file_stamp(&st.config), file_stamp(&st.copy)));
     out
 }
 
@@ -1286,6 +1374,7 @@ fn check_in(g: &mut Guard, st: &Store) -> Vec<String> {
         }
     }
     back.extend(other_window);
+    g.last_meta = Some((file_stamp(&st.config), file_stamp(&st.copy)));
     back
 }
 
@@ -1418,6 +1507,16 @@ fn take_file_values(cfg: &mut Map<String, Value>, note: &StartNote, known_now: &
 pub fn check_settings() -> Vec<String> {
     let _held = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let st = store();
+    if cfg!(not(test)) {
+        let stamps = (file_stamp(&st.config), file_stamp(&st.copy));
+        let g = GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(guard) = g.as_ref()
+            && stamps.0.is_some()
+            && guard.last_meta == Some(stamps)
+        {
+            return Vec::new();
+        }
+    }
     let _across = CopyLock::take(&st.copy);
     let mut g = guard_locked(&st);
     check_in(g.as_mut().expect("started"), &st)
@@ -1457,35 +1556,130 @@ fn keep_unreadable(path: &Path) {
     let _ = fs::copy(path, path.with_file_name(format!("config.json.bad-{}", stamp())));
 }
 
-fn write_config(path: &Path, cfg: &Map<String, Value>) {
-    let Some(dir) = path.parent() else { return };
-    let _ = fs::create_dir_all(dir);
-    if let Ok(text) = serde_json::to_string_pretty(cfg) {
-        // a name no other write uses, even in the same second from another thread
-        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let tmp = dir.join(format!(".config.json.{}-{}-{n}.tmp", std::process::id(), stamp()));
-        // on disk before it replaces the old file (a power cut just after leaves the old or the new, never an empty one)
-        let written = fs::File::create(&tmp).and_then(|mut f| {
-            use std::io::Write;
-            f.write_all(text.as_bytes())?;
-            f.sync_all()
-        });
-        if written.is_err() {
-            let _ = fs::remove_file(&tmp);
-            return;
-        }
-        // Windows refuses a rename over a file another program has open for a moment (a virus scanner): tried again
-        for attempt in 0..5 {
-            if fs::rename(&tmp, path).is_ok() {
-                *CONFIG_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((path.to_path_buf(), config_sig(path), cfg.clone()));
-                return;
+/// Tune the Linux glibc allocator before spawning threads so short-lived HTTP/indexing threads do not retain
+/// per-thread arenas or 32 MiB mmap thresholds (cuts multi-thread peak RSS ~30%).
+pub fn tune_allocator() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        const M_MMAP_THRESHOLD: libc::c_int = -3;
+        const M_ARENA_MAX: libc::c_int = -8;
+        unsafe {
+            if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
+                libc::mallopt(M_ARENA_MAX, 2);
             }
-            if attempt < 4 {
-                std::thread::sleep(std::time::Duration::from_millis(100));
+            if std::env::var_os("MALLOC_MMAP_THRESHOLD_").is_none() {
+                libc::mallopt(M_MMAP_THRESHOLD, 1024 * 1024);
             }
         }
+    }
+}
+
+/// Ask glibc on Linux to return freed heap pages back to the OS after large startup/index/eviction work.
+pub fn return_freed_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
+/// Resolve symlink targets up to 40 hops so atomic replace updates the symlink's target instead of clobbering the link.
+pub fn resolve_symlink_target(path: &Path) -> PathBuf {
+    let mut cur = path.to_path_buf();
+    for _ in 0..40 {
+        match fs::symlink_metadata(&cur) {
+            Ok(meta) if meta.file_type().is_symlink() => match fs::read_link(&cur) {
+                Ok(next) => {
+                    cur = if next.is_absolute() {
+                        next
+                    } else {
+                        cur.parent().map(|p| p.join(&next)).unwrap_or(next)
+                    };
+                }
+                Err(_) => break,
+            },
+            _ => break,
+        }
+    }
+    cur
+}
+
+/// Atomically rename `tmp` over `target`, retrying up to 20× on transient Windows sharing/AV locks while verifying
+/// target metadata has not changed underneath.
+pub fn rename_over(tmp: &Path, target: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        type MetaSig = (u64, u64, u64, bool);
+        let sig = |p: &Path| -> Option<MetaSig> {
+            fs::metadata(p).ok().map(|m| (m.creation_time(), m.last_write_time(), m.file_size(), m.permissions().readonly()))
+        };
+        let initial = sig(target);
+        for attempt in 0..20 {
+            match fs::rename(tmp, target) {
+                Ok(()) => return Ok(()),
+                Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 33)) && attempt < 19 => {
+                    if sig(target) != initial {
+                        return Err(e);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        unreachable!()
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(tmp, target)
+    }
+}
+
+/// Crash-safe atomic write via a unique sibling temp file + `sync_all()` + `rename_over`. When `private` is true,
+/// Unix permissions are set to `0o600` before writing. When `follow_symlink` is true, symlink targets are preserved.
+pub fn write_atomic_with<F>(path: &Path, private: bool, follow_symlink: bool, write_fn: F) -> std::io::Result<()>
+where
+    F: FnOnce(&mut fs::File) -> std::io::Result<()>,
+{
+    let target = if follow_symlink { resolve_symlink_target(path) } else { path.to_path_buf() };
+    let dir = target.parent().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "path has no parent"))?;
+    fs::create_dir_all(dir)?;
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let base = target.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "file".into());
+    let tmp = dir.join(format!(".{base}.{}-{}-{n}.tmp", std::process::id(), stamp()));
+    let mut open = fs::OpenOptions::new();
+    open.write(true).create_new(true);
+    #[cfg(unix)]
+    if private {
+        std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+    }
+    let write_res = open.open(&tmp).and_then(|mut f| {
+        write_fn(&mut f)?;
+        f.sync_all()
+    });
+    if let Err(e) = write_res {
         let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = rename_over(&tmp, &target) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Crash-safe atomic write of `bytes` to `path` (`sync_all()` + unique sibling temp + Windows retry).
+pub fn write_atomic_file(path: &Path, bytes: &[u8], private: bool) -> std::io::Result<()> {
+    use std::io::Write;
+    write_atomic_with(path, private, false, |f| f.write_all(bytes))
+}
+
+fn write_config(path: &Path, cfg: &Map<String, Value>) {
+    use std::io::Write;
+    if let Ok(text) = serde_json::to_string_pretty(cfg) {
+        if write_atomic_with(path, false, true, |f| f.write_all(text.as_bytes())).is_ok() {
+            *CONFIG_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((path.to_path_buf(), config_sig(path), cfg.clone()));
+        }
     }
 }
 
@@ -1565,6 +1759,95 @@ pub const BROWSERS: [&str; 7] = ["msedge", "chrome", "google-chrome", "google-ch
 /// the AIs' programs in (Claude Code and Cursor in ~/.local/bin, OpenCode in ~/.opencode/bin), Homebrew's, and on
 /// Linux npm's user folder, Linuxbrew's and snaps', each once, ahead of what the app was given.
 #[cfg_attr(windows, allow(dead_code))]
+/// Capture `PATH`, `__MISE_DIFF`, and `JAVA_HOME` from the user's real login shell (single-threaded at boot) with a
+/// 3.5s timeout and macOS `launchctl getenv PATH` fallback, so CLIs installed via `nvm`/`fnm`/`mise`/`volta`/`cargo`/
+/// `bun`/`pyenv` are found even when launched from Finder/Dock/systemd.
+#[cfg(unix)]
+pub fn capture_login_env() -> Vec<(String, String)> {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    const BEGIN: &str = "__FRIDAE_ENV_BEGIN__";
+    const END: &str = "__FRIDAE_ENV_END__";
+    const KEYS: [&str; 3] = ["PATH", "__MISE_DIFF", "JAVA_HOME"];
+
+    let shell = env::var("SHELL")
+        .ok()
+        .filter(|s| !s.is_empty() && Path::new(s).is_file())
+        .unwrap_or_else(|| if cfg!(target_os = "macos") { "/bin/zsh".into() } else { "/bin/bash".into() });
+    let shell_name = Path::new(&shell).file_name().and_then(|s| s.to_str()).unwrap_or("");
+    let script = if shell_name == "fish" {
+        format!("printf '%s\\n' '{BEGIN}'; /usr/bin/env; printf '%s\\n' '{END}'")
+    } else if shell_name == "nu" {
+        format!("print '{BEGIN}'; ^/usr/bin/env; print '{END}'")
+    } else {
+        format!("trap - DEBUG 2>/dev/null || true; printf '%s\\n' '{BEGIN}'; /usr/bin/env; printf '%s\\n' '{END}'")
+    };
+
+    let mut cmd = Command::new(&shell);
+    if shell_name == "fish" || shell_name == "nu" {
+        cmd.args(["-l", "-c", &script]);
+    } else {
+        cmd.args(["-i", "-l", "-c", &script]);
+    }
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    own_group(&mut cmd);
+
+    let mut out_vars: Vec<(String, String)> = Vec::new();
+    if let Ok(mut child) = cmd.spawn() {
+        let pgid = child.id();
+        let mut stdout = child.stdout.take();
+        let reader = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(ref mut r) = stdout {
+                let _ = r.take(512 * 1024).read_to_end(&mut buf);
+            }
+            buf
+        });
+        let deadline = Instant::now() + Duration::from_millis(3500);
+        let mut finished = false;
+        while Instant::now() < deadline {
+            if let Ok(Some(_)) = child.try_wait() {
+                finished = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if !finished {
+            signal_group(pgid, "-KILL");
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Ok(raw) = reader.join() {
+            let text = String::from_utf8_lossy(&raw);
+            if let Some(after) = text.split(BEGIN).nth(1) {
+                let body = after.split(END).next().unwrap_or(after);
+                for line in body.lines() {
+                    if let Some((k, v)) = line.split_once('=') {
+                        if KEYS.contains(&k) && !v.is_empty() && !out_vars.iter().any(|(ek, _)| ek == k) {
+                            out_vars.push((k.to_string(), v.to_string()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    if !out_vars.iter().any(|(k, _)| k == "PATH") {
+        if let Ok(o) = Command::new("/bin/launchctl").args(["getenv", "PATH"]).output() {
+            if o.status.success() {
+                let p = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                if !p.is_empty() {
+                    out_vars.push(("PATH".into(), p));
+                }
+            }
+        }
+    }
+    out_vars
+}
+
 pub fn gui_path(home: &Path, mac: bool, now: &[PathBuf]) -> Vec<PathBuf> {
     let mut dirs = vec![home.join(".local").join("bin"), home.join(".opencode").join("bin")];
     if mac {
@@ -1773,7 +2056,24 @@ pub fn real_as_far_as_exists(p: &Path) -> PathBuf {
     }
 }
 
+static BLENDER_CACHE: LazyLock<Mutex<Option<(Instant, Option<PathBuf>)>>> = LazyLock::new(|| Mutex::new(None));
+
 pub fn find_blender() -> Option<PathBuf> {
+    if cfg!(not(test)) {
+        if let Some((at, cached)) = BLENDER_CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+            && at.elapsed() < Duration::from_secs(60)
+        {
+            return cached.clone();
+        }
+    }
+    let found = find_blender_uncached();
+    if cfg!(not(test)) {
+        *BLENDER_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), found.clone()));
+    }
+    found
+}
+
+fn find_blender_uncached() -> Option<PathBuf> {
     if let Some(p) = env::var("RBXKIT_BLENDER").ok().map(PathBuf::from).filter(|p| p.exists()) {
         return Some(p);
     }
@@ -2066,6 +2366,7 @@ pub enum Runs {
     Always,
     Find,
     Git,
+    Flagged,
 }
 
 pub const ARG_RUNNERS: &[(&str, Runs)] = {
@@ -2081,6 +2382,7 @@ pub const ARG_RUNNERS: &[(&str, Runs)] = {
         ("expect", Always),
         ("find", Find),
         ("git", Git),
+        ("rg", Flagged), ("sort", Flagged), ("tree", Flagged), ("file", Flagged), ("date", Flagged),
     ]
 };
 
@@ -2193,8 +2495,8 @@ pub fn git_runs(words: &[String]) -> Option<Vec<String>> {
         let head = a.split('=').next().unwrap_or("");
         n.starts_with("--") && head.starts_with("--") && head.len() >= 4 && n.starts_with(head)
     };
-    if rest.iter().any(|a| long_is(a, "--output") || (matches!(sub, "format-patch" | "archive") && (*a == "-o" || a.starts_with("-o")))) {
-        // writes git's text where it is told: never approved by the app
+    if rest.iter().any(|a| long_is(a, "--output") || long_is(a, "--ext-diff") || (matches!(sub, "format-patch" | "archive") && (*a == "-o" || a.starts_with("-o")))) {
+        // writes git's text where it is told or invokes external diff commands: never approved by the app
         runs = true;
     }
     let mut takes = |names: &[&str], short_joined: bool| {
@@ -2316,9 +2618,14 @@ fn runner_in_for(words: &[String], win: bool) -> Option<(&'static str, Vec<Strin
     match runs {
         Runs::Git => git_runs(words).map(|p| (*name, p)),
         Runs::Find => {
-            let at: Vec<usize> = words.iter().enumerate().filter(|(_, w)| matches!(w.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir")).map(|(k, _)| k).collect();
-            (!at.is_empty()).then(|| (*name, at.iter().flat_map(|k| words[k + 1..].iter().take_while(|w| !matches!(w.as_str(), ";" | "+" | r"\;")).cloned()).collect()))
+            let exec_at: Vec<usize> = words.iter().enumerate().filter(|(_, w)| matches!(w.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir")).map(|(k, _)| k).collect();
+            if !exec_at.is_empty() {
+                return Some((*name, exec_at.iter().flat_map(|k| words[k + 1..].iter().take_while(|w| !matches!(w.as_str(), ";" | "+" | r"\;")).cloned()).collect()));
+            }
+            let write_at: Vec<usize> = words.iter().enumerate().filter(|(_, w)| matches!(w.as_str(), "-delete" | "-fprint" | "-fprint0" | "-fprintf" | "-fls")).map(|(k, _)| k).collect();
+            (!write_at.is_empty()).then(|| (*name, write_at.iter().map(|k| words[*k].clone()).collect()))
         }
+        Runs::Flagged => flagged_runs(name, &words[1..]).map(|p| (*name, p)),
         Runs::Always => {
             // the program it runs: past its options (and their values), numbers and durations, and `NAME=value`; a
             // shell's or su's `-c` script
@@ -2343,6 +2650,54 @@ fn runner_in_for(words: &[String], win: bool) -> Option<(&'static str, Vec<Strin
             Some((*name, inner))
         }
     }
+}
+
+/// Dangerous write/exec flags on otherwise-read-only CLI tools (ported from Ferrum's read_only_command guard):
+/// `rg --pre`, `sort --compress-program`/`-o`/`--output`, `tree -o`, `file -C`/`--compile`, `date -s`/`--set`.
+fn flagged_runs(name: &str, args: &[String]) -> Option<Vec<String>> {
+    let mut payload = Vec::new();
+    let mut hit = false;
+    let short_has = |a: &str, ch: char| a.starts_with('-') && !a.starts_with("--") && a.len() >= 2 && a[1..].contains(ch);
+    for (idx, arg) in args.iter().enumerate() {
+        let a = arg.as_str();
+        if a == "--" {
+            break;
+        }
+        match name {
+            "rg" if a == "--pre" || a.starts_with("--pre=") => {
+                hit = true;
+                let v = a.split_once('=').map(|x| x.1).or_else(|| args.get(idx + 1).map(String::as_str)).unwrap_or("");
+                if !v.is_empty() {
+                    payload.push(v.to_string());
+                }
+            }
+            "sort" if a == "--compress-program" || a.starts_with("--compress-program=") => {
+                hit = true;
+                let v = a.split_once('=').map(|x| x.1).or_else(|| args.get(idx + 1).map(String::as_str)).unwrap_or("");
+                if !v.is_empty() {
+                    payload.push(v.to_string());
+                }
+            }
+            "sort" if a == "--output" || a.starts_with("--output=") || short_has(a, 'o') => {
+                hit = true;
+                payload.push(a.to_string());
+            }
+            "tree" if a == "-o" || a.starts_with("-o") && !a.starts_with("--") => {
+                hit = true;
+                payload.push(a.to_string());
+            }
+            "file" if a == "--compile" || short_has(a, 'C') => {
+                hit = true;
+                payload.push(a.to_string());
+            }
+            "date" if a == "--set" || a.starts_with("--set=") || short_has(a, 's') => {
+                hit = true;
+                payload.push(a.to_string());
+            }
+            _ => {}
+        }
+    }
+    hit.then_some(payload)
 }
 
 /// Whether what a runner runs reads other programs' settings: an Always runner's program (and a runner it runs, in
@@ -3085,6 +3440,66 @@ mod job_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dangerous_flags_on_read_only_tools_are_blocked() {
+        let allow: Vec<String> = ["rg", "sort", "find", "git", "tree", "file", "date"].iter().map(|s| s.to_string()).collect();
+        let blocked = [
+            "rg --pre sh pattern .",
+            "rg --pre=sh pattern .",
+            "sort --compress-program=sh a.txt",
+            "sort -o /tmp/out a.txt",
+            "sort -uo /tmp/out a.txt",
+            "sort --output=/tmp/out a.txt",
+            "find . -name '*.tmp' -delete",
+            "find . -fprint /tmp/out",
+            "find . -fprintf /tmp/out '%p\\n'",
+            "find . -fls /tmp/out",
+            "git diff --ext-diff HEAD",
+            "tree -o /tmp/out",
+            "file -C -m /tmp/magic",
+            "file --compile",
+            "date -s '2026-01-01'",
+            "date --set='2026-01-01'",
+        ];
+        for cmd in blocked {
+            assert!(!command_allowed_in(cmd, &allow, Shell::Sh, &|_| false), "must refuse dangerous flag: {cmd}");
+        }
+        let safe = [
+            "rg pattern src/",
+            "sort -u a.txt",
+            "find . -name '*.rs'",
+            "git diff HEAD",
+            "tree -L 2",
+            "file Cargo.toml",
+            "date -u",
+        ];
+        for cmd in safe {
+            assert!(command_allowed_in(cmd, &allow, Shell::Sh, &|_| false), "must allow safe invocation: {cmd}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_preserves_symlink_target_and_private_mode() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = super::test_dir("atomic-write");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let real = dir.join("real.json");
+        let link = dir.join("link.json");
+        std::fs::write(&real, b"old").unwrap();
+        symlink(&real, &link).unwrap();
+        write_atomic_with(&link, false, true, |f| std::io::Write::write_all(f, b"new")).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "symlink preserved");
+        assert_eq!(std::fs::read(&real).unwrap(), b"new");
+
+        let secret = dir.join("secret.key");
+        write_atomic_file(&secret, b"topsecret", true).unwrap();
+        let mode = std::fs::metadata(&secret).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_stat_line_gives_its_state_and_group_whatever_the_name() {
         assert_eq!(stat_state_group("4242 (sh) Z 1 4242 4242 0 -1"), Some(('Z', 4242)));
@@ -4087,5 +4502,26 @@ mod tests {
         assert_eq!(checked("learning_models", &json!({"claude": "sonnet"})).0, Some(json!({"claude": "sonnet"})));
         assert!(checked("learning_models", &json!({"claude": 3})).0.is_none());
         assert!(checked("skills_merge", &json!(true)).0.is_none(), "on or off, as the spec says");
+    }
+
+    #[test]
+    fn current_exe_strips_linux_deleted_suffix_and_falls_back_to_startup() {
+        let dir = test_dir("current-exe");
+        fs::create_dir_all(&dir).unwrap();
+        let live = dir.join("fridae-headless");
+        fs::write(&live, b"bin").unwrap();
+
+        assert_eq!(resolve_current_exe(live.clone(), None), live);
+        assert_eq!(resolve_current_exe(dir.join("fridae-headless (deleted)"), None), live);
+        assert_eq!(resolve_current_exe(dir.join("fridae-headless.old (deleted)"), Some(&live)), live);
+
+        let lit_dir = dir.join("literal");
+        fs::create_dir_all(&lit_dir).unwrap();
+        let literal_deleted = lit_dir.join("fridae-headless (deleted)");
+        fs::write(&literal_deleted, b"literal").unwrap();
+        assert_eq!(resolve_current_exe(literal_deleted.clone(), Some(&live)), literal_deleted);
+
+        let missing = dir.join("nope (deleted)");
+        assert_eq!(resolve_current_exe(missing.clone(), Some(&dir.join("also-missing"))), missing);
     }
 }

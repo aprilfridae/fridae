@@ -7,11 +7,11 @@
  * containment (`FRIDAE_WORKSPACE`) before forwarding JSON-RPC `tools/call`
  * requests (single or batch) to `dist/mcp-server.mjs`.
  */
-import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { PassThrough } from "node:stream";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SERVER = path.join(HERE, "dist", "mcp-server.mjs");
@@ -270,7 +270,7 @@ function inspectToolCall(name, args) {
 // Forward allowed tool list strictly from env or CLI args, failing closed to read-only.
 const cliArgs = process.argv.slice(2);
 const toolsEnv = String(process.env.FRIDAE_AGY_FAST_TOOLS || "").trim();
-const serverArgs = [SERVER];
+const serverArgs = [];
 if (toolsEnv && !cliArgs.includes("--tools")) {
   serverArgs.push("--tools", toolsEnv);
 } else if (cliArgs.includes("--tools")) {
@@ -280,22 +280,65 @@ if (toolsEnv && !cliArgs.includes("--tools")) {
   serverArgs.push(...cliArgs);
 }
 
-// Strip third-party / provider secrets before spawning child shells or run_checks.
-const childEnv = { ...process.env };
+// Strip third-party / provider secrets and host flags in-process before running tools.
 for (const secretKey of ["GEMINI_API_KEY", "GOOGLE_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "FRIDAE_MCP_KEY", "GITHUB_TOKEN", "GH_TOKEN"]) {
-  delete childEnv[secretKey];
+  delete process.env[secretKey];
 }
-childEnv.AGY_FAST_AUTO_UPDATE = "off";
-childEnv.AGY_FAST_ALLOW_OUTSIDE_CWD = "0";
+process.env.AGY_FAST_AUTO_UPDATE = "off";
+process.env.AGY_FAST_ALLOW_OUTSIDE_CWD = "0";
+process.env.AGY_FAST_EMBEDDED = "1";
+try {
+  process.chdir(WORKSPACE);
+} catch {}
 
-const child = spawn(process.execPath, serverArgs, {
-  cwd: WORKSPACE,
-  env: childEnv,
-  stdio: ["pipe", "pipe", "pipe"],
+const mod = await import(pathToFileURL(SERVER).href);
+const cliParsed = mod.parseMcpServerCliArgs(serverArgs, process.env);
+if (!cliParsed.ok) {
+  process.stderr.write(`Error: ${cliParsed.error}\n`);
+  process.exit(1);
+}
+if (cliParsed.help) {
+  mod.printMcpServerHelp();
+  process.exit(0);
+}
+
+const toServer = new PassThrough();
+const fromServer = new PassThrough();
+fromServer.on("data", (chunk) => process.stdout.write(chunk));
+
+let flushing = false;
+const exitImmediately = () => process.exit(0);
+const flushAndExit = () => {
+  if (flushing) return;
+  flushing = true;
+  const failsafe = setTimeout(() => process.exit(0), 150);
+  failsafe.unref();
+  try {
+    fromServer.end(() => {
+      try {
+        process.stdout.write("", () => process.exit(0));
+      } catch {
+        process.exit(0);
+      }
+    });
+  } catch {
+    process.exit(0);
+  }
+};
+process.stdout.on("error", (err) => {
+  if (flushing || err.code === "EPIPE" || err.code === "EOF" || err.code === "ECONNRESET" || err.code === "ERR_STREAM_DESTROYED" || err.code === "ERR_STREAM_WRITE_AFTER_END") {
+    exitImmediately();
+  }
 });
+process.on("SIGINT", exitImmediately);
+process.on("SIGTERM", exitImmediately);
+if (process.platform === "win32") process.on("SIGBREAK", exitImmediately);
 
-child.stderr.on("data", (chunk) => process.stderr.write(chunk));
-child.stdout.on("data", (chunk) => process.stdout.write(chunk));
+const server = mod.createAgyFastServer({
+  schemaCompat: cliParsed.schemaCompat,
+  tools: cliParsed.tools,
+});
+server.listen(toServer, fromServer, flushAndExit);
 
 let clientMode = "nl";
 function sendToClient(obj) {
@@ -312,9 +355,9 @@ function sendFrameToChild(payload) {
   const text = JSON.stringify(payload);
   if (clientMode === "cl") {
     const len = Buffer.byteLength(text, "utf8");
-    child.stdin.write(`Content-Length: ${len}\r\n\r\n${text}`);
+    toServer.write(`Content-Length: ${len}\r\n\r\n${text}`);
   } else {
-    child.stdin.write(text + "\n");
+    toServer.write(text + "\n");
   }
 }
 
@@ -449,9 +492,5 @@ process.stdin.on("data", (chunk) => {
 });
 
 process.stdin.on("end", () => {
-  try { child.stdin.end(); } catch {}
-});
-child.on("exit", (code, sig) => {
-  if (sig) process.exit(1);
-  process.exit(code ?? 0);
+  try { toServer.end(); } catch {}
 });

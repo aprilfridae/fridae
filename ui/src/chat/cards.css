@@ -55,7 +55,7 @@
 /* ---- answered, skipped, or waiting its turn: one line ---- */
 .q-done, .q-wait {
   display: flex; align-items: center; gap: 0.5rem; min-height: 2.25rem; margin: 0.375rem 0 0.75rem; padding: 0.375rem 0.75rem;
-  border: 1px solid var(--line); border-radius: var(--r-m); font-size: 0.8125rem; color: var(--dim);
+  border: 1px solid var(--outline); border-radius: var(--r-m); font-size: 0.8125rem; color: var(--dim);
 }
 .q-done > span, .q-wait > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .q-done b, .q-wait b { color: var(--text); font-weight: 500; }

@@ -567,3 +567,33 @@ def wait_lock(path, wait, stale, busy):
         if time.time() > deadline:
             raise busy
         time.sleep(0.02)
+
+
+_NICED = False
+
+
+def lower_priority(qos=True):
+    """Lower this process/thread scheduling priority so background indexing spares user responsiveness and fans."""
+    global _NICED
+    if os.name == "posix":
+        if not _NICED:
+            _NICED = True
+            try:
+                os.nice(10)
+            except OSError:
+                pass
+        if qos and sys.platform == "darwin":
+            try:
+                import ctypes
+                # QOS_CLASS_UTILITY (0x11): energy-efficient background QoS without starving completely.
+                ctypes.CDLL(None).pthread_set_qos_class_self_np(ctypes.c_uint(0x11), ctypes.c_int(0))
+            except Exception:
+                pass
+    elif os.name == "nt" and not _NICED:
+        _NICED = True
+        try:
+            import ctypes
+            # BELOW_NORMAL_PRIORITY_CLASS (0x00004000)
+            ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x00004000)
+        except Exception:
+            pass

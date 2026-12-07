@@ -5,7 +5,7 @@ import { memo } from "../ui/memo";
 import { foldProj, foldSide } from "./ease";
 import { setBoxShut, setXpOpen, toggleEarlier, xpOld, xpOpen } from "./fold";
 import { openMenu } from "./ProjectMenu";
-import type { EarlierToggleRow, ExpertRow, MoreRow, PastChatRow, SecRow } from "./model";
+import type { EarlierToggleRow, ExpertRow, MoreRow, PastChatRow, SecRow, ThreadCardRow } from "./model";
 import { AiLogo, AI_NAME } from "../ui/AiLogo";
 import { ago } from "../util";
 import { bare } from "../remote/route";
@@ -143,6 +143,80 @@ export const EarlierToggleRowView = memo(function EarlierToggleRowView({ scope, 
   );
 });
 
+const LaptopIcon = <svg class="t3-host-ico" aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3" width="11" height="7.5" rx="1.2" /><path d="M1.2 12.8h13.6" /></svg>;
+
+export const ThreadCardRowView = memo(function ThreadCardRowView({
+  id, name, projectName, badge, hostName, age, on, live, saved, count, open, active, tip, ai, pinned, asking,
+}: Omit<ThreadCardRow, "t" | "key" | "projectPath" | "updated">) {
+  const many = count === 1 ? "expert" : count + " experts";
+  const openThread = () => {
+    if (saved) void host.openSaved(id, "chat");
+    else host.openChat(id);
+  };
+  return (
+    <div class="s-chat t3-card-wrap">
+      <button
+        type="button"
+        class={"s-row t3-card" + (on ? " on" : "") + (saved ? " saved" : "")}
+        data-k={"c:" + id}
+        title={tip}
+        aria-current={on ? "page" : undefined}
+        onClick={openThread}
+      >
+        <div class="t3-top">
+          <span class="t3-proj">
+            <span class="t3-badge" style={{ background: badge.bg }}>{badge.initials}</span>
+            <span class="t3-proj-name">{projectName}</span>
+          </span>
+          <span class="t3-meta">
+            {pinned && <span class="s-pin" title="Pinned to the top">{PIN}</span>}
+            {asking ? (
+              <span class="s-ind"><span class="s-ask" role="img" aria-label="A question waits for your answer" /></span>
+            ) : live ? (
+              <WorkAtom />
+            ) : null}
+            {age && <span class="t3-age">{age}</span>}
+          </span>
+        </div>
+        <div class="t3-title">{name}</div>
+        <div class="t3-bot">
+          <span class="t3-host">
+            {LaptopIcon}
+            <span>{hostName}</span>
+          </span>
+          <span class="t3-bot-r">
+            {count > 0 && (
+              <span
+                class="t3-xp-btn"
+                role="button"
+                tabIndex={0}
+                aria-controls={"kids-" + id}
+                aria-expanded={open ? "true" : "false"}
+                aria-label={(open ? "Hide the " : "Show the ") + many + " of " + name}
+                title={(open ? "Hide" : "Show") + " " + many}
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  foldSide("k:" + id, open, () => setXpOpen(id, !open, active));
+                }}
+                onKeyDown={(ev) => {
+                  if (ev.key === "Enter" || ev.key === " ") {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    foldSide("k:" + id, open, () => setXpOpen(id, !open, active));
+                  }
+                }}
+              >
+                {CHEVRON}
+                <span>{count}</span>
+              </span>
+            )}
+            <span class="t3-ai" title={AI_NAME[ai] || ai}><AiLogo ai={ai} size={14} /></span>
+          </span>
+        </div>
+      </button>
+    </div>
+  );
+});
 export const PastChatRowView = memo(function PastChatRowView({ id, name, ai, updated, where }: Omit<PastChatRow, "t" | "key">) {
   const when = updated ? ago(updated) : "";
   return (

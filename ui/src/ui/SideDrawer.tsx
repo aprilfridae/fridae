@@ -3,14 +3,14 @@
    along its left edge. */
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { STIFF } from "../chat/PullBar";
 import { sideSlidePaths } from "../chat/tab";
 import "./side-drawer.css";
 
 const TAB_BASE_W = 16;
 const TAB_SIDE_H = 84;
-/* critically damped (matching chat/Sprout.tsx): quick horizontal slide without overshoot */
-const DAMP = 2 * Math.sqrt(STIFF);
+/* Smooth 120Hz exponential-free horizontal slide with zero trailing-frame hang */
+const SLIDE_OPEN_MS = 260, SLIDE_CLOSE_MS = 220;
+const easeSlide = (u: number) => (u >= 1 ? 1 : u <= 0 ? 0 : 1 - Math.pow(1 - u, 2.1));
 const prefersReducedMotion = () =>
   typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -79,12 +79,18 @@ export function SideDrawer({
 
   const animateNextRef = useRef(false);
   const prevBadgeRef = useRef({ shown: false, text: "" });
-  /* 1D horizontal spring: `x` is the exposed drawer width (0 = shut, panelW = open); height is always H. */
+  const metricsRef = useRef({ x: 0, tabW: TAB_BASE_W, open: false, panelW: width, H: 500, boxW: width + 52 });
+  const boxDimRef = useRef({ w: 0, h: 0 });
+  /* 1D horizontal ease: `x` is the exposed drawer width (0 = shut, panelW = open); height is always H. */
   const spring = useRef({
     x: 0,
-    vx: 0,
     tw: TAB_BASE_W,
-    vtw: 0,
+    fromX: 0,
+    fromTw: TAB_BASE_W,
+    toX: 0,
+    toTw: TAB_BASE_W,
+    t0: 0,
+    dur: SLIDE_OPEN_MS,
     raf: 0,
     running: false,
     ready: false,
@@ -105,44 +111,54 @@ export function SideDrawer({
       ? Math.max(16, Math.ceil(Math.max(u.offsetWidth, u.scrollWidth) || (u.textContent || "").length * 7 + 6))
       : 0;
     const tabW = badgeW ? Math.max(24, badgeW + 8) : TAB_BASE_W;
-    return { x: open ? panelW : 0, tabW, open, panelW, H };
+    const boxW = Math.ceil(panelW + Math.max(tabW, TAB_BASE_W, 48) + 4);
+    const m = { x: open ? panelW : 0, tabW, open, panelW, H, boxW };
+    metricsRef.current = m;
+    return m;
   };
 
-  const draw = () => {
+  const draw = (t = metricsRef.current) => {
     const board = asideRef.current;
     if (!board || board.hidden) return;
-    const t = want();
     const s = spring.current;
     board.style.setProperty("--bd-w", t.panelW + "px");
 
     const dw = Math.max(0, Math.min(t.panelW, s.x));
     const tw = Math.max(TAB_BASE_W, s.tw);
     const k = t.panelW > 0 ? Math.max(0, Math.min(1, dw / t.panelW)) : 0;
-    const boxW = Math.ceil(dw + tw + 2);
+    const boxW = Math.max(t.boxW, Math.ceil(dw + tw + 4));
     const p = sideSlidePaths(dw, t.H, boxW, tw, TAB_SIDE_H);
 
-    board.style.width = Math.round(dw) + "px";
+    board.style.width = dw.toFixed(2) + "px";
 
+    const dimsChanged = boxDimRef.current.w !== boxW || boxDimRef.current.h !== t.H;
     const glass = glassRef.current;
     if (glass) {
-      glass.style.width = boxW + "px";
-      glass.style.clipPath = `path('${p.fill}')`;
+      if (dimsChanged) glass.style.width = boxW + "px";
+      const cut = `path('${p.fill}')`;
+      glass.style.clipPath = cut;
+      (glass.style as any).webkitClipPath = cut;
     }
 
     const edge = edgeRef.current;
     const path = pathRef.current;
     if (edge && path) {
-      edge.setAttribute("width", String(boxW));
-      edge.setAttribute("height", String(t.H));
-      edge.setAttribute("viewBox", `0 0 ${boxW} ${t.H}`);
+      if (dimsChanged) {
+        edge.setAttribute("width", String(boxW));
+        edge.setAttribute("height", String(t.H));
+        edge.setAttribute("viewBox", `0 0 ${boxW} ${t.H}`);
+      }
       path.setAttribute("d", p.line);
     }
 
     const clip = clipRef.current;
     if (clip) {
-      clip.style.width = boxW + "px";
-      clip.style.clipPath = `path('${p.fill}')`;
+      if (dimsChanged) clip.style.width = boxW + "px";
+      const cut = `path('${p.fill}')`;
+      clip.style.clipPath = cut;
+      (clip.style as any).webkitClipPath = cut;
     }
+    if (dimsChanged) boxDimRef.current = { w: boxW, h: t.H };
 
     const panel = panelRef.current;
     if (panel) {
@@ -151,7 +167,7 @@ export function SideDrawer({
       panel.style.left = "";
       panel.style.right = "0";
       panel.style.transform = `translate3d(${shift.toFixed(2)}px, 0, 0)`;
-      panel.style.opacity = dw > 1 ? "1" : "0";
+      panel.style.opacity = dw <= 0.25 ? "0" : dw >= 12 ? "1" : (dw / 12).toFixed(3);
       panel.style.pointerEvents = t.open && k > 0.25 ? "auto" : "none";
       panel.toggleAttribute("inert", !t.open);
     }
@@ -190,45 +206,46 @@ export function SideDrawer({
     const flipped = t.open !== s.open;
     if (flipped) s.open = t.open;
 
-    if (!animate && s.running && !flipped) return;
+    if (!animate && s.running && !flipped) {
+      s.toX = t.x;
+      s.toTw = t.tabW;
+      return;
+    }
     if (!animate || !s.ready || prefersReducedMotion()) {
       cancelAnimationFrame(s.raf);
       s.running = false;
       s.x = t.x;
-      s.vx = 0;
       s.tw = t.tabW;
-      s.vtw = 0;
+      s.fromX = t.x;
+      s.fromTw = t.tabW;
+      s.toX = t.x;
+      s.toTw = t.tabW;
       s.ready = true;
-      draw();
+      draw(t);
       return;
     }
+    s.fromX = s.x;
+    s.fromTw = s.tw;
+    s.toX = t.x;
+    s.toTw = t.tabW;
+    s.t0 = performance.now();
+    const frac = t.panelW > 0 ? Math.abs(t.x - s.x) / t.panelW : 1;
+    s.dur = Math.max(110, Math.round((t.open ? SLIDE_OPEN_MS : SLIDE_CLOSE_MS) * Math.max(0.4, frac)));
     if (s.running) return;
     s.running = true;
-    let then = performance.now();
     const step = (now: number) => {
-      let left = Math.min(1 / 30, Math.max(0, (now - then) / 1000));
-      then = now;
-      const goal = want();
-      while (left > 0) {
-        const dt = Math.min(0.004, left);
-        left -= dt;
-        s.vx += (STIFF * (goal.x - s.x) - DAMP * s.vx) * dt;
-        s.x += s.vx * dt;
-        s.vtw += (STIFF * (goal.tabW - s.tw) - DAMP * s.vtw) * dt;
-        s.tw += s.vtw * dt;
-      }
-      const done =
-        Math.abs(goal.x - s.x) < 0.3 &&
-        Math.abs(s.vx) < 2 &&
-        Math.abs(goal.tabW - s.tw) < 0.3 &&
-        Math.abs(s.vtw) < 2;
+      s.raf = 0;
+      const goal = metricsRef.current;
+      const u = Math.max(0, Math.min(1, (now - s.t0) / Math.max(1, s.dur)));
+      const e = easeSlide(u);
+      s.x = s.fromX + (s.toX - s.fromX) * e;
+      s.tw = s.fromTw + (s.toTw - s.fromTw) * e;
+      const done = u >= 1;
       if (done) {
-        s.x = goal.x;
-        s.vx = 0;
-        s.tw = goal.tabW;
-        s.vtw = 0;
+        s.x = s.toX;
+        s.tw = s.toTw;
       }
-      draw();
+      draw(goal);
       if (!done) s.raf = requestAnimationFrame(step);
       else s.running = false;
     };

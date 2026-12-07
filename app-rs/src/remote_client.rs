@@ -15,12 +15,15 @@
 //! app signed as Fridae is (ad hoc, not with an Apple Developer ID).
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet, VecDeque},
     fs,
     io::{self, BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket},
     path::{Path, PathBuf},
-    sync::{LazyLock, Mutex, OnceLock},
+    sync::{
+        Arc, Condvar, LazyLock, Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -520,8 +523,8 @@ impl Answer {
     }
 }
 
-const POOL_IDLE_TTL: Duration = Duration::from_secs(10);
-const POOL_MAX_PER_HOST: usize = 4;
+const POOL_IDLE_TTL: Duration = Duration::from_secs(60);
+const POOL_MAX_PER_HOST: usize = 8;
 const REDISCOVER_COOLDOWN: Duration = Duration::from_secs(45);
 
 type PoolKey = (String, u16, String);
@@ -697,10 +700,13 @@ fn request(addr: &str, port: u16, pin: Option<&str>, method: &str, target: &str,
     let pool_key = pin.map(|p| (addr.to_string(), port, p.to_ascii_lowercase()));
     let end = Instant::now() + wait;
 
-    // only a call that is safe to make twice rides a pooled connection: a pooled socket the host has quietly closed
-    // is found out only after the call is sent, and is then sent again. A call that changes something (a POST: a
-    // rebuild, a git step) always gets a fresh connection, so it is never made twice.
-    let again_ok = matches!(method, "GET" | "HEAD");
+    // Allow pooled TLS sockets for idempotent reads and explicit idempotent POSTs (e.g. receipt-guarded sends).
+    let target_path = target.split('?').next().unwrap_or(target);
+    let safe_post = method == "POST"
+        && (target_path == "/api/open-chat"
+            || target_path == "/api/usage"
+            || (target_path == "/api/send" && body.windows(9).any(|w| w == b"\"receipt\"")));
+    let again_ok = matches!(method, "GET" | "HEAD") || safe_post;
     let (mut r, fp) = if again_ok
         && let Some(ref key) = pool_key
         && let Some(mut pooled) = pool_take(key)
@@ -1490,6 +1496,288 @@ pub(crate) fn serve_with(book: &Book, mut req: tiny_http::Request, url: &str) {
         .collect();
     let len = answer.len.and_then(|n| usize::try_from(n).ok());
     let _ = req.respond(Response::new(StatusCode(answer.status), headers, answer.body, len, None));
+}
+
+const REMOTE_BUS_CAP: usize = 4_096;
+
+struct RemoteBusState {
+    items: VecDeque<(usize, Value)>,
+    next_id: usize,
+}
+
+impl RemoteBusState {
+    const fn new() -> Self {
+        Self { items: VecDeque::new(), next_id: 1 }
+    }
+
+    fn push(&mut self, ev: Value) {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.items.push_back((id, ev));
+        while self.items.len() > REMOTE_BUS_CAP {
+            self.items.pop_front();
+        }
+    }
+}
+
+struct RemoteBus {
+    state: Mutex<RemoteBusState>,
+    cond: Condvar,
+}
+
+static REMOTE_BUS: LazyLock<RemoteBus> = LazyLock::new(|| RemoteBus { state: Mutex::new(RemoteBusState::new()), cond: Condvar::new() });
+static REMOTE_SUBS: AtomicUsize = AtomicUsize::new(0);
+static NEXT_REMOTE_SUB: AtomicU64 = AtomicU64::new(1);
+static REMOTE_FOLLOWERS: LazyLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = LazyLock::new(Default::default);
+
+impl RemoteBus {
+    fn current_id(&self) -> usize {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).next_id.saturating_sub(1)
+    }
+
+    fn push(&self, ev: Value) {
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        s.push(ev);
+        self.cond.notify_all();
+    }
+
+    fn wake_all(&self) {
+        let _s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.cond.notify_all();
+    }
+
+    fn wait_after(&self, after: usize, wait: Duration) -> (usize, Vec<Value>) {
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !crate::agents::shutting() && s.next_id.saturating_sub(1) <= after {
+            s = self.cond.wait_timeout(s, wait).unwrap_or_else(|e| e.into_inner()).0;
+        }
+        let mut out = Vec::new();
+        let mut max_id = after;
+        for (id, ev) in &s.items {
+            if *id > after {
+                max_id = max_id.max(*id);
+                out.push(ev.clone());
+            }
+        }
+        (max_id, out)
+    }
+}
+
+fn fetch_remote_json(machine_id: &str, path: &str, wait: Duration) -> Option<Value> {
+    let ans = forward_within(book(), machine_id, "GET", path, &[], &[], wait);
+    if ans.status != 200 {
+        return None;
+    }
+    serde_json::from_reader::<_, Value>(ans.body).ok().filter(|v| v["events"].is_array())
+}
+
+fn follow_remote_machine(machine_id: String, stop: Arc<AtomicBool>) {
+    let mut cursor: Option<u64> = None;
+    let mut boot = String::new();
+    let mut down = true;
+    let mut behind = false;
+    let mut wait_ms: u64 = 2_000;
+    let mut zero_subs_since: Option<Instant> = None;
+
+    while !stop.load(Ordering::Acquire) && !crate::agents::shutting() {
+        if REMOTE_SUBS.load(Ordering::Acquire) == 0 {
+            let idle = zero_subs_since.get_or_insert_with(Instant::now);
+            if idle.elapsed() >= Duration::from_secs(30) {
+                break;
+            }
+        } else {
+            zero_subs_since = None;
+        }
+
+        if !book().list.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|m| m.id == machine_id) {
+            break;
+        }
+
+        if behind {
+            if let Some(r) = fetch_remote_json(&machine_id, "/api/events?after=0&wait=0", EVENTS_WAIT) {
+                let evs = r["events"].as_array().cloned().unwrap_or_default();
+                let newest = evs.iter().filter_map(|e| e["id"].as_u64()).max().unwrap_or(0);
+                let new_boot = r["boot"].as_str().unwrap_or("").to_string();
+                let cur = cursor.unwrap_or(0);
+                if new_boot != boot || newest < cur {
+                    cursor = Some(newest);
+                }
+                boot = new_boot;
+                behind = false;
+                down = false;
+                wait_ms = 2_000;
+                REMOTE_BUS.push(json!({"machine": machine_id, "online": true, "resync": true, "boot": boot}));
+            } else {
+                down = true;
+                REMOTE_BUS.push(json!({"machine": machine_id, "online": false}));
+                thread::sleep(Duration::from_millis(wait_ms));
+                wait_ms = (wait_ms * 2).min(30_000);
+            }
+            continue;
+        }
+
+        let after_q = cursor.unwrap_or(0);
+        let q = if cursor.is_none() {
+            format!("/api/events?after={after_q}&wait=0")
+        } else {
+            format!("/api/events?after={after_q}")
+        };
+        let Some(r) = fetch_remote_json(&machine_id, &q, EVENTS_WAIT) else {
+            down = true;
+            if cursor.is_some() {
+                behind = true;
+            }
+            REMOTE_BUS.push(json!({"machine": machine_id, "online": false}));
+            thread::sleep(Duration::from_millis(wait_ms));
+            wait_ms = (wait_ms * 2).min(30_000);
+            continue;
+        };
+
+        let first = cursor.is_none();
+        let new_boot = r["boot"].as_str().unwrap_or("").to_string();
+        if !first && new_boot != boot {
+            behind = true;
+            continue;
+        }
+        boot = new_boot;
+        let evs = r["events"].as_array().cloned().unwrap_or_default();
+        let mut after = cursor.unwrap_or(0);
+        for e in &evs {
+            if let Some(id) = e["id"].as_u64() {
+                after = after.max(id);
+            }
+        }
+        cursor = Some(after);
+        wait_ms = 2_000;
+        let was_down = down;
+        down = false;
+        if !evs.is_empty() || first || was_down {
+            REMOTE_BUS.push(json!({
+                "machine": machine_id,
+                "online": true,
+                "first": first,
+                "resync": was_down && !first,
+                "boot": boot,
+                "events": evs,
+            }));
+        }
+    }
+
+    let mut map = REMOTE_FOLLOWERS.lock().unwrap_or_else(|e| e.into_inner());
+    if map.get(&machine_id).is_some_and(|s| Arc::ptr_eq(s, &stop)) {
+        map.remove(&machine_id);
+    }
+}
+
+fn ensure_remote_followers(sub_id: u64) {
+    let ids: Vec<String> = book().list.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|m| m.id.clone()).collect();
+    let active_set: HashSet<String> = ids.iter().cloned().collect();
+    let mut already_running: Vec<String> = Vec::new();
+    {
+        let mut map = REMOTE_FOLLOWERS.lock().unwrap_or_else(|e| e.into_inner());
+        map.retain(|k, stop| {
+            if !active_set.contains(k) {
+                stop.store(true, Ordering::Release);
+                false
+            } else {
+                true
+            }
+        });
+        for id in ids {
+            if map.contains_key(&id) {
+                already_running.push(id);
+            } else {
+                let stop = Arc::new(AtomicBool::new(false));
+                map.insert(id.clone(), stop.clone());
+                thread::spawn(move || follow_remote_machine(id, stop));
+            }
+        }
+    }
+    // Warm reload hydration for followers that were already active before this browser subscriber connected.
+    for id in already_running {
+        thread::spawn(move || {
+            if let Some(r) = fetch_remote_json(&id, "/api/events?after=0&wait=0", QUICK_WAIT) {
+                let boot = r["boot"].as_str().unwrap_or("").to_string();
+                let evs = r["events"].as_array().cloned().unwrap_or_default();
+                REMOTE_BUS.push(json!({
+                    "to_sub": sub_id,
+                    "machine": id,
+                    "online": true,
+                    "first": true,
+                    "boot": boot,
+                    "events": evs,
+                }));
+            } else {
+                REMOTE_BUS.push(json!({
+                    "to_sub": sub_id,
+                    "machine": id,
+                    "online": false,
+                }));
+            }
+        });
+    }
+}
+
+/// Multiplexed SSE stream (`GET /api/remote/events/stream`) replacing per-machine browser long-polls.
+/// Wake any live `/api/remote/events/stream` listeners immediately on shutdown.
+pub fn wake_events() {
+    REMOTE_BUS.wake_all();
+}
+
+pub fn serve_events_stream(req: tiny_http::Request, web_mode: bool) {
+    let sub_id = NEXT_REMOTE_SUB.fetch_add(1, Ordering::Relaxed);
+    struct SubGuard;
+    impl Drop for SubGuard {
+        fn drop(&mut self) {
+            REMOTE_SUBS.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+    REMOTE_SUBS.fetch_add(1, Ordering::AcqRel);
+    let _sub_guard = SubGuard;
+
+    let mut w = req.into_writer();
+    if crate::server::write_sse_head(&mut *w, web_mode).is_err() {
+        return;
+    }
+    if crate::server::write_sse_chunk(&mut *w, b": ok\n\n").is_err() {
+        return;
+    }
+
+    let mut cursor = REMOTE_BUS.current_id();
+    ensure_remote_followers(sub_id);
+
+    let mut last_sync = Instant::now();
+    while !crate::agents::shutting() {
+        if last_sync.elapsed() >= CHECK_EVERY {
+            last_sync = Instant::now();
+            ensure_remote_followers(sub_id);
+        }
+        let (next_cursor, batch) = REMOTE_BUS.wait_after(cursor, Duration::from_secs(15));
+        cursor = next_cursor;
+        if crate::agents::shutting() {
+            break;
+        }
+        let mut wrote = false;
+        for mut item in batch {
+            if let Some(target) = item.get("to_sub").and_then(Value::as_u64) {
+                if target != sub_id {
+                    continue;
+                }
+                if let Some(obj) = item.as_object_mut() {
+                    obj.remove("to_sub");
+                }
+            }
+            let frame = format!("data: {}\n\n", item);
+            if crate::server::write_sse_chunk(&mut *w, frame.as_bytes()).is_err() {
+                return;
+            }
+            wrote = true;
+        }
+        if !wrote && crate::server::write_sse_chunk(&mut *w, b": ping\n\n").is_err() {
+            return;
+        }
+    }
+    crate::server::write_sse_end(&mut *w);
 }
 
 #[cfg(test)]

@@ -8,7 +8,8 @@ import { chatOf, projRow, rowOf } from "./ProjectMenu";
 
 /* the box over `row`, holding `was`; `save` is given the new name when it differs */
 function editOver(k: string, was: string, title: string, save: (name: string) => Promise<void>) {
-  const row = rowOf(k), inp = document.getElementById("proj-rename") as HTMLInputElement | null, list = document.getElementById("proj-list");
+  const row = rowOf(k) || (k.startsWith("p:") ? document.getElementById("t3-proj-btn") : null);
+  const inp = document.getElementById("proj-rename") as HTMLInputElement | null, list = document.getElementById("proj-list");
   if (!row || !inp || !list) return;
   /* over the row, wherever it sits (a chat's row is inside its project's box): measured from the box's own frame */
   inp.hidden = false;

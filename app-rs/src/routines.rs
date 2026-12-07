@@ -67,6 +67,7 @@ pub enum Schedule {
     Daily { hour: u8, minute: u8, days: Vec<u8> },
     Weekly { hour: u8, minute: u8, days: Vec<u8> },
     Cron { expr: String },
+    Once { at: i64 },
     Manual,
 }
 
@@ -104,6 +105,22 @@ impl Schedule {
                 parse_cron(&expr)?;
                 Ok(Schedule::Cron { expr })
             }
+            "once" => {
+                if let Some(at) = v["at"].as_i64().or_else(|| v["at"].as_f64().filter(|f| f.is_finite()).map(|f| f.floor() as i64)) {
+                    if at <= 0 {
+                        return Err("`at` timestamp must be positive Unix seconds.".into());
+                    }
+                    Ok(Schedule::Once { at })
+                } else if let Some(mins) = v["in_minutes"].as_f64().filter(|m| m.is_finite()) {
+                    if !(0.1..=525_600.0).contains(&mins) {
+                        return Err("`in_minutes` must be between 0.1 and 525600.".into());
+                    }
+                    let at = paths::now_secs().floor() as i64 + (mins * 60.0).round() as i64;
+                    Ok(Schedule::Once { at })
+                } else {
+                    Err("Once schedule requires `at` (Unix seconds) or `in_minutes`.".into())
+                }
+            }
             "manual" | "" => Ok(Schedule::Manual),
             other => Err(format!("Unsupported schedule kind: {other}")),
         }
@@ -115,6 +132,7 @@ impl Schedule {
             Schedule::Daily { hour, minute, days } => json!({"kind": "daily", "hour": hour, "minute": minute, "days": days}),
             Schedule::Weekly { hour, minute, days } => json!({"kind": "weekly", "hour": hour, "minute": minute, "days": days}),
             Schedule::Cron { expr } => json!({"kind": "cron", "expr": expr}),
+            Schedule::Once { at } => json!({"kind": "once", "at": at}),
             Schedule::Manual => json!({"kind": "manual"}),
         }
     }
@@ -687,6 +705,7 @@ pub fn next_run(schedule: &Schedule, after_epoch: f64) -> Result<Option<f64>, St
     let after = after_epoch.max(0.0);
     match schedule {
         Schedule::Manual => Ok(None),
+        Schedule::Once { at } => Ok(((*at as f64) > after).then_some(*at as f64)),
         Schedule::Interval { every_minutes } => {
             let step = (*every_minutes).clamp(1, 43_200) as f64 * 60.0;
             Ok(Some((after / 1.0).floor() + step))
@@ -784,6 +803,15 @@ pub fn describe_schedule(schedule: &Schedule) -> String {
                 simple
             } else {
                 format!("Cron: {}", expr.trim())
+            }
+        }
+        Schedule::Once { at } => {
+            const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+            if let Some(cal) = epoch_to_local(*at) {
+                let m = MONTHS.get(cal.month.saturating_sub(1) as usize).copied().unwrap_or("");
+                format!("Once · {m} {} at {}", cal.day, format_clock(cal.hour, cal.minute))
+            } else {
+                "One-time reminder".into()
             }
         }
     }
@@ -1618,22 +1646,7 @@ fn project_allowed(path: &str) -> bool {
 }
 
 fn window_applies(window: &Value, pinned_model: Option<&str>) -> bool {
-    let id = window["id"].as_str().unwrap_or("");
-    let is_core = matches!(id, "five_hour" | "seven_day" | "monthly" | "session" | "primary" | "secondary") || !id.contains('_');
-    if is_core {
-        return true;
-    }
-    let Some(pm) = pinned_model.map(str::trim).filter(|s| !s.is_empty()) else {
-        return false;
-    };
-    let pm_low = pm.to_ascii_lowercase();
-    let label_low = window["label"].as_str().unwrap_or("").to_ascii_lowercase();
-    let id_low = id.to_ascii_lowercase();
-    // Match specific family token (e.g. "opus", "sonnet", "claude", "gpt") against window scope.
-    pm_low
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|tok| tok.len() >= 3 && !matches!(*tok, "pro" | "max" | "high" | "low" | "mini" | "fast"))
-        .any(|tok| id_low.contains(tok) || label_low.contains(tok))
+    crate::limits::window_applies(window, pinned_model)
 }
 
 /// Returns `Some(retry_epoch)` when every recorded account for `ai` has a core (or matching pinned-model) window
@@ -2213,9 +2226,14 @@ pub fn start_watcher() {
                         earliest = Some(earliest.map_or(next, |e| e.min(next)));
                         continue;
                     }
-                    // Overdue past grace window: advance without catching up cleanly.
+                    // Overdue past grace window: advance without catching up cleanly (one-shot reminders auto-disable).
                     let grace_secs = if r.grace_minutes == 0 { 60.0 } else { r.grace_minutes as f64 * 60.0 };
-                    let next_after = next_run_for_routine(r, now).ok().flatten();
+                    let next_after = if matches!(r.schedule, Schedule::Once { .. }) {
+                        r.enabled = false;
+                        None
+                    } else {
+                        next_run_for_routine(r, now).ok().flatten()
+                    };
                     r.next_run_at = next_after;
                     if let Some(na) = next_after {
                         earliest = Some(earliest.map_or(na, |e| e.min(na)));
@@ -2633,6 +2651,8 @@ fn dispatch_routine(id: &str, trigger: &str) -> Result<(), String> {
 
     let routine_id = id.to_string();
     let routine_name = routine_copy.name;
+    let routine_agent_id = target_agent.as_ref().map(|a| a.id.clone()).unwrap_or_default();
+    let routine_agent_name = target_agent.as_ref().map(|a| a.name.clone()).unwrap_or_else(|| routine_name.clone());
     let want_notify = routine_copy.notify;
     let max_run_mins = routine_copy.max_run_minutes;
     let max_run_dur = (max_run_mins > 0).then(|| Duration::from_secs(max_run_mins as u64 * 60));
@@ -2659,7 +2679,7 @@ fn dispatch_routine(id: &str, trigger: &str) -> Result<(), String> {
                 thread::sleep(Duration::from_millis(250));
             };
             _turn_guard = Some(guard);
-            while agent.busy() {
+            while agent.busy() || agent.queued() > 0 {
                 if agents::shutting() {
                     return;
                 }
@@ -2797,6 +2817,10 @@ fn dispatch_routine(id: &str, trigger: &str) -> Result<(), String> {
                 _ => alerts::Outcome::Done,
             };
             alerts::turn_ended(&chat_id, &routine_name, &outcome);
+            if crate::web_ui::ENABLED_ON_THIS_BUILD {
+                let formatted = crate::server_hooks::format_telegram_agent_reply(&routine_agent_name, status, &text);
+                let _ = crate::server_hooks::send_agent_message(&routine_agent_id, &routine_agent_name, &routine_name, &formatted);
+            }
         }
     });
 
@@ -2833,6 +2857,14 @@ mod tests {
         assert_eq!(describe_schedule(&s), "Every 90 minutes");
         assert_eq!(describe_schedule(&Schedule::Interval { every_minutes: 120 }), "Every 2 hours");
         assert_eq!(describe_schedule(&Schedule::Interval { every_minutes: 1440 }), "Every day");
+
+        let once_at = Schedule::from_json(&json!({"kind": "once", "at": 1_700_005_000})).unwrap();
+        assert_eq!(once_at, Schedule::Once { at: 1_700_005_000 });
+        assert_eq!(next_run(&once_at, 1_700_000_000.0).unwrap(), Some(1_700_005_000.0));
+        assert_eq!(next_run(&once_at, 1_700_005_000.0).unwrap(), None);
+        assert!(describe_schedule(&once_at).starts_with("Once"));
+        let once_rel = Schedule::from_json(&json!({"kind": "once", "in_minutes": 15})).unwrap();
+        assert!(matches!(once_rel, Schedule::Once { at } if at > paths::now_secs().floor() as i64 + 600));
     }
 
     #[test]
@@ -3377,5 +3409,10 @@ mod tests {
         assert_eq!(del["deleted_plans"], 1);
         let after = api_get();
         assert!(!after["routines"].as_array().unwrap().iter().any(|r| r["agent_id"] == bot_id));
+
+        crate::agents::remove_agent(&bot_chat.id);
+        crate::agents::remove_agent(&dir_chat.id);
+        let _ = std::fs::remove_file(paths::work("chats").join(format!("{}.json", bot_chat.id)));
+        let _ = std::fs::remove_file(paths::work("chats").join(format!("{}.json", dir_chat.id)));
     }
 }

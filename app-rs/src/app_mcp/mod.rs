@@ -268,7 +268,7 @@ pub fn now_for(w: &Wire) -> Option<String> {
 /// Fridae's toolbox as an entry of a tool list on disk: this program run as the stdio bridge, with no endpoint and no
 /// key (the AI's process has them in its environment: `Wire::bridge_env`).
 pub fn bridge_entry() -> Value {
-    let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
+    let exe = crate::paths::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
     json!({"command": exe, "args": ["--mcp-bridge"]})
 }
 

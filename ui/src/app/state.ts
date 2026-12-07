@@ -92,7 +92,7 @@ try {
 
 try {
   const w = parseInt(localStorage.getItem("side-w") || "", 10);
-  document.documentElement.style.setProperty("--side-w", (w ? Math.max(200, Math.min(480, w)) : 232) + "px");
+  document.documentElement.style.setProperty("--side-w", (w ? Math.max(200, Math.min(480, w)) : 260) + "px");
 } catch {}
 
 export const fridaeApp = () => window.fridae;

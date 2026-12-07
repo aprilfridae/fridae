@@ -3,6 +3,7 @@ import { useEffect, useRef } from "preact/hooks";
 import { useStore } from "../store";
 import { host } from "../host";
 import { Chevron } from "../ui/icons";
+import { useNavSlide } from "../ui/slide";
 import { NAV, PAGES } from "./nav";
 import { resolvePage, showPage, whenPageChanges } from "./state";
 import { changed, skillsWaiting } from "./skills-data";
@@ -89,10 +90,11 @@ function AboutPage() {
 export function Settings() {
   const { open, page, n } = useStore((s) => s.settings), status = useStore((s) => s.status);
   const waiting = skillsWaiting.use();
-  const body = useRef<HTMLDivElement>(null), nav = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLDivElement>(null), nav = useRef<HTMLDivElement>(null), navPill = useRef<HTMLSpanElement>(null);
   const currentId = resolvePage(page);
   const here = PAGES.find((p) => p.id === currentId) || PAGES[0];
 
+  useNavSlide(nav, navPill, "button.on", here.id, { open });
   useEffect(() => whenPageChanges(() => { if (body.current) body.current.scrollTop = 0; }), []);
   /* opened: the keyboard is on the page's button in the list */
   useEffect(() => { if (open && n) host.panelOpened(nav.current && nav.current.querySelector("button.on")); }, [open, n]);
@@ -119,6 +121,7 @@ export function Settings() {
         <div class="side-head" data-drag><Brand /></div>
         <div class="st-nav-in">
           <div class="st-groups" id="su-nav" ref={nav} onKeyDown={navKey}>
+            <span class="slide-hi" ref={navPill} aria-hidden="true" />
             {NAV.map((g, gi) => (
               <div class="st-group"><h3 id={"st-g" + gi}>{g.title}</h3><ul class="st-menu" role="group" aria-labelledby={"st-g" + gi}>
                 {g.pages.map((p) => (

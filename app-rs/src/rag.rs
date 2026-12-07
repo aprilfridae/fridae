@@ -177,6 +177,7 @@ fn serve_command(mode: &str, data: &Path, token_file: &Path, qdrant_url: Option<
     let mut c = paths::cli(&args);
     // a query never reaches the network (the models were downloaded at setup)
     c.env("HF_HUB_OFFLINE", "1");
+    paths::low_priority(&mut c);
     c
 }
 
@@ -419,8 +420,8 @@ fn wake_watch() {
     WATCH_WAKE.1.notify_all();
 }
 
-/// Auto-sleep the Python RAG service (and Qdrant in Heavy) after 20m with no queries or busy chats.
-const IDLE_SLEEP: Duration = Duration::from_secs(20 * 60);
+/// Auto-sleep the Python RAG service (and Qdrant in Heavy) after 10m with no queries or busy chats.
+const IDLE_SLEEP: Duration = Duration::from_secs(10 * 60);
 
 /// Wake the RAG service lazily if it was auto-slept due to idle timeout.
 pub fn wake() {

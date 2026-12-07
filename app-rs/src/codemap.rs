@@ -22,7 +22,7 @@ use std::{
 };
 
 /// A project built this recently is not built again for a turn's end (a chat that answers quickly, many chats at once).
-const AGAIN_AFTER: Duration = Duration::from_secs(20);
+const AGAIN_AFTER: Duration = Duration::from_secs(60);
 /// Overview asks for a fresh map when the one it has is older than this.
 const STALE_SECS: u64 = 10 * 60;
 /// A build that takes longer is ended (a huge folder picked as a project); the map then says so.
@@ -174,6 +174,7 @@ fn build(project: &str) {
     // the same map from the same code every time (Graphify groups files with a hash-ordered method)
     c.env("PYTHONHASHSEED", "0");
     paths::own_group(&mut c);
+    paths::low_priority(&mut c);
     c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let Ok(mut child) = c.start() else { return };
     let pid = child.id();
@@ -242,7 +243,7 @@ const SKIP_DIRS: &[&str] = &[
     ".git", ".hg", ".svn", "node_modules", "target", ".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache",
     ".ruff_cache", "dist", "build", ".next", ".nuxt", ".cache", ".parcel-cache", ".turbo", ".gradle", ".idea", ".vscode",
     "Pods", "DerivedData", ".fridae", ".claude", ".DS_Store", "vendor", "obj", "bin", "Library", "Intermediate", "Saved",
-    "coverage", "out",
+    "coverage", "out", "build-out", "_internal",
 ];
 
 fn is_secret_file(name: &str) -> bool {

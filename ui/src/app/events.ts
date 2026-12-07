@@ -4,7 +4,9 @@ import {
   modeKept, pane, parentFor, plainProj, prName, projKey, projState, projectChats, runActive,
   setScale, slideMark, splitExpert, stageName, startStep, thingOf, xpState, memberOf, machineOf,
 } from "./state";
+import { streamSse } from "../api";
 import { eventFrom } from "../remote/route";
+import { readStatus } from "../remote/remote";
 import { extractSnapshotEvents, isAgentChatId, isDirectorChatId } from "../agents/servers";
 import { addClips, attachedHere, bindBoardAndGlobalListeners, paintBoard, panelClosed, panelOpened, stepsSoon, swarmFocus, swarmPrime, swarmSoon } from "./board";
 import {
@@ -84,7 +86,12 @@ function onEvent(e: any) {
     return;
   }
   if (e.kind === "projects_changed") { if (e.id > app.bootMark) loadProjects(); return; }
-  if (e.kind === "settings_changed" || e.kind === "accounts_changed") { if (e.id > app.bootMark) refresh(); return; }
+  if (e.kind === "settings_changed") { if (e.id > app.bootMark) refresh(); return; }
+  if (e.kind === "accounts_changed") {
+    if (e.machine) { void readStatus(e.machine, true); return; }
+    if (e.id > app.bootMark) refresh();
+    return;
+  }
   if (e.kind === "user_css") {
     if (e.id > app.bootMark && typeof (window as any).__applyUserCss === "function") (window as any).__applyUserCss(e);
     return;
@@ -187,14 +194,15 @@ function remoteEvents(list: any[]) {
 
 function bootView() {
   const list = app.projects.projects || [];
-  const known = (k: string) =>
-    k === ""
-      ? [...app.agents.values()].some((p) => isChat(p) && !p.persistent && !p.agentOwner && !isDirectorChatId(p.id) && !isAgentChatId(p.id) && !p.project && p.started)
-      : list.some((x: any) => x.path === k);
+  if (list.length === 0) {
+    showNewProject();
+    return;
+  }
+  const known = (k: string) => !!k && list.some((x: any) => x.path === k);
   let key = app.curProj !== null && known(app.curProj) ? app.curProj : null;
   if (key === null) {
     const p = [...app.agents.values()].filter((x) => isChat(x) && x.started && x.project).pop();
-    key = p ? projKey(p) : list.length ? list[0].path : "";
+    key = p ? projKey(p) : list[0].path;
   }
   const going = list.some((x: any) => runActive(app.rvAll[x.path] && app.rvAll[x.path].run) || projState(x.path).n);
   if (going) { app.homeProj = key; showAll(); return; }
@@ -203,6 +211,26 @@ function bootView() {
 
 async function poll() {
   const f = fridaeApp();
+  const applyBatch = (r: any): boolean => {
+    if (!r || !Array.isArray(r.events)) return true;
+    if (r.boot !== undefined) {
+      if (app.appBoot !== null && r.boot !== app.appBoot) { location.reload(); return false; }
+      app.appBoot = r.boot;
+    }
+    const first = !app.booted;
+    app.booted = true;
+    for (const e of r.events) { app.after = e.id; onEvent(e); overviewNote(e); }
+    if (r.events.length > 40) f.chat.calm();
+    if (r.events.length) f.chat.waiting();
+    if (first) {
+      app.bootMark = app.after;
+      bootView();
+      f.chat.toLatest();
+      swarmPrime();
+      f.remote.start();
+    }
+    return true;
+  };
   if (ONCE) {
     const r = await f.api("/api/events?after=0&wait=0");
     for (const e of r.events) { onEvent(e); overviewNote(e); }
@@ -212,27 +240,19 @@ async function poll() {
     if (OPEN_MENU && docEl("model")) docEl("model").click();
     return;
   }
+  let sseFallback = false;
   for (;;) {
     try {
-      const r = await f.api("/api/events?after=" + app.after + (app.booted ? "" : "&wait=0"));
-      if (r.boot !== undefined) {
-        if (app.appBoot !== null && r.boot !== app.appBoot) { location.reload(); return; }
-        app.appBoot = r.boot;
-      }
-      const first = !app.booted;
-      app.booted = true;
-      for (const e of r.events) { app.after = e.id; onEvent(e); overviewNote(e); }
-      if (r.events.length > 40) f.chat.calm();
-      if (r.events.length) f.chat.waiting();
-      if (first) {
-        app.bootMark = app.after;
-        bootView();
-        f.chat.toLatest();
-        swarmPrime();
-        f.remote.start();
+      if (!app.booted || sseFallback) {
+        const r = await f.api("/api/events?after=" + app.after + (app.booted ? "" : "&wait=0"));
+        if (!applyBatch(r)) return;
+      } else {
+        const st = await streamSse("/api/events/stream?after=" + app.after, applyBatch);
+        if (st === "unsupported") sseFallback = true;
+        else await new Promise((ok) => setTimeout(ok, 200));
       }
     } catch {
-      await new Promise((ok) => setTimeout(ok, 800));
+      await new Promise((ok) => setTimeout(ok, sseFallback ? 800 : 500));
     }
   }
 }
@@ -413,6 +433,7 @@ export function bootApp() {
     setInterval(() => {
       if (document.hidden) return;
       const p = app.view === "chat" && app.current && app.agents.get(app.current);
+      if (p && p.busy) return;
       const key = p && p.waitRow && p.waitRow.path;
       if (++rvTicks % 4 === 0) loadReview();
       else if (key) loadReview(key);

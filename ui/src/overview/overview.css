@@ -52,9 +52,10 @@ html[data-transparent="1"] .g3.g3-space { background: transparent; }
 .kn-where i.skill { border-radius: 1px; transform: rotate(45deg) scale(0.85); }
 /* the note that is open, beside the map on the right */
 .kn-panel { position: absolute; z-index: 2; top: 60px; right: 12px; bottom: 12px; width: min(440px, calc(100% - 340px)); min-width: 280px; display: flex; flex-direction: column;
-  border-radius: var(--r-l); border: 1px solid var(--line-strong); box-shadow: var(--shadow-pop);
-  background: color-mix(in srgb, var(--bg) 18%, color-mix(in srgb, var(--bg) var(--glass-opacity), transparent));
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation)); backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  border-radius: var(--r-l); border: 1px solid var(--outline); box-shadow: var(--shadow-pop);
+  background: var(--lg-sheen), color-mix(in srgb, var(--bg) 18%, color-mix(in srgb, var(--bg) var(--glass-opacity), transparent));
+  -webkit-backdrop-filter: var(--glass-filter, blur(var(--glass-blur)) saturate(var(--glass-saturation)));
+  backdrop-filter: var(--glass-filter, blur(var(--glass-blur)) saturate(var(--glass-saturation)));
   animation: arrive var(--t-mid) var(--ease) backwards; }
 @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) { .kn-panel { background: var(--bg); } }
 @container overview (max-width: 640px) { .kn-panel { left: 12px; width: auto; min-width: 0; top: 104px; } }
@@ -91,7 +92,7 @@ html[data-transparent="1"] .g3.g3-space { background: transparent; }
 .o-key summary { width: var(--h-s); height: var(--h-s); display: grid; place-items: center; border-radius: 50%; border: 1px solid var(--line); background: var(--bg); color: var(--dim); font-size: 13px; cursor: pointer; list-style: none; transition: background-color 140ms ease, color 140ms ease; }
 .o-key summary::-webkit-details-marker { display: none; }
 .o-key summary:hover, .o-key[open] summary { color: var(--text); background: var(--raised); }
-.o-key p { position: absolute; left: 0; bottom: calc(100% + 8px); width: max-content; max-width: min(460px, calc(100vw - 280px)); max-width: min(460px, calc(100cqw - 32px)); margin: 0; padding: 8px 12px; border-radius: var(--r-m); background: var(--raised); border: 1px solid var(--line-strong); font-size: 12px; line-height: 1.6; color: var(--dim); }
+.o-key p { position: absolute; left: 0; bottom: calc(100% + 8px); width: max-content; max-width: min(460px, calc(100vw - 280px)); max-width: min(460px, calc(100cqw - 32px)); margin: 0; padding: 8px 12px; border-radius: var(--r-m); background: var(--raised); border: 1px solid var(--outline); font-size: 12px; line-height: 1.6; color: var(--dim); }
 /* the pull-down bar at the top (chat/PullBar.tsx; its look is in ui/index.html): over the graph, just under the top bar
    (the graph runs up under both) */
 .ov-fold { position: absolute; top: 48px; left: 0; right: 0; }

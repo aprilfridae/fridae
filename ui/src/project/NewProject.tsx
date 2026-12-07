@@ -7,12 +7,18 @@ import { api } from "../api";
 import { host } from "../host";
 import { useStore } from "../store";
 import { at, nameOf, online, withM } from "../remote/route";
+import { nameKey } from "../sidebar/model";
+import { setProjectScope } from "../sidebar/scope";
 
 export const KIND_NOTE: Record<string, string> = { plain: "Any project: an app, a site, a tool, or anything else.", game: "A Roblox game: also gets Roblox Studio, the Roblox tools and guides, and Promos." };
 const KINDS: [string, string][] = [["plain", "Project"], ["game", "Roblox game"]];
 
-/* a folder made or added here opens in its Chat, with a chat ready for it */
-async function opened(project: any) { await host.loadProjects(); host.showProject(project.path, "chat"); }
+/* a folder made or added here opens in its Chat, with the sidebar focused on that project */
+async function opened(project: any) {
+  setProjectScope(nameKey(project));
+  await host.loadProjects();
+  host.showProject(project.path, "chat");
+}
 
 export function NewProject() {
   const here = useStore((s) => s.projReply), machines = useStore((s) => s.machines), st = useStore((s) => s.status) || {};

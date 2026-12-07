@@ -97,9 +97,13 @@ while IFS= read -r line; do
         *deaf*) say "working"; trap '' TERM; while IFS= read -r l; do :; done; sleep 300;;
         *limit*) ok '{"stopReason":"refusal"}';;
         *'"text":"/compact"'*) turns=$((turns+1))
-          echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"S1","update":{"sessionUpdate":"compaction_update","compactionId":"k1","status":"in_progress"}}}'
-          echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"S1","update":{"sessionUpdate":"compaction_update","compactionId":"k1","status":"completed","summary":[{"type":"text","text":"Kept the decisions."}]}}}'
-          echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"S1","update":{"sessionUpdate":"usage_update","used":12000,"size":1048576}}}'
+          if [ -f "$0.silent-compact" ]; then
+            echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"S1","update":{"sessionUpdate":"usage_update","used":310000,"size":1048576}}}'
+          else
+            echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"S1","update":{"sessionUpdate":"compaction_update","compactionId":"k1","status":"in_progress"}}}'
+            echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"S1","update":{"sessionUpdate":"compaction_update","compactionId":"k1","status":"completed","summary":[{"type":"text","text":"Kept the decisions."}]}}}'
+            echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"S1","update":{"sessionUpdate":"usage_update","used":12000,"size":1048576}}}'
+          fi
           ok "$done_";;
         *meter*) turns=$((turns+1))
           echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"S1","update":{"sessionUpdate":"usage_update","used":300000,"size":1048576}}}'
@@ -319,30 +323,37 @@ fn the_launch_key_changes_with_everything_a_gemini_process_is_started_with_or_de
     );
     let more_protected = vec![PathBuf::from("/kit/config.json"), PathBuf::from("/work/chats")];
     let home_dirs = vec![PathBuf::from("/home/u")];
-    let changed: Vec<(&str, GeminiSettings)> = vec![
+    // Per-turn properties (model, effort, mode, allowlist, non-env guarded settings, kit/work reads, protected paths)
+    // flow dynamically over ACP without restarting the kept process.
+    let reused = vec![
         ("the mode", GeminiSettings { full: true, ..base() }),
         ("an allowed program", GeminiSettings { allowed: &more_allowed, ..base() }),
         ("the guarded settings: allowed programs", GeminiSettings { guarded: &g_allowed, ..base() }),
-        ("the guarded settings: the provider-keys switch", GeminiSettings { guarded: &g_keys, ..base() }),
-        ("the guarded settings: the Gemini API switch", GeminiSettings { guarded: &g_api, ..base() }),
-        ("the guarded settings: the Gemini key", GeminiSettings { guarded: &g_key, ..base() }),
         ("the guarded settings: the games", GeminiSettings { guarded: &g_games, ..base() }),
         ("the guarded settings: the Experts table", GeminiSettings { guarded: &g_experts, ..base() }),
         ("the guarded settings: the Studio plugin's token", GeminiSettings { guarded: &g_token, ..base() }),
         ("the model", GeminiSettings { model: Some("gemini-4-neon-high"), ..base() }),
         ("no model", GeminiSettings { model: None, ..base() }),
         ("the effort", GeminiSettings { effort: Some("high"), ..base() }),
+        ("the app's own files", GeminiSettings { protected: &more_protected, ..base() }),
+        ("the home folder whose hidden files are kept from it", GeminiSettings { hidden_in: &home_dirs, ..base() }),
+        ("the kit folder", GeminiSettings { kit: Path::new("/kit2"), ..base() }),
+        ("the work folder", GeminiSettings { work: Path::new("/work2"), ..base() }),
+    ];
+    for (what, s) in reused {
+        assert_eq!(key(s), same, "{what} must reuse the kept ACP process");
+    }
+    let changed: Vec<(&str, GeminiSettings)> = vec![
+        ("the guarded settings: the provider-keys switch", GeminiSettings { guarded: &g_keys, ..base() }),
+        ("the guarded settings: the Gemini API switch", GeminiSettings { guarded: &g_api, ..base() }),
+        ("the guarded settings: the Gemini key", GeminiSettings { guarded: &g_key, ..base() }),
         ("the workspace (the game folder)", GeminiSettings { workspace: Path::new("/games/b"), ..base() }),
         ("the tool servers (a setting they are handed)", GeminiSettings { servers: &other_servers, ..base() }),
         ("the tool servers (one more)", GeminiSettings { servers: &two_servers, ..base() }),
-        ("the app's own files", GeminiSettings { protected: &more_protected, ..base() }),
-        ("the home folder whose hidden files are kept from it", GeminiSettings { hidden_in: &home_dirs, ..base() }),
         ("where its tool server notes pictures", GeminiSettings { pictures: Some(Path::new("/work/tool-pictures/c1.jsonl")), ..base() }),
         ("where its tool server notes its jobs", GeminiSettings { jobs: Some(Path::new("/work/tool-jobs/c1.jsonl")), ..base() }),
         ("the provider-keys switch as the process gets it", GeminiSettings { keys_on: true, ..base() }),
         ("the program", GeminiSettings { exe: Path::new("/other/agy"), ..base() }),
-        ("the kit folder", GeminiSettings { kit: Path::new("/kit2"), ..base() }),
-        ("the work folder", GeminiSettings { work: Path::new("/work2"), ..base() }),
         ("the chat", GeminiSettings { agent_id: "another", ..base() }),
         ("agy's home folder", GeminiSettings { home: Path::new("/home/v"), ..base() }),
         ("agy's data folder", GeminiSettings { data_dir: Some(Path::new("/scratch/gemini")), ..base() }),
@@ -353,7 +364,7 @@ fn the_launch_key_changes_with_everything_a_gemini_process_is_started_with_or_de
         assert!(!seen.contains(&k), "{what} must start another process");
         seen.push(k);
     }
-    assert!(!same.contains("k1"), "the key holds a fingerprint of the guarded settings, never the Gemini key itself");
+    assert!(!same.contains("k1"), "the key holds a fingerprint of the guarded env settings, never the Gemini key itself");
     // the rules a turn's requests are answered by are that message's own
     let l = GeminiLaunch::new(&GeminiSettings { full: true, ..base() });
     assert!(l.spec.rules.full);
@@ -392,6 +403,34 @@ fn the_launch_key_changes_with_everything_a_gemini_process_is_started_with_or_de
     assert_eq!(input, antigravity::message_line("hello"));
 }
 
+struct EnvGuard {
+    key: &'static str,
+    prev: Option<String>,
+}
+
+impl EnvGuard {
+    fn set(key: &'static str, val: &str) -> Self {
+        let prev = SWITCH_FOR_TEST.with(|m| m.borrow_mut().insert(key.to_string(), val.to_string()));
+        Self { key, prev }
+    }
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        SWITCH_FOR_TEST.with(|m| {
+            let mut map = m.borrow_mut();
+            match &self.prev {
+                Some(v) => {
+                    map.insert(self.key.to_string(), v.clone());
+                }
+                None => {
+                    map.remove(self.key);
+                }
+            }
+        });
+    }
+}
+
 #[test]
 #[cfg_attr(windows, ignore = "Windows always runs a process per message (the kept process's interrupt was not measured there)")]
 fn the_switch_that_forces_a_process_per_message_is_per_ai() {
@@ -402,9 +441,9 @@ fn the_switch_that_forces_a_process_per_message_is_per_ai() {
     assert!(!per_turn_forced("gemini") && !per_turn_forced("claude"));
     unsafe { std::env::set_var("FRIDAE_TESTAI_PER_TURN", "0") };
     assert!(!per_turn_forced("testai"));
-    // an AI whose kept process is not the default yet is kept only when asked for
-    assert!(KEPT_ON_REQUEST.contains(&"gemini") && KEPT_ON_REQUEST.contains(&"cursor") && !KEPT_ON_REQUEST.contains(&"claude"));
-    assert!(kept_wanted("claude"));
+    // Cursor stays on-request (ACP lacks sandbox/usage); Gemini and Claude are kept by default
+    assert!(KEPT_ON_REQUEST.contains(&"cursor") && !KEPT_ON_REQUEST.contains(&"gemini") && !KEPT_ON_REQUEST.contains(&"claude"));
+    assert!(kept_wanted("claude") && kept_wanted("gemini"));
     unsafe { std::env::remove_var("FRIDAE_TESTAI_KEPT") };
     assert!(kept_wanted("testai"), "not on the list: the default");
     // and the table says which AIs keep a process at all
@@ -414,21 +453,24 @@ fn the_switch_that_forces_a_process_per_message_is_per_ai() {
     assert!(!c.a.live_allowed(), "only an AI the table says keeps a process");
 }
 
-/// Gemini's kept process is on request (`KEPT_ON_REQUEST`): with its switch unset, or set to anything but "1", a
-/// Gemini chat runs a process per message, exactly as before the kept path existed.
+/// Cursor is on request (`KEPT_ON_REQUEST`); Gemini and Claude are kept by default unless `FRIDAE_<AI>_KEPT=0` opts
+/// them back into a process per message.
 #[test]
 fn gemini_is_not_kept_unless_its_switch_asks_for_it() {
-    for ai in ["gemini", "cursor"] {
+    for ai in ["cursor"] {
         assert!(!kept_wanted_with(ai, None), "{ai}: unset");
         assert!(!kept_wanted_with(ai, Some("0")) && !kept_wanted_with(ai, Some("")) && !kept_wanted_with(ai, Some("true")), "{ai}: only \"1\" asks");
         assert!(kept_wanted_with(ai, Some("1")), "{ai}");
     }
-    assert!(kept_wanted_with("claude", None), "Claude's is the default");
-    // a whole turn, where the tests' own environment leaves the switch alone (no test sets it: each asks on its own
-    // chat): no `agy acp` is started, the message goes to a process per message and is answered
+    for ai in ["gemini", "claude"] {
+        assert!(kept_wanted_with(ai, None), "{ai}: kept by default");
+        assert!(!kept_wanted_with(ai, Some("0")), "{ai}: \"0\" forces per-message");
+    }
+    // when FRIDAE_GEMINI_KEPT=0 opts out, no `agy acp` is started: messages go to a process per message
     if std::env::var_os("FRIDAE_GEMINI_KEPT").is_some() || cfg!(windows) {
         return;
     }
+    let _guard = EnvGuard::set("FRIDAE_GEMINI_KEPT", "0");
     let c = Chat::new("not-asked");
     c.a.st.lock().unwrap().kept_asked = false;
     assert!(!kept_wanted("gemini") && !c.a.live_allowed());
@@ -509,7 +551,26 @@ mod stand_in {
         assert_eq!((rows[0]["cid"].as_str(), rows[0]["state"].as_str(), rows[0]["before"].as_u64()), (Some("row-g"), Some("done"), Some(300_000)));
         assert_eq!(c.a.st.lock().unwrap().ctx.used, Some(12_000), "the context after it");
         assert_eq!(c.said("text"), ["reply 1"], "no reply of its own");
+        assert!(c.said("error").is_empty(), "compaction must not emit empty-turn error: {:?}", c.said("error"));
         assert!(c.a.st.lock().unwrap().last_compacted);
+    }
+
+    #[test]
+    fn silent_gemini_compaction_emits_no_error_and_ignores_precompact_usage() {
+        let c = Chat::new("silent-compacts");
+        c.mark("compacts");
+        c.mark("silent-compact");
+        c.send("meter");
+        as_compaction(&c);
+        c.send("/compact");
+        let rows = rows(&c);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!((rows[0]["cid"].as_str(), rows[0]["state"].as_str(), rows[0]["before"].as_u64()), (Some("row-g"), Some("done"), Some(300_000)));
+        assert!(c.said("error").is_empty(), "silent compaction must not emit error: {:?}", c.said("error"));
+        let st = c.a.st.lock().unwrap();
+        assert_eq!(st.ctx.used, Some(300_000), "pre-compaction usage_update >= before must not inflate ctx.used");
+        assert_eq!(st.ctx.cache_until, None);
+        assert!(st.last_compacted);
     }
 
     #[test]
@@ -547,8 +608,13 @@ mod stand_in {
         let usage: Vec<Value> = c.events().into_iter().filter(|e| e["kind"] == "usage").collect();
         assert_eq!(usage.len(), 2);
         assert_eq!((usage[0]["input"].as_u64(), usage[0]["output"].as_u64(), usage[0]["cache_read"].as_u64()), (Some(7), Some(3), Some(3)));
-        // Full auto instead of Ask me (any other setting): the process is closed and a new one resumes
+        // Full auto / model changes reuse the live ACP process without restarting it
         c.a.kept_turn(&c.launch_with(|s| s.full = true), "three");
+        c.wait();
+        assert_eq!(c.pid(), Some(first), "mode change reuses live process");
+        assert_eq!(c.said("text").last().map(String::as_str), Some("reply 3"));
+        // Env-key mode change (a process-level setting) closes the old process and starts another that resumes
+        c.a.kept_turn(&c.launch_with(|s| s.keys_on = true), "four");
         c.wait();
         let second = c.pid().unwrap();
         assert_ne!(second, first);
@@ -911,10 +977,12 @@ mod stand_in {
             assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "no half-written file left in {}", dir.display());
         }
         // the chat is told, once per message that goes to a process per message
+        let _guard = EnvGuard::set("FRIDAE_GEMINI_PER_TURN", "1");
         c.a.st.lock().unwrap().kept_asked = false;
         c.send("hello");
         assert_eq!(c.said("error"), [antigravity::LIST_IS_A_LINK]);
         assert_eq!(c.said("text"), ["per message"]);
+        drop(_guard);
         // a plain file is written as before
         fs::remove_file(c.dir.join(".agents")).unwrap();
         antigravity::write_servers(&c.dir, &servers);

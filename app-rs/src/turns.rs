@@ -43,14 +43,16 @@ const GC_EVERY: u32 = 50;
 /// What a picture never takes, whatever the project's .gitignore says: the app's own notes, packages, a git folder.
 const EXCLUDE: &str = ".fridae/\nnode_modules/\n.git/\n";
 
-/// The "before" picture of each chat's turn under way, by chat id.
+/// The "before" picture of each chat's turn under way, by chat id (tree-only until end sees edits).
 struct Pending {
+    repo: PathBuf,
     project: PathBuf,
     n: u64,
-    before: Snap,
+    before_tree: String,
 }
 
 static PENDING: LazyLock<Mutex<HashMap<String, Pending>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static IN_FLIGHT: LazyLock<Mutex<HashMap<String, std::sync::Arc<(Mutex<bool>, std::sync::Condvar)>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 /// Projects whose picture took too long, by their snapshot repository, and when that was.
 static RESTING: LazyLock<Mutex<HashMap<PathBuf, Instant>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static TAKEN: AtomicU32 = AtomicU32::new(0);
@@ -157,6 +159,10 @@ fn git(repo: &Path, work: Option<&Path>, index: Option<&Path>, args: &[&str], li
     cmd.env("GIT_CONFIG_GLOBAL", none)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never")
+        .env("GIT_ASKPASS", "")
+        .env("SSH_ASKPASS", "")
+        .env("SSH_ASKPASS_REQUIRE", "never")
         .env("GIT_AUTHOR_NAME", "Fridae")
         .env("GIT_AUTHOR_EMAIL", "fridae@localhost")
         .env("GIT_COMMITTER_NAME", "Fridae")
@@ -168,10 +174,19 @@ fn git(repo: &Path, work: Option<&Path>, index: Option<&Path>, args: &[&str], li
     let out = read(child.stdout.take().map(|r| Box::new(r) as Box<dyn Read + Send>));
     let err = read(child.stderr.take().map(|r| Box::new(r) as Box<dyn Read + Send>));
     let until = limit.map(|l| Instant::now() + l);
+    let mut polls: u8 = 0;
     let ok = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s.success(),
-            Ok(None) if until.is_none_or(|u| Instant::now() < u) => thread::sleep(Duration::from_millis(20)),
+            Ok(None) if until.is_none_or(|u| Instant::now() < u) => {
+                let step_ms = if polls < 5 {
+                    polls += 1;
+                    2
+                } else {
+                    5
+                };
+                thread::sleep(Duration::from_millis(step_ms));
+            }
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -217,10 +232,7 @@ fn ensure(repo: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Take a picture of `project` for chat `chat`'s turn `n`, in its snapshot repository under `root`; `parent` is the
-/// turn's "before" picture when this is its "after". The chat's index keeps each file's size and time, so only files
-/// that changed since its last picture are read again: after the first, a picture takes a moment.
-pub fn snapshot(root: &Path, project: &Path, chat: &str, n: u64, parent: Option<&str>) -> Result<Snap, String> {
+fn capture_tree(root: &Path, project: &Path, chat: &str) -> Result<(PathBuf, String), String> {
     let repo = repo_for(root, project);
     {
         let mut resting = RESTING.lock().unwrap();
@@ -266,18 +278,30 @@ pub fn snapshot(root: &Path, project: &Path, chat: &str, n: u64, parent: Option<
     }
     let left = LIMIT.saturating_sub(started.elapsed()).max(Duration::from_secs(2));
     let tree = text(git(&repo, None, Some(&index), &["write-tree"], Some(left))?);
-    let label = format!("{chat} turn {n} {}", if parent.is_some() { "after" } else { "before" });
-    let mut args = vec!["commit-tree", tree.as_str(), "-m", label.as_str()];
+    Ok((repo, tree))
+}
+
+fn commit_tree(repo: &Path, chat: &str, n: u64, tree: &str, which: &str, parent: Option<&str>) -> Result<String, String> {
+    let label = format!("{chat} turn {n} {which}");
+    let mut args = vec!["commit-tree", tree, "-m", label.as_str()];
     if let Some(p) = parent {
         args.extend(["-p", p]);
     }
-    let commit = text(git(&repo, None, None, &args, Some(Duration::from_secs(10)))?);
+    let commit = text(git(repo, None, None, &args, Some(Duration::from_secs(10)))?);
     if !is_sha(&commit) {
         return Err("no commit".into());
     }
-    // a ref keeps the pictures from being thrown away: the "after" has the "before" as its parent
     let name = format!("refs/fridae/{chat}/{n}");
-    git(&repo, None, None, &["update-ref", &name, &commit], Some(Duration::from_secs(10)))?;
+    git(repo, None, None, &["update-ref", &name, &commit], Some(Duration::from_secs(10)))?;
+    Ok(commit)
+}
+
+/// Take a picture of `project` for chat `chat`'s turn `n`, in its snapshot repository under `root`; `parent` is the
+/// turn's "before" picture when this is its "after". The chat's index keeps each file's size and time, so only files
+/// that changed since its last picture are read again: after the first, a picture takes a moment.
+pub fn snapshot(root: &Path, project: &Path, chat: &str, n: u64, parent: Option<&str>) -> Result<Snap, String> {
+    let (repo, tree) = capture_tree(root, project, chat)?;
+    let commit = commit_tree(&repo, chat, n, &tree, if parent.is_some() { "after" } else { "before" }, parent)?;
     if TAKEN.fetch_add(1, Ordering::Relaxed) % GC_EVERY == GC_EVERY - 1 {
         let repo = repo.clone();
         thread::spawn(move || {
@@ -293,48 +317,59 @@ fn fields(raw: &[u8]) -> Vec<String> {
 }
 
 /// The files that differ between two pictures, with their lines added and removed, in git's order.
+/// Uses a single `git diff -M --raw --numstat -z` invocation instead of two separate diffs.
 pub fn changes(repo: &Path, before: &str, after: &str) -> Result<Vec<Change>, String> {
     let limit = Some(Duration::from_secs(30));
-    let names = fields(&git(repo, None, None, &["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", "--name-status", "-z", before, after], limit)?);
-    let nums = fields(&git(repo, None, None, &["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", "--numstat", "-z", before, after], limit)?);
-    // --numstat -z: "add\tdel\tpath", or for a rename "add\tdel\t" then the old path and the new as fields of their own
+    let raw_out = git(repo, None, None, &["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", "--raw", "--numstat", "-z", before, after], limit)?;
+    let raw_text = String::from_utf8_lossy(&raw_out);
+    let mut entries: Vec<(Option<String>, String, char)> = Vec::new();
     let mut counts: HashMap<String, (Option<u64>, Option<u64>)> = HashMap::new();
-    let mut i = 0;
-    while i < nums.len() {
-        let mut parts = nums[i].splitn(3, '\t');
-        let (a, d, p) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-        let path = if p.is_empty() {
-            i += 2;
-            nums.get(i).cloned().unwrap_or_default()
+    let mut iter = raw_text.split_terminator('\0');
+    while let Some(row) = iter.next() {
+        if row.is_empty() {
+            continue;
+        }
+        if row.starts_with(':') {
+            // `--raw -z`: ":<old_mode> <new_mode> <old_sha> <new_sha> <status>\0<path>\0" (or \0<old>\0<new>\0 for R/C)
+            let raw_status = row.rsplit(' ').next().unwrap_or("");
+            let code = raw_status.chars().next().unwrap_or('M');
+            let (old, path) = if matches!(code, 'R' | 'C') {
+                let old = iter.next().map(str::to_string);
+                let new = iter.next().unwrap_or("").to_string();
+                (old, new)
+            } else {
+                (None, iter.next().unwrap_or("").to_string())
+            };
+            // a copy is shown as a new file; a type change as a change
+            let status = match code {
+                'A' | 'C' => 'A',
+                'D' => 'D',
+                'R' => 'R',
+                _ => 'M',
+            };
+            entries.push((old.filter(|_| status == 'R'), path, status));
         } else {
-            p.to_string()
-        };
-        counts.insert(path, (a.parse().ok(), d.parse().ok()));
-        i += 1;
+            // `--numstat -z`: "add\tdel\tpath", or for a rename/copy "add\tdel\t" followed by \0old\0new
+            let mut parts = row.splitn(3, '\t');
+            let (Some(a), Some(d), Some(p)) = (parts.next(), parts.next(), parts.next()) else {
+                continue;
+            };
+            let path = if p.is_empty() {
+                let _old = iter.next();
+                iter.next().unwrap_or("").to_string()
+            } else {
+                p.to_string()
+            };
+            counts.insert(path, (a.parse().ok(), d.parse().ok()));
+        }
     }
-    // --name-status -z: the status, then the path; a rename or copy ("R087") has the old path and the new
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < names.len() {
-        let status = names[i].chars().next().unwrap_or('M');
-        let (old, path) = if matches!(status, 'R' | 'C') {
-            i += 2;
-            (names.get(i - 1).cloned(), names.get(i).cloned().unwrap_or_default())
-        } else {
-            i += 1;
-            (None, names.get(i).cloned().unwrap_or_default())
-        };
-        i += 1;
-        let (add, del) = counts.get(&path).cloned().unwrap_or((None, None));
-        // a copy is shown as a new file; a type change as a change
-        let status = match status {
-            'A' | 'C' => 'A',
-            'D' => 'D',
-            'R' => 'R',
-            _ => 'M',
-        };
-        out.push(Change { old: old.filter(|_| status == 'R'), path, status, add, del });
-    }
+    let out = entries
+        .into_iter()
+        .map(|(old, path, status)| {
+            let (add, del) = counts.get(&path).cloned().unwrap_or((None, None));
+            Change { old, path, status, add, del }
+        })
+        .collect();
     Ok(out)
 }
 
@@ -362,23 +397,66 @@ fn usable(project: Option<&str>) -> Option<PathBuf> {
     (p.is_dir() && !too_wide(&p) && crate::projects::git_installed()).then_some(p)
 }
 
-/// A turn of chat `chat` begins: its "before" picture. Says nothing when it cannot be taken (no project folder, no
-/// git, a folder too big): that turn simply shows no changes.
+fn await_in_flight(chat: &str) {
+    let gate = IN_FLIGHT.lock().unwrap().get(chat).cloned();
+    if let Some(pair) = gate {
+        let (lock, cvar) = &*pair;
+        let mut done = lock.lock().unwrap();
+        while !*done {
+            done = cvar.wait(done).unwrap();
+        }
+    }
+}
+
+/// Captures only the pre-turn tree (2 git commands, no commit-tree/update-ref) into `PENDING`.
 pub fn begin(chat: &str, project: Option<&str>, n: u64) {
     // tests' chats run no AI and change no files: no pictures of whatever folder a test names
     if cfg!(test) {
         return;
     }
+    begin_in(&root(), chat, project, n);
+}
+
+fn begin_in(root: &Path, chat: &str, project: Option<&str>, n: u64) {
     PENDING.lock().unwrap().remove(chat);
     let Some(project) = usable(project) else { return };
-    if let Ok(before) = snapshot(&root(), &project, chat, n, None) {
-        PENDING.lock().unwrap().insert(chat.to_string(), Pending { project, n, before });
+    if let Ok((repo, before_tree)) = capture_tree(root, &project, chat) {
+        PENDING.lock().unwrap().insert(chat.to_string(), Pending { repo, project, n, before_tree });
     }
+}
+
+/// Spawns `EFFECTS.await_pending` + `begin` asynchronously so AI launch never blocks on git indexing.
+pub fn begin_async(chat: &str, project: Option<&str>, n: u64) {
+    if cfg!(test) {
+        return;
+    }
+    let chat_s = chat.to_string();
+    let proj_s = project.map(str::to_string);
+    let pair = std::sync::Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let prev = IN_FLIGHT.lock().unwrap().insert(chat_s.clone(), pair.clone());
+    thread::spawn(move || {
+        if let Some(old) = prev {
+            let (lock, cvar) = &*old;
+            let mut done = lock.lock().unwrap();
+            while !*done {
+                done = cvar.wait(done).unwrap();
+            }
+        }
+        crate::orchestrator::EFFECTS.await_pending(&chat_s);
+        begin(&chat_s, proj_s.as_deref(), n);
+        let mut map = IN_FLIGHT.lock().unwrap();
+        if map.get(&chat_s).is_some_and(|p| std::sync::Arc::ptr_eq(p, &pair)) {
+            map.remove(&chat_s);
+        }
+        let (lock, cvar) = &*pair;
+        *lock.lock().unwrap() = true;
+        cvar.notify_all();
+    });
 }
 
 /// Whether a chat currently has an in-flight turn snapshot waiting for `end()`.
 pub fn has_pending(chat: &str) -> bool {
-    PENDING.lock().unwrap().contains_key(chat)
+    PENDING.lock().unwrap().contains_key(chat) || IN_FLIGHT.lock().unwrap().contains_key(chat)
 }
 
 /// Canonicalize `p` if possible, falling back to normalized components when the folder does not yet exist.
@@ -408,15 +486,29 @@ pub fn is_restore_isolated(project: &Path, active_dirs: &[PathBuf]) -> bool {
     })
 }
 
-/// A turn of chat `chat` ended: its "after" picture, and the `changes` event when files changed.
+/// A turn of chat `chat` ended: skips commits completely on read-only turns; commits before/after only on diff.
 pub fn end(chat: &str) -> Option<Value> {
-    let Pending { project, n, before } = PENDING.lock().unwrap().remove(chat)?;
-    let after = snapshot(&root(), &project, chat, n, Some(&before.commit)).ok()?;
+    await_in_flight(chat);
+    let Pending { repo, project, n, before_tree } = PENDING.lock().unwrap().remove(chat)?;
+    end_in(&root(), repo, &project, chat, n, before_tree)
+}
+
+fn end_in(root: &Path, repo: PathBuf, project: &Path, chat: &str, n: u64, before_tree: String) -> Option<Value> {
+    let (after_repo, after_tree) = capture_tree(root, project, chat).ok()?;
+    if before_tree == after_tree {
+        return None;
+    }
+    let before_commit = commit_tree(&repo, chat, n, &before_tree, "before", None).ok()?;
+    let after_commit = commit_tree(&after_repo, chat, n, &after_tree, "after", Some(&before_commit)).ok()?;
+    let before = Snap { repo, commit: before_commit, tree: before_tree };
+    let after = Snap { repo: after_repo, commit: after_commit, tree: after_tree };
+    crate::projects::invalidate_git_state(project);
     event(n, &before, &after)
 }
 
-/// A turn ended before its AI ran: its "before" picture is dropped.
+/// A turn ended before its AI ran: waits briefly if begin_async is finishing, then drops its pending entry.
 pub fn forget(chat: &str) {
+    await_in_flight(chat);
     PENDING.lock().unwrap().remove(chat);
 }
 
@@ -1115,5 +1207,34 @@ mod tests {
         assert!(!is_restore_isolated(&root, std::slice::from_ref(&root)), "exact match is not isolated");
         assert!(!is_restore_isolated(&root, std::slice::from_ref(&child)), "active child blocks parent restore");
         assert!(!is_restore_isolated(&child, std::slice::from_ref(&root)), "active parent blocks child restore");
+    }
+
+    #[test]
+    fn read_only_turn_skips_commits_and_dirty_turn_commits_before_and_after() {
+        if !crate::projects::git_installed() {
+            return;
+        }
+        let base = fresh("readonly-fast");
+        let (root, proj) = (base.join("turns"), base.join("proj"));
+        fs::create_dir_all(&proj).unwrap();
+        fs::write(proj.join("note.txt"), "before\n").unwrap();
+
+        let p = proj.to_str().unwrap();
+        begin_in(&root, "c1", Some(p), 1);
+        let pending = PENDING.lock().unwrap().remove("c1").expect("pending captured");
+        assert!(end_in(&root, pending.repo, &pending.project, "c1", pending.n, pending.before_tree).is_none(), "read-only turn returns None");
+        let repo = repo_for(&root, &proj);
+        assert!(!repo.join("refs/fridae").exists(), "read-only turn creates no commit refs");
+
+        begin_in(&root, "c1", Some(p), 1);
+        fs::write(proj.join("note.txt"), "after\n").unwrap();
+        let pending = PENDING.lock().unwrap().remove("c1").expect("pending captured");
+        let ev = end_in(&root, pending.repo, &pending.project, "c1", pending.n, pending.before_tree).expect("dirty turn emits changes");
+        assert_eq!(ev["turn"], 1);
+        assert!(!ev["files"].as_array().unwrap().is_empty());
+        assert!(repo.join("refs/fridae").exists(), "dirty turn creates commit refs");
+        let reverted = revert_in(&root, Some(p), ev["before"].as_str().unwrap(), ev["after"].as_str().unwrap(), &["note.txt".into()]);
+        assert_eq!(reverted["ok"], true, "{reverted}");
+        assert_eq!(fs::read_to_string(proj.join("note.txt")).unwrap(), "before\n");
     }
 }

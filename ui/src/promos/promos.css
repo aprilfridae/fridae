@@ -45,7 +45,7 @@ body.setup .pr-side, body.usage .pr-side { visibility: hidden; }
 .pr-new { display: flex; flex-direction: column; gap: 16px; max-width: 760px; }
 .pr-new .pr-form { margin: 0; padding: 0; border: 0; background: none; gap: 24px; }
 /* one box for what it should show and its clips, as an email holds its attachments */
-.pr-compose { position: relative; border: 1px solid var(--line-strong); border-radius: var(--r-l); background: var(--raised); transition: border-color 140ms ease; }
+.pr-compose { position: relative; border: 1px solid var(--outline); border-radius: var(--r-l); background: var(--raised); transition: border-color 140ms ease; }
 .pr-compose:focus-within { border-color: var(--focus); }
 .pr-atts { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 12px 0; }
 .pr-atts:empty { display: none; }

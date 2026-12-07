@@ -167,28 +167,71 @@ def t_doctor(a):
 # the label a guide's description is led by in the guide list, by where it comes from (its front matter's source)
 GUIDE_GROUPS = {"https://github.com/EL4CTEO/roblox-skills": "Roblox: ", "LihFolk Vault V2": "LihFolk: "}
 LIHFOLK_SOURCE = "LihFolk Vault V2"
-LIHFOLK_GUIDES = set()  # the topics of LihFolk's guides (their source says so), filled with KIT_GUIDES
 KIT_ORIGINS = ("app", "shipped")  # library origins of the skills the app ships (its guides)
 
+_GUIDES_CACHE = None
+_LIHFOLK_CACHE = None
 
-def _kit_guides():
-    """{topic: (path under KIT, description)}: the skills the app ships, each by its name (its folder's name), then
-    GUIDE_FILES. Frozen at start and never shadowed: the roster and the guides shelf key on it."""
+
+def _ensure_kit_guides():
+    """Populate KIT_GUIDES and LIHFOLK_GUIDES lazily on first lookup so importing rbxkit_mcp stays fast."""
+    global _GUIDES_CACHE, _LIHFOLK_CACHE
+    if _GUIDES_CACHE is not None:
+        return _GUIDES_CACHE, _LIHFOLK_CACHE
     import rbxskills
     out = {}
+    lihf = set()
     for s in rbxskills.kit_skills():
         rel = os.path.relpath(s["dir"], KIT).replace("\\", "/")
         desc = s["description"]
         desc = (desc[:110] + "...") if len(desc) > 110 else desc
         out.setdefault(s["id"], (rel + "/SKILL.md", GUIDE_GROUPS.get(s.get("source") or "", "") + desc))
         if s.get("source") == LIHFOLK_SOURCE:
-            LIHFOLK_GUIDES.add(s["id"])
+            lihf.add(s["id"])
     for name, entry in GUIDE_FILES.items():
         out.setdefault(name, entry)
-    return out
+    _GUIDES_CACHE = out
+    _LIHFOLK_CACHE = lihf
+    return _GUIDES_CACHE, _LIHFOLK_CACHE
 
 
-KIT_GUIDES = _kit_guides()
+def _kit_guides():
+    """Return the lazily populated guides map (used directly by tests)."""
+    return _ensure_kit_guides()[0]
+
+
+class _LazyGuidesSet:
+    def _s(self):
+        return _ensure_kit_guides()[1]
+
+    def __contains__(self, k): return k in self._s()
+    def __iter__(self): return iter(self._s())
+    def __len__(self): return len(self._s())
+    def __bool__(self): return bool(self._s())
+    def __repr__(self): return repr(self._s())
+    def __eq__(self, other): return self._s() == other
+
+
+class _LazyGuidesDict:
+    def _d(self):
+        return _ensure_kit_guides()[0]
+
+    def __contains__(self, k): return k in self._d()
+    def __getitem__(self, k): return self._d()[k]
+    def __iter__(self): return iter(self._d())
+    def __len__(self): return len(self._d())
+    def __bool__(self): return bool(self._d())
+    def __repr__(self): return repr(self._d())
+    def __eq__(self, other): return self._d() == other
+    def get(self, k, default=None): return self._d().get(k, default)
+    def keys(self): return self._d().keys()
+    def values(self): return self._d().values()
+    def items(self): return self._d().items()
+    def copy(self): return self._d().copy()
+
+
+LIHFOLK_GUIDES = _LazyGuidesSet()  # the topics of LihFolk's guides (their source says so), filled with KIT_GUIDES
+KIT_GUIDES = _LazyGuidesDict()
 GUIDES = KIT_GUIDES  # its older name
 
 

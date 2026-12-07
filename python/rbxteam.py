@@ -133,7 +133,7 @@ def spawn(role, name, task, expert=None, ai=None, model=None, member=None):
         res = _result(rid)
         if res:
             return rid, res
-        time.sleep(0.25)
+        time.sleep(0.025)
     try:
         os.remove(path)  # nobody took it: do not leave it to start an agent later, unannounced
     except OSError:

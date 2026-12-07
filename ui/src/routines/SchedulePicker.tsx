@@ -49,6 +49,7 @@ export function SchedulePicker({ value, onChange }: { value: Schedule; onChange(
     else if (kind === "daily") onChange({ kind: "daily", hour: 9, minute: 0, days: [1, 2, 3, 4, 5] });
     else if (kind === "weekly") onChange({ kind: "weekly", hour: 10, minute: 0, days: [1] });
     else if (kind === "cron") onChange({ kind: "cron", expr: "0 9 * * 1-5" });
+    else if (kind === "once") onChange({ kind: "once", at: Math.floor(Date.now() / 1000) + 1800 });
     else onChange({ kind: "manual" });
   };
 
@@ -62,6 +63,11 @@ export function SchedulePicker({ value, onChange }: { value: Schedule; onChange(
   };
 
   const timeVal = (value.kind === "daily" || value.kind === "weekly") ? `${pad2(value.hour)}:${pad2(value.minute)}` : "09:00";
+  const onceLocalVal = (() => {
+    if (value.kind !== "once") return "";
+    const d = new Date(value.at * 1000);
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  })();
   const setClock = (raw: string) => {
     if (value.kind !== "daily" && value.kind !== "weekly") return;
     const [hh, mm] = raw.split(":").map((x) => parseInt(x, 10));
@@ -82,6 +88,7 @@ export function SchedulePicker({ value, onChange }: { value: Schedule; onChange(
           { value: "daily", label: "Daily" },
           { value: "weekly", label: "Weekly" },
           { value: "cron", label: "Cron" },
+          { value: "once", label: "Once" },
           { value: "manual", label: "Manual" },
         ]}
       />
@@ -159,6 +166,23 @@ export function SchedulePicker({ value, onChange }: { value: Schedule; onChange(
               placeholder="0 9 * * 1-5"
               value={value.expr}
               onInput={(e) => onChange({ kind: "cron", expr: (e.target as HTMLInputElement).value })}
+            />
+          </label>
+        </div>
+      )}
+
+      {value.kind === "once" && (
+        <div class="rt-sched-body">
+          <label class="rt-time-wrap">
+            <span class="rt-hint">Run once at</span>
+            <input
+              type="datetime-local"
+              class="field rt-time-in"
+              value={onceLocalVal}
+              onChange={(e) => {
+                const ts = Math.floor(new Date((e.target as HTMLInputElement).value).getTime() / 1000);
+                if (Number.isFinite(ts) && ts > 0) onChange({ kind: "once", at: ts });
+              }}
             />
           </label>
         </div>

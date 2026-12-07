@@ -40,14 +40,15 @@
 #[cfg(test)]
 use crate::paths::Start;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet, hash_map::DefaultHasher},
     env, fs,
+    hash::{Hash, Hasher},
     io::{BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
-        Arc, Mutex,
+        Arc, LazyLock, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -1654,6 +1655,67 @@ fn ensure() -> Result<Conn, String> {
     Ok(conn)
 }
 
+/// Warm caches keyed by server `(port, ...)` so OpenCode turns do not re-spawn MCP servers or re-send unchanged
+/// model/environment setup on every message. Cleared whenever the server exits or restarts.
+static MCP_REGISTERED: LazyLock<Mutex<HashMap<(u16, String), HashMap<String, Value>>>> = LazyLock::new(Default::default);
+static SESSION_CONFIGURED: LazyLock<Mutex<HashMap<(u16, String), (Option<String>, u64, u64)>>> = LazyLock::new(Default::default);
+
+fn clear_server_caches(port: u16) {
+    MCP_REGISTERED.lock().unwrap_or_else(|e| e.into_inner()).retain(|(p, _), _| *p != port);
+    SESSION_CONFIGURED.lock().unwrap_or_else(|e| e.into_inner()).retain(|(p, _), _| *p != port);
+}
+
+fn hash_map(m: &Map<String, Value>) -> u64 {
+    let mut h = DefaultHasher::new();
+    for (k, v) in m {
+        k.hash(&mut h);
+        v.to_string().hash(&mut h);
+    }
+    h.finish()
+}
+
+fn hash_str(s: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
+}
+
+/// Pre-warms `opencode serve` in the background when OpenCode is installed.
+pub fn warm() {
+    if paths::find_ai("opencode").is_some() {
+        let _ = ensure();
+    }
+}
+
+/// Drops any warm MCP servers kept for `agent_id` when the chat closes or is deleted.
+pub fn forget_chat(agent_id: &str) {
+    let prefix = chat_prefix(agent_id);
+    let mut removals = Vec::new();
+    {
+        let mut reg = MCP_REGISTERED.lock().unwrap_or_else(|e| e.into_inner());
+        for ((port, loc), map) in reg.iter_mut() {
+            let names: Vec<String> = map.keys().filter(|k| k.starts_with(&prefix)).cloned().collect();
+            for n in names {
+                map.remove(&n);
+                removals.push((*port, loc.clone(), n));
+            }
+        }
+        reg.retain(|_, m| !m.is_empty());
+    }
+    if removals.is_empty() {
+        return;
+    }
+    let Some(conn) = current() else { return };
+    std::thread::spawn(move || {
+        for (port, loc, name) in removals {
+            if port == conn.port {
+                let q = if loc.is_empty() { String::new() } else { format!("?directory={}", quote(&loc)) };
+                let _ = request(&conn, "DELETE", &format!("/api/experimental/mcp/{}{q}", quote(&name)), None, Duration::from_secs(10));
+            }
+        }
+    });
+}
+
 /// The server while it runs (noting that it is used); a server that has exited is forgotten.
 fn running_conn() -> Option<Conn> {
     let mut guard = SERVER.lock().unwrap();
@@ -1662,8 +1724,11 @@ fn running_conn() -> Option<Conn> {
         s.last_used = Instant::now();
         return Some(Conn { port: s.port, auth: s.auth.clone() });
     }
+    let port = s.port;
     procs::forget(s.child.id());
     *guard = None;
+    drop(guard);
+    clear_server_caches(port);
     None
 }
 
@@ -1870,10 +1935,12 @@ fn stop_server_of(auth: &str) {
 }
 
 fn end_server(mut s: Server) {
+    let port = s.port;
     let pid = s.child.id();
     paths::end_trees(&[pid]);
     let _ = s.child.wait();
     procs::forget(pid);
+    clear_server_caches(port);
     sweep_helpers();
 }
 
@@ -2183,6 +2250,9 @@ pub fn import_session(body: &Value) -> Result<(u16, Value), String> {
 /// Whether the server still has a saved chat (it is started if need be). A chat it no longer has starts afresh.
 pub fn chat_saved(session: &str) -> bool {
     let Ok(conn) = ensure() else { return true }; // no server: the turn says why
+    if SESSION_CONFIGURED.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&(conn.port, session.to_string())) {
+        return true;
+    }
     !matches!(call(&conn, "GET", &format!("/api/session/{}", quote(session)), None), Ok((404, _)))
 }
 
@@ -2228,19 +2298,14 @@ fn run_with(spec: &Spec, me: &Active, put: &mut impl FnMut(Out)) -> Ended {
 }
 
 /// One turn on a running server (the real one, or in the replay tests a stand-in that answers with recorded output).
-/// A chat that shares its folder with others leaves no tool servers behind there (each runs as this chat), however
-/// the turn ended, early or not.
+/// Warm MCP servers stay registered across turns on the same `(port, location)` and are only diffed/removed when
+/// configuration changes or the chat is closed (`forget_chat`).
 fn turn_on(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(Out)) -> Ended {
     *me.server.lock().unwrap() = Some(conn.auth.clone());
-    let mut mine = Vec::new();
-    let ended = turn_steps(conn, spec, me, put, &mut mine);
-    for name in &mine {
-        let _ = request(conn, "DELETE", &format!("/api/experimental/mcp/{}{}", quote(name), at(&spec.location)), None, Duration::from_secs(10));
-    }
-    ended
+    turn_steps(conn, spec, me, put)
 }
 
-fn turn_steps(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(Out), added: &mut Vec<String>) -> Ended {
+fn turn_steps(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(Out)) -> Ended {
     let conn = conn.clone();
     let folders = Folders { location: &spec.location, project: spec.project.as_deref(), kit: &paths::PATHS.kit, reads: vec![paths::work("attachments"), paths::work("chat-images")] };
     let mut rules = permissions(spec.full, &spec.agent_id, &paths::allowed_commands(), &folders, &protected(&paths::home_dir()));
@@ -2248,6 +2313,7 @@ fn turn_steps(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(Out), 
     let model = spec.model.as_deref().and_then(model_ref);
     // the saved conversation, with this turn's rules, or a new one
     let mut session = None;
+    let mut created_session = false;
     if let Some(id) = spec.session.as_deref().filter(|s| !s.is_empty()) {
         let path = format!("/api/session/{}", quote(id));
         match call(&conn, "PATCH", &path, Some(&json!({"permissions": rules}))) {
@@ -2255,9 +2321,6 @@ fn turn_steps(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(Out), 
             Ok((404, _)) => {}
             Ok((s, v)) => return fail(format!("OpenCode could not reopen this chat ({s}): {}", said(&v))),
             Err(e) => return fail(e),
-        }
-        if let (Some(_), Some(m)) = (&session, &model) {
-            let _ = call(&conn, "POST", &format!("{path}/model"), Some(&json!({"model": m})));
         }
     }
     let session = match session {
@@ -2268,12 +2331,20 @@ fn turn_steps(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(Out), 
                 body["model"] = m.clone();
             }
             match call(&conn, "POST", "/api/session", Some(&body)) {
-                Ok((200, v)) if v["data"]["id"].is_string() => v["data"]["id"].as_str().unwrap().to_string(),
+                Ok((200, v)) if v["data"]["id"].is_string() => {
+                    created_session = true;
+                    v["data"]["id"].as_str().unwrap().to_string()
+                }
                 Ok((s, v)) => return fail(format!("OpenCode could not start a chat ({s}): {}", said(&v))),
                 Err(e) => return fail(e),
             }
         }
     };
+    let cached_sess = SESSION_CONFIGURED.lock().unwrap_or_else(|e| e.into_inner()).get(&(conn.port, session.clone())).cloned();
+    if !created_session && let Some(m) = &model && cached_sess.as_ref().is_none_or(|(cm, _, _)| cm != &spec.model) {
+        let path = format!("/api/session/{}", quote(&session));
+        let _ = call(&conn, "POST", &format!("{path}/model"), Some(&json!({"model": m})));
+    }
     *me.session.lock().unwrap() = Some(session.clone());
     put(Out::Conversation(session.clone()));
     if let Some(m) = &spec.model {
@@ -2287,18 +2358,25 @@ fn turn_steps(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(Out), 
         Ok((s, v)) => return fail(format!("OpenCode could not show this chat ({s}): {}", said(&v))),
         Err(e) => return fail(e),
     }
-    // the environment shell commands run with: the app's own, without OpenCode's variables (the server's password
-    // among them); the shell script in the settings removes them as well
-    match call(&conn, "PUT", &format!("/api/session/{}/environment", quote(&session)), Some(&json!({"variables": shell_environment()}))) {
-        Ok((s, _)) if s < 300 => {}
-        Ok((s, v)) => return fail(format!("OpenCode did not take the environment for commands ({s}): {}", said(&v))),
-        Err(e) => return fail(e),
+    // the environment shell commands run with: sent on first use for this session or whenever changed
+    let env_vars = shell_environment();
+    let env_hash = hash_map(&env_vars);
+    let instr_hash = hash_str(&spec.instructions);
+    if cached_sess.as_ref().is_none_or(|(_, eh, _)| *eh != env_hash) {
+        match call(&conn, "PUT", &format!("/api/session/{}/environment", quote(&session)), Some(&json!({"variables": env_vars}))) {
+            Ok((s, _)) if s < 300 => {}
+            Ok((s, v)) => {
+                SESSION_CONFIGURED.lock().unwrap_or_else(|e| e.into_inner()).remove(&(conn.port, session.clone()));
+                return fail(format!("OpenCode did not take the environment for commands ({s}): {}", said(&v)));
+            }
+            Err(e) => {
+                SESSION_CONFIGURED.lock().unwrap_or_else(|e| e.into_inner()).remove(&(conn.port, session.clone()));
+                return fail(e);
+            }
+        }
     }
-    // the chat's tool servers for its folder (added again every turn: an idle folder drops them, and an unchanged one
-    // keeps its connection)
+    // Diff & sync this chat's tool servers for its location in parallel so warm MCPs stay live between turns.
     let mut bad = Vec::new();
-    // the tool servers get the user's XDG folders back, and the Gemini keys the server itself goes without (the
-    // app's textures read them)
     let mut extra = users_xdg();
     for k in ["GEMINI_API_KEY", "GOOGLE_API_KEY"] {
         if let Some(v) = env::var(k).ok().filter(|v| !v.is_empty()) {
@@ -2306,26 +2384,77 @@ fn turn_steps(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(Out), 
         }
     }
     let mine = servers_config(&spec.agent_id, &spec.servers, &extra, spec.toolbox.as_ref());
-    for (name, cfg) in &mine {
-        added.push(name.clone());
-        match call(&conn, "PUT", &format!("/api/experimental/mcp/{}{}", quote(name), at(&spec.location)), Some(&json!({"config": cfg}))) {
-            Ok((s, _)) if s < 300 => {}
-            _ => bad.push(name.trim_start_matches(&chat_prefix(&spec.agent_id)).to_string()),
+    let loc_key = spec.location.display().to_string();
+    let loc_q = at(&spec.location);
+    let prefix = chat_prefix(&spec.agent_id);
+    let prev_map: HashMap<String, Value> = {
+        let reg = MCP_REGISTERED.lock().unwrap_or_else(|e| e.into_inner());
+        reg.get(&(conn.port, loc_key.clone()))
+            .map(|m| m.iter().filter(|(k, _)| k.starts_with(&prefix)).map(|(k, v)| (k.clone(), v.clone())).collect())
+            .unwrap_or_default()
+    };
+    let want_names: HashSet<&str> = mine.iter().map(|(n, _)| n.as_str()).collect();
+    let to_delete: Vec<String> = prev_map.keys().filter(|k| !want_names.contains(k.as_str())).cloned().collect();
+    let to_put: Vec<(&String, &Value)> = mine.iter().filter(|(n, cfg)| prev_map.get(n) != Some(cfg)).map(|(n, c)| (n, c)).collect();
+    let put_outcomes: Vec<(&String, &Value, bool)> = std::thread::scope(|scope| {
+        for name in &to_delete {
+            let conn = &conn;
+            let loc_q = &loc_q;
+            scope.spawn(move || {
+                let _ = request(conn, "DELETE", &format!("/api/experimental/mcp/{}{loc_q}", quote(name)), None, Duration::from_secs(10));
+            });
+        }
+        let handles: Vec<_> = to_put
+            .iter()
+            .map(|&(name, cfg)| {
+                let conn = &conn;
+                let loc_q = &loc_q;
+                scope.spawn(move || {
+                    let ok = matches!(call(conn, "PUT", &format!("/api/experimental/mcp/{}{loc_q}", quote(name)), Some(&json!({"config": cfg}))), Ok((s, _)) if s < 300);
+                    (name, cfg, ok)
+                })
+            })
+            .collect();
+        handles.into_iter().filter_map(|h| h.join().ok()).collect()
+    });
+    {
+        let mut reg = MCP_REGISTERED.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = reg.entry((conn.port, loc_key)).or_default();
+        for name in to_delete {
+            entry.remove(&name);
+        }
+        for (name, cfg, ok) in put_outcomes {
+            if ok {
+                entry.insert(name.clone(), cfg.clone());
+            } else {
+                entry.remove(name);
+                bad.push(name.trim_start_matches(&prefix).to_string());
+            }
         }
     }
     if !bad.is_empty() {
         put(Out::Error(format!("Could not connect to: {}. Open Setup to see what is missing.", bad.join(", "))));
     }
-    // the app's standing instructions, given afresh every turn
-    match call(&conn, "PUT", &format!("/api/experimental/session/{}/instructions/entries/{INSTRUCTIONS_KEY}", quote(&session)), Some(&json!({"value": spec.instructions}))) {
-        Ok((s, _)) if s < 300 => {}
-        Ok((s, v)) => return fail(format!("OpenCode did not take the app's instructions ({s}): {}", said(&v))),
-        Err(e) => return fail(e),
+    // the app's standing instructions: sent on first session turn or whenever content hash changes
+    if cached_sess.as_ref().is_none_or(|(_, _, ih)| *ih != instr_hash) {
+        match call(&conn, "PUT", &format!("/api/experimental/session/{}/instructions/entries/{INSTRUCTIONS_KEY}", quote(&session)), Some(&json!({"value": spec.instructions}))) {
+            Ok((s, _)) if s < 300 => {}
+            Ok((s, v)) => {
+                SESSION_CONFIGURED.lock().unwrap_or_else(|e| e.into_inner()).remove(&(conn.port, session.clone()));
+                return fail(format!("OpenCode did not take the app's instructions ({s}): {}", said(&v)));
+            }
+            Err(e) => {
+                SESSION_CONFIGURED.lock().unwrap_or_else(|e| e.into_inner()).remove(&(conn.port, session.clone()));
+                return fail(e);
+            }
+        }
     }
+    SESSION_CONFIGURED.lock().unwrap_or_else(|e| e.into_inner()).insert((conn.port, session.clone()), (spec.model.clone(), env_hash, instr_hash));
     if me.cancelled.load(Ordering::SeqCst) {
         return Ended::default();
     }
     // the event stream first, so nothing of the turn is missed
+    put(Out::Starting("connecting"));
     let mut events = match Events::open(&conn) {
         Ok(e) => e,
         Err(e) => return fail(e),
@@ -3309,6 +3438,21 @@ impl Turn {
             return step;
         }
         match e["type"].as_str().unwrap_or("") {
+            "session.reasoning.delta" => {
+                if let Some(piece) = d["delta"].as_str().filter(|t| !t.is_empty()) {
+                    step.outs.push(Out::ThinkingDelta(piece.to_string()));
+                }
+            }
+            "session.reasoning.ended" | "session.reasoning.completed" => {
+                if let Some(t) = d["text"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
+                    step.outs.push(Out::Thinking(t.to_string()));
+                }
+            }
+            "session.text.delta" => {
+                if let Some(piece) = d["delta"].as_str().filter(|t| !t.is_empty()) {
+                    step.outs.push(Out::TextDelta(piece.to_string()));
+                }
+            }
             "session.text.ended" => {
                 if let Some(t) = d["text"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
                     step.outs.push(Out::Text(t.to_string()));
@@ -3360,6 +3504,10 @@ impl Turn {
                 self.cost += d["cost"].as_f64().unwrap_or(0.0);
                 if t.is_object() {
                     self.last_step = Some(n(&t["input"]) + n(&t["cache"]["read"]) + n(&t["cache"]["write"]) + n(&t["output"]));
+                }
+                let reasoning = n(&t["reasoning"]);
+                if reasoning > 0 {
+                    step.outs.push(Out::ThinkingTokens(reasoning));
                 }
             }
             // OpenCode compacting the session's context: by itself on an overflow, or asked (`COMPACT`)
