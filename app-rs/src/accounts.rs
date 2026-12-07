@@ -762,7 +762,7 @@ fn junction(target: &Path, link: &Path) -> bool {
     use std::os::windows::process::CommandExt;
     let plain = |p: &Path| {
         let s = p.to_string_lossy().replace('/', "\\");
-        s.strip_prefix(r"\\?\").map_or(s, str::to_string)
+        s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(s)
     };
     let (t, l) = (plain(target), plain(link));
     if !target.is_absolute() || !link.is_absolute() || [&t, &l].iter().any(|s| s.contains(['"', '%', '\r', '\n'])) { return false; }
