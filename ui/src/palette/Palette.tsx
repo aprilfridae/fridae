@@ -27,6 +27,7 @@ import { ProjectIcon, isGame } from "../ui/projectIcon";
 import { unarchive } from "../settings/Chats";
 import { bare } from "../remote/route";
 import { groupProjects } from "../sidebar/ProjectBar";
+import { isAutonomousAgentsEnabled } from "../agents/servers";
 import "./palette.css";
 
 /* `say`: the name the tab holds a moment once it is picked (a chat, a project: what the page then shows) */
@@ -52,6 +53,7 @@ const I = {
 /* what can be done, as rows: each with its shortcut beside it */
 function actions(): Item[] {
   const chat = H.view === "chat" && !!H.current, here = H.curProj ? projName(H.curProj) : "";
+  const autoOn = isAutonomousAgentsEnabled();
   const a = (cmd: Cmd, title: string, icon: JSX.Element, also: string, sub?: string) => ({ key: "a:" + cmd, group: "Actions", title, icon, keys: labelOf(cmd), sub, also, go: () => run(cmd) });
   const list = [
     a("newChat", "New chat", I.plus, "start conversation", here ? "In " + here : undefined),
@@ -62,7 +64,7 @@ function actions(): Item[] {
     a("searchAll", "Search every chat", I.quote, "messages words find"),
     a("overview", "Overview", I.overview, "graph all projects"),
     a("usage", "Usage", I.usage, "tokens limits cost"),
-    a("routines", "Routines", I.routines, "schedule cron recurring automation briefings"),
+    autoOn ? a("routines", "Agents", I.routines, "director autonomous server routines schedule cron recurring automation briefings") : null,
     a("settings", "Settings", I.gear, "preferences options"),
     a("keys", "Keyboard shortcuts", I.keys, "keys hotkeys"),
   ];
@@ -107,7 +109,9 @@ function chatItem(c: ReturnType<typeof chats>[number], sc: number): Item {
 function build(mode: Mode, q: string, hits: Hit[]): { group: string; items: Item[] }[] {
   const typed = q.trim();
   if (mode === "keys") {
-    const rows: Item[] = SHORTCUTS.map((s) => ({ key: "k:" + s.cmd, group: "Keyboard shortcuts", title: s.what, icon: I.keys, keys: label(s.keys), score: score(s.what, typed), go: () => (s.cmd === "jump" ? run("jump", 1) : run(s.cmd)) }))
+    const autoOn = isAutonomousAgentsEnabled();
+    const rows: Item[] = SHORTCUTS.filter((s) => autoOn || s.cmd !== "routines")
+      .map((s) => ({ key: "k:" + s.cmd, group: "Keyboard shortcuts", title: s.what, icon: I.keys, keys: label(s.keys), score: score(s.what, typed), go: () => (s.cmd === "jump" ? run("jump", 1) : run(s.cmd)) }))
       .concat(OLDER.map((o) => ({ key: "k:" + o.keys, group: "Keyboard shortcuts", title: o.what, icon: I.keys, keys: label(o.keys), score: score(o.what, typed), go: () => closePalette(true) })));
     return [{ group: "Keyboard shortcuts", items: rows.filter((r) => r.score > 0) }];
   }
@@ -175,6 +179,7 @@ const still = () => typeof matchMedia === "function" && matchMedia("(prefers-red
    it stays drawn (as it was) while the drawer shrinks back into the tab */
 export function PaletteBody({ drawer }: { drawer?: boolean }) {
   const st = pal.use(), projects = useStore((s) => s.projects), machines = useStore((s) => s.machines), saved = useStore((s) => s.saved), open = useStore((s) => s.chats);
+  const autonomous = useStore((s) => isAutonomousAgentsEnabled(s.status));
   const [q, setQ] = useState(""), [at, setAt] = useState(0), [hits, setHits] = useState<Hit[]>([]), [looking, setLooking] = useState(false), [picked, setPicked] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null), list = useRef<HTMLDivElement>(null), pill = useRef<HTMLDivElement>(null), chip = useRef<HTMLButtonElement>(null), asked = useRef(0);
   const slide = useSlide(list, pill, ".pal-row.on");
@@ -201,7 +206,7 @@ export function PaletteBody({ drawer }: { drawer?: boolean }) {
 
   /* (closed, the rows stay as they were while the drawer shrinks away) */
   const last = useRef<{ group: string; items: Item[] }[]>([]);
-  const groups = useMemo(() => (st.open ? build(st.mode, q, hits) : last.current), [st.open, st.mode, q, hits, projects, machines, saved, open]);
+  const groups = useMemo(() => (st.open ? build(st.mode, q, hits) : last.current), [st.open, st.mode, q, hits, projects, machines, saved, open, autonomous]);
   last.current = groups;
   const flat = groups.flatMap((g) => g.items);
   const sel = Math.min(at, Math.max(0, flat.length - 1));

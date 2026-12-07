@@ -2,8 +2,9 @@
    report to copy into a bug report. */
 import { useState } from "preact/hooks";
 import { api } from "../api";
-import { useStore } from "../store";
+import { store, useStore } from "../store";
 import { host } from "../host";
+import { closeSetup } from "../windows";
 import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
 import { Switch } from "../ui/Switch";
@@ -57,6 +58,9 @@ export function About() {
         ctl={<Switch id="upd-auto" label="Update automatically" on={u.auto !== false} onChange={async (on) => { await api("/api/update", { action: "auto", value: on }); await host.refresh(); }} />} />
     </Group>
     <Group id="set-help" title="Something wrong?">
+      <SettingsRow id="set-setup-wizard" find="setup wizard welcome onboarding first run vps homelab" title="First-time setup wizard"
+        desc="Preview or revisit the initial setup steps: AI sign-in, optional autonomous agent server, and tools."
+        ctl={<button type="button" class="pill" id="b-show-wizard" onClick={() => { closeSetup(); store.set({ wizardPreview: true }); }}>Show setup wizard</button>} />
       <Diagnostic />
     </Group>
     </>

@@ -155,6 +155,8 @@ fn app_start() -> Option<String> {
     let testing = env::var("RBXKIT_SELFTEST").ok().filter(|v| !v.is_empty());
     agents::new_agent(None);
     agents::keep_awake();
+    agents::keep_lives();
+    agents::purge_saved_helpers_on_startup();
     thread::spawn(usage::tidy);
     chat_index::warm(); // past-chat search: every chat's words read on a thread of its own
     if testing.is_some() {

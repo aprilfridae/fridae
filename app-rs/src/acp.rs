@@ -1562,6 +1562,7 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
         }
     }
     let is_compact = if cursor { text.trim() == CURSOR_COMPACT } else { text.trim() == COMPACT };
+    let began = std::time::SystemTime::now();
     let prompt = live.next_request();
     let text = first_prompt(text, spec.toolbox.as_ref(), new_session);
     if !c.send(&json!({"jsonrpc": "2.0", "id": prompt, "method": "session/prompt", "params": {"sessionId": session.id, "prompt": [{"type": "text", "text": text}]}})) {
@@ -1570,6 +1571,7 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
     let mut t = Turn::of(spec.agent, spec.rules.full, &spec.rules.servers, spec.pictures.as_deref());
     t.compacted = is_compact;
     if let Some(dir) = antigravity::conversation_dir(&spec.rules.agent_dir, &session.id).filter(|_| !cursor) {
+        c.host.out(Out::Helpers(dir.clone(), began));
         t.watch(dir);
     }
     loop {
@@ -2448,5 +2450,77 @@ mod tests {
         assert_eq!(config_value_in(&opts, "model"), Some("gemini-3-pro"));
         assert_eq!(config_value_in(&opts, "thought_level"), Some("high"));
         assert_eq!(config_value_in(&opts, "missing"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agy_turn_emits_out_helpers_and_cursor_turn_does_not() {
+        use std::process::Command;
+
+        struct RecHost(Vec<Out>);
+        impl Host for RecHost {
+            fn out(&mut self, out: Out) { self.0.push(out); }
+            fn heard(&mut self) {}
+            fn taken(&mut self) {}
+            fn activity(&mut self, _long_tool: bool, _tool_open: bool) {}
+            fn began(&mut self) {}
+            fn end(&mut self) {}
+            fn stopped(&mut self) -> bool { false }
+            fn note(&mut self, _text: &str) {}
+        }
+
+        let dir = paths::test_dir("acp-helpers-emit");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("stub.sh");
+        let body = r#"
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1}}";;
+    *'"method":"session/new"'*) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"S-HELP\"}}";;
+    *'"method":"session/set_mode"'*) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{}}";;
+    *'"method":"session/prompt"'*)
+      echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"S-HELP","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}'
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}";;
+  esac
+done
+"#;
+        std::fs::write(&script, body).unwrap();
+        let agy_dir = dir.join("agy-data");
+
+        let run_once = |agent: Agent| {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.arg(&script);
+            let live = Live::start_as(cmd, "k".into(), "test", stray).unwrap();
+            let mut r = rules(true).0;
+            r.agent_dir = agy_dir.clone();
+            let spec = Spec {
+                agent,
+                cwd: dir.clone(),
+                servers: json!({}),
+                model: None,
+                effort: None,
+                rules: r,
+                pictures: None,
+                toolbox: None,
+            };
+            let mut host = RecHost(Vec::new());
+            turn(&live, &spec, None, "hello", None, &mut host);
+            live.close();
+            host.0
+        };
+
+        let agy_outs = run_once(Agent::Agy);
+        assert!(
+            agy_outs.iter().any(|o| matches!(o, Out::Helpers(p, _) if *p == agy_dir.join("brain").join("S-HELP"))),
+            "Gemini ACP turns must start watching the subagent directory"
+        );
+        let cursor_outs = run_once(Agent::Cursor);
+        assert!(
+            !cursor_outs.iter().any(|o| matches!(o, Out::Helpers(..))),
+            "Cursor ACP turns must not start agy helper watcher"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

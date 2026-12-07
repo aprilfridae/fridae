@@ -9,6 +9,7 @@ import { loadRoutines } from "./routines/routines";
 import { loadGithub } from "./project/github";
 import { loadEngine } from "./promos/engine";
 import { goScreen } from "./screen";
+import { isAutonomousAgentsEnabled } from "./agents/servers";
 
 const body = () => document.body.classList;
 /* each slides to its screen (screen.ts) */
@@ -37,6 +38,10 @@ export function closeUsage() {
   goScreen(() => { if (!body().contains("usage")) return; body().remove("usage"); store.set({ usageOpen: false }); host.panelClosed(); });
 }
 export function openRoutines(initialTab?: string) {
+  if (!isAutonomousAgentsEnabled()) {
+    if (initialTab === "skills") openSetup("skills");
+    return;
+  }
   goScreen(() => {
     host.closePops(); host.closeProject(); closeSetup(); closeUsage();
     body().add("routines"); host.panelOpened(document.querySelector("#rt-list button.on"));

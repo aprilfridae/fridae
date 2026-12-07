@@ -56,6 +56,7 @@ export type State = {
   here: string;                              /* this computer's name (its own, or the one given in Settings › Other computers); "" until known */
   directorChatIds: string[];                 /* standing Director chat ids across local/paired servers (pinned, non-deletable) */
   agentChatIds: string[];                    /* server-agent spawned/owned chat ids routed to Agents tab instead of CHATS sidebar */
+  wizardPreview: boolean;                    /* Settings › About "Show setup wizard" interactive modal preview */
 };
 /* `view`: "chat", "promos", or a page of no one project ("all" is Overview, "review", "newproj"). `proj`: the project
    in front ("" for the chats of no project, null on a page). `chat`: the chat in front. `home`: the project last in
@@ -98,7 +99,7 @@ let state: State = { projects: [], projReply: { projects: [] }, review: {}, revi
   status: {}, polls: 0, ais: [], curProj: "", settings: { open: false, page: "general", n: 0 }, usageOpen: false, usage: null, routinesOpen: false, routines: null, gh: null, ghNote: "", ghBusy: false,
   engine: null, saved: { chats: [], deleted: [] }, setupOut: "", scale: 100, sideW: 260, theme: { id: "fridae", mode: "dark" },
   followUp: (() => { try { return localStorage.getItem("followup") === "steer" ? "steer" : "queue"; } catch { return "queue"; } })() as FollowUp,
-  nav: { view: "chat", proj: null, chat: null, home: null }, chats: [], steps: {}, teams: {}, notConnected: null, machines: [], here: "", directorChatIds: [], agentChatIds: [] };
+  nav: { view: "chat", proj: null, chat: null, home: null }, chats: [], steps: {}, teams: {}, notConnected: null, machines: [], here: "", directorChatIds: [], agentChatIds: [], wizardPreview: false };
 const subs = new Set<() => void>();
 
 export const store = {

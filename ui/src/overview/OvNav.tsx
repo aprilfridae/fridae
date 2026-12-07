@@ -4,6 +4,7 @@ import { useRef } from "preact/hooks";
 import { ovMode, setMode, type Mode } from "./mode";
 import { useKnowCats } from "./Knowledge";
 import { useNavSlide } from "../ui/slide";
+import { useAutonomousAgentsEnabled } from "../agents/servers";
 
 const I = (d: any) => (
   <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -18,6 +19,7 @@ const DOT = I(<circle cx="8" cy="8" r="2.2" />);
 export function OvNav() {
   const mode = ovMode.use();
   const cats = useKnowCats();
+  const autonomous = useAutonomousAgentsEnabled();
   const nav = useRef<HTMLElement>(null), pill = useRef<HTMLSpanElement>(null);
   useNavSlide(nav, pill, "button.on", mode);
   const row = (m: Mode, ico: any, name: string, tip: string) => (
@@ -43,7 +45,7 @@ export function OvNav() {
         <ul class="st-menu" role="group" aria-labelledby="ov-g-maps">
           {row("chats", NODES, "Chats", "Every project, its chats and experts in 3D")}
           {row("knowledge", BOOK, "Knowledge", "3D map of your vault, guides, skills, and shared memories")}
-          {row("about", BRAIN, "What Fridae knows", "Everything Fridae and your autonomous agents know about you")}
+          {row("about", BRAIN, "What Fridae knows", autonomous ? "Everything Fridae and your autonomous agents know about you" : "Everything Fridae knows about you")}
         </ul>
       </div>
       {mode === "knowledge" && cats && cats.length > 0 && (

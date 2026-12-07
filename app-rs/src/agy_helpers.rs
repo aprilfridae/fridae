@@ -55,7 +55,8 @@ pub enum Shown {
     Tool(String),
 }
 
-/// The most helper files of one conversation that are read, and the most of one that is read.
+/// The most helper files scanned in one conversation, the most kept (newest `MOST_HELPERS`), and max size read.
+const SCAN_HELPERS: usize = 4096;
 const MOST_HELPERS: usize = 200;
 const HELPER_FILE_CAP: u64 = 256 * 1024;
 
@@ -66,11 +67,11 @@ pub fn helpers_in(dir: &Path) -> Vec<Helper> {
     if !plain_below(&subs, dir.parent().unwrap_or(dir)) {
         return Vec::new();
     }
-    let mut out: Vec<Helper> = fs::read_dir(&subs)
+    let mut files: Vec<(PathBuf, SystemTime)> = fs::read_dir(&subs)
         .into_iter()
         .flatten()
         .flatten()
-        .take(MOST_HELPERS)
+        .take(SCAN_HELPERS)
         .filter_map(|e| {
             let p = e.path();
             if p.extension().and_then(|x| x.to_str()) != Some("json") {
@@ -78,7 +79,14 @@ pub fn helpers_in(dir: &Path) -> Vec<Helper> {
             }
             // (the entry's own data, never what a link points at)
             let meta = e.metadata().ok().filter(|m| m.is_file() && m.len() <= HELPER_FILE_CAP)?;
-            let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            Some((p, meta.modified().unwrap_or(SystemTime::UNIX_EPOCH)))
+        })
+        .collect();
+    files.sort_by(|a, b| b.1.cmp(&a.1));
+    files.truncate(MOST_HELPERS);
+    let mut out: Vec<Helper> = files
+        .into_iter()
+        .filter_map(|(p, modified)| {
             let mut text = String::new();
             fs::File::open(&p).ok()?.take(HELPER_FILE_CAP).read_to_string(&mut text).ok()?;
             let v: Value = serde_json::from_str(&text).ok()?;
@@ -192,7 +200,7 @@ const MOST_SHOWN: usize = 500;
 
 /// A helper still at work (its last step did not end it) that has not moved for this long while the chat that started
 /// it is idle is taken to be over: its helpers run inside that chat's agy, which has finished.
-const GONE: Duration = Duration::from_secs(60);
+const GONE: Duration = Duration::from_secs(120);
 /// How long a helper whose last step ended its work stays open, nothing more coming, before its chat closes: its last
 /// words are seen, and a reply that was not its last after all never closes it.
 const SETTLE: Duration = Duration::from_secs(5);
@@ -226,6 +234,18 @@ impl Drop for Watching {
 /// A Gemini chat's turn is in conversation `dir` (`brain/<c>`): show the helpers it starts, from `since` on (a
 /// helper started by an earlier turn is shown again only if the app had not shown it, and it is still working).
 pub fn watch(chat: &Arc<Agent>, dir: PathBuf, since: SystemTime) {
+    watch_with(chat, dir, since, Duration::from_secs(1), SETTLE, GONE, 60);
+}
+
+pub(crate) fn watch_with(
+    chat: &Arc<Agent>,
+    dir: PathBuf,
+    since: SystemTime,
+    poll: Duration,
+    settle: Duration,
+    gone_after: Duration,
+    quiet_limit: u32,
+) {
     {
         let mut w = WATCHED.lock().unwrap_or_else(|e| e.into_inner());
         if !w.get_or_insert_with(HashSet::new).insert(dir.clone()) {
@@ -248,8 +268,8 @@ pub fn watch(chat: &Arc<Agent>, dir: PathBuf, since: SystemTime) {
                     let known = shown_as(&h.conversation);
                     let fresh = h.modified >= since.checked_sub(Duration::from_secs(5)).unwrap_or(since);
                     let mirror = match known {
-                        // shown by an earlier look: carried on from where that one stopped reading, open or closed (a
-                        // closed one opens again only if it gets more to do, never as a second chat)
+                        // shown by an earlier look: carried on from where that one stopped reading, open or purged (a
+                        // purged one opens again as a fresh mirror only if it gets more to do, never as duplicate)
                         Some((id, read)) => {
                             let chat = agents::get(&id);
                             let open = chat.is_some();
@@ -275,10 +295,14 @@ pub fn watch(chat: &Arc<Agent>, dir: PathBuf, since: SystemTime) {
                 if let Some(last) = steps.last() {
                     m.ended = ends_turn(last);
                 }
-                // a closed helper given more to do (the chat that started it wrote to it again) opens again as itself
+                // a closed/purged helper given more to do opens again as a fresh mirror
                 if !steps.is_empty() && m.chat.is_none() {
-                    m.chat = agents::open_chat(&m.id);
-                    m.working = false;
+                    if let Some(c) = agents::get(&m.id).or_else(|| agents::gemini_helper(&chat, &h.role)) {
+                        m.id = c.id.clone();
+                        note_shown(&h.conversation, &m.id, m.read);
+                        m.chat = Some(c);
+                        m.working = false;
+                    }
                 }
                 if let Some(c) = &m.chat {
                     for step in &steps {
@@ -292,34 +316,32 @@ pub fn watch(chat: &Arc<Agent>, dir: PathBuf, since: SystemTime) {
                         }
                     }
                 }
-                // working until it is really done: its last step (SETTLE ago) was its reply with no call left to make,
+                // working until it is really done: its last step (settle ago) was its reply with no call left to make,
                 // agy stopped it, or it has not moved for a while since the chat that started it finished. A pause while it
                 // thinks or waits on a long call is still work.
-                let gone = !busy && m.moved.elapsed() >= GONE;
-                let working = !(h.stopped || (m.ended && m.moved.elapsed() >= SETTLE) || gone);
+                let gone = !busy && m.moved.elapsed() >= gone_after;
+                let working = !(h.stopped || (m.ended && m.moved.elapsed() >= settle) || gone);
                 if let Some(c) = m.chat.clone() {
                     if working != m.working {
                         m.working = working;
                         changed = true;
                         c.mirror_working(working);
                     }
-                    // done: its chat closes (saved, so it opens again from the sidebar), out of the way at once
+                    // done: purge permanently instead of saving to disk forever
                     if !working {
-                        c.save();
-                        agents::remove_agent(&c.id);
+                        agents::purge_helper(&c.id);
                         m.chat = None;
                     }
                 }
             }
             // a helper whose file agy took away never says it is done (from Neon): once it has been missing and still for
-            // GONE it is over and its chat closes. Not at once: a file caught half-written reads as missing for a moment
-            for (_, m) in mirrors.iter_mut().filter(|(conv, m)| !seen.contains(*conv) && m.moved.elapsed() >= GONE) {
+            // gone_after it is over and its chat is permanently removed.
+            for (_, m) in mirrors.iter_mut().filter(|(conv, m)| !seen.contains(*conv) && m.moved.elapsed() >= gone_after) {
                 if let Some(c) = m.chat.take() {
                     if m.working {
                         c.mirror_working(false);
                     }
-                    c.save();
-                    agents::remove_agent(&c.id);
+                    agents::purge_helper(&c.id);
                 }
                 if m.working {
                     m.working = false;
@@ -330,18 +352,17 @@ pub fn watch(chat: &Arc<Agent>, dir: PathBuf, since: SystemTime) {
             // once when the chat is closed or the app is closing
             let anyone = busy || mirrors.values().any(|m| m.working);
             quiet = if changed || anyone { 0 } else { quiet + 1 };
-            if quiet >= 60 || agents::get(&chat.id).is_none() || agents::shutting() {
+            if quiet >= quiet_limit || agents::get(&chat.id).is_none() || agents::shutting() {
                 break;
             }
-            thread::sleep(Duration::from_secs(1));
+            thread::sleep(poll);
         }
         for (_, m) in mirrors {
             let Some(c) = m.chat else { continue };
             if m.working {
                 c.mirror_working(false);
             }
-            c.save();
-            agents::remove_agent(&c.id);
+            agents::purge_helper(&c.id);
         }
     });
 }
@@ -530,5 +551,114 @@ mod tests {
         })
         .join();
         assert!(!WATCHED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().unwrap().contains(&dir));
+    }
+
+    #[test]
+    fn helpers_in_keeps_newest_when_past_cap() {
+        let dir = crate::paths::test_dir("agy-helpers-cap").join("brain").join("parent-cap");
+        let subs = dir.join(".system_generated").join("subagents");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&subs).unwrap();
+        // Write 205 subagent files where the newest 5 get strictly newer mtimes than the older 200.
+        for i in 0..200 {
+            fs::write(
+                subs.join(format!("old-{i:03}.json")),
+                format!(r#"{{"conversationId":"old-{i:03}","subagentDescriptor":{{"typeName":"research","role":"Old {i}"}},"state":"SUBAGENT_STATE_ALIVE"}}"#),
+            )
+            .unwrap();
+        }
+        thread::sleep(Duration::from_millis(30));
+        for i in 0..5 {
+            fs::write(
+                subs.join(format!("new-{i}.json")),
+                format!(r#"{{"conversationId":"new-{i}","subagentDescriptor":{{"typeName":"research","role":"New {i}"}},"state":"SUBAGENT_STATE_ALIVE"}}"#),
+            )
+            .unwrap();
+        }
+        let got = helpers_in(&dir);
+        assert_eq!(got.len(), MOST_HELPERS);
+        for i in 0..5 {
+            assert!(got.iter().any(|h| h.conversation == format!("new-{i}")), "newest helper new-{i} must be retained");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn watch_mirrors_live_purges_on_done_and_remirrors_if_reawoken() {
+        let root = crate::paths::test_dir("agy-helpers-watch-lifecycle");
+        let _ = fs::remove_dir_all(&root);
+        let brain = root.join("brain");
+        let parent_conv = brain.join("conv-lead-watch");
+        let subs = parent_conv.join(".system_generated").join("subagents");
+        let hid_conv = "sub-live-1";
+        let transcript = transcript_of(&brain, hid_conv);
+        fs::create_dir_all(&subs).unwrap();
+        fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+
+        let lead = agents::new_background_chat("Gemini Lead Watch", None).unwrap();
+        let since = SystemTime::now();
+        let sub_file = subs.join("h1.json");
+        fs::write(
+            &sub_file,
+            r#"{"conversationId":"sub-live-1","subagentDescriptor":{"typeName":"research","role":"Live Auditor"},"state":"SUBAGENT_STATE_ALIVE"}"#,
+        )
+        .unwrap();
+        fs::write(
+            &transcript,
+            concat!(
+                r#"{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","content":"<SYSTEM_MESSAGE> content=Inspect live helpers</SYSTEM_MESSAGE>"}"#, "\n",
+                r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","content":"","tool_calls":[{"name":"run_command","args":{}}]}"#, "\n"
+            ),
+        )
+        .unwrap();
+
+        watch_with(&lead, parent_conv.clone(), since, Duration::from_millis(20), Duration::from_millis(60), Duration::from_millis(300), 15);
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let first_helper_id = loop {
+            let hs = agents::helpers_of(&lead.id);
+            if let Some(h) = hs.first() {
+                if h.busy() && h.log_snapshot().iter().any(|e| e["kind"] == "tool") {
+                    break h.id.clone();
+                }
+            }
+            assert!(Instant::now() < deadline, "live helper never mirrored task/tool while active");
+            thread::sleep(Duration::from_millis(15));
+        };
+
+        // Append final reply without tool_calls -> helper finishes -> purged permanently after settle
+        use std::io::Write;
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&transcript)
+            .unwrap()
+            .write_all(b"{\"step_index\":2,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"content\":\"All checked.\",\"tool_calls\":[]}\n")
+            .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !agents::helpers_of(&lead.id).is_empty() {
+            assert!(Instant::now() < deadline, "finished Gemini helper was not purged");
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert!(agents::get(&first_helper_id).is_none());
+        assert!(!crate::paths::work("chats").join(format!("{first_helper_id}.json")).exists());
+        assert!(!crate::paths::work("chats").join("deleted").join(format!("{first_helper_id}.json")).exists());
+
+        // Reviving the same subagent conversation with new steps spawns a fresh live mirror
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&transcript)
+            .unwrap()
+            .write_all(b"{\"step_index\":3,\"source\":\"USER\",\"type\":\"USER_INPUT\",\"content\":\"Second pass\"}\n")
+            .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while agents::helpers_of(&lead.id).is_empty() {
+            assert!(Instant::now() < deadline, "revived subagent did not re-open a live mirror");
+            thread::sleep(Duration::from_millis(15));
+        }
+
+        agents::remove_agent(&lead.id);
+        let _ = fs::remove_dir_all(&root);
     }
 }

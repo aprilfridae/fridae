@@ -386,6 +386,8 @@ fn status() -> Value {
     opencode::refresh_models();
     crate::signin::refresh(); // who is signed in to Claude Code, Cursor and Gemini: asked again every few minutes at most
     let default_ai = paths::default_ai();
+    // Decide first_run before reading autonomous_agents_on so a brand-new install resolves consistently.
+    let first_run_open = first_run::open();
     json!({
         "agent": paths::find_ai(&default_ai).is_some(),
         "ai": {"default": default_ai, "installed": {"claude": paths::find_agent().is_some(), "gemini": paths::find_antigravity().is_some(), "chatgpt": paths::find_codex().is_some(), "cursor": paths::find_cursor().is_some(), "opencode": paths::find_opencode().is_some()}, "install": crate::ai_install::state(),
@@ -404,8 +406,10 @@ fn status() -> Value {
         "studio": paths::studio_mcp().is_some(), "blender": blender_found(),
         "busy": agents::agents().iter().any(|a| a.busy()), "max_agents": MAX_AGENTS, "slots_used": agents::slots_used(), "models": MODELS,
         "limits": crate::limits::state(), "plugin": plugin::status(), "git": projects::git_installed(), "gemini": !paths::gemini_key().is_empty(), "gemini_api": paths::gemini_api_on(), "gemini_images": paths::gemini_images_on(), "strong_lead": paths::strong_lead_on(), "compact_idle": paths::compact_idle(), "compact_after": paths::compact_after(), "swarm_ceiling": crate::swarm::ceiling(), "env_keys": paths::env_keys_on(), "settings_put_back": paths::put_back_at_start(), "alerts": crate::alerts::on(), "background_mode": paths::background_mode_on(), "version": VERSION, "update": update::state(), "commands": paths::allowed_commands(), "remote_asks": crate::remote_host::asks_waiting(),
-        // a brand-new install: the empty start shows the three-step welcome card (server/first_run.rs)
-        "first_run": first_run::open(),
+        // a brand-new install: the empty start shows the welcome card (server/first_run.rs)
+        "first_run": first_run_open,
+        "autonomous_agents": paths::autonomous_agents_on(),
+        "autonomous_agents_chosen": paths::autonomous_agents_chosen(),
         "web_mode": web_state().is_some(),
         "always_on_capable": crate::web_ui::ENABLED_ON_THIS_BUILD,
         "web_work_dir": web_state().map(|_| PATHS.work.display().to_string()),
@@ -1346,6 +1350,7 @@ fn post(path: &str, body: Value) -> Reply {
         // Settings: desktop alerts when a chat finishes or needs the user (alerts.rs), and one to see what they look like
         "/api/alerts" => send_json(crate::alerts::set(&body)),
         "/api/background-mode" => send_json(paths::set_background_mode(&body)),
+        "/api/autonomous-agents" => send_json(paths::set_autonomous_agents(&body)),
         // the welcome card was finished or skipped; Settings › About copies the diagnostic report (server/diag.rs)
         "/api/first-run" => send_json(first_run::finish()),
         "/api/diagnostic" => send_json(diag::report()),

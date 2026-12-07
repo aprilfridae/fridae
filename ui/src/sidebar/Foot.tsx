@@ -17,6 +17,7 @@ import { isGameProj } from "../project/kind";
 import { closeRoutines, closeSetup, closeUsage, openRoutines, openSetup, openUsage } from "../windows";
 import { goScreen } from "../screen";
 import { AgentIcon, KnowledgeIcon } from "../ui/icons";
+import { useAutonomousAgentsEnabled } from "../agents/servers";
 
 /* "Restart to update", or how far the download is. With chats at work the first press only asks. */
 function Update() {
@@ -41,11 +42,13 @@ export function Foot() {
   const welcome = useStore((s) => !!(s.status && (s.status as any).first_run));
   const off = useStore((s) => s.notConnected), usage = useStore((s) => s.usageOpen), setup = useStore((s) => s.settings.open), routines = useStore((s) => s.routinesOpen);
   const view = useStore((s) => s.nav.view), game = useStore((s) => isGameProj(s.nav.proj ?? s.nav.home));
+  const autonomous = useAutonomousAgentsEnabled();
   const said = off ? "Not connected: " + off.join(", ") + ". Press to see how to fix it." : undefined;
   const foot = useRef<HTMLDivElement>(null), seg = useRef<HTMLElement>(null);
   const here = setup ? "setup" : usage ? "usage" : routines ? "routines" : view === "promos" ? "promos" : view === "all" ? "all" : "chat";
-  /* the lit icon's background slides from the last one to it (again once Promos has grown in or shrunk away) */
-  useEffect(() => { requestAnimationFrame(() => H.slideMark(seg.current)); const t = setTimeout(() => H.slideMark(seg.current), 260); return () => clearTimeout(t); }, [here, game]);
+  /* the lit icon's background slides from the last one to it (again once Promos/Agents grow in or shrink away) */
+  useEffect(() => { requestAnimationFrame(() => H.slideMark(seg.current)); const t = setTimeout(() => H.slideMark(seg.current), 260); return () => clearTimeout(t); }, [here, game, autonomous]);
+  useEffect(() => { if (!autonomous && routines) closeRoutines(); }, [autonomous, routines]);
   /* Chat and Promos are pages of the window: Settings, Usage or Director over them closes first */
   const toPage = (v: string) => goScreen(() => { closeSetup(); closeUsage(); closeRoutines(); if (view !== v) host.setView(v); });
   useEffect(() => {
@@ -61,7 +64,9 @@ export function Foot() {
           <button class={here === "chat" ? "on" : ""} id="b-chat" aria-label="Chat" title="Chat" aria-pressed={here === "chat" ? "true" : "false"} onClick={() => toPage("chat")}>
             <svg aria-hidden="true" width="16" height="16" viewBox="6 6 88 88" fill="currentColor"><path d="m77.801 11.199h-55.602c-6.8008 0-12.199 5.5-12.199 12.199v34.199c0 6.6992 5.5 12.199 12.199 12.199l5.8008 0.003906-1.6992 14.199c-0.60156 3.6992 3.5 6.1016 6.5 3.8984l18.5-18.199h26.5c6.8008 0 12.199-5.5 12.199-12.199v-34.102c0-6.7969-5.5-12.199-12.199-12.199zm-49.102 35.301c-3.3008 0-6-2.6992-6-6s2.6992-6 6-6 6.1016 2.6992 6.1016 6-2.8008 6-6.1016 6zm21.301 0c-3.3008 0-6-2.6992-6-6s2.6992-6 6-6 6.1016 2.6992 6.1016 6c-0.10156 3.3008-2.8008 6-6.1016 6zm21.301 0c-3.3008 0-6-2.6992-6-6s2.6992-6 6-6 6.1016 2.6992 6.1016 6c-0.10156 3.3008-2.8008 6-6.1016 6z" /></svg>
           </button>
-          <button class={here === "routines" ? "on" : ""} id="b-routines" aria-label="Agents" title="Agents: autonomous agents, their chats, jobs, plans & memory" aria-pressed={here === "routines" ? "true" : "false"} onClick={() => (here === "routines" ? closeRoutines() : openRoutines("overview"))}>
+          <button class={(here === "routines" ? "on" : "") + (autonomous ? "" : " gone")} id="b-routines" aria-label="Agents" title="Agents: autonomous agents, their chats, jobs, plans & memory" aria-pressed={here === "routines" ? "true" : "false"}
+            aria-hidden={autonomous ? undefined : "true"} tabIndex={autonomous ? undefined : -1}
+            onClick={() => { if (!autonomous) return; here === "routines" ? closeRoutines() : openRoutines("overview"); }}>
             {AgentIcon}
           </button>
           <button class={here === "all" ? "on" : ""} id="b-ov" aria-label="Knowledge" title="Knowledge: 3D map of projects, knowledge graph & what Fridae knows" aria-pressed={here === "all" ? "true" : "false"} onClick={() => host.showAll()}>

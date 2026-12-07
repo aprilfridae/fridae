@@ -8,17 +8,17 @@ import { poke, useTick } from "./chatStore";
 import { closePops } from "./compose";
 import { isHome, machineOf } from "../remote/route";
 import { cell, useStore } from "../store";
-import { clearDirectorChat, directorForChat, isDirectorChatId, useHeadlessServers } from "../agents/servers";
+import { clearDirectorChat, directorForChat, isDirectorChatId, useAutonomousAgentsEnabled, useHeadlessServers } from "../agents/servers";
 import { openRoutines } from "../windows";
 import { archiveChat } from "../sidebar/ProjectMenu";
 import { PullBar } from "./PullBar";
 import { jumpToLatest, useLatest } from "./Timeline";
 import { FindBar, finder, findClose } from "./Find";
-import { ChangesSheet, changesShown, changesClose, sheet, peek, peekShown, SeeChanges } from "../changes/Changes";
+import { ChangesSheet, changesShown, changesClose, changesToggle, chatHasChanges, sheet, peek, peekShown, SeeChanges } from "../changes/Changes";
 import { ContextTop } from "./Context";
 import { ovMode } from "../overview/mode";
 import { lib, promoPick, promoTitle } from "../promos/lib";
-import { Chevron, MoreDots } from "../ui/icons";
+import { Chevron, ChangesIcon, MoreDots } from "../ui/icons";
 import { askDeleteChat } from "../sidebar/DeleteChat";
 import { exportChat } from "./convo";
 import { Stars } from "./Twinkle";
@@ -32,8 +32,10 @@ const chatActOpen = cell(false);
 export function TopBar() {
   useTick(); promoPick.use(); lib.use(); const mode = ovMode.use();
   const actOpen = chatActOpen.use();
+  const csOpen = changesShown(sheet.use());
   const nav = useStore((s) => s.nav);
   const directorChatIds = useStore((s) => s.directorChatIds);
+  const autonomous = useAutonomousAgentsEnabled();
   const { primary, servers } = useHeadlessServers();
   const view = H.view, curProj = H.curProj, page = H.isPage(view);
   const cur = nav.chat ? H.agents.get(nav.chat) : null;
@@ -55,8 +57,27 @@ export function TopBar() {
       : curProj && !isHome(curProj) && !page ? <button class="pname" id="b-proj" title="The project's folder, notes and git history" onClick={() => H.openProject()}>{name}</button>
       : <span class="pname loose" id="b-proj">{name}</span>}
     <span class="grow" />
-    {isDir && <button type="button" class="pill sm" id="b-dir-panel" onClick={() => openRoutines("overview")}>Open Agent Panel</button>}
+    {isDir && autonomous && <button type="button" class="pill sm" id="b-dir-panel" onClick={() => openRoutines("overview")}>Open Agent Panel</button>}
     {going && <span class="top-run"><RunPlay path={curProj} /><RunBar /></span>}
+    {view === "chat" && cur && (
+      <button
+        type="button"
+        class={"icon" + (csOpen ? " on" : "")}
+        id="chat-changes"
+        aria-label="Show changes"
+        aria-pressed={csOpen ? "true" : "false"}
+        title={chatHasChanges(cur.id) ? "Changes in this chat (⌘D)" : "No file changes in this chat yet"}
+        onClick={(ev) => {
+          ev.stopPropagation();
+          closePops();
+          head.closeRun();
+          chatActOpen.set(false);
+          changesToggle();
+        }}
+      >
+        {ChangesIcon}
+      </button>
+    )}
     {view === "chat" && cur && (
       <button
         type="button"
@@ -281,7 +302,7 @@ export function ChatHead() {
     : null;
   return (
     <PullBar keep="headout" what="the chat's bar" bar="chathead" onTuck={() => { close(); closePops(); }}
-      drawer={actDrawer || (cs ? { w: 1240, h: "fit", dismiss: changesClose, body: <ChangesSheet /> } : fo && H.current ? { w: 540, h: 46, dismiss: findClose, stay: ".scroll-frame", body: <FindBar /> } : pk ? { w: 150, h: 30, body: <SeeChanges /> } : latest && H.current ? { w: p && p.busy ? 148 : 164, h: 30, body: <Latest busy={!!(p && p.busy)} /> } : null)}>
+      drawer={actDrawer || (cs ? { w: 1240, h: "fit", dismiss: changesClose, stay: "#chat-changes", body: <ChangesSheet /> } : fo && H.current ? { w: 540, h: 46, dismiss: findClose, stay: ".scroll-frame", body: <FindBar /> } : pk ? { w: 150, h: 30, body: <SeeChanges /> } : latest && H.current ? { w: p && p.busy ? 148 : 164, h: 30, body: <Latest busy={!!(p && p.busy)} /> } : null)}>
       <span class="conv">
         <span
           class="chat-title-text"

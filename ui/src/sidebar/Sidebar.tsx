@@ -18,6 +18,7 @@ import { Brand } from "../ui/Brand";
 import { PromoNav } from "../promos/PromoNav";
 import { OvNav } from "../overview/OvNav";
 import { useHeadlessServers } from "../agents/servers";
+import { WizardPreviewModal } from "../chat/StartCard";
 
 export function Sidebar() {
   useHeadlessServers();
@@ -42,5 +43,5 @@ export function Sidebar() {
   );
 }
 export function SideOver() {
-  return <><ProjectSwitcher /><ProjectMenu /><DeleteProject /><DeleteChat /></>;
+  return <><ProjectSwitcher /><ProjectMenu /><DeleteProject /><DeleteChat /><WizardPreviewModal /></>;
 }

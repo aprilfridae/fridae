@@ -21,9 +21,25 @@ export type HeadlessServer = {
   online: boolean;
 };
 
+/* Whether 24/7 autonomous server agent UI (Agents dock button, Director, /director, @director,
+   paired-server polling) is enabled. Headless builds always include it; Desktop includes it only
+   when the user opted in during setup or in Settings › Computers & Tools. */
+export function isAutonomousAgentsEnabled(status?: any): boolean {
+  const st = status ?? store.get().status;
+  if (!st || typeof st !== "object") return false;
+  if (st.web_mode === true || st.always_on_capable === true) return true;
+  if (typeof st.autonomous_agents === "boolean") return st.autonomous_agents;
+  return false;
+}
+
+export function useAutonomousAgentsEnabled(): boolean {
+  return useStore((s) => isAutonomousAgentsEnabled(s.status));
+}
+
 /* Synchronous lookup for non-React callers (e.g. composer `@director` dispatch). */
 export function getPrimaryHeadlessServer(): HeadlessServer | null {
   const s = store.get();
+  if (!isAutonomousAgentsEnabled(s.status)) return null;
   if (s.status?.web_mode === true || s.status?.always_on_capable === true) {
     return { id: "", name: s.status.here || "This server", online: true };
   }
@@ -172,6 +188,7 @@ export function useHeadlessServers(): {
   const machines = useStore((s) => s.machines);
   const [ver, bump] = useReducer((n: number) => n + 1, 0);
 
+  const enabled = isAutonomousAgentsEnabled(status);
   const localHeadless = status?.web_mode === true || status?.always_on_capable === true;
   const localName = (status && typeof status.here === "string" && status.here) || here || "This server";
 
@@ -189,16 +206,16 @@ export function useHeadlessServers(): {
   );
 
   useEffect(() => {
-    if (!localHeadless) return;
+    if (!enabled || !localHeadless) return;
     let alive = true;
     void loadServerAgents("").then((agRes) => {
       if (alive && agRes.ok) syncServerAgentChatIds("", agRes.agents);
     });
     return () => { alive = false; };
-  }, [localHeadless]);
+  }, [enabled, localHeadless]);
 
   useEffect(() => {
-    if (localHeadless) return;
+    if (!enabled || localHeadless) return;
     const onlineIds = new Set(machines.filter((m) => m.online).map((m) => m.id));
     /* Drop cached entries for machines that went offline or were unpaired so they re-probe when back. */
     for (const cachedId of [...probeCache.keys()]) {
@@ -225,17 +242,21 @@ export function useHeadlessServers(): {
       const timer = setTimeout(() => bump(0), nextRetryIn);
       return () => clearTimeout(timer);
     }
-  }, [localHeadless, onlineKey, ver]);
+  }, [enabled, localHeadless, onlineKey, ver]);
 
   const refresh = useCallback(() => {
-    if (localHeadless) return;
+    if (!enabled || localHeadless) return;
     const onlineIds = machines.filter((m) => m.online).map((m) => m.id);
     for (const id of onlineIds) {
       probeCache.delete(id);
       void probeMachine(id);
     }
     notifyProbeSubs();
-  }, [localHeadless, onlineKey]);
+  }, [enabled, localHeadless, onlineKey]);
+
+  if (!enabled) {
+    return { servers: [], primary: null, loading: false, refresh };
+  }
 
   if (localHeadless) {
     const srv: HeadlessServer = { id: "", name: localName, online: true };

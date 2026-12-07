@@ -189,9 +189,16 @@ function AppGroup({ pt, row, from }: { pt: Part; row: Row; from: string }) {
     </div>
   );
 }
-/* an expert the chat started: one line where it was started, which opens the expert's own chat */
+/* an expert the chat started: one line where it was started, which opens the expert's own chat while still alive */
 function XpLink({ x }: { x: any }) {
-  const [who, job] = H.splitExpert(x.name, x.expert), h = H.agents.get(x.id);
+  const [who, job] = H.splitExpert(x.name, x.expert), h = H.agents.get(x.id), alive = !!h || H.chatKnown(x.id);
+  if (!alive) {
+    return (
+      <div class="xp-link gone" title={[who, job, "Finished"].filter(Boolean).join(" · ")}>
+        <span class="dot ok" /><b>{who}</b><span class="xp-job">{job}</span><span class="xp-go">Done</span>
+      </div>
+    );
+  }
   return (
     <button class="xp-link" title={[who, job, x.runsOn ? "on " + x.runsOn : ""].filter(Boolean).join(" · ") + ". Opens its own chat."} onClick={() => H.openChatById(x.id)}>
       <span class={"dot" + (h ? H.xpState(h)[1] : "")} /><b>{who}</b><span class="xp-job">{job}</span><span class="xp-go">Open its chat</span>

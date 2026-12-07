@@ -452,13 +452,13 @@ function drawDots(a: Atom, now: number) {
   const sprites = ensureGlows();
 
   const cx = cw / 2;
-  const spread = cw * 0.30;
-  const baseY = ch * 0.64;
-  const hopH = ch * 0.25;
-  const rad = Math.min(ch * 0.145, 4.1);
+  const spread = 17;
+  const baseY = ch * 0.56;
+  const hopH = ch * 0.22;
+  const rad = Math.min(ch * 0.15, 4.2);
   const period = 0.95, up = 0.44, stagger = 0.15;
   const dotY = (j: number, time: number) => {
-    if (reduced) return ch * 0.52;
+    if (reduced) return ch * 0.46;
     const u = ((((time - j * stagger) % period) + period) % period) / up;
     return u < 1 ? baseY - hopH * 4 * u * (1 - u) : baseY;
   };

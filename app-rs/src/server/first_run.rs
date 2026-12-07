@@ -57,10 +57,15 @@ pub fn open() -> bool {
     }
 }
 
+fn finish_in(cfg: &mut serde_json::Map<String, Value>) {
+    cfg.insert(KEY.into(), json!("done"));
+    cfg.entry(paths::AUTONOMOUS_AGENTS_KEY).or_insert(json!(false));
+}
+
 /// POST /api/first-run: the card was finished or skipped (or a project was made). It never shows again.
 pub fn finish() -> Value {
     DONE.store(true, Ordering::Relaxed);
-    paths::update_config(|cfg| cfg.insert(KEY.into(), json!("done")));
+    paths::update_config(finish_in);
     json!({"ok": true})
 }
 
@@ -129,5 +134,21 @@ mod tests {
         assert_eq!(brand_new(&Seen { opencode_in: true, ..seen(out, &["claude"]) }), Some(false));
         // Windows offers no sign-in: no project and no chat is enough
         assert_eq!(brand_new(&seen(json!({"claude": {"offered": false, "state": "unknown"}}), &["claude"])), Some(true));
+    }
+
+    #[test]
+    fn finish_defaults_unset_autonomous_agents_to_false_and_preserves_true() {
+        let mut skipped = serde_json::Map::new();
+        skipped.insert(KEY.into(), json!("open"));
+        finish_in(&mut skipped);
+        assert_eq!(skipped.get(KEY).and_then(Value::as_str), Some("done"));
+        assert_eq!(skipped.get(paths::AUTONOMOUS_AGENTS_KEY).and_then(Value::as_bool), Some(false));
+
+        let mut opted_in = serde_json::Map::new();
+        opted_in.insert(KEY.into(), json!("open"));
+        opted_in.insert(paths::AUTONOMOUS_AGENTS_KEY.into(), json!(true));
+        finish_in(&mut opted_in);
+        assert_eq!(opted_in.get(KEY).and_then(Value::as_str), Some("done"));
+        assert_eq!(opted_in.get(paths::AUTONOMOUS_AGENTS_KEY).and_then(Value::as_bool), Some(true));
     }
 }

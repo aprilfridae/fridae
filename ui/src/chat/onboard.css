@@ -1,4 +1,4 @@
-/* The welcome card on a brand-new install (StartCard.tsx, Welcome): four numbered steps joined by a thin line, a
+/* The welcome card on a brand-new install (StartCard.tsx, Welcome): numbered steps joined by a thin line, a
    tick on each one done, and the step to do next open below its name. Opening and closing grow out of the step and
    sink back into it. */
 .ob { max-width: 62ch; padding: 20px 20px 16px; animation: rise var(--t-slow) var(--ease) both; }
@@ -31,4 +31,33 @@
 .ob-foot { display: flex; justify-content: flex-end; margin-top: 4px; padding-top: 12px; border-top: 1px solid var(--line); }
 .ob-foot .linkish { color: var(--dim); }
 .ob-foot .linkish:hover { color: var(--text); }
-@media (prefers-reduced-motion: reduce) { .ob, .ob-body, .ob-mark { animation: none; transition: none; } }
+.ob-head-btn { display: flex; align-items: center; gap: 8px; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; border-radius: calc(var(--r-s) * 0.5); }
+.ob-head-btn:hover b { color: var(--text); }
+.ob-head-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+/* Step 2: two equal side-by-side cards for opting in or skipping an autonomous agent server */
+.ob-choices { container-type: inline-size; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 12px 0 2px; }
+@container (max-width: 420px) { .ob-choices > .ob-choice { grid-column: 1 / -1; } }
+.ob-choice { display: grid; align-content: start; gap: 5px; min-width: 0; padding: 11px 12px; text-align: left; color: var(--text); border-radius: var(--r-m);
+  border: 1px solid var(--line-strong); background: transparent; cursor: pointer; font: inherit;
+  transition: background-color var(--t-fast) ease, border-color var(--t-fast) ease, transform var(--t-fast) var(--ease); }
+.ob-choice:hover:not(:disabled) { background: var(--hover); border-color: color-mix(in srgb, var(--text) 32%, transparent); }
+.ob-choice:active:not(:disabled) { transform: scale(.985); }
+.ob-choice:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.ob-choice:disabled { opacity: .6; cursor: default; transform: none; }
+.ob-choice.on { border-color: color-mix(in srgb, var(--text) 52%, transparent); background: var(--hover); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 14%, transparent); }
+.ob-ch-head { display: flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 500; line-height: 1.3; }
+.ob-ch-ico { flex: none; display: grid; place-items: center; color: var(--dim); }
+.ob-choice.on .ob-ch-ico { color: var(--text); }
+.ob-ch-badge { margin-left: auto; flex: none; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--text); color: var(--ink); }
+.ob-choice small { display: block; margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--dim); }
+.ob-srv-act { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 0 2px; }
+/* Live wizard preview modal from Settings › About */
+.ob-preview-wrap .ob {
+  width: min(62ch, 100%); max-height: calc(100vh - 48px); overflow-y: auto;
+  background: var(--lg-sheen), color-mix(in srgb, var(--raised) 84%, color-mix(in srgb, var(--raised) var(--glass-opacity), transparent));
+  -webkit-backdrop-filter: var(--glass-filter, blur(var(--glass-blur)) saturate(var(--glass-saturation)));
+  backdrop-filter: var(--glass-filter, blur(var(--glass-blur)) saturate(var(--glass-saturation)));
+  border: 1px solid var(--outline); box-shadow: var(--shadow-dialog);
+}
+@supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) { .ob-preview-wrap .ob { background: var(--raised); } }
+@media (prefers-reduced-motion: reduce) { .ob, .ob-body, .ob-mark, .ob-choice { animation: none; transition: none; } .ob-choice:active { transform: none; } }

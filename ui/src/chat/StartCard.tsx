@@ -11,6 +11,8 @@ import { host } from "../host";
 import { store, useStore } from "../store";
 import { aiName } from "../ai";
 import { openSetup } from "../windows";
+import { closeRoutines } from "../windows";
+import { isAutonomousAgentsEnabled, useHeadlessServers } from "../agents/servers";
 import { H } from "./host";
 import "./onboard.css";
 import { effortOf, focusBox, kickoffChat, modelOf } from "./compose";
@@ -108,13 +110,44 @@ async function finish() {
   try { await api("/api/first-run", {}); await host.refresh(); } finally { finishing = false; }
 }
 
+type StepId = "ai" | "server" | "tools" | "project";
+
+const TICK_ICON = (
+  <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M2.5 6.2l2.3 2.3 4.7-5" />
+  </svg>
+);
+
+const DESKTOP_ICON = (
+  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <rect x="2" y="3" width="12" height="8.5" rx="1.5" />
+    <path d="M5.5 13.5h5M8 11.5v2" />
+  </svg>
+);
+
+const SERVER_ICON = (
+  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <rect x="2.5" y="2.2" width="11" height="4.8" rx="1.2" />
+    <rect x="2.5" y="9" width="11" height="4.8" rx="1.2" />
+    <path d="M5 4.6h.01M5 11.4h.01M8 4.6h3M8 11.4h3" />
+  </svg>
+);
+
 /* one step: its number (a tick once done), its name, one line, and what can be pressed while it is the open one */
-function Step({ n, title, done, open, line, optional, wide, children }: { n: number; title: string; done: boolean; open: boolean; line: string; optional?: boolean; wide?: boolean; children?: any }) {
+function Step({ n, title, done, open, line, optional, wide, onPick, children }: {
+  n: number; title: string; done: boolean; open: boolean; line: string; optional?: boolean; wide?: boolean; onPick?: () => void; children?: any;
+}) {
   return (
     <li class={"ob-step" + (done ? " done" : "") + (open ? " ob-now" : "")} aria-current={open ? "step" : undefined}>
-      <span class="ob-mark" aria-hidden="true">{done ? <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.2l2.3 2.3 4.7-5" /></svg> : n}</span>
+      <span class="ob-mark" aria-hidden="true">{done ? TICK_ICON : n}</span>
       <div class="ob-text">
-        <b>{title}{optional && <span class="ob-opt">Optional</span>}{done && <span class="ob-said"> (done)</span>}</b>
+        {onPick ? (
+          <button type="button" class="ob-head-btn" aria-expanded={open ? "true" : "false"} onClick={onPick}>
+            <b>{title}{optional && <span class="ob-opt">Optional</span>}{done && <span class="ob-said"> (done)</span>}</b>
+          </button>
+        ) : (
+          <b>{title}{optional && <span class="ob-opt">Optional</span>}{done && <span class="ob-said"> (done)</span>}</b>
+        )}
         <small>{line}</small>
         <div class="ob-body" inert={!open}><div class="ob-body-in">{wide ? children : <div class="act">{children}</div>}</div></div>
       </div>
@@ -128,9 +161,12 @@ function FirstRun({ card, welcome }: { card: any; welcome: any }) {
   return on ? welcome : card;
 }
 
-function Welcome({ newFolder, pick, skip, msg }: { newFolder: () => void; pick: () => void; skip: () => void; msg: string }) {
+export function Welcome({ newFolder, pick, skip, msg, preview, onClose }: {
+  newFolder: () => void; pick: () => void; skip: () => void; msg: string; preview?: boolean; onClose?: () => void;
+}) {
   const status = useStore((s) => s.status), projects = useStore((s) => s.projects);
-  const [noRoblox, setNoRoblox] = useState(() => said(ROBLOX_LATER));
+  const { primary } = useHeadlessServers();
+  const isHeadlessHost = !!(status.web_mode || status.always_on_capable);
   const ai = status.ai || {}, si = ai.sign_in || {}, have = ai.installed || {};
   /* signed in: an AI's own sign-in, or Fridae's OpenCode account. Where no sign-in is offered (Windows) an installed AI is enough. */
   const signed = Object.keys(si).filter((id) => !id.includes(":") && si[id] && si[id].offered && si[id].state === "in");
@@ -138,39 +174,187 @@ function Welcome({ newFolder, pick, skip, msg }: { newFolder: () => void; pick: 
   const offers = Object.keys(si).some((id) => si[id] && si[id].offered);
   const installed = Object.keys(have).filter((id) => have[id]);
   const aiDone = signed.length > 0 || (!offers && installed.length > 0);
+
+  const serverChosen = !!status.autonomous_agents_chosen;
+  const serverOn = isAutonomousAgentsEnabled(status);
+  const [serverBusy, setServerBusy] = useState(false);
+  const [serverAck, setServerAck] = useState(false);
+  const [serverErr, setServerErr] = useState("");
+  const serverDone = isHeadlessHost || (serverChosen && (!serverOn || serverAck || !!primary));
+
+  const [noRoblox, setNoRoblox] = useState(() => said(ROBLOX_LATER));
   const tools = !!status.studio && !!status.blender, toolsDone = tools || noRoblox;
   const projDone = projects.some((x) => !x.machine);
-  /* a project now: the card has done its work */
-  useEffect(() => { if (projDone) finish(); }, [projDone]);
-  const now = !aiDone ? 0 : !toolsDone ? 1 : 2;
+
+  const [manualStep, setManualStep] = useState<StepId | null>(() => (preview ? (!aiDone ? "ai" : !isHeadlessHost ? "server" : "tools") : null));
+
+  /* a project now: the real first-run card has done its work (never auto-finish in preview mode) */
+  useEffect(() => { if (!preview && projDone) finish(); }, [preview, projDone]);
+
+  const autoNow: StepId = !aiDone ? "ai" : !isHeadlessHost && !serverDone ? "server" : !toolsDone ? "tools" : "project";
+  const now: StepId = manualStep ?? autoNow;
+
+  const pickServer = async (on: boolean) => {
+    if (serverBusy) return;
+    setServerBusy(true);
+    setServerErr("");
+    try {
+      const r = await api("/api/autonomous-agents", { on });
+      if (r && r.ok === false) {
+        setServerErr(r.error || "Could not save your choice.");
+        return;
+      }
+      await host.refresh();
+      if (!on) {
+        closeRoutines();
+        setServerAck(false);
+        setManualStep(null);
+      } else {
+        setServerAck(false);
+        setManualStep("server");
+      }
+    } catch {
+      setServerErr("Could not reach the app.");
+    } finally {
+      setServerBusy(false);
+    }
+  };
+
   const names = (ids: string[]) => ids.map(aiName).join(" and ");
   const aiLine = signed.length ? "Signed in to " + names(signed.slice(0, 2)) + ". New chats start on " + aiName(ai.default || signed[0]) + "."
     : aiDone ? names(installed.slice(0, 2)) + " is ready."
     : installed.length ? names(installed.slice(0, 2)) + (installed.length > 1 ? " are" : " is") + " on this computer. Sign in to one so it can work for you."
     : "Fridae works through an AI on your computer: Claude, Gemini, Cursor or OpenCode. Settings shows how to install one and sign in.";
+  const serverLine = serverChosen
+    ? (serverOn
+        ? (primary ? "Enabled — connected to " + primary.name + ". Agents, Director, jobs & plans are active." : "Enabled for a 24/7 VPS or homelab. Pair your Linux server in Settings › Computers & Tools.")
+        : "Using this computer only. Server agent features stay out of your version (can be turned on anytime in Settings › Computers & Tools).")
+    : "Have a 24/7 Linux VPS or homelab? You can include always-on autonomous agents, Director, and background jobs — or leave them out to keep Fridae focused on this computer.";
   const toolsLine = tools ? "Roblox Studio and Blender are both ready."
     : noRoblox ? "Passed over. You can check them any time in Settings, Tools."
     : "Only for Roblox games. Studio lets agents build in your place, and Blender makes 3D models. " + (status.studio ? "Studio is ready; Blender was not found." : status.blender ? "Blender is ready; Studio's MCP server is not on yet." : "Neither is set up yet.");
+
+  const stepToolsNum = isHeadlessHost ? 2 : 3;
+  const stepProjNum = isHeadlessHost ? 3 : 4;
+
   return (
     <div class="ask start ob" role="group" aria-labelledby="ob-title">
       <h4 id="ob-title">Welcome to Fridae</h4>
-      <p>Three quick steps and you are ready to build. Skip any of them.</p>
+      <p>{isHeadlessHost ? "Three quick steps and you are ready to build. Skip any of them." : "Four quick steps and you are ready to build. Skip any of them."}</p>
       <ol class="ob-steps">
-        <Step n={1} title="Pick an AI and sign in" done={aiDone} open={now === 0} line={aiLine}>
-          <button class="pill main" onClick={() => openSetup("connections")}>Choose and sign in to an AI</button>
+        <Step n={1} title="Pick an AI and sign in" done={aiDone} open={now === "ai"} line={aiLine} onPick={() => setManualStep("ai")}>
+          <button class="pill main" onClick={() => { if (preview && onClose) onClose(); openSetup("connections"); }}>Choose and sign in to an AI</button>
         </Step>
-        <Step n={2} title="Check Roblox Studio and Blender" optional done={toolsDone} open={now === 1} line={toolsLine}>
-          <button class="pill main" onClick={() => openSetup("tools")}>Check Studio and Blender</button>
-          <button class="pill" onClick={() => { keep(ROBLOX_LATER); setNoRoblox(true); }}>Not making Roblox games</button>
+        {!isHeadlessHost && (
+          <Step n={2} title="Autonomous agents on a server" optional done={serverDone} open={now === "server"} line={serverLine} wide onPick={() => setManualStep("server")}>
+            <div class="ob-choices" role="radiogroup" aria-label="Autonomous agent server setup">
+              <button
+                type="button"
+                id="ob-srv-no"
+                role="radio"
+                aria-checked={serverChosen && !serverOn ? "true" : "false"}
+                class={"ob-choice" + (serverChosen && !serverOn ? " on" : "")}
+                disabled={serverBusy}
+                onClick={() => void pickServer(false)}
+              >
+                <span class="ob-ch-head">
+                  <span class="ob-ch-ico">{DESKTOP_ICON}</span>
+                  <span>Just this computer</span>
+                  {serverChosen && !serverOn && <span class="ob-ch-badge" aria-hidden="true">{TICK_ICON}</span>}
+                </span>
+                <small>No VPS or homelab needed. Clean chat, projects, and local tools — server agent features stay out of your version.</small>
+              </button>
+              <button
+                type="button"
+                id="ob-srv-yes"
+                role="radio"
+                aria-checked={serverChosen && serverOn ? "true" : "false"}
+                class={"ob-choice" + (serverChosen && serverOn ? " on" : "")}
+                disabled={serverBusy}
+                onClick={() => void pickServer(true)}
+              >
+                <span class="ob-ch-head">
+                  <span class="ob-ch-ico">{SERVER_ICON}</span>
+                  <span>I have a VPS / homelab</span>
+                  {serverChosen && serverOn && <span class="ob-ch-badge" aria-hidden="true">{TICK_ICON}</span>}
+                </span>
+                <small>Include the Agents panel, Director, scheduled plans, and 24/7 background jobs for a Linux server.</small>
+              </button>
+            </div>
+            {serverChosen && serverOn && (
+              <div class="ob-srv-act">
+                <button type="button" class="pill main" id="ob-srv-pair" onClick={() => { if (preview && onClose) onClose(); openSetup("computers"); }}>
+                  Pair your server
+                </button>
+                <button type="button" class="pill" id="ob-srv-next" onClick={() => { setServerAck(true); setManualStep(null); }}>
+                  Continue
+                </button>
+              </div>
+            )}
+            {serverErr && <p class="sub warn">{serverErr}</p>}
+          </Step>
+        )}
+        <Step n={stepToolsNum} title="Check Roblox Studio and Blender" optional done={toolsDone} open={now === "tools"} line={toolsLine} onPick={() => setManualStep("tools")}>
+          <button class="pill main" onClick={() => { if (preview && onClose) onClose(); openSetup("tools"); }}>Check Studio and Blender</button>
+          <button class="pill" onClick={() => { keep(ROBLOX_LATER); setNoRoblox(true); setManualStep(null); }}>Not making Roblox games</button>
         </Step>
-        <Step n={3} title="Open or create your first project" done={projDone} open={now === 2} line="A project is a folder for one game or piece of work. Its notes, files and history stay together there.">
+        <Step n={stepProjNum} title="Open or create your first project" done={projDone} open={now === "project"} line="A project is a folder for one game or piece of work. Its notes, files and history stay together there." onPick={() => setManualStep("project")}>
           <button class="pill main" onClick={newFolder}>New project folder</button>
           <button class="pill" onClick={pick}>Open an existing folder</button>
         </Step>
       </ol>
-      {now !== 2 && <p class="sub ob-jump">Ready already? <button class="linkish" onClick={newFolder}>Start a project now</button></p>}
+      {now !== "project" && <p class="sub ob-jump">Ready already? <button class="linkish" onClick={newFolder}>Start a project now</button></p>}
       {msg && <p class="sub warn">{msg}</p>}
-      <div class="ob-foot"><button class="linkish" onClick={() => { finish(); skip(); }}>Skip the welcome, just chat</button></div>
+      <div class="ob-foot">
+        {preview
+          ? <button type="button" class="pill" id="ob-close" onClick={onClose}>Done</button>
+          : <button class="linkish" onClick={() => { finish(); skip(); }}>Skip the welcome, just chat</button>}
+      </div>
+    </div>
+  );
+}
+
+/* Modal preview opened from Settings › About › "Show setup wizard" so users can revisit or screenshot the live onboarding card anytime */
+export function WizardPreviewModal() {
+  const open = useStore((s) => s.wizardPreview);
+  const close = () => store.set({ wizardPreview: false });
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        close();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [open]);
+  if (!open) return null;
+  const pickExisting = async () => {
+    try {
+      const r = await api("/api/project", { action: "pick" });
+      if (r && r.path) {
+        const res = await api("/api/project", { action: "add", path: r.path });
+        if (res && res.ok) {
+          H.loadProjects();
+          close();
+          if (res.project && res.project.path) host.showProject(res.project.path, "chat");
+        }
+      }
+    } catch {}
+  };
+  return (
+    <div class="dlg-wrap ob-preview-wrap" id="ob-preview" role="dialog" aria-modal="true" aria-labelledby="ob-title"
+      onMouseDown={(e) => { if (e.target === e.currentTarget) close(); }}>
+      <Welcome
+        preview
+        onClose={close}
+        newFolder={() => { close(); host.showNewProject(); }}
+        pick={() => void pickExisting()}
+        skip={close}
+        msg=""
+      />
     </div>
   );
 }

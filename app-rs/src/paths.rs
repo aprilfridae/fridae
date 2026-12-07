@@ -3054,6 +3054,43 @@ pub fn set_background_mode(body: &Value) -> Value {
     json!({"ok": true, "background_mode": background_mode_on()})
 }
 
+/// Optional 24/7 autonomous server agents & Director UI (chosen during first-time setup or toggled in Settings › Computers & Tools).
+/// Headless server builds always enable it; upgraded desktop installs without this key fall back to enabled.
+pub const AUTONOMOUS_AGENTS_KEY: &str = "autonomous_agents";
+
+pub fn autonomous_agents_on_of(cfg: &Map<String, Value>, always_on_host: bool) -> bool {
+    if always_on_host {
+        return true;
+    }
+    if let Some(v) = cfg.get(AUTONOMOUS_AGENTS_KEY).and_then(Value::as_bool) {
+        return v;
+    }
+    cfg.get("first_run").and_then(Value::as_str) == Some("done")
+}
+
+pub fn autonomous_agents_chosen_of(cfg: &Map<String, Value>, always_on_host: bool) -> bool {
+    always_on_host || cfg.get(AUTONOMOUS_AGENTS_KEY).and_then(Value::as_bool).is_some()
+}
+
+pub fn autonomous_agents_on() -> bool {
+    autonomous_agents_on_of(&load_config(), crate::web_ui::ENABLED_ON_THIS_BUILD)
+}
+
+pub fn autonomous_agents_chosen() -> bool {
+    autonomous_agents_chosen_of(&load_config(), crate::web_ui::ENABLED_ON_THIS_BUILD)
+}
+
+pub fn set_autonomous_agents(body: &Value) -> Value {
+    if let Some(on) = body["on"].as_bool() {
+        update_config(|cfg| cfg.insert(AUTONOMOUS_AGENTS_KEY.into(), json!(on)));
+    }
+    json!({
+        "ok": true,
+        "autonomous_agents": autonomous_agents_on(),
+        "autonomous_agents_chosen": autonomous_agents_chosen(),
+    })
+}
+
 /// A file name with any folder part removed, so requests cannot reach outside a folder.
 pub fn base_name(s: &str) -> String {
     s.rsplit(['/', '\\']).next().unwrap_or("").to_string()
@@ -4523,5 +4560,48 @@ mod tests {
 
         let missing = dir.join("nope (deleted)");
         assert_eq!(resolve_current_exe(missing.clone(), Some(&dir.join("also-missing"))), missing);
+    }
+
+    #[test]
+    fn autonomous_agents_defaults_for_fresh_vs_upgraded_and_headless_builds() {
+        let map = |v: Value| v.as_object().cloned().unwrap();
+
+        // Fresh desktop install (first_run absent or "open"): off & unchosen
+        let empty = map(json!({}));
+        assert!(!autonomous_agents_on_of(&empty, false));
+        assert!(!autonomous_agents_chosen_of(&empty, false));
+
+        let open = map(json!({"first_run": "open"}));
+        assert!(!autonomous_agents_on_of(&open, false));
+        assert!(!autonomous_agents_chosen_of(&open, false));
+
+        // Existing upgraded desktop install (first_run: "done" without autonomous_agents key): preserved on
+        let upgraded = map(json!({"first_run": "done"}));
+        assert!(autonomous_agents_on_of(&upgraded, false));
+        assert!(!autonomous_agents_chosen_of(&upgraded, false));
+
+        // Explicit choices from wizard or Settings
+        let disabled = map(json!({"first_run": "open", "autonomous_agents": false}));
+        assert!(!autonomous_agents_on_of(&disabled, false));
+        assert!(autonomous_agents_chosen_of(&disabled, false));
+
+        let enabled = map(json!({"first_run": "open", "autonomous_agents": true}));
+        assert!(autonomous_agents_on_of(&enabled, false));
+        assert!(autonomous_agents_chosen_of(&enabled, false));
+
+        // Headless server build always has autonomous agents on & chosen regardless of config
+        assert!(autonomous_agents_on_of(&empty, true));
+        assert!(autonomous_agents_chosen_of(&empty, true));
+        assert!(autonomous_agents_on_of(&disabled, true));
+        assert!(autonomous_agents_chosen_of(&disabled, true));
+
+        // Setter persists and reports the normalized state
+        let res = set_autonomous_agents(&json!({"on": true}));
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["autonomous_agents"], true);
+        assert_eq!(res["autonomous_agents_chosen"], true);
+        let res_off = set_autonomous_agents(&json!({"on": false}));
+        assert_eq!(res_off["ok"], true);
+        assert_eq!(res_off["autonomous_agents_chosen"], true);
     }
 }

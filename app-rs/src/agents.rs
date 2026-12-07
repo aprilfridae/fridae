@@ -31,6 +31,10 @@ use crate::{
 
 pub const MAX_AGENTS: usize = 8;
 pub const MAX_ATTACH: usize = 10;
+/// How long an unused helper/subagent stays alive before permanent deletion (15 minutes).
+pub const HELPER_IDLE_TTL_SECS: f64 = 15.0 * 60.0;
+/// Brief grace window after a helper finishes before permanently deleting it.
+pub const HELPER_DONE_SETTLE_SECS: f64 = 5.0;
 /// The error text a turn ended by the stall guard carries to `after_turn`.
 const STALLED: &str = "\u{0}stalled";
 /// And one ended for doing nothing but wait on the tool server's jobs for too long (`paths::JOB_POLL_LIMIT`).
@@ -397,6 +401,7 @@ fn begin_send(st: &mut State, ask: &Ask, auto: bool, now: f64) -> Option<bool> {
     st.job_polls = None;
     st.turn_progress = false;
     st.phase = TurnPhase::Preparing;
+    st.last_used = now;
     Some(waiting)
 }
 
@@ -522,6 +527,7 @@ fn load_queue(v: &Value) -> Vec<(String, String, Ask)> {
 fn claim(st: &mut State) {
     st.phase = TurnPhase::Preparing;
     st.claim += 1;
+    st.last_used = paths::now_secs();
 }
 
 /// The turn runs: `Running` holds the chat from here, and the claim its send took is spent. The send's guards
@@ -530,6 +536,7 @@ fn claim(st: &mut State) {
 fn now_running(st: &mut State) {
     st.phase = TurnPhase::Running;
     st.claim += 1;
+    st.last_used = paths::now_secs();
 }
 
 /// Clears `Preparing` when `send` returns, whichever way: by then the turn is running, or it never started. Only the
@@ -1240,6 +1247,8 @@ struct State {
     name: String,
     named: bool,
     saved_at: f64,
+    last_used: f64,
+    purged: bool,
     notes: Vec<String>,
     phase: TurnPhase,
     /// The folder a Gemini turn runs in, for whether the board's hook is in place there (`steer_hook_ready`).
@@ -4306,10 +4315,10 @@ pub(crate) fn claude_home() -> Option<std::path::PathBuf> {
 /// `claude_live::IDLE`, one that has died, and the longest idle beyond `claude_live::KEEP`. It also compacts idle
 /// chats just before their cache expires, when the user chose that (`idle_compactions`): a chat whose kept process
 /// was closed meanwhile is compacted on a new one that resumes its conversation, as any message is.
-fn keep_lives() {
+pub(crate) fn keep_lives() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     if cfg!(test) {
-        return; // the tests call `close_idle_lives` themselves
+        return; // the tests call `close_idle_lives` / `purge_stale_helpers` themselves
     }
     ONCE.call_once(|| {
         thread::spawn(|| {
@@ -4320,6 +4329,14 @@ fn keep_lives() {
                 }
                 close_idle_lives(agents(), claude_live::IDLE, claude_live::KEEP);
                 idle_compactions(agents(), &paths::compact_idle(), paths::now_secs(), |a| a.compact("idle").is_ok());
+                let now = paths::now_secs();
+                let open_list = agents();
+                let open_ids: Vec<String> = open_list.iter().map(|a| a.id.clone()).collect();
+                let p_open = purge_stale_helpers(open_list, now, HELPER_DONE_SETTLE_SECS, HELPER_IDLE_TTL_SECS);
+                let p_disk = purge_saved_helpers_in(&paths::work("chats"), &open_ids, now, HELPER_IDLE_TTL_SECS);
+                if p_disk > 0 && p_open == 0 {
+                    BUS.put("history_changed", json!({}));
+                }
             }
         });
     });
@@ -4358,7 +4375,7 @@ impl Agent {
     fn new(id: String, name: &str) -> Arc<Agent> {
         Arc::new(Agent {
             id,
-            st: Mutex::new(State { name: name.to_string(), ..Default::default() }),
+            st: Mutex::new(State { name: name.to_string(), last_used: paths::now_secs(), ..Default::default() }),
             delta_buf: Mutex::new(DeltaBuf::default()),
             save_lock: Mutex::new(()),
             saving: Arc::new(AtomicBool::new(false)),
@@ -4521,7 +4538,10 @@ impl Agent {
 
     /// A helper's result was handed back: from now on it holds an agent slot only while it works.
     pub fn mark_result(&self) {
-        self.st.lock().unwrap().result_written = true;
+        let mut st = self.st.lock().unwrap();
+        st.result_written = true;
+        st.last_used = paths::now_secs();
+        drop(st);
         self.put("handed_back", json!({})); // the window shows the chat as finished, never as needing the user
     }
 
@@ -5221,7 +5241,9 @@ impl Agent {
         let (stale, first_user, out) = {
             let mut st = self.st.lock().unwrap();
             st.last_bus_id = st.last_bus_id.max(bus_id);
-            st.last_event = paths::now_secs();
+            let now = paths::now_secs();
+            st.last_event = now;
+            st.last_used = now;
             if kind == "done" && st.phase == TurnPhase::Ending {
                 st.phase = TurnPhase::Idle;
             }
@@ -5318,7 +5340,9 @@ impl Agent {
         if max_bus > 0 {
             let mut st = self.st.lock().unwrap();
             st.last_bus_id = st.last_bus_id.max(max_bus);
-            st.last_event = paths::now_secs();
+            let now = paths::now_secs();
+            st.last_event = now;
+            st.last_used = now;
         }
     }
 
@@ -5358,7 +5382,9 @@ impl Agent {
             let mut st = self.st.lock().unwrap();
             st.turn_thinking_flushed = None;
             st.turn_thinking.push_str(&piece);
-            st.last_event = paths::now_secs();
+            let now = paths::now_secs();
+            st.last_event = now;
+            st.last_used = now;
         }
         let flush_now = {
             let mut db = self.delta_buf.lock().unwrap_or_else(|e| e.into_inner());
@@ -5383,7 +5409,9 @@ impl Agent {
         let bus_id = BUS.put_id("thinking_meta", json!({"agent": self.id, "tokens": tokens}));
         let mut st = self.st.lock().unwrap();
         st.last_bus_id = st.last_bus_id.max(bus_id);
-        st.last_event = paths::now_secs();
+        let now = paths::now_secs();
+        st.last_event = now;
+        st.last_used = now;
     }
 
     /// Emits and persists a completed thinking block, clearing any pending delta accumulator and deduping early flush.
@@ -5441,6 +5469,7 @@ impl Agent {
             let mut st = self.st.lock().unwrap();
             let was = st.phase == TurnPhase::Running;
             st.phase = if on { TurnPhase::Running } else { TurnPhase::Idle };
+            st.last_used = paths::now_secs();
             was
         };
         if on && !was {
@@ -5450,11 +5479,12 @@ impl Agent {
         }
     }
 
-    /// Write this chat to disk so it can be reopened later. Empty non-persistent chats are not kept.
+    /// Write this chat to disk so it can be reopened later. Empty non-persistent chats, purged helpers,
+    /// and mirror-only Gemini helper chats are not kept on disk.
     pub fn save(&self) {
         let (bytes, closed) = {
             let st = self.st.lock().unwrap();
-            if !st.persistent && !st.log.iter().any(is_user) {
+            if st.purged || st.role.as_deref() == Some(GEMINI_HELPER) || (!st.persistent && !st.log.iter().any(is_user)) {
                 return;
             }
             let closed = st.closed;
@@ -5501,8 +5531,11 @@ impl Agent {
             // a closed chat whose file is gone was deleted or moved to another computer (`delete_chat`, `moved_away`,
             // which take the file away under this same lock): a turn still ending is not to bring it back. Whether it
             // is closed is looked at again under the lock: it may have been closed since the chat was read above
-            let closed = closed || self.st.lock().unwrap().closed;
-            if closed && !chat_file(&self.id).exists() {
+            let (closed, purged) = {
+                let st = self.st.lock().unwrap();
+                (closed || st.closed, st.purged)
+            };
+            if purged || (closed && !chat_file(&self.id).exists()) {
                 return;
             }
             let target = paths::work("chats").join(format!("{}.json", self.id));
@@ -8098,6 +8131,7 @@ impl Agent {
             st.pid = None;
             st.proc_ = None;
             st.turned = true;
+            st.last_used = paths::now_secs();
             let stopped = std::mem::take(&mut st.stopped);
             if !stopped && !shutting() && t.result_error && account_limit_of(kind, &t.result_text) && crate::accounts::AIS.contains(&kind) {
                 st.phase = TurnPhase::Preparing;
@@ -8126,6 +8160,7 @@ impl Agent {
             st.pid = None;
             st.proc_ = None;
             st.turned = true;
+            st.last_used = paths::now_secs();
             (std::mem::take(&mut st.stopped), st.project.clone())
         };
         crate::codemap::after_turn(project.as_deref());
@@ -9329,6 +9364,11 @@ impl Agent {
     pub fn set_last_ask_for_test(&self, ask: Ask) {
         self.st.lock().unwrap().last_ask = ask;
     }
+
+    #[cfg(test)]
+    pub fn set_last_used_for_test(&self, t: f64) {
+        self.st.lock().unwrap().last_used = t;
+    }
 }
 
 /// Start another chat the user can give its own task to.
@@ -9961,13 +10001,20 @@ fn parse_saved_summary_fast(b: &[u8], stem: &str) -> Option<(bool, Value)> {
     Some((archived, summary))
 }
 
-/// Parse one saved chat summary, returning `(archived, summary_json)`.
-fn parse_saved_summary(path: &std::path::Path, stem: &str) -> Option<(bool, Value)> {
-    let bytes = fs::read(path).ok()?;
-    if let Some(fast) = parse_saved_summary_fast(&bytes, stem) {
+#[cfg(not(test))]
+fn evict_saved_summary(path: &std::path::Path) {
+    SAVED_SUMMARIES.lock().unwrap_or_else(|e| e.into_inner()).remove(path);
+}
+
+#[cfg(test)]
+fn evict_saved_summary(_path: &std::path::Path) {}
+
+/// Parse one saved chat summary from its raw JSON bytes, returning `(archived, summary_json)`.
+fn parse_saved_summary_bytes(bytes: &[u8], stem: &str) -> Option<(bool, Value)> {
+    if let Some(fast) = parse_saved_summary_fast(bytes, stem) {
         return Some(fast);
     }
-    let d: Value = serde_json::from_slice(&bytes).ok()?;
+    let d: Value = serde_json::from_slice(bytes).ok()?;
     let archived = d["archived"] == true;
     let summary = json!({
         "pinned": d["pinned"] == true, "archived": archived, "persistent": d["persistent"] == true,
@@ -9984,6 +10031,12 @@ fn parse_saved_summary(path: &std::path::Path, stem: &str) -> Option<(bool, Valu
         "expert": if d["expert"].is_string() { json!(d["name"].as_str().unwrap_or("").split(':').next().unwrap_or("").trim()) } else { Value::Null },
     });
     Some((archived, summary))
+}
+
+/// Parse one saved chat summary, returning `(archived, summary_json)`.
+fn parse_saved_summary(path: &std::path::Path, stem: &str) -> Option<(bool, Value)> {
+    let bytes = fs::read(path).ok()?;
+    parse_saved_summary_bytes(&bytes, stem)
 }
 
 fn load_saved_summary(entry: &fs::DirEntry, stem: &str) -> Option<(bool, Value)> {
@@ -10679,7 +10732,7 @@ pub fn moved_away(id: &str, mv: &str) -> Result<(), String> {
         agent.st.lock().unwrap().moving = false;
     }
     let removed_id = if open.is_some() {
-        remove_agent_inner(&id, false)
+        remove_agent_opts(&id, false, true)
     } else {
         None
     };
@@ -10687,9 +10740,11 @@ pub fn moved_away(id: &str, mv: &str) -> Result<(), String> {
     {
         // under the chat's own save lock, so a save at its turn's end never puts the file back (`Agent::save`)
         let _guard = open.as_ref().map(|a| a.save_lock.lock().unwrap_or_else(|e| e.into_inner()));
+        let path = chat_file(&id);
         let dst = moved_dir().join(format!("{id}.json"));
         let _ = fs::remove_file(&dst);
-        fs::rename(chat_file(&id), &dst).map_err(|_| "That chat is gone.".to_string())?;
+        fs::rename(&path, &dst).map_err(|_| "That chat is gone.".to_string())?;
+        evict_saved_summary(&path);
         crate::chat_index::note_deleted(&id);
         // (a conversation that came with it and waited here went on with it)
         let _ = fs::remove_dir_all(carried_dir(&id));
@@ -10710,7 +10765,7 @@ pub fn delete_chat(chat_id: &str) -> bool {
     }
     let open = get(&chat_id);
     let removed_id = if open.is_some() {
-        remove_agent_inner(&chat_id, false)
+        remove_agent_opts(&chat_id, false, true)
     } else {
         None
     };
@@ -10718,9 +10773,11 @@ pub fn delete_chat(chat_id: &str) -> bool {
     let ok = {
         // under the chat's own save lock, so a save at its turn's end never puts the file back (`Agent::save`)
         let _guard = open.as_ref().map(|a| a.save_lock.lock().unwrap_or_else(|e| e.into_inner()));
+        let path = chat_file(&chat_id);
         let dst = deleted_dir().join(format!("{chat_id}.json"));
         let _ = fs::remove_file(&dst);
-        let moved = fs::rename(chat_file(&chat_id), &dst).is_ok();
+        let moved = fs::rename(&path, &dst).is_ok();
+        evict_saved_summary(&path);
         crate::chat_index::note_deleted(&chat_id);
         let removed_ref = crate::server_agents::remove_agent_chat(&chat_id);
         crate::opencode::forget_chat(&chat_id);
@@ -10759,11 +10816,126 @@ pub fn delete_project(path: &str, trash: bool) -> Result<(), String> {
     Ok(())
 }
 
-pub fn remove_agent(agent_id: &str) {
-    remove_agent_inner(agent_id, true);
+/// Permanently delete a helper/subagent chat (never moving it to `deleted/` and never saving it again).
+/// Returns `true` when the chat was an open or saved non-persistent helper and was removed.
+/// User chats and persistent standing chats are never touched.
+pub fn purge_helper(chat_id: &str) -> bool {
+    let chat_id = paths::base_name(chat_id);
+    if is_protected_standing_chat(&chat_id) {
+        return false;
+    }
+    let open = get(&chat_id);
+    let path = chat_file(&chat_id);
+    if let Some(agent) = &open {
+        let mut st = agent.st.lock().unwrap();
+        if !is_helper(&st) || st.persistent {
+            return false;
+        }
+        st.purged = true;
+    } else {
+        let Ok(bytes) = fs::read(&path) else { return false };
+        let Some((_, summary)) = parse_saved_summary_bytes(&bytes, &chat_id) else { return false };
+        if !saved_helper(&summary) || summary["persistent"] == true {
+            return false;
+        }
+    }
+    let removed_id = if open.is_some() {
+        remove_agent_opts(&chat_id, false, false)
+    } else {
+        None
+    };
+    let file_removed = {
+        // under the chat's own save lock, so an in-flight debounced save cannot put the file back
+        let _guard = open.as_ref().map(|a| a.save_lock.lock().unwrap_or_else(|e| e.into_inner()));
+        let unlinked = path.exists() && fs::remove_file(&path).is_ok();
+        let _ = fs::remove_dir_all(carried_dir(&chat_id));
+        evict_saved_summary(&path);
+        crate::chat_index::note_deleted(&chat_id);
+        crate::opencode::forget_chat(&chat_id);
+        remember_open();
+        unlinked
+    };
+    if let Some(rid) = removed_id {
+        BUS.put("agent_removed", json!({"agent": rid}));
+    } else if file_removed {
+        BUS.put("history_changed", json!({}));
+    }
+    crate::chat_relay::notify();
+    open.is_some() || file_removed
 }
 
-fn remove_agent_inner(agent_id: &str, emit_event: bool) -> Option<String> {
+/// Purge open helper chats that have finished (after `done_settle`) or remained unused past `idle_ttl`.
+pub(crate) fn purge_stale_helpers(chats: Vec<Arc<Agent>>, now: f64, done_settle: f64, idle_ttl: f64) -> usize {
+    let mut purged = 0;
+    for a in chats {
+        let should_purge = {
+            let st = a.st.lock().unwrap();
+            if !is_helper(&st) || st.persistent || working(&st) || st.phase != TurnPhase::Idle {
+                false
+            } else {
+                let last = if st.last_used > 0.0 { st.last_used } else { st.last_event.max(st.saved_at) };
+                let idle = (now - last).max(0.0);
+                let done = st.role.as_deref() == Some(GEMINI_HELPER)
+                    || (st.result_written && !crate::swarm::is_active_member(&a.id))
+                    || (st.turned && st.team.is_none());
+                (done && idle >= done_settle) || idle >= idle_ttl
+            }
+        };
+        if should_purge && purge_helper(&a.id) {
+            purged += 1;
+        }
+    }
+    purged
+}
+
+/// Permanently delete saved helper chat `.json` files in `dir` that are not currently open,
+/// when either `max_age_secs <= 0.0` (startup sweep: all closed helpers from prior runs are done),
+/// their age meets `max_age_secs`, or their role is `GEMINI_HELPER`.
+pub(crate) fn purge_saved_helpers_in(dir: &std::path::Path, open: &[String], now: f64, max_age_secs: f64) -> usize {
+    let mut removed = 0;
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let Some(stem) = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".json")) else {
+            continue;
+        };
+        if open.iter().any(|id| id == stem) {
+            continue;
+        }
+        let Some((_, summary)) = parse_saved_summary(&path, stem) else { continue };
+        if !saved_helper(&summary) || summary["persistent"] == true {
+            continue;
+        }
+        let updated = summary["updated"].as_f64().filter(|t| *t > 0.0).unwrap_or_else(|| {
+            entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0)
+        });
+        let mirror = summary["role"].as_str() == Some(GEMINI_HELPER);
+        let expired = max_age_secs <= 0.0 || mirror || (now - updated) >= max_age_secs;
+        if expired && fs::remove_file(&path).is_ok() {
+            let _ = fs::remove_dir_all(dir.join("carried").join(stem));
+            evict_saved_summary(&path);
+            crate::chat_index::note_deleted(stem);
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// Wipe all closed helper files left behind by previous runs before indexing/reopening chats.
+pub fn purge_saved_helpers_on_startup() -> usize {
+    purge_saved_helpers_in(&paths::work("chats"), &[], paths::now_secs(), 0.0)
+}
+
+pub fn remove_agent(agent_id: &str) {
+    remove_agent_opts(agent_id, true, true);
+}
+
+fn remove_agent_opts(agent_id: &str, emit_event: bool, save: bool) -> Option<String> {
     let found = {
         let mut all = AGENTS.lock().unwrap();
         let hit = all.iter().find(|a| a.id == agent_id).cloned();
@@ -10794,15 +10966,21 @@ fn remove_agent_inner(agent_id: &str, emit_event: bool) -> Option<String> {
         }
         team::release(&agent);
         opencode::clear_once(agent_id);
-        agent.save();
+        if save {
+            agent.save();
+        }
         if emit_event {
             BUS.put("agent_removed", json!({"agent": agent.id}));
         } else {
             removed_id = Some(agent.id.clone());
         }
-        // closing a Lead (or any chat) closes the experts it started: none is left holding a slot unseen
+        // closing/purging a Lead (or any chat) closes or purges the helpers it started: none is left holding a slot unseen
         for helper in helpers_of(&agent.id) {
-            remove_agent(&helper.id);
+            if save {
+                remove_agent(&helper.id);
+            } else {
+                purge_helper(&helper.id);
+            }
         }
         remember_open();
         team::slot_freed(); // a waiting studio run may have been short of a slot
@@ -17571,6 +17749,140 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         assert!(!claude_transcript_valid(Some(&dir), "empty-sess"));
         fs::write(proj.join("good-sess.jsonl"), "{\"type\":\"system\"}\n{\"type\":\"assistant\",\"message\":{}}\n").unwrap();
         assert!(claude_transcript_valid(Some(&dir), "good-sess"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn purge_helper_deletes_permanently_and_never_touches_user_or_persistent_chats() {
+        let lead = new_background_chat("Lead: purge parent", None).unwrap();
+        let h = spawn_helper(Some("w-purge-1"), "worker", "Worker: one", None, None, Some(&lead.id)).unwrap();
+        let hid = h.id.clone();
+        h.put("user", json!({"text": "Work"}));
+        assert!(chat_file(&hid).exists(), "helper saved during work");
+
+        // Open helper is permanently deleted (not moved to deleted/) and save() cannot resurrect it
+        assert!(purge_helper(&hid));
+        assert!(get(&hid).is_none());
+        assert!(!chat_file(&hid).exists());
+        assert!(!deleted_dir().join(format!("{hid}.json")).exists());
+        h.save();
+        assert!(!chat_file(&hid).exists(), "purged helper must never re-save");
+
+        // Closed helper file already on disk is permanently deleted by purge_helper
+        let saved_hid = format!("c-saved-helper-{}", paths::random_hex(3));
+        fs::create_dir_all(paths::work("chats")).unwrap();
+        fs::write(
+            chat_file(&saved_hid),
+            json!({"id": saved_hid, "name": "Old Helper", "parent": lead.id, "team": "w-old", "updated": 100.0, "events": []}).to_string(),
+        )
+        .unwrap();
+        assert!(purge_helper(&saved_hid));
+        assert!(!chat_file(&saved_hid).exists());
+        assert!(!deleted_dir().join(format!("{saved_hid}.json")).exists());
+
+        // Normal user chats and persistent chats are never purged
+        lead.put("user", json!({"text": "keep me"}));
+        assert!(!purge_helper(&lead.id));
+        assert!(get(&lead.id).is_some());
+        assert!(chat_file(&lead.id).exists());
+
+        let pers = new_persistent_routine_chat("Director: stay", None, None, None).unwrap();
+        {
+            let mut st = pers.st.lock().unwrap();
+            st.parent = Some(lead.id.clone());
+        }
+        assert!(!purge_helper(&pers.id));
+        assert!(get(&pers.id).is_some());
+
+        remove_agent(&lead.id);
+        let _ = fs::remove_file(chat_file(&lead.id));
+        let pid = pers.id.clone();
+        AGENTS.lock().unwrap().retain(|a| a.id != pid);
+        let _ = fs::remove_file(chat_file(&pid));
+    }
+
+    #[test]
+    fn purge_stale_helpers_respects_done_settle_active_swarm_and_idle_ttl() {
+        let now = 10_000.0;
+        let lead = new_background_chat("Lead: stale sweep", None).unwrap();
+
+        // 1. Done Gemini mirror (settled > 5s) -> purged
+        let g = gemini_helper(&lead, "Mirror").unwrap();
+        g.set_last_used_for_test(now - 10.0);
+
+        // 2. Done team helper (result_written, not in swarm::RUNS, settled > 5s) -> purged
+        let done_h = spawn_helper(Some("w-done"), "worker", "Done Worker", None, None, Some(&lead.id)).unwrap();
+        done_h.mark_result();
+        done_h.set_last_used_for_test(now - 10.0);
+
+        // 3. Recently idle parked helper (< 15m, !result_written) -> kept
+        let fresh_h = spawn_helper(Some("w-fresh"), "worker", "Fresh Worker", None, None, Some(&lead.id)).unwrap();
+        fresh_h.set_last_used_for_test(now - 60.0);
+
+        // 4. Unused helper (>= 15m idle, even !result_written) -> purged
+        let old_h = spawn_helper(Some("w-old"), "worker", "Old Worker", None, None, Some(&lead.id)).unwrap();
+        old_h.set_last_used_for_test(now - HELPER_IDLE_TTL_SECS - 1.0);
+
+        // 5. Currently working helper even with old timestamp -> kept
+        let busy_h = spawn_helper(Some("w-busy"), "worker", "Busy Worker", None, None, Some(&lead.id)).unwrap();
+        {
+            let mut st = busy_h.st.lock().unwrap();
+            st.phase = TurnPhase::Running;
+            st.last_used = now - HELPER_IDLE_TTL_SECS - 100.0;
+        }
+
+        // 6. Normal user chat even very old -> kept
+        lead.set_last_used_for_test(now - HELPER_IDLE_TTL_SECS - 500.0);
+
+        let purged = purge_stale_helpers(
+            vec![lead.clone(), g.clone(), done_h.clone(), fresh_h.clone(), old_h.clone(), busy_h.clone()],
+            now,
+            HELPER_DONE_SETTLE_SECS,
+            HELPER_IDLE_TTL_SECS,
+        );
+        assert_eq!(purged, 3);
+        assert!(get(&g.id).is_none());
+        assert!(get(&done_h.id).is_none());
+        assert!(get(&old_h.id).is_none());
+        assert!(get(&fresh_h.id).is_some());
+        assert!(get(&busy_h.id).is_some());
+        assert!(get(&lead.id).is_some());
+
+        busy_h.st.lock().unwrap().phase = TurnPhase::Idle;
+        remove_agent(&lead.id);
+    }
+
+    #[test]
+    fn purge_saved_helpers_in_clears_startup_and_expired_helpers_only() {
+        let dir = paths::test_dir("purge-saved-helpers");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let now = 50_000.0;
+
+        fs::write(dir.join("h-expired.json"), json!({"id": "h-expired", "name": "Old", "parent": "lead", "team": "w1", "updated": now - 1000.0, "events": []}).to_string()).unwrap();
+        fs::write(dir.join("h-fresh.json"), json!({"id": "h-fresh", "name": "Fresh", "parent": "lead", "team": "w2", "updated": now - 30.0, "events": []}).to_string()).unwrap();
+        fs::write(dir.join("h-open.json"), json!({"id": "h-open", "name": "Open", "parent": "lead", "team": "w3", "updated": now - 1000.0, "events": []}).to_string()).unwrap();
+        fs::write(dir.join("h-mirror.json"), json!({"id": "h-mirror", "name": "Mirror", "parent": "lead", "role": GEMINI_HELPER, "updated": now - 5.0, "events": []}).to_string()).unwrap();
+        fs::write(dir.join("h-pers.json"), json!({"id": "h-pers", "name": "Pers", "parent": "lead", "persistent": true, "updated": 1.0, "events": []}).to_string()).unwrap();
+        fs::write(dir.join("u-chat.json"), json!({"id": "u-chat", "name": "User Chat", "updated": 1.0, "events": []}).to_string()).unwrap();
+
+        let open = vec!["h-open".to_string()];
+        // Periodic sweep with 15m TTL removes expired helper and gemini-helper, keeping fresh closed, open, persistent, and user chats.
+        assert_eq!(purge_saved_helpers_in(&dir, &open, now, HELPER_IDLE_TTL_SECS), 2);
+        assert!(!dir.join("h-expired.json").exists());
+        assert!(!dir.join("h-mirror.json").exists());
+        assert!(dir.join("h-fresh.json").exists());
+        assert!(dir.join("h-open.json").exists());
+        assert!(dir.join("h-pers.json").exists());
+        assert!(dir.join("u-chat.json").exists());
+
+        // Startup sweep (max_age_secs = 0.0, nothing open) removes remaining closed helper (h-fresh & h-open) while leaving persistent & user chats intact.
+        assert_eq!(purge_saved_helpers_in(&dir, &[], now, 0.0), 2);
+        assert!(!dir.join("h-fresh.json").exists());
+        assert!(!dir.join("h-open.json").exists());
+        assert!(dir.join("h-pers.json").exists());
+        assert!(dir.join("u-chat.json").exists());
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

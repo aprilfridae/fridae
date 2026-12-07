@@ -4,6 +4,7 @@ import { store } from "../store";
 import { host } from "../host";
 import { H } from "../chat/host";
 import { closeRoutines, closeSetup, closeUsage, openRoutines, openSetup, openUsage } from "../windows";
+import { isAutonomousAgentsEnabled } from "../agents/servers";
 import { match, type Cmd } from "./keys";
 import { openPalette, pal, closePalette } from "./state";
 import { findOpen } from "../chat/Find";
@@ -45,7 +46,7 @@ export function run(cmd: Cmd, n?: number) {
     case "newProject": host.showNewProject(); return;
     case "overview": host.showAll(); return;
     case "usage": openUsage(); return;
-    case "routines": openRoutines(); return;
+    case "routines": if (isAutonomousAgentsEnabled()) openRoutines(); return;
     case "settings": openSetup(); return;
     case "prevChat": case "nextChat": case "jump": {
       const list = projectChats();

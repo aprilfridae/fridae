@@ -815,6 +815,14 @@ pub fn is_member(agent_id: &str) -> bool {
     !agent_id.is_empty() && runs().iter().any(|r| r.members.iter().any(|m| m.id == agent_id))
 }
 
+/// Whether this chat is a member of an active run that has not finished (`merged` or `stopped`).
+pub fn is_active_member(agent_id: &str) -> bool {
+    !agent_id.is_empty()
+        && runs().iter().any(|r| {
+            r.members.iter().any(|m| m.id == agent_id && !matches!(m.state, "merged" | "stopped"))
+        })
+}
+
 /// Whether this chat is a run's Librarian (the ceiling does not count it).
 pub fn is_librarian(agent_id: &str) -> bool {
     !agent_id.is_empty() && runs().iter().any(|r| r.members.iter().any(|m| m.id == agent_id && m.role == "librarian"))

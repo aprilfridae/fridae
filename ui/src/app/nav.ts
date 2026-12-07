@@ -23,10 +23,15 @@ export const projList = () => app.projects.projects || NO_PROJECTS;
 let statusJson = "", aisKey = "";
 export function statusToStore(asked?: boolean) {
   const s = fridaeApp().store.get(), j = JSON.stringify(app.status), k = app.AIS.map((a) => a[0]).join(" ");
+  const wasFirstRun = !!(s.status && s.status.first_run);
   const patch: Record<string, any> = { polls: s.polls + (asked ? 1 : 0) };
   if (j !== statusJson) { statusJson = j; patch.status = Object.assign({}, app.status); }
   if (k !== aisKey) { aisKey = k; patch.ais = app.AIS.slice(); }
   fridaeApp().store.set(patch);
+  /* On cold start sign-in detection can take a moment before first_run flips true; switch from NewProject to the Welcome card. */
+  if (!wasFirstRun && app.status && app.status.first_run && app.booted && app.view === "newproj" && projList().length === 0) {
+    showProject("", "chat");
+  }
 }
 
 export function savedToStore() {

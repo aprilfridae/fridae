@@ -52,16 +52,28 @@ export function projectChats(s: Pick<State, "chats" | "nav" | "directorChatIds" 
   );
 }
 
-/* an expert, from wherever it is known: its Lead's team, the Lead's conversation, the saved chats, the open ones */
+/* an expert, from wherever it is known: its Lead's live helpers, saved helpers, or active swarm members */
 type Expert = { id: string; name?: string; expert?: string; runsOn?: string; at?: number; ai?: string; member?: Member; pane?: Chat; when: number };
-/* The experts a chat started, newest first. */
+/* The live or still-stored experts a chat started, newest first. */
 export function expertsOf(s: Slice, p: Chat): Expert[] {
   const all = new Map<string, any>();
   const put = (id: string, more: any) => { const x = all.get(id) || { id }; for (const k in more) if (more[k] !== undefined && more[k] !== null && more[k] !== "") x[k] = more[k]; all.set(id, x); };
-  /* the members of its team's run, if it leads one: first, so what the chat itself knows of each wins */
+  const liveIds = new Set<string>();
+  const openMap = new Map<string, Chat>(s.chats.map((h) => [h.id, h]));
+  const savedMap = new Map<string, any>((s.saved.chats || []).map((c: any) => [c.id, c]));
+  for (const h of s.chats) if (h.parent === p.id) liveIds.add(h.id);
+  for (const c of s.saved.chats || []) if (c.parent === p.id) liveIds.add(c.id);
   const team = s.teams[p.id];
-  if (team && team.run) for (const m of team.members || []) if (m && m.id) put(m.id, { name: m.name, expert: m.role, member: m });
-  for (const x of p.xps) put(x.id, { name: x.name, expert: x.expert, runsOn: x.runsOn, at: x.at });
+  if (team && team.run) {
+    for (const m of team.members || []) {
+      if (!m || !m.id) continue;
+      if (openMap.has(m.id) || savedMap.has(m.id) || !["merged", "stopped"].includes(m.status || "")) {
+        liveIds.add(m.id);
+        put(m.id, { name: m.name, expert: m.role, member: m });
+      }
+    }
+  }
+  for (const x of p.xps) if (liveIds.has(x.id)) put(x.id, { name: x.name, expert: x.expert, runsOn: x.runsOn, at: x.at });
   for (const c of s.saved.chats || []) if (c.parent === p.id) put(c.id, { name: c.name, expert: c.expert, ai: c.ai });
   for (const h of s.chats) if (h.parent === p.id) put(h.id, { name: h.name, expert: h.expert, runsOn: h.runsOn, pane: h });
   /* an open expert nothing is known of was open when the page loaded: it counts from then; one put back from a

@@ -15,6 +15,9 @@ import { Press } from "../ui/Press";
 import { ListRow } from "../ui/Row";
 import { PairGroup, pairShown } from "../remote/Pair";
 import { loadMachines } from "../remote/remote";
+import { useAutonomousAgentsEnabled } from "../agents/servers";
+import { host as appHost } from "../host";
+import { closeRoutines } from "../windows";
 
 type Device = { id: string; name: string; paired_at: number; last_seen: number };
 type Host = { on: boolean; port: number | null; name: string; system_name?: string; devices: Device[]; code: { text: string; expires: number } | null; error: string | null };
@@ -82,6 +85,8 @@ function NameRow({ h }: { h: Host }) {
 
 export function Remote() {
   const _s = useStore((st) => st.settings), h = host.use();
+  const autonomous = useAutonomousAgentsEnabled();
+  const headlessHost = useStore((st) => !!st.status?.web_mode || !!st.status?.always_on_capable);
   const here = !!_s && shown("remote");
   /* finding computers on the network runs while this page is in front */
   useEffect(() => { pairShown(here); return () => pairShown(false); }, [here]);
@@ -93,6 +98,27 @@ export function Remote() {
   }, [here]);
   const on = !!(h && h.on), devices = (h && h.devices) || [];
   return (<>
+    {!headlessHost && (
+      <Group id="set-autonomous" find="autonomous agents server vps homelab director 24/7 always-on" title="Autonomous agent server">
+        <SettingsRow
+          id="set-autonomous-on"
+          title="Always-on autonomous agents (VPS / homelab)"
+          labelFor="autonomous-on"
+          desc="Include the Agents panel, Director, scheduled plans, and background jobs for a 24/7 Linux server or homelab. Keep this off if you only use Fridae on this computer."
+          ctl={
+            <Switch
+              id="autonomous-on"
+              on={autonomous}
+              onChange={async (v) => {
+                await api("/api/autonomous-agents", { on: v });
+                await appHost.refresh();
+                if (!v) closeRoutines();
+              }}
+            />
+          }
+        />
+      </Group>
+    )}
     <PairGroup />
     <Group id="set-remote-host" find="network tailscale pair remote laptop devices name rename" title="This computer">
       {h && <NameRow h={h} />}

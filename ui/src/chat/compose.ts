@@ -11,7 +11,8 @@ import { boxMachine, boxStatus } from "../remote/remote";
 import { compactNow, idleDue, keeps, setKeep } from "./compact";
 import { askBtw } from "./Btw";
 import { dispatchDirectorMention, hasDirectorMention } from "./directorMention";
-import { openRoutines } from "../windows";
+import { openRoutines, openSetup } from "../windows";
+import { isAutonomousAgentsEnabled } from "../agents/servers";
 
 /* Claude's models by name alone: people know them */
 export const MODELS: [string, string, string][] = [["fable", "Fable", ""], ["opus", "Opus", ""], ["sonnet", "Sonnet", ""], ["haiku", "Haiku", ""]];
@@ -405,11 +406,12 @@ function offline() {
 export function send(overrideSteer?: boolean) {
   const p = cur();
   const saidPre = text().trim();
+  const autoOn = isAutonomousAgentsEnabled();
   /* Instant UI feature commands (/director, /agents, /skills) work anywhere without spending a turn */
-  if (/^\/(director|agents)$/i.test(saidPre)) { C.box!.value = ""; fit(); openRoutines("overview"); return; }
-  if (/^\/skills$/i.test(saidPre)) { C.box!.value = ""; fit(); openRoutines("skills"); return; }
+  if (autoOn && /^\/(director|agents)$/i.test(saidPre)) { C.box!.value = ""; fit(); openRoutines("overview"); return; }
+  if (/^\/skills$/i.test(saidPre)) { C.box!.value = ""; fit(); if (autoOn) openRoutines("skills"); else openSetup("skills"); return; }
   /* @director mention in any chat dispatches context + request to Director in the background */
-  if (hasDirectorMention(saidPre) && !C.pending.some((a) => a.name)) {
+  if (autoOn && hasDirectorMention(saidPre) && !C.pending.some((a) => a.name)) {
     const draftProj = !p && typeof H.curProj === "string" ? H.curProj : "";
     C.box!.value = ""; fit();
     void dispatchDirectorMention(p || null, saidPre, draftProj).then((ok) => {

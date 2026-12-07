@@ -23,7 +23,8 @@ import { HERE } from "../remote/route";
 import { CompactWake, compactSend } from "./Context";
 import { Sprout } from "./Sprout";
 import { BtwCard, closeBtw, openBtw } from "./Btw";
-import { openRoutines } from "../windows";
+import { openRoutines, openSetup } from "../windows";
+import { isAutonomousAgentsEnabled } from "../agents/servers";
 
 /* the chosen row of a menu */
 const TICK = <span class="tick"><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 5.5l2.5 2.5 4.5-5.5" /></svg></span>;
@@ -73,18 +74,20 @@ function slashHits(p: any): Hit[] {
   const v = text(), project = projectOf(p);
   if (SLASH.test(v)) {
     const q = v.slice(1).toLowerCase();
+    const autoOn = isAutonomousAgentsEnabled();
     const ai = H.chatAi(p), game = !!project && H.isGameProj(project);
-    const allCmds = game ? COMMANDS.concat(GAME_COMMANDS) : COMMANDS;
+    const baseCmds = autoOn ? COMMANDS : COMMANDS.filter((c) => c[0] !== "/director" && c[0] !== "/agents");
+    const allCmds = game ? baseCmds.concat(GAME_COMMANDS) : baseCmds;
     const cmds: Hit[] = allCmds
       .filter((c) => c[0].startsWith(v.toLowerCase()) || (!!c[2] && v.length > 1 && c[2].startsWith(v.toLowerCase())))
       .map(([cmd, what, put]) => ({
         key: cmd,
         code: cmd,
         group: "Commands",
-        what: PICTURE.has(cmd) ? what + ". Then say what it shows." : what,
+        what: cmd === "/skills" && !autoOn ? "Browse & manage your skills" : PICTURE.has(cmd) ? what + ". Then say what it shows." : what,
         pick: () => {
-          if (cmd === "/director" || cmd === "/agents") { setText("", false); openRoutines("overview"); return; }
-          if (cmd === "/skills") { setText("", false); openRoutines("skills"); return; }
+          if (cmd === "/director" || cmd === "/agents") { if (autoOn) { setText("", false); openRoutines("overview"); } return; }
+          if (cmd === "/skills") { setText("", false); if (autoOn) openRoutines("skills"); else openSetup("skills"); return; }
           if (cmd === "/btw") { setText("/btw ", true); closePops(); openBtw(p); return; }
           setText(put || (WHOLE.has(cmd) ? cmd : cmd + " "), true);
         },
@@ -101,8 +104,9 @@ function slashHits(p: any): Hit[] {
   }
   const at = mentionAt();
   if (!at) return [];
+  const autoOn = isAutonomousAgentsEnabled();
   const { files, notes } = mentionsFor(project), q = at.q;
-  const dirHit: Hit[] = !q || fuzzy(q, "director") >= 0
+  const dirHit: Hit[] = autoOn && (!q || fuzzy(q, "director") >= 0)
     ? [{
         key: "ag:director",
         code: "@director",

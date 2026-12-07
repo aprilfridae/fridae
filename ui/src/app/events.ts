@@ -86,6 +86,7 @@ function onEvent(e: any) {
     return;
   }
   if (e.kind === "projects_changed") { if (e.id > app.bootMark) loadProjects(); return; }
+  if (e.kind === "history_changed") { if (e.id > app.bootMark) loadHistory(); return; }
   if (e.kind === "settings_changed") { if (e.id > app.bootMark) refresh(); return; }
   if (e.kind === "accounts_changed") {
     if (e.machine) { void readStatus(e.machine, true); return; }
@@ -194,15 +195,19 @@ function remoteEvents(list: any[]) {
 
 function bootView() {
   const list = app.projects.projects || [];
-  if (list.length === 0) {
+  const hasLoose = [...app.agents.values()].some(
+    (p) => isChat(p) && !p.persistent && !p.agentOwner && !isDirectorChatId(p.id) && !isAgentChatId(p.id) && !p.project && p.started
+  );
+  if (list.length === 0 && !app.status?.first_run && !hasLoose) {
     showNewProject();
     return;
   }
-  const known = (k: string) => !!k && list.some((x: any) => x.path === k);
+  const known = (k: string) =>
+    k === "" ? !!(app.status?.first_run || hasLoose) : list.some((x: any) => x.path === k);
   let key = app.curProj !== null && known(app.curProj) ? app.curProj : null;
   if (key === null) {
     const p = [...app.agents.values()].filter((x) => isChat(x) && x.started && x.project).pop();
-    key = p ? projKey(p) : list[0].path;
+    key = p ? projKey(p) : list.length ? list[0].path : "";
   }
   const going = list.some((x: any) => runActive(app.rvAll[x.path] && app.rvAll[x.path].run) || projState(x.path).n);
   if (going) { app.homeProj = key; showAll(); return; }
@@ -414,9 +419,8 @@ export function bootApp() {
   setScale(app.scale);
   bindBoardAndGlobalListeners();
 
-  refresh();
+  Promise.all([refresh().catch(() => {}), loadProjects().then(() => loadReview())]).then(() => poll());
   f.api("/api/user-theme").then((r: any) => { if (r && r.ok && typeof (window as any).__applyUserCss === "function") (window as any).__applyUserCss(r); }, () => {});
-  loadProjects().then(async () => { await loadReview(); poll(); });
   f.promos.load();
   loadHistory();
 
