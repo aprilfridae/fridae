@@ -3,7 +3,7 @@
 import { api, reqId, TOKEN } from "../api";
 import { store, type FollowUp } from "../store";
 import { H } from "./host";
-import { optimisticUser, poke, rollbackOptimistic } from "./chatStore";
+import { optimisticUser, poke, rollbackOptimistic, tlOf, toLatest } from "./chatStore";
 import { HERE, at, troubleOf, troubleSaid } from "../remote/route";
 import { openPair } from "../remote/Pair";
 import { dropChipNote, sayChip } from "../remote/notice";
@@ -50,6 +50,7 @@ export function setGeminiMode(v: boolean) { C.geminiMode = !!v; keep("gemini", C
 export function setFollowUp(mode: FollowUp) { C.followUp = mode; keep("followup", mode); store.set({ followUp: mode }); poke(); }
 export async function steerOldestQueued(p: any): Promise<boolean> {
   if (!p || !p.q || !Array.isArray(p.q.items) || !p.q.items.length || p.q.paused) return false;
+  toLatest(tlOf(p));
   try {
     const r = await api("/api/send-now", { agent: p.id, qid: p.q.items[0].qid });
     if (r && !r.ok) note("Could not steer that queued message.");
@@ -479,6 +480,7 @@ function learnNow(p: any, source: string) {
 function plainSend(p: any, said: string, ready: Att[], compactFirst?: boolean, steer?: boolean) {
   const names = ready.map((a) => a.name);
   const hadOpt = !compactFirst && typeof steer !== "boolean" ? optimisticUser(p.id, said) : false;
+  if (!hadOpt) toLatest(tlOf(p));
   const revert = () => { if (hadOpt) rollbackOptimistic(p.id); unsent(p, said, ready); };
   api("/api/send", Object.assign({ agent: p.id, text: said, selftest: C.selfTest, gemini: C.geminiMode, autopilot: C.autoPilot, overnight: C.overNight, full: C.fullAuto, model: modelOf(p) || null, effort: effortOf(p), attachments: names, client_request_id: reqId() }, compactFirst ? { compact_first: true } : {}, typeof steer === "boolean" ? { steer } : {}))
     .then((r) => { if (!r || !r.ok) revert(); }, revert);
@@ -516,6 +518,7 @@ async function studioSend(p: any, said: string, ready: Att[], chosen: boolean, s
   const full = p.seed ? said + "\n\n" + p.seed : said;
   if (H.runActive(r.run) && r.run.lead === p.id) {
     p.seed = null;
+    toLatest(tlOf(p));
     api("/api/send", Object.assign({ agent: p.id, text: full, studio: true, selftest: C.selfTest, gemini: C.geminiMode, autopilot: false, overnight: true, full: true, model: modelOf(p) || null, effort: effortOf(p), attachments: names, client_request_id: reqId() }, typeof steer === "boolean" ? { steer } : {})).then((r: any) => { if (!r || !r.ok) unsent(p, said, ready); }, () => unsent(p, said, ready));
     return;
   }

@@ -15,21 +15,20 @@
 /* the project's chats menu (Head.tsx ConvMenu), flush to the chat bar's left edge so its text aligns directly under the chat's name (24px text, 16px hover box) */
 .cv-sheet { padding: 6px 16px 10px 16px; overflow-y: auto; overscroll-behavior: contain; }
 .cv-sheet h5 { margin: 0; padding: 6px 8px 4px; font: 500 12px/1.4 var(--sans, inherit); color: var(--dim); }
-.hf-latest { display: flex; align-items: center; height: 100%; padding: 1px 6px 0; }
-.hf-latest button { display: inline-flex; align-items: center; justify-content: center; height: 24px; color: var(--dim); background: none; transition: color var(--t-fast) ease; }
+.hf-latest { display: flex; align-items: center; height: 100%; padding: 0 6px; }
+.hf-latest button { display: inline-flex; align-items: center; justify-content: center; height: 28px; color: var(--dim); background: none; transition: color var(--t-fast) ease; }
 .hf-latest button:hover, .hf-latest button:active { color: var(--text); background: none; }
 .hf-latest .jl { flex: 1; font: 500 12px/1 var(--sans); white-space: nowrap; }
-/* while the chat writes: the atom of stars (Twinkle.tsx), where the arrow will be, and no words (the drawer narrows
-   round it). When it finishes, the atom shrinks into the arrow as it comes up, and the words open out beside it, so
-   it becomes "Jump to latest". Going back to writing plays it backwards. */
+/* while the chat writes: three enlarged glowing dots filling the tab (Twinkle.tsx `variant="dots"`), with no words.
+   When it finishes, the dots shrink into the arrow as it comes up, and "Jump to latest" opens out beside it. */
 .jl-mark { position: relative; display: grid; place-items: center; width: 10px; height: 10px; flex: none; }
-.jl-dots { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%) scale(0.3); opacity: 0;
+.jl-dots { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%) scale(0.3); opacity: 0; pointer-events: none;
   transition: transform 260ms var(--ease), opacity 180ms ease; }
 .jl-arrow { display: grid; transition: transform 300ms var(--ease) 90ms, opacity 200ms ease 90ms; }
 .jl-text { display: inline-block; overflow: hidden; max-width: 110px; margin-left: 7px; opacity: 1;
   transition: max-width 360ms var(--ease) 40ms, margin-left 360ms var(--ease) 40ms, opacity 240ms ease 140ms; }
 .hf-latest.busy .jl { color: var(--text); }
-.hf-latest.busy .jl-dots { opacity: 1; transform: translate(-50%, -50%) scale(0.86); transition-delay: 0s; }
+.hf-latest.busy .jl-dots { opacity: 1; transform: translate(-50%, -50%) scale(1); transition-delay: 0s; }
 .hf-latest.busy .jl-arrow { opacity: 0; transform: scale(0.4) translateY(-3px); transition-delay: 0s; }
 .hf-latest.busy .jl-text { max-width: 0; margin-left: 0; opacity: 0; transition-delay: 0s; transition-duration: 260ms, 260ms, 120ms; }
 @media (prefers-reduced-motion: reduce) { .jl-dots, .jl-arrow, .jl-text { transition: none; } }
@@ -261,24 +260,107 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
 .slash .sl-list button > span { min-width: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .slash .sl-h { grid-column: 1 / -1; margin: 0; padding: 8px 12px 2px; font-size: 12px; font-weight: 500; color: var(--faint); }
 .slash .slide-hi + .sl-h { padding-top: 2px; }
-/* Ephemeral live thinking block: one quiet block of text that animates in while thinking and animates out when done. */
-.thinking-ephemeral {
+/* Tactile morphing entrance for newly sent user & queued bubbles: lifts and morphs out of the composer geometry */
+@keyframes you-bubble-morph {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 24px, 0) scale(1.06, 0.72);
+    border-radius: 26px;
+  }
+  55% {
+    opacity: 1;
+    transform: translate3d(0, -2.5px, 0) scale(0.985, 1.025);
+    border-radius: calc(var(--r-l) + 2px);
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+    border-radius: var(--r-l);
+  }
+}
+@keyframes you-meta-in {
+  0% { opacity: 0; transform: translate3d(0, 8px, 0); }
+  100% { opacity: 1; transform: none; }
+}
+.you.morph-in > div {
+  transform-origin: 85% 100%;
+  animation: you-bubble-morph 400ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+.you.morph-in > .qmeta,
+.you.morph-in > .pics,
+.you.morph-in > .docs {
+  animation: you-meta-in 320ms cubic-bezier(0.22, 1, 0.36, 1) 60ms backwards;
+}
+/* Queued message collapse-out wrapper so sent/removed items glide away cleanly */
+.qitem-wrap {
   display: grid;
   grid-template-rows: 1fr;
-  margin: 2px 0 8px;
-  animation: thinking-in 260ms var(--ease) both;
-  transition: grid-template-rows 260ms var(--ease), opacity 220ms ease, margin 260ms var(--ease), transform 240ms var(--ease);
+  opacity: 1;
+  transform: none;
+  transition: grid-template-rows 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 190ms ease, transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.qitem-wrap.leaving {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transform: translate3d(0, -8px, 0) scale(0.97);
+  pointer-events: none;
+}
+.qitem-in {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Ephemeral live thinking block: state-driven smooth expand-in, vertical paragraph-to-paragraph slide, and collapse-out. */
+.thinking-ephemeral {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  margin: 0;
+  transform: translate3d(0, 8px, 0);
+  transition: grid-template-rows 300ms cubic-bezier(0.22, 1, 0.36, 1),
+              opacity 240ms ease,
+              margin 300ms cubic-bezier(0.22, 1, 0.36, 1),
+              transform 300ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.thinking-ephemeral.open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  margin: 4px 0 10px;
+  transform: none;
 }
 .thinking-ephemeral.leaving {
   grid-template-rows: 0fr;
   opacity: 0;
   margin: 0;
-  transform: translateY(-3px);
+  transform: translate3d(0, -6px, 0);
   pointer-events: none;
 }
 .thinking-ephemeral-in {
   min-height: 0;
   overflow: hidden;
+}
+.thinking-stage {
+  position: relative;
+  overflow: hidden;
+  transition: height 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.thinking-para.cur {
+  position: relative;
+}
+.thinking-para.cur.slide-in {
+  animation: thinking-para-in 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.thinking-para.out {
+  position: absolute;
+  inset: 0 0 auto 0;
+  pointer-events: none;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--faint);
+  white-space: pre-wrap;
+  word-break: break-word;
+  padding: 2px 0;
+  animation: thinking-para-out 280ms cubic-bezier(0.4, 0, 0.2, 1) forwards;
 }
 .thinking-ephemeral-text {
   max-height: 168px;
@@ -293,9 +375,13 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
   word-break: break-word;
 }
 .thinking-ephemeral-text::-webkit-scrollbar { display: none; }
-@keyframes thinking-in {
-  from { opacity: 0; transform: translateY(4px); }
+@keyframes thinking-para-in {
+  from { opacity: 0; transform: translate3d(0, 14px, 0); }
   to { opacity: 1; transform: none; }
+}
+@keyframes thinking-para-out {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translate3d(0, -14px, 0); }
 }
 .step-t { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; border: 0; background: none; padding: 1px 0; font: inherit; color: inherit; text-align: left; border-radius: 4px; cursor: pointer; }
 .step-t:hover { color: var(--text); }
@@ -384,11 +470,11 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
 /* the line while a chat works (Twinkle.tsx): the atom, what it is doing with a sheen of light running over the words
    (each new step fading in over the last), and how long. It fades in, and fades away as the message comes. */
 .now-line { display: flex; align-items: center; gap: 8px; min-height: var(--h-s); margin: 2px 0 10px; padding: 2px 0; font-size: 13px; color: var(--dim); max-width: 100%;
-  animation: now-in 300ms var(--ease) backwards; }
+  animation: now-in 280ms cubic-bezier(0.22, 1, 0.36, 1) backwards; }
 .now-line .stars { margin: 0 -4px; }
-.now-line.leaving { overflow: hidden; animation: now-out 300ms ease forwards; pointer-events: none; }
-@keyframes now-in { from { opacity: 0; } }
-@keyframes now-out { from { opacity: 1; max-height: 30px; min-height: var(--h-s); padding: 2px 0; } to { opacity: 0; max-height: 0; min-height: 0; padding: 0; margin: 0; } }
+.now-line.leaving { overflow: hidden; animation: now-out 280ms cubic-bezier(0.22, 1, 0.36, 1) forwards; pointer-events: none; }
+@keyframes now-in { from { opacity: 0; max-height: 0; min-height: 0; margin: 0; padding: 0; transform: translate3d(0, 6px, 0); } to { opacity: 1; max-height: 36px; min-height: var(--h-s); margin: 2px 0 10px; padding: 2px 0; transform: none; } }
+@keyframes now-out { from { opacity: 1; max-height: 36px; min-height: var(--h-s); padding: 2px 0; transform: none; } to { opacity: 0; max-height: 0; min-height: 0; padding: 0; margin: 0; transform: translate3d(0, -4px, 0); } }
 .now-words { display: inline-grid; min-width: 0; will-change: opacity; animation: cl-shimmer 2s ease-in-out infinite; }
 .now-words > .now-t { grid-area: 1 / 1; }
 .now-line .now-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
@@ -431,7 +517,7 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .now-line, .now-words, .now-line .now-t, .thinking-ephemeral { animation: none; transition: none; }
+  .now-line, .now-words, .now-line .now-t, .thinking-ephemeral, .thinking-stage, .thinking-para, .you.morph-in > div, .you.morph-in > .qmeta, .qitem-wrap { animation: none; transition: none; }
   .now-words { opacity: 1; }
   .now-line .now-t { color: var(--dim); }
   .now-line .now-t.out { display: none; }

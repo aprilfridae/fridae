@@ -10,7 +10,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 /* ---------- the atom ---------- */
 
 /* `born`: when it started (in seconds, the page's clock), so each one begins as the atom */
-type Atom = { c: HTMLCanvasElement; size: number; variant: "full" | "mini"; run: boolean; vis: boolean; drawn: boolean; born: number };
+type Atom = { c: HTMLCanvasElement; w: number; h: number; variant: "full" | "mini" | "dots"; run: boolean; vis: boolean; drawn: boolean; born: number };
 const atoms = new Set<Atom>();
 const atomByEl = new WeakMap<Element, Atom>();
 let visObs: IntersectionObserver | null = null;
@@ -34,7 +34,7 @@ function ensureVisObs(): IntersectionObserver | null {
 let frame = 0, healFrame = 0, hiddenTimer = 0, lastDraw = 0;
 const still = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 const visible = () => typeof document === "undefined" || document.visibilityState === "visible";
-const drawAtom = (a: Atom, t: number) => (a.variant === "mini" ? drawMini(a, t) : draw(a, t));
+const drawAtom = (a: Atom, t: number) => (a.variant === "mini" ? drawMini(a, t) : a.variant === "dots" ? drawDots(a, t) : draw(a, t));
 
 /* the theme's accent as r, g, b, and whether the page is light; read again when the theme changes */
 let ink = { r: 236, g: 236, b: 237, light: false, baseRgb: "rgb(236,236,237)", hotRgb: "rgb(246,246,247)" }, inkRead = false;
@@ -247,7 +247,7 @@ function atomHot(al: number) {
 function draw(a: Atom, now: number) {
   if (!inkRead) readInk();
   const t = now - a.born;
-  const S = a.size, pr = Math.min(2, window.devicePixelRatio || 1), W = Math.round(S * pr);
+  const S = a.w, pr = Math.min(2, window.devicePixelRatio || 1), W = Math.round(S * pr);
   if (a.c.width !== W || a.c.height !== W) { a.c.width = W; a.c.height = W; }
   const g = a.c.getContext("2d"); if (!g) return;
   g.setTransform(W / S, 0, 0, W / S, 0, 0);
@@ -356,7 +356,7 @@ function drawMini(a: Atom, now: number) {
   if (!inkRead) readInk();
   const reduced = still();
   const t = reduced ? 0 : now;
-  const S = a.size, pr = Math.min(2, window.devicePixelRatio || 1), W = Math.round(S * pr);
+  const S = a.w, pr = Math.min(2, window.devicePixelRatio || 1), W = Math.round(S * pr);
   if (a.c.width !== W || a.c.height !== W) { a.c.width = W; a.c.height = W; }
   const g = a.c.getContext("2d"); if (!g) return;
   g.setTransform(W / S, 0, 0, W / S, 0, 0);
@@ -427,6 +427,74 @@ function drawMini(a: Atom, now: number) {
       g.globalAlpha = 1;
       g.beginPath(); g.arc(c, c, rc * 0.65, 0, Math.PI * 2); g.fill();
     }
+  }
+  g.globalAlpha = 1;
+  a.drawn = true;
+}
+
+/* ---------- the top-bar 3-dot working animation ---------- */
+
+/* Dedicated enlarged 3-dot hopping wave for the top-bar "agent is working" tab: fills the horizontal tab width cleanly
+   with three glowing accent dots and subtle parabolic comet trails, never morphing into atom/cube/helix. */
+const DOTS_N = 3, DOTS_TRAIL = 10, DOTS_DT = 0.026;
+function drawDots(a: Atom, now: number) {
+  if (!inkRead) readInk();
+  const reduced = still();
+  const t = reduced ? 0 : now - a.born;
+  const cw = a.w, ch = a.h, pr = Math.min(2, window.devicePixelRatio || 1);
+  const pw = Math.round(cw * pr), ph = Math.round(ch * pr);
+  if (a.c.width !== pw || a.c.height !== ph) { a.c.width = pw; a.c.height = ph; }
+  const g = a.c.getContext("2d"); if (!g) return;
+  g.setTransform(pw / cw, 0, 0, ph / ch, 0, 0);
+  g.clearRect(0, 0, cw, ch);
+  const { light, baseRgb, hotRgb } = ink;
+  g.globalCompositeOperation = light ? "source-over" : "lighter";
+  const sprites = ensureGlows();
+
+  const cx = cw / 2;
+  const spread = cw * 0.30;
+  const baseY = ch * 0.64;
+  const hopH = ch * 0.25;
+  const rad = Math.min(ch * 0.145, 4.1);
+  const period = 0.95, up = 0.44, stagger = 0.15;
+  const dotY = (j: number, time: number) => {
+    if (reduced) return ch * 0.52;
+    const u = ((((time - j * stagger) % period) + period) % period) / up;
+    return u < 1 ? baseY - hopH * 4 * u * (1 - u) : baseY;
+  };
+
+  g.lineCap = "round";
+  g.lineJoin = "round";
+  g.strokeStyle = baseRgb;
+  g.fillStyle = hotRgb;
+
+  for (let j = 0; j < DOTS_N; j++) {
+    const x = cx + (j - 1) * spread;
+    if (!reduced) {
+      let prevY = dotY(j, t);
+      for (let k = 1; k <= DOTS_TRAIL; k++) {
+        const yk = dotY(j, t - k * DOTS_DT);
+        if (Math.abs(yk - prevY) > 0.12) {
+          const fade = 1 - k / (DOTS_TRAIL + 1);
+          g.globalAlpha = clamp01(Math.pow(fade, 1.7) * (light ? 0.34 : 0.42));
+          g.lineWidth = rad * (0.25 + 0.75 * fade);
+          g.beginPath();
+          g.moveTo(x, prevY);
+          g.lineTo(x, yk);
+          g.stroke();
+        }
+        prevY = yk;
+      }
+    }
+    const y = dotY(j, t);
+    const lift = reduced ? 0 : Math.max(0, (baseY - y) / Math.max(1, hopH));
+    const r = rad * (1 + 0.1 * lift);
+    const gr = r * 2.0;
+    g.globalAlpha = clamp01(0.78 + 0.22 * lift);
+    g.drawImage(sprites.star, x - gr, y - gr, gr * 2, gr * 2);
+    g.beginPath();
+    g.arc(x, y, r, 0, Math.PI * 2);
+    g.fill();
   }
   g.globalAlpha = 1;
   a.drawn = true;
@@ -504,13 +572,14 @@ function tick(now: number) {
 const wake = () => { if (!frame && visible()) frame = requestAnimationFrame(tick); };
 
 /* the atom. `run`: going round (the top bar holds it still while it is hidden). */
-export function Stars({ run = true, size = 24, variant = "full" }: { run?: boolean; size?: number; variant?: "full" | "mini" }) {
+export function Stars({ run = true, size = 24, width, height, variant = "full" }: { run?: boolean; size?: number; width?: number; height?: number; variant?: "full" | "mini" | "dots" }) {
+  const w = width ?? size, h = height ?? size;
   const ref = useRef<HTMLCanvasElement>(null), me = useRef<Atom | null>(null);
   useEffect(() => {
     const el = ref.current!;
     const obs = ensureVisObs();
     const vis = inViewport(el);
-    const a: Atom = { c: el, size, variant, run, vis, drawn: false, born: performance.now() / 1000 };
+    const a: Atom = { c: el, w, h, variant, run, vis, drawn: false, born: performance.now() / 1000 };
     me.current = a; atoms.add(a);
     atomByEl.set(el, a);
     if (obs) obs.observe(el);
@@ -528,15 +597,15 @@ export function Stars({ run = true, size = 24, variant = "full" }: { run?: boole
   useEffect(() => {
     const a = me.current;
     if (!a) return;
-    if (a.size !== size || a.variant !== variant) { a.size = size; a.variant = variant; a.drawn = false; }
+    if (a.w !== w || a.h !== h || a.variant !== variant) { a.w = w; a.h = h; a.variant = variant; a.drawn = false; }
     a.run = run;
     if (run || !a.drawn) {
       if (!ensureVisObs()) a.vis = inViewport(a.c);
       if (a.vis) wake();
       else if (!visObs) ensureHiddenWatch();
     }
-  }, [run, size, variant]);
-  return <canvas class="stars" ref={ref} style={{ width: size + "px", height: size + "px" }} aria-hidden="true" />;
+  }, [run, w, h, variant]);
+  return <canvas class="stars" ref={ref} style={{ width: w + "px", height: h + "px" }} aria-hidden="true" />;
 }
 
 /* ---------- the line ---------- */

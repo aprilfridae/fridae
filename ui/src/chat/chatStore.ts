@@ -41,11 +41,12 @@ export type Timeline = {
   id: number; rows: Row[]; subs: Set<() => void>;
   follow: boolean;                              /* the reader is at the end, and stays there as it grows */
   anchor: { row: Row; dy: number } | null;      /* else: the row at the top of what is seen, and how far down it sits */
+  snapSeq: number;                              /* bumped on explicit go-to-bottom actions (send, queue, steer) */
 };
 
 let ids = 0;
 const mk = (k: string, more?: Record<string, any>) => Object.assign({ id: ++ids, k, v: 0, born: performance.now() }, more) as Row;
-export function newTl(): Timeline { return { id: ++ids, rows: [], subs: new Set(), follow: true, anchor: null }; }
+export function newTl(): Timeline { return { id: ++ids, rows: [], subs: new Set(), follow: true, anchor: null, snapSeq: 0 }; }
 export const tlOf = (p: any): Timeline => p.tl || (p.tl = newTl());
 const changed = (tl: Timeline) => tl.subs.forEach((f) => f());
 /* this row is drawn again (and only it) */
@@ -64,7 +65,7 @@ function put(tl: Timeline, row: Row) { tl.rows.push(row); changed(tl); return ro
 export function drop(tl: Timeline, row: Row | null | undefined) { const i = row ? tl.rows.indexOf(row) : -1; if (i >= 0) { tl.rows.splice(i, 1); changed(tl); } }
 function toEnd(tl: Timeline, row: Row) { const i = tl.rows.indexOf(row); if (i === tl.rows.length - 1 && i >= 0) return; if (i >= 0) tl.rows.splice(i, 1); tl.rows.push(row); changed(tl); }
 /* the reader is taken to the end of this conversation */
-export function toLatest(tl: Timeline) { tl.follow = true; tl.anchor = null; changed(tl); }
+export function toLatest(tl: Timeline) { tl.follow = true; tl.anchor = null; tl.snapSeq = (tl.snapSeq || 0) + 1; changed(tl); }
 
 /* Things fade in once, as they arrive. A chat put back from its log, or shown again, is simply there. */
 let calmAt = 0;
@@ -347,9 +348,14 @@ export function goWaiting(path: string, id?: string) {
 }
 /* Messages sent while the chat was working: shown under the conversation until they go. */
 function paintQueue(p: any, items: any[], paused: boolean, kept: boolean) {
+  const tl = tlOf(p);
+  if (!items.length) {
+    if (p.q) { p.q.items = []; p.q.paused = false; p.q.kept = false; touch(p.q); changed(tl); }
+    return;
+  }
   if (!p.q) p.q = mk("queue", { p, items: [], paused: false, kept: false });
   p.q.items = items; p.q.paused = paused; p.q.kept = kept; p.q.born = performance.now();
-  toEnd(tlOf(p), p.q); touch(p.q);
+  toEnd(tl, p.q); touch(p.q); changed(tl);
 }
 /* one line in the chat's turn that leads somewhere else: a promo that is ready, a thing filed for review */
 export function leadLine(p: any, text: string, go: string, press: () => void) {
@@ -776,8 +782,9 @@ export function event(p: any, e: any): string | void {
   if (H.isHelper(p)) paintExpert(p);
   if (p.nightRow) paintNightTag(p);   /* where its undo is depends on its project, and on whether it is at work */
   if (e.kind === "busy" || e.kind === "done" || e.kind === "user" || e.kind === "queued" || e.kind === "starting" || e.kind === "compact" || e.kind === "moved" || e.kind === "rollover" || e.kind === "woke" || e.kind === "account" || e.kind === "handed_back" || e.kind === "rewound" || e.kind === "error" || e.kind === "agent_new") statusTick(p);
-  if (e.agent === H.current) { poke(); if (e.kind === "user" || e.kind === "queued") toLatest(tl); }
-  else if (live && tl.subs.size > 0 && (e.kind === "user" || e.kind === "queued")) { toLatest(tl); }
+  const goEnd = e.kind === "user" || (e.kind === "queued" && Array.isArray(e.items) && e.items.length > 0);
+  if (e.agent === H.current) { poke(); if (goEnd) toLatest(tl); }
+  else if (live && tl.subs.size > 0 && goEnd) { toLatest(tl); }
 }
 /* ---------- one card at a time in a chat (spec §14): of the cards still waiting for an answer (an AI's question, the
    app toolbox's ask), only the newest shows; the others wait as a line, in order, and show when it is answered ---------- */

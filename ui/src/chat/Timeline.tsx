@@ -162,7 +162,7 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
   /* anchor element's last-known offsetTop inside .col, so layout shifts above the viewport are compensated by exact
      content delta without ever rewinding user scroll when ResizeObserver fires before onScroll */
   const anchorRow = useRef<Row | null>(null), anchorTop = useRef<number | null>(null);
-  const seenColH = useRef(-1), seenScH = useRef(-1);
+  const seenColH = useRef(-1), seenScH = useRef(-1), seenSnapSeq = useRef(tl.snapSeq || 0);
   const stopFollow = () => {
     if (followRaf.current) {
       cancelAnimationFrame(followRaf.current);
@@ -246,9 +246,14 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
     if (tl.follow) {
       anchorRow.current = null;
       anchorTop.current = null;
+      const explicitSnap = (tl.snapSeq || 0) !== seenSnapSeq.current;
+      if (explicitSnap) {
+        seenSnapSeq.current = tl.snapSeq || 0;
+        if (!standalone) unglide();
+      }
       const target = Math.max(0, sc.scrollHeight - sc.clientHeight);
       const rem = target - sc.scrollTop;
-      if (!gliding && rem > 0.5) {
+      if (!gliding && (rem > 0.5 || explicitSnap)) {
         if (still.matches || snapFirst || rem > sc.clientHeight * 2.5) {
           stopFollow();
           sc.scrollTop = target;
@@ -336,7 +341,11 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
     const onScroll = () => {
       if (!sc.clientHeight) return;
       const top = sc.scrollTop, mine = ours.current >= 0 && Math.abs(top - ours.current) < 1, gap = sc.scrollHeight - top - sc.clientHeight;
-      if (mine) {
+      /* While tickFollow is actively driving scrollTop downward, stale batched scroll events from earlier rAF steps
+         must not cancel follow (real user upward intent cancels immediately in onWheel/onKey/onDown). Likewise ignore
+         browser scrollTop clamps caused by clientHeight growing (e.g. composer shrinking on Enter). */
+      const resizedClamp = seenScH.current > 0 && sc.clientHeight > seenScH.current;
+      if (mine || followRaf.current || resizedClamp) {
         ours.current = -1;
       } else {
         ours.current = -1;

@@ -280,9 +280,12 @@ div.g-row { cursor: default; }
 .you { display: flex; flex-direction: column; align-items: flex-end; margin: 24px 0 8px; }
 /* the user's message: T3 Code's bubble, its own surface and text colour (messageSurface), round on every corner */
 .you > div { max-width: 80%; padding: 10px 16px; border-radius: var(--r-l); white-space: pre-wrap; word-break: break-word; background: var(--msg-bg); color: var(--msg-ink); }
-.you.queued > div { background: none; border-style: dashed; color: var(--dim); }
-.you.queued .qmeta { display: flex; gap: 12px; align-items: center; font-size: 12px; color: var(--faint); margin-top: 4px; }
-.you.queued .qmeta button { color: var(--dim); text-decoration: underline; text-underline-offset: 3px; }
+.you.queued { margin: 14px 0 6px; }
+.you.queued > div { background: color-mix(in srgb, var(--msg-bg) 52%, transparent); border: 1px solid color-mix(in srgb, var(--line-strong) 55%, transparent); color: var(--dim); padding: 9px 14px; border-radius: var(--r-l); transition: border-color 180ms ease, background-color 180ms ease; }
+.you.queued:hover > div { border-color: color-mix(in srgb, var(--line-strong) 85%, transparent); background: color-mix(in srgb, var(--msg-bg) 68%, transparent); }
+.you.queued .qmeta { display: flex; gap: 8px; align-items: center; font-size: 11.5px; color: var(--faint); margin-top: 5px; }
+.you.queued .qmeta button { color: var(--dim); background: var(--hover); border: 1px solid color-mix(in srgb, var(--line) 80%, transparent); padding: 2px 8px; border-radius: 999px; font-size: 11.5px; line-height: 1.35; text-decoration: none; transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease; }
+.you.queued .qmeta button:hover { background: var(--press); color: var(--text); border-color: var(--line-strong); }
 .you .pics, .you .docs { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin-bottom: 8px; background: none; border: 0; padding: 0; max-width: 100%; }
 .you .pics img { height: 92px; max-width: 180px; object-fit: cover; border-radius: var(--r-s); border: 1px solid var(--line); cursor: zoom-in; display: block; }
 .you .docs span.d { display: inline-flex; flex-direction: column; gap: 2px; max-width: 220px; padding: 8px 12px; border-radius: var(--r-s); border: 1px solid var(--line); }

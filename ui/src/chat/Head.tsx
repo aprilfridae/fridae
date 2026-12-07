@@ -144,7 +144,7 @@ function Latest({ busy }: { busy: boolean }) {
   return (
     <div class={"hf-latest" + (busy ? " busy" : "")}>
       <button class="jl" title={busy ? "Still writing. Go to the newest message" : "Go to the newest message"} aria-label={busy ? "Jump to latest (still writing)" : "Jump to latest"} onClick={jumpToLatest}>
-        <span class="jl-mark" aria-hidden="true"><span class="jl-dots"><Stars run={busy} /></span><span class="jl-arrow">{ARROW}</span></span>
+        <span class="jl-mark" aria-hidden="true"><span class="jl-dots"><Stars run={busy} variant="dots" width={116} height={28} /></span><span class="jl-arrow">{ARROW}</span></span>
         <span class="jl-text">Jump to latest</span>
       </button>
     </div>

@@ -6,7 +6,7 @@ import { zoom } from "../review/Lightbox";
 import { Waiting } from "../review/Waiting";
 import { caps, pressOpenCode, pressSignIn } from "../ai";
 import { H } from "./host";
-import { askNight, drop, fresh, frontCard, nightOpen, paintNightTag, partChanged, tlOf, touch, useChatStatusTick, useTick, type Part, type Row } from "./chatStore";
+import { askNight, drop, fresh, frontCard, nightOpen, paintNightTag, partChanged, tlOf, toLatest, touch, useChatStatusTick, useTick, type Part, type Row } from "./chatStore";
 import { sendApp } from "./compose";
 import { extOf, md } from "./md";
 import { patchStreamingProse, resetStreamingProse } from "./streamMd";
@@ -29,6 +29,10 @@ function queueCall(ev: Event, path: string, agent: string, qid: string, what: st
   const b = ev.currentTarget as HTMLButtonElement;
   if (b.disabled) return;
   b.disabled = true;
+  if (path === "/api/send-now") {
+    const p = H.agents.get(agent);
+    if (p) toLatest(tlOf(p));
+  }
   const failed = (why?: string) => H.say(what + " didn't work" + (why ? ": " + why : ".") + " Try again.");
   api(path, { agent, qid }).then((r: any) => { if (r && r.ok === false) failed(typeof r.error === "string" ? r.error : ""); }, () => failed()).then(() => { b.disabled = false; });
 }
@@ -306,43 +310,102 @@ function CompactLine({ c }: { c: any }) {
   );
 }
 
-/* Ephemeral live thinking text: one quiet block of text that animates in while reasoning streams,
-   then smoothly animates out and unmounts once the reply or next step takes over. */
-const THINK_OUT_MS = 280;
+/* Ephemeral live thinking text: smoothly expands in on mount, slides vertically from paragraph to paragraph as
+   reasoning advances, and smoothly collapses & slides out when a tool call, prose, or turn end takes over. */
+const THINK_OUT_MS = 320;
+const THINK_SLIDE_MS = 320;
+
+function splitThinkingParagraphs(raw: string): string[] {
+  return raw
+    .split(/\n{2,}/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+}
+
 function ThinkingBlock({ pt }: { pt: Part }) {
-  const bodyRef = useRef<HTMLDivElement>(null);
   const text = String(pt.text || "").trimEnd();
   const active = !!pt.streaming && text.length > 0;
-  const [shown, setShown] = useState(active);
-  const [leaving, setLeaving] = useState(false);
-  const lastTextRef = useRef(text);
-  if (text.length > 0) lastTextRef.current = text;
+  const paras = splitThinkingParagraphs(text);
+  const currentPara = paras.length ? paras[paras.length - 1] : "";
+  const paraIndex = Math.max(0, paras.length - 1);
 
+  const [shown, setShown] = useState(active);
+  const [phase, setPhase] = useState<"entering" | "open" | "leaving">(active ? "entering" : "leaving");
+  const [exitingPara, setExitingPara] = useState<{ idx: number; text: string } | null>(null);
+  const [paraAnimKey, setParaAnimKey] = useState(0);
+  const lastParaRef = useRef<{ idx: number; text: string }>({ idx: paraIndex, text: currentPara });
+  const stageRef = useRef<HTMLDivElement>(null);
+  const curRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+
+  /* Enter / exit lifecycle driven purely by state transitions (never blocked by fill-mode animations) */
   useEffect(() => {
     if (active) {
       setShown(true);
-      setLeaving(false);
-      return;
+      setPhase("entering");
+      let raf2 = 0;
+      const raf1 = requestAnimationFrame(() => {
+        raf2 = requestAnimationFrame(() => setPhase("open"));
+      });
+      return () => {
+        cancelAnimationFrame(raf1);
+        cancelAnimationFrame(raf2);
+      };
     }
     if (!shown) return;
-    setLeaving(true);
+    setPhase("leaving");
     const t = window.setTimeout(() => {
       setShown(false);
-      setLeaving(false);
     }, THINK_OUT_MS);
     return () => clearTimeout(t);
   }, [active]);
 
+  /* Smooth vertical slide whenever a new thinking paragraph begins */
+  useEffect(() => {
+    const prev = lastParaRef.current;
+    if (active && currentPara) {
+      if (paraIndex > prev.idx && prev.text) {
+        setExitingPara({ idx: prev.idx, text: prev.text });
+        setParaAnimKey((k) => k + 1);
+        const t = window.setTimeout(() => setExitingPara(null), THINK_SLIDE_MS);
+        lastParaRef.current = { idx: paraIndex, text: currentPara };
+        return () => clearTimeout(t);
+      }
+      lastParaRef.current = { idx: paraIndex, text: currentPara };
+    }
+  }, [active, paraIndex, currentPara]);
+
+  /* Smoothly morph stage height to the active paragraph and keep long single paragraphs scrolled to latest line */
   useLayoutEffect(() => {
+    const stage = stageRef.current;
+    const cur = curRef.current;
+    if (stage && cur) {
+      const h = Math.min(168, cur.scrollHeight || cur.offsetHeight);
+      if (h > 0) stage.style.height = h + "px";
+    }
     const el = bodyRef.current;
     if (el && active) el.scrollTop = el.scrollHeight;
-  }, [text, active]);
+  }, [currentPara, paraAnimKey, active, phase]);
 
   if (!shown && !active) return null;
+  const shownText = currentPara || lastParaRef.current.text;
   return (
-    <div class={"thinking-ephemeral" + (leaving ? " leaving" : "")} aria-live="polite">
+    <div class={"thinking-ephemeral " + phase} aria-live="polite">
       <div class="thinking-ephemeral-in">
-        <div class="thinking-ephemeral-text" ref={bodyRef}>{text || lastTextRef.current}</div>
+        <div class="thinking-stage" ref={stageRef}>
+          {exitingPara && (
+            <div key={"out-" + exitingPara.idx} class="thinking-para out" aria-hidden="true">
+              {exitingPara.text}
+            </div>
+          )}
+          <div
+            key={"cur-" + paraIndex}
+            ref={curRef}
+            class={"thinking-para cur" + (paraAnimKey > 0 ? " slide-in" : "")}
+          >
+            <div class="thinking-ephemeral-text" ref={bodyRef}>{shownText}</div>
+          </div>
+        </div>
       </div>
     </div>
   );
@@ -472,6 +535,8 @@ function YouActs({ row, edit }: { row: Row; edit(): void }) {
    in the same bubble. */
 function You({ row }: { row: Row }) {
   const p = row.p, [edit, setEdit] = useState(false), box = useRef<HTMLTextAreaElement>(null), [going, setGoing] = useState(false);
+  /* Latch mount-time freshness so the morph entrance finishes smoothly even if the server confirms the row mid-flight */
+  const morphOnMount = useRef(fresh(row.born) && !row.wasStreaming).current;
   useLayoutEffect(() => {
     const b = box.current; if (!edit || !b) return;
     b.value = row.text || ""; b.style.height = "auto"; b.style.height = Math.min(b.scrollHeight, 320) + "px";
@@ -486,7 +551,7 @@ function You({ row }: { row: Row }) {
     setGoing(false); if (ok) setEdit(false);   /* once it went, the chat is drawn again without this row; keep draft if it failed */
   };
   return (
-    <div class={"you" + en(row) + (edit ? " editing" : "")}>
+    <div class={"you" + (morphOnMount ? " morph-in" : "") + (edit ? " editing" : "")}>
       {row.images && <div class="pics">{row.images.filter((src: string) => withToken(src)).map((src: string) => <img loading="lazy" decoding="async" src={withToken(src)} alt="Attached image" onClick={(ev) => zoom((ev.currentTarget as HTMLImageElement).src)} />)}</div>}
       {row.files && <div class="docs">{row.files.map((label: string) => <span class="d"><FileTile label={label} /></span>)}</div>}
       {edit
@@ -596,21 +661,70 @@ export function RowBody({ row }: { row: Row }) {
     case "compact": return <CompactLine c={row} />;
     case "card": return <div class={"ask app-note" + en(row)}><h4>{row.title}</h4><p style="white-space: pre-line">{row.text}</p></div>;
     case "wait": return <div class={"wait-row" + en(row)}><Waiting path={row.path} /></div>;
-    case "queue": return (
-      <div class="qbox">
-        {row.items.map((q: any) => {
-          const hook = !!caps(H.chatAi(p)).steerable_hooks;
-          const act = p.busy && hook ? "Steer now" : "Send now";
-          const tip = p.busy ? (hook ? "Give it this now. It reads it at its next step and carries on." : "Stop what it's doing and send this now.") : "Send this now.";
-          return (
-          <div class={"you queued" + en(row)} key={q.qid}>
-            <div>{q.text}</div>
-            <span class="qmeta">{row.paused ? "Held while the studio run is paused. Sent when you press Resume." : row.kept ? "Kept. Sent with your next message." : "Waiting. Sent the moment it finishes."} {!row.paused && <button title={tip} onClick={(ev) => queueCall(ev, "/api/send-now", p.id, q.qid, act)}>{act}</button>} <button onClick={(ev) => queueCall(ev, "/api/unqueue", p.id, q.qid, "Remove")}>Remove</button></span>
-          </div>
-          );
-        })}
-      </div>
-    );
+    case "queue": return <QueueBox row={row} />;
   }
-  return <div />;
+  return null;
+}
+
+/* Queued messages list: each item morphs in smoothly and collapses smoothly out when sent or removed. */
+const QUEUE_OUT_MS = 240;
+function QueueBox({ row }: { row: Row }) {
+  const p = row.p;
+  const items: any[] = Array.isArray(row.items) ? row.items : [];
+  const [rendered, setRendered] = useState<{ item: any; leaving: boolean }[]>(() => items.map((item) => ({ item, leaving: false })));
+  const timers = useRef<Map<string, number>>(new Map());
+
+  useEffect(() => {
+    const liveIds = new Set(items.map((q) => q.qid));
+    setRendered((prev) => {
+      const next: { item: any; leaving: boolean }[] = [];
+      for (const entry of prev) {
+        if (liveIds.has(entry.item.qid)) {
+          const t = timers.current.get(entry.item.qid);
+          if (t) { clearTimeout(t); timers.current.delete(entry.item.qid); }
+          const freshItem = items.find((q) => q.qid === entry.item.qid) || entry.item;
+          next.push({ item: freshItem, leaving: false });
+        } else if (!entry.leaving) {
+          next.push({ item: entry.item, leaving: true });
+          const qid = entry.item.qid;
+          const t = window.setTimeout(() => {
+            timers.current.delete(qid);
+            setRendered((cur) => cur.filter((x) => x.item.qid !== qid));
+          }, QUEUE_OUT_MS);
+          timers.current.set(qid, t);
+        } else {
+          next.push(entry);
+        }
+      }
+      for (const q of items) {
+        if (!next.some((x) => x.item.qid === q.qid)) next.push({ item: q, leaving: false });
+      }
+      return next;
+    });
+  }, [items]);
+
+  useEffect(() => () => { timers.current.forEach((t) => clearTimeout(t)); timers.current.clear(); }, []);
+
+  if (!rendered.length) return null;
+  const hook = !!caps(H.chatAi(p)).steerable_hooks;
+  const act = p.busy && hook ? "Steer now" : "Send now";
+  const tip = p.busy ? (hook ? "Give it this now. It reads it at its next step and carries on." : "Stop what it's doing and send this now.") : "Send this now.";
+  return (
+    <div class="qbox">
+      {rendered.map(({ item: q, leaving }) => (
+        <div class={"qitem-wrap" + (leaving ? " leaving" : "")} key={q.qid}>
+          <div class="qitem-in">
+            <div class={"you queued" + (leaving ? "" : " morph-in")}>
+              <div>{q.text}</div>
+              <span class="qmeta">
+                {row.paused ? "Held while the studio run is paused. Sent when you press Resume." : row.kept ? "Kept. Sent with your next message." : "Queued · sends next"}
+                {!row.paused && !leaving && <button title={tip} onClick={(ev) => queueCall(ev, "/api/send-now", p.id, q.qid, act)}>{act}</button>}
+                {!leaving && <button onClick={(ev) => queueCall(ev, "/api/unqueue", p.id, q.qid, "Remove")}>Remove</button>}
+              </span>
+            </div>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
 }
