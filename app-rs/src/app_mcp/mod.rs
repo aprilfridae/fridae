@@ -1,6 +1,6 @@
 //! Fridae's own toolbox for the AIs it runs: an MCP server on the app's local server (`POST/DELETE /mcp`) that lets a
-//! chat's AI operate the app itself (chats, projects, settings, the theme). A port of T3 Code's app-control MCP
-//! server (commit 9ceb8bfb, MIT, Copyright (c) 2026 T3 Tools Inc.): see THIRD_PARTY.md.
+//! chat's AI operate the app itself (chats, projects, settings, the theme). Port of T3 Code's app-control MCP server
+//! (commit 9ceb8bfb, MIT, Copyright (c) 2026 T3 Tools Inc.): see THIRD_PARTY.md.
 
 pub mod access;
 pub mod bridge;
@@ -19,7 +19,7 @@ use std::sync::{Mutex, atomic::AtomicBool};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-/// The toolbox's server name, as every AI is handed it (tools then read `mcp__fridae__chat_launch` and the like).
+/// The toolbox's server name, as every AI is handed it (tools read `mcp__fridae__chat_launch`, etc.).
 pub const SERVER_NAME: &str = "fridae";
 /// The MCP protocol version served (T3's stateful one).
 pub const PROTOCOL: &str = "2025-06-18";
@@ -27,7 +27,7 @@ pub const PROTOCOL: &str = "2025-06-18";
 #[cfg(test)]
 static ENDPOINT_FOR_TEST: Mutex<Option<String>> = Mutex::new(None);
 
-/// Where an AI reaches the toolbox: `http://127.0.0.1:<port>/mcp` on the app's own local server; None before it is up.
+/// Where an AI reaches the toolbox: `http://127.0.0.1:<port>/mcp` on the local server; None before it is up.
 pub fn endpoint() -> Option<String> {
     #[cfg(test)]
     return ENDPOINT_FOR_TEST.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -37,12 +37,9 @@ pub fn endpoint() -> Option<String> {
 
 /// Tests: what `endpoint()` answers (None: as if the local server were not up).
 #[cfg(test)]
-pub fn set_endpoint_for_test(url: Option<String>) {
-    *ENDPOINT_FOR_TEST.lock().unwrap_or_else(|e| e.into_inner()) = url;
-}
+pub fn set_endpoint_for_test(url: Option<String>) { *ENDPOINT_FOR_TEST.lock().unwrap_or_else(|e| e.into_inner()) = url; }
 
-/// A project's id for agents: "p" and the first 12 hex of the SHA-256 of its folder, spelled as `projects::same`
-/// compares folders (`/` as `\`, no trailing `\`, lower case), so every spelling of one folder has one id.
+/// A project's id for agents: "p" + first 12 hex of SHA-256 of its normalized folder path.
 pub fn project_id(path: &str) -> String {
     let norm = path.replace('/', "\\").trim_end_matches('\\').to_lowercase();
     format!("p{}", &crate::paths::hex(&Sha256::digest(norm.as_bytes()))[..12])
@@ -52,38 +49,53 @@ pub fn project_id(path: &str) -> String {
 fn link_title(title: &str) -> String {
     let mut out = String::with_capacity(title.len());
     for c in title.chars() {
-        if matches!(c, '[' | ']' | '\\') {
-            out.push('\\');
-        }
+        if matches!(c, '[' | ']' | '\\') { out.push('\\'); }
         out.push(c);
     }
     out
 }
 
+/// Shared schema and argument helpers for `app_mcp::tools`.
+pub(crate) fn obj_schema(entries: &[(&str, Value)], required: &[&str]) -> Value {
+    let props: Map<String, Value> = entries.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect();
+    if required.is_empty() { json!({"type": "object", "properties": props}) } else { json!({"type": "object", "properties": props, "required": required}) }
+}
+pub(crate) fn empty_schema() -> Value { json!({"type": "object", "properties": {}}) }
+fn with_desc(mut v: Value, desc: &str) -> Value { if !desc.is_empty() { v["description"] = json!(desc); } v }
+pub(crate) fn prop_str(desc: &str) -> Value { with_desc(json!({"type": "string"}), desc) }
+pub(crate) fn prop_str_max(max: usize, desc: &str) -> Value { with_desc(json!({"type": "string", "maxLength": max}), desc) }
+pub(crate) fn prop_enum(vals: &[&str], desc: &str) -> Value { with_desc(json!({"type": "string", "enum": vals}), desc) }
+pub(crate) fn prop_bool(desc: &str) -> Value { with_desc(json!({"type": "boolean"}), desc) }
+pub(crate) fn prop_str_arr(desc: &str) -> Value { with_desc(json!({"type": "array", "items": {"type": "string"}}), desc) }
+pub(crate) fn prop_int(min: i64, max: Option<i64>, desc: &str) -> Value {
+    let mut v = json!({"type": "integer", "minimum": min});
+    if let Some(m) = max { v["maximum"] = json!(m); }
+    with_desc(v, desc)
+}
+pub(crate) fn trim_opt_str(args: &Map<String, Value>, key: &str) -> Result<Option<String>, Failure> {
+    Ok(tools::opt_text(args, key)?.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
+}
+pub(crate) fn clean_ws(s: &str) -> String { s.split_whitespace().collect::<Vec<_>>().join(" ") }
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) const fn tool_def(
+    name: &'static str, title: &'static str, description: &'static str, schema: fn() -> Value, hints: Hints,
+    access: fn(&Map<String, Value>) -> Access, labels: fn(&Map<String, Value>) -> (Labels, Summary),
+    handler: fn(&Call, &Map<String, Value>) -> Outcome,
+) -> ToolDef {
+    ToolDef { name, title, description, schema, hints, access, labels, handler }
+}
+
 /// A chat as agents mention it (quoted verbatim, drawn as a chip on the page).
-pub fn chat_link(chat_id: &str, title: &str) -> String {
-    format!("[{}](fridae://chat/{chat_id})", link_title(title))
-}
-
+pub fn chat_link(chat_id: &str, title: &str) -> String { format!("[{}](fridae://chat/{chat_id})", link_title(title)) }
 /// A project as agents mention it.
-pub fn project_link(project_id: &str, name: &str) -> String {
-    format!("[{}](fridae://project/{project_id})", link_title(name))
-}
-
+pub fn project_link(project_id: &str, name: &str) -> String { format!("[{}](fridae://project/{project_id})", link_title(name)) }
 /// A chat's run id from when its turn started (`Agent::turn_started`); None before its first turn.
-pub fn run_id(turn_started: f64) -> Option<String> {
-    (turn_started > 0.0).then(|| format!("r{}", (turn_started * 1000.0) as u64))
-}
+pub fn run_id(turn_started: f64) -> Option<String> { (turn_started > 0.0).then(|| format!("r{}", (turn_started * 1000.0) as u64)) }
 
-/// T3's tool hints (Effect's defaults: read_only false, destructive = !read_only, idempotent false, open_world true).
+/// T3's tool hints (Effect defaults: read_only false, destructive = !read_only, idempotent false, open_world true).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Hints {
-    pub read_only: bool,
-    pub destructive: bool,
-    pub idempotent: bool,
-    pub open_world: bool,
-}
-
+pub struct Hints { pub read_only: bool, pub destructive: bool, pub idempotent: bool, pub open_world: bool }
 impl Hints {
     /// Effect's defaults for a tool that only reads.
     pub const READ: Hints = Hints { read_only: true, destructive: false, idempotent: false, open_world: true };
@@ -93,35 +105,15 @@ impl Hints {
 
 /// What a call may do, and so which caller check runs before its handler (T3's declaration kinds).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Access {
-    /// Reads: the calling chat must exist; no live run needed.
-    Reads,
-    /// Reads as the caller (tool_search).
-    ReadsAsCaller,
-    /// Changes chats: a live caller; each target chat checked by the handler with `access::target_within`.
-    WritesThreads,
-    /// Starts chats: a live caller; modes resolved with `access::resolve_runtime`.
-    StartsThreads,
-    /// Changes projects, settings or the look: a live caller, then `access::environment_gate` in the handler.
-    WritesEnvironment,
-}
+pub enum Access { Reads, ReadsAsCaller, WritesThreads, StartsThreads, WritesEnvironment }
 
 /// A tool row's words, T3's [action, running, done, detail] ("Rename", "Renaming", "Renamed", "a project").
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Labels {
-    pub action: &'static str,
-    pub running: &'static str,
-    pub done: &'static str,
-    pub detail: &'static str,
-}
+pub struct Labels { pub action: &'static str, pub running: &'static str, pub done: &'static str, pub detail: &'static str }
 
 /// How several done rows of one kind fold into one ("Renamed 2 projects").
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Summary {
-    pub verb: &'static str,
-    pub one: &'static str,
-    pub many: &'static str,
-}
+pub struct Summary { pub verb: &'static str, pub one: &'static str, pub many: &'static str }
 
 /// One toolbox tool.
 #[derive(Clone, Copy)]
@@ -129,12 +121,9 @@ pub struct ToolDef {
     pub name: &'static str,
     pub title: &'static str,
     pub description: &'static str,
-    /// The JSON Schema object of its arguments (`properties` are the accepted arguments).
     pub schema: fn() -> Value,
     pub hints: Hints,
-    /// Per call (chat_configure reads or sets).
     pub access: fn(&Map<String, Value>) -> Access,
-    /// Per call (tools with an `action`).
     pub labels: fn(&Map<String, Value>) -> (Labels, Summary),
     pub handler: fn(&Call, &Map<String, Value>) -> Outcome,
 }
@@ -142,7 +131,6 @@ pub struct ToolDef {
 /// One call of a tool, as its handler sees it.
 pub struct Call<'a> {
     pub scope: &'a keys::Scope,
-    /// Set when the client cancels the call (notifications/cancelled) or its session ends.
     pub cancelled: &'a AtomicBool,
     pub exposure: exposure::Mode,
     links: Mutex<Vec<Value>>,
@@ -152,23 +140,14 @@ impl<'a> Call<'a> {
     pub fn new(scope: &'a keys::Scope, cancelled: &'a AtomicBool, exposure: exposure::Mode) -> Call<'a> {
         Call { scope, cancelled, exposure, links: Mutex::new(Vec::new()) }
     }
-
-    /// Chips for this call's tool row: `{"kind": "chat"|"project", "id", "title"}` each (added to any given before).
-    pub fn links(&self, links: Vec<Value>) {
-        self.links.lock().unwrap_or_else(|e| e.into_inner()).extend(links);
-    }
-
-    fn taken_links(&self) -> Vec<Value> {
-        std::mem::take(&mut *self.links.lock().unwrap_or_else(|e| e.into_inner()))
-    }
+    /// Chips for this call's tool row: `{"kind": "chat"|"project", "id", "title"}` each.
+    pub fn links(&self, links: Vec<Value>) { self.links.lock().unwrap_or_else(|e| e.into_inner()).extend(links); }
+    fn taken_links(&self) -> Vec<Value> { std::mem::take(&mut *self.links.lock().unwrap_or_else(|e| e.into_inner())) }
 }
 
 /// A declared failure: one of `CODES` and a message for the agent.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Failure {
-    pub code: &'static str,
-    pub message: String,
-}
+pub struct Failure { pub code: &'static str, pub message: String }
 
 pub type Outcome = Result<Value, Failure>;
 
@@ -179,49 +158,27 @@ pub fn fail(code: &'static str, message: impl Into<String>) -> Failure {
 
 /// T3's failure codes (contracts/orchestratorMcp.ts) and Fridae's card's three.
 pub const CODES: [&str; 18] = [
-    "capability_denied",
-    "parent_not_active",
-    "provider_unavailable",
-    "model_unavailable",
-    "runtime_mode_escalation_denied",
-    "task_not_found",
-    "task_not_cancellable",
-    "thread_not_found",
-    "run_not_found",
-    "thread_not_sendable",
-    "thread_not_interruptible",
-    "invalid_request",
-    "orchestration_error",
-    "thread_credential_required",
-    "target_required",
-    "declined",
-    "cancelled",
-    "timed_out",
+    "capability_denied", "parent_not_active", "provider_unavailable", "model_unavailable", "runtime_mode_escalation_denied",
+    "task_not_found", "task_not_cancellable", "thread_not_found", "run_not_found", "thread_not_sendable",
+    "thread_not_interruptible", "invalid_request", "orchestration_error", "thread_credential_required",
+    "target_required", "declined", "cancelled", "timed_out",
 ];
 
 /// A tool's answer: both forms, since clients differ in which they read.
-pub fn ok_result(v: &Value) -> Value {
-    json!({"isError": false, "structuredContent": v, "content": [{"type": "text", "text": v.to_string()}]})
-}
-
+pub fn ok_result(v: &Value) -> Value { json!({"isError": false, "structuredContent": v, "content": [{"type": "text", "text": v.to_string()}]}) }
 pub fn fail_result(f: &Failure) -> Value {
     let text = json!({"_tag": "FridaeToolFailure", "code": f.code, "message": f.message}).to_string();
     json!({"isError": true, "content": [{"type": "text", "text": text}]})
 }
-
 /// A handler that panicked (the cause is never shown to the agent).
-pub fn crash_result() -> Value {
-    json!({"isError": true, "content": [{"type": "text", "text": "Tool execution failed due to an internal server error."}]})
-}
+pub fn crash_result() -> Value { json!({"isError": true, "content": [{"type": "text", "text": "Tool execution failed due to an internal server error."}]}) }
 
 const MAX_NAMED_ARGUMENTS: usize = 5;
 const MAX_ARGUMENT_NAME_CHARS: usize = 64;
 
-/// The arguments a tool accepts (the keys of its schema's `properties`), with null fields dropped (optional fields
-/// accept null). An argument it does not list is refused by name, as T3's advertisedArgumentsOnly does.
+/// Check args against schema `properties` and drop null fields; refuse unknown arguments by name.
 pub fn check_args(def: &ToolDef, args: &Map<String, Value>) -> Result<Map<String, Value>, String> {
-    let schema = (def.schema)();
-    let accepted: Vec<String> = schema["properties"].as_object().map(|p| p.keys().cloned().collect()).unwrap_or_default();
+    let accepted: Vec<String> = (def.schema)()["properties"].as_object().map(|p| p.keys().cloned().collect()).unwrap_or_default();
     let unknown: Vec<&String> = args.keys().filter(|k| !accepted.contains(k)).collect();
     if !unknown.is_empty() {
         let named: Vec<String> = unknown.iter().take(MAX_NAMED_ARGUMENTS).map(|k| Value::String(tools::cut(k, MAX_ARGUMENT_NAME_CHARS)).to_string()).collect();
@@ -232,61 +189,40 @@ pub fn check_args(def: &ToolDef, args: &Map<String, Value>) -> Result<Map<String
     Ok(args.iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.clone(), v.clone())).collect())
 }
 
-/// How an AI's launch reaches the toolbox: the endpoint and the chat's key (never logged: Debug is redacted).
+/// How an AI's launch reaches the toolbox: endpoint and chat key (Debug is redacted).
 #[derive(Clone)]
-pub struct Wire {
-    pub url: String,
-    pub raw: String,
-    /// The AI takes the deferred tools (`fridae-tool-exposure: deferred-proxy`): Antigravity (Gemini) only.
-    pub deferred: bool,
-}
+pub struct Wire { pub url: String, pub raw: String, pub deferred: bool }
 
 impl Wire {
     /// The `Authorization` header value.
-    pub fn authorization(&self) -> String {
-        format!("Bearer {}", self.raw)
-    }
-
-    /// What `Fridae --mcp-bridge` reads from its environment (`bridge::config_from`): set on the AI's own process, never
-    /// written to a file, for an AI that starts the bridge from a tool list on disk (`bridge_entry`).
+    pub fn authorization(&self) -> String { format!("Bearer {}", self.raw) }
+    /// Env vars read by `Fridae --mcp-bridge` (`bridge::config_from`).
     pub fn bridge_env(&self) -> Vec<(&'static str, String)> {
         let mut env = vec![("FRIDAE_MCP_ENDPOINT", self.url.clone()), ("FRIDAE_MCP_AUTHORIZATION", self.authorization())];
-        if self.deferred {
-            env.push(("FRIDAE_MCP_TOOL_EXPOSURE", "deferred-proxy".to_string()));
-        }
+        if self.deferred { env.push(("FRIDAE_MCP_TOOL_EXPOSURE", "deferred-proxy".to_string())); }
         env
     }
 }
 
-/// The app's projects and open chats as this chat may see them, for the top of a turn's message
-/// (`tools::now_text`). None when the key is not (or no longer) the app's.
-pub fn now_for(w: &Wire) -> Option<String> {
-    let scope = keys::global().resolve(&w.raw).ok()?;
-    Some(tools::now_text(&scope))
-}
+/// Projects and open chats visible to this wire's key (`tools::now_text`).
+pub fn now_for(w: &Wire) -> Option<String> { Some(tools::now_text(&keys::global().resolve(&w.raw).ok()?)) }
 
-/// Fridae's toolbox as an entry of a tool list on disk: this program run as the stdio bridge, with no endpoint and no
-/// key (the AI's process has them in its environment: `Wire::bridge_env`).
+/// Fridae's toolbox as a disk tool-list entry (stdio bridge; endpoint/key come via `Wire::bridge_env`).
 pub fn bridge_entry() -> Value {
     let exe = crate::paths::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
     json!({"command": exe, "args": ["--mcp-bridge"]})
 }
 
 impl std::fmt::Debug for Wire {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("[redacted]")
-    }
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("[redacted]") }
 }
 
-/// The chat's toolbox wiring for a launch of its AI: its key (`keys::Registry::prepare`) and the endpoint. None while
-/// the local server is not up.
+/// Chat's toolbox wiring for an AI launch; None while the local server is not up.
 pub fn wire_for(chat: &str, ai: &str, subagent: bool) -> Option<Wire> {
-    let url = endpoint()?;
-    let cred = keys::global().prepare(chat, ai, subagent);
-    Some(Wire { url, raw: cred.raw, deferred: ai == "gemini" })
+    Some(Wire { url: endpoint()?, raw: keys::global().prepare(chat, ai, subagent).raw, deferred: ai == "gemini" })
 }
 
-/// Every tool a call can name: the tools, then the deferred ones (and, in tests, the test tools).
+/// Every tool a call can name: core tools, deferred tools, and test tools under cfg(test).
 pub fn registry() -> Vec<ToolDef> {
     let mut all = tools::defs();
     all.extend(exposure::defs());
@@ -295,7 +231,7 @@ pub fn registry() -> Vec<ToolDef> {
     all
 }
 
-/// The tools tools/list may show (the test tools only where a test asks, on its own thread).
+/// The tools `tools/list` may show (test tools only when a test asks on its thread).
 pub(crate) fn listable() -> Vec<ToolDef> {
     #[cfg(test)]
     if !SHOW_TEST_TOOLS.with(|s| s.get()) {
@@ -306,32 +242,25 @@ pub(crate) fn listable() -> Vec<ToolDef> {
 
 #[cfg(test)]
 thread_local! {
-    /// Tests: tools/list on this thread shows the test tools too.
     pub(crate) static SHOW_TEST_TOOLS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Tools whose `clientRequestId` replays the first answer instead of acting twice (scoped to the key's namespace).
+/// Tools whose `clientRequestId` replays the first answer instead of acting twice.
 pub const IDEMPOTENT: [&str; 4] = ["chat_launch", "chat_send", "chat_interrupt", "chat_update"];
 const REPLAY_FOR: std::time::Duration = std::time::Duration::from_secs(3600);
 const REPLAY_MAX: usize = 1024;
 
-/// (namespace, tool, clientRequestId) → when, and the answer (None while the first call still runs).
 type ReplayKey = (String, String, String);
 static REPLAYS: Mutex<Option<std::collections::HashMap<ReplayKey, (std::time::Instant, Option<Value>)>>> = Mutex::new(None);
 static REPLAY_DONE: std::sync::Condvar = std::sync::Condvar::new();
 
-fn is_idempotent(name: &str) -> bool {
-    IDEMPOTENT.contains(&name) || (cfg!(test) && name.starts_with("test_count"))
-}
+fn is_idempotent(name: &str) -> bool { IDEMPOTENT.contains(&name) || (cfg!(test) && name.starts_with("test_count")) }
 
-/// Tests: a first call of `key` marked as running since `at`.
 #[cfg(test)]
 fn mark_running_for_test(key: &ReplayKey, at: std::time::Instant) {
     REPLAYS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(key.clone(), (at, None));
 }
 
-/// The answer to replay, or None when this call is the first (it is then marked as running, and a second call with
-/// the same key waits for it). A waiting call its client cancels stops waiting, with a "cancelled" answer.
 fn replay_begin(key: &ReplayKey, cancelled: &AtomicBool) -> Option<Value> {
     let mut guard = REPLAYS.lock().unwrap_or_else(|e| e.into_inner());
     loop {
@@ -339,18 +268,15 @@ fn replay_begin(key: &ReplayKey, cancelled: &AtomicBool) -> Option<Value> {
             return Some(fail_result(&Failure { code: "cancelled", message: "The call was cancelled while the same request was still running.".into() }));
         }
         let map = guard.get_or_insert_with(Default::default);
-        // answers are kept an hour; a first call still "running" after an hour is gone (a lost thread), so a retry
-        // is not held behind it for ever
         map.retain(|_, (at, _)| at.elapsed() < REPLAY_FOR);
         match map.get(key) {
             Some((_, Some(v))) => return Some(v.clone()),
             Some((_, None)) => guard = REPLAY_DONE.wait_timeout(guard, std::time::Duration::from_secs(1)).unwrap_or_else(|e| e.into_inner()).0,
             None => {
-                if map.len() >= REPLAY_MAX {
-                    let oldest = map.iter().filter(|(_, (_, v))| v.is_some()).min_by_key(|(_, (at, _))| *at).map(|(k, _)| k.clone());
-                    if let Some(k) = oldest {
-                        map.remove(&k);
-                    }
+                if map.len() >= REPLAY_MAX
+                    && let Some(k) = map.iter().filter(|(_, (_, v))| v.is_some()).min_by_key(|(_, (at, _))| *at).map(|(k, _)| k.clone())
+                {
+                    map.remove(&k);
                 }
                 map.insert(key.clone(), (std::time::Instant::now(), None));
                 return None;
@@ -359,85 +285,52 @@ fn replay_begin(key: &ReplayKey, cancelled: &AtomicBool) -> Option<Value> {
     }
 }
 
-/// The first call is over: keep its answer for replays (None: it crashed, so a retry runs again).
 fn replay_end(key: &ReplayKey, answer: Option<Value>) {
     let mut guard = REPLAYS.lock().unwrap_or_else(|e| e.into_inner());
     let map = guard.get_or_insert_with(Default::default);
     match answer {
-        Some(v) => {
-            map.insert(key.clone(), (std::time::Instant::now(), Some(v)));
-        }
-        None => {
-            map.remove(key);
-        }
+        Some(v) => { map.insert(key.clone(), (std::time::Instant::now(), Some(v))); }
+        None => { map.remove(key); }
     }
     REPLAY_DONE.notify_all();
 }
 
-/// "Read" → "read", for "Failed to read a chat".
 fn lower_first(s: &str) -> String {
     let mut c = s.chars();
     c.next().map(|f| f.to_lowercase().chain(c).collect()).unwrap_or_default()
 }
 
-/// One tool call from a chat's AI: the tool found, its arguments checked, its caller checked for what it does, the
-/// handler run (a panic is an internal error), and the calling chat's tool row drawn (`apptool` events: running, then
-/// done, failed or declined). `Err` is a JSON-RPC error: -32601 unknown tool, -32602 bad arguments.
+/// Dispatch one tool call: validate args, handle idempotency, run access check + handler, emit `apptool` row.
 pub fn call_tool(scope: &keys::Scope, name: &str, args: Value, cancelled: &AtomicBool, exposure: exposure::Mode) -> Result<Value, (i64, String)> {
     let def = registry().into_iter().find(|d| d.name == name).ok_or_else(|| (-32601, format!("Unknown tool: {name}")))?;
-    // tool_call is the named tool's call: its answer, row and errors are that tool's (Task 3's ruling: a handler's
-    // answer would be wrapped a second time)
-    if def.name == exposure::TOOL_CALL {
-        return exposure::call(scope, args, cancelled, exposure);
-    }
+    if def.name == exposure::TOOL_CALL { return exposure::call(scope, args, cancelled, exposure); }
     let args = match args {
         Value::Null => Map::new(),
         Value::Object(m) => m,
         _ => return Err((-32602, "arguments must be a JSON object.".to_string())),
     };
     let args = check_args(&def, &args).map_err(|m| (-32602, m))?;
-    let replay = match args.get("clientRequestId").and_then(Value::as_str) {
-        Some(id) if is_idempotent(name) => Some((scope.namespace.clone(), name.to_string(), id.to_string())),
-        _ => None,
-    };
-    if let Some(v) = replay.as_ref().and_then(|k| replay_begin(k, cancelled)) {
-        return Ok(v);
-    }
-    // the replay entry is released however this call ends (a guard), and nothing in the call (labels, access, the
-    // tool rows, the handler) can unwind out of it: a panic anywhere is an internal error
+    let replay = args.get("clientRequestId").and_then(Value::as_str).filter(|_| is_idempotent(name)).map(|id| (scope.namespace.clone(), name.to_string(), id.to_string()));
+    if let Some(v) = replay.as_ref().and_then(|k| replay_begin(k, cancelled)) { return Ok(v); }
     let mut guard = ReplayGuard(replay);
     let (result, keep) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_tool(&def, scope, &args, cancelled, exposure))).unwrap_or_else(|_| (crash_result(), false));
-    if let Some(key) = guard.0.take() {
-        replay_end(&key, keep.then(|| result.clone()));
-    }
+    if let Some(key) = guard.0.take() { replay_end(&key, keep.then(|| result.clone())); }
     Ok(result)
 }
 
-/// Releases a first call's replay entry if the call ends without keeping an answer.
 struct ReplayGuard(Option<ReplayKey>);
-
 impl Drop for ReplayGuard {
-    fn drop(&mut self) {
-        if let Some(key) = self.0.take() {
-            replay_end(&key, None);
-        }
-    }
+    fn drop(&mut self) { if let Some(key) = self.0.take() { replay_end(&key, None); } }
 }
 
-/// The call itself, with its tool row; (the MCP result, whether a replay may give it again: not after a crash, nor
-/// after the caller check refused, since a retry from a live turn must run).
 fn run_tool(def: &ToolDef, scope: &keys::Scope, args: &Map<String, Value>, cancelled: &AtomicBool, exposure: exposure::Mode) -> (Value, bool) {
     let call_id = crate::remote_common::random_hex(8);
     let (labels, summary) = (def.labels)(args);
-    // tool_call's row is the called tool's own (its inner call_tool draws it)
-    let row_to = agents_get(&scope.chat).filter(|_| def.name != "tool_call");
+    let row_to = crate::agents::get(&scope.chat).filter(|_| def.name != "tool_call");
     let row = |status: &str, label: String, links: Vec<Value>| {
         if let Some(agent) = &row_to {
-            agent.put(
-                "apptool",
-                json!({"call": call_id, "tool": def.name, "status": status, "label": label,
-                       "summary": {"verb": summary.verb, "one": summary.one, "many": summary.many}, "links": links}),
-            );
+            agent.put("apptool", json!({"call": call_id, "tool": def.name, "status": status, "label": label,
+                "summary": {"verb": summary.verb, "one": summary.one, "many": summary.many}, "links": links}));
         }
     };
     row("running", format!("{} {}", labels.running, labels.detail), vec![]);
@@ -453,41 +346,28 @@ fn run_tool(def: &ToolDef, scope: &keys::Scope, args: &Map<String, Value>, cance
     };
     let links = call.taken_links();
     match outcome {
-        Some(Ok(v)) => {
-            row("done", format!("{} {}", labels.done, labels.detail), links);
-            (ok_result(&v), true)
-        }
+        Some(Ok(v)) => { row("done", format!("{} {}", labels.done, labels.detail), links); (ok_result(&v), true) }
         Some(Err(f)) => {
             let (status, word) = if f.code == "declined" { ("declined", "Declined") } else { ("failed", "Failed") };
             row(status, format!("{word} to {} {}", lower_first(labels.action), labels.detail), links);
             (fail_result(&f), !refused)
         }
-        None => {
-            row("failed", format!("Failed to {} {}", lower_first(labels.action), labels.detail), links);
-            (crash_result(), false)
-        }
+        None => { row("failed", format!("Failed to {} {}", lower_first(labels.action), labels.detail), links); (crash_result(), false) }
     }
 }
 
-fn agents_get(id: &str) -> Option<std::sync::Arc<crate::agents::Agent>> {
-    crate::agents::get(id)
-}
-
-/// Tests: a new open chat on `ai`. The open chats of all tests share `agents::MAX_AGENTS` slots, so this waits (up
-/// to a minute) for one to be free rather than fail.
+/// Tests: wait up to a minute for a free chat slot on `ai`.
 #[cfg(test)]
 pub(crate) fn test_chat(ai: &str) -> std::sync::Arc<crate::agents::Agent> {
     let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
-        if let Some(a) = crate::agents::new_agent(Some(ai)) {
-            return a;
-        }
+        if let Some(a) = crate::agents::new_agent(Some(ai)) { return a; }
         assert!(std::time::Instant::now() < until, "no free chat slot for a minute");
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
 }
 
-/// Tests: close a chat a test made (its run marked over first) and revoke its key.
+/// Tests: close a test chat and revoke its key.
 #[cfg(test)]
 pub(crate) fn drop_chat(a: &crate::agents::Agent) {
     a.set_running_for_test(false);
@@ -495,72 +375,38 @@ pub(crate) fn drop_chat(a: &crate::agents::Agent) {
     crate::agents::remove_agent(&a.id);
 }
 
-/// Tools that exist only in tests (called through `call_tool`, listed only where a test asks).
 #[cfg(test)]
 fn test_defs() -> Vec<ToolDef> {
+    use std::sync::atomic::Ordering::SeqCst;
     fn labels_read(_: &Map<String, Value>) -> (Labels, Summary) {
         (Labels { action: "Read", running: "Reading", done: "Read", detail: "a chat" }, Summary { verb: "Read", one: "chat", many: "chats" })
     }
-    fn reads(_: &Map<String, Value>) -> Access {
-        Access::Reads
-    }
-    fn schema_read() -> Value {
-        json!({"type": "object", "properties": {"chatId": {"type": "string"}}})
-    }
+    fn reads(_: &Map<String, Value>) -> Access { Access::Reads }
+    fn writes(_: &Map<String, Value>) -> Access { Access::WritesThreads }
+    fn starts(_: &Map<String, Value>) -> Access { Access::StartsThreads }
+    fn schema_read() -> Value { json!({"type": "object", "properties": {"chatId": {"type": "string"}}}) }
+    fn schema_fail() -> Value { json!({"type": "object", "properties": {"code": {"type": "string"}}}) }
+    fn schema_count() -> Value { json!({"type": "object", "properties": {"clientRequestId": {"type": "string"}, "tag": {"type": "string"}}}) }
+    fn schema_none() -> Value { json!({"type": "object", "properties": {}}) }
     fn read(call: &Call, args: &Map<String, Value>) -> Outcome {
         let id = args.get("chatId").and_then(Value::as_str).unwrap_or(&call.scope.chat).to_string();
         call.links(vec![json!({"kind": "chat", "id": id, "title": "Test"})]);
         Ok(json!({"chatId": id}))
     }
-    fn writes(_: &Map<String, Value>) -> Access {
-        Access::WritesThreads
-    }
-    fn starts(_: &Map<String, Value>) -> Access {
-        Access::StartsThreads
-    }
-    fn schema_fail() -> Value {
-        json!({"type": "object", "properties": {"code": {"type": "string"}}})
-    }
-    fn schema_count() -> Value {
-        json!({"type": "object", "properties": {"clientRequestId": {"type": "string"}, "tag": {"type": "string"}}})
-    }
-    fn schema_none() -> Value {
-        json!({"type": "object", "properties": {}})
-    }
     fn failing(_: &Call, args: &Map<String, Value>) -> Outcome {
         let code = CODES.iter().find(|c| args.get("code").and_then(Value::as_str) == Some(**c)).copied().unwrap_or("invalid_request");
         Err(fail(code, "Test failure."))
     }
-    fn bad_labels(_: &Map<String, Value>) -> (Labels, Summary) {
-        panic!("test labels panic on purpose")
-    }
-    fn panicking(_: &Call, _: &Map<String, Value>) -> Outcome {
-        panic!("test tool panics on purpose")
-    }
-    fn counting(_: &Call, _: &Map<String, Value>) -> Outcome {
-        Ok(json!({"n": COUNTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1}))
-    }
-    fn writing(_: &Call, _: &Map<String, Value>) -> Outcome {
-        WROTE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(json!({"wrote": true}))
-    }
+    fn bad_labels(_: &Map<String, Value>) -> (Labels, Summary) { panic!("test labels panic on purpose") }
+    fn panicking(_: &Call, _: &Map<String, Value>) -> Outcome { panic!("test tool panics on purpose") }
+    fn counting(_: &Call, _: &Map<String, Value>) -> Outcome { Ok(json!({"n": COUNTED.fetch_add(1, SeqCst) + 1})) }
+    fn writing(_: &Call, _: &Map<String, Value>) -> Outcome { WROTE.fetch_add(1, SeqCst); Ok(json!({"wrote": true})) }
     fn waiting(call: &Call, _: &Map<String, Value>) -> Outcome {
         let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !call.cancelled.load(std::sync::atomic::Ordering::SeqCst) && std::time::Instant::now() < until {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        Ok(json!({"cancelled": call.cancelled.load(std::sync::atomic::Ordering::SeqCst)}))
+        while !call.cancelled.load(SeqCst) && std::time::Instant::now() < until { std::thread::sleep(std::time::Duration::from_millis(10)); }
+        Ok(json!({"cancelled": call.cancelled.load(SeqCst)}))
     }
-    let base = ToolDef {
-        name: "test_read",
-        title: "Read a chat (test)",
-        description: "Test tool.",
-        schema: schema_read,
-        hints: Hints::READ,
-        access: reads,
-        labels: labels_read,
-        handler: read,
-    };
+    let base = tool_def("test_read", "Read a chat (test)", "Test tool.", schema_read, Hints::READ, reads, labels_read, read);
     vec![
         base,
         ToolDef { name: "test_fail", schema: schema_fail, handler: failing, ..base },
@@ -577,12 +423,11 @@ static COUNTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize:
 #[cfg(test)]
 static WROTE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// A random UUIDv4 (no `uuid` crate): 16 secure random bytes, version nibble 4, variant bits 10.
+/// A random UUIDv4 (no `uuid` crate): 16 secure random bytes, version 4, variant 10.
 pub fn uuid_v4() -> String {
     let mut b = [0u8; 16];
     crate::remote_common::random(&mut b);
-    b[6] = (b[6] & 0x0f) | 0x40;
-    b[8] = (b[8] & 0x3f) | 0x80;
+    (b[6], b[8]) = ((b[6] & 0x0f) | 0x40, (b[8] & 0x3f) | 0x80);
     let h = crate::paths::hex(&b);
     format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
 }

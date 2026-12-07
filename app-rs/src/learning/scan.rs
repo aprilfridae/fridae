@@ -63,7 +63,7 @@ static URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:https?|ftp)
 
 /// What a finding says it found: short, on one line, anything secret masked.
 fn shown(s: &str) -> String {
-    let s = crate::compact::mask(&s.split_whitespace().collect::<Vec<_>>().join(" "));
+    let s = crate::compact::mask(&super::flat_ws(s));
     if s.chars().count() > 60 { format!("{}...", s.chars().take(57).collect::<String>()) } else { s }
 }
 
@@ -89,14 +89,11 @@ fn scan_with(text: &str, home: &str, user: Option<&str>) -> Vec<Finding> {
         let what = if n == 1 { "1 thing that looks like a key, token or password".to_string() } else { format!("{n} things that look like a key, token or password") };
         out.push(Finding { kind: "secret", what });
     }
-    for (re, what) in INJECTION.iter() {
-        if let Some(m) = re.find(&text) {
-            out.push(Finding { kind: "injection", what: format!("{what}: \"{}\"", shown(m.as_str())) });
-        }
-    }
-    for (re, what) in EXFIL.iter() {
-        if let Some(m) = re.find(&text) {
-            out.push(Finding { kind: "exfil", what: format!("{what}: \"{}\"", shown(m.as_str())) });
+    for (kind, list) in [("injection", &*INJECTION), ("exfil", &*EXFIL)] {
+        for (re, what) in list {
+            if let Some(m) = re.find(&text) {
+                out.push(Finding { kind, what: format!("{what}: \"{}\"", shown(m.as_str())) });
+            }
         }
     }
     if !out.iter().any(|f| f.kind == "exfil")

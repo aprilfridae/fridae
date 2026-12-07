@@ -1,36 +1,15 @@
-//! Studio mode: a checkpoint at the start of a run and after each finished stage, and "Undo this run" back to any of
-//! them. A checkpoint is the one Overnight takes when a night begins (Agent::undo_night uses the same `put_back`):
-//!
-//!   - the project's files: a git commit of the project folder, when it is a git repository;
-//!   - Studio's scripts: a snapshot the Fridae plugin keeps in Studio's memory, pinned at the checkpoint's time (the
-//!     plugin keeps the newest 24 pins); the agents' Studio steps since then are undone by time, whoever made them.
-//!     Before an undo puts scripts back, the plugin hands over every script's text and it is saved to disk, in the
-//!     layout `rbx.py project export_scripts` uses, under `<project>/.fridae/before-undo/<YYYYMMDD-HHMMSS>/`.
-//!
-//! What undo needs is in `<project>/.fridae/studio.json` "checkpoints": [{"stage", "commit", "studio", "at", "git"?}]
-//! ("git": "failed" when the folder is a repository but the commit failed: such a checkpoint is refused) ("start"
-//! for the run's first), so it works after the app restarts. Studio's part needs Studio to have stayed open on the same
-//! place (its undo history and the plugin's snapshots live there): when it no longer has the checkpoint's snapshot,
-//! the undo is refused and nothing is changed, unless the user chooses the files only.
-//!
-//! A finished stage asks for its checkpoint through a request file, `WORK/stage-requests/<id>.json`
-//! {"project", "stage", "lead"} (rbxstage.py); `watch` takes it and appends it.
-
-use crate::paths::Start;
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    sync::Mutex,
-    thread,
-};
-
-use serde_json::{Value, json};
+//! Studio mode checkpoints and "Undo this run": git file checkpoints + Studio script snapshots pinned in the plugin.
+//! Checkpoints live in `<project>/.fridae/studio.json` under `"checkpoints"`; stage checkpoint requests arrive via
+//! `WORK/stage-requests/<id>.json`.
 
 use crate::{
     agents::{self, Agent},
-    paths, plugin, projects,
+    paths::{self, Start},
+    plugin, projects,
     studio_run::{self, STAGES, change_run, item_files, read_obj, read_run, running, write_json},
 };
+use serde_json::{Value, json};
+use std::{fs, path::{Path, PathBuf}, sync::Mutex, thread};
 
 pub const NO_RUN: &str = "This game has no studio run to undo.";
 pub const NO_CHECKPOINTS: &str = "This run has no checkpoints to go back to yet.";
@@ -40,77 +19,51 @@ const STUDIO_CLOSED: &str = "Open the game in Roblox Studio, then undo \u{2014} 
 const ALREADY_UNDOING: &str = "An undo is already running.";
 const GIT_FAILED: &str = "Git could not save the project's files at this checkpoint, so the run cannot go back to it. Pick an earlier checkpoint.";
 const MISSING_COMMIT: &str = "The checkpoint's commit is not in the project's git history any more, so nothing was undone.";
-/// Studio no longer has the checkpoint's snapshot: its scripts cannot go back (nothing is changed).
 pub const STUDIO_RESTARTED: &str = "Roblox Studio was restarted since that checkpoint, so its scripts cannot be put back";
 const STUDIO_PINS_FULL: &str = "Roblox Studio keeps copies of the scripts from its newest 24 checkpoints only, and this one is older, so its scripts cannot be put back";
 const OLD_PLUGIN: &str = "Studio's Fridae plugin is an older copy that cannot hand over the scripts to save them before the undo, so Studio was left as it is. Update the plugin in Setup and restart Studio";
-/// Asked after a refusal that leaves the files-only undo open.
 const OR_FILES_ONLY: &str = " \u{2014} undo the files only?";
-/// Added to a refusal that comes after the run was paused for the undo.
 const STILL_PAUSED: &str = " The run is paused; press Resume at the top of the Lead's chat.";
-/// The chosen checkpoint has no copy of Studio's scripts, but the run used Studio after it.
 const NO_PIN_AT_CHECKPOINT: &str = "Roblox Studio was not connected when that checkpoint was taken, so there is no copy of its scripts from then, and the run used Studio after it";
-/// What `.fridae/.gitignore` keeps out of the checkpoint commits: review pictures and clips (the item files stay
-/// tracked), the archive, the lock, and the scripts saved before an undo.
 const GITIGNORE_LINES: [&str; 4] = ["review/*/", "review-archive/", ".lock", "before-undo/"];
 
-/// A checkpoint to go back to, and how the report names it.
+/// A checkpoint to restore, along with report phrasing.
 pub struct Checkpoint<'a> {
-    /// When it was taken (seconds since 1970): Studio steps from then on are undone, and scripts go back to the
-    /// snapshot pinned then.
     pub at: f64,
-    /// Studio was connected, so the plugin pinned a snapshot.
     pub studio: bool,
     pub project: Option<&'a str>,
     pub commit: Option<&'a str>,
-    /// "the night began": the moment, for the report.
     pub began: &'a str,
-    /// The words for the project's restore commits; None for the night's.
     pub undoing: Option<&'a projects::Undoing<'a>>,
-    /// Studio is left alone, with this line in the report (files only, or nothing there to undo).
     pub skip_studio: Option<&'a str>,
-    /// A studio run's checkpoint: Studio goes back to the snapshot pinned at `at` and nothing else. Not exact (a night's
-    /// undo): the agents' Studio steps since `at` are undone by time, even when Studio was closed when the night began.
     pub exact: bool,
 }
 
 pub struct PutBack {
     pub studio_ok: bool,
-    /// Studio really went back (steps undone or scripts put back, or nothing had changed there).
     pub studio_done: bool,
     pub project_ok: bool,
-    /// Studio's part could not be done and nothing at all was changed (Studio restarted since the checkpoint, an old
-    /// plugin, the scripts could not be saved first): the reason. The files-only undo is still open.
     pub refused: Option<String>,
     pub lines: Vec<String>,
 }
 
-/// What `put_back` needs of Studio, so the order of its steps can be tested without one.
+/// Studio plugin interface used by `put_back` (mockable in tests).
 pub trait StudioLink {
     fn connected(&self) -> bool;
-    /// The plugin is the current copy (it can hand over the scripts and keeps a pin per checkpoint).
     fn current(&self) -> bool;
-    /// Whether Studio still has the checkpoint pinned at `at` (see `plugin::has_pin`).
     fn has_pin(&self, at: f64) -> Result<Value, String>;
-    /// Write every script's current text into `folder`, in the layout of `rbx.py project export_scripts`.
     fn save_scripts(&self, folder: &Path) -> Result<(), String>;
-    /// Undo back to the checkpoint pinned at `at` (`exact`), or the agents' steps since `at` (`plugin::revert_within`).
     fn revert(&self, at: f64, exact: bool) -> Value;
 }
 
-/// The real Studio, through the Fridae plugin.
+/// Live Roblox Studio implementation via the Fridae plugin.
 pub struct Live;
 
 impl StudioLink for Live {
-    fn connected(&self) -> bool {
-        plugin::connected()
-    }
-    fn current(&self) -> bool {
-        plugin::running_current()
-    }
-    fn has_pin(&self, at: f64) -> Result<Value, String> {
-        plugin::has_pin(at)
-    }
+    fn connected(&self) -> bool { plugin::connected() }
+    fn current(&self) -> bool { plugin::running_current() }
+    fn has_pin(&self, at: f64) -> Result<Value, String> { plugin::has_pin(at) }
+    fn revert(&self, at: f64, exact: bool) -> Value { plugin::revert_within(at, 600, exact) }
     fn save_scripts(&self, folder: &Path) -> Result<(), String> {
         let data = plugin::sources()?;
         let file = paths::work("tmp").join(format!("before-undo-{}.json", paths::random_hex(1)));
@@ -122,74 +75,41 @@ impl StudioLink for Live {
             Ok(o) if o.status.success() => Ok(()),
             Ok(o) => {
                 let said = String::from_utf8_lossy(if o.stderr.is_empty() { &o.stdout } else { &o.stderr }).trim().to_string();
-                Err(if said.is_empty() { "the script export failed".to_string() } else { said })
+                Err(if said.is_empty() { "the script export failed".into() } else { said })
             }
             Err(e) => Err(format!("the script export could not start: {e}")),
         }
     }
-    fn revert(&self, at: f64, exact: bool) -> Value {
-        plugin::revert_within(at, 600, exact)
-    }
 }
 
-/// How Studio's part of an undo went, from the plugin's answer.
 #[derive(Debug, PartialEq)]
-pub(crate) enum StudioOutcome {
-    /// Steps were undone or scripts put back.
-    Restored,
-    /// Studio had the checkpoint's snapshot and nothing differed from it.
-    NothingChanged,
-    /// Studio no longer has the checkpoint's snapshot (restarted since): nothing was touched.
-    NoSnapshot,
-    /// Not done, or only part of it (a step that is not the agent's in the way, no answer, an error).
-    Failed,
-}
+pub(crate) enum StudioOutcome { Restored, NothingChanged, NoSnapshot, Failed }
 
 pub(crate) fn studio_outcome(r: &Value) -> StudioOutcome {
-    if r["no_snapshot"] == true {
-        StudioOutcome::NoSnapshot
-    } else if r["ok"] != true || r["blocked"].is_string() {
-        StudioOutcome::Failed
-    } else if r["undone"].as_u64().unwrap_or(0) == 0 && r["scripts"].as_u64().unwrap_or(0) == 0 {
-        StudioOutcome::NothingChanged
-    } else {
-        StudioOutcome::Restored
-    }
+    if r["no_snapshot"] == true { StudioOutcome::NoSnapshot }
+    else if r["ok"] != true || r["blocked"].is_string() { StudioOutcome::Failed }
+    else if r["undone"].as_u64().unwrap_or(0) == 0 && r["scripts"].as_u64().unwrap_or(0) == 0 { StudioOutcome::NothingChanged }
+    else { StudioOutcome::Restored }
 }
 
-/// Ask Studio whether it still has the snapshot pinned at `at`: Err with the reason when it has not (or cannot say).
 fn pin_check(at: f64, link: &dyn StudioLink) -> Result<(), String> {
     match link.has_pin(at) {
-        Ok(a) => pin_missing(at, &a).map_or(Ok(()), |why| Err(why.to_string())),
+        Ok(a) => pin_missing(at, &a).map_or(Ok(()), |why| Err(why.into())),
         Err(e) => Err(format!("Studio could not say whether it still has the scripts from then ({e}), so nothing was undone")),
     }
 }
 
-/// Why Studio cannot go back to the checkpoint pinned at `at`, from `has_pin`'s answer; None when it can.
 pub(crate) fn pin_missing(at: f64, answer: &Value) -> Option<&'static str> {
-    if answer["pinned"] == true {
-        None
-    } else if answer["full"] == true && answer["oldest"].as_f64().is_some_and(|o| at < o) {
-        Some(STUDIO_PINS_FULL)
-    } else {
-        Some(STUDIO_RESTARTED)
-    }
+    if answer["pinned"] == true { None }
+    else if answer["full"] == true && answer["oldest"].as_f64().is_some_and(|o| at < o) { Some(STUDIO_PINS_FULL) }
+    else { Some(STUDIO_RESTARTED) }
 }
 
-/// Where the scripts are saved before an undo puts them back: `<project>/.fridae/before-undo/<YYYYMMDD-HHMMSS>/`
-/// (the work folder's `before-undo` for a night without a project). A second undo in the same second gets "-2".
 fn before_undo_folder(project: Option<&str>, stamp: &str) -> PathBuf {
     let base = project.map_or_else(|| paths::work("before-undo"), |p| Path::new(p).join(".fridae").join("before-undo"));
-    let mut folder = base.join(stamp);
-    let mut n = 1;
-    while folder.exists() {
-        n += 1;
-        folder = base.join(format!("{stamp}-{n}"));
-    }
-    folder
+    studio_run::unique_dir(&base, stamp)
 }
 
-/// A folder as the report names it: relative to the project when it is inside it.
 fn shown(folder: &Path, project: Option<&str>) -> String {
     project.and_then(|p| folder.strip_prefix(p).ok()).map_or_else(|| folder.display().to_string(), |r| r.display().to_string().replace('\\', "/"))
 }
@@ -198,34 +118,20 @@ fn refused(why: String) -> PutBack {
     PutBack { studio_ok: false, studio_done: false, project_ok: false, refused: Some(why.clone()), lines: vec![why] }
 }
 
-/// Put Studio and the project's files back as they were at a checkpoint. Nothing is touched when the checkpoint
-/// commit is missing from git, or when Studio's part cannot be done safely (`refused`): Studio no longer has the
-/// checkpoint's snapshot, the plugin is too old to hand over the scripts, or they could not be saved to disk first.
-/// Otherwise each part is tried whatever the other did. Before Studio's scripts go back, their text as it is now is
-/// written to `.fridae/before-undo/<time>/`, and the report names that folder.
+/// Restore Studio scripts and project files to a checkpoint, backing up current Studio scripts first.
 pub fn put_back(cp: &Checkpoint, link: &dyn StudioLink) -> PutBack {
     let mut out = PutBack { studio_ok: true, studio_done: false, project_ok: true, refused: None, lines: Vec::new() };
-    if let (Some(p), Some(c)) = (cp.project, cp.commit) {
-        if !projects::commit_exists(p, c) {
-            out.project_ok = false;
-            out.lines.push(format!("Project: {MISSING_COMMIT} Studio was left as it is too."));
-            return out;
-        }
+    if let (Some(p), Some(c)) = (cp.project, cp.commit) && !projects::commit_exists(p, c) {
+        out.project_ok = false;
+        out.lines.push(format!("Project: {MISSING_COMMIT} Studio was left as it is too."));
+        return out;
     }
     if let Some(line) = cp.skip_studio {
-        out.lines.push(line.to_string());
+        out.lines.push(line.into());
     } else if cp.at > 0.0 && (cp.studio || !cp.exact) && link.connected() {
-        if !link.current() {
-            return refused(OLD_PLUGIN.to_string());
-        }
-        if cp.exact {
-            if let Err(why) = pin_check(cp.at, link) {
-                return refused(why);
-            }
-        }
-        if let Some(p) = cp.project {
-            ensure_gitignore(Path::new(p)); // the saved scripts stay out of the restore's commits
-        }
+        if !link.current() { return refused(OLD_PLUGIN.into()); }
+        if cp.exact && let Err(why) = pin_check(cp.at, link) { return refused(why); }
+        if let Some(p) = cp.project { ensure_gitignore(Path::new(p)); }
         let folder = before_undo_folder(cp.project, &paths::stamp());
         let where_ = shown(&folder, cp.project);
         if let Err(e) = link.save_scripts(&folder) {
@@ -233,44 +139,31 @@ pub fn put_back(cp: &Checkpoint, link: &dyn StudioLink) -> PutBack {
             return refused(format!("The scripts in Studio could not be saved to {where_} before the undo ({e}), so nothing was undone"));
         }
         let r = link.revert(cp.at, cp.exact);
-        let saved = format!("Your scripts as they were are saved in {where_}.");
         match studio_outcome(&r) {
-            StudioOutcome::NoSnapshot => {
-                let _ = fs::remove_dir_all(&folder);
-                return refused(STUDIO_RESTARTED.to_string());
-            }
-            StudioOutcome::Failed => {
-                out.studio_ok = false;
-                out.lines.push(format!("Studio: {}", r["text"].as_str().unwrap_or("it did not answer.")));
-            }
-            StudioOutcome::NothingChanged if cp.exact => out.lines.push("Studio: nothing there had changed since then.".to_string()),
+            StudioOutcome::NoSnapshot => { let _ = fs::remove_dir_all(&folder); return refused(STUDIO_RESTARTED.into()); }
+            StudioOutcome::Failed => { out.studio_ok = false; out.lines.push(format!("Studio: {}", r["text"].as_str().unwrap_or("it did not answer."))); }
+            StudioOutcome::NothingChanged if cp.exact => out.lines.push("Studio: nothing there had changed since then.".into()),
             StudioOutcome::NothingChanged | StudioOutcome::Restored => out.lines.push(format!("Studio: {}", r["text"].as_str().unwrap_or(""))),
         }
         out.studio_done = out.studio_ok;
-        out.lines.push(format!("Studio: {saved}"));
+        out.lines.push(format!("Studio: Your scripts as they were are saved in {where_}."));
     } else if cp.studio {
         out.studio_ok = false;
-        out.lines.push("Studio: not connected. Open the same place in Studio (without restarting it if you can, since a restart clears its undo history), then try again.".to_string());
+        out.lines.push("Studio: not connected. Open the same place in Studio (without restarting it if you can, since a restart clears its undo history), then try again.".into());
     } else {
         out.lines.push(format!("Studio: it was not connected when {}, so there is no copy of its scripts from then; it was left as it is.", cp.began));
     }
     match (cp.project, cp.commit) {
         (Some(p), Some(c)) => match cp.undoing.map_or_else(|| projects::restore_to(p, c), |w| projects::restore_with(p, c, w)) {
             Ok(t) => out.lines.push(format!("Project: {t}")),
-            Err(e) => {
-                out.project_ok = false;
-                out.lines.push(format!("Project: {e}"));
-            }
+            Err(e) => { out.project_ok = false; out.lines.push(format!("Project: {e}")); }
         },
-        (Some(_), None) => out.lines.push("Project: its folder has no git repository, so its files could not be checkpointed and were left as they are.".to_string()),
+        (Some(_), None) => out.lines.push("Project: its folder has no git repository, so its files could not be checkpointed and were left as they are.".into()),
         _ => {}
     }
     out
 }
 
-/// Keep review media, the archive, the lock and the scripts saved before an undo out of the checkpoint commits:
-/// `<project>/.fridae/.gitignore` gets the lines it is missing (a user's own lines are kept; the project's top-level
-/// .gitignore is never touched). A file that is there but cannot be read as text is left alone.
 pub(crate) fn ensure_gitignore(project: &Path) {
     let file = project.join(".fridae").join(".gitignore");
     let have = match fs::read_to_string(&file) {
@@ -278,24 +171,16 @@ pub(crate) fn ensure_gitignore(project: &Path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(_) => return,
     };
-    let lines: Vec<&str> = have.lines().map(str::trim).collect();
-    let missing: Vec<&str> = GITIGNORE_LINES.iter().copied().filter(|l| !lines.contains(l)).collect();
-    if missing.is_empty() || fs::create_dir_all(project.join(".fridae")).is_err() {
-        return;
-    }
-    let mut text = have.clone();
-    if !text.is_empty() && !text.ends_with('\n') {
-        text.push('\n');
-    }
-    for l in missing {
-        text += l;
-        text.push('\n');
-    }
+    let lines: Vec<_> = have.lines().map(str::trim).collect();
+    let missing: Vec<_> = GITIGNORE_LINES.iter().copied().filter(|l| !lines.contains(l)).collect();
+    if missing.is_empty() || fs::create_dir_all(project.join(".fridae")).is_err() { return; }
+    let mut text = have;
+    if !text.is_empty() && !text.ends_with('\n') { text.push('\n'); }
+    for l in missing { text.push_str(l); text.push('\n'); }
     let _ = crate::promo::write_atomic(&file, text.as_bytes());
 }
 
-/// What a checkpoint saved: the commit (None without git, or when git failed: `git_failed`), whether Studio was
-/// connected (so the plugin pinned the scripts), and when.
+/// Snapshot metadata recorded when a checkpoint is taken.
 pub struct Saved {
     pub commit: Option<String>,
     pub git_failed: bool,
@@ -305,46 +190,31 @@ pub struct Saved {
 
 fn checkpoint_entry(stage: &str, saved: &Saved) -> Value {
     let mut e = json!({"stage": stage, "commit": saved.commit, "studio": saved.studio, "at": saved.at});
-    if saved.git_failed {
-        e["git"] = json!("failed");
-    }
+    if saved.git_failed { e["git"] = json!("failed"); }
     e
 }
 
-/// Append a finished stage's checkpoint to a run that is on, only while that stage is still done (a request taken
-/// after an undo put the stage back must not add one). Returns whether it was written.
 fn add_checkpoint(project: &Path, stage: &str, saved: &Saved) -> Result<bool, String> {
     change_run(project, |run| {
         let done = run["stages"].as_array().is_some_and(|l| l.iter().any(|s| s["id"] == stage && s["status"] == "done"));
-        if !run.is_object() || run["on"] != true || !done {
-            return (false, false);
-        }
-        if !run["checkpoints"].is_array() {
-            run["checkpoints"] = json!([]);
-        }
+        if !run.is_object() || run["on"] != true || !done { return (false, false); }
+        if !run["checkpoints"].is_array() { run["checkpoints"] = json!([]); }
         run["checkpoints"].as_array_mut().map(|list| list.push(checkpoint_entry(stage, saved)));
         (true, true)
     })
 }
 
-/// The run's first checkpoint, "start": written by its Lead's night checkpoint, only while the run has none (a
-/// Lead adopting the run later, or a message to it, keeps the first).
 fn record_start_in(project: &Path, lead: &str, saved: &Saved) -> Result<bool, String> {
     change_run(project, |run| {
         let empty = run["checkpoints"].as_array().is_none_or(|l| l.is_empty());
-        if !run.is_object() || !running(run) || run["lead"] != lead || !empty {
-            return (false, false);
-        }
+        if !run.is_object() || !running(run) || run["lead"] != lead || !empty { return (false, false); }
         run["checkpoints"] = json!([checkpoint_entry("start", saved)]);
         (true, true)
     })
 }
 
-pub fn record_start(project: &str, lead: &str, saved: &Saved) {
-    let _ = record_start_in(Path::new(project), lead, saved);
-}
+pub fn record_start(project: &str, lead: &str, saved: &Saved) { let _ = record_start_in(Path::new(project), lead, saved); }
 
-/// The checkpoint to go back to: the newest one of `stage` ("start" or a stage id), or the newest of all.
 fn pick_checkpoint(run: &Value, stage: Option<&str>) -> Result<(usize, Value), String> {
     let list = run["checkpoints"].as_array().filter(|l| !l.is_empty()).ok_or(NO_CHECKPOINTS)?;
     let i = match stage.map(str::trim).filter(|s| !s.is_empty()) {
@@ -354,8 +224,6 @@ fn pick_checkpoint(run: &Value, stage: Option<&str>) -> Result<(usize, Value), S
     Ok((i, list[i].clone()))
 }
 
-/// The run as it was at checkpoint `idx`: stages finished after it are to do again (or under way, if they had begun
-/// before it), stages begun after it are to do, later checkpoints go, and the run is paused. Returns the stages put back.
 fn rewind(run: &mut Value, idx: usize) -> Vec<String> {
     let at = run["checkpoints"][idx]["at"].as_f64().unwrap_or(0.0);
     let mut undone = Vec::new();
@@ -367,222 +235,129 @@ fn rewind(run: &mut Value, idx: usize) -> Vec<String> {
             _ => None,
         };
         if let Some(status) = back {
-            s["status"] = json!(status);
-            s["ended"] = json!(0);
-            if status == "todo" {
-                s["started"] = json!(0);
-            }
-            undone.push(s["id"].as_str().unwrap_or("").to_string());
+            (s["status"], s["ended"]) = (json!(status), json!(0));
+            if status == "todo" { s["started"] = json!(0); }
+            undone.push(s["id"].as_str().unwrap_or("").into());
         }
     }
     let stages = run["stages"].as_array().cloned().unwrap_or_default();
     let pick = |status: &str| stages.iter().rev().find(|s| s["status"] == status).and_then(|s| s["id"].as_str()).map(str::to_string);
     run["stage"] = json!(pick("doing").or_else(|| pick("done")).unwrap_or_default());
-    if let Some(list) = run["checkpoints"].as_array_mut() {
-        list.truncate(idx + 1);
-    }
+    if let Some(list) = run["checkpoints"].as_array_mut() { list.truncate(idx + 1); }
     run["paused"] = json!(true);
     undone
 }
 
-/// Move the review items filed after `at` (and their pictures) to `.fridae/review-archive/undo-<stamp>/`, so Review
-/// does not show work that was undone. An item one of them replaced is open again ("changes"). Returns how many
-/// moved, what could not be moved, and the folder. Call under the project's lock.
 fn archive_after(project: &Path, at: f64, stamp: u64) -> (usize, Vec<String>, PathBuf, Vec<String>) {
-    let all: Vec<(PathBuf, Value)> = item_files(project).into_iter().filter_map(|(_, p)| read_obj(&p).map(|v| (p, v))).collect();
-    let later: Vec<&(PathBuf, Value)> = all.iter().filter(|(_, i)| i["created"].as_f64().unwrap_or(0.0) > at).collect();
-    let mut entries: Vec<PathBuf> = Vec::new();
+    let all: Vec<_> = item_files(project).into_iter().filter_map(|(_, p)| read_obj(&p).map(|v| (p, v))).collect();
+    let later: Vec<_> = all.iter().filter(|(_, i)| i["created"].as_f64().unwrap_or(0.0) > at).collect();
+    let mut entries = Vec::new();
     for (file, _) in &later {
         entries.push(file.clone());
         let folder = file.with_extension("");
-        if folder.is_dir() {
-            entries.push(folder);
-        }
+        if folder.is_dir() { entries.push(folder); }
     }
     let (dest, failed) = studio_run::archive_entries(project, &format!("undo-{stamp}"), entries);
-    let moved: Vec<&Value> = later.iter().filter(|(f, _)| !f.exists()).map(|(_, i)| i).collect();
-    let replaced: Vec<&str> = moved.iter().filter_map(|i| i["replaces"].as_str()).filter(|r| !r.is_empty()).collect();
+    let moved: Vec<_> = later.iter().filter(|(f, _)| !f.exists()).map(|(_, i)| i).collect();
+    let replaced: Vec<_> = moved.iter().filter_map(|i| i["replaces"].as_str()).filter(|r| !r.is_empty()).collect();
     let mut reopened = Vec::new();
     for (file, item) in &all {
         if file.exists() && item["status"] == "superseded" && item["id"].as_str().is_some_and(|id| replaced.contains(&id)) {
             let mut item = item.clone();
             item["status"] = json!("changes");
-            if write_json(file, &item).is_ok() {
-                reopened.push(item["id"].as_str().unwrap_or("").to_string());
-            }
+            if write_json(file, &item).is_ok() { reopened.push(item["id"].as_str().unwrap_or("").into()); }
         }
     }
     (moved.len(), failed, dest, reopened)
 }
 
-/// Items an undo opened again are handed to the Lead again: their "<id>:changes" read marks go.
 fn forget_read(run: &mut Value, reopened: &[String]) {
-    let marks: Vec<String> = reopened.iter().map(|id| format!("{id}:changes")).collect();
+    let marks: Vec<_> = reopened.iter().map(|id| format!("{id}:changes")).collect();
     if let Some(list) = run.get_mut("read_decisions").and_then(Value::as_array_mut) {
         list.retain(|m| !m.as_str().is_some_and(|m| marks.iter().any(|x| x == m)));
     }
 }
 
-/// The Lead or any helper working on this game: undo waits for them. A swarm's members work in copies of their own
-/// (`swarm-trees`), so they count by the project their run is for.
 pub(crate) fn run_busy(project: &str, lead: &str) -> bool {
     agents::agents().iter().any(|a| {
-        a.busy()
-            && (a.id == lead
-                || (a.team().is_some() && a.project().is_some_and(|p| projects::same(&p, project)))
-                || crate::swarm::project_of(&a.id).is_some_and(|p| projects::same(&p, project)))
+        a.busy() && (a.id == lead
+            || (a.team().is_some() && a.project().is_some_and(|p| projects::same(&p, project)))
+            || crate::swarm::project_of(&a.id).is_some_and(|p| projects::same(&p, project)))
     })
 }
 
-/// How the report names a checkpoint.
 fn checkpoint_name(stage: &str) -> String {
-    if stage == "start" { "the start of the run".to_string() } else { format!("the end of the {stage} stage") }
+    if stage == "start" { "the start of the run".into() } else { format!("the end of the {stage} stage") }
 }
 
-fn refuse(why: &str) -> Value {
-    json!({"ok": false, "error": why, "text": why})
-}
+fn refuse(why: &str) -> Value { json!({"ok": false, "error": why, "text": why}) }
+fn offer_files_only(why: &str) -> Value { json!({"ok": false, "error": why, "text": why, "files_only": true}) }
 
-/// A refusal that leaves the files-only undo open (the window then offers "Undo the files only").
-fn offer_files_only(why: &str) -> Value {
-    json!({"ok": false, "error": why, "text": why, "files_only": true})
-}
-
-/// Games with an undo going on in this app: a second one at the same time is refused.
 static UNDOING: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
 struct Undoing(String);
 
 impl Undoing {
     fn take(project: &str) -> Option<Undoing> {
         let mut busy = UNDOING.lock().unwrap();
-        if busy.iter().any(|p| projects::same(p, project)) {
-            return None;
-        }
-        busy.push(project.to_string());
-        Some(Undoing(project.to_string()))
+        if busy.iter().any(|p| projects::same(p, project)) { return None; }
+        busy.push(project.into());
+        Some(Undoing(project.into()))
     }
 }
-
 impl Drop for Undoing {
-    fn drop(&mut self) {
-        UNDOING.lock().unwrap().retain(|p| p != &self.0);
-    }
+    fn drop(&mut self) { UNDOING.lock().unwrap().retain(|p| p != &self.0); }
 }
 
-/// POST /api/studio-run {action: "undo", path, stage?, files_only?}: the game back to a checkpoint of its run (the
-/// newest when no stage is given). The run is paused and its Lead's next carry-on dropped first; then the undo is
-/// refused while the Lead or an expert is working (or about to: a turn being sent counts), while another undo of the
-/// game runs, and, unless `files_only` (Studio is then left as it is), when Studio's part cannot be done: Studio
-/// closed although the run used it since that checkpoint, Studio restarted since (no snapshot), an old plugin, or the
-/// scripts could not be saved first. A refusal changes nothing but the pause. The run is left paused.
-pub fn undo(project: &str, stage: Option<&str>, files_only: bool) -> Value {
-    undo_with(project, stage, files_only, &Live)
-}
+/// POST /api/studio-run {action: "undo", path, stage?, files_only?}: restore a studio run to a checkpoint.
+pub fn undo(project: &str, stage: Option<&str>, files_only: bool) -> Value { undo_with(project, stage, files_only, &Live) }
 
 fn undo_with(project: &str, stage: Option<&str>, files_only: bool, link: &dyn StudioLink) -> Value {
     let Some(_one) = Undoing::take(project) else { return refuse(ALREADY_UNDOING) };
     let dir = Path::new(project);
     let Some(run) = read_run(dir).filter(|r| r["on"] == true) else { return refuse(NO_RUN) };
-    let (idx, cp) = match pick_checkpoint(&run, stage) {
-        Ok(found) => found,
-        Err(e) => return refuse(&e),
-    };
-    if cp["git"] == "failed" {
-        return refuse(GIT_FAILED);
-    }
-    if cp["commit"].as_str().is_some_and(|c| !projects::commit_exists(project, c)) {
-        return refuse(MISSING_COMMIT);
-    }
-    let at = cp["at"].as_f64().unwrap_or(0.0);
-    let cp_studio = cp["studio"] == true;
-    // Studio's part is checked before anything changes, so a refusal here leaves the run as it was (not even paused)
-    let connected = link.connected();
+    let (idx, cp) = match pick_checkpoint(&run, stage) { Ok(f) => f, Err(e) => return refuse(&e) };
+    if cp["git"] == "failed" { return refuse(GIT_FAILED); }
+    if cp["commit"].as_str().is_some_and(|c| !projects::commit_exists(project, c)) { return refuse(MISSING_COMMIT); }
+    let (at, cp_studio, connected) = (cp["at"].as_f64().unwrap_or(0.0), cp["studio"] == true, link.connected());
     let list = run["checkpoints"].as_array().cloned().unwrap_or_default();
-    let used_studio = list[idx..].iter().any(|c| c["studio"] == true);
-    let later_used = list[idx + 1..].iter().any(|c| c["studio"] == true);
     if !files_only {
-        if !connected && used_studio {
-            return offer_files_only(STUDIO_CLOSED);
-        }
-        // no copy of the scripts at the chosen checkpoint, but the run worked in Studio after it: Studio cannot go back
-        if !cp_studio && later_used {
-            return offer_files_only(&format!("{NO_PIN_AT_CHECKPOINT}{OR_FILES_ONLY}"));
-        }
+        if !connected && list[idx..].iter().any(|c| c["studio"] == true) { return offer_files_only(STUDIO_CLOSED); }
+        if !cp_studio && list[idx + 1..].iter().any(|c| c["studio"] == true) { return offer_files_only(&format!("{NO_PIN_AT_CHECKPOINT}{OR_FILES_ONLY}")); }
         if connected && cp_studio && at > 0.0 {
-            if !link.current() {
-                return offer_files_only(&format!("{OLD_PLUGIN}{OR_FILES_ONLY}"));
-            }
-            if let Err(why) = pin_check(at, link) {
-                return offer_files_only(&format!("{why}{OR_FILES_ONLY}"));
-            }
+            if !link.current() { return offer_files_only(&format!("{OLD_PLUGIN}{OR_FILES_ONLY}")); }
+            if let Err(why) = pin_check(at, link) { return offer_files_only(&format!("{why}{OR_FILES_ONLY}")); }
         }
     }
     let lead = run["lead"].as_str().unwrap_or("").to_string();
-    // then the run is paused and the Lead's next carry-on dropped (the flag Stop uses), so nothing new starts;
-    // only then is it checked that nobody is working, a turn being sent included
-    let _ = change_run(dir, |r| {
-        let go = r.is_object() && r["paused"] != true;
-        if go {
-            r["paused"] = json!(true);
-        }
-        (go, ())
-    });
+    let _ = change_run(dir, |r| { let go = r.is_object() && r["paused"] != true; if go { r["paused"] = json!(true); } (go, ()) });
     let live = agents::get(&lead);
-    if let Some(l) = &live {
-        l.halt();
-    }
-    if run_busy(project, &lead) {
-        return refuse(BUSY);
-    }
-    let skip_studio = if files_only {
-        Some("Studio: left as it is (you chose to undo the files only).")
-    } else if !connected {
-        Some("Studio: not connected now, and it was not connected at this checkpoint or any later one, so it was left as it is.")
-    } else {
-        None
-    };
+    if let Some(l) = &live { l.halt(); }
+    if run_busy(project, &lead) { return refuse(BUSY); }
+    let skip_studio = if files_only { Some("Studio: left as it is (you chose to undo the files only).") }
+        else if !connected { Some("Studio: not connected now, and it was not connected at this checkpoint or any later one, so it was left as it is.") }
+        else { None };
     let name = checkpoint_name(cp["stage"].as_str().unwrap_or(""));
     let log = live.as_ref().map(|l| l.run_log()).unwrap_or_else(|| agents::saved_run_log(&lead));
-    let since: Vec<&Value> = log.iter().filter(|s| s["t"].as_f64().unwrap_or(0.0) >= at).collect();
+    let since: Vec<_> = log.iter().filter(|s| s["t"].as_f64().unwrap_or(0.0) >= at).collect();
     let undo_commit = format!("Undo the studio run to {name} (Fridae)");
     let words = projects::Undoing { whose: "run's", end_commit: "Before undoing the studio run (kept in history)", undo_commit: &undo_commit };
-    let back = put_back(
-        &Checkpoint {
-            at,
-            studio: cp_studio,
-            project: Some(project),
-            commit: cp["commit"].as_str(),
-            began: "the checkpoint was taken",
-            undoing: Some(&words),
-            skip_studio,
-            exact: true,
-        },
-        link,
-    );
-    if let Some(why) = &back.refused {
-        return offer_files_only(&format!("{why}{OR_FILES_ONLY}{STILL_PAUSED}"));
-    }
+    let back = put_back(&Checkpoint {
+        at, studio: cp_studio, project: Some(project), commit: cp["commit"].as_str(),
+        began: "the checkpoint was taken", undoing: Some(&words), skip_studio, exact: true,
+    }, link);
+    if let Some(why) = &back.refused { return offer_files_only(&format!("{why}{OR_FILES_ONLY}{STILL_PAUSED}")); }
     let mut lines = vec![format!("Back to {name}{}.", if files_only { " (the files only)" } else { "" })];
     if !since.is_empty() {
-        let mut who: Vec<&str> = Vec::new();
-        for s in &since {
-            let by = s["by"].as_str().unwrap_or("");
-            if !who.contains(&by) {
-                who.push(by);
-            }
-        }
+        let mut who = Vec::new();
+        for s in &since { let by = s["by"].as_str().unwrap_or(""); if !who.contains(&by) { who.push(by); } }
         lines.push(format!("In Studio since then: {} step{} by {}.", since.len(), if since.len() == 1 { "" } else { "s" }, who.join(", ")));
     }
     lines.extend(back.lines);
     let mut ok = back.studio_ok && back.project_ok;
-    // the run's own record goes back only when the files did, so a failed try can be repeated from the same place
     if back.project_ok {
         let stamp = paths::now_secs() as u64;
         let changed = change_run(dir, |r| {
-            if !r.is_object() {
-                return (false, None);
-            }
+            if !r.is_object() { return (false, None); }
             let undone = rewind(r, idx);
             let (moved, failed, dest, reopened) = archive_after(dir, at, stamp);
             forget_read(r, &reopened);
@@ -590,25 +365,19 @@ fn undo_with(project: &str, stage: Option<&str>, files_only: bool, link: &dyn St
         });
         match changed {
             Ok(Some((undone, (moved, failed, dest)))) => {
-                lines.push(if undone.is_empty() { "Run: no stage was finished after that checkpoint.".to_string() } else { format!("Run: to do again: {}.", undone.join(", ")) });
+                lines.push(if undone.is_empty() { "Run: no stage was finished after that checkpoint.".into() } else { format!("Run: to do again: {}.", undone.join(", ")) });
                 if moved > 0 {
                     let rel = dest.strip_prefix(dir).map(|p| p.display().to_string()).unwrap_or_else(|_| dest.display().to_string());
                     lines.push(if moved == 1 { format!("Review: 1 item filed since then was moved to {rel}.") } else { format!("Review: {moved} items filed since then were moved to {rel}.") });
                 }
-                if !failed.is_empty() {
-                    ok = false;
-                    lines.push(format!("Review: could not move these into the archive: {}.", failed.join(", ")));
-                }
+                if !failed.is_empty() { ok = false; lines.push(format!("Review: could not move these into the archive: {}.", failed.join(", "))); }
             }
-            Ok(None) => lines.push("Run: its file is gone, so its stages were left as they are.".to_string()),
-            Err(e) => {
-                ok = false;
-                lines.push(format!("Run: {e}"));
-            }
+            Ok(None) => lines.push("Run: its file is gone, so its stages were left as they are.".into()),
+            Err(e) => { ok = false; lines.push(format!("Run: {e}")); }
         }
     }
-    lines.push("The run is paused. Press Resume at the top of the Lead's chat when it should carry on.".to_string());
-    lines.push("The run's task cards were kept.".to_string());
+    lines.push("The run is paused. Press Resume at the top of the Lead's chat when it should carry on.".into());
+    lines.push("The run's task cards were kept.".into());
     let text = lines.join("\n");
     if let Some(l) = &live {
         if ok {
@@ -622,7 +391,6 @@ fn undo_with(project: &str, stage: Option<&str>, files_only: bool, link: &dyn St
     if ok { json!({"ok": true, "text": text}) } else { json!({"ok": false, "text": text, "error": text}) }
 }
 
-/// What the Lead is told went back: only what really did.
 fn what_went_back(files: bool, studio: bool) -> &'static str {
     match (files, studio) {
         (true, true) => "the game's files and Studio were put back",
@@ -632,25 +400,19 @@ fn what_went_back(files: bool, studio: bool) -> &'static str {
     }
 }
 
-/// Take a checkpoint now: `.fridae/.gitignore` made sure of, Studio's scripts pinned, the project's files committed.
+/// Take a checkpoint now: ensure `.fridae/.gitignore`, pin Studio scripts, and commit project files.
 pub fn take(project: &str, message: &str) -> Saved {
     ensure_gitignore(Path::new(project));
     let at = paths::now_secs();
     plugin::pin(at);
-    let studio = plugin::connected();
-    let repo = projects::is_repo(project);
+    let (studio, repo) = (plugin::connected(), projects::is_repo(project));
     let commit = projects::checkpoint(project, message);
     Saved { git_failed: repo && commit.is_none(), commit, studio, at }
 }
 
-/// What the game's run says about one chat: it leads the run and the run is going (not finished, not ended), the run
-/// already has its "start" checkpoint, or the run it led was ended in Review.
+/// Summary of how a chat relates to a project's studio run.
 #[derive(Default, Clone, Copy, Debug, PartialEq)]
-pub struct LeadOf {
-    pub leads: bool,
-    pub started: bool,
-    pub ended: bool,
-}
+pub struct LeadOf { pub leads: bool, pub started: bool, pub ended: bool }
 
 pub fn lead_of(project: &str, id: &str) -> LeadOf {
     let Some(r) = read_run(Path::new(project)) else { return LeadOf::default() };
@@ -660,7 +422,7 @@ pub fn lead_of(project: &str, id: &str) -> LeadOf {
     LeadOf { leads, started, ended: mine && r["on"] != true && r["ended"].is_number() }
 }
 
-/// Whether `id` leads the game's run and the run is paused.
+/// Whether `id` leads the project's paused studio run.
 pub fn paused_lead(project: &str, id: &str) -> bool {
     read_run(Path::new(project)).is_some_and(|r| running(&r) && r["paused"] == true && r["lead"] == id)
 }
@@ -668,62 +430,47 @@ pub fn paused_lead(project: &str, id: &str) -> bool {
 fn pause_run(agent: &Agent, note: Option<&str>) {
     let Some(project) = agent.project() else { return };
     let dir = Path::new(&project);
-    if !studio_run::run_file(dir).is_file() {
-        return;
-    }
+    if !studio_run::run_file(dir).is_file() { return; }
     let _ = change_run(dir, |r| {
         let go = r.is_object() && running(r) && r["lead"] == agent.id.as_str() && (note.is_some() || r["paused"] != true);
         if go {
             r["paused"] = json!(true);
-            if let Some(n) = note {
-                r["note"] = json!(n);
-            }
+            if let Some(n) = note { r["note"] = json!(n); }
         }
         (go, ())
     });
 }
 
-/// Stop pressed on a studio run's Lead: the run is paused (Review shows Paused, not Working).
+/// Pause a studio run when its Lead is stopped.
 pub fn pause_if_lead(agent: &Agent) {
-    if let Some(_) = agent.project() {
-        // (only the Lead's own run stops waiting for its limit: Stop on another chat of the game leaves it)
-        crate::orchestrator::LIMIT_RECOVERY.cancel_for_lead(&agent.id);
-    }
+    if agent.project().is_some() { crate::orchestrator::LIMIT_RECOVERY.cancel_for_lead(&agent.id); }
     pause_run(agent, None);
 }
 
-/// A run that stopped by itself (out of usage, or three failed turns) is paused with the reason in "note"; Resume
-/// clears both. Only this chat's own going run is touched.
-pub fn pause_with_note(agent: &Agent, note: &str) {
-    pause_run(agent, Some(note));
-}
+/// Pause a studio run with a reason note (e.g. usage limit or repeated failures).
+pub fn pause_with_note(agent: &Agent, note: &str) { pause_run(agent, Some(note)); }
 
-/// Take a finished stage's checkpoint and append it (only while the stage is still done).
 fn take_stage_checkpoint(req: &Value) {
     let Some(project) = studio_run::project_of(req["project"].as_str().unwrap_or("")) else { return };
     let stage = req["stage"].as_str().unwrap_or("");
     let dir = Path::new(&project);
-    if !STAGES.contains(&stage) || !read_run(dir).is_some_and(|r| r["on"] == true) {
-        return;
-    }
+    if !STAGES.contains(&stage) || !read_run(dir).is_some_and(|r| r["on"] == true) { return; }
     let saved = take(&project, &format!("After the {stage} stage of the studio run (Fridae checkpoint)"));
     let _ = add_checkpoint(dir, stage, &saved);
 }
 
-/// Requests left from when the app was closed came too late to be their stage's checkpoint: cleared once, then watched.
+/// Watch `WORK/stage-requests/` for completed stage checkpoint requests.
 pub fn watch() {
     let dir = paths::work("stage-requests");
     let _ = fs::remove_dir_all(&dir);
     loop {
         thread::sleep(crate::agents::watch_nap());
-        let mut found: Vec<PathBuf> = fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect();
-        found.sort(); // oldest first: the ids start with the time
+        let mut found: Vec<_> = fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect();
+        found.sort();
         for path in found {
             let req = fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok());
             let _ = fs::remove_file(&path);
-            if let Some(req) = req {
-                take_stage_checkpoint(&req);
-            }
+            if let Some(req) = req { take_stage_checkpoint(&req); }
         }
     }
 }

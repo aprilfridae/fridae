@@ -1,67 +1,31 @@
-//! Agents starting other agents. A tool writes a request file; this picks it up,
-//! starts a worker or a reviewer in its own chat, and writes the outcome back.
-//!
-//!   work/team-requests/<id>.json   {"id", "from", "role", "name", "task"}
-//!   work/team-results/<id>.json    {"id", "agent", "name", "role", "status", "reason", "text"}
-//!
-//! Studio mode adds a named expert: the request also has "expert", "expert_name", "expert_text" and "writes"
-//! (the tool read them from the roster; this never does), and the result "expert". Only one expert that changes the
-//! game ("writes") runs per project at a time.
-//!
-//! A request may also name "ai" and "model"; `expert_ai::resolve` decides where the helper runs (the user's Setup >
-//! Experts table first), and the result then carries "ai", "model" (the model it runs on, named even when it is the
-//! AI's default) and, whenever that is not what was asked for or there is something the Lead should know about it,
-//! "note". A choice that cannot be honoured is a refusal with its reason.
-//!
-//!   work/team-models.json          what each AI offers, kept up to date here for `rbx_team` action "models"
+//! Agents starting other agents via `work/team-requests/<id>.json` -> `work/team-results/<id>.json`
+//! and keeping `work/team-models.json` updated for `rbx_team` action "models".
 
-use std::{
-    collections::HashMap,
-    fs,
-    path::Path,
-    sync::{Arc, Mutex},
-    thread,
-    time::Duration,
-};
+use std::{collections::HashMap, fs, path::Path, sync::{Arc, Mutex}, thread, time::Duration};
 
 use serde_json::{Value, json};
 
-use crate::{
-    agents::{self, Agent},
-    expert_ai, paths, studio_run,
-};
+use crate::{agents::{self, Agent}, expert_ai, paths, studio_run};
 
 fn write_result(id: &str, value: Value) {
     let dir = paths::work("team-results");
     let _ = fs::create_dir_all(&dir);
-    let tmp = dir.join(format!("{id}.tmp"));
-    if fs::write(&tmp, value.to_string()).is_ok() {
-        let _ = fs::rename(&tmp, dir.join(format!("{id}.json")));
-    }
+    let _ = crate::promo::write_atomic(&dir.join(format!("{id}.json")), value.to_string().as_bytes());
 }
 
-/// The writer places in use: project folder -> the title of the helper holding it. In memory only: it starts empty,
-/// as it should, because no helper survives a restart.
 static WRITERS: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
-
 fn with_writers<T>(f: impl FnOnce(&mut HashMap<String, String>) -> T) -> T {
     f(WRITERS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new))
 }
 
-/// A project as `WRITERS` keys it: one project however its path is written (either slash, a slash at the end; any
-/// case where the system ignores case), so two chats that name it differently never both get the Studio turn.
 fn writer_key(project: &str) -> String {
     let key = project.replace('\\', "/");
     let key = key.trim_end_matches('/');
     if cfg!(any(windows, target_os = "macos")) { key.to_lowercase() } else { key.to_string() }
 }
 
-/// Take the project's one Studio turn for `agent_name`, or say who has it. Since the swarm, file work runs in parallel
-/// (each writer in its own copy, `swarm`): only changes inside the live Studio place take turns. Readers never need it.
 fn writer_gate(held: &mut HashMap<String, String>, project: &str, agent_name: &str, writes: bool) -> Result<(), String> {
-    if !writes {
-        return Ok(());
-    }
+    if !writes { return Ok(()); }
     if let Some(who) = held.get(project) {
         return Err(format!("Another member has the Studio turn right now ({who}). Do work that needs no Studio, then ask again."));
     }
@@ -69,123 +33,69 @@ fn writer_gate(held: &mut HashMap<String, String>, project: &str, agent_name: &s
     Ok(())
 }
 
-/// A helper that held the writer place lets go of it (only once, however many ways its chat ends).
+/// Release the Studio writer slot held by `agent` (idempotent).
 pub fn release(agent: &Agent) {
-    if let Some(project) = agent.take_writer() {
-        with_writers(|w| w.remove(&project));
-    }
+    if let Some(project) = agent.take_writer() { with_writers(|w| w.remove(&project)); }
 }
 
-/// "Coder: Shop menu", cut to the 34 characters every chat title gets.
-fn expert_title(expert_name: &str, name: &str) -> String {
-    format!("{expert_name}: {name}").chars().take(34).collect()
-}
+fn expert_title(expert_name: &str, name: &str) -> String { format!("{expert_name}: {name}").chars().take(34).collect() }
 
-/// Studio's run file carries a note the page shows ("slots": waiting for a free agent slot). Only touches a run that exists.
 fn set_slots_note(project: &str, on: bool) {
     let dir = Path::new(project);
-    if !studio_run::run_file(dir).is_file() {
-        return;
-    }
+    if !studio_run::run_file(dir).is_file() { return; }
     let _ = studio_run::change_run(dir, |run| {
-        if !run.is_object() {
-            return (false, ());
-        }
-        if on {
-            if run["note"] == "slots" {
-                return (false, ());
-            }
-            run["note"] = json!("slots");
-        } else if run["note"] == "slots" {
-            run.as_object_mut().map(|o| o.remove("note"));
-        } else {
-            return (false, ());
-        }
+        if !run.is_object() || (on && run["note"] == "slots") || (!on && run["note"] != "slots") { return (false, ()); }
+        if on { run["note"] = json!("slots"); } else { run.as_object_mut().map(|o| o.remove("note")); }
         (true, ())
     });
 }
 
-/// The limit on experts working at once. None when there is room for one more.
 fn experts_limit(working: usize, max: u64) -> Option<String> {
     (working as u64 >= max).then(|| format!("The run already has {working} experts working (the limit is {max}). Wait for one, then start this one."))
 }
 
-/// How many of a Lead's experts may work at once: the user's ceiling (`swarm::ceiling`, Setup > Experts), or a
-/// running studio run's own "max_experts" when that is lower.
 fn expert_max(run: Option<&Value>, ceiling: usize) -> u64 {
-    let own = run.and_then(|r| r["max_experts"].as_u64()).filter(|n| (1..=agents::MAX_AGENTS as u64).contains(n));
-    own.map_or(ceiling as u64, |n| n.min(ceiling as u64))
+    run.and_then(|r| r["max_experts"].as_u64()).filter(|n| (1..=agents::MAX_AGENTS as u64).contains(n)).map_or(ceiling as u64, |n| n.min(ceiling as u64))
 }
 
-/// For a request from a Lead: refused when as many of its helpers as the ceiling allows are at work (a helper counts
-/// until its result is handed back, or again while it works after being resumed; the Librarian is not counted).
 fn over_expert_limit(lead: &Agent, project: &str) -> Option<String> {
     let run = studio_run::read_run(Path::new(project)).filter(|r| studio_run::running(r) && r["lead"] == lead.id.as_str());
     let max = expert_max(run.as_ref(), crate::swarm::ceiling());
-    let working = agents::agents()
-        .iter()
-        .filter(|a| a.parent().as_deref() == Some(lead.id.as_str()) && a.team().is_some() && a.holds_slot() && !crate::swarm::is_librarian(&a.id))
-        .count();
+    let working = agents::agents().iter().filter(|a| a.parent().as_deref() == Some(lead.id.as_str()) && a.team().is_some() && a.holds_slot() && !crate::swarm::is_librarian(&a.id)).count();
     experts_limit(working, max)
 }
 
 pub const SLOT_FREE: &str = "An agent slot is free. Carry on.";
 
-/// A slot came free (a helper finished, or a chat was closed): every waiting Lead whose run has the note "slots" gets
-/// the note cleared and is woken with SLOT_FREE.
+/// Wake every waiting Lead whose run has the `"slots"` note, clearing the note first.
 pub fn slot_freed() {
     for lead in agents::agents() {
-        // (tests share the list of chats: another test's turn ending must not wake this test's waiting Lead)
         #[cfg(test)]
-        if !lead.of_this_test() {
-            continue;
-        }
-        if lead_to_wake(&lead) {
-            lead.wake_studio(SLOT_FREE);
-        }
+        if !lead.of_this_test() { continue; }
+        if lead_to_wake(&lead) { lead.wake_studio(SLOT_FREE); }
     }
 }
 
-/// Whether this chat is a waiting Lead of a running, unpaused run with the note "slots"; if so the note is cleared
-/// (under the lock), so it is woken once.
 fn lead_to_wake(lead: &Agent) -> bool {
-    if lead.role().is_some() || !lead.studio_waiting() {
-        return false;
-    }
+    if lead.role().is_some() || !lead.studio_waiting() { return false; }
     let Some(project) = lead.project() else { return false };
     let dir = Path::new(&project);
-    if !studio_run::run_file(dir).is_file() {
-        return false;
-    }
+    if !studio_run::run_file(dir).is_file() { return false; }
     studio_run::change_run(dir, |run| {
         let go = run.is_object() && studio_run::running(run) && run["paused"] != true && run["lead"] == lead.id.as_str() && run["note"] == "slots";
-        if go {
-            run.as_object_mut().map(|o| o.remove("note"));
-        }
+        if go { run.as_object_mut().map(|o| o.remove("note")); }
         (go, go)
-    })
-    .unwrap_or(false)
+    }).unwrap_or(false)
 }
 
-/// Why a helper cannot start (or a finished one take a message): every agent slot is in use.
+/// Refusal reasons surfaced to waiting leads.
 pub const NO_SLOT: &str = "All agent slots are in use. Wait for one to finish, or close a chat.";
-
-/// Why an expert is not started for the Lead of a run that was ended in Review.
 pub const RUN_ENDED: &str = "This project's studio run was ended.";
-/// What a Lead is told when it tries to start an expert that changes the game while Studio cannot be reached.
 pub const NO_STUDIO: &str = "Roblox Studio is not open, or the Fridae plugin is not connected, so an expert that changes the game cannot work yet. Put one card on the board under needs asking the user to open the game in Roblox Studio, do work that needs no Studio, and start this expert again when that card is done.";
 
-/// An expert that changes the game needs Studio: without it the expert would only spend the user's AI plan.
-fn needs_studio(writes: bool, studio_open: bool) -> Option<&'static str> {
-    (writes && !studio_open).then_some(NO_STUDIO)
-}
+fn needs_studio(writes: bool, studio_open: bool) -> Option<&'static str> { (writes && !studio_open).then_some(NO_STUDIO) }
+fn studio_open() -> bool { cfg!(test) || crate::plugin::connected() }
 
-/// Whether Studio's edit session is talking to the app. Tests have no Studio, and test the rule through `needs_studio`.
-fn studio_open() -> bool {
-    cfg!(test) || crate::plugin::connected()
-}
-
-/// `rbx_team` action "studio_turn": {"op": "studio", "from": agent id, "turn": "take" | "give" | "status"}.
 fn studio_turn(req: &Value) -> Value {
     let Some(agent) = agents::get(req["from"].as_str().unwrap_or("")) else {
         return json!({"status": "refused", "reason": "The Studio turn is only for agents inside the app."});
@@ -195,34 +105,21 @@ fn studio_turn(req: &Value) -> Value {
     let text = match req["turn"].as_str().unwrap_or("status") {
         "take" if agent.writer().is_some() => "You already have the Studio turn. Give it back with op 'give' when your Studio part is done.".to_string(),
         "take" => {
-            if let Some(why) = needs_studio(true, studio_open()) {
-                return json!({"status": "refused", "reason": why});
-            }
-            if let Err(why) = with_writers(|w| writer_gate(w, &key, &agent.name(), true)) {
-                return json!({"status": "refused", "reason": why});
-            }
+            if let Some(why) = needs_studio(true, studio_open()) { return json!({"status": "refused", "reason": why}); }
+            if let Err(why) = with_writers(|w| writer_gate(w, &key, &agent.name(), true)) { return json!({"status": "refused", "reason": why}); }
             agent.set_writer(&key);
             "You have the Studio turn. Change the place now, then give it back with op 'give'.".to_string()
         }
-        "give" if agent.writer().is_some() => {
-            release(&agent);
-            "Studio turn given back.".to_string()
-        }
+        "give" if agent.writer().is_some() => { release(&agent); "Studio turn given back.".to_string() }
         "give" => "You did not have the Studio turn.".to_string(),
-        _ => match holder {
-            Some(who) => format!("{who} has the Studio turn."),
-            None => "Nobody has the Studio turn.".to_string(),
-        },
+        _ => holder.map_or_else(|| "Nobody has the Studio turn.".to_string(), |who| format!("{who} has the Studio turn.")),
     };
     json!({"status": "done", "text": text})
 }
 
-/// A request that is not a spawn: the Studio turn, or a post on the swarm's board.
 fn answer_op(req: &Value) {
     let id = paths::base_name(req["id"].as_str().unwrap_or(""));
-    if id.is_empty() {
-        return;
-    }
+    if id.is_empty() { return; }
     let mut res = match req["op"].as_str().unwrap_or("") {
         "studio" => studio_turn(req),
         "post" => crate::swarm::request(req),
@@ -233,119 +130,65 @@ fn answer_op(req: &Value) {
 }
 
 fn start(req: &Value) {
-    if req["op"].is_string() {
-        return answer_op(req);
-    }
+    if req["op"].is_string() { return answer_op(req); }
     let id = paths::base_name(req["id"].as_str().unwrap_or(""));
     let role = if req["role"] == "critic" { "critic" } else { "worker" };
-    let name = req["name"].as_str().unwrap_or("").trim().to_string();
-    let task = req["task"].as_str().unwrap_or("").trim().to_string();
+    let (name, task) = (req["name"].as_str().unwrap_or("").trim().to_string(), req["task"].as_str().unwrap_or("").trim().to_string());
     let expert = req["expert"].as_str().map(str::trim).filter(|e| !e.is_empty()).map(str::to_string);
-    let with_expert = |mut v: Value| {
-        if let Some(e) = &expert {
-            v["expert"] = json!(e);
-        }
-        v
-    };
+    let with_expert = |mut v: Value| { if let Some(e) = &expert { v["expert"] = json!(e); } v };
     let refuse = |reason: &str| write_result(&id, with_expert(json!({"id": id, "name": name, "role": role, "status": "refused", "reason": reason})));
-    if id.is_empty() || task.is_empty() {
-        return refuse("The request had no task.");
-    }
+    if id.is_empty() || task.is_empty() { return refuse("The request had no task."); }
     let from = agents::get(req["from"].as_str().unwrap_or(""));
-    if from.as_ref().is_some_and(|a| a.team().is_some()) {
-        return refuse("An agent that was started by another agent may not start more.");
-    }
+    if from.as_ref().is_some_and(|a| a.team().is_some()) { return refuse("An agent that was started by another agent may not start more."); }
     let project = from.as_ref().and_then(|a| a.project());
     if let (Some(lead), Some(p)) = (&from, &project) {
-        // an ended run's Lead may finish the turn under way, but it starts no more experts
-        if expert.is_some() && crate::studio_undo::lead_of(p, &lead.id).ended {
-            return refuse(RUN_ENDED);
-        }
-        if let Some(why) = over_expert_limit(lead, p) {
-            return refuse(&why);
-        }
+        if expert.is_some() && crate::studio_undo::lead_of(p, &lead.id).ended { return refuse(RUN_ENDED); }
+        if let Some(why) = over_expert_limit(lead, p) { return refuse(&why); }
     }
-    // where it runs: the user's Setup > Experts row, else what the Lead asked for, else the Lead's own AI and model
     let lead_ai = from.as_ref().map(|a| a.ai()).unwrap_or_else(paths::default_ai);
     let lead_model = from.as_ref().and_then(|a| a.model());
     let table = expert.as_deref().map(|e| expert_ai::table_entry(&paths::guarded_settings(), e)).unwrap_or_default();
-    let asked = (req["ai"].as_str(), req["model"].as_str());
     let shown_name = req["expert_name"].as_str().or(expert.as_deref()).unwrap_or("helper").to_string();
-    let choice = expert_ai::resolve(
+    let choice = match expert_ai::resolve(
         expert_ai::Want { ai: table.0.as_deref(), model: table.1.as_deref() },
-        expert_ai::Want { ai: asked.0, model: asked.1 },
-        &lead_ai,
-        lead_model.as_deref(),
-        &shown_name,
-        &expert_ai::world(),
-    );
-    let choice = match choice {
+        expert_ai::Want { ai: req["ai"].as_str(), model: req["model"].as_str() },
+        &lead_ai, lead_model.as_deref(), &shown_name, &expert_ai::world(),
+    ) {
         Ok(c) => c,
         Err(why) => return refuse(&why),
     };
-    // the answer names the model that runs, also when none was set (the AI's default, which the helper then follows)
     let placed = json!({"ai": choice.ai, "model": choice.model.clone().or_else(|| expert_ai::default_of(&choice.ai)), "note": choice.note});
     let parent = from.as_ref().map(|a| a.id.as_str());
-    let agent = if let Some(expert_id) = &expert {
+    let (title, info, member_role) = if let Some(expert_id) = &expert {
         let expert_name = req["expert_name"].as_str().map(str::trim).filter(|n| !n.is_empty()).unwrap_or(expert_id);
-        let title = expert_title(expert_name, &name);
-        // only an expert that changes a Roblox game's place needs Studio; in any other project it changes files
         let writes = req["writes"].as_bool().unwrap_or(false) && project.as_deref().is_some_and(crate::projects::is_game);
-        if let Some(why) = needs_studio(writes, studio_open()) {
-            return refuse(why);
-        }
-        // a member of the Lead's swarm: a worker gets its own copy of the project (Studio changes take turns instead)
-        let member = from.as_ref().and_then(|l| crate::swarm::prepare(l, member_hint(req, &name), role == "worker"));
-        let folder = member.as_ref().and_then(|m| m.folder()).or_else(|| project.clone());
+        if let Some(why) = needs_studio(writes, studio_open()) { return refuse(why); }
         let info = agents::Expert { id: expert_id.clone(), name: expert_name.to_string(), text: req["expert_text"].as_str().unwrap_or("").to_string() };
-        let Some(agent) = agents::spawn_on(&id, role, &title, folder, choice.ai.clone(), choice.model.clone(), parent, Some(info)) else {
-            if let Some(m) = member {
-                crate::swarm::discard(m);
-            }
-            if let Some(p) = &project {
-                set_slots_note(p, true);
-            }
-            return refuse(NO_SLOT);
-        };
-        if let Some(m) = &member {
-            crate::swarm::joined(m, &agent, expert_id, &task);
-        }
-        if let Some(p) = &project {
-            set_slots_note(p, false);
-        }
-        agent
+        (expert_title(expert_name, &name), Some(info), expert_id.as_str())
     } else {
         let title = if role == "critic" && !name.to_lowercase().starts_with("review") { format!("Review: {name}") } else { name.clone() };
-        let member = from.as_ref().and_then(|l| crate::swarm::prepare(l, member_hint(req, &name), role == "worker"));
-        let folder = member.as_ref().and_then(|m| m.folder()).or(project);
-        let Some(agent) = agents::spawn_on(&id, role, &title, folder, choice.ai.clone(), choice.model.clone(), parent, None) else {
-            if let Some(m) = member {
-                crate::swarm::discard(m);
-            }
-            return refuse(NO_SLOT);
-        };
-        if let Some(m) = &member {
-            crate::swarm::joined(m, &agent, role, &task);
-        }
-        agent
+        (title, None, role)
     };
+    let member = from.as_ref().and_then(|l| crate::swarm::prepare(l, member_hint(req, &name), role == "worker"));
+    let folder = member.as_ref().and_then(|m| m.folder()).or_else(|| project.clone());
+    let Some(agent) = agents::spawn_on(&id, role, &title, folder, choice.ai.clone(), choice.model.clone(), parent, info) else {
+        if let Some(m) = member { crate::swarm::discard(m); }
+        if expert.is_some() && let Some(p) = &project { set_slots_note(p, true); }
+        return refuse(NO_SLOT);
+    };
+    if let Some(m) = &member { crate::swarm::joined(m, &agent, member_role, &task); }
+    if expert.is_some() && let Some(p) = &project { set_slots_note(p, false); }
     let mut started = json!({"id": id, "agent": agent.id, "name": agent.name(), "role": role, "status": "running"});
-    for k in ["ai", "model", "note"] {
-        if !placed[k].is_null() {
-            started[k] = placed[k].clone();
-        }
-    }
+    for k in ["ai", "model", "note"] { if !placed[k].is_null() { started[k] = placed[k].clone(); } }
     write_result(&id, with_expert(started));
     thread::spawn(move || agent.send(&task, &agents::Ask::default()));
 }
 
-/// The handle a member is known by on the board: the request's "member" ("@shop-ui"), else its name.
 fn member_hint<'a>(req: &'a Value, name: &'a str) -> &'a str {
     req["member"].as_str().map(str::trim).filter(|m| !m.trim_start_matches('@').is_empty()).unwrap_or(name)
 }
 
-/// What a helper hands back: its reply, or why there is none. A helper the user stopped says so first, so the
-/// waiting chat knows it did not finish (and what it had said so far, if anything).
+/// Format a helper's final reply, noting when the user stopped it early.
 pub fn result_text(reply: &str, stopped: bool) -> String {
     let reply = reply.trim();
     match (stopped, reply.is_empty() || reply == "Stopped.") {
@@ -356,9 +199,7 @@ pub fn result_text(reply: &str, stopped: bool) -> String {
     }
 }
 
-/// An agent's result with what its turn's end threw away: an agent that ended its turn while tool work was still
-/// going (a "not finished yet" answer it did not wait out) may report that work as done or under way, and its own
-/// chat alone was told otherwise. Whoever waits for it is told too.
+/// Append a note when unfinished background jobs were dropped at turn end.
 pub fn with_lost_work(text: String, lost: Option<String>) -> String {
     match lost {
         Some(lost) => format!("{text}\n\n[Fridae, not the agent: {lost} Whatever the reply above says about that work, it was not finished: have it done again if it is needed.]"),
@@ -366,8 +207,7 @@ pub fn with_lost_work(text: String, lost: Option<String>) -> String {
     }
 }
 
-/// An agent's result with the model it really ran on, when a turn swapped the one set for it (`expert_ai::swap_line`:
-/// its AI's list of models had not arrived when it was started, say). Whoever waits for it is told, not only its chat.
+/// Append a note when the helper ran on a swapped model.
 pub fn with_model_note(text: String, note: Option<String>) -> String {
     match note {
         Some(note) => format!("{text}\n\n[Fridae, not the agent: {note}]"),
@@ -375,68 +215,47 @@ pub fn with_model_note(text: String, note: Option<String>) -> String {
     }
 }
 
-/// Called when an agent's turn ends: hand its reply back if another agent is waiting for it.
-/// `stopped`: the turn was ended with Stop (or app quit, or End this run), not finished by the agent.
+/// Called when an agent's turn ends: publish its result, free its slot, and advance the swarm.
 pub fn finished(agent: &Arc<Agent>, stopped: bool) {
     release(agent);
-    agent.hand_steps_to_lead(); // an expert's Studio steps count toward its Lead's studio run
-
+    agent.hand_steps_to_lead();
     if let Some((id, role)) = agent.team() {
-        let text = with_lost_work(result_text(&agent.last_reply(), stopped), agent.take_jobs_lost());
-        let text = with_model_note(text, agent.model_note());
+        let text = with_model_note(with_lost_work(result_text(&agent.last_reply(), stopped), agent.take_jobs_lost()), agent.model_note());
         let mut result = json!({"id": id, "agent": agent.id, "name": agent.name(), "role": role, "status": "done", "text": text});
-        if let Some(e) = agent.expert() {
-            result["expert"] = json!(e);
-        }
+        if let Some(e) = agent.expert() { result["expert"] = json!(e); }
         write_result(&id, result);
-        agent.mark_result(); // its slot is free once it stops working (the chat stays open to read)
+        agent.mark_result();
         wake_lead_of(agent);
         slot_freed();
     }
-    // a swarm member is parked now: a verifier's verdict is acted on, and members mentioned meanwhile are resumed
     crate::swarm::turn_ended(agent, stopped);
 }
 
-/// What a waiting Lead is told when one of its experts finished.
-pub fn expert_done_text(name: &str) -> String {
-    format!("{name} finished. Collect its report with rbx_team wait and carry on.")
-}
+/// What a waiting Lead is told when one of its experts finishes.
+pub fn expert_done_text(name: &str) -> String { format!("{name} finished. Collect its report with rbx_team wait and carry on.") }
 
-/// Whether a finished expert wakes its Lead: only a Lead waiting (STATUS: WAITING, so nothing else will) and idle,
-/// of a run that is going on: not paused, not ended. A working Lead finds the result at its next wait.
 fn wakes_lead(expert: bool, waiting: bool, busy: bool, leads_running: bool, paused: bool) -> bool {
     expert && waiting && !busy && leads_running && !paused
 }
 
-/// One wake per finished expert of a studio run, when its Lead sits waiting (see `wakes_lead`). The run's "slots" note
-/// is cleared too, so the free slot does not wake the same Lead a second time.
 fn wake_lead_of(agent: &Agent) {
     let Some(lead) = agent.parent().and_then(|p| agents::get(&p)) else { return };
     let Some(project) = lead.project() else { return };
     let run = crate::studio_undo::lead_of(&project, &lead.id);
-    let paused = crate::studio_undo::paused_lead(&project, &lead.id);
-    if wakes_lead(agent.expert().is_some(), lead.studio_waiting(), lead.busy(), run.leads, paused) {
+    if wakes_lead(agent.expert().is_some(), lead.studio_waiting(), lead.busy(), run.leads, crate::studio_undo::paused_lead(&project, &lead.id)) {
         set_slots_note(&project, false);
         lead.wake_studio(&expert_done_text(&agent.name()));
     }
 }
 
-/// What each AI offers, for a chat that wants to pick one for a helper (`rbx_team` action "models" reads this file):
-/// written whenever the file does not hold exactly this, whole (a temporary file renamed over it). So a file that
-/// something else changed (no agent's file tools may: `paths::app_protected`) is put right at the next look.
 fn write_models(file: &Path, listing: &Value) {
     let text = listing.to_string();
-    if fs::read_to_string(file).is_ok_and(|held| held == text) {
-        return;
-    }
-    let _ = fs::create_dir_all(file.parent().unwrap_or(Path::new(".")));
-    let tmp = file.with_extension("tmp");
-    if fs::write(&tmp, &text).is_err() || fs::rename(&tmp, file).is_err() {
-        let _ = fs::remove_file(&tmp);
+    if !fs::read_to_string(file).is_ok_and(|held| held == text) {
+        let _ = crate::promo::write_atomic(file, text.as_bytes());
     }
 }
 
-/// Requests left over from a previous run can never be answered: clear them once at start, then watch.
+/// Clear stale team requests at startup, then poll for new requests and refresh `team-models.json`.
 pub fn watch() {
     let dir = paths::work("team-requests");
     let _ = fs::remove_dir_all(&dir);
@@ -444,21 +263,17 @@ pub fn watch() {
     loop {
         let busy = crate::agents::agents().iter().any(|a| a.busy());
         thread::sleep(Duration::from_millis(if busy { 30 } else { 400 }));
-        let pace = if busy { Duration::from_secs(5) } else { Duration::from_secs(30) };
+        let pace = Duration::from_secs(if busy { 5 } else { 30 });
         if wrote.is_none_or(|t| t.elapsed() >= pace) {
             write_models(&paths::work("team-models.json"), &expert_ai::for_lead());
             wrote = Some(std::time::Instant::now());
         }
         for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                continue;
-            }
+            if path.extension().and_then(|e| e.to_str()) != Some("json") { continue; }
             let req = fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok());
             let _ = fs::remove_file(&path);
-            if let Some(req) = req {
-                thread::spawn(move || start(&req));
-            }
+            if let Some(req) = req { thread::spawn(move || start(&req)); }
         }
     }
 }

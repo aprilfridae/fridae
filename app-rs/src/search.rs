@@ -1,30 +1,20 @@
-//! Search across chats: the chat names and what the user and the AI wrote, in every saved chat (open ones are saved
-//! as they go). Words in double quotes are one exact phrase; other words must all be in the same message (or all in
-//! the name). Letter case never counts.
+//! Case-insensitive full-text search across saved chats (quoted exact phrases + unquoted AND words).
 
 use std::{
-    collections::{HashMap, HashSet},
-    fs,
-    io::BufReader,
-    path::{Path, PathBuf},
-    sync::{LazyLock, Mutex},
-    time::SystemTime,
+    collections::{HashMap, HashSet}, fs, io::BufReader, path::{Path, PathBuf},
+    sync::{LazyLock, Mutex}, time::SystemTime,
 };
 
 use serde_json::{Value, json};
 
 use crate::paths;
 
-/// The most results one search gives, and the most message results from one chat.
 const MOST: usize = 60;
 const MOST_PER_CHAT: usize = 3;
-/// About how long a result's snippet is, in characters; and the longer passage round it, shown when the result is
-/// chosen in the palette (it opens in place to show more of what was said).
 const SNIPPET: usize = 160;
 const PASSAGE: usize = 420;
+const CACHE_MAX: usize = 256 * 1024 * 1024;
 
-/// One saved chat as search reads it: what it is, and each message's text with its whitespace made single spaces
-/// (and in lower case, to search in).
 struct Doc {
     id: String,
     name: String,
@@ -32,54 +22,31 @@ struct Doc {
     ai: String,
     updated: f64,
     lower_name: String,
-    /// (index of the event in the chat's events, "user" or "text", the text, the text in lower case)
     msgs: Vec<(usize, &'static str, String, String)>,
 }
 
-/// Chats read before, by file, with the file's time, size, and last-used sequence for LRU eviction.
-struct CacheEntry {
-    time: SystemTime,
-    len: u64,
-    bytes: usize,
-    last_used: u64,
-    doc: std::sync::Arc<Doc>,
-}
-
-struct SearchCache {
-    map: HashMap<PathBuf, CacheEntry>,
-    held: usize,
-    seq: u64,
-}
+struct CacheEntry { time: SystemTime, len: u64, bytes: usize, last_used: u64, doc: std::sync::Arc<Doc> }
+struct SearchCache { map: HashMap<PathBuf, CacheEntry>, held: usize, seq: u64 }
 
 impl SearchCache {
-    fn new() -> Self {
-        Self { map: HashMap::new(), held: 0, seq: 0 }
-    }
+    fn new() -> Self { Self { map: HashMap::new(), held: 0, seq: 0 } }
 
     fn get(&mut self, path: &Path, time: SystemTime, len: u64) -> Option<std::sync::Arc<Doc>> {
         let entry = self.map.get_mut(path)?;
-        if entry.time == time && entry.len == len {
+        (entry.time == time && entry.len == len).then(|| {
             self.seq += 1;
             entry.last_used = self.seq;
-            Some(entry.doc.clone())
-        } else {
-            None
-        }
+            entry.doc.clone()
+        })
     }
 
     fn insert(&mut self, path: PathBuf, time: SystemTime, len: u64, doc: std::sync::Arc<Doc>) {
-        if let Some(old) = self.map.remove(&path) {
-            self.held = self.held.saturating_sub(old.bytes);
-        }
+        if let Some(old) = self.map.remove(&path) { self.held = self.held.saturating_sub(old.bytes); }
         let size = doc_bytes(&doc);
-        if size > CACHE_MAX {
-            return;
-        }
+        if size > CACHE_MAX { return; }
         while self.held + size > CACHE_MAX {
             let Some(victim) = self.map.iter().min_by_key(|(_, e)| e.last_used).map(|(p, _)| p.clone()) else { break };
-            if let Some(removed) = self.map.remove(&victim) {
-                self.held = self.held.saturating_sub(removed.bytes);
-            }
+            if let Some(removed) = self.map.remove(&victim) { self.held = self.held.saturating_sub(removed.bytes); }
         }
         self.seq += 1;
         self.held += size;
@@ -89,49 +56,31 @@ impl SearchCache {
     fn retain_dir(&mut self, dir: &Path, seen: &HashSet<PathBuf>) {
         self.map.retain(|p, e| {
             let stays = !p.starts_with(dir) || seen.contains(p);
-            if !stays {
-                self.held = self.held.saturating_sub(e.bytes);
-            }
+            if !stays { self.held = self.held.saturating_sub(e.bytes); }
             stays
         });
     }
 }
 
 static CACHE: LazyLock<Mutex<SearchCache>> = LazyLock::new(|| Mutex::new(SearchCache::new()));
-/// The most text the cache holds: past it, least-recently-used entries are evicted.
-const CACHE_MAX: usize = 256 * 1024 * 1024;
 
-/// About how much memory a read chat takes.
 fn doc_bytes(d: &Doc) -> usize {
     d.msgs.iter().map(|m| m.2.len() + m.3.len()).sum::<usize>() + d.name.len() + d.lower_name.len()
 }
+fn lower(s: &str) -> String { s.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect() }
+fn collapse(s: &str) -> String { s.split_whitespace().collect::<Vec<_>>().join(" ") }
 
-/// Lower case, one letter for one letter, so a place in the lower-case text is the same place in the text.
-fn lower(s: &str) -> String {
-    s.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect()
-}
-
-fn collapse(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// What a search asks for: the exact phrases and the single words, in lower case.
+/// Parsed search query: lowercase exact phrases and single words.
 #[derive(Debug, PartialEq, Default)]
-pub struct Query {
-    pub phrases: Vec<String>,
-    pub words: Vec<String>,
-}
+pub struct Query { pub phrases: Vec<String>, pub words: Vec<String> }
 
 impl Query {
     pub fn parse(q: &str) -> Query {
         let mut out = Query::default();
         for (i, part) in q.split('"').enumerate() {
-            // the parts between quotes are phrases (an unclosed quote runs to the end)
             if i % 2 == 1 {
                 let p = collapse(&lower(part));
-                if !p.is_empty() {
-                    out.phrases.push(p);
-                }
+                if !p.is_empty() { out.phrases.push(p); }
             } else {
                 out.words.extend(part.split_whitespace().map(lower));
             }
@@ -139,11 +88,9 @@ impl Query {
         out
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.phrases.is_empty() && self.words.is_empty()
-    }
+    pub fn is_empty(&self) -> bool { self.phrases.is_empty() && self.words.is_empty() }
 
-    /// Where the first of the query's terms is in `text` (already in lower case), when all of them are in it.
+    /// Earliest byte offset in `text` (lowercased) when every phrase and word matches.
     pub fn first_match(&self, text: &str) -> Option<usize> {
         let mut first: Option<usize> = None;
         for term in self.phrases.iter().chain(&self.words) {
@@ -154,60 +101,34 @@ impl Query {
     }
 }
 
-/// About `SNIPPET` characters of `text` around byte `at` of its lower-case copy, on one line, with … where cut.
-pub fn snippet(text: &str, lower_text: &str, at: usize) -> String {
-    around(text, lower_text, at, SNIPPET)
-}
+/// Extract a ~`SNIPPET`-char excerpt around byte `at` of `lower_text`, adding `…` where truncated.
+pub fn snippet(text: &str, lower_text: &str, at: usize) -> String { around(text, lower_text, at, SNIPPET) }
 
-/// About `len` characters of `text` around byte `at` of its lower-case copy, with … where cut.
 fn around(text: &str, lower_text: &str, at: usize, len: usize) -> String {
     let total = text.chars().count();
     let pos = lower_text.get(..at).map(|s| s.chars().count()).unwrap_or(0).min(total);
-    let start = pos.saturating_sub(len / 3);
-    let end = (start + len).min(total);
-    let start = end.saturating_sub(len).min(start);
-    let mut start_byte = text.len();
-    let mut end_byte = text.len();
+    let end = (pos.saturating_sub(len / 3) + len).min(total);
+    let start = end.saturating_sub(len).min(pos.saturating_sub(len / 3));
+    let (mut start_byte, mut end_byte) = (text.len(), text.len());
     for (idx, (b, _)) in text.char_indices().enumerate() {
-        if idx == start {
-            start_byte = b;
-        }
-        if idx == end {
-            end_byte = b;
-            break;
-        }
+        if idx == start { start_byte = b; }
+        if idx == end { end_byte = b; break; }
     }
     let slice = &text[start_byte..end_byte];
     let mut s = if start > 0 { format!("…{}", slice.trim_start()) } else { slice.to_string() };
-    if end < total {
-        s = format!("{}…", s.trim_end());
-    }
+    if end < total { s = format!("{}…", s.trim_end()); }
     s
 }
 
 fn read_doc(path: &Path) -> Option<Doc> {
-    let f = fs::File::open(path).ok()?;
-    let d: Value = serde_json::from_reader(BufReader::new(f)).ok()?;
+    let d: Value = serde_json::from_reader(BufReader::new(fs::File::open(path).ok()?)).ok()?;
     let stem = path.file_stem()?.to_string_lossy().to_string();
     let name = d["name"].as_str().filter(|s| !s.is_empty()).unwrap_or("Chat").to_string();
-    let msgs = d["events"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .enumerate()
-        .filter_map(|(n, e)| {
-            let role: &'static str = match e["kind"].as_str()? {
-                "user" => "user",
-                "text" => "text",
-                _ => return None,
-            };
-            let t = collapse(e["text"].as_str()?);
-            (!t.is_empty()).then(|| {
-                let l = lower(&t);
-                (n, role, t, l)
-            })
-        })
-        .collect();
+    let msgs = d["events"].as_array().into_iter().flatten().enumerate().filter_map(|(n, e)| {
+        let role = match e["kind"].as_str()? { "user" => "user", "text" => "text", _ => return None };
+        let t = collapse(e["text"].as_str()?);
+        (!t.is_empty()).then(|| { let l = lower(&t); (n, role, t, l) })
+    }).collect();
     Some(Doc {
         id: d["id"].as_str().unwrap_or(&stem).to_string(),
         lower_name: lower(&name),
@@ -219,19 +140,14 @@ fn read_doc(path: &Path) -> Option<Doc> {
     })
 }
 
-/// List saved chats in `dir` sorted newest-mtime first and prune deleted/moved entries from `CACHE`.
 fn list_files(dir: &Path) -> Vec<(PathBuf, SystemTime, u64)> {
-    let mut seen = HashSet::new();
-    let mut files = Vec::new();
+    let (mut seen, mut files) = (HashSet::new(), Vec::new());
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let path = entry.path();
-        if path.extension().is_none_or(|x| x != "json") {
-            continue;
-        }
+        if path.extension().is_none_or(|x| x != "json") { continue; }
         let Ok(meta) = entry.metadata() else { continue };
-        let (time, len) = (meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len());
         seen.insert(path.clone());
-        files.push((path, time, len));
+        files.push((path, meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len()));
     }
     CACHE.lock().unwrap_or_else(|e| e.into_inner()).retain_dir(dir, &seen);
     files.sort_by(|a, b| b.1.cmp(&a.1));
@@ -239,57 +155,31 @@ fn list_files(dir: &Path) -> Vec<(PathBuf, SystemTime, u64)> {
 }
 
 fn load_doc(path: &Path, time: SystemTime, len: u64) -> Option<std::sync::Arc<Doc>> {
-    if let Some(d) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(path, time, len) {
-        return Some(d);
-    }
+    if let Some(d) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(path, time, len) { return Some(d); }
     let d = std::sync::Arc::new(read_doc(path)?);
     CACHE.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf(), time, len, d.clone());
     Some(d)
 }
 
-/// GET /api/search?q=: the chats whose name or messages match, newest chats first.
-pub fn search(q: &str) -> Value {
-    search_in(&paths::work("chats"), q)
-}
+/// `GET /api/search?q=`: search saved chats in `work/chats`, newest first.
+pub fn search(q: &str) -> Value { search_in(&paths::work("chats"), q) }
 
 pub fn search_in(dir: &Path, q: &str) -> Value {
     let query = Query::parse(q);
-    if query.is_empty() {
-        return json!({"results": []});
-    }
-    let files = list_files(dir);
-    let mut all = Vec::with_capacity(files.len());
-    for (path, time, len) in files {
-        if let Some(d) = load_doc(&path, time, len) {
-            all.push(d);
-        }
-    }
+    if query.is_empty() { return json!({"results": []}); }
+    let mut all: Vec<_> = list_files(dir).into_iter().filter_map(|(p, t, l)| load_doc(&p, t, l)).collect();
     all.sort_by(|a, b| b.updated.total_cmp(&a.updated));
     let mut results = Vec::new();
     for d in all {
-        let base = || json!({"id": d.id, "name": d.name, "project": d.project, "ai": d.ai, "updated": d.updated});
         if query.first_match(&d.lower_name).is_some() {
-            let mut r = base();
-            r["where"] = json!("name");
-            r["role"] = Value::Null;
-            r["n"] = Value::Null;
-            r["snippet"] = json!(d.name);
-            results.push(r);
+            results.push(json!({"id": d.id, "name": d.name, "project": d.project, "ai": d.ai, "updated": d.updated, "where": "name", "role": null, "n": null, "snippet": d.name}));
         }
         let hits = d.msgs.iter().filter_map(|(n, role, t, l)| query.first_match(l).map(|at| (*n, *role, snippet(t, l, at), around(t, l, at, PASSAGE))));
         for (n, role, text, more) in hits.take(MOST_PER_CHAT) {
-            let mut r = base();
-            r["where"] = json!("message");
-            r["role"] = json!(role);
-            r["n"] = json!(n);
-            r["snippet"] = json!(text);
-            // more of the message only when there is more than the snippet shows
-            r["more"] = if more.chars().count() > text.chars().count() { json!(more) } else { Value::Null };
-            results.push(r);
+            let more_val = if more.chars().count() > text.chars().count() { json!(more) } else { Value::Null };
+            results.push(json!({"id": d.id, "name": d.name, "project": d.project, "ai": d.ai, "updated": d.updated, "where": "message", "role": role, "n": n, "snippet": text, "more": more_val}));
         }
-        if results.len() >= MOST {
-            break;
-        }
+        if results.len() >= MOST { break; }
     }
     results.truncate(MOST);
     json!({"results": results})

@@ -1,121 +1,66 @@
-//! Overview's Knowledge map: every note on the shelves the librarian searches is a point, and two notes joined by a
-//! `[[wikilink]]` get a line between them.
-//!
-//! The folders (as the librarian's shelves read them), all in one layout: the top folder is a note's category, the
-//! one below its section (categories.rs):
-//! - `<home>/Knowledge`: every category (`Roblox/<NN Section>/`, `Roblox/Games/<Game>/`, `<Category>/Skills/<skill>/`,
-//!   the user's own categories), the app's notes copied in once and the user's own
-//! - the app's own `vault/`: Fridae's notes and skills (all of it before Knowledge is made)
-//! - before the move into Knowledge, the old `<home>/notes` (as Other) and each Roblox game's `.fridae/notes`
-//! - each plain project's notes, `<project>/.fridae/notes` (a category named for the project)
-//!
-//! A skill is one point (its SKILL.md, titled by its folder's name), so a `[[skill-name]]` link reaches it.
-//!
-//! GET /api/knowledge-graph is `{notes: [{id, title, group, category, section, sectionKind, kind, shelf, path, madeBy,
-//! uses, state}],
-//! links: [[a, b], ...], categories: [...]}` (group is the category; sectionKind is section, skills, game or top;
-//! kind is note or skill; categories in Setup's order; madeBy is the first `create` line's `by` in the change history
-//! (reviewer, ai, user...) or null, and uses and state, for a skill, come from skills.json). A link is resolved
-//! the way the note apps do it: by file name, whatever the case, without its `|alias` or `#heading`. A link to no note
-//! is left out, and two notes are joined once however many times they name each other. The answer is kept, keyed on
-//! every note's path, size and time of change, so asking again is only a walk over the folders.
-//!
-//! GET /api/knowledge-note?path= reads one note, and POST /api/knowledge-open {path} opens it in the program that
-//! opens Markdown files: only a `.md` file inside one of those folders (a skill's SKILL.md too), never through `..` or
-//! a link that leads out.
+//! Overview's Knowledge graph: indexes Markdown notes, skills, and unified memory entries into
+//! `{notes, links, categories}`, resolves `[[wikilinks]]`, and safely serves/opens note files.
 
+use crate::{paths::PATHS, projects};
+use serde_json::{Value, json};
 use std::{
-    collections::{hash_map::DefaultHasher, HashMap, HashSet},
+    collections::{HashMap, HashSet, hash_map::DefaultHasher},
     fs,
     hash::{Hash, Hasher},
     path::{Component, Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, MutexGuard},
     time::UNIX_EPOCH,
 };
 
-use serde_json::{json, Value};
-
-use crate::{paths::PATHS, projects};
-
-/// The longest note that is read for its links or shown (a note far bigger than this is not a note).
 const NOTE_CAP: u64 = 4 * 1024 * 1024;
+const MAX_DEPTH: usize = 12;
+const MAX_ENTRIES: usize = 5000;
+const NOT_A_NOTE: &str = "That is not one of your notes.";
+const CATEGORY_ORDER: [&str; 10] = ["Roblox", "UI and UX", "Coding workflow", "Product and UX research", "Documents", "Art and assets", "Cloud GPUs", "Writing", "Fridae", "Other"];
 
-/// How a folder's notes get their category and section.
+/// How a source folder maps files to categories and sections.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Kind {
-    /// The app's own `vault/`, before the move into Knowledge: every category's notes and skills.
-    Vault,
-    /// The app's own `vault/` once Knowledge is made: only Fridae's own notes and skills (the rest were copied into
-    /// Knowledge, and a note the user deleted there does not come back from the app).
-    App,
-    /// `<home>/Knowledge`: the category folders. The old flat `Skills/` of the vault download is not on the map.
-    Knowledge,
-    /// One category for every note in the folder: a plain project's name, or "Other" for the old notes folder.
-    Fixed(String),
-    /// A Roblox game's old `.fridae/notes` (before the move): its notes are a section of Roblox, named for the game.
-    Game(String),
-}
+pub enum Kind { Vault, App, Knowledge, Fixed(String), Game(String) }
 
-/// One folder of notes.
+/// One root folder of notes/skills.
 #[derive(Clone, Debug)]
-pub struct Source {
-    pub root: PathBuf,
-    /// The librarian's shelf these notes are on (`vault`, `guides`, `team`, `game`, `yours`, `skills`).
-    pub shelf: String,
-    pub kind: Kind,
-}
+pub struct Source { pub root: PathBuf, pub shelf: String, pub kind: Kind }
 
-/// Every folder the map is made from, the ones that are not there left out: Knowledge first (the user's copy of a
-/// note wins over the app's), then the app's vault, the old notes folder until the move, and each project's own
-/// `.fridae/notes` (a plain project's notes; a Roblox game's only before the move, after it they are in Knowledge).
+/// All existing knowledge source folders in priority order.
 pub fn sources() -> Vec<Source> {
     let home = &PATHS.home;
-    let know = crate::categories::knowledge(home);
-    let made = crate::categories::made(home);
+    let (know, made) = (crate::categories::knowledge(home), crate::categories::made(home));
     let mut out = vec![
         Source { root: know.clone(), shelf: "vault".into(), kind: Kind::Knowledge },
         Source { root: PATHS.kit.join("vault"), shelf: "vault".into(), kind: if made { Kind::App } else { Kind::Vault } },
     ];
     let all = crate::notes::all_dir(home);
-    if all != know {
-        out.push(Source { root: all, shelf: "yours".into(), kind: Kind::Fixed("Other".into()) });
-    }
+    if all != know { out.push(Source { root: all, shelf: "yours".into(), kind: Kind::Fixed("Other".into()) }); }
     for p in projects::list() {
         let (Some(path), Some(name)) = (p["path"].as_str(), p["name"].as_str()) else { continue };
-        let old = Path::new(path).join(".fridae").join("notes");
-        let kind = if p["roblox"] == true { Kind::Game(name.to_string()) } else { Kind::Fixed(name.to_string()) };
-        out.push(Source { root: old, shelf: "game".into(), kind });
+        let kind = if p["roblox"] == true { Kind::Game(name.into()) } else { Kind::Fixed(name.into()) };
+        out.push(Source { root: Path::new(path).join(".fridae").join("notes"), shelf: "game".into(), kind });
     }
     out.into_iter().filter(|s| usable(&s.root)).collect()
 }
 
-/// A folder the map may walk: a real folder, never a link to one (a cloned game whose `.fridae/notes` leads
-/// elsewhere on the disk is left out).
+/// Whether `root` is a real (non-symlink) directory.
 pub fn usable(root: &Path) -> bool {
     fs::symlink_metadata(root).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
 }
 
-/// How far down a folder is walked, and how many of its entries are looked at, at most.
-const MAX_DEPTH: usize = 12;
-const MAX_ENTRIES: usize = 5000;
-
-/// A section's folder name without its number: "05 UI and UX" is "UI and UX".
 fn section_name(folder: &str) -> String {
     let rest = folder.trim_start_matches(|c: char| c.is_ascii_digit());
     let rest = if rest.len() < folder.len() { rest.trim_start_matches([' ', '-', '_', '.']) } else { rest };
-    if rest.is_empty() { folder.to_string() } else { rest.to_string() }
+    if rest.is_empty() { folder.into() } else { rest.into() }
 }
 
-/// Where a note sits on the map: its category (the top folder; also its `group`, the colour), its section (the folder
-/// below, without its number; "Skills"; a game's name) and what that section is, whether it is a note or a skill,
-/// its shelf, and its title when that is not its file's name (a skill is named by its folder).
+/// Category/section placement metadata for one note or skill.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Place {
     pub category: String,
     pub section: String,
-    /// `section`, `skills`, `game` or `top` (straight in the category's folder)
     pub section_kind: &'static str,
-    /// `note` or `skill`
     pub kind: &'static str,
     pub shelf: String,
     pub title: Option<String>,
@@ -125,63 +70,40 @@ fn place(category: &str, section: &str, section_kind: &'static str, shelf: &str)
     Place { category: category.into(), section: section.into(), section_kind, kind: "note", shelf: shelf.into(), title: None }
 }
 
-/// The place of a note at `rel` (its path below the source's folder, with `/` between the parts). None: not on the
-/// map (a skill's other files, the old flat vault skills, the rest of the app's vault once Knowledge is made).
+/// Map a source-relative `/` path to its graph `Place`, or None if excluded.
 pub fn place_of(source: &Source, rel: &str) -> Option<Place> {
     let parts: Vec<&str> = rel.split('/').collect();
-    let n = parts.len();
-    let app = matches!(source.kind, Kind::Vault | Kind::App);
+    let (n, app) = (parts.len(), matches!(source.kind, Kind::Vault | Kind::App));
     match &source.kind {
         Kind::Fixed(name) => return Some(place(name, "", "top", &source.shelf)),
         Kind::Game(name) => return Some(place(crate::categories::ROBLOX, name, "game", "game")),
+        Kind::App if n > 1 && parts[0] != "Fridae" => return None,
         _ => {}
     }
-    if source.kind == Kind::App && n > 1 && parts[0] != "Fridae" {
-        return None;
-    }
-    if n == 1 {
-        // a file straight in the folder: the app's start notes are Fridae's; Knowledge's House rules and the like
-        return Some(if app { place("Fridae", "", "top", "guides") } else { place("Other", "", "top", &source.shelf) });
-    }
-    if parts[0] == crate::categories::SKILLS {
-        return None; // the old flat vault skills (moved into their categories by the vault's relayout)
-    }
+    if n == 1 { return Some(if app { place("Fridae", "", "top", "guides") } else { place("Other", "", "top", &source.shelf) }); }
+    if parts[0] == crate::categories::SKILLS { return None; }
     let shelf = |default: &str| -> String {
         if app && parts[0] == "Fridae" {
-            match parts.get(1).filter(|_| n > 2).copied() {
-                Some("Team") => "team".into(),
-                Some("Data") => "vault".into(),
-                _ => "guides".into(),
-            }
-        } else {
-            default.into()
-        }
+            match parts.get(1).filter(|_| n > 2).copied() { Some("Team") => "team", Some("Data") => "vault", _ => "guides" }.into()
+        } else { default.into() }
     };
     if parts[1] == crate::categories::SKILLS {
         return match n {
             3 => Some(place(parts[0], "Skills", "skills", &shelf(&source.shelf))),
-            4 if parts[3].eq_ignore_ascii_case("SKILL.md") => Some(Place { kind: "skill", title: Some(parts[2].to_string()), ..place(parts[0], "Skills", "skills", "skills") }),
+            4 if parts[3].eq_ignore_ascii_case("SKILL.md") => Some(Place { kind: "skill", title: Some(parts[2].into()), ..place(parts[0], "Skills", "skills", "skills") }),
             _ => None,
         };
     }
     if parts[0] == crate::categories::ROBLOX && parts[1] == crate::categories::GAMES {
         return Some(if n >= 4 { place(parts[0], parts[2], "game", "game") } else { place(parts[0], "Games", "section", "game") });
     }
-    if n == 2 {
-        return Some(place(parts[0], "", "top", &shelf(&source.shelf)));
-    }
-    Some(place(parts[0], &section_name(parts[1]), "section", &shelf(&source.shelf)))
+    if n == 2 { Some(place(parts[0], "", "top", &shelf(&source.shelf))) }
+    else { Some(place(parts[0], &section_name(parts[1]), "section", &shelf(&source.shelf))) }
 }
 
-/// Every Markdown file below `dir`, as (path, path below `root` with `/`), never through a link and leaving out
-/// hidden files and folders (the note apps' settings, a trash folder) and `_` folders (the vault's tools and data).
-/// Of a skill's folder (`<Category>/Skills/<skill>/`) only its SKILL.md is taken. At most MAX_DEPTH folders down, and
-/// MAX_ENTRIES entries looked at in all (`budget` counts them down).
 fn walk(root: &Path, dir: &Path, depth: usize, budget: &mut usize, out: &mut Vec<(PathBuf, String)>) {
-    if depth > MAX_DEPTH {
-        return;
-    }
-    let rel_of = |p: &Path| p.strip_prefix(root).unwrap_or(p).iter().map(|s| s.to_string_lossy().to_string()).collect::<Vec<_>>();
+    if depth > MAX_DEPTH { return; }
+    let rel_of = |p: &Path| p.strip_prefix(root).unwrap_or(p).iter().map(|s| s.to_string_lossy().into_owned()).collect::<Vec<_>>();
     let here = rel_of(dir);
     if here.len() == 3 && here[1] == crate::categories::SKILLS {
         let skill = dir.join("SKILL.md");
@@ -196,172 +118,116 @@ fn walk(root: &Path, dir: &Path, depth: usize, budget: &mut usize, out: &mut Vec
     *budget -= entries.len();
     entries.sort_by_key(|e| e.file_name());
     for e in entries {
-        let name = e.file_name().to_string_lossy().to_string();
+        let name = e.file_name().to_string_lossy().into_owned();
         let Ok(ft) = e.file_type() else { continue };
-        if name.starts_with('.') || ft.is_symlink() {
-            continue;
-        }
+        if name.starts_with('.') || ft.is_symlink() { continue; }
         let path = e.path();
-        if ft.is_dir() {
-            if !name.starts_with('_') {
-                walk(root, &path, depth + 1, budget, out);
-            }
-        } else if ft.is_file() && name.to_lowercase().ends_with(".md") {
-            out.push((path.clone(), rel_of(&path).join("/")));
-        }
+        if ft.is_dir() && !name.starts_with('_') { walk(root, &path, depth + 1, budget, out); }
+        else if ft.is_file() && name.to_lowercase().ends_with(".md") { out.push((path.clone(), rel_of(&path).join("/"))); }
     }
 }
 
-/// One note found on the shelves.
-struct Found {
-    path: PathBuf,
-    /// its path below its folder, in lower case, without `.md`, with `/` between the parts
-    rel: String,
-    /// which of the folders it is in
-    source: usize,
-    title: String,
-    place: Place,
-}
+struct Found { path: PathBuf, rel: String, source: usize, title: String, place: Place }
 
-/// Every note in `sources`, in order. A note at the same place below two folders (a note copied from the app's vault
-/// into Knowledge) is counted once, the first time. In Knowledge a note neither copied from the app nor given by the
-/// vault is on the `yours` shelf.
 fn found(sources: &[Source]) -> Vec<Found> {
-    let mut out = Vec::new();
-    let mut seen_rel: HashSet<String> = HashSet::new();
+    let (mut out, mut seen_rel) = (Vec::new(), HashSet::new());
     for (k, s) in sources.iter().enumerate() {
         let (mut files, mut budget) = (Vec::new(), MAX_ENTRIES);
         walk(&s.root, &s.root, 0, &mut budget, &mut files);
         let shared = matches!(s.kind, Kind::Vault | Kind::App | Kind::Knowledge);
         let given = (s.kind == Kind::Knowledge).then(|| crate::categories::provenance(&s.root));
         for (path, rel) in files {
-            if shared && !seen_rel.insert(rel.to_lowercase()) {
-                continue;
-            }
+            if shared && !seen_rel.insert(rel.to_lowercase()) { continue; }
             let Some(mut place) = place_of(s, &rel) else { continue };
-            if let Some((ship, vault)) = &given {
-                if place.shelf == "vault" && !ship.contains(&rel) && !vault.contains(&rel) {
-                    place.shelf = "yours".into();
-                }
+            if let Some((ship, vault)) = &given && place.shelf == "vault" && !ship.contains(&rel) && !vault.contains(&rel) {
+                place.shelf = "yours".into();
             }
-            let title = place.title.clone().unwrap_or_else(|| path.file_stem().map(|t| t.to_string_lossy().to_string()).unwrap_or_default());
-            let rel = rel.to_lowercase();
-            let rel = rel.strip_suffix(".md").unwrap_or(&rel).to_string();
+            let title = place.title.clone().unwrap_or_else(|| path.file_stem().map(|t| t.to_string_lossy().into_owned()).unwrap_or_default());
+            let low = rel.to_lowercase();
+            let rel = low.strip_suffix(".md").unwrap_or(&low).to_string();
             out.push(Found { path, rel, source: k, title, place });
         }
     }
     out
 }
 
-/// Setup's order of the built-in categories, when the kit's categories.json cannot be read.
-const CATEGORY_ORDER: [&str; 10] = ["Roblox", "UI and UX", "Coding workflow", "Product and UX research", "Documents", "Art and assets", "Cloud GPUs", "Writing", "Fridae", "Other"];
-
-/// The categories on the map in Setup's order (the kit's categories.json), then the user's own by name.
 fn category_order(notes: &[Found]) -> Vec<String> {
-    let table: Vec<String> = fs::read_to_string(PATHS.kit.join("vault").join("Fridae").join("Data").join("categories.json"))
-        .ok()
+    let table: Vec<String> = fs::read_to_string(PATHS.kit.join("vault").join("Fridae").join("Data").join("categories.json")).ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
         .and_then(|v| v["categories"].as_array().map(|a| a.iter().filter_map(|c| c.as_str().map(str::to_string)).collect::<Vec<_>>()))
         .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| CATEGORY_ORDER.iter().map(|c| c.to_string()).collect());
-    let mut have: Vec<String> = Vec::new();
-    for n in notes {
-        if !have.contains(&n.place.category) {
-            have.push(n.place.category.clone());
-        }
-    }
-    let mut out: Vec<String> = table.iter().filter(|c| have.contains(c)).cloned().collect();
-    let mut rest: Vec<String> = have.into_iter().filter(|c| !table.contains(c)).collect();
+        .unwrap_or_else(|| CATEGORY_ORDER.iter().map(|c| (*c).into()).collect());
+    let mut have = Vec::new();
+    for n in notes { if !have.contains(&n.place.category) { have.push(n.place.category.clone()); } }
+    let mut out: Vec<_> = table.iter().filter(|c| have.contains(c)).cloned().collect();
+    let mut rest: Vec<_> = have.into_iter().filter(|c| !table.contains(c)).collect();
     rest.sort_by_key(|c| c.to_lowercase());
     out.extend(rest);
     out
 }
 
-/// The notes' signature: every folder, then each note's path, size and time of change. The same signature means
-/// the same map.
+fn hash_meta(path: &Path, h: &mut DefaultHasher) {
+    if let Ok(m) = fs::metadata(path) {
+        m.len().hash(h);
+        m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_nanos()).hash(h);
+    }
+}
+
 fn signature(sources: &[Source], notes: &[Found]) -> u64 {
     let mut h = DefaultHasher::new();
     for s in sources {
         s.root.hash(&mut h);
         format!("{:?}", s.kind).hash(&mut h);
-        // the change history and skills.json give notes their madeBy, uses and state
         if s.kind == Kind::Knowledge {
-            for f in crate::skill_usage::learned_files(&s.root) {
-                if let Ok(m) = fs::metadata(&f) {
-                    m.len().hash(&mut h);
-                    m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_nanos()).hash(&mut h);
-                }
-            }
+            for f in crate::skill_usage::learned_files(&s.root) { hash_meta(&f, &mut h); }
         }
     }
     for n in notes {
         n.path.hash(&mut h);
         format!("{:?}", n.place).hash(&mut h);
-        if let Ok(m) = fs::metadata(&n.path) {
-            m.len().hash(&mut h);
-            m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_nanos()).hash(&mut h);
-        }
+        hash_meta(&n.path, &mut h);
     }
     h.finish()
 }
 
-/// What a `[[link]]` names, as a key to look notes up by: the part before `|` (the words shown; in a table the `|`
-/// is written `\|`) and before `#` (a heading or a block in it), with `/` between a path's parts, without `.md`,
-/// in lower case. "Game B/Index" names a note whose path ends so; "Index" any note called that. None for an empty
-/// link.
+/// Normalize the inside of a `[[wikilink]]` into a lowercase lookup key.
 pub fn link_key(inner: &str) -> Option<String> {
-    let target = inner.split('|').next().unwrap_or("");
-    let target = target.strip_suffix('\\').unwrap_or(target);
-    let target = target.split('#').next().unwrap_or("").trim().replace('\\', "/");
-    let target = target.trim_start_matches("./").trim_start_matches('/').trim();
-    let lower = target.to_lowercase();
+    let t = inner.split('|').next().unwrap_or("");
+    let t = t.strip_suffix('\\').unwrap_or(t).split('#').next().unwrap_or("").trim().replace('\\', "/");
+    let lower = t.trim_start_matches("./").trim_start_matches('/').trim().to_lowercase();
     let key = lower.strip_suffix(".md").unwrap_or(&lower).trim().to_string();
     (!key.is_empty() && !key.ends_with('/')).then_some(key)
 }
 
-/// The note link `key` from note `from` names: with a path, a note whose own path ends with it; else, of the notes
-/// by that name, one in the same folder, then one in the same source, then the first.
 fn resolve(key: &str, from: usize, notes: &[Found], by_name: &HashMap<String, Vec<usize>>) -> Option<usize> {
-    let name = key.rsplit('/').next().unwrap_or(key);
-    let cands = by_name.get(name)?;
+    let cands = by_name.get(key.rsplit('/').next().unwrap_or(key))?;
     if key.contains('/') {
         let tail = format!("/{key}");
         return cands.iter().copied().find(|&j| notes[j].rel == key || notes[j].rel.ends_with(&tail));
     }
     let f = &notes[from];
-    let folder = |n: &Found| n.rel.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default();
+    fn folder(n: &Found) -> &str { n.rel.rsplit_once('/').map_or("", |(d, _)| d) }
     let here = folder(f);
-    cands
-        .iter()
-        .copied()
-        .min_by_key(|&j| {
-            let n = &notes[j];
-            if n.source == f.source && folder(n) == here { 0 } else if n.source == f.source { 1 } else { 2 }
-        })
+    cands.iter().copied().min_by_key(|&j| {
+        let n = &notes[j];
+        if n.source == f.source && folder(n) == here { 0 } else if n.source == f.source { 1 } else { 2 }
+    })
 }
 
-/// The insides of every `[[link]]` in a note's text (embeds `![[...]]` too), leaving out code blocks and `code`.
+/// Extract all `[[wikilink]]` targets from Markdown text, ignoring fenced and inline code.
 pub fn links_in(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut fenced = false;
+    let (mut out, mut fenced) = (Vec::new(), false);
     for line in text.lines() {
-        if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
-            fenced = !fenced;
-            continue;
-        }
-        if fenced {
-            continue;
-        }
-        // the parts between backticks are code
+        let trim = line.trim_start();
+        if trim.starts_with("```") || trim.starts_with("~~~") { fenced = !fenced; continue; }
+        if fenced { continue; }
         for (i, part) in line.split('`').enumerate() {
-            if i % 2 == 1 {
-                continue;
-            }
+            if i % 2 == 1 { continue; }
             let mut rest = part;
             while let Some(a) = rest.find("[[") {
                 let after = &rest[a + 2..];
                 let Some(b) = after.find("]]") else { break };
-                out.push(after[..b].to_string());
+                out.push(after[..b].into());
                 rest = &after[b + 2..];
             }
         }
@@ -369,20 +235,12 @@ pub fn links_in(text: &str) -> Vec<String> {
     out
 }
 
-/// The map from a set of notes: each note's links resolved to the notes they name, each pair once. With it, for
-/// each note (by path), what its links name: {link key: note id}, which the note's panel uses for its links.
 fn build(sources: &[Source], notes: &[Found]) -> (Value, HashMap<String, Value>) {
     let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, n) in notes.iter().enumerate() { by_name.entry(n.title.to_lowercase()).or_default().push(i); }
+    let (mut pairs, mut links, mut targets) = (HashSet::new(), Vec::new(), HashMap::new());
     for (i, n) in notes.iter().enumerate() {
-        by_name.entry(n.title.to_lowercase()).or_default().push(i);
-    }
-    let mut pairs: HashSet<(usize, usize)> = HashSet::new();
-    let mut links = Vec::new();
-    let mut targets = HashMap::new();
-    for (i, n) in notes.iter().enumerate() {
-        if fs::metadata(&n.path).map(|m| m.len() > NOTE_CAP).unwrap_or(true) {
-            continue;
-        }
+        if !fs::metadata(&n.path).is_ok_and(|m| m.len() <= NOTE_CAP) { continue; }
         let Ok(text) = fs::read_to_string(&n.path) else { continue };
         let mut mine = serde_json::Map::new();
         for inner in links_in(&text) {
@@ -390,60 +248,36 @@ fn build(sources: &[Source], notes: &[Found]) -> (Value, HashMap<String, Value>)
             let Some(j) = resolve(&key, i, notes, &by_name) else { continue };
             mine.insert(key, json!(j));
             let pair = (i.min(j), i.max(j));
-            if i != j && pairs.insert(pair) {
-                links.push(json!([pair.0, pair.1]));
-            }
+            if i != j && pairs.insert(pair) { links.push(json!([pair.0, pair.1])); }
         }
         targets.insert(n.path.display().to_string(), Value::Object(mine));
     }
     let categories = category_order(notes);
-    // what Fridae learned (the change history and skills.json of each Knowledge folder)
-    let learned: Vec<Option<(HashMap<String, String>, std::collections::BTreeMap<String, crate::skill_usage::Item>)>> =
-        sources.iter().map(|s| (s.kind == Kind::Knowledge).then(|| crate::skill_usage::learned_in(&s.root))).collect();
-    let notes: Vec<Value> = notes
-        .iter()
-        .enumerate()
-        .map(|(i, n)| {
-            let p = &n.place;
-            let (mut made_by, mut uses, mut state) = (None, 0, "active");
-            if let Some((made, skills)) = learned.get(n.source).and_then(|l| l.as_ref()) {
-                if let Some(key) = crate::skill_usage::learned_key(&sources[n.source].root, &n.path) {
-                    made_by = made.get(&key).cloned();
-                    if let Some(it) = skills.get(&key) {
-                        uses = it.uses;
-                        state = it.state.as_str();
-                        if made_by.is_none() && !it.made_by.is_empty() {
-                            made_by = Some(it.made_by.clone());
-                        }
-                    }
-                }
+    let learned: Vec<_> = sources.iter().map(|s| (s.kind == Kind::Knowledge).then(|| crate::skill_usage::learned_in(&s.root))).collect();
+    let notes_json: Vec<_> = notes.iter().enumerate().map(|(i, n)| {
+        let p = &n.place;
+        let (mut made_by, mut uses, mut state) = (None, 0, "active");
+        if let Some((made, skills)) = learned.get(n.source).and_then(|l| l.as_ref())
+            && let Some(key) = crate::skill_usage::learned_key(&sources[n.source].root, &n.path)
+        {
+            made_by = made.get(&key).cloned();
+            if let Some(it) = skills.get(&key) {
+                (uses, state) = (it.uses, it.state.as_str());
+                if made_by.is_none() && !it.made_by.is_empty() { made_by = Some(it.made_by.clone()); }
             }
-            json!({"id": i, "title": n.title, "group": p.category, "category": p.category, "section": p.section, "sectionKind": p.section_kind,
-                   "kind": p.kind, "shelf": p.shelf, "path": n.path.display().to_string(),
-                   "madeBy": made_by, "uses": uses, "state": state})
-        })
-        .collect();
-    (json!({"notes": notes, "links": links, "categories": categories}), targets)
+        }
+        json!({"id": i, "title": n.title, "group": p.category, "category": p.category, "section": p.section, "sectionKind": p.section_kind,
+               "kind": p.kind, "shelf": p.shelf, "path": n.path.display().to_string(), "madeBy": made_by, "uses": uses, "state": state})
+    }).collect();
+    (json!({"notes": notes_json, "links": links, "categories": categories}), targets)
 }
 
-/// The map kept from the last time, with its signature and how many times it has been made (for the checks).
+/// Cached knowledge graph result keyed by source/note signature.
 #[derive(Default)]
-pub struct Cache {
-    sig: Option<u64>,
-    value: Value,
-    targets: HashMap<String, Value>,
-    pub builds: usize,
-}
+pub struct Cache { sig: Option<u64>, value: Value, targets: HashMap<String, Value>, pub builds: usize }
 
-/// The notes in `sources` and their signature: the walk over the folders, done without holding the cache.
-fn look(sources: &[Source]) -> (Vec<Found>, u64) {
-    let notes = found(sources);
-    let sig = signature(sources, &notes);
-    (notes, sig)
-}
+fn look(sources: &[Source]) -> (Vec<Found>, u64) { let n = found(sources); let s = signature(sources, &n); (n, s) }
 
-/// The map of `sources`, made again only when a note came, went or changed since the last time (the checks' way
-/// in: `graph` does the same with the kept map, holding it only to read and to store).
 #[cfg(test)]
 pub fn graph_with(sources: &[Source], cache: &mut Cache) -> Value {
     let (notes, sig) = look(sources);
@@ -456,78 +290,42 @@ pub fn graph_with(sources: &[Source], cache: &mut Cache) -> Value {
 }
 
 static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
+fn cache() -> MutexGuard<'static, Option<Cache>> { CACHE.lock().unwrap_or_else(|e| e.into_inner()) }
 
-fn cache() -> std::sync::MutexGuard<'static, Option<Cache>> {
-    CACHE.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Signature hash over live unified memory entries so 3D Knowledge graph cache invalidates on memory writes.
 fn memory_signature(mem: &[crate::memory::MemoryEntry]) -> u64 {
     let mut h = DefaultHasher::new();
-    for e in mem {
-        e.id.hash(&mut h);
-        e.hlc_ms.hash(&mut h);
-        e.hlc_seq.hash(&mut h);
-        e.title.hash(&mut h);
-    }
+    for e in mem { e.id.hash(&mut h); e.hlc_ms.hash(&mut h); e.hlc_seq.hash(&mut h); e.title.hash(&mut h); }
     h.finish()
 }
 
-/// Appends unified memory entries (About you, House rules, Notes, Reflections) into a built graph JSON under
-/// `"About me & Memory"` / project categories so all knowledge lives inside the 3D Knowledge viewer too.
 fn append_unified_memory(value: &mut Value, mem: &[crate::memory::MemoryEntry]) {
-    if mem.is_empty() {
-        return;
-    }
+    if mem.is_empty() { return; }
     let Some(obj) = value.as_object_mut() else { return };
-    let Some(notes_arr) = obj.get("notes").and_then(Value::as_array).cloned() else { return };
-    let Some(cats_arr) = obj.get("categories").and_then(Value::as_array).cloned() else { return };
-    let mut notes_vec = notes_arr;
+    let (Some(mut notes_vec), Some(cats_arr)) = (obj.get("notes").and_then(Value::as_array).cloned(), obj.get("categories").and_then(Value::as_array).cloned()) else { return };
     let mut cats_vec: Vec<String> = cats_arr.iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
     let mut next_id = notes_vec.len();
     let mut sorted = mem.to_vec();
     sorted.sort_by(|a, b| b.hlc_ms.cmp(&a.hlc_ms).then_with(|| a.id.cmp(&b.id)));
     for e in sorted.into_iter().take(200) {
-        let (category, section) = match e.kind {
-            crate::memory::MemoryKind::About => ("About me".to_string(), "What everyone knows".to_string()),
-            crate::memory::MemoryKind::Rule => {
-                let sec = e.project.as_deref().and_then(|p| Path::new(p).file_name().and_then(|n| n.to_str())).unwrap_or("Global rules");
-                ("About me".to_string(), sec.to_string())
-            }
-            crate::memory::MemoryKind::Note | crate::memory::MemoryKind::Reflection => {
-                let sec = e.project.as_deref().and_then(|p| Path::new(p).file_name().and_then(|n| n.to_str())).unwrap_or(if e.kind == crate::memory::MemoryKind::Reflection { "Reflections" } else { "Notes" });
-                ("About me".to_string(), sec.to_string())
-            }
+        let proj = e.project.as_deref().and_then(|p| Path::new(p).file_name().and_then(|n| n.to_str()));
+        let section = match e.kind {
+            crate::memory::MemoryKind::About => "What everyone knows",
+            crate::memory::MemoryKind::Rule => proj.unwrap_or("Global rules"),
+            crate::memory::MemoryKind::Reflection => proj.unwrap_or("Reflections"),
+            crate::memory::MemoryKind::Note => proj.unwrap_or("Notes"),
         };
-        if !cats_vec.contains(&category) {
-            cats_vec.insert(0, category.clone());
-        }
-        let made_by = match e.source.as_str() {
-            "reviewer" | "ai" | "user" => json!(e.source),
-            _ => Value::Null,
-        };
-        notes_vec.push(json!({
-            "id": next_id,
-            "title": if e.title.trim().is_empty() { e.kind.as_str() } else { e.title.trim() },
-            "group": category,
-            "category": category,
-            "section": section,
-            "sectionKind": "memory",
-            "kind": e.kind.as_str(),
-            "shelf": "memory",
-            "path": format!("memory://{}", e.id),
-            "madeBy": made_by,
-            "uses": 0,
-            "state": "active",
-        }));
+        if !cats_vec.iter().any(|c| c == "About me") { cats_vec.insert(0, "About me".into()); }
+        let made_by = match e.source.as_str() { "reviewer" | "ai" | "user" => json!(e.source), _ => Value::Null };
+        let title = if e.title.trim().is_empty() { e.kind.as_str() } else { e.title.trim() };
+        notes_vec.push(json!({"id": next_id, "title": title, "group": "About me", "category": "About me", "section": section, "sectionKind": "memory",
+                              "kind": e.kind.as_str(), "shelf": "memory", "path": format!("memory://{}", e.id), "madeBy": made_by, "uses": 0, "state": "active"}));
         next_id += 1;
     }
     obj.insert("notes".into(), Value::Array(notes_vec));
     obj.insert("categories".into(), json!(cats_vec));
 }
 
-/// GET /api/knowledge-graph. The folders are walked, and a changed map made, without holding the kept map, so a
-/// slow disk never holds up another call.
+/// GET /api/knowledge-graph.
 pub fn graph() -> Value {
     let sources = sources();
     let (notes, base_sig) = look(&sources);
@@ -536,9 +334,8 @@ pub fn graph() -> Value {
     base_sig.hash(&mut h);
     memory_signature(&mem).hash(&mut h);
     let sig = h.finish();
-    if let Some(c) = cache().as_ref().filter(|c| c.sig == Some(sig)) {
-        return c.value.clone();
-    }
+    let cached = cache().as_ref().filter(|c| c.sig == Some(sig)).map(|c| c.value.clone());
+    if let Some(v) = cached { return v; }
     let (mut value, targets) = build(&sources, &notes);
     append_unified_memory(&mut value, &mem);
     let mut guard = cache();
@@ -548,39 +345,26 @@ pub fn graph() -> Value {
     value
 }
 
-const NOT_A_NOTE: &str = "That is not one of your notes.";
-
-/// The real path of a note the page asked for, when it is a `.md` file inside one of the folders: never a network
-/// path, never one with `..` in it, never one outside the folders as written (looked at before the disk is), and
-/// never one that a link leads outside them.
+/// Validate and canonicalize a `.md` note path within `sources`, rejecting `..`, network paths, and symlink escapes.
 pub fn note_path(path: &str, sources: &[Source]) -> Result<PathBuf, String> {
     let given = Path::new(path);
-    let network = path.starts_with("\\\\") || path.starts_with("//");
-    if path.is_empty() || network || !given.is_absolute() || given.components().any(|c| matches!(c, Component::ParentDir)) {
-        return Err(NOT_A_NOTE.into());
-    }
-    if !path.to_lowercase().ends_with(".md") || !sources.iter().any(|s| given.starts_with(&s.root) && given != s.root) {
-        return Err(NOT_A_NOTE.into());
-    }
+    if path.is_empty() || path.starts_with("\\\\") || path.starts_with("//") || !given.is_absolute()
+        || given.components().any(|c| matches!(c, Component::ParentDir))
+        || !path.to_lowercase().ends_with(".md")
+        || !sources.iter().any(|s| given.starts_with(&s.root) && given != s.root)
+    { return Err(NOT_A_NOTE.into()); }
     let real = given.canonicalize().map_err(|_| "That note is gone.".to_string())?;
-    if !real.is_file() || !real.extension().is_some_and(|e| e.eq_ignore_ascii_case("md")) {
-        return Err(NOT_A_NOTE.into());
-    }
-    let inside = sources.iter().filter_map(|s| s.root.canonicalize().ok()).any(|root| real.starts_with(&root) && real != root);
-    if !inside {
-        return Err(NOT_A_NOTE.into());
-    }
+    if !real.is_file() || !real.extension().is_some_and(|e| e.eq_ignore_ascii_case("md"))
+        || !sources.iter().filter_map(|s| s.root.canonicalize().ok()).any(|root| real.starts_with(&root) && real != root)
+    { return Err(NOT_A_NOTE.into()); }
     Ok(real)
 }
 
-/// One note's text, or why it cannot be shown.
+/// Read one note file within `sources` along with its cached resolved link targets.
 pub fn read_note(path: &str, sources: &[Source]) -> Value {
     match note_path(path, sources) {
         Ok(real) => {
-            if fs::metadata(&real).map(|m| m.len() > NOTE_CAP).unwrap_or(true) {
-                return json!({"ok": false, "error": "That note is too big to show here."});
-            }
-            // what its links name, from the kept map ({} before the map is made)
+            if !fs::metadata(&real).is_ok_and(|m| m.len() <= NOTE_CAP) { return json!({"ok": false, "error": "That note is too big to show here."}); }
             let targets = cache().as_ref().and_then(|c| c.targets.get(path).cloned()).unwrap_or_else(|| json!({}));
             match fs::read(&real) {
                 Ok(bytes) => json!({"ok": true, "text": String::from_utf8_lossy(&bytes), "path": path, "targets": targets}),
@@ -598,31 +382,19 @@ pub fn note(path: &str) -> Value {
             return json!({"ok": false, "error": "Memory entry not found."});
         };
         let heading = if entry.title.trim().is_empty() { entry.kind.as_str() } else { entry.title.trim() };
-        let body = if entry.content.trim().is_empty() {
-            format!("# {heading}\n\n*(No content)*")
-        } else {
-            format!("# {heading}\n\n{}", entry.content)
-        };
-        return json!({
-            "ok": true,
-            "text": body,
-            "path": path,
-            "targets": {},
-            "memory_id": entry.id,
-            "memory_kind": entry.kind.as_str(),
-        });
+        let body = if entry.content.trim().is_empty() { format!("# {heading}\n\n*(No content)*") } else { format!("# {heading}\n\n{}", entry.content) };
+        return json!({"ok": true, "text": body, "path": path, "targets": {}, "memory_id": entry.id, "memory_kind": entry.kind.as_str()});
     }
     read_note(path, &sources())
 }
 
-/// A path as other programs take it: on Windows the real path comes back as `\\?\C:\...`, which an editor
-/// may not open, so that start is taken off.
+/// Strip Windows `\\?\` verbatim prefix from a canonical path before handing it to external editors.
 pub fn plain(p: &Path) -> PathBuf {
     let s = p.to_string_lossy();
-    PathBuf::from(s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or_else(|| s.to_string()))
+    PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s))
 }
 
-/// POST /api/knowledge-open {path}: the note opens in the program this computer opens Markdown files with.
+/// POST /api/knowledge-open {path}: open a validated note in the system Markdown handler.
 pub fn open(path: &str) -> Value {
     match note_path(path, &sources()) {
         Ok(real) => match crate::paths::open_that(plain(&real)) {

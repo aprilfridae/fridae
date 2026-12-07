@@ -8,8 +8,8 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::Command,
-    sync::{LazyLock, Mutex, OnceLock},
-    time::{Duration, Instant, SystemTime},
+    sync::{LazyLock, Mutex, MutexGuard, OnceLock},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use serde_json::{Map, Value, json};
@@ -19,21 +19,22 @@ pub mod dialog;
 
 /// The app's name, as the user sees it (window title, notices, the program's file name).
 pub const APP: &str = "Fridae";
-/// The name of the app's data folders (`Documents\Fridae Studios`, `%APPDATA%\Fridae Studios`, the accounts and
-/// OpenCode stores under `~/.local/share`, the Mac's Application Support): the app's old name, kept so nothing the
-/// user already has moves.
+/// App data folder name (`Documents/Fridae Studios`, `%APPDATA%/Fridae Studios`, etc.), kept for compatibility.
 pub const DATA_DIR: &str = "Fridae Studios";
 pub const VERSION: &str = env!("FRIDAE_VERSION");
 pub const UPDATE_REPO: &str = env!("FRIDAE_REPO");
-/// The release repository's name before it was renamed: its addresses are still the project's own.
+/// Former release repository name; its addresses are still the project's own.
 pub const FORMER_REPO: &str = env!("FRIDAE_FORMER_REPO");
-/// The app's program: `Fridae.exe` on Windows, `Fridae` in the Linux folder (and inside the Mac's .app).
+/// The app's executable filename on this OS.
 pub const EXE_NAME: &str = if cfg!(windows) { "Fridae.exe" } else { "Fridae" };
-/// The program's file name before the rename. An update unpacked by an older copy, or an install folder that still
-/// holds the old program beside the new one, may only have this name (Windows; no Linux build had it).
+/// The pre-rename executable filename (kept for older update unpacks / side-by-side installs).
 pub const OLD_EXE_NAME: &str = if cfg!(windows) { "Fridae Studios.exe" } else { "Fridae Studios" };
 #[cfg(windows)]
 const NO_WINDOW: u32 = 0x0800_0000;
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 pub struct Paths {
     pub install: PathBuf,
@@ -46,12 +47,7 @@ pub struct Paths {
 
 static STARTUP_EXE: OnceLock<Option<PathBuf>> = OnceLock::new();
 
-/// The running program's path on disk, resilient to in-place binary replacement on Linux.
-/// When a running Linux executable is overwritten/unlinked without restarting the process,
-/// `/proc/self/exe` (`std::env::current_exe()`) has `" (deleted)"` appended to its filename,
-/// causing child spawns (`--mcp-bridge`, `--board-hook`, git askpass) to fail with ENOENT.
-/// Strips trailing `" (deleted)"` when the underlying file exists, and falls back to the
-/// path observed at startup if the binary was renamed before being unlinked.
+/// Running executable path, resilient to Linux in-place binary replacement (`" (deleted)"` suffix).
 pub fn current_exe() -> Option<PathBuf> {
     let startup = STARTUP_EXE.get_or_init(|| env::current_exe().ok().map(|p| resolve_current_exe(p, None)));
     match (env::current_exe().ok(), startup.as_deref()) {
@@ -75,15 +71,11 @@ fn resolve_current_exe(raw: PathBuf, startup: Option<&Path>) -> PathBuf {
     {
         return stripped;
     }
-    if let Some(s) = startup.filter(|s| s.is_file()) {
-        return s.to_path_buf();
-    }
-    raw
+    startup.filter(|s| s.is_file()).map(Path::to_path_buf).unwrap_or(raw)
 }
 
 pub static PATHS: LazyLock<Paths> = LazyLock::new(|| {
     let mut install = current_exe().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
-    // the Mac app keeps the packaged tools in Contents/Resources/tools (code signing wants only programs in Contents/MacOS)
     let mac_tools = install.join("..").join("Resources").join("tools");
     if cfg!(target_os = "macos") && mac_tools.join("fridae-cli").exists() {
         install = mac_tools.canonicalize().unwrap_or(mac_tools);
@@ -98,7 +90,6 @@ pub static PATHS: LazyLock<Paths> = LazyLock::new(|| {
         env::var("FRIDAE_KIT").map(PathBuf::from).unwrap_or_else(|_| install.clone())
     };
     let home = if cli_exe.is_some() { home_dir().join("Documents").join(DATA_DIR) } else { kit.clone() };
-    // tests never write to a real work folder, whatever RBXKIT_WORK says: one temp folder per test run
     #[cfg(test)]
     let work = test_dir("work");
     #[cfg(not(test))]
@@ -106,8 +97,7 @@ pub static PATHS: LazyLock<Paths> = LazyLock::new(|| {
     Paths { install, kit, home, work, cli_exe }
 });
 
-/// Where this test run keeps its files: <temp>/fridae-tests/<pid>/<name>. The first call clears the folders of test
-/// runs that are over, and the per-test folders older test runs left straight in <temp> (fridae-<test>-<pid>).
+/// Per-PID test working directory (`<temp>/fridae-tests/<pid>/<name>`), sweeping stale runs on first call.
 #[cfg(test)]
 pub fn test_dir(name: &str) -> PathBuf {
     static ROOT: LazyLock<PathBuf> = LazyLock::new(|| {
@@ -118,18 +108,12 @@ pub fn test_dir(name: &str) -> PathBuf {
     ROOT.join(name)
 }
 
-/// The pid at the end of a test folder's name ("fridae-team-note-123" -> 123), for the old per-test folders.
 #[cfg(test)]
 fn legacy_test_pid(name: &str) -> Option<u32> {
     const OLD: [&str; 8] = ["fridae-test-work-", "fridae-lock-", "fridae-promotab-", "fridae-media-", "fridae-studio-run-", "fridae-studio-undo-", "fridae-promo-", "fridae-team-"];
-    if !OLD.iter().any(|p| name.starts_with(p)) {
-        return None;
-    }
-    name.rsplit('-').next()?.parse().ok()
+    OLD.iter().any(|p| name.starts_with(p)).then(|| name.rsplit('-').next()?.parse().ok()).flatten()
 }
 
-/// Whether a process is still running (a test run that may still use its folder). Off Unix it is taken to be, and
-/// only folders a day old are cleared.
 #[cfg(test)]
 fn test_run_alive(pid: u32, folder: &Path) -> bool {
     if pid == std::process::id() {
@@ -149,26 +133,27 @@ fn test_run_alive(pid: u32, folder: &Path) -> bool {
 
 #[cfg(test)]
 fn sweep_test_dirs(base: &Path, temp: &Path) {
-    let mut alive: std::collections::HashMap<u32, bool> = std::collections::HashMap::new();
+    let mut alive = std::collections::HashMap::new();
     let mut gone = |pid: u32, folder: &Path| !*alive.entry(pid).or_insert_with(|| test_run_alive(pid, folder));
     for e in fs::read_dir(base).into_iter().flatten().flatten() {
-        if let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) {
-            if gone(pid, &e.path()) {
-                let _ = fs::remove_dir_all(e.path());
-            }
+        if let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok())
+            && gone(pid, &e.path())
+        {
+            let _ = fs::remove_dir_all(e.path());
         }
     }
     for e in fs::read_dir(temp).into_iter().flatten().flatten() {
-        let name = e.file_name().to_string_lossy().to_string();
-        if let Some(pid) = legacy_test_pid(&name) {
-            if e.path().is_dir() && gone(pid, &e.path()) {
-                let _ = fs::remove_dir_all(e.path());
-            }
+        let name = e.file_name().to_string_lossy().into_owned();
+        if let Some(pid) = legacy_test_pid(&name)
+            && e.path().is_dir()
+            && gone(pid, &e.path())
+        {
+            let _ = fs::remove_dir_all(e.path());
         }
     }
 }
 
-/// The kit's Studio team folder inside the vault: roster.json and one <id>.md per expert.
+/// The kit's Studio team folder inside the vault (`roster.json` and `<id>.md` per expert).
 pub fn kit_team(kit: &Path) -> PathBuf {
     kit.join("vault").join("Fridae").join("Team")
 }
@@ -177,10 +162,7 @@ pub fn home_dir() -> PathBuf {
     PathBuf::from(env::var("USERPROFILE").or_else(|_| env::var("HOME")).unwrap_or_default())
 }
 
-/// Whether `path` is a plain absolute path on one of this computer's own disks: never a network path (`\\host\share`,
-/// `//host/share`, `\\?\UNC\...`), nor on Windows a drive letter that is a network share. Looked at before anything
-/// touches the file: only asking whether a network path exists makes Windows connect to that host and hand it the
-/// user's sign-in hash.
+/// True iff `path` is a plain absolute local-disk path (never UNC / network share, to avoid Windows NTLM leaks).
 pub fn on_local_disk(path: &str) -> bool {
     let doubled = ["//", "\\\\", "/\\", "\\/"].iter().any(|s| path.starts_with(s));
     if path.is_empty() || path.contains('\0') || doubled || !Path::new(path).is_absolute() {
@@ -196,9 +178,8 @@ pub fn on_local_disk(path: &str) -> bool {
             fn GetDriveTypeW(root: *const u16) -> u32;
         }
         let root: Vec<u16> = format!("{}:\\", letter as char).encode_utf16().chain([0]).collect();
-        // SAFETY: a nul-ended root name that lives through the call; only the kind of drive is asked
+        // SAFETY: nul-terminated UTF-16 drive root valid for the call.
         let kind = unsafe { GetDriveTypeW(root.as_ptr()) };
-        // removable, fixed, CD and RAM disks; never a network drive (4) or one that is not there (0, 1)
         return matches!(kind, 2 | 3 | 5 | 6);
     }
     #[allow(unreachable_code)]
@@ -221,7 +202,7 @@ pub fn mcp_command() -> Vec<String> {
     }
 }
 
-/// A command that runs the rbx tool with these arguments, without flashing a console window.
+/// Command that runs the rbx tool with `args`, without flashing a console window.
 pub fn cli(args: &[&str]) -> Command {
     let mut c = match &PATHS.cli_exe {
         Some(exe) => {
@@ -231,7 +212,7 @@ pub fn cli(args: &[&str]) -> Command {
         }
         None => {
             let mut c = Command::new(python());
-            c.arg(PATHS.kit.join("python").join("rbx.py")); // from source: the repo's python/ folder
+            c.arg(PATHS.kit.join("python").join("rbx.py"));
             c
         }
     };
@@ -254,8 +235,7 @@ pub fn quiet(c: &mut Command) {
     }
 }
 
-/// On Unix, starts the command in a process group of its own, so `end_trees` can end it and everything it starts
-/// without touching the app. Nothing changes on Windows (taskkill /T follows the tree there).
+/// On Unix, start `c` in its own process group so `end_trees` can end its entire subtree.
 pub fn own_group(c: &mut Command) {
     #[cfg(unix)]
     {
@@ -266,12 +246,12 @@ pub fn own_group(c: &mut Command) {
     let _ = c;
 }
 
-/// Lowers the spawned process's scheduling priority so background indexing spares interactive work.
+/// Lower the spawned process's scheduling priority so background indexing spares interactive work.
 pub fn low_priority(c: &mut Command) {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        // SAFETY: `libc::setpriority` is a direct syscall and safe between fork and exec.
+        // SAFETY: `libc::setpriority` is async-signal-safe between fork and exec.
         unsafe {
             c.pre_exec(|| {
                 libc::setpriority(libc::PRIO_PROCESS, 0, 10);
@@ -286,27 +266,21 @@ pub fn low_priority(c: &mut Command) {
     }
 }
 
-/// Ends what a finished turn left running in its process group (Cursor's worker-server), without holding up the turn.
-/// Called once the turn's output has ended but before its leader is reaped: an unreaped leader keeps the group's ID
-/// reserved, so SIGTERM can only reach that group. Any member still there after `STOP_GRACE` gets SIGKILL from a
-/// background thread, but only when the group then has a member besides its leader, and only to a group that still
-/// has one (members keep the ID reserved; the leader, reaped meanwhile, does not, so a group of the leader alone is
-/// never signalled again, and its ID can be given out again without harm). Not on Windows, where Cursor is not offered.
+/// Signal leftovers in a finished turn's process group (SIGTERM now, SIGKILL after `STOP_GRACE` if members remain).
 pub fn end_group_soon(group: u32) {
     #[cfg(unix)]
     {
         if group <= 1 || group == std::process::id() {
             return;
         }
-        let signal = move |sig: &str| signal_group(group, sig);
-        signal("-TERM");
+        signal_group(group, "-TERM");
         if !group_has_members(group) {
             return;
         }
         std::thread::spawn(move || {
             std::thread::sleep(STOP_GRACE);
             if group_has_members(group) {
-                signal("-KILL");
+                signal_group(group, "-KILL");
             }
         });
     }
@@ -314,24 +288,31 @@ pub fn end_group_soon(group: u32) {
     let _ = group;
 }
 
-/// Whether a process group has a member other than its leader (`ps`; no when it cannot be read).
+/// Whether a process group has any member other than its leader.
 #[cfg(unix)]
 fn group_has_members(group: u32) -> bool {
-    let out = Command::new("ps").args(["-A", "-o", "pid=,pgid="]).run_output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+    let out = Command::new("ps").args(["-A", "-o", "pid=,pgid="]).run_output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
     out.lines().any(|l| {
         let mut w = l.split_whitespace().filter_map(|x| x.parse::<u32>().ok());
         matches!((w.next(), w.next()), (Some(pid), Some(g)) if g == group && pid != group)
     })
 }
 
-/// Waits, up to `limit`, until the leader of a turn's group has exited by itself, without reaping it (it shows as a
-/// zombie until `wait`), so a leader still finishing its own work after its output closed (saving the chat) is not
-/// signalled, and its unreaped pid keeps the group's ID reserved for `end_group_soon`. Returns whether it exited.
-pub fn leader_exited(pid: u32, limit: std::time::Duration) -> bool {
+#[cfg(unix)]
+fn poll_until(limit: Duration, step: Duration, mut done: impl FnMut() -> bool) -> bool {
+    let until = Instant::now() + limit;
+    loop {
+        if done() { return true; }
+        if Instant::now() >= until { return false; }
+        std::thread::sleep(step);
+    }
+}
+
+/// Wait up to `limit` for `pid` to exit without reaping it (keeps pgid reserved for `end_group_soon`).
+pub fn leader_exited(pid: u32, limit: Duration) -> bool {
     #[cfg(unix)]
     {
-        let until = std::time::Instant::now() + limit;
-        let has_exited = || -> bool {
+        poll_until(limit, Duration::from_millis(50), || {
             // SAFETY: `siginfo_t` is POD and zeroed before `waitid` fills `si_pid`.
             let mut si: libc::siginfo_t = unsafe { std::mem::zeroed() };
             let rc = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut si, libc::WEXITED | libc::WNOWAIT | libc::WNOHANG) };
@@ -343,21 +324,10 @@ pub fn leader_exited(pid: u32, limit: std::time::Duration) -> bool {
                 let exited = unsafe { si.si_pid() } != 0;
                 return exited;
             }
-            if std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD) {
-                let k = unsafe { libc::kill(pid as libc::pid_t, 0) };
-                return k != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
-            }
-            false
-        };
-        loop {
-            if has_exited() {
-                return true;
-            }
-            if std::time::Instant::now() >= until {
-                return false;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
+            std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD)
+                && unsafe { libc::kill(pid as libc::pid_t, 0) } != 0
+                && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+        })
     }
     #[cfg(not(unix))]
     {
@@ -366,74 +336,59 @@ pub fn leader_exited(pid: u32, limit: std::time::Duration) -> bool {
     }
 }
 
-/// A turn with no output at all for this long is ended (not a Lead waiting on its experts, nor while a texture is
-/// being made: those wait on purpose). Longer than a tool server call may take (`MCP_TOOL_TIMEOUT`, 15 minutes), so a
-/// tool that hangs returns a time-out the AI can act on instead of ending the turn.
-pub const STALL: std::time::Duration = std::time::Duration::from_secs(20 * 60);
+/// Stall timeout with no output (longer than the 15-minute `MCP_TOOL_TIMEOUT`).
+pub const STALL: Duration = Duration::from_secs(20 * 60);
 
-/// What the chat is told when a turn was ended for that.
 pub fn stall_message() -> String {
     format!("Nothing came from the AI for {} minutes, so Fridae ended this turn. Send your message again to carry on.", STALL.as_secs() / 60)
 }
 
-/// Tools of the app's own that wait long on purpose (a Lead waiting on experts, a texture being made): no stall then.
+/// App tools that wait long on purpose (`rbx_team`, texture generation): no stall timer then.
 pub fn waits_long(tool: &str) -> bool {
     let t = tool.rsplit("__").next().unwrap_or(tool);
     ["rbx_team", "rbx_texture", "rbx_generate_texture"].iter().any(|w| t == *w || t.ends_with(&format!("_{w}")))
 }
 
-/// How long a turn may send nothing while one of its tool calls is open (a long build, a test run): a tool that
-/// hangs is ended with the turn after this.
-pub const STALL_WORKING: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+/// Stall timeout while a tool call is open (e.g. long builds or test runs).
+pub const STALL_WORKING: Duration = Duration::from_secs(60 * 60);
 
-/// Whether a turn that has sent nothing for `quiet` is stalled: not waiting on purpose, and STALL or more (with a tool
-/// call open, STALL_WORKING or more).
-pub fn stalled(quiet: std::time::Duration, waiting_long: bool, tool_open: bool) -> bool {
+pub fn stalled(quiet: Duration, waiting_long: bool, tool_open: bool) -> bool {
     !waiting_long && quiet >= if tool_open { STALL_WORKING } else { STALL }
 }
 
-/// How long a turn may do nothing but wait on the tool server's jobs (`rbx_job` calls with no other tool between):
-/// twice the longest a job lives (15 minutes, `JOB_LIFE` in `rbxkit_mcp.py`), which covers a job queued behind
-/// another. The tool server ends a job that outlives its time and says so, so a model that keeps waiting past this
-/// is waiting on nothing; each wait is output, so the stall guard above never sees it.
-pub const JOB_POLL_LIMIT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+/// Limit on consecutive `rbx_job` polling with no other tool between (2× 15-minute `JOB_LIFE`).
+pub const JOB_POLL_LIMIT: Duration = Duration::from_secs(30 * 60);
 
-pub fn polled_too_long(waiting_since: Option<std::time::Instant>) -> bool {
+pub fn polled_too_long(waiting_since: Option<Instant>) -> bool {
     waiting_since.is_some_and(|t| t.elapsed() >= JOB_POLL_LIMIT)
 }
 
-/// Whether a tool is the one that waits on a job, by any AI's name for it (`mcp__rbxkit__rbx_job`, `rbx_job`).
 pub fn waits_on_job(tool: &str) -> bool {
     tool == "rbx_job" || tool.ends_with("_rbx_job")
 }
 
-/// What the chat is told when a turn was ended for that.
 pub fn polled_message() -> String {
     format!("The AI did nothing but wait on tool work for {} minutes, longer than any of that work may take, so Fridae ended this turn. Send your message again to carry on.", JOB_POLL_LIMIT.as_secs() / 60)
 }
 
-/// How long a stopped agent gets to end by itself (SIGTERM) before it is killed (Unix).
-pub const STOP_GRACE: std::time::Duration = std::time::Duration::from_millis(2000);
+/// SIGTERM-to-SIGKILL grace period for stopped agents (Unix).
+pub const STOP_GRACE: Duration = Duration::from_millis(2000);
 
-/// How long Stop waits for a turn to end by itself, once asked, before its processes are killed (every AI).
-pub const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(if cfg!(test) { 2 } else { 15 });
+/// How long Stop waits for a turn to exit before killing its processes.
+pub const STOP_WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 15 });
 
-/// What the chat is told when a turn did not end within STOP_WAIT of Stop and was killed.
 pub fn killed_message(ai: &str) -> String {
     format!("{ai} did not stop within {} seconds of Stop, so Fridae ended it.", STOP_WAIT.as_secs())
 }
 
-/// Unix: sends `sig` ("-TERM", "-KILL", "-0") to process group `group`; true when the group had a member. Never the
-/// app's own group, nor 0 or 1.
+/// Unix: send `sig` (`"-TERM"`, `"-KILL"`, `"-0"`, ...) to process group `group` (never 0, 1, or self).
 pub fn signal_group(group: u32, sig: &str) -> bool {
     #[cfg(unix)]
     {
         if group <= 1 || group == std::process::id() {
             return false;
         }
-        // Linux counts a member that has exited but is not yet reaped (a zombie) as one, so a group whose leader is
-        // waiting to be reaped never looks empty and every Stop waited out STOP_GRACE (measured; a Mac does not count
-        // zombies). Whether it has a member is read from /proc there, zombies left out.
+        // Linux counts unreaped zombies in kill(-pgid, 0); check /proc excluding Z/X states.
         #[cfg(target_os = "linux")]
         if sig == "-0" {
             return group_has_live_member(group);
@@ -446,8 +401,7 @@ pub fn signal_group(group: u32, sig: &str) -> bool {
             "-HUP" | "HUP" | "-1" => libc::SIGHUP,
             _ => return false,
         };
-        let rc = unsafe { libc::kill(-(group as libc::pid_t), sig_num) };
-        rc == 0
+        unsafe { libc::kill(-(group as libc::pid_t), sig_num) == 0 }
     }
     #[cfg(not(unix))]
     {
@@ -456,17 +410,14 @@ pub fn signal_group(group: u32, sig: &str) -> bool {
     }
 }
 
-/// Linux: whether any process in group `group` is alive, a zombie (exited, not yet reaped) not counting.
 #[cfg(target_os = "linux")]
 fn group_has_live_member(group: u32) -> bool {
-    let Ok(dir) = std::fs::read_dir("/proc") else { return false };
-    dir.flatten().filter(|e| e.file_name().to_str().is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))).any(|e| {
-        std::fs::read_to_string(e.path().join("stat")).ok().as_deref().and_then(stat_state_group).is_some_and(|(state, g)| g == group && state != 'Z' && state != 'X')
-    })
+    let Ok(dir) = fs::read_dir("/proc") else { return false };
+    dir.flatten()
+        .filter(|e| e.file_name().to_str().is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit())))
+        .any(|e| fs::read_to_string(e.path().join("stat")).ok().as_deref().and_then(stat_state_group).is_some_and(|(s, g)| g == group && s != 'Z' && s != 'X'))
 }
 
-/// The state letter and process group of a `/proc/<pid>/stat` line. The name in parentheses may hold spaces and
-/// parentheses of its own, so the fields are read after its last `)`.
 #[cfg(any(target_os = "linux", test))]
 fn stat_state_group(stat: &str) -> Option<(char, u32)> {
     let mut w = stat[stat.rfind(')')? + 1..].split_whitespace();
@@ -475,27 +426,23 @@ fn stat_state_group(stat: &str) -> Option<(char, u32)> {
     Some((state, w.next()?.parse().ok()?))
 }
 
-/// How much of a child's error output is kept: it is always read to the end (a full pipe would block the child),
-/// and only this much of its tail is kept.
+/// Tail buffer size kept when draining a child's stderr.
 pub const TAIL: usize = 64 * 1024;
 
-/// Reads `r` to its end and returns the last `cap` bytes of it, as text.
 #[cfg(test)]
 pub fn drain_tail(r: impl std::io::Read, cap: usize) -> String {
-    let kept = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
+    let kept = std::sync::Arc::new(Mutex::new(std::collections::VecDeque::new()));
     drain_tail_into(r, cap, &kept);
     tail_text(&kept)
 }
 
-/// The same, keeping the tail in `kept` as it reads, so what was read so far can be taken while the reading still
-/// waits (`tail_text`).
-pub fn drain_tail_into(mut r: impl std::io::Read, cap: usize, kept: &std::sync::Mutex<std::collections::VecDeque<u8>>) {
+pub fn drain_tail_into(mut r: impl std::io::Read, cap: usize, kept: &Mutex<std::collections::VecDeque<u8>>) {
     let mut buf = [0u8; 8192];
     loop {
         match r.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
-                let mut k = kept.lock().unwrap_or_else(|e| e.into_inner());
+                let mut k = lock(kept);
                 k.extend(&buf[..n]);
                 let over = k.len().saturating_sub(cap);
                 k.drain(..over);
@@ -506,36 +453,21 @@ pub fn drain_tail_into(mut r: impl std::io::Read, cap: usize, kept: &std::sync::
     }
 }
 
-/// What a `drain_tail_into` has kept so far, as text.
-pub fn tail_text(kept: &std::sync::Mutex<std::collections::VecDeque<u8>>) -> String {
-    let k = kept.lock().unwrap_or_else(|e| e.into_inner());
-    String::from_utf8_lossy(&k.iter().copied().collect::<Vec<u8>>()).trim().to_string()
+pub fn tail_text(kept: &Mutex<std::collections::VecDeque<u8>>) -> String {
+    let bytes: Vec<u8> = lock(kept).iter().copied().collect();
+    String::from_utf8_lossy(&bytes).trim().to_string()
 }
 
-/// Held while an AI's process is started. On a Mac a new pipe is not closed-on-exec from the moment it exists (there
-/// is no `pipe2`), so a process forked by another thread in that moment inherits it for good: a kept process's stdin
-/// would then stay open in another chat's AI, and closing it would not end the process until it is killed (seen
-/// in the tests as a close that took its whole grace). Starting them one at a time closes that window among them.
-///
-/// That only holds when **every** start in the app takes it, short ones too: a `ps` started by `output()` makes its
-/// pipes like any other, and a process forked in that moment keeps `ps`'s writing end open, so `output()` never
-/// sees the end of `ps`'s output (measured: a kept process being closed, whose closing begins with a `ps`, hung
-/// for as long as its replacement lived, about one replacement in a hundred). So nothing in the app calls
-/// `Command::spawn`, `output` or `status` itself: every start goes through `Start` below (`clippy.toml` forbids the
-/// bare methods). The lock is held for the start alone, never while the child runs.
-fn spawn_lock() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+/// Serializes process creation so newly created pipes aren't inherited across concurrent forks on macOS.
+fn spawn_lock() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    lock(&LOCK)
 }
 
-/// The only way the app starts a process: `Command`'s own `spawn`, `output` and `status`, with the making of the
-/// pipes and the start under `spawn_lock`, and the waiting outside it.
+/// The only sanctioned way to start processes (`clippy.toml` forbids bare `Command::{spawn,output,status}`).
 pub trait Start {
-    /// `Command::spawn`.
     fn start(&mut self) -> std::io::Result<std::process::Child>;
-    /// `Command::output`: no stdin, stdout and stderr collected.
     fn run_output(&mut self) -> std::io::Result<std::process::Output>;
-    /// `Command::status`: stdin, stdout and stderr as the command has them set.
     fn run_status(&mut self) -> std::io::Result<std::process::ExitStatus>;
 }
 
@@ -557,7 +489,7 @@ impl Start for Command {
     }
 }
 
-/// Opens a file, folder or address with the system's own program for it (`open::that`, started as every process is).
+/// Open a file, folder, or URL with the OS opener (via `Start`).
 pub fn open_that(what: impl AsRef<std::ffi::OsStr>) -> std::io::Result<()> {
     let mut last = std::io::Error::other("nothing on this system opens it");
     for mut cmd in open::commands(what) {
@@ -570,11 +502,10 @@ pub fn open_that(what: impl AsRef<std::ffi::OsStr>) -> std::io::Result<()> {
     Err(last)
 }
 
-/// The longest line of an AI's output that is kept (a tool result carrying a big picture can be one line).
+/// Maximum AI output line length kept in memory.
 pub const LINE_CAP: usize = 64 * 1024 * 1024;
 
-/// The lines of `r`, each at most `cap` bytes: a longer one is read to its end and dropped, and comes as None (so the
-/// chat can say so) instead of being held whole in memory. Ends at the end of `r` or on a read error.
+/// Line iterator capping each line at `cap` bytes (oversized lines drain and yield `Some(None)`).
 pub struct CappedLines<R: std::io::BufRead> {
     r: R,
     cap: usize,
@@ -589,9 +520,7 @@ impl<R: std::io::BufRead> CappedLines<R> {
 impl<R: std::io::BufRead> Iterator for CappedLines<R> {
     type Item = Option<Vec<u8>>;
     fn next(&mut self) -> Option<Self::Item> {
-        let mut line = Vec::new();
-        let mut over = false;
-        let mut any = false;
+        let (mut line, mut over, mut any) = (Vec::new(), false, false);
         loop {
             let buf = match self.r.fill_buf() {
                 Ok(b) => b,
@@ -599,7 +528,7 @@ impl<R: std::io::BufRead> Iterator for CappedLines<R> {
                 Err(_) => return None,
             };
             if buf.is_empty() {
-                return any.then_some(if over { None } else { Some(line) });
+                return any.then_some((!over).then_some(line));
             }
             any = true;
             let (take, done) = match buf.iter().position(|&b| b == b'\n') {
@@ -616,15 +545,13 @@ impl<R: std::io::BufRead> Iterator for CappedLines<R> {
             }
             self.r.consume(if done { take + 1 } else { take });
             if done {
-                return Some(if over { None } else { Some(line) });
+                return Some((!over).then_some(line));
             }
         }
     }
 }
 
-/// Variables of a host Claude Code or Electron desktop session that runs the app: a child given them would inherit
-/// nested-session guards, forced effort overrides (`CLAUDE_EFFORT`), host messaging sockets, or `ELECTRON_RUN_AS_NODE`.
-/// Removed from every AI's process.
+/// Host Claude Code / Electron session env vars stripped from every AI subprocess.
 pub const CLAUDE_SESSION_VARS: [&str; 13] = [
     "CLAUDECODE",
     "CLAUDE_CODE_SESSION_ID",
@@ -641,16 +568,12 @@ pub const CLAUDE_SESSION_VARS: [&str; 13] = [
     "ELECTRON_RUN_AS_NODE",
 ];
 
-/// Provider API keys that would make an AI bill an API account instead of the plan the user signed in with. Removed
-/// from that AI's process. The Gemini keys stay where nothing else would use them: the app's textures read them
-/// (`rbxgen.py`), and Antigravity signs in with the user's Google account by its own settings.
+/// Provider API keys stripped from an AI's process so it bills the signed-in plan instead.
 pub fn plan_keys(ai: &str) -> &'static [&'static str] {
     match ai {
         "claude" => &["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"],
         "cursor" => &["CURSOR_API_KEY"],
         "chatgpt" => &["OPENAI_API_KEY", "CODEX_API_KEY"],
-        // OpenCode's server would add a provider for each of these, billed to that key; its tool servers get the
-        // Gemini keys back (textures)
         "opencode" => &[
             "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "GROQ_API_KEY", "XAI_API_KEY", "DEEPSEEK_API_KEY",
             "MISTRAL_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY", "AWS_BEARER_TOKEN_BEDROCK", "AZURE_OPENAI_API_KEY",
@@ -660,38 +583,30 @@ pub fn plan_keys(ai: &str) -> &'static [&'static str] {
     }
 }
 
-/// The Setup switch "Use API keys from my environment": off unless the user turned it on, since a key in the
-/// environment would bill that API account instead of the plan the user signed in with.
+/// Setup switch "Use API keys from my environment" (off by default).
 pub fn env_keys_on() -> bool {
     setting("use_env_keys").as_bool().unwrap_or(false)
 }
 
-/// Whether a variable is kept from an AI's process: a Claude session's always; a provider key (plan_keys) unless the
-/// user turned that switch on; OpenCode's always (each key there adds a provider billed to it, so the switch, meant
-/// for a Claude gateway token, does not hand them over; the label says so). For OpenCode the switch is not read.
+/// Whether `key` is stripped from `ai`'s environment (OpenCode always drops provider keys).
 pub fn env_dropped(key: &str, ai: &str) -> bool {
     CLAUDE_SESSION_VARS.contains(&key) || (plan_keys(ai).contains(&key) && (ai == "opencode" || !env_keys_on()))
 }
 
-/// Variables `/bin/sh` (bash as sh, dash) acts on at start: functions brought in from the environment (`BASH_FUNC_x%%`
-/// replaces the program `x`), start-up files, `cd`'s search folders, options and the trace prompt. Never handed to a
-/// shell the app's checks approve commands for (OpenCode's), so an allowed plain name is the program on PATH.
+/// Env vars that `/bin/sh` acts on at startup; never forwarded to app-approved shells.
 pub fn shell_injected(key: &str) -> bool {
     key.starts_with("BASH_FUNC_") || ["BASH_ENV", "ENV", "CDPATH", "SHELLOPTS", "BASHOPTS", "PS4", "IFS", "GLOBIGNORE"].contains(&key)
 }
 
-/// The provider keys of an AI that are in the app's environment now (names only), for the sign-in message.
+/// Names of `ai`'s provider API keys currently set in the app's environment.
 pub fn env_keys_present(ai: &str) -> Vec<&'static str> {
     plan_keys(ai).iter().copied().filter(|k| env::var_os(k).is_some_and(|v| !v.is_empty())).collect()
 }
 
-/// The environment hygiene every AI's process gets (see CLAUDE_SESSION_VARS, plan_keys, env_keys_on); Antigravity is
-/// also told not to update itself mid-turn.
 pub fn child_env(cmd: &mut Command, ai: &str) {
     child_env_with(cmd, ai, env_keys_on());
 }
 
-/// The same, with the Setup switch "Use API keys from my environment" given.
 pub fn child_env_with(cmd: &mut Command, ai: &str, keys_switch: bool) {
     let keys_on = keys_switch && ai != "opencode";
     for k in CLAUDE_SESSION_VARS.iter().chain(plan_keys(ai).iter().filter(|_| !keys_on)) {
@@ -700,40 +615,32 @@ pub fn child_env_with(cmd: &mut Command, ai: &str, keys_switch: bool) {
     if ai == "gemini" {
         cmd.env("AGY_CLI_DISABLE_AUTO_UPDATE", "1");
         if !cfg!(test) {
-            quiet_gemini_updater(&home_dir()); // an added account's home is done in `accounts::home`
+            quiet_gemini_updater(&home_dir());
         }
     }
 }
 
-/// Windows: tells Gemini it has just checked for updates, by giving `<home>/.gemini/antigravity-cli/last_check.timestamp`
-/// (an empty file) the time now. Every 15 minutes agy starts a background updater, which ignores
-/// `AGY_CLI_DISABLE_AUTO_UPDATE` and runs `agy --version` in a console window of its own: a terminal flashing on the
-/// screen (measured, agy of 2026-11-25: Windows Terminal for `agy.exe --version` the moment the file was 15 minutes
-/// old). The one write the app makes in the user's `.gemini`, by the user's choice (2026-11-25); only in a home where
-/// Gemini has run (its folder is there). agy then updates itself only when run outside the app.
+/// Windows: touch `<home>/.gemini/antigravity-cli/last_check.timestamp` so agy doesn't flash a terminal updater.
 pub fn quiet_gemini_updater(home: &Path) {
     #[cfg(windows)]
     {
         let data = home.join(".gemini").join("antigravity-cli");
-        if !data.is_dir() {
-            return;
-        }
-        if let Ok(f) = fs::File::options().create(true).append(true).open(data.join("last_check.timestamp")) {
-            let _ = f.set_modified(std::time::SystemTime::now());
+        if data.is_dir()
+            && let Ok(f) = fs::File::options().create(true).append(true).open(data.join("last_check.timestamp"))
+        {
+            let _ = f.set_modified(SystemTime::now());
         }
     }
     #[cfg(not(windows))]
     let _ = home;
 }
 
-/// Ends each process (started with `own_group`) and everything it started, and returns once they are gone.
-/// Unix: SIGTERM to each process group, then SIGKILL to any group still there after `STOP_GRACE`. A pid that is
-/// not a group of its own is never signalled as a group of the app's: the app's own pid and pids 0/1 are skipped.
-/// Windows: `taskkill /T /F`, with the same pids skipped (`taskkill /T` of the app's own pid ends the app and
-/// everything it started).
+/// End each process group (Unix) or process tree (`taskkill /T /F` on Windows), skipping pids 0, 1, and self.
 pub fn end_trees(pids: &[u32]) {
+    let me = std::process::id();
+    let targets: Vec<u32> = pids.iter().copied().filter(|&p| p > 1 && p != me).collect();
     #[cfg(windows)]
-    for pid in pids.iter().copied().filter(|&p| p > 1 && p != std::process::id()) {
+    for pid in targets {
         let mut kill = Command::new("taskkill");
         kill.args(["/T", "/F", "/PID", &pid.to_string()]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
         quiet(&mut kill);
@@ -741,30 +648,21 @@ pub fn end_trees(pids: &[u32]) {
     }
     #[cfg(unix)]
     {
-        let me = std::process::id();
-        let groups: Vec<u32> = pids.iter().copied().filter(|&p| p > 1 && p != me).collect();
-        let signal = |sig: &str, group: u32| signal_group(group, sig);
-        for &g in &groups {
-            signal("-TERM", g);
+        for &g in &targets {
+            signal_group(g, "-TERM");
         }
-        let until = std::time::Instant::now() + STOP_GRACE;
-        let mut left = groups;
-        loop {
-            left.retain(|&g| signal("-0", g)); // still has a member
-            if left.is_empty() || std::time::Instant::now() >= until {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
+        let mut left = targets;
+        poll_until(STOP_GRACE, Duration::from_millis(100), || {
+            left.retain(|&g| signal_group(g, "-0"));
+            left.is_empty()
+        });
         for &g in &left {
-            signal("-KILL", g);
+            signal_group(g, "-KILL");
         }
     }
 }
 
-/// Whether the disk the user's files are on ignores case (a Mac's and Windows' usually do): the home folder is found
-/// under its name with every letter's case swapped. Rules that keep the AIs' file tools away from a file must then
-/// match it in any case.
+/// Whether the user's home filesystem is case-insensitive.
 pub fn case_blind() -> bool {
     static BLIND: LazyLock<bool> = LazyLock::new(|| {
         let home = home_dir().display().to_string();
@@ -775,102 +673,66 @@ pub fn case_blind() -> bool {
 }
 
 // ----------------------------------------------------------------- settings
+
 /// The app's settings file. Every AI's rules deny writing it.
 pub fn config_file() -> PathBuf {
     PATHS.home.join("config.json")
 }
 
-/// What no agent's file tools may write, in any mode, on any AI whose rules the app sets: the app's settings, and the
-/// files in the work folder the app reads and acts on (the process ledger, which it uses to end processes; the
-/// requests its tools leave for it; every chat's saved state; the tool lists it gives Claude Code; undo copies; usage).
-/// As (path, is a folder). The tool servers write some of these themselves; the rules bind only the agents' own tools.
+/// Paths no agent's file tools may write, in any mode, as `(path, is_dir)`.
 pub fn app_protected() -> Vec<(PathBuf, bool)> {
     let w = &PATHS.work;
-    let mut out = vec![(config_file(), false), (w.join("processes.json"), false), (w.join("usage.jsonl"), false), (w.join("limits.json"), false)];
-    // what each AI offers, as `rbx_team` action "models" hands it to a Lead (`team::write_models`), and the file it is
-    // written through: a helper must not be able to put words there that the Lead reads as the app's
-    out.push((w.join("team-models.json"), false));
-    out.push((w.join("team-models.tmp"), false));
-    // the second accounts' folders (`accounts`): who pays for a turn is never an agent's to change
-    out.push((crate::accounts::base(), true));
-    // Fridae's GitHub sign-in (`github::folder`): its token is the app's alone
-    out.push((crate::github::folder(), true));
-    // where a summary's writer works (`compact::folder`): nothing is written there, by the writer or by anyone
-    out.push((crate::compact::folder(), true));
-    // the copy of the guarded settings (`guard_copy`): changing a setting then takes a command, not two file writes
-    out.push((guard_copy(), false));
-    // (`tool-pictures`: where the app's tool server notes each result's pictures for a kept Gemini chat;
-    // `tool-jobs`: where it notes its long calls' jobs, and where the app tells it a turn has ended, `jobs.rs`;
-    // `antigravity`: where the app's tools run agy to make an image (`rbxgen.py`): agy starts the tool servers a
-    // folder's `.agents/mcp_config.json` names, and the tools keep the model's name and each chat's count there;
-    // `.agents`: a list of tool servers in the work folder itself, should agy also look in the folders above the
-    // one it works in (not measured): a Claude chat with no game works in the work folder)
-    // the knowledge index's folder (`rag::dir`, beside `accounts`): its key file, endpoint file, models, indexes and
-    // Qdrant's program and storage
-    out.push((crate::rag::dir(), true));
-    // every project's code map (`codemap::root`): the tools read it, only the app's own builds write it
-    out.push((crate::codemap::root(), true));
-    // the swarm's boards and who-is-who (`swarm`): members post through `rbx_team`, so nobody can forge a post or a name
-    // (not `swarm-trees`: the members' own copies, which they write)
-    out.push((w.join("swarm"), true));
-    for d in ["processes", "chats", "team-requests", "stage-requests", "texture-requests", "team-results", "team-nudge", "agent-tools", "before-undo", "tool-pictures", "tool-jobs", "antigravity", ".agents", "routines"] {
+    let know = crate::categories::knowledge(&PATHS.home);
+    let mut out = vec![(config_file(), false), (guard_copy(), false)];
+    for f in ["processes.json", "usage.jsonl", "limits.json", "team-models.json", "team-models.tmp"] {
+        out.push((w.join(f), false));
+    }
+    for d in [
+        "swarm", "processes", "chats", "team-requests", "stage-requests", "texture-requests",
+        "team-results", "team-nudge", "agent-tools", "before-undo", "tool-pictures", "tool-jobs",
+        "antigravity", ".agents", "routines", "promo-cards", "no-browser", "chat-index",
+    ] {
         out.push((w.join(d), true));
     }
-    // finished promos' cards (`promo`): the window plays and writes beside the files a card names
-    out.push((w.join("promo-cards"), true));
-    // the stand-ins a sign-in finds first on PATH (`signin::no_browser`): they run in place of a browser
-    out.push((w.join("no-browser"), true));
-    // remote control's own files (`remote_common::folder`): this host's key, the paired computers and their tokens
-    out.push((crate::remote_common::folder(), true));
-    // a downloaded update waiting to be installed (`update::stage`): the app runs the program it names
-    out.push((crate::update::stage(), true));
-    // user themes and custom CSS config directory (`user_theme::config_dir`)
-    out.push((crate::user_theme::config_dir(), true));
-    // past-chat full-text index (`chat-index`)
-    out.push((w.join("chat-index"), true));
-    // learning loop and vault bookkeeping inside Knowledge (`.fridae-learning`, `.fridae-vault`)
-    let know = crate::categories::knowledge(&PATHS.home);
-    out.push((know.join(".fridae-learning"), true));
-    out.push((know.join(".fridae-vault"), true));
+    for d in [
+        crate::accounts::base(),
+        crate::github::folder(),
+        crate::compact::folder(),
+        crate::rag::dir(),
+        crate::codemap::root(),
+        crate::remote_common::folder(),
+        crate::update::stage(),
+        crate::user_theme::config_dir(),
+        know.join(".fridae-learning"),
+        know.join(".fridae-vault"),
+    ] {
+        out.push((d, true));
+    }
     out
 }
 
-/// What no agent may read either, in any mode, on any AI whose rules the app sets (Claude Code's `Read` deny rules,
-/// Cursor's, OpenCode's permission rules, the app's answers over ACP): the places that hold a sign-in or a key. Each
-/// is a file or a folder; the rules cover both forms. Add new secrets here and every AI's rules follow.
+/// Paths no agent may read in any mode (settings, sign-in tokens, keys, Website Logins vault).
 pub fn app_secrets() -> Vec<PathBuf> {
-    vec![
-        // the settings (the Gemini key) and their guarded copy
+    [
         config_file(),
         guard_copy(),
-        // the GitHub sign-in (the folder holds nothing else)
         crate::github::folder(),
-        // remote control: this host's private key, the key the saved tokens are sealed with, and the paired computers
         crate::remote_common::folder(),
-        // Website Logins vault for browser automation (never readable by agents via file tools)
         private_dir().join("site-credentials.json"),
     ]
     .into_iter()
-    // the second accounts' and Fridae's own OpenCode sign-in files: those files only, never the folders around them,
-    // where the tools keep their own working files (a deny rule beats every mode, bypass too)
     .chain(crate::accounts::sign_in_files())
     .chain(crate::opencode::sign_in_files())
     .collect()
 }
 
-/// One place no AI's file tools may write, for the gates the app itself keeps (OpenCode's permission rules, and
-/// its answers to Gemini's requests over ACP, `acp::decide`).
+/// One place no AI's file tools may write (OpenCode permissions + Gemini ACP gate).
 #[derive(Clone, Debug, PartialEq)]
 pub enum NoWrite {
-    /// this file, or this folder and all in it
     Place(PathBuf),
-    /// every hidden file and folder directly in this folder (shell start-up files, other tools' settings)
     HiddenIn(PathBuf),
 }
 
-/// What no AI's file tools may write in any mode, where the app is the one that says yes or no: the app's own files
-/// (`app_protected`), `more` (an AI's own store that the app keeps), and in the home folder every hidden name and
-/// `Library`. The one list both gates are made from, so neither can fall behind the other.
 pub fn never_written(home: &Path, more: &[PathBuf]) -> Vec<NoWrite> {
     let mut out: Vec<NoWrite> = more.iter().cloned().map(NoWrite::Place).collect();
     out.extend(app_protected().into_iter().map(|(p, _)| NoWrite::Place(p)));
@@ -881,18 +743,13 @@ pub fn never_written(home: &Path, more: &[PathBuf]) -> Vec<NoWrite> {
     out
 }
 
-/// Folders no file tool writes under in Ask me, wherever they are and in any case of letters: a git folder (a hook
-/// or an alias written there would run when an allowed `git` runs, as Claude Code also keeps `.git` protected).
-/// For both gates, as `never_written`.
+/// Folders no file tool writes under in Ask me (case-insensitive).
 pub const ASK_ME_NEVER_UNDER: &[&str] = &[".git"];
 
-/// One lock around every change to the settings file, so two changes never interleave (reads need none: the file is
-/// replaced whole, never written in place).
-static CONFIG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static CONFIG_LOCK: Mutex<()> = Mutex::new(());
+static CONFIG_CACHE: Mutex<Option<(PathBuf, Option<(SystemTime, u64)>, Map<String, Value>)>> = Mutex::new(None);
 
-static CONFIG_CACHE: std::sync::Mutex<Option<(PathBuf, Option<(std::time::SystemTime, u64)>, Map<String, Value>)>> = std::sync::Mutex::new(None);
-
-fn config_sig(path: &Path) -> Option<(std::time::SystemTime, u64)> {
+fn config_sig(path: &Path) -> Option<(SystemTime, u64)> {
     let m = fs::metadata(path).ok()?;
     Some((m.modified().ok()?, m.len()))
 }
@@ -901,68 +758,38 @@ pub fn load_config() -> Map<String, Value> {
     let path = config_file();
     let sig = config_sig(&path);
     #[cfg(not(test))]
-    if let Some(cached) = CONFIG_CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
-        && cached.0 == path
-        && cached.1 == sig
-        && sig.is_some()
     {
-        return cached.2.clone();
+        let hit = lock(&CONFIG_CACHE)
+            .as_ref()
+            .filter(|c| c.0 == path && c.1 == sig && sig.is_some())
+            .map(|c| c.2.clone());
+        if let Some(m) = hit {
+            return m;
+        }
     }
-    let map = fs::read_to_string(&path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
-    let mut cache = CONFIG_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    *cache = Some((path, sig, map.clone()));
+    let map = load_config_at(&path);
+    *lock(&CONFIG_CACHE) = Some((path, sig, map.clone()));
     map
 }
 
-/// Change the settings: read, change and write back under the one lock, the file replaced whole (a temporary file
-/// renamed over it), so a reader never sees half a file and two changes never undo each other. The guarded settings
-/// (`GUARDED`) come from memory, after taking in what another running copy of the app changed (the copy's counter is
-/// newer than this app's); only the guarded keys the change itself sets are written over them.
+/// Atomically read, mutate, and write back settings under the process + cross-window locks.
 pub fn update_config<R>(change: impl FnOnce(&mut Map<String, Value>) -> R) -> R {
-    let _held = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let st = store();
-    let _across = CopyLock::take(&st.copy);
-    let mut g = guard_locked(&st);
-    update_in(g.as_mut().expect("started"), &st, change)
+    with_guard(|g, st| update_in(g, st, change))
 }
 
 // --------------------------------------------------------- guarded settings
-/// The settings that widen what an AI may do or can cost money. While the app runs its memory is the authority for
-/// them: they change only through the app's own routes (`update_config`), every decision reads them from memory
-/// (`setting`), and a different value in the file (an AI's file tool past its deny rule: Antigravity's compares case,
-/// measured) is put back (`check_settings`) before a turn starts, before an expert starts and before a turn's end.
-/// Across restarts, and between two copies of the app on one home, a copy of them is kept outside every folder an AI
-/// is given, one per home folder (`guard_copy`), with a counter raised by every change through a route.
-/// - `allowed_commands`: the programs agents run without asking
-/// - `use_env_keys`: API keys in the environment reach the AIs (billed to that account)
-/// - `gemini_use_api`, `gemini_key`: textures billed to the Google key
-/// - `gemini_images`: agents may generate images on the user's Gemini plan (`rbx_image`); on unless set to false
-/// - `projects`: the games, whose folders the AIs are given
-/// - `plugin_token`: the Studio plugin's secret
-/// - `expert_ai`, `lead_picks_ai`: which AI and model experts run on (a bigger model costs more of a plan)
-/// - `strong_lead`: a run's Lead never runs on a cheap model (`strong_lead_on`, `swarm::lead_model`); on unless set to
-///   false. Off lets a Lead plan on DeepSeek or GLM, so a guard keeps it the user's choice.
-/// - `rag_mode`: the knowledge index, "off" | "light" | "heavy" (`rag_mode`, `rag`): Heavy has the app run Qdrant and
-///   use the user's Ollama, so it stays the user's choice
-/// - `second_accounts`: whether an AI has a second account, and the name of the app's folder for it (`accounts`):
-///   which account pays for a turn
-/// - `opencode_model`, `opencode_model_signed_in`: the model every OpenCode chat and expert runs on when none is
-///   named (`opencode::default_model`; one billed per use costs money, a free one undoes the user's plan)
-/// - `remote_listen`: other computers the user paired may run chats here over the network (`remote_host`)
-/// - `learning`, `learning_save`, `learning_models`: the learning reviewer ("on" | "off", "now" | "ask", `{ai: model}`):
-///   it spends the user's plan and writes to their notes and skills (`learning_on`, `learning_ask_first`,
-///   `learning_model`)
-/// - `skills_cleanup`, `skills_merge`: "on" | "off" (`skills_cleanup_on`, `skills_merge_on`): what may archive or merge
-///   the skills AIs made
-/// (`blender`, the program run as Blender, is set from a terminal with `rbx doctor`, so it is not one of them: a path
-/// inside a folder an AI is given is never used instead, `blender_ok`.)
-pub const GUARDED: &[&str] = &["allowed_commands", "use_env_keys", "gemini_use_api", "gemini_key", "gemini_images", "projects", "plugin_token", "expert_ai", "lead_picks_ai", crate::swarm::STRONG_LEAD_KEY, "rag_mode", crate::swarm::CEILING_KEY, crate::opencode::PICK_KEY, crate::opencode::PICK_SIGNED_KEY, crate::accounts::SETTING, "remote_listen", "learning", "learning_save", "learning_models", "skills_cleanup", "skills_merge"];
 
-/// A guarded setting's name as people read it (Setup's words).
+/// Settings that widen what an AI may do or can spend money. While running, in-memory `GUARD` is
+/// authoritative; cross-window changes sync via `guard_copy()` outside every AI-accessible folder.
+pub const GUARDED: &[&str] = &[
+    "allowed_commands", "use_env_keys", "gemini_use_api", "gemini_key", "gemini_images",
+    "projects", "plugin_token", "expert_ai", "lead_picks_ai", crate::swarm::STRONG_LEAD_KEY,
+    "rag_mode", crate::swarm::CEILING_KEY, crate::opencode::PICK_KEY,
+    crate::opencode::PICK_SIGNED_KEY, crate::accounts::SETTING, "remote_listen",
+    "learning", "learning_save", "learning_models", "skills_cleanup", "skills_merge",
+];
+
+/// A guarded setting's human-readable name (Setup wording).
 pub fn setting_name(key: &str) -> &'static str {
     match key {
         "allowed_commands" => "programs agents may run",
@@ -984,13 +811,12 @@ pub fn setting_name(key: &str) -> &'static str {
         "learning_models" => "Reviewer models",
         "skills_cleanup" => "Clean up unused skills",
         "skills_merge" => "Merge overlapping skills",
-        // both are one setting to the user: the model picked for OpenCode (the second is a note the app keeps on it)
         "opencode_model" | "opencode_model_signed_in" => "OpenCode's model",
         _ => "a setting",
     }
 }
 
-/// Where one home folder's settings live and where their copy is kept.
+/// Where one home folder's settings and its guarded copy live.
 pub struct Store {
     pub home: PathBuf,
     pub config: PathBuf,
@@ -1001,7 +827,6 @@ fn store() -> Store {
     Store { home: PATHS.home.clone(), config: config_file(), copy: guard_copy() }
 }
 
-/// What one running app knows of the guarded settings.
 type FileStamp = Option<(Option<SystemTime>, u64)>;
 
 fn file_stamp(p: &Path) -> FileStamp {
@@ -1011,41 +836,38 @@ fn file_stamp(p: &Path) -> FileStamp {
 #[derive(Default)]
 pub struct Guard {
     known: Map<String, Value>,
-    /// the copy's counter this memory is up to
     version: u64,
-    /// what was put back at start, for the page, until the user answers it
     at_start: Option<StartNote>,
-    /// Cached `(config_stamp, copy_stamp)` so repeated `check_settings()` turns skip disk `CopyLock` + JSON parse.
     last_meta: Option<(FileStamp, FileStamp)>,
 }
 
 #[derive(Clone)]
 struct StartNote {
-    /// each setting put back: (key, what changed, in plain words)
     changes: Vec<(String, String)>,
-    /// the file's guarded values as they were, for "Use the file's settings instead" (checked as the routes check)
     file: Map<String, Value>,
-    /// the values Fridae kept at start, so taking the file never undoes what was changed through the app since
     kept: Map<String, Value>,
-    /// the settings file could not be read (kept beside it as config.json.bad-<time>)
     unreadable: bool,
 }
 
-static GUARD: std::sync::Mutex<Option<Guard>> = std::sync::Mutex::new(None);
+static GUARD: Mutex<Option<Guard>> = Mutex::new(None);
 
-/// The real home's guard, started if need be. Call with the settings lock held.
-fn guard_locked(st: &Store) -> std::sync::MutexGuard<'static, Option<Guard>> {
-    let mut g = GUARD.lock().unwrap_or_else(|e| e.into_inner());
+fn guard_locked(st: &Store) -> MutexGuard<'static, Option<Guard>> {
+    let mut g = lock(&GUARD);
     if g.is_none() {
         *g = Some(start_in(st));
     }
     g
 }
 
-/// The folder copies are kept in: outside the work folder, the games and the kit (macOS `~/Library/Application
-/// Support/Fridae Studios`, Windows `%APPDATA%\Fridae Studios`, Linux `$XDG_CONFIG_HOME/Fridae Studios` or
-/// `~/.config/Fridae Studios`: the same name as the accounts and OpenCode stores in `~/.local/share/Fridae Studios`).
-/// The app's private folder (see `guard_dir`): remote control keeps its pairing files here.
+fn with_guard<R>(f: impl FnOnce(&mut Guard, &Store) -> R) -> R {
+    let _held = lock(&CONFIG_LOCK);
+    let st = store();
+    let _across = CopyLock::take(&st.copy);
+    let mut g = guard_locked(&st);
+    f(g.as_mut().expect("started"), &st)
+}
+
+/// The app's private config folder (outside work, games, and kit).
 pub fn private_dir() -> PathBuf {
     guard_dir()
 }
@@ -1054,10 +876,14 @@ fn guard_dir() -> PathBuf {
     #[cfg(test)]
     return test_dir("guard-copy");
     #[allow(unreachable_code)]
-    private_dir_for(&home_dir(), if cfg!(target_os = "macos") { "macos" } else if cfg!(windows) { "windows" } else { "linux" }, env::var_os("APPDATA"), env::var_os("XDG_CONFIG_HOME"))
+    private_dir_for(
+        &home_dir(),
+        if cfg!(target_os = "macos") { "macos" } else if cfg!(windows) { "windows" } else { "linux" },
+        env::var_os("APPDATA"),
+        env::var_os("XDG_CONFIG_HOME"),
+    )
 }
 
-/// `private_dir` for a system ("windows", "macos", anything else is Linux), from its home and variables.
 fn private_dir_for(home: &Path, os: &str, appdata: Option<std::ffi::OsString>, xdg_config: Option<std::ffi::OsString>) -> PathBuf {
     let set = |v: Option<std::ffi::OsString>| v.filter(|v| !v.is_empty()).map(PathBuf::from);
     match os {
@@ -1071,8 +897,7 @@ fn real_home(home: &Path) -> String {
     home.canonicalize().unwrap_or_else(|_| home.to_path_buf()).display().to_string()
 }
 
-/// The copy for one home folder: named by a hash of its real path, and holding that path, so a dev build (whose home
-/// is the kit) and the installed app (`~/Documents/Fridae Studios`) never read or write each other's.
+/// Guarded-settings copy path for `home`, keyed by a hash of its real path.
 pub fn guard_copy_for(home: &Path) -> PathBuf {
     use sha2::Digest;
     let h = sha2::Sha256::digest(real_home(home).as_bytes());
@@ -1095,8 +920,6 @@ fn unreadable(path: &Path) -> bool {
     fs::read_to_string(path).is_ok_and(|t| !serde_json::from_str::<Value>(&t).ok().is_some_and(|v| v.is_object()))
 }
 
-/// The copy's counter and settings, or None when there is none, it does not read, or it was made for another home
-/// (never applied then).
 fn read_copy(st: &Store) -> Option<(u64, Map<String, Value>)> {
     let v: Value = serde_json::from_str(&fs::read_to_string(&st.copy).ok()?).ok()?;
     if v["home"].as_str() != Some(real_home(&st.home).as_str()) {
@@ -1111,7 +934,6 @@ fn write_copy(st: &Store, version: u64, settings: &Map<String, Value>) {
     v.insert("version".into(), Value::from(version));
     v.insert("settings".into(), Value::Object(settings.clone()));
     write_config(&st.copy, &v);
-    // it holds the Gemini key and the plugin's secret: the user's alone
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1128,7 +950,6 @@ fn apply_guarded_keys(dst: &mut Map<String, Value>, src: &Map<String, Value>) {
     }
 }
 
-/// The file with the guarded keys set to `known` (others as they are).
 fn write_with(st: &Store, known: &Map<String, Value>) {
     keep_unreadable(&st.config);
     let mut cfg = load_config_at(&st.config);
@@ -1136,65 +957,55 @@ fn write_with(st: &Store, known: &Map<String, Value>) {
     write_config(&st.config, &cfg);
 }
 
-/// Takes in what another running copy of the app changed through its routes (its counter is newer): the keys taken.
 fn sync_from_copy(g: &mut Guard, st: &Store) -> Vec<String> {
     let Some((v, c)) = read_copy(st).filter(|(v, _)| *v > g.version) else { return Vec::new() };
     let taken: Vec<String> = GUARDED.iter().filter(|k| g.known.get(**k) != c.get(**k)).map(|k| k.to_string()).collect();
     g.known = c;
     g.version = v;
-    // the knowledge index's mode chosen in another window: this one runs that mode's service too
     if taken.iter().any(|k| k == "rag_mode") {
         crate::rag::mode_changed();
     }
     taken
 }
 
-/// A guarded value as the routes would accept it: the allowed programs only as bare program names, games only with a
-/// name and a folder, switches only as true or false, secrets only as text, the Experts table only as a table. What is
-/// dropped is named (made visible), for the notice.
+/// Validate a guarded setting value as routes accept it, naming any dropped entries.
 fn checked(key: &str, v: &Value) -> (Option<Value>, Vec<String>) {
     let mut dropped = Vec::new();
+    let filter_arr = |v: &Value, dropped: &mut Vec<String>, pred: fn(&Value) -> bool, label: fn(&Value) -> String| {
+        let list: Vec<Value> = v
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|e| {
+                let ok = pred(e);
+                if !ok {
+                    dropped.push(shown_name(&label(e)));
+                }
+                ok
+            })
+            .cloned()
+            .collect();
+        Some(Value::Array(list))
+    };
     let out = match key {
-        "allowed_commands" => {
-            let list: Vec<Value> = v
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|e| {
-                    let ok = e.as_str().is_some_and(|n| program_name(n).as_deref() == Some(n));
-                    if !ok {
-                        dropped.push(shown_name(&e.as_str().map(str::to_string).unwrap_or_else(|| e.to_string())));
-                    }
-                    ok
-                })
-                .cloned()
-                .collect();
-            Some(Value::Array(list))
-        }
-        "projects" => {
-            let list: Vec<Value> = v
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|e| {
-                    let ok = e["name"].as_str().is_some_and(|n| !n.is_empty()) && e["path"].as_str().is_some_and(|p| Path::new(p).is_absolute());
-                    if !ok {
-                        dropped.push(shown_name(&e.to_string()));
-                    }
-                    ok
-                })
-                .cloned()
-                .collect();
-            Some(Value::Array(list))
-        }
+        "allowed_commands" => filter_arr(
+            v,
+            &mut dropped,
+            |e| e.as_str().is_some_and(|n| program_name(n).as_deref() == Some(n)),
+            |e| e.as_str().map(str::to_string).unwrap_or_else(|| e.to_string()),
+        ),
+        "projects" => filter_arr(
+            v,
+            &mut dropped,
+            |e| e["name"].as_str().is_some_and(|n| !n.is_empty()) && e["path"].as_str().is_some_and(|p| Path::new(p).is_absolute()),
+            ToString::to_string,
+        ),
         "use_env_keys" | "gemini_use_api" | "gemini_images" | "lead_picks_ai" | "strong_lead" | "opencode_model_signed_in" | "remote_listen" => v.as_bool().map(Value::from),
         "gemini_key" | "plugin_token" => v.as_str().map(Value::from),
-        // a model id as a tool could take it; whether OpenCode lists it is decided where it is used
         "opencode_model" => v.as_str().filter(|m| crate::expert_ai::model_id_ok(m)).map(Value::from),
         "rag_mode" => v.as_str().filter(|m| crate::rag::MODES.contains(m)).map(Value::from),
         "learning" | "skills_cleanup" | "skills_merge" => v.as_str().filter(|m| matches!(*m, "on" | "off")).map(Value::from),
         "learning_save" => v.as_str().filter(|m| matches!(*m, "now" | "ask")).map(Value::from),
-        // an AI id to a model id as a tool could take it; whether that AI lists the model is decided where it is used
         "learning_models" => v.as_object().filter(|m| m.iter().all(|(ai, model)| matches!(ai.as_str(), "claude" | "gemini" | "cursor" | "opencode" | "chatgpt") && model.as_str().is_some_and(|m| m.is_empty() || crate::expert_ai::model_id_ok(m)))).map(|_| v.clone()),
         "expert_ai" => v.as_object().map(|_| v.clone()),
         "swarm_ceiling" => v.as_i64().filter(|n| (1..=crate::agents::MAX_AGENTS as i64).contains(n)).map(Value::from),
@@ -1207,10 +1018,8 @@ fn checked(key: &str, v: &Value) -> (Option<Value>, Vec<String>) {
     (out, dropped)
 }
 
-/// Every guarded value of a map, checked (`checked`); the dropped entries, named.
 fn checked_all(m: &Map<String, Value>) -> (Map<String, Value>, Vec<String>) {
-    let mut out = Map::new();
-    let mut dropped = Vec::new();
+    let (mut out, mut dropped) = (Map::new(), Vec::new());
     for (k, v) in m {
         let (c, d) = checked(k, v);
         if let Some(c) = c {
@@ -1221,18 +1030,14 @@ fn checked_all(m: &Map<String, Value>) -> (Map<String, Value>, Vec<String>) {
     (out, dropped)
 }
 
-/// A name from a file as the page shows it: characters that would not show as themselves written out, at most 80.
 fn shown_name(s: &str) -> String {
     let v = crate::opencode::visible(s);
     if v.chars().count() > 80 { format!("{}\u{2026}", crate::store_util::clamp_chars(&v, 80)) } else { v }
 }
 
-/// What changed in one setting, in plain words, never showing a secret.
+/// Plain-words diff of one guarded setting, never exposing secrets.
 fn describe_change(key: &str, file: Option<&Value>, kept: Option<&Value>) -> String {
     let name = setting_name(key);
-    let names = |v: Option<&Value>| -> Vec<String> {
-        v.and_then(Value::as_array).into_iter().flatten().filter_map(|e| e.as_str().map(str::to_string).or_else(|| e["name"].as_str().map(str::to_string)).or_else(|| e["path"].as_str().map(str::to_string))).map(|n| shown_name(&n)).collect()
-    };
     match key {
         "projects" => {
             let list = |v: Option<&Value>| -> Vec<(String, String)> {
@@ -1257,8 +1062,10 @@ fn describe_change(key: &str, file: Option<&Value>, kept: Option<&Value>) -> Str
         }
         "expert_ai" => {
             let row = |v: Option<&Value>, id: &str| -> String {
-                let e = v.map(|v| &v[id]).filter(|e| !e.is_null());
-                e.map(|e| shown_name(&format!("{} {}", e["ai"].as_str().unwrap_or("?"), e["model"].as_str().unwrap_or("")).trim().to_string())).unwrap_or_else(|| "not set".into())
+                v.map(|v| &v[id])
+                    .filter(|e| !e.is_null())
+                    .map(|e| shown_name(format!("{} {}", e["ai"].as_str().unwrap_or("?"), e["model"].as_str().unwrap_or("")).trim()))
+                    .unwrap_or_else(|| "not set".into())
             };
             let mut ids: Vec<String> = [file, kept].iter().flat_map(|v| v.and_then(Value::as_object).into_iter().flat_map(|m| m.keys().cloned())).collect();
             ids.sort();
@@ -1267,15 +1074,18 @@ fn describe_change(key: &str, file: Option<&Value>, kept: Option<&Value>) -> Str
             format!("{name}: {}", if parts.is_empty() { "the file's table was not one Fridae can read".to_string() } else { parts.join("; ") })
         }
         "allowed_commands" => {
+            let names = |v: Option<&Value>| -> Vec<String> {
+                v.and_then(Value::as_array).into_iter().flatten().filter_map(|e| e.as_str().or_else(|| e["name"].as_str()).or_else(|| e["path"].as_str())).map(shown_name).collect()
+            };
             let (f, k) = (names(file), names(kept));
-            let added: Vec<&String> = k.iter().filter(|x| !f.contains(x)).collect();
-            let dropped: Vec<&String> = f.iter().filter(|x| !k.contains(x)).collect();
+            let added: Vec<&str> = k.iter().filter(|x| !f.contains(x)).map(String::as_str).collect();
+            let dropped: Vec<&str> = f.iter().filter(|x| !k.contains(x)).map(String::as_str).collect();
             let mut parts = Vec::new();
             if !dropped.is_empty() {
-                parts.push(format!("the file also had {}, which was taken out", dropped.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")));
+                parts.push(format!("the file also had {}, which was taken out", dropped.join(", ")));
             }
             if !added.is_empty() {
-                parts.push(format!("the file was missing {}, which was put back", added.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")));
+                parts.push(format!("the file was missing {}, which was put back", added.join(", ")));
             }
             if parts.is_empty() {
                 parts.push("the order or details differed".into());
@@ -1293,15 +1103,12 @@ fn describe_change(key: &str, file: Option<&Value>, kept: Option<&Value>) -> Str
             _ => format!("{name}: different in the file; Fridae's was put back"),
         },
         _ => {
-            let show = |v: Option<&Value>| v.map(|v| if let Some(b) = v.as_bool() { if b { "on".to_string() } else { "off".to_string() } } else { "set".to_string() }).unwrap_or_else(|| "not set".into());
+            let show = |v: Option<&Value>| v.map_or("not set", |v| match v.as_bool() { Some(true) => "on", Some(false) => "off", None => "set" });
             format!("{name}: the file said {}, put back to {}", show(file), show(kept))
         }
     }
 }
 
-/// At start: the copy for this home wins over the settings file where they differ (the file is put back and the page
-/// says which settings, in plain words, until the user answers, with a way to take the file's instead); with no copy
-/// for this home (a first run), the file is taken as it is and the copy written.
 fn start_in(st: &Store) -> Guard {
     let broken = unreadable(&st.config);
     if broken {
@@ -1309,7 +1116,6 @@ fn start_in(st: &Store) -> Guard {
     }
     let file = guarded_of(&load_config_at(&st.config));
     let Some((version, copy)) = read_copy(st) else {
-        // a first run takes the file, checked as the routes check (a bad entry is dropped, and written back so)
         let (file, dropped) = checked_all(&file);
         if !dropped.is_empty() {
             write_with(st, &file);
@@ -1321,7 +1127,6 @@ fn start_in(st: &Store) -> Guard {
     let mut at_start = None;
     if !changes.is_empty() {
         write_with(st, &copy);
-        // what taking the file would take: only the settings named, as the routes would accept them
         let named: Map<String, Value> = file.iter().filter(|(k, _)| changes.iter().any(|(c, _)| c == *k)).map(|(k, v)| (k.clone(), v.clone())).collect();
         let (file_ok, dropped) = checked_all(&named);
         if !dropped.is_empty() {
@@ -1339,7 +1144,6 @@ fn update_in<R>(g: &mut Guard, st: &Store, change: impl FnOnce(&mut Map<String, 
     apply_guarded_keys(&mut cfg, &g.known);
     let before = guarded_of(&cfg);
     let out = change(&mut cfg);
-    // only what the change itself set is the route's: it becomes the known value, with the counter raised
     let mut changed = false;
     for k in GUARDED {
         if before.get(*k) != cfg.get(*k) {
@@ -1351,7 +1155,7 @@ fn update_in<R>(g: &mut Guard, st: &Store, change: impl FnOnce(&mut Map<String, 
         }
     }
     if changed {
-        g.version = g.version.max(read_copy(st).map(|(v, _)| v).unwrap_or(0)) + 1;
+        g.version = g.version.max(read_copy(st).map_or(0, |(v, _)| v)) + 1;
         write_copy(st, g.version, &g.known);
     }
     write_config(&st.config, &cfg);
@@ -1359,8 +1163,6 @@ fn update_in<R>(g: &mut Guard, st: &Store, change: impl FnOnce(&mut Map<String, 
     out
 }
 
-/// Puts back any guarded key in the file that differs from memory (after taking in another copy's newer changes).
-/// The keys put back; "unreadable" first when the file could not be read.
 fn check_in(g: &mut Guard, st: &Store) -> Vec<String> {
     let other_window: Vec<String> = sync_from_copy(g, st).into_iter().map(|k| format!("window:{k}")).collect();
     let broken = unreadable(&st.config);
@@ -1377,23 +1179,27 @@ fn check_in(g: &mut Guard, st: &Store) -> Vec<String> {
     back
 }
 
-/// The known guarded settings.
-fn known() -> Map<String, Value> {
-    if GUARD.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+fn ensure_guard() {
+    let empty = lock(&GUARD).is_none();
+    if empty {
         start_settings();
     }
-    GUARD.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|g| g.known.clone()).unwrap_or_default()
 }
 
-/// At start (see `start_in`). Also drops the copies of homes that no longer exist (scratch homes of dev runs).
+fn known() -> Map<String, Value> {
+    ensure_guard();
+    lock(&GUARD).as_ref().map(|g| g.known.clone()).unwrap_or_default()
+}
+
+/// Initialize the settings guard and clean up guard copies of deleted homes.
 pub fn start_settings() {
-    let _held = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _held = lock(&CONFIG_LOCK);
     let st = store();
     let _across = CopyLock::take(&st.copy);
     drop(guard_locked(&st));
     #[cfg(not(test))]
     for e in fs::read_dir(guard_dir()).into_iter().flatten().flatten() {
-        let n = e.file_name().to_string_lossy().to_string();
+        let n = e.file_name().to_string_lossy().into_owned();
         if !(n.starts_with("settings-guard-") && n.ends_with(".json")) || e.path() == st.copy {
             continue;
         }
@@ -1404,31 +1210,27 @@ pub fn start_settings() {
     }
 }
 
-/// The settings lock across running copies of the app on one home (the in-process lock covers one app): a lock file
-/// beside the copy, taken and let go the way every lock of the app is (`fridae_lock`): one whose holder has gone is
-/// taken over, a live one never is, and letting go removes it only while it is still ours. After 3 s of waiting the
-/// change goes ahead anyway (a check would put things right).
+/// Cross-process lock file beside the guard copy (`fridae_lock`, 3s wait, 10s stale break).
 struct CopyLock(Option<(PathBuf, String)>);
 
 impl CopyLock {
     fn take(copy: &Path) -> CopyLock {
-        let lock = copy.with_extension("lock");
-        if let Some(d) = lock.parent() {
+        let lock_path = copy.with_extension("lock");
+        if let Some(d) = lock_path.parent() {
             let _ = fs::create_dir_all(d);
         }
-        let stale = std::time::Duration::from_secs(10);
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let (stale, until) = (Duration::from_secs(10), Instant::now() + Duration::from_secs(3));
         loop {
-            if let Ok(Some(mine)) = crate::fridae_lock::take(&lock) {
-                return CopyLock(Some((lock, mine)));
+            if let Ok(Some(mine)) = crate::fridae_lock::take(&lock_path) {
+                return CopyLock(Some((lock_path, mine)));
             }
-            if crate::fridae_lock::is_stale(&lock, stale) {
-                crate::fridae_lock::break_stale(&lock, stale);
+            if crate::fridae_lock::is_stale(&lock_path, stale) {
+                crate::fridae_lock::break_stale(&lock_path, stale);
             }
-            if std::time::Instant::now() > until {
+            if Instant::now() > until {
                 return CopyLock(None);
             }
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 }
@@ -1441,38 +1243,28 @@ impl Drop for CopyLock {
     }
 }
 
-/// A guarded setting's value as the app knows it (Null when unset). Every decision reads them here, never the file.
+/// Read a guarded setting from in-memory `GUARD` (Null when unset).
 pub fn setting(key: &str) -> Value {
     debug_assert!(GUARDED.contains(&key));
-    if GUARD.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
-        start_settings();
-    }
-    GUARD.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|g| g.known.get(key).cloned()).unwrap_or(Value::Null)
+    ensure_guard();
+    lock(&GUARD).as_ref().and_then(|g| g.known.get(key).cloned()).unwrap_or(Value::Null)
 }
 
-/// All guarded settings as the app knows them, as a settings map (for code that takes one).
 pub fn guarded_settings() -> Map<String, Value> {
     known()
 }
 
-/// What was put back at start, for the page: each setting's plain-words change, until the user answers.
 pub fn put_back_at_start() -> Value {
-    let g = GUARD.lock().unwrap_or_else(|e| e.into_inner());
-    match g.as_ref().and_then(|g| g.at_start.clone()) {
-        Some(n) => serde_json::json!({"changes": n.changes.iter().map(|(_, w)| w.clone()).collect::<Vec<_>>(), "unreadable": n.unreadable}),
+    let note = lock(&GUARD).as_ref().and_then(|g| g.at_start.clone());
+    match note {
+        Some(n) => json!({"changes": n.changes.iter().map(|(_, w)| w.clone()).collect::<Vec<_>>(), "unreadable": n.unreadable}),
         None => Value::Null,
     }
 }
 
-/// The user's answer to the start-up line: "file" takes the settings file's values (through the app's own route), but
-/// only for the settings the notice named, only those not changed through the app since, and only as the routes would
-/// accept them; never when the file could not be read. Anything else just closes the line.
+/// Apply or dismiss the startup guard notice.
 pub fn answer_start_note(take_file: bool) -> bool {
-    let _held = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let st = store();
-    let _across = CopyLock::take(&st.copy);
-    let mut g = guard_locked(&st);
-    answer_in(g.as_mut().expect("started"), &st, take_file)
+    with_guard(|g, st| answer_in(g, st, take_file))
 }
 
 fn answer_in(g: &mut Guard, st: &Store, take_file: bool) -> bool {
@@ -1481,7 +1273,6 @@ fn answer_in(g: &mut Guard, st: &Store, take_file: bool) -> bool {
         sync_from_copy(g, st);
         let known = g.known.clone();
         update_in(g, st, |cfg| take_file_values(cfg, &note, &known));
-        // the knowledge index's mode taken from the settings file: its service follows
         if g.known.get("rag_mode") != known.get("rag_mode") {
             crate::rag::mode_changed();
         }
@@ -1492,7 +1283,7 @@ fn answer_in(g: &mut Guard, st: &Store, take_file: bool) -> bool {
 fn take_file_values(cfg: &mut Map<String, Value>, note: &StartNote, known_now: &Map<String, Value>) {
     for (k, _) in note.changes.iter().filter(|(k, _)| GUARDED.contains(&k.as_str())) {
         if known_now.get(k) != note.kept.get(k) {
-            continue; // changed through the app since start: kept
+            continue;
         }
         match note.file.get(k) {
             Some(v) => cfg.insert(k.clone(), v.clone()),
@@ -1501,18 +1292,14 @@ fn take_file_values(cfg: &mut Map<String, Value>, note: &StartNote, known_now: &
     }
 }
 
-/// Compares the settings file with the known values (after taking in another running copy's newer changes): any
-/// guarded setting that differs is put back. Returns the keys put back ("unreadable" first if the file did not read).
+/// Reconcile `config.json` with in-memory guarded settings (and any newer cross-window copy).
 pub fn check_settings() -> Vec<String> {
-    let _held = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _held = lock(&CONFIG_LOCK);
     let st = store();
     if cfg!(not(test)) {
         let stamps = (file_stamp(&st.config), file_stamp(&st.copy));
-        let g = GUARD.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(guard) = g.as_ref()
-            && stamps.0.is_some()
-            && guard.last_meta == Some(stamps)
-        {
+        let unchanged = lock(&GUARD).as_ref().is_some_and(|g| stamps.0.is_some() && g.last_meta == Some(stamps));
+        if unchanged {
             return Vec::new();
         }
     }
@@ -1521,14 +1308,12 @@ pub fn check_settings() -> Vec<String> {
     check_in(g.as_mut().expect("started"), &st)
 }
 
-/// The chat's line about a check (`check_settings`): settings put back, and settings taken from another Fridae
-/// window (`window:<key>`).
+/// Human-readable notice for keys restored or synced by `check_settings`.
 pub fn put_back_line(keys: &[String]) -> String {
     let unread = keys.first().is_some_and(|k| k == "unreadable");
-    // each setting named once (two keys may be one setting to the user)
     let once = |names: Vec<&'static str>| names.iter().enumerate().filter(|(i, n)| !names[..*i].contains(n)).map(|(_, n)| *n).collect::<Vec<_>>();
-    let names: Vec<&str> = once(keys.iter().filter(|k| *k != "unreadable" && !k.starts_with("window:")).map(|k| setting_name(k)).collect());
-    let window: Vec<&str> = once(keys.iter().filter_map(|k| k.strip_prefix("window:")).map(setting_name).collect());
+    let names = once(keys.iter().filter(|k| *k != "unreadable" && !k.starts_with("window:")).map(|k| setting_name(k)).collect());
+    let window = once(keys.iter().filter_map(|k| k.strip_prefix("window:")).map(setting_name).collect());
     let mut out = Vec::new();
     if unread {
         out.push(format!(
@@ -1545,8 +1330,6 @@ pub fn put_back_line(keys: &[String]) -> String {
     out.join(" ")
 }
 
-/// A settings file that exists but does not read as settings (a hand edit with a stray comma, an empty file after a
-/// crash) is kept beside it as `config.json.bad-<time>` before a change writes a fresh one, so nothing in it is lost.
 fn keep_unreadable(path: &Path) {
     let Ok(text) = fs::read_to_string(path) else { return };
     if serde_json::from_str::<Value>(&text).ok().is_some_and(|v| v.is_object()) {
@@ -1555,25 +1338,24 @@ fn keep_unreadable(path: &Path) {
     let _ = fs::copy(path, path.with_file_name(format!("config.json.bad-{}", stamp())));
 }
 
-/// Tune the Linux glibc allocator before spawning threads so short-lived HTTP/indexing threads do not retain
-/// per-thread arenas or 32 MiB mmap thresholds (cuts multi-thread peak RSS ~30%).
+/// Tune Linux glibc allocator before spawning threads to curb per-thread arena RSS.
 pub fn tune_allocator() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
         const M_MMAP_THRESHOLD: libc::c_int = -3;
         const M_ARENA_MAX: libc::c_int = -8;
         unsafe {
-            if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
+            if env::var_os("MALLOC_ARENA_MAX").is_none() {
                 libc::mallopt(M_ARENA_MAX, 2);
             }
-            if std::env::var_os("MALLOC_MMAP_THRESHOLD_").is_none() {
+            if env::var_os("MALLOC_MMAP_THRESHOLD_").is_none() {
                 libc::mallopt(M_MMAP_THRESHOLD, 1024 * 1024);
             }
         }
     }
 }
 
-/// Ask glibc on Linux to return freed heap pages back to the OS after large startup/index/eviction work.
+/// Ask glibc on Linux to return freed heap pages to the OS after large batch work.
 pub fn return_freed_memory() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     unsafe {
@@ -1581,35 +1363,26 @@ pub fn return_freed_memory() {
     }
 }
 
-/// Resolve symlink targets up to 40 hops so atomic replace updates the symlink's target instead of clobbering the link.
+/// Resolve symlink targets up to 40 hops so atomic writes update the target without clobbering the link.
 pub fn resolve_symlink_target(path: &Path) -> PathBuf {
     let mut cur = path.to_path_buf();
     for _ in 0..40 {
-        match fs::symlink_metadata(&cur) {
-            Ok(meta) if meta.file_type().is_symlink() => match fs::read_link(&cur) {
-                Ok(next) => {
-                    cur = if next.is_absolute() {
-                        next
-                    } else {
-                        cur.parent().map(|p| p.join(&next)).unwrap_or(next)
-                    };
-                }
-                Err(_) => break,
-            },
-            _ => break,
+        let Ok(meta) = fs::symlink_metadata(&cur) else { break };
+        if !meta.file_type().is_symlink() {
+            break;
         }
+        let Ok(next) = fs::read_link(&cur) else { break };
+        cur = if next.is_absolute() { next } else { cur.parent().map(|p| p.join(&next)).unwrap_or(next) };
     }
     cur
 }
 
-/// Atomically rename `tmp` over `target`, retrying up to 20× on transient Windows sharing/AV locks while verifying
-/// target metadata has not changed underneath.
+/// Atomically rename `tmp` over `target`, retrying up to 20x on transient Windows sharing/AV locks.
 pub fn rename_over(tmp: &Path, target: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        type MetaSig = (u64, u64, u64, bool);
-        let sig = |p: &Path| -> Option<MetaSig> {
+        let sig = |p: &Path| {
             fs::metadata(p).ok().map(|m| (m.creation_time(), m.last_write_time(), m.file_size(), m.permissions().readonly()))
         };
         let initial = sig(target);
@@ -1620,7 +1393,7 @@ pub fn rename_over(tmp: &Path, target: &Path) -> std::io::Result<()> {
                     if sig(target) != initial {
                         return Err(e);
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    std::thread::sleep(Duration::from_millis(100));
                 }
                 Err(e) => return Err(e),
             }
@@ -1628,13 +1401,10 @@ pub fn rename_over(tmp: &Path, target: &Path) -> std::io::Result<()> {
         unreachable!()
     }
     #[cfg(not(windows))]
-    {
-        fs::rename(tmp, target)
-    }
+    fs::rename(tmp, target)
 }
 
-/// Crash-safe atomic write via a unique sibling temp file + `sync_all()` + `rename_over`. When `private` is true,
-/// Unix permissions are set to `0o600` before writing. When `follow_symlink` is true, symlink targets are preserved.
+/// Crash-safe atomic write via unique sibling temp file + `sync_all()` + `rename_over`.
 pub fn write_atomic_with<F>(path: &Path, private: bool, follow_symlink: bool, write_fn: F) -> std::io::Result<()>
 where
     F: FnOnce(&mut fs::File) -> std::io::Result<()>,
@@ -1644,7 +1414,7 @@ where
     fs::create_dir_all(dir)?;
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let base = target.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "file".into());
+    let base = target.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
     let tmp = dir.join(format!(".{base}.{}-{}-{n}.tmp", std::process::id(), stamp()));
     let mut open = fs::OpenOptions::new();
     open.write(true).create_new(true);
@@ -1656,18 +1426,14 @@ where
         write_fn(&mut f)?;
         f.sync_all()
     });
-    if let Err(e) = write_res {
-        let _ = fs::remove_file(&tmp);
-        return Err(e);
-    }
-    if let Err(e) = rename_over(&tmp, &target) {
+    if let Err(e) = write_res.and_then(|()| rename_over(&tmp, &target)) {
         let _ = fs::remove_file(&tmp);
         return Err(e);
     }
     Ok(())
 }
 
-/// Crash-safe atomic write of `bytes` to `path` (`sync_all()` + unique sibling temp + Windows retry).
+/// Crash-safe atomic write of `bytes` to `path`.
 pub fn write_atomic_file(path: &Path, bytes: &[u8], private: bool) -> std::io::Result<()> {
     use std::io::Write;
     write_atomic_with(path, private, false, |f| f.write_all(bytes))
@@ -1675,98 +1441,81 @@ pub fn write_atomic_file(path: &Path, bytes: &[u8], private: bool) -> std::io::R
 
 fn write_config(path: &Path, cfg: &Map<String, Value>) {
     use std::io::Write;
-    if let Ok(text) = serde_json::to_string_pretty(cfg) {
-        if write_atomic_with(path, false, true, |f| f.write_all(text.as_bytes())).is_ok() {
-            *CONFIG_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((path.to_path_buf(), config_sig(path), cfg.clone()));
-        }
+    if let Ok(text) = serde_json::to_string_pretty(cfg)
+        && write_atomic_with(path, false, true, |f| f.write_all(text.as_bytes())).is_ok()
+    {
+        *lock(&CONFIG_CACHE) = Some((path.to_path_buf(), config_sig(path), cfg.clone()));
     }
 }
 
 // --------------------------------------------------------------- environment
 #[cfg(not(test))]
-static WHICH_CACHE: std::sync::Mutex<Option<(std::ffi::OsString, std::collections::HashMap<String, (std::time::Instant, Option<PathBuf>)>)>> = std::sync::Mutex::new(None);
+static WHICH_CACHE: Mutex<Option<(std::ffi::OsString, std::collections::HashMap<String, (Instant, Option<PathBuf>)>)>> = Mutex::new(None);
 
 /// Drop cached `PATH` lookups (call after installing a CLI tool).
 pub fn clear_which_cache() {
     #[cfg(not(test))]
-    if let Some((_, map)) = WHICH_CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+    if let Some((_, map)) = lock(&WHICH_CACHE).as_mut() {
         map.clear();
     }
 }
 
-/// Look a program up on PATH, trying the usual Windows extensions on Windows only, cached briefly.
-pub fn which(name: &str) -> Option<PathBuf> {
-    let path = env::var_os("PATH")?;
+fn find_on_path(name: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
     #[cfg(windows)]
     const EXTS: &[&str] = &["", ".exe", ".cmd", ".bat"];
     #[cfg(not(windows))]
     const EXTS: &[&str] = &[""];
+    env::split_paths(path).find_map(|dir| {
+        EXTS.iter().find_map(|ext| {
+            let p = dir.join(format!("{name}{ext}"));
+            p.is_file().then_some(p)
+        })
+    })
+}
+
+/// Look a program up on PATH (with Windows executable extensions on Windows), cached briefly.
+pub fn which(name: &str) -> Option<PathBuf> {
+    let path = env::var_os("PATH")?;
+    #[cfg(test)]
+    return find_on_path(name, &path);
     #[cfg(not(test))]
     {
-        use std::collections::HashMap;
-        use std::time::{Duration, Instant};
         const TTL: Duration = Duration::from_secs(30);
-        if let Some(hit) = {
-            let mut g = WHICH_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((cached_path, map)) = g.as_mut() {
-                if *cached_path != path {
+        let hit = {
+            let mut g = lock(&WHICH_CACHE);
+            match g.as_mut() {
+                Some((cached_path, map)) if *cached_path != path => {
                     *cached_path = path.clone();
                     map.clear();
                     None
-                } else {
-                    map.get(name).filter(|(at, _)| at.elapsed() < TTL).map(|(_, p)| p.clone())
                 }
-            } else {
-                None
+                Some((_, map)) => map.get(name).filter(|(at, _)| at.elapsed() < TTL).map(|(_, p)| p.clone()),
+                None => None,
             }
-        } {
+        };
+        if let Some(hit) = hit {
             return hit;
         }
-        let found = env::split_paths(&path).find_map(|dir| {
-            EXTS.iter().find_map(|ext| {
-                let p = dir.join(format!("{name}{ext}"));
-                p.is_file().then_some(p)
-            })
-        });
-        let mut g = WHICH_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        let (_, map) = g.get_or_insert_with(|| (path, HashMap::new()));
+        let found = find_on_path(name, &path);
+        let mut g = lock(&WHICH_CACHE);
+        let (_, map) = g.get_or_insert_with(|| (path, std::collections::HashMap::new()));
         if map.len() >= 256 {
             map.clear();
         }
         map.insert(name.to_string(), (Instant::now(), found.clone()));
-        return found;
-    }
-    #[cfg(test)]
-    {
-        for dir in env::split_paths(&path) {
-            for ext in EXTS {
-                let p = dir.join(format!("{name}{ext}"));
-                if p.is_file() {
-                    return Some(p);
-                }
-            }
-        }
-        None
+        found
     }
 }
 
-/// Chromium browsers that can show the page as an app window (`--app=`) when the system web view is missing, by the
-/// names they have on PATH: Windows' Edge and Chrome, and Linux's packages of Chrome, Chromium and Edge.
+/// Chromium browsers capable of `--app=` mode when the system webview is missing.
 pub const BROWSERS: [&str; 7] = ["msedge", "chrome", "google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge"];
 
-/// The PATH an app started from the Dock, Finder or a Linux desktop launcher should have: the folders installers put
-/// the AIs' programs in (Claude Code and Cursor in ~/.local/bin, OpenCode in ~/.opencode/bin), Homebrew's, and on
-/// Linux npm's user folder, Linuxbrew's and snaps', each once, ahead of what the app was given.
-#[cfg_attr(windows, allow(dead_code))]
-/// Capture `PATH`, `__MISE_DIFF`, and `JAVA_HOME` from the user's real login shell (single-threaded at boot) with a
-/// 3.5s timeout and macOS `launchctl getenv PATH` fallback, so CLIs installed via `nvm`/`fnm`/`mise`/`volta`/`cargo`/
-/// `bun`/`pyenv` are found even when launched from Finder/Dock/systemd.
+/// Capture `PATH`, `__MISE_DIFF`, and `JAVA_HOME` from the user's login shell (single-threaded at boot, 3.5s cap).
 #[cfg(unix)]
 #[allow(clippy::disallowed_methods)] // single-threaded at boot before Start initializes
 pub fn capture_login_env() -> Vec<(String, String)> {
     use std::io::Read;
     use std::process::Stdio;
-    use std::time::{Duration, Instant};
 
     const BEGIN: &str = "__FRIDAE_ENV_BEGIN__";
     const END: &str = "__FRIDAE_ENV_END__";
@@ -1777,16 +1526,14 @@ pub fn capture_login_env() -> Vec<(String, String)> {
         .filter(|s| !s.is_empty() && Path::new(s).is_file())
         .unwrap_or_else(|| if cfg!(target_os = "macos") { "/bin/zsh".into() } else { "/bin/bash".into() });
     let shell_name = Path::new(&shell).file_name().and_then(|s| s.to_str()).unwrap_or("");
-    let script = if shell_name == "fish" {
-        format!("printf '%s\\n' '{BEGIN}'; /usr/bin/env; printf '%s\\n' '{END}'")
-    } else if shell_name == "nu" {
-        format!("print '{BEGIN}'; ^/usr/bin/env; print '{END}'")
-    } else {
-        format!("trap - DEBUG 2>/dev/null || true; printf '%s\\n' '{BEGIN}'; /usr/bin/env; printf '%s\\n' '{END}'")
+    let script = match shell_name {
+        "fish" => format!("printf '%s\\n' '{BEGIN}'; /usr/bin/env; printf '%s\\n' '{END}'"),
+        "nu" => format!("print '{BEGIN}'; ^/usr/bin/env; print '{END}'"),
+        _ => format!("trap - DEBUG 2>/dev/null || true; printf '%s\\n' '{BEGIN}'; /usr/bin/env; printf '%s\\n' '{END}'"),
     };
 
     let mut cmd = Command::new(&shell);
-    if shell_name == "fish" || shell_name == "nu" {
+    if matches!(shell_name, "fish" | "nu") {
         cmd.args(["-l", "-c", &script]);
     } else {
         cmd.args(["-i", "-l", "-c", &script]);
@@ -1805,16 +1552,7 @@ pub fn capture_login_env() -> Vec<(String, String)> {
             }
             buf
         });
-        let deadline = Instant::now() + Duration::from_millis(3500);
-        let mut finished = false;
-        while Instant::now() < deadline {
-            if let Ok(Some(_)) = child.try_wait() {
-                finished = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        if !finished {
+        if !poll_until(Duration::from_millis(3500), Duration::from_millis(20), || matches!(child.try_wait(), Ok(Some(_)))) {
             signal_group(pgid, "-KILL");
             let _ = child.kill();
             let _ = child.wait();
@@ -1823,11 +1561,9 @@ pub fn capture_login_env() -> Vec<(String, String)> {
             let text = String::from_utf8_lossy(&raw);
             if let Some(after) = text.split(BEGIN).nth(1) {
                 let body = after.split(END).next().unwrap_or(after);
-                for line in body.lines() {
-                    if let Some((k, v)) = line.split_once('=') {
-                        if KEYS.contains(&k) && !v.is_empty() && !out_vars.iter().any(|(ek, _)| ek == k) {
-                            out_vars.push((k.to_string(), v.to_string()));
-                        }
+                for (k, v) in body.lines().filter_map(|l| l.split_once('=')) {
+                    if KEYS.contains(&k) && !v.is_empty() && !out_vars.iter().any(|(ek, _)| ek == k) {
+                        out_vars.push((k.to_string(), v.to_string()));
                     }
                 }
             }
@@ -1835,19 +1571,20 @@ pub fn capture_login_env() -> Vec<(String, String)> {
     }
 
     #[cfg(target_os = "macos")]
-    if !out_vars.iter().any(|(k, _)| k == "PATH") {
-        if let Ok(o) = Command::new("/bin/launchctl").args(["getenv", "PATH"]).output() {
-            if o.status.success() {
-                let p = String::from_utf8_lossy(&o.stdout).trim().to_string();
-                if !p.is_empty() {
-                    out_vars.push(("PATH".into(), p));
-                }
-            }
+    if !out_vars.iter().any(|(k, _)| k == "PATH")
+        && let Ok(o) = Command::new("/bin/launchctl").args(["getenv", "PATH"]).output()
+        && o.status.success()
+    {
+        let p = String::from_utf8_lossy(&o.stdout).trim().to_string();
+        if !p.is_empty() {
+            out_vars.push(("PATH".into(), p));
         }
     }
     out_vars
 }
 
+/// Standard GUI-launched PATH entries prepended ahead of `now`, deduplicated.
+#[cfg_attr(windows, allow(dead_code))]
 pub fn gui_path(home: &Path, mac: bool, now: &[PathBuf]) -> Vec<PathBuf> {
     let mut dirs = vec![home.join(".local").join("bin"), home.join(".opencode").join("bin")];
     if mac {
@@ -1855,7 +1592,7 @@ pub fn gui_path(home: &Path, mac: bool, now: &[PathBuf]) -> Vec<PathBuf> {
     } else {
         dirs.extend([home.join(".npm-global").join("bin"), "/home/linuxbrew/.linuxbrew/bin".into(), "/usr/local/bin".into(), "/snap/bin".into()]);
     }
-    let mut out: Vec<PathBuf> = Vec::new();
+    let mut out = Vec::new();
     for d in dirs.into_iter().chain(now.iter().cloned()) {
         if !out.contains(&d) {
             out.push(d);
@@ -1864,10 +1601,7 @@ pub fn gui_path(home: &Path, mac: bool, now: &[PathBuf]) -> Vec<PathBuf> {
     out
 }
 
-/// The helper that keeps a Mac or Linux computer from sleeping while a chat is in overnight mode, for as long as it
-/// runs, and that ends by itself once the app (`app_pid`) has ended: a Mac's `caffeinate -i -w <pid>` (idle sleep
-/// blocked, waits on the app); Linux's `systemd-inhibit` blocking idle and sleep around a shell that waits on the app.
-/// None when the program is not there (`exists`), as on a Linux without systemd.
+/// Sleep-inhibitor command tied to `app_pid` (`caffeinate` on macOS, `systemd-inhibit` on Linux).
 #[cfg_attr(windows, allow(dead_code))]
 pub fn awake_command(app_pid: u32, mac: bool, exists: impl Fn(&str) -> bool) -> Option<(String, Vec<String>)> {
     let pid = app_pid.to_string();
@@ -1881,19 +1615,19 @@ pub fn awake_command(app_pid: u32, mac: bool, exists: impl Fn(&str) -> bool) -> 
     Some((program.to_string(), args.iter().map(|a| a.to_string()).collect()))
 }
 
-/// The Claude Code program, if it is installed.
+fn env_or_which(var: &str, bin: &str) -> Option<PathBuf> {
+    env::var(var).ok().map(PathBuf::from).filter(|p| p.is_file()).or_else(|| which(bin))
+}
+
 pub fn find_agent() -> Option<PathBuf> {
     which("claude").or_else(|| Some(home_dir().join(".local").join("bin").join(if cfg!(windows) { "claude.exe" } else { "claude" })).filter(|p| p.exists()))
 }
 
-/// Antigravity's command-line tool, if it is installed.
 pub fn find_antigravity() -> Option<PathBuf> {
     let local = env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map(PathBuf::from);
-    env::var("FRIDAE_AGY").ok().map(PathBuf::from).filter(|p| p.is_file()).or_else(|| which("agy")).or_else(|| agy_fallbacks(&home_dir(), local.as_deref(), cfg!(windows)).into_iter().find(|p| p.is_file()))
+    env_or_which("FRIDAE_AGY", "agy").or_else(|| agy_fallbacks(&home_dir(), local.as_deref(), cfg!(windows)).into_iter().find(|p| p.is_file()))
 }
 
-/// Where Antigravity's installer puts `agy` off PATH: `%LOCALAPPDATA%\agy\bin\agy.exe` on Windows (only when that
-/// variable is set: never a path relative to the current folder); `~/.local/bin/agy` on a Mac or Linux.
 fn agy_fallbacks(home: &Path, local: Option<&Path>, windows: bool) -> Vec<PathBuf> {
     if windows {
         local.map(|l| vec![l.join("agy").join("bin").join("agy.exe")]).unwrap_or_default()
@@ -1902,46 +1636,28 @@ fn agy_fallbacks(home: &Path, local: Option<&Path>, windows: bool) -> Vec<PathBu
     }
 }
 
-/// OpenAI's command-line tool (ChatGPT), if it is installed.
 pub fn find_codex() -> Option<PathBuf> {
-    // OpenAI's standalone installer puts it under ~/.codex without adding it to PATH
-    env::var("FRIDAE_CODEX").ok().map(PathBuf::from).filter(|p| p.is_file()).or_else(|| which("codex")).or_else(|| {
-        Some(codex_standalone(&home_dir(), cfg!(windows))).filter(|p| p.is_file())
-    })
+    env_or_which("FRIDAE_CODEX", "codex").or_else(|| Some(codex_standalone(&home_dir(), cfg!(windows))).filter(|p| p.is_file()))
 }
 
-/// The program OpenAI's standalone installer leaves under ~/.codex: `codex.exe` on Windows, `codex` elsewhere.
 fn codex_standalone(home: &Path, windows: bool) -> PathBuf {
     home.join(".codex").join("packages").join("standalone").join("current").join("bin").join(if windows { "codex.exe" } else { "codex" })
 }
 
-/// The Cursor Agent command-line tool, if it is installed. Its installer puts it in ~/.local/bin, which an app started
-/// from the Dock does not have on PATH.
 pub fn find_cursor() -> Option<PathBuf> {
-    // not on Windows yet: see DEVELOPING.md, "Cursor as a chat's AI"
     if cfg!(windows) {
         return None;
     }
-    env::var("FRIDAE_CURSOR").ok().map(PathBuf::from).filter(|p| p.is_file()).or_else(|| which("cursor-agent")).or_else(|| {
-        Some(home_dir().join(".local").join("bin").join("cursor-agent")).filter(|p| p.is_file())
-    })
+    env_or_which("FRIDAE_CURSOR", "cursor-agent").or_else(|| Some(home_dir().join(".local").join("bin").join("cursor-agent")).filter(|p| p.is_file()))
 }
 
-/// OpenCode's command-line tool, if it is installed. Its installer puts it in ~/.opencode/bin, which is on no PATH an
-/// app gets (the installer adds it in the shell's start-up file).
 pub fn find_opencode() -> Option<PathBuf> {
     #[cfg(windows)]
     return opencode_in(env::var_os("FRIDAE_OPENCODE"), env::var_os("PATH"), &home_dir(), &PathBuf::from(env::var_os("LOCALAPPDATA").unwrap_or_default()));
     #[cfg(not(windows))]
-    env::var("FRIDAE_OPENCODE").ok().map(PathBuf::from).filter(|p| p.is_file()).or_else(|| which("opencode")).or_else(|| {
-        Some(home_dir().join(".opencode").join("bin").join("opencode")).filter(|p| p.is_file())
-    })
+    env_or_which("FRIDAE_OPENCODE", "opencode").or_else(|| Some(home_dir().join(".opencode").join("bin").join("opencode")).filter(|p| p.is_file()))
 }
 
-/// Windows: `FRIDAE_OPENCODE`; then `opencode.exe` on PATH (scoop, winget, a download) or npm's `opencode.cmd` (never
-/// the shell script npm puts beside it, which Windows cannot run); then OpenCode's installer's
-/// `~\.opencode\bin\opencode.exe`; then the command line OpenCode's desktop app ships,
-/// `%LOCALAPPDATA%\Programs\ai.opencode.desktop\resources\opencode-cli.exe` (measured: opencode v2.4.1).
 #[cfg(windows)]
 fn opencode_in(set: Option<std::ffi::OsString>, path: Option<std::ffi::OsString>, home: &Path, local: &Path) -> Option<PathBuf> {
     let on_path = |name: &str| path.as_ref().and_then(|p| env::split_paths(p).map(|d| d.join(name)).find(|f| f.is_file()));
@@ -1953,12 +1669,9 @@ fn opencode_in(set: Option<std::ffi::OsString>, path: Option<std::ffi::OsString>
         .or_else(|| Some(local.join("Programs").join("ai.opencode.desktop").join("resources").join("opencode-cli.exe")).filter(|p| p.is_file()))
 }
 
-/// The AIs a chat can be put on (a new chat, a switch, the AI new chats start on). Cursor is not offered on Windows yet
-/// (see DEVELOPING.md). ChatGPT (Codex) is not: it cannot keep the app's sign-ins and files out of its reach, so only
-/// chats saved on it before carry on there, in Ask me (`caps`).
+/// Supported AIs for new chats on this platform.
 pub const AIS: &[&str] = if cfg!(windows) { &["claude", "gemini", "opencode"] } else { &["claude", "gemini", "cursor", "opencode"] };
 
-/// The program behind one of them, if it is installed.
 pub fn find_ai(kind: &str) -> Option<PathBuf> {
     match kind {
         "gemini" => find_antigravity(),
@@ -1969,13 +1682,10 @@ pub fn find_ai(kind: &str) -> Option<PathBuf> {
     }
 }
 
-/// The AI new chats start on, chosen in Setup. Claude unless the user picked another.
 pub fn default_ai() -> String {
     ai_choice(load_config().get("chat_ai").and_then(Value::as_str)).to_string()
 }
 
-/// The AI new chats start on, from the saved choice. ChatGPT is no longer offered in the window, so a choice of it made
-/// before reads as Claude, as the window shows it.
 fn ai_choice(saved: Option<&str>) -> &'static str {
     match saved {
         Some("gemini" | "antigravity") => "gemini",
@@ -1985,11 +1695,10 @@ fn ai_choice(saved: Option<&str>) -> &'static str {
     }
 }
 
-/// The launch file Roblox Studio creates when its MCP server is turned on.
+/// Launch file Roblox Studio creates when its MCP server is enabled.
 pub fn studio_mcp() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     {
-        // on a Mac, Studio ships the server inside its app and writes this folder once it is turned on
         let exe = PathBuf::from("/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP");
         Some(exe).filter(|p| p.exists() && home_dir().join("Library").join("Roblox").join("StudioMCP").exists())
     }
@@ -1997,22 +1706,14 @@ pub fn studio_mcp() -> Option<PathBuf> {
     {
         env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map(|l| PathBuf::from(l).join("Roblox").join("mcp.bat")).filter(|p| p.exists())
     }
-    // Roblox Studio has no Linux version (`STUDIO_HERE`)
     #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        None
-    }
+    None
 }
 
-/// Whether Roblox Studio can run on this system at all: Windows and macOS. Roblox makes no Linux version (Vinegar runs
-/// it under Wine, which Fridae does not set up), so on Linux the window says so instead of offering Studio.
 pub const STUDIO_HERE: bool = cfg!(any(windows, target_os = "macos"));
-
-/// What the window and the tools say about Roblox Studio on a system without it.
 pub const NO_STUDIO_HERE: &str = "Roblox Studio isn't available on Linux. Everything that doesn't need Studio (projects, chats, Rojo files, Blender, textures, promos) still works.";
 
-/// Whether a Blender path from the settings file may be run: never one inside a folder an AI's file tools are given
-/// (the work folder, the kit, the app's home with its games, a game), where a model could have put a script of its own.
+/// Reject Blender paths inside agent-writable roots (work, kit, home, or project folders).
 pub fn blender_ok(p: &Path) -> bool {
     let p = real_as_far_as_exists(p);
     let mut roots = vec![PATHS.work.clone(), PATHS.kit.clone(), PATHS.home.clone()];
@@ -2020,16 +1721,13 @@ pub fn blender_ok(p: &Path) -> bool {
     !roots.iter().any(|r| p.starts_with(real_as_far_as_exists(r)))
 }
 
-/// A path as text that compares the way the disk does, for "is this inside that" checks: on Windows without the
-/// `\\?\` prefix `canonicalize` adds, with `/` for every `\` (Windows takes both, so `C:\a\b/c` is `C:/a/b/c`) and in
-/// lower case (its disks ignore case); elsewhere only in lower case, as the callers have always compared.
+/// Normalized comparison key for path containment checks (strips `\\?\` and unifies `/` on Windows).
 pub fn compare_key(p: &Path) -> String {
     let s = p.to_string_lossy();
     if cfg!(windows) {
-        let s = if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
-            format!(r"\\{rest}")
-        } else {
-            s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+        let s = match s.strip_prefix(r"\\?\UNC\") {
+            Some(rest) => format!(r"\\{rest}"),
+            None => s.strip_prefix(r"\\?\").unwrap_or(&s).to_string(),
         };
         s.replace('\\', "/").to_lowercase()
     } else {
@@ -2037,14 +1735,12 @@ pub fn compare_key(p: &Path) -> String {
     }
 }
 
-/// `p` with its longest existing start made real (links and `/var` → `/private/var` followed) and the rest kept, so a
-/// path that does not exist yet compares the same way as one that does.
+/// Canonicalize the longest existing prefix of `p` and append remaining components.
 pub fn real_as_far_as_exists(p: &Path) -> PathBuf {
-    let mut rest = Vec::new();
-    let mut at = p.to_path_buf();
+    let (mut rest, mut at) = (Vec::new(), p.to_path_buf());
     loop {
         if let Ok(real) = at.canonicalize() {
-            return rest.iter().rev().fold(real, |acc: PathBuf, c| acc.join(c));
+            return rest.iter().rev().fold(real, |acc, c| acc.join(c));
         }
         match (at.file_name().map(|c| c.to_os_string()), at.parent()) {
             (Some(c), Some(up)) => {
@@ -2060,15 +1756,17 @@ static BLENDER_CACHE: LazyLock<Mutex<Option<(Instant, Option<PathBuf>)>>> = Lazy
 
 pub fn find_blender() -> Option<PathBuf> {
     if cfg!(not(test)) {
-        if let Some((at, cached)) = BLENDER_CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
-            && at.elapsed() < Duration::from_secs(60)
-        {
-            return cached.clone();
+        let hit = lock(&BLENDER_CACHE)
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < Duration::from_secs(60))
+            .map(|(_, cached)| cached.clone());
+        if let Some(found) = hit {
+            return found;
         }
     }
     let found = find_blender_uncached();
     if cfg!(not(test)) {
-        *BLENDER_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), found.clone()));
+        *lock(&BLENDER_CACHE) = Some((Instant::now(), found.clone()));
     }
     found
 }
@@ -2094,31 +1792,27 @@ fn find_blender_uncached() -> Option<PathBuf> {
     if let Some(p) = blender_on_linux(&home_dir(), Path::new("/")) {
         return Some(p);
     }
-    let mut roots = vec![];
     if cfg!(windows) {
-        roots.push(PathBuf::from(r"C:\Program Files\Blender Foundation"));
+        let mut roots = vec![PathBuf::from(r"C:\Program Files\Blender Foundation")];
         roots.extend(env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map(|l| PathBuf::from(l).join("Programs")));
-    }
-    for root in roots {
-        let mut hits: Vec<PathBuf> = fs::read_dir(&root)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| e.file_name().to_string_lossy().starts_with("Blender"))
-            .map(|e| e.path().join("blender.exe"))
-            .filter(|p| p.exists())
-            .collect();
-        hits.sort();
-        if let Some(p) = hits.pop() {
-            return Some(p);
+        for root in roots {
+            let mut hits: Vec<PathBuf> = fs::read_dir(&root)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with("Blender"))
+                .map(|e| e.path().join("blender.exe"))
+                .filter(|p| p.exists())
+                .collect();
+            hits.sort();
+            if let Some(p) = hits.pop() {
+                return Some(p);
+            }
         }
     }
     None
 }
 
-/// Blender on Linux off PATH (`root` is "/" but for tests): the snap's and the distribution's program, then the
-/// newest of the official download unpacked in /opt or ~/Applications (`blender-4.2.3-linux-x64/blender`). The Flatpak
-/// (`org.blender.Blender`) needs `flatpak run` and is not looked for: point Setup at a program instead.
 #[cfg_attr(not(any(test, target_os = "linux")), allow(dead_code))]
 fn blender_on_linux(home: &Path, root: &Path) -> Option<PathBuf> {
     let fixed = ["snap/bin/blender", "usr/bin/blender", "usr/local/bin/blender"].map(|p| root.join(p));
@@ -2137,27 +1831,19 @@ fn blender_on_linux(home: &Path, root: &Path) -> Option<PathBuf> {
 }
 
 pub fn gemini_key() -> String {
-    for k in ["GEMINI_API_KEY", "GOOGLE_API_KEY"] {
-        if let Ok(v) = env::var(k) {
-            if !v.is_empty() {
-                return v;
-            }
-        }
-    }
-    setting("gemini_key").as_str().unwrap_or("").to_string()
+    ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
+        .into_iter()
+        .find_map(|k| env::var(k).ok().filter(|v| !v.is_empty()))
+        .unwrap_or_else(|| setting("gemini_key").as_str().unwrap_or("").to_string())
 }
 
-/// The programs the user lets agents run on their own (git, python, ...), chosen in the app.
 pub fn allowed_commands() -> Vec<String> {
-    // only bare program names, as Setup accepts them (a `*` would become Claude's `Bash(*:*)`)
     setting("allowed_commands").as_array().into_iter().flatten().filter_map(Value::as_str).filter(|n| program_name(n).as_deref() == Some(*n)).map(str::to_string).collect()
 }
 
-/// Held by the tests that change the allowed list, so they never run into each other (they share one settings file).
 #[cfg(test)]
-pub static ALLOWED_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub static ALLOWED_TEST_LOCK: Mutex<()> = Mutex::new(());
 
-/// Adds or removes programs from that list. Names are single words: a program, never a whole command line.
 pub fn set_allowed(names: &[String], allow: bool) -> Vec<String> {
     update_config(|cfg| {
         let mut list: Vec<String> = cfg.get("allowed_commands").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
@@ -2168,12 +1854,11 @@ pub fn set_allowed(names: &[String], allow: bool) -> Vec<String> {
             }
         }
         list.sort();
-        cfg.insert("allowed_commands".into(), serde_json::json!(list));
+        cfg.insert("allowed_commands".into(), json!(list));
         list
     })
 }
 
-/// The program a command line starts with ("git" for `git merge main`), when it is a plain name.
 pub fn program_name(command: &str) -> Option<String> {
     let first = command.split_whitespace().next()?.trim_matches(['"', '\'', '&']);
     let name = base_name(first).to_lowercase();
@@ -2181,68 +1866,31 @@ pub fn program_name(command: &str) -> Option<String> {
     (!name.is_empty() && name.len() <= 40 && name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))).then_some(name)
 }
 
-/// Whether the app itself may approve this shell command because the user allowed its program(s). A whitelist, written
-/// for the grammar of `/bin/sh` (the only shell such a command is run with: OpenCode's `fridae-shell`), never for zsh,
-/// bash or fish: every part must start with a program the user allowed, named exactly (no folder part like `./git`, no
-/// quotes, no variable set in front, same spelling), and outside quotes a word may hold only `A-Z a-z 0-9 _ @ % + = :
-/// , . / - !`, and `~` or `^` right after a letter or digit (`HEAD~1`, `HEAD^`: `/bin/sh` and dash expand `~` only at
-/// a word's start or after `=` or `:`, `^` never, and `!` only negates a pipeline as a word of its own, which is no
-/// program anyone allows; shown in real `/bin/sh` and dash, see DEVELOPING) (so no `( ) { } # * ? [ ]`, no glob, no zsh
-/// qualifier or `=( )`, no fish substitution) and may not start with `=`. Inside quotes anything but a line break.
-/// Nowhere `$`, a backtick, a backslash or a line break. A redirection only as a whole word: `2>&1`, `>/dev/null`, `2>/dev/null` (or `>`/`2>`
-/// then the word `/dev/null`); any other `<` or `>` refuses. Parts joined by `;`, `&&`, `||` or `|` must each pass; a
-/// lone `&`, `|&` or an empty part refuses. Nor does anything that reads another process's environment pass
-/// (`reads_other_env`), nor a part whose program runs what it is given (`ARG_RUNNERS`; on Windows `WIN_RUNNERS` too).
-/// On Windows OpenCode runs commands in Windows PowerShell (`opencode::settings`), whose grammar the same whitelist
-/// keeps to plain words: no `$`, backtick, parentheses or braces leaves nothing for it to run, and it never runs a
-/// program from the current folder by a bare name (measured: a planted `git.bat`, `.cmd` or `.ps1` never ran). Its
-/// own traps are refused there too (`Shell::PowerShell`; each measured in real powershell.exe 5.1 with a program
-/// that prints its words): anything outside ASCII (curly quotes are quotes, long dashes dashes), `,` except inside
-/// single quotes (an array), `@` starting a word (splatting), `--%`, every redirection but `2>&1` (`>/dev/null` writes
-/// `\dev\null`), a quote of the other kind inside quotes, an empty quote, a quote that does not end its word, `-x.y`,
-/// the aliases in `WIN_ALIASES`, and for a batch file (`batch_on_path`) any quoted word or `%`, `^`, `!`
-/// (`ps_words_pass`). When unsure, no: the card
-/// shows, with the reason (`refusal_reason`). The native allow lists of Claude Code (`Bash(<p>:*)`)
-/// and Cursor (`Shell(<p>)`) decide for those AIs; this is for the AI whose requests the app answers and whose shell
-/// is the app's own (OpenCode). Not for Gemini's kept process (`acp::decide`): agy runs commands through zsh and the
-/// user's `.zshenv` whatever SHELL says (measured), so there every command is asked about.
+/// Strict whitelist approving shell commands whose programs are all in `allowed` (`/bin/sh` or Windows PowerShell 5.1).
 pub fn command_allowed(command: &str, allowed: &[String]) -> bool {
     if cfg!(windows) { command_allowed_in(command, allowed, Shell::PowerShell, &batch_on_path) } else { command_allowed_in(command, allowed, Shell::Sh, &|_| false) }
 }
 
-/// The shell a command is checked for: `/bin/sh` (macOS, Linux) or Windows PowerShell 5.1 (Windows).
+/// Shell grammar checked by `command_allowed_in`.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Shell {
     Sh,
     PowerShell,
 }
 
-/// `command_allowed` for one shell; `is_batch` says whether a program name would start a batch file (`.bat`,
-/// `.cmd`), whose arguments cmd.exe reads again (`batch_on_path`).
-#[allow(unused_assignments)] // the last word's end leaves its flags unread
+#[allow(unused_assignments)]
 pub fn command_allowed_in(command: &str, allowed: &[String], shell: Shell, is_batch: &dyn Fn(&str) -> bool) -> bool {
     let ps = shell == Shell::PowerShell;
     let c = command.trim_matches([' ', '\t']);
-    if c.is_empty() || c.contains(['`', '\n', '\r', '$', '\\']) || reads_other_env(c) {
-        return false;
-    }
-    // Windows PowerShell reads curly quotes as quotes and dashes as `-`, and `--%` (quoted or not) passes the rest of
-    // the line unparsed with cmd's `%NAME%` filled in (measured)
-    if ps && (!c.is_ascii() || c.contains("--%")) {
+    if c.is_empty() || c.contains(['`', '\n', '\r', '$', '\\']) || reads_other_env(c) || (ps && (!c.is_ascii() || c.contains("--%"))) {
         return false;
     }
     let plain = |ch: char| ch.is_ascii_alphanumeric() || "_@%+=:,./-!".contains(ch);
     let chars: Vec<char> = c.chars().collect();
     let at = |i: usize| chars.get(i).copied();
-    // where a word ends: a blank, a separator, or the end
     let ends = |i: usize| at(i).is_none_or(|ch| " \t;|&".contains(ch));
     let starts = |i: usize, s: &str| s.chars().enumerate().all(|(k, ch)| at(i + k) == Some(ch));
-    // the parts, each a list of words (a word as written, quotes kept; whether any of it was quoted)
-    let mut parts: Vec<Vec<(String, bool)>> = vec![Vec::new()];
-    let mut word = String::new();
-    let mut quoted = false;
-    let mut in_word = false;
-    let mut i = 0;
+    let (mut parts, mut word, mut quoted, mut in_word, mut i) = (vec![Vec::new()], String::new(), false, false, 0);
     macro_rules! end_word {
         () => {
             if in_word {
@@ -2269,8 +1917,6 @@ pub fn command_allowed_in(command: &str, allowed: &[String], shell: Shell, is_ba
                 parts.push(Vec::new());
             }
             '<' | '>' | '2' if !in_word && (ch != '2' || at(i + 1) == Some('>')) => {
-                // a redirection: only the harmless ones, each a whole word; in Windows PowerShell only `2>&1` (there
-                // `/dev/null` is a file on the drive, `\dev\null`)
                 let harmless: &[&str] = if ps { &["2>&1"] } else { &["2>&1", "2>/dev/null", ">/dev/null"] };
                 if let Some(r) = harmless.iter().find(|r| starts(i, r) && ends(i + r.chars().count())) {
                     i += r.chars().count();
@@ -2291,10 +1937,6 @@ pub fn command_allowed_in(command: &str, allowed: &[String], shell: Shell, is_ba
             }
             '\'' | '"' => {
                 let Some(len) = chars[i + 1..].iter().position(|&x| x == ch) else { return false };
-                // Windows PowerShell 5.1 passes these to a program as other words than written (measured): a quote of
-                // the other kind inside (split or merged words), an empty quote (dropped), a `,` (outside single
-                // quotes an array), and a quote that does not end its word (`'a b'c` is two words, `'a''b'` is a'b,
-                // `'-x'.y` reads a property)
                 let inside = &chars[i + 1..i + 1 + len];
                 if ps && (len == 0 || inside.contains(&if ch == '\'' { '"' } else { '\'' }) || (ch == '"' && inside.contains(&',')) || !ends(i + len + 2)) {
                     return false;
@@ -2306,11 +1948,7 @@ pub fn command_allowed_in(command: &str, allowed: &[String], shell: Shell, is_ba
             }
             _ => {
                 let after_letter = i > 0 && in_word && chars[i - 1].is_ascii_alphanumeric();
-                if !(plain(ch) || (matches!(ch, '~' | '^') && after_letter)) || (!in_word && ch == '=') {
-                    return false;
-                }
-                // Windows PowerShell: `,` builds an array (`a, b`, `log ,--output=x`), and `@name` splats a variable
-                if ps && (ch == ',' || (ch == '@' && !in_word)) {
+                if !(plain(ch) || (matches!(ch, '~' | '^') && after_letter)) || (!in_word && ch == '=') || (ps && (ch == ',' || (ch == '@' && !in_word))) {
                     return false;
                 }
                 word.push(ch);
@@ -2332,35 +1970,20 @@ pub fn command_allowed_in(command: &str, allowed: &[String], shell: Shell, is_ba
     })
 }
 
-/// Windows PowerShell 5.1's own traps for a part that passed the shared whitelist (each measured in real
-/// powershell.exe): a name that is an alias for another command there (`WIN_ALIASES`); `-x.y` (not quoted), which
-/// it passes as `-x` `.y`; and a batch file's arguments (`batch_on_path`), which cmd.exe reads again: there no quoted
-/// word and no `%`, `^` or `!` (`'x&echo'` runs echo; `&`, `|`, `<`, `>` and `"` are refused already). What is left,
-/// letters, digits and `_ @ + = : . / - ~`, means nothing to cmd.exe. Safer than refusing batch programs outright,
-/// which would leave npm, npx, yarn, pnpm and tsc with a card for every command, and no less safe: the check counts
-/// a program as a batch file when any folder of PATH has one by that name, whichever PowerShell would pick.
 fn ps_words_pass(words: &[(String, bool)], is_batch: &dyn Fn(&str) -> bool) -> bool {
     let Some((first, _)) = words.first() else { return false };
     let name = program_name(first).unwrap_or_default();
-    if WIN_ALIASES.iter().any(|(a, _)| *a == name) {
-        return false;
-    }
-    let dash_dot = |w: &str| w.starts_with('-') && !w.starts_with("--") && w.split(['\'', '"']).next().unwrap_or("").contains('.');
-    if words.iter().any(|(w, _)| dash_dot(w)) {
+    if WIN_ALIASES.iter().any(|(a, _)| *a == name)
+        || words.iter().any(|(w, _)| w.starts_with('-') && !w.starts_with("--") && w.split(['\'', '"']).next().unwrap_or("").contains('.'))
+    {
         return false;
     }
     !is_batch(first) || words[1..].iter().all(|(w, quoted)| !quoted && !w.contains(['%', '^', '!']))
 }
 
-/// Names that in Windows PowerShell 5.1 are aliases for a command other than the program of that name: the user who
-/// allowed `sc` (Service Control) or `curl` gets Set-Content (writes files) or Invoke-WebRequest. Never approved there.
+/// PowerShell 5.1 aliases that map to different commands than Unix/Windows tools of the same name.
 pub const WIN_ALIASES: &[(&str, &str)] = &[("sc", "Set-Content"), ("curl", "Invoke-WebRequest"), ("wget", "Invoke-WebRequest")];
 
-/// Programs that run what they are given as a command: the app never approves a part they lead by itself, however
-/// the user's list reads, because what they would run is not what the list was asked about (`time ps eww`). `Always`:
-/// whatever follows; `Find`: with `-exec`, `-execdir`, `-ok`, `-okdir`; `Git`: only in git's command-running forms
-/// (`git_runs`). The one place they are listed: the check, the reason on the card (`refusal_reason`) and the
-/// environment-reader check of what they run (`reads_other_env`) read it.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Runs {
     Always,
@@ -2379,15 +2002,10 @@ pub const ARG_RUNNERS: &[(&str, Runs)] = {
         ("ltrace", Always), ("parallel", Always), ("entr", Always), ("arch", Always), ("systemd-run", Always), ("busybox", Always), ("wsl", Always),
         ("runas", Always), ("start", Always), ("sh", Always), ("bash", Always), ("zsh", Always), ("dash", Always), ("ksh", Always), ("fish", Always),
         ("xcrun", Always), ("sandbox-exec", Always), ("open", Always), ("osascript", Always), ("tmux", Always), ("screen", Always), ("ssh", Always),
-        ("expect", Always),
-        ("find", Find),
-        ("git", Git),
-        ("rg", Flagged), ("sort", Flagged), ("tree", Flagged), ("file", Flagged), ("date", Flagged),
+        ("expect", Always), ("find", Find), ("git", Git), ("rg", Flagged), ("sort", Flagged), ("tree", Flagged), ("file", Flagged), ("date", Flagged),
     ]
 };
 
-/// Windows only, where OpenCode's commands run in Windows PowerShell: its commands and Windows' own programs that run
-/// a command, a script or a file they are given (names as `program_name` gives them: lower case, no `.exe`).
 const WIN_RUNNERS: &[(&str, Runs)] = {
     use Runs::*;
     &[
@@ -2404,42 +2022,32 @@ const WIN_RUNNERS: &[(&str, Runs)] = {
     ]
 };
 
-/// The runners this system has: on Windows PowerShell's and Windows' own as well (`WIN_RUNNERS`).
 fn runners() -> impl Iterator<Item = &'static (&'static str, Runs)> {
     runners_for(cfg!(windows))
 }
 
-/// The runners of one shell: Windows PowerShell's and Windows' own as well when `win`.
 fn runners_for(win: bool) -> impl Iterator<Item = &'static (&'static str, Runs)> {
     ARG_RUNNERS.iter().chain(if win { WIN_RUNNERS } else { &[] }.iter())
 }
 
-/// Whether a program name, looked up on PATH as Windows PowerShell would (each folder, each PATHEXT ending), finds
-/// a batch file (`.bat`, `.cmd`) in any folder of PATH: then its arguments are read again by cmd.exe.
 pub fn batch_on_path(name: &str) -> bool {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let pathext = std::env::var("PATHEXT").unwrap_or_default();
-    batch_on_path_in(name, &path, &pathext)
+    batch_on_path_in(name, &env::var_os("PATH").unwrap_or_default(), &env::var("PATHEXT").unwrap_or_default())
 }
 
-/// `batch_on_path` for a given PATH and PATHEXT.
 pub fn batch_on_path_in(name: &str, path: &std::ffi::OsStr, pathext: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     if lower.ends_with(".bat") || lower.ends_with(".cmd") {
         return true;
     }
-    // .bat and .cmd whatever PATHEXT says (Windows' default has both), and any other batch ending PATHEXT gives
     let mut endings = vec![".bat".to_string(), ".cmd".to_string()];
     for e in pathext.split(';').map(|e| e.trim().to_ascii_lowercase()) {
         if (e.ends_with(".bat") || e.ends_with(".cmd")) && !endings.contains(&e) {
             endings.push(e);
         }
     }
-    // Windows' file names ignore case, so one look per ending finds `NPM.CMD` too
-    std::env::split_paths(path).filter(|d| !d.as_os_str().is_empty()).any(|dir| endings.iter().any(|e| dir.join(format!("{name}{e}")).is_file()))
+    env::split_paths(path).filter(|d| !d.as_os_str().is_empty()).any(|dir| endings.iter().any(|e| dir.join(format!("{name}{e}")).is_file()))
 }
 
-/// Options of a runner that take the next word as their value (so it is not the program run).
 fn value_options(runner: &str) -> &'static [&'static str] {
     match runner {
         "nice" => &["-n"],
@@ -2456,17 +2064,10 @@ fn value_options(runner: &str) -> &'static [&'static str] {
     }
 }
 
-/// When a git part is in one of git's command-running forms: the words it would run (or set as something to run).
-/// Precisely: `-c`, `--config-env`, `--exec-path=` before the subcommand; `rebase -x/--exec`; `bisect run`;
-/// `submodule foreach`; `filter-branch`; `difftool -x/--extcmd`; `grep -O`; `clone -c/--config/-u/--upload-pack/
-/// --template`; `fetch/pull/push/ls-remote/archive --upload-pack/--receive-pack/--exec`; `config` in any form but
-/// the plain reads and harmless settings of `config_is_plain` (an alias that starts with `!` runs a command).
-/// Everyday forms (`switch -c`, `cherry-pick -x`, `clean -x`, `log -c`, the word `run` as an argument) are not.
+/// Detect command-executing or arbitrary-write forms of `git` and return their payload words.
 pub fn git_runs(words: &[String]) -> Option<Vec<String>> {
     let w = |i: usize| words.get(i).map(String::as_str).unwrap_or("");
-    let mut payload: Vec<String> = Vec::new();
-    let mut runs = false;
-    let mut i = 1;
+    let (mut payload, mut runs, mut i) = (Vec::new(), false, 1);
     while i < words.len() && w(i).starts_with('-') {
         let o = w(i);
         if o == "-c" || o == "--config-env" {
@@ -2479,24 +2080,19 @@ pub fn git_runs(words: &[String]) -> Option<Vec<String>> {
             runs = true;
             payload.push(o.splitn(2, ['=', 'c']).nth(1).unwrap_or("").to_string());
         }
-        // another repository's settings, named outright or by the folder git starts in (`-C`), may run any program
-        // they like (a monitor, a pager): never approved by a list that allows git in the project's own
         if o == "--git-dir" || o.starts_with("--git-dir=") || (o == "-C" && !matches!(w(i + 1), "" | ".")) {
             runs = true;
-            payload.push(o.split_once('=').map(|x| x.1).unwrap_or(w(i + 1)).to_string());
+            payload.push(o.split_once('=').map_or(w(i + 1), |x| x.1).to_string());
         }
         i += if ["-C", "--git-dir", "--work-tree", "--namespace", "--super-prefix"].contains(&o) { 2 } else { 1 };
     }
     let sub = w(i);
     let rest: Vec<&str> = words.iter().skip(i + 1).map(String::as_str).collect();
-    // the word after an option, or its value after `=`; git takes any start of a long option that is not ambiguous
-    // (`--exe` is `--exec`), so a start of four characters or more counts
     let long_is = |a: &str, n: &str| {
         let head = a.split('=').next().unwrap_or("");
         n.starts_with("--") && head.starts_with("--") && head.len() >= 4 && n.starts_with(head)
     };
-    if rest.iter().any(|a| long_is(a, "--output") || long_is(a, "--ext-diff") || (matches!(sub, "format-patch" | "archive") && (*a == "-o" || a.starts_with("-o")))) {
-        // writes git's text where it is told or invokes external diff commands: never approved by the app
+    if rest.iter().any(|a| long_is(a, "--output") || long_is(a, "--ext-diff") || (matches!(sub, "format-patch" | "archive") && a.starts_with("-o"))) {
         runs = true;
     }
     let mut takes = |names: &[&str], short_joined: bool| {
@@ -2507,7 +2103,7 @@ pub fn git_runs(words: &[String]) -> Option<Vec<String>> {
                     payload.push(rest.get(k + 1).copied().unwrap_or("").to_string());
                 } else if long_is(a, n) && a.contains('=') {
                     runs = true;
-                    payload.push(a.split_once('=').map(|x| x.1).unwrap_or("").to_string());
+                    payload.push(a.split_once('=').map_or("", |x| x.1).to_string());
                 } else if short_joined && n.len() == 2 && !n.starts_with("--") && a.starts_with(n) && a.len() > 2 && !a.starts_with("--") {
                     runs = true;
                     payload.push(a[2..].to_string());
@@ -2541,25 +2137,17 @@ pub fn git_runs(words: &[String]) -> Option<Vec<String>> {
             runs = true;
             payload.extend(rest.iter().map(|a| a.to_string()));
         }
-        "config" => {
-            if !config_is_plain(&rest) {
-                runs = true;
-                payload.extend(rest.iter().map(|a| a.to_string()));
-            }
+        "config" if !config_is_plain(&rest) => {
+            runs = true;
+            payload.extend(rest.iter().map(|a| a.to_string()));
         }
         _ => {}
     }
     runs.then_some(payload)
 }
 
-/// Whether a `git config` (its words after `config`) is one of the plain forms the app approves: reading settings
-/// (`--get`, `--get-all`, `--get-regexp`, `--list`, `get`, `list`, or a key alone), or setting one of the settings
-/// that never make git run a program (`user.name "A B"`, `set user.name x`). Only options spelled out in full from a
-/// short list are understood; anything else (another file, an editor, renaming or removing a section, a start of an
-/// option git would take for a whole one, short options run together) is not judged here and needs the user's yes.
 fn config_is_plain(rest: &[&str]) -> bool {
-    let (mut positional, mut read, mut comment) = (Vec::new(), false, false);
-    let mut k = 0;
+    let (mut positional, mut read, mut comment, mut k) = (Vec::new(), false, false, 0);
     while k < rest.len() {
         let a = rest[k];
         k += 1;
@@ -2571,7 +2159,6 @@ fn config_is_plain(rest: &[&str]) -> bool {
             "--global" | "--local" | "--system" | "--worktree" | "--show-origin" | "--show-scope" | "--name-only" | "-z" | "--null" | "--includes"
             | "--no-includes" | "--bool" | "--int" | "--bool-or-int" | "--path" | "--expiry-date" => {}
             "--get" | "--get-all" | "--get-regexp" | "-l" | "--list" => read = true,
-            // an option and its value, the next word whatever it looks like
             "--type" | "--default" | "--comment" => {
                 comment |= a == "--comment";
                 if k >= rest.len() {
@@ -2584,7 +2171,6 @@ fn config_is_plain(rest: &[&str]) -> bool {
             _ => return false,
         }
     }
-    // newer git names what it does first (`git config set core.pager less`): only reading and setting are plain
     let verb = positional.first().copied().filter(|v| matches!(*v, "set" | "get" | "list" | "unset" | "edit" | "rename-section" | "remove-section" | "get-color" | "get-colorbool"));
     if verb.is_some() {
         positional.remove(0);
@@ -2596,22 +2182,21 @@ fn config_is_plain(rest: &[&str]) -> bool {
         None if read || positional.len() < 2 => return !comment,
         None => {}
     }
-    // a setting: one key and its value, the key one that never makes git run a program (an alias that starts with
-    // `!`, a pager, an editor, a hook folder... any other key may)
     let key = positional.first().map(|k| k.to_lowercase()).unwrap_or_default();
-    let harmless = ["user.", "color.", "init.defaultbranch", "core.autocrlf", "core.eol", "core.ignorecase", "core.quotepath", "pull.rebase", "pull.ff", "push.default", "push.autosetupremote", "merge.ff", "fetch.prune", "rebase.autostash", "advice."]
-        .iter()
-        .any(|h| if h.ends_with('.') { key.starts_with(h) } else { key == *h });
+    let harmless = [
+        "user.", "color.", "init.defaultbranch", "core.autocrlf", "core.eol", "core.ignorecase",
+        "core.quotepath", "pull.rebase", "pull.ff", "push.default", "push.autosetupremote",
+        "merge.ff", "fetch.prune", "rebase.autostash", "advice.",
+    ]
+    .iter()
+    .any(|h| if h.ends_with('.') { key.starts_with(h) } else { key == *h });
     positional.len() == 2 && harmless
 }
 
-/// The runner leading a part (its words, quotes removed), when it runs something given to it here, and the words it
-/// would run.
 fn runner_in(words: &[String]) -> Option<(&'static str, Vec<String>)> {
     runner_in_for(words, cfg!(windows))
 }
 
-/// `runner_in` for one shell: with Windows PowerShell's runners when `win`.
 fn runner_in_for(words: &[String], win: bool) -> Option<(&'static str, Vec<String>)> {
     let first = words.first().map(|w| program_name(w).unwrap_or_default())?;
     let (name, runs) = runners_for(win).find(|(n, _)| *n == first)?;
@@ -2627,8 +2212,6 @@ fn runner_in_for(words: &[String], win: bool) -> Option<(&'static str, Vec<Strin
         }
         Runs::Flagged => flagged_runs(name, &words[1..]).map(|p| (*name, p)),
         Runs::Always => {
-            // the program it runs: past its options (and their values), numbers and durations, and `NAME=value`; a
-            // shell's or su's `-c` script
             let shell = matches!(*name, "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" | "su");
             let mut k = 1;
             while k < words.len() {
@@ -2652,56 +2235,35 @@ fn runner_in_for(words: &[String], win: bool) -> Option<(&'static str, Vec<Strin
     }
 }
 
-/// Dangerous write/exec flags on otherwise-read-only CLI tools (ported from Ferrum's read_only_command guard):
-/// `rg --pre`, `sort --compress-program`/`-o`/`--output`, `tree -o`, `file -C`/`--compile`, `date -s`/`--set`.
+/// Dangerous write/exec flags on otherwise-read-only CLI tools.
 fn flagged_runs(name: &str, args: &[String]) -> Option<Vec<String>> {
-    let mut payload = Vec::new();
-    let mut hit = false;
+    let (mut payload, mut hit) = (Vec::new(), false);
     let short_has = |a: &str, ch: char| a.starts_with('-') && !a.starts_with("--") && a.len() >= 2 && a[1..].contains(ch);
     for (idx, arg) in args.iter().enumerate() {
         let a = arg.as_str();
         if a == "--" {
             break;
         }
-        match name {
-            "rg" if a == "--pre" || a.starts_with("--pre=") => {
-                hit = true;
-                let v = a.split_once('=').map(|x| x.1).or_else(|| args.get(idx + 1).map(String::as_str)).unwrap_or("");
-                if !v.is_empty() {
-                    payload.push(v.to_string());
-                }
+        let val_flag = (name == "rg" && (a == "--pre" || a.starts_with("--pre=")))
+            || (name == "sort" && (a == "--compress-program" || a.starts_with("--compress-program=")));
+        if val_flag {
+            hit = true;
+            let v = a.split_once('=').map(|x| x.1).or_else(|| args.get(idx + 1).map(String::as_str)).unwrap_or("");
+            if !v.is_empty() {
+                payload.push(v.to_string());
             }
-            "sort" if a == "--compress-program" || a.starts_with("--compress-program=") => {
-                hit = true;
-                let v = a.split_once('=').map(|x| x.1).or_else(|| args.get(idx + 1).map(String::as_str)).unwrap_or("");
-                if !v.is_empty() {
-                    payload.push(v.to_string());
-                }
-            }
-            "sort" if a == "--output" || a.starts_with("--output=") || short_has(a, 'o') => {
-                hit = true;
-                payload.push(a.to_string());
-            }
-            "tree" if a == "-o" || a.starts_with("-o") && !a.starts_with("--") => {
-                hit = true;
-                payload.push(a.to_string());
-            }
-            "file" if a == "--compile" || short_has(a, 'C') => {
-                hit = true;
-                payload.push(a.to_string());
-            }
-            "date" if a == "--set" || a.starts_with("--set=") || short_has(a, 's') => {
-                hit = true;
-                payload.push(a.to_string());
-            }
-            _ => {}
+        } else if (name == "sort" && (a == "--output" || a.starts_with("--output=") || short_has(a, 'o')))
+            || (name == "tree" && (a == "-o" || (a.starts_with("-o") && !a.starts_with("--"))))
+            || (name == "file" && (a == "--compile" || short_has(a, 'C')))
+            || (name == "date" && (a == "--set" || a.starts_with("--set=") || short_has(a, 's')))
+        {
+            hit = true;
+            payload.push(a.to_string());
         }
     }
     hit.then_some(payload)
 }
 
-/// Whether what a runner runs reads other programs' settings: an Always runner's program (and a runner it runs, in
-/// turn); for git and find, any name in what they would run.
 fn runs_env_reader(words: &[String], depth: usize) -> bool {
     let Some((name, payload)) = runner_in(words) else { return false };
     let reader = |t: &str| ENV_READERS.contains(&base_name(t).to_lowercase().as_str());
@@ -2714,8 +2276,6 @@ fn runs_env_reader(words: &[String], depth: usize) -> bool {
     }
 }
 
-/// The words of each part of a command as `/bin/sh` would mostly split them (quotes removed; for the checks that
-/// look for something, not for approving).
 fn rough_parts(command: &str) -> Vec<Vec<String>> {
     command
         .replace("2>&1", " ")
@@ -2725,12 +2285,10 @@ fn rough_parts(command: &str) -> Vec<Vec<String>> {
         .collect()
 }
 
-/// Why the app did not approve a command by itself, in plain words for the card.
 pub fn refusal_reason(command: &str, allowed: &[String]) -> String {
     if cfg!(windows) { refusal_reason_in(command, allowed, Shell::PowerShell, &batch_on_path) } else { refusal_reason_in(command, allowed, Shell::Sh, &|_| false) }
 }
 
-/// `refusal_reason` for one shell (`command_allowed_in`).
 pub fn refusal_reason_in(command: &str, allowed: &[String], shell: Shell, is_batch: &dyn Fn(&str) -> bool) -> String {
     let ps = shell == Shell::PowerShell;
     if ps && !command.is_ascii() {
@@ -2753,7 +2311,7 @@ pub fn refusal_reason_in(command: &str, allowed: &[String], shell: Shell, is_bat
     }
     for words in rough_parts(command) {
         if let Some((r, _)) = runner_in_for(&words, ps) {
-            return format!("{r} runs another program given to it{}, so it is asked about every time.", if words[0] == "git" || words[0] == "find" { " in this form" } else { "" });
+            return format!("{r} runs another program given to it{}, so it is asked about every time.", if matches!(words[0].as_str(), "git" | "find") { " in this form" } else { "" });
         }
         let first = &words[0];
         if first.contains(['/', '\\']) || first.starts_with('.') {
@@ -2766,10 +2324,8 @@ pub fn refusal_reason_in(command: &str, allowed: &[String], shell: Shell, is_bat
     if command.contains(['<', '>']) {
         return "it reads or writes a file with < or >.".into();
     }
-    if ps {
-        if let Some(reason) = powershell_reason(command, is_batch) {
-            return reason;
-        }
+    if ps && let Some(reason) = powershell_reason(command, is_batch) {
+        return reason;
     }
     let odd: String = command.chars().filter(|c| "*?[](){}#~^".contains(*c)).fold(String::new(), |mut a, c| {
         if !a.contains(c) {
@@ -2786,8 +2342,6 @@ pub fn refusal_reason_in(command: &str, allowed: &[String], shell: Shell, is_bat
     "it runs a program you have not allowed.".into()
 }
 
-/// Why Windows PowerShell 5.1 would pass a command on as other words than written (`ps_words_pass` and the
-/// PowerShell rules of `command_allowed_in`), in plain words; none when it is none of those.
 fn powershell_reason(command: &str, is_batch: &dyn Fn(&str) -> bool) -> Option<String> {
     let command = command.replace("2>&1", " ");
     let raw: Vec<Vec<&str>> = command.split([';', '|', '&']).map(|p| p.split_whitespace().collect::<Vec<&str>>()).filter(|w| !w.is_empty()).collect();
@@ -2816,18 +2370,12 @@ fn powershell_reason(command: &str, is_batch: &dyn Fn(&str) -> bool) -> Option<S
     None
 }
 
-/// Programs that can read another process's environment or memory (the OpenCode server's password travels in its
-/// own), on macOS, Linux or Windows: the app never approves a command that runs one of these, however the user's list
-/// reads, also behind a runner (`time ps eww`, `git -c core.pager=ps`), nor one that names Linux's `/proc` folder
-/// (where any file reader can read `/proc/<pid>/environ`). The one place they are listed.
+/// Programs that can inspect another process's environment or memory.
 pub const ENV_READERS: &[&str] = &[
     "ps", "procs", "htop", "top", "pargs", "gdb", "lldb", "dtrace", "dtruss", "launchctl", "procdump", "procexp", "procexp64", "handle", "wmic", "gcore",
     "strace", "ltrace", "stringdups", "vmmap", "heap", "leaks", "sample", "spindump",
 ];
 
-/// Whether a command runs one of the ENV_READERS (as its program, or as what a runner runs) or names the
-/// `/proc` folder: `/proc` at the start of a path, after only `.` and `..` parts (`../../proc`), or a leading `proc/`
-/// then a number or `self` (`cd /` first); never the bare word `proc`, `proc/gen.lua` or `src/procgen.lua`.
 pub fn reads_other_env(command: &str) -> bool {
     let names_proc = command
         .split(|c: char| c.is_whitespace() || "'\"=:,;|&<>(){}".contains(c))
@@ -2836,10 +2384,8 @@ pub fn reads_other_env(command: &str) -> bool {
             comps.iter().enumerate().any(|(i, c)| {
                 *c == "proc"
                     && if i == 0 {
-                        // `proc/self`, `proc/1` after `cd /`; the bare word, or `proc/gen.lua`, is not the folder
-                        comps.get(1).is_some_and(|n| n == &"self" || n == &"thread-self" || (!n.is_empty() && n.chars().all(|c| c.is_ascii_digit())))
+                        comps.get(1).is_some_and(|n| matches!(*n, "self" | "thread-self") || (!n.is_empty() && n.chars().all(|c| c.is_ascii_digit())))
                     } else {
-                        // from the root, or up at least two folders (`./proc`, `../proc` are folders here)
                         comps[..i].iter().all(|p| matches!(*p, "" | "." | ".."))
                             && (comps[0].is_empty() || comps[..i].iter().filter(|p| **p == "..").count() >= 2)
                     }
@@ -2848,12 +2394,9 @@ pub fn reads_other_env(command: &str) -> bool {
     names_proc || command_programs(command).iter().any(|p| ENV_READERS.contains(&p.as_str())) || rough_parts(command).iter().any(|words| runs_env_reader(words, 0))
 }
 
-/// The programs a command line starts, by name (each part after `;`, `&&`, `||`, `|`), for the blocked card.
 pub fn command_programs(command: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    // `2>&1` is a redirection, not a separator: its `&` must not start a part (`git log 2>&1/x` names no program `x`)
-    let command = command.replace("2>&1", " ");
-    for part in command.split([';', '|', '&', '\n']) {
+    let mut out = Vec::new();
+    for part in command.replace("2>&1", " ").split([';', '|', '&', '\n']) {
         if let Some(n) = program_name(part.trim()).filter(|n| !out.contains(n)) {
             out.push(n);
         }
@@ -2882,21 +2425,18 @@ macro_rules! cfg_str_cmp {
     };
 }
 
-/// The paid API is only used when a key exists AND the user switched it on.
 pub fn gemini_api_on() -> bool {
     !gemini_key().is_empty() && setting("gemini_use_api").as_bool().unwrap_or(false)
 }
 
-cfg_bool!(gemini_images_on, "gemini_images", true, "Whether agents may generate images on the user's Gemini plan (`rbx_image generate`): yes unless the user switched it off in Setup.");
-cfg_bool!(strong_lead_on, crate::swarm::STRONG_LEAD_KEY, true, "Whether a run's Lead is kept off cheap models (`swarm::lead_model`): yes unless the user switched it off in Setup.");
+cfg_bool!(gemini_images_on, "gemini_images", true, "Whether agents may generate images on the user's Gemini plan (`rbx_image generate`).");
+cfg_bool!(strong_lead_on, crate::swarm::STRONG_LEAD_KEY, true, "Whether a run's Lead is kept off cheap models (`swarm::lead_model`).");
 
-/// "Compact idle chats" (Settings): when an idle chat over 200,000 tokens is compacted.
 pub const COMPACT_IDLE_MODES: &[&str] = &["on_return", "before_cache_expires", "off"];
-/// The range "Compact after" takes, in tokens.
 pub const COMPACT_AFTER_RANGE: std::ops::RangeInclusive<u64> = 100_000..=1_000_000;
+pub const COMPACT_AFTER_DEFAULT: u64 = 400_000;
+const COMPACT_AFTER_AI: &str = "ai";
 
-/// "Compact idle chats": "on_return" (the default: the send button offers to compact first), "before_cache_expires"
-/// or "off". Not a guarded setting: it never widens what an AI may do, and compacting uses fewer tokens, not more.
 pub fn compact_idle() -> String {
     compact_idle_of(load_config().get("compact_idle")).to_string()
 }
@@ -2906,17 +2446,10 @@ fn compact_idle_of(v: Option<&Value>) -> &'static str {
     COMPACT_IDLE_MODES.iter().find(|m| **m == saved).copied().unwrap_or("on_return")
 }
 
-/// "Compact after" until the user changes it: 400,000 tokens, where the owner's own Claude Code compacts too.
-pub const COMPACT_AFTER_DEFAULT: u64 = 400_000;
-/// What is saved when the user empties "Compact after": the AI decides by itself.
-const COMPACT_AFTER_AI: &str = "ai";
-
-/// "Compact after": the context size, in tokens, at which a chat is compacted; None leaves it to the AI.
 pub fn compact_after() -> Option<u64> {
     compact_after_saved(load_config().get("compact_after"))
 }
 
-/// The setting as saved: nothing saved is the default, "ai" is the AI's own, a number is that number.
 fn compact_after_saved(v: Option<&Value>) -> Option<u64> {
     match v {
         None => Some(COMPACT_AFTER_DEFAULT),
@@ -2929,20 +2462,18 @@ fn compact_after_of(v: Option<&Value>) -> Option<u64> {
     v.and_then(Value::as_u64).filter(|n| COMPACT_AFTER_RANGE.contains(n))
 }
 
-/// Settings, "Compact idle chats" and "Compact after" (`POST /api/compact-settings {idle?, after?}`): each only when
-/// given, "after" null for the AI's own default (saved as "ai", since nothing saved means 400,000). A value out of range changes nothing and says why.
 pub fn set_compact_settings(body: &Value) -> Value {
     let idle = body.get("idle").filter(|v| !v.is_null());
-    if let Some(v) = idle {
-        if !v.as_str().is_some_and(|m| COMPACT_IDLE_MODES.contains(&m)) {
-            return json!({"ok": false, "error": "Pick when to compact idle chats: when you return, before the cache expires, or never."});
-        }
+    if let Some(v) = idle
+        && !v.as_str().is_some_and(|m| COMPACT_IDLE_MODES.contains(&m))
+    {
+        return json!({"ok": false, "error": "Pick when to compact idle chats: when you return, before the cache expires, or never."});
     }
     let after = body.get("after");
-    if let Some(v) = after.filter(|v| !v.is_null()) {
-        if compact_after_of(Some(v)).is_none() {
-            return json!({"ok": false, "error": "Compact after takes a number from 100,000 to 1,000,000 tokens, or leave it empty for the AI's default."});
-        }
+    if let Some(v) = after.filter(|v| !v.is_null())
+        && compact_after_of(Some(v)).is_none()
+    {
+        return json!({"ok": false, "error": "Compact after takes a number from 100,000 to 1,000,000 tokens, or leave it empty for the AI's default."});
     }
     update_config(|cfg| {
         if let Some(v) = idle {
@@ -2961,16 +2492,14 @@ pub fn set_compact_settings(body: &Value) -> Value {
     json!({"ok": true, "compact_idle": compact_idle(), "compact_after": compact_after()})
 }
 
-/// The knowledge index's mode, "off" | "light" | "heavy": off unless the user chose another in Setup (`rag`).
 pub fn rag_mode() -> String {
     crate::rag::mode_of(&setting("rag_mode")).to_string()
 }
 
 // ------------------------------------------------------------ learning loop
-cfg_str_cmp!(learning_on, learning_on_of, "learning", false, "off", "Whether the learning reviewer runs after chats: on unless switched off.");
-cfg_str_cmp!(learning_ask_first, learning_ask_first_of, "learning_save", true, "ask", "\"Ask me first\": what the reviewer finds waits for the user's yes instead of being saved right away (off by default).");
+cfg_str_cmp!(learning_on, learning_on_of, "learning", false, "off", "Whether the learning reviewer runs after chats.");
+cfg_str_cmp!(learning_ask_first, learning_ask_first_of, "learning_save", true, "ask", "\"Ask me first\": reviewer findings wait for approval before saving.");
 
-/// The model the reviewer runs on for one AI, when the user picked one (else the caller uses that AI's smaller model).
 pub fn learning_model(ai: &str) -> Option<String> {
     learning_model_of(&setting("learning_models"), ai)
 }
@@ -2979,10 +2508,9 @@ fn learning_model_of(v: &Value, ai: &str) -> Option<String> {
     v.get(ai).and_then(Value::as_str).map(str::trim).filter(|m| !m.is_empty()).map(str::to_string)
 }
 
-cfg_str_cmp!(skills_cleanup_on, skills_cleanup_on_of, "skills_cleanup", false, "off", "Whether the idle cleanup marks and archives the skills AIs made: on unless switched off.");
-cfg_str_cmp!(skills_merge_on, skills_merge_on_of, "skills_merge", true, "on", "Whether overlapping skills AIs made may be merged by a model: off unless switched on.");
+cfg_str_cmp!(skills_cleanup_on, skills_cleanup_on_of, "skills_cleanup", false, "off", "Whether idle cleanup marks and archives AI-created skills.");
+cfg_str_cmp!(skills_merge_on, skills_merge_on_of, "skills_merge", true, "on", "Whether overlapping AI-created skills may be merged.");
 
-/// The learning settings that `GET /api/learning/settings` shows (each as the setting holds it, with its default).
 const LEARNING_KEYS: [&str; 5] = ["learning", "learning_save", "learning_models", "skills_cleanup", "skills_merge"];
 
 pub fn learning_settings() -> Value {
@@ -2995,8 +2523,6 @@ pub fn learning_settings() -> Value {
     })
 }
 
-/// `POST /api/learning/settings` with any of the keys: each checked as the guard checks it (`checked`), all written
-/// in one guarded write, or nothing written and the first value it cannot hold named.
 pub fn set_learning_settings(body: &Value) -> Value {
     let mut set = Map::new();
     for k in LEARNING_KEYS {
@@ -3010,21 +2536,15 @@ pub fn set_learning_settings(body: &Value) -> Value {
         }
     }
     if !set.is_empty() {
-        update_config(|cfg| {
-            for (k, v) in set {
-                cfg.insert(k, v);
-            }
-        });
+        update_config(|cfg| cfg.extend(set));
     }
     let mut out = learning_settings();
     out["ok"] = json!(true);
     out
 }
 
-/// "Keep Fridae running in the tray when closed" (Settings, General): off by default.
 pub const BACKGROUND_KEY: &str = "background_mode";
 
-/// "Keep Fridae running in the tray when closed" (Settings, General): off by default.
 pub fn background_mode_on() -> bool {
     load_config().get(BACKGROUND_KEY).and_then(Value::as_bool).unwrap_or(false)
 }
@@ -3038,18 +2558,14 @@ pub fn set_background_mode(body: &Value) -> Value {
     json!({"ok": true, "background_mode": background_mode_on()})
 }
 
-/// Optional 24/7 autonomous server agents & Director UI (chosen during first-time setup or toggled in Settings › Computers & Tools).
-/// Headless server builds always enable it; upgraded desktop installs without this key fall back to enabled.
 pub const AUTONOMOUS_AGENTS_KEY: &str = "autonomous_agents";
 
 pub fn autonomous_agents_on_of(cfg: &Map<String, Value>, always_on_host: bool) -> bool {
-    if always_on_host {
-        return true;
-    }
-    if let Some(v) = cfg.get(AUTONOMOUS_AGENTS_KEY).and_then(Value::as_bool) {
-        return v;
-    }
-    cfg.get("first_run").and_then(Value::as_str) == Some("done")
+    always_on_host
+        || cfg
+            .get(AUTONOMOUS_AGENTS_KEY)
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| cfg.get("first_run").and_then(Value::as_str) == Some("done"))
 }
 
 pub fn autonomous_agents_chosen_of(cfg: &Map<String, Value>, always_on_host: bool) -> bool {
@@ -3075,7 +2591,6 @@ pub fn set_autonomous_agents(body: &Value) -> Value {
     })
 }
 
-/// A file name with any folder part removed, so requests cannot reach outside a folder.
 pub fn base_name(s: &str) -> String {
     s.rsplit(['/', '\\']).next().unwrap_or("").to_string()
 }
@@ -3084,8 +2599,7 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Lowers a "running" flag when it goes, however the work ends: a panic never leaves the flag up for good (and the
-/// work refused until the app restarts).
+/// Guard that clears an `AtomicBool` on drop, even on panic.
 pub struct Lowers(pub &'static std::sync::atomic::AtomicBool);
 
 impl Drop for Lowers {
@@ -3094,7 +2608,7 @@ impl Drop for Lowers {
     }
 }
 
-/// Random hex, 16 characters per round, from the system's secure random source: it makes tokens and passwords.
+/// Cryptographically random hex (16 chars per round).
 pub fn random_hex(rounds: usize) -> String {
     let mut b = vec![0u8; rounds * 8];
     getrandom::fill(&mut b).expect("the system's secure random source failed");
@@ -3102,30 +2616,23 @@ pub fn random_hex(rounds: usize) -> String {
 }
 
 pub fn now_secs() -> f64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
 
-/// Local time as YYYYMMDD-HHMMSS, for file names.
+/// Local time as `YYYYMMDD-HHMMSS`, for filenames.
 pub fn stamp() -> String {
     #[cfg(windows)]
     {
         #[repr(C)]
         #[derive(Default)]
-        struct SystemTime {
-            y: u16,
-            mo: u16,
-            dow: u16,
-            d: u16,
-            h: u16,
-            mi: u16,
-            s: u16,
-            ms: u16,
+        struct WinSystemTime {
+            y: u16, mo: u16, dow: u16, d: u16, h: u16, mi: u16, s: u16, ms: u16,
         }
         #[link(name = "kernel32")]
         unsafe extern "system" {
-            fn GetLocalTime(t: *mut SystemTime);
+            fn GetLocalTime(t: *mut WinSystemTime);
         }
-        let mut t = SystemTime::default();
+        let mut t = WinSystemTime::default();
         unsafe { GetLocalTime(&mut t) };
         format!("{:04}{:02}{:02}-{:02}{:02}{:02}", t.y, t.mo, t.d, t.h, t.mi, t.s)
     }
@@ -3139,7 +2646,6 @@ pub fn stamp() -> String {
     }
 }
 
-/// C's `struct tm`: nine ints, then (macOS, Linux) the offset and the zone name; room to spare.
 #[cfg(not(windows))]
 #[repr(C)]
 pub struct Tm {
@@ -3155,7 +2661,6 @@ pub struct Tm {
     rest: [u64; 4],
 }
 
-/// A time (seconds since 1970) on this computer's clock.
 #[cfg(not(windows))]
 pub fn local_time(t: i64) -> Option<Tm> {
     unsafe extern "C" {
@@ -3165,16 +2670,11 @@ pub fn local_time(t: i64) -> Option<Tm> {
     (!unsafe { localtime_r(&t, &mut tm) }.is_null()).then_some(tm)
 }
 
-/// Start a command tied to the app's life: when the app ends for any reason (closed, crashed, ended in Task Manager)
-/// Windows ends the child and everything it starts. The child is put in the app's kill-on-close job before it runs a
-/// single instruction (`spawn_in_job`), so nothing it starts at once can escape the job. A child the job refuses (its
-/// own job forbids nesting) still runs, outside it, as before. Windows: started without a window (as `quiet`, which
-/// every caller sets). Elsewhere a plain start: there the children run in their own process groups.
-pub fn end_with_app(cmd: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+/// Start a child tied to the app's lifetime (Windows kill-on-close Job Object; plain `start()` elsewhere).
+pub fn end_with_app(cmd: &mut Command) -> std::io::Result<std::process::Child> {
     #[cfg(windows)]
     {
-        // One job for the app's whole life; the handle is never closed, so only the app's end closes it
-        static JOB: std::sync::OnceLock<Option<isize>> = std::sync::OnceLock::new();
+        static JOB: OnceLock<Option<isize>> = OnceLock::new();
         match *JOB.get_or_init(new_kill_on_close_job) {
             Some(job) => spawn_in_job(job, cmd, || {}),
             None => cmd.start(),
@@ -3184,11 +2684,8 @@ pub fn end_with_app(cmd: &mut std::process::Command) -> std::io::Result<std::pro
     cmd.start()
 }
 
-/// Start `cmd` in `job`: suspended (`CREATE_SUSPENDED`, with no window), put in the job, then its main thread resumed,
-/// so not one instruction of it runs outside the job. A child that cannot be resumed is ended (it would wait for
-/// ever). (`before_assign` runs between the start and the assignment: tests widen that moment.)
 #[cfg(windows)]
-fn spawn_in_job(job: isize, cmd: &mut std::process::Command, before_assign: impl FnOnce()) -> std::io::Result<std::process::Child> {
+fn spawn_in_job(job: isize, cmd: &mut Command, before_assign: impl FnOnce()) -> std::io::Result<std::process::Child> {
     use std::os::windows::process::CommandExt;
     const CREATE_SUSPENDED: u32 = 0x0000_0004;
     cmd.creation_flags(NO_WINDOW | CREATE_SUSPENDED);
@@ -3203,7 +2700,6 @@ fn spawn_in_job(job: isize, cmd: &mut std::process::Command, before_assign: impl
     Ok(child)
 }
 
-/// THREADENTRY32.
 #[cfg(windows)]
 #[repr(C)]
 #[derive(Default)]
@@ -3217,7 +2713,6 @@ struct ThreadEntry {
     flags: u32,
 }
 
-/// Resume every thread of a process started suspended (it has one, its main thread); false when none was resumed.
 #[cfg(windows)]
 fn resume(pid: u32) -> bool {
     const TH32CS_SNAPTHREAD: u32 = 0x4;
@@ -3243,7 +2738,6 @@ fn resume(pid: u32) -> bool {
     resumed
 }
 
-/// JOBOBJECT_EXTENDED_LIMIT_INFORMATION (with its basic limits and IO_COUNTERS inline).
 #[cfg(windows)]
 #[repr(C)]
 #[derive(Default)]
@@ -3278,7 +2772,6 @@ unsafe extern "system" {
     fn ResumeThread(thread: isize) -> u32;
 }
 
-/// A new unnamed job that ends every process in it when its last handle closes.
 #[cfg(windows)]
 fn new_kill_on_close_job() -> Option<isize> {
     const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
@@ -3303,7 +2796,6 @@ fn new_kill_on_close_job() -> Option<isize> {
     Some(job)
 }
 
-/// Put a child in a job; false when Windows refuses (it has exited, or its job forbids nesting).
 #[cfg(windows)]
 fn assign(job: isize, child: &std::process::Child) -> bool {
     use std::os::windows::io::AsRawHandle;

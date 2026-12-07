@@ -1,10 +1,8 @@
 //! Hermes-compatible Skills Marketplace (`NousResearch/hermes-agent` + custom GitHub skills).
 //!
-//! Lets users browse, search, preview, security-scan, and 1-click install AgentSkills.io / Hermes
-//! Agent `SKILL.md` packages directly into Fridae's `Knowledge/<Category>/Skills/<slug>/SKILL.md`
-//! layout, with atomic disk writes, `.marketplace.json` provenance tracking, safe `.archive/`
-//! uninstallation, a 6-hour disk cache in `paths::work("marketplace-cache.json")`, and a curated
-//! built-in fallback catalog so browsing works even offline or when GitHub rate-limits requests.
+//! Browse, search, preview, security-scan, and install `SKILL.md` packages into
+//! `Knowledge/<Category>/Skills/<slug>/SKILL.md`, with atomic writes, `.marketplace.json`
+//! provenance, `.archive/` uninstallation, a 6-hour disk cache, and an offline fallback catalog.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -21,6 +19,7 @@ use crate::categories;
 use crate::learning::scan::{self, Finding};
 use crate::paths::{self, PATHS};
 use crate::remote_common;
+use crate::store_util::opt_str;
 
 /// Official Hermes Agent repository.
 pub const HERMES_REPO: &str = "NousResearch/hermes-agent";
@@ -30,9 +29,7 @@ pub const HERMES_BRANCH: &str = "main";
 pub const PROVENANCE_FILE: &str = ".marketplace.json";
 /// Maximum allowed `SKILL.md` response size (256 KiB).
 pub const MAX_SKILL_BYTES: usize = 256 * 1024;
-/// Maximum allowed GitHub git-tree JSON response size (4 MiB).
-/// The GitHub tree for the Hermes repo is already ~8 MB (185 skills), so the old 4 MB ceiling made every
-/// catalog fetch fail and the marketplace silently fall back to the 19-skill built-in list. Keep room to grow.
+/// Maximum allowed GitHub git-tree JSON response size (24 MiB; Hermes tree is ~8 MiB).
 pub const MAX_TREE_BYTES: usize = 24 * 1024 * 1024;
 /// Disk/memory cache TTL for the live GitHub catalog (6 hours).
 pub const CACHE_TTL_SECS: u64 = 6 * 60 * 60;
@@ -88,7 +85,7 @@ impl MarketSkill {
         let id = opt_str(&v["id"])?;
         let slug = opt_str(&v["slug"])?;
         validate_slug(&slug).ok()?;
-        let category = opt_str(&v["category"]).unwrap_or_else(|| "general".to_string());
+        let category = opt_str(&v["category"]).unwrap_or_else(|| "general".into());
         let raw_url = opt_str(&v["raw_url"])?;
         let tags = v["tags"]
             .as_array()
@@ -100,14 +97,14 @@ impl MarketSkill {
         Some(Self {
             id,
             name: opt_str(&v["name"]).unwrap_or_else(|| title_from_slug(&slug)),
-            description: v["description"].as_str().unwrap_or("").trim().to_string(),
+            description: v["description"].as_str().unwrap_or("").trim().into(),
             fridae_category: opt_str(&v["fridae_category"])
                 .filter(|c| validate_fridae_category(c).is_ok())
-                .unwrap_or_else(|| map_fridae_category(&category).to_string()),
+                .unwrap_or_else(|| map_fridae_category(&category).into()),
             category,
             slug,
-            source: opt_str(&v["source"]).unwrap_or_else(|| "hermes-official".to_string()),
-            repo: opt_str(&v["repo"]).unwrap_or_else(|| HERMES_REPO.to_string()),
+            source: opt_str(&v["source"]).unwrap_or_else(|| "hermes-official".into()),
+            repo: opt_str(&v["repo"]).unwrap_or_else(|| HERMES_REPO.into()),
             path: opt_str(&v["path"])?,
             html_url: opt_str(&v["html_url"]).unwrap_or_else(|| raw_url.clone()),
             raw_url,
@@ -151,21 +148,14 @@ struct InstalledInfo {
 /// Map a Hermes Agent skill category into one of Fridae's Knowledge top-level categories.
 pub fn map_fridae_category(hermes_category: &str) -> &'static str {
     match hermes_category.trim().to_ascii_lowercase().as_str() {
-        "software-development"
-        | "devops"
-        | "github"
-        | "testing"
-        | "security"
-        | "databases"
-        | "mlops"
-        | "data-science"
-        | "coding"
-        | "engineering" => "Coding workflow",
+        "software-development" | "devops" | "github" | "testing" | "security" | "databases"
+        | "mlops" | "data-science" | "coding" | "engineering" => "Coding workflow",
         "research" | "web" | "academic" | "search" | "analysis" => "Research",
-        "productivity" | "email" | "note-taking" | "calendar" | "automation" | "workflows" | "personal" => {
-            "Productivity"
+        "productivity" | "email" | "note-taking" | "calendar" | "automation" | "workflows"
+        | "personal" => "Productivity",
+        "creative" | "media" | "design" | "images" | "audio" | "video" | "3d" | "art" => {
+            "Art and assets"
         }
-        "creative" | "media" | "design" | "images" | "audio" | "video" | "3d" | "art" => "Art and assets",
         "social-media" | "writing" | "content" | "docs" | "documentation" | "marketing" => "Writing",
         _ => "Hermes Skills",
     }
@@ -180,10 +170,7 @@ pub fn validate_slug(slug: &str) -> Result<(), String> {
     if !(bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit()) {
         return Err("Skill slug must start with a lowercase letter or digit.".into());
     }
-    if !bytes
-        .iter()
-        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
-    {
+    if !bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-') {
         return Err("Skill slug may only contain lowercase letters, digits, and hyphens.".into());
     }
     if is_windows_device_name(slug) {
@@ -211,15 +198,6 @@ pub fn slugify(raw: &str) -> Option<String> {
     while out.ends_with('-') {
         out.pop();
     }
-    while out.starts_with('-') {
-        out.remove(0);
-    }
-    if out.len() > MAX_SLUG_LEN {
-        out.truncate(MAX_SLUG_LEN);
-        while out.ends_with('-') {
-            out.pop();
-        }
-    }
     validate_slug(&out).ok()?;
     Some(out)
 }
@@ -227,14 +205,11 @@ pub fn slugify(raw: &str) -> Option<String> {
 fn validate_fridae_category(cat: &str) -> Result<(), String> {
     let trimmed = cat.trim();
     if trimmed.is_empty() || trimmed.chars().count() > MAX_CATEGORY_LEN {
-        return Err(format!(
-            "Knowledge category must be 1 to {MAX_CATEGORY_LEN} characters."
-        ));
+        return Err(format!("Knowledge category must be 1 to {MAX_CATEGORY_LEN} characters."));
     }
     if trimmed.contains(['/', '\\', '\0'])
         || trimmed.contains("..")
-        || trimmed.starts_with('.')
-        || trimmed.starts_with('_')
+        || trimmed.starts_with(['.', '_'])
         || trimmed.ends_with('.')
         || trimmed.chars().any(|c| c.is_control() || ":*?\"<>|".contains(c))
     {
@@ -252,54 +227,48 @@ fn validate_fridae_category(cat: &str) -> Result<(), String> {
 
 fn is_windows_device_name(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or("").trim().to_ascii_lowercase();
-    matches!(
-        stem.as_str(),
-        "con" | "prn" | "aux" | "nul" | "conin$" | "conout$"
-    ) || ((stem.starts_with("com") || stem.starts_with("lpt"))
-        && stem.len() == 4
-        && stem.as_bytes().get(3).is_some_and(u8::is_ascii_digit))
+    matches!(stem.as_str(), "con" | "prn" | "aux" | "nul" | "conin$" | "conout$")
+        || ((stem.starts_with("com") || stem.starts_with("lpt"))
+            && stem.len() == 4
+            && stem.as_bytes().get(3).is_some_and(u8::is_ascii_digit))
 }
 
 fn title_from_slug(slug: &str) -> String {
+    const SPECIAL: &[(&str, &str)] = &[
+        ("pr", "PR"), ("ci", "CI"), ("cd", "CD"), ("ai", "AI"), ("mcp", "MCP"),
+        ("api", "API"), ("ui", "UI"), ("ux", "UX"), ("sql", "SQL"), ("ssh", "SSH"),
+        ("pdf", "PDF"), ("github", "GitHub"), ("arxiv", "arXiv"), ("devops", "DevOps"),
+    ];
     slug.split('-')
         .filter(|part| !part.is_empty())
-        .map(|part| match part {
-            "pr" => "PR".to_string(),
-            "ci" => "CI".to_string(),
-            "cd" => "CD".to_string(),
-            "ai" => "AI".to_string(),
-            "mcp" => "MCP".to_string(),
-            "api" => "API".to_string(),
-            "ui" => "UI".to_string(),
-            "ux" => "UX".to_string(),
-            "sql" => "SQL".to_string(),
-            "ssh" => "SSH".to_string(),
-            "pdf" => "PDF".to_string(),
-            "github" => "GitHub".to_string(),
-            "arxiv" => "arXiv".to_string(),
-            "devops" => "DevOps".to_string(),
-            other => {
-                let mut chars = other.chars();
-                match chars.next() {
-                    Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
-                    None => String::new(),
-                }
+        .map(|part| {
+            if let Some(&(_, label)) = SPECIAL.iter().find(|&&(k, _)| k == part) {
+                return label.to_string();
+            }
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+                None => String::new(),
             }
         })
         .collect::<Vec<_>>()
         .join(" ")
 }
 
-fn non_empty_str(v: &Value) -> Option<String> {
-    crate::store_util::opt_str(v)
-}
-use crate::store_util::opt_str;
-
 fn now_unix() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+fn gh_raw_url(repo: &str, branch: &str, path: &str) -> String {
+    format!("https://raw.githubusercontent.com/{repo}/{branch}/{path}")
+}
+
+fn gh_blob_url(repo: &str, branch: &str, path: &str) -> String {
+    format!("https://github.com/{repo}/blob/{branch}/{path}")
+}
+
+fn err_json(msg: impl Into<String>) -> Value {
+    json!({ "ok": false, "error": msg.into() })
 }
 
 // ------------------------------------------------------------------ built-in fallback catalog
@@ -316,15 +285,15 @@ fn hermes_entry(
     let path = format!("{prefix}/{category}/{slug}/SKILL.md");
     MarketSkill {
         id: format!("hermes:{category}/{slug}"),
-        slug: slug.to_string(),
-        name: name.to_string(),
-        description: description.to_string(),
-        category: category.to_string(),
-        fridae_category: map_fridae_category(category).to_string(),
-        source: "hermes-official".to_string(),
-        repo: HERMES_REPO.to_string(),
-        raw_url: format!("https://raw.githubusercontent.com/{HERMES_REPO}/{HERMES_BRANCH}/{path}"),
-        html_url: format!("https://github.com/{HERMES_REPO}/blob/{HERMES_BRANCH}/{path}"),
+        slug: slug.into(),
+        name: name.into(),
+        description: description.into(),
+        category: category.into(),
+        fridae_category: map_fridae_category(category).into(),
+        source: "hermes-official".into(),
+        repo: HERMES_REPO.into(),
+        raw_url: gh_raw_url(HERMES_REPO, HERMES_BRANCH, &path),
+        html_url: gh_blob_url(HERMES_REPO, HERMES_BRANCH, &path),
         path,
         tags: tags.iter().map(|t| (*t).to_string()).collect(),
     }
@@ -361,40 +330,31 @@ pub fn builtin_fallback_catalog() -> Vec<MarketSkill> {
 
 // ------------------------------------------------------------------ frontmatter parser
 
+fn frontmatter_lines(md: &str) -> Option<Vec<&str>> {
+    let mut lines = md.strip_prefix('\u{feff}').unwrap_or(md).lines();
+    if lines.next()?.trim() != "---" {
+        return None;
+    }
+    let mut out = Vec::new();
+    for line in lines {
+        if matches!(line.trim(), "---" | "...") {
+            return Some(out);
+        }
+        out.push(line);
+    }
+    None
+}
+
 /// Extract YAML frontmatter `(name, description, tags)` from an AgentSkills.io / Hermes `SKILL.md`.
 ///
 /// Supports both top-level `tags:` and Hermes nested `metadata.hermes.tags:` (inline `[a, b]` or
 /// block `- a` lists), plus single-line, quoted, and multi-line block-scalar (`>`, `|`) descriptions.
 pub fn parse_frontmatter(md: &str) -> (Option<String>, Option<String>, Vec<String>) {
-    let trimmed = md.strip_prefix('\u{feff}').unwrap_or(md);
-    let mut lines = trimmed.lines();
-    let Some(first) = lines.next() else {
+    let Some(fm_lines) = frontmatter_lines(md) else {
         return (None, None, Vec::new());
     };
-    if first.trim() != "---" {
-        return (None, None, Vec::new());
-    }
-
-    let mut fm_lines: Vec<&str> = Vec::new();
-    let mut closed = false;
-    for line in lines {
-        let t = line.trim();
-        if t == "---" || t == "..." {
-            closed = true;
-            break;
-        }
-        fm_lines.push(line);
-    }
-    if !closed {
-        return (None, None, Vec::new());
-    }
-
-    let mut name: Option<String> = None;
-    let mut description: Option<String> = None;
-    let mut tags: Vec<String> = Vec::new();
-    let mut seen_tags: HashSet<String> = HashSet::new();
-
-    // Track YAML nesting path as (indent, key).
+    let (mut name, mut description, mut tags) = (None, None, Vec::new());
+    let mut seen_tags = HashSet::new();
     let mut stack: Vec<(usize, String)> = Vec::new();
     let mut idx = 0usize;
 
@@ -405,19 +365,14 @@ pub fn parse_frontmatter(md: &str) -> (Option<String>, Option<String>, Vec<Strin
             idx += 1;
             continue;
         }
-
         let indent = leading_spaces(raw_line);
 
-        // Handle block sequence items (`- value`) when currently inside a tags key.
+        // Block sequence items (`- value`) when inside a tags key.
         if let Some(item_rest) = trimmed_line.strip_prefix('-')
-            && (item_rest.is_empty() || item_rest.starts_with(' ') || item_rest.starts_with('\t'))
+            && (item_rest.is_empty() || item_rest.starts_with([' ', '\t']))
         {
-            while let Some((top_indent, _)) = stack.last() {
-                if *top_indent > indent {
-                    stack.pop();
-                } else {
-                    break;
-                }
+            while stack.last().is_some_and(|(top, _)| *top > indent) {
+                stack.pop();
             }
             if is_tags_path(&stack) {
                 let val = unquote_yaml_scalar(strip_unquoted_comment(item_rest.trim()));
@@ -427,21 +382,15 @@ pub fn parse_frontmatter(md: &str) -> (Option<String>, Option<String>, Vec<Strin
             continue;
         }
 
-        while let Some((top_indent, _)) = stack.last() {
-            if *top_indent >= indent {
-                stack.pop();
-            } else {
-                break;
-            }
+        while stack.last().is_some_and(|(top, _)| *top >= indent) {
+            stack.pop();
         }
-
         let Some((key_raw, val_raw)) = split_yaml_kv(trimmed_line) else {
             idx += 1;
             continue;
         };
         let key = key_raw.trim().to_ascii_lowercase();
         let val_trimmed = val_raw.trim();
-
         stack.push((indent, key.clone()));
 
         if stack.len() == 1 && key == "name" {
@@ -454,32 +403,21 @@ pub fn parse_frontmatter(md: &str) -> (Option<String>, Option<String>, Vec<Strin
         }
 
         if stack.len() == 1 && key == "description" {
-            if matches!(val_trimmed, "|" | "|-" | "|+" | ">" | ">-" | ">+") || val_trimmed.is_empty() {
+            let mut next_idx = idx + 1;
+            let text = if matches!(val_trimmed, "|" | "|-" | "|+" | ">" | ">-" | ">+" | "") {
                 let fold = val_trimmed.starts_with('>') || val_trimmed.is_empty();
-                let mut block: Vec<String> = Vec::new();
-                let mut next_idx = idx + 1;
+                let mut block = Vec::new();
                 while next_idx < fm_lines.len() {
                     let sub = fm_lines[next_idx];
-                    if sub.trim().is_empty() {
-                        block.push(String::new());
-                        next_idx += 1;
-                        continue;
-                    }
-                    if leading_spaces(sub) <= indent {
+                    if !sub.trim().is_empty() && leading_spaces(sub) <= indent {
                         break;
                     }
                     block.push(sub.trim().to_string());
                     next_idx += 1;
                 }
-                let joined = join_yaml_block(&block, fold);
-                if !joined.is_empty() {
-                    description = Some(joined);
-                }
-                idx = next_idx;
-                continue;
+                join_yaml_block(&block, fold)
             } else {
                 let mut parts = vec![unquote_yaml_scalar(strip_unquoted_comment(val_trimmed))];
-                let mut next_idx = idx + 1;
                 while next_idx < fm_lines.len() {
                     let sub = fm_lines[next_idx];
                     let sub_t = sub.trim();
@@ -489,30 +427,26 @@ pub fn parse_frontmatter(md: &str) -> (Option<String>, Option<String>, Vec<Strin
                     parts.push(sub_t.to_string());
                     next_idx += 1;
                 }
-                let combined = parts.join(" ").trim().to_string();
-                if !combined.is_empty() {
-                    description = Some(combined);
-                }
-                idx = next_idx;
-                continue;
+                parts.join(" ").trim().to_string()
+            };
+            if !text.is_empty() {
+                description = Some(text);
             }
+            idx = next_idx;
+            continue;
         }
 
         if is_tags_path(&stack) && !val_trimmed.is_empty() {
             let cleaned = strip_unquoted_comment(val_trimmed);
-            if cleaned.starts_with('[') && cleaned.ends_with(']') {
-                for item in split_flow_list(&cleaned[1..cleaned.len() - 1]) {
-                    let v = unquote_yaml_scalar(item.trim());
-                    push_tag(&mut tags, &mut seen_tags, &v);
-                }
+            let items: Vec<&str> = if cleaned.starts_with('[') && cleaned.ends_with(']') {
+                split_flow_list(&cleaned[1..cleaned.len() - 1])
             } else {
-                for item in cleaned.split(',') {
-                    let v = unquote_yaml_scalar(item.trim());
-                    push_tag(&mut tags, &mut seen_tags, &v);
-                }
+                cleaned.split(',').collect()
+            };
+            for item in items {
+                push_tag(&mut tags, &mut seen_tags, &unquote_yaml_scalar(item.trim()));
             }
         }
-
         idx += 1;
     }
 
@@ -525,25 +459,21 @@ fn leading_spaces(line: &str) -> usize {
 
 fn is_tags_path(stack: &[(usize, String)]) -> bool {
     let keys: Vec<&str> = stack.iter().map(|(_, k)| k.as_str()).collect();
-    matches!(
-        keys.as_slice(),
-        ["tags"] | ["metadata", "tags"] | ["metadata", "hermes", "tags"]
-    )
+    matches!(keys.as_slice(), ["tags"] | ["metadata", "tags"] | ["metadata", "hermes", "tags"])
 }
 
 fn split_yaml_kv(line: &str) -> Option<(&str, &str)> {
     let bytes = line.as_bytes();
-    let mut in_single = false;
-    let mut in_double = false;
+    let (mut in_single, mut in_double) = (false, false);
     for (i, &b) in bytes.iter().enumerate() {
         match b {
             b'\'' if !in_double => in_single = !in_single,
             b'"' if !in_single => in_double = !in_double,
-            b':' if !in_single && !in_double => {
-                let next_ok = i + 1 == bytes.len() || bytes[i + 1] == b' ' || bytes[i + 1] == b'\t';
-                if next_ok && i > 0 {
-                    return Some((&line[..i], &line[i + 1..]));
-                }
+            b':' if !in_single && !in_double
+                && i > 0
+                && (i + 1 == bytes.len() || matches!(bytes[i + 1], b' ' | b'\t')) =>
+            {
+                return Some((&line[..i], &line[i + 1..]));
             }
             _ => {}
         }
@@ -553,13 +483,12 @@ fn split_yaml_kv(line: &str) -> Option<(&str, &str)> {
 
 fn strip_unquoted_comment(s: &str) -> &str {
     let bytes = s.as_bytes();
-    let mut in_single = false;
-    let mut in_double = false;
+    let (mut in_single, mut in_double) = (false, false);
     for (i, &b) in bytes.iter().enumerate() {
         match b {
             b'\'' if !in_double => in_single = !in_single,
             b'"' if !in_single => in_double = !in_double,
-            b'#' if !in_single && !in_double && (i == 0 || bytes[i - 1] == b' ' || bytes[i - 1] == b'\t') => {
+            b'#' if !in_single && !in_double && (i == 0 || matches!(bytes[i - 1], b' ' | b'\t')) => {
                 return s[..i].trim_end();
             }
             _ => {}
@@ -571,23 +500,16 @@ fn strip_unquoted_comment(s: &str) -> &str {
 fn unquote_yaml_scalar(s: &str) -> String {
     let t = s.trim();
     if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
-        t[1..t.len() - 1]
-            .replace("\\\"", "\"")
-            .replace("\\\\", "\\")
-            .trim()
-            .to_string()
+        t[1..t.len() - 1].replace("\\\"", "\"").replace("\\\\", "\\").trim().into()
     } else if t.len() >= 2 && t.starts_with('\'') && t.ends_with('\'') {
-        t[1..t.len() - 1].replace("''", "'").trim().to_string()
+        t[1..t.len() - 1].replace("''", "'").trim().into()
     } else {
-        t.to_string()
+        t.into()
     }
 }
 
 fn split_flow_list(inner: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let mut start = 0usize;
-    let mut in_single = false;
-    let mut in_double = false;
+    let (mut out, mut start, mut in_single, mut in_double) = (Vec::new(), 0, false, false);
     for (i, ch) in inner.char_indices() {
         match ch {
             '\'' if !in_double => in_single = !in_single,
@@ -606,53 +528,33 @@ fn split_flow_list(inner: &str) -> Vec<&str> {
 }
 
 fn join_yaml_block(lines: &[String], fold: bool) -> String {
-    let trimmed: Vec<&str> = lines
-        .iter()
-        .map(String::as_str)
-        .skip_while(|s| s.is_empty())
-        .collect();
-    let end = trimmed
-        .iter()
-        .rposition(|s| !s.is_empty())
-        .map(|i| i + 1)
-        .unwrap_or(0);
+    let trimmed: Vec<&str> = lines.iter().map(String::as_str).skip_while(|s| s.is_empty()).collect();
+    let end = trimmed.iter().rposition(|s| !s.is_empty()).map_or(0, |i| i + 1);
     let slice = &trimmed[..end];
-    if fold {
-        let mut out = String::new();
-        for (i, line) in slice.iter().enumerate() {
-            if line.is_empty() {
-                out.push('\n');
-            } else {
-                if i > 0 && !out.ends_with('\n') {
-                    out.push(' ');
-                }
-                out.push_str(line);
-            }
-        }
-        out.trim().to_string()
-    } else {
-        slice.join("\n").trim().to_string()
+    if !fold {
+        return slice.join("\n").trim().into();
     }
+    let mut out = String::new();
+    for (i, line) in slice.iter().enumerate() {
+        if line.is_empty() {
+            out.push('\n');
+        } else {
+            if i > 0 && !out.ends_with('\n') {
+                out.push(' ');
+            }
+            out.push_str(line);
+        }
+    }
+    out.trim().into()
 }
 
 fn push_tag(tags: &mut Vec<String>, seen: &mut HashSet<String>, raw: &str) {
     let cleaned = raw.trim();
-    if cleaned.is_empty() || cleaned.len() > 48 || tags.len() >= MAX_TAGS {
-        return;
+    if !cleaned.is_empty() && cleaned.len() <= 48 && tags.len() < MAX_TAGS
+        && seen.insert(cleaned.to_ascii_lowercase())
+    {
+        tags.push(cleaned.into());
     }
-    let key = cleaned.to_ascii_lowercase();
-    if seen.insert(key) {
-        tags.push(cleaned.to_string());
-    }
-}
-
-fn has_frontmatter(md: &str) -> bool {
-    let trimmed = md.strip_prefix('\u{feff}').unwrap_or(md);
-    let mut lines = trimmed.lines();
-    if lines.next().map(str::trim) != Some("---") {
-        return false;
-    }
-    lines.any(|l| matches!(l.trim(), "---" | "..."))
 }
 
 fn yaml_inline_value(raw: &str) -> String {
@@ -666,11 +568,11 @@ fn yaml_inline_value(raw: &str) -> String {
 }
 
 fn ensure_frontmatter(slug: &str, content: &str, meta: &Value) -> String {
-    if has_frontmatter(content) {
+    if frontmatter_lines(content).is_some() {
         return content.to_string();
     }
-    let name = non_empty_str(&meta["name"]).unwrap_or_else(|| title_from_slug(slug));
-    let description = non_empty_str(&meta["description"])
+    let name = opt_str(&meta["name"]).unwrap_or_else(|| title_from_slug(slug));
+    let description = opt_str(&meta["description"])
         .unwrap_or_else(|| format!("Installed via Fridae Skills Marketplace ({slug})."));
     let body = content.strip_prefix('\u{feff}').unwrap_or(content).trim_start_matches('\n');
     format!(
@@ -689,49 +591,30 @@ fn ensure_frontmatter(slug: &str, content: &str, meta: &Value) -> String {
 /// to raw GitHub URLs. Rejects non-HTTPS schemes, credentials, explicit ports, private/loopback
 /// IPs, localhost, path traversal, and any host outside GitHub.
 pub fn normalize_github_url(raw_url: &str) -> Result<String, String> {
-    let url = raw_url.trim();
-    let (host, path) = validate_github_https_parts(url, false)?;
+    let (host, path) = validate_github_https_parts(raw_url.trim(), false)?;
+    let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
 
     if host == "raw.githubusercontent.com" {
-        let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
         if segs.len() < 4 {
             return Err("Raw GitHub URL must point to a file (`/<owner>/<repo>/<branch>/<path>`).".into());
         }
         return Ok(format!("https://raw.githubusercontent.com/{}", segs.join("/")));
     }
-
-    // host == "github.com" (including normalized "www.github.com")
-    let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     if segs.len() >= 5 && matches!(segs[2], "blob" | "raw") {
-        let owner = segs[0];
-        let repo = segs[1];
-        let rest = &segs[3..];
-        return Ok(format!(
-            "https://raw.githubusercontent.com/{owner}/{repo}/{}",
-            rest.join("/")
-        ));
+        return Ok(format!("https://raw.githubusercontent.com/{}/{}/{}", segs[0], segs[1], segs[3..].join("/")));
     }
     if segs.len() >= 4 && segs[2] == "tree" {
-        let owner = segs[0];
-        let repo = segs[1];
         let mut rest: Vec<&str> = segs[3..].to_vec();
-        if !rest.last().is_some_and(|s| s.eq_ignore_ascii_case("SKILL.md") || s.to_ascii_lowercase().ends_with(".md")) {
+        if !rest.last().is_some_and(|s| s.to_ascii_lowercase().ends_with(".md")) {
             rest.push("SKILL.md");
         }
-        return Ok(format!(
-            "https://raw.githubusercontent.com/{owner}/{repo}/{}",
-            rest.join("/")
-        ));
+        return Ok(format!("https://raw.githubusercontent.com/{}/{}/{}", segs[0], segs[1], rest.join("/")));
     }
 
     Err("GitHub URL must be a `raw.githubusercontent.com` file or a `github.com/<owner>/<repo>/(blob|raw|tree)/...` path.".into())
 }
 
-/// Parse a user-provided GitHub skill spec:
-/// - `owner/repo/path/to/skill` (or `owner/repo/path/to/skill/SKILL.md`, or `owner/repo`)
-/// - `https://github.com/owner/repo/tree/main/path`
-/// - `https://github.com/owner/repo/blob/main/path/SKILL.md`
-/// - `https://raw.githubusercontent.com/owner/repo/main/path/SKILL.md`
+/// Parse a user-provided GitHub skill spec (`owner/repo[/path]` or GitHub HTTPS URL).
 pub fn parse_github_spec(spec: &str) -> Result<GitHubSkillSpec, String> {
     let trimmed = spec.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_URL_LEN {
@@ -741,7 +624,6 @@ pub fn parse_github_spec(spec: &str) -> Result<GitHubSkillSpec, String> {
         return Err("GitHub skill spec cannot contain spaces or control characters.".into());
     }
 
-    // Reject any explicit URI scheme other than https:// immediately (blocks http://, file://, etc.).
     if let Some((scheme, _)) = trimmed.split_once("://") {
         if !scheme.eq_ignore_ascii_case("https") {
             return Err(format!("Unsupported URL scheme `{scheme}://`; only HTTPS GitHub URLs are allowed."));
@@ -755,31 +637,28 @@ pub fn parse_github_spec(spec: &str) -> Result<GitHubSkillSpec, String> {
             }
             let owner = validate_github_segment(segs[0], "owner")?;
             let repo = validate_github_segment(segs[1], "repo")?;
-            let branch = segs[2].to_string();
-            return build_github_spec(owner, repo, Some(branch), skill_rel_path(&segs[3..]));
+            return build_github_spec(owner, repo, Some(segs[2].into()), skill_rel_path(&segs[3..]));
         }
 
-        // github.com
         if segs.len() < 2 {
             return Err("GitHub URL must include `<owner>/<repo>`.".into());
         }
         let owner = validate_github_segment(segs[0], "owner")?;
         let repo = validate_github_segment(segs[1].trim_end_matches(".git"), "repo")?;
         if segs.len() == 2 {
-            return build_github_spec(owner, repo, None, "SKILL.md".to_string());
+            return build_github_spec(owner, repo, None, "SKILL.md".into());
         }
         if segs.len() >= 4 && matches!(segs[2], "blob" | "raw" | "tree") {
-            return build_github_spec(owner, repo, Some(segs[3].to_string()), skill_rel_path(&segs[4..]));
+            return build_github_spec(owner, repo, Some(segs[3].into()), skill_rel_path(&segs[4..]));
         }
         return Err("Unsupported GitHub URL format; use `/tree/<branch>/<path>` or `/blob/<branch>/<path>/SKILL.md`.".into());
     }
 
-    // Also block non-`://` URI schemes such as `file:/etc/passwd`, `javascript:...`, `data:...` or host:port specs.
-    if trimmed.contains(':') || trimmed.contains('\\') || trimmed.starts_with('/') {
+    // Block non-`://` schemes (e.g. `file:/etc/passwd`, `javascript:...`, `data:...`, host:port).
+    if trimmed.contains([':', '\\']) || trimmed.starts_with('/') {
         return Err("Invalid GitHub skill spec; use `owner/repo/path` or an `https://github.com/...` URL.".into());
     }
 
-    // Shorthand: owner/repo[/path/to/skill[/SKILL.md]]
     let segs: Vec<&str> = trimmed.split('/').filter(|s| !s.is_empty()).collect();
     if segs.len() < 2 {
         return Err("GitHub shorthand must be `owner/repo` or `owner/repo/path/to/skill`.".into());
@@ -794,7 +673,7 @@ pub fn parse_github_spec(spec: &str) -> Result<GitHubSkillSpec, String> {
 
 fn skill_rel_path(segs: &[&str]) -> String {
     let mut parts = segs.to_vec();
-    if parts.is_empty() || !parts.last().is_some_and(|s| s.to_ascii_lowercase().ends_with(".md")) {
+    if !parts.last().is_some_and(|s| s.to_ascii_lowercase().ends_with(".md")) {
         parts.push("SKILL.md");
     }
     parts.join("/")
@@ -810,19 +689,11 @@ fn build_github_spec(
     let category = infer_hermes_category(&segs);
     let fridae_category = map_fridae_category(&category).to_string();
 
-    // Derive slug from the skill folder containing SKILL.md, or the markdown filename stem, or repo name.
     let slug_source = if segs.len() >= 2 && segs.last().is_some_and(|s| s.eq_ignore_ascii_case("SKILL.md")) {
         segs[segs.len() - 2]
     } else if let Some(last) = segs.last() {
-        let stem = last
-            .strip_suffix(".md")
-            .or_else(|| last.strip_suffix(".MD"))
-            .unwrap_or(last);
-        if stem.eq_ignore_ascii_case("skill") {
-            repo.as_str()
-        } else {
-            stem
-        }
+        let stem = last.strip_suffix(".md").or_else(|| last.strip_suffix(".MD")).unwrap_or(last);
+        if stem.eq_ignore_ascii_case("skill") { repo.as_str() } else { stem }
     } else {
         repo.as_str()
     };
@@ -830,44 +701,25 @@ fn build_github_spec(
         .or_else(|| slugify(&repo))
         .ok_or_else(|| "Could not derive a valid skill slug from GitHub path.".to_string())?;
 
+    let full_repo = format!("{owner}/{repo}");
     let (raw_urls, html_branch) = match branch.as_deref() {
-        Some(b) => (
-            vec![format!(
-                "https://raw.githubusercontent.com/{owner}/{repo}/{b}/{rel_path}"
-            )],
-            b.to_string(),
-        ),
+        Some(b) => (vec![gh_raw_url(&full_repo, b, &rel_path)], b),
         None => (
-            vec![
-                format!("https://raw.githubusercontent.com/{owner}/{repo}/main/{rel_path}"),
-                format!("https://raw.githubusercontent.com/{owner}/{repo}/master/{rel_path}"),
-            ],
-            "main".to_string(),
+            vec![gh_raw_url(&full_repo, "main", &rel_path), gh_raw_url(&full_repo, "master", &rel_path)],
+            "main",
         ),
     };
-    let html_url = format!("https://github.com/{owner}/{repo}/blob/{html_branch}/{rel_path}");
-
-    Ok(GitHubSkillSpec {
-        owner,
-        repo,
-        branch,
-        path: rel_path,
-        slug,
-        category,
-        fridae_category,
-        raw_urls,
-        html_url,
-    })
+    let html_url = gh_blob_url(&full_repo, html_branch, &rel_path);
+    Ok(GitHubSkillSpec { owner, repo, branch, path: rel_path, slug, category, fridae_category, raw_urls, html_url })
 }
 
 fn infer_hermes_category(segs: &[&str]) -> String {
-    if segs.len() >= 3
-        && matches!(segs[0], "skills" | "optional-skills")
+    if segs.len() >= 3 && matches!(segs[0], "skills" | "optional-skills")
         && let Some(cat) = slugify(segs[1])
     {
         return cat;
     }
-    "community".to_string()
+    "community".into()
 }
 
 fn validate_github_segment(seg: &str, label: &str) -> Result<String, String> {
@@ -876,26 +728,19 @@ fn validate_github_segment(seg: &str, label: &str) -> Result<String, String> {
         || seg.starts_with('.')
         || seg.ends_with('.')
         || seg.contains("..")
-        || !seg
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        || !seg.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
     {
         return Err(format!("Invalid GitHub {label} `{seg}`."));
     }
-    Ok(seg.to_string())
+    Ok(seg.into())
 }
 
 fn validate_path_segment(seg: &str) -> Result<(), String> {
     let lower = seg.to_ascii_lowercase();
     if seg.is_empty()
-        || seg == "."
-        || seg == ".."
-        || seg.contains('\\')
-        || seg.contains('\0')
-        || lower.contains("%2e")
-        || lower.contains("%2f")
-        || lower.contains("%5c")
-        || lower.contains("%00")
+        || matches!(seg, "." | "..")
+        || seg.contains(['\\', '\0'])
+        || ["%2e", "%2f", "%5c", "%00"].iter().any(|p| lower.contains(p))
     {
         return Err("URL path contains forbidden traversal or encoded path characters.".into());
     }
@@ -915,29 +760,17 @@ fn validate_github_https_parts(url: &str, allow_api_and_objects: bool) -> Result
     let Some(rest) = trimmed.strip_prefix("https://") else {
         return Err("Only `https://` GitHub URLs are allowed (non-HTTPS URLs are rejected).".into());
     };
-
-    let (authority, path_and_more) = match rest.find('/') {
-        Some(pos) => (&rest[..pos], &rest[pos..]),
-        None => return Err("URL must include a repository file path.".into()),
+    let Some(pos) = rest.find('/') else {
+        return Err("URL must include a repository file path.".into());
     };
-
-    if authority.is_empty()
-        || authority.contains('@')
-        || authority.contains(':')
-        || authority.contains('[')
-        || authority.contains(']')
-        || authority.contains('\\')
-        || authority.contains('?')
-        || authority.contains('#')
-    {
+    let (authority, path_and_more) = (&rest[..pos], &rest[pos..]);
+    if authority.is_empty() || authority.contains(['@', ':', '[', ']', '\\', '?', '#']) {
         return Err("URL host must be a plain GitHub hostname with no credentials or custom port.".into());
     }
 
     let host_lc = authority.to_ascii_lowercase();
     if host_lc == "localhost"
-        || host_lc.ends_with(".localhost")
-        || host_lc.ends_with(".local")
-        || host_lc.ends_with(".internal")
+        || [".localhost", ".local", ".internal"].iter().any(|s| host_lc.ends_with(s))
         || host_lc.parse::<IpAddr>().is_ok()
     {
         return Err("Private network, IP address, and localhost URLs are blocked.".into());
@@ -975,8 +808,7 @@ fn validate_github_https_parts(url: &str, allow_api_and_objects: bool) -> Result
     for seg in &segs {
         validate_path_segment(seg)?;
     }
-
-    Ok((normalized_host.to_string(), path_only.to_string()))
+    Ok((normalized_host.into(), path_only.into()))
 }
 
 // ------------------------------------------------------------------ HTTP client
@@ -996,20 +828,12 @@ fn http_agent() -> ureq::Agent {
 }
 
 /// Bounded HTTPS GET against strictly validated GitHub hosts, manually checking every redirect hop.
-fn fetch_github_bytes(
-    url: &str,
-    accept: &str,
-    max_bytes: usize,
-    allow_api: bool,
-) -> Result<(u16, Vec<u8>), String> {
+fn fetch_github_bytes(url: &str, accept: &str, max_bytes: usize, allow_api: bool) -> Result<(u16, Vec<u8>), String> {
     let mut current = url.to_string();
     validate_github_https_parts(&current, allow_api)?;
 
     for hop in 0..=MAX_REDIRECTS {
-        let mut req = http_agent()
-            .get(&current)
-            .header("User-Agent", USER_AGENT)
-            .header("Accept", accept);
+        let mut req = http_agent().get(&current).header("User-Agent", USER_AGENT).header("Accept", accept);
         if allow_api && current.starts_with("https://api.github.com/") {
             req = req.header("X-GitHub-Api-Version", "2022-11-28");
         }
@@ -1037,10 +861,7 @@ fn fetch_github_bytes(
             .read_to_end(&mut buf)
             .map_err(|e| format!("Failed reading response body: {e}"))?;
         if buf.len() > max_bytes {
-            return Err(format!(
-                "Response exceeded maximum allowed size of {} KB.",
-                max_bytes / 1024
-            ));
+            return Err(format!("Response exceeded maximum allowed size of {} KB.", max_bytes / 1024));
         }
         return Ok((status, buf));
     }
@@ -1057,8 +878,7 @@ fn fetch_skill_markdown(raw_url: &str) -> Result<(String, String), String> {
     if !(200..300).contains(&status) {
         return Err(format!("GitHub returned HTTP {status} for {normalized}"));
     }
-    let text = String::from_utf8(bytes)
-        .map_err(|_| "Downloaded SKILL.md is not valid UTF-8 text.".to_string())?;
+    let text = String::from_utf8(bytes).map_err(|_| "Downloaded SKILL.md is not valid UTF-8 text.".to_string())?;
     if text.contains('\0') {
         return Err("Downloaded SKILL.md contains invalid NUL bytes.".into());
     }
@@ -1071,24 +891,11 @@ fn fetch_skill_markdown(raw_url: &str) -> Result<(String, String), String> {
 // ------------------------------------------------------------------ live catalog + disk cache
 
 /// Parse a GitHub `git/trees/main?recursive=1` JSON payload into `MarketSkill` items.
-///
-/// Matches `skills/<cat>/<slug>/SKILL.md` and `optional-skills/<cat>/<slug>/SKILL.md` (and nested
-/// variants under those roots), enriching known slugs with curated descriptions from the fallback
-/// catalog where available.
 pub fn parse_tree_catalog(tree_json: &Value) -> Vec<MarketSkill> {
     let Some(entries) = tree_json["tree"].as_array() else {
         return Vec::new();
     };
-
-    let curated: HashMap<String, MarketSkill> = builtin_fallback_catalog()
-        .into_iter()
-        .map(|s| (s.path.clone(), s))
-        .collect();
-    let curated_by_slug: HashMap<String, MarketSkill> = builtin_fallback_catalog()
-        .into_iter()
-        .map(|s| (s.slug.clone(), s))
-        .collect();
-
+    let builtin = builtin_fallback_catalog();
     let mut seen_ids = HashSet::new();
     let mut out = Vec::new();
 
@@ -1096,9 +903,7 @@ pub fn parse_tree_catalog(tree_json: &Value) -> Vec<MarketSkill> {
         if entry["type"].as_str().is_some_and(|t| t != "blob") {
             continue;
         }
-        let Some(path) = entry["path"].as_str() else {
-            continue;
-        };
+        let Some(path) = entry["path"].as_str() else { continue };
         let (is_optional, rest) = if let Some(r) = path.strip_prefix("skills/") {
             (false, r)
         } else if let Some(r) = path.strip_prefix("optional-skills/") {
@@ -1108,52 +913,33 @@ pub fn parse_tree_catalog(tree_json: &Value) -> Vec<MarketSkill> {
         };
 
         let segs: Vec<&str> = rest.split('/').collect();
-        if segs.len() < 2 || !segs.last().is_some_and(|s| *s == "SKILL.md") {
+        if segs.len() < 2 || segs.last() != Some(&"SKILL.md") {
             continue;
         }
-
-        let (raw_cat, raw_slug) = if segs.len() == 2 {
-            ("general", segs[0])
-        } else {
-            (segs[0], segs[segs.len() - 2])
-        };
-
-        let Some(category) = slugify(raw_cat) else {
-            continue;
-        };
-        let Some(slug) = slugify(raw_slug) else {
-            continue;
-        };
+        let (raw_cat, raw_slug) = if segs.len() == 2 { ("general", segs[0]) } else { (segs[0], segs[segs.len() - 2]) };
+        let (Some(category), Some(slug)) = (slugify(raw_cat), slugify(raw_slug)) else { continue };
         let id = format!("hermes:{category}/{slug}");
         if !seen_ids.insert(id.clone()) {
             continue;
         }
 
-        let matched = curated.get(path).or_else(|| curated_by_slug.get(&slug));
-        let name = matched
-            .map(|m| m.name.clone())
-            .unwrap_or_else(|| title_from_slug(&slug));
-        let description = matched
-            .map(|m| m.description.clone())
-            .unwrap_or_else(|| format!("Official Hermes Agent skill in {category}."));
-        let mut tags = matched.map(|m| m.tags.clone()).unwrap_or_else(|| vec![category.clone()]);
+        let matched = builtin.iter().find(|m| m.path == path).or_else(|| builtin.iter().find(|m| m.slug == slug));
+        let mut tags = matched.map_or_else(|| vec![category.clone()], |m| m.tags.clone());
         if is_optional && !tags.iter().any(|t| t == "optional") {
-            tags.push("optional".to_string());
+            tags.push("optional".into());
         }
-        let fridae_category = map_fridae_category(&category).to_string();
-
         out.push(MarketSkill {
             id,
-            slug,
-            name,
-            description,
+            name: matched.map_or_else(|| title_from_slug(&slug), |m| m.name.clone()),
+            description: matched.map_or_else(|| format!("Official Hermes Agent skill in {category}."), |m| m.description.clone()),
+            fridae_category: map_fridae_category(&category).into(),
             category,
-            fridae_category,
-            source: "hermes-official".to_string(),
-            repo: HERMES_REPO.to_string(),
-            raw_url: format!("https://raw.githubusercontent.com/{HERMES_REPO}/{HERMES_BRANCH}/{path}"),
-            html_url: format!("https://github.com/{HERMES_REPO}/blob/{HERMES_BRANCH}/{path}"),
-            path: path.to_string(),
+            slug,
+            source: "hermes-official".into(),
+            repo: HERMES_REPO.into(),
+            raw_url: gh_raw_url(HERMES_REPO, HERMES_BRANCH, path),
+            html_url: gh_blob_url(HERMES_REPO, HERMES_BRANCH, path),
+            path: path.into(),
             tags,
         });
     }
@@ -1168,8 +954,7 @@ fn fetch_live_catalog() -> Result<Vec<MarketSkill>, String> {
     if !(200..300).contains(&status) {
         return Err(format!("GitHub catalog API returned HTTP {status}."));
     }
-    let parsed: Value = serde_json::from_slice(&bytes)
-        .map_err(|e| format!("Failed parsing GitHub tree JSON: {e}"))?;
+    let parsed: Value = serde_json::from_slice(&bytes).map_err(|e| format!("Failed parsing GitHub tree JSON: {e}"))?;
     let skills = parse_tree_catalog(&parsed);
     if skills.is_empty() {
         return Err("GitHub tree contained no Hermes SKILL.md entries.".into());
@@ -1177,23 +962,11 @@ fn fetch_live_catalog() -> Result<Vec<MarketSkill>, String> {
     Ok(skills)
 }
 
-fn cache_path() -> PathBuf {
-    paths::work(CACHE_FILE)
-}
-
 fn read_disk_cache(path: &Path) -> Option<CachedCatalog> {
-    let text = fs::read_to_string(path).ok()?;
-    let v: Value = serde_json::from_str(&text).ok()?;
+    let v: Value = serde_json::from_str(&fs::read_to_string(path).ok()?).ok()?;
     let fetched_at = v["fetched_at"].as_u64()?;
-    let skills: Vec<MarketSkill> = v["skills"]
-        .as_array()?
-        .iter()
-        .filter_map(MarketSkill::from_json)
-        .collect();
-    if skills.is_empty() {
-        return None;
-    }
-    Some(CachedCatalog { fetched_at, skills })
+    let skills: Vec<MarketSkill> = v["skills"].as_array()?.iter().filter_map(MarketSkill::from_json).collect();
+    (!skills.is_empty()).then_some(CachedCatalog { fetched_at, skills })
 }
 
 fn write_disk_cache(path: &Path, catalog: &CachedCatalog) -> io::Result<()> {
@@ -1210,12 +983,17 @@ fn write_disk_cache(path: &Path, catalog: &CachedCatalog) -> io::Result<()> {
     remote_common::write_private(path, &bytes)
 }
 
+fn set_mem_cache(cat: CachedCatalog) {
+    *MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(cat);
+}
+
 fn load_catalog(refresh: bool) -> (Vec<MarketSkill>, &'static str, u64) {
     let now = now_unix();
-    let disk_path = cache_path();
+    let disk_path = paths::work(CACHE_FILE);
 
     if !refresh {
-        if let Some(mem) = MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        let mem = MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(mem) = mem
             && now.saturating_sub(mem.fetched_at) < CACHE_TTL_SECS
             && !mem.skills.is_empty()
         {
@@ -1224,24 +1002,21 @@ fn load_catalog(refresh: bool) -> (Vec<MarketSkill>, &'static str, u64) {
         if let Some(disk) = read_disk_cache(&disk_path)
             && now.saturating_sub(disk.fetched_at) < CACHE_TTL_SECS
         {
-            *MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(disk.clone());
+            set_mem_cache(disk.clone());
             return (disk.skills, "cache", disk.fetched_at);
         }
     }
 
     match fetch_live_catalog() {
         Ok(skills) => {
-            let cached = CachedCatalog {
-                fetched_at: now,
-                skills: skills.clone(),
-            };
+            let cached = CachedCatalog { fetched_at: now, skills: skills.clone() };
             let _ = write_disk_cache(&disk_path, &cached);
-            *MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(cached);
+            set_mem_cache(cached);
             (skills, "live", now)
         }
         Err(_) => {
             if let Some(stale) = read_disk_cache(&disk_path) {
-                *MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(stale.clone());
+                set_mem_cache(stale.clone());
                 return (stale.skills, "cache", stale.fetched_at);
             }
             (builtin_fallback_catalog(), "fallback", 0)
@@ -1251,64 +1026,67 @@ fn load_catalog(refresh: bool) -> (Vec<MarketSkill>, &'static str, u64) {
 
 // ------------------------------------------------------------------ Knowledge inspection
 
-fn scan_installed_skills(know: &Path) -> HashMap<String, InstalledInfo> {
-    let mut found: HashMap<String, InstalledInfo> = HashMap::new();
-    let Ok(cats) = fs::read_dir(know) else {
-        return found;
-    };
+fn is_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+}
 
+fn is_valid_dir(path: &Path) -> bool {
+    !is_symlink(path) && path.is_dir()
+}
+
+fn is_valid_file(path: &Path) -> bool {
+    !is_symlink(path) && path.is_file()
+}
+
+fn ensure_no_symlink_in_chain(paths: &[&Path]) -> Result<(), String> {
+    for p in paths {
+        if is_symlink(p) {
+            return Err(format!("Refusing to access symlinked path: {}", p.display()));
+        }
+    }
+    Ok(())
+}
+
+fn category_skill_dirs(know: &Path, include_root_skills: bool) -> Vec<(String, PathBuf, String)> {
+    let Ok(cats) = fs::read_dir(know) else { return Vec::new() };
+    let mut out = Vec::new();
     for entry in cats.flatten() {
-        let cat_name = entry.file_name().to_string_lossy().to_string();
-        if cat_name.starts_with('.') {
-            continue;
-        }
+        let cat_name = entry.file_name().to_string_lossy().into_owned();
         let cat_path = entry.path();
-        if is_symlink(&cat_path) || !cat_path.is_dir() {
+        if cat_name.starts_with('.') || !is_valid_dir(&cat_path) {
             continue;
         }
-
-        let (skills_dir, rel_prefix) = if cat_name == categories::SKILLS {
-            (cat_path.clone(), categories::SKILLS.to_string())
+        let (skills_dir, rel_prefix) = if include_root_skills && cat_name == categories::SKILLS {
+            (cat_path, categories::SKILLS.to_string())
         } else {
-            (
-                cat_path.join(categories::SKILLS),
-                format!("{cat_name}/{}", categories::SKILLS),
-            )
+            (cat_path.join(categories::SKILLS), format!("{cat_name}/{}", categories::SKILLS))
         };
-        if is_symlink(&skills_dir) || !skills_dir.is_dir() {
-            continue;
+        if is_valid_dir(&skills_dir) {
+            out.push((cat_name, skills_dir, rel_prefix));
         }
+    }
+    out
+}
 
-        let Ok(skill_entries) = fs::read_dir(&skills_dir) else {
-            continue;
-        };
+fn scan_installed_skills(know: &Path) -> HashMap<String, InstalledInfo> {
+    let mut found = HashMap::new();
+    for (cat_name, skills_dir, rel_prefix) in category_skill_dirs(know, true) {
+        let Ok(skill_entries) = fs::read_dir(&skills_dir) else { continue };
         for se in skill_entries.flatten() {
-            let slug = se.file_name().to_string_lossy().to_string();
-            if slug.starts_with('.') {
-                continue;
-            }
+            let slug = se.file_name().to_string_lossy().into_owned();
             let sdir = se.path();
-            if is_symlink(&sdir) || !sdir.is_dir() {
-                continue;
-            }
-            let skill_md = sdir.join("SKILL.md");
-            if is_symlink(&skill_md) || !skill_md.is_file() {
+            if slug.starts_with('.') || !is_valid_dir(&sdir) || !is_valid_file(&sdir.join("SKILL.md")) {
                 continue;
             }
             let prov_path = sdir.join(PROVENANCE_FILE);
-            let managed = !is_symlink(&prov_path) && prov_path.is_file();
-            let provenance = if managed {
-                fs::read_to_string(&prov_path)
-                    .ok()
-                    .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            } else {
-                None
-            };
-            let rel = format!("{rel_prefix}/{slug}/SKILL.md");
+            let managed = is_valid_file(&prov_path);
+            let provenance = managed
+                .then(|| fs::read_to_string(&prov_path).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()))
+                .flatten();
             found.insert(
                 slug.to_ascii_lowercase(),
                 InstalledInfo {
-                    relative_path: rel,
+                    relative_path: format!("{rel_prefix}/{slug}/SKILL.md"),
                     fridae_category: cat_name.clone(),
                     managed,
                     provenance,
@@ -1316,37 +1094,11 @@ fn scan_installed_skills(know: &Path) -> HashMap<String, InstalledInfo> {
             );
         }
     }
-
     found
 }
 
-fn is_symlink(path: &Path) -> bool {
-    fs::symlink_metadata(path)
-        .map(|m| m.file_type().is_symlink())
-        .unwrap_or(false)
-}
-
-fn ensure_no_symlink_in_chain(paths: &[&Path]) -> Result<(), String> {
-    for p in paths {
-        if is_symlink(p) {
-            return Err(format!(
-                "Refusing to access symlinked path: {}",
-                p.display()
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    paths::write_atomic_file(path, bytes, false)
-}
-
 fn findings_to_json(findings: &[Finding]) -> Vec<Value> {
-    findings
-        .iter()
-        .map(|f| json!({ "kind": f.kind, "what": f.what }))
-        .collect()
+    findings.iter().map(|f| json!({ "kind": f.kind, "what": f.what })).collect()
 }
 
 // ------------------------------------------------------------------ preview, install, uninstall
@@ -1356,24 +1108,13 @@ pub fn preview_skill(raw_url: &str) -> Result<Value, String> {
     let (normalized_url, content) = fetch_skill_markdown(raw_url)?;
     let (fm_name, fm_desc, tags) = parse_frontmatter(&content);
     let findings = scan::scan(&content);
-    let blocked = findings
-        .iter()
-        .any(|f| f.kind == "secret" || f.kind == "exfil");
+    let blocked = findings.iter().any(|f| f.kind == "secret" || f.kind == "exfil");
     let flagged = !blocked && findings.iter().any(|f| f.kind == "injection");
-    let safe = findings.is_empty();
-
     Ok(json!({
-        "ok": true,
-        "raw_url": normalized_url,
-        "name": fm_name,
-        "description": fm_desc,
-        "tags": tags,
-        "content": content,
-        "bytes": content.len(),
-        "scan_findings": findings_to_json(&findings),
-        "safe": safe,
-        "blocked": blocked,
-        "flagged": flagged,
+        "ok": true, "raw_url": normalized_url, "name": fm_name, "description": fm_desc,
+        "tags": tags, "content": content, "bytes": content.len(),
+        "scan_findings": findings_to_json(&findings), "safe": findings.is_empty(),
+        "blocked": blocked, "flagged": flagged,
     }))
 }
 
@@ -1383,9 +1124,7 @@ fn check_scan_gate(findings: &[Finding], allow_flagged: bool) -> Result<Option<V
     }
     if findings.iter().any(|f| f.kind == "injection") && !allow_flagged {
         return Ok(Some(json!({
-            "ok": false,
-            "flagged": true,
-            "findings": findings_to_json(findings),
+            "ok": false, "flagged": true, "findings": findings_to_json(findings),
             "error": "Security scan flagged prompt-injection patterns; pass allow_flagged=true to override.",
         })));
     }
@@ -1394,11 +1133,6 @@ fn check_scan_gate(findings: &[Finding], allow_flagged: bool) -> Result<Option<V
 
 /// Validate, security-scan, and atomically install a `SKILL.md` into
 /// `<know>/<fridae_category>/Skills/<slug>/SKILL.md` alongside `.marketplace.json` provenance.
-///
-/// Security policy:
-/// - `"secret"` or `"exfil"` findings are ALWAYS refused (never installable).
-/// - `"injection"` findings are refused unless `allow_flagged == true`, returning
-///   `Ok({ "ok": false, "flagged": true, "findings": [...] })`.
 pub fn install_skill_in(
     know: &Path,
     slug: &str,
@@ -1410,30 +1144,24 @@ pub fn install_skill_in(
     validate_slug(slug)?;
     let category = fridae_category.trim();
     validate_fridae_category(category)?;
-
     if content.trim().is_empty() {
         return Err("Skill content cannot be empty.".into());
     }
     if content.len() > MAX_SKILL_BYTES {
-        return Err(format!(
-            "Skill content exceeds maximum allowed size of {} KB.",
-            MAX_SKILL_BYTES / 1024
-        ));
+        return Err(format!("Skill content exceeds maximum allowed size of {} KB.", MAX_SKILL_BYTES / 1024));
     }
     if content.contains('\0') {
         return Err("Skill content cannot contain NUL bytes.".into());
     }
 
-    // Security scan BEFORE touching disk.
-    if let Some(flagged_resp) = check_scan_gate(&scan::scan(content), allow_flagged)? {
-        return Ok(flagged_resp);
+    // Security scan before touching disk, then re-scan after frontmatter injection.
+    if let Some(resp) = check_scan_gate(&scan::scan(content), allow_flagged)? {
+        return Ok(resp);
     }
-
     let final_content = ensure_frontmatter(slug, content, &meta);
-    // Re-scan assembled content in case metadata introduced forbidden secret/exfil patterns.
     let post_findings = scan::scan(&final_content);
-    if let Some(flagged_resp) = check_scan_gate(&post_findings, allow_flagged)? {
-        return Ok(flagged_resp);
+    if let Some(resp) = check_scan_gate(&post_findings, allow_flagged)? {
+        return Ok(resp);
     }
 
     let cat_dir = know.join(category);
@@ -1442,65 +1170,35 @@ pub fn install_skill_in(
     let skill_md_path = skill_dir.join("SKILL.md");
     let prov_path = skill_dir.join(PROVENANCE_FILE);
 
-    ensure_no_symlink_in_chain(&[
-        know,
-        &cat_dir,
-        &skills_dir,
-        &skill_dir,
-        &skill_md_path,
-        &prov_path,
-    ])?;
-
-    fs::create_dir_all(&skill_dir)
-        .map_err(|e| format!("Failed creating skill directory: {e}"))?;
-
-    // Re-check after creation in case of race conditions.
+    ensure_no_symlink_in_chain(&[know, &cat_dir, &skills_dir, &skill_dir, &skill_md_path, &prov_path])?;
+    fs::create_dir_all(&skill_dir).map_err(|e| format!("Failed creating skill directory: {e}"))?;
     ensure_no_symlink_in_chain(&[&skill_dir, &skill_md_path, &prov_path])?;
 
     let sha256 = remote_common::hex(&Sha256::digest(final_content.as_bytes()));
     let (fm_name, fm_desc, fm_tags) = parse_frontmatter(&final_content);
-    let display_name = fm_name
-        .or_else(|| non_empty_str(&meta["name"]))
-        .unwrap_or_else(|| title_from_slug(slug));
-    let display_desc = fm_desc
-        .or_else(|| non_empty_str(&meta["description"]))
-        .unwrap_or_default();
+    let display_name = fm_name.or_else(|| opt_str(&meta["name"])).unwrap_or_else(|| title_from_slug(slug));
+    let display_desc = fm_desc.or_else(|| opt_str(&meta["description"])).unwrap_or_default();
+    let findings_json = findings_to_json(&post_findings);
 
-    atomic_write(&skill_md_path, final_content.as_bytes())
+    paths::write_atomic_file(&skill_md_path, final_content.as_bytes(), false)
         .map_err(|e| format!("Failed writing SKILL.md: {e}"))?;
 
     let provenance = json!({
-        "schema_version": 1,
-        "managed_by": "fridae-marketplace",
-        "slug": slug,
-        "name": display_name,
-        "description": display_desc,
-        "tags": fm_tags,
-        "fridae_category": category,
-        "installed_at": now_unix(),
-        "sha256": sha256,
-        "allow_flagged": allow_flagged,
-        "scan_findings": findings_to_json(&post_findings),
-        "meta": meta,
+        "schema_version": 1, "managed_by": "fridae-marketplace", "slug": slug,
+        "name": display_name, "description": display_desc, "tags": fm_tags,
+        "fridae_category": category, "installed_at": now_unix(), "sha256": sha256,
+        "allow_flagged": allow_flagged, "scan_findings": findings_json, "meta": meta,
     });
-    let prov_bytes = serde_json::to_vec_pretty(&provenance)
-        .map_err(|e| format!("Failed serializing provenance: {e}"))?;
-    atomic_write(&prov_path, &prov_bytes)
+    let prov_bytes = serde_json::to_vec_pretty(&provenance).map_err(|e| format!("Failed serializing provenance: {e}"))?;
+    paths::write_atomic_file(&prov_path, &prov_bytes, false)
         .map_err(|e| format!("Failed writing {PROVENANCE_FILE}: {e}"))?;
 
-    let rel_path = format!("{category}/{}/{slug}/SKILL.md", categories::SKILLS);
     Ok(json!({
-        "ok": true,
-        "slug": slug,
-        "name": display_name,
-        "description": display_desc,
-        "tags": fm_tags,
-        "fridae_category": category,
-        "path": rel_path,
-        "full_path": skill_md_path.to_string_lossy(),
-        "sha256": sha256,
-        "flagged": !post_findings.is_empty(),
-        "scan_findings": findings_to_json(&post_findings),
+        "ok": true, "slug": slug, "name": display_name, "description": display_desc,
+        "tags": fm_tags, "fridae_category": category,
+        "path": format!("{category}/{}/{slug}/SKILL.md", categories::SKILLS),
+        "full_path": skill_md_path.to_string_lossy(), "sha256": sha256,
+        "flagged": !post_findings.is_empty(), "scan_findings": findings_json,
     }))
 }
 
@@ -1512,72 +1210,38 @@ fn install_from_github_spec_with_category(
 ) -> Result<Value, String> {
     let parsed = parse_github_spec(spec)?;
     let fridae_category = match category_override.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(c) => {
-            validate_fridae_category(c)?;
-            c.to_string()
-        }
+        Some(c) => { validate_fridae_category(c)?; c.to_string() }
         None => parsed.fridae_category.clone(),
     };
 
     let mut last_err = String::from("Failed to download SKILL.md from GitHub.");
-    let mut fetched: Option<(String, String)> = None;
+    let mut fetched = None;
     for candidate_url in &parsed.raw_urls {
         match fetch_skill_markdown(candidate_url) {
-            Ok(pair) => {
-                fetched = Some(pair);
-                break;
-            }
-            Err(e) => {
-                last_err = e;
-            }
+            Ok(pair) => { fetched = Some(pair); break; }
+            Err(e) => last_err = e,
         }
     }
     let (resolved_url, content) = fetched.ok_or(last_err)?;
     let (fm_name, fm_desc, fm_tags) = parse_frontmatter(&content);
-
     let repo_full = format!("{}/{}", parsed.owner, parsed.repo);
-    let is_official = repo_full.eq_ignore_ascii_case(HERMES_REPO);
     let meta = json!({
         "id": format!("github:{}/{}", repo_full, parsed.slug),
-        "source": if is_official { "hermes-official" } else { "github" },
-        "repo": repo_full,
-        "path": parsed.path,
-        "category": parsed.category,
-        "raw_url": resolved_url,
-        "html_url": parsed.html_url,
-        "spec": spec.trim(),
+        "source": if repo_full.eq_ignore_ascii_case(HERMES_REPO) { "hermes-official" } else { "github" },
+        "repo": repo_full, "path": parsed.path, "category": parsed.category,
+        "raw_url": resolved_url, "html_url": parsed.html_url, "spec": spec.trim(),
         "name": fm_name.unwrap_or_else(|| title_from_slug(&parsed.slug)),
-        "description": fm_desc.unwrap_or_default(),
-        "tags": fm_tags,
+        "description": fm_desc.unwrap_or_default(), "tags": fm_tags,
     });
-
     install_skill_in(know, &parsed.slug, &fridae_category, &content, meta, allow_flagged)
 }
 
 /// Safely uninstall a marketplace-installed skill by moving `Knowledge/<Category>/Skills/<slug>`
 /// to `Knowledge/<Category>/Skills/.archive/<slug>`.
-///
-/// Refuses to remove skills that do not contain `.marketplace.json`, protecting user-authored skills.
 pub fn uninstall_skill_in(know: &Path, slug: &str) -> Result<Value, String> {
     validate_slug(slug)?;
-    let Ok(cats) = fs::read_dir(know) else {
-        return Err(format!("Installed skill `{slug}` not found."));
-    };
-
     let mut match_found: Option<(String, PathBuf, PathBuf)> = None;
-    for entry in cats.flatten() {
-        let cat_name = entry.file_name().to_string_lossy().to_string();
-        if cat_name.starts_with('.') {
-            continue;
-        }
-        let cat_path = entry.path();
-        if is_symlink(&cat_path) || !cat_path.is_dir() {
-            continue;
-        }
-        let skills_dir = cat_path.join(categories::SKILLS);
-        if is_symlink(&skills_dir) || !skills_dir.is_dir() {
-            continue;
-        }
+    for (cat_name, skills_dir, _) in category_skill_dirs(know, false) {
         let candidate = skills_dir.join(slug);
         if fs::symlink_metadata(&candidate).is_ok() {
             if is_symlink(&candidate) {
@@ -1593,9 +1257,7 @@ pub fn uninstall_skill_in(know: &Path, slug: &str) -> Result<Value, String> {
     let Some((category, skills_dir, skill_dir)) = match_found else {
         return Err(format!("Installed skill `{slug}` not found."));
     };
-
-    let prov_path = skill_dir.join(PROVENANCE_FILE);
-    if is_symlink(&prov_path) || !prov_path.is_file() {
+    if !is_valid_file(&skill_dir.join(PROVENANCE_FILE)) {
         return Err(format!(
             "Skill `{slug}` was not installed from the marketplace (missing {PROVENANCE_FILE}) and will not be removed."
         ));
@@ -1603,8 +1265,7 @@ pub fn uninstall_skill_in(know: &Path, slug: &str) -> Result<Value, String> {
 
     let archive_dir = skills_dir.join(ARCHIVE_DIR);
     ensure_no_symlink_in_chain(&[&archive_dir])?;
-    fs::create_dir_all(&archive_dir)
-        .map_err(|e| format!("Failed creating skills archive directory: {e}"))?;
+    fs::create_dir_all(&archive_dir).map_err(|e| format!("Failed creating skills archive directory: {e}"))?;
 
     let mut dest_name = slug.to_string();
     let mut dest = archive_dir.join(&dest_name);
@@ -1613,13 +1274,9 @@ pub fn uninstall_skill_in(know: &Path, slug: &str) -> Result<Value, String> {
         dest = archive_dir.join(&dest_name);
     }
 
-    fs::rename(&skill_dir, &dest)
-        .map_err(|e| format!("Failed archiving skill `{slug}`: {e}"))?;
-
+    fs::rename(&skill_dir, &dest).map_err(|e| format!("Failed archiving skill `{slug}`: {e}"))?;
     Ok(json!({
-        "ok": true,
-        "slug": slug,
-        "fridae_category": category,
+        "ok": true, "slug": slug, "fridae_category": category,
         "archived_to": format!("{category}/{}/{ARCHIVE_DIR}/{dest_name}", categories::SKILLS),
     }))
 }
@@ -1630,8 +1287,7 @@ pub fn uninstall_skill_in(know: &Path, slug: &str) -> Result<Value, String> {
 /// `refresh` flag to bypass the 6-hour cache.
 pub fn catalog_json(q: Option<&str>, category: Option<&str>, refresh: bool) -> Value {
     let (skills, source, fetched_at) = load_catalog(refresh);
-    let know = categories::knowledge(&PATHS.home);
-    catalog_json_from(&know, skills, source, fetched_at, q, category)
+    catalog_json_from(&categories::knowledge(&PATHS.home), skills, source, fetched_at, q, category)
 }
 
 fn catalog_json_from(
@@ -1644,99 +1300,59 @@ fn catalog_json_from(
 ) -> Value {
     let installed = scan_installed_skills(know);
 
-    // Include any custom GitHub skills already installed via the marketplace so users can view/uninstall them.
+    // Include custom marketplace-installed skills so users can view/uninstall them.
     let existing_slugs: HashSet<String> = skills.iter().map(|s| s.slug.to_ascii_lowercase()).collect();
     for (slug_lc, info) in &installed {
         if !info.managed || existing_slugs.contains(slug_lc) {
             continue;
         }
-        let Some(prov) = info.provenance.as_ref() else {
-            continue;
-        };
-        let slug = non_empty_str(&prov["slug"]).unwrap_or_else(|| slug_lc.clone());
+        let Some(prov) = info.provenance.as_ref() else { continue };
+        let slug = opt_str(&prov["slug"]).unwrap_or_else(|| slug_lc.clone());
         if validate_slug(&slug).is_err() {
             continue;
         }
         let meta = &prov["meta"];
-        let repo = non_empty_str(&meta["repo"]).unwrap_or_else(|| "custom/github".to_string());
-        let cat = non_empty_str(&meta["category"]).unwrap_or_else(|| "community".to_string());
-        let raw_url = non_empty_str(&meta["raw_url"]).unwrap_or_default();
-        let html_url = non_empty_str(&meta["html_url"]).unwrap_or_else(|| raw_url.clone());
-        let path = non_empty_str(&meta["path"]).unwrap_or_else(|| info.relative_path.clone());
-        let name = non_empty_str(&prov["name"])
-            .or_else(|| non_empty_str(&meta["name"]))
-            .unwrap_or_else(|| title_from_slug(&slug));
-        let description = prov["description"]
-            .as_str()
-            .or_else(|| meta["description"].as_str())
-            .unwrap_or("")
-            .trim()
-            .to_string();
+        let repo = opt_str(&meta["repo"]).unwrap_or_else(|| "custom/github".into());
+        let raw_url = opt_str(&meta["raw_url"]).unwrap_or_default();
         let tags = prov["tags"]
             .as_array()
             .or_else(|| meta["tags"].as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .take(MAX_TAGS)
-                    .collect()
-            })
+            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).take(MAX_TAGS).collect())
             .unwrap_or_default();
         skills.push(MarketSkill {
-            id: non_empty_str(&meta["id"]).unwrap_or_else(|| format!("github:{repo}/{slug}")),
-            slug,
-            name,
-            description,
-            category: cat,
+            id: opt_str(&meta["id"]).unwrap_or_else(|| format!("github:{repo}/{slug}")),
+            name: opt_str(&prov["name"]).or_else(|| opt_str(&meta["name"])).unwrap_or_else(|| title_from_slug(&slug)),
+            description: prov["description"].as_str().or_else(|| meta["description"].as_str()).unwrap_or("").trim().into(),
+            category: opt_str(&meta["category"]).unwrap_or_else(|| "community".into()),
             fridae_category: info.fridae_category.clone(),
-            source: non_empty_str(&meta["source"]).unwrap_or_else(|| "github".to_string()),
-            repo,
-            path,
-            raw_url,
-            html_url,
-            tags,
+            source: opt_str(&meta["source"]).unwrap_or_else(|| "github".into()),
+            path: opt_str(&meta["path"]).unwrap_or_else(|| info.relative_path.clone()),
+            html_url: opt_str(&meta["html_url"]).unwrap_or_else(|| raw_url.clone()),
+            raw_url, repo, slug, tags,
         });
     }
 
     let mut cat_counts: BTreeMap<String, (String, usize)> = BTreeMap::new();
     let mut installed_count = 0usize;
     let total_count = skills.len();
-
     for s in &skills {
-        let entry = cat_counts
-            .entry(s.category.clone())
-            .or_insert_with(|| (s.fridae_category.clone(), 0));
-        entry.1 += 1;
+        cat_counts.entry(s.category.clone()).or_insert_with(|| (s.fridae_category.clone(), 0)).1 += 1;
         if installed.contains_key(&s.slug.to_ascii_lowercase()) {
             installed_count += 1;
         }
     }
-
     let categories_json: Vec<Value> = cat_counts
         .into_iter()
         .map(|(cat, (fridae_cat, count))| {
-            json!({
-                "id": cat,
-                "label": title_from_slug(&cat),
-                "fridae_category": fridae_cat,
-                "count": count,
-            })
+            json!({ "id": cat, "label": title_from_slug(&cat), "fridae_category": fridae_cat, "count": count })
         })
         .collect();
 
-    let cat_filter = category
-        .map(str::trim)
-        .filter(|c| !c.is_empty() && !c.eq_ignore_ascii_case("all"))
-        .map(str::to_ascii_lowercase);
+    let cat_filter = category.map(str::trim).filter(|c| !c.is_empty() && !c.eq_ignore_ascii_case("all")).map(str::to_ascii_lowercase);
     let query_tokens: Vec<String> = q
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|s| {
-            s.split_whitespace()
-                .map(str::to_ascii_lowercase)
-                .collect()
-        })
+        .map(|s| s.split_whitespace().map(str::to_ascii_lowercase).collect())
         .unwrap_or_default();
 
     let filtered: Vec<Value> = skills
@@ -1749,18 +1365,11 @@ fn catalog_json_from(
                 return false;
             }
             if !query_tokens.is_empty() {
-                let haystack = format!(
+                let hay = format!(
                     "{} {} {} {} {} {} {}",
-                    s.id,
-                    s.slug,
-                    s.name,
-                    s.description,
-                    s.category,
-                    s.fridae_category,
-                    s.tags.join(" ")
-                )
-                .to_ascii_lowercase();
-                if !query_tokens.iter().all(|tok| haystack.contains(tok)) {
+                    s.id, s.slug, s.name, s.description, s.category, s.fridae_category, s.tags.join(" ")
+                ).to_ascii_lowercase();
+                if !query_tokens.iter().all(|tok| hay.contains(tok)) {
                     return false;
                 }
             }
@@ -1768,170 +1377,101 @@ fn catalog_json_from(
         })
         .map(|s| {
             let info = installed.get(&s.slug.to_ascii_lowercase());
-            s.to_enriched_json(
-                info.is_some(),
-                info.map(|i| i.relative_path.as_str()),
-                info.is_some_and(|i| i.managed),
-            )
+            s.to_enriched_json(info.is_some(), info.map(|i| i.relative_path.as_str()), info.is_some_and(|i| i.managed))
         })
         .collect();
 
     json!({
-        "ok": true,
-        "skills": filtered,
-        "categories": categories_json,
-        "installed_count": installed_count,
-        "total_count": total_count,
-        "source": source,
-        "repo": HERMES_REPO,
-        "fetched_at": fetched_at,
+        "ok": true, "skills": filtered, "categories": categories_json,
+        "installed_count": installed_count, "total_count": total_count,
+        "source": source, "repo": HERMES_REPO, "fetched_at": fetched_at,
     })
 }
 
 /// Dispatch mutating HTTP POST actions for the Skills Marketplace.
-///
-/// Supported actions: `"preview"`, `"install"`, `"install_url"`, `"uninstall"`, `"refresh"`.
 pub fn handle_post(body: &Value) -> Value {
     let action = body["action"].as_str().unwrap_or("").trim();
     let know = categories::knowledge(&PATHS.home);
-
     match action {
-        "preview" => {
-            let raw_url = resolve_raw_url_from_body(body);
-            let Some(url) = raw_url else {
-                return json!({ "ok": false, "error": "Missing `raw_url`, `url`, or valid catalog `id`." });
-            };
-            match preview_skill(&url) {
-                Ok(v) => v,
-                Err(e) => json!({ "ok": false, "error": e }),
-            }
-        }
-        "install" => {
+        "preview" => match resolve_raw_url_from_body(body) {
+            Some(url) => preview_skill(&url).unwrap_or_else(err_json),
+            None => err_json("Missing `raw_url`, `url`, or valid catalog `id`."),
+        },
+        "install" | "install_url" => {
             let allow_flagged = body["allow_flagged"].as_bool().unwrap_or(false);
-            let attach_agent_id = non_empty_str(&body["attach_agent_id"]);
-            let res = handle_install_action(&know, body, allow_flagged);
-            finalize_install_response(res, attach_agent_id.as_deref())
-        }
-        "install_url" => {
-            let allow_flagged = body["allow_flagged"].as_bool().unwrap_or(false);
-            let attach_agent_id = non_empty_str(&body["attach_agent_id"]);
-            let Some(spec) = non_empty_str(&body["spec"]).or_else(|| non_empty_str(&body["url"])) else {
-                return json!({ "ok": false, "error": "Missing `spec` or `url`." });
+            let attach_agent_id = opt_str(&body["attach_agent_id"]);
+            let res = if action == "install" {
+                handle_install_action(&know, body, allow_flagged)
+            } else {
+                let Some(spec) = opt_str(&body["spec"]).or_else(|| opt_str(&body["url"])) else {
+                    return err_json("Missing `spec` or `url`.");
+                };
+                install_from_github_spec_with_category(&know, &spec, opt_str(&body["fridae_category"]).as_deref(), allow_flagged)
             };
-            let cat_override = non_empty_str(&body["fridae_category"]);
-            let res = install_from_github_spec_with_category(
-                &know,
-                &spec,
-                cat_override.as_deref(),
-                allow_flagged,
-            );
             finalize_install_response(res, attach_agent_id.as_deref())
         }
         "uninstall" => {
-            let slug = non_empty_str(&body["slug"]).or_else(|| {
-                non_empty_str(&body["id"]).and_then(|id| {
-                    find_catalog_skill_by_id(&id).map(|s| s.slug)
-                })
-            });
-            let Some(slug) = slug else {
-                return json!({ "ok": false, "error": "Missing `slug` to uninstall." });
-            };
-            match uninstall_skill_in(&know, &slug) {
-                Ok(v) => v,
-                Err(e) => json!({ "ok": false, "error": e }),
+            let slug = opt_str(&body["slug"])
+                .or_else(|| opt_str(&body["id"]).and_then(|id| find_catalog_skill_by_id(&id).map(|s| s.slug)));
+            match slug {
+                Some(slug) => uninstall_skill_in(&know, &slug).unwrap_or_else(err_json),
+                None => err_json("Missing `slug` to uninstall."),
             }
         }
-        "refresh" => {
-            let q = body["q"].as_str();
-            let cat = body["category"].as_str();
-            catalog_json(q, cat, true)
-        }
-        other => json!({ "ok": false, "error": format!("Unknown marketplace action `{other}`.") }),
+        "refresh" => catalog_json(body["q"].as_str(), body["category"].as_str(), true),
+        other => err_json(format!("Unknown marketplace action `{other}`.")),
     }
 }
 
 fn find_catalog_skill_by_id(id: &str) -> Option<MarketSkill> {
     let (skills, _, _) = load_catalog(false);
-    skills
-        .into_iter()
-        .find(|s| s.id == id || s.slug == id)
-        .or_else(|| {
-            builtin_fallback_catalog()
-                .into_iter()
-                .find(|s| s.id == id || s.slug == id)
-        })
+    skills.into_iter().find(|s| s.id == id || s.slug == id)
+        .or_else(|| builtin_fallback_catalog().into_iter().find(|s| s.id == id || s.slug == id))
 }
 
 fn resolve_raw_url_from_body(body: &Value) -> Option<String> {
-    non_empty_str(&body["raw_url"])
-        .or_else(|| non_empty_str(&body["url"]))
-        .or_else(|| {
-            non_empty_str(&body["id"])
-                .and_then(|id| find_catalog_skill_by_id(&id))
-                .map(|s| s.raw_url)
-        })
+    opt_str(&body["raw_url"])
+        .or_else(|| opt_str(&body["url"]))
+        .or_else(|| opt_str(&body["id"]).and_then(|id| find_catalog_skill_by_id(&id)).map(|s| s.raw_url))
 }
 
 fn handle_install_action(know: &Path, body: &Value, allow_flagged: bool) -> Result<Value, String> {
-    // 1. Catalog lookup by `id` (or `slug` when no direct content/url is provided).
-    if let Some(id) = non_empty_str(&body["id"])
+    let cat_override = opt_str(&body["fridae_category"]);
+    if let Some(id) = opt_str(&body["id"])
         && let Some(skill) = find_catalog_skill_by_id(&id)
     {
-        let fridae_category = non_empty_str(&body["fridae_category"])
-            .unwrap_or_else(|| skill.fridae_category.clone());
+        let cat = cat_override.unwrap_or_else(|| skill.fridae_category.clone());
         let content = match body["content"].as_str().filter(|s| !s.trim().is_empty()) {
             Some(c) => c.to_string(),
             None => fetch_skill_markdown(&skill.raw_url)?.1,
         };
-        return install_skill_in(
-            know,
-            &skill.slug,
-            &fridae_category,
-            &content,
-            skill.to_json(),
-            allow_flagged,
-        );
+        return install_skill_in(know, &skill.slug, &cat, &content, skill.to_json(), allow_flagged);
     }
 
-    // 2. Direct `raw_url` / `url`.
-    if let Some(url) = non_empty_str(&body["raw_url"]).or_else(|| non_empty_str(&body["url"])) {
-        let cat_override = non_empty_str(&body["fridae_category"]);
-        if let Some(explicit_slug) = non_empty_str(&body["slug"]) {
-            let (resolved, content) = fetch_skill_markdown(&url)?;
-            let cat = cat_override.unwrap_or_else(|| "Hermes Skills".to_string());
-            let meta = json!({
-                "source": "github",
-                "raw_url": resolved,
-                "name": non_empty_str(&body["name"]).unwrap_or_else(|| title_from_slug(&explicit_slug)),
-                "description": body["description"].as_str().unwrap_or("").trim(),
-            });
-            return install_skill_in(know, &explicit_slug, &cat, &content, meta, allow_flagged);
+    let default_meta = |source: &str, slug: &str, raw_url: Option<String>| {
+        let mut m = json!({
+            "source": source,
+            "name": opt_str(&body["name"]).unwrap_or_else(|| title_from_slug(slug)),
+            "description": body["description"].as_str().unwrap_or("").trim(),
+        });
+        if let Some(u) = raw_url {
+            m["raw_url"] = json!(u);
         }
-        return install_from_github_spec_with_category(
-            know,
-            &url,
-            cat_override.as_deref(),
-            allow_flagged,
-        );
+        m
+    };
+
+    if let Some(url) = opt_str(&body["raw_url"]).or_else(|| opt_str(&body["url"])) {
+        if let Some(explicit_slug) = opt_str(&body["slug"]) {
+            let (resolved, content) = fetch_skill_markdown(&url)?;
+            let cat = cat_override.unwrap_or_else(|| "Hermes Skills".into());
+            return install_skill_in(know, &explicit_slug, &cat, &content, default_meta("github", &explicit_slug, Some(resolved)), allow_flagged);
+        }
+        return install_from_github_spec_with_category(know, &url, cat_override.as_deref(), allow_flagged);
     }
 
-    // 3. Direct inline `content` + `slug`.
-    if let (Some(slug), Some(content)) = (
-        non_empty_str(&body["slug"]),
-        body["content"].as_str().filter(|s| !s.trim().is_empty()),
-    ) {
-        let cat = non_empty_str(&body["fridae_category"]).unwrap_or_else(|| "Hermes Skills".to_string());
-        let meta = body
-            .get("meta")
-            .filter(|v| v.is_object())
-            .cloned()
-            .unwrap_or_else(|| {
-                json!({
-                    "source": "custom",
-                    "name": non_empty_str(&body["name"]).unwrap_or_else(|| title_from_slug(&slug)),
-                    "description": body["description"].as_str().unwrap_or("").trim(),
-                })
-            });
+    if let (Some(slug), Some(content)) = (opt_str(&body["slug"]), body["content"].as_str().filter(|s| !s.trim().is_empty())) {
+        let cat = cat_override.unwrap_or_else(|| "Hermes Skills".into());
+        let meta = body.get("meta").filter(|v| v.is_object()).cloned().unwrap_or_else(|| default_meta("custom", &slug, None));
         return install_skill_in(know, &slug, &cat, content, meta, allow_flagged);
     }
 
@@ -1941,54 +1481,41 @@ fn handle_install_action(know: &Path, body: &Value, allow_flagged: bool) -> Resu
 fn finalize_install_response(res: Result<Value, String>, attach_agent_id: Option<&str>) -> Value {
     let mut val = match res {
         Ok(v) => v,
-        Err(e) => return json!({ "ok": false, "error": e }),
+        Err(e) => return err_json(e),
     };
-
-    if val["ok"].as_bool() == Some(true)
-        && let Some(agent_id) = attach_agent_id
-        && let Some(slug) = val["slug"].as_str().map(str::to_string)
-    {
-        match attach_skill_to_server_agent(agent_id, &slug) {
-            Ok(added) => {
-                if let Some(obj) = val.as_object_mut() {
-                    obj.insert("attached_agent_id".into(), json!(agent_id));
+    let ok = val["ok"].as_bool() == Some(true);
+    let slug = opt_str(&val["slug"]);
+    if let (true, Some(agent_id), Some(slug)) = (ok, attach_agent_id, slug) {
+        let attach = attach_skill_to_server_agent(agent_id, &slug);
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert("attached_agent_id".into(), json!(agent_id));
+            match attach {
+                Ok(added) => {
                     obj.insert("attached".into(), json!(true));
                     obj.insert("attach_added".into(), json!(added));
                 }
-            }
-            Err(e) => {
-                if let Some(obj) = val.as_object_mut() {
-                    obj.insert("attached_agent_id".into(), json!(agent_id));
+                Err(e) => {
                     obj.insert("attached".into(), json!(false));
                     obj.insert("attach_error".into(), json!(e));
                 }
             }
         }
     }
-
     val
 }
 
 fn attach_skill_to_server_agent(agent_id: &str, slug: &str) -> Result<bool, String> {
-    let agent = crate::server_agents::get(agent_id)
-        .ok_or_else(|| format!("Server agent `{agent_id}` not found."))?;
+    let agent = crate::server_agents::get(agent_id).ok_or_else(|| format!("Server agent `{agent_id}` not found."))?;
     if agent.skills.iter().any(|s| s == slug) {
         return Ok(false);
     }
     let mut skills = agent.skills;
-    skills.push(slug.to_string());
-    let resp = crate::server_agents::handle_post(&json!({
-        "action": "update",
-        "id": agent_id,
-        "skills": skills,
-    }));
+    skills.push(slug.into());
+    let resp = crate::server_agents::handle_post(&json!({ "action": "update", "id": agent_id, "skills": skills }));
     if resp["ok"].as_bool() == Some(true) {
         Ok(true)
     } else {
-        Err(resp["error"]
-            .as_str()
-            .unwrap_or("Failed to attach skill to server agent.")
-            .to_string())
+        Err(resp["error"].as_str().unwrap_or("Failed to attach skill to server agent.").into())
     }
 }
 

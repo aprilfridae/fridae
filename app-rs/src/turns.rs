@@ -1,92 +1,59 @@
-//! What each turn changed in a chat's project folder: a picture of the folder's files is taken when a turn starts and
-//! again when it ends, and the difference goes in the chat as a `changes` event, so the window can show which files
-//! the AI touched and how, whether or not the project is a git repository.
-//!
-//! The pictures live in a git repository of the app's own, one per project folder: `<work>/turns/<key>.git`, where
-//! the key is the first 16 hex digits of the SHA-256 of the folder's canonical path. Git is pointed at it with
-//! `--git-dir` and at the project with `--work-tree`, and each chat has its own index file in it, so the user's own
-//! `.git` (its HEAD, index, refs and branch) is never read or written, and nothing is ever written in the project.
-//! The project's .gitignore files still count, as they do for the user's own commits.
+//! Per-turn project file diffs via a dedicated bare git repository per project (`<work>/turns/<key>.git`),
+//! leaving the user's `.git` untouched while honoring project `.gitignore` files.
 
+use crate::paths::{self, Start};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs,
     io::Read,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::{Command, Stdio},
-    sync::{
-        LazyLock, Mutex,
-        atomic::{AtomicU32, Ordering},
-    },
+    sync::{Arc, Condvar, LazyLock, Mutex, Weak, atomic::{AtomicU32, Ordering}},
     thread,
     time::{Duration, Instant},
 };
 
-use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-
-use crate::paths::{self, Start};
-
-/// A picture that takes longer than this is given up: the turn goes on without its changes.
 const LIMIT: Duration = Duration::from_secs(15);
-/// After a picture was given up, that project gets no more for this long: it is too big to take one on every turn.
 const REST: Duration = Duration::from_secs(3600);
-/// The most files a `changes` event lists; the rest are counted in its `more`.
 const MAX_FILES: usize = 300;
-/// One file's diff longer than this is not sent: the window says it is too big to show.
 const BIG_LINES: usize = 3000;
 const BIG_BYTES: usize = 400_000;
-/// The most of a diff that is read at all (the whole chat's changes can be large).
 const MOST_READ: u64 = 64 * 1024 * 1024;
-/// `git gc --auto` runs after every this many pictures, so the loose objects of many turns are packed now and then.
 const GC_EVERY: u32 = 50;
-/// What a picture never takes, whatever the project's .gitignore says: the app's own notes, packages, a git folder.
 const EXCLUDE: &str = ".fridae/\nnode_modules/\n.git/\n";
+const UNDOS_KEPT: usize = 20;
+const UNDOS_MAX_BYTES: usize = 128 * 1024 * 1024;
 
-/// The "before" picture of each chat's turn under way, by chat id (tree-only until end sees edits).
-struct Pending {
-    repo: PathBuf,
-    project: PathBuf,
-    n: u64,
-    before_tree: String,
-}
+struct Pending { repo: PathBuf, project: PathBuf, n: u64, before_tree: String }
 
 static PENDING: LazyLock<Mutex<HashMap<String, Pending>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-static IN_FLIGHT: LazyLock<Mutex<HashMap<String, std::sync::Arc<(Mutex<bool>, std::sync::Condvar)>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-/// Projects whose picture took too long, by their snapshot repository, and when that was.
+static IN_FLIGHT: LazyLock<Mutex<HashMap<String, Arc<(Mutex<bool>, Condvar)>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static RESTING: LazyLock<Mutex<HashMap<PathBuf, Instant>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static TAKEN: AtomicU32 = AtomicU32::new(0);
-/// One lock per chat's index: a chat's pictures are taken one at a time (a turn's "after" and the next turn's
-/// "before" can meet), so one never takes away the other's git lock file or reads its index half written.
-static INDEXES: LazyLock<Mutex<HashMap<PathBuf, std::sync::Weak<Mutex<()>>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static INDEXES: LazyLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static UNDOS: LazyLock<Mutex<Vec<(String, Undo)>>> = LazyLock::new(|| Mutex::new(Vec::new()));
 
-fn index_lock(index: &PathBuf) -> std::sync::Arc<Mutex<()>> {
+fn index_lock(index: &PathBuf) -> Arc<Mutex<()>> {
     let mut map = INDEXES.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(arc) = map.get(index).and_then(|w| w.upgrade()) {
-        return arc;
-    }
+    if let Some(arc) = map.get(index).and_then(Weak::upgrade) { return arc; }
     map.retain(|_, w| w.strong_count() > 0);
-    let arc = std::sync::Arc::new(Mutex::new(()));
-    map.insert(index.clone(), std::sync::Arc::downgrade(&arc));
+    let arc = Arc::new(Mutex::new(()));
+    map.insert(index.clone(), Arc::downgrade(&arc));
     arc
 }
 
-/// One picture: the commit in the snapshot repository and the tree it holds (two pictures with one tree are the same
-/// files, whatever their commits).
+/// Snapshot commit and tree hash inside a project's bare snapshot repository.
 #[derive(Clone, Debug)]
-pub struct Snap {
-    pub repo: PathBuf,
-    pub commit: String,
-    pub tree: String,
-}
+pub struct Snap { pub repo: PathBuf, pub commit: String, pub tree: String }
 
-/// One file a turn changed.
+/// One changed file between two snapshots.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Change {
     pub path: String,
     pub old: Option<String>,
     pub status: char,
-    /// lines added and removed; None for a binary file
     pub add: Option<u64>,
     pub del: Option<u64>,
 }
@@ -94,33 +61,23 @@ pub struct Change {
 impl Change {
     fn json(&self) -> Value {
         let mut v = json!({"path": self.path, "status": self.status.to_string(), "add": self.add, "del": self.del});
-        if let Some(old) = &self.old {
-            v["old"] = json!(old);
-        }
+        if let Some(old) = &self.old { v["old"] = json!(old); }
         v
     }
 }
 
-/// Where the snapshot repositories are.
-fn root() -> PathBuf {
-    paths::work("turns")
-}
+fn root() -> PathBuf { paths::work("turns") }
+fn safe_id(chat: &str) -> String { chat.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).take(64).collect() }
+fn text(b: Vec<u8>) -> String { String::from_utf8_lossy(&b).trim().into() }
+fn err_json(why: &str) -> Value { json!({"ok": false, "error": why}) }
 
-/// A name git takes in a ref and a file name: a chat id's letters, digits, `-` and `_` only.
-fn safe_id(chat: &str) -> String {
-    chat.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(64).collect()
-}
-
-/// The snapshot repository of a project folder, under `root`.
+/// Snapshot repository path for `project` under `root`.
 pub fn repo_for(root: &Path, project: &Path) -> PathBuf {
     let canon = project.canonicalize().unwrap_or_else(|_| project.to_path_buf());
-    let hash = Sha256::digest(canon.to_string_lossy().as_bytes());
-    let key: String = hash.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    let key: String = Sha256::digest(canon.to_string_lossy().as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
     root.join(format!("{key}.git"))
 }
 
-/// A folder no picture is taken of: the home folder, a folder above it, or the top of a disk. Its files are the
-/// user's whole life, not a project, and hashing them would fill the disk before the time limit stopped it.
 fn too_wide(project: &Path) -> bool {
     let canon = project.canonicalize().unwrap_or_else(|_| project.to_path_buf());
     let home = paths::home_dir();
@@ -128,78 +85,49 @@ fn too_wide(project: &Path) -> bool {
     canon.parent().is_none() || (!home.as_os_str().is_empty() && home.starts_with(&canon))
 }
 
-/// A 40-digit commit name, as the window sends them back.
-pub fn is_sha(s: &str) -> bool {
-    s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
-}
+/// Whether `s` is a 40-char hexadecimal git SHA.
+pub fn is_sha(s: &str) -> bool { s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()) }
 
-/// Git, on the snapshot repository `repo` (and the project as its work tree, with `index` as its index, when given).
-/// Started in the project (git reads only there) or in the repository. None of the user's git settings count: no
-/// global or system config (no filters, hooks, line-ending changes or other programs of theirs run), and no git
-/// variables from the app's own environment. With `limit`, a git still running then is ended: Err("slow").
 fn git(repo: &Path, work: Option<&Path>, index: Option<&Path>, args: &[&str], limit: Option<Duration>) -> Result<Vec<u8>, String> {
     let mut cmd = Command::new("git");
     cmd.args(crate::projects::GIT_SAFE)
         .args(["-c", "safe.directory=*", "-c", "core.autocrlf=false", "-c", "core.safecrlf=false", "-c", "core.quotepath=false"])
         .arg(format!("--git-dir={}", repo.display()));
-    if let Some(w) = work {
-        cmd.arg(format!("--work-tree={}", w.display())).current_dir(w);
-    } else {
-        cmd.current_dir(repo);
-    }
+    if let Some(w) = work { cmd.arg(format!("--work-tree={}", w.display())).current_dir(w); }
+    else { cmd.current_dir(repo); }
     cmd.args(args);
     for var in ["GIT_DIR", "GIT_WORK_TREE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_INDEX_FILE", "GIT_CEILING_DIRECTORIES"] {
         cmd.env_remove(var);
     }
-    if let Some(i) = index {
-        cmd.env("GIT_INDEX_FILE", i);
-    }
-    // a file that is never made: no global settings of the user's (git 2.32 and newer)
-    let none = repo.parent().unwrap_or(repo).join("no-global.gitconfig");
-    cmd.env("GIT_CONFIG_GLOBAL", none)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GCM_INTERACTIVE", "never")
-        .env("GIT_ASKPASS", "")
-        .env("SSH_ASKPASS", "")
-        .env("SSH_ASKPASS_REQUIRE", "never")
-        .env("GIT_AUTHOR_NAME", "Fridae")
-        .env("GIT_AUTHOR_EMAIL", "fridae@localhost")
-        .env("GIT_COMMITTER_NAME", "Fridae")
-        .env("GIT_COMMITTER_EMAIL", "fridae@localhost");
+    if let Some(i) = index { cmd.env("GIT_INDEX_FILE", i); }
+    cmd.env("GIT_CONFIG_GLOBAL", repo.parent().unwrap_or(repo).join("no-global.gitconfig"));
+    for (k, v) in [
+        ("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_TERMINAL_PROMPT", "0"), ("GCM_INTERACTIVE", "never"),
+        ("GIT_ASKPASS", ""), ("SSH_ASKPASS", ""), ("SSH_ASKPASS_REQUIRE", "never"),
+        ("GIT_AUTHOR_NAME", "Fridae"), ("GIT_AUTHOR_EMAIL", "fridae@localhost"),
+        ("GIT_COMMITTER_NAME", "Fridae"), ("GIT_COMMITTER_EMAIL", "fridae@localhost"),
+    ] { cmd.env(k, v); }
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     paths::quiet(&mut cmd);
     let mut child = cmd.start().map_err(|e| format!("Could not run git: {e}"))?;
     let read = |r: Option<Box<dyn Read + Send>>| thread::spawn(move || r.map(|r| read_most(r, MOST_READ)).unwrap_or_default());
     let out = read(child.stdout.take().map(|r| Box::new(r) as Box<dyn Read + Send>));
     let err = read(child.stderr.take().map(|r| Box::new(r) as Box<dyn Read + Send>));
-    let until = limit.map(|l| Instant::now() + l);
-    let mut polls: u8 = 0;
+    let (until, mut polls) = (limit.map(|l| Instant::now() + l), 0u8);
     let ok = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s.success(),
             Ok(None) if until.is_none_or(|u| Instant::now() < u) => {
-                let step_ms = if polls < 5 {
-                    polls += 1;
-                    2
-                } else {
-                    5
-                };
+                let step_ms = if polls < 5 { polls += 1; 2 } else { 5 };
                 thread::sleep(Duration::from_millis(step_ms));
             }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("slow".into());
-            }
+            _ => { let _ = child.kill(); let _ = child.wait(); return Err("slow".into()); }
         }
     };
     let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
-    if ok { Ok(out) } else { Err(String::from_utf8_lossy(&err).trim().to_string()) }
+    if ok { Ok(out) } else { Err(String::from_utf8_lossy(&err).trim().into()) }
 }
 
-/// Up to `cap` bytes of a git's output, the rest read and thrown away: a pipe closed early would end git by SIGPIPE,
-/// as a failure, and a long diff would then show nothing at all instead of its first files.
 fn read_most(mut r: impl Read, cap: u64) -> Vec<u8> {
     let mut out = Vec::new();
     let _ = (&mut r).take(cap).read_to_end(&mut out);
@@ -207,250 +135,160 @@ fn read_most(mut r: impl Read, cap: u64) -> Vec<u8> {
     out
 }
 
-fn text(b: Vec<u8>) -> String {
-    String::from_utf8_lossy(&b).trim().to_string()
-}
-
-/// The snapshot repository, made the first time it is needed.
 fn ensure(repo: &Path) -> Result<(), String> {
-    if repo.join("HEAD").is_file() {
-        return Ok(());
-    }
+    if repo.join("HEAD").is_file() { return Ok(()); }
     let parent = repo.parent().ok_or("no folder")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let mut cmd = Command::new("git");
-    cmd.args(crate::projects::GIT_SAFE).args(["init", "--bare", "-q"]).arg(repo).current_dir(parent).env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", parent.join("no-global.gitconfig"));
-    cmd.env_remove("GIT_DIR").env_remove("GIT_WORK_TREE");
+    cmd.args(crate::projects::GIT_SAFE).args(["init", "--bare", "-q"]).arg(repo).current_dir(parent)
+        .env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", parent.join("no-global.gitconfig"))
+        .env_remove("GIT_DIR").env_remove("GIT_WORK_TREE");
     paths::quiet(&mut cmd);
     let made = cmd.run_output().map_err(|e| e.to_string())?;
-    if !made.status.success() {
-        return Err(String::from_utf8_lossy(&made.stderr).trim().to_string());
-    }
+    if !made.status.success() { return Err(String::from_utf8_lossy(&made.stderr).trim().into()); }
     let info = repo.join("info");
     let _ = fs::create_dir_all(&info);
-    fs::write(info.join("exclude"), EXCLUDE).map_err(|e| e.to_string())?;
-    Ok(())
+    fs::write(info.join("exclude"), EXCLUDE).map_err(|e| e.to_string())
 }
 
 fn capture_tree(root: &Path, project: &Path, chat: &str) -> Result<(PathBuf, String), String> {
     let repo = repo_for(root, project);
     {
         let mut resting = RESTING.lock().unwrap();
-        match resting.get(&repo) {
-            Some(at) if at.elapsed() < REST => return Err("resting".into()),
-            Some(_) => {
-                resting.remove(&repo);
-            }
-            None => {}
+        if let Some(at) = resting.get(&repo) {
+            if at.elapsed() < REST { return Err("resting".into()); }
+            resting.remove(&repo);
         }
     }
     ensure(&repo)?;
     let chat = safe_id(chat);
-    let index = repo.join(format!("index-{chat}"));
-    let lock = repo.join(format!("index-{chat}.lock"));
+    let (index, lock) = (repo.join(format!("index-{chat}")), repo.join(format!("index-{chat}.lock")));
     let one_at_a_time = index_lock(&index);
     let _turn = one_at_a_time.lock().unwrap_or_else(|e| e.into_inner());
-    // a git ended mid-picture leaves its lock behind; only this chat's pictures use this index, one at a time
     let _ = fs::remove_file(&lock);
     if !index.exists() {
-        // a new chat on a project starts from another chat's index, so its first picture reads only what changed
-        let newest = fs::read_dir(&repo).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("index-") && !e.file_name().to_string_lossy().ends_with(".lock")).max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
-        if let Some(from) = newest {
-            let _ = fs::copy(from.path(), &index);
-        }
+        let newest = fs::read_dir(&repo).into_iter().flatten().flatten()
+            .filter(|e| { let n = e.file_name().to_string_lossy().into_owned(); n.starts_with("index-") && !n.ends_with(".lock") })
+            .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
+        if let Some(from) = newest { let _ = fs::copy(from.path(), &index); }
     }
     let started = Instant::now();
     match git(&repo, Some(project), Some(&index), &["add", "-A", "--ignore-errors"], Some(LIMIT)) {
-        Err(why) if why == "slow" => {
-            let _ = fs::remove_file(&lock);
-            RESTING.lock().unwrap().insert(repo, Instant::now());
-            return Err(why);
-        }
-        // git itself failed (a broken index, a full disk): no picture, rather than one of an index that may be
-        // stale. A broken index is thrown away, so the next picture reads the project afresh
-        Err(why) if why.lines().any(|l| l.starts_with("fatal:")) => {
-            let _ = fs::remove_file(&lock);
-            let _ = fs::remove_file(&index);
-            return Err(why);
-        }
-        // (a file that could not be read is left out, and the rest still counts)
+        Err(why) if why == "slow" => { let _ = fs::remove_file(&lock); RESTING.lock().unwrap().insert(repo, Instant::now()); return Err(why); }
+        Err(why) if why.lines().any(|l| l.starts_with("fatal:")) => { let _ = fs::remove_file(&lock); let _ = fs::remove_file(&index); return Err(why); }
         _ => {}
     }
     let left = LIMIT.saturating_sub(started.elapsed()).max(Duration::from_secs(2));
-    let tree = text(git(&repo, None, Some(&index), &["write-tree"], Some(left))?);
-    Ok((repo, tree))
+    Ok((repo.clone(), text(git(&repo, None, Some(&index), &["write-tree"], Some(left))?)))
 }
 
 fn commit_tree(repo: &Path, chat: &str, n: u64, tree: &str, which: &str, parent: Option<&str>) -> Result<String, String> {
     let label = format!("{chat} turn {n} {which}");
     let mut args = vec!["commit-tree", tree, "-m", label.as_str()];
-    if let Some(p) = parent {
-        args.extend(["-p", p]);
-    }
+    if let Some(p) = parent { args.extend(["-p", p]); }
     let commit = text(git(repo, None, None, &args, Some(Duration::from_secs(10)))?);
-    if !is_sha(&commit) {
-        return Err("no commit".into());
-    }
-    let name = format!("refs/fridae/{chat}/{n}");
-    git(repo, None, None, &["update-ref", &name, &commit], Some(Duration::from_secs(10)))?;
+    if !is_sha(&commit) { return Err("no commit".into()); }
+    git(repo, None, None, &["update-ref", &format!("refs/fridae/{chat}/{n}"), &commit], Some(Duration::from_secs(10)))?;
     Ok(commit)
 }
 
-/// Take a picture of `project` for chat `chat`'s turn `n`, in its snapshot repository under `root`; `parent` is the
-/// turn's "before" picture when this is its "after". The chat's index keeps each file's size and time, so only files
-/// that changed since its last picture are read again: after the first, a picture takes a moment.
+/// Take a snapshot of `project` for chat `chat`'s turn `n` under `root`.
 pub fn snapshot(root: &Path, project: &Path, chat: &str, n: u64, parent: Option<&str>) -> Result<Snap, String> {
     let (repo, tree) = capture_tree(root, project, chat)?;
     let commit = commit_tree(&repo, chat, n, &tree, if parent.is_some() { "after" } else { "before" }, parent)?;
     if TAKEN.fetch_add(1, Ordering::Relaxed) % GC_EVERY == GC_EVERY - 1 {
         let repo = repo.clone();
-        thread::spawn(move || {
-            let _ = git(&repo, None, None, &["gc", "--auto", "--quiet"], Some(Duration::from_secs(600)));
-        });
+        thread::spawn(move || { let _ = git(&repo, None, None, &["gc", "--auto", "--quiet"], Some(Duration::from_secs(600))); });
     }
     Ok(Snap { repo, commit, tree })
 }
 
-/// Splits git's `-z` output into its fields.
 fn fields(raw: &[u8]) -> Vec<String> {
     raw.split(|b| *b == 0).filter(|f| !f.is_empty()).map(|f| String::from_utf8_lossy(f).into_owned()).collect()
 }
 
-/// The files that differ between two pictures, with their lines added and removed, in git's order.
-/// Uses a single `git diff -M --raw --numstat -z` invocation instead of two separate diffs.
+/// Files differing between two commits in `repo`, with added/deleted line counts.
 pub fn changes(repo: &Path, before: &str, after: &str) -> Result<Vec<Change>, String> {
-    let limit = Some(Duration::from_secs(30));
-    let raw_out = git(repo, None, None, &["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", "--raw", "--numstat", "-z", before, after], limit)?;
+    let raw_out = git(repo, None, None, &["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", "--raw", "--numstat", "-z", before, after], Some(Duration::from_secs(30)))?;
     let raw_text = String::from_utf8_lossy(&raw_out);
-    let mut entries: Vec<(Option<String>, String, char)> = Vec::new();
-    let mut counts: HashMap<String, (Option<u64>, Option<u64>)> = HashMap::new();
+    let (mut entries, mut counts) = (Vec::new(), HashMap::new());
     let mut iter = raw_text.split_terminator('\0');
     while let Some(row) = iter.next() {
-        if row.is_empty() {
-            continue;
-        }
+        if row.is_empty() { continue; }
         if row.starts_with(':') {
-            // `--raw -z`: ":<old_mode> <new_mode> <old_sha> <new_sha> <status>\0<path>\0" (or \0<old>\0<new>\0 for R/C)
-            let raw_status = row.rsplit(' ').next().unwrap_or("");
-            let code = raw_status.chars().next().unwrap_or('M');
+            let code = row.rsplit(' ').next().unwrap_or("").chars().next().unwrap_or('M');
             let (old, path) = if matches!(code, 'R' | 'C') {
-                let old = iter.next().map(str::to_string);
-                let new = iter.next().unwrap_or("").to_string();
-                (old, new)
-            } else {
-                (None, iter.next().unwrap_or("").to_string())
-            };
-            // a copy is shown as a new file; a type change as a change
-            let status = match code {
-                'A' | 'C' => 'A',
-                'D' => 'D',
-                'R' => 'R',
-                _ => 'M',
-            };
+                (iter.next().map(str::to_string), iter.next().unwrap_or("").to_string())
+            } else { (None, iter.next().unwrap_or("").to_string()) };
+            let status = match code { 'A' | 'C' => 'A', 'D' => 'D', 'R' => 'R', _ => 'M' };
             entries.push((old.filter(|_| status == 'R'), path, status));
         } else {
-            // `--numstat -z`: "add\tdel\tpath", or for a rename/copy "add\tdel\t" followed by \0old\0new
             let mut parts = row.splitn(3, '\t');
-            let (Some(a), Some(d), Some(p)) = (parts.next(), parts.next(), parts.next()) else {
-                continue;
-            };
-            let path = if p.is_empty() {
-                let _old = iter.next();
-                iter.next().unwrap_or("").to_string()
-            } else {
-                p.to_string()
-            };
+            let (Some(a), Some(d), Some(p)) = (parts.next(), parts.next(), parts.next()) else { continue };
+            let path = if p.is_empty() { let _ = iter.next(); iter.next().unwrap_or("").to_string() } else { p.to_string() };
             counts.insert(path, (a.parse().ok(), d.parse().ok()));
         }
     }
-    let out = entries
-        .into_iter()
-        .map(|(old, path, status)| {
-            let (add, del) = counts.get(&path).cloned().unwrap_or((None, None));
-            Change { old, path, status, add, del }
-        })
-        .collect();
-    Ok(out)
+    Ok(entries.into_iter().map(|(old, path, status)| {
+        let (add, del) = counts.get(&path).copied().unwrap_or((None, None));
+        Change { old, path, status, add, del }
+    }).collect())
 }
 
-/// The `changes` event for a turn: its files (at most `MAX_FILES`, with `more` for the rest), or None when the turn
-/// changed nothing.
+/// Build the `changes` event payload for a turn, or None when nothing changed.
 pub fn event(n: u64, before: &Snap, after: &Snap) -> Option<Value> {
-    if before.tree == after.tree {
-        return None;
-    }
+    if before.tree == after.tree { return None; }
     let files = changes(&after.repo, &before.commit, &after.commit).ok()?;
-    if files.is_empty() {
-        return None;
-    }
+    if files.is_empty() { return None; }
     let more = files.len().saturating_sub(MAX_FILES);
     let mut ev = json!({"turn": n, "before": before.commit, "after": after.commit, "files": files.iter().take(MAX_FILES).map(Change::json).collect::<Vec<_>>()});
-    if more > 0 {
-        ev["more"] = json!(more);
-    }
+    if more > 0 { ev["more"] = json!(more); }
     Some(ev)
 }
 
-/// The project a picture can be taken of: a folder that is there, not too wide, with git installed.
 fn usable(project: Option<&str>) -> Option<PathBuf> {
     let p = PathBuf::from(project?.trim());
     (p.is_dir() && !too_wide(&p) && crate::projects::git_installed()).then_some(p)
 }
 
-fn await_in_flight(chat: &str) {
-    let gate = IN_FLIGHT.lock().unwrap().get(chat).cloned();
-    if let Some(pair) = gate {
-        let (lock, cvar) = &*pair;
-        let mut done = lock.lock().unwrap();
-        while !*done {
-            done = cvar.wait(done).unwrap();
-        }
-    }
+fn wait_gate(pair: &(Mutex<bool>, Condvar)) {
+    let mut done = pair.0.lock().unwrap();
+    while !*done { done = pair.1.wait(done).unwrap(); }
 }
 
-/// Captures only the pre-turn tree (2 git commands, no commit-tree/update-ref) into `PENDING`.
+fn await_in_flight(chat: &str) {
+    let gate = IN_FLIGHT.lock().unwrap().get(chat).cloned();
+    if let Some(pair) = gate { wait_gate(&pair); }
+}
+
+/// Capture the pre-turn tree into `PENDING`.
 pub fn begin(chat: &str, project: Option<&str>, n: u64) {
-    // tests' chats run no AI and change no files: no pictures of whatever folder a test names
-    if cfg!(test) {
-        return;
-    }
-    begin_in(&root(), chat, project, n);
+    if !cfg!(test) { begin_in(&root(), chat, project, n); }
 }
 
 fn begin_in(root: &Path, chat: &str, project: Option<&str>, n: u64) {
     PENDING.lock().unwrap().remove(chat);
     let Some(project) = usable(project) else { return };
     if let Ok((repo, before_tree)) = capture_tree(root, &project, chat) {
-        PENDING.lock().unwrap().insert(chat.to_string(), Pending { repo, project, n, before_tree });
+        PENDING.lock().unwrap().insert(chat.into(), Pending { repo, project, n, before_tree });
     }
 }
 
-/// Spawns `EFFECTS.await_pending` + `begin` asynchronously so AI launch never blocks on git indexing.
+/// Run `EFFECTS.await_pending` + `begin` asynchronously so AI launch never blocks on git indexing.
 pub fn begin_async(chat: &str, project: Option<&str>, n: u64) {
-    if cfg!(test) {
-        return;
-    }
-    let chat_s = chat.to_string();
-    let proj_s = project.map(str::to_string);
-    let pair = std::sync::Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    if cfg!(test) { return; }
+    let (chat_s, proj_s) = (chat.to_string(), project.map(str::to_string));
+    let pair = Arc::new((Mutex::new(false), Condvar::new()));
     let prev = IN_FLIGHT.lock().unwrap().insert(chat_s.clone(), pair.clone());
     thread::spawn(move || {
-        if let Some(old) = prev {
-            let (lock, cvar) = &*old;
-            let mut done = lock.lock().unwrap();
-            while !*done {
-                done = cvar.wait(done).unwrap();
-            }
-        }
+        if let Some(old) = prev { wait_gate(&old); }
         crate::orchestrator::EFFECTS.await_pending(&chat_s);
         begin(&chat_s, proj_s.as_deref(), n);
         let mut map = IN_FLIGHT.lock().unwrap();
-        if map.get(&chat_s).is_some_and(|p| std::sync::Arc::ptr_eq(p, &pair)) {
-            map.remove(&chat_s);
-        }
-        let (lock, cvar) = &*pair;
-        *lock.lock().unwrap() = true;
-        cvar.notify_all();
+        if map.get(&chat_s).is_some_and(|p| Arc::ptr_eq(p, &pair)) { map.remove(&chat_s); }
+        drop(map);
+        *pair.0.lock().unwrap() = true;
+        pair.1.notify_all();
     });
 }
 
@@ -459,34 +297,23 @@ pub fn has_pending(chat: &str) -> bool {
     PENDING.lock().unwrap().contains_key(chat) || IN_FLIGHT.lock().unwrap().contains_key(chat)
 }
 
-/// Canonicalize `p` if possible, falling back to normalized components when the folder does not yet exist.
 fn norm_dir(p: &Path) -> PathBuf {
     p.canonicalize().unwrap_or_else(|_| {
         let mut out = PathBuf::new();
         for c in p.components() {
-            match c {
-                std::path::Component::ParentDir => {
-                    out.pop();
-                }
-                std::path::Component::CurDir => {}
-                other => out.push(other),
-            }
+            match c { Component::ParentDir => { out.pop(); } Component::CurDir => {} other => out.push(other) }
         }
         out
     })
 }
 
-/// Whether restoring files in `project` is isolated from every directory in `active_dirs` (no containment overlap
-/// in either direction, preventing restore operations from clobbering active sibling/child worktrees or vice versa).
+/// Whether restoring files in `project` has no containment overlap with any directory in `active_dirs`.
 pub fn is_restore_isolated(project: &Path, active_dirs: &[PathBuf]) -> bool {
     let target = norm_dir(project);
-    !active_dirs.iter().any(|dir| {
-        let active = norm_dir(dir);
-        target.starts_with(&active) || active.starts_with(&target)
-    })
+    !active_dirs.iter().any(|dir| { let active = norm_dir(dir); target.starts_with(&active) || active.starts_with(&target) })
 }
 
-/// A turn of chat `chat` ended: skips commits completely on read-only turns; commits before/after only on diff.
+/// Finish a turn's snapshot; commits before/after only if the tree changed.
 pub fn end(chat: &str) -> Option<Value> {
     await_in_flight(chat);
     let Pending { repo, project, n, before_tree } = PENDING.lock().unwrap().remove(chat)?;
@@ -495,168 +322,102 @@ pub fn end(chat: &str) -> Option<Value> {
 
 fn end_in(root: &Path, repo: PathBuf, project: &Path, chat: &str, n: u64, before_tree: String) -> Option<Value> {
     let (after_repo, after_tree) = capture_tree(root, project, chat).ok()?;
-    if before_tree == after_tree {
-        return None;
-    }
+    if before_tree == after_tree { return None; }
     let before_commit = commit_tree(&repo, chat, n, &before_tree, "before", None).ok()?;
     let after_commit = commit_tree(&after_repo, chat, n, &after_tree, "after", Some(&before_commit)).ok()?;
-    let before = Snap { repo, commit: before_commit, tree: before_tree };
-    let after = Snap { repo: after_repo, commit: after_commit, tree: after_tree };
     crate::projects::invalidate_git_state(project);
-    event(n, &before, &after)
+    event(n, &Snap { repo, commit: before_commit, tree: before_tree }, &Snap { repo: after_repo, commit: after_commit, tree: after_tree })
 }
 
-/// A turn ended before its AI ran: waits briefly if begin_async is finishing, then drops its pending entry.
-pub fn forget(chat: &str) {
-    await_in_flight(chat);
-    PENDING.lock().unwrap().remove(chat);
-}
+/// Drop a pending snapshot when a turn ends before running.
+pub fn forget(chat: &str) { await_in_flight(chat); PENDING.lock().unwrap().remove(chat); }
 
-/// The turn number for a chat's next turn: one after the newest `changes` event in its log.
+/// Next turn number for a chat's log.
 pub fn next_turn(log: &[Value]) -> u64 {
     log.iter().filter(|e| e["kind"] == "changes").filter_map(|e| e["turn"].as_u64()).max().unwrap_or(0) + 1
 }
 
-/// One file's diff from `git diff`'s output for it: from its first `@@` line on (no `diff --git`, index, ---, +++).
 fn hunks(chunk: &[&str]) -> String {
-    match chunk.iter().position(|l| l.starts_with("@@")) {
-        Some(at) => chunk[at..].join("\n"),
-        None => String::new(),
-    }
+    chunk.iter().position(|l| l.starts_with("@@")).map_or_else(String::new, |at| chunk[at..].join("\n"))
 }
 
-/// GET /api/changes: each file that differs between two pictures of a chat's project, with its diff. The two may
-/// be several turns apart (the window's "whole chat").
+/// GET /api/changes: changed files and diffs between two snapshot commits.
 pub fn api(project: Option<&str>, before: &str, after: &str) -> Value {
-    if !is_sha(before) || !is_sha(after) {
-        return json!({"ok": false, "error": "Those changes could not be found."});
-    }
+    if !is_sha(before) || !is_sha(after) { return err_json("Those changes could not be found."); }
     let (before, after) = (before.to_ascii_lowercase(), after.to_ascii_lowercase());
     match find_repo(&root(), project, &before, &after) {
         Some(repo) => diff_files(&repo, &before, &after),
-        None => json!({"ok": false, "error": "The changes from this chat are no longer kept on this computer."}),
+        None => err_json("The changes from this chat are no longer kept on this computer."),
     }
 }
 
-/// The snapshot repository that holds both pictures: the project's first, then any other (a project folder that was
-/// moved or renamed since). None when no repository has them.
 fn find_repo(root: &Path, project: Option<&str>, before: &str, after: &str) -> Option<PathBuf> {
     let first = project.map(|p| repo_for(root, Path::new(p)));
-    let mut all: Vec<PathBuf> = fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "git") && p.join("HEAD").is_file()).collect();
-    if let Some(f) = &first {
-        all.retain(|p| p != f);
-        all.insert(0, f.clone());
-    }
+    let mut all: Vec<_> = fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "git") && p.join("HEAD").is_file()).collect();
+    if let Some(f) = &first { all.retain(|p| p != f); all.insert(0, f.clone()); }
     let has = |repo: &Path, sha: &str| git(repo, None, None, &["cat-file", "-e", &format!("{sha}^{{commit}}")], Some(Duration::from_secs(10))).is_ok();
     all.into_iter().filter(|r| r.join("HEAD").is_file()).find(|r| has(r, before) && has(r, after))
 }
 
-/// Each changed file between two commits of `repo`, with its diff (empty and `big` when too long to show).
+/// Changed files with unified diffs between two commits of `repo`.
 pub fn diff_files(repo: &Path, before: &str, after: &str) -> Value {
-    let files = match changes(repo, before, after) {
-        Ok(f) => f,
-        Err(_) => return json!({"ok": false, "error": "The changes could not be read."}),
-    };
-    let patch = git(repo, None, None, &["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", "-U3", before, after], Some(Duration::from_secs(60))).unwrap_or_default();
-    let patch = String::from_utf8_lossy(&patch);
-    // the patch, one piece per file, in the order git lists the files
+    let Ok(files) = changes(repo, before, after) else { return err_json("The changes could not be read."); };
+    let patch_bytes = git(repo, None, None, &["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", "-U3", before, after], Some(Duration::from_secs(60))).unwrap_or_default();
+    let patch = String::from_utf8_lossy(&patch_bytes);
     let mut chunks: Vec<Vec<&str>> = Vec::new();
     for line in patch.split('\n') {
-        if line.starts_with("diff --git ") {
-            chunks.push(vec![line]);
-        } else if let Some(c) = chunks.last_mut() {
-            c.push(line);
-        }
+        if line.starts_with("diff --git ") { chunks.push(vec![line]); }
+        else if let Some(c) = chunks.last_mut() { c.push(line); }
     }
-    if chunks.last().is_some_and(|c| c.last() == Some(&"")) {
-        chunks.last_mut().unwrap().pop();
-    }
+    if chunks.last().is_some_and(|c| c.last() == Some(&"")) { chunks.last_mut().unwrap().pop(); }
     let ends_with = |c: &Vec<&str>, path: &str| c.first().is_some_and(|h| h.ends_with(&format!(" b/{path}")));
-    let out: Vec<Value> = files
-        .iter()
-        .enumerate()
-        .map(|(i, f)| {
-            // the piece in the same place, unless its header names another file (then the one that names this one)
-            let chunk = chunks.get(i).filter(|c| ends_with(c, &f.path) || !chunks.iter().any(|c| ends_with(c, &f.path))).or_else(|| chunks.iter().find(|c| ends_with(c, &f.path)));
-            let binary = f.add.is_none() && f.del.is_none();
-            let diff = if binary { String::new() } else { chunk.map(|c| hunks(c)).unwrap_or_default() };
-            let lines = f.add.unwrap_or(0) + f.del.unwrap_or(0);
-            let big = !binary && (lines as usize > BIG_LINES || diff.len() > BIG_BYTES || diff.lines().count() > BIG_LINES || (chunk.is_none() && lines > 0));
-            let mut v = f.json();
-            v["binary"] = json!(binary);
-            v["big"] = json!(big);
-            v["diff"] = json!(if big { String::new() } else { diff });
-            v
-        })
-        .collect();
+    let out: Vec<_> = files.iter().enumerate().map(|(i, f)| {
+        let chunk = chunks.get(i).filter(|c| ends_with(c, &f.path) || !chunks.iter().any(|c| ends_with(c, &f.path)))
+            .or_else(|| chunks.iter().find(|c| ends_with(c, &f.path)));
+        let binary = f.add.is_none() && f.del.is_none();
+        let diff = if binary { String::new() } else { chunk.map(|c| hunks(c)).unwrap_or_default() };
+        let lines = f.add.unwrap_or(0) + f.del.unwrap_or(0);
+        let big = !binary && (lines as usize > BIG_LINES || diff.len() > BIG_BYTES || diff.lines().count() > BIG_LINES || (chunk.is_none() && lines > 0));
+        let mut v = f.json();
+        (v["binary"], v["big"], v["diff"]) = (json!(binary), json!(big), json!(if big { "" } else { &diff }));
+        v
+    }).collect();
     json!({"ok": true, "files": out})
 }
 
-/// The project a chat belongs to, from its saved file (for a chat that is not open).
+/// Project path of a saved chat from its disk file.
 pub fn saved_project(chat: &str) -> Option<String> {
     let file = paths::work("chats").join(format!("{}.json", paths::base_name(chat)));
-    let d: Value = serde_json::from_str(&fs::read_to_string(file).ok()?).ok()?;
-    d["project"].as_str().map(str::to_string)
+    serde_json::from_str::<Value>(&fs::read_to_string(file).ok()?).ok()?["project"].as_str().map(str::to_string)
 }
 
-/// One file's bytes as a revert found or left it, and whether it could be run (git's 100755).
 #[derive(Clone, Debug, PartialEq)]
-struct Kept {
-    bytes: Vec<u8>,
-    exec: bool,
-}
+struct Kept { bytes: Vec<u8>, exec: bool }
+struct Undo { project: PathBuf, files: Vec<(String, Option<Kept>)> }
 
-/// What a revert replaced, so "Put it back" can write it again: the project, and each file it wrote with what was
-/// there before (None: there was no such file).
-struct Undo {
-    project: PathBuf,
-    files: Vec<(String, Option<Kept>)>,
-}
+fn undo_bytes(u: &Undo) -> usize { u.files.iter().map(|(_, k)| k.as_ref().map_or(0, |x| x.bytes.len())).sum() }
 
-/// The newest reverts' undos, by their token. Only kept while the app runs: "Put it back" is offered right after,
-/// bounded both by entry count and total retained bytes so large reverted files cannot pin gigabytes of RAM.
-static UNDOS: LazyLock<Mutex<Vec<(String, Undo)>>> = LazyLock::new(|| Mutex::new(Vec::new()));
-const UNDOS_KEPT: usize = 20;
-const UNDOS_MAX_BYTES: usize = 128 * 1024 * 1024;
-
-fn undo_bytes(u: &Undo) -> usize {
-    u.files.iter().map(|(_, k)| k.as_ref().map_or(0, |x| x.bytes.len())).sum()
-}
-
-/// A path as the changes name it: relative to the project, each part a plain name (no `..`, no root, no drive).
 fn plain_rel(rel: &str) -> bool {
-    !rel.is_empty() && rel.len() < 4096 && !rel.contains('\0') && Path::new(rel).components().all(|c| matches!(c, std::path::Component::Normal(_)))
+    !rel.is_empty() && rel.len() < 4096 && !rel.contains('\0') && Path::new(rel).components().all(|c| matches!(c, Component::Normal(_)))
 }
 
-/// Where `rel` is inside `project`, refused when it climbs out, passes through a link, or is a link or a folder itself.
-/// The folders above it that are not there yet are fine: a revert may bring back a file in a folder that was deleted.
 fn inside(project: &Path, rel: &str) -> Result<PathBuf, String> {
-    if !plain_rel(rel) {
-        return Err("That file is outside the project.".into());
-    }
+    if !plain_rel(rel) { return Err("That file is outside the project.".into()); }
     let root = project.canonicalize().map_err(|_| "The project's folder isn't there any more.".to_string())?;
     let mut at = root.clone();
     let parts: Vec<_> = Path::new(rel).components().collect();
     for (i, part) in parts.iter().enumerate() {
         at.push(part.as_os_str());
         let Ok(meta) = fs::symlink_metadata(&at) else { continue };
-        if meta.file_type().is_symlink() {
-            return Err("That file is reached through a link, so it isn't changed here.".into());
-        }
-        if i + 1 < parts.len() && !meta.is_dir() {
-            return Err("That file's folder is a file now.".into());
-        }
-        if i + 1 == parts.len() && meta.is_dir() {
-            return Err("That is a folder now, not a file.".into());
-        }
+        if meta.file_type().is_symlink() { return Err("That file is reached through a link, so it isn't changed here.".into()); }
+        if i + 1 < parts.len() && !meta.is_dir() { return Err("That file's folder is a file now.".into()); }
+        if i + 1 == parts.len() && meta.is_dir() { return Err("That is a folder now, not a file.".into()); }
     }
-    if !at.starts_with(&root) {
-        return Err("That file is outside the project.".into());
-    }
+    if !at.starts_with(&root) { return Err("That file is outside the project.".into()); }
     Ok(at)
 }
 
-/// The file at `at` as it is now (None when it isn't there).
 fn kept_now(at: &Path) -> Result<Option<Kept>, String> {
     match fs::symlink_metadata(at) {
         Err(_) => Ok(None),
@@ -665,36 +426,28 @@ fn kept_now(at: &Path) -> Result<Option<Kept>, String> {
             #[cfg(unix)]
             let exec = std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0;
             #[cfg(not(unix))]
-            let exec = { let _ = &m; false };
-            if m.len() > MOST_READ {
-                return Err("That file is too big to put back from here.".into());
-            }
+            let exec = false;
+            if m.len() > MOST_READ { return Err("That file is too big to put back from here.".into()); }
             Ok(Some(Kept { bytes: fs::read(at).map_err(|e| format!("The file couldn't be read: {e}"))?, exec }))
         }
     }
 }
 
-/// The file `rel` in a picture (None when the picture has no such file). A link or a submodule in it is refused.
 fn kept_in(repo: &Path, commit: &str, rel: &str) -> Result<Option<Kept>, String> {
     let limit = Some(Duration::from_secs(20));
     let row = git(repo, None, None, &["--literal-pathspecs", "ls-tree", "-z", commit, "--", rel], limit).map_err(|_| "The changes from this chat are no longer kept on this computer.".to_string())?;
-    // "mode type sha\tpath"
     let Some(row) = fields(&row).into_iter().find(|r| r.split_once('\t').is_some_and(|(_, p)| p == rel)) else { return Ok(None) };
     let mut head = row.split('\t').next().unwrap_or("").split(' ');
     let (mode, kind, sha) = (head.next().unwrap_or(""), head.next().unwrap_or(""), head.next().unwrap_or(""));
     if kind != "blob" || !matches!(mode, "100644" | "100755") || !is_sha(sha) {
         return Err("That file was a link or another project, so it isn't put back.".into());
     }
-    let size: u64 = text(git(repo, None, None, &["cat-file", "-s", sha], limit)?).parse().unwrap_or(u64::MAX);
-    if size > MOST_READ {
+    if text(git(repo, None, None, &["cat-file", "-s", sha], limit)?).parse().unwrap_or(u64::MAX) > MOST_READ {
         return Err("That file is too big to put back from here.".into());
     }
-    let bytes = git(repo, None, None, &["cat-file", "blob", sha], limit)?;
-    Ok(Some(Kept { bytes, exec: mode == "100755" }))
+    Ok(Some(Kept { bytes: git(repo, None, None, &["cat-file", "blob", sha], limit)?, exec: mode == "100755" }))
 }
 
-/// Writes `what` at `at` (or deletes the file, for None): through a new file beside it that then takes its place, so
-/// a link put there meanwhile is replaced, never followed.
 fn write_kept(at: &Path, what: Option<&Kept>) -> Result<(), String> {
     let Some(k) = what else {
         return match fs::remove_file(at) {
@@ -702,10 +455,8 @@ fn write_kept(at: &Path, what: Option<&Kept>) -> Result<(), String> {
             _ => Ok(()),
         };
     };
-    if let Ok(meta) = fs::symlink_metadata(at) {
-        if meta.file_type().is_symlink() {
-            return Err("Refusing to follow a link inside the project.".into());
-        }
+    if let Ok(meta) = fs::symlink_metadata(at) && meta.file_type().is_symlink() {
+        return Err("Refusing to follow a link inside the project.".into());
     }
     let dir = at.parent().ok_or("no folder")?;
     fs::create_dir_all(dir).map_err(|e| format!("The file's folder couldn't be made: {e}"))?;
@@ -717,27 +468,19 @@ fn write_kept(at: &Path, what: Option<&Kept>) -> Result<(), String> {
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = fs::symlink_metadata(at).map(|m| m.permissions().mode() & 0o777).unwrap_or(0o644);
-            let mode = if k.exec { mode | 0o111 } else { mode & !0o111 };
-            fs::set_permissions(&tmp, fs::Permissions::from_mode(mode))?;
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(if k.exec { mode | 0o111 } else { mode & !0o111 }))?;
         }
         fs::rename(&tmp, at)
     })();
-    if let Err(e) = wrote {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("The file couldn't be written: {e}"));
-    }
+    if let Err(e) = wrote { let _ = fs::remove_file(&tmp); return Err(format!("The file couldn't be written: {e}")); }
     Ok(())
 }
 
-/// Writes each file, and when one fails, puts the ones already written back as they were.
 fn write_all(project: &Path, files: &[(String, Option<Kept>)], was: &[(String, Option<Kept>)]) -> Result<(), String> {
     for (i, (rel, what)) in files.iter().enumerate() {
-        let done = inside(project, rel).and_then(|at| write_kept(&at, what.as_ref()));
-        if let Err(why) = done {
+        if let Err(why) = inside(project, rel).and_then(|at| write_kept(&at, what.as_ref())) {
             for (rel, old) in was.iter().take(i) {
-                if let Ok(at) = inside(project, rel) {
-                    let _ = write_kept(&at, old.as_ref());
-                }
+                if let Ok(at) = inside(project, rel) { let _ = write_kept(&at, old.as_ref()); }
             }
             return Err(why);
         }
@@ -745,90 +488,59 @@ fn write_all(project: &Path, files: &[(String, Option<Kept>)], was: &[(String, O
     Ok(())
 }
 
-/// POST /api/changes/revert: the file `paths` (one, or a renamed file's old name and new) put back as it was in the
-/// picture `before`, in the chat's project folder only. The file must be one that differs between `before` and
-/// `after`, so only a file the chat changed is ever written or removed. What was there is kept: the answer's `undo`
-/// is the token "Put it back" sends.
+/// POST /api/changes/revert: revert changed file(s) to their state in `before`, returning an undo token.
 pub fn revert(project: Option<&str>, before: &str, after: &str, paths: &[String]) -> Value {
     revert_in(&root(), project, before, after, paths)
 }
 
 fn revert_in(root: &Path, project: Option<&str>, before: &str, after: &str, paths: &[String]) -> Value {
-    let fail = |why: &str| json!({"ok": false, "error": why});
-    if !is_sha(before) || !is_sha(after) || paths.is_empty() || paths.len() > 2 {
-        return fail("Those changes could not be found.");
-    }
-    let Some(project) = project.map(PathBuf::from).filter(|p| p.is_dir()) else { return fail("This chat's project folder isn't there any more.") };
-    if paths.iter().any(|p| !plain_rel(p)) {
-        return fail("That file is outside the project.");
-    }
+    if !is_sha(before) || !is_sha(after) || paths.is_empty() || paths.len() > 2 { return err_json("Those changes could not be found."); }
+    let Some(project) = project.map(PathBuf::from).filter(|p| p.is_dir()) else { return err_json("This chat's project folder isn't there any more.") };
+    if paths.iter().any(|p| !plain_rel(p)) { return err_json("That file is outside the project."); }
     let (before, after) = (before.to_ascii_lowercase(), after.to_ascii_lowercase());
-    let Some(repo) = find_repo(root, project.to_str(), &before, &after) else { return fail("The changes from this chat are no longer kept on this computer.") };
-    // only a file that differs between the two pictures (renames as a removed file and an added one)
+    let Some(repo) = find_repo(root, project.to_str(), &before, &after) else { return err_json("The changes from this chat are no longer kept on this computer.") };
     let mut args = vec!["--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", &before, &after, "--"];
     args.extend(paths.iter().map(String::as_str));
-    let changed = match git(&repo, None, None, &args, Some(Duration::from_secs(30))) {
-        Ok(out) => fields(&out),
-        Err(_) => return fail("The changes could not be read."),
-    };
-    if let Some(p) = paths.iter().find(|p| !changed.contains(p)) {
-        return fail(&format!("{p} wasn't changed here, so there is nothing to put back."));
-    }
-    let mut was = Vec::new();
-    let mut then = Vec::new();
+    let Ok(out) = git(&repo, None, None, &args, Some(Duration::from_secs(30))) else { return err_json("The changes could not be read."); };
+    let changed = fields(&out);
+    if let Some(p) = paths.iter().find(|p| !changed.contains(p)) { return err_json(&format!("{p} wasn't changed here, so there is nothing to put back.")); }
+    let (mut was, mut then) = (Vec::new(), Vec::new());
     for rel in paths {
-        let now = match inside(&project, rel).and_then(|at| kept_now(&at)) {
-            Ok(k) => k,
-            Err(why) => return fail(&why),
-        };
-        let old = match kept_in(&repo, &before, rel) {
-            Ok(k) => k,
-            Err(why) => return fail(&why),
-        };
+        let now = match inside(&project, rel).and_then(|at| kept_now(&at)) { Ok(k) => k, Err(why) => return err_json(&why) };
+        let old = match kept_in(&repo, &before, rel) { Ok(k) => k, Err(why) => return err_json(&why) };
         was.push((rel.clone(), now));
         then.push((rel.clone(), old));
     }
-    if let Err(why) = write_all(&project, &then, &was) {
-        return fail(&why);
-    }
+    if let Err(why) = write_all(&project, &then, &was) { return err_json(&why); }
     let token = crate::remote_common::random_hex(12);
     let mut undos = UNDOS.lock().unwrap_or_else(|e| e.into_inner());
     undos.push((token.clone(), Undo { project, files: was }));
     let over = undos.len().saturating_sub(UNDOS_KEPT);
     undos.drain(..over);
     let mut total: usize = undos.iter().map(|(_, u)| undo_bytes(u)).sum();
-    while undos.len() > 1 && total > UNDOS_MAX_BYTES {
-        total -= undo_bytes(&undos.remove(0).1);
-    }
+    while undos.len() > 1 && total > UNDOS_MAX_BYTES { total -= undo_bytes(&undos.remove(0).1); }
     json!({"ok": true, "undo": token})
 }
 
-/// POST /api/changes/put-back: undoes the revert with that token, writing back what it replaced. Only in the chat's
-/// own project folder (`project`), and with the same checks as the revert.
+/// POST /api/changes/put-back: undo a previous revert by token.
 pub fn put_back(project: Option<&str>, token: &str) -> Value {
-    let fail = |why: &str| json!({"ok": false, "error": why});
     let taken = {
         let mut undos = UNDOS.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(at) = undos.iter().position(|(t, _)| !token.is_empty() && t == token) else { return fail("That can't be put back any more.") };
+        let Some(at) = undos.iter().position(|(t, _)| !token.is_empty() && t == token) else { return err_json("That can't be put back any more.") };
         let same = |a: &Path, b: &str| a.canonicalize().ok().is_some_and(|a| Path::new(b).canonicalize().ok().is_some_and(|b| a == b));
-        if !project.is_some_and(|p| same(&undos[at].1.project, p)) {
-            return fail("That can't be put back any more.");
-        }
+        if !project.is_some_and(|p| same(&undos[at].1.project, p)) { return err_json("That can't be put back any more."); }
         undos.remove(at)
     };
     let mut now = Vec::new();
     for (rel, _) in &taken.1.files {
         match inside(&taken.1.project, rel).and_then(|at| kept_now(&at)) {
             Ok(k) => now.push((rel.clone(), k)),
-            Err(why) => {
-                UNDOS.lock().unwrap_or_else(|e| e.into_inner()).push(taken);
-                return fail(&why);
-            }
+            Err(why) => { UNDOS.lock().unwrap_or_else(|e| e.into_inner()).push(taken); return err_json(&why); }
         }
     }
     if let Err(why) = write_all(&taken.1.project, &taken.1.files, &now) {
         UNDOS.lock().unwrap_or_else(|e| e.into_inner()).push(taken);
-        return fail(&why);
+        return err_json(&why);
     }
     json!({"ok": true})
 }

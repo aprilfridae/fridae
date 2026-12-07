@@ -1,196 +1,125 @@
-//! Finished promos. The promo tool drops a card file when a render is done (and rewrites it when the
-//! promo is rendered again into the same folder); this tells the window, which puts it in the Promos
-//! tab's library with a line in the chat that asked for it, and does what the card's buttons ask.
-//! The tab's listing, New promo form and style previews are in promo_tab.rs.
-//!
-//!   work/promo-cards/<id>.json   {"id", "agent", "folder", "video", "cover", "caption_text",
-//!                                 "style", "duration", "check": {"passed", "problems", "notes"}, "created"}
-//!
-//! Card files stay: they are the only record of which files the window may play.
-//!
-//! Setup's "Promo engine" row also lives here: `rbx promo status --json` for its state, and
-//! `rbx promo install --json-progress` run in the background, its progress lines passed on as
-//! `promo_engine` events.
+//! Finished promo cards, media serving, file reveal/save/caption actions, and Setup's Promo engine install.
 
-use crate::paths::Start;
+use crate::{agents::{self, BUS}, attach, paths::{self, Start}};
+use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     fs,
     io::{BufRead, BufReader, Read},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{
-        LazyLock, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{LazyLock, Mutex, atomic::{AtomicU64, Ordering}},
     thread,
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use serde_json::{Value, json};
-
-use crate::{agents::{self, BUS}, attach, paths};
-
 pub const VIDEO_EXT: [&str; 4] = ["mp4", "mov", "mkv", "webm"];
 pub const AUDIO_EXT: [&str; 4] = ["mp3", "wav", "m4a", "ogg"];
+const IMAGE_EXT: [&str; 4] = ["jpg", "jpeg", "png", "webp"];
 
-fn dir() -> PathBuf {
-    paths::work("promo-cards")
-}
+fn dir() -> PathBuf { paths::work("promo-cards") }
 
-/// A card id is a plain file name stem: never a path the page could steer elsewhere.
 pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty() && !id.starts_with('.') && !id.contains("..") && !id.contains(['/', '\\', ':', '\0'])
 }
 
 fn card_in(dir: &Path, id: &str) -> Option<Value> {
-    if !valid_id(id) {
-        return None;
-    }
-    let text = fs::read_to_string(dir.join(format!("{id}.json"))).ok()?;
-    serde_json::from_str::<Value>(&text).ok().filter(Value::is_object)
+    if !valid_id(id) { return None; }
+    serde_json::from_str::<Value>(&fs::read_to_string(dir.join(format!("{id}.json"))).ok()?).ok().filter(Value::is_object)
 }
 
-fn card(id: &str) -> Option<Value> {
-    card_in(&dir(), id)
-}
+fn card(id: &str) -> Option<Value> { card_in(&dir(), id) }
+fn path_of(card: &Value, key: &str) -> Option<PathBuf> { card[key].as_str().filter(|s| !s.is_empty()).map(PathBuf::from) }
 
-fn path_of(card: &Value, key: &str) -> Option<PathBuf> {
-    card[key].as_str().filter(|s| !s.is_empty()).map(PathBuf::from)
-}
-
-/// A file the card names under `key`, only when it is inside the card's own folder (links followed, for one that is
-/// there), that folder is a promo's place (`own_folder`), and it has one of `kinds`' endings: a card names the promo it
-/// rendered, never any other file. Nothing when any of it cannot be told (a file that is not there, say).
 fn file_in_folder(card: &Value, key: &str, kinds: &[&str]) -> Option<PathBuf> {
     let (folder, file) = (path_of(card, "folder")?, path_of(card, key)?);
     let below = file.strip_prefix(&folder).ok()?;
-    let plain = folder.is_absolute() && below.components().count() > 0 && below.components().all(|c| matches!(c, std::path::Component::Normal(_)));
+    let plain = folder.is_absolute() && below.components().count() > 0 && below.components().all(|c| matches!(c, Component::Normal(_)));
     let ext = file.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
-    if !plain || !kinds.contains(&ext.as_str()) {
-        return None;
-    }
+    if !plain || !kinds.contains(&ext.as_str()) { return None; }
     let real_folder = own_folder(&folder)?;
     file.canonicalize().ok().filter(|real| real.starts_with(&real_folder)).map(|_| file)
 }
 
-/// Where a promo's folder may be: below the work folder (renders go to `work/promos`) or below a known project, the
-/// only places the promo tool writes (`rbxpaths.write_roots`).
 fn promo_roots() -> Vec<PathBuf> {
     let mut roots = vec![paths::PATHS.work.clone()];
     roots.extend(crate::projects::saved_paths().into_iter().map(PathBuf::from));
     roots
 }
 
-/// The card's folder with links followed, when it is a promo's place: on this computer's own disks, below one of
-/// `promo_roots`, and not in a folder of the app's own (`paths::app_protected`: the card files, the sign-in stand-ins).
-fn own_folder(folder: &Path) -> Option<PathBuf> {
-    own_folder_in(folder, &promo_roots())
-}
+fn own_folder(folder: &Path) -> Option<PathBuf> { own_folder_in(folder, &promo_roots()) }
 
 fn own_folder_in(folder: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
-    if !paths::on_local_disk(&folder.to_string_lossy()) {
-        return None;
-    }
+    if !paths::on_local_disk(&folder.to_string_lossy()) { return None; }
     let real = folder.canonicalize().ok()?;
     let real_roots = || roots.iter().filter(|r| paths::on_local_disk(&r.to_string_lossy())).filter_map(|r| r.canonicalize().ok());
-    let protected = paths::app_protected().into_iter().filter(|(_, dir)| *dir).filter_map(|(p, _)| p.canonicalize().ok()).any(|p| real.starts_with(p));
+    let protected = paths::app_protected().into_iter().filter(|(_, d)| *d).filter_map(|(p, _)| p.canonicalize().ok()).any(|p| real.starts_with(p));
     (!protected && real_roots().any(|r| real.starts_with(&r) && real != r)).then_some(real)
 }
 
-/// The file `/media/promo/<id>/<what>` may serve, and its type: only what the card names, in its own folder.
 fn media_in(dir: &Path, id: &str, what: &str) -> Option<(PathBuf, &'static str)> {
     let card = card_in(dir, id)?;
     match what {
         "video" => Some((file_in_folder(&card, "video", &VIDEO_EXT)?, "video/mp4")),
-        "cover" => Some((file_in_folder(&card, "cover", &["jpg", "jpeg", "png", "webp"])?, "image/jpeg")),
+        "cover" => Some((file_in_folder(&card, "cover", &IMAGE_EXT)?, "image/jpeg")),
         _ => None,
     }
 }
 
-pub fn media(id: &str, what: &str) -> Option<(PathBuf, &'static str)> {
-    media_in(&dir(), id, what)
-}
+/// Resolve `/media/promo/<id>/<what>` within the card's own folder.
+pub fn media(id: &str, what: &str) -> Option<(PathBuf, &'static str)> { media_in(&dir(), id, what) }
 
-/// Which chat shows the card: the one that made it, or "" for whichever chat is in front.
+/// Target chat for a promo card (its originating chat if still open, else `""` for frontmost).
 pub fn card_route_target(wanted: &str, exists: impl Fn(&str) -> bool) -> String {
-    if !wanted.is_empty() && exists(wanted) { wanted.to_string() } else { String::new() }
+    if !wanted.is_empty() && exists(wanted) { wanted.into() } else { String::new() }
 }
 
-/// The command that shows a file selected in the system's file browser. Linux: the file managers' shared D-Bus call
-/// (`org.freedesktop.FileManager1.ShowItems`, answered by Nautilus, Dolphin, Nemo, Thunar and others) through GLib's
-/// `gdbus`; `reveal_fallback` opens the folder when nothing answers it.
+/// OS command to reveal a file selected in the system file manager.
 pub fn reveal_cmd(path: &str) -> (String, Vec<String>) {
-    if cfg!(target_os = "macos") {
-        ("open".into(), vec!["-R".into(), path.into()])
-    } else if cfg!(windows) {
-        // the path in quotes and passed as written (`reveal_path`): Explorer splits its own words at commas, so a comma
-        // in a name would otherwise start another option or open the folder before it
-        ("explorer".into(), vec![select_arg(path)])
-    } else {
+    if cfg!(target_os = "macos") { ("open".into(), vec!["-R".into(), path.into()]) }
+    else if cfg!(windows) { ("explorer".into(), vec![select_arg(path)]) }
+    else {
         let items = format!("['{}']", file_uri(path));
         let args = ["call", "--session", "--dest", "org.freedesktop.FileManager1", "--object-path", "/org/freedesktop/FileManager1", "--method", "org.freedesktop.FileManager1.ShowItems", &items, ""];
-        ("gdbus".into(), args.iter().map(|a| a.to_string()).collect())
+        ("gdbus".into(), args.into_iter().map(str::to_string).collect())
     }
 }
 
-/// Explorer's `/select,"<path>"` for a path, with Windows' own backslashes (Explorer does not take `C:/x/y`, which
-/// the page may send), and no backslash left at its end, where it would turn the closing quote into part of the name
-/// (a drive's own folder keeps one, doubled, so the quote still closes).
 fn select_arg(path: &str) -> String {
     let mut p = path.replace('/', "\\");
-    while p.ends_with('\\') {
-        p.pop();
-    }
-    if p.ends_with(':') {
-        p.push_str("\\\\");
-    }
+    while p.ends_with('\\') { p.pop(); }
+    if p.ends_with(':') { p.push_str("\\\\"); }
     format!("/select,\"{p}\"")
 }
 
-/// Linux, when no file manager answers the D-Bus call: the file's folder opened, with nothing selected.
 #[cfg_attr(not(any(test, all(unix, not(target_os = "macos")))), allow(dead_code))]
 fn reveal_fallback(path: &str) -> (String, Vec<String>) {
-    let parent = Path::new(path).parent().map(|p| p.display().to_string()).unwrap_or_else(|| ".".into());
-    ("xdg-open".into(), vec![parent])
+    ("xdg-open".into(), vec![Path::new(path).parent().map_or_else(|| ".".into(), |p| p.display().to_string())])
 }
 
-/// `file://` and the path with every byte outside letters, digits, `/`, `-`, `.`, `_` and `~` percent-encoded (so a
-/// quote or backslash in a name can never end the D-Bus argument's string).
 fn file_uri(path: &str) -> String {
     let mut out = String::from("file://");
     for b in path.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'.' | b'_' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
+        if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'.' | b'_' | b'~') { out.push(b as char); }
+        else { out.push_str(&format!("%{b:02X}")); }
     }
     out
 }
 
-/// Show a file selected in the system's file browser (Finder, Explorer, or a Linux file manager). Only a file on this
-/// computer's own disks (`paths::on_local_disk`), and never one with a quote in its name (no Windows file has one).
+/// Reveal a local file in Finder, Explorer, or the desktop file manager.
 pub fn reveal_path(path: &str) -> bool {
-    if !paths::on_local_disk(path) || path.contains('"') {
-        return false;
-    }
+    if !paths::on_local_disk(path) || path.contains('"') { return false; }
     let (cmd, args) = reveal_cmd(path);
     let mut c = Command::new(cmd);
     #[cfg(windows)]
-    for a in &args {
-        // as written: Rust's own quoting would wrap the whole `/select,"..."` in quotes again
-        std::os::windows::process::CommandExt::raw_arg(&mut c, a);
-    }
+    for a in &args { std::os::windows::process::CommandExt::raw_arg(&mut c, a); }
     #[cfg(not(windows))]
     c.args(args);
     paths::quiet(&mut c);
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-        if c.run_status().is_ok_and(|s| s.success()) {
-            return true;
-        }
+        c.stdout(Stdio::null()).stderr(Stdio::null());
+        if c.run_status().is_ok_and(|s| s.success()) { return true; }
         let (cmd, args) = reveal_fallback(path);
         return Command::new(cmd).args(args).start().is_ok();
     }
@@ -199,20 +128,17 @@ pub fn reveal_path(path: &str) -> bool {
 }
 
 fn reveal(card: &Value) -> bool {
-    let Some(video) = file_in_folder(card, "video", &VIDEO_EXT).filter(|p| p.exists()) else { return false };
-    reveal_path(&video.display().to_string())
+    file_in_folder(card, "video", &VIDEO_EXT).filter(|p| p.exists()).is_some_and(|v| reveal_path(&v.display().to_string()))
 }
 
-/// Copy the video to `dest`; with `extras`, the cover and caption beside it under the same base name.
 fn copy_out(card: &Value, dest: &Path, extras: bool) -> Result<(), String> {
     let video = file_in_folder(card, "video", &VIDEO_EXT).ok_or("The card names no video.")?;
     fs::copy(&video, dest).map_err(|e| format!("Could not copy the video: {e}"))?;
     if extras {
-        if let Some(cover) = file_in_folder(card, "cover", &["jpg", "jpeg", "png", "webp"]).filter(|p| p.exists()) {
+        if let Some(cover) = file_in_folder(card, "cover", &IMAGE_EXT).filter(|p| p.exists()) {
             fs::copy(cover, dest.with_extension("jpg")).map_err(|e| format!("Could not copy the cover: {e}"))?;
         }
         if let Some(folder) = path_of(card, "folder").and_then(|f| own_folder(&f)) {
-            // the caption itself, never a link in its place to some other file
             let caption = folder.join("caption.txt");
             if fs::symlink_metadata(&caption).is_ok_and(|m| m.is_file()) {
                 fs::copy(caption, dest.with_extension("txt")).map_err(|e| format!("Could not copy the caption: {e}"))?;
@@ -223,81 +149,65 @@ fn copy_out(card: &Value, dest: &Path, extras: bool) -> Result<(), String> {
 }
 
 fn save(card: &Value, extras: bool) -> Value {
-    let name = path_of(card, "folder").and_then(|f| f.file_name().map(|n| n.to_string_lossy().to_string())).unwrap_or_else(|| "promo".into());
-    let picked = paths::dialog::Dialog::new()
-        .title("Save the promo")
-        .directory(paths::home_dir().join("Downloads"))
-        .file_name(&format!("{name}.mp4"))
-        .filter("MP4 video", &["mp4"])
-        .save_file();
-    let Some(mut dest) = picked else { return json!({"ok": false, "cancelled": true}) };
-    if dest.extension().is_none() {
-        dest.set_extension("mp4");
-    }
+    let name = path_of(card, "folder").and_then(|f| f.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "promo".into());
+    let Some(mut dest) = paths::dialog::Dialog::new().title("Save the promo").directory(paths::home_dir().join("Downloads"))
+        .file_name(&format!("{name}.mp4")).filter("MP4 video", &["mp4"]).save_file()
+    else { return json!({"ok": false, "cancelled": true}) };
+    if dest.extension().is_none() { dest.set_extension("mp4"); }
     match copy_out(card, &dest, extras) {
         Ok(()) => json!({"ok": true, "path": dest.display().to_string()}),
         Err(e) => json!({"ok": false, "error": e}),
     }
 }
 
-/// A temporary name beside `path` that no other writer (another request, the promo tool) uses.
+#[cfg_attr(not(test), allow(dead_code))]
 fn tmp_beside(path: &Path) -> PathBuf {
     static N: AtomicU64 = AtomicU64::new(0);
-    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     path.with_file_name(format!(".{name}.{}-{}.tmp", std::process::id(), N.fetch_add(1, Ordering::Relaxed)))
 }
 
-/// Write `bytes` to `path` crash-safely through a synced temporary file, so a reader never finds half or empty bytes.
-pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> bool {
-    crate::paths::write_atomic_file(path, bytes, false).is_ok()
-}
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> bool { paths::write_atomic_file(path, bytes, false).is_ok() }
 
-/// Write the edited post caption back to caption.txt in the card's own folder.
 fn write_caption(card: &Value, text: &str) -> bool {
-    // only into a render's own folder: the one holding the card's video
     let Some(folder) = path_of(card, "folder").filter(|f| f.is_dir() && file_in_folder(card, "video", &VIDEO_EXT).is_some_and(|v| v.is_file())) else { return false };
     write_atomic(&folder.join("caption.txt"), text.as_bytes())
 }
 
-/// The card's own copy of the caption, so the library shows the edit after a restart. The watcher's note of
-/// the file is updated under the same lock, so the app's own edit is never taken for a new render.
 fn write_card_caption(dir: &Path, id: &str, text: &str, seen: &mut HashMap<String, SystemTime>) -> bool {
     let Some(mut card) = card_in(dir, id) else { return false };
     card["caption_text"] = json!(text);
     let path = dir.join(format!("{id}.json"));
     let Ok(bytes) = serde_json::to_vec_pretty(&card) else { return false };
-    if !write_atomic(&path, &bytes) {
-        return false;
-    }
-    if let Some(m) = mtime(&path) {
-        seen.insert(id.to_string(), m);
-    }
+    if !write_atomic(&path, &bytes) { return false; }
+    if let Some(m) = mtime(&path) { seen.insert(id.into(), m); }
     true
 }
 
 /// POST /api/promo {action: "reveal" | "save" | "caption", id, extras?, text?}
 pub fn act(body: &Value) -> Value {
-    let Some(card) = card(body["id"].as_str().unwrap_or("")) else { return json!({"ok": false, "error": "That promo is gone."}) };
+    let id = body["id"].as_str().unwrap_or("");
+    let Some(card) = card(id) else { return json!({"ok": false, "error": "That promo is gone."}) };
     match body["action"].as_str().unwrap_or("") {
         "reveal" => json!({"ok": reveal(&card)}),
         "save" => save(&card, body["extras"].as_bool().unwrap_or(false)),
         "caption" => {
             let text = body["text"].as_str().unwrap_or("");
             let on_disk = write_caption(&card, text);
-            let in_card = write_card_caption(&dir(), body["id"].as_str().unwrap_or(""), text, &mut SEEN.lock().unwrap());
+            let in_card = write_card_caption(&dir(), id, text, &mut SEEN.lock().unwrap());
             json!({"ok": on_disk && in_card})
         }
         _ => json!({"ok": false, "error": "Unknown action."}),
     }
 }
 
-/// POST /api/pick-files {kind: "clips" | "music" | "reference"}: paths the user chose, never copied.
+/// POST /api/pick-files {kind: "clips" | "music" | "reference"}
 pub fn pick_files(kind: &str) -> Vec<String> {
-    let dialog = paths::dialog::Dialog::new();
+    let d = paths::dialog::Dialog::new();
     let picked = match kind {
-        "clips" => dialog.title("Add clips").filter("Video", &VIDEO_EXT).pick_files(),
-        "music" => dialog.title("Choose music").filter("Audio", &AUDIO_EXT).pick_file().map(|p| vec![p]),
-        "reference" => dialog.title("Choose a reference video").filter("Video", &VIDEO_EXT).pick_file().map(|p| vec![p]),
+        "clips" => d.title("Add clips").filter("Video", &VIDEO_EXT).pick_files(),
+        "music" => d.title("Choose music").filter("Audio", &AUDIO_EXT).pick_file().map(|p| vec![p]),
+        "reference" => d.title("Choose a reference video").filter("Video", &VIDEO_EXT).pick_file().map(|p| vec![p]),
         _ => None,
     };
     picked.unwrap_or_default().into_iter().map(|p| p.display().to_string()).collect()
@@ -309,74 +219,46 @@ fn is_media(path: &Path) -> bool {
     VIDEO_EXT.contains(&ext.as_str()) || AUDIO_EXT.contains(&ext.as_str())
 }
 
-/// Files dropped on the window (not on Windows, see main.rs). Videos and music go to the message box as
-/// `[clip: <path>]` lines (by path, not copied). Returns false, leaving the page to handle the drop as before,
-/// when nothing dropped is media; other files dropped together with media are attached here, as the page would.
+/// Handle OS file drops onto the window, routing video/audio as clips and attaching other files.
 #[cfg_attr(windows, allow(dead_code))]
 pub fn dropped(files: Vec<PathBuf>) -> bool {
-    let (media, other): (Vec<PathBuf>, Vec<PathBuf>) = files.into_iter().partition(|p| is_media(p));
-    if media.is_empty() {
-        return false;
-    }
+    let (media, other): (Vec<_>, Vec<_>) = files.into_iter().partition(|p| is_media(p));
+    if media.is_empty() { return false; }
     BUS.put("clips", json!({"paths": media.iter().map(|p| p.display().to_string()).collect::<Vec<_>>()}));
     if !other.is_empty() {
-        thread::spawn(move || {
-            for path in other {
-                BUS.put("attached", attach::attach_path(&path));
-            }
-        });
+        thread::spawn(move || for path in other { BUS.put("attached", attach::attach_path(&path)); });
     }
     true
 }
 
 fn show(card: &Value) {
     let target = card_route_target(card["agent"].as_str().unwrap_or(""), |id| agents::get(id).is_some());
-    // the card goes under "card": the bus numbers its events with "id"
     BUS.put("promo", json!({"agent": target, "card": card}));
 }
 
-fn mtime(path: &Path) -> Option<SystemTime> {
-    fs::metadata(path).and_then(|m| m.modified()).ok()
-}
+fn mtime(path: &Path) -> Option<SystemTime> { fs::metadata(path).and_then(|m| m.modified()).ok() }
+fn secs(t: SystemTime) -> f64 { t.duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()) }
 
-fn secs(t: SystemTime) -> f64 {
-    t.duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
-}
-
-/// The card files in `dir`: (id, path, when the file last changed).
 pub(crate) fn card_files(dir: &Path) -> Vec<(String, PathBuf, SystemTime)> {
-    let entries = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path());
-    entries
+    fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path())
         .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
-        .filter_map(|p| {
-            let id = p.file_stem()?.to_string_lossy().to_string();
-            let m = mtime(&p)?;
-            valid_id(&id).then_some((id, p, m))
-        })
+        .filter_map(|p| { let id = p.file_stem()?.to_string_lossy().into_owned(); valid_id(&id).then(|| Some((id, p.clone(), mtime(&p)?))).flatten() })
         .collect()
 }
 
-/// A card as the page gets it: the file's contents plus `mtime`, which changes when it is rendered again.
+/// Read a promo card JSON and attach its `mtime` timestamp.
 pub fn card_at(dir: &Path, id: &str, m: SystemTime) -> Option<Value> {
     let mut card = card_in(dir, id)?;
     card["mtime"] = json!(secs(m));
     Some(card)
 }
 
-/// What is in `dir` now, without reporting any of it.
-fn snapshot(dir: &Path) -> HashMap<String, SystemTime> {
-    card_files(dir).into_iter().map(|(id, _, m)| (id, m)).collect()
-}
+fn snapshot(dir: &Path) -> HashMap<String, SystemTime> { card_files(dir).into_iter().map(|(id, _, m)| (id, m)).collect() }
 
-/// Cards that are new or were written again since the last look. A card that does not read yet (still being
-/// written) is not noted, so it is tried again next time.
 fn changed_cards(dir: &Path, seen: &mut HashMap<String, SystemTime>) -> Vec<Value> {
     let mut out = Vec::new();
     for (id, _, m) in card_files(dir) {
-        if seen.get(&id) == Some(&m) {
-            continue;
-        }
-        if let Some(card) = card_at(dir, &id, m) {
+        if seen.get(&id) != Some(&m) && let Some(card) = card_at(dir, &id, m) {
             seen.insert(id, m);
             out.push(card);
         }
@@ -384,49 +266,30 @@ fn changed_cards(dir: &Path, seen: &mut HashMap<String, SystemTime>) -> Vec<Valu
     out
 }
 
-/// Which card files the watcher has shown, and as of when.
 static SEEN: LazyLock<Mutex<HashMap<String, SystemTime>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Cards already there when the app starts were shown in an earlier run (the Promos tab lists them); new ones,
-/// and cards rendered again into the same folder, are shown as they arrive.
+/// Watch `work/promo-cards/` for new or re-rendered promo cards and publish them to the UI bus.
 pub fn watch() {
     let dir = dir();
     *SEEN.lock().unwrap() = snapshot(&dir);
     loop {
         thread::sleep(crate::agents::watch_nap());
         let cards = changed_cards(&dir, &mut SEEN.lock().unwrap());
-        for card in cards {
-            show(&card);
-        }
+        for card in cards { show(&card); }
     }
 }
 
 // ---------------------------------------------------------------- the promo engine install (Setup)
 
-/// The install running in the background, or how the last one ended.
-struct Install {
-    running: bool,
-    step: String,
-    fraction: f64,
-    error: String,
-    child: Option<Child>,
-    /// The app is closing: a running install is stopped and no new one starts.
-    stopping: bool,
-}
+#[derive(Default)]
+struct Install { running: bool, step: String, fraction: f64, error: String, child: Option<Child>, stopping: bool }
 
 static INSTALL: Mutex<Install> =
     Mutex::new(Install { running: false, step: String::new(), fraction: 0.0, error: String::new(), child: None, stopping: false });
 
-/// How an install run ended.
 #[derive(Debug, PartialEq)]
-enum Ending {
-    Ready,
-    /// Stopped by the app (it is closing), not a failure.
-    Stopped,
-    Failed(String),
-}
+enum Ending { Ready, Stopped, Failed(String) }
 
-/// `done` is the last line's (ready, missing), when it came; `code` the exit code (None when killed).
 fn ending(stopping: bool, done: Option<(bool, Vec<String>)>, code: Option<i32>, stderr: &str) -> Ending {
     match done {
         Some((true, _)) if code == Some(0) => Ending::Ready,
@@ -434,67 +297,43 @@ fn ending(stopping: bool, done: Option<(bool, Vec<String>)>, code: Option<i32>, 
         Some((_, missing)) if code == Some(0) => Ending::Failed(format!("The install finished, but these parts are still missing: {}.", missing.join(", "))),
         _ => match error_tail(stderr) {
             why if !why.is_empty() => Ending::Failed(why),
-            _ => Ending::Failed(format!("The install stopped (exit {}).", code.map(|c| c.to_string()).unwrap_or_else(|| "without a code".into()))),
+            _ => Ending::Failed(format!("The install stopped (exit {}).", code.map_or_else(|| "without a code".into(), |c| c.to_string()))),
         },
     }
 }
 
-/// The install command in its own process group (macOS), so stopping it also stops the npm, node and
-/// browser downloads it started. On Windows the tree is ended with taskkill /T.
 fn install_command() -> Command {
     let mut c = paths::cli(&["promo", "install", "--json-progress"]);
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        c.process_group(0);
-    }
+    #[cfg(unix)] { use std::os::unix::process::CommandExt; c.process_group(0); }
     c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     c
 }
 
-/// Stop the install and everything it started.
 pub(crate) fn kill_tree(child: &mut Child) {
     let pid = child.id().to_string();
     #[cfg(unix)]
-    let mut kill = {
-        let mut k = Command::new("kill");
-        k.args(["-KILL", "--", &format!("-{pid}")]);
-        k
-    };
+    let mut kill = { let mut k = Command::new("kill"); k.args(["-KILL", "--", &format!("-{pid}")]); k };
     #[cfg(windows)]
-    let mut kill = {
-        let mut k = Command::new("taskkill");
-        k.args(["/T", "/F", "/PID", &pid]);
-        k
-    };
+    let mut kill = { let mut k = Command::new("taskkill"); k.args(["/T", "/F", "/PID", &pid]); k };
     kill.stdout(Stdio::null()).stderr(Stdio::null());
     paths::quiet(&mut kill);
     let _ = kill.run_status();
-    let _ = child.kill(); // in case the group kill could not run
+    let _ = child.kill();
 }
 
-/// One line of `rbx promo install --json-progress`.
 #[derive(Debug, PartialEq)]
-pub(crate) enum EngineLine {
-    Progress(String, f64),
-    /// The last line: it has no "step".
-    Done(bool, Vec<String>),
-}
+pub(crate) enum EngineLine { Progress(String, f64), Done(bool, Vec<String>) }
 
 pub(crate) fn engine_line(line: &str) -> Option<EngineLine> {
     let v: Value = serde_json::from_str(line.trim()).ok().filter(Value::is_object)?;
     match v["step"].as_str() {
-        Some(step) => Some(EngineLine::Progress(step.to_string(), v["fraction"].as_f64().unwrap_or(0.0).clamp(0.0, 1.0))),
-        None => {
-            let missing = v["missing"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
-            Some(EngineLine::Done(v["ready"].as_bool().unwrap_or(false), missing))
-        }
+        Some(step) => Some(EngineLine::Progress(step.into(), v["fraction"].as_f64().unwrap_or(0.0).clamp(0.0, 1.0))),
+        None => Some(EngineLine::Done(v["ready"].as_bool().unwrap_or(false), v["missing"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect())),
     }
 }
 
-/// The last lines of what the install printed on failure, short enough for Setup.
 pub(crate) fn error_tail(text: &str) -> String {
-    let lines: Vec<&str> = text.trim().lines().collect();
+    let lines: Vec<_> = text.trim().lines().collect();
     let tail = lines[lines.len().saturating_sub(12)..].join("\n");
     let chars: Vec<char> = tail.chars().collect();
     chars[chars.len().saturating_sub(1500)..].iter().collect()
@@ -506,11 +345,10 @@ fn install_state() -> Value {
 }
 
 fn engine_status() -> Value {
-    let out = paths::cli(&["promo", "status", "--json"]).run_output();
-    let (engine, error) = match out {
+    let (engine, error) = match paths::cli(&["promo", "status", "--json"]).run_output() {
         Ok(o) if o.status.success() => match serde_json::from_slice::<Value>(&o.stdout) {
             Ok(v) if v.is_object() => (v, String::new()),
-            _ => (Value::Null, "The promo engine's status could not be read.".to_string()),
+            _ => (Value::Null, "The promo engine's status could not be read.".into()),
         },
         Ok(o) => (Value::Null, error_tail(&String::from_utf8_lossy(&o.stderr))),
         Err(e) => (Value::Null, format!("Could not run the tools: {e}")),
@@ -518,16 +356,11 @@ fn engine_status() -> Value {
     json!({"ok": error.is_empty(), "engine": engine, "error": error, "install": install_state()})
 }
 
-/// The install has ended: the state is settled before the page hears of it, so a status asked for then is current.
 fn finish(step: &str, end: Ending) {
     {
         let mut i = INSTALL.lock().unwrap();
-        i.running = false;
-        i.child = None;
-        i.error = match &end {
-            Ending::Failed(e) => e.clone(),
-            _ => String::new(),
-        };
+        (i.running, i.child) = (false, None);
+        i.error = match &end { Ending::Failed(e) => e.clone(), _ => String::new() };
     }
     match end {
         Ending::Ready => BUS.put("promo_engine", json!({"done": true, "ready": true})),
@@ -536,54 +369,30 @@ fn finish(step: &str, end: Ending) {
     }
 }
 
-/// Run the install and pass its progress on; Retry runs this again and the install resumes.
 fn run_install() {
-    // an install runs for minutes: started one at a time with the AIs' processes (`paths::spawn_lock`), so it never
-    // inherits a kept process's pipes
-    let spawned = {
-        install_command().start()
-    };
-    let mut child = match spawned {
+    let mut child = match install_command().start() {
         Ok(c) => c,
         Err(e) => return finish("", Ending::Failed(format!("Could not run the tools: {e}"))),
     };
     let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
     {
         let mut i = INSTALL.lock().unwrap();
-        if i.stopping {
-            // the app began closing while this was starting: stop_install found no child to stop
-            kill_tree(&mut child);
-        }
+        if i.stopping { kill_tree(&mut child); }
         i.child = Some(child);
     }
-    // stderr is read beside stdout, so a chatty step can never fill its pipe and stall the install
-    let errs = thread::spawn(move || {
-        let mut text = String::new();
-        if let Some(mut e) = stderr {
-            let _ = e.read_to_string(&mut text);
-        }
-        text
-    });
+    let errs = thread::spawn(move || { let mut t = String::new(); if let Some(mut e) = stderr { let _ = e.read_to_string(&mut t); } t });
     let (mut step, mut shown, mut done) = (String::new(), -1.0, None);
     for line in stdout.map(BufReader::new).into_iter().flat_map(|r| r.lines()).map_while(Result::ok) {
         match engine_line(&line) {
             Some(EngineLine::Progress(s, f)) => {
-                {
-                    let mut i = INSTALL.lock().unwrap();
-                    i.step = s.clone();
-                    i.fraction = f;
-                }
-                // a new step, its end, or a whole percent more: the bus keeps every event, so not every chunk
+                { let mut i = INSTALL.lock().unwrap(); (i.step, i.fraction) = (s.clone(), f); }
                 if s != step || f >= 1.0 || f - shown >= 0.01 {
                     BUS.put("promo_engine", json!({"step": s, "fraction": f}));
                     shown = f;
                 }
                 step = s;
             }
-            Some(EngineLine::Done(ready, missing)) => {
-                done = Some((ready, missing));
-                break;
-            }
+            Some(EngineLine::Done(ready, missing)) => { done = Some((ready, missing)); break; }
             None => {}
         }
     }
@@ -602,28 +411,21 @@ pub fn engine(body: &Value) -> Value {
             let start = {
                 let mut i = INSTALL.lock().unwrap();
                 let start = !i.running && !i.stopping;
-                if start {
-                    *i = Install { running: true, step: String::new(), fraction: 0.0, error: String::new(), child: None, stopping: false };
-                }
+                if start { *i = Install { running: true, ..Default::default() }; }
                 start
             };
-            if start {
-                thread::spawn(run_install);
-            }
+            if start { thread::spawn(run_install); }
             json!({"ok": true, "install": install_state()})
         }
         _ => json!({"ok": false, "error": "Unknown action."}),
     }
 }
 
-/// Closing the app stops an install halfway, with everything it started; the next install resumes from the
-/// last finished step.
+/// Stop an in-progress promo engine install and its process tree on app shutdown.
 pub fn stop_install() {
     let mut i = INSTALL.lock().unwrap();
     i.stopping = true;
-    if let Some(c) = i.child.as_mut() {
-        kill_tree(c);
-    }
+    if let Some(c) = i.child.as_mut() { kill_tree(c); }
 }
 
 #[cfg(test)]

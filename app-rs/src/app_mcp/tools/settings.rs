@@ -4,7 +4,7 @@
 use serde_json::{Map, Value, json};
 
 use super::{ai_name, opt_bool, opt_text, reads, words, writes_environment};
-use crate::app_mcp::{Call, Hints, Labels, Outcome, Summary, ToolDef, access, card::CardSpec, events, fail};
+use crate::app_mcp::{Call, Hints, Labels, Outcome, Summary, ToolDef, access, card::CardSpec, empty_schema, events, fail, tool_def};
 use crate::paths;
 
 /// The settings an agent may change: (argument, config key, Setup's words, guarded so always a card).
@@ -19,69 +19,31 @@ const SETTABLE: [(&str, &str, &str, bool); 6] = [
 
 /// What no tool can change, in Setup's words (the user changes these in Setup).
 const NEVER_SETTABLE: [&str; 11] = [
-    "Gemini API key",
-    "programs agents may run",
-    "Use API keys from my environment",
-    "Studio plugin link",
-    "list of games",
-    "Experts table",
-    "Knowledge index",
-    "Most experts working at once",
-    "OpenCode's model",
-    "Second accounts",
-    "Let my other computers connect",
+    "Gemini API key", "programs agents may run", "Use API keys from my environment", "Studio plugin link", "list of games",
+    "Experts table", "Knowledge index", "Most experts working at once", "OpenCode's model", "Second accounts", "Let my other computers connect",
 ];
 
 pub fn defs() -> Vec<ToolDef> {
     vec![
-        ToolDef {
-            name: "settings_read",
-            title: "Read settings",
-            description: "Read this app's identity and preferences. AIs and models: `fridae_capabilities`.",
-            schema: schema_read,
-            hints: Hints::READ,
-            access: reads,
-            labels: labels_read,
-            handler: read,
-        },
-        ToolDef {
-            name: "settings_update",
-            title: "Change settings",
-            description: "Update app-wide preferences. Omitted fields are unchanged. Below Full auto, and always for some, the user is asked first with a card in this chat. Its result confirms it.",
-            schema: schema_update,
-            hints: Hints::WRITE,
-            access: writes_environment,
-            labels: labels_update,
-            handler: update,
-        },
+        tool_def("settings_read", "Read settings", "Read this app's identity and preferences. AIs and models: `fridae_capabilities`.", empty_schema, Hints::READ, reads, labels_read, read),
+        tool_def("settings_update", "Change settings", "Update app-wide preferences. Omitted fields are unchanged. Below Full auto, and always for some, the user is asked first with a card in this chat. Its result confirms it.", schema_update, Hints::WRITE, writes_environment, labels_update, update),
     ]
 }
 
-fn schema_read() -> Value {
-    json!({"type": "object", "properties": {}})
-}
-
 fn schema_update() -> Value {
-    let mut props = Map::new();
-    for (arg, _, words, guarded) in SETTABLE {
-        let ask = if guarded { " The user is always asked first." } else { "" };
-        let p = if arg == "newChatAi" {
-            json!({"type": "string", "enum": paths::AIS, "description": format!("{words}.{ask}")})
-        } else {
-            json!({"type": "boolean", "description": format!("{words}.{ask}")})
-        };
-        props.insert(arg.into(), p);
-    }
+    let props: Map<String, Value> = SETTABLE
+        .iter()
+        .map(|&(arg, _, desc, guarded)| {
+            let text = format!("{desc}.{}", if guarded { " The user is always asked first." } else { "" });
+            let p = if arg == "newChatAi" { json!({"type": "string", "enum": paths::AIS, "description": text}) } else { json!({"type": "boolean", "description": text}) };
+            (arg.into(), p)
+        })
+        .collect();
     json!({"type": "object", "properties": props})
 }
 
-fn labels_read(_: &Map<String, Value>) -> (Labels, Summary) {
-    words("Read", "Reading", "Read", "settings", "Read", "setting list", "setting lists")
-}
-
-fn labels_update(_: &Map<String, Value>) -> (Labels, Summary) {
-    words("Change", "Changing", "Changed", "settings", "Changed", "setting", "settings")
-}
+fn labels_read(_: &Map<String, Value>) -> (Labels, Summary) { words("Read", "Reading", "Read", "settings", "Read", "setting list", "setting lists") }
+fn labels_update(_: &Map<String, Value>) -> (Labels, Summary) { words("Change", "Changing", "Changed", "settings", "Changed", "setting", "settings") }
 
 /// Each settable preference as it is now (never a key or a secret).
 fn preferences() -> Value {

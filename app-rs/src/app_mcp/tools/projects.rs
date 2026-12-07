@@ -6,115 +6,47 @@ use std::path::Path;
 use serde_json::{Map, Value, json};
 
 use super::{cursor_of, max_len, opt_bool, opt_choice, opt_int, opt_text, page, project_chip, reads, text, words, writes_environment};
-use crate::app_mcp::{Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, card::CardSpec, chat_link, events, fail, project_id, project_link};
+use crate::app_mcp::{
+    Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, card::CardSpec, chat_link, clean_ws, events, fail, obj_schema, project_id, project_link, prop_bool, prop_enum, prop_int, prop_str, prop_str_max, tool_def, trim_opt_str,
+};
 use crate::{agents, projects};
 
 pub fn defs() -> Vec<ToolDef> {
-    let base = ToolDef {
-        name: "project_list",
-        title: "List projects",
-        description: "List projects. Pages can shift.",
-        schema: schema_list,
-        hints: Hints::READ,
-        access: reads,
-        labels: labels_list,
-        handler: list,
-    };
     vec![
-        base,
-        ToolDef { name: "project_read", title: "Read a project", description: "Read one project: its folder, kind and chats.", schema: schema_read, labels: labels_read, handler: read, ..base },
-        ToolDef {
-            name: "project_create",
-            title: "Add a project",
-            description: "Register a project folder. `createWorkspaceRootIfMissing` creates it; a registered folder is rejected. No `workspaceRoot`: makes a new folder from `title` in your projects folder, with git when `git` is true. Its result confirms it.",
-            schema: schema_create,
-            hints: Hints::WRITE,
-            access: writes_environment,
-            labels: labels_create,
-            handler: create,
-            ..base
-        },
-        ToolDef {
-            name: "project_update",
-            title: "Update a project",
-            description: "Update one project's settings. Omitted fields are unchanged. Its result confirms it.",
-            schema: schema_update,
-            hints: Hints::WRITE,
-            access: writes_environment,
-            labels: labels_update,
-            handler: update,
-            ..base
-        },
-        ToolDef {
-            name: "project_delete",
-            title: "Remove a project",
-            description: "Delete one project. Nonempty needs `force: true`. Folder on disk stays. Its result confirms it.",
-            schema: schema_delete,
-            hints: Hints::WRITE,
-            access: writes_environment,
-            labels: labels_delete,
-            handler: delete,
-            ..base
-        },
+        tool_def("project_list", "List projects", "List projects. Pages can shift.", schema_list, Hints::READ, reads, labels_list, list),
+        tool_def("project_read", "Read a project", "Read one project: its folder, kind and chats.", schema_read, Hints::READ, reads, labels_read, read),
+        tool_def("project_create", "Add a project", "Register a project folder. `createWorkspaceRootIfMissing` creates it; a registered folder is rejected. No `workspaceRoot`: makes a new folder from `title` in your projects folder, with git when `git` is true. Its result confirms it.", schema_create, Hints::WRITE, writes_environment, labels_create, create),
+        tool_def("project_update", "Update a project", "Update one project's settings. Omitted fields are unchanged. Its result confirms it.", schema_update, Hints::WRITE, writes_environment, labels_update, update),
+        tool_def("project_delete", "Remove a project", "Delete one project. Nonempty needs `force: true`. Folder on disk stays. Its result confirms it.", schema_delete, Hints::WRITE, writes_environment, labels_delete, delete),
     ]
 }
 
-fn project_id_prop() -> Value {
-    json!({"type": "string", "description": "A project's id from project_list."})
-}
-
-fn schema_list() -> Value {
-    json!({"type": "object", "properties": {
-        "cursor": {"type": "string", "description": "nextCursor from the page before."},
-        "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Max 100."}
-    }})
-}
-
-fn schema_read() -> Value {
-    json!({"type": "object", "properties": {"projectId": project_id_prop()}, "required": ["projectId"]})
-}
-
+fn project_id_prop() -> Value { prop_str("A project's id from project_list.") }
+fn schema_list() -> Value { obj_schema(&[("cursor", prop_str("nextCursor from the page before.")), ("limit", prop_int(1, Some(100), "Max 100."))], &[]) }
+fn schema_read() -> Value { obj_schema(&[("projectId", project_id_prop())], &["projectId"]) }
 fn schema_create() -> Value {
-    json!({"type": "object", "properties": {
-        "title": {"type": "string", "maxLength": 80, "description": "The project's name."},
-        "workspaceRoot": {"type": "string", "description": "The project's folder (a full path)."},
-        "createWorkspaceRootIfMissing": {"type": "boolean"},
-        "git": {"type": "boolean", "description": "Start a git repository in a new folder."},
-        "kind": {"type": "string", "enum": ["roblox", "plain"]}
-    }, "required": ["title"]})
+    obj_schema(&[
+        ("title", prop_str_max(80, "The project's name.")),
+        ("workspaceRoot", prop_str("The project's folder (a full path).")),
+        ("createWorkspaceRootIfMissing", prop_bool("")),
+        ("git", prop_bool("Start a git repository in a new folder.")),
+        ("kind", prop_enum(&["roblox", "plain"], "")),
+    ], &["title"])
 }
-
 fn schema_update() -> Value {
-    json!({"type": "object", "properties": {
-        "projectId": project_id_prop(),
-        "title": {"type": "string", "maxLength": 80, "description": "The name Fridae shows. Its folder keeps its own name."},
-        "kind": {"type": "string", "enum": ["roblox", "plain", "auto"], "description": "auto: the folder decides."}
-    }, "required": ["projectId"]})
+    obj_schema(&[
+        ("projectId", project_id_prop()),
+        ("title", prop_str_max(80, "The name Fridae shows. Its folder keeps its own name.")),
+        ("kind", prop_enum(&["roblox", "plain", "auto"], "auto: the folder decides.")),
+    ], &["projectId"])
 }
+fn schema_delete() -> Value { obj_schema(&[("projectId", project_id_prop()), ("force", prop_bool(""))], &["projectId"]) }
 
-fn schema_delete() -> Value {
-    json!({"type": "object", "properties": {"projectId": project_id_prop(), "force": {"type": "boolean"}}, "required": ["projectId"]})
-}
-
-fn labels_list(_: &Map<String, Value>) -> (Labels, Summary) {
-    words("List", "Listing", "Listed", "projects", "Listed", "project list", "project lists")
-}
-
-fn labels_read(_: &Map<String, Value>) -> (Labels, Summary) {
-    words("Read", "Reading", "Read", "a project", "Read", "project", "projects")
-}
-
-fn labels_create(_: &Map<String, Value>) -> (Labels, Summary) {
-    words("Add", "Adding", "Added", "a project", "Added", "project", "projects")
-}
-
-fn labels_update(_: &Map<String, Value>) -> (Labels, Summary) {
-    words("Update", "Updating", "Updated", "a project", "Updated", "project", "projects")
-}
-
-fn labels_delete(_: &Map<String, Value>) -> (Labels, Summary) {
-    words("Remove", "Removing", "Removed", "a project", "Removed", "project", "projects")
-}
+fn labels_list(_: &Map<String, Value>) -> (Labels, Summary) { words("List", "Listing", "Listed", "projects", "Listed", "project list", "project lists") }
+fn labels_read(_: &Map<String, Value>) -> (Labels, Summary) { words("Read", "Reading", "Read", "a project", "Read", "project", "projects") }
+fn labels_create(_: &Map<String, Value>) -> (Labels, Summary) { words("Add", "Adding", "Added", "a project", "Added", "project", "projects") }
+fn labels_update(_: &Map<String, Value>) -> (Labels, Summary) { words("Update", "Updating", "Updated", "a project", "Updated", "project", "projects") }
+fn labels_delete(_: &Map<String, Value>) -> (Labels, Summary) { words("Remove", "Removing", "Removed", "a project", "Removed", "project", "projects") }
 
 /// A project as agents see it, from `projects::describe`.
 fn item(d: &Value) -> Value {
@@ -196,7 +128,7 @@ fn create(call: &Call, args: &Map<String, Value>) -> Outcome {
     let kind = opt_choice(args, "kind", &["roblox", "plain"])?;
     let git = opt_bool(args, "git")?.unwrap_or(false);
     let make_missing = opt_bool(args, "createWorkspaceRootIfMissing")?.unwrap_or(false);
-    let root = opt_text(args, "workspaceRoot")?.map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
+    let root = trim_opt_str(args, "workspaceRoot")?;
     let caller = access::writing_caller(call.scope)?;
     let made = match root {
         None => {
@@ -252,7 +184,7 @@ fn create(call: &Call, args: &Map<String, Value>) -> Outcome {
 
 fn update(call: &Call, args: &Map<String, Value>) -> Outcome {
     let path = found(args)?;
-    let title = opt_text(args, "title")?.map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "));
+    let title = opt_text(args, "title")?.map(|t| clean_ws(&t));
     if title.as_deref() == Some("") {
         return Err(fail("invalid_request", "Give the project a name."));
     }

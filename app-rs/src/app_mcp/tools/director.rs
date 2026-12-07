@@ -8,46 +8,28 @@ use serde_json::{Map, Value, json};
 
 use super::{opt_bool, opt_choice, opt_int, opt_text, reads, text, words};
 use crate::app_mcp::card::CardSpec;
-use crate::app_mcp::{Access, Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, fail};
+use crate::app_mcp::{
+    Access, Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, empty_schema, fail, obj_schema, prop_bool, prop_enum, prop_int, prop_str, prop_str_arr, prop_str_max, tool_def, trim_opt_str,
+};
 
 const OVERVIEW_TASK_CAP: usize = 30;
 const MAX_SCHEDULE_PROMPT_BYTES: usize = 32_000;
-const VALID_JOB_STATES: [&str; 8] = [
-    "queued",
-    "claimed",
-    "running",
-    "verifying",
-    "blocked",
-    "done",
-    "failed",
-    "cancelled",
-];
+const EFFORTS: [&str; 4] = ["low", "medium", "high", "max"];
+const PRE_CHECK_MODES: [&str; 2] = ["on_change", "on_nonzero"];
+const WORKTREE_MODES: [&str; 3] = ["per_task", "always", "off"];
+const VALID_JOB_STATES: [&str; 8] = ["queued", "claimed", "running", "verifying", "blocked", "done", "failed", "cancelled"];
 
 fn director_access(args: &Map<String, Value>) -> Access {
-    if args.get("action").and_then(Value::as_str).map(str::trim) == Some("list") {
-        Access::Reads
-    } else {
-        Access::WritesThreads
-    }
+    if text(args, "action") == Some("list") { Access::Reads } else { Access::WritesThreads }
 }
 
-fn check_director_writer(
-    call: &Call,
-    needs_full_access: bool,
-    destructive_card: Option<CardSpec>,
-) -> Result<access::Caller, Failure> {
+fn check_director_writer(call: &Call, needs_full_access: bool, destructive_card: Option<CardSpec>) -> Result<access::Caller, Failure> {
     let caller = access::writing_caller(call.scope)?;
     if call.scope.subagent || caller.agent.is_subagent() {
-        return Err(fail(
-            "capability_denied",
-            "Helper and subagent chats cannot mutate Director agents, jobs, or plans.",
-        ));
+        return Err(fail("capability_denied", "Helper and subagent chats cannot mutate Director agents, jobs, or plans."));
     }
     if needs_full_access && caller.limits.runtime != access::Runtime::FullAccess {
-        return Err(fail(
-            "runtime_mode_escalation_denied",
-            "Full auto is required for autonomous bots, shell verifiers, pre-checks, or full-auto plans.",
-        ));
+        return Err(fail("runtime_mode_escalation_denied", "Full auto is required for autonomous bots, shell verifiers, pre-checks, or full-auto plans."));
     }
     if let Some(card) = destructive_card {
         access::environment_gate(call, &caller, card, true)?;
@@ -57,10 +39,7 @@ fn check_director_writer(
 
 /// Director tools exposed to MCP clients (headless Linux server builds only).
 pub fn defs() -> Vec<ToolDef> {
-    if !crate::web_ui::ENABLED_ON_THIS_BUILD {
-        return Vec::new();
-    }
-    all_defs()
+    if crate::web_ui::ENABLED_ON_THIS_BUILD { all_defs() } else { Vec::new() }
 }
 
 /// Unconditional list of the four Director tools for unit tests on any OS.
@@ -71,165 +50,83 @@ pub fn defs_for_test() -> Vec<ToolDef> {
 
 fn all_defs() -> Vec<ToolDef> {
     vec![
-        ToolDef {
-            name: "director_overview",
-            title: "Server overview",
-            description: "Read a live snapshot of this server's autonomous state: always-on agents/bots, newest 30 background jobs, recurring plans/watches, and summary counts and names of enabled connections (no secrets).",
-            schema: schema_overview,
-            hints: Hints::READ,
-            access: reads,
-            labels: labels_overview,
-            handler: overview,
-        },
-        ToolDef {
-            name: "director_agents",
-            title: "Manage autonomous agents",
-            description: "List, spawn, update, pause, resume, delete, or update memory on autonomous server agents/bots. With `action: \"spawn\"` and an optional `schedule`, creates the bot and links a recurring plan automatically. Its result confirms it.",
-            schema: schema_agents,
-            hints: Hints::WRITE,
-            access: director_access,
-            labels: labels_agents,
-            handler: agents_tool,
-        },
-        ToolDef {
-            name: "director_jobs",
-            title: "Manage background jobs",
-            description: "List, enqueue, cancel, or retry durable background jobs in the server task queue. Jobs can target a specific autonomous agent/bot or run unassigned, with optional worktree isolation and verification. Its result confirms it.",
-            schema: schema_jobs,
-            hints: Hints::WRITE,
-            access: director_access,
-            labels: labels_jobs,
-            handler: jobs_tool,
-        },
-        ToolDef {
-            name: "director_plans",
-            title: "Manage recurring plans",
-            description: "List, create, toggle (pause/resume), run immediately, or delete recurring server watches and scheduled plans. Its result confirms it.",
-            schema: schema_plans,
-            hints: Hints::WRITE,
-            access: director_access,
-            labels: labels_plans,
-            handler: plans_tool,
-        },
+        tool_def("director_overview", "Server overview", "Read a live snapshot of this server's autonomous state: always-on agents/bots, newest 30 background jobs, recurring plans/watches, and summary counts and names of enabled connections (no secrets).", empty_schema, Hints::READ, reads, labels_overview, overview),
+        tool_def("director_agents", "Manage autonomous agents", "List, spawn, update, pause, resume, delete, or update memory on autonomous server agents/bots. With `action: \"spawn\"` and an optional `schedule`, creates the bot and links a recurring plan automatically. Its result confirms it.", schema_agents, Hints::WRITE, director_access, labels_agents, agents_tool),
+        tool_def("director_jobs", "Manage background jobs", "List, enqueue, cancel, or retry durable background jobs in the server task queue. Jobs can target a specific autonomous agent/bot or run unassigned, with optional worktree isolation and verification. Its result confirms it.", schema_jobs, Hints::WRITE, director_access, labels_jobs, jobs_tool),
+        tool_def("director_plans", "Manage recurring plans", "List, create, toggle (pause/resume), run immediately, or delete recurring server watches and scheduled plans. Its result confirms it.", schema_plans, Hints::WRITE, director_access, labels_plans, plans_tool),
     ]
 }
 
 // ------------------------------------------------------------------------------------------------ schemas
 
-fn prop_str(desc: &str) -> Value {
-    json!({"type": "string", "description": desc})
-}
-fn prop_str_max(max: usize, desc: &str) -> Value {
-    json!({"type": "string", "maxLength": max, "description": desc})
-}
-fn prop_enum(vals: &[&str], desc: &str) -> Value {
-    json!({"type": "string", "enum": vals, "description": desc})
-}
-fn prop_int(min: i64, max: Option<i64>, desc: &str) -> Value {
-    match max {
-        Some(m) => json!({"type": "integer", "minimum": min, "maximum": m, "description": desc}),
-        None => json!({"type": "integer", "minimum": min, "description": desc}),
-    }
-}
-fn prop_bool(desc: &str) -> Value {
-    json!({"type": "boolean", "description": desc})
-}
-fn prop_str_arr(desc: &str) -> Value {
-    json!({"type": "array", "items": {"type": "string"}, "description": desc})
-}
-fn req_obj_schema(entries: Vec<(&str, Value)>, required: &[&str]) -> Value {
-    let props: Map<String, Value> = entries.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
-    if required.is_empty() {
-        json!({"type": "object", "properties": props})
-    } else {
-        json!({"type": "object", "properties": props, "required": required})
-    }
-}
-
-fn schema_overview() -> Value {
-    req_obj_schema(vec![], &[])
-}
-
 fn schedule_prop() -> Value {
-    json!({
-        "type": "object",
-        "description": "Schedule: {\"kind\":\"once\",\"in_minutes\":30} or {\"kind\":\"once\",\"at\":<unix_secs>} for a one-shot reminder, {\"kind\":\"daily\",\"hour\":9,\"minute\":0,\"days\":[1,2,3,4,5]}, {\"kind\":\"interval\",\"every_minutes\":30}, {\"kind\":\"weekly\",\"day\":1,\"hour\":9,\"minute\":0}, {\"kind\":\"cron\",\"expr\":\"0 9 * * 1-5\"}, or {\"kind\":\"manual\"}."
-    })
+    json!({"type": "object", "description": "Schedule: {\"kind\":\"once\",\"in_minutes\":30} or {\"kind\":\"once\",\"at\":<unix_secs>} for a one-shot reminder, {\"kind\":\"daily\",\"hour\":9,\"minute\":0,\"days\":[1,2,3,4,5]}, {\"kind\":\"interval\",\"every_minutes\":30}, {\"kind\":\"weekly\",\"day\":1,\"hour\":9,\"minute\":0}, {\"kind\":\"cron\",\"expr\":\"0 9 * * 1-5\"}, or {\"kind\":\"manual\"}."})
 }
 
 fn schema_agents() -> Value {
-    req_obj_schema(
-        vec![
-            ("action", prop_enum(&["list", "spawn", "update", "pause", "resume", "delete", "memory_set", "memory_delete", "notify"], "Operation to perform on autonomous server agents/bots (or `notify` to message the user directly on Telegram/outbound channels).")),
-            ("id", prop_str("Agent id (or exact name) for update, pause, resume, delete, memory_set, memory_delete, or notify.")),
-            ("name", prop_str_max(80, "Unique name of the autonomous bot (required for spawn).")),
-            ("role_summary", prop_str_max(240, "Short summary of the bot's responsibilities (required for spawn).")),
-            ("system_prompt", prop_str("Standing persona and rules for this autonomous bot.")),
-            ("projects", prop_str_arr("Project folder paths bound to this bot.")),
-            ("skills", prop_str_arr("Always-loaded skill names for this bot.")),
-            ("ai", prop_str("Optional AI provider override (e.g. claude, chatgpt, gemini, opencode, cursor).")),
-            ("model", prop_str("Optional model id override.")),
-            ("effort", prop_enum(&["low", "medium", "high", "max"], "Optional reasoning effort.")),
-            ("worktree_mode", prop_enum(&["per_task", "always", "off"], "Git worktree isolation policy (defaults to per_task).")),
-            ("full_auto", prop_bool("Whether the bot runs in Full auto mode (defaults to true).")),
-            ("concurrency", prop_int(1, Some(4), "Maximum concurrent tasks for this bot (1..4).")),
-            ("daily_token_cap", prop_int(0, None, "Optional daily UTC token ceiling (0 = unlimited).")),
-            ("max_run_minutes", prop_int(0, Some(240), "Per-task run budget in minutes (0 = unlimited).")),
-            ("max_consecutive_failures", prop_int(0, Some(20), "Consecutive failures before the circuit breaker opens (0 = disabled).")),
-            ("schedule", schedule_prop()),
-            ("schedule_prompt", prop_str("Instructions executed on each scheduled run when spawning with `schedule`.")),
-            ("pre_check", prop_str("Optional zero-token shell pre-check command attached to the spawned bot's schedule.")),
-            ("pre_check_mode", prop_enum(&["on_change", "on_nonzero"], "When pre_check triggers a turn: `on_change` (stdout digest changed) or `on_nonzero` (exit != 0).")),
-            ("key", prop_str_max(80, "Memory notepad key for memory_set or memory_delete.")),
-            ("value", prop_str("Memory notepad value for memory_set.")),
-            ("message", prop_str("Direct message or reminder text to send to the user via this agent's Telegram/notification channel (for action: notify).")),
-        ],
-        &["action"],
-    )
+    obj_schema(&[
+        ("action", prop_enum(&["list", "spawn", "update", "pause", "resume", "delete", "memory_set", "memory_delete", "notify"], "Operation to perform on autonomous server agents/bots (or `notify` to message the user directly on Telegram/outbound channels).")),
+        ("id", prop_str("Agent id (or exact name) for update, pause, resume, delete, memory_set, memory_delete, or notify.")),
+        ("name", prop_str_max(80, "Unique name of the autonomous bot (required for spawn).")),
+        ("role_summary", prop_str_max(240, "Short summary of the bot's responsibilities (required for spawn).")),
+        ("system_prompt", prop_str("Standing persona and rules for this autonomous bot.")),
+        ("projects", prop_str_arr("Project folder paths bound to this bot.")),
+        ("skills", prop_str_arr("Always-loaded skill names for this bot.")),
+        ("ai", prop_str("Optional AI provider override (e.g. claude, chatgpt, gemini, opencode, cursor).")),
+        ("model", prop_str("Optional model id override.")),
+        ("effort", prop_enum(&EFFORTS, "Optional reasoning effort.")),
+        ("worktree_mode", prop_enum(&WORKTREE_MODES, "Git worktree isolation policy (defaults to per_task).")),
+        ("full_auto", prop_bool("Whether the bot runs in Full auto mode (defaults to true).")),
+        ("concurrency", prop_int(1, Some(4), "Maximum concurrent tasks for this bot (1..4).")),
+        ("daily_token_cap", prop_int(0, None, "Optional daily UTC token ceiling (0 = unlimited).")),
+        ("max_run_minutes", prop_int(0, Some(240), "Per-task run budget in minutes (0 = unlimited).")),
+        ("max_consecutive_failures", prop_int(0, Some(20), "Consecutive failures before the circuit breaker opens (0 = disabled).")),
+        ("schedule", schedule_prop()),
+        ("schedule_prompt", prop_str("Instructions executed on each scheduled run when spawning with `schedule`.")),
+        ("pre_check", prop_str("Optional zero-token shell pre-check command attached to the spawned bot's schedule.")),
+        ("pre_check_mode", prop_enum(&PRE_CHECK_MODES, "When pre_check triggers a turn: `on_change` (stdout digest changed) or `on_nonzero` (exit != 0).")),
+        ("key", prop_str_max(80, "Memory notepad key for memory_set or memory_delete.")),
+        ("value", prop_str("Memory notepad value for memory_set.")),
+        ("message", prop_str("Direct message or reminder text to send to the user via this agent's Telegram/notification channel (for action: notify).")),
+    ], &["action"])
 }
 
 fn schema_jobs() -> Value {
-    req_obj_schema(
-        vec![
-            ("action", prop_enum(&["list", "enqueue", "cancel", "retry"], "Operation to perform on background queue jobs.")),
-            ("id", prop_str("Job id for cancel or retry.")),
-            ("title", prop_str_max(140, "Short job title (required for enqueue).")),
-            ("prompt", prop_str("Full task instructions (required for enqueue).")),
-            ("agent_id", prop_str("Optional target autonomous agent id or name (for enqueue or list filter).")),
-            ("project", prop_str("Optional project folder path (for enqueue or list filter).")),
-            ("state", prop_enum(&VALID_JOB_STATES, "Optional state filter for list (queued, claimed, running, verifying, blocked, done, failed, cancelled).")),
-            ("priority", prop_enum(&["urgent", "high", "normal", "low"], "Queue priority (defaults to normal).")),
-            ("worktree", prop_bool("Run in an isolated git worktree when a git project is set.")),
-            ("verify_cmd", prop_str("Optional shell verification command to run before marking the job done.")),
-            ("verify_mode", prop_enum(&["none", "command", "critic", "command_then_critic"], "Verification gate mode.")),
-            ("depends_on", prop_str_arr("Optional upstream job ids that must finish before this job starts.")),
-        ],
-        &["action"],
-    )
+    obj_schema(&[
+        ("action", prop_enum(&["list", "enqueue", "cancel", "retry"], "Operation to perform on background queue jobs.")),
+        ("id", prop_str("Job id for cancel or retry.")),
+        ("title", prop_str_max(140, "Short job title (required for enqueue).")),
+        ("prompt", prop_str("Full task instructions (required for enqueue).")),
+        ("agent_id", prop_str("Optional target autonomous agent id or name (for enqueue or list filter).")),
+        ("project", prop_str("Optional project folder path (for enqueue or list filter).")),
+        ("state", prop_enum(&VALID_JOB_STATES, "Optional state filter for list (queued, claimed, running, verifying, blocked, done, failed, cancelled).")),
+        ("priority", prop_enum(&["urgent", "high", "normal", "low"], "Queue priority (defaults to normal).")),
+        ("worktree", prop_bool("Run in an isolated git worktree when a git project is set.")),
+        ("verify_cmd", prop_str("Optional shell verification command to run before marking the job done.")),
+        ("verify_mode", prop_enum(&["none", "command", "critic", "command_then_critic"], "Verification gate mode.")),
+        ("depends_on", prop_str_arr("Optional upstream job ids that must finish before this job starts.")),
+    ], &["action"])
 }
 
 fn schema_plans() -> Value {
-    req_obj_schema(
-        vec![
-            ("action", prop_enum(&["list", "create", "toggle", "run_now", "delete"], "Operation to perform on recurring server plans and watches.")),
-            ("id", prop_str("Plan id for toggle, run_now, or delete.")),
-            ("enabled", prop_bool("Enable or pause a plan (for create or toggle).")),
-            ("name", prop_str_max(120, "Plan name (required for create).")),
-            ("prompt", prop_str("Instructions executed on each run (required for create).")),
-            ("schedule", schedule_prop()),
-            ("agent_id", prop_str("Optional target autonomous agent id or name whose standing chat runs this plan (omit to run on Director).")),
-            ("project", prop_str("Optional registered project folder path.")),
-            ("skills", prop_str_arr("Optional skill names attached to the plan.")),
-            ("pre_check", prop_str("Optional zero-token single-line shell pre-check command.")),
-            ("pre_check_mode", prop_enum(&["on_change", "on_nonzero"], "When pre_check triggers a turn: `on_change` or `on_nonzero`.")),
-            ("full_auto", prop_bool("Run in Full auto mode (defaults to true).")),
-            ("notify", prop_bool("Send notifications when the plan finishes (defaults to true).")),
-            ("ai", prop_str("Optional AI provider override.")),
-            ("model", prop_str("Optional model id override.")),
-            ("effort", prop_enum(&["low", "medium", "high", "max"], "Optional reasoning effort.")),
-        ],
-        &["action"],
-    )
+    obj_schema(&[
+        ("action", prop_enum(&["list", "create", "toggle", "run_now", "delete"], "Operation to perform on recurring server plans and watches.")),
+        ("id", prop_str("Plan id for toggle, run_now, or delete.")),
+        ("enabled", prop_bool("Enable or pause a plan (for create or toggle).")),
+        ("name", prop_str_max(120, "Plan name (required for create).")),
+        ("prompt", prop_str("Instructions executed on each run (required for create).")),
+        ("schedule", schedule_prop()),
+        ("agent_id", prop_str("Optional target autonomous agent id or name whose standing chat runs this plan (omit to run on Director).")),
+        ("project", prop_str("Optional registered project folder path.")),
+        ("skills", prop_str_arr("Optional skill names attached to the plan.")),
+        ("pre_check", prop_str("Optional zero-token single-line shell pre-check command.")),
+        ("pre_check_mode", prop_enum(&PRE_CHECK_MODES, "When pre_check triggers a turn: `on_change` or `on_nonzero`.")),
+        ("full_auto", prop_bool("Run in Full auto mode (defaults to true).")),
+        ("notify", prop_bool("Send notifications when the plan finishes (defaults to true).")),
+        ("ai", prop_str("Optional AI provider override.")),
+        ("model", prop_str("Optional model id override.")),
+        ("effort", prop_enum(&EFFORTS, "Optional reasoning effort.")),
+    ], &["action"])
 }
 
 // ------------------------------------------------------------------------------------------------ labels
@@ -279,30 +176,19 @@ fn labels_plans(args: &Map<String, Value>) -> (Labels, Summary) {
 fn opt_string_list(args: &Map<String, Value>, key: &str) -> Result<Option<Vec<String>>, Failure> {
     match args.get(key) {
         None => Ok(None),
-        Some(Value::Array(arr)) => {
-            let mut out = Vec::with_capacity(arr.len());
-            for item in arr {
-                let s = item
-                    .as_str()
-                    .ok_or_else(|| fail("invalid_request", format!("Every entry in `{key}` must be a string.")))?;
-                let trimmed = s.trim();
-                if !trimmed.is_empty() {
-                    out.push(trimmed.to_string());
-                }
-            }
-            Ok(Some(out))
-        }
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .map(|item| item.as_str().ok_or_else(|| fail("invalid_request", format!("Every entry in `{key}` must be a string."))).map(|s| s.trim().to_string()))
+            .collect::<Result<Vec<_>, _>>()
+            .map(|v| Some(v.into_iter().filter(|s| !s.is_empty()).collect())),
         Some(_) => Err(fail("invalid_request", format!("`{key}` must be an array of strings."))),
     }
 }
 
 fn check_opt_i64(obj: &Map<String, Value>, key: &str, lo: i64, hi: i64, err: &str) -> Result<Option<i64>, Failure> {
-    let Some(v) = obj.get(key).filter(|v| !v.is_null()) else {
-        return Ok(None);
-    };
-    match v.as_i64() {
-        Some(n) if (lo..=hi).contains(&n) => Ok(Some(n)),
-        _ => Err(fail("invalid_request", err)),
+    match obj.get(key).filter(|v| !v.is_null()) {
+        None => Ok(None),
+        Some(v) => v.as_i64().filter(|n| (lo..=hi).contains(n)).map(Some).ok_or_else(|| fail("invalid_request", err)),
     }
 }
 
@@ -310,246 +196,80 @@ fn check_opt_i64(obj: &Map<String, Value>, key: &str, lo: i64, hi: i64, err: &st
 /// Accepts both `"days": [1, 2]` and singular `"day": 1` (e.g. for `weekly`), rejecting out-of-range
 /// or malformed fields rather than silently coercing them.
 fn normalize_schedule(raw: &Value) -> Result<Value, Failure> {
-    let Some(obj) = raw.as_object() else {
-        return Err(fail("invalid_request", "`schedule` must be a JSON object."));
-    };
-    let mut normalized = obj.clone();
-
+    let mut normalized = raw.as_object().ok_or_else(|| fail("invalid_request", "`schedule` must be a JSON object."))?.clone();
     let kind = match normalized.get("kind") {
         None | Some(Value::Null) => "manual".to_string(),
         Some(Value::String(s)) => {
             let k = s.trim().to_ascii_lowercase();
-            if k.is_empty() { "manual".to_string() } else { k }
+            if k.is_empty() { "manual".into() } else { k }
         }
         Some(_) => return Err(fail("invalid_request", "`schedule.kind` must be a string.")),
     };
     if !matches!(kind.as_str(), "interval" | "daily" | "weekly" | "cron" | "once" | "manual") {
         return Err(fail("invalid_request", format!("Unsupported schedule kind: {kind}")));
     }
-
-    if let Some(v) = normalized.get("every_minutes").filter(|v| !v.is_null()) {
-        let n = v.as_i64().ok_or_else(|| fail("invalid_request", "`schedule.every_minutes` must be an integer >= 1."))?;
-        if !(1..=43_200).contains(&n) {
-            return Err(fail("invalid_request", "`schedule.every_minutes` must be between 1 and 43200."));
-        }
-    }
+    check_opt_i64(&normalized, "every_minutes", 1, 43_200, "`schedule.every_minutes` must be between 1 and 43200.")?;
     check_opt_i64(&normalized, "hour", 0, 23, "`schedule.hour` must be an integer from 0 to 23.")?;
     check_opt_i64(&normalized, "minute", 0, 59, "`schedule.minute` must be an integer from 0 to 59.")?;
     let singular_day = check_opt_i64(&normalized, "day", 0, 6, "`schedule.day` must be an integer from 0 to 6.")?;
-
-    if let Some(v) = normalized.get("days")
-        && !v.is_null()
-    {
-        let Some(arr) = v.as_array() else {
-            return Err(fail("invalid_request", "`schedule.days` must be an array of integers from 0 to 6."));
-        };
-        for item in arr {
-            let Some(n) = item.as_i64() else {
-                return Err(fail("invalid_request", "Every entry in `schedule.days` must be an integer from 0 to 6."));
-            };
-            if !(0..=6).contains(&n) {
-                return Err(fail("invalid_request", "Every entry in `schedule.days` must be an integer from 0 to 6."));
-            }
+    if let Some(v) = normalized.get("days").filter(|v| !v.is_null()) {
+        let arr = v.as_array().ok_or_else(|| fail("invalid_request", "`schedule.days` must be an array of integers from 0 to 6."))?;
+        if arr.iter().any(|item| !item.as_i64().is_some_and(|n| (0..=6).contains(&n))) {
+            return Err(fail("invalid_request", "Every entry in `schedule.days` must be an integer from 0 to 6."));
         }
     } else if let Some(day_val) = singular_day {
         normalized.insert("days".into(), json!([day_val]));
     }
-
     let val = Value::Object(normalized);
     crate::routines::Schedule::from_json(&val).map_err(|e| fail("invalid_request", e))?;
     Ok(val)
 }
 
+fn opt_schedule(args: &Map<String, Value>) -> Result<Option<Value>, Failure> {
+    match args.get("schedule") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => Ok(Some(normalize_schedule(v)?)),
+    }
+}
+
+fn opt_valid_model(args: &Map<String, Value>) -> Result<Option<String>, Failure> {
+    let model = trim_opt_str(args, "model")?;
+    if let Some(m) = &model && !crate::expert_ai::model_id_ok(m) {
+        return Err(fail("invalid_request", format!("Invalid model id `{m}`.")));
+    }
+    Ok(model)
+}
+
 /// Resolves an agent identifier (exact id or case-insensitive name) to its canonical id.
 fn resolve_agent_id(raw: &str) -> String {
     let trimmed = raw.trim();
-    crate::server_agents::find_by_name_or_id(trimmed)
-        .map(|a| a.id)
-        .unwrap_or_else(|| trimmed.to_string())
+    crate::server_agents::find_by_name_or_id(trimmed).map(|a| a.id).unwrap_or_else(|| trimmed.to_string())
+}
+
+fn find_agent_req(raw: &str) -> Result<crate::server_agents::ServerAgent, Failure> {
+    crate::server_agents::find_by_name_or_id(raw).ok_or_else(|| fail("invalid_request", format!("No autonomous agent matching `{raw}`.")))
+}
+
+fn req_text<'a>(args: &'a Map<String, Value>, key: &str, msg: &str) -> Result<&'a str, Failure> {
+    text(args, key).ok_or_else(|| fail("invalid_request", msg))
 }
 
 fn summarize_connection_group(hooks: &Value, key: &str) -> Value {
     let arr = hooks[key].as_array();
-    let total = arr.map(Vec::len).unwrap_or(0);
     let enabled_names: Vec<String> = arr
         .into_iter()
         .flatten()
         .filter(|item| item["enabled"].as_bool() == Some(true))
         .filter_map(|item| item["name"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
         .collect();
-    json!({
-        "total": total,
-        "enabled_count": enabled_names.len(),
-        "enabled_names": enabled_names,
-    })
+    json!({"total": arr.map_or(0, Vec::len), "enabled_count": enabled_names.len(), "enabled_names": enabled_names})
 }
 
 fn newest_tasks(raw: &Value, cap: usize) -> Vec<Value> {
-    let Some(arr) = raw.as_array() else {
-        return Vec::new();
-    };
+    let Some(arr) = raw.as_array() else { return Vec::new() };
     let mut indexed: Vec<(usize, Value)> = arr.iter().cloned().enumerate().collect();
-    indexed.sort_by(|(idx_a, a), (idx_b, b)| {
-        let key_a = (
-            a["created_at"].as_i64().unwrap_or(0),
-            a["updated_at"].as_i64().unwrap_or(0),
-            *idx_a,
-        );
-        let key_b = (
-            b["created_at"].as_i64().unwrap_or(0),
-            b["updated_at"].as_i64().unwrap_or(0),
-            *idx_b,
-        );
-        key_b.cmp(&key_a)
-    });
+    indexed.sort_by_key(|(idx, v)| std::cmp::Reverse((v["created_at"].as_i64().unwrap_or(0), v["updated_at"].as_i64().unwrap_or(0), *idx)));
     indexed.into_iter().take(cap).map(|(_, v)| v).collect()
-}
-
-// ------------------------------------------------------------------------------------------------ handlers
-
-fn overview(call: &Call, _args: &Map<String, Value>) -> Outcome {
-    let _caller = access::read_caller(call.scope)?;
-
-    let agents_val = crate::server_agents::list_json()["agents"].clone();
-    let agents = if agents_val.is_array() { agents_val } else { json!([]) };
-
-    let tasks_json = crate::task_queue::list_json(None, None, None);
-    let tasks = newest_tasks(&tasks_json["tasks"], OVERVIEW_TASK_CAP);
-
-    let plans_val = crate::routines::api_get()["routines"].clone();
-    let plans = if plans_val.is_array() { plans_val } else { json!([]) };
-
-    let hooks = crate::server_hooks::list_json();
-    let connections = json!({
-        "mcp_servers": summarize_connection_group(&hooks, "mcp_servers"),
-        "outbound_channels": summarize_connection_group(&hooks, "outbound"),
-        "inbound_webhooks": summarize_connection_group(&hooks, "inbound"),
-    });
-
-    Ok(json!({
-        "ok": true,
-        "agents": agents,
-        "tasks": tasks,
-        "plans": plans,
-        "connections": connections,
-    }))
-}
-
-fn agents_tool(call: &Call, args: &Map<String, Value>) -> Outcome {
-    let action = opt_choice(
-        args,
-        "action",
-        &["list", "spawn", "update", "pause", "resume", "delete", "memory_set", "memory_delete", "notify"],
-    )?
-    .ok_or_else(|| fail("invalid_request", "Pass `action` (list, spawn, update, pause, resume, delete, memory_set, memory_delete, or notify)."))?;
-
-    if action == "list" {
-        let _caller = access::read_caller(call.scope)?;
-        return Ok(crate::server_agents::list_json());
-    }
-
-    match action.as_str() {
-        "spawn" => spawn_agent(call, args),
-        "update" => update_agent(call, args),
-        "pause" | "resume" => {
-            let _caller = check_director_writer(call, false, None)?;
-            let raw_id = text(args, "id").ok_or_else(|| fail("invalid_request", "Pass `id` for the target agent."))?;
-            let id = resolve_agent_id(raw_id);
-            let res = crate::server_agents::handle_post(&json!({"action": action, "id": id}));
-            if res["ok"] != true {
-                return Err(fail("invalid_request", res["error"].as_str().unwrap_or("Agent action failed.")));
-            }
-            crate::task_queue::wake_dispatcher();
-            Ok(json!({"ok": true, "agent": res["agent"]}))
-        }
-        "delete" => {
-            let _caller = check_director_writer(call, false, None)?;
-            let raw_id = text(args, "id").ok_or_else(|| fail("invalid_request", "Pass `id` for the target agent."))?;
-            let target = crate::server_agents::find_by_name_or_id(raw_id)
-                .ok_or_else(|| fail("invalid_request", format!("No autonomous agent matching `{raw_id}`.")))?;
-            let card = CardSpec {
-                title: "Delete autonomous agent".into(),
-                text: format!("Permanently delete autonomous agent \"{}\" ({})?", target.name, target.id),
-                allow: "Delete agent".into(),
-            };
-            let _caller = check_director_writer(call, false, Some(card))?;
-            let res = crate::server_agents::handle_post(&json!({"action": "delete", "id": target.id}));
-            if res["ok"] != true {
-                return Err(fail("invalid_request", res["error"].as_str().unwrap_or("Could not delete agent.")));
-            }
-            crate::task_queue::wake_dispatcher();
-            Ok(json!({
-                "ok": true,
-                "deleted_id": res["deleted_id"],
-                "deleted_plans": res["deleted_plans"],
-            }))
-        }
-        "memory_set" => {
-            let _caller = check_director_writer(call, false, None)?;
-            let raw_id = text(args, "id").ok_or_else(|| fail("invalid_request", "Pass `id` for the target agent."))?;
-            let id = resolve_agent_id(raw_id);
-            let key = text(args, "key").ok_or_else(|| fail("invalid_request", "Pass `key` for memory_set."))?;
-            let value = opt_text(args, "value")?.ok_or_else(|| fail("invalid_request", "Pass `value` for memory_set."))?;
-            let res = crate::server_agents::handle_post(&json!({
-                "action": "notepad_set",
-                "id": id,
-                "key": key,
-                "value": value,
-            }));
-            if res["ok"] != true {
-                return Err(fail("invalid_request", res["error"].as_str().unwrap_or("Could not save agent memory.")));
-            }
-            Ok(json!({"ok": true, "agent": res["agent"]}))
-        }
-        "memory_delete" => {
-            let _caller = check_director_writer(call, false, None)?;
-            let raw_id = text(args, "id").ok_or_else(|| fail("invalid_request", "Pass `id` for the target agent."))?;
-            let id = resolve_agent_id(raw_id);
-            let key = text(args, "key").ok_or_else(|| fail("invalid_request", "Pass `key` for memory_delete."))?;
-            let res = crate::server_agents::handle_post(&json!({
-                "action": "notepad_delete",
-                "id": id,
-                "key": key,
-            }));
-            if res["ok"] != true {
-                return Err(fail("invalid_request", res["error"].as_str().unwrap_or("Could not delete agent memory.")));
-            }
-            Ok(json!({"ok": true, "agent": res["agent"]}))
-        }
-        "notify" => {
-            let caller = check_director_writer(call, false, None)?;
-            let message = text(args, "message")
-                .or_else(|| text(args, "value"))
-                .ok_or_else(|| fail("invalid_request", "Pass `message` to notify the user."))?;
-            let target_raw = opt_text(args, "id")?
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .or_else(|| caller.agent.agent_owner());
-            let (agent_id, agent_name) = if let Some(ref raw) = target_raw {
-                let ag = crate::server_agents::find_by_name_or_id(raw)
-                    .ok_or_else(|| fail("invalid_request", format!("No autonomous agent matching `{raw}`.")))?;
-                (ag.id, ag.name)
-            } else if let Ok(dir) = crate::server_agents::ensure_director() {
-                (dir.id, dir.name)
-            } else {
-                (String::new(), "Fridae".to_string())
-            };
-            let title = opt_text(args, "name")?
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| agent_name.clone());
-            match crate::server_hooks::send_agent_message(&agent_id, &agent_name, &title, message) {
-                Ok(count) => Ok(json!({
-                    "ok": true,
-                    "delivered_channels": count,
-                    "agent_id": agent_id,
-                    "agent_name": agent_name,
-                })),
-                Err(why) => Err(fail("invalid_request", why)),
-            }
-        }
-        _ => Err(fail("invalid_request", "Unsupported `action`.")),
-    }
 }
 
 fn put_opt<T: serde::Serialize>(body: &mut Map<String, Value>, k: &str, v: Option<T>) {
@@ -559,118 +279,157 @@ fn put_opt<T: serde::Serialize>(body: &mut Map<String, Value>, k: &str, v: Optio
 }
 
 fn check_ok(res: Value, fallback: &str) -> Result<Value, Failure> {
-    if res["ok"] != true {
-        return Err(fail("invalid_request", res["error"].as_str().unwrap_or(fallback)));
-    }
-    Ok(res)
+    if res["ok"] != true { Err(fail("invalid_request", res["error"].as_str().unwrap_or(fallback))) } else { Ok(res) }
 }
 
 fn post_agent_checked(body: Value, fallback: &str) -> Result<Value, Failure> {
     check_ok(crate::server_agents::handle_post(&body), fallback)
 }
 
-fn trim_non_empty(s: Option<String>) -> Option<String> {
-    s.map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+fn post_job_checked(body: Value, fallback: &str) -> Outcome {
+    let res = check_ok(crate::task_queue::handle_post(&body), fallback)?;
+    crate::task_queue::wake_dispatcher();
+    crate::agents::BUS.put("tasks_changed", json!({}));
+    Ok(res)
 }
 
 fn find_plan_by_id(res: &Value, id: Option<&str>) -> Value {
     res["routines"]
         .as_array()
-        .and_then(|arr| match id {
-            Some(target) => arr.iter().find(|r| r["id"].as_str() == Some(target)),
-            None => arr.first(),
-        })
+        .and_then(|arr| match id { Some(target) => arr.iter().find(|r| r["id"].as_str() == Some(target)), None => arr.first() })
         .cloned()
         .unwrap_or(Value::Null)
+}
+
+fn put_agent_limits(args: &Map<String, Value>, body: &mut Map<String, Value>) -> Result<(), Failure> {
+    for (key, lo, hi) in [("concurrency", 1, 4), ("daily_token_cap", 0, i64::MAX), ("max_run_minutes", 0, 240), ("max_consecutive_failures", 0, 20)] {
+        put_opt(body, key, opt_int(args, key, lo, hi)?);
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------------------------------------------ handlers
+
+fn overview(call: &Call, _args: &Map<String, Value>) -> Outcome {
+    let _caller = access::read_caller(call.scope)?;
+    let arr_or_empty = |v: Value| if v.is_array() { v } else { json!([]) };
+    let hooks = crate::server_hooks::list_json();
+    Ok(json!({
+        "ok": true,
+        "agents": arr_or_empty(crate::server_agents::list_json()["agents"].clone()),
+        "tasks": newest_tasks(&crate::task_queue::list_json(None, None, None)["tasks"], OVERVIEW_TASK_CAP),
+        "plans": arr_or_empty(crate::routines::api_get()["routines"].clone()),
+        "connections": {
+            "mcp_servers": summarize_connection_group(&hooks, "mcp_servers"),
+            "outbound_channels": summarize_connection_group(&hooks, "outbound"),
+            "inbound_webhooks": summarize_connection_group(&hooks, "inbound"),
+        },
+    }))
+}
+
+fn agents_tool(call: &Call, args: &Map<String, Value>) -> Outcome {
+    let action = opt_choice(args, "action", &["list", "spawn", "update", "pause", "resume", "delete", "memory_set", "memory_delete", "notify"])?
+        .ok_or_else(|| fail("invalid_request", "Pass `action` (list, spawn, update, pause, resume, delete, memory_set, memory_delete, or notify)."))?;
+    match action.as_str() {
+        "list" => { access::read_caller(call.scope)?; Ok(crate::server_agents::list_json()) }
+        "spawn" => spawn_agent(call, args),
+        "update" => update_agent(call, args),
+        "pause" | "resume" => {
+            check_director_writer(call, false, None)?;
+            let id = resolve_agent_id(req_text(args, "id", "Pass `id` for the target agent.")?);
+            let res = post_agent_checked(json!({"action": action, "id": id}), "Agent action failed.")?;
+            crate::task_queue::wake_dispatcher();
+            Ok(json!({"ok": true, "agent": res["agent"]}))
+        }
+        "delete" => {
+            check_director_writer(call, false, None)?;
+            let target = find_agent_req(req_text(args, "id", "Pass `id` for the target agent.")?)?;
+            let card = CardSpec { title: "Delete autonomous agent".into(), text: format!("Permanently delete autonomous agent \"{}\" ({})?", target.name, target.id), allow: "Delete agent".into() };
+            check_director_writer(call, false, Some(card))?;
+            let res = post_agent_checked(json!({"action": "delete", "id": target.id}), "Could not delete agent.")?;
+            crate::task_queue::wake_dispatcher();
+            Ok(json!({"ok": true, "deleted_id": res["deleted_id"], "deleted_plans": res["deleted_plans"]}))
+        }
+        "memory_set" | "memory_delete" => {
+            check_director_writer(call, false, None)?;
+            let id = resolve_agent_id(req_text(args, "id", "Pass `id` for the target agent.")?);
+            let key = req_text(args, "key", &format!("Pass `key` for {action}."))?;
+            let (body, fallback) = if action == "memory_set" {
+                let value = opt_text(args, "value")?.ok_or_else(|| fail("invalid_request", "Pass `value` for memory_set."))?;
+                (json!({"action": "notepad_set", "id": id, "key": key, "value": value}), "Could not save agent memory.")
+            } else {
+                (json!({"action": "notepad_delete", "id": id, "key": key}), "Could not delete agent memory.")
+            };
+            let res = post_agent_checked(body, fallback)?;
+            Ok(json!({"ok": true, "agent": res["agent"]}))
+        }
+        "notify" => {
+            let caller = check_director_writer(call, false, None)?;
+            let message = text(args, "message").or_else(|| text(args, "value")).ok_or_else(|| fail("invalid_request", "Pass `message` to notify the user."))?;
+            let target_raw = trim_opt_str(args, "id")?.or_else(|| caller.agent.agent_owner());
+            let (agent_id, agent_name) = if let Some(ref raw) = target_raw {
+                let ag = find_agent_req(raw)?;
+                (ag.id, ag.name)
+            } else if let Ok(dir) = crate::server_agents::ensure_director() {
+                (dir.id, dir.name)
+            } else {
+                (String::new(), "Fridae".to_string())
+            };
+            let title = trim_opt_str(args, "name")?.unwrap_or_else(|| agent_name.clone());
+            let count = crate::server_hooks::send_agent_message(&agent_id, &agent_name, &title, message).map_err(|why| fail("invalid_request", why))?;
+            Ok(json!({"ok": true, "delivered_channels": count, "agent_id": agent_id, "agent_name": agent_name}))
+        }
+        _ => Err(fail("invalid_request", "Unsupported `action`.")),
+    }
 }
 
 fn spawn_agent(call: &Call, args: &Map<String, Value>) -> Outcome {
     let full_auto = opt_bool(args, "full_auto")?.unwrap_or(true);
     let has_schedule = args.get("schedule").is_some_and(|v| !v.is_null());
-    let _caller = check_director_writer(call, full_auto || has_schedule, None)?;
+    check_director_writer(call, full_auto || has_schedule, None)?;
 
-    let name = text(args, "name").ok_or_else(|| fail("invalid_request", "Pass `name` to spawn an agent."))?;
-    let role_summary = text(args, "role_summary").ok_or_else(|| fail("invalid_request", "Pass `role_summary` to spawn an agent."))?;
+    let name = req_text(args, "name", "Pass `name` to spawn an agent.")?;
+    let role_summary = req_text(args, "role_summary", "Pass `role_summary` to spawn an agent.")?;
     let system_prompt = opt_text(args, "system_prompt")?;
     let projects = opt_string_list(args, "projects")?;
     let skills = opt_string_list(args, "skills")?;
     let ai = opt_text(args, "ai")?;
-    let model = trim_non_empty(opt_text(args, "model")?);
-    let effort = opt_choice(args, "effort", &["low", "medium", "high", "max"])?;
-    let worktree_mode = opt_choice(args, "worktree_mode", &["per_task", "always", "off"])?.unwrap_or_else(|| "per_task".to_string());
-    let concurrency = opt_int(args, "concurrency", 1, 4)?;
-    let daily_token_cap = opt_int(args, "daily_token_cap", 0, i64::MAX)?;
-    let max_run_minutes = opt_int(args, "max_run_minutes", 0, 240)?;
-    let max_consecutive_failures = opt_int(args, "max_consecutive_failures", 0, 20)?;
+    let model = opt_valid_model(args)?;
+    let effort = opt_choice(args, "effort", &EFFORTS)?;
+    let worktree_mode = opt_choice(args, "worktree_mode", &WORKTREE_MODES)?.unwrap_or_else(|| "per_task".into());
     let schedule_prompt_opt = opt_text(args, "schedule_prompt")?;
-    let pre_check = trim_non_empty(opt_text(args, "pre_check")?);
-    let pre_check_mode = opt_choice(args, "pre_check_mode", &["on_change", "on_nonzero"])?;
-
-    if let Some(m) = &model
-        && !crate::expert_ai::model_id_ok(m)
-    {
-        return Err(fail("invalid_request", format!("Invalid model id `{m}`.")));
+    let pre_check = trim_opt_str(args, "pre_check")?;
+    let pre_check_mode = opt_choice(args, "pre_check_mode", &PRE_CHECK_MODES)?;
+    if let Some(sp) = &schedule_prompt_opt && sp.len() > MAX_SCHEDULE_PROMPT_BYTES {
+        return Err(fail("invalid_request", format!("`schedule_prompt` can be at most {MAX_SCHEDULE_PROMPT_BYTES} bytes.")));
     }
-    if let Some(sp) = &schedule_prompt_opt
-        && sp.len() > MAX_SCHEDULE_PROMPT_BYTES
-    {
-        return Err(fail(
-            "invalid_request",
-            format!("`schedule_prompt` can be at most {MAX_SCHEDULE_PROMPT_BYTES} bytes."),
-        ));
-    }
-    let norm_schedule = match args.get("schedule") {
-        None | Some(Value::Null) => None,
-        Some(v) => Some(normalize_schedule(v)?),
-    };
+    let norm_schedule = opt_schedule(args)?;
 
-    let mut body = Map::new();
-    body.insert("action".into(), json!("create"));
-    body.insert("name".into(), json!(name));
-    body.insert("role_summary".into(), json!(role_summary));
-    body.insert("worktree_mode".into(), json!(worktree_mode));
-    body.insert("full_auto".into(), json!(full_auto));
+    let mut body = json!({"action": "create", "name": name, "role_summary": role_summary, "worktree_mode": worktree_mode, "full_auto": full_auto})
+        .as_object().cloned().unwrap_or_default();
     put_opt(&mut body, "system_prompt", system_prompt.as_deref());
     put_opt(&mut body, "projects", projects.as_deref());
     put_opt(&mut body, "skills", skills.as_deref());
     put_opt(&mut body, "ai", ai.as_deref());
     put_opt(&mut body, "model", model.as_deref());
     put_opt(&mut body, "effort", effort.as_deref());
-    put_opt(&mut body, "concurrency", concurrency);
-    put_opt(&mut body, "daily_token_cap", daily_token_cap);
-    put_opt(&mut body, "max_run_minutes", max_run_minutes);
-    put_opt(&mut body, "max_consecutive_failures", max_consecutive_failures);
+    put_agent_limits(args, &mut body)?;
 
     let created = post_agent_checked(Value::Object(body), "Could not spawn agent.")?;
     let agent = created["agent"].clone();
     let ag_id = agent["id"].as_str().unwrap_or("").to_string();
 
     if let Some(schedule) = norm_schedule {
-        let sys_prompt_line = system_prompt
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| format!("Persona & rules: {s}"))
-            .unwrap_or_else(|| "Persona & rules: Follow your assigned role carefully.".to_string());
-        let sched_prompt = schedule_prompt_opt
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
+        let sys_line = system_prompt.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(|s| format!("Persona & rules: {s}"))
+            .unwrap_or_else(|| "Persona & rules: Follow your assigned role carefully.".into());
+        let sched_prompt = schedule_prompt_opt.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
             .unwrap_or_else(|| format!("Run your assigned duties: {role_summary}"));
-        let prompt = format!("[Autonomous Bot: {name} ({ag_id})]\nRole: {role_summary}\n{sys_prompt_line}\n\nTask:\n{sched_prompt}");
+        let prompt = format!("[Autonomous Bot: {name} ({ag_id})]\nRole: {role_summary}\n{sys_line}\n\nTask:\n{sched_prompt}");
         let first_project = projects.as_ref().and_then(|ps| ps.first()).filter(|p| crate::projects::known(p.as_str())).cloned();
         let resolved_ai = agent["ai"].as_str().map(str::to_string).or(ai);
 
-        let mut plan_body = Map::new();
-        plan_body.insert("action".into(), json!("create"));
-        plan_body.insert("name".into(), json!(format!("{name} schedule")));
-        plan_body.insert("agent_id".into(), json!(ag_id));
-        plan_body.insert("enabled".into(), json!(true));
-        plan_body.insert("schedule".into(), schedule);
-        plan_body.insert("prompt".into(), json!(prompt));
-        plan_body.insert("full_auto".into(), json!(full_auto));
-        plan_body.insert("notify".into(), json!(true));
+        let mut plan_body = json!({"action": "create", "name": format!("{name} schedule"), "agent_id": ag_id, "enabled": true, "schedule": schedule, "prompt": prompt, "full_auto": full_auto, "notify": true})
+            .as_object().cloned().unwrap_or_default();
         put_opt(&mut plan_body, "pre_check", pre_check);
         put_opt(&mut plan_body, "pre_check_mode", pre_check_mode);
         put_opt(&mut plan_body, "skills", skills);
@@ -693,24 +452,14 @@ fn spawn_agent(call: &Call, args: &Map<String, Value>) -> Outcome {
     }
 
     crate::task_queue::wake_dispatcher();
-    Ok(json!({
-        "ok": true,
-        "agent": agent,
-    }))
+    Ok(json!({"ok": true, "agent": agent}))
 }
 
 fn update_agent(call: &Call, args: &Map<String, Value>) -> Outcome {
     let full_auto = opt_bool(args, "full_auto")?;
-    let has_schedule = args.get("schedule").is_some_and(|v| !v.is_null());
-    let _caller = check_director_writer(call, full_auto == Some(true) || has_schedule, None)?;
-
-    let raw_id = text(args, "id").ok_or_else(|| fail("invalid_request", "Pass `id` to update an agent."))?;
-    let id = resolve_agent_id(raw_id);
-
-    let mut body = Map::new();
-    body.insert("action".into(), json!("update"));
-    body.insert("id".into(), json!(id));
-
+    check_director_writer(call, full_auto == Some(true) || args.get("schedule").is_some_and(|v| !v.is_null()), None)?;
+    let id = resolve_agent_id(req_text(args, "id", "Pass `id` to update an agent.")?);
+    let mut body = json!({"action": "update", "id": id}).as_object().cloned().unwrap_or_default();
     for k in ["name", "role_summary", "system_prompt", "ai"] {
         put_opt(&mut body, k, opt_text(args, k)?);
     }
@@ -724,14 +473,10 @@ fn update_agent(call: &Call, args: &Map<String, Value>) -> Outcome {
         }
         body.insert("model".into(), json!(trimmed));
     }
-    put_opt(&mut body, "effort", opt_choice(args, "effort", &["low", "medium", "high", "max"])?);
-    put_opt(&mut body, "worktree_mode", opt_choice(args, "worktree_mode", &["per_task", "always", "off"])?);
+    put_opt(&mut body, "effort", opt_choice(args, "effort", &EFFORTS)?);
+    put_opt(&mut body, "worktree_mode", opt_choice(args, "worktree_mode", &WORKTREE_MODES)?);
     put_opt(&mut body, "full_auto", full_auto);
-    put_opt(&mut body, "concurrency", opt_int(args, "concurrency", 1, 4)?);
-    put_opt(&mut body, "daily_token_cap", opt_int(args, "daily_token_cap", 0, i64::MAX)?);
-    put_opt(&mut body, "max_run_minutes", opt_int(args, "max_run_minutes", 0, 240)?);
-    put_opt(&mut body, "max_consecutive_failures", opt_int(args, "max_consecutive_failures", 0, 20)?);
-
+    put_agent_limits(args, &mut body)?;
     let res = post_agent_checked(Value::Object(body), "Could not update agent.")?;
     crate::task_queue::wake_dispatcher();
     Ok(json!({"ok": true, "agent": res["agent"]}))
@@ -740,35 +485,23 @@ fn update_agent(call: &Call, args: &Map<String, Value>) -> Outcome {
 fn jobs_tool(call: &Call, args: &Map<String, Value>) -> Outcome {
     let action = opt_choice(args, "action", &["list", "enqueue", "cancel", "retry"])?
         .ok_or_else(|| fail("invalid_request", "Pass `action` (list, enqueue, cancel, or retry)."))?;
-
-    if action == "list" {
-        let _caller = access::read_caller(call.scope)?;
-        let agent_f = text(args, "agent_id").map(resolve_agent_id);
-        let state_f = opt_choice(args, "state", &VALID_JOB_STATES)?;
-        let project_f = text(args, "project");
-        return Ok(crate::task_queue::list_json(agent_f.as_deref(), state_f.as_deref(), project_f));
-    }
-
     match action.as_str() {
+        "list" => {
+            access::read_caller(call.scope)?;
+            let agent_f = text(args, "agent_id").map(resolve_agent_id);
+            let state_f = opt_choice(args, "state", &VALID_JOB_STATES)?;
+            Ok(crate::task_queue::list_json(agent_f.as_deref(), state_f.as_deref(), text(args, "project")))
+        }
         "enqueue" => {
-            let verify_cmd = trim_non_empty(opt_text(args, "verify_cmd")?);
-            let _caller = check_director_writer(call, verify_cmd.is_some(), None)?;
-
-            let title = text(args, "title").ok_or_else(|| fail("invalid_request", "Pass `title` to enqueue a job."))?;
-            let prompt = text(args, "prompt").ok_or_else(|| fail("invalid_request", "Pass `prompt` to enqueue a job."))?;
-            let agent_id = match trim_non_empty(opt_text(args, "agent_id")?) {
-                Some(trimmed) => Some(
-                    crate::server_agents::find_by_name_or_id(&trimmed)
-                        .ok_or_else(|| fail("invalid_request", format!("No autonomous agent matching `{trimmed}`.")))?
-                        .id,
-                ),
+            let verify_cmd = trim_opt_str(args, "verify_cmd")?;
+            check_director_writer(call, verify_cmd.is_some(), None)?;
+            let title = req_text(args, "title", "Pass `title` to enqueue a job.")?;
+            let prompt = req_text(args, "prompt", "Pass `prompt` to enqueue a job.")?;
+            let agent_id = match trim_opt_str(args, "agent_id")? {
+                Some(raw) => Some(find_agent_req(&raw)?.id),
                 None => None,
             };
-
-            let mut body = Map::new();
-            body.insert("action".into(), json!("enqueue"));
-            body.insert("title".into(), json!(title));
-            body.insert("prompt".into(), json!(prompt));
+            let mut body = json!({"action": "enqueue", "title": title, "prompt": prompt}).as_object().cloned().unwrap_or_default();
             put_opt(&mut body, "agent_id", agent_id);
             put_opt(&mut body, "project", opt_text(args, "project")?);
             put_opt(&mut body, "priority", opt_choice(args, "priority", &["urgent", "high", "normal", "low"])?);
@@ -776,19 +509,12 @@ fn jobs_tool(call: &Call, args: &Map<String, Value>) -> Outcome {
             put_opt(&mut body, "verify_cmd", verify_cmd);
             put_opt(&mut body, "verify_mode", opt_choice(args, "verify_mode", &["none", "command", "critic", "command_then_critic"])?);
             put_opt(&mut body, "depends_on", opt_string_list(args, "depends_on")?);
-
-            let res = check_ok(crate::task_queue::handle_post(&Value::Object(body)), "Could not enqueue job.")?;
-            crate::task_queue::wake_dispatcher();
-            crate::agents::BUS.put("tasks_changed", json!({}));
-            Ok(res)
+            post_job_checked(Value::Object(body), "Could not enqueue job.")
         }
         "cancel" | "retry" => {
-            let _caller = check_director_writer(call, false, None)?;
-            let id = text(args, "id").ok_or_else(|| fail("invalid_request", "Pass `id` for the target job."))?;
-            let res = check_ok(crate::task_queue::handle_post(&json!({"action": action, "id": id})), "Job action failed.")?;
-            crate::task_queue::wake_dispatcher();
-            crate::agents::BUS.put("tasks_changed", json!({}));
-            Ok(res)
+            check_director_writer(call, false, None)?;
+            let id = req_text(args, "id", "Pass `id` for the target job.")?;
+            post_job_checked(json!({"action": action, "id": id}), "Job action failed.")
         }
         _ => Err(fail("invalid_request", "Unsupported `action`.")),
     }
@@ -797,56 +523,32 @@ fn jobs_tool(call: &Call, args: &Map<String, Value>) -> Outcome {
 fn plans_tool(call: &Call, args: &Map<String, Value>) -> Outcome {
     let action = opt_choice(args, "action", &["list", "create", "toggle", "run_now", "delete"])?
         .ok_or_else(|| fail("invalid_request", "Pass `action` (list, create, toggle, run_now, or delete)."))?;
-
-    if action == "list" {
-        let _caller = access::read_caller(call.scope)?;
-        let snap = crate::routines::api_get();
-        let plans = snap["routines"].as_array().cloned().unwrap_or_default();
-        return Ok(json!({"ok": true, "plans": plans}));
-    }
-
     match action.as_str() {
+        "list" => {
+            access::read_caller(call.scope)?;
+            Ok(json!({"ok": true, "plans": crate::routines::api_get()["routines"].as_array().cloned().unwrap_or_default()}))
+        }
         "create" => {
             let full_auto = opt_bool(args, "full_auto")?.unwrap_or(true);
-            let pre_check = trim_non_empty(opt_text(args, "pre_check")?);
-            let pre_check_mode = opt_choice(args, "pre_check_mode", &["on_change", "on_nonzero"])?;
-            let _caller = check_director_writer(call, full_auto || pre_check.is_some(), None)?;
-
-            let name = text(args, "name").ok_or_else(|| fail("invalid_request", "Pass `name` to create a plan."))?;
-            let prompt = text(args, "prompt").ok_or_else(|| fail("invalid_request", "Pass `prompt` to create a plan."))?;
-            let agent_id = match trim_non_empty(opt_text(args, "agent_id")?) {
-                Some(trimmed) => Some(
-                    crate::server_agents::find_by_name_or_id(&trimmed)
-                        .ok_or_else(|| fail("invalid_request", format!("No autonomous agent matching `{trimmed}`.")))?
-                        .id,
-                ),
-                None => _caller.agent.agent_owner().filter(|aid| crate::server_agents::get(aid).is_some()),
+            let pre_check = trim_opt_str(args, "pre_check")?;
+            let pre_check_mode = opt_choice(args, "pre_check_mode", &PRE_CHECK_MODES)?;
+            let caller = check_director_writer(call, full_auto || pre_check.is_some(), None)?;
+            let name = req_text(args, "name", "Pass `name` to create a plan.")?;
+            let prompt = req_text(args, "prompt", "Pass `prompt` to create a plan.")?;
+            let agent_id = match trim_opt_str(args, "agent_id")? {
+                Some(raw) => Some(find_agent_req(&raw)?.id),
+                None => caller.agent.agent_owner().filter(|aid| crate::server_agents::get(aid).is_some()),
             };
             let enabled = opt_bool(args, "enabled")?.unwrap_or(true);
             let notify = opt_bool(args, "notify")?.unwrap_or(true);
-            let model = trim_non_empty(opt_text(args, "model")?);
-            if let Some(m) = &model
-                && !crate::expert_ai::model_id_ok(m)
-            {
-                return Err(fail("invalid_request", format!("Invalid model id `{m}`.")));
-            }
-            let effort = opt_choice(args, "effort", &["low", "medium", "high", "max"])?;
-            let schedule = match args.get("schedule") {
-                None | Some(Value::Null) => None,
-                Some(v) => Some(normalize_schedule(v)?),
-            };
+            let model = opt_valid_model(args)?;
+            let effort = opt_choice(args, "effort", &EFFORTS)?;
+            let schedule = opt_schedule(args)?;
 
-            let mut body = Map::new();
-            body.insert("action".into(), json!("create"));
-            body.insert("name".into(), json!(name));
-            body.insert("prompt".into(), json!(prompt));
-            body.insert("enabled".into(), json!(enabled));
-            body.insert("full_auto".into(), json!(full_auto));
-            body.insert("notify".into(), json!(notify));
+            let mut body = json!({"action": "create", "name": name, "prompt": prompt, "enabled": enabled, "full_auto": full_auto, "notify": notify})
+                .as_object().cloned().unwrap_or_default();
             put_opt(&mut body, "agent_id", agent_id);
-            if let Some(s) = schedule {
-                body.insert("schedule".into(), s);
-            }
+            put_opt(&mut body, "schedule", schedule);
             put_opt(&mut body, "project", opt_text(args, "project")?);
             put_opt(&mut body, "skills", opt_string_list(args, "skills")?);
             put_opt(&mut body, "pre_check", pre_check);
@@ -854,47 +556,38 @@ fn plans_tool(call: &Call, args: &Map<String, Value>) -> Outcome {
             put_opt(&mut body, "ai", opt_text(args, "ai")?);
             put_opt(&mut body, "model", model);
             put_opt(&mut body, "effort", effort);
-
             let res = check_ok(crate::routines::api_post(&Value::Object(body)), "Could not create plan.")?;
             Ok(json!({"ok": true, "plan": find_plan_by_id(&res, None)}))
         }
         "toggle" => {
-            let _caller = check_director_writer(call, false, None)?;
-            let id = text(args, "id").ok_or_else(|| fail("invalid_request", "Pass `id` to toggle a plan."))?;
-            let mut body = Map::new();
-            body.insert("action".into(), json!("toggle"));
-            body.insert("id".into(), json!(id));
+            check_director_writer(call, false, None)?;
+            let id = req_text(args, "id", "Pass `id` to toggle a plan.")?;
+            let mut body = json!({"action": "toggle", "id": id}).as_object().cloned().unwrap_or_default();
             put_opt(&mut body, "enabled", opt_bool(args, "enabled")?);
             let res = check_ok(crate::routines::api_post(&Value::Object(body)), "Could not toggle plan.")?;
             Ok(json!({"ok": true, "plan": find_plan_by_id(&res, Some(id))}))
         }
         "run_now" => {
-            let _caller = check_director_writer(call, false, None)?;
-            let id = text(args, "id").ok_or_else(|| fail("invalid_request", "Pass `id` to run a plan."))?;
+            check_director_writer(call, false, None)?;
+            let id = req_text(args, "id", "Pass `id` to run a plan.")?;
             let snap = crate::routines::api_get();
             let target = snap["routines"].as_array().and_then(|arr| arr.iter().find(|r| r["id"].as_str() == Some(id)));
-            let needs_full = target.is_some_and(|r| r["full_auto"].as_bool() == Some(true) || r["pre_check"].as_str().map(str::trim).is_some_and(|s| !s.is_empty()));
-            if needs_full {
-                let _caller = check_director_writer(call, true, None)?;
+            if target.is_some_and(|r| r["full_auto"].as_bool() == Some(true) || r["pre_check"].as_str().map(str::trim).is_some_and(|s| !s.is_empty())) {
+                check_director_writer(call, true, None)?;
             }
             let res = check_ok(crate::routines::api_post(&json!({"action": "run_now", "id": id})), "Could not start plan.")?;
             Ok(json!({"ok": true, "plan": find_plan_by_id(&res, Some(id))}))
         }
         "delete" => {
-            let _caller = check_director_writer(call, false, None)?;
-            let id = text(args, "id").ok_or_else(|| fail("invalid_request", "Pass `id` to delete a plan."))?;
+            check_director_writer(call, false, None)?;
+            let id = req_text(args, "id", "Pass `id` to delete a plan.")?;
             let snap = crate::routines::api_get();
             let target = snap["routines"]
                 .as_array()
                 .and_then(|arr| arr.iter().find(|r| r["id"].as_str() == Some(id)))
                 .ok_or_else(|| fail("invalid_request", format!("No recurring plan matching `{id}`.")))?;
-            let plan_name = target["name"].as_str().unwrap_or(id);
-            let card = CardSpec {
-                title: "Delete recurring plan".into(),
-                text: format!("Permanently delete recurring plan \"{plan_name}\" ({id})?"),
-                allow: "Delete plan".into(),
-            };
-            let _caller = check_director_writer(call, false, Some(card))?;
+            let card = CardSpec { title: "Delete recurring plan".into(), text: format!("Permanently delete recurring plan \"{}\" ({id})?", target["name"].as_str().unwrap_or(id)), allow: "Delete plan".into() };
+            check_director_writer(call, false, Some(card))?;
             check_ok(crate::routines::api_post(&json!({"action": "delete", "id": id})), "Could not delete plan.")?;
             Ok(json!({"ok": true, "deleted_id": id}))
         }

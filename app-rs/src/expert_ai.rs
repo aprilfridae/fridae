@@ -1,18 +1,5 @@
-//! Which AI and model an expert (or another helper a chat starts with `rbx_team`) runs on.
-//! Spec: docs/superpowers/specs/2026-11-22-expert-ai-choice-design.md.
-//!
-//! 1. The user's table (Setup > Experts, config `expert_ai: {<expert id>: {"ai", "model"}}`) wins.
-//! 2. Otherwise the `ai` and `model` the Lead asked for in the spawn.
-//! 3. Otherwise the Lead's own AI and model.
-//!
-//! A choice that cannot be honoured is refused with a reason the Lead can act on, never quietly moved to another AI;
-//! only a model the chosen AI does not offer runs on the nearest that AI has (OpenCode: the same model from another
-//! provider, or its free twin) or on that AI's default, and the result says which model runs and why. The Lead is also
-//! told when the user's table won over what it asked for, and what the app knows about the model that runs (`More`:
-//! OpenCode has only free models because Fridae's OpenCode is not signed in, or a model billed per use was left for
-//! the user to choose). The app never spends the user's money without the user's own choice: a model billed per use
-//! runs only when the user picked it in the model picker or set it for that expert in Setup > Experts, never because
-//! a Lead asked for it. A model swapped later, at a turn (`swap_line`), is said in the chat and to the Lead.
+//! Which AI and model an expert/helper runs on (`rbx_team`): Setup > Experts table first, then Lead's request,
+//! then the Lead's own AI/model. Per-use models only run when chosen by the user.
 
 use serde_json::{Value, json};
 
@@ -20,86 +7,56 @@ use crate::{agents, antigravity, cursor, opencode, paths};
 
 /// An AI and model asked for, by the table or by the Lead. Empty or "lead" means "Same as the Lead".
 #[derive(Clone, Copy, Default)]
-pub struct Want<'a> {
-    pub ai: Option<&'a str>,
-    pub model: Option<&'a str>,
-}
+pub struct Want<'a> { pub ai: Option<&'a str>, pub model: Option<&'a str> }
 
 impl<'a> Want<'a> {
-    fn ai(&self) -> Option<&'a str> {
-        self.ai.map(str::trim).filter(|a| !a.is_empty() && !a.eq_ignore_ascii_case("lead"))
-    }
-    fn model(&self) -> Option<&'a str> {
-        self.model.map(str::trim).filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("lead"))
-    }
+    fn clean(v: Option<&'a str>) -> Option<&'a str> { v.map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("lead")) }
+    fn ai(&self) -> Option<&'a str> { Self::clean(self.ai) }
+    fn model(&self) -> Option<&'a str> { Self::clean(self.model) }
 }
 
-/// Where the expert runs: its AI, its model (None: that AI's default) and, when a model was swapped, why.
+/// Resolved expert target: AI, optional model (None = AI default), and optional explanation note.
 #[derive(Debug, PartialEq)]
-pub struct Choice {
-    pub ai: String,
-    pub model: Option<String>,
-    pub note: Option<String>,
-}
+pub struct Choice { pub ai: String, pub model: Option<String>, pub note: Option<String> }
 
-/// What the resolution needs to know about this computer, so it can be tested without one.
+/// Host capabilities injected into `resolve` for testability.
 pub struct World<'a> {
-    /// Whether an AI is installed (and offered here).
     pub installed: &'a dyn Fn(&str) -> bool,
-    /// An AI's model ids; empty while its list has not arrived (the model is then passed on as asked).
     pub models: &'a dyn Fn(&str) -> Vec<String>,
-    /// An AI's default model.
     pub default_model: &'a dyn Fn(&str) -> Option<String>,
-    /// The model an AI lists that is nearest to one it does not list exactly (AI, model asked for); None: its default.
     pub nearest: &'a dyn Fn(&str, &str) -> Option<String>,
-    /// Whether a model an AI lists is billed to the user for each use, and not on a plan of theirs (AI, model).
     pub per_use: &'a dyn Fn(&str, &str) -> bool,
-    /// What the app knows about the model that runs (`More`): the AI, the model set (None: none), the model that
-    /// runs (None: the AI's default).
     pub why: &'a Why<'a>,
-    /// Setup's "The Lead may pick an AI for a job" (on unless the user switched it off).
     pub lead_may_pick: bool,
 }
 
-/// `World::why`: (the AI, the model set, the model that runs) to what the app knows about it.
+/// `(ai, model_set, model_runs) -> Option<More>`.
 pub type Why<'a> = dyn Fn(&str, Option<&str>, Option<&str>) -> Option<More> + 'a;
 
-/// The settings key behind Setup's "The Lead may pick an AI for a job".
+/// Settings key for "The Lead may pick an AI for a job".
 pub const LEAD_PICKS: &str = "lead_picks_ai";
+pub fn lead_may_pick(cfg: &serde_json::Map<String, Value>) -> bool { cfg.get(LEAD_PICKS).and_then(Value::as_bool).unwrap_or(true) }
 
-pub fn lead_may_pick(cfg: &serde_json::Map<String, Value>) -> bool {
-    cfg.get(LEAD_PICKS).and_then(Value::as_bool).unwrap_or(true)
-}
-
-/// A model id as an AI's tool takes it on its command line: letters, digits and `. _ : [ ] = , - /` (OpenCode's
-/// `provider/model`), not starting with a dash, at most 120 characters. One from an agent is checked before use.
+/// Check that a CLI model id is safe (alphanumeric start, <=120 chars, safe charset).
 pub fn model_id_ok(id: &str) -> bool {
     id.len() <= 120
         && id.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
         && id.chars().all(|c| c.is_ascii_alphanumeric() || "._:[]=,-/".contains(c))
 }
 
-/// Why a Lead's own pick is refused while the user has switched that off.
+/// Refusal reason when the user disabled Lead AI picking.
 pub const LEAD_PICKS_OFF: &str = "The user has switched off \"The Lead may pick an AI for a job\" in Setup, so leave ai and model out: the expert then runs as the user set it in Setup > Experts, or like you.";
 
 pub fn ai_name(ai: &str) -> &'static str {
-    match ai {
-        "gemini" => "Gemini",
-        "cursor" => "Cursor",
-        "opencode" => "OpenCode",
-        "chatgpt" => "ChatGPT",
-        _ => "Claude",
-    }
+    match ai { "gemini" => "Gemini", "cursor" => "Cursor", "opencode" => "OpenCode", "chatgpt" => "ChatGPT", _ => "Claude" }
 }
 
-/// The one rule: table, then request, then the Lead. `expert` is the expert's name, for the reasons.
+/// Resolve expert AI and model: table -> request -> Lead.
 pub fn resolve(table: Want, request: Want, lead_ai: &str, lead_model: Option<&str>, expert: &str, world: &World) -> Result<Choice, String> {
     let (ai, model, from_table) = if let Some(ai) = table.ai() {
         (ai, table.model(), true)
     } else if request.ai().is_some() || request.model().is_some() {
-        if !world.lead_may_pick {
-            return Err(LEAD_PICKS_OFF.to_string());
-        }
+        if !world.lead_may_pick { return Err(LEAD_PICKS_OFF.to_string()); }
         if request.model().is_some_and(|m| !model_id_ok(m)) {
             return Err("That model id is not one an AI could take; leave model out to use the AI's default.".to_string());
         }
@@ -107,20 +64,15 @@ pub fn resolve(table: Want, request: Want, lead_ai: &str, lead_model: Option<&st
     } else {
         return Ok(Choice { ai: lead_ai.to_string(), model: lead_model.map(str::to_string), note: None });
     };
-    let ai = match ai.to_ascii_lowercase().as_str() {
-        "antigravity" => "gemini".to_string(),
-        other => other.to_string(),
-    };
+    let ai = match ai.to_ascii_lowercase().as_str() { "antigravity" => "gemini".to_string(), other => other.to_string() };
     let known = crate::caps::expert_ais();
     if !known.contains(&ai.as_str()) {
-        let list = known.join(", ");
         return Err(if from_table {
             format!("The user's Setup > Experts sets the {expert} to \"{ai}\", which is not an AI this app runs experts on. Ask the user to fix it in Setup.")
         } else {
-            format!("\"{ai}\" is not an AI this app runs experts on; use one of {list}, or leave ai out to use your own.")
+            format!("\"{ai}\" is not an AI this app runs experts on; use one of {}, or leave ai out to use your own.", known.join(", "))
         });
     }
-    // the Lead's own AI is running already
     if ai != lead_ai && !(world.installed)(&ai) {
         let name = ai_name(&ai);
         return Err(if from_table {
@@ -129,23 +81,18 @@ pub fn resolve(table: Want, request: Want, lead_ai: &str, lead_model: Option<&st
             format!("{name} is not installed; run this expert on {} (leave ai out) or ask the user.", ai_name(lead_ai))
         });
     }
-    // no model named: on the Lead's own AI the Lead's model, on another AI that AI's default
     let model = match model {
         Some(m) => Some(m.to_string()),
         None if ai == lead_ai && !from_table => lead_model.map(str::to_string),
         None => None,
     };
     let name = ai_name(&ai);
-    let mut notes: Vec<String> = Vec::new();
-    // the user's table won over something else the Lead asked for
+    let mut notes = Vec::new();
     let other_ai = request.ai().is_some_and(|a| !a.eq_ignore_ascii_case(&ai) && !(a.eq_ignore_ascii_case("antigravity") && ai == "gemini"));
     if from_table && (other_ai || request.model().is_some_and(|m| Some(m) != model.as_deref())) {
         notes.push(format!("The user set the {expert} to run on {name} in Setup > Experts, so that was used, not the ai and model you asked for."));
     }
     let set = model.clone();
-    // the app never spends the user's money without the user's own choice: a model billed per use runs only when the
-    // user picked it (it is then the AI's default) or set it for this expert in Setup > Experts. A Lead's request for
-    // one runs on the default, and the Lead is told why (`World::why`)
     let model = match model {
         Some(m) if !from_table && request.model().is_some() && (world.per_use)(&ai, &m) => {
             let dflt = (world.default_model)(&ai);
@@ -156,7 +103,6 @@ pub fn resolve(table: Want, request: Want, lead_ai: &str, lead_model: Option<&st
         }
         other => other,
     };
-    // a model the AI does not list exactly: the nearest it has, else its default, and the Lead is told which
     let list = (world.models)(&ai);
     let model = match model {
         Some(m) if !list.is_empty() && !list.contains(&m) => {
@@ -177,32 +123,19 @@ pub fn resolve(table: Want, request: Want, lead_ai: &str, lead_model: Option<&st
     Ok(Choice { ai, model, note: (!notes.is_empty()).then(|| notes.join(" ")) })
 }
 
-/// More to say about the model that runs, when the app knows something (OpenCode's `Caveat`): for the Lead; for the
-/// user, as the one sentence after a swap's line; and whether that tells the chat it is on a free model.
+/// Extra caveat info about the running model (for Lead and chat).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct More {
-    pub lead: &'static str,
-    pub chat: &'static str,
-    pub free: bool,
-}
+pub struct More { pub lead: &'static str, pub chat: &'static str, pub free: bool }
 
 impl From<opencode::Caveat> for More {
-    fn from(c: opencode::Caveat) -> More {
-        More { lead: c.for_lead(), chat: c.after_swap(), free: c.says_free() }
-    }
+    fn from(c: opencode::Caveat) -> More { More { lead: c.for_lead(), chat: c.after_swap(), free: c.says_free() } }
 }
 
-/// What is said when a turn runs on another model than the one set for it (a model asked for while its AI's list had
-/// not arrived, or one that has since gone): for the chat, in the user's words (model names, two short sentences at
-/// most), and for the Lead waiting for the result (model ids). `free`: the chat's line says it is on a free model.
+/// Notice emitted when a turn runs on a different model than requested.
 #[derive(Debug, PartialEq)]
-pub struct Swap {
-    pub chat: String,
-    pub lead: String,
-    pub free: bool,
-}
+pub struct Swap { pub chat: String, pub lead: String, pub free: bool }
 
-/// None when the turn runs on what was asked for, when nothing was, or when what was asked for could not be a model id.
+/// Build swap notice when `asked` differs from `runs`; None when unchanged or invalid.
 pub fn swap_line(ai: &str, asked: Option<&str>, runs: Option<&str>, more: Option<More>) -> Option<Swap> {
     let asked = asked.filter(|a| !a.is_empty() && model_id_ok(a) && Some(*a) != runs)?;
     let name = ai_name(ai);
@@ -218,13 +151,12 @@ pub fn swap_line(ai: &str, asked: Option<&str>, runs: Option<&str>, more: Option
     })
 }
 
-/// What the app knows about the model an AI runs (`World::why`): OpenCode's sign-in, its plan, and what is billed
-/// per use (`opencode::caveat`).
+/// Extra model caveat for OpenCode (`opencode::caveat`).
 pub fn why_more(ai: &str, set: Option<&str>, runs: Option<&str>) -> Option<More> {
     (ai == "opencode").then(|| opencode::caveat(set, runs)).flatten().map(Into::into)
 }
 
-/// The real computer: what is installed, and each AI's own models.
+/// Live host capabilities for `resolve`.
 pub fn world() -> World<'static> {
     World {
         installed: &|ai| crate::caps::expert_ais().contains(&ai) && paths::find_ai(ai).is_some(),
@@ -237,15 +169,17 @@ pub fn world() -> World<'static> {
     }
 }
 
-pub fn models_of(ai: &str) -> Vec<String> {
+fn model_pairs(ai: &str) -> Vec<(String, String)> {
     match ai {
-        "claude" => agents::MODELS.iter().map(|m| m.to_string()).collect(),
-        "gemini" => antigravity::models().iter().map(|(id, _)| id.clone()).collect(),
-        "cursor" => cursor::models().into_iter().map(|(id, _)| id).collect(),
-        "opencode" => opencode::models().into_iter().map(|(id, _)| id).collect(),
+        "claude" => agents::MODELS.iter().map(|m| ((*m).to_string(), model_name("claude", m))).collect(),
+        "gemini" => antigravity::models().to_vec(),
+        "cursor" => cursor::models(),
+        "opencode" => opencode::models(),
         _ => Vec::new(),
     }
 }
+
+pub fn models_of(ai: &str) -> Vec<String> { model_pairs(ai).into_iter().map(|(id, _)| id).collect() }
 
 pub fn default_of(ai: &str) -> Option<String> {
     match ai {
@@ -257,7 +191,7 @@ pub fn default_of(ai: &str) -> Option<String> {
     }
 }
 
-/// A model's name as the page shows it ("opus" is "Opus", Cursor's "auto" is "Auto").
+/// Display name of a model id ("opus" -> "Opus", etc.).
 pub fn model_name(ai: &str, id: &str) -> String {
     let listed = match ai {
         "gemini" => antigravity::models().iter().find(|(m, _)| m == id).map(|(_, n)| n.clone()),
@@ -271,27 +205,21 @@ pub fn model_name(ai: &str, id: &str) -> String {
     })
 }
 
-/// "Cursor · Auto": what an expert runs on, for its line, when that is not what its Lead runs on (else None).
+/// `"AI · Model"` badge when an expert differs from its Lead's AI/model.
 pub fn runs_on(ai: &str, model: Option<&str>, lead_ai: &str, lead_model: Option<&str>) -> Option<String> {
     let mine = model.map(str::to_string).or_else(|| default_of(ai));
     let lead = lead_model.map(str::to_string).or_else(|| default_of(lead_ai));
-    if ai == lead_ai && mine == lead {
-        return None;
-    }
-    Some(match mine {
-        Some(m) => format!("{} · {}", ai_name(ai), model_name(ai, &m)),
-        None => ai_name(ai).to_string(),
-    })
+    if ai == lead_ai && mine == lead { return None; }
+    Some(mine.map_or_else(|| ai_name(ai).to_string(), |m| format!("{} · {}", ai_name(ai), model_name(ai, &m))))
 }
 
-/// The user's table entry for an expert: (ai, model), both None for "Same as the Lead".
+/// User's Setup > Experts row for `expert`: `(ai, model)`.
 pub fn table_entry(cfg: &serde_json::Map<String, Value>, expert: &str) -> (Option<String>, Option<String>) {
     let e = &cfg.get("expert_ai").cloned().unwrap_or(Value::Null)[expert];
     (e["ai"].as_str().map(str::to_string), e["model"].as_str().map(str::to_string))
 }
 
-/// Save one row of the table. An AI of "" or "lead" removes the row (Same as the Lead); a model of "" is the AI's
-/// default. Refused for an AI experts cannot run on.
+/// Save or clear one Setup > Experts row.
 pub fn set_entry(expert: &str, ai: &str, model: &str) -> Result<Value, String> {
     let expert = expert.trim();
     if expert.is_empty() || expert.len() > 40 || !expert.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
@@ -302,18 +230,14 @@ pub fn set_entry(expert: &str, ai: &str, model: &str) -> Result<Value, String> {
         return Err(format!("{} cannot run experts here.", ai_name(&ai)));
     }
     let model = model.trim();
-    if !model.is_empty() && !model_id_ok(model) {
-        return Err("Not a model id.".into());
-    }
+    if !model.is_empty() && !model_id_ok(model) { return Err("Not a model id.".into()); }
     Ok(paths::update_config(|cfg| {
         let mut table = cfg.get("expert_ai").and_then(Value::as_object).cloned().unwrap_or_default();
         if ai.is_empty() || ai == "lead" {
             table.remove(expert);
         } else {
             let mut row = json!({"ai": ai});
-            if !model.is_empty() {
-                row["model"] = json!(model);
-            }
+            if !model.is_empty() { row["model"] = json!(model); }
             table.insert(expert.to_string(), row);
         }
         cfg.insert("expert_ai".into(), Value::Object(table.clone()));
@@ -321,44 +245,27 @@ pub fn set_entry(expert: &str, ai: &str, model: &str) -> Result<Value, String> {
     }))
 }
 
-/// What a chat may ask for with `rbx_team` spawn's `ai` and `model`: each AI experts run on, whether it is installed,
-/// its default model, its model ids, and what the app knows about its default (`why_more`). `team::watch` keeps
-/// this in the work folder, where `rbx_team` action "models" reads it.
+/// Available AIs/models written to `work/team-models.json` for `rbx_team` action "models".
 pub fn for_lead() -> Value {
     let w = world();
-    let ais: Vec<Value> = crate::caps::expert_ais()
-        .into_iter()
+    let ais: Vec<Value> = crate::caps::expert_ais().into_iter()
         .map(|ai| json!({"id": ai, "name": ai_name(ai), "installed": (w.installed)(ai), "default": default_of(ai), "models": models_of(ai), "note": why_more(ai, None, None).map(|m| m.lead)}))
         .collect();
     json!({"lead_may_pick": w.lead_may_pick, "ais": ais})
 }
 
-/// GET /api/experts: the kit's roster (every expert but the Lead), the user's table, and for each AI experts may run
-/// on whether it is installed, its models and its default, with Cursor's documented gaps.
+/// `GET /api/experts` payload: roster experts, user table, AI capabilities, and Cursor gaps.
 pub fn listing() -> Value {
     let roster: Value = std::fs::read_to_string(paths::kit_team(&paths::PATHS.kit).join("roster.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
-    let experts: Vec<Value> = roster
-        .as_array()
-        .into_iter()
-        .flatten()
+    let experts: Vec<Value> = roster.as_array().into_iter().flatten()
         .filter(|e| e["kind"] != "lead" && e["id"].is_string())
         .map(|e| json!({"id": e["id"], "name": e["name"].as_str().or(e["id"].as_str()), "job": e["job"]}))
         .collect();
-    let cfg = paths::guarded_settings();
-    let w = world();
-    let ais: Vec<Value> = crate::caps::expert_ais()
-        .into_iter()
-        .map(|ai| {
-            let models: Vec<Value> = match ai {
-                "claude" => agents::MODELS.iter().map(|m| json!([m, model_name("claude", m)])).collect(),
-                "gemini" => antigravity::models().iter().map(|(id, n)| json!([id, n])).collect(),
-                "cursor" => cursor::models().into_iter().map(|(id, n)| json!([id, n])).collect(),
-                "opencode" => opencode::models().into_iter().map(|(id, n)| json!([id, n])).collect(),
-                _ => Vec::new(),
-            };
-            json!({"id": ai, "name": ai_name(ai), "installed": (w.installed)(ai), "models": models, "default": default_of(ai)})
-        })
-        .collect();
+    let (cfg, w) = (paths::guarded_settings(), world());
+    let ais: Vec<Value> = crate::caps::expert_ais().into_iter().map(|ai| {
+        let models: Vec<Value> = model_pairs(ai).into_iter().map(|(id, n)| json!([id, n])).collect();
+        json!({"id": ai, "name": ai_name(ai), "installed": (w.installed)(ai), "models": models, "default": default_of(ai)})
+    }).collect();
     json!({"experts": experts, "table": cfg.get("expert_ai").cloned().unwrap_or(json!({})), "ais": ais, "gaps": {"cursor": cursor::EXPERT_GAP}, "lead_may_pick": lead_may_pick(&cfg)})
 }
 

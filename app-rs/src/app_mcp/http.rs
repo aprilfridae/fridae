@@ -1,18 +1,11 @@
-//! `POST/DELETE /mcp`: MCP's streamable HTTP transport, protocol 2025-06-18, stateful sessions, JSON answers only
-//! (port of T3 Code's McpHttpServer.ts and Effect's McpServer.layerHttp / mcpRuntime.ts).
-//!
-//! Admission, in T3's order: any Origin → 403 (before credentials); a chat's key (`Authorization: Bearer`) else 401;
-//! method (POST, DELETE) else 405; JSON content type else 415; Accept listing JSON and SSE else 406; body size (413);
-//! then the session and protocol header, JSON parsing, batches, and the JSON-RPC method. The page's token is never
-//! looked at here, and a key is never logged (only the reason it was refused, to `FRIDAE_LOG` when set).
+//! `POST/DELETE /mcp`: MCP streamable HTTP transport (protocol 2025-06-18, stateful sessions, JSON replies).
+//! Admission order: Origin -> 403; Bearer key -> 401; method -> 405; Content-Type -> 415; Accept -> 406; body limit -> 413;
+//! then session, protocol header, JSON parse, batch rejection, and JSON-RPC dispatch.
 
 use std::{
     collections::HashMap,
     io::Read,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}},
     time::Instant,
 };
 
@@ -22,74 +15,49 @@ use super::{PROTOCOL, SERVER_NAME, ToolDef, call_tool, exposure, keys, listable}
 
 /// The largest request body taken.
 pub const MAX_BODY: usize = 4_000_000;
-/// Sessions kept at most (the least recently used goes first).
 const MAX_SESSIONS: usize = 512;
 const SUPPORTED: [&str; 1] = [PROTOCOL];
-/// Effect's codes for a protocol header it does not serve, and one that differs from the session's.
 const UNSUPPORTED_PROTOCOL_VERSION: i64 = -32022;
 const HEADER_MISMATCH: i64 = -32020;
 
 /// An answer, before it goes on the socket.
-pub(crate) struct Reply {
-    pub status: u16,
-    pub headers: Vec<(String, String)>,
-    pub body: Vec<u8>,
-}
+pub(crate) struct Reply { pub status: u16, pub headers: Vec<(String, String)>, pub body: Vec<u8> }
 
 struct Session {
-    /// SHA-256 of the key that made it: a session answers that key only.
     key_hash: String,
     protocol: String,
     exposure: exposure::Mode,
     last_used: Instant,
-    /// Calls under way, by JSON-RPC id (as JSON text): their cancel flags.
     in_flight: HashMap<String, Arc<AtomicBool>>,
 }
 
 static SESSIONS: Mutex<Option<HashMap<String, Session>>> = Mutex::new(None);
-
 fn sessions<R>(f: impl FnOnce(&mut HashMap<String, Session>) -> R) -> R {
     f(SESSIONS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new))
 }
 
 fn reply(status: u16, headers: Vec<(&str, String)>, body: Vec<u8>) -> Reply {
-    let mut all: Vec<(String, String)> = vec![("cache-control".into(), "no-store".into())];
+    let mut all = vec![("cache-control".into(), "no-store".into())];
     all.extend(headers.into_iter().map(|(n, v)| (n.to_string(), v)));
     Reply { status, headers: all, body }
 }
-
-fn empty(status: u16) -> Reply {
-    reply(status, vec![], vec![])
-}
-
+fn empty(status: u16) -> Reply { reply(status, vec![], vec![]) }
 fn json_reply(status: u16, v: &Value, mut headers: Vec<(&str, String)>) -> Reply {
     headers.insert(0, ("content-type", "application/json".into()));
     reply(status, headers, v.to_string().into_bytes())
 }
-
-fn rpc_error(status: u16, id: &Value, error: Value) -> Reply {
-    json_reply(status, &json!({"jsonrpc": "2.0", "id": id, "error": error}), vec![])
-}
-
-fn invalid_request(status: u16, id: &Value, message: &str) -> Reply {
-    rpc_error(status, id, json!({"code": -32600, "message": message}))
-}
-
+fn rpc_error(status: u16, id: &Value, error: Value) -> Reply { json_reply(status, &json!({"jsonrpc": "2.0", "id": id, "error": error}), vec![]) }
+fn invalid_request(status: u16, id: &Value, message: &str) -> Reply { rpc_error(status, id, json!({"code": -32600, "message": message})) }
 fn unsupported_version(id: &Value, requested: &str) -> Reply {
-    rpc_error(
-        400,
-        id,
-        json!({"code": UNSUPPORTED_PROTOCOL_VERSION, "message": format!("Unsupported protocol version '{requested}'"), "data": {"supported": SUPPORTED, "requested": requested}}),
-    )
+    rpc_error(400, id, json!({"code": UNSUPPORTED_PROTOCOL_VERSION, "message": format!("Unsupported protocol version '{requested}'"), "data": {"supported": SUPPORTED, "requested": requested}}))
 }
 
-/// The reason a key was refused, to the developer log when `FRIDAE_LOG` is set (never the key).
 fn log_refusal(r: keys::Refusal) {
-    if let Ok(log) = std::env::var("FRIDAE_LOG") {
-        use std::io::Write;
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
-            let _ = writeln!(f, "mcp: rejected a request with an unusable key ({})", r.reason());
-        }
+    use std::io::Write;
+    if let Ok(log) = std::env::var("FRIDAE_LOG")
+        && let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log)
+    {
+        let _ = writeln!(f, "mcp: rejected a request with an unusable key ({})", r.reason());
     }
 }
 
@@ -99,12 +67,10 @@ fn unauthorized(r: keys::Refusal) -> Reply {
     json_reply(401, &json!({"error": "invalid_mcp_credential", "message": "A valid Fridae toolbox key is required."}), vec![("www-authenticate", challenge.into())])
 }
 
-/// A media-type list (Content-Type or Accept) has this type.
 fn lists(header: &str, media: &str) -> bool {
     header.split(',').any(|part| part.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case(media))
 }
 
-/// A tool as tools/list shows it.
 fn listing(def: &ToolDef) -> Value {
     json!({
         "name": def.name, "title": def.title, "description": def.description, "inputSchema": (def.schema)(),
@@ -113,24 +79,18 @@ fn listing(def: &ToolDef) -> Value {
     })
 }
 
-/// One request to `/mcp` from a tiny_http server (the app's local server, or a test's).
+/// One request to `/mcp` from a tiny_http server.
 pub fn serve(mut req: tiny_http::Request) {
     let method = req.method().as_str().to_string();
     let headers: Vec<(String, String)> = req.headers().iter().map(|h| (h.field.as_str().as_str().to_string(), h.value.as_str().to_string())).collect();
-    // what the headers alone refuse is answered before any body is read (a web page can POST here)
-    let answer = match early_refusal(&method, &headers) {
-        Some(refused) => refused,
-        None => {
-            let mut body = Vec::new();
-            let _ = req.as_reader().take(MAX_BODY as u64 + 1).read_to_end(&mut body);
-            handle_parts(&method, &headers, &body)
-        }
-    };
+    let answer = early_refusal(&method, &headers).unwrap_or_else(|| {
+        let mut body = Vec::new();
+        let _ = req.as_reader().take(MAX_BODY as u64 + 1).read_to_end(&mut body);
+        handle_parts(&method, &headers, &body)
+    });
     let mut resp = tiny_http::Response::from_data(answer.body).with_status_code(answer.status);
     for (n, v) in answer.headers {
-        if let Ok(h) = tiny_http::Header::from_bytes(n.as_bytes(), v.as_bytes()) {
-            resp = resp.with_header(h);
-        }
+        if let Ok(h) = tiny_http::Header::from_bytes(n.as_bytes(), v.as_bytes()) { resp = resp.with_header(h); }
     }
     let _ = req.respond(resp);
 }
@@ -139,138 +99,77 @@ fn head_val<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> 
     headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
 }
 
-fn admit_headers<'a>(method: &str, headers: &'a [(String, String)]) -> Result<(keys::Scope, String, &'a [(String, String)]), Reply> {
-    if head_val(headers, "origin").is_some() {
-        return Err(empty(403));
-    }
+fn admit_headers(method: &str, headers: &[(String, String)]) -> Result<(keys::Scope, String), Reply> {
+    if head_val(headers, "origin").is_some() { return Err(empty(403)); }
     let raw = keys::bearer(head_val(headers, "authorization").unwrap_or("")).map_err(unauthorized)?;
     let scope = keys::global().resolve(raw).map_err(unauthorized)?;
     let key_hash = keys::hash(raw);
     match method {
         "POST" => {}
-        "DELETE" => return Ok((scope, key_hash, headers)),
+        "DELETE" => return Ok((scope, key_hash)),
         _ => return Err(reply(405, vec![("allow", "POST, DELETE".into())], vec![])),
     }
-    if !lists(head_val(headers, "content-type").unwrap_or(""), "application/json") {
-        return Err(empty(415));
-    }
+    if !lists(head_val(headers, "content-type").unwrap_or(""), "application/json") { return Err(empty(415)); }
     let accept = head_val(headers, "accept").unwrap_or("");
-    if !(lists(accept, "application/json") && lists(accept, "text/event-stream")) {
-        return Err(empty(406));
-    }
-    Ok((scope, key_hash, headers))
+    if !(lists(accept, "application/json") && lists(accept, "text/event-stream")) { return Err(empty(406)); }
+    Ok((scope, key_hash))
 }
 
-/// Admission's steps that need only the headers, in the same order as `handle_parts` (Origin 403, key 401, method 405,
-/// 415, 406, and a declared body over the limit 413); None when the request goes on to its body.
+/// Header-only admission checks before reading the body.
 pub(crate) fn early_refusal(method: &str, headers: &[(String, String)]) -> Option<Reply> {
-    if let Err(rep) = admit_headers(method, headers) {
-        return Some(rep);
-    }
-    if method == "POST"
-        && head_val(headers, "content-length").and_then(|n| n.trim().parse::<usize>().ok()).is_some_and(|n| n > MAX_BODY)
-    {
-        return Some(empty(413));
-    }
-    None
+    if let Err(rep) = admit_headers(method, headers) { return Some(rep); }
+    (method == "POST" && head_val(headers, "content-length").and_then(|n| n.trim().parse::<usize>().ok()).is_some_and(|n| n > MAX_BODY))
+        .then(|| empty(413))
 }
 
-/// The whole of admission and dispatch, for one request.
+/// Full admission and JSON-RPC dispatch for one request.
 pub(crate) fn handle_parts(method: &str, headers: &[(String, String)], body: &[u8]) -> Reply {
-    let (scope, key_hash, _) = match admit_headers(method, headers) {
-        Ok(ok) => ok,
-        Err(rep) => return rep,
-    };
+    let (scope, key_hash) = match admit_headers(method, headers) { Ok(ok) => ok, Err(rep) => return rep };
     let sid = head_val(headers, "mcp-session-id").map(str::to_string);
-    if method == "DELETE" {
-        return end_session(sid.as_deref(), &key_hash);
-    }
-    if body.len() > MAX_BODY {
-        return empty(413);
-    }
-    let version = head_val(headers, "mcp-protocol-version").map(str::trim).map(str::to_string);
-    // the session named, if it is this key's: (protocol, exposure)
+    if method == "DELETE" { return end_session(sid.as_deref(), &key_hash); }
+    if body.len() > MAX_BODY { return empty(413); }
+    let version = head_val(headers, "mcp-protocol-version").map(|v| v.trim().to_string());
     let known = sid.as_deref().and_then(|s| sessions(|all| all.get(s).filter(|x| x.key_hash == key_hash).map(|x| (x.protocol.clone(), x.exposure))));
     let session_missing = sid.is_some() && known.is_none();
-    // (5) JSON; session and protocol-header errors come before a parse error
     let msg: Value = match serde_json::from_slice(body) {
         Ok(v) => v,
         Err(_) => {
-            if let Some(v) = version.as_deref().filter(|v| !SUPPORTED.contains(v)) {
-                return unsupported_version(&Value::Null, v);
-            }
-            if session_missing {
-                return empty(404);
-            }
-            return rpc_error(200, &Value::Null, json!({"code": -32700, "message": "Parse error"}));
+            if let Some(v) = version.as_deref().filter(|v| !SUPPORTED.contains(v)) { return unsupported_version(&Value::Null, v); }
+            return if session_missing { empty(404) } else { rpc_error(200, &Value::Null, json!({"code": -32700, "message": "Parse error"})) };
         }
     };
-    // (6) batches are not taken in 2025-06-18
     if let Some(batch) = msg.as_array() {
         return if batch.is_empty() { invalid_request(400, &Value::Null, "Invalid Request") } else { empty(400) };
     }
     let has_id = msg.get("id").is_some();
-    let id = match msg.get("id") {
-        Some(v @ (Value::String(_) | Value::Number(_))) => v.clone(),
-        _ => Value::Null,
-    };
-    let is_jsonrpc = msg["jsonrpc"] == "2.0";
-    let rpc_method = msg["method"].as_str();
+    let id = match msg.get("id") { Some(v @ (Value::String(_) | Value::Number(_))) => v.clone(), _ => Value::Null };
+    let (is_jsonrpc, rpc_method) = (msg["jsonrpc"] == "2.0", msg["method"].as_str());
     let is_request = is_jsonrpc && rpc_method.is_some() && (!has_id || !id.is_null());
-    let has_result = msg.get("result").is_some();
-    let has_error = msg.get("error").is_some();
-    let is_response = is_jsonrpc && has_id && matches!(msg["id"], Value::String(_) | Value::Number(_) | Value::Null) && has_result != has_error;
+    let is_response = is_jsonrpc && has_id && matches!(msg["id"], Value::String(_) | Value::Number(_) | Value::Null) && (msg.get("result").is_some() != msg.get("error").is_some());
     let is_init = rpc_method == Some("initialize");
-    if session_missing {
-        return empty(404);
-    }
-    if !is_init {
-        if let Some(v) = version.as_deref() {
-            if !SUPPORTED.contains(&v) {
-                return unsupported_version(&id, v);
-            }
-            if let Some((negotiated, _)) = known.as_ref().filter(|(p, _)| p != v) {
-                return rpc_error(
-                    400,
-                    &id,
-                    json!({"code": HEADER_MISMATCH, "message": format!("MCP-Protocol-Version header '{v}' does not match negotiated protocol version '{negotiated}'")}),
-                );
-            }
+    if session_missing { return empty(404); }
+    if !is_init && let Some(v) = version.as_deref() {
+        if !SUPPORTED.contains(&v) { return unsupported_version(&id, v); }
+        if let Some((negotiated, _)) = known.as_ref().filter(|(p, _)| p != v) {
+            return rpc_error(400, &id, json!({"code": HEADER_MISMATCH, "message": format!("MCP-Protocol-Version header '{v}' does not match negotiated protocol version '{negotiated}'")}));
         }
     }
-    if !is_request && !is_response {
-        return invalid_request(200, &id, "Invalid Request");
-    }
-    if is_init && sid.is_some() {
-        return invalid_request(400, &id, "initialize must not include an MCP-Session-Id header");
-    }
-    if !is_init && sid.is_none() {
-        return invalid_request(400, &id, "MCP-Session-Id header is required; send initialize to start a session");
-    }
-    if is_init {
-        return initialize(&id, &key_hash, head_val(headers, "fridae-tool-exposure").unwrap_or(""));
-    }
+    if !is_request && !is_response { return invalid_request(200, &id, "Invalid Request"); }
+    if is_init && sid.is_some() { return invalid_request(400, &id, "initialize must not include an MCP-Session-Id header"); }
+    if !is_init && sid.is_none() { return invalid_request(400, &id, "MCP-Session-Id header is required; send initialize to start a session"); }
+    if is_init { return initialize(&id, &key_hash, head_val(headers, "fridae-tool-exposure").unwrap_or("")); }
     let sid = sid.unwrap_or_default();
     let exposure = known.map(|(_, e)| e).unwrap_or(exposure::Mode::Full);
-    sessions(|all| {
-        if let Some(s) = all.get_mut(&sid) {
-            s.last_used = Instant::now();
-        }
-    });
-    let with_session = |status: u16, v: &Value| json_reply(status, v, vec![("mcp-session-id", sid.clone())]);
-    // (7) a client's answer, or a notification: acknowledged
+    sessions(|all| { if let Some(s) = all.get_mut(&sid) { s.last_used = Instant::now(); } });
+    let with_session = |v: &Value| json_reply(200, v, vec![("mcp-session-id", sid.clone())]);
+    let session_err = |code: i64, message: String| with_session(&json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}));
     if is_response || !has_id {
         if rpc_method == Some("notifications/cancelled") {
             let named = msg["params"]["requestId"].to_string();
-            sessions(|all| {
-                if let Some(flag) = all.get(&sid).and_then(|s| s.in_flight.get(&named)) {
-                    flag.store(true, Ordering::SeqCst);
-                }
-            });
+            sessions(|all| { if let Some(flag) = all.get(&sid).and_then(|s| s.in_flight.get(&named)) { flag.store(true, Ordering::SeqCst); } });
         }
         return reply(202, vec![("mcp-session-id", sid.clone())], vec![]);
     }
-    // (8) the method
     let result = match rpc_method.unwrap_or("") {
         "ping" => json!({}),
         "tools/list" => {
@@ -278,66 +177,40 @@ pub(crate) fn handle_parts(method: &str, headers: &[(String, String)], body: &[u
             json!({"tools": listable().iter().filter(|d| exposure::listed(exposure, d.name) && (!d.name.starts_with("director_") || is_dir)).map(listing).collect::<Vec<_>>()})
         }
         "tools/call" => {
-            let Some(name) = msg["params"]["name"].as_str() else {
-                return with_session(200, &json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": "Tool name is required."}}));
-            };
+            let Some(name) = msg["params"]["name"].as_str() else { return session_err(-32602, "Tool name is required.".into()); };
             let args = msg["params"].get("arguments").cloned().unwrap_or(Value::Null);
-            let flag = Arc::new(AtomicBool::new(false));
-            let key = id.to_string();
-            sessions(|all| {
-                if let Some(s) = all.get_mut(&sid) {
-                    s.in_flight.insert(key.clone(), flag.clone());
-                }
-            });
+            let (flag, key) = (Arc::new(AtomicBool::new(false)), id.to_string());
+            sessions(|all| { if let Some(s) = all.get_mut(&sid) { s.in_flight.insert(key.clone(), flag.clone()); } });
             let answer = call_tool(&scope, name, args, &flag, exposure);
-            sessions(|all| {
-                if let Some(s) = all.get_mut(&sid) {
-                    s.in_flight.remove(&key);
-                }
-            });
-            match answer {
-                Ok(v) => v,
-                Err((code, message)) => return with_session(200, &json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})),
-            }
+            sessions(|all| { if let Some(s) = all.get_mut(&sid) { s.in_flight.remove(&key); } });
+            match answer { Ok(v) => v, Err((code, message)) => return session_err(code, message) }
         }
-        other => return with_session(200, &json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": format!("Method not found: {other}")}})),
+        other => return session_err(-32601, format!("Method not found: {other}")),
     };
-    with_session(200, &json!({"jsonrpc": "2.0", "id": id, "result": result}))
+    with_session(&json!({"jsonrpc": "2.0", "id": id, "result": result}))
 }
 
-/// initialize: a new session for this key (UUIDv4), on our protocol whatever version was offered.
 fn initialize(id: &Value, key_hash: &str, exposure_header: &str) -> Reply {
     let sid = super::uuid_v4();
     sessions(|all| {
         while all.len() >= MAX_SESSIONS {
             let Some(oldest) = all.iter().min_by_key(|(_, s)| s.last_used).map(|(k, _)| k.clone()) else { break };
-            if let Some(s) = all.remove(&oldest) {
-                s.in_flight.values().for_each(|f| f.store(true, Ordering::SeqCst));
-            }
+            if let Some(s) = all.remove(&oldest) { s.in_flight.values().for_each(|f| f.store(true, Ordering::SeqCst)); }
         }
-        all.insert(
-            sid.clone(),
-            Session { key_hash: key_hash.to_string(), protocol: PROTOCOL.to_string(), exposure: exposure::mode_of(exposure_header), last_used: Instant::now(), in_flight: HashMap::new() },
-        );
+        all.insert(sid.clone(), Session {
+            key_hash: key_hash.to_string(), protocol: PROTOCOL.to_string(), exposure: exposure::mode_of(exposure_header),
+            last_used: Instant::now(), in_flight: HashMap::new(),
+        });
     });
     let result = json!({"protocolVersion": PROTOCOL, "capabilities": {"tools": {"listChanged": false}}, "serverInfo": {"name": SERVER_NAME, "version": crate::paths::VERSION}});
     json_reply(200, &json!({"jsonrpc": "2.0", "id": id, "result": result}), vec![("mcp-session-id", sid), ("mcp-protocol-version", PROTOCOL.to_string())])
 }
 
-/// DELETE: the session ends and its calls under way are cancelled; later requests naming it get 404.
 fn end_session(sid: Option<&str>, key_hash: &str) -> Reply {
-    let Some(sid) = sid else {
-        return invalid_request(400, &Value::Null, "MCP-Session-Id header is required; send initialize to start a session");
-    };
-    let ended = sessions(|all| match all.get(sid) {
-        Some(s) if s.key_hash == key_hash => all.remove(sid),
-        _ => None,
-    });
+    let Some(sid) = sid else { return invalid_request(400, &Value::Null, "MCP-Session-Id header is required; send initialize to start a session"); };
+    let ended = sessions(|all| all.get(sid).is_some_and(|s| s.key_hash == key_hash).then(|| all.remove(sid)).flatten());
     match ended {
-        Some(s) => {
-            s.in_flight.values().for_each(|f| f.store(true, Ordering::SeqCst));
-            empty(204)
-        }
+        Some(s) => { s.in_flight.values().for_each(|f| f.store(true, Ordering::SeqCst)); empty(204) }
         None => empty(404),
     }
 }

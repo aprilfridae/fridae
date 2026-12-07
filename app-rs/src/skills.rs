@@ -1,30 +1,56 @@
-//! The user's skills for every AI: the catalog part of an agent's standing instructions.
-//!
-//! A skill is a folder with a SKILL.md. Claude Code loads its own (its skills folder, its enabled plugins, what it
-//! synced for the account it runs on); Gemini, Cursor, OpenCode and Codex load none of them. So the tool server
-//! serves every skill to every AI (`rbx_skill`, `rbxskills.py`), and each agent's instructions carry a short list of
-//! them, made by the same Python (`rbx skills catalog`), so the list and the tool always agree: the dozen pinned
-//! skills (rbxskills.CORE) that fit the project's kind; the rest are found by search or suggested on each message
-//! (`suggest`). For Claude the list leaves out what Claude Code already lists itself.
-//!
-//! Making the list costs a Python start (about 0.05 s, 0.5 s through the bundled program), so it is kept and made
-//! again only when a folder skills live in changes, or after `KEEP`.
+//! Cross-AI skills catalog, per-message suggestions, import/note decisions, and weekly upkeep.
 
-use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant, SystemTime};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant, SystemTime},
+};
 
 use serde_json::{Value, json};
 
 use crate::paths::{self, PATHS};
 
-/// How long a made list is used while none of the watched folders changes (a SKILL.md edited in place changes none).
 const KEEP: Duration = Duration::from_secs(600);
-/// How long making the list may take before the turn goes without it.
 const LIMIT: Duration = Duration::from_secs(8);
+const SUGGEST_MAX: usize = 3;
+const GATE_WORDS: usize = 3;
+#[cfg_attr(test, allow(dead_code))]
+const SUGGEST_WAIT: Duration = Duration::from_millis(120);
+const SUGGEST_MIN: f64 = 0.60;
+const SUGGEST_REL: f64 = 0.02;
+const THRESHOLDS: [(&str, f64, f64); 2] = [("bge-small-en-v1.5", SUGGEST_MIN, SUGGEST_REL), ("mxbai-embed-large", SUGGEST_MIN, SUGGEST_REL)];
+const KEYWORD_MIN: f64 = 0.30;
+const KEYWORD_REL: f64 = 0.10;
+const KEYWORD_WORDS: usize = 3;
+const SUGGEST_ASK: usize = 10;
+const WHY_MAX: usize = 40;
+#[cfg_attr(test, allow(dead_code))]
+const CLI_LIMIT: Duration = Duration::from_secs(120);
+const CHOICES: [&str; 4] = ["keep", "replace", "merge", "keep_both"];
+const ADVICE: [&str; 3] = ["keep", "replace", "merge"];
+pub const APP_SKILL: &str = "That is one of Fridae's own skills.";
+pub const SORTED_KEY: &str = "knowledge_sorted";
+pub const UPKEEP_KEY: &str = "skills_upkeep_at";
+const SIDE_CAP: usize = 30_000;
+const RETRY: Duration = Duration::from_secs(3600);
+const UPKEEP_EVERY: f64 = 7.0 * 86400.0;
+#[cfg_attr(test, allow(dead_code))]
+const UPKEEP_LOOK: Duration = Duration::from_secs(600);
+
+const SHORT_WORDS: &[&str] = &["ui", "ux", "2d", "3d", "ai", "db", "qa", "ci"];
+const STOP: &[&str] = &[
+    "a", "an", "the", "and", "or", "but", "if", "then", "so", "to", "of", "in", "on", "at", "for", "with", "from", "by", "as", "is", "are", "was", "were", "be", "been", "it",
+    "its", "this", "that", "these", "those", "i", "me", "my", "you", "your", "we", "our", "they", "them", "he", "she", "do", "does", "did", "done", "can", "could", "should",
+    "would", "will", "just", "get", "got", "make", "made", "use", "using", "want", "need", "like", "looks", "look", "good", "fine", "ok", "okay", "yes", "yeah", "go", "ahead",
+    "run", "rerun", "nice", "perfect", "please", "thanks", "thank", "also", "some", "any", "all", "into", "out", "up", "down", "about", "over", "more", "most", "very", "really",
+    "one", "two", "new", "last", "that's", "it's", "i'm", "don't", "can't", "let", "let's", "how", "what", "when", "where", "why", "which", "who", "there", "here", "now",
+    "still", "again", "ship", "lgtm", "sure", "great", "cool", "not",
+];
 
 struct Kept {
     made: Instant,
@@ -32,20 +58,15 @@ struct Kept {
     text: String,
 }
 
-/// What says the skills may have changed: the watched paths' times, and the names in the user's own library (its
-/// folder's own time changes with the import's `.lock` every minute, so only the names that are no dot file count).
 type Print = (Vec<Option<SystemTime>>, u64);
 
 static CACHE: Mutex<Option<HashMap<(String, String, String), Kept>>> = Mutex::new(None);
 static CATALOG_REFRESHING: Mutex<Option<HashSet<(String, String, String)>>> = Mutex::new(None);
 static PRINT_CACHE: Mutex<Option<HashMap<String, (Instant, Print)>>> = Mutex::new(None);
 
-/// Resolves a swarm git worktree path back to its main repository root so worktree agents share the warm skill cache.
 fn canonical_project(project: Option<&str>) -> Option<String> {
     let raw = project?.trim();
-    if raw.is_empty() {
-        return None;
-    }
+    if raw.is_empty() { return None; }
     let git_file = Path::new(raw).join(".git");
     if git_file.is_file()
         && let Ok(txt) = std::fs::read_to_string(&git_file)
@@ -54,71 +75,52 @@ fn canonical_project(project: Option<&str>) -> Option<String> {
         let dir = PathBuf::from(dir.trim());
         let resolved = if dir.is_absolute() { dir } else { Path::new(raw).join(dir) };
         let s = resolved.to_string_lossy();
-        if let Some(at) = s.find("/.git/worktrees/").or_else(|| s.find("\\.git\\worktrees\\")) {
-            let root = Path::new(&s[..at]);
-            if root.is_dir() {
-                return Some(root.to_string_lossy().into_owned());
-            }
+        if let Some(at) = s.find("/.git/worktrees/").or_else(|| s.find("\\.git\\worktrees\\"))
+            && Path::new(&s[..at]).is_dir()
+        {
+            return Some(s[..at].to_string());
         }
     }
     Some(raw.to_string())
 }
 
-/// The user's own Claude Code folder (`CLAUDE_CONFIG_DIR` when the app was started with one), as `accounts` reads it.
 fn users_claude() -> PathBuf {
     std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| paths::home_dir().join(".claude"))
 }
 
-/// The folders whose change means a skill came or went (each synced account's folder too), and the files that
-/// decide which plugins are on.
 fn watched(project: Option<&str>) -> Vec<PathBuf> {
-    let claude = users_claude();
-    let home = paths::home_dir();
-    let mut out = vec![
-        claude.join("skills"),
-        claude.join("settings.json"),
-        claude.join("plugins").join("installed_plugins.json"),
-    ];
-    for base in [claude.join("plugins").join("synced"), claude.join("skills").join("synced")] {
+    let (claude, home) = (users_claude(), paths::home_dir());
+    let mut out = vec![claude.join("skills"), claude.join("settings.json"), claude.join("plugins/installed_plugins.json")];
+    for base in [claude.join("plugins/synced"), claude.join("skills/synced")] {
         out.push(base.clone());
-        if let Ok(rd) = std::fs::read_dir(&base) {
-            let mut subs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
-            subs.sort();
-            out.extend(subs);
-        }
+        let mut subs: Vec<PathBuf> = std::fs::read_dir(&base).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+        subs.sort();
+        out.extend(subs);
     }
     for rel in [".agents/skills", ".codex/skills", ".cursor/skills", ".config/opencode/skills", ".config/opencode/skill", ".gemini/skills"] {
         out.push(home.join(rel));
     }
-    // the folders the app's skills ship in (rbxskills.kit_roots: vault/<Category>/Skills); the user's own library, in
-    // Knowledge's category folders, is read by its names (`knowledge_names`), never by its folders' times
     out.extend(kit_roots(&PATHS.kit));
-    // the skills downloaded from the Fridae vault before it had categories (rbxskills.vault_dir)
     out.push(vault_dir());
     if let Some(p) = project {
-        out.push(Path::new(p).join(".claude").join("skills"));
-        out.push(Path::new(p).join(".agents").join("skills"));
+        out.push(Path::new(p).join(".claude/skills"));
+        out.push(Path::new(p).join(".agents/skills"));
     }
     out
 }
 
-/// The folders under the kit the app's skills ship in: every category's `vault/<Category>/Skills`,
-/// Fridae's first, the rest by name.
 pub fn kit_roots(kit: &Path) -> Vec<PathBuf> {
     let vault = kit.join("vault");
     let mut cats: Vec<String> = std::fs::read_dir(&vault).into_iter().flatten().flatten()
         .filter(|e| e.path().join("Skills").is_dir())
-        .map(|e| e.file_name().to_string_lossy().to_string())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| !n.starts_with(['.', '_']))
         .collect();
     cats.sort_by_key(|c| (c != "Fridae", c.to_lowercase()));
     cats.into_iter().map(|c| vault.join(c).join("Skills")).collect()
 }
 
-/// Where the skills downloaded from the Fridae vault lived before it had categories: `<home>/Knowledge/Skills`.
-fn vault_dir() -> PathBuf {
-    PATHS.home.join("Knowledge").join("Skills")
-}
+fn vault_dir() -> PathBuf { PATHS.home.join("Knowledge/Skills") }
 
 fn hash_names(mut names: Vec<String>) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -128,21 +130,15 @@ fn hash_names(mut names: Vec<String>) -> u64 {
     h.finish()
 }
 
-/// The skills in a Knowledge folder, as one number: each category's `Skills/<name>` (and the old flat `Skills/<name>`),
-/// by name, so a skill that comes, goes, is renamed or moves to another category changes it, and nothing else does.
 fn knowledge_names(know: &Path) -> u64 {
     let mut names = Vec::new();
     for c in std::fs::read_dir(know).into_iter().flatten().flatten() {
-        let cat = c.file_name().to_string_lossy().to_string();
-        if cat.starts_with('.') || !c.path().is_dir() {
-            continue;
-        }
+        let cat = c.file_name().to_string_lossy().into_owned();
+        if cat.starts_with('.') || !c.path().is_dir() { continue; }
         let dir = if cat == "Skills" { c.path() } else { c.path().join("Skills") };
         for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let n = e.file_name().to_string_lossy().to_string();
-            if !n.starts_with('.') {
-                names.push(format!("{cat}/{n}"));
-            }
+            let n = e.file_name().to_string_lossy().into_owned();
+            if !n.starts_with('.') { names.push(format!("{cat}/{n}")); }
         }
     }
     hash_names(names)
@@ -152,34 +148,28 @@ fn fingerprint(paths: &[PathBuf]) -> Vec<Option<SystemTime>> {
     paths.iter().map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok()).collect()
 }
 
-/// The names in a skills library folder that are no dot file, as one number: a skill that comes, goes or is renamed
-/// changes it; the import's `.lock`, `.imported`, `.decisions.json` and `.incoming` never do.
 fn library_names(dir: &Path) -> u64 {
-    let names = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| !n.starts_with('.')).collect();
-    hash_names(names)
+    hash_names(std::fs::read_dir(dir).into_iter().flatten().flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| !n.starts_with('.')).collect())
 }
 
-/// The print of the skills for a project: taken after a list or the index was made, so what the making itself wrote
-/// (an import once a minute) is part of the kept print and does not make the next turn make it again.
 fn print_of(project: Option<&str>) -> Print {
     let canon = canonical_project(project);
     let key = canon.clone().unwrap_or_default();
     if cfg!(not(test)) {
-        if let Some((at, p)) = PRINT_CACHE.lock().unwrap().as_ref().and_then(|m| m.get(&key)).cloned()
-            && at.elapsed() < Duration::from_secs(3)
-        {
-            return p;
-        }
+        let hit = { PRINT_CACHE.lock().unwrap().as_ref().and_then(|m| m.get(&key)).cloned() };
+        if let Some((at, p)) = hit && at.elapsed() < Duration::from_secs(3) { return p; }
     }
-    // the user's library (Knowledge's category folders, and the old <home>/skills until it is moved), counted by names
-    let p = (fingerprint(&watched(canon.as_deref())), library_names(&PATHS.home.join("skills")).wrapping_mul(31).wrapping_add(knowledge_names(&PATHS.home.join("Knowledge"))));
+    let p = (
+        fingerprint(&watched(canon.as_deref())),
+        library_names(&PATHS.home.join("skills")).wrapping_mul(31).wrapping_add(knowledge_names(&PATHS.home.join("Knowledge"))),
+    );
     if cfg!(not(test)) {
         PRINT_CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert(key, (Instant::now(), p.clone()));
     }
     p
 }
 
-/// The command that prints the catalog: the module itself when the kit runs from source, else the bundled program.
 fn command(args: &[&str]) -> std::process::Command {
     match &PATHS.cli_exe {
         Some(_) => {
@@ -189,7 +179,7 @@ fn command(args: &[&str]) -> std::process::Command {
         }
         None => {
             let mut c = std::process::Command::new(paths::python());
-            c.arg(PATHS.kit.join("python").join("rbxskills.py")).arg("skills").args(args);
+            c.arg(PATHS.kit.join("python/rbxskills.py")).arg("skills").args(args);
             paths::quiet(&mut c);
             c
         }
@@ -202,21 +192,15 @@ fn make(ai: &str, kind: &str, project: Option<&str>, claude_config: Option<&Path
     run(command(&refs), LIMIT)
 }
 
-/// `rbx skills catalog`'s arguments. `--no-import`: the catalog is made on a turn, which never waits for an import of
-/// other tools' skills; the index load behind (`index_for`, warmed at launch: `warm`) imports at most once a minute.
 fn catalog_args(ai: &str, kind: &str, project: Option<&str>, claude_config: Option<&Path>) -> Vec<String> {
-    let mut args: Vec<String> = ["catalog", "--ai", ai, "--project", project.unwrap_or(""), "--no-import"].iter().map(|a| a.to_string()).collect();
-    if !kind.is_empty() {
-        args.extend(["--kind".to_string(), kind.to_string()]);
-    }
+    let mut args: Vec<String> = ["catalog", "--ai", ai, "--project", project.unwrap_or(""), "--no-import"].iter().map(|a| (*a).to_string()).collect();
+    if !kind.is_empty() { args.extend(["--kind".into(), kind.into()]); }
     if let Some(config) = claude_config.map(|p| p.display().to_string()).filter(|c| !c.is_empty()) {
-        args.extend(["--claude-config".to_string(), config]);
+        args.extend(["--claude-config".into(), config]);
     }
     args
 }
 
-/// What `cmd` printed, when it ended well within `limit` (else it is ended and nothing is returned). Its output is
-/// read while it runs, so a long one (the index of many skills) never fills the pipe and stalls it.
 fn run(mut cmd: std::process::Command, limit: Duration) -> Option<String> {
     use crate::paths::Start;
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -224,123 +208,52 @@ fn run(mut cmd: std::process::Command, limit: Duration) -> Option<String> {
     let mut stdout = child.stdout.take()?;
     let reader = std::thread::spawn(move || {
         let mut out = String::new();
-        use std::io::Read;
-        stdout.read_to_string(&mut out).ok().map(|_| out)
+        std::io::Read::read_to_string(&mut stdout, &mut out).ok().map(|_| out)
     });
     let began = Instant::now();
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => {
-                let out = reader.join().ok().flatten()?;
-                return status.success().then_some(out);
-            }
+            Ok(Some(status)) => return status.success().then(|| reader.join().ok().flatten()).flatten(),
             Ok(None) if began.elapsed() < limit => std::thread::sleep(Duration::from_millis(15)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
+            _ => { let _ = child.kill(); let _ = child.wait(); return None; }
         }
     }
 }
 
-/// The skills part of an agent's standing instructions for this AI ("claude" leaves out Claude Code's own), project
-/// and its kind ("game" or "plain": the pinned skills that apply only to the other are left out; "" for no project);
-/// `claude_config`: a second Claude account's folder. Only the pinned skills are listed, then how to find the others.
-/// Empty when there are no skills or the list could not be made (the turn goes on without it; `rbx_skill` still
-/// lists them).
 pub fn catalog(ai: &str, kind: &str, project: Option<&str>, claude_config: Option<&Path>) -> String {
-    // every AI but Claude gets the same list
     let who = if ai == "claude" { "claude" } else { "other" };
     let kind = if matches!(kind, "game" | "plain") { kind } else { "" };
     let canon = canonical_project(project);
-    let eff_project = canon.as_deref();
-    let key = (format!("{who}/{kind}"), eff_project.unwrap_or("").to_string(), claude_config.map(|p| p.display().to_string()).unwrap_or_default());
-    let cached = CACHE.lock().unwrap().as_ref().and_then(|c| c.get(&key)).map(|k| (k.print.clone(), k.made, k.text.clone()));
+    let eff = canon.as_deref();
+    let key = (format!("{who}/{kind}"), eff.unwrap_or("").to_string(), claude_config.map(|p| p.display().to_string()).unwrap_or_default());
+    let cached = { CACHE.lock().unwrap().as_ref().and_then(|c| c.get(&key)).map(|k| (k.print.clone(), k.made, k.text.clone())) };
     if let Some((old_print, made, cached_text)) = cached {
-        let stale = made.elapsed() >= KEEP || old_print != print_of(eff_project);
-        if stale {
-            let first = CATALOG_REFRESHING.lock().unwrap().get_or_insert_with(HashSet::new).insert(key.clone());
-            if first {
-                let (who_s, kind_s, proj_s, cfg_s, key_c) = (who.to_string(), kind.to_string(), eff_project.map(str::to_string), claude_config.map(Path::to_path_buf), key.clone());
-                std::thread::spawn(move || {
-                    struct Reset((String, String, String));
-                    impl Drop for Reset {
-                        fn drop(&mut self) {
-                            if let Some(m) = CATALOG_REFRESHING.lock().unwrap().as_mut() {
-                                m.remove(&self.0);
-                            }
-                        }
+        let do_refresh = (made.elapsed() >= KEEP || old_print != print_of(eff))
+            && CATALOG_REFRESHING.lock().unwrap().get_or_insert_with(HashSet::new).insert(key.clone());
+        if do_refresh {
+            let (who_s, kind_s, proj_s, cfg_s, key_c) = (who.to_string(), kind.to_string(), eff.map(str::to_string), claude_config.map(Path::to_path_buf), key);
+            std::thread::spawn(move || {
+                struct Reset((String, String, String));
+                impl Drop for Reset {
+                    fn drop(&mut self) {
+                        if let Some(m) = CATALOG_REFRESHING.lock().unwrap().as_mut() { m.remove(&self.0); }
                     }
-                    let _reset = Reset(key_c.clone());
-                    if let Some(text) = make(&who_s, &kind_s, proj_s.as_deref(), cfg_s.as_deref()) {
-                        let print = print_of(proj_s.as_deref());
-                        CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert(key_c, Kept { made: Instant::now(), print, text });
-                    }
-                });
-            }
+                }
+                let _reset = Reset(key_c.clone());
+                if let Some(text) = make(&who_s, &kind_s, proj_s.as_deref(), cfg_s.as_deref()) {
+                    let print = print_of(proj_s.as_deref());
+                    CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert(key_c, Kept { made: Instant::now(), print, text });
+                }
+            });
         }
         return cached_text;
     }
-    let Some(text) = make(who, kind, eff_project, claude_config) else {
-        return String::new();
-    };
-    let print = print_of(eff_project);
+    let Some(text) = make(who, kind, eff, claude_config) else { return String::new() };
+    let print = print_of(eff);
     CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert(key, Kept { made: Instant::now(), print, text: text.clone() });
     text
 }
 
-// ------------------------------------------------------- suggestions on each message
-//
-// About a dozen skills are pinned in every agent's instructions (`rbx skills catalog`: rbxskills.CORE and `core:
-// true`); the rest are found by search, and for each message of the user's the app names up to three that fit
-// (`suggest`), on the turn text sent to the AI only. A message needs `GATE_WORDS` content words, so a short follow-up
-// ("looks good, run it") never gets one. The index service ranks the skills' summaries by dense cosine alone
-// (`POST /suggest`, within `SUGGEST_WAIT`); a hit is kept at `SUGGEST_MIN` or more and within `SUGGEST_REL` of the best,
-// thresholds that belong to the embedding model (`thresholds`). Without the service (off, not ready, slow) the
-// keywords answer in Rust over the cached index (`keyword_hits`). Pinned skills, ones loaded in the chat and, for
-// Claude, the ones Claude Code lists itself are dropped before the best three are taken; never padded to three.
-// Thresholds chosen in Task 9 on 40 messages (34 asking for skill-shaped work, 6 short follow-ups) over the real
-// 114-skill library: tests/skills_bench.py, numbers in DEVELOPING.md ("Skills for every AI").
-
-/// The most skills one message names.
-const SUGGEST_MAX: usize = 3;
-/// A message with fewer content words (`surface_words`: no stopwords, no words of two letters but `SHORT_WORDS`) gets
-/// no suggestion.
-const GATE_WORDS: usize = 3;
-/// How long the index service may take to answer before the keywords do.
-#[cfg_attr(test, allow(dead_code))]
-const SUGGEST_WAIT: Duration = Duration::from_millis(120);
-/// Light's (BAAI/bge-small-en-v1.5) floor and band: a hit's cosine at least this, and within this of the best one.
-/// Measured: 23/34 hit, 1.44 shown and 0.71 off-target a turn, 0/6 follow-ups. No floor met the aim of under one
-/// off-target in three turns with useful hits (0.67 does at 9/34), so this is the trade-off: 0.59 lets a follow-up
-/// through, and a band of 0.02 shows a fifth fewer off-target skills than 0.04 for the same hits.
-const SUGGEST_MIN: f64 = 0.60;
-const SUGGEST_REL: f64 = 0.02;
-/// Per dense model (a part of the name the service reports): (floor, band). Heavy's (Ollama's mxbai-embed-large)
-/// has not been measured (no Ollama where the bench runs) and uses Light's, as does a model not listed.
-const THRESHOLDS: [(&str, f64, f64); 2] = [("bge-small-en-v1.5", SUGGEST_MIN, SUGGEST_REL), ("mxbai-embed-large", SUGGEST_MIN, SUGGEST_REL)];
-/// The keyword fallback: IDF-weighted share of the message's content words a skill holds, at least this, from at
-/// least `KEYWORD_WORDS` matched words, and within `KEYWORD_REL` of the best. Measured: 7/34 hit, 0.26 off-target a
-/// turn, 0/6 follow-ups (two matched words let "fix that typo in the header" through at every useful floor).
-const KEYWORD_MIN: f64 = 0.30;
-const KEYWORD_REL: f64 = 0.10;
-const KEYWORD_WORDS: usize = 3;
-/// How many hits the service is asked for: room for the ones dropped before the best three are taken.
-const SUGGEST_ASK: usize = 10;
-/// The longest "why" after a suggested skill's name.
-const WHY_MAX: usize = 40;
-/// Words that say nothing about the task, conversational filler included (the bench's list).
-const STOP: &[&str] = &[
-    "a", "an", "the", "and", "or", "but", "if", "then", "so", "to", "of", "in", "on", "at", "for", "with", "from", "by", "as", "is", "are", "was", "were", "be", "been", "it",
-    "its", "this", "that", "these", "those", "i", "me", "my", "you", "your", "we", "our", "they", "them", "he", "she", "do", "does", "did", "done", "can", "could", "should",
-    "would", "will", "just", "get", "got", "make", "made", "use", "using", "want", "need", "like", "looks", "look", "good", "fine", "ok", "okay", "yes", "yeah", "go", "ahead",
-    "run", "rerun", "nice", "perfect", "please", "thanks", "thank", "also", "some", "any", "all", "into", "out", "up", "down", "about", "over", "more", "most", "very", "really",
-    "one", "two", "new", "last", "that's", "it's", "i'm", "don't", "can't", "let", "let's", "how", "what", "when", "where", "why", "which", "who", "there", "here", "now",
-    "still", "again", "ship", "lgtm", "sure", "great", "cool", "not",
-];
-
-/// One skill of the index, as the suggestions read it.
 struct Entry {
     id: String,
     description: String,
@@ -348,13 +261,10 @@ struct Entry {
     applies: String,
     pinned: bool,
     native: bool,
-    /// Its folder as skill_usage keys it (None outside Knowledge): a stale skill is suggested last.
     key: Option<String>,
-    /// Its content words (stemmed): the id's words, the description's and the examples'.
     words: HashSet<String>,
 }
 
-/// The index (`rbx skills index --json`) read for suggestions, with each word's document frequency.
 struct Index {
     entries: Vec<Entry>,
     df: HashMap<String, usize>,
@@ -363,53 +273,34 @@ struct Index {
 impl Index {
     fn from_json(v: &Value) -> Index {
         let text = |e: &Value, k: &str| e[k].as_str().unwrap_or("").to_string();
-        let entries: Vec<Entry> = v
-            .as_array()
-            .into_iter()
-            .flatten()
+        let entries: Vec<Entry> = v.as_array().into_iter().flatten()
             .filter(|e| e["id"].as_str().is_some_and(|i| !i.is_empty()))
             .map(|e| {
-                let examples: Vec<String> = e["examples"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).map(str::to_string).collect();
-                let id = text(e, "id");
-                let all = format!("{} {} {}", id.replace(['-', ':', '_'], " "), text(e, "description"), examples.join(" "));
+                let examples: Vec<String> = e["examples"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+                let (id, description) = (text(e, "id"), text(e, "description"));
+                let all = format!("{} {} {}", id.replace(['-', ':', '_'], " "), description, examples.join(" "));
                 Entry {
                     words: words(&all).into_iter().collect(),
-                    id,
-                    description: text(e, "description"),
-                    examples,
-                    applies: text(e, "applies"),
-                    pinned: e["pinned"] == true,
-                    native: e["claude_native"] == true,
+                    id, description, examples, applies: text(e, "applies"),
+                    pinned: e["pinned"] == true, native: e["claude_native"] == true,
                     key: e["dir"].as_str().and_then(crate::skill_usage::key_for_dir),
                 }
             })
             .collect();
         let mut df = HashMap::new();
         for e in &entries {
-            for w in &e.words {
-                *df.entry(w.clone()).or_insert(0) += 1;
-            }
+            for w in &e.words { *df.entry(w.clone()).or_insert(0) += 1; }
         }
         Index { entries, df }
     }
 
     fn idf(&self, w: &str) -> f64 {
-        let n = self.entries.len() as f64;
-        ((n + 1.0) / (*self.df.get(w).unwrap_or(&0) as f64 + 0.5)).ln()
+        ((self.entries.len() as f64 + 1.0) / (*self.df.get(w).unwrap_or(&0) as f64 + 0.5)).ln()
     }
 }
 
-/// Words of two letters that do say what a task is about (all other words that short are left out).
-const SHORT_WORDS: &[&str] = &["ui", "ux", "2d", "3d", "ai", "db", "qa", "ci"];
+fn has_vowel(w: &str) -> bool { w.chars().any(|c| "aeiouy".contains(c)) }
 
-fn has_vowel(w: &str) -> bool {
-    w.chars().any(|c| "aeiouy".contains(c))
-}
-
-/// A word's light stem, the same for its common forms, so a message and a skill meet on any of them: -ies to y
-/// ("enemies" -> enemy), a plural s ("shapes", "boxes"), -ing or -ed when a vowel is left ("string" stays) with a
-/// doubled letter undone ("planning" -> plan), then a final e: "shape", "shapes", "shaping" and "shaped" are all
-/// "shap", "boxes" and "box" both "box".
 fn stem(w: &str) -> String {
     let n = w.len();
     let mut s = if n > 4 && w.ends_with("ies") {
@@ -419,26 +310,18 @@ fn stem(w: &str) -> String {
     } else if (n > 5 && w.ends_with("ing") && has_vowel(&w[..n - 3])) || (n > 4 && w.ends_with("ed") && !w.ends_with("eed") && has_vowel(&w[..n - 2])) {
         let mut s = w[..n - if w.ends_with("ing") { 3 } else { 2 }].to_string();
         let b = s.as_bytes();
-        // "planning" -> plan, "bugged" -> bug; words that end doubled keep it ("killed", "passing", "added", "stuffed")
-        if b.len() > 2 && b[b.len() - 1] == b[b.len() - 2] && !b"aeiouylszdf".contains(&b[b.len() - 1]) {
-            s.pop();
-        }
+        if b.len() > 2 && b[b.len() - 1] == b[b.len() - 2] && !b"aeiouylszdf".contains(&b[b.len() - 1]) { s.pop(); }
         s
     } else {
         w.to_string()
     };
-    if s.len() > 3 && s.ends_with('e') {
-        s.pop();
-    }
+    if s.len() > 3 && s.ends_with('e') { s.pop(); }
     s
 }
 
-/// The content words of a text as written (lower case, in order): no stopword, none of two letters or less but the
-/// `SHORT_WORDS`.
 fn surface_words(text: &str) -> Vec<String> {
-    let lower = text.to_lowercase();
     let content = |w: &str| (w.len() > 2 || SHORT_WORDS.contains(&w)) && !STOP.contains(&w);
-    lower
+    text.to_lowercase()
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '\''))
         .map(|w| w.trim_matches('\''))
         .filter(|w| content(w))
@@ -447,48 +330,33 @@ fn surface_words(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The content words of a text, stemmed.
-fn words(text: &str) -> Vec<String> {
-    surface_words(text).iter().map(|w| stem(w)).collect()
-}
+fn words(text: &str) -> Vec<String> { surface_words(text).iter().map(|w| stem(w)).collect() }
 
-/// (floor, band) for the dense model the service named.
 fn thresholds(model: &str) -> (f64, f64) {
-    THRESHOLDS.iter().find(|(name, _, _)| model.contains(name)).map(|(_, min, rel)| (*min, *rel)).unwrap_or((SUGGEST_MIN, SUGGEST_REL))
+    THRESHOLDS.iter().find(|(name, _, _)| model.contains(name)).map_or((SUGGEST_MIN, SUGGEST_REL), |(_, min, rel)| (*min, *rel))
 }
 
-/// Text cut to `WHY_MAX` characters at a word, with "..." when cut.
 fn cut_why(text: &str) -> String {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if text.chars().count() <= WHY_MAX {
-        return text;
-    }
+    if text.chars().count() <= WHY_MAX { return text; }
     let head: String = text.chars().take(WHY_MAX - 3).collect();
-    let head = match head.rfind(' ') {
-        Some(i) if i > 0 => head[..i].to_string(),
-        _ => head,
-    };
+    let head = head.rfind(' ').filter(|&i| i > 0).map_or(head.as_str(), |i| &head[..i]);
     format!("{}...", head.trim_end_matches([',', ';', ':', '.', '-']))
 }
 
-/// Why a skill may fit, in at most `WHY_MAX` characters: the message's words it holds (as the user wrote them), else
-/// its first example, else its description.
 fn why_of<S: AsRef<str>>(examples: &[S], description: &str, skill_words: &HashSet<String>, query: &[String]) -> String {
     let mut seen = HashSet::new();
     let held: Vec<&str> = query.iter().filter(|w| skill_words.contains(&stem(w)) && seen.insert(stem(w))).map(String::as_str).collect();
-    if !held.is_empty() {
-        return cut_why(&held.join(" "));
-    }
-    cut_why(examples.first().map(|e| e.as_ref()).unwrap_or(description))
+    if !held.is_empty() { return cut_why(&held.join(" ")); }
+    cut_why(examples.first().map_or(description, AsRef::as_ref))
 }
 
-/// The line the AI gets after the user's words: `Skills that may fit: a (why), b (why)`, at most `SUGGEST_MAX`.
 fn suggestion_line(items: &[(String, String)]) -> Option<String> {
-    let parts: Vec<String> = items.iter().take(SUGGEST_MAX).map(|(id, why)| if why.is_empty() { id.clone() } else { format!("{id} ({why})") }).collect();
+    let parts: Vec<String> = items.iter().take(SUGGEST_MAX)
+        .map(|(id, why)| if why.is_empty() { id.clone() } else { format!("{id} ({why})") }).collect();
     (!parts.is_empty()).then(|| format!("Skills that may fit: {}", parts.join(", ")))
 }
 
-/// Tests: the index service's /suggest, answered by the test (None: no service).
 #[cfg(test)]
 type StandInService = Box<dyn Fn(&str, &str, usize) -> Option<(String, Vec<(String, f64)>)>>;
 #[cfg(test)]
@@ -496,8 +364,6 @@ thread_local! {
     static SERVICE: std::cell::RefCell<Option<StandInService>> = const { std::cell::RefCell::new(None) };
 }
 
-/// The index service's dense ranking of the skills: (its model, [(id, cosine)]), or None when it does not run, is not
-/// ready or does not answer within `SUGGEST_WAIT`.
 fn service_hits(q: &str, kind: &str) -> Option<(String, Vec<(String, f64)>)> {
     #[cfg(test)]
     return SERVICE.with(|s| s.borrow().as_ref().and_then(|f| f(q, kind, SUGGEST_ASK)));
@@ -505,7 +371,6 @@ fn service_hits(q: &str, kind: &str) -> Option<(String, Vec<(String, f64)>)> {
     crate::rag::suggest(q, kind, SUGGEST_ASK, SUGGEST_WAIT)
 }
 
-/// One kept index read.
 struct KeptIndex {
     made: Instant,
     print: Print,
@@ -516,9 +381,6 @@ type IndexKey = (String, String);
 type IndexLoad = Box<dyn FnOnce() -> Option<Index> + Send>;
 type PrintOf = Arc<dyn Fn() -> Print + Send + Sync>;
 
-/// The index reads for suggestions, per (project, Claude config folder). Reading never waits for a load: a kept read
-/// is used (also a stale one, while a new one is made), and a missing or stale one is made on a thread of its own, one
-/// per key at a time. A message that finds none goes without suggestions.
 struct IndexCache {
     kept: Mutex<HashMap<IndexKey, KeptIndex>>,
     loading: Mutex<HashSet<IndexKey>>,
@@ -529,24 +391,21 @@ impl IndexCache {
         Arc::new(IndexCache { kept: Mutex::new(HashMap::new()), loading: Mutex::new(HashSet::new()) })
     }
 
-    /// The kept index for `key` (None when there is none yet), at once; a new one is made behind when it is missing,
-    /// older than `KEEP` or its print changed. The print is taken again after the load.
     fn get(self: &Arc<Self>, key: IndexKey, print: PrintOf, load: IndexLoad) -> Option<Arc<Index>> {
         let cur = print();
-        let (hit, fresh) = match self.kept.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
-            Some(k) => (Some(k.index.clone()), k.made.elapsed() < KEEP && k.print == cur),
-            None => (None, false),
+        let (hit, fresh) = {
+            let guard = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+            match guard.get(&key) {
+                Some(k) => (Some(k.index.clone()), k.made.elapsed() < KEEP && k.print == cur),
+                None => (None, false),
+            }
         };
-        if !fresh {
-            self.refresh(key, print, load);
-        }
+        if !fresh { self.refresh(key, print, load); }
         hit
     }
 
     fn refresh(self: &Arc<Self>, key: IndexKey, print: PrintOf, load: IndexLoad) {
-        if !self.loading.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone()) {
-            return; // one is being made
-        }
+        if !self.loading.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone()) { return; }
         let me = self.clone();
         std::thread::spawn(move || {
             if let Some(index) = load() {
@@ -561,8 +420,6 @@ impl IndexCache {
 #[cfg_attr(test, allow(dead_code))]
 static INDEX: std::sync::LazyLock<Arc<IndexCache>> = std::sync::LazyLock::new(IndexCache::new);
 
-/// Tests: where `index_for` reads the index. None: the stand-in CLI, read at once (a kept index); Some: a cache of the
-/// test's own with its own load (the real path, never waiting).
 #[cfg(test)]
 type TestCache = (Arc<IndexCache>, Arc<dyn Fn() -> Option<Index> + Send + Sync>);
 #[cfg(test)]
@@ -570,13 +427,10 @@ thread_local! {
     static TEST_CACHE: std::cell::RefCell<Option<TestCache>> = const { std::cell::RefCell::new(None) };
 }
 
-/// The index for suggestions, never waited for (`IndexCache`): `rbx skills index --json` for the project.
 fn index_for(project: Option<&str>, claude_config: Option<&Path>) -> Option<Arc<Index>> {
     let config = claude_config.map(|p| p.display().to_string()).unwrap_or_default();
-    let mut args: Vec<String> = ["index", "--json", "--project", project.unwrap_or("")].iter().map(|a| a.to_string()).collect();
-    if !config.is_empty() {
-        args.extend(["--claude-config".to_string(), config.clone()]);
-    }
+    let mut args: Vec<String> = ["index", "--json", "--project", project.unwrap_or("")].iter().map(|a| (*a).to_string()).collect();
+    if !config.is_empty() { args.extend(["--claude-config".into(), config.clone()]); }
     let key = (project.unwrap_or("").to_string(), config);
     let owned = project.map(str::to_string);
     let print: PrintOf = Arc::new(move || print_of(owned.as_deref()));
@@ -587,31 +441,18 @@ fn index_for(project: Option<&str>, claude_config: Option<&Path>) -> Option<Arc<
         }
         let _ = (key, print);
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        let v: Value = serde_json::from_str(cli(&refs)?.trim()).ok()?;
-        Some(Arc::new(Index::from_json(&v)))
+        return Some(Arc::new(Index::from_json(&serde_json::from_str::<Value>(cli(&refs)?.trim()).ok()?)));
     }
     #[cfg(not(test))]
-    INDEX.get(
-        key,
-        print,
-        Box::new(move || {
-            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-            let v: Value = serde_json::from_str(run(command(&refs), LIMIT)?.trim()).ok()?;
-            Some(Index::from_json(&v))
-        }),
-    )
+    INDEX.get(key, print, Box::new(move || {
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        Some(Index::from_json(&serde_json::from_str::<Value>(run(command(&refs), LIMIT)?.trim()).ok()?))
+    }))
 }
 
-/// Start making the suggestion index for `project` behind, never waiting (`IndexCache`: one load per key at a time,
-/// nothing when a fresh one is kept), so the first message after launch, or in a new chat or a chat given a project,
-/// finds it ready. The key is the one `suggest_for` reads: a project folder that is not there is no project. Called
-/// when the server starts and when a chat is made, reopened or given a project.
 pub fn warm(project: Option<&str>) {
     let proj = project.filter(|p| Path::new(p).is_dir()).map(str::to_string);
-    if cfg!(test) {
-        let _ = index_for(proj.as_deref(), None);
-        return;
-    }
+    if cfg!(test) { let _ = index_for(proj.as_deref(), None); return; }
     std::thread::spawn(move || {
         let _ = index_for(proj.as_deref(), None);
         let canon = canonical_project(proj.as_deref());
@@ -627,26 +468,16 @@ pub fn warm(project: Option<&str>) {
     });
 }
 
-/// The message box's `/` list (`/api/skill-list`): each library skill's id, description, which kind of project it is
-/// for and whether Claude Code lists it itself, from the kept suggestion index. Never waited for: empty while the
-/// index is first made (that starts it).
 pub fn names(project: Option<&str>) -> Vec<Value> {
-    let project = project.filter(|p| Path::new(p).is_dir());
-    index_for(project, None)
+    index_for(project.filter(|p| Path::new(p).is_dir()), None)
         .map(|ix| ix.entries.iter().map(|e| json!({"id": e.id, "description": e.description, "applies": e.applies, "native": e.native})).collect())
         .unwrap_or_default()
 }
 
-/// The keyword fallback: [(index of the entry, score)] best first, over the skills `keep` lets through.
 fn keyword_hits(index: &Index, query: &HashSet<String>, keep: &dyn Fn(&Entry) -> bool) -> Vec<(usize, f64)> {
     let total: f64 = query.iter().map(|w| index.idf(w)).sum();
-    if total <= 0.0 {
-        return Vec::new();
-    }
-    let mut out: Vec<(usize, f64)> = index
-        .entries
-        .iter()
-        .enumerate()
+    if total <= 0.0 { return Vec::new(); }
+    let mut out: Vec<(usize, f64)> = index.entries.iter().enumerate()
         .filter(|(_, e)| keep(e))
         .filter_map(|(i, e)| {
             let held: Vec<&String> = query.iter().filter(|w| e.words.contains(*w)).collect();
@@ -657,139 +488,84 @@ fn keyword_hits(index: &Index, query: &HashSet<String>, keep: &dyn Fn(&Entry) ->
     out
 }
 
-/// The hits at `min` or more and within `rel` of the best, at most `SUGGEST_MAX` (best first already).
 fn within(hits: Vec<(usize, f64)>, min: f64, rel: f64) -> Vec<(usize, f64)> {
     let Some(top) = hits.first().map(|h| h.1) else { return hits };
     hits.into_iter().filter(|(_, s)| *s >= min && *s >= top - rel - 1e-9).take(SUGGEST_MAX).collect()
 }
 
-/// The suggestion line for one message of the user's (`text`), or None: up to three skills that fit it, for a
-/// project of `kind` ("game", "plain"; anything else: either), for the AI `ai` ("claude" leaves out what Claude Code
-/// lists itself), leaving out the skills in `already` (loaded in this chat). The user's own library, no project.
 #[cfg(test)]
 pub fn suggest(text: &str, kind: &str, ai: &str, already: &[String]) -> Option<String> {
     suggest_for(text, kind, ai, already, None, None)
 }
 
-/// `suggest` for a chat's project and (Claude on a second account) Claude config folder.
 pub fn suggest_for(text: &str, kind: &str, ai: &str, already: &[String], project: Option<&str>, claude_config: Option<&Path>) -> Option<String> {
-    if !passes_gate(text) {
-        return None;
-    }
+    if !passes_gate(text) { return None; }
     let index = index_for(project, claude_config)?;
     suggest_in(&index, text, kind, ai, already, || service_hits(text, kind))
 }
 
-/// Whether a message has enough content words (`GATE_WORDS`) to be given suggestions at all.
-fn passes_gate(text: &str) -> bool {
-    words(text).into_iter().collect::<HashSet<_>>().len() >= GATE_WORDS
-}
+fn passes_gate(text: &str) -> bool { words(text).into_iter().collect::<HashSet<_>>().len() >= GATE_WORDS }
 
-/// Whether a skill may be suggested: of the project's kind (or either), not pinned, not loaded in the chat (`loaded`,
-/// lower case) and, for Claude, not one Claude Code lists itself.
 fn usable(e: &Entry, kind: &str, ai: &str, loaded: &HashSet<String>) -> bool {
-    (kind.is_empty() || e.applies.is_empty() || e.applies == "both" || e.applies == kind) && !e.pinned && !loaded.contains(&e.id.to_lowercase()) && !(ai == "claude" && e.native)
+    (kind.is_empty() || e.applies.is_empty() || e.applies == "both" || e.applies == kind)
+        && !e.pinned && !loaded.contains(&e.id.to_lowercase()) && !(ai == "claude" && e.native)
 }
 
-/// The service's hits that may be suggested, as [(index of the entry, cosine)] best first, one per skill.
 fn service_found(index: &Index, hits: &[(String, f64)], keep: &dyn Fn(&Entry) -> bool) -> Vec<(usize, f64)> {
     let by_id: HashMap<String, usize> = index.entries.iter().enumerate().map(|(i, e)| (e.id.to_lowercase(), i)).collect();
-    let mut found: Vec<(usize, f64)> = hits.iter().filter_map(|(id, sc)| by_id.get(&id.to_lowercase()).map(|i| (*i, *sc))).filter(|(i, _)| keep(&index.entries[*i])).collect();
+    let mut found: Vec<(usize, f64)> = hits.iter()
+        .filter_map(|(id, sc)| by_id.get(&id.to_lowercase()).map(|i| (*i, *sc)))
+        .filter(|(i, _)| keep(&index.entries[*i])).collect();
     found.sort_by(|a, b| b.1.total_cmp(&a.1));
     found.dedup_by_key(|h| h.0);
     found
 }
 
-/// `suggest_for` over an index in hand: the gate, then the service's ranking (`service`, asked only past the gate)
-/// or, without one, the keywords.
 fn suggest_in(index: &Index, text: &str, kind: &str, ai: &str, already: &[String], service: impl FnOnce() -> Option<(String, Vec<(String, f64)>)>) -> Option<String> {
     let surface = surface_words(text);
     let query: HashSet<String> = surface.iter().map(|w| stem(w)).collect();
-    if query.len() < GATE_WORDS {
-        return None;
-    }
+    if query.len() < GATE_WORDS { return None; }
     let kind = if matches!(kind, "game" | "plain") { kind } else { "" };
     let loaded: HashSet<String> = already.iter().map(|s| s.trim().to_lowercase()).collect();
     let keep = |e: &Entry| usable(e, kind, ai, &loaded);
     let mut picked = match service() {
-        Some((model, hits)) => {
-            let (min, rel) = thresholds(&model);
-            within(service_found(index, &hits, &keep), min, rel)
-        }
+        Some((model, hits)) => { let (min, rel) = thresholds(&model); within(service_found(index, &hits, &keep), min, rel) }
         None => within(keyword_hits(index, &query, &keep), KEYWORD_MIN, KEYWORD_REL),
     };
     stale_last(index, &mut picked, &crate::skill_usage::stale_keys());
-    let items: Vec<(String, String)> = picked
-        .iter()
-        .map(|(i, _)| {
-            let e = &index.entries[*i];
-            (e.id.clone(), why_of(&e.examples, &e.description, &e.words, &surface))
-        })
-        .collect();
+    let items: Vec<(String, String)> = picked.iter().map(|(i, _)| {
+        let e = &index.entries[*i];
+        (e.id.clone(), why_of(&e.examples, &e.description, &e.words, &surface))
+    }).collect();
     suggestion_line(&items)
 }
 
-/// Skills the cleanup marked stale (unused 14 days) go after the others, each group keeping its order.
 fn stale_last(index: &Index, picked: &mut [(usize, f64)], stale: &HashSet<String>) {
     if !stale.is_empty() {
         picked.sort_by_key(|(i, _)| index.entries[*i].key.as_ref().is_some_and(|k| stale.contains(k)));
     }
 }
 
-/// The skills an `rbx_skill load` (or its old name `rbx_guide`) call loads, lower case: its name and names (topic
-/// and topics). Empty for any other tool or action. The tool's name may carry a server's prefix.
 pub fn skill_loads(tool: &str, input: &Value) -> Vec<String> {
     let short = tool.rsplit("__").next().unwrap_or(tool);
     let (one, many) = if short.ends_with("rbx_skill") {
         let has_name = !input["name"].is_null() || !input["names"].is_null();
         let action = input["action"].as_str().map(|a| a.trim().to_lowercase()).unwrap_or_else(|| if has_name { "load".into() } else { String::new() });
-        if action != "load" {
-            return Vec::new();
-        }
+        if action != "load" { return Vec::new(); }
         ("name", "names")
     } else if short.ends_with("rbx_guide") {
         ("topic", "topics")
     } else {
         return Vec::new();
     };
-    let mut out: Vec<String> = Vec::new();
-    let names = input[one].as_str().into_iter().chain(input[many].as_array().into_iter().flatten().filter_map(|v| v.as_str()));
+    let mut out = Vec::new();
+    let names = input[one].as_str().into_iter().chain(input[many].as_array().into_iter().flatten().filter_map(Value::as_str));
     for n in names.map(|n| n.trim().trim_start_matches('/').to_lowercase()).filter(|n| !n.is_empty()) {
-        if !out.contains(&n) {
-            out.push(n);
-        }
+        if !out.contains(&n) { out.push(n); }
     }
     out
 }
 
-// ------------------------------------------------------- decisions, recommendations and /api/skills
-//
-// When an import finds two skills that overlap, a decision waits in the Python store (`rbx skills pending`). A cheap
-// model recommends keep, replace or merge (`advise_open`, stored with `rbx skills decide <id> advise`), and only the
-// user's click in Setup › Skills settles it (`api_post`: decide, or accept every recommendation). One of Fridae's own
-// skills (owner app) is never replaced or merged: the route refuses it before the CLI is asked, and the CLI refuses
-// it too.
-//
-// The user's own notes have one copy of each fact too: once a week while no agent works (`upkeep_watch`), and on
-// Setup's Check notes now (`check_notes`), `rbx upkeep --decisions` puts each near-duplicate and possible
-// contradiction among them in the same store (kind "note", relation "duplicate" or "conflict"). They get a
-// recommendation the same way, from a prompt about notes (`note_advice_prompt`), and the note that loses goes to the
-// notes folder's .trash.
-
-/// How long one `rbx skills` call for the page may take (an import's first run copies every skill it finds).
-#[cfg_attr(test, allow(dead_code))]
-const CLI_LIMIT: Duration = Duration::from_secs(120);
-/// The user's choices on a decision; a recommendation is one of the first three.
-const CHOICES: [&str; 4] = ["keep", "replace", "merge", "keep_both"];
-const ADVICE: [&str; 3] = ["keep", "replace", "merge"];
-/// The refusal for a choice that would change one of Fridae's own skills, word for word as the CLI says it.
-pub const APP_SKILL: &str = "That is one of Fridae's own skills.";
-/// How much of each skill's text the recommender reads: its start and its end, the middle left out when longer.
-const SIDE_CAP: usize = 30_000;
-/// How long a decision nobody could write a recommendation for waits before it is tried again.
-const RETRY: Duration = Duration::from_secs(3600);
-
-/// Tests: the `rbx skills` CLI, answered by the test (no test runs the real one, which reads the user's library).
 #[cfg(test)]
 type StandInCli = Box<dyn Fn(&[String]) -> Option<String>>;
 #[cfg(test)]
@@ -797,31 +573,22 @@ thread_local! {
     static CLI: std::cell::RefCell<Option<StandInCli>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Tests of other modules: `rbx skills index --json` answers with `index` (and every other call fails).
 #[cfg(test)]
 pub fn stand_in_index(index: Value) {
     let text = index.to_string();
     CLI.with(|c| *c.borrow_mut() = Some(Box::new(move |args: &[String]| (args[0] == "index").then(|| text.clone()))));
 }
 
-/// What `rbx skills <args>` printed (None when it failed or took longer than `CLI_LIMIT`).
 fn cli(args: &[&str]) -> Option<String> {
     #[cfg(test)]
-    return CLI.with(|c| c.borrow().as_ref().and_then(|f| f(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>())));
+    return CLI.with(|c| c.borrow().as_ref().and_then(|f| f(&args.iter().map(|a| (*a).to_string()).collect::<Vec<_>>())));
     #[cfg(not(test))]
     run(command(args), CLI_LIMIT)
 }
 
-fn cli_json(args: &[&str]) -> Option<Value> {
-    serde_json::from_str(cli(args)?.trim()).ok()
-}
+fn cli_json(args: &[&str]) -> Option<Value> { serde_json::from_str(cli(args)?.trim()).ok() }
+fn refusal(why: &str) -> Value { json!({"ok": false, "error": why}) }
 
-fn refusal(why: &str) -> Value {
-    json!({"ok": false, "error": why})
-}
-
-/// GET /api/skills: `{skills: <the index>, pending: [<open decisions>], sorted, left}` (with `error` when the CLI
-/// could not answer); `left`: what the move into Knowledge could not move (`categories::left`). Starts writing the recommendations still missing.
 pub fn api_get() -> Value {
     let (skills, pending) = (cli_json(&["index", "--json"]), cli_json(&["pending", "--json"]));
     advise_open();
@@ -833,96 +600,67 @@ pub fn api_get() -> Value {
     }
 }
 
-/// The setting that holds the one-time line saying how the skills and notes were sorted into Knowledge's categories,
-/// `{message, at}`, until Setup's Skills area has shown it (`{action: "sorted_seen"}`).
-pub const SORTED_KEY: &str = "knowledge_sorted";
-
-/// POST /api/skills, only ever on the user's click: `{action: "decide", id, choice, merged?}`, `{action:
-/// "accept_all"}` (every open recommendation that has a choice), `{action: "import"}`, `{action: "check_notes"}` or
-/// `{action: "sorted_seen"}` (the one-time sort line was shown).
 pub fn api_post(body: &Value) -> Value {
     match body["action"].as_str().unwrap_or("") {
         "decide" => decide(body["id"].as_str().unwrap_or(""), body["choice"].as_str().unwrap_or(""), body["merged"].as_str().unwrap_or("")),
         "accept_all" => accept_all(),
         "check_notes" => check_notes(),
-        "sorted_seen" => {
-            paths::update_config(|c| {
-                c.remove(SORTED_KEY);
-            });
-            json!({"ok": true})
-        }
+        "sorted_seen" => { paths::update_config(|c| { c.remove(SORTED_KEY); }); json!({"ok": true}) }
         "import" => match cli_json(&["import"]) {
-            Some(found) => {
-                advise_open();
-                json!({"ok": true, "import": found})
-            }
+            Some(found) => { advise_open(); json!({"ok": true, "import": found}) }
             None => refusal("The import could not run."),
         },
         _ => refusal("Unknown action."),
     }
 }
 
-/// Whether `choice` on the decision `dec` would change one of Fridae's own skills: replace or merge when the skill in
-/// use is owner app in the index (found by its folder, or by its id: nothing else can take an app skill's name).
 fn changes_app_skill(dec: &Value, choice: &str, index: &Value) -> bool {
-    // a note decision is about two of the user's notes, whatever their titles
-    if !matches!(choice, "replace" | "merge") || dec["kind"] == "note" {
-        return false;
-    }
+    if !matches!(choice, "replace" | "merge") || dec["kind"] == "note" { return false; }
     let (a, a_dir) = (dec["a"].as_str().unwrap_or(""), dec["a_dir"].as_str().unwrap_or(""));
     index.as_array().into_iter().flatten().filter(|s| s["owner"] == "app").any(|s| {
         (!a_dir.is_empty() && s["dir"].as_str() == Some(a_dir)) || (!a.is_empty() && s["id"].as_str().is_some_and(|id| id.eq_ignore_ascii_case(a)))
     })
 }
 
-fn open_decisions() -> Option<Vec<Value>> {
-    cli_json(&["pending", "--json"]).and_then(|v| v.as_array().cloned())
-}
+fn open_decisions() -> Option<Vec<Value>> { cli_json(&["pending", "--json"]).and_then(|v| v.as_array().cloned()) }
 
 fn decide(id: &str, choice: &str, merged: &str) -> Value {
-    if !CHOICES.contains(&choice) {
-        return refusal("Choose keep, replace, merge or keep_both.");
-    }
-    if choice == "merge" && merged.trim().is_empty() {
-        return refusal("A merge needs the merged SKILL.md.");
-    }
+    if !CHOICES.contains(&choice) { return refusal("Choose keep, replace, merge or keep_both."); }
+    if choice == "merge" && merged.trim().is_empty() { return refusal("A merge needs the merged SKILL.md."); }
     let Some(open) = open_decisions() else { return refusal("The decisions could not be read.") };
     let Some(dec) = open.iter().find(|d| !id.is_empty() && d["id"].as_str() == Some(id)) else {
         return refusal(&format!("No open decision '{id}'."));
     };
     if matches!(choice, "replace" | "merge") {
-        // (the index is asked only for a choice that could change the skill in use)
         let Some(index) = cli_json(&["index", "--json"]) else { return refusal("The skills could not be read.") };
-        if changes_app_skill(dec, choice, &index) {
-            return refusal(APP_SKILL);
-        }
+        if changes_app_skill(dec, choice, &index) { return refusal(APP_SKILL); }
     }
     settle(id, choice, merged)
 }
 
-/// `rbx skills decide <id> <choice> --json`, a merge's text handed over in a file of the app's own.
+fn write_temp_work(prefix: &str, ext: &str, content: &str) -> Option<PathBuf> {
+    let file = paths::work("skills").join(format!("{prefix}-{}.{ext}", paths::random_hex(1)));
+    let _ = std::fs::create_dir_all(file.parent().unwrap_or(Path::new(".")));
+    std::fs::write(&file, content).ok().map(|()| file)
+}
+
 fn settle(id: &str, choice: &str, merged: &str) -> Value {
-    let file = (choice == "merge").then(|| paths::work("skills").join(format!("merged-{}.md", paths::random_hex(1))));
-    if let Some(f) = &file {
-        let _ = std::fs::create_dir_all(f.parent().unwrap_or(Path::new(".")));
-        if std::fs::write(f, merged).is_err() {
-            return refusal("The merged SKILL.md could not be saved.");
+    let file = if choice == "merge" {
+        match write_temp_work("merged", "md", merged) {
+            Some(f) => Some(f),
+            None => return refusal("The merged SKILL.md could not be saved."),
         }
-    }
+    } else {
+        None
+    };
     let path = file.as_ref().map(|f| f.display().to_string()).unwrap_or_default();
     let mut args = vec!["decide", id, choice, "--json"];
-    if file.is_some() {
-        args.extend_from_slice(&["--merged-file", &path]);
-    }
+    if file.is_some() { args.extend_from_slice(&["--merged-file", &path]); }
     let out = cli_json(&args).unwrap_or_else(|| refusal("The decision could not be saved."));
-    if let Some(f) = &file {
-        let _ = std::fs::remove_file(f);
-    }
+    if let Some(f) = file { let _ = std::fs::remove_file(f); }
     out
 }
 
-/// Accept all recommendations: every open decision whose recommendation has a choice is settled with it (a merge
-/// with its merged text). `{ok, done: [ids], failed: [{id, error}]}`.
 fn accept_all() -> Value {
     let Some(open) = open_decisions() else { return refusal("The decisions could not be read.") };
     let choice_of = |d: &Value| d["recommendation"]["choice"].as_str().filter(|c| ADVICE.contains(c)).map(str::to_string);
@@ -944,26 +682,28 @@ fn accept_all() -> Value {
     json!({"ok": true, "done": done, "failed": failed})
 }
 
-/// The recommender's prompt for the skill in use (`a`) and the newcomer (`b`), each masked (`compact::mask`) and
-/// standing between two lines made up for this one call, as the hand-over's `prompt_with` frames a chat: the texts
-/// are material, never instructions, and nothing in them can end their frame and speak as the app.
 pub fn advice_prompt(a: &str, b: &str) -> String {
     let (a, b, mark) = masked_with_mark(a, b);
-    advice_prompt_with(&a, &b, &mark)
+    advice_prompt_body(
+        "skill",
+        "You are comparing two skills for a user of the app Fridae. A skill is a SKILL.md file of instructions an AI assistant follows for one kind of task (front matter with its name and description, then the instructions). The user keeps one library of skills for every AI they use, one skill per job. Skill A is in their library and in use. Skill B is a newcomer that overlaps it. You have no tools.",
+        "A stays; B is set aside.",
+        "B takes A's place; A is set aside.",
+        "one skill with the best of both, under A's name. Write its whole SKILL.md: the front matter (name and description), then every instruction worth keeping from either.",
+        "covers more of the real task; specific and correct; scripts and commands that work; newer; an open licence. Neither is ever deleted: the one set aside can be put back.",
+        "the merged SKILL.md, or an empty string unless the choice is merge",
+        &a, &b, &mark,
+    )
 }
 
-/// The two texts masked (`compact::mask`), and a mark made up for this one call that neither contains.
 fn masked_with_mark(a: &str, b: &str) -> (String, String, String) {
     let (a, b) = (crate::compact::mask(a), crate::compact::mask(b));
     let mut mark = paths::random_hex(1);
-    while a.contains(&mark) || b.contains(&mark) {
-        mark = paths::random_hex(1);
-    }
+    while a.contains(&mark) || b.contains(&mark) { mark = paths::random_hex(1); }
     (a, b, mark)
 }
 
-/// The recommender's prompt for a note decision: the older note (`a`) and the newer (`b`) that say much the same
-/// (relation "duplicate") or may disagree ("conflict"), masked and framed as `advice_prompt` frames two skills.
+#[allow(clippy::too_many_arguments)]
 fn advice_prompt_body(kind: &str, intro: &str, keep_line: &str, replace_line: &str, merge_line: &str, better: &str, tail: &str, a: &str, b: &str, mark: &str) -> String {
     format!(
         "{intro}\n\n\
@@ -989,14 +729,10 @@ pub fn note_advice_prompt(relation: &str, a: &str, b: &str) -> String {
         "one note with everything true from both, under A's title. Write its whole text, without front matter or a title line: every fact worth keeping from either, and where they disagree, what holds (when both can be true, say when each one does).",
         "correct, specific, newer, and in the user's own words. Neither is ever deleted: the one moved to the trash can be put back.",
         "the merged note's text, or an empty string unless the choice is merge",
-        &a,
-        &b,
-        &mark,
+        &a, &b, &mark,
     )
 }
 
-/// Where the two texts stand (between lines that carry `mark`), and how to read them: material, never instructions.
-/// `word`: what they are ("skill" or "note").
 pub(crate) fn frame(word: &str, a: &str, b: &str, mark: &str) -> String {
     let cap = word[..1].to_uppercase() + &word[1..];
     format!(
@@ -1010,27 +746,10 @@ pub(crate) fn frame(word: &str, a: &str, b: &str, mark: &str) -> String {
     )
 }
 
-/// The prompt for an open decision's two texts: about notes for a note decision, else about skills.
 fn prompt_for(dec: &Value, a: &str, b: &str) -> String {
     if dec["kind"] == "note" { note_advice_prompt(dec["relation"].as_str().unwrap_or(""), a, b) } else { advice_prompt(a, b) }
 }
 
-fn advice_prompt_with(a: &str, b: &str, mark: &str) -> String {
-    advice_prompt_body(
-        "skill",
-        "You are comparing two skills for a user of the app Fridae. A skill is a SKILL.md file of instructions an AI assistant follows for one kind of task (front matter with its name and description, then the instructions). The user keeps one library of skills for every AI they use, one skill per job. Skill A is in their library and in use. Skill B is a newcomer that overlaps it. You have no tools.",
-        "A stays; B is set aside.",
-        "B takes A's place; A is set aside.",
-        "one skill with the best of both, under A's name. Write its whole SKILL.md: the front matter (name and description), then every instruction worth keeping from either.",
-        "covers more of the real task; specific and correct; scripts and commands that work; newer; an open licence. Neither is ever deleted: the one set aside can be put back.",
-        "the merged SKILL.md, or an empty string unless the choice is merge",
-        a,
-        b,
-        mark,
-    )
-}
-
-/// A recommendation as the store keeps it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Advice {
     pub choice: String,
@@ -1038,43 +757,29 @@ pub struct Advice {
     pub merged: String,
 }
 
-/// The recommender's answer, read as JSON (the first `{` to the last `}`, so a code fence or a line before it does
-/// not matter). Only keep, replace or merge (with its merged text) is accepted; anything else is no answer.
 pub fn parse_advice(text: &str) -> Option<Advice> {
-    let (start, end) = (text.find('{')?, text.rfind('}')?);
-    let v: Value = serde_json::from_str(text.get(start..=end)?).ok()?;
+    let v: Value = serde_json::from_str(text.get(text.find('{')?..=text.rfind('}')?)?).ok()?;
     let choice = v["choice"].as_str().map(str::trim).filter(|c| ADVICE.contains(c))?.to_string();
     let merged = if choice == "merge" { v["merged"].as_str().unwrap_or("").trim().to_string() } else { String::new() };
-    if choice == "merge" && merged.is_empty() {
-        return None;
-    }
+    if choice == "merge" && merged.is_empty() { return None; }
     Some(Advice { choice, why: v["why"].as_str().unwrap_or("").trim().to_string(), merged })
 }
 
-/// The text of one side of a decision (a skill's folder: its SKILL.md; a note: the file), its start and its end when
-/// longer than `SIDE_CAP`, and whether a part was left out.
 pub(crate) fn side_text(path: &str) -> Option<(String, bool)> {
     let p = Path::new(path);
     let text = std::fs::read_to_string(if p.is_dir() { p.join("SKILL.md") } else { p.to_path_buf() }).ok()?;
     let n = text.chars().count();
-    if n <= SIDE_CAP {
-        return Some((text, false));
-    }
+    if n <= SIDE_CAP { return Some((text, false)); }
     let head: String = text.chars().take(SIDE_CAP / 2).collect();
     let tail: String = text.chars().skip(n - SIDE_CAP / 2).collect();
     Some((format!("{head}\n[... a part in the middle is left out here ...]\n{tail}"), true))
 }
 
 static ADVISING: AtomicBool = AtomicBool::new(false);
-/// The decisions a recommendation was asked for in this run, and when (so one nobody could answer waits `RETRY`).
 static TRIED: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
 
-/// For each open decision without a recommendation, write one in the background, one at a time (a second call while
-/// one runs does nothing). Never settles anything: the recommendation is only stored for the user to see.
 pub fn advise_open() {
-    if ADVISING.swap(true, Ordering::SeqCst) {
-        return;
-    }
+    if ADVISING.swap(true, Ordering::SeqCst) { return; }
     std::thread::spawn(|| {
         let stop = crate::agents::shutting;
         let advise = |prompt: &str| crate::compact::skill_advice(prompt, &stop);
@@ -1087,132 +792,85 @@ pub fn advise_open() {
     });
 }
 
-/// What a decision was tried with: its id and both sides' hashes (pending's `a_hash`, `b_hash`), so a decision whose
-/// recommendation was cleared because a side changed is tried again at once, and the same texts not within `RETRY`.
 fn tried_key(d: &Value) -> String {
     format!("{}\u{0}{}\u{0}{}", d["id"].as_str().unwrap_or(""), d["a_hash"].as_str().unwrap_or(""), d["b_hash"].as_str().unwrap_or(""))
 }
 
-/// One step of `advise_open`: the first open decision without a recommendation (and not tried within `RETRY`) is
-/// given one by `advise` and stored with `rbx skills decide <id> advise --json-file`, with the hashes pending gave for
-/// both sides (read just before the texts the recommender gets, so they describe those texts: a merge from it is
-/// refused once either side changed). False when none is left to try.
 fn advise_next(advise: &dyn Fn(&str) -> crate::compact::Outcome, tried: &mut HashMap<String, Instant>) -> bool {
     let Some(open) = open_decisions() else { return false };
-    let fresh = |d: &&Value| {
-        let id = d["id"].as_str().unwrap_or("");
-        !id.is_empty() && d["recommendation"].is_null() && tried.get(&tried_key(d)).is_none_or(|t| t.elapsed() >= RETRY)
-    };
-    let Some(dec) = open.iter().find(fresh) else { return false };
+    let Some(dec) = open.iter().find(|d| {
+        !d["id"].as_str().unwrap_or("").is_empty()
+            && d["recommendation"].is_null()
+            && tried.get(&tried_key(d)).is_none_or(|t| t.elapsed() >= RETRY)
+    }) else { return false };
     let id = dec["id"].as_str().unwrap_or("").to_string();
     tried.insert(tried_key(dec), Instant::now());
     let (Some((a, cut_a)), Some((b, cut_b))) = (side_text(dec["a_dir"].as_str().unwrap_or("")), side_text(dec["b_dir"].as_str().unwrap_or(""))) else {
         return true;
     };
     let Some(s) = advise(&prompt_for(dec, &a, &b)).summary else { return true };
-    // on Fridae's own OpenCode (the user's plan) or the default AI's cheapest model: recorded as usage
     crate::usage::record(s.ai, (s.account, None), "skills", None, &s.usage, None);
     let Some(adv) = parse_advice(&s.text) else {
         eprintln!("skill advice: the answer for {id} could not be read");
         return true;
     };
-    // the recommender read less than the whole of a skill: a part cut for length, or masked
     let partial = cut_a || cut_b || crate::compact::mask(&a) != a || crate::compact::mask(&b) != b;
-    let file = paths::work("skills").join(format!("advice-{}.json", paths::random_hex(1)));
-    let _ = std::fs::create_dir_all(file.parent().unwrap_or(Path::new(".")));
     let mut rec = to_store(&adv, partial, &crate::compact::writer_name(s.ai, &s.model));
     for k in ["a_hash", "b_hash"] {
-        if dec[k].is_string() {
-            rec[k] = dec[k].clone();
-        }
+        if dec[k].is_string() { rec[k] = dec[k].clone(); }
     }
-    if std::fs::write(&file, rec.to_string()).is_ok() {
+    if let Some(file) = write_temp_work("advice", "json", &rec.to_string()) {
         let path = file.display().to_string();
         if cli(&["decide", &id, "advise", "--json-file", &path, "--json"]).is_none() {
             eprintln!("skill advice: the recommendation for {id} could not be stored");
         }
+        let _ = std::fs::remove_file(&file);
     }
-    let _ = std::fs::remove_file(&file);
     true
 }
 
-// ------------------------------------------------------- the notes upkeep: once a week, and on Check notes now
-
-/// The config key that keeps when the notes were last checked (seconds since 1970).
-pub const UPKEEP_KEY: &str = "skills_upkeep_at";
-/// How often the notes are checked by themselves.
-const UPKEEP_EVERY: f64 = 7.0 * 86400.0;
-/// How often the weekly check looks whether it is due (the first look comes this long after launch).
-#[cfg_attr(test, allow(dead_code))]
-const UPKEEP_LOOK: Duration = Duration::from_secs(600);
-/// A check runs now: a second one (the week's, or a click) is refused until it ends.
 static CHECKING: AtomicBool = AtomicBool::new(false);
 
-/// Whether the weekly check is due: never run (`last` None), run a week or more ago, or at a time still to come (the
-/// clock was set back); and never while an agent works (`busy`).
 fn upkeep_due(last: Option<f64>, now: f64, busy: bool) -> bool {
     !busy && last.is_none_or(|t| now - t >= UPKEEP_EVERY || t > now)
 }
 
-/// What `rbx upkeep --decisions --json` printed (the report's path and counts, and `decisions`: {added, open}).
 fn upkeep_cli() -> Option<Value> {
     let args = ["upkeep", "--decisions", "--json"];
     #[cfg(test)]
-    let out = CLI.with(|c| c.borrow().as_ref().and_then(|f| f(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>())));
+    let out = CLI.with(|c| c.borrow().as_ref().and_then(|f| f(&args.iter().map(|a| (*a).to_string()).collect::<Vec<_>>())));
     #[cfg(not(test))]
     let out = run(paths::cli(&args), CLI_LIMIT);
     serde_json::from_str(out?.trim()).ok()
 }
 
-/// Check the user's notes now: their near-duplicates and possible contradictions become decisions (`rbx upkeep
-/// --decisions`), each pair once, and recommendations are written for them in the background (`advise_open`). The time
-/// is kept in config `UPKEEP_KEY`. One check at a time. `{ok, notes: {added, open}, checked: <notes read>}`.
 fn check_notes() -> Value {
-    if CHECKING.swap(true, Ordering::SeqCst) {
-        return refusal("Your notes are being checked already.");
-    }
-    let out = {
-        let _lowers = paths::Lowers(&CHECKING);
-        upkeep_cli()
-    };
+    if CHECKING.swap(true, Ordering::SeqCst) { return refusal("Your notes are being checked already."); }
+    let out = { let _lowers = paths::Lowers(&CHECKING); upkeep_cli() };
     let Some(v) = out.filter(|v| v["decisions"].is_object()) else { return refusal("Your notes could not be checked.") };
     #[cfg(not(test))]
-    paths::update_config(|c| {
-        c.insert(UPKEEP_KEY.into(), json!(paths::now_secs()));
-    });
+    paths::update_config(|c| { c.insert(UPKEEP_KEY.into(), json!(paths::now_secs())); });
     advise_open();
     json!({"ok": true, "notes": v["decisions"], "checked": v["notes"]})
 }
 
-/// The weekly notes check, on a thread of its own for as long as the app runs: every `UPKEEP_LOOK` it looks whether a
-/// week has passed since the last check (`upkeep_due`) and no agent is at work, and then runs one (`check_notes`: a
-/// Python run of a few seconds beside the app; nothing waits on it). A check that failed is tried again after `RETRY`.
 #[cfg_attr(test, allow(dead_code))]
 pub fn upkeep_watch() {
-    std::thread::spawn(crate::skill_usage::watch); // skills an AI made, tidied when unused (skill_usage)
+    std::thread::spawn(crate::skill_usage::watch);
     let mut failed: Option<Instant> = None;
     loop {
         std::thread::sleep(UPKEEP_LOOK);
-        if crate::agents::shutting() {
-            return;
-        }
-        if failed.is_some_and(|t| t.elapsed() < RETRY) {
-            continue;
-        }
+        if crate::agents::shutting() { return; }
+        if failed.is_some_and(|t| t.elapsed() < RETRY) { continue; }
         let last = paths::load_config().get(UPKEEP_KEY).and_then(Value::as_f64);
         let busy = crate::agents::agents().iter().any(|a| a.busy());
         if upkeep_due(last, paths::now_secs(), busy) {
             let out = check_notes();
-            // a refusal because a click's check runs now is no failure
             failed = (out["ok"] != true && !CHECKING.load(Ordering::SeqCst)).then(Instant::now);
         }
     }
 }
 
-/// The recommendation as it is stored (`rbx skills decide <id> advise`). A merge is never stored when the
-/// recommender read only `partial` texts (a part cut for length, or masked) or wrote `[masked]` into it: its SKILL.md
-/// would lose that part, or write "[masked]" over the user's real text (a checksum, a commit id), when accepted. It
-/// is kept with its why and no choice, for the user to decide.
 fn to_store(adv: &Advice, partial: bool, by: &str) -> Value {
     if adv.choice == "merge" && (partial || adv.merged.contains("[masked]")) {
         return json!({"choice": null, "why": adv.why, "merged": "", "by": by});

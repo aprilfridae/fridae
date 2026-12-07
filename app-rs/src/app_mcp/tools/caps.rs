@@ -3,8 +3,8 @@
 
 use serde_json::{Map, Value, json};
 
-use super::{READ_IDEM, ai_name, max_len, opt_text, reads, words};
-use crate::app_mcp::{Call, Labels, Outcome, Summary, ToolDef};
+use super::{READ_IDEM, ai_name, max_len, reads, words};
+use crate::app_mcp::{Call, Labels, Outcome, Summary, ToolDef, obj_schema, prop_str_max, tool_def, trim_opt_str};
 use crate::paths;
 
 /// How many models each AI shows when no `search` is given.
@@ -13,22 +13,11 @@ const SHORT: usize = 12;
 const FOUND: usize = 50;
 
 pub fn defs() -> Vec<ToolDef> {
-    vec![ToolDef {
-        name: "fridae_capabilities",
-        title: "Get AIs and models",
-        description: "List AIs, models, efforts, accounts, and runtime modes for `chat_launch` and `chat_configure`. Short list. `search` finds others. Any catalog model works.",
-        schema,
-        hints: READ_IDEM,
-        access: reads,
-        labels,
-        handler,
-    }]
+    vec![tool_def("fridae_capabilities", "Get AIs and models", "List AIs, models, efforts, accounts, and runtime modes for `chat_launch` and `chat_configure`. Short list. `search` finds others. Any catalog model works.", schema, READ_IDEM, reads, labels, handler)]
 }
 
 fn schema() -> Value {
-    json!({"type": "object", "properties": {
-        "search": {"type": "string", "maxLength": 200, "description": "Match model ids and labels. Replaces the short list."}
-    }})
+    obj_schema(&[("search", prop_str_max(200, "Match model ids and labels. Replaces the short list."))], &[])
 }
 
 fn labels(_: &Map<String, Value>) -> (Labels, Summary) {
@@ -93,7 +82,7 @@ fn constraints(ai: &str) -> Vec<&'static str> {
 }
 
 fn handler(_call: &Call, args: &Map<String, Value>) -> Outcome {
-    let search = opt_text(args, "search")?.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let search = trim_opt_str(args, "search")?;
     if let Some(s) = &search {
         max_len("search", s, 200)?;
     }

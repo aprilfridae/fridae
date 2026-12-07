@@ -1,68 +1,4 @@
-//! Signing in to the AIs that run on the user's own sign-in: Claude Code, Cursor, Gemini (Antigravity) and ChatGPT
-//! (Codex).
-//!
-//! These are the user's own tools: their sign-in is the one the user has outside Fridae too (in the login
-//! keychain on a Mac). So the app only ever asks a tool who is signed in, and starts the tool's own sign-in when the
-//! user presses Sign in. It never signs anyone out: nothing in the app runs a tool's own command for that, and there
-//! is no button for it (a test reads every source file to keep it so). (OpenCode is different: Fridae keeps a copy of
-//! its own, with a sign-in of its own, see `opencode.rs`.)
-//!
-//! Who is signed in (asked at start, after a sign-in, when a turn fails as signed out, and otherwise every few
-//! minutes at most, `due`), with the environment a turn of that AI gets and a time limit (`run_limited`):
-//!
-//!   claude auth status --json          {"loggedIn": true, "authMethod": ..., "email": ...}, or {"loggedIn": false}
-//!                                      with exit code 1. A key or a gateway also reads as `loggedIn` (measured by
-//!                                      the reviewer: `authMethod` api_key, oauth_token, api_key_helper, third_party)
-//!   cursor-agent status --format json  {"isAuthenticated": true, "userInfo": {"email": ...}}, or false
-//!   agy models                         the model list; signed out: exit code 1 and "Error: Please sign in ..."
-//!                                      (the one `antigravity::ask_models` runs for the model menu anyway; agy has
-//!                                      no command that says who is signed in)
-//!   codex login status                 "Not logged in" (on stderr) with exit code 1; signed in, "Logged in using
-//!                                      ChatGPT" (Codex's own words in its source, not seen: no Codex was signed in)
-//!
-//! Signing in (each tool opens the browser itself and waits for it; nothing has to be typed back):
-//!
-//!   claude auth login       prints "Opening browser to sign in…" and ends when the browser has come back
-//!   cursor-agent login      prints "Waiting for browser authentication..." and ends the same way
-//!   agy acp                 `initialize`, then `authenticate` with the method "oauth-personal" ("Log in with
-//!                           Google"): agy opens Google's page and answers the request when it is done
-//!
-//! The link way (`link_way`): when the sign-in was started from another computer (`elsewhere`, the page there sent it
-//! through `/m/<this computer>/api/signin`) or this Fridae has no window (`remote_host::headless`), no browser here is
-//! any use. Each tool is then started in its own no-browser way, the link (and code) it prints goes to the page in the
-//! sign-in's state (`login.url`, `login.code`), the page opens it in the user's browser there, and what that page
-//! shows is pasted back into the waiting tool (`login_paste`) where the tool wants it. Measured 30 November 2026
-//! (Claude Code 2.1.333 and agy 1.5.20 on the Debian server, Claude Code 2.1.319, agy 1.5.20 and cursor-agent
-//! 2026.11.22 on the Mac, Codex 0.172.0 on the server), each in a scratch home, never finished:
-//!
-//!   claude auth login          prints the link ("If the browser didn't open, visit:", on its own line or the same
-//!                              one) and "Paste code here if prompted > "; it reads the code from a pipe (a made-up
-//!                              code got "Couldn't log in: That code wasn't accepted..." on stderr, exit 1); it runs
-//!                              $BROWSER to open its page, so a stand-in that does nothing keeps it shut (`no_browser`)
-//!   cursor-agent login         prints "Open a browser and navigate to this link: <link>" and finds out by itself
-//!                              when the page was used; NO_OPEN_BROWSER (its own help names it) keeps the browser shut
-//!   agy acp --login            "Open this link in a browser to log in with Google:", the link, then "paste the
-//!                              authorization code, or the full URL of the page you land on"; reads it from a pipe
-//!                              (a made-up one: "couldn't log in: token exchange failed", exit 1); an empty line or
-//!                              the end of its input cancels it, so its input stays open until something is pasted.
-//!                              It opens the page with `open` (Mac) from PATH, so PATH starts with stand-ins for
-//!                              `open` and `xdg-open`. (`agy acp` with `authenticate` answers "No browser is
-//!                              available here" over SSH: that is why the terminal way is used.)
-//!   codex login --device-auth  the link https://auth.openai.com/codex/device and a one-time code (in colour);
-//!                              finds out by itself. ChatGPT's sign-in is always this way, here too.
-//!
-//! A sign-in is never started over one that is there without the user saying so twice: the button first asks the tool
-//! again, and when the answer is not "signed out" it only says what pressing again will do (`login_start`, `sure`).
-//! Whether a tool keeps the sign-in that was there when a new one is started and then cancelled is not measured (it
-//! would take a sign-in to lose); it can be measured safely on a second account's folder once one is signed in.
-//!
-//! Measured on 23 November 2026 with Claude Code 2.1.319, cursor-agent 2026.11.22 and agy 1.5.15: the status
-//! commands for real (signed in) and in a scratch home (signed out); the start of each sign-in in a scratch home, where
-//! it cannot see the user's own sign-in, with a stand-in for the browser, ended before anything was done on the page.
-//! No sign-in was completed, so how each one ends (its exit code, agy's answer) is not measured: whatever the tool
-//! says at its end, the app asks for the status again and goes by that. The AIs' own sign-ins are not offered on
-//! Windows (the lines there say what they said before: sign in from a terminal); added accounts' are, Claude's and
-//! Gemini's (`offered`).
+//! Sign-in status checks, interactive/link-based login flows, and user-requested sign-out for Claude, Cursor, Gemini, and ChatGPT.
 
 use std::{
     collections::HashMap,
@@ -80,49 +16,41 @@ use crate::{
     procs,
 };
 
-/// The AIs whose sign-in is the user's own.
 pub const AIS: [&str; 4] = ["claude", "cursor", "gemini", "chatgpt"];
+const AGAIN_SIGNED_IN: Duration = Duration::from_secs(30 * 60);
+const AGAIN_OTHERWISE: Duration = Duration::from_secs(5 * 60);
+const LOGIN_WAIT: Duration = Duration::from_secs(10 * 60);
+pub const CHECK_WAIT: Duration = Duration::from_secs(30);
+const SAME_CLICK: Duration = Duration::from_secs(3);
+const LINK_WAIT: Duration = Duration::from_secs(8);
+pub const PASTE_MOST: usize = 4096;
+const CLAUDE_KEY_METHODS: [&str; 4] = ["api_key", "oauth_token", "api_key_helper", "third_party"];
+const CLAUDE_SIGNED_OUT: &str = "Claude is not signed in. Sign in, then send your message again.";
+const AGY_METHOD: &str = "oauth-personal";
+const SIGN_IN_HOSTS: [&str; 7] = ["claude.ai", "claude.com", "anthropic.com", "cursor.com", "accounts.google.com", "auth.openai.com", "opencode.ai"];
 
-/// An added account's sign-in (`accounts`) is named "<ai>:<its folder's name>": the same tool, asked and signed in the
-/// same way, in the app's own folder for that account. These are the sign-ins here that are not the user's own
-/// outside Fridae. The AI and the folder's name, when `id` is one (whether or not the account still exists).
 pub fn extra(id: &str) -> Option<(&str, &str)> {
     id.split_once(':').filter(|(ai, name)| crate::accounts::name_ok(ai, name))
 }
 
-/// Every sign-in the app knows now: the three AIs' own, then each added account's.
 fn ids() -> Vec<&'static str> {
     AIS.into_iter().chain(crate::accounts::ids().iter().filter_map(|id| valid(id))).collect()
 }
 
-/// A sign-in's name as the app keeps it for as long as it runs: one of the AIs' own, or an added account's (kept
-/// once: there are only ever as many as accounts were added in this run). Only an account that exists is kept: any
-/// name the page sends would otherwise be kept for good.
 fn valid(id: &str) -> Option<&'static str> {
-    if let Some(ai) = AIS.into_iter().find(|a| *a == id) {
-        return Some(ai);
-    }
+    if let Some(ai) = AIS.into_iter().find(|a| *a == id) { return Some(ai); }
     extra(id)?;
     static KEPT: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
     let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(have) = kept.iter().find(|k| **k == id) {
-        return Some(have);
-    }
-    if !crate::accounts::ids().iter().any(|a| a == id) {
-        return None;
-    }
+    if let Some(have) = kept.iter().find(|k| **k == id) { return Some(have); }
+    if !crate::accounts::ids().iter().any(|a| a == id) { return None; }
     let new: &'static str = Box::leak(id.to_string().into_boxed_str());
     kept.push(new);
     Some(new)
 }
 
-/// The AI a sign-in belongs to ("claude:claude-2-0a1b2c" is one of Claude's added accounts).
-pub fn tool(id: &str) -> &str {
-    id.split_once(':').map(|(ai, _)| ai).unwrap_or(id)
-}
+pub fn tool(id: &str) -> &str { id.split_once(':').map_or(id, |(ai, _)| ai) }
 
-/// A sign-in's name in a line the user reads: the AI's, or "Claude account 2" for an added account (by its place
-/// in Setup's list).
 fn name(id: &str) -> String {
     match extra(id) {
         Some((ai, account)) => match crate::accounts::position(ai, account) {
@@ -133,54 +61,31 @@ fn name(id: &str) -> String {
     }
 }
 
-/// How long the last answer stands before the tool is asked again by itself: one that says "signed in" for half an
-/// hour, anything else for five minutes (the user may be signing in from a terminal meanwhile).
-const AGAIN_SIGNED_IN: Duration = Duration::from_secs(30 * 60);
-const AGAIN_OTHERWISE: Duration = Duration::from_secs(5 * 60);
-/// A sign-in nobody finishes in the browser is ended after this long.
-const LOGIN_WAIT: Duration = Duration::from_secs(10 * 60);
-/// A tool that does not answer "who is signed in" within this is ended (offline, a question from the keychain).
-pub const CHECK_WAIT: Duration = Duration::from_secs(30);
-/// A press of Sign in while one waits: within this it is the same click twice; later the waiting one is ended and a
-/// new one started, so a page that was closed opens again.
-const SAME_CLICK: Duration = Duration::from_secs(3);
-
-/// What a tool says about its sign-in.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Known {
-    /// not asked yet, or the tool gave no answer the app can read (not installed, offline, a new output)
     #[default]
     Unknown,
-    /// signed in, as the account the tool names (None when it names none)
     In(Option<String>),
     Out,
 }
 
-/// A tool's answer: who is signed in, and whether that is a key or a gateway rather than an account (Claude Code's
-/// `authMethod`): the app's sign-in, which is an account's, is then not what a failed turn needs.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Answer {
     pub known: Known,
     pub by_key: bool,
-    /// Google holds the account back until the user verifies it ("Verify your account to continue"; Gemini)
     pub verify: bool,
 }
 
-/// A sign-in the user started with the button: "" none, "waiting" for the browser, "done", "failed".
 #[derive(Default)]
 struct Login {
     pid: Option<u32>,
     state: &'static str,
     message: String,
     since: Option<Instant>,
-    /// started the link way (`link_way`): the page opens `url` in the user's own browser, wherever that is
     link: bool,
-    /// the link and the one-time code the tool printed: secrets of this sign-in, only ever in its state for the page
     url: String,
     code: String,
-    /// the tool's input, while it waits for what its page showed to be pasted (`login_paste`)
     input: Option<ChildStdin>,
-    /// something was pasted, and the tool is checking it
     pasted: bool,
 }
 
@@ -188,12 +93,9 @@ struct Login {
 struct Entry {
     known: Known,
     by_key: bool,
-    /// the last answer said Google wants the account verified (`Answer::verify`)
     verify: bool,
     asked: Option<Instant>,
     asking: bool,
-    /// asked for again while an answer was on its way (a sign-in ended meanwhile): that answer is not taken, and the
-    /// tool is asked once more
     again: bool,
     login: Login,
 }
@@ -206,10 +108,6 @@ fn with<R>(ai: &str, f: impl FnOnce(&mut Entry) -> R) -> Option<R> {
     Some(f(g.get_or_insert_with(HashMap::new).entry(key).or_default()))
 }
 
-/// Whether the app offers this sign-in: one of the three AIs' own, not on Windows (not measured there: the lines keep
-/// saying what they said before); or an added account that exists, wherever its AI's added accounts are offered
-/// (`accounts::offered`: on Windows both Claude's, whose sign-in is a file in the account's own folder, measured,
-/// and Gemini's, whose sign-in agy keeps in a token file in the account's own folder, `accounts::home`).
 pub fn offered(id: &str) -> bool {
     if let Some((ai, name)) = extra(id) {
         return crate::accounts::offered(ai) && crate::accounts::folder_of(ai, name).is_some();
@@ -217,21 +115,14 @@ pub fn offered(id: &str) -> bool {
     !cfg!(windows) && AIS.contains(&id)
 }
 
-/// Whether an added account can take a chat as far as its sign-in goes: an account is signed in there (not a key
-/// or a token from the environment, which signs every account in alike), and it is not an account the user's own
-/// sign-in, or an account added before it, is signed in to (the browser was still signed in as that one when this
-/// one was added).
 pub fn second_ready(id: &str) -> bool {
     with(id, |e| matches!(e.known, Known::In(_)) && !e.by_key).unwrap_or(false) && !same_as_first(id)
 }
 
-/// Who the tool last said is signed in to a sign-in (an AI's own, or an added account's "<ai>:<folder>"), as it
-/// said it (an email for Claude Code and agy); None while that is not known or nobody is.
 pub fn who(id: &str) -> Option<String> {
     with(id, |e| if let Known::In(Some(w)) = &e.known { Some(w.trim().to_string()) } else { None }).flatten().filter(|w| !w.is_empty())
 }
 
-/// Whether an added account's sign-in names the same account as the user's own, or as one added before it.
 pub fn same_as_first(id: &str) -> bool {
     let Some((ai, name)) = extra(id) else { return false };
     let who = |id: &str| who(id).map(|w| w.to_lowercase());
@@ -240,36 +131,23 @@ pub fn same_as_first(id: &str) -> bool {
     who(ai).is_some_and(|w| w == mine) || earlier.iter().any(|e| who(e).is_some_and(|w| w == mine))
 }
 
-/// Whether the tool said that nobody is signed in (not merely that the app does not know yet).
-pub fn known_out(id: &str) -> bool {
-    with(id, |e| e.known == Known::Out).unwrap_or(false)
-}
+pub fn known_out(id: &str) -> bool { with(id, |e| e.known == Known::Out).unwrap_or(false) }
 
-/// A sign-in is gone (a second account was removed): one that waits is ended, and what was known is forgotten.
 pub fn forget(id: &str) {
     end_login(id);
     with(id, |e| *e = Entry::default());
 }
 
-// ------------------------------------------------------------- who is signed in
-
-/// Words from a tool as the page shows them: without characters that do not show (control characters, and the ones
-/// that turn text around or hide in it).
 fn plain(text: &str) -> String {
     let hidden = |c: char| c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
     text.chars().filter(|c| !hidden(*c)).collect::<String>().trim().to_string()
 }
 
-/// An account as the page shows it: what the tool printed, plain, 80 characters at most.
 fn account(name: &str) -> Option<String> {
     let shown: String = plain(name).chars().take(80).collect();
     (!shown.is_empty()).then_some(shown)
 }
 
-/// Claude Code's ways of being "logged in" that are a key or a gateway, not an account (its `authMethod`).
-const CLAUDE_KEY_METHODS: [&str; 4] = ["api_key", "oauth_token", "api_key_helper", "third_party"];
-
-/// `claude auth status --json`.
 pub fn parse_claude(stdout: &str) -> Answer {
     let Ok(v) = serde_json::from_str::<Value>(stdout.trim()) else { return Answer::default() };
     let by_key = v["authMethod"].as_str().is_some_and(|m| CLAUDE_KEY_METHODS.contains(&m));
@@ -281,7 +159,6 @@ pub fn parse_claude(stdout: &str) -> Answer {
     Answer { by_key: by_key && matches!(known, Known::In(_)), known, verify: false }
 }
 
-/// `cursor-agent status --format json`.
 pub fn parse_cursor(stdout: &str) -> Answer {
     let Ok(v) = serde_json::from_str::<Value>(stdout.trim()) else { return Answer::default() };
     let known = match v["isAuthenticated"].as_bool() {
@@ -292,35 +169,25 @@ pub fn parse_cursor(stdout: &str) -> Answer {
     Answer { known, by_key: false, verify: false }
 }
 
-/// `codex login status`, what it printed on both its outputs: "Not logged in" (measured, Codex 0.172.0, on stderr with
-/// exit code 1). Signed in it says "Logged in using ChatGPT", or "Logged in using an API key" for a key (its source's
-/// words; no Codex was signed in to measure). It names no account. Anything else ("Error loading configuration") is no
-/// answer.
 pub fn parse_codex(said: &str) -> Answer {
     let lines: Vec<String> = said.lines().map(|l| plain(l).to_lowercase()).collect();
-    let known = |start: &str| lines.iter().any(|l| l.starts_with(start));
-    if known("not logged in") {
+    let has = |start: &str| lines.iter().any(|l| l.starts_with(start));
+    if has("not logged in") {
         Answer { known: Known::Out, ..Default::default() }
-    } else if known("logged in using an api key") {
+    } else if has("logged in using an api key") {
         Answer { known: Known::In(None), by_key: true, verify: false }
-    } else if known("logged in") {
+    } else if has("logged in") {
         Answer { known: Known::In(None), ..Default::default() }
     } else {
         Answer::default()
     }
 }
 
-/// agy's answer, signed in, with the account its log of the run names (`antigravity::signed_in_as`).
 fn as_whom(mut a: Answer, who: Option<String>) -> Answer {
-    if matches!(a.known, Known::In(None)) && who.is_some() {
-        a.known = Known::In(who);
-    }
+    if matches!(a.known, Known::In(None)) && who.is_some() { a.known = Known::In(who); }
     a
 }
 
-/// `agy models`: a list means signed in (agy does not print as whom: its log says, `as_whom`); its own "Please sign in" means signed out;
-/// anything else (offline, say) is no answer. Google's "Verify your account to continue" (in what agy printed, or
-/// added by `antigravity::ask_models_of` from agy's own log of the run) is said beside whatever the list says.
 pub fn parse_agy(stdout: &str, stderr: &str, ok: bool) -> Answer {
     let known = if ok && stdout.lines().any(|l| l.split_once('\t').is_some_and(|(id, name)| !id.trim().is_empty() && !name.trim().is_empty())) {
         Known::In(None)
@@ -332,32 +199,17 @@ pub fn parse_agy(stdout: &str, stderr: &str, ok: bool) -> Answer {
     Answer { known, by_key: false, verify: asks_to_verify(stderr) }
 }
 
-/// Google's words when it holds an account back until it is verified (measured, agy's log, 2026-11-25).
 pub fn asks_to_verify(text: &str) -> bool {
     let t = text.to_lowercase();
-    t.contains("verify your account to continue") || t.contains("not eligible for antigravity") || t.contains("validation_required")
+    ["verify your account to continue", "not eligible for antigravity", "validation_required"].iter().any(|p| t.contains(p))
 }
 
-/// What decides how soon a tool is asked again (`due`): an account Google holds back counts as not signed in, so the
-/// row changes within minutes of the user verifying it.
-fn timer_known(e: &Entry) -> &Known {
-    if e.verify { &Known::Unknown } else { &e.known }
-}
+fn timer_known(e: &Entry) -> &Known { if e.verify { &Known::Unknown } else { &e.known } }
 
-/// Whether the tool should be asked again now: never while it is being asked or a sign-in waits for the browser; the
-/// first time at once; after that only when the last answer is old enough (`AGAIN_SIGNED_IN`, `AGAIN_OTHERWISE`).
 fn due(known: &Known, asked_ago: Option<Duration>, asking: bool, logging_in: bool) -> bool {
-    if asking || logging_in {
-        return false;
-    }
-    match asked_ago {
-        None => true,
-        Some(ago) => ago >= if matches!(known, Known::In(_)) { AGAIN_SIGNED_IN } else { AGAIN_OTHERWISE },
-    }
+    !asking && !logging_in && asked_ago.is_none_or(|ago| ago >= if matches!(known, Known::In(_)) { AGAIN_SIGNED_IN } else { AGAIN_OTHERWISE })
 }
 
-/// Ask a tool who is signed in, in the background. `now`: whatever the age of the last answer (at start, after a
-/// sign-in, after a turn that failed as signed out); otherwise only when `due`.
 pub fn check(ai: &str, now: bool) {
     let Some(ai) = valid(ai) else { return };
     let go = with(ai, |e| {
@@ -366,15 +218,10 @@ pub fn check(ai: &str, now: bool) {
             return false;
         }
         let go = now || due(timer_known(e), e.asked.map(|t| t.elapsed()), e.asking, e.login.state == "waiting");
-        if go {
-            e.asking = true;
-            e.asked = Some(Instant::now());
-        }
+        if go { e.asking = true; e.asked = Some(Instant::now()); }
         go
     });
-    if go != Some(true) {
-        return;
-    }
+    if go != Some(true) { return; }
     std::thread::spawn(move || {
         let mut forced = now;
         loop {
@@ -382,30 +229,21 @@ pub fn check(ai: &str, now: bool) {
             let again = with(ai, |e| take_answer_with(e, answer, forced));
             #[cfg(not(test))]
             save_boot_cache();
-            if again != Some(true) {
-                break;
-            }
+            if again != Some(true) { break; }
             forced = true;
         }
     });
 }
 
-/// An answer has come: kept, unless the tool was asked for again meanwhile (then it is asked once more: true).
 #[cfg(test)]
-fn take_answer(e: &mut Entry, answer: Answer) -> bool {
-    take_answer_with(e, answer, true)
-}
+fn take_answer(e: &mut Entry, answer: Answer) -> bool { take_answer_with(e, answer, true) }
 
-/// Like `take_answer`, but on non-forced periodic background checks (`!forced`), a transient `Unknown` over a
-/// previously-signed-in provider is deferred (keeping `Known::In(_)`) and scheduled for recheck in 30s instead of
-/// flapping the UI to unknown on a brief offline/timeout blip.
 fn take_answer_with(e: &mut Entry, answer: Answer, forced: bool) -> bool {
     if std::mem::take(&mut e.again) {
         e.asked = Some(Instant::now());
         return true;
     }
     if !forced && matches!(e.known, Known::In(_)) && matches!(answer.known, Known::Unknown) && !answer.verify {
-        // Defer downgrade: recheck in 30s
         e.asked = Instant::now().checked_sub(AGAIN_SIGNED_IN.saturating_sub(Duration::from_secs(30)));
         e.asking = false;
         return false;
@@ -430,17 +268,19 @@ struct BootCacheEntry {
 
 #[cfg(not(test))]
 fn save_boot_cache() {
-    let mut map = HashMap::<String, BootCacheEntry>::new();
-    if let Some(st) = STATE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        for (k, e) in st {
+    let map = {
+        let guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut m = HashMap::<String, BootCacheEntry>::new();
+        for (k, e) in guard.as_ref().into_iter().flatten() {
             let (state, account) = match &e.known {
                 Known::In(who) => ("in".to_string(), who.clone()),
                 Known::Out => ("out".to_string(), None),
                 Known::Unknown => continue,
             };
-            map.insert((*k).to_string(), BootCacheEntry { state, account, by_key: e.by_key, verify: e.verify });
+            m.insert((*k).to_string(), BootCacheEntry { state, account, by_key: e.by_key, verify: e.verify });
         }
-    }
+        m
+    };
     if !map.is_empty() {
         let _ = crate::store_util::atomic_write_json(&paths::work("signin-cache.json"), &map, true);
     }
@@ -450,33 +290,21 @@ fn save_boot_cache() {
 fn hydrate_boot_cache() {
     let map: HashMap<String, BootCacheEntry> = crate::store_util::read_json_or_default(&paths::work("signin-cache.json"));
     for (k, entry) in map {
-        let known = match entry.state.as_str() {
-            "in" => Known::In(entry.account),
-            "out" => Known::Out,
-            _ => continue,
-        };
-        with(&k, |e| {
-            if matches!(e.known, Known::Unknown) {
-                e.known = known;
-                e.by_key = entry.by_key;
-                e.verify = entry.verify;
-            }
+        let known = match entry.state.as_str() { "in" => Known::In(entry.account), "out" => Known::Out, _ => continue };
+        with(&k, |e| if matches!(e.known, Known::Unknown) {
+            e.known = known;
+            e.by_key = entry.by_key;
+            e.verify = entry.verify;
         });
     }
 }
 
-/// A command run to its end, but no longer than `limit`: what it printed (output, error output) and whether it ended
-/// well. In a group of its own and in the ledger while it runs, so one that hangs is ended, here or by the next start
-/// of the app. None when it could not be started or was ended for taking too long.
 pub fn run_limited(cmd: Command, limit: Duration) -> Option<(String, String, bool)> {
     run_fed(cmd, limit, None, "signin", &|| false)
 }
 
-/// The commands `run_fed` has running now: ended when the app quits (`shut_down`), so none outlives it.
 static RUNNING: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 
-/// The same, with text for the command to read (`input`), noted in the ledger under `what`, and ended early (as one
-/// that took too long) as soon as `stop` says so.
 pub fn run_fed(mut cmd: Command, limit: Duration, input: Option<String>, what: &str, stop: &dyn Fn() -> bool) -> Option<(String, String, bool)> {
     cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     paths::quiet(&mut cmd);
@@ -485,19 +313,14 @@ pub fn run_fed(mut cmd: Command, limit: Duration, input: Option<String>, what: &
     let pid = child.id();
     procs::record(what, pid);
     RUNNING.lock().unwrap_or_else(|e| e.into_inner()).push(pid);
-    // written from a thread of its own (a command that does not read must not hold this one), then closed
     if let (Some(text), Some(mut pipe)) = (input, child.stdin.take()) {
-        std::thread::spawn(move || {
-            let _ = std::io::Write::write_all(&mut pipe, text.as_bytes());
-        });
+        std::thread::spawn(move || { let _ = Write::write_all(&mut pipe, text.as_bytes()); });
     }
     fn read(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<String> {
         std::thread::spawn(move || {
             let mut all = Vec::new();
-            if let Some(mut p) = pipe {
-                let _ = p.read_to_end(&mut all);
-            }
-            String::from_utf8_lossy(&all).to_string()
+            if let Some(mut p) = pipe { let _ = p.read_to_end(&mut all); }
+            String::from_utf8_lossy(&all).into_owned()
         })
     }
     let (out, err) = (read(child.stdout.take()), read(child.stderr.take()));
@@ -506,11 +329,7 @@ pub fn run_fed(mut cmd: Command, limit: Duration, input: Option<String>, what: &
         match child.try_wait() {
             Ok(Some(s)) => break Some(s),
             Ok(None) if Instant::now() < until && !stop() => std::thread::sleep(Duration::from_millis(50)),
-            _ => {
-                paths::end_trees(&[pid]);
-                let _ = child.wait();
-                break None;
-            }
+            _ => { paths::end_trees(&[pid]); let _ = child.wait(); break None; }
         }
     };
     procs::forget(pid);
@@ -519,17 +338,12 @@ pub fn run_fed(mut cmd: Command, limit: Duration, input: Option<String>, what: &
     status.map(|s| (out, err, s.success()))
 }
 
-/// For tests: what each tool answers and the program a sign-in starts, in place of the real tools (tests never run
-/// them, whatever is installed on the computer running the tests). Held with `TEST_LOCK`.
 #[cfg(test)]
 #[derive(Default)]
 pub struct StandIn {
     pub status: HashMap<&'static str, Answer>,
-    /// a shell script to run as the tool's sign-in; None: no sign-in can be started
     pub login: Option<String>,
-    /// what a sign-in not in `status` answers (an account the test adds); None: not known
     pub rest: Option<Answer>,
-    /// a shell script to run as the tool's sign-out (FRIDAE_SIGNOUT_AI and FRIDAE_SIGNOUT_ARGS say which and how)
     pub logout: Option<String>,
 }
 #[cfg(test)]
@@ -537,25 +351,16 @@ pub static STAND_IN: Mutex<Option<StandIn>> = Mutex::new(None);
 #[cfg(test)]
 pub static TEST_LOCK: Mutex<()> = Mutex::new(());
 
-/// The tool's answer, asked now (it takes a moment: never on a thread the page waits for longer than a press).
 fn ask(ai: &str) -> Answer {
     #[cfg(test)]
     return STAND_IN.lock().unwrap().as_ref().and_then(|s| s.status.get(ai).cloned().or_else(|| s.rest.clone())).unwrap_or_default();
     #[allow(unreachable_code)]
     {
         if ai == "gemini" {
-            // the model list is the question, and fills the model menu when it comes (on Windows too, where the answer
-            // about the sign-in is not shown)
             return antigravity::ask_models().map(|(out, err, ok, who)| as_whom(parse_agy(&out, &err, ok), who)).unwrap_or_default();
         }
-        // the AIs' own are asked on Windows too, where their sign-in is not offered: the page still names the account
-        // each is signed in to (and an added Claude account signed in to the very account of the user's own adds
-        // nothing, `same_as_first`, which is told by the user's own answer)
-        if !offered(ai) && !AIS.contains(&ai) {
-            return Answer::default();
-        }
+        if !offered(ai) && !AIS.contains(&ai) { return Answer::default(); }
         if let Some(("gemini", name)) = extra(ai) {
-            // the same question in the added account's own home (not asked at all when its folder is not there)
             return antigravity::ask_models_of(Some(name)).map(|(out, err, ok, who)| as_whom(parse_agy(&out, &err, ok), who)).unwrap_or_default();
         }
         let Some(exe) = paths::find_ai(tool(ai)) else { return Answer::default() };
@@ -565,10 +370,7 @@ fn ask(ai: &str) -> Answer {
             "chatgpt" => &["login", "status"][..],
             _ => &["status", "--format", "json"][..],
         });
-        if !tool_env(&mut cmd, ai) {
-            return Answer::default();
-        }
-        // (Claude Code and Codex end with code 1 when nobody is signed in: the answer is read either way)
+        if !tool_env(&mut cmd, ai) { return Answer::default(); }
         let Some((out, err, _)) = run_limited(cmd, CHECK_WAIT) else { return Answer::default() };
         match tool(ai) {
             "claude" => parse_claude(&out),
@@ -578,127 +380,77 @@ fn ask(ai: &str) -> Answer {
     }
 }
 
-/// The environment a turn of this AI gets, for its status and its sign-in: the same keys kept or passed
-/// (`paths::child_env`), for Cursor the app's own config and data folders a Cursor turn runs with, and for a second
-/// account its own folder. False when that folder is not there: the command must then not be run at all, since
-/// without it the tool would ask about, or sign in, the user's own account.
 fn tool_env(cmd: &mut Command, id: &str) -> bool {
     match tool(id) {
         "cursor" => crate::cursor::environment(cmd),
         ai => paths::child_env(cmd, ai),
     }
-    if id == "gemini" && let Some(h) = antigravity::home_override() {
-        cmd.env("HOME", h);
-    }
-    // an added account: by its name (never by where it stands in the list, which may change under a command); the
-    // AI's own sign-in: nothing more. Anything else that looks like an account's name and is not one: not run
+    if id == "gemini" && let Some(h) = antigravity::home_override() { cmd.env("HOME", h); }
     match extra(id) {
         Some((ai, name)) => crate::accounts::env_of(cmd, ai, Some(name)),
         None => AIS.contains(&id),
     }
 }
 
-/// At start: hydrate the cached sign-in snapshot immediately for instant UI readiness, then refresh every tool.
 pub fn start() {
     #[cfg(not(test))]
     hydrate_boot_cache();
-    for ai in ids() {
-        check(ai, true);
-    }
+    for ai in ids() { check(ai, true); }
 }
 
-/// From the page's status: each tool is asked again when its last answer is old enough (`due`).
 pub fn refresh() {
-    for ai in ids() {
-        check(ai, false);
-    }
+    for ai in ids() { check(ai, false); }
 }
 
-// -------------------------------------------------------- a turn that failed
-
-/// What the chat is told when a turn failed: the words, and whether the Sign in button goes beside them.
 #[derive(Debug, PartialEq)]
 pub struct Failure {
     pub text: String,
     pub sign_in: bool,
 }
 
-/// Claude Code's line for "nobody is signed in", in the app's words: for the user's own account, and for a chat that
-/// runs on the second one.
-const CLAUDE_SIGNED_OUT: &str = "Claude is not signed in. Sign in, then send your message again.";
-
-/// A failed turn's words as the chat shows them. Only Claude Code's plain "Not logged in" becomes the app's own line.
-/// Its other lines that end in "Please run /login" (a key that is not valid, an account without access, a gateway's
-/// refusal) keep the tool's words, which say why; the button goes beside them only when the last status was an
-/// account's, not a key's or a gateway's (`by_key`): the app's sign-in is an account's, and would change how the
-/// user's own Claude Code signs in. Cursor's and Gemini's signed-out lines are already the app's
-/// (`cursor::SIGNED_OUT`, `antigravity::SIGNED_OUT`). Where no sign-in is offered, nothing changes.
 fn failure_of(ai: &str, said: &str, by_key: bool, offered: bool) -> Failure {
     let as_said = |sign_in: bool| Failure { text: said.to_string(), sign_in };
-    if !offered {
-        return as_said(false);
-    }
+    if !offered { return as_said(false); }
     let low = said.trim().to_lowercase();
     match tool(ai) {
         "claude" if low.starts_with("not logged in") => Failure { text: if extra(ai).is_some() { signed_out_line(ai) } else { CLAUDE_SIGNED_OUT.to_string() }, sign_in: true },
         "claude" if low.contains("please run /login") => as_said(!by_key),
         "cursor" => as_said(said == crate::cursor::SIGNED_OUT),
-        // (a turn says the first account's line whichever account it ran on: for the second, the app's line names it)
         "gemini" if extra(ai).is_some() && said == antigravity::SIGNED_OUT => Failure { text: signed_out_line(ai), sign_in: true },
         "gemini" => as_said(said == antigravity::SIGNED_OUT),
         _ => as_said(false),
     }
 }
 
-/// The chat's line when a turn on an added account found nobody signed in there: it names the account.
 fn signed_out_line(id: &str) -> String {
     format!("{} is not signed in. Sign in, then send your message again.", name(id))
 }
 
-/// See `failure_of`, with what the tool last said about its sign-in.
 pub fn failure(ai: &str, said: &str) -> Failure {
-    let by_key = with(ai, |e| e.by_key).unwrap_or(false);
-    failure_of(ai, said, by_key, offered(ai))
+    failure_of(ai, said, with(ai, |e| e.by_key).unwrap_or(false), offered(ai))
 }
 
-/// A turn of this AI failed as signed out: the tool is asked again now, so the page says so too.
-pub fn turn_failed(ai: &str) {
-    check(ai, true);
-}
+pub fn turn_failed(ai: &str) { check(ai, true); }
 
-// ------------------------------------------------------------------ signing in
-
-/// The requests agy's sign-in takes over ACP, one JSON line each.
 fn acp_initialize() -> String {
     json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1, "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false}}}).to_string()
 }
 
-/// agy's own name for signing in with a Google account, among the methods it lists (`authMethods`).
-const AGY_METHOD: &str = "oauth-personal";
-
-/// What a line from `agy acp` means for the sign-in under way.
 #[derive(Debug, PartialEq)]
 enum Acp {
-    /// its answer to `initialize` offers the Google sign-in: ask for it (the line to send)
     Authenticate(String),
-    /// the sign-in is over: done, or why not
     Ended(Result<(), String>),
-    /// nothing for the sign-in (a notification, a request of agy's own, something else)
     Other,
 }
 
 fn acp_line(line: &str) -> Acp {
     let Ok(v) = serde_json::from_str::<Value>(line.trim()) else { return Acp::Other };
-    // a request or a notification from agy is not an answer, whatever id it carries
-    if !v["method"].is_null() {
-        return Acp::Other;
-    }
+    if !v["method"].is_null() { return Acp::Other; }
     let failed = |v: &Value| v["error"]["data"]["message"].as_str().or(v["error"]["message"].as_str()).unwrap_or("agy gave no reason").chars().take(200).collect::<String>();
     match v["id"].as_i64() {
         Some(1) if v["error"].is_object() => Acp::Ended(Err(failed(&v))),
         Some(1) => {
-            let offers = v["result"]["authMethods"].as_array().is_some_and(|m| m.iter().any(|x| x["id"] == AGY_METHOD));
-            if offers {
+            if v["result"]["authMethods"].as_array().is_some_and(|m| m.iter().any(|x| x["id"] == AGY_METHOD)) {
                 Acp::Authenticate(json!({"jsonrpc": "2.0", "id": 2, "method": "authenticate", "params": {"methodId": AGY_METHOD}}).to_string())
             } else {
                 Acp::Ended(Err("This version of agy does not offer its Google sign-in to other programs. Run agy once in a terminal to sign in.".to_string()))
@@ -710,9 +462,6 @@ fn acp_line(line: &str) -> Acp {
     }
 }
 
-/// A line a sign-in printed, as a reason to show when it did not finish: only a line that says something went
-/// wrong, plain, and never a link (its query is a secret of that sign-in). What the tools print while all is well
-/// ("Opening browser to sign in…", "Waiting for browser authentication...", the prompt for a pasted code) is no reason.
 fn reason(line: &str) -> Option<String> {
     let plain = plain(line);
     let low = plain.to_lowercase();
@@ -720,20 +469,9 @@ fn reason(line: &str) -> Option<String> {
     (wrong && !low.contains("http://") && !low.contains("https://")).then(|| plain.chars().take(200).collect())
 }
 
-/// Whether a sign-in is done the link way: started from another computer (`elsewhere`), or here with no window to
-/// open a browser beside (`remote_host::headless`). ChatGPT's is always that way: Codex's device sign-in works the same
-/// here and elsewhere, and has nothing to come back to on this computer.
-fn link_way(ai: &str, elsewhere: bool) -> bool {
-    elsewhere || crate::remote_host::headless() || tool(ai) == "chatgpt"
-}
+fn link_way(ai: &str, elsewhere: bool) -> bool { elsewhere || crate::remote_host::headless() || tool(ai) == "chatgpt" }
+fn pastes(ai: &str) -> bool { matches!(tool(ai), "claude" | "gemini") }
 
-/// Whether the tool, signing in the link way, waits for what its page showed to be pasted (Claude Code's code, the
-/// code or address Google's page ends on for agy). Cursor and Codex find out by themselves.
-fn pastes(ai: &str) -> bool {
-    matches!(tool(ai), "claude" | "gemini")
-}
-
-/// The tool's own sign-in command: the desktop way (it opens the browser here) or the link way (`link_way`).
 fn login_args(ai: &str, link: bool) -> &'static [&'static str] {
     match (tool(ai), link) {
         ("claude", _) => &["auth", "login"],
@@ -744,70 +482,50 @@ fn login_args(ai: &str, link: bool) -> &'static [&'static str] {
     }
 }
 
-/// The link way: nothing opens a browser on this computer, where nobody may be looking. Claude Code runs $BROWSER,
-/// Cursor heeds NO_OPEN_BROWSER, and agy runs `open` (or `xdg-open`) from PATH (all measured): each is pointed at a
-/// stand-in that does nothing, in the app's own folder. (Not on Windows, where none of this was measured.)
+#[cfg(unix)]
+const STAND_INS: [&str; 3] = ["open", "xdg-open", "browser"];
+#[cfg(unix)]
+const STAND_IN_SCRIPT: &str = "#!/bin/sh\n# Fridae: a sign-in's page opens on the computer the user is at, not here\nexit 0\n";
+
 #[cfg(unix)]
 fn no_browser(cmd: &mut Command) {
     let Some(dir) = stand_in_dir(&paths::work("no-browser")) else { return };
     let path = cmd.get_envs().find(|(k, _)| *k == "PATH").and_then(|(_, v)| v.map(|v| v.to_os_string())).or_else(|| std::env::var_os("PATH")).unwrap_or_default();
     let mut all = vec![dir.clone()];
     all.extend(std::env::split_paths(&path));
-    if let Ok(joined) = std::env::join_paths(all) {
-        cmd.env("PATH", joined);
-    }
+    if let Ok(joined) = std::env::join_paths(all) { cmd.env("PATH", joined); }
     cmd.env("BROWSER", dir.join("browser")).env("NO_OPEN_BROWSER", "1");
 }
 #[cfg(not(unix))]
 fn no_browser(_cmd: &mut Command) {}
 
-/// The stand-ins' names: the only files their folder may hold.
-#[cfg(unix)]
-const STAND_INS: [&str; 3] = ["open", "xdg-open", "browser"];
-
-/// Make the stand-ins' folder the app's own before it goes first on PATH: a real folder (a link in its place is taken
-/// away, never followed), only this user's, holding the stand-ins and nothing else (any other program put there would
-/// be found first on PATH, so it is removed). None when that cannot be made so: then nothing goes on PATH.
 #[cfg(unix)]
 fn stand_in_dir(dir: &std::path::Path) -> Option<std::path::PathBuf> {
     use std::os::unix::fs::PermissionsExt;
-    if std::fs::symlink_metadata(dir).is_ok_and(|m| !m.is_dir()) {
-        let _ = std::fs::remove_file(dir);
-    }
+    if std::fs::symlink_metadata(dir).is_ok_and(|m| !m.is_dir()) { let _ = std::fs::remove_file(dir); }
     let _ = std::fs::create_dir_all(dir);
-    if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
-        return None;
-    }
+    if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) { return None; }
     let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
     for entry in std::fs::read_dir(dir).ok()?.flatten() {
         let name = entry.file_name();
-        if STAND_INS.iter().any(|s| name == *s) {
-            continue;
-        }
+        if STAND_INS.iter().any(|s| name == *s) { continue; }
         let p = entry.path();
-        // (`remove_dir_all` never follows a link inside)
         let _ = if entry.file_type().is_ok_and(|t| t.is_dir()) { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
     }
     STAND_INS.iter().all(|name| put_stand_in(&dir.join(name))).then(|| dir.to_path_buf())
 }
 
-/// What each stand-in for a browser says and does: nothing.
-#[cfg(unix)]
-const STAND_IN_SCRIPT: &str = "#!/bin/sh\n# Fridae: a sign-in's page opens on the computer the user is at, not here\nexit 0\n";
-
-/// Make sure a stand-in is the app's own, every time it is about to be run: one changed, or a link put in its place,
-/// is replaced whole (written beside it and moved into place, never written through: a link could lead to any file).
-/// Whether it is the app's own now.
 #[cfg(unix)]
 fn put_stand_in(file: &std::path::Path) -> bool {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let ours = |file: &std::path::Path| std::fs::symlink_metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o777 == 0o755) && std::fs::read_to_string(file).is_ok_and(|t| t == STAND_IN_SCRIPT);
-    if ours(file) {
-        return true;
-    }
+    let ours = |file: &std::path::Path| {
+        std::fs::symlink_metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o777 == 0o755)
+            && std::fs::read_to_string(file).is_ok_and(|t| t == STAND_IN_SCRIPT)
+    };
+    if ours(file) { return true; }
     let tmp = file.with_file_name(format!(".{}.{}.tmp", file.file_name().unwrap_or_default().to_string_lossy(), paths::random_hex(1)));
     let made = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o755).open(&tmp).and_then(|mut f| {
-        std::io::Write::write_all(&mut f, STAND_IN_SCRIPT.as_bytes())?;
+        Write::write_all(&mut f, STAND_IN_SCRIPT.as_bytes())?;
         f.set_permissions(std::fs::Permissions::from_mode(0o755))
     });
     if made.is_err() || std::fs::rename(&tmp, file).is_err() {
@@ -817,7 +535,15 @@ fn put_stand_in(file: &std::path::Path) -> bool {
     ours(file)
 }
 
-/// The tool's own sign-in, as a command. Tests get the stand-in program, or none (told the way in FRIDAE_SIGNIN_WAY).
+#[cfg(not(test))]
+fn ai_tool_command(ai: &str, args: &[&str], env_err: &str) -> Result<Command, String> {
+    let exe = paths::find_ai(tool(ai)).ok_or_else(|| format!("{} is not installed.", crate::expert_ai::ai_name(tool(ai))))?;
+    let mut cmd = Command::new(exe);
+    cmd.args(args);
+    if !tool_env(&mut cmd, ai) { return Err(env_err.to_string()); }
+    Ok(cmd)
+}
+
 fn login_command(ai: &str, link: bool) -> Result<Command, String> {
     #[cfg(test)]
     return match STAND_IN.lock().unwrap().as_ref().and_then(|s| s.login.clone()) {
@@ -828,27 +554,14 @@ fn login_command(ai: &str, link: bool) -> Result<Command, String> {
         }
         None => Err("Tests start no sign-in.".to_string()),
     };
-    #[allow(unreachable_code)]
+    #[cfg(not(test))]
     {
-        let exe = paths::find_ai(tool(ai)).ok_or_else(|| format!("{} is not installed.", crate::expert_ai::ai_name(tool(ai))))?;
-        let mut cmd = Command::new(exe);
-        cmd.args(login_args(ai, link));
-        if !tool_env(&mut cmd, ai) {
-            return Err("Fridae cannot use this account's folder as it is. Remove it in Setup and add it again.".to_string());
-        }
-        if link {
-            no_browser(&mut cmd);
-        }
+        let mut cmd = ai_tool_command(ai, login_args(ai, link), "Fridae cannot use this account's folder as it is. Remove it in Setup and add it again.")?;
+        if link { no_browser(&mut cmd); }
         Ok(cmd)
     }
 }
 
-/// The places a sign-in's link may lead: the AIs' own sign-in pages. Any other link a tool printed is not shown, and
-/// the page here opens no other (`open_link`).
-const SIGN_IN_HOSTS: [&str; 7] = ["claude.ai", "claude.com", "anthropic.com", "cursor.com", "accounts.google.com", "auth.openai.com", "opencode.ai"];
-
-/// Whether a link is one of the AIs' own sign-in pages: https, one of `SIGN_IN_HOSTS` (or a part of it), plain ASCII
-/// (the tools print theirs percent-encoded: nothing that does not show as itself), and not without end.
 pub fn sign_in_link(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("https://") else { return false };
     let host = rest.split(['/', '?', '#']).next().unwrap_or("").to_ascii_lowercase();
@@ -856,48 +569,27 @@ pub fn sign_in_link(url: &str) -> bool {
     ok_host && url.len() <= 4096 && url.chars().all(|c| c.is_ascii_graphic())
 }
 
-/// Open a sign-in's link in this computer's browser: the page asks, with a link that a sign-in on another computer
-/// printed. Only the AIs' own sign-in pages (`sign_in_link`).
-pub fn open_link(url: &str) -> bool {
-    sign_in_link(url) && paths::open_that(url).is_ok()
-}
+pub fn open_link(url: &str) -> bool { sign_in_link(url) && paths::open_that(url).is_ok() }
 
-/// What one line a sign-in printed the link way gives the page: the link to open (an AI's own sign-in page, the first
-/// word that is one) and, for Codex, the one-time code to enter there (a line of its own such as "ABCD-EFGHI").
 fn link_line(ai: &str, line: &str) -> (Option<String>, Option<String>) {
     let line = crate::opencode::strip_ansi(line);
     let url = line.split_whitespace().map(|w| w.trim_end_matches(['.', ',', ')', '"', '\''])).find(|w| sign_in_link(w)).map(str::to_string);
     let word = line.trim();
-    let code_like = word.len() >= 7 && word.len() <= 24 && word.contains('-') && !word.starts_with('-') && !word.ends_with('-') && word.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '-');
-    let code = (tool(ai) == "chatgpt" && code_like).then(|| word.to_string());
-    (url, code)
+    let code_like = (7..=24).contains(&word.len()) && word.contains('-') && !word.starts_with('-') && !word.ends_with('-')
+        && word.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '-');
+    (url, (tool(ai) == "chatgpt" && code_like).then(|| word.to_string()))
 }
 
-/// A line from a sign-in started the link way: its link and code kept for the page (the first link only: the one the
-/// tool means), for the sign-in this process is, not one started since.
 fn note_link(ai: &str, pid: u32, line: &str) {
     let (url, code) = link_line(ai, line);
-    if url.is_none() && code.is_none() {
-        return;
-    }
+    if url.is_none() && code.is_none() { return; }
     with(ai, |e| {
-        if e.login.pid != Some(pid) {
-            return;
-        }
-        if let Some(u) = url.filter(|_| e.login.url.is_empty()) {
-            e.login.url = u;
-        }
-        if let Some(c) = code {
-            e.login.code = c;
-        }
+        if e.login.pid != Some(pid) { return; }
+        if let Some(u) = url.filter(|_| e.login.url.is_empty()) { e.login.url = u; }
+        if let Some(c) = code { e.login.code = c; }
     });
 }
 
-/// The longest text pasted into a waiting sign-in: far more than any code or address of the AIs' pages.
-pub const PASTE_MOST: usize = 4096;
-
-/// What the user pasted, as the tool gets it: one line (line breaks and other characters that do not show taken out),
-/// without spaces at its ends; nothing, or more than `PASTE_MOST`, is refused.
 fn clean_paste(text: &str) -> Result<String, &'static str> {
     let one: String = text.chars().filter(|c| !c.is_control()).collect();
     let one = one.trim();
@@ -910,14 +602,9 @@ fn clean_paste(text: &str) -> Result<String, &'static str> {
     }
 }
 
-/// Send what the user pasted (the code Claude's page shows, the code or address Google's page ends on) to the tool
-/// that waits for it, and to nothing else. An empty line would cancel agy's sign-in, so nothing empty is sent.
 pub fn login_paste(ai: &str, text: &str) -> Value {
     let Some(ai) = valid(ai) else { return json!({"ok": false, "error": "Fridae cannot start that sign-in here."}) };
-    let line = match clean_paste(text) {
-        Ok(l) => l,
-        Err(why) => return json!({"ok": false, "error": why}),
-    };
+    let line = match clean_paste(text) { Ok(l) => l, Err(why) => return json!({"ok": false, "error": why}) };
     let sent = with(ai, |e| {
         let Some(input) = e.login.input.as_mut().filter(|_| e.login.state == "waiting") else { return false };
         let ok = writeln!(input, "{line}").and_then(|_| input.flush()).is_ok();
@@ -930,12 +617,8 @@ pub fn login_paste(ai: &str, text: &str) -> Value {
     login_state(ai)
 }
 
-/// What the button says instead of starting, when the tool does not say plainly that nobody is signed in: a sign-in
-/// that is there is the user's own, also outside Fridae, and finishing a new one replaces it.
 fn confirm_line(ai: &str, known: &Known) -> String {
-    let name = name(ai);
-    // a second account's sign-in is the app's own: it is replaced here only
-    let also = if extra(ai).is_some() { "" } else { ", also outside Fridae" };
+    let (name, also) = (name(ai), if extra(ai).is_some() { "" } else { ", also outside Fridae" });
     match known {
         Known::In(Some(who)) => format!("{name} says it is signed in as {who}. Signing in again replaces that sign-in{also}. Press again to go on."),
         Known::In(None) => format!("{name} says it is signed in. Signing in again replaces that sign-in{also}. Press again to go on."),
@@ -943,11 +626,6 @@ fn confirm_line(ai: &str, known: &Known) -> String {
     }
 }
 
-/// Settings › Connections' Add account (`/api/accounts`, `add`): one more account's folder for an AI
-/// (`accounts::add`), and the tool's sign-in started in it at once. `elsewhere`: pressed on another computer's page
-/// (through /m/<this one>/), so the sign-in is the link way, as `login_start`'s is, and its link goes back to that
-/// page to open there. The answer is the sign-in's (`login_start`) with the new account's sign-in name (`id`), or why
-/// no account was added.
 pub fn add_account(ai: &str, elsewhere: bool) -> Value {
     match crate::accounts::add(ai) {
         Ok(name) => {
@@ -960,15 +638,6 @@ pub fn add_account(ai: &str, elsewhere: bool) -> Value {
     }
 }
 
-/// Start the tool's own sign-in. The desktop way the tool opens the browser here; the link way (`link_way`:
-/// `elsewhere` is a press on another computer's page) it prints a link, which comes back in the answer for that page
-/// to open. Either way the app waits for the tool to end, then asks who is signed in. Answers where it stands
-/// (`login_state`), or why it did not start.
-///
-/// It first asks the tool who is signed in, and starts at once only when the answer is "nobody". Otherwise it
-/// answers `confirm` with a line that says what a new sign-in does, and starts only when pressed again (`sure`): the
-/// button beside a failed message is there while the tool may still say "signed in". A press while a sign-in waits
-/// ends that one and starts afresh, so a page that was closed opens again (two clicks in quick succession are one).
 pub fn login_start(ai: &str, sure: bool, elsewhere: bool) -> Value {
     let Some(ai) = valid(ai).filter(|a| offered(a)) else { return json!({"ok": false, "error": "Fridae cannot start that sign-in here."}) };
     match with(ai, |e| (e.login.state == "waiting").then(|| e.login.since.map(|t| t.elapsed()).unwrap_or_default())).flatten() {
@@ -979,11 +648,7 @@ pub fn login_start(ai: &str, sure: bool, elsewhere: bool) -> Value {
     if !sure {
         let answer = ask(ai);
         let known = answer.known.clone();
-        with(ai, |e| {
-            e.known = answer.known;
-            e.by_key = answer.by_key;
-            e.asked = Some(Instant::now());
-        });
+        with(ai, |e| { e.known = answer.known; e.by_key = answer.by_key; e.asked = Some(Instant::now()); });
         if known != Known::Out {
             let mut v = login_state(ai);
             v["ok"] = json!(false);
@@ -993,21 +658,12 @@ pub fn login_start(ai: &str, sure: bool, elsewhere: bool) -> Value {
         }
     }
     let link = link_way(ai, elsewhere);
-    // agy's desktop way takes its requests on its input; the link way Claude Code and agy read what is pasted there;
-    // the others are given none (nothing is typed into them)
     let acp = tool(ai) == "gemini" && !link;
     let mut child = {
-        // checked and started under one lock, so two presses that both got this far start one sign-in
         let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
         let e = g.get_or_insert_with(HashMap::new).entry(ai).or_default();
-        if e.login.state == "waiting" {
-            drop(g);
-            return login_state(ai);
-        }
-        let mut cmd = match login_command(ai, link) {
-            Ok(c) => c,
-            Err(why) => return json!({"ok": false, "error": why}),
-        };
+        if e.login.state == "waiting" { drop(g); return login_state(ai); }
+        let mut cmd = match login_command(ai, link) { Ok(c) => c, Err(why) => return json!({"ok": false, "error": why}) };
         cmd.stdin(if acp || (link && pastes(ai)) { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
         paths::quiet(&mut cmd);
         paths::own_group(&mut cmd);
@@ -1016,79 +672,46 @@ pub fn login_start(ai: &str, sure: bool, elsewhere: bool) -> Value {
             Err(err) => return json!({"ok": false, "error": format!("Could not start {}: {err}", crate::expert_ai::ai_name(tool(ai)))}),
         };
         procs::record("signin", child.id());
-        // the link way's input is kept open while it waits: its end would cancel agy's sign-in
         let input = if acp { None } else { child.stdin.take() };
         e.login = Login { pid: Some(child.id()), state: "waiting", since: Some(Instant::now()), link, input, ..Default::default() };
         child
     };
     let pid = child.id();
-    // what it says on stderr is read (a full pipe would stop it): the link way's link may be there, and a line that
-    // says what went wrong is its reason (Claude Code's "Couldn't log in: That code wasn't accepted" is)
     let (said_tx, said_rx) = std::sync::mpsc::channel::<String>();
     if let Some(err) = child.stderr.take() {
         std::thread::spawn(move || {
             let mut last = String::new();
             for line in BufReader::new(err).lines().map_while(Result::ok) {
-                if link {
-                    note_link(ai, pid, &line);
-                }
-                if let Some(r) = reason(&line) {
-                    last = r;
-                }
+                if link { note_link(ai, pid, &line); }
+                if let Some(r) = reason(&line) { last = r; }
             }
             let _ = said_tx.send(last);
         });
     }
-    // nobody finished it in the browser: ended, so no tool waits for ever
     std::thread::spawn(move || {
         std::thread::sleep(LOGIN_WAIT);
-        if with(ai, |e| e.login.pid == Some(pid) && e.login.state == "waiting") == Some(true) {
-            login_cancel(ai);
-        }
+        if with(ai, |e| e.login.pid == Some(pid) && e.login.state == "waiting") == Some(true) { login_cancel(ai); }
     });
-    let mut stdin = child.stdin.take();
-    let stdout = child.stdout.take();
+    let (mut stdin, stdout) = (child.stdin.take(), child.stdout.take());
     std::thread::spawn(move || {
-        let mut last = String::new();
-        // agy: whether its sign-in ended well, from its answer (None: it ended without one)
-        let mut answered: Option<Result<(), String>> = None;
-        if acp && let Some(input) = stdin.as_mut() {
-            let _ = writeln!(input, "{}", acp_initialize());
-            let _ = input.flush();
-        }
-        if let Some(out) = stdout {
-            for line in BufReader::new(out).lines().map_while(Result::ok) {
-                if acp {
-                    match acp_line(&line) {
-                        Acp::Authenticate(request) => {
-                            if let Some(input) = stdin.as_mut() {
-                                let _ = writeln!(input, "{request}");
-                                let _ = input.flush();
-                            }
-                        }
-                        Acp::Ended(how) => {
-                            answered = Some(how);
-                            break;
-                        }
-                        Acp::Other => {}
-                    }
-                    continue;
+        let (mut last, mut answered) = (String::new(), None);
+        if acp && let Some(input) = stdin.as_mut() { let _ = writeln!(input, "{}", acp_initialize()); let _ = input.flush(); }
+        for line in stdout.map(BufReader::new).into_iter().flat_map(|r| r.lines()).map_while(Result::ok) {
+            if acp {
+                match acp_line(&line) {
+                    Acp::Authenticate(req) => if let Some(input) = stdin.as_mut() { let _ = writeln!(input, "{req}"); let _ = input.flush(); }
+                    Acp::Ended(how) => { answered = Some(how); break; }
+                    Acp::Other => {}
                 }
-                if link {
-                    note_link(ai, pid, &line);
-                }
-                if let Some(r) = reason(&line) {
-                    last = r;
-                }
+                continue;
             }
+            if link { note_link(ai, pid, &line); }
+            if let Some(r) = reason(&line) { last = r; }
         }
         drop(stdin);
-        if acp {
-            paths::end_trees(&[pid]); // the ACP server has done its one job
-        }
+        if acp { paths::end_trees(&[pid]); }
         let exited = child.wait().is_ok_and(|s| s.success());
         procs::forget(pid);
-        // (what went wrong may have been said on stderr a moment before the end)
         let on_err = said_rx.recv_timeout(Duration::from_millis(500)).unwrap_or_default();
         let (ok, why) = match (acp, answered) {
             (true, Some(Ok(()))) => (true, String::new()),
@@ -1096,7 +719,6 @@ pub fn login_start(ai: &str, sure: bool, elsewhere: bool) -> Value {
             (true, None) => (false, String::new()),
             _ => (exited, if last.is_empty() { on_err } else { last }),
         };
-        // only the sign-in this thread reads: one that was cancelled, or replaced by a newer one, is not touched
         let mine = with(ai, |e| {
             let mine = e.login.pid == Some(pid);
             if mine {
@@ -1105,54 +727,39 @@ pub fn login_start(ai: &str, sure: bool, elsewhere: bool) -> Value {
                 if e.login.state == "waiting" {
                     e.login.state = if ok { "done" } else { "failed" };
                     e.login.message = if ok { String::new() } else { why };
-                    // whatever the tool said at its end, the answer that counts is who is signed in now
                     e.known = Known::Unknown;
                 }
             }
             mine
         });
-        if mine == Some(true) {
-            check(ai, true);
-        }
+        if mine == Some(true) { check(ai, true); }
     });
-    // the link way: the link comes within a second or two, and the page there opens it as soon as it has it. ChatGPT's
-    // code comes two lines after its link (`link_line`), so for it the press waits for both: on a busy computer the
-    // link alone was answered, and the page showed it without the code it is for
     if link {
-        let until = Instant::now() + LINK_WAIT;
-        let wants_code = tool(ai) == "chatgpt";
-        while Instant::now() < until && with(ai, |e| e.login.pid == Some(pid) && e.login.state == "waiting" && (e.login.url.is_empty() || (wants_code && e.login.code.is_empty()))) == Some(true) {
+        let (until, wants_code) = (Instant::now() + LINK_WAIT, tool(ai) == "chatgpt");
+        while Instant::now() < until
+            && with(ai, |e| e.login.pid == Some(pid) && e.login.state == "waiting" && (e.login.url.is_empty() || (wants_code && e.login.code.is_empty()))) == Some(true)
+        {
             std::thread::sleep(Duration::from_millis(50));
         }
     }
     login_state(ai)
 }
 
-/// How long a press waits for the link a sign-in prints the link way (the tools printed it within a second or two).
-const LINK_WAIT: Duration = Duration::from_secs(8);
-
-/// End the sign-in that waits, if one does, and its process (its link, code and input go with it).
 fn end_login(ai: &str) {
     let pid = with(ai, |e| {
-        if e.login.state == "waiting" {
-            e.login.state = "";
-        }
+        if e.login.state == "waiting" { e.login.state = ""; }
         e.login.input = None;
         e.login.url.clear();
         e.login.code.clear();
         e.login.pasted = false;
         e.login.pid.take()
-    })
-    .flatten();
+    }).flatten();
     if let Some(pid) = pid {
         paths::end_trees(&[pid]);
         procs::forget(pid);
     }
 }
 
-/// The tool's own sign-out, for the user's own account on this computer (an added account is removed with its folder
-/// instead, `accounts`): Claude Code's `auth logout`, Cursor's and Codex's `logout`. agy (Gemini) has none: its
-/// sign-in is in the computer's keychain, which Fridae never changes.
 fn logout_args(ai: &str) -> Option<&'static [&'static str]> {
     match ai {
         "claude" => Some(&["auth", "logout"]),
@@ -1161,10 +768,7 @@ fn logout_args(ai: &str) -> Option<&'static [&'static str]> {
     }
 }
 
-/// Whether the page may offer Remove on this AI's own account (signed in, and its tool signs out by itself).
-fn signs_out(ai: &str) -> bool {
-    logout_args(ai).is_some()
-}
+fn signs_out(ai: &str) -> bool { logout_args(ai).is_some() }
 
 fn logout_command(ai: &str, args: &[&str]) -> Result<Command, String> {
     #[cfg(test)]
@@ -1176,20 +780,10 @@ fn logout_command(ai: &str, args: &[&str]) -> Result<Command, String> {
         }
         None => Err("Tests run no sign-out.".to_string()),
     };
-    #[allow(unreachable_code)]
-    {
-        let exe = paths::find_ai(tool(ai)).ok_or_else(|| format!("{} is not installed.", crate::expert_ai::ai_name(tool(ai))))?;
-        let mut cmd = Command::new(exe);
-        cmd.args(args);
-        if !tool_env(&mut cmd, ai) {
-            return Err("Fridae cannot run this AI's sign-out here.".to_string());
-        }
-        Ok(cmd)
-    }
+    #[cfg(not(test))]
+    ai_tool_command(ai, args, "Fridae cannot run this AI's sign-out here.")
 }
 
-/// Remove on the user's own account: the tool signs out on this computer (for every app that uses it, the terminal
-/// too), a sign-in that waits is ended, and the tool is asked again who is signed in. The page asks first.
 pub fn logout(ai: &str) -> Value {
     let Some(ai) = valid(ai).filter(|a| AIS.contains(a)) else {
         return json!({"ok": false, "error": "Only an AI's own account signs out here. An added account is removed instead."});
@@ -1212,24 +806,15 @@ pub fn logout(ai: &str) -> Value {
     }
 }
 
-/// End a sign-in that is still waiting for the browser (Cancel, or nobody finished it in time), then ask the tool
-/// who is signed in: it may have been finished in the browser a moment before.
 pub fn login_cancel(ai: &str) {
     end_login(ai);
     check(ai, true);
 }
 
-/// When the app quits: no sign-in is left waiting.
 pub fn shut_down() {
-    for ai in ids() {
-        end_login(ai);
-    }
-    // a status check or a summary's writer still running: ended with the app (each in a group of its own). Not in
-    // tests, which run side by side and would end each other's stand-in commands
+    for ai in ids() { end_login(ai); }
     let running = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    if !running.is_empty() && !cfg!(test) {
-        paths::end_trees(&running);
-    }
+    if !running.is_empty() && !cfg!(test) { paths::end_trees(&running); }
 }
 
 fn state_of(e: &Entry, offered: bool, kept_key: bool) -> Value {
@@ -1238,11 +823,8 @@ fn state_of(e: &Entry, offered: bool, kept_key: bool) -> Value {
         Known::Out => ("out", None),
         Known::Unknown => ("unknown", None),
     };
-    // `checked`: an answer has come back (so "unknown" is one the app could not read, not one on its way)
     let checked = e.asked.is_some() && !e.asking;
     let mut login = json!({"state": e.login.state, "message": e.login.message});
-    // the link way, while it waits: the link to open and the code to enter there (secrets of this sign-in: only here,
-    // for the page that asked, through the app's own signed-in calls), and whether the tool waits for a paste
     if e.login.link && e.login.state == "waiting" {
         login["link"] = json!(true);
         login["url"] = json!(e.login.url);
@@ -1253,49 +835,33 @@ fn state_of(e: &Entry, offered: bool, kept_key: bool) -> Value {
     json!({"offered": offered, "state": state, "who": who, "kept_key": kept_key, "verify": e.verify, "checked": checked, "login": login})
 }
 
-/// Whether a key for this AI is set on this computer and kept from it (the Setup switch "Use API keys from my
-/// environment" is off): then "not signed in" may only want that switch.
 fn kept_key(ai: &str) -> bool {
     offered(ai) && !paths::env_keys_on() && !paths::env_keys_present(tool(ai)).is_empty()
 }
 
-/// Where one AI's sign-in stands, for the page.
 pub fn login_state(ai: &str) -> Value {
     let mut v = state_for(ai);
     v["ok"] = json!(true);
     v
 }
 
-/// One sign-in for the page; a second account's also says when it adds nothing: `by_key` (a key or token on this
-/// computer signs it in, as it does the first) and `same` (it is the account the first is signed in to).
 fn state_for(ai: &str) -> Value {
+    let is_extra = extra(ai).is_some();
     let mut v = with(ai, |e| {
         let mut v = state_of(e, offered(ai), kept_key(ai));
-        // the user's own account: whether Remove can sign it out (`logout`)
-        if extra(ai).is_none() {
+        if is_extra {
+            v["by_key"] = json!(e.by_key && matches!(e.known, Known::In(_)));
+        } else {
             v["sign_out"] = json!(signs_out(ai));
         }
-        if extra(ai).is_some() {
-            v["by_key"] = json!(e.by_key && matches!(e.known, Known::In(_)));
-        }
         v
-    })
-    .unwrap_or_else(|| json!({"offered": false}));
-    if extra(ai).is_some() {
-        v["same"] = json!(same_as_first(ai));
-    }
+    }).unwrap_or_else(|| json!({"offered": false}));
+    if is_extra { v["same"] = json!(same_as_first(ai)); }
     v
 }
 
-/// Where each AI's sign-in stands, for the page's status: `offered`, `state` ("in", "out", "unknown"), `who` (the
-/// account, when the tool names it), `kept_key` and `login` (the sign-in started here: its `state` and, failed, its
-/// `message`).
 pub fn state() -> Value {
-    let mut out = serde_json::Map::new();
-    for ai in ids() {
-        out.insert(ai.to_string(), state_for(ai));
-    }
-    Value::Object(out)
+    Value::Object(ids().into_iter().map(|ai| (ai.to_string(), state_for(ai))).collect())
 }
 
 #[cfg(test)]

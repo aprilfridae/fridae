@@ -1,81 +1,53 @@
-//! Past-chat search: one ranked index over every saved chat (docs/superpowers/specs/2026-12-02-learning-loop-design.md
-//! §6). A document is one message: the user's words, the AI's words, a tool step (its label and detail), or the first
-//! 2,000 characters of what a tool printed at the end. Each keeps its chat, its place in the chat (the position
-//! `chat_read` gives it), its kind and its time. The chat's title is one more document, counted twice.
-//!
-//! Words: lower case, split where Unicode says a word ends, words of one letter dropped (digits kept), Chinese,
-//! Japanese and Korean as pairs of characters, no stemming, a plural "s" folded as `rbxvault` folds it.
-//!
-//! Each chat's words are kept beside it in `work/chat-index/<id>.json`, made again when the chat's file changed (its
-//! modified time and length), read the first time anything is searched (or at launch, `warm`, on its own thread), and
-//! then kept in memory as one merged postings map. A saved chat is looked at again 5 s after its first save
-//! (`note_saved`), and every search first looks over the folder (a stat of each file), so a chat that changed, left or
-//! came back is never answered from what it used to be. `chats/deleted/` is never read: a deleted chat leaves at once
-//! (`note_deleted`), a restored one comes back (`note_restored`). Archived chats are found, and say so; helper, expert
-//! and critic chats are indexed but only found when asked for.
-//!
-//! Ranking is BM25 (k1 1.2, b 0.75) over the documents, keeping the chats that have every word (else, once, those
-//! with any: the caller says "No chat had every word; these have some."). A chat scores its best document plus 0.3 of
-//! its second best; the title counts double; ties go to the newer chat.
-
-use std::collections::{HashMap, HashSet};
-use std::fs;
-use std::hash::{BuildHasherDefault, Hasher};
-use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex, MutexGuard, Once};
-use std::time::{Duration, Instant, UNIX_EPOCH};
-
-use serde_json::{Value, json};
+//! Past-chat search: BM25 ranked index over saved chats (docs/superpowers/specs/2026-12-02-learning-loop-design.md §6).
+//! Indexes user/AI messages, tool steps, tool output tails, and chat titles (2x weight) into per-chat JSON caches
+//! under `work/chat-index/<id>.json`, refreshed on save (5s debounce) and directory stat checks on search.
 
 use crate::paths;
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    hash::{BuildHasherDefault, Hasher},
+    path::{Path, PathBuf},
+    sync::{LazyLock, Mutex, MutexGuard, Once},
+    time::{Duration, Instant, UNIX_EPOCH},
+};
 
 const K1: f64 = 1.2;
 const B: f64 = 0.75;
 const TITLE_BOOST: f64 = 2.0;
 const SECOND_BEST: f64 = 0.3;
-/// A saved chat is indexed again this long after its first save since the last indexing.
 const DEBOUNCE: Duration = Duration::from_secs(5);
-/// How much of a tool's printed tail is a document.
 const TOOL_OUT_CHARS: usize = 2_000;
-/// The longest snippet.
+/// Maximum snippet length in characters.
 pub const SNIPPET_CHARS: usize = 200;
-/// The messages the top hit brings on each side.
 const AROUND: usize = 3;
-/// The longest message text the top hit brings.
 const AROUND_CHARS: usize = 1_500;
-/// The most words a query is searched for.
 const MAX_TERMS: usize = 32;
-/// The cache's own format: another number makes every chat's words again.
 const CACHE_VERSION: u64 = 4;
-/// The title's document has no place in the chat.
 const TITLE_INDEX: u32 = u32::MAX;
+const SHARDS: usize = 16;
 
-/// A quick hash for the index's words (FxHash's mixing): SipHash's protection is not needed for one's own chats, and
-/// the cold load hashes millions of words.
 #[derive(Default, Clone, Copy)]
 struct Fx(u64);
 
+impl Fx {
+    const K: u64 = 0x517c_c1b7_2722_0a95;
+    #[inline]
+    fn mix(&mut self, v: u64) { self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(Self::K); }
+}
+
 impl Hasher for Fx {
     fn write(&mut self, bytes: &[u8]) {
-        const K: u64 = 0x517c_c1b7_2722_0a95;
         let mut chunks = bytes.chunks_exact(8);
-        for c in &mut chunks {
-            self.0 = (self.0.rotate_left(5) ^ u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]])).wrapping_mul(K);
-        }
-        for &b in chunks.remainder() {
-            self.0 = (self.0.rotate_left(5) ^ b as u64).wrapping_mul(K);
-        }
+        for c in &mut chunks { self.mix(u64::from_le_bytes(c.try_into().unwrap())); }
+        for &b in chunks.remainder() { self.mix(b as u64); }
     }
-    fn write_u8(&mut self, b: u8) {
-        self.0 = (self.0.rotate_left(5) ^ b as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
-    }
+    fn write_u8(&mut self, b: u8) { self.mix(b as u64); }
     fn finish(&self) -> u64 {
-        // (murmur3's last mix: the table uses the low and the high bits)
         let mut h = self.0;
-        h ^= h >> 33;
-        h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
-        h ^= h >> 33;
-        h = h.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+        h = (h ^ (h >> 33)).wrapping_mul(0xff51_afd7_ed55_8ccd);
+        h = (h ^ (h >> 33)).wrapping_mul(0xc4ce_b9fe_1a85_ec53);
         h ^ (h >> 33)
     }
 }
@@ -84,87 +56,54 @@ type FxMap<K, V> = HashMap<K, V, BuildHasherDefault<Fx>>;
 
 /// Whose words are searched.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Role {
-    User,
-    Ai,
-    Any,
-}
+pub enum Role { User, Ai, Any }
 
-/// One search.
+/// One search query.
 #[derive(Clone, Debug)]
 pub struct Query {
     pub text: String,
-    /// One project (`Some(None)`: the chats with none), or every chat (`None`).
+    /// One project (`Some(None)`: chats with no project), or every chat (`None`).
     pub project: Option<Option<String>>,
     pub role: Role,
-    /// Seconds since 1970: only messages from then on.
     pub since: Option<u64>,
-    /// Seconds since 1970: only messages until then.
     pub until: Option<u64>,
-    /// Helper, expert and critic chats too.
     pub include_helpers: bool,
-    /// Chat ids left out (the caller's own, those already read).
     pub exclude: Vec<String>,
-    /// The most chats answered (0: 10).
     pub limit: usize,
 }
 
 impl Query {
     pub fn new(text: &str) -> Query {
-        Query { text: text.to_string(), project: None, role: Role::Any, since: None, until: None, include_helpers: false, exclude: Vec::new(), limit: 10 }
+        Query { text: text.into(), project: None, role: Role::Any, since: None, until: None, include_helpers: false, exclude: Vec::new(), limit: 10 }
     }
 }
 
-/// One chat found.
+/// One matching chat hit.
 #[derive(Clone, Debug)]
 pub struct Hit {
     pub chat: String,
     pub title: String,
     pub project: Option<String>,
-    /// The matched message's time (seconds since 1970).
     pub at: u64,
-    /// The matched message's place in the chat (`chat_read`'s position).
     pub index: usize,
-    /// Up to 200 characters of the matched message, on one line, around its first matched word.
     pub snippet: String,
-    /// The top hit only: the matched message with 3 messages before and 3 after.
     pub around: Option<Vec<Value>>,
-    /// "user", "text", "tool", "tool_out" or "title" (the title alone matched).
     pub kind: &'static str,
     pub archived: bool,
     pub helper: bool,
-    /// The matched words in `snippet`, as [start, end) in UTF-16 code units (what a page's string counts).
+    /// Matched words in `snippet`, as `[start, end)` in UTF-16 code units.
     pub marks: Vec<[usize; 2]>,
     pub score: f64,
-    /// When the chat was last saved (seconds since 1970).
     pub updated: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
-    Title,
-    User,
-    Text,
-    Tool,
-    ToolOut,
-}
+enum Kind { Title, User, Text, Tool, ToolOut }
 
 impl Kind {
-    fn code(self) -> u64 {
-        self as u64
-    }
-    fn of(code: u64) -> Option<Kind> {
-        [Kind::Title, Kind::User, Kind::Text, Kind::Tool, Kind::ToolOut].get(code as usize).copied()
-    }
-    fn name(self) -> &'static str {
-        match self {
-            Kind::Title => "title",
-            Kind::User => "user",
-            Kind::Text => "text",
-            Kind::Tool => "tool",
-            Kind::ToolOut => "tool_out",
-        }
-    }
+    fn code(self) -> u64 { self as u64 }
+    fn of(code: u64) -> Option<Kind> { [Kind::Title, Kind::User, Kind::Text, Kind::Tool, Kind::ToolOut].get(code as usize).copied() }
+    fn name(self) -> &'static str { ["title", "user", "text", "tool", "tool_out"][self as usize] }
     fn is_for(self, role: Role) -> bool {
         match role {
             Role::Any => true,
@@ -178,133 +117,75 @@ impl Kind {
 
 fn is_cjk(c: char) -> bool {
     matches!(c as u32,
-        0x3040..=0x30FF | 0x31F0..=0x31FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0xAC00..=0xD7AF | 0x1100..=0x11FF | 0x20000..=0x2FFFF)
+        0x3040..=0x30FF | 0x31F0..=0x31FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF
+        | 0xF900..=0xFAFF | 0xAC00..=0xD7AF | 0x1100..=0x11FF | 0x20000..=0x2FFFF)
 }
 
-/// Pure hex commit SHA / UUID segment noise: 7+ ASCII hex chars containing both digits and a-f (or 12+ pure hex).
 fn is_hex_noise(word: &str) -> bool {
-    let len = word.len();
-    if len < 7 || !word.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return false;
-    }
-    if len >= 12 {
-        return true;
-    }
-    let has_digit = word.bytes().any(|b| b.is_ascii_digit());
-    let has_hex_alpha = word.bytes().any(|b| matches!(b, b'a'..=b'f'));
-    has_digit && has_hex_alpha
+    word.len() >= 7 && word.bytes().all(|b| b.is_ascii_hexdigit())
+        && (word.len() >= 12 || (word.bytes().any(|b| b.is_ascii_digit()) && word.bytes().any(|b| matches!(b, b'a'..=b'f'))))
 }
 
-/// A word's token: lower case already; one letter dropped (a digit kept), hex SHAs dropped, and a plural "s" folded
-/// (`rbxvault.stem`'s rule for "s": words of more than 4 letters).
 fn finish_word(word: &str) -> Option<String> {
     let n = word.chars().count();
-    if n == 0 || (n == 1 && !word.chars().all(char::is_numeric)) || is_hex_noise(word) {
-        return None;
-    }
-    if n > 4 && word.ends_with('s') {
-        return Some(word[..word.len() - 1].to_string());
-    }
-    Some(word.to_string())
+    if n == 0 || (n == 1 && !word.chars().all(char::is_numeric)) || is_hex_noise(word) { return None; }
+    Some(if n > 4 && word.ends_with('s') { &word[..word.len() - 1] } else { word }.into())
 }
 
-/// The tokens in `s`, each with the byte range it came from. Splits CamelCase / acronym boundaries (`fooBar` ->
-/// `foo`, `bar`; `HTTPServer` -> `http`, `server`) while preserving exact byte offsets for match highlighting.
 fn spans(s: &str) -> Vec<(String, usize, usize)> {
-    let mut out = Vec::new();
-    let mut word = String::new();
-    let mut word_at = 0;
-    let mut prev_ascii: Option<u8> = None;
-    let mut cjk: Vec<(usize, char)> = Vec::new();
-    fn flush_word(out: &mut Vec<(String, usize, usize)>, word: &mut String, at: usize, end: usize) {
-        if let Some(t) = finish_word(word) {
-            out.push((t, at, end));
+    let (mut out, mut word, mut word_at, mut prev_ascii, mut cjk) = (Vec::new(), String::new(), 0, None::<u8>, Vec::new());
+    let flush_word = |out: &mut Vec<(String, usize, usize)>, word: &mut String, at: usize, end: usize| {
+        if !word.is_empty() {
+            if let Some(t) = finish_word(word) { out.push((t, at, end)); }
+            word.clear();
         }
-        word.clear();
-    }
-    fn flush_cjk(out: &mut Vec<(String, usize, usize)>, run: &mut Vec<(usize, char)>) {
+    };
+    let flush_cjk = |out: &mut Vec<(String, usize, usize)>, run: &mut Vec<(usize, char)>| {
         if run.len() == 1 {
             let (at, c) = run[0];
             out.push((c.to_string(), at, at + c.len_utf8()));
-        }
-        for w in run.windows(2) {
-            out.push(([w[0].1, w[1].1].iter().collect(), w[0].0, w[1].0 + w[1].1.len_utf8()));
+        } else {
+            for w in run.windows(2) {
+                out.push(([w[0].1, w[1].1].iter().collect(), w[0].0, w[1].0 + w[1].1.len_utf8()));
+            }
         }
         run.clear();
-    }
+    };
     let bytes = s.as_bytes();
     for (i, c) in s.char_indices() {
-        if c.is_ascii() {
-            if c.is_ascii_alphanumeric() {
-                if !cjk.is_empty() {
-                    flush_cjk(&mut out, &mut cjk);
-                }
-                let b = c as u8;
-                let next_lower = bytes.get(i + 1).is_some_and(u8::is_ascii_lowercase);
-                let camel_split = !word.is_empty()
-                    && b.is_ascii_uppercase()
-                    && match prev_ascii {
-                        Some(p) if p.is_ascii_lowercase() => true,
-                        Some(p) if p.is_ascii_uppercase() && next_lower => true,
-                        _ => false,
-                    };
-                if camel_split {
-                    flush_word(&mut out, &mut word, word_at, i);
-                }
-                if word.is_empty() {
-                    word_at = i;
-                }
-                word.push(c.to_ascii_lowercase());
-                prev_ascii = Some(b);
-            } else {
-                if !word.is_empty() {
-                    flush_word(&mut out, &mut word, word_at, i);
-                }
-                if !cjk.is_empty() {
-                    flush_cjk(&mut out, &mut cjk);
-                }
-                prev_ascii = None;
-            }
-        } else if is_cjk(c) {
-            if !word.is_empty() {
+        if c.is_ascii_alphanumeric() {
+            flush_cjk(&mut out, &mut cjk);
+            let b = c as u8;
+            let next_lower = bytes.get(i + 1).is_some_and(u8::is_ascii_lowercase);
+            if !word.is_empty() && b.is_ascii_uppercase() && prev_ascii.is_some_and(|p| p.is_ascii_lowercase() || (p.is_ascii_uppercase() && next_lower)) {
                 flush_word(&mut out, &mut word, word_at, i);
             }
+            if word.is_empty() { word_at = i; }
+            word.push(c.to_ascii_lowercase());
+            prev_ascii = Some(b);
+        } else if !c.is_ascii() && is_cjk(c) {
+            flush_word(&mut out, &mut word, word_at, i);
             cjk.push((i, c));
             prev_ascii = None;
-        } else if c.is_alphanumeric() {
-            if !cjk.is_empty() {
-                flush_cjk(&mut out, &mut cjk);
-            }
-            if word.is_empty() {
-                word_at = i;
-            }
+        } else if !c.is_ascii() && c.is_alphanumeric() {
+            flush_cjk(&mut out, &mut cjk);
+            if word.is_empty() { word_at = i; }
             word.extend(c.to_lowercase());
             prev_ascii = None;
         } else {
-            if !word.is_empty() {
-                flush_word(&mut out, &mut word, word_at, i);
-            }
-            if !cjk.is_empty() {
-                flush_cjk(&mut out, &mut cjk);
-            }
+            flush_word(&mut out, &mut word, word_at, i);
+            flush_cjk(&mut out, &mut cjk);
             prev_ascii = None;
         }
     }
-    if !word.is_empty() {
-        flush_word(&mut out, &mut word, word_at, s.len());
-    }
-    if !cjk.is_empty() {
-        flush_cjk(&mut out, &mut cjk);
-    }
+    flush_word(&mut out, &mut word, word_at, s.len());
+    flush_cjk(&mut out, &mut cjk);
     out
 }
 
-/// The words of `s` as the index keeps them.
-pub fn tokens(s: &str) -> Vec<String> {
-    spans(s).into_iter().map(|(t, _, _)| t).collect()
-}
+/// The words of `s` as indexed.
+pub fn tokens(s: &str) -> Vec<String> { spans(s).into_iter().map(|(t, _, _)| t).collect() }
 
-/// A query's words, each once, at most 32.
 fn query_terms(text: &str) -> Vec<String> {
     let mut seen = HashSet::new();
     tokens(text).into_iter().filter(|t| seen.insert(t.clone())).take(MAX_TERMS).collect()
@@ -312,18 +193,13 @@ fn query_terms(text: &str) -> Vec<String> {
 
 // ------------------------------------------------------------------------------------------------- one chat
 
-/// A log event's searchable words, if it is a document.
 fn unit_text(e: &Value) -> Option<(Kind, String)> {
     match e["kind"].as_str()? {
-        "user" => Some((Kind::User, e["text"].as_str()?.to_string())),
-        "text" => Some((Kind::Text, e["text"].as_str()?.to_string())),
+        "user" => Some((Kind::User, e["text"].as_str()?.into())),
+        "text" => Some((Kind::Text, e["text"].as_str()?.into())),
         "tool" => {
             let label = e["label"].as_str().unwrap_or("");
-            let detail = match &e["detail"] {
-                Value::String(s) => s.clone(),
-                Value::Null => String::new(),
-                other => other.to_string(),
-            };
+            let detail = match &e["detail"] { Value::String(s) => s.clone(), Value::Null => String::new(), o => o.to_string() };
             let t = format!("{label} {detail}");
             (!t.trim().is_empty()).then_some((Kind::Tool, t))
         }
@@ -332,45 +208,22 @@ fn unit_text(e: &Value) -> Option<(Kind, String)> {
     }
 }
 
-/// The byte ranges of the items of a chat file's top-level `events` array, found without reading the rest: a hit
-/// reads only the messages it shows. Their positions are `chat_read`'s (every event the app keeps has a kind).
 fn event_ranges(b: &[u8]) -> Option<Vec<(usize, usize)>> {
-    let ws = |mut i: usize| {
-        while b.get(i).is_some_and(|c| c.is_ascii_whitespace()) {
-            i += 1;
-        }
-        i
-    };
+    let ws = |mut i: usize| { while b.get(i).is_some_and(u8::is_ascii_whitespace) { i += 1; } i };
     let mut i = ws(0);
-    if *b.get(i)? != b'{' {
-        return None;
-    }
+    if *b.get(i)? != b'{' { return None; }
     i += 1;
     loop {
         i = ws(i);
-        match *b.get(i)? {
-            b',' => {
-                i += 1;
-                continue;
-            }
-            b'"' => {}
-            _ => return None,
-        }
+        match *b.get(i)? { b',' => { i += 1; continue; } b'"' => {} _ => return None }
         let key_at = i;
         i = skip_string(b, i)?;
         let key = &b[key_at..i];
         i = ws(i);
-        if *b.get(i)? != b':' {
-            return None;
-        }
+        if *b.get(i)? != b':' { return None; }
         i = ws(i + 1);
-        if key != b"\"events\"" {
-            i = skip_value(b, i)?;
-            continue;
-        }
-        if *b.get(i)? != b'[' {
-            return None;
-        }
+        if key != b"\"events\"" { i = skip_value(b, i)?; continue; }
+        if *b.get(i)? != b'[' { return None; }
         i += 1;
         let mut out = Vec::new();
         loop {
@@ -378,29 +231,19 @@ fn event_ranges(b: &[u8]) -> Option<Vec<(usize, usize)>> {
             match *b.get(i)? {
                 b']' => return Some(out),
                 b',' => i += 1,
-                _ => {
-                    let at = i;
-                    i = skip_value(b, i)?;
-                    out.push((at, i));
-                }
+                _ => { let at = i; i = skip_value(b, i)?; out.push((at, i)); }
             }
         }
     }
 }
 
-/// Past a JSON string starting at `i` (its opening quote).
 fn skip_string(b: &[u8], mut i: usize) -> Option<usize> {
     i += 1;
     loop {
-        match *b.get(i)? {
-            b'\\' => i += 2,
-            b'"' => return Some(i + 1),
-            _ => i += 1,
-        }
+        match *b.get(i)? { b'\\' => i += 2, b'"' => return Some(i + 1), _ => i += 1 }
     }
 }
 
-/// Past the JSON value starting at `i`.
 fn skip_value(b: &[u8], mut i: usize) -> Option<usize> {
     match *b.get(i)? {
         b'"' => skip_string(b, i),
@@ -409,35 +252,20 @@ fn skip_value(b: &[u8], mut i: usize) -> Option<usize> {
             loop {
                 match *b.get(i)? {
                     b'"' => i = skip_string(b, i)?,
-                    b'{' | b'[' => {
-                        depth += 1;
-                        i += 1;
-                    }
-                    b'}' | b']' => {
-                        depth -= 1;
-                        i += 1;
-                        if depth == 0 {
-                            return Some(i);
-                        }
-                    }
+                    b'{' | b'[' => { depth += 1; i += 1; }
+                    b'}' | b']' => { depth -= 1; i += 1; if depth == 0 { return Some(i); } }
                     _ => i += 1,
                 }
             }
         }
         _ => {
-            while b.get(i).is_some_and(|c| !matches!(c, b',' | b'}' | b']') && !c.is_ascii_whitespace()) {
-                i += 1;
-            }
+            while b.get(i).is_some_and(|c| !matches!(c, b',' | b'}' | b']') && !c.is_ascii_whitespace()) { i += 1; }
             Some(i)
         }
     }
 }
 
-/// A chat file's events, read one at a time as asked for.
-struct Log {
-    bytes: Vec<u8>,
-    ranges: Vec<(usize, usize)>,
-}
+struct Log { bytes: Vec<u8>, ranges: Vec<(usize, usize)> }
 
 impl Log {
     fn read(path: &Path) -> Option<Log> {
@@ -445,9 +273,7 @@ impl Log {
         let ranges = event_ranges(&bytes)?;
         Some(Log { bytes, ranges })
     }
-    fn len(&self) -> usize {
-        self.ranges.len()
-    }
+    fn len(&self) -> usize { self.ranges.len() }
     fn get(&self, i: usize) -> Option<Value> {
         let (a, b) = *self.ranges.get(i)?;
         serde_json::from_slice(&self.bytes[a..b]).ok()
@@ -455,51 +281,26 @@ impl Log {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct Meta {
-    title: String,
-    project: Option<String>,
-    updated: u64,
-    archived: bool,
-    helper: bool,
-}
+struct Meta { title: String, project: Option<String>, updated: u64, archived: bool, helper: bool }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct UnitMeta {
-    index: u32,
-    kind: Kind,
-    at: u64,
-    len: u32,
-}
+struct UnitMeta { index: u32, kind: Kind, at: u64, len: u32 }
 
-/// A chat's file as the index knows it: (modified, in nanoseconds since 1970; length).
 type Stamp = (u64, u64);
 
-/// One chat's words: what its cache file holds.
 #[derive(Debug)]
 struct Built {
     stamp: Stamp,
     meta: Meta,
     units: Vec<UnitMeta>,
-    /// The words, one after another (as the cache file keeps them: `terms` says where each is).
     words: String,
-    /// Each word: its bytes in `words`, and its documents in `posts` (start, count).
     terms: Vec<Term>,
-    /// For each word in turn, the documents it is in: `document << 8 | times` (times capped at 255).
     posts: Vec<u32>,
-    /// Each word's shard of the merged map.
     shards: Vec<u8>,
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Term {
-    at: u32,
-    end: u32,
-    start: u32,
-    len: u32,
-}
-
-/// How many pieces the merged map is in: the first load fills them on as many threads.
-const SHARDS: usize = 16;
+struct Term { at: u32, end: u32, start: u32, len: u32 }
 
 fn shard_of(word: &str) -> u8 {
     let mut h = Fx::default();
@@ -507,18 +308,15 @@ fn shard_of(word: &str) -> u8 {
     (h.finish() % SHARDS as u64) as u8
 }
 
-fn pack(unit: u32, tf: u32) -> u32 {
-    (unit << 8) | tf.min(255)
-}
+fn pack(unit: u32, tf: u32) -> u32 { (unit << 8) | tf.min(255) }
 
-/// When a chat began, from its id (`c<ms>-<n>`).
 fn created_of(id: &str) -> Option<u64> {
     let digits: String = id.strip_prefix('c')?.chars().take_while(char::is_ascii_digit).collect();
     (digits.len() >= 10).then(|| digits.parse::<u64>().ok().map(|ms| ms / 1000)).flatten()
 }
 
 fn title_of(d: &Value) -> String {
-    d["name"].as_str().map(str::trim).filter(|n| !n.is_empty()).unwrap_or("Chat").to_string()
+    d["name"].as_str().map(str::trim).filter(|n| !n.is_empty()).unwrap_or("Chat").into()
 }
 
 fn build(id: &str, d: &Value, stamp: Stamp) -> Built {
@@ -530,38 +328,20 @@ fn build(id: &str, d: &Value, stamp: Stamp) -> Built {
         archived: d["archived"] == true,
         helper: !d["parent"].is_null() || !d["role"].is_null() || !d["team"].is_null(),
     };
-    let mut units = Vec::new();
-    let mut by_word: FxMap<String, Vec<u32>> = FxMap::default();
-    let mut tf: FxMap<String, u32> = FxMap::default();
+    let (mut units, mut by_word, mut tf) = (Vec::new(), FxMap::<String, Vec<u32>>::default(), FxMap::<String, u32>::default());
     let mut add = |units: &mut Vec<UnitMeta>, index: u32, kind: Kind, at: u64, text: &str| {
         let toks = tokens(text);
-        if toks.is_empty() {
-            return;
-        }
-        let u = units.len() as u32;
-        let len = toks.len() as u32;
-        for t in toks {
-            *tf.entry(t).or_default() += 1;
-        }
-        for (t, n) in tf.drain() {
-            match by_word.get_mut(t.as_str()) {
-                Some(list) => list.push(pack(u, n)),
-                None => {
-                    by_word.insert(t, vec![pack(u, n)]);
-                }
-            }
-        }
+        if toks.is_empty() { return; }
+        let (u, len) = (units.len() as u32, toks.len() as u32);
+        for t in toks { *tf.entry(t).or_default() += 1; }
+        for (t, n) in tf.drain() { by_word.entry(t).or_default().push(pack(u, n)); }
         units.push(UnitMeta { index, kind, at, len });
     };
     add(&mut units, TITLE_INDEX, Kind::Title, updated, &meta.title);
     let mut at = created_of(id).unwrap_or(updated);
     for (i, e) in d["events"].as_array().into_iter().flatten().enumerate() {
-        if let Some(t) = e["t"].as_f64().filter(|t| *t > 0.0) {
-            at = t as u64;
-        }
-        if let Some((kind, text)) = unit_text(e) {
-            add(&mut units, i as u32, kind, at, &text);
-        }
+        if let Some(t) = e["t"].as_f64().filter(|t| *t > 0.0) { at = t as u64; }
+        if let Some((kind, text)) = unit_text(e) { add(&mut units, i as u32, kind, at, &text); }
     }
     let (mut words, mut terms, mut posts, mut shards) = (String::new(), Vec::with_capacity(by_word.len()), Vec::new(), Vec::with_capacity(by_word.len()));
     for (w, list) in by_word {
@@ -574,107 +354,65 @@ fn build(id: &str, d: &Value, stamp: Stamp) -> Built {
     Built { stamp, meta, units, words, terms, posts, shards }
 }
 
-/// A chat's words as its cache file keeps them: JSON, with the documents (`index.kind.at.len,…`) and the words
-/// (`word:document.times,…;…`) each in one string, which reads many times faster than arrays of numbers. Words are
-/// letters and digits only, so the separators never occur in them.
 fn to_json(b: &Built) -> Value {
     use std::fmt::Write;
     let mut units = String::with_capacity(b.units.len() * 16);
-    for u in &b.units {
-        let _ = write!(units, "{}.{}.{}.{},", u.index, u.kind.code(), u.at, u.len);
-    }
+    for u in &b.units { let _ = write!(units, "{}.{}.{}.{},", u.index, u.kind.code(), u.at, u.len); }
     let mut terms = String::with_capacity(b.words.len() + b.posts.len() * 6);
     for t in &b.terms {
         terms.push_str(&b.words[t.at as usize..t.end as usize]);
         terms.push(':');
-        for p in &b.posts[t.start as usize..(t.start + t.len) as usize] {
-            let _ = write!(terms, "{}.{},", p >> 8, p & 0xff);
-        }
+        for p in &b.posts[t.start as usize..(t.start + t.len) as usize] { let _ = write!(terms, "{}.{},", p >> 8, p & 0xff); }
         terms.push(';');
     }
     json!({"v": CACHE_VERSION, "mtime": b.stamp.0, "len": b.stamp.1, "title": b.meta.title, "project": b.meta.project, "updated": b.meta.updated,
            "archived": b.meta.archived, "helper": b.meta.helper, "units": units, "terms": terms})
 }
 
-/// The numbers in `s` (anything else separates them).
 fn numbers(s: &[u8], out: &mut Vec<u64>) {
     out.clear();
     let (mut n, mut any) = (0u64, false);
     for &c in s {
-        if c.is_ascii_digit() {
-            n = n.wrapping_mul(10).wrapping_add((c - b'0') as u64);
-            any = true;
-        } else if any {
-            out.push(n);
-            n = 0;
-            any = false;
-        }
+        if c.is_ascii_digit() { n = n.wrapping_mul(10).wrapping_add((c - b'0') as u64); any = true; }
+        else if any { out.push(n); n = 0; any = false; }
     }
-    if any {
-        out.push(n);
-    }
+    if any { out.push(n); }
 }
 
 fn from_json(v: &Value) -> Option<Built> {
-    if v["v"].as_u64()? != CACHE_VERSION {
-        return None;
-    }
+    if v["v"].as_u64()? != CACHE_VERSION { return None; }
     let meta = Meta {
-        title: v["title"].as_str()?.to_string(),
-        project: v["project"].as_str().map(str::to_string),
-        updated: v["updated"].as_u64()?,
-        archived: v["archived"].as_bool()?,
-        helper: v["helper"].as_bool()?,
+        title: v["title"].as_str()?.into(), project: v["project"].as_str().map(str::to_string),
+        updated: v["updated"].as_u64()?, archived: v["archived"].as_bool()?, helper: v["helper"].as_bool()?,
     };
     let mut nums = Vec::new();
     numbers(v["units"].as_str()?.as_bytes(), &mut nums);
-    if nums.len() % 4 != 0 {
-        return None;
-    }
-    let mut units = Vec::with_capacity(nums.len() / 4);
-    for c in nums.chunks_exact(4) {
-        units.push(UnitMeta { index: c[0] as u32, kind: Kind::of(c[1])?, at: c[2], len: c[3] as u32 });
-    }
-    // the words stay where they are in the cache's string: `terms` points into it
+    if nums.len() % 4 != 0 { return None; }
+    let units: Vec<_> = nums.chunks_exact(4).map(|c| Some(UnitMeta { index: c[0] as u32, kind: Kind::of(c[1])?, at: c[2], len: c[3] as u32 })).collect::<Option<_>>()?;
     let Value::String(words) = &v["terms"] else { return None };
     let bytes = words.as_bytes();
-    let (mut terms, mut posts, mut shards) = (Vec::new(), Vec::new(), Vec::new());
-    let mut i = 0usize;
+    let (mut terms, mut posts, mut shards, mut i) = (Vec::new(), Vec::new(), Vec::new(), 0usize);
     while i < bytes.len() {
         let at = i;
-        while i < bytes.len() && bytes[i] != b':' {
-            i += 1;
-        }
-        if i == at || i == bytes.len() {
-            return None;
-        }
-        let end = i;
+        while i < bytes.len() && bytes[i] != b':' { i += 1; }
+        if i == at || i == bytes.len() { return None; }
+        let (end, start) = (i, posts.len());
         i += 1;
-        let start = posts.len();
         let (mut n, mut first, mut any) = (0u32, None::<u32>, false);
         while i < bytes.len() && bytes[i] != b';' {
             let c = bytes[i];
-            if c.is_ascii_digit() {
-                n = n.wrapping_mul(10).wrapping_add((c - b'0') as u32);
-                any = true;
-            } else if any {
+            if c.is_ascii_digit() { n = n.wrapping_mul(10).wrapping_add((c - b'0') as u32); any = true; }
+            else if any {
                 match first.take() {
                     None => first = Some(n),
-                    Some(u) => {
-                        if u as usize >= units.len() {
-                            return None;
-                        }
-                        posts.push(pack(u, n));
-                    }
+                    Some(u) if (u as usize) < units.len() => posts.push(pack(u, n)),
+                    Some(_) => return None,
                 }
-                n = 0;
-                any = false;
+                (n, any) = (0, false);
             }
             i += 1;
         }
-        if any || first.is_some() {
-            return None;
-        }
+        if any || first.is_some() { return None; }
         i += 1;
         terms.push(Term { at: at as u32, end: end as u32, start: start as u32, len: (posts.len() - start) as u32 });
         shards.push(shard_of(&words[at..end]));
@@ -683,74 +421,43 @@ fn from_json(v: &Value) -> Option<Built> {
 }
 
 fn stamp_of(path: &Path) -> Option<Stamp> {
-    let m = fs::metadata(path).ok()?;
-    if !m.is_file() {
-        return None;
-    }
-    let mtime = m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos() as u64;
-    Some((mtime, m.len()))
+    let m = fs::metadata(path).ok().filter(|m| m.is_file())?;
+    Some((m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos() as u64, m.len()))
 }
 
-fn read_json(path: &Path) -> Option<Value> {
-    serde_json::from_slice(&fs::read(path).ok()?).ok()
-}
-
-/// A chat id as a file name (nothing that leaves the folder).
-fn id_ok(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 80 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
+fn read_json(path: &Path) -> Option<Value> { serde_json::from_slice(&fs::read(path).ok()?).ok() }
+fn id_ok(id: &str) -> bool { !id.is_empty() && id.len() <= 80 && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) }
 
 // ------------------------------------------------------------------------------------------------- the index
 
-struct Entry {
-    id: String,
-    stamp: Stamp,
-    meta: Meta,
-    units: Vec<UnitMeta>,
-    /// Its words' documents (`Block` says which are whose).
-    posts: Vec<u32>,
-}
+struct Entry { id: String, stamp: Stamp, meta: Meta, units: Vec<UnitMeta>, posts: Vec<u32> }
 
-/// One word's documents in one chat: `posts[start..start + len]` of the chat in `slot`.
 #[derive(Clone, Copy)]
-struct Block {
-    slot: u32,
-    start: u32,
-    len: u32,
-}
+struct Block { slot: u32, start: u32, len: u32 }
 
-/// A chat's words: from its cache when that was made from this very file, else made again (and kept).
 fn load_or_build(chats_dir: &Path, cache_dir: &Path, id: &str, stamp: Stamp) -> Option<Built> {
     let cache = cache_dir.join(format!("{id}.json"));
-    if let Some(b) = read_json(&cache).and_then(|v| from_json(&v)).filter(|b| b.stamp == stamp) {
-        return Some(b);
-    }
+    if let Some(b) = read_json(&cache).and_then(|v| from_json(&v)).filter(|b| b.stamp == stamp) { return Some(b); }
     let path = chats_dir.join(format!("{id}.json"));
-    let d = read_json(&path)?;
-    if !d.is_object() {
-        return None;
-    }
-    // (the file may have changed while it was read: the stamp after reading is the one kept)
-    let stamp = stamp_of(&path).unwrap_or(stamp);
-    let b = build(id, &d, stamp);
+    let d = read_json(&path).filter(Value::is_object)?;
+    let b = build(id, &d, stamp_of(&path).unwrap_or(stamp));
     let _ = paths::write_atomic_file(&cache, to_json(&b).to_string().as_bytes(), false);
     Some(b)
 }
 
-/// Many chats' words, read or made on a few threads at once (the first load, a rebuild).
+fn worker_threads(count: usize) -> usize {
+    if count < 16 { 1 } else { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 8) }
+}
+
 fn load_many(chats_dir: &Path, cache_dir: &Path, todo: Vec<(String, Stamp)>) -> Vec<(String, Option<Built>)> {
-    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 8);
-    if todo.len() < 16 || threads == 1 {
-        return todo.into_iter().map(|(id, st)| {
-            let b = load_or_build(chats_dir, cache_dir, &id, st);
-            (id, b)
-        }).collect();
+    let threads = worker_threads(todo.len());
+    if threads == 1 {
+        return todo.into_iter().map(|(id, st)| { let b = load_or_build(chats_dir, cache_dir, &id, st); (id, b) }).collect();
     }
     let per = todo.len().div_ceil(threads);
     std::thread::scope(|sc| {
-        let handles: Vec<_> = todo
-            .chunks(per)
-            .map(|chunk| sc.spawn(move || chunk.iter().map(|(id, st)| (id.clone(), load_or_build(chats_dir, cache_dir, id, *st))).collect::<Vec<_>>()))
+        let handles: Vec<_> = todo.chunks(per)
+            .map(|c| sc.spawn(move || c.iter().map(|(id, st)| (id.clone(), load_or_build(chats_dir, cache_dir, id, *st))).collect::<Vec<_>>()))
             .collect();
         handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
     })
@@ -760,11 +467,8 @@ fn load_many(chats_dir: &Path, cache_dir: &Path, todo: Vec<(String, Stamp)>) -> 
 pub(crate) struct Index {
     chats_dir: PathBuf,
     cache_dir: PathBuf,
-    /// Chat id → its slot.
     by_id: HashMap<String, u32>,
-    /// Each slot's chat; None once it left (its blocks go at the next compaction).
     slots: Vec<Option<Entry>>,
-    /// Word → its blocks, in `SHARDS` pieces by the word's hash.
     postings: Vec<FxMap<String, Vec<Block>>>,
     units: u64,
     lens: u64,
@@ -777,21 +481,12 @@ impl Index {
         Index { chats_dir, cache_dir, by_id: HashMap::new(), slots: Vec::new(), postings: (0..SHARDS).map(|_| FxMap::default()).collect(), units: 0, lens: 0, dead: 0, loaded: false }
     }
 
-    fn chat_path(&self, id: &str) -> PathBuf {
-        self.chats_dir.join(format!("{id}.json"))
-    }
+    fn chat_path(&self, id: &str) -> PathBuf { self.chats_dir.join(format!("{id}.json")) }
+    fn blocks(&self, word: &str) -> Option<&Vec<Block>> { self.postings[shard_of(word) as usize].get(word) }
+    fn insert(&mut self, id: &str, b: Built) { self.insert_many(vec![(id.into(), b)]); }
 
-    fn blocks(&self, word: &str) -> Option<&Vec<Block>> {
-        self.postings[shard_of(word) as usize].get(word)
-    }
-
-    fn insert(&mut self, id: &str, b: Built) {
-        self.insert_many(vec![(id.to_string(), b)]);
-    }
-
-    /// Chats added (each replacing what it was): their words merged into the shards, on several threads when many.
     fn insert_many(&mut self, list: Vec<(String, Built)>) {
-        let mut words: Vec<(u32, String, Vec<Term>, Vec<u8>)> = Vec::with_capacity(list.len());
+        let mut words = Vec::with_capacity(list.len());
         for (id, b) in list {
             self.remove(&id);
             let slot = self.slots.len() as u32;
@@ -803,39 +498,21 @@ impl Index {
         }
         let fill = |maps: &mut [(usize, &mut FxMap<String, Vec<Block>>)]| {
             let mut mine = [usize::MAX; SHARDS];
-            for (k, (shard, _)) in maps.iter().enumerate() {
-                mine[*shard] = k;
-            }
+            for (k, (shard, _)) in maps.iter().enumerate() { mine[*shard] = k; }
             for (slot, w, terms, shards) in &words {
                 for (t, sh) in terms.iter().zip(shards) {
                     let k = mine[*sh as usize];
-                    if k == usize::MAX {
-                        continue;
-                    }
+                    if k == usize::MAX { continue; }
                     let word = &w[t.at as usize..t.end as usize];
                     let block = Block { slot: *slot, start: t.start, len: t.len };
-                    let map = &mut maps[k].1;
-                    match map.get_mut(word) {
-                        Some(v) => v.push(block),
-                        None => {
-                            map.insert(word.to_string(), vec![block]);
-                        }
-                    }
+                    if let Some(v) = maps[k].1.get_mut(word) { v.push(block); } else { maps[k].1.insert(word.into(), vec![block]); }
                 }
             }
         };
-        let threads = if words.len() < 16 { 1 } else { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 8) };
-        let mut maps: Vec<(usize, &mut FxMap<String, Vec<Block>>)> = self.postings.iter_mut().enumerate().collect();
-        if threads == 1 {
-            fill(&mut maps);
-        } else {
-            let per = SHARDS.div_ceil(threads);
-            std::thread::scope(|sc| {
-                for chunk in maps.chunks_mut(per) {
-                    sc.spawn(|| fill(chunk));
-                }
-            });
-        }
+        let threads = worker_threads(words.len());
+        let mut maps: Vec<_> = self.postings.iter_mut().enumerate().collect();
+        if threads == 1 { fill(&mut maps); }
+        else { std::thread::scope(|sc| { for chunk in maps.chunks_mut(SHARDS.div_ceil(threads)) { sc.spawn(|| fill(chunk)); } }); }
     }
 
     fn remove(&mut self, id: &str) {
@@ -845,115 +522,71 @@ impl Index {
             self.lens -= e.units.iter().map(|u| u.len as u64).sum::<u64>();
             self.dead += 1;
         }
-        if self.dead > 64 && self.dead * 4 > self.slots.len() {
-            self.compact();
-        }
+        if self.dead > 64 && self.dead * 4 > self.slots.len() { self.compact(); }
     }
 
-    /// The blocks of chats that left are dropped.
     fn compact(&mut self) {
         let slots = &self.slots;
         for map in &mut self.postings {
-            map.retain(|_, list| {
-                list.retain(|b| slots[b.slot as usize].is_some());
-                !list.is_empty()
-            });
+            map.retain(|_, list| { list.retain(|b| slots[b.slot as usize].is_some()); !list.is_empty() });
         }
         self.dead = 0;
     }
 
-    /// One chat looked at again: indexed as its file is now, or dropped when it has none.
+    fn slot_matches(&self, id: &str, stamp: Stamp) -> bool {
+        self.by_id.get(id).and_then(|s| self.slots[*s as usize].as_ref()).is_some_and(|e| e.stamp == stamp)
+    }
+
     pub(crate) fn reindex(&mut self, id: &str) {
-        if !id_ok(id) {
-            return;
-        }
+        if !id_ok(id) { return; }
         match stamp_of(&self.chat_path(id)) {
             None => self.remove(id),
-            Some(stamp) => {
-                let same = self.by_id.get(id).and_then(|s| self.slots[*s as usize].as_ref()).is_some_and(|e| e.stamp == stamp);
-                if !same {
-                    match load_or_build(&self.chats_dir, &self.cache_dir, id, stamp) {
-                        Some(b) => self.insert(id, b),
-                        None => self.remove(id),
-                    }
-                }
-            }
+            Some(stamp) if !self.slot_matches(id, stamp) => match load_or_build(&self.chats_dir, &self.cache_dir, id, stamp) {
+                Some(b) => self.insert(id, b),
+                None => self.remove(id),
+            },
+            Some(_) => {}
         }
     }
 
-    /// The folder looked over (a stat of each chat): new and changed chats indexed, those gone dropped. The first
-    /// time, every chat is read (from its cache when that is current).
     pub(crate) fn refresh(&mut self) {
-        let mut present: HashSet<String> = HashSet::new();
-        let mut todo: Vec<(String, Stamp)> = Vec::new();
-        if let Ok(rd) = fs::read_dir(&self.chats_dir) {
-            for ent in rd.flatten() {
-                let name = ent.file_name();
-                let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".json")) else { continue };
-                if !id_ok(id) {
-                    continue;
-                }
-                // (deleted/ is a folder: never read)
-                let Some(stamp) = stamp_of(&ent.path()) else { continue };
-                present.insert(id.to_string());
-                let same = self.by_id.get(id).and_then(|s| self.slots[*s as usize].as_ref()).is_some_and(|e| e.stamp == stamp);
-                if !same {
-                    todo.push((id.to_string(), stamp));
-                }
-            }
+        let (mut present, mut todo) = (HashSet::new(), Vec::new());
+        for ent in fs::read_dir(&self.chats_dir).into_iter().flatten().flatten() {
+            let name = ent.file_name();
+            let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".json")).filter(|id| id_ok(id)) else { continue };
+            let Some(stamp) = stamp_of(&ent.path()) else { continue };
+            present.insert(id.to_string());
+            if !self.slot_matches(id, stamp) { todo.push((id.to_string(), stamp)); }
         }
         let mut fresh = Vec::new();
         for (id, b) in load_many(&self.chats_dir, &self.cache_dir, todo) {
-            match b {
-                Some(b) => fresh.push((id, b)),
-                None => self.remove(&id),
-            }
+            if let Some(b) = b { fresh.push((id, b)); } else { self.remove(&id); }
         }
-        if !fresh.is_empty() {
-            self.insert_many(fresh);
-        }
-        let gone: Vec<String> = self.by_id.keys().filter(|id| !present.contains(*id)).cloned().collect();
-        for id in gone {
-            self.remove(&id);
-        }
-        if !self.loaded {
-            self.loaded = true;
-            self.prune_cache(&present);
-        }
+        if !fresh.is_empty() { self.insert_many(fresh); }
+        let gone: Vec<_> = self.by_id.keys().filter(|id| !present.contains(*id)).cloned().collect();
+        gone.iter().for_each(|id| self.remove(id));
+        if !self.loaded { self.loaded = true; self.prune_cache(&present); }
     }
 
-    /// Cache files of chats that are neither saved nor deleted (erased by hand) go.
     fn prune_cache(&self, present: &HashSet<String>) {
         let Ok(rd) = fs::read_dir(&self.cache_dir) else { return };
         let deleted = self.chats_dir.join("deleted");
         for ent in rd.flatten() {
             let name = ent.file_name();
             let Some(name) = name.to_str() else { continue };
-            let Some(id) = name.strip_suffix(".json") else {
-                // a write that never finished
-                if name.contains(".tmp.") {
-                    let _ = fs::remove_file(ent.path());
-                }
-                continue;
-            };
-            if !present.contains(id) && !deleted.join(name).exists() && !self.chat_path(id).exists() {
-                let _ = fs::remove_file(ent.path());
+            match name.strip_suffix(".json") {
+                None if name.contains(".tmp.") => { let _ = fs::remove_file(ent.path()); }
+                Some(id) if !present.contains(id) && !deleted.join(name).exists() && !self.chat_path(id).exists() => { let _ = fs::remove_file(ent.path()); }
+                _ => {}
             }
         }
     }
 
     #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
-        self.by_id.len()
-    }
+    pub(crate) fn len(&self) -> usize { self.by_id.len() }
 
     fn chat_allowed(&self, e: &Entry, q: &Query) -> bool {
-        if e.meta.helper && !q.include_helpers {
-            return false;
-        }
-        if q.exclude.iter().any(|x| x == &e.id) {
-            return false;
-        }
+        if (e.meta.helper && !q.include_helpers) || q.exclude.iter().any(|x| x == &e.id) { return false; }
         match &q.project {
             None => true,
             Some(None) => e.meta.project.is_none(),
@@ -965,41 +598,27 @@ impl Index {
         u.kind.is_for(q.role) && q.since.is_none_or(|s| u.at >= s) && q.until.is_none_or(|t| u.at <= t)
     }
 
-    /// The chats ranked: (slot, score, best unit) and whether only some of the words were found.
     fn rank(&self, q: &Query) -> (Vec<(u32, f64, u32)>, bool) {
         let terms = query_terms(&q.text);
-        if terms.is_empty() || self.units == 0 {
-            return (Vec::new(), false);
-        }
+        if terms.is_empty() || self.units == 0 { return (Vec::new(), false); }
         let n_units = self.units as f64;
         let avg = (self.lens as f64 / n_units).max(1.0);
-        let mut ok_chat: Vec<Option<bool>> = vec![None; self.slots.len()];
-        let mut unit_scores: HashMap<(u32, u32), f64> = HashMap::new();
-        let mut masks: HashMap<u32, u64> = HashMap::new();
+        let (mut ok_chat, mut unit_scores, mut masks) = (vec![None; self.slots.len()], HashMap::<(u32, u32), f64>::new(), HashMap::<u32, u64>::new());
         for (j, t) in terms.iter().enumerate() {
             let Some(list) = self.blocks(t) else { continue };
             let df = list.iter().filter(|b| self.slots[b.slot as usize].is_some()).map(|b| b.len as u64).sum::<u64>() as f64;
-            if df == 0.0 {
-                continue;
-            }
+            if df == 0.0 { continue; }
             let idf = (1.0 + (n_units - df + 0.5) / (df + 0.5)).ln();
             for b in list {
                 let Some(e) = self.slots[b.slot as usize].as_ref() else { continue };
-                let allowed = *ok_chat[b.slot as usize].get_or_insert_with(|| self.chat_allowed(e, q));
-                if !allowed {
-                    continue;
-                }
+                if !*ok_chat[b.slot as usize].get_or_insert_with(|| self.chat_allowed(e, q)) { continue; }
                 for &p in &e.posts[b.start as usize..(b.start + b.len) as usize] {
                     let unit = p >> 8;
                     let u = &e.units[unit as usize];
-                    if !Self::unit_allowed(u, q) {
-                        continue;
-                    }
+                    if !Self::unit_allowed(u, q) { continue; }
                     let tf = (p & 0xff) as f64;
                     let mut s = idf * tf * (K1 + 1.0) / (tf + K1 * (1.0 - B + B * u.len as f64 / avg));
-                    if u.kind == Kind::Title {
-                        s *= TITLE_BOOST;
-                    }
+                    if u.kind == Kind::Title { s *= TITLE_BOOST; }
                     *unit_scores.entry((b.slot, unit)).or_default() += s;
                     *masks.entry(b.slot).or_default() |= 1 << j;
                 }
@@ -1007,85 +626,54 @@ impl Index {
         }
         let all = if terms.len() >= 64 { u64::MAX } else { (1u64 << terms.len()) - 1 };
         let used_or = !masks.values().any(|m| *m == all);
-        // each chat's best and second best documents
         let mut best: HashMap<u32, (f64, u32, f64)> = HashMap::new();
         for ((slot, unit), s) in unit_scores {
-            if !used_or && masks.get(&slot) != Some(&all) {
-                continue;
-            }
+            if !used_or && masks.get(&slot) != Some(&all) { continue; }
             let b = best.entry(slot).or_insert((0.0, unit, 0.0));
-            if s > b.0 || (s == b.0 && unit < b.1) {
-                b.2 = b.0;
-                b.0 = s;
-                b.1 = unit;
-            } else if s > b.2 {
-                b.2 = s;
-            }
+            if s > b.0 || (s == b.0 && unit < b.1) { (b.2, b.0, b.1) = (b.0, s, unit); }
+            else if s > b.2 { b.2 = s; }
         }
         let now = paths::now_secs() as u64;
-        let recency = |slot: u32| -> f64 {
-            let u = self.slots[slot as usize].as_ref().map(|e| e.meta.updated).unwrap_or(0);
-            if u == 0 {
-                return 1.0;
-            }
-            let age_days = now.saturating_sub(u) as f64 / 86_400.0;
-            // Smooth +15% recency boost over a 14-day exponential decay (evaluates to exact 1.0 for ancient dates).
-            1.0 + 0.15 * (-age_days / 14.0).exp()
-        };
-        let mut ranked: Vec<(u32, f64, u32)> = best
-            .into_iter()
-            .map(|(slot, (b, unit, second))| (slot, (b + SECOND_BEST * second) * recency(slot), unit))
-            .collect();
         let updated = |slot: u32| self.slots[slot as usize].as_ref().map(|e| e.meta.updated).unwrap_or(0);
         let id = |slot: u32| self.slots[slot as usize].as_ref().map(|e| e.id.as_str()).unwrap_or("");
+        let recency = |slot: u32| {
+            let u = updated(slot);
+            if u == 0 { 1.0 } else { 1.0 + 0.15 * (-(now.saturating_sub(u) as f64 / 86_400.0) / 14.0).exp() }
+        };
+        let mut ranked: Vec<_> = best.into_iter().map(|(s, (b, u, sec))| (s, (b + SECOND_BEST * sec) * recency(s), u)).collect();
         ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| updated(b.0).cmp(&updated(a.0))).then_with(|| id(b.0).cmp(id(a.0))));
         (ranked, used_or)
     }
 
-    /// The search itself, on the index as it is (no look at the folder: `search` does that).
     pub(crate) fn find(&self, q: &Query) -> (Vec<Hit>, bool) {
         let (ranked, used_or) = self.rank(q);
         let terms: HashSet<String> = query_terms(&q.text).into_iter().collect();
         let limit = if q.limit == 0 { 10 } else { q.limit };
         let mut hits = Vec::new();
         for (slot, score, unit) in ranked {
-            if hits.len() >= limit {
-                break;
-            }
+            if hits.len() >= limit { break; }
             let Some(e) = self.slots[slot as usize].as_ref() else { continue };
-            // the file is read for the words shown: a chat that left meanwhile is never answered
             let Some(log) = Log::read(&self.chat_path(&e.id)) else { continue };
             let mut u = e.units[unit as usize];
-            // the title alone matched: the chat's best message for the words, else its first
-            if u.kind == Kind::Title {
-                if let Some(other) = self.best_message(slot, e, q, &terms) {
-                    u = other;
-                }
-            }
-            let (kind, text) = if u.kind == Kind::Title {
-                (Kind::Title, e.meta.title.clone())
-            } else {
-                log.get(u.index as usize).and_then(|ev| unit_text(&ev)).unwrap_or((u.kind, String::new()))
-            };
+            if u.kind == Kind::Title && let Some(other) = self.best_message(slot, e, q, &terms) { u = other; }
+            let (kind, text) = if u.kind == Kind::Title { (Kind::Title, e.meta.title.clone()) }
+                else { log.get(u.index as usize).and_then(|ev| unit_text(&ev)).unwrap_or((u.kind, String::new())) };
             let (snippet, marks) = snippet_of(&text, &terms);
             let index = if u.kind == Kind::Title { 0 } else { u.index as usize };
             let around = hits.is_empty().then(|| around_of(&log, index, u.kind != Kind::Title, &terms));
-            hits.push(Hit { chat: e.id.clone(), title: e.meta.title.clone(), project: e.meta.project.clone(), at: u.at, index, snippet, around, kind: kind.name(),
-                            archived: e.meta.archived, helper: e.meta.helper, marks, score, updated: e.meta.updated });
+            hits.push(Hit { chat: e.id.clone(), title: e.meta.title.clone(), project: e.meta.project.clone(), at: u.at, index, snippet, around,
+                            kind: kind.name(), archived: e.meta.archived, helper: e.meta.helper, marks, score, updated: e.meta.updated });
         }
         (hits, used_or)
     }
 
-    /// The chat's message with the most of the words (for a chat only its title matched).
     fn best_message(&self, slot: u32, e: &Entry, q: &Query, terms: &HashSet<String>) -> Option<UnitMeta> {
         let mut score: HashMap<u32, u32> = HashMap::new();
         for t in terms {
             for b in self.blocks(t).into_iter().flatten().filter(|b| b.slot == slot) {
                 for &p in &e.posts[b.start as usize..(b.start + b.len) as usize] {
                     let u = &e.units[(p >> 8) as usize];
-                    if u.kind != Kind::Title && Self::unit_allowed(u, q) {
-                        *score.entry(p >> 8).or_default() += 1;
-                    }
+                    if u.kind != Kind::Title && Self::unit_allowed(u, q) { *score.entry(p >> 8).or_default() += 1; }
                 }
             }
         }
@@ -1093,124 +681,82 @@ impl Index {
     }
 }
 
-/// Strip noisy inline markdown delimiters and flatten whitespace into a single readable snippet line.
 fn clean_snippet_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len().min(4096));
     let mut prev_space = true;
     for line in text.lines() {
-        let trimmed = line.trim_start().trim_start_matches('#').trim_start_matches('>').trim_start();
-        let mut chars = trimmed.chars().peekable();
+        let mut chars = line.trim_start().trim_start_matches('#').trim_start_matches('>').trim_start().chars().peekable();
         while let Some(c) = chars.next() {
-            if c == '`' {
-                continue;
-            }
-            if (c == '*' || c == '_') && chars.peek() == Some(&c) {
-                chars.next();
-                continue;
-            }
+            if c == '`' { continue; }
+            if matches!(c, '*' | '_') && chars.peek() == Some(&c) { chars.next(); continue; }
             if c.is_whitespace() {
-                if !prev_space {
-                    out.push(' ');
-                    prev_space = true;
-                }
-            } else {
-                out.push(c);
-                prev_space = false;
-            }
+                if !prev_space { out.push(' '); prev_space = true; }
+            } else { out.push(c); prev_space = false; }
         }
-        if !prev_space {
-            out.push(' ');
-            prev_space = true;
-        }
+        if !prev_space { out.push(' '); prev_space = true; }
     }
-    while out.ends_with(' ') {
-        out.pop();
-    }
+    while out.ends_with(' ') { out.pop(); }
     out
 }
 
-/// Up to 200 characters of `text` on one line around its first matched word, snapped to word boundaries, with marks.
 fn snippet_of(text: &str, terms: &HashSet<String>) -> (String, Vec<[usize; 2]>) {
     let flat = clean_snippet_text(text);
     let chars: Vec<char> = flat.chars().collect();
     let total = chars.len();
     let first = spans(&flat).into_iter().find(|(t, _, _)| terms.contains(t)).map(|(_, at, _)| flat[..at].chars().count()).unwrap_or(0);
     let mut start = if total <= SNIPPET_CHARS { 0 } else { first.saturating_sub(60).min(total - SNIPPET_CHARS) };
-    // Snap start forward to the next word boundary if one is within 18 chars and before the matched token.
-    if start > 0 && start < first {
-        if let Some(off) = chars[start..first.min(start + 18)].iter().position(|c| *c == ' ') {
-            if start + off + 1 <= first {
-                start += off + 1;
-            }
-        }
-    }
+    if start > 0 && start < first
+        && let Some(off) = chars[start..first.min(start + 18)].iter().position(|c| *c == ' ')
+        && start + off + 1 <= first
+    { start += off + 1; }
     let avail = SNIPPET_CHARS - usize::from(start > 0);
     let mut end = (start + avail).min(total);
     let cut_end = end < total;
     if cut_end {
         end = (start + avail.saturating_sub(1)).min(total);
-        // Snap end back to a word boundary if one is within 18 chars and still past the matched token.
         let floor = end.saturating_sub(18).max(first + 1);
-        if floor < end {
-            if let Some(off) = chars[floor..end].iter().rposition(|c| *c == ' ') {
-                end = floor + off;
-            }
-        }
+        if floor < end && let Some(off) = chars[floor..end].iter().rposition(|c| *c == ' ') { end = floor + off; }
     }
     let mut s = String::with_capacity(SNIPPET_CHARS + 4);
-    if start > 0 {
-        s.push('…');
-    }
+    if start > 0 { s.push('…'); }
     s.extend(&chars[start..end]);
-    if cut_end {
-        s.push('…');
-    }
+    if cut_end { s.push('…'); }
     let marks = marks_in(&s, terms);
     (s, marks)
 }
 
-/// Where the matched words are in `s`, as [start, end) in UTF-16 code units, joined where they touch.
+/// Matched word ranges in `s`, as `[start, end)` UTF-16 code units, merging adjacent/overlapping spans.
 pub fn marks_in(s: &str, terms: &HashSet<String>) -> Vec<[usize; 2]> {
     let utf16 = |byte: usize| s[..byte].encode_utf16().count();
     let mut out: Vec<[usize; 2]> = Vec::new();
     for (t, a, b) in spans(s) {
-        if !terms.contains(&t) {
-            continue;
-        }
+        if !terms.contains(&t) { continue; }
         let (a, b) = (utf16(a), utf16(b));
-        match out.last_mut() {
-            Some(last) if a <= last[1] => last[1] = last[1].max(b),
-            _ => out.push([a, b]),
-        }
+        match out.last_mut() { Some(last) if a <= last[1] => last[1] = last[1].max(b), _ => out.push([a, b]) }
     }
     out
 }
 
-/// The top hit's matched message with 3 messages (the user's or the AI's words) before it and 3 after.
 fn around_of(log: &Log, index: usize, matched: bool, terms: &HashSet<String>) -> Vec<Value> {
-    let message = |i: usize| -> Option<(Kind, String)> {
+    let msg = |i: usize| {
         let e = log.get(i)?;
         matches!(e["kind"].as_str(), Some("user" | "text")).then_some(())?;
         unit_text(&e).filter(|(_, t)| !t.trim().is_empty())
     };
-    let item = |i: usize, kind: Kind, text: String, me: bool| -> Value {
-        let total = text.chars().count();
+    let item = |i: usize, kind: Kind, text: String, me: bool| {
         let shown: String = text.chars().take(AROUND_CHARS).collect();
-        let mut v = json!({"index": i, "kind": kind.name(), "role": if kind == Kind::User { "user" } else { "ai" }, "text": shown, "truncated": total > AROUND_CHARS});
+        let mut v = json!({"index": i, "kind": kind.name(), "role": if kind == Kind::User { "user" } else { "ai" },
+                           "text": shown, "truncated": text.chars().count() > AROUND_CHARS});
         if me {
             v["match"] = json!(true);
             v["marks"] = json!(marks_in(v["text"].as_str().unwrap_or(""), terms));
         }
         v
     };
-    let before: Vec<(usize, Kind, String)> = (0..index.min(log.len())).rev().filter_map(|i| message(i).map(|(k, t)| (i, k, t))).take(AROUND).collect();
-    let after: Vec<(usize, Kind, String)> = (index + 1..log.len()).filter_map(|i| message(i).map(|(k, t)| (i, k, t))).take(AROUND).collect();
-    let mut out: Vec<Value> = before.into_iter().rev().map(|(i, k, t)| item(i, k, t, false)).collect();
-    if matched {
-        if let Some((k, t)) = log.get(index).and_then(|e| unit_text(&e)) {
-            out.push(item(index, k, t, true));
-        }
-    }
+    let before: Vec<_> = (0..index.min(log.len())).rev().filter_map(|i| msg(i).map(|(k, t)| (i, k, t))).take(AROUND).collect();
+    let after: Vec<_> = (index + 1..log.len()).filter_map(|i| msg(i).map(|(k, t)| (i, k, t))).take(AROUND).collect();
+    let mut out: Vec<_> = before.into_iter().rev().map(|(i, k, t)| item(i, k, t, false)).collect();
+    if matched && let Some((k, t)) = log.get(index).and_then(|e| unit_text(&e)) { out.push(item(index, k, t, true)); }
     out.extend(after.into_iter().map(|(i, k, t)| item(i, k, t, false)));
     out
 }
@@ -1218,75 +764,47 @@ fn around_of(log: &Log, index: usize, matched: bool, terms: &HashSet<String>) ->
 // --------------------------------------------------------------------------------------------- the app's index
 
 static INDEX: LazyLock<Mutex<Index>> = LazyLock::new(|| Mutex::new(Index::new(paths::work("chats"), paths::work("chat-index"))));
-/// Chats saved and waiting to be indexed again: when.
 static PENDING: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static WORKER: Once = Once::new();
 
-fn index() -> MutexGuard<'static, Index> {
-    INDEX.lock().unwrap_or_else(|e| e.into_inner())
-}
+fn index() -> MutexGuard<'static, Index> { INDEX.lock().unwrap_or_else(|e| e.into_inner()) }
+fn pending() -> MutexGuard<'static, HashMap<String, Instant>> { PENDING.lock().unwrap_or_else(|e| e.into_inner()) }
 
-fn pending() -> MutexGuard<'static, HashMap<String, Instant>> {
-    PENDING.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// The thread that indexes saved chats again once their 5 s are up.
 fn start_worker() {
     WORKER.call_once(|| {
         let _ = std::thread::Builder::new().name("chat-index".into()).spawn(|| loop {
             std::thread::sleep(Duration::from_millis(500));
             let now = Instant::now();
-            let due: Vec<String> = {
+            let due: Vec<_> = {
                 let mut p = pending();
-                let due: Vec<String> = p.iter().filter(|(_, at)| **at <= now).map(|(id, _)| id.clone()).collect();
-                due.iter().for_each(|id| {
-                    p.remove(id);
-                });
+                let due: Vec<_> = p.iter().filter(|(_, at)| **at <= now).map(|(id, _)| id.clone()).collect();
+                due.iter().for_each(|id| { p.remove(id); });
                 due
             };
-            if due.is_empty() {
-                continue;
-            }
+            if due.is_empty() { continue; }
             let mut ix = index();
-            // (before the first search there is nothing to keep current: the first load reads every chat)
-            if ix.loaded {
-                due.iter().for_each(|id| ix.reindex(id));
-            }
+            if ix.loaded { due.iter().for_each(|id| ix.reindex(id)); }
         });
     });
 }
 
-/// Search every saved chat (the folder looked over first).
-pub fn search(q: &Query) -> (Vec<Hit>, bool) {
-    let mut ix = index();
-    ix.refresh();
-    ix.find(q)
-}
+/// Search every saved chat (refreshing the index first).
+pub fn search(q: &Query) -> (Vec<Hit>, bool) { let mut ix = index(); ix.refresh(); ix.find(q) }
 
-/// `Agent::save` wrote this chat: it is indexed again 5 s after the first such save.
+/// Schedule a saved chat for reindexing after the debounce window.
 pub fn note_saved(id: &str) {
-    if !id_ok(id) {
-        return;
-    }
-    pending().entry(id.to_string()).or_insert_with(|| Instant::now() + DEBOUNCE);
+    if !id_ok(id) { return; }
+    pending().entry(id.into()).or_insert_with(|| Instant::now() + DEBOUNCE);
     start_worker();
 }
 
-/// The chat moved to `chats/deleted/` (or to another computer): it leaves search at once.
-pub fn note_deleted(id: &str) {
-    pending().remove(id);
-    index().remove(id);
-}
+/// Remove a deleted or moved chat from the search index immediately.
+pub fn note_deleted(id: &str) { pending().remove(id); index().remove(id); }
 
-/// The chat came back from `chats/deleted/`: it is found again at once.
-pub fn note_restored(id: &str) {
-    let mut ix = index();
-    if ix.loaded {
-        ix.reindex(id);
-    }
-}
+/// Reindex a restored chat immediately if the index is loaded.
+pub fn note_restored(id: &str) { let mut ix = index(); if ix.loaded { ix.reindex(id); } }
 
-/// At launch: every chat read (from the cache) on a thread of its own, so the first search is quick.
+/// Preload the chat index on a background thread at launch.
 pub fn warm() {
     let _ = std::thread::Builder::new().name("chat-index-warm".into()).spawn(|| {
         index().refresh();
@@ -1295,17 +813,14 @@ pub fn warm() {
     });
 }
 
-/// A chat's hit as the tools and the page show it.
+/// Serialize a `Hit` for MCP tools and API responses.
 pub fn hit_json(h: &Hit) -> Value {
-    let mut v = json!({"chatId": h.chat, "title": h.title, "project": h.project, "at": h.at, "updated": h.updated, "index": h.index, "kind": h.kind,
-                       "role": if h.kind == "user" { "user" } else if h.kind == "title" { "title" } else { "ai" }, "snippet": h.snippet, "marks": h.marks,
+    let role = match h.kind { "user" => "user", "title" => "title", _ => "ai" };
+    let mut v = json!({"chatId": h.chat, "title": h.title, "project": h.project, "at": h.at, "updated": h.updated,
+                       "index": h.index, "kind": h.kind, "role": role, "snippet": h.snippet, "marks": h.marks,
                        "archived": h.archived, "score": (h.score * 1000.0).round() / 1000.0});
-    if h.helper {
-        v["helper"] = json!(true);
-    }
-    if let Some(a) = &h.around {
-        v["around"] = json!(a);
-    }
+    if h.helper { v["helper"] = json!(true); }
+    if let Some(a) = &h.around { v["around"] = json!(a); }
     v
 }
 

@@ -1,48 +1,28 @@
-//! Skill usage and cleanup (docs/superpowers/specs/2026-12-02-learning-loop-design.md section 10).
-//!
-//! `Knowledge/.fridae-learning/skills.json` is this module's alone (Python never writes it). It maps each skill's
-//! folder, relative to Knowledge with `/` (`UI and UX/Skills/menu-fades`), or `app:<id>` for a skill outside
-//! Knowledge, to `{made_by, made_at, uses, last_used, state, pinned, archived_to}`:
-//!
-//! - `made_by` comes from the change history: the skill's first `create` line (`reviewer`, `ai`, `user`, `import`...).
-//!   A skill with no such line is the user's own.
-//! - `uses` and `last_used` grow each time a chat loads the skill (`bump`, from `agents::note_loaded`), written a few
-//!   seconds later (debounced).
-//!
-//! The cleanup only ever touches skills the learning reviewer or an AI made, and not ones the user pinned (Keep):
-//! unused 14 days they are `stale` (still loadable, suggested last), unused 30 days `archived` (the folder moves to
-//! `<Category>/Skills/.archive/<name>/` through `rbx learn archive`, recorded in the change history by `cleanup`;
-//! never deleted). A stale skill used again is active again. The check looks every 10 minutes; it runs when no chat
-//! has had a turn running for 2 hours and the last cleanup is 7 days old, and its very first look only sets the clock.
+//! Skill usage tracking, outcome telemetry, and idle cleanup (`Knowledge/.fridae-learning/skills.json`).
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    path::{MAIN_SEPARATOR_STR, Path, PathBuf},
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 use crate::paths;
 
-/// Unused this long, an AI-made skill is stale.
 const STALE_AFTER: f64 = 14.0 * 86400.0;
-/// Unused this long, it is put away.
 const ARCHIVE_AFTER: f64 = 30.0 * 86400.0;
-/// The cleanup runs only when no chat has had a turn running for this long...
 const IDLE_FOR: f64 = 2.0 * 3600.0;
-/// ...and the last cleanup is at least this old.
 const EVERY: f64 = 7.0 * 86400.0;
-/// How often the watch looks whether a cleanup is due.
 #[cfg_attr(test, allow(dead_code))]
-const LOOK: std::time::Duration = std::time::Duration::from_secs(600);
-/// How often the watch looks whether a chat is working (to know how long the app has been idle).
+const LOOK: Duration = Duration::from_secs(600);
 #[cfg_attr(test, allow(dead_code))]
-const SAMPLE: std::time::Duration = std::time::Duration::from_secs(30);
-/// Loads are written this long after the first one of a burst.
+const SAMPLE: Duration = Duration::from_secs(30);
 #[cfg_attr(test, allow(dead_code))]
-const DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(5);
+const DEBOUNCE: Duration = Duration::from_secs(5);
 const FILE: &str = "skills.json";
 const LEARN_DIR: &str = ".fridae-learning";
-/// Where `rbx learn archive` puts a skill away, inside its Skills folder.
 #[cfg(test)]
 const ARCHIVE: &str = ".archive";
 
@@ -60,16 +40,12 @@ crate::str_enum! {
 
 fn deser_outcome<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     let s = Option::<String>::deserialize(d)?.unwrap_or_default();
-    Ok(match s.as_str() {
-        "ok" | "fail" => s,
-        _ => String::new(),
-    })
+    Ok(if matches!(s.as_str(), "ok" | "fail") { s } else { String::new() })
 }
 
 fn f64_is_zero(v: &f64) -> bool { *v == 0.0 }
 fn u64_is_zero(v: &u64) -> bool { *v == 0 }
 
-/// One skill's line in skills.json.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Item {
@@ -79,17 +55,14 @@ pub struct Item {
     pub last_used: f64,
     pub state: SkillState,
     pub pinned: bool,
-    /// Where an archived skill is now (relative to Knowledge, with `/`), and when it went.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub archived_to: String,
     #[serde(skip_serializing_if = "f64_is_zero")]
     pub archived_at: f64,
-    /// Outcome counters for outcome-weighted skill self-refinement.
     #[serde(skip_serializing_if = "u64_is_zero")]
     pub successes: u64,
     #[serde(skip_serializing_if = "u64_is_zero")]
     pub failures: u64,
-    /// Last recorded verification outcome: `""`, `"ok"`, or `"fail"`.
     #[serde(default, deserialize_with = "deser_outcome", skip_serializing_if = "String::is_empty")]
     pub last_outcome: String,
     #[serde(skip_serializing_if = "f64_is_zero")]
@@ -97,13 +70,9 @@ pub struct Item {
 }
 
 impl Item {
-    /// Made by the learning reviewer or an AI: the only skills the cleanup may touch.
-    fn fridaes(&self) -> bool {
-        matches!(self.made_by.as_str(), "reviewer" | "ai")
-    }
+    fn fridaes(&self) -> bool { matches!(self.made_by.as_str(), "reviewer" | "ai") }
 }
 
-/// A move the cleanup made.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Change {
     pub key: String,
@@ -115,7 +84,6 @@ pub struct Change {
 #[serde(default)]
 pub struct Record {
     pub skills: BTreeMap<String, Item>,
-    /// When the cleanup last ran (its first look sets it without running).
     pub last_cleanup: Option<f64>,
 }
 
@@ -127,24 +95,16 @@ struct DiskRecord<'a> {
 }
 
 impl Record {
-    fn from_json(v: &Value) -> Record {
-        serde_json::from_value(v.clone()).unwrap_or_default()
-    }
-    fn to_json(&self) -> Value {
-        serde_json::to_value(DiskRecord { format: 1, last_cleanup: self.last_cleanup, skills: &self.skills }).unwrap_or_default()
-    }
+    #[cfg(test)]
+    fn from_json(v: &Value) -> Record { serde_json::from_value(v.clone()).unwrap_or_default() }
 
-    /// A chat loaded the skill `key`: one more use, and a stale skill is active again.
     pub fn use_at(&mut self, key: &str, now: f64) {
         let it = self.skills.entry(key.to_string()).or_default();
         it.uses += 1;
         it.last_used = now;
-        if it.state == SkillState::Stale {
-            it.state = SkillState::Active;
-        }
+        if it.state == SkillState::Stale { it.state = SkillState::Active; }
     }
 
-    /// Records a verified pass (`ok == true`) or failure (`ok == false`) for skill `key`.
     pub fn outcome_at(&mut self, key: &str, ok: bool, now: f64) {
         let it = self.skills.entry(key.to_string()).or_default();
         if ok {
@@ -157,41 +117,25 @@ impl Record {
         }
     }
 
-    /// Whether the periodic cleanup (and optional merge pass) is due now: not on the very first look (which only sets
-    /// the clock), and otherwise only when idle for at least `IDLE_FOR` and at least `EVERY` since the last run.
     pub fn is_due(&self, now: f64, idle: f64) -> bool {
-        let Some(last) = self.last_cleanup else {
-            return false;
-        };
-        let clock_ok = now - last >= EVERY || last > now; // a clock set back never stops it for good
-        idle >= IDLE_FOR && clock_ok
+        self.last_cleanup.is_some_and(|last| idle >= IDLE_FOR && (now - last >= EVERY || last > now))
     }
 
-    /// The cleanup's decision, with no files touched: `made` is each skill's first `create` in the change history
-    /// (`{key: (made_by, made_at)}`), `idle` how long no chat has had a turn running. The first look only sets the
-    /// clock; after that it runs when idle for 2 hours and 7 days after the last run. Skills the reviewer or an AI
-    /// made, not pinned, unused 14 days go stale, unused 30 days are archived (the state set here; the caller moves
-    /// the folder and puts the state back if that fails).
     #[cfg(test)]
     pub fn tick(&mut self, made: &HashMap<String, (String, f64)>, now: f64, idle: f64) -> Vec<Change> {
         self.tick_with_exempt(made, now, idle, &HashSet::new())
     }
 
-    /// Like `tick`, additionally skipping skills referenced by any scheduled routine (`exempt` names or keys).
     pub fn tick_with_exempt(&mut self, made: &HashMap<String, (String, f64)>, now: f64, idle: f64, exempt: &HashSet<String>) -> Vec<Change> {
         if self.last_cleanup.is_none() {
             self.last_cleanup = Some(now);
             return Vec::new();
         }
-        if !self.is_due(now, idle) {
-            return Vec::new();
-        }
+        if !self.is_due(now, idle) { return Vec::new(); }
         self.last_cleanup = Some(now);
         let exempt_lower: HashSet<String> = exempt.iter().map(|s| s.trim().to_ascii_lowercase()).collect();
         let is_exempt = |key: &str| {
-            if exempt_lower.is_empty() {
-                return false;
-            }
+            if exempt_lower.is_empty() { return false; }
             let kl = key.to_ascii_lowercase();
             let leaf = kl.rsplit('/').next().unwrap_or(&kl);
             let bare = kl.strip_prefix("app:").unwrap_or(leaf);
@@ -201,21 +145,10 @@ impl Record {
         for (key, (by, at)) in made {
             let it = self.skills.entry(key.clone()).or_default();
             it.made_by = by.clone();
-            if it.made_at == 0.0 {
-                it.made_at = *at;
-            }
-            if !it.fridaes() || it.pinned || it.state == SkillState::Archived || is_exempt(key) {
-                continue;
-            }
-            let since = if it.last_used > 0.0 { it.last_used } else { it.made_at };
-            let unused = now - since;
-            let to = if unused >= ARCHIVE_AFTER {
-                SkillState::Archived
-            } else if unused >= STALE_AFTER {
-                SkillState::Stale
-            } else {
-                it.state
-            };
+            if it.made_at == 0.0 { it.made_at = *at; }
+            if !it.fridaes() || it.pinned || it.state == SkillState::Archived || is_exempt(key) { continue; }
+            let unused = now - if it.last_used > 0.0 { it.last_used } else { it.made_at };
+            let to = if unused >= ARCHIVE_AFTER { SkillState::Archived } else if unused >= STALE_AFTER { SkillState::Stale } else { it.state };
             if to != it.state {
                 out.push(Change { key: key.clone(), from: it.state, to });
                 it.state = to;
@@ -225,27 +158,20 @@ impl Record {
     }
 
     #[cfg(test)]
-    fn state(&self, key: &str) -> SkillState {
-        self.skills.get(key).map(|i| i.state).unwrap_or_default()
-    }
+    fn state(&self, key: &str) -> SkillState { self.skills.get(key).map(|i| i.state).unwrap_or_default() }
 }
 
-/// How the made_by of a ledger line's `by` reads.
 fn made_by_of(by: &str) -> String {
-    if by.starts_with("ai:") || by == "ai" {
-        "ai".into()
-    } else {
-        by.to_string()
-    }
+    if by.starts_with("ai:") || by == "ai" { "ai".into() } else { by.to_string() }
 }
 
-/// `path` (a SKILL.md or a skill folder) as a key: its folder relative to `know`, with `/`.
+fn key_path(know: &Path, key: &str) -> PathBuf { know.join(key.replace('/', MAIN_SEPARATOR_STR)) }
+
 fn key_of(know: &Path, path: &Path) -> Option<String> {
     let dir = if path.file_name().is_some_and(|n| n == "SKILL.md") { path.parent()? } else { path };
     let rel: PathBuf = match dir.strip_prefix(know) {
         Ok(r) => r.to_path_buf(),
         Err(_) => {
-            // the same folder through a link (/tmp and /private/tmp): compared as the disk has them
             let (k, d) = (know.canonicalize().ok()?, dir.parent()?.canonicalize().ok()?.join(dir.file_name()?));
             d.strip_prefix(&k).ok()?.to_path_buf()
         }
@@ -258,9 +184,7 @@ fn scan_ledger_creates(know: &Path, skill_only: bool, mut visit: impl FnMut(Stri
     let text = std::fs::read_to_string(know.join(LEARN_DIR).join("ledger.jsonl")).unwrap_or_default();
     for line in text.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
-        if v["action"] != "create" || (skill_only && v["kind"] != "skill") {
-            continue;
-        }
+        if v["action"] != "create" || (skill_only && v["kind"] != "skill") { continue; }
         if let Some(path) = v["path"].as_str()
             && let Some(key) = key_of(know, Path::new(path))
         {
@@ -269,20 +193,19 @@ fn scan_ledger_creates(know: &Path, skill_only: bool, mut visit: impl FnMut(Stri
     }
 }
 
-/// Each skill's first `create` line in the change history at `know`: `{key: (made_by, at)}`.
-fn made_from_ledger(know: &Path) -> HashMap<String, (String, f64)> {
-    let mut out = HashMap::new();
+fn made_and_chats_from_ledger(know: &Path) -> (HashMap<String, (String, f64)>, HashMap<String, String>) {
+    let (mut made, mut chats) = (HashMap::new(), HashMap::new());
     scan_ledger_creates(know, true, |key, v| {
         if let Some(by) = v["by"].as_str() {
-            out.entry(key).or_insert_with(|| (made_by_of(by), v["at"].as_f64().unwrap_or(0.0)));
+            made.entry(key.clone()).or_insert_with(|| (made_by_of(by), v["at"].as_f64().unwrap_or(0.0)));
+        }
+        if let Some(chat) = v["chat"].as_str() {
+            chats.entry(key).or_insert_with(|| chat.to_string());
         }
     });
-    out
+    (made, chats)
 }
 
-/// For the Knowledge map (knowledge_graph.rs): every note's and skill's first `create` line in the change history at
-/// `know` as `{key: made_by}` (a note's key is its path below `know`, a skill's its folder's), and skills.json's
-/// skills.
 pub(crate) fn learned_in(know: &Path) -> (HashMap<String, String>, BTreeMap<String, Item>) {
     let mut made = HashMap::new();
     scan_ledger_creates(know, false, |key, v| {
@@ -293,30 +216,16 @@ pub(crate) fn learned_in(know: &Path) -> (HashMap<String, String>, BTreeMap<Stri
     (made, load_in(know).skills)
 }
 
-/// A note's or skill's key below `know`, as `learned_in` has them.
-pub(crate) fn learned_key(know: &Path, path: &Path) -> Option<String> {
-    key_of(know, path)
-}
+pub(crate) fn learned_key(know: &Path, path: &Path) -> Option<String> { key_of(know, path) }
 
-/// The files `learned_in` reads, for the Knowledge map's signature.
 pub(crate) fn learned_files(know: &Path) -> [PathBuf; 2] {
     [know.join(LEARN_DIR).join("ledger.jsonl"), file_in(know)]
 }
 
-/// `<home>/Knowledge`.
-fn knowledge() -> PathBuf {
-    crate::categories::knowledge(&paths::PATHS.home)
-}
+fn knowledge() -> PathBuf { crate::categories::knowledge(&paths::PATHS.home) }
+fn file_in(know: &Path) -> PathBuf { know.join(LEARN_DIR).join(FILE) }
+fn load_in(know: &Path) -> Record { crate::store_util::read_json_or_default(&file_in(know)) }
 
-fn file_in(know: &Path) -> PathBuf {
-    know.join(LEARN_DIR).join(FILE)
-}
-
-fn load_in(know: &Path) -> Record {
-    crate::store_util::read_json_or_default(&file_in(know))
-}
-
-/// Written through a temporary file and a rename, so a reader never sees half of it.
 fn save_in(know: &Path, rec: &Record) -> bool {
     crate::store_util::atomic_write_json_pretty(
         &file_in(know),
@@ -326,7 +235,6 @@ fn save_in(know: &Path, rec: &Record) -> bool {
     .is_ok()
 }
 
-/// One read-change-write of skills.json at a time (the debounced loads, the watch and Settings' buttons).
 static WRITING: Mutex<()> = Mutex::new(());
 
 fn change<T>(know: &Path, f: impl FnOnce(&mut Record) -> T) -> T {
@@ -337,8 +245,15 @@ fn change<T>(know: &Path, f: impl FnOnce(&mut Record) -> T) -> T {
     out
 }
 
-/// The key of a skill a chat loaded by name: its folder in Knowledge (`<Category>/Skills/<name>`, the name matched
-/// without case), or `app:<name>` for one elsewhere (the app's own, a project's).
+fn change_if_dirty<T>(know: &Path, f: impl FnOnce(&mut Record) -> T) -> T {
+    let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut rec = load_in(know);
+    let before = rec.clone();
+    let out = f(&mut rec);
+    if rec != before { save_in(know, &rec); }
+    out
+}
+
 fn resolve_in(know: &Path, name: &str) -> String {
     let name = name.trim().trim_start_matches('/');
     let bare = name.rsplit(':').next().unwrap_or(name).split('/').next().unwrap_or(name);
@@ -347,22 +262,15 @@ fn resolve_in(know: &Path, name: &str) -> String {
             .filter(|p| p.file_name().is_some_and(|n| !n.to_string_lossy().starts_with('.'))).collect();
         cats.sort();
         for cat in cats {
-            let skills = cat.join(crate::categories::SKILLS);
-            let hit = std::fs::read_dir(&skills).into_iter().flatten().flatten()
+            let hit = std::fs::read_dir(cat.join(crate::categories::SKILLS)).into_iter().flatten().flatten()
                 .find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(bare) && e.path().join("SKILL.md").is_file());
-            if let Some(e) = hit {
-                if let Some(k) = key_of(know, &e.path()) {
-                    return k;
-                }
-            }
+            if let Some(k) = hit.and_then(|e| key_of(know, &e.path())) { return k; }
         }
     }
     format!("app:{}", name.to_lowercase())
 }
 
-/// Loads waiting to be written: the skill names, in order.
 static PENDING: Mutex<Vec<(String, f64)>> = Mutex::new(Vec::new());
-/// Outcomes waiting to be written: `(skill_key_or_name, ok, timestamp)`.
 static PENDING_OUTCOMES: Mutex<Vec<(String, bool, f64)>> = Mutex::new(Vec::new());
 #[cfg_attr(test, allow(dead_code))]
 static FLUSHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -378,153 +286,98 @@ fn schedule_flush() {
     }
 }
 
-/// A chat loaded the skill `name` (as `rbx_skill load` names it, or a key): counted a few seconds later, with the
-/// other loads of the same moment, in one write. Never blocks the chat.
 pub fn bump(name: &str) {
-    if name.trim().is_empty() {
-        return;
-    }
+    if name.trim().is_empty() { return; }
     PENDING.lock().unwrap_or_else(|e| e.into_inner()).push((name.to_string(), paths::now_secs()));
     schedule_flush();
 }
 
-/// Records an execution outcome (`ok == true` for verified pass, `false` for failure) for a skill key or name.
-/// Queues in memory and debounces disk writes just like `bump`, never blocking the chat.
 pub fn record_outcome(key: &str, ok: bool) {
-    if key.trim().is_empty() {
-        return;
-    }
-    PENDING_OUTCOMES
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push((key.to_string(), ok, paths::now_secs()));
+    if key.trim().is_empty() { return; }
+    PENDING_OUTCOMES.lock().unwrap_or_else(|e| e.into_inner()).push((key.to_string(), ok, paths::now_secs()));
     schedule_flush();
 }
 
-/// Returns true when a skill's failure history indicates it should be prioritized for refinement:
-/// at least 2 recorded failures, or at least 1 failure where the latest outcome was `"fail"`.
 pub fn needs_refinement(item: &Item) -> bool {
     item.failures >= 2 || (item.failures >= 1 && item.last_outcome == "fail")
 }
 
-/// Writes the waiting loads and outcome updates.
 fn flush_in(know: &Path) {
-    let waiting: Vec<(String, f64)> = std::mem::take(&mut *PENDING.lock().unwrap_or_else(|e| e.into_inner()));
-    let outcomes: Vec<(String, bool, f64)> = std::mem::take(&mut *PENDING_OUTCOMES.lock().unwrap_or_else(|e| e.into_inner()));
-    if waiting.is_empty() && outcomes.is_empty() {
-        return;
-    }
+    let waiting = std::mem::take(&mut *PENDING.lock().unwrap_or_else(|e| e.into_inner()));
+    let outcomes = std::mem::take(&mut *PENDING_OUTCOMES.lock().unwrap_or_else(|e| e.into_inner()));
+    if waiting.is_empty() && outcomes.is_empty() { return; }
     let resolve_key = |n: String| {
         let t = n.trim();
-        if !t.starts_with('/') && t.contains('/') && !t.starts_with("app:") {
-            t.to_string()
-        } else {
-            resolve_in(know, t)
-        }
+        if !t.starts_with('/') && t.contains('/') && !t.starts_with("app:") { t.to_string() } else { resolve_in(know, t) }
     };
-    let keyed_uses: Vec<(String, f64)> = waiting.into_iter().map(|(n, at)| (resolve_key(n), at)).collect();
-    let keyed_outcomes: Vec<(String, bool, f64)> = outcomes.into_iter().map(|(n, ok, at)| (resolve_key(n), ok, at)).collect();
+    let keyed_uses: Vec<_> = waiting.into_iter().map(|(n, at)| (resolve_key(n), at)).collect();
+    let keyed_outcomes: Vec<_> = outcomes.into_iter().map(|(n, ok, at)| (resolve_key(n), ok, at)).collect();
     change(know, |rec| {
-        for (k, at) in &keyed_uses {
-            rec.use_at(k, *at);
-        }
-        for (k, ok, at) in &keyed_outcomes {
-            rec.outcome_at(k, *ok, *at);
-        }
+        for (k, at) in &keyed_uses { rec.use_at(k, *at); }
+        for (k, ok, at) in &keyed_outcomes { rec.outcome_at(k, *ok, *at); }
     });
 }
 
-/// The keys of the stale skills, for the suggestions to put last.
 pub fn stale_keys() -> HashSet<String> {
     load_in(&knowledge()).skills.into_iter().filter(|(_, i)| i.state == SkillState::Stale).map(|(k, _)| k).collect()
 }
 
-/// `key` of a skill folder (`dir` as the index gives it), for the suggestions.
-pub fn key_for_dir(dir: &str) -> Option<String> {
-    key_of(&knowledge(), Path::new(dir))
-}
+pub fn key_for_dir(dir: &str) -> Option<String> { key_of(&knowledge(), Path::new(dir)) }
 
-/// Runs `rbx learn <args>` (archive or restore) and gives what it printed. Tests set their own (`MOVER`).
 fn learn_cli(args: &[String]) -> Option<Value> {
     #[cfg(test)]
-    if let Some(v) = MOVER.with(|m| m.borrow().as_ref().map(|f| f(args))) {
-        return v;
-    }
+    if let Some(v) = MOVER.with(|m| m.borrow().as_ref().map(|f| f(args))) { return v; }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let (out, _, ok) = crate::signin::run_limited(paths::cli(&args), std::time::Duration::from_secs(30))?;
-    if !ok {
-        return None;
-    }
-    serde_json::from_str(out.trim()).ok()
+    let (out, _, ok) = crate::signin::run_limited(paths::cli(&args), Duration::from_secs(30))?;
+    ok.then(|| serde_json::from_str(out.trim()).ok()).flatten()
+}
+
+fn learn_move(know: &Path, args: &[&str]) -> Option<String> {
+    let owned: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+    learn_cli(&owned).filter(|v| v["ok"] == true)?.get("path")?.as_str().and_then(|p| key_of(know, Path::new(p)))
 }
 
 #[cfg(test)]
 thread_local! {
-    /// Tests: stands in for `rbx learn` (gets its arguments, gives what it would print).
     static MOVER: std::cell::RefCell<Option<Box<dyn Fn(&[String]) -> Option<Value>>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Runs `rbx learn archive` for each skill scheduled to be archived, without holding `WRITING`.
-/// Returns `(key, previous_state, archived_to_key_if_ok)`.
 fn run_archives(know: &Path, changes: &[Change]) -> Vec<(String, SkillState, Option<String>)> {
     let going: Vec<&Change> = changes.iter().filter(|c| c.to == SkillState::Archived).collect();
-    if going.is_empty() {
-        return Vec::new();
-    }
+    if going.is_empty() { return Vec::new(); }
     let why = format!("Cleaned up: {} skill{} archived", going.len(), if going.len() == 1 { "" } else { "s" });
-    let mut results = Vec::with_capacity(going.len());
-    for c in going {
-        let dir = know.join(c.key.replace('/', std::path::MAIN_SEPARATOR_STR));
-        let args: Vec<String> = ["learn", "archive", &dir.to_string_lossy(), "--by", "cleanup", "--why", &why, "--json"].iter().map(|s| s.to_string()).collect();
-        let out = learn_cli(&args).filter(|v| v["ok"] == true);
-        let to = out.as_ref().and_then(|v| v["path"].as_str()).and_then(|p| key_of(know, Path::new(p)));
-        results.push((c.key.clone(), c.from, to));
-    }
-    results
+    going.into_iter().map(|c| {
+        let dir = key_path(know, &c.key).to_string_lossy().into_owned();
+        let to = learn_move(know, &["learn", "archive", &dir, "--by", "cleanup", "--why", &why, "--json"]);
+        (c.key.clone(), c.from, to)
+    }).collect()
 }
 
-/// Applies completed archive results to `rec`: successful moves record `Archived` + `archived_to`/`archived_at`,
-/// failed moves restore the previous state. Returns how many went.
 fn commit_archives(rec: &mut Record, results: &[(String, SkillState, Option<String>)], now: f64) -> usize {
     let mut moved = 0;
     for (key, from, to) in results {
         let Some(it) = rec.skills.get_mut(key) else { continue };
         match to {
-            Some(to) => {
-                it.state = SkillState::Archived;
-                it.archived_to = to.clone();
-                it.archived_at = now;
-                moved += 1;
-            }
+            Some(to) => { it.state = SkillState::Archived; it.archived_to = to.clone(); it.archived_at = now; moved += 1; }
             None => it.state = *from,
         }
     }
     moved
 }
 
-/// Moves each skill the cleanup archived into its `.archive` folder (`rbx learn archive`, recorded by `cleanup`); a
-/// move that fails puts the skill's state back. Returns how many went.
 #[cfg(test)]
 fn apply_in(know: &Path, rec: &mut Record, changes: &[Change], now: f64) -> usize {
-    let results = run_archives(know, changes);
-    commit_archives(rec, &results, now)
+    commit_archives(rec, &run_archives(know, changes), now)
 }
 
-/// Records a skill archived outside the periodic cleanup (such as the merge pass) in `skills.json`.
 pub(crate) fn mark_archived_in(know: &Path, key: &str, archived_path: &Path, now: f64) {
-    let Some(to) = key_of(know, archived_path) else {
-        return;
-    };
-    let made = made_from_ledger(know);
+    let Some(to) = key_of(know, archived_path) else { return };
+    let (made, _) = made_and_chats_from_ledger(know);
     change(know, |rec| {
         let it = rec.skills.entry(key.to_string()).or_default();
         if let Some((by, at)) = made.get(key) {
-            if it.made_by.is_empty() {
-                it.made_by = by.clone();
-            }
-            if it.made_at == 0.0 {
-                it.made_at = *at;
-            }
+            if it.made_by.is_empty() { it.made_by = by.clone(); }
+            if it.made_at == 0.0 { it.made_at = *at; }
         }
         it.state = SkillState::Archived;
         it.archived_to = to;
@@ -532,88 +385,55 @@ pub(crate) fn mark_archived_in(know: &Path, key: &str, archived_path: &Path, now
     });
 }
 
-/// One look of the watch, on the files at `know`: the cleanup when it is due (`Record::tick`), the moves, and the
-/// record written. Releases `WRITING` before spawning subprocesses or LLM merge calls, and gates `merge_pass()` on
-/// the same idle + 7-day cadence as `tick()`. Returns the changes made.
 #[cfg(test)]
 fn check_in(know: &Path, now: f64, idle: f64) -> Vec<Change> {
     check_in_with(know, now, idle, &HashSet::new())
 }
 
 fn check_in_with(know: &Path, now: f64, idle: f64, exempt: &HashSet<String>) -> Vec<Change> {
-    let made = made_from_ledger(know);
-    let (due, changes) = {
-        let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-        let mut rec = load_in(know);
-        let before = rec.clone();
+    let (made, _) = made_and_chats_from_ledger(know);
+    let (due, changes) = change_if_dirty(know, |rec| {
         let due = rec.is_due(now, idle);
         let changes = rec.tick_with_exempt(&made, now, idle, exempt);
-        // Keep skills pending archive at their pre-archive state on disk until the external move succeeds.
         for c in &changes {
-            if c.to == SkillState::Archived {
-                if let Some(it) = rec.skills.get_mut(&c.key) {
-                    it.state = c.from;
-                }
+            if c.to == SkillState::Archived && let Some(it) = rec.skills.get_mut(&c.key) {
+                it.state = c.from;
             }
         }
-        if rec != before {
-            save_in(know, &rec);
-        }
         (due, changes)
-    };
+    });
     let archive_results = run_archives(know, &changes);
     if !archive_results.is_empty() {
-        let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-        let mut rec = load_in(know);
-        let before = rec.clone();
-        commit_archives(&mut rec, &archive_results, now);
-        if rec != before {
-            save_in(know, &rec);
-        }
+        change_if_dirty(know, |rec| { commit_archives(rec, &archive_results, now); });
     }
-    if due {
-        merge_pass();
-    }
+    if due { merge_pass(); }
     changes
 }
 
-/// The optional merge of overlapping AI-made skills (`skills_merge`, off by default).
 fn merge_pass() {
     #[cfg(test)]
     MERGE_CALLS.with(|c| c.set(c.get() + 1));
-    if !paths::skills_merge_on() {
-        return;
-    }
-    // merge pass: Task 17 (the reviewer runner proposes one umbrella skill and archives the ones it covers)
+    if !paths::skills_merge_on() { return; }
     #[cfg(not(test))]
     crate::learning::review::merge();
 }
 
 #[cfg(test)]
 thread_local! {
-    /// Tests: counts how many times `merge_pass()` was reached by `check_in()`.
     static MERGE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// The cleanup's watch, on a thread of its own for as long as the app runs (started beside `skills::upkeep_watch`):
-/// it notes when a chat last had a turn running, and every 10 minutes runs `check_in` when cleanup is on.
 #[cfg_attr(test, allow(dead_code))]
 pub fn watch() {
     let mut last_busy = paths::now_secs();
-    let mut next_look = std::time::Instant::now() + LOOK;
+    let mut next_look = Instant::now() + LOOK;
     loop {
         std::thread::sleep(SAMPLE);
-        if crate::agents::shutting() {
-            return;
-        }
+        if crate::agents::shutting() { return; }
         let now = paths::now_secs();
-        if crate::agents::agents().iter().any(|a| a.busy()) {
-            last_busy = now;
-        }
-        if std::time::Instant::now() < next_look {
-            continue;
-        }
-        next_look = std::time::Instant::now() + LOOK;
+        if crate::agents::agents().iter().any(|a| a.busy()) { last_busy = now; }
+        if Instant::now() < next_look { continue; }
+        next_look = Instant::now() + LOOK;
         flush_in(&knowledge());
         if paths::skills_cleanup_on() {
             let mut exempt = crate::routines::referenced_skills();
@@ -623,61 +443,43 @@ pub fn watch() {
     }
 }
 
-/// Keep (pin): the cleanup never touches this skill again, and a stale one is active.
-pub fn keep(key: &str) -> Value {
-    keep_in(&knowledge(), key)
-}
+pub fn keep(key: &str) -> Value { keep_in(&knowledge(), key) }
 
 fn keep_in(know: &Path, key: &str) -> Value {
     change(know, |rec| match rec.skills.get_mut(key) {
         Some(it) => {
             it.pinned = true;
-            if it.state == SkillState::Stale {
-                it.state = SkillState::Active;
-            }
+            if it.state == SkillState::Stale { it.state = SkillState::Active; }
             json!({"ok": true})
         }
         None => json!({"ok": false, "error": "That skill is not in the record."}),
     })
 }
 
-/// Restore: an archived skill goes back into the library (`rbx learn restore`, recorded as the user's), pinned so
-/// the cleanup does not put it away again, and counted as used now.
-pub fn restore(key: &str) -> Value {
-    restore_in(&knowledge(), key, paths::now_secs())
-}
+pub fn restore(key: &str) -> Value { restore_in(&knowledge(), key, paths::now_secs()) }
 
 fn restore_in(know: &Path, key: &str, now: f64) -> Value {
     let it = {
         let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-        let rec = load_in(know);
-        let Some(it) = rec.skills.get(key).filter(|i| i.state == SkillState::Archived && !i.archived_to.is_empty()).cloned() else {
-            return json!({"ok": false, "error": "That skill is not put away."});
-        };
+        let Some(it) = load_in(know).skills.get(key)
+            .filter(|i| i.state == SkillState::Archived && !i.archived_to.is_empty()).cloned()
+        else { return json!({"ok": false, "error": "That skill is not put away."}); };
         it
     };
-    let away = know.join(it.archived_to.replace('/', std::path::MAIN_SEPARATOR_STR));
-    let args: Vec<String> = ["learn", "restore", &away.to_string_lossy(), "--by", "user", "--json"].iter().map(|s| s.to_string()).collect();
-    let Some(back) = learn_cli(&args).filter(|v| v["ok"] == true).and_then(|v| v["path"].as_str().and_then(|p| key_of(know, Path::new(p)))) else {
+    let away = key_path(know, &it.archived_to).to_string_lossy().into_owned();
+    let Some(back) = learn_move(know, &["learn", "restore", &away, "--by", "user", "--json"]) else {
         return json!({"ok": false, "error": "The skill could not be put back."});
     };
-    {
-        let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-        let mut rec = load_in(know);
+    change(know, |rec| {
         rec.skills.remove(key);
         rec.skills.insert(back.clone(), Item { state: SkillState::Active, pinned: true, last_used: now, archived_to: String::new(), archived_at: 0.0, ..it });
-        save_in(know, &rec);
-    }
-    json!({"ok": true, "key": back, "path": know.join(back.replace('/', std::path::MAIN_SEPARATOR_STR))})
+    });
+    json!({"ok": true, "key": back, "path": key_path(know, &back)})
 }
 
-/// Settings › Knowledge › Skills cleanup: `{on, active, stale, archived, items}` for the skills Fridae made (the
-/// reviewer or an AI), each item `{key, name, category, state, made_by, made_at, uses, last_used, pinned, path,
-/// chat}`, the stale and archived first.
 pub fn summary() -> Value {
     let mut v = summary_in(&knowledge());
     v["on"] = json!(paths::skills_cleanup_on());
-    // the chat each was made in, by its name while the chat is still there
     for it in v["items"].as_array_mut().into_iter().flatten() {
         let name = it["chat"].as_str().filter(|c| !c.is_empty()).and_then(crate::agents::get).map(|a| a.name());
         it["chat_name"] = json!(name.unwrap_or_default());
@@ -687,8 +489,7 @@ pub fn summary() -> Value {
 
 fn summary_in(know: &Path) -> Value {
     let rec = load_in(know);
-    let made = made_from_ledger(know);
-    let chats = chats_from_ledger(know);
+    let (made, chats) = made_and_chats_from_ledger(know);
     let mut items = Vec::new();
     let (mut active, mut stale, mut archived) = (0, 0, 0);
     let mut keys: Vec<&String> = made.keys().filter(|k| matches!(made[*k].0.as_str(), "reviewer" | "ai")).collect();
@@ -699,10 +500,8 @@ fn summary_in(know: &Path) -> Value {
         let it = rec.skills.get(key).cloned().unwrap_or_default();
         let (by, at) = made.get(key).cloned().unwrap_or((it.made_by.clone(), it.made_at));
         let here = if it.state == SkillState::Archived && !it.archived_to.is_empty() { &it.archived_to } else { key };
-        let dir = know.join(here.replace('/', std::path::MAIN_SEPARATOR_STR));
-        if it.state != SkillState::Archived && !dir.join("SKILL.md").is_file() {
-            continue; // gone (undone, moved by hand): nothing to show or count
-        }
+        let dir = key_path(know, here);
+        if it.state != SkillState::Archived && !dir.join("SKILL.md").is_file() { continue; }
         match it.state {
             SkillState::Active => active += 1,
             SkillState::Stale => stale += 1,
@@ -710,27 +509,17 @@ fn summary_in(know: &Path) -> Value {
         }
         let parts: Vec<&str> = key.split('/').collect();
         let category = if parts.len() >= 3 && parts[parts.len() - 2] == crate::categories::SKILLS { parts[0] } else { "" };
-        items.push(json!({"key": key, "name": parts.last().copied().unwrap_or(""), "category": category,
-                          "state": it.state.as_str(), "made_by": by, "made_at": at, "uses": it.uses,
-                          "last_used": it.last_used, "archived_at": it.archived_at, "pinned": it.pinned, "path": dir.join("SKILL.md"),
-                          "chat": chats.get(key).cloned().unwrap_or_default(),
-                          "successes": it.successes, "failures": it.failures, "last_outcome": it.last_outcome,
-                          "last_failure_at": it.last_failure_at, "needs_refinement": needs_refinement(&it)}));
+        items.push(json!({
+            "key": key, "name": parts.last().copied().unwrap_or(""), "category": category,
+            "state": it.state.as_str(), "made_by": by, "made_at": at, "uses": it.uses,
+            "last_used": it.last_used, "archived_at": it.archived_at, "pinned": it.pinned,
+            "path": dir.join("SKILL.md"), "chat": chats.get(key).cloned().unwrap_or_default(),
+            "successes": it.successes, "failures": it.failures, "last_outcome": it.last_outcome,
+            "last_failure_at": it.last_failure_at, "needs_refinement": needs_refinement(&it),
+        }));
     }
-    let rank = |v: &Value| match v["state"].as_str() { Some("stale") => 0, Some("archived") => 1, _ => 2 };
-    items.sort_by_key(rank);
+    items.sort_by_key(|v| match v["state"].as_str() { Some("stale") => 0, Some("archived") => 1, _ => 2 });
     json!({"active": active, "stale": stale, "archived": archived, "items": items})
-}
-
-/// The chat each skill was made in (its first `create` line's `chat`).
-fn chats_from_ledger(know: &Path) -> HashMap<String, String> {
-    let mut out = HashMap::new();
-    scan_ledger_creates(know, true, |key, v| {
-        if let Some(chat) = v["chat"].as_str() {
-            out.entry(key).or_insert_with(|| chat.to_string());
-        }
-    });
-    out
 }
 
 #[cfg(test)]

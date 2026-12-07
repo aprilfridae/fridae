@@ -1,17 +1,7 @@
-//! How much each turn used: tokens from every AI (Claude, Gemini, ChatGPT, Cursor), and Claude Code's own cost estimate.
-//!
-//! One line per turn is appended to `work/usage.jsonl` ({t, ai, chat, input, output, cache_read, cache_write, cost},
-//! plus {session, session_cost} for Claude Code). Claude Code's `total_cost_usd` is the session's running total, so a
-//! turn's `cost` is the difference from that session's previous total; its token counts are the turn's own.
-//! The window adds them up for "today" in the user's own time zone, so nothing here needs a calendar.
+//! Per-turn token and cost usage logged to `work/usage.jsonl` (Claude, Gemini, ChatGPT, Cursor).
 
 use std::{
-    collections::HashMap,
-    fs,
-    io::{BufRead, BufReader, Write},
-    path::PathBuf,
-    sync::{LazyLock, Mutex},
-    time::SystemTime,
+    collections::HashMap, fs, io::{BufRead, BufReader, Write}, path::PathBuf, sync::{LazyLock, Mutex}, time::SystemTime,
 };
 
 use serde_json::{Value, json};
@@ -19,40 +9,22 @@ use serde_json::{Value, json};
 use crate::paths;
 
 static LOCK: Mutex<()> = Mutex::new(());
-/// Each Claude Code session's running cost total as last seen, to turn it into per-turn costs.
 static SESSION_COST: Mutex<Option<HashMap<String, f64>>> = Mutex::new(None);
-/// Cached per-chat totals keyed by `(path, mtime, len)` so repeated `/api/chat-usage` hovers are O(1).
 static CHAT_TOTALS: LazyLock<Mutex<Option<CachedChatTotals>>> = LazyLock::new(|| Mutex::new(None));
 
 #[derive(Default, Clone, Copy)]
-struct Totals {
-    turns: u64,
-    input: u64,
-    output: u64,
-    cache_read: u64,
-    cache_write: u64,
-    cost: f64,
-    costed: u64,
-    unreported: u64,
-}
+struct Totals { turns: u64, input: u64, output: u64, cache_read: u64, cache_write: u64, cost: f64, costed: u64, unreported: u64 }
 
 impl Totals {
     fn add_value(&mut self, v: &Value) {
-        let n = |k: &str| v[k].as_u64().unwrap_or(0);
         self.turns += 1;
-        self.input += n("input");
-        self.output += n("output");
-        self.cache_read += n("cache_read");
-        self.cache_write += n("cache_write");
-        if let Some(c) = v["cost"].as_f64() {
-            self.cost += c;
-            self.costed += 1;
-        }
-        if v["unreported"] == true {
-            self.unreported += 1;
-        }
+        self.input += u64_at(v, "input");
+        self.output += u64_at(v, "output");
+        self.cache_read += u64_at(v, "cache_read");
+        self.cache_write += u64_at(v, "cache_write");
+        if let Some(c) = v["cost"].as_f64() { self.cost += c; self.costed += 1; }
+        if v["unreported"] == true { self.unreported += 1; }
     }
-
     fn json(&self) -> Value {
         json!({
             "turns": self.turns, "input": self.input, "output": self.output,
@@ -63,63 +35,41 @@ impl Totals {
     }
 }
 
-struct CachedChatTotals {
-    path: PathBuf,
-    sig: (SystemTime, u64),
-    per_chat: HashMap<String, Totals>,
-}
-/// Lines older than this are dropped when the file is next tidied.
+fn u64_at(v: &Value, k: &str) -> u64 { v[k].as_u64().unwrap_or(0) }
+
+struct CachedChatTotals { path: PathBuf, sig: (SystemTime, u64), per_chat: HashMap<String, Totals> }
 const KEEP_SECS: f64 = 62.0 * 24.0 * 3600.0;
 
 /// One turn's usage, as each AI reports it.
 #[derive(Default, Clone, Copy)]
 pub struct Turn {
-    /// Fresh input tokens (not read from the cache).
     pub input: u64,
-    /// Output tokens, thinking included.
     pub output: u64,
     pub cache_read: u64,
     pub cache_write: u64,
-    /// This turn's cost: Claude Code's estimate at API prices. The other AIs do not report one.
     pub cost: Option<f64>,
-    /// Claude Code only: the session's running total that `cost` was worked out from.
     pub session_cost: Option<f64>,
-    /// The AI ran the turn and reported nothing about it (Cursor on its kept connection: measured, no token counts
-    /// anywhere over ACP). Logged as a turn with no numbers, so the page says "not reported" instead of zero.
     pub unreported: bool,
 }
 
 impl Turn {
-    pub fn total(&self) -> u64 {
-        self.input + self.output + self.cache_read + self.cache_write
-    }
-
-    /// Nothing to log: no counts, no cost, and not a turn whose usage went unreported.
-    pub fn is_empty(&self) -> bool {
-        self.total() == 0 && self.cost.unwrap_or(0.0) == 0.0 && !self.unreported
-    }
-
+    pub fn total(&self) -> u64 { self.input + self.output + self.cache_read + self.cache_write }
+    /// Nothing to log: no counts, no cost, and not marked unreported.
+    pub fn is_empty(&self) -> bool { self.total() == 0 && self.cost.unwrap_or(0.0) == 0.0 && !self.unreported }
     /// A turn that ran and whose usage the AI did not report.
-    pub fn not_reported() -> Turn {
-        Turn { unreported: true, ..Default::default() }
-    }
+    pub fn not_reported() -> Turn { Turn { unreported: true, ..Default::default() } }
 
     /// From Claude Code's `result` event.
     pub fn from_claude(e: &Value) -> Turn {
         let u = &e["usage"];
-        let n = |k: &str| u[k].as_u64().unwrap_or(0);
         Turn {
-            input: n("input_tokens"),
-            output: n("output_tokens"),
-            cache_read: n("cache_read_input_tokens"),
-            cache_write: n("cache_creation_input_tokens"),
-            cost: e["total_cost_usd"].as_f64(),
-            session_cost: e["total_cost_usd"].as_f64(),
-            unreported: false,
+            input: u64_at(u, "input_tokens"), output: u64_at(u, "output_tokens"),
+            cache_read: u64_at(u, "cache_read_input_tokens"), cache_write: u64_at(u, "cache_creation_input_tokens"),
+            cost: e["total_cost_usd"].as_f64(), session_cost: e["total_cost_usd"].as_f64(), unreported: false,
         }
     }
 
-    /// From Claude Code's `result` event, with the cost made per-turn from the session's running total.
+    /// From Claude Code's `result` event, with per-turn cost derived from the session running total.
     pub fn from_claude_session(e: &Value) -> Turn {
         let mut t = Turn::from_claude(e);
         if let (Some(total), Some(session)) = (t.session_cost, e["session_id"].as_str()) {
@@ -130,187 +80,122 @@ impl Turn {
 
     /// From Antigravity's `result.usage`.
     pub fn from_antigravity(u: &Value) -> Turn {
-        let n = |k: &str| u[k].as_u64().unwrap_or(0);
-        Turn { input: n("input_tokens"), output: n("output_tokens") + n("thinking_tokens"), cache_read: n("cache_read_tokens"), ..Default::default() }
+        Turn { input: u64_at(u, "input_tokens"), output: u64_at(u, "output_tokens") + u64_at(u, "thinking_tokens"), cache_read: u64_at(u, "cache_read_tokens"), ..Default::default() }
     }
 
-    /// From the answer to an ACP prompt as agy gives it (`usage`: measured, `tests/fixtures/gemini/acp-*.wire`).
+    /// From agy ACP prompt `usage`.
     pub fn from_agy_acp(u: &Value) -> Turn {
-        let n = |k: &str| u[k].as_u64().unwrap_or(0);
-        Turn { input: n("inputTokens"), output: n("outputTokens") + n("thoughtTokens"), cache_read: n("cachedReadTokens"), cache_write: n("cachedWriteTokens"), ..Default::default() }
+        Turn { input: u64_at(u, "inputTokens"), output: u64_at(u, "outputTokens") + u64_at(u, "thoughtTokens"), cache_read: u64_at(u, "cachedReadTokens"), cache_write: u64_at(u, "cachedWriteTokens"), ..Default::default() }
     }
 
-    /// From Codex's `turn.completed.usage`, whose input count includes the cached part.
+    /// From Codex's `turn.completed.usage` (its input count includes cached tokens).
     pub fn from_codex(u: &Value) -> Turn {
-        let n = |k: &str| u[k].as_u64().unwrap_or(0);
-        let cached = n("cached_input_tokens");
-        Turn { input: n("input_tokens").saturating_sub(cached), output: n("output_tokens") + n("reasoning_output_tokens"), cache_read: cached, ..Default::default() }
+        let cached = u64_at(u, "cached_input_tokens");
+        Turn { input: u64_at(u, "input_tokens").saturating_sub(cached), output: u64_at(u, "output_tokens") + u64_at(u, "reasoning_output_tokens"), cache_read: cached, ..Default::default() }
     }
 
-    /// From Cursor's `result.usage`. Its input count leaves out the cached part (as Claude Code's does), and
-    /// `reasoningTokens` is taken to be part of `outputTokens` (OpenAI's way), so it is not added again.
+    /// From Cursor's `result.usage` (`inputTokens` excludes cached; `reasoningTokens` is already in `outputTokens`).
     pub fn from_cursor(u: &Value) -> Turn {
-        let n = |k: &str| u[k].as_u64().unwrap_or(0);
-        Turn { input: n("inputTokens"), output: n("outputTokens"), cache_read: n("cacheReadTokens"), cache_write: n("cacheWriteTokens"), ..Default::default() }
+        Turn { input: u64_at(u, "inputTokens"), output: u64_at(u, "outputTokens"), cache_read: u64_at(u, "cacheReadTokens"), cache_write: u64_at(u, "cacheWriteTokens"), ..Default::default() }
     }
 
     pub fn json(&self) -> Value {
-        let mut v = json!({"input": self.input, "output": self.output, "cache_read": self.cache_read, "cache_write": self.cache_write,
-                           "total": self.total(), "cost": self.cost});
-        if self.unreported {
-            v["unreported"] = json!(true);
-        }
+        let mut v = json!({"input": self.input, "output": self.output, "cache_read": self.cache_read, "cache_write": self.cache_write, "total": self.total(), "cost": self.cost});
+        if self.unreported { v["unreported"] = json!(true); }
         v
     }
 }
 
-/// A turn's cost from a session's running total and the previous total seen for it (None: none seen). A total lower
-/// than before means a new session under the same id, so it counts in full.
+/// Turn cost from session running total and previous total (lower total starts a new session).
 pub fn cost_delta(previous: Option<f64>, total: f64) -> f64 {
-    match previous {
-        Some(p) if total >= p => total - p,
-        _ => total,
-    }
+    match previous { Some(p) if total >= p => total - p, _ => total }
 }
 
-/// The last running total logged for a session (after an app restart the memory is empty).
 fn logged_session_cost(session: &str) -> Option<f64> {
-    fs::read_to_string(file())
-        .unwrap_or_default()
-        .lines()
-        .rev()
+    fs::read_to_string(file()).unwrap_or_default().lines().rev()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
         .find(|v| v["session"].as_str() == Some(session))
         .and_then(|v| v["session_cost"].as_f64())
 }
 
-/// Remember a session's new running total and return this turn's part of it.
 fn session_cost_step(session: &str, total: f64) -> f64 {
     let mut map = SESSION_COST.lock().unwrap();
     let map = map.get_or_insert_with(HashMap::new);
-    let previous = match map.get(session) {
-        Some(p) => Some(*p),
-        None => {
-            let _guard = LOCK.lock().unwrap();
-            logged_session_cost(session)
-        }
-    };
+    let previous = map.get(session).copied().or_else(|| { let _guard = LOCK.lock().unwrap(); logged_session_cost(session) });
     map.insert(session.to_string(), total);
     cost_delta(previous, total)
 }
 
-fn file() -> std::path::PathBuf {
-    paths::work("usage.jsonl")
-}
+fn file() -> std::path::PathBuf { paths::work("usage.jsonl") }
 
-/// One line of the log: the turn's counts, when, which AI and chat, the game the chat belongs to (Review adds up a
-/// game's cost from it), and the Claude Code session with its running total when there is one, with what the turn was
-/// for when it was not a chat's own (`"reviewer"`: the learning reviewer).
 #[allow(clippy::too_many_arguments)]
 fn line_tagged(ai: &str, account: (u8, Option<&str>), chat: &str, project: Option<&str>, turn: &Turn, session: Option<&str>, tag: Option<&str>, t: f64) -> Value {
     let mut line = turn.json();
-    if let Some(tag) = tag.filter(|t| !t.is_empty()) {
-        line["tag"] = json!(tag);
-    }
+    if let Some(tag) = tag.filter(|t| !t.is_empty()) { line["tag"] = json!(tag); }
     line["t"] = json!(t);
     line["ai"] = json!(ai);
-    // which of the AI's accounts paid, when it was not the user's own (`accounts`)
-    // (its place in Setup's list at the time, and its folder's name: the place of an account changes when one before
-    // it is removed, the name never does, so a sum per account goes by the name)
-    if let (place, Some(name)) = account {
-        line["account"] = json!(place);
-        line["account_name"] = json!(name);
-    }
+    if let (place, Some(name)) = account { (line["account"], line["account_name"]) = (json!(place), json!(name)); }
     line["chat"] = json!(chat);
-    if let Some(p) = project.filter(|p| !p.is_empty()) {
-        line["project"] = json!(p);
-    }
-    if let (Some(s), Some(total)) = (session, turn.session_cost) {
-        line["session"] = json!(s);
-        line["session_cost"] = json!(total);
-    }
+    if let Some(p) = project.filter(|p| !p.is_empty()) { line["project"] = json!(p); }
+    if let (Some(s), Some(total)) = (session, turn.session_cost) { (line["session"], line["session_cost"]) = (json!(s), json!(total)); }
     line
 }
 
-/// Add a turn to the log.
-/// With the Claude Code session it belongs to, when there is one.
+/// Record one turn to the usage log.
 pub fn record(ai: &str, account: (u8, Option<&str>), chat: &str, project: Option<&str>, turn: &Turn, session: Option<&str>) {
     record_tagged(ai, account, chat, project, turn, session, None)
 }
 
-/// Add a turn to the log with a tag saying what it was for (`Some("reviewer")`: the learning reviewer's turn, summed
-/// apart on the Usage page's Learning tile and left out of the chat's own total).
+fn meta_sig(m: &fs::Metadata) -> (SystemTime, u64) { (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len()) }
+fn file_sig(path: &std::path::Path) -> Option<(SystemTime, u64)> { fs::metadata(path).ok().map(|m| meta_sig(&m)) }
+
+/// Record a turn with an optional tag (e.g. `Some("reviewer")` for the learning reviewer).
 pub fn record_tagged(ai: &str, account: (u8, Option<&str>), chat: &str, project: Option<&str>, turn: &Turn, session: Option<&str>, tag: Option<&str>) {
-    if turn.is_empty() {
-        return;
-    }
+    if turn.is_empty() { return; }
     let _guard = LOCK.lock().unwrap();
     let path = file();
-    let pre_sig = fs::metadata(&path).ok().map(|m| (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len()));
+    let pre_sig = file_sig(&path);
     let line = line_tagged(ai, account, chat, project, turn, session, tag, paths::now_secs());
-    let wrote = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .ok()
-        .is_some_and(|mut f| writeln!(f, "{line}").is_ok() && f.metadata().ok().is_some_and(|m| {
+    let wrote = fs::OpenOptions::new().create(true).append(true).open(&path).ok().is_some_and(|mut f| {
+        writeln!(f, "{line}").is_ok() && f.metadata().ok().is_some_and(|m| {
             let mut cache = CHAT_TOTALS.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(c) = cache.as_mut() {
-                if c.path == path && pre_sig == Some(c.sig) {
-                    if !chat.is_empty() && !is_reviewer(&line) {
-                        c.per_chat.entry(chat.to_string()).or_default().add_value(&line);
-                    }
-                    c.sig = (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len());
-                    return true;
-                }
+            if let Some(c) = cache.as_mut() && c.path == path && pre_sig == Some(c.sig) {
+                if !chat.is_empty() && !is_reviewer(&line) { c.per_chat.entry(chat.to_string()).or_default().add_value(&line); }
+                c.sig = meta_sig(&m);
+                return true;
             }
             false
-        }));
-    if !wrote {
-        *CHAT_TOTALS.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    }
+        })
+    });
+    if !wrote { *CHAT_TOTALS.lock().unwrap_or_else(|e| e.into_inner()) = None; }
 }
 
 /// Every turn since `since` (seconds), oldest first.
 pub fn since(since: f64) -> Vec<Value> {
     let _guard = LOCK.lock().unwrap();
     let Ok(f) = fs::File::open(file()) else { return Vec::new() };
-    BufReader::new(f)
-        .lines()
-        .map_while(Result::ok)
-        .filter_map(|l| serde_json::from_str::<Value>(&l).ok())
-        .filter(|v| v["t"].as_f64().unwrap_or(0.0) >= since)
-        .collect()
+    BufReader::new(f).lines().map_while(Result::ok).filter_map(|l| serde_json::from_str::<Value>(&l).ok()).filter(|v| v["t"].as_f64().unwrap_or(0.0) >= since).collect()
 }
 
-/// One chat's turns added up, for the hover on its context meter (`/api/chat-usage`): `{turns, input, output,
-/// cache_read, cache_write, total, cost, costed, unreported}`. `cost` is the sum of the turns that reported one (only
-/// Claude Code does), with `costed` saying how many did; `unreported` counts turns that ran and reported nothing. The
-/// log keeps two months, so an older chat counts from then.
+/// Summed usage for one chat (`/api/chat-usage`), cached by log file `(mtime, len)`.
 pub fn chat_total(chat: &str) -> Value {
-    if chat.is_empty() {
-        return Totals::default().json();
-    }
+    if chat.is_empty() { return Totals::default().json(); }
     let _guard = LOCK.lock().unwrap();
     let path = file();
     #[cfg(not(test))]
-    let sig = fs::metadata(&path).ok().map(|m| (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len()));
+    let sig = file_sig(&path);
     #[cfg(test)]
     let sig: Option<(SystemTime, u64)> = None;
-
     if let Some(s) = sig {
         let mut cache = CHAT_TOTALS.lock().unwrap_or_else(|e| e.into_inner());
-        let hit = cache.as_ref().is_some_and(|c| c.path == path && c.sig == s);
-        if hit {
-            return cache.as_ref().unwrap().per_chat.get(chat).cloned().unwrap_or_default().json();
+        if let Some(c) = cache.as_ref().filter(|c| c.path == path && c.sig == s) {
+            return c.per_chat.get(chat).cloned().unwrap_or_default().json();
         }
         let mut per_chat: HashMap<String, Totals> = HashMap::new();
         if let Ok(f) = fs::File::open(&path) {
-            for l in BufReader::new(f).lines().map_while(Result::ok) {
-                if let Ok(v) = serde_json::from_str::<Value>(&l) {
-                    if let Some(c) = v["chat"].as_str().filter(|c| !c.is_empty() && !is_reviewer(&v)) {
-                        per_chat.entry(c.to_string()).or_default().add_value(&v);
-                    }
+            for v in BufReader::new(f).lines().map_while(Result::ok).filter_map(|l| serde_json::from_str::<Value>(&l).ok()) {
+                if let Some(c) = v["chat"].as_str().filter(|c| !c.is_empty() && !is_reviewer(&v)) {
+                    per_chat.entry(c.to_string()).or_default().add_value(&v);
                 }
             }
         }
@@ -318,7 +203,6 @@ pub fn chat_total(chat: &str) -> Value {
         *cache = Some(CachedChatTotals { path, sig: s, per_chat });
         return out;
     }
-
     let Ok(f) = fs::File::open(&path) else { return Totals::default().json() };
     total_of(BufReader::new(f).lines().map_while(Result::ok).filter_map(|l| serde_json::from_str::<Value>(&l).ok()), chat)
 }
@@ -326,19 +210,13 @@ pub fn chat_total(chat: &str) -> Value {
 #[cfg_attr(not(test), allow(dead_code))]
 fn total_of(lines: impl Iterator<Item = Value>, chat: &str) -> Value {
     let mut totals = Totals::default();
-    for v in lines.filter(|v| !chat.is_empty() && v["chat"].as_str() == Some(chat) && !is_reviewer(v)) {
-        totals.add_value(&v);
-    }
+    for v in lines.filter(|v| !chat.is_empty() && v["chat"].as_str() == Some(chat) && !is_reviewer(v)) { totals.add_value(&v); }
     totals.json()
 }
 
-/// A line the learning reviewer's turn wrote (not a turn of the chat it read).
-fn is_reviewer(v: &Value) -> bool {
-    v["tag"] == "reviewer"
-}
+fn is_reviewer(v: &Value) -> bool { v["tag"] == "reviewer" }
 
-/// The learning reviewer's turns among `lines`, added up: `{reviews, input, output, cache_read, cache_write, total,
-/// new_tokens, cost, by_ai: {ai: {reviews, total, new_tokens}}}` (new_tokens leaves out what was read from the cache).
+/// Summed learning-reviewer turns in `lines` (overall and `by_ai`).
 pub fn reviewer_stats(lines: &[Value]) -> Value {
     let mut all = Totals::default();
     let mut by_ai: std::collections::BTreeMap<String, Totals> = Default::default();
@@ -347,20 +225,13 @@ pub fn reviewer_stats(lines: &[Value]) -> Value {
         by_ai.entry(v["ai"].as_str().unwrap_or("").to_string()).or_default().add_value(v);
     }
     let new = |t: &Totals| t.input + t.output + t.cache_write;
-    let by: serde_json::Map<String, Value> = by_ai
-        .iter()
-        .map(|(ai, t)| (ai.clone(), json!({"reviews": t.turns, "total": t.json()["total"], "new_tokens": new(t)})))
-        .collect();
+    let by: serde_json::Map<String, Value> = by_ai.iter().map(|(ai, t)| (ai.clone(), json!({"reviews": t.turns, "total": t.json()["total"], "new_tokens": new(t)}))).collect();
     let mut out = all.json();
-    out["reviews"] = json!(all.turns);
-    out["new_tokens"] = json!(new(&all));
-    out["by_ai"] = Value::Object(by);
+    (out["reviews"], out["new_tokens"], out["by_ai"]) = (json!(all.turns), json!(new(&all)), Value::Object(by));
     out
 }
 
-/// What Fridae learned since `since` (seconds), from the change history at `know`: the reviewer's or an AI's
-/// creates, edits and patches that were not undone, counted by kind, with each one as `{at, kind, action, by, path}`
-/// (the page counts them again for the period it shows); and the reviewer's turns among `lines` since then.
+/// Summary of what Fridae learned from `know/.fridae-learning/ledger.jsonl` and reviewer turns since `since`.
 pub fn learning_summary_in(lines: &[Value], know: &std::path::Path, since: f64) -> Value {
     let text = fs::read_to_string(know.join(".fridae-learning").join("ledger.jsonl")).unwrap_or_default();
     let entries: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).collect();
@@ -371,42 +242,31 @@ pub fn learning_summary_in(lines: &[Value], know: &std::path::Path, since: f64) 
         let by = v["by"].as_str().unwrap_or("");
         let fridaes = by == "reviewer" || by == "ai" || by.starts_with("ai:");
         let learned = matches!(v["action"].as_str(), Some("create" | "edit" | "patch"));
-        if !fridaes || !learned || v["at"].as_f64().unwrap_or(0.0) < since || v["id"].as_str().is_some_and(|id| undone.contains(id)) {
-            continue;
-        }
+        if !fridaes || !learned || v["at"].as_f64().unwrap_or(0.0) < since || v["id"].as_str().is_some_and(|id| undone.contains(id)) { continue; }
         match v["kind"].as_str() {
-            Some("note") => notes += 1,
-            Some("rule") => rules += 1,
-            Some("skill") => skills += 1,
-            Some("profile") => profile += 1,
-            _ => continue,
+            Some("note") => notes += 1, Some("rule") => rules += 1, Some("skill") => skills += 1, Some("profile") => profile += 1, _ => continue,
         }
         events.push(json!({"at": v["at"], "kind": v["kind"], "action": v["action"], "by": if by == "reviewer" { "reviewer" } else { "ai" }, "path": v["path"]}));
     }
     let recent: Vec<Value> = lines.iter().filter(|v| v["t"].as_f64().unwrap_or(0.0) >= since).cloned().collect();
     let mut out = reviewer_stats(&recent);
-    out["learned"] = json!({"notes": notes, "rules": rules, "skills": skills, "profile": profile,
-                            "total": notes + rules + skills + profile, "events": events});
+    out["learned"] = json!({"notes": notes, "rules": rules, "skills": skills, "profile": profile, "total": notes + rules + skills + profile, "events": events});
     out
 }
 
-/// The Usage page's Learning tile, since `since`: `learning_summary_in` over the log and `<home>/Knowledge`.
+/// Learning tile summary over the usage log and `<home>/Knowledge` since `since`.
 pub fn learning_summary(since: f64) -> Value {
     learning_summary_in(&self::since(since), &crate::categories::knowledge(&paths::PATHS.home), since)
 }
 
-/// Drop lines older than two months. Called once at start.
+/// Drop usage lines older than two months (called once at startup).
 pub fn tidy() {
     let _guard = LOCK.lock().unwrap();
     let path = file();
     let Ok(text) = fs::read_to_string(&path) else { return };
     let cutoff = paths::now_secs() - KEEP_SECS;
-    let kept: Vec<&str> = text
-        .lines()
-        .filter(|l| serde_json::from_str::<Value>(l).ok().and_then(|v| v["t"].as_f64()).is_some_and(|t| t >= cutoff))
-        .collect();
+    let kept: Vec<&str> = text.lines().filter(|l| serde_json::from_str::<Value>(l).ok().and_then(|v| v["t"].as_f64()).is_some_and(|t| t >= cutoff)).collect();
     if kept.len() < text.lines().count() {
-        // whole or not at all: a write cut short never loses the months kept
         let _ = crate::promo::write_atomic(&path, (kept.join("\n") + if kept.is_empty() { "" } else { "\n" }).as_bytes());
         *CHAT_TOTALS.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }

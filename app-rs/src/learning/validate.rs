@@ -6,6 +6,7 @@
 
 use serde_json::{json, Value};
 
+use super::{char_len as chars, flat_ws, parse_json_object};
 use crate::agents::{sender_of, Sender};
 
 /// At most this many items are kept from one review.
@@ -29,8 +30,8 @@ pub struct Span {
 }
 
 fn clip(s: &str, n: usize) -> String {
-    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    if s.chars().count() <= n { s } else { format!("{}…", s.chars().take(n.saturating_sub(1)).collect::<String>().trim_end()) }
+    let s = flat_ws(s);
+    if chars(&s) <= n { s } else { format!("{}…", s.chars().take(n.saturating_sub(1)).collect::<String>().trim_end()) }
 }
 
 /// The span of `log` from index `since` (the event after the last review): the user's own messages, and as context
@@ -82,10 +83,6 @@ fn s<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or("")
 }
 
-fn chars(t: &str) -> usize {
-    t.chars().count()
-}
-
 /// The quote check: `because` stands in one of the user's own messages (`librarian::quote_found`: word for word after
 /// normalising, else about 90% of its words in one stretch).
 pub fn quoted(because: &str, span: &Span) -> bool {
@@ -110,7 +107,7 @@ fn caps_problem(item: &Value) -> Option<String> {
             if text.trim().is_empty() {
                 return Some("A rule needs its text.".into());
             }
-            if chars(&text.split_whitespace().collect::<Vec<_>>().join(" ")) > RULE_CAP {
+            if chars(&flat_ws(text)) > RULE_CAP {
                 return Some(format!("A house rule holds at most {RULE_CAP} characters."));
             }
         }
@@ -151,7 +148,7 @@ fn caps_problem(item: &Value) -> Option<String> {
 }
 
 /// Everything in an item that would be kept, for the safety scan.
-fn kept_text(item: &Value) -> String {
+pub(crate) fn kept_text(item: &Value) -> String {
     ["title", "name", "description", "text", "new"].iter().map(|k| s(item, k)).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n")
 }
 
@@ -198,11 +195,9 @@ pub fn validate(items: &[Value], span: &Span, loaded: &[(String, String)], edita
             dropped.push((item.clone(), format!("Refused by the safety scan: {}", what.join("; "))));
             continue;
         }
-        if s(item, "kind") == "skill_patch" {
-            if let Some(why) = patch_problem(item, loaded, editable) {
-                dropped.push((item.clone(), why));
-                continue;
-            }
+        if s(item, "kind") == "skill_patch" && let Some(why) = patch_problem(item, loaded, editable) {
+            dropped.push((item.clone(), why));
+            continue;
         }
         kept.push(item.clone());
     }
@@ -212,18 +207,8 @@ pub fn validate(items: &[Value], span: &Span, loaded: &[(String, String)], edita
 /// What the reviewer's answer holds: the `items` of the first JSON object in it (an answer wrapped in a code fence
 /// or with words around it is read too), or None when there is no such object.
 pub fn parse_items(answer: &str) -> Option<Vec<Value>> {
-    let t = answer.trim();
-    let mut starts: Vec<usize> = t.match_indices('{').map(|(i, _)| i).collect();
-    starts.truncate(20);
-    for at in starts {
-        let mut de = serde_json::Deserializer::from_str(&t[at..]).into_iter::<Value>();
-        if let Some(Ok(v)) = de.next() {
-            if let Some(items) = v.get("items").and_then(Value::as_array) {
-                return Some(items.clone());
-            }
-        }
-    }
-    None
+    parse_json_object(answer, false, |v| v.get("items").and_then(Value::as_array).is_some())
+        .and_then(|v| v.get("items").and_then(Value::as_array).cloned())
 }
 
 /// A dropped item as the next review is told of it (a near-copy is dropped, and the reviewer is told next time).

@@ -1,290 +1,116 @@
-//! The chat tools: chat_list, chat_search, chat_read, chat_launch, chat_send, chat_wait, chat_interrupt, chat_update,
-//! chat_organize, chat_configure and chat_queue (ports of T3's thread tools onto Fridae's chats).
+//! Chat tools: chat_list, chat_search, chat_read, chat_launch, chat_send, chat_wait, chat_interrupt,
+//! chat_update, chat_organize, chat_configure, and chat_queue.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
-use super::{READ_IDEM, chat_chip, cursor_of, cut, max_len, opt_bool, opt_choice, opt_int, opt_text, page, reads, starts_threads, text, words, writes_threads};
 use super::projects::{not_found as project_not_found, path_of};
+use super::{
+    READ_IDEM, chat_chip, cursor_of, cut, max_len, opt_bool, opt_choice, opt_int, opt_text, page,
+    reads, starts_threads, text, words, writes_threads,
+};
 use crate::agents::{self, Agent, Ask, Sender};
-use crate::app_mcp::{Access, Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, chat_link, fail, project_id, run_id};
+use crate::app_mcp::{
+    Access, Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, chat_link, clean_ws,
+    fail, obj_schema, project_id, prop_bool, prop_enum, prop_int, prop_str, prop_str_max, run_id,
+    tool_def, trim_opt_str,
+};
 use crate::{chat_index, paths, projects};
 
-/// The longest message a tool sends (T3's).
 const MAX_MESSAGE: usize = 120_000;
-/// chat_read's answer never grows past this many bytes: the oldest items go first.
 const READ_BUDGET: usize = 30_000;
-/// chat_wait's default and longest wait.
 const WAIT_DEFAULT_MS: u64 = 30_000;
 const WAIT_MAX_MS: u64 = 45_000;
-/// How often chat_wait looks.
 const WAIT_POLL: Duration = Duration::from_millis(250);
 
 pub fn defs() -> Vec<ToolDef> {
-    let base = ToolDef {
-        name: "chat_list",
-        title: "List chats",
-        description: "List chats newest first, in one project or with `allProjects`. Page with `cursor`.",
-        schema: schema_list,
-        hints: READ_IDEM,
-        access: reads,
-        labels: labels_list,
-        handler: list,
-    };
-    let write = Hints::WRITE;
+    let read_idem_mut = Hints { read_only: false, destructive: false, idempotent: true, open_world: true };
     vec![
-        base,
-        ToolDef {
-            name: "chat_search",
-            title: "Search chats",
-            description: "Search past chats by the words in them, best first. The top match brings its message with 3 before and 3 after (`around`); the others a snippet and its `index` (read more: chat_read `around`). Skips your own chat and helper chats. `projectId`: one project, else yours, else all outside a chat.",
-            schema: schema_search,
-            hints: Hints::READ,
-            labels: labels_search,
-            handler: search,
-            ..base
-        },
-        ToolDef {
-            name: "chat_read",
-            title: "Read a chat",
-            description: "Read any chat by id. View `messages` (default) or `activity` (all items). Newest first; older: `beforePosition=earlierPosition`; from the start: `afterPosition=-1`, then `nextPosition`. Near a chat_search hit: `around=index` (`radius` items each side, default 6). Cut-off text: `itemId`, `textOffset=nextTextOffset`. In your reply, name it as its `link` verbatim.",
-            schema: schema_read,
-            // T3 marks it not read-only (reading a child's result marks it delivered there)
-            hints: Hints { read_only: false, destructive: false, idempotent: true, open_world: true },
-            labels: labels_read,
-            handler: read,
-            ..base
-        },
-        ToolDef {
-            name: "chat_launch",
-            title: "Start a chat",
-            description: "Create a top-level chat in its workspace before starting. Task in `message`. Omit `projectId`, model and modes to inherit yours (`scratch` for no project); modes cannot exceed yours. On error or lost reply, reuse `clientRequestId`. Its result confirms it: answer the user with its `link` at once; wait for or read it only when the user asks what it said or your task needs its reply.",
-            schema: schema_launch,
-            hints: write,
-            access: starts_threads,
-            labels: labels_launch,
-            handler: launch,
-            ..base
-        },
-        ToolDef {
-            name: "chat_send",
-            title: "Send to a chat",
-            description: "Send a message to any chat. The target cannot run with broader modes than yours. `mode:'auto'` starts an idle chat or queues behind a running turn. `restart`: stop the running turn and start with this message. Its result confirms it: never wait for or read the chat just to check. In your reply, name it as its `link` verbatim.",
-            schema: schema_send,
-            hints: write,
-            access: writes_threads,
-            labels: labels_send,
-            handler: send,
-            ..base
-        },
-        ToolDef {
-            name: "chat_wait",
-            title: "Wait for a chat",
-            description: "Wait for a chat's run to finish. No `runId`: latest. Idle: at once. On timeout, with `next` end your turn; without, call again.",
-            schema: schema_wait,
-            labels: labels_wait,
-            handler: wait,
-            ..base
-        },
-        ToolDef {
-            name: "chat_interrupt",
-            title: "Stop a chat",
-            description: "Interrupt a top-level chat's running turn. No `runId`: newest running turn. No effect when idle.",
-            schema: schema_interrupt,
-            hints: write,
-            access: writes_threads,
-            labels: labels_interrupt,
-            handler: interrupt,
-            ..base
-        },
-        ToolDef {
-            name: "chat_update",
-            title: "Rename a chat",
-            description: "Rename a chat (`action:'rename'` with `title`). Omit `chatId` for this chat. Its project cannot change here.",
-            schema: schema_update,
-            hints: write,
-            access: writes_threads,
-            labels: labels_update,
-            handler: update,
-            ..base
-        },
-        ToolDef {
-            name: "chat_organize",
-            title: "Organize a chat",
-            description: "Close (archive) or reopen (unarchive) a chat. Omit `chatId` for this chat. Closing this chat applies at turn end. A closed chat stays in your saved chats.",
-            schema: schema_organize,
-            hints: write,
-            access: writes_threads,
-            labels: labels_organize,
-            handler: organize,
-            ..base
-        },
-        ToolDef {
-            name: "chat_configure",
-            title: "Configure a chat",
-            description: "Read a chat's AI, model, and modes, or set its AI, model, effort, and account with `modelSelection`. Omit `chatId` for this chat. Permission modes stay. Values from `fridae_capabilities`.",
-            schema: schema_configure,
-            hints: write,
-            access: access_configure,
-            labels: labels_configure,
-            handler: configure,
-            ..base
-        },
-        ToolDef {
-            name: "chat_queue",
-            title: "Manage waiting messages",
-            description: "Manage a chat's queued messages. Omit `chatId` for this chat. list: send order, paged by `cursor` and `limit`. read: up to 16,000 chars of one. cancel. Writes fail once the message is no longer queued.",
-            schema: schema_queue,
-            hints: write,
-            access: access_queue,
-            labels: labels_queue,
-            handler: queue,
-            ..base
-        },
+        tool_def("chat_list", "List chats", "List chats newest first, in one project or with `allProjects`. Page with `cursor`.", schema_list, READ_IDEM, reads, labels_list, list),
+        tool_def("chat_search", "Search chats", "Search past chats by the words in them, best first. The top match brings its message with 3 before and 3 after (`around`); the others a snippet and its `index` (read more: chat_read `around`). Skips your own chat and helper chats. `projectId`: one project, else yours, else all outside a chat.", schema_search, Hints::READ, reads, labels_search, search),
+        tool_def("chat_read", "Read a chat", "Read any chat by id. View `messages` (default) or `activity` (all items). Newest first; older: `beforePosition=earlierPosition`; from the start: `afterPosition=-1`, then `nextPosition`. Near a chat_search hit: `around=index` (`radius` items each side, default 6). Cut-off text: `itemId`, `textOffset=nextTextOffset`. In your reply, name it as its `link` verbatim.", schema_read, read_idem_mut, reads, labels_read, read),
+        tool_def("chat_launch", "Start a chat", "Create a top-level chat in its workspace before starting. Task in `message`. Omit `projectId`, model and modes to inherit yours (`scratch` for no project); modes cannot exceed yours. On error or lost reply, reuse `clientRequestId`. Its result confirms it: answer the user with its `link` at once; wait for or read it only when the user asks what it said or your task needs its reply.", schema_launch, Hints::WRITE, starts_threads, labels_launch, launch),
+        tool_def("chat_send", "Send to a chat", "Send a message to any chat. The target cannot run with broader modes than yours. `mode:'auto'` starts an idle chat or queues behind a running turn. `restart`: stop the running turn and start with this message. Its result confirms it: never wait for or read the chat just to check. In your reply, name it as its `link` verbatim.", schema_send, Hints::WRITE, writes_threads, labels_send, send),
+        tool_def("chat_wait", "Wait for a chat", "Wait for a chat's run to finish. No `runId`: latest. Idle: at once. On timeout, with `next` end your turn; without, call again.", schema_wait, READ_IDEM, reads, labels_wait, wait),
+        tool_def("chat_interrupt", "Stop a chat", "Interrupt a top-level chat's running turn. No `runId`: newest running turn. No effect when idle.", schema_interrupt, Hints::WRITE, writes_threads, labels_interrupt, interrupt),
+        tool_def("chat_update", "Rename a chat", "Rename a chat (`action:'rename'` with `title`). Omit `chatId` for this chat. Its project cannot change here.", schema_update, Hints::WRITE, writes_threads, labels_update, update),
+        tool_def("chat_organize", "Organize a chat", "Close (archive) or reopen (unarchive) a chat. Omit `chatId` for this chat. Closing this chat applies at turn end. A closed chat stays in your saved chats.", schema_organize, Hints::WRITE, writes_threads, labels_organize, organize),
+        tool_def("chat_configure", "Configure a chat", "Read a chat's AI, model, and modes, or set its AI, model, effort, and account with `modelSelection`. Omit `chatId` for this chat. Permission modes stay. Values from `fridae_capabilities`.", schema_configure, Hints::WRITE, access_configure, labels_configure, configure),
+        tool_def("chat_queue", "Manage waiting messages", "Manage a chat's queued messages. Omit `chatId` for this chat. list: send order, paged by `cursor` and `limit`. read: up to 16,000 chars of one. cancel. Writes fail once the message is no longer queued.", schema_queue, Hints::WRITE, access_queue, labels_queue, queue),
     ]
 }
 
 // ------------------------------------------------------------------------------------------------------ schemas
 
-fn chat_id_prop() -> Value {
-    json!({"type": "string", "description": "A chat's id (chatId), not its link."})
-}
-
-fn client_request_id_prop() -> Value {
-    json!({"type": "string", "maxLength": 256, "description": "Reuse it to retry the same call. A new call gets a new key."})
-}
-
-fn schema_list() -> Value {
-    json!({"type": "object", "properties": {
-        "projectId": {"type": "string", "description": "A project's id from project_list."},
-        "allProjects": {"type": "boolean"},
-        "machine": {"type": "string", "maxLength": 80, "description": "Filter to chats on a paired computer (by machine id or name)."},
-        "statuses": {"type": "array", "maxItems": 3, "items": {"type": "string", "enum": ["working", "idle", "closed"]}},
-        "titleContains": {"type": "string", "maxLength": 200},
-        "includeSubagents": {"type": "boolean"},
-        "cursor": {"type": "string"},
-        "limit": {"type": "integer", "minimum": 1, "maximum": 100}
-    }})
-}
-
-fn schema_search() -> Value {
-    json!({"type": "object", "properties": {
-        "query": {"type": "string", "minLength": 2, "maxLength": 256},
-        "limit": {"type": "integer", "minimum": 1, "maximum": 50},
-        "projectId": {"type": "string"},
-        "role": {"type": "string", "enum": ["user", "ai", "any"], "description": "Whose words: the user's, the AI's, or any (default)."},
-        "since": {"type": "string", "maxLength": 32, "description": "A date, YYYY-MM-DD: messages from then on."},
-        "until": {"type": "string", "maxLength": 32, "description": "A date, YYYY-MM-DD: messages up to the end of that day."},
-        "includeHelpers": {"type": "boolean", "description": "Also helper, expert and critic chats."},
-        "exclude": {"type": "array", "maxItems": 100, "items": {"type": "string"}, "description": "Chat ids already read."},
-        "summarize": {"type": "boolean", "description": "Condense top matching past chats into a concise recall brief using the smaller model."}
-    }, "required": ["query"]})
-}
-
-fn schema_read() -> Value {
-    json!({"type": "object", "properties": {
-        "chatId": chat_id_prop(),
-        "view": {"type": "string", "enum": ["messages", "activity"]},
-        "afterPosition": {"type": "integer", "minimum": -1},
-        "beforePosition": {"type": "integer", "minimum": 0},
-        "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Max 100."},
-        "maxCharsPerItem": {"type": "integer", "minimum": 1, "maximum": 20000, "description": "Max 20000."},
-        "itemId": {"type": "string"},
-        "textOffset": {"type": "integer", "minimum": 0},
-        "around": {"type": "integer", "minimum": 0, "description": "A position (a chat_search hit's `index`): the items around it."},
-        "radius": {"type": "integer", "minimum": 1, "maximum": 50, "description": "With `around`: items each side. Default 6."}
-    }, "required": ["chatId"]})
-}
-
+fn chat_id_prop() -> Value { prop_str("A chat's id (chatId), not its link.") }
+fn client_request_id_prop() -> Value { prop_str_max(256, "Reuse it to retry the same call. A new call gets a new key.") }
 fn model_selection_prop() -> Value {
     json!({"type": "object", "properties": {
-        "ai": {"type": "string", "enum": paths::AIS},
-        "model": {"type": "string", "maxLength": 120},
-        "effort": {"type": "string", "enum": agents::EFFORTS},
-        "account": {"type": "string", "description": "\"\" for the user's own account, else one from fridae_capabilities."}
+        "ai": prop_enum(&paths::AIS, ""), "model": prop_str_max(120, ""),
+        "effort": prop_enum(&agents::EFFORTS, ""), "account": prop_str("\"\" for the user's own account, else one from fridae_capabilities."),
     }, "additionalProperties": false})
 }
 
+fn schema_list() -> Value {
+    obj_schema(&[
+        ("projectId", prop_str("A project's id from project_list.")), ("allProjects", prop_bool("")),
+        ("machine", prop_str_max(80, "Filter to chats on a paired computer (by machine id or name).")),
+        ("statuses", json!({"type": "array", "maxItems": 3, "items": {"type": "string", "enum": ["working", "idle", "closed"]}})),
+        ("titleContains", prop_str_max(200, "")), ("includeSubagents", prop_bool("")), ("cursor", prop_str("")), ("limit", prop_int(1, Some(100), "")),
+    ], &[])
+}
+
+fn schema_search() -> Value {
+    obj_schema(&[
+        ("query", json!({"type": "string", "minLength": 2, "maxLength": 256})), ("limit", prop_int(1, Some(50), "")), ("projectId", prop_str("")),
+        ("role", prop_enum(&["user", "ai", "any"], "Whose words: the user's, the AI's, or any (default).")),
+        ("since", prop_str_max(32, "A date, YYYY-MM-DD: messages from then on.")),
+        ("until", prop_str_max(32, "A date, YYYY-MM-DD: messages up to the end of that day.")),
+        ("includeHelpers", prop_bool("Also helper, expert and critic chats.")),
+        ("exclude", json!({"type": "array", "maxItems": 100, "items": {"type": "string"}, "description": "Chat ids already read."})),
+        ("summarize", prop_bool("Condense top matching past chats into a concise recall brief using the smaller model.")),
+    ], &["query"])
+}
+
+fn schema_read() -> Value {
+    obj_schema(&[
+        ("chatId", chat_id_prop()), ("view", prop_enum(&["messages", "activity"], "")),
+        ("afterPosition", prop_int(-1, None, "")), ("beforePosition", prop_int(0, None, "")),
+        ("limit", prop_int(1, Some(100), "Max 100.")), ("maxCharsPerItem", prop_int(1, Some(20_000), "Max 20000.")),
+        ("itemId", prop_str("")), ("textOffset", prop_int(0, None, "")),
+        ("around", prop_int(0, None, "A position (a chat_search hit's `index`): the items around it.")),
+        ("radius", prop_int(1, Some(50), "With `around`: items each side. Default 6.")),
+    ], &["chatId"])
+}
+
 fn schema_launch() -> Value {
-    json!({"type": "object", "properties": {
-        "projectId": {"type": "string", "description": "A project's id from project_list."},
-        "scratch": {"type": "boolean", "description": "No project: the chat works in its own folder. Not with `projectId`."},
-        "userChat": {"type": "boolean", "description": "Keep in the user's personal chat sidebar even when launched by an autonomous agent (use only when the user explicitly asks to open/manage their own chat)."},
-        "machine": {"type": "string", "maxLength": 80, "description": "Optional paired computer (id or name) to launch the chat on."},
-        "title": {"type": "string", "maxLength": 60},
-        "modelSelection": model_selection_prop(),
-        "runtimeMode": {"type": "string", "enum": ["approval-required", "full-access", "inherit"]},
-        "interactionMode": {"type": "string", "enum": ["default", "inherit"]},
-        "message": {"type": "string", "maxLength": MAX_MESSAGE, "description": "First prompt. Omit it for idle."},
-        "clientRequestId": client_request_id_prop()
-    }, "required": ["title"]})
+    obj_schema(&[
+        ("projectId", prop_str("A project's id from project_list.")),
+        ("scratch", prop_bool("No project: the chat works in its own folder. Not with `projectId`.")),
+        ("userChat", prop_bool("Keep in the user's personal chat sidebar even when launched by an autonomous agent (use only when the user explicitly asks to open/manage their own chat).")),
+        ("machine", prop_str_max(80, "Optional paired computer (id or name) to launch the chat on.")),
+        ("title", prop_str_max(60, "")), ("modelSelection", model_selection_prop()),
+        ("runtimeMode", prop_enum(&["approval-required", "full-access", "inherit"], "")),
+        ("interactionMode", prop_enum(&["default", "inherit"], "")),
+        ("message", prop_str_max(MAX_MESSAGE, "First prompt. Omit it for idle.")), ("clientRequestId", client_request_id_prop()),
+    ], &["title"])
 }
 
-fn schema_send() -> Value {
-    json!({"type": "object", "properties": {
-        "chatId": chat_id_prop(),
-        "message": {"type": "string", "maxLength": MAX_MESSAGE},
-        "mode": {"type": "string", "enum": ["auto", "restart"]},
-        "clientRequestId": client_request_id_prop()
-    }, "required": ["chatId", "message"]})
-}
-
-fn schema_wait() -> Value {
-    json!({"type": "object", "properties": {
-        "chatId": chat_id_prop(),
-        "runId": {"type": "string"},
-        "timeoutMs": {"type": "integer", "minimum": 0, "maximum": WAIT_MAX_MS}
-    }, "required": ["chatId"]})
-}
-
-fn schema_interrupt() -> Value {
-    json!({"type": "object", "properties": {
-        "chatId": chat_id_prop(),
-        "runId": {"type": "string"},
-        "reason": {"type": "string", "maxLength": 500},
-        "stop": {"type": "boolean"},
-        "clientRequestId": client_request_id_prop()
-    }, "required": ["chatId"]})
-}
-
-fn schema_update() -> Value {
-    json!({"type": "object", "properties": {
-        "chatId": chat_id_prop(),
-        "action": {"type": "string", "enum": ["rename"]},
-        "title": {"type": "string", "maxLength": 60},
-        "clientRequestId": client_request_id_prop()
-    }, "required": ["action", "title"]})
-}
-
-fn schema_organize() -> Value {
-    json!({"type": "object", "properties": {
-        "chatId": chat_id_prop(),
-        "action": {"type": "string", "enum": ["archive", "unarchive"]}
-    }, "required": ["action"]})
-}
-
-fn schema_configure() -> Value {
-    json!({"type": "object", "properties": {"chatId": chat_id_prop(), "modelSelection": model_selection_prop()}})
-}
-
-fn schema_queue() -> Value {
-    json!({"type": "object", "properties": {
-        "chatId": chat_id_prop(),
-        "action": {"type": "string", "enum": ["list", "read", "cancel"]},
-        "queuedId": {"type": "string"},
-        "cursor": {"type": "string"},
-        "limit": {"type": "integer", "minimum": 1, "maximum": 100}
-    }, "required": ["action"]})
-}
+fn schema_send() -> Value { obj_schema(&[("chatId", chat_id_prop()), ("message", prop_str_max(MAX_MESSAGE, "")), ("mode", prop_enum(&["auto", "restart"], "")), ("clientRequestId", client_request_id_prop())], &["chatId", "message"]) }
+fn schema_wait() -> Value { obj_schema(&[("chatId", chat_id_prop()), ("runId", prop_str("")), ("timeoutMs", prop_int(0, Some(WAIT_MAX_MS as i64), ""))], &["chatId"]) }
+fn schema_interrupt() -> Value { obj_schema(&[("chatId", chat_id_prop()), ("runId", prop_str("")), ("reason", prop_str_max(500, "")), ("stop", prop_bool("")), ("clientRequestId", client_request_id_prop())], &["chatId"]) }
+fn schema_update() -> Value { obj_schema(&[("chatId", chat_id_prop()), ("action", prop_enum(&["rename"], "")), ("title", prop_str_max(60, "")), ("clientRequestId", client_request_id_prop())], &["action", "title"]) }
+fn schema_organize() -> Value { obj_schema(&[("chatId", chat_id_prop()), ("action", prop_enum(&["archive", "unarchive"], ""))], &["action"]) }
+fn schema_configure() -> Value { obj_schema(&[("chatId", chat_id_prop()), ("modelSelection", model_selection_prop())], &[]) }
+fn schema_queue() -> Value { obj_schema(&[("chatId", chat_id_prop()), ("action", prop_enum(&["list", "read", "cancel"], "")), ("queuedId", prop_str("")), ("cursor", prop_str("")), ("limit", prop_int(1, Some(100), ""))], &["action"]) }
 
 // ------------------------------------------------------------------------------------------- labels and access
 
 macro_rules! fixed_labels {
-    ($($fn_name:ident => ($a:literal, $r:literal, $d:literal, $det:literal, $v:literal, $one:literal, $many:literal)),* $(,)?) => {
-        $(fn $fn_name(_: &Map<String, Value>) -> (Labels, Summary) {
-            words($a, $r, $d, $det, $v, $one, $many)
-        })*
+    ($($f:ident => ($a:literal, $r:literal, $d:literal, $det:literal, $v:literal, $one:literal, $many:literal)),* $(,)?) => {
+        $(fn $f(_: &Map<String, Value>) -> (Labels, Summary) { words($a, $r, $d, $det, $v, $one, $many) })*
     };
 }
 
@@ -300,30 +126,17 @@ fixed_labels!(
 );
 
 fn labels_organize(args: &Map<String, Value>) -> (Labels, Summary) {
-    match text(args, "action") {
-        Some("unarchive") => words("Reopen", "Reopening", "Reopened", "a chat", "Reopened", "chat", "chats"),
-        _ => words("Close", "Closing", "Closed", "a chat", "Closed", "chat", "chats"),
-    }
+    if text(args, "action") == Some("unarchive") { words("Reopen", "Reopening", "Reopened", "a chat", "Reopened", "chat", "chats") }
+    else { words("Close", "Closing", "Closed", "a chat", "Closed", "chat", "chats") }
 }
 
-fn sets(args: &Map<String, Value>) -> bool {
-    args.get("modelSelection").is_some_and(|v| !v.is_null())
-}
-
-fn access_configure(args: &Map<String, Value>) -> Access {
-    if sets(args) { Access::WritesThreads } else { Access::Reads }
-}
+fn sets(args: &Map<String, Value>) -> bool { args.get("modelSelection").is_some_and(|v| !v.is_null()) }
+fn access_configure(args: &Map<String, Value>) -> Access { if sets(args) { Access::WritesThreads } else { Access::Reads } }
+fn access_queue(args: &Map<String, Value>) -> Access { if text(args, "action") == Some("cancel") { Access::WritesThreads } else { Access::Reads } }
 
 fn labels_configure(args: &Map<String, Value>) -> (Labels, Summary) {
-    if sets(args) {
-        words("Change", "Changing", "Changed", "a chat's AI or model", "Changed", "chat", "chats")
-    } else {
-        words("Read", "Reading", "Read", "a chat's settings", "Read", "chat", "chats")
-    }
-}
-
-fn access_queue(args: &Map<String, Value>) -> Access {
-    if text(args, "action") == Some("cancel") { Access::WritesThreads } else { Access::Reads }
+    if sets(args) { words("Change", "Changing", "Changed", "a chat's AI or model", "Changed", "chat", "chats") }
+    else { words("Read", "Reading", "Read", "a chat's settings", "Read", "chat", "chats") }
 }
 
 fn labels_queue(args: &Map<String, Value>) -> (Labels, Summary) {
@@ -336,24 +149,20 @@ fn labels_queue(args: &Map<String, Value>) -> (Labels, Summary) {
 
 // -------------------------------------------------------------------------------------------------- chat items
 
-fn status_of(a: &Agent) -> &'static str {
-    if a.is_working() { "working" } else { "idle" }
-}
+fn status_of(a: &Agent) -> &'static str { if a.is_working() { "working" } else { "idle" } }
+fn chip(a: &Agent) -> Value { chat_chip(&a.id, &a.name()) }
+fn link_of(a: &Agent) -> String { chat_link(&a.id, &a.name()) }
 
-/// An open chat as chat_list shows it.
 fn open_item(a: &Agent) -> Value {
     let title = a.name();
-    let limits = access::limits_of(a);
     json!({"chatId": a.id, "projectId": a.project().map(|p| project_id(&p)), "title": title, "link": chat_link(&a.id, &title),
            "status": status_of(a), "latestRunId": run_id(a.turn_started()), "ai": a.ai(), "model": a.model(),
-           "runtimeMode": limits.runtime.as_str(), "interactionMode": "default", "parentChatId": a.parent_id(),
+           "runtimeMode": access::limits_of(a).runtime.as_str(), "interactionMode": "default", "parentChatId": a.parent_id(),
            "subagent": a.is_subagent(), "itemCount": a.log_snapshot().len(), "updatedAt": a.last_activity()})
 }
 
-/// A saved chat (one of `agents::history()`, or its file) as chat_list shows it.
 fn saved_item(c: &Value, items: Option<usize>) -> Value {
-    let id = c["id"].as_str().unwrap_or("");
-    let title = c["name"].as_str().filter(|n| !n.is_empty()).unwrap_or("Chat");
+    let (id, title) = (c["id"].as_str().unwrap_or(""), c["name"].as_str().filter(|n| !n.is_empty()).unwrap_or("Chat"));
     let subagent = !c["parent"].is_null() || !c["role"].is_null() || !c["team"].is_null();
     json!({"chatId": id, "projectId": c["project"].as_str().map(project_id), "title": title, "link": chat_link(id, title),
            "status": "closed", "latestRunId": null, "ai": c["ai"].as_str().unwrap_or("claude"), "model": c["model"].as_str(),
@@ -361,22 +170,11 @@ fn saved_item(c: &Value, items: Option<usize>) -> Value {
            "subagent": subagent, "itemCount": items.unwrap_or_else(|| c["messages"].as_u64().unwrap_or(0) as usize), "updatedAt": c["updated"].as_f64().unwrap_or(0.0)})
 }
 
-/// A saved chat's file, if there is one.
 fn saved_file(id: &str) -> Option<Value> {
     let path = paths::work("chats").join(format!("{}.json", paths::base_name(id.trim())));
     serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
 }
 
-fn chip(a: &Agent) -> Value {
-    chat_chip(&a.id, &a.name())
-}
-
-fn link_of(a: &Agent) -> String {
-    chat_link(&a.id, &a.name())
-}
-
-/// Which project a list or search keeps to: the one named, else (unless all) the caller's, where "no project" is a
-/// choice of its own. None: every chat.
 fn project_scope(caller: &access::Caller, args: &Map<String, Value>, all: bool) -> Result<Option<Option<String>>, Failure> {
     if let Some(id) = text(args, "projectId") {
         return path_of(id).map(|p| Some(Some(p))).ok_or_else(project_not_found);
@@ -385,17 +183,19 @@ fn project_scope(caller: &access::Caller, args: &Map<String, Value>, all: bool) 
 }
 
 fn in_scope(scope: &Option<Option<String>>, project: Option<&str>) -> bool {
-    match scope {
-        None => true,
-        Some(None) => project.is_none(),
-        Some(Some(p)) => project.is_some_and(|q| projects::same(p, q)),
-    }
+    match scope { None => true, Some(None) => project.is_none(), Some(Some(p)) => project.is_some_and(|q| projects::same(p, q)) }
+}
+
+fn resolve_writable_target(caller: &access::Caller, args: &Map<String, Value>, allow_self: bool) -> Result<Arc<Agent>, Failure> {
+    let target = access::resolve_chat(caller, text(args, "chatId"), allow_self)?;
+    access::target_within(caller, &target)?;
+    Ok(target)
 }
 
 // ------------------------------------------------------------------------------------------------------- reads
 
 fn relay_err((code, message): (String, String)) -> Failure {
-    let safe_code: &'static str = match code.as_str() {
+    let safe_code = match code.as_str() {
         "chat_not_found" => "chat_not_found",
         "runtime_mode_escalation_denied" => "runtime_mode_escalation_denied",
         "capability_denied" => "capability_denied",
@@ -404,61 +204,37 @@ fn relay_err((code, message): (String, String)) -> Failure {
     fail(safe_code, message)
 }
 
-pub(super) fn list(call: &Call, args: &Map<String, Value>) -> Outcome {
-    list_inner(call, args, false)
-}
-
-pub(super) fn list_fast(call: &Call, args: &Map<String, Value>) -> Outcome {
-    list_inner(call, args, true)
-}
+pub(super) fn list(call: &Call, args: &Map<String, Value>) -> Outcome { list_inner(call, args, false) }
+pub(super) fn list_fast(call: &Call, args: &Map<String, Value>) -> Outcome { list_inner(call, args, true) }
 
 fn list_inner(call: &Call, args: &Map<String, Value>, cached_remote: bool) -> Outcome {
     let caller = access::read_caller(call.scope)?;
     let all = opt_bool(args, "allProjects")?.unwrap_or(false);
-    let machine_filter = opt_text(args, "machine")?.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-    let scope = if machine_filter.is_some() && text(args, "projectId").is_none() {
-        None
-    } else {
-        project_scope(&caller, args, all)?
-    };
+    let machine_filter = trim_opt_str(args, "machine")?;
+    let scope = if machine_filter.is_some() && text(args, "projectId").is_none() { None } else { project_scope(&caller, args, all)? };
     let statuses: Vec<String> = match args.get("statuses") {
         None => vec!["working".into(), "idle".into(), "closed".into()],
         Some(Value::Array(v)) if v.len() <= 3 && v.iter().all(|s| matches!(s.as_str(), Some("working" | "idle" | "closed"))) => v.iter().filter_map(|s| s.as_str().map(str::to_string)).collect(),
         Some(_) => return Err(fail("invalid_request", "`statuses` takes up to 3 of working, idle, closed.")),
     };
-    let title_has = opt_text(args, "titleContains")?.map(|t| t.trim().to_lowercase()).filter(|t| !t.is_empty());
+    let title_has = trim_opt_str(args, "titleContains")?.map(|t| t.to_lowercase());
     let subagents = opt_bool(args, "includeSubagents")?.unwrap_or(false);
     let limit = opt_int(args, "limit", 1, 100)?.unwrap_or(10) as usize;
     let mut chats: Vec<Value> = if machine_filter.is_none() {
-        let mut local: Vec<Value> = agents::agents().iter().filter(|a| in_scope(&scope, a.project().as_deref())).map(|a| open_item(a)).collect();
+        let mut local: Vec<_> = agents::agents().iter().filter(|a| in_scope(&scope, a.project().as_deref())).map(|a| open_item(a)).collect();
         if statuses.iter().any(|s| s == "closed") {
             local.extend(agents::history().iter().filter(|c| in_scope(&scope, c["project"].as_str())).map(|c| saved_item(c, None)));
         }
         local
-    } else {
-        Vec::new()
-    };
-    let want_pid = match &scope {
-        Some(Some(p)) => Some(Some(project_id(p))),
-        Some(None) => Some(None),
-        None => None,
-    };
+    } else { Vec::new() };
+    let want_pid = scope.as_ref().map(|p| p.as_deref().map(project_id));
     if all || machine_filter.is_some() || text(args, "projectId").is_some() {
-        let remote = if cached_remote {
-            crate::chat_relay::list_remote_chats_cached(machine_filter.as_deref())
-        } else {
-            crate::chat_relay::list_remote_chats(machine_filter.as_deref())
-        };
-        for rc in remote {
-            let matches_proj = match &want_pid {
-                None => true,
-                Some(None) => rc["projectId"].is_null(),
-                Some(Some(pid)) => rc["projectId"].as_str() == Some(pid.as_str()),
-            };
-            if matches_proj {
-                chats.push(rc);
-            }
-        }
+        let remote = if cached_remote { crate::chat_relay::list_remote_chats_cached(machine_filter.as_deref()) } else { crate::chat_relay::list_remote_chats(machine_filter.as_deref()) };
+        chats.extend(remote.into_iter().filter(|rc| match &want_pid {
+            None => true,
+            Some(None) => rc["projectId"].is_null(),
+            Some(Some(pid)) => rc["projectId"].as_str() == Some(pid.as_str()),
+        }));
     }
     chats.retain(|c| {
         statuses.iter().any(|s| c["status"] == s.as_str())
@@ -467,24 +243,18 @@ fn list_inner(call: &Call, args: &Map<String, Value>, cached_remote: bool) -> Ou
     });
     chats.sort_by(|a, b| b["updatedAt"].as_f64().unwrap_or(0.0).total_cmp(&a["updatedAt"].as_f64().unwrap_or(0.0)));
     let (shown, next) = page(&chats, cursor_of(args)?, limit);
-    let project = match &scope {
-        Some(Some(p)) => json!(project_id(p)),
-        _ => Value::Null,
-    };
+    let project = match &scope { Some(Some(p)) => json!(project_id(p)), _ => Value::Null };
     Ok(json!({"projectId": project, "currentChatId": caller.agent.id, "chats": shown, "nextCursor": next, "total": chats.len()}))
 }
 
-/// Days since 1970-01-01 of a date (Howard Hinnant's days_from_civil).
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
+    let y = y - i64::from(m <= 2);
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
     let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
+    era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
 }
 
-/// The date of a time, YYYY-MM-DD (UTC).
 fn date_of(secs: u64) -> String {
     let z = (secs / 86_400) as i64 + 719_468;
     let era = z.div_euclid(146_097);
@@ -494,39 +264,28 @@ fn date_of(secs: u64) -> String {
     let mp = (5 * doy + 2) / 153;
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02}")
+    format!("{:04}-{m:02}-{d:02}", yoe + era * 400 + i64::from(m <= 2))
 }
 
-/// `since` / `until`: a date (YYYY-MM-DD, or the start of an ISO time) as seconds since 1970: the start of that day,
-/// or (`end`) its last second.
 fn date_arg(args: &Map<String, Value>, key: &str, end: bool) -> Result<Option<u64>, Failure> {
     let Some(t) = opt_text(args, key)? else { return Ok(None) };
-    let t = t.trim();
     let bad = || fail("invalid_request", format!("`{key}` takes a date, YYYY-MM-DD."));
-    let date = t.get(..10).ok_or_else(bad)?;
-    let parts: Vec<i64> = date.split('-').map(|p| p.parse::<i64>()).collect::<Result<_, _>>().map_err(|_| bad())?;
+    let parts: Vec<i64> = t.trim().get(..10).ok_or_else(bad)?.split('-').map(str::parse).collect::<Result<_, _>>().map_err(|_| bad())?;
     let [y, m, d] = parts[..] else { return Err(bad()) };
-    if !(1970..=9999).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
-        return Err(bad());
-    }
+    if !(1970..=9999).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&d) { return Err(bad()); }
     let start = days_from_civil(y, m, d) * 86_400;
-    Ok(Some(if end { start + 86_399 } else { start } as u64))
+    Ok(Some((start + if end { 86_399 } else { 0 }) as u64))
 }
 
 fn search(call: &Call, args: &Map<String, Value>) -> Outcome {
     let caller = access::read_caller(call.scope)?;
-    let query = opt_text(args, "query")?.unwrap_or_default();
-    let query = query.trim();
-    if query.chars().count() < 2 || query.chars().count() > 256 {
+    let raw = opt_text(args, "query")?.unwrap_or_default();
+    let query = raw.trim();
+    if !(2..=256).contains(&query.chars().count()) {
         return Err(fail("invalid_request", "`query` must be 2 to 256 characters."));
     }
     let limit = opt_int(args, "limit", 1, 50)?.unwrap_or(10) as usize;
-    // one project: the one named, else the caller's, else every chat
-    let scope = match text(args, "projectId") {
-        Some(_) => project_scope(&caller, args, true)?,
-        None => caller.agent.project().map(|p| Some(Some(p))).unwrap_or(None),
-    };
+    let scope = if text(args, "projectId").is_some() { project_scope(&caller, args, true)? } else { caller.agent.project().map(|p| Some(Some(p))).unwrap_or(None) };
     let role = match opt_choice(args, "role", &["user", "ai", "any"])?.as_deref() {
         Some("user") => chat_index::Role::User,
         Some("ai") => chat_index::Role::Ai,
@@ -537,93 +296,66 @@ fn search(call: &Call, args: &Map<String, Value>) -> Outcome {
         Some(Value::Array(v)) if v.len() <= 100 && v.iter().all(Value::is_string) => v.iter().filter_map(|x| x.as_str().map(|s| paths::base_name(s.trim()))).collect(),
         Some(_) => return Err(fail("invalid_request", "`exclude` takes up to 100 chat ids.")),
     };
-    // never the caller's own chat
     exclude.push(caller.agent.id.clone());
     let q = chat_index::Query {
-        project: scope,
-        role,
-        since: date_arg(args, "since", false)?,
-        until: date_arg(args, "until", true)?,
-        include_helpers: opt_bool(args, "includeHelpers")?.unwrap_or(false),
-        exclude,
-        limit,
-        ..chat_index::Query::new(query)
+        project: scope, role, since: date_arg(args, "since", false)?, until: date_arg(args, "until", true)?,
+        include_helpers: opt_bool(args, "includeHelpers")?.unwrap_or(false), exclude, limit, ..chat_index::Query::new(query)
     };
     let (hits, some_words) = chat_index::search(&q);
     let project_name = |p: &str| projects::describe(p)["name"].as_str().unwrap_or("").to_string();
-    let mut matches = Vec::new();
-    let mut chips = Vec::new();
+    let (mut matches, mut chips) = (Vec::with_capacity(hits.len()), Vec::with_capacity(hits.len()));
     for h in &hits {
         let mut m = chat_index::hit_json(h);
         let project = h.project.as_deref();
-        m["projectId"] = json!(project.map(project_id));
-        m["link"] = json!(chat_link(&h.chat, &h.title));
-        m["date"] = json!(date_of(h.at));
+        (m["projectId"], m["link"], m["date"]) = (json!(project.map(project_id)), json!(chat_link(&h.chat, &h.title)), json!(date_of(h.at)));
         if let Some(o) = m.as_object_mut() {
-            // (the page's own fields: the agent has the project's id, and the matched words are its own)
-            o.remove("project");
-            o.remove("marks");
-            o.remove("updated");
+            for k in ["project", "marks", "updated"] { o.remove(k); }
             if let Some(Value::Array(around)) = o.get_mut("around") {
-                around.iter_mut().filter_map(Value::as_object_mut).for_each(|x| {
-                    x.remove("marks");
-                });
+                around.iter_mut().filter_map(Value::as_object_mut).for_each(|x| { x.remove("marks"); });
             }
         }
         matches.push(m);
-        // the tool row's list (PastChats.tsx): each chat with the words found, its project and date
         let mut chip = chat_chip(&h.chat, &h.title);
-        chip["past"] = json!({"q": query, "index": h.index, "role": if h.kind == "user" { "user" } else if h.kind == "title" { "title" } else { "ai" },
-                              "snippet": h.snippet, "marks": h.marks, "project": project.map(project_name), "at": h.at, "archived": h.archived, "some": some_words});
-        // the top hit: the messages around it, one line each
+        let role_str = match h.kind { "user" => "user", "title" => "title", _ => "ai" };
+        chip["past"] = json!({"q": query, "index": h.index, "role": role_str, "snippet": h.snippet, "marks": h.marks,
+                              "project": project.map(project_name), "at": h.at, "archived": h.archived, "some": some_words});
         if let Some(around) = &h.around {
             chip["past"]["around"] = json!(around.iter().map(|x| {
-                let flat: String = x["text"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
+                let flat = clean_ws(x["text"].as_str().unwrap_or(""));
                 json!({"role": x["role"], "text": flat.chars().take(240).collect::<String>(), "match": x["match"] == true})
             }).collect::<Vec<_>>());
         }
         chips.push(chip);
     }
     call.links(chips);
-    let summarize = opt_bool(args, "summarize")?.unwrap_or(false);
     let mut out = json!({"currentChatId": caller.agent.id, "matches": matches});
-    if summarize && !matches.is_empty()
+    if opt_bool(args, "summarize")?.unwrap_or(false) && !matches.is_empty()
         && let Some(summary) = crate::learning::review::summarize_recall(&caller.agent, query, &matches)
-    {
-        out["summary"] = json!(summary);
-    }
-    if some_words {
-        out["note"] = json!(SOME_WORDS);
-    }
+    { out["summary"] = json!(summary); }
+    if some_words { out["note"] = json!(SOME_WORDS); }
     Ok(out)
 }
 
-/// chat_search's word when no chat had every word.
+/// Note attached to `chat_search` results when OR fallback was used.
 pub(crate) const SOME_WORDS: &str = "No chat had every word; these have some.";
 
-/// One log event as a chat_read item, its text from `offset`, at most `max` characters.
 fn read_item(position: usize, e: &Value, offset: usize, max: usize) -> Value {
-    let full: Option<String> = match e["text"].as_str() {
+    let full = match e["text"].as_str() {
         Some(t) => Some(t.to_string()),
         None => {
             let mut rest = e.as_object().cloned().unwrap_or_default();
             rest.remove("kind");
-            // a card's id is the user's to answer with: no agent reads it
-            if matches!(e["kind"].as_str(), Some("appcard" | "appcard_done")) {
-                rest.remove("card");
-            }
+            if matches!(e["kind"].as_str(), Some("appcard" | "appcard_done")) { rest.remove("card"); }
             (!rest.is_empty()).then(|| Value::Object(rest).to_string())
         }
     };
     let mut item = json!({"position": position, "itemId": format!("i{position}"), "type": e["kind"].as_str().unwrap_or(""), "text": null, "textTruncated": false});
     if let Some(full) = full {
-        let total = full.chars().count();
         let shown: String = full.chars().skip(offset).take(max).collect();
         let end = offset + shown.chars().count();
         item["text"] = json!(shown);
-        if end < total {
-            item["textTruncated"] = json!(true);
-            item["nextTextOffset"] = json!(end);
+        if end < full.chars().count() {
+            (item["textTruncated"], item["nextTextOffset"]) = (json!(true), json!(end));
         }
     }
     item
@@ -636,11 +368,8 @@ fn relay_remote_chat(
     title_of: impl FnOnce(&Value, &str) -> String,
 ) -> Option<Outcome> {
     let (machine_id, raw_id) = crate::chat_relay::split_qualified(raw_chat_id)?;
-    let res = op(machine_id, raw_id).map_err(relay_err);
-    Some(res.map(|out| {
-        let qid = crate::chat_relay::qualify(machine_id, raw_id);
-        let title = title_of(&out, raw_id);
-        call.links(vec![chat_chip(&qid, &title)]);
+    Some(op(machine_id, raw_id).map_err(relay_err).map(|out| {
+        call.links(vec![chat_chip(&crate::chat_relay::qualify(machine_id, raw_id), &title_of(&out, raw_id))]);
         out
     }))
 }
@@ -648,7 +377,7 @@ fn relay_remote_chat(
 fn read(call: &Call, args: &Map<String, Value>) -> Outcome {
     access::read_caller(call.scope)?;
     let id = text(args, "chatId").ok_or_else(|| fail("target_required", "Pass chatId."))?;
-    if let Some(res) = relay_remote_chat(call, id, |m, r| crate::chat_relay::read_remote_chat(m, r, args), |out, _| out["chat"]["title"].as_str().unwrap_or("Chat").to_string()) {
+    if let Some(res) = relay_remote_chat(call, id, |m, r| crate::chat_relay::read_remote_chat(m, r, args), |o, _| o["chat"]["title"].as_str().unwrap_or("Chat").into()) {
         return res;
     }
     let (mut chat, events, closed) = match agents::get(id) {
@@ -660,7 +389,7 @@ fn read(call: &Call, args: &Map<String, Value>) -> Outcome {
         }
         None => {
             let d = saved_file(id).filter(|d| d["id"].as_str() == Some(paths::base_name(id).as_str())).ok_or_else(|| access::chat_not_found(id))?;
-            let events: Vec<Value> = d["events"].as_array().cloned().unwrap_or_default().into_iter().filter(|e| e["kind"].is_string()).collect();
+            let events: Vec<_> = d["events"].as_array().cloned().unwrap_or_default().into_iter().filter(|e| e["kind"].is_string()).collect();
             let messages = events.iter().filter(|e| e["kind"] == "user").count();
             let summary = json!({"id": d["id"], "name": d["name"], "project": d["project"], "ai": d["ai"], "model": d["model"], "parent": d["parent"], "role": d["role"], "team": d["team"], "updated": d["updated"], "messages": messages});
             let mut item = saved_item(&summary, Some(events.len()));
@@ -678,75 +407,56 @@ fn read(call: &Call, args: &Map<String, Value>) -> Outcome {
     let offset = opt_int(args, "textOffset", 0, i64::MAX)?.unwrap_or(0) as usize;
     let around = opt_int(args, "around", 0, i64::MAX)?.map(|a| a as usize);
     let radius = opt_int(args, "radius", 1, 50)?.unwrap_or(6) as usize;
-    let viewed: Vec<(usize, &Value)> = events.iter().enumerate().filter(|(_, e)| view == "activity" || matches!(e["kind"].as_str(), Some("user" | "text" | "error"))).collect();
-    // which items, and whether later ones are left
-    let (mut picked, mut has_more, newest_first): (Vec<(usize, &Value)>, bool, bool) = if let Some(item_id) = text(args, "itemId") {
+    let viewed: Vec<_> = events.iter().enumerate().filter(|(_, e)| view == "activity" || matches!(e["kind"].as_str(), Some("user" | "text" | "error"))).collect();
+    let (mut picked, mut has_more, newest_first) = if let Some(item_id) = text(args, "itemId") {
         let pos = item_id.strip_prefix('i').and_then(|p| p.parse::<usize>().ok());
         let hit = viewed.iter().find(|(p, _)| Some(*p) == pos).copied().ok_or_else(|| fail("invalid_request", "That item is not in this chat's view. Read the chat again for item ids."))?;
         (vec![hit], false, false)
     } else if let Some(c) = around {
-        // a window: `radius` items of the view each side of the position (and the item there, if in the view)
-        let before: Vec<(usize, &Value)> = viewed.iter().filter(|(p, _)| *p < c).copied().collect();
-        let skip = before.len().saturating_sub(radius);
-        let mut window: Vec<(usize, &Value)> = before.into_iter().skip(skip).collect();
-        let later: Vec<(usize, &Value)> = viewed.iter().filter(|(p, _)| *p >= c).copied().collect();
+        let before_v: Vec<_> = viewed.iter().filter(|(p, _)| *p < c).copied().collect();
+        let mut window: Vec<_> = before_v.iter().skip(before_v.len().saturating_sub(radius)).copied().collect();
+        let later: Vec<_> = viewed.iter().filter(|(p, _)| *p >= c).copied().collect();
         let take = radius + usize::from(later.first().is_some_and(|(p, _)| *p == c));
-        let more = later.len() > take;
-        window.extend(later.into_iter().take(take));
-        (window, more, false)
+        window.extend(later.iter().take(take).copied());
+        (window, later.len() > take, false)
     } else if let Some(a) = after {
-        let later: Vec<(usize, &Value)> = viewed.iter().filter(|(p, _)| *p as i64 > a).copied().collect();
-        let more = later.len() > limit;
-        (later.into_iter().take(limit).collect(), more, false)
+        let later: Vec<_> = viewed.iter().filter(|(p, _)| *p as i64 > a).copied().collect();
+        (later.iter().take(limit).copied().collect(), later.len() > limit, false)
     } else {
-        let upto = before.map(|b| b as usize).unwrap_or(usize::MAX);
-        let earlier: Vec<(usize, &Value)> = viewed.iter().filter(|(p, _)| *p < upto).copied().collect();
-        let skip = earlier.len().saturating_sub(limit);
-        (earlier.into_iter().skip(skip).collect(), false, true)
+        let upto = before.map_or(usize::MAX, |b| b as usize);
+        let earlier: Vec<_> = viewed.iter().filter(|(p, _)| *p < upto).copied().collect();
+        (earlier.iter().skip(earlier.len().saturating_sub(limit)).copied().collect(), false, true)
     };
     let item_offset = if args.contains_key("itemId") { offset } else { 0 };
-    let shape = |picked: &[(usize, &Value)], has_more: bool| -> Value {
-        let items: Vec<Value> = picked.iter().map(|(p, e)| read_item(*p, e, item_offset, max)).collect();
-        let earlier = picked.first().filter(|(first, _)| viewed.iter().any(|(p, _)| p < first)).map(|(p, _)| json!(p)).unwrap_or(Value::Null);
-        json!({"chat": chat, "items": items, "nextPosition": picked.last().map(|(p, _)| json!(p)).unwrap_or(Value::Null), "hasMore": has_more, "earlierPosition": earlier})
+    let shape = |picked: &[(usize, &Value)], has_more: bool| {
+        let items: Vec<_> = picked.iter().map(|(p, e)| read_item(*p, e, item_offset, max)).collect();
+        let earlier = picked.first().filter(|(f, _)| viewed.iter().any(|(p, _)| p < f)).map_or(Value::Null, |(p, _)| json!(p));
+        json!({"chat": chat, "items": items, "nextPosition": picked.last().map_or(Value::Null, |(p, _)| json!(p)), "hasMore": has_more, "earlierPosition": earlier})
     };
     let mut out = shape(&picked, has_more);
-    // the answer stays within its budget: the oldest items go (the newest, reading forward)
     while out.to_string().len() > READ_BUDGET && !picked.is_empty() {
-        // a window keeps what is nearest its position
-        if let Some(c) = around {
-            let (first, last) = (picked[0].0, picked[picked.len() - 1].0);
-            if c.abs_diff(first) > c.abs_diff(last) {
-                picked.remove(0);
-            } else {
-                picked.pop();
-            }
-        } else if newest_first {
-            picked.remove(0);
-        } else {
-            picked.pop();
-        }
+        let drop_first = match around { Some(c) => c.abs_diff(picked[0].0) > c.abs_diff(picked[picked.len() - 1].0), None => newest_first };
+        if drop_first { picked.remove(0); } else { picked.pop(); }
         has_more = true;
         out = shape(&picked, has_more);
     }
     Ok(out)
 }
 
-/// chat_wait's wait: the default when none is given, never past the longest (tests: at most 300 ms).
+/// Clamp `chat_wait`'s timeout to `[0, WAIT_MAX_MS]` (default `WAIT_DEFAULT_MS`).
 pub(crate) fn wait_ms(asked: Option<i64>) -> u64 {
-    asked.map(|ms| ms.clamp(0, WAIT_MAX_MS as i64) as u64).unwrap_or(WAIT_DEFAULT_MS)
+    asked.map_or(WAIT_DEFAULT_MS, |ms| ms.clamp(0, WAIT_MAX_MS as i64) as u64)
 }
 
 fn wait(call: &Call, args: &Map<String, Value>) -> Outcome {
     access::read_caller(call.scope)?;
     let id = text(args, "chatId").ok_or_else(|| fail("target_required", "Pass chatId."))?;
-    let timeout = wait_ms(args.get("timeoutMs").and_then(Value::as_i64));
-    let timeout = Duration::from_millis(if cfg!(test) { timeout.min(300) } else { timeout });
-    if let Some(res) = relay_remote_chat(call, id, |m, r| crate::chat_relay::wait_remote_chat(m, r, text(args, "runId"), timeout), |_, r| r.to_string()) {
+    let ms = wait_ms(args.get("timeoutMs").and_then(Value::as_i64));
+    let timeout = Duration::from_millis(if cfg!(test) { ms.min(300) } else { ms });
+    if let Some(res) = relay_remote_chat(call, id, |m, r| crate::chat_relay::wait_remote_chat(m, r, text(args, "runId"), timeout), |_, r| r.into()) {
         return res;
     }
     let Some(target) = agents::get(id) else {
-        // a closed chat runs nothing
         return match saved_file(id) {
             Some(_) => Ok(json!({"chatId": paths::base_name(id), "runId": null, "status": "idle", "timedOut": false})),
             None => Err(access::chat_not_found(id)),
@@ -760,78 +470,52 @@ fn wait(call: &Call, args: &Map<String, Value>) -> Outcome {
         }
         out
     };
-    if let Some(run) = text(args, "runId") {
-        if run_id(target.turn_started()).as_deref() != Some(run) {
-            return Ok(answer(false));
-        }
+    if let Some(run) = text(args, "runId") && run_id(target.turn_started()).as_deref() != Some(run) {
+        return Ok(answer(false));
     }
     let start = Instant::now();
     loop {
-        if !target.is_working() {
-            return Ok(answer(false));
-        }
+        if !target.is_working() { return Ok(answer(false)); }
         let left = timeout.saturating_sub(start.elapsed());
-        if left.is_zero() || call.cancelled.load(std::sync::atomic::Ordering::SeqCst) {
-            return Ok(answer(true));
-        }
+        if left.is_zero() || call.cancelled.load(std::sync::atomic::Ordering::SeqCst) { return Ok(answer(true)); }
         std::thread::sleep(left.min(WAIT_POLL));
     }
 }
 
 // ------------------------------------------------------------------------------------------------------ writes
 
-/// A chat's model selection: AI, model, effort and the account it runs on ("" the user's own).
 fn selection_of(a: &Agent) -> Value {
-    let ask = a.last_ask();
-    json!({"ai": a.ai(), "model": a.model(), "effort": ask.effort, "account": account_of(a)})
+    json!({"ai": a.ai(), "model": a.model(), "effort": a.last_ask().effort, "account": account_of(a)})
 }
 
-/// The account a chat runs on, by name ("" for the user's own), from its latest account pick (the chat shows it by
-/// its place, `account_pick`).
 fn account_of(a: &Agent) -> String {
     let place = a.log_snapshot().iter().rev().find(|e| e["kind"] == "account_pick").and_then(|e| e["account"].as_u64()).unwrap_or(1);
-    if place <= 1 {
-        return String::new();
-    }
-    let state = crate::accounts::state();
-    state[a.ai().as_str()]["accounts"].as_array().into_iter().flatten().find(|x| x["n"].as_u64() == Some(place)).and_then(|x| x["name"].as_str()).unwrap_or("").to_string()
+    if place <= 1 { return String::new(); }
+    crate::accounts::state()[a.ai().as_str()]["accounts"].as_array().into_iter().flatten()
+        .find(|x| x["n"].as_u64() == Some(place)).and_then(|x| x["name"].as_str()).unwrap_or("").into()
 }
 
-/// A `modelSelection` argument, checked: (ai, model, effort, account), each None when not given.
 #[allow(clippy::type_complexity)]
 fn selection_arg(args: &Map<String, Value>) -> Result<(Option<String>, Option<String>, Option<String>, Option<String>), Failure> {
-    let Some(v) = args.get("modelSelection") else {
-        return Ok((None, None, None, None));
-    };
-    let Some(sel) = v.as_object() else {
-        return Err(fail("invalid_request", "`modelSelection` must be an object."));
-    };
+    let Some(v) = args.get("modelSelection") else { return Ok((None, None, None, None)); };
+    let Some(sel) = v.as_object() else { return Err(fail("invalid_request", "`modelSelection` must be an object.")); };
     if let Some(k) = sel.keys().find(|k| !matches!(k.as_str(), "ai" | "model" | "effort" | "account")) {
         return Err(fail("invalid_request", format!("Unknown modelSelection field \"{}\". Use ai, model, effort and account.", cut(k, 64))));
     }
     let ai = opt_text(sel, "ai")?.map(|a| a.trim().to_string());
-    if let Some(a) = &ai {
-        if !paths::AIS.contains(&a.as_str()) {
-            return Err(fail("invalid_request", format!("That AI is not one Fridae offers here. Use one of: {}.", paths::AIS.join(", "))));
-        }
+    if let Some(a) = &ai && !paths::AIS.contains(&a.as_str()) {
+        return Err(fail("invalid_request", format!("That AI is not one Fridae offers here. Use one of: {}.", paths::AIS.join(", "))));
     }
-    let model = opt_text(sel, "model")?.map(|m| m.trim().to_string()).filter(|m| !m.is_empty());
-    if let Some(m) = &model {
-        if !crate::expert_ai::model_id_ok(m) {
-            return Err(fail("invalid_request", "That model id is not one an AI takes. fridae_capabilities lists them."));
-        }
+    let model = trim_opt_str(sel, "model")?;
+    if let Some(m) = &model && !crate::expert_ai::model_id_ok(m) {
+        return Err(fail("invalid_request", "That model id is not one an AI takes. fridae_capabilities lists them."));
     }
-    let effort = opt_choice(sel, "effort", &agents::EFFORTS)?;
-    let account = opt_text(sel, "account")?.map(|a| a.trim().to_string());
-    Ok((ai, model, effort, account))
+    Ok((ai, model, opt_choice(sel, "effort", &agents::EFFORTS)?, opt_text(sel, "account")?.map(|a| a.trim().to_string())))
 }
 
-/// Waits (up to `most`) for a chat's turn to have started after `before`; its run id then.
 fn started_run(a: &Agent, before: f64, most: Duration) -> Option<String> {
     let end = Instant::now() + most;
-    while a.turn_started() <= before && Instant::now() < end {
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    while a.turn_started() <= before && Instant::now() < end { std::thread::sleep(Duration::from_millis(20)); }
     (a.turn_started() > before).then(|| run_id(a.turn_started())).flatten()
 }
 
@@ -841,38 +525,15 @@ fn launch(call: &Call, args: &Map<String, Value>) -> Outcome {
     let runtime = access::resolve_runtime(caller.limits.runtime, opt_text(args, "runtimeMode")?.as_deref())?;
     access::resolve_interaction(opt_text(args, "interactionMode")?.as_deref())?;
     let message = opt_text(args, "message")?.filter(|m| !m.trim().is_empty());
-    if let Some(m) = &message {
-        max_len("message", m, MAX_MESSAGE)?;
-    }
-    let scratch = opt_bool(args, "scratch")?.unwrap_or(false);
-    let user_chat = opt_bool(args, "userChat")?.unwrap_or(false);
+    if let Some(m) = &message { max_len("message", m, MAX_MESSAGE)?; }
+    let (scratch, user_chat) = (opt_bool(args, "scratch")?.unwrap_or(false), opt_bool(args, "userChat")?.unwrap_or(false));
     let explicit_project_id = text(args, "projectId");
-    let owner_agent_id = if explicit_project_id.is_none() && !user_chat {
-        crate::server_agents::owner_of_chat(&caller.agent.id)
-    } else {
-        None
-    };
-    if let Some(machine) = opt_text(args, "machine")?.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-        if explicit_project_id.is_some() && scratch {
-            return Err(fail("invalid_request", "Pass projectId or scratch, not both."));
-        }
-        let (ai, model, effort, _account) = selection_arg(args)?;
-        let res = crate::chat_relay::launch_remote_chat(
-            &machine,
-            &title,
-            explicit_project_id,
-            ai.as_deref(),
-            model.as_deref(),
-            effort.as_deref(),
-            runtime.as_str(),
-            message.as_deref(),
-            &caller.agent.id,
-            caller.limits.runtime.as_str(),
-        )
-        .map_err(relay_err)?;
-        if let Some(qid) = res["chatId"].as_str() {
-            call.links(vec![chat_chip(qid, res["title"].as_str().unwrap_or(&title))]);
-        }
+    let owner_agent_id = (explicit_project_id.is_none() && !user_chat).then(|| crate::server_agents::owner_of_chat(&caller.agent.id)).flatten();
+    if let Some(machine) = trim_opt_str(args, "machine")? {
+        if explicit_project_id.is_some() && scratch { return Err(fail("invalid_request", "Pass projectId or scratch, not both.")); }
+        let (ai, model, effort, _) = selection_arg(args)?;
+        let res = crate::chat_relay::launch_remote_chat(&machine, &title, explicit_project_id, ai.as_deref(), model.as_deref(), effort.as_deref(), runtime.as_str(), message.as_deref(), &caller.agent.id, caller.limits.runtime.as_str()).map_err(relay_err)?;
+        if let Some(qid) = res["chatId"].as_str() { call.links(vec![chat_chip(qid, res["title"].as_str().unwrap_or(&title))]); }
         return Ok(res);
     }
     let project = match (explicit_project_id, scratch) {
@@ -883,22 +544,17 @@ fn launch(call: &Call, args: &Map<String, Value>) -> Outcome {
     };
     let (ai, model, effort, account) = selection_arg(args)?;
     let ai = ai.unwrap_or_else(|| caller.agent.ai());
-    // the caller's model and effort go with its AI
     let same_ai = ai == caller.agent.ai();
-    let model = model.or_else(|| if same_ai { caller.agent.model() } else { None });
-    let effort = effort.or_else(|| if same_ai { caller.agent.last_ask().effort } else { None });
+    let model = model.or_else(|| same_ai.then(|| caller.agent.model()).flatten());
+    let effort = effort.or_else(|| same_ai.then(|| caller.agent.last_ask().effort).flatten());
     let full = runtime == access::Runtime::FullAccess;
     let chat = agents::new_agent(Some(&ai)).ok_or_else(|| fail("capability_denied", "Fridae is at its chat limit. Close a chat first."))?;
     chat.rename(&title);
-    if let Some(p) = &project {
-        chat.set_project(p);
-    }
+    if let Some(p) = &project { chat.set_project(p); }
     chat.set_pick(model.as_deref(), effort.as_deref());
-    if let Some(acc) = &account {
-        if let Err(e) = chat.pick_account(acc) {
-            agents::remove_agent(&chat.id);
-            return Err(fail("invalid_request", e));
-        }
+    if let Some(acc) = &account && let Err(e) = chat.pick_account(acc) {
+        agents::remove_agent(&chat.id);
+        return Err(fail("invalid_request", e));
     }
     chat.set_mode_for_launch(full);
     if let Some(ref owner_id) = owner_agent_id {
@@ -907,29 +563,20 @@ fn launch(call: &Call, args: &Map<String, Value>) -> Outcome {
         crate::server_hooks::register_chat_agent(&chat.id, owner_id);
     }
     call.links(vec![chip(&chat)]);
-    let run = match &message {
-        Some(m) => {
-            let (a, m, ask) = (chat.clone(), m.clone(), Ask { full, model: model.clone(), effort: effort.clone(), from: Sender::Chat(caller.agent.id.clone()), ..Default::default() });
-            std::thread::spawn(move || a.ask(&m, &ask));
-            started_run(&chat, 0.0, Duration::from_secs(1))
-        }
-        None => None,
-    };
-    // the project's name and link with the chat's: enough to answer the user without another call
+    let run = message.as_ref().and_then(|m| {
+        let (a, m, ask) = (chat.clone(), m.clone(), Ask { full, model: model.clone(), effort: effort.clone(), from: Sender::Chat(caller.agent.id.clone()), ..Default::default() });
+        std::thread::spawn(move || a.ask(&m, &ask));
+        started_run(&chat, 0.0, Duration::from_secs(1))
+    });
     let project_item = project.as_deref().map(|p| {
-        let (id, name) = (project_id(p), crate::projects::describe(p)["name"].as_str().unwrap_or("").to_string());
+        let (id, name) = (project_id(p), projects::describe(p)["name"].as_str().unwrap_or("").to_string());
         json!({"projectId": id, "name": name, "link": crate::app_mcp::project_link(&id, &name)})
     });
     Ok(json!({
-        "chatId": chat.id,
-        "link": link_of(&chat),
-        "projectId": project.as_deref().map(project_id),
-        "project": project_item,
-        "modelSelection": selection_of(&chat),
-        "runId": run,
+        "chatId": chat.id, "link": link_of(&chat), "projectId": project.as_deref().map(project_id),
+        "project": project_item, "modelSelection": selection_of(&chat), "runId": run,
         "status": if message.is_some() { "running" } else { "idle" },
-        "agentOwned": owner_agent_id.is_some(),
-        "ownerAgentId": owner_agent_id,
+        "agentOwned": owner_agent_id.is_some(), "ownerAgentId": owner_agent_id,
     }))
 }
 
@@ -938,43 +585,27 @@ fn send(call: &Call, args: &Map<String, Value>) -> Outcome {
     let message = opt_text(args, "message")?.filter(|m| !m.trim().is_empty()).ok_or_else(|| fail("invalid_request", "Pass a message."))?;
     max_len("message", &message, MAX_MESSAGE)?;
     let mode_str = opt_choice(args, "mode", &["auto", "restart"])?.unwrap_or_else(|| "auto".into());
-    if let Some(raw_target) = text(args, "chatId")
-        && let Some(res) = relay_remote_chat(call, raw_target, |m, r| crate::chat_relay::send_remote_chat(m, r, &message, &mode_str, &caller.agent.id, caller.limits.runtime.as_str()), |out, _| out["title"].as_str().unwrap_or("Chat").to_string())
-    {
-        return res;
-    }
+    if let Some(raw) = text(args, "chatId")
+        && let Some(res) = relay_remote_chat(call, raw, |m, r| crate::chat_relay::send_remote_chat(m, r, &message, &mode_str, &caller.agent.id, caller.limits.runtime.as_str()), |o, _| o["title"].as_str().unwrap_or("Chat").into())
+    { return res; }
     let target = access::resolve_chat(&caller, text(args, "chatId"), false)?;
-    if target.id == caller.agent.id {
-        return Err(fail("invalid_request", "A chat cannot send to itself."));
-    }
+    if target.id == caller.agent.id { return Err(fail("invalid_request", "A chat cannot send to itself.")); }
     access::target_within(&caller, &target)?;
-    // a chat that only mirrors one of Gemini's own helpers is never sent anything, nor stopped for a restart
-    if let Some(why) = target.refuses_messages() {
-        return Err(fail("invalid_request", why));
-    }
-    let restart = mode_str == "restart";
+    if let Some(why) = target.refuses_messages() { return Err(fail("invalid_request", why)); }
     call.links(vec![chip(&target)]);
-    // the target's own mode, never the caller's
     let own = target.last_ask();
-    // sent by the calling chat, never the user: it is not learned from or counted as theirs (`agents::sender_of`)
-    let ask = Ask { full: own.full, studio: own.studio, model: own.model.clone(), effort: own.effort.clone(), from: Sender::Chat(caller.agent.id.clone()), ..Default::default() };
+    let ask = Ask { full: own.full, studio: own.studio, model: own.model, effort: own.effort, from: Sender::Chat(caller.agent.id.clone()), ..Default::default() };
     let mut restarted = false;
-    if restart && target.is_working() {
+    if mode_str == "restart" && target.is_working() {
         target.stop();
         crate::studio_undo::pause_if_lead(&target);
         let end = Instant::now() + Duration::from_secs(5);
-        while target.is_working() && Instant::now() < end {
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        while target.is_working() && Instant::now() < end { std::thread::sleep(Duration::from_millis(50)); }
         restarted = true;
     }
     let before = target.turn_started();
-    let delivery = if target.is_working() {
-        // held behind the running turn (returns at once)
-        target.ask(&message, &ask);
-        "queued"
-    } else {
-        let (a, m) = (target.clone(), message.clone());
+    let delivery = if target.is_working() { target.ask(&message, &ask); "queued" } else {
+        let (a, m) = (target.clone(), message);
         std::thread::spawn(move || a.ask(&m, &ask));
         if restarted { "restarted" } else { "started" }
     };
@@ -986,24 +617,16 @@ fn interrupt(call: &Call, args: &Map<String, Value>) -> Outcome {
     let caller = access::writing_caller(call.scope)?;
     opt_text(args, "reason")?;
     opt_bool(args, "stop")?;
-    if let Some(raw_target) = text(args, "chatId")
-        && let Some(res) = relay_remote_chat(call, raw_target, |m, r| crate::chat_relay::interrupt_remote_chat(m, r, &caller.agent.id, caller.limits.runtime.as_str()), |out, _| out["title"].as_str().unwrap_or("Chat").to_string())
-    {
-        return res;
-    }
-    let target = access::resolve_chat(&caller, text(args, "chatId"), false)?;
-    access::target_within(&caller, &target)?;
+    if let Some(raw) = text(args, "chatId")
+        && let Some(res) = relay_remote_chat(call, raw, |m, r| crate::chat_relay::interrupt_remote_chat(m, r, &caller.agent.id, caller.limits.runtime.as_str()), |o, _| o["title"].as_str().unwrap_or("Chat").into())
+    { return res; }
+    let target = resolve_writable_target(&caller, args, false)?;
     call.links(vec![chip(&target)]);
     let current = run_id(target.turn_started());
-    if !target.is_working() {
-        return Ok(json!({"chatId": target.id, "runId": null, "status": "no_active_run"}));
+    if !target.is_working() { return Ok(json!({"chatId": target.id, "runId": null, "status": "no_active_run"})); }
+    if let Some(run) = text(args, "runId") && current.as_deref() != Some(run) {
+        return Err(fail("run_not_found", "That run is not the chat's running turn. Leave runId out for the newest."));
     }
-    if let Some(run) = text(args, "runId") {
-        if current.as_deref() != Some(run) {
-            return Err(fail("run_not_found", "That run is not the chat's running turn. Leave runId out for the newest."));
-        }
-    }
-    // as the window's Stop: a studio run's Lead is paused too
     target.stop_with_helpers();
     crate::studio_undo::pause_if_lead(&target);
     Ok(json!({"chatId": target.id, "runId": current, "status": "interrupt_requested"}))
@@ -1012,15 +635,10 @@ fn interrupt(call: &Call, args: &Map<String, Value>) -> Outcome {
 fn update(call: &Call, args: &Map<String, Value>) -> Outcome {
     let caller = access::writing_caller(call.scope)?;
     opt_choice(args, "action", &["rename"])?.ok_or_else(|| fail("invalid_request", "Pass action: 'rename'."))?;
-    let target = access::resolve_chat(&caller, text(args, "chatId"), true)?;
-    access::target_within(&caller, &target)?;
-    if agents::is_protected_standing_chat(&target.id) {
-        return Err(fail("invalid_request", "Director's standing chat cannot be renamed."));
-    }
+    let target = resolve_writable_target(&caller, args, true)?;
+    if agents::is_protected_standing_chat(&target.id) { return Err(fail("invalid_request", "Director's standing chat cannot be renamed.")); }
     let title = text(args, "title").ok_or_else(|| fail("invalid_request", "Pass a title."))?;
-    if !target.rename(title) {
-        return Err(fail("invalid_request", "Pass a title."));
-    }
+    if !target.rename(title) { return Err(fail("invalid_request", "Pass a title.")); }
     call.links(vec![chip(&target)]);
     Ok(json!({"chatId": target.id, "link": link_of(&target), "title": target.name()}))
 }
@@ -1033,31 +651,21 @@ fn organize(call: &Call, args: &Map<String, Value>) -> Outcome {
         let chat = match agents::get(&id) {
             Some(open) => open,
             None => {
-                if saved_file(&id).is_none() {
-                    return Err(access::chat_not_found(&id));
-                }
+                if saved_file(&id).is_none() { return Err(access::chat_not_found(&id)); }
                 agents::open_chat(&id).ok_or_else(|| fail("capability_denied", "Fridae is at its chat limit. Close a chat first."))?
             }
         };
         call.links(vec![chip(&chat)]);
         return Ok(json!({"chatId": chat.id, "link": link_of(&chat), "closed": false}));
     }
-    let target = access::resolve_chat(&caller, text(args, "chatId"), true)?;
-    access::target_within(&caller, &target)?;
-    if agents::is_protected_standing_chat(&target.id) {
-        return Err(fail("invalid_request", "Director's standing chat is permanent and cannot be archived."));
-    }
+    let target = resolve_writable_target(&caller, args, true)?;
+    if agents::is_protected_standing_chat(&target.id) { return Err(fail("invalid_request", "Director's standing chat is permanent and cannot be archived.")); }
     call.links(vec![chip(&target)]);
     if target.id == caller.agent.id {
-        // this chat: closed once its turn is over (the turn that called this is still running)
         let me = target.clone();
         std::thread::spawn(move || {
-            while me.is_working() && !me.is_closed() {
-                std::thread::sleep(Duration::from_millis(250));
-            }
-            if !me.is_closed() {
-                agents::remove_agent(&me.id);
-            }
+            while me.is_working() && !me.is_closed() { std::thread::sleep(Duration::from_millis(250)); }
+            if !me.is_closed() { agents::remove_agent(&me.id); }
         });
         return Ok(json!({"chatId": target.id, "link": link_of(&target), "closesWhenTurnEnds": true}));
     }
@@ -1075,21 +683,14 @@ fn configure(call: &Call, args: &Map<String, Value>) -> Outcome {
         let (ai, model, effort, account) = selection_arg(args)?;
         let was = target.ai();
         let ai = ai.unwrap_or_else(|| was.clone());
-        if ai != was {
-            target.switch_ai(&ai).map_err(|e| fail("thread_not_sendable", e))?;
-        }
-        // a model or effort not given is kept while the AI stays (a new AI starts on its own defaults)
-        let kept = target.last_ask();
-        let same = ai == was;
-        let model = model.or_else(|| if same { kept.model.clone() } else { None });
-        let effort = effort.or_else(|| if same { kept.effort.clone() } else { None });
+        if ai != was { target.switch_ai(&ai).map_err(|e| fail("thread_not_sendable", e))?; }
+        let (kept, same) = (target.last_ask(), ai == was);
+        let model = model.or_else(|| same.then_some(kept.model).flatten());
+        let effort = effort.or_else(|| same.then_some(kept.effort).flatten());
         target.set_pick(model.as_deref(), effort.as_deref());
-        if let Some(acc) = &account {
-            target.pick_account(acc).map_err(|e| fail("invalid_request", e))?;
-        }
+        if let Some(acc) = &account { target.pick_account(acc).map_err(|e| fail("invalid_request", e))?; }
     }
-    let limits = access::limits_of(&target);
-    Ok(json!({"chatId": target.id, "modelSelection": selection_of(&target), "runtimeMode": limits.runtime.as_str(), "interactionMode": "default"}))
+    Ok(json!({"chatId": target.id, "modelSelection": selection_of(&target), "runtimeMode": access::limits_of(&target).runtime.as_str(), "interactionMode": "default"}))
 }
 
 fn queue(call: &Call, args: &Map<String, Value>) -> Outcome {
@@ -1103,7 +704,7 @@ fn queue(call: &Call, args: &Map<String, Value>) -> Outcome {
     match action.as_str() {
         "list" => {
             let limit = opt_int(args, "limit", 1, 100)?.unwrap_or(20) as usize;
-            let all: Vec<Value> = items.iter().map(|(id, t)| json!({"queuedId": id, "text": t.chars().take(200).collect::<String>(), "truncated": t.chars().count() > 200})).collect();
+            let all: Vec<_> = items.iter().map(|(id, t)| json!({"queuedId": id, "text": t.chars().take(200).collect::<String>(), "truncated": t.chars().count() > 200})).collect();
             let (shown, next) = page(&all, cursor_of(args)?, limit);
             Ok(json!({"items": shown, "nextCursor": next}))
         }
@@ -1115,9 +716,7 @@ fn queue(call: &Call, args: &Map<String, Value>) -> Outcome {
         _ => {
             access::target_within(&caller, &target)?;
             let id = qid()?;
-            if !target.unqueue(id) {
-                return Err(gone());
-            }
+            if !target.unqueue(id) { return Err(gone()); }
             Ok(json!({"chatId": target.id, "queuedId": id, "cancelled": true}))
         }
     }

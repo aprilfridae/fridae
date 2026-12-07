@@ -1,33 +1,20 @@
-//! Studio mode, the app's side: the Review tab's listing, the user's decisions on review items, and starting, pausing
-//! and resuming a game's run. The files belong to rbxstage.py (the agents' `rbx_stage`), and are read and written here
-//! exactly as it does, under the same per-project lock (fridae_lock), keeping keys this file does not know:
-//!
-//!   <project>/.fridae/studio.json        the run: {"on", "stage", "stages", "gates", "max_experts", "lead", "idea",
-//!                                         "started", "paused", "read_decisions", "note"?, "checkpoints"?, "ended"?}
-//!                                         ("checkpoints" belong to studio_undo.rs)
-//!   <project>/.fridae/review/<id>.json   one review item: {"id", "stage", "expert", "title", "summary", "media",
-//!                                         "blocking", "status", "note", "created", "decided", "replaces", "by_chat"}
-//!   <project>/.fridae/review/<id>/       its pictures and clips (the names in "media")
-//!
-//! A decision only sets "status", "note" and "decided"; rbxstage hands it to the Lead as `id:status`. The app also
-//! sends the Lead a short message so a run waiting at a gate goes on. The watcher (studio_watch.rs) tells the window
-//! when items or runs change.
-
-use std::{
-    collections::HashMap,
-    fs,
-    path::{Path, PathBuf},
-    sync::{Arc, LazyLock, Mutex},
-    thread,
-    time::SystemTime,
-};
-
-use serde_json::{Value, json};
+//! Studio mode: Review tab listing, user review decisions, and starting, pausing, resuming, and ending runs.
+//! Files under `<project>/.fridae/` (`studio.json`, `review/<id>.json`, `review/<id>/`) are shared with `rbxstage.py`
+//! under `fridae_lock`, preserving unknown keys.
 
 use crate::{
     agents::{self, Agent, Ask},
     board, fridae_lock, paths, projects,
     promo::valid_id,
+};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, LazyLock, Mutex, MutexGuard},
+    thread,
+    time::SystemTime,
 };
 
 pub const STAGES: [&str; 6] = ["idea", "design", "build", "test", "launch", "promote"];
@@ -35,62 +22,54 @@ const DEFAULT_GATES: [&str; 2] = ["design", "launch"];
 const NOTE_MAX: usize = 600;
 const IDEA_MAX: usize = 4000;
 const ALREADY: &str = "This project already has a studio run. Resume it from its Lead's chat.";
+const NO_SLOT: &str = "All agent slots are in use. Close a chat, then try again.";
+const NO_RUN: &str = "This project has no studio run to resume.";
+const NO_RUN_TO_END: &str = "This project has no studio run going to end.";
 
-/// Review item files the app wrote itself, and their times, shared with the watcher so it does not report them.
+/// Review item files written by the app and their mtimes, shared with `studio_watch`.
 pub(crate) static SEEN: LazyLock<Mutex<HashMap<PathBuf, SystemTime>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
-pub fn run_file(project: &Path) -> PathBuf {
-    project.join(".fridae").join("studio.json")
-}
-
-pub(crate) fn review_dir(project: &Path) -> PathBuf {
-    project.join(".fridae").join("review")
-}
-
-pub(crate) fn read_obj(path: &Path) -> Option<Value> {
-    serde_json::from_str::<Value>(&fs::read_to_string(path).ok()?).ok().filter(Value::is_object)
-}
-
-pub(crate) fn mtime(path: &Path) -> Option<SystemTime> {
-    fs::metadata(path).and_then(|m| m.modified()).ok()
-}
+pub fn run_file(project: &Path) -> PathBuf { project.join(".fridae").join("studio.json") }
+pub(crate) fn review_dir(project: &Path) -> PathBuf { project.join(".fridae").join("review") }
+pub(crate) fn read_obj(path: &Path) -> Option<Value> { serde_json::from_str::<Value>(&fs::read_to_string(path).ok()?).ok().filter(Value::is_object) }
+pub(crate) fn mtime(path: &Path) -> Option<SystemTime> { fs::metadata(path).and_then(|m| m.modified()).ok() }
+pub fn read_run(project: &Path) -> Option<Value> { read_obj(&run_file(project)) }
+fn seen_lock() -> MutexGuard<'static, HashMap<PathBuf, SystemTime>> { SEEN.lock().unwrap_or_else(|e| e.into_inner()) }
+fn err_json(e: impl std::fmt::Display) -> Value { json!({"ok": false, "error": e.to_string()}) }
+fn not_ours() -> Value { err_json("That is not one of your projects.") }
+pub(crate) fn answer(r: Result<Value, String>) -> Value { r.unwrap_or_else(err_json) }
+fn known_paths() -> Vec<String> { projects::list().iter().filter_map(|p| p["path"].as_str().map(str::to_string)).collect() }
 
 pub(crate) fn write_json(path: &Path, v: &Value) -> Result<(), String> {
     crate::store_util::atomic_write_json_pretty(path, v, false).map_err(|_| "Could not save the project's studio run files.".into())
 }
 
-/// Change studio.json under the project's lock: `f` gets the run (Null when there is none or it does not read) and
-/// says whether to save it, which is done through a temporary file.
+/// Mutate `studio.json` under the per-project lock; saves when `f` returns `(true, _)`.
 pub fn change_run<T>(project: &Path, f: impl FnOnce(&mut Value) -> (bool, T)) -> Result<T, String> {
     let _lock = fridae_lock::acquire(project)?;
     let file = run_file(project);
     let mut run = read_obj(&file).unwrap_or(Value::Null);
     let (save, out) = f(&mut run);
-    if save {
-        write_json(&file, &run)?;
-    }
+    if save { write_json(&file, &run)?; }
     Ok(out)
 }
 
-pub fn read_run(project: &Path) -> Option<Value> {
-    read_obj(&run_file(project))
-}
-
-/// The review item files in a project: (id, path).
 pub(crate) fn item_files(project: &Path) -> Vec<(String, PathBuf)> {
-    let entries = fs::read_dir(review_dir(project)).into_iter().flatten().flatten().map(|e| e.path());
-    entries
+    fs::read_dir(review_dir(project)).into_iter().flatten().flatten().map(|e| e.path())
         .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
-        .filter_map(|p| Some((p.file_stem()?.to_string_lossy().to_string(), p)))
-        .filter(|(id, _)| valid_id(id))
-        .collect()
+        .filter_map(|p| Some((p.file_stem()?.to_string_lossy().into_owned(), p)))
+        .filter(|(id, _)| valid_id(id)).collect()
 }
 
-/// The items the Review tab shows: newest first, without the ones a newer version replaced. Files that do not read
-/// (still being written) are left out.
+pub(crate) fn unique_dir(root: &Path, stem: &str) -> PathBuf {
+    let (mut dest, mut n) = (root.join(stem), 1);
+    while dest.exists() { n += 1; dest = root.join(format!("{stem}-{n}")); }
+    dest
+}
+
+/// Active (non-superseded) review items for a project, newest first.
 pub fn items(project: &Path) -> Vec<Value> {
-    let mut out: Vec<Value> =
-        item_files(project).into_iter().filter_map(|(_, p)| read_obj(&p)).filter(|i| i["id"].is_string() && i["status"] != "superseded").collect();
+    let mut out: Vec<_> = item_files(project).into_iter().filter_map(|(_, p)| read_obj(&p)).filter(|i| i["id"].is_string() && i["status"] != "superseded").collect();
     out.sort_by(|a, b| b["created"].as_f64().unwrap_or(0.0).total_cmp(&a["created"].as_f64().unwrap_or(0.0)));
     out
 }
@@ -99,216 +78,140 @@ fn sha1(data: &[u8]) -> [u8; 20] {
     let mut h: [u32; 5] = [0x6745_2301, 0xEFCD_AB89, 0x98BA_DCFE, 0x1032_5476, 0xC3D2_E1F0];
     let mut msg = data.to_vec();
     msg.push(0x80);
-    while msg.len() % 64 != 56 {
-        msg.push(0);
-    }
+    while msg.len() % 64 != 56 { msg.push(0); }
     msg.extend_from_slice(&((data.len() as u64).wrapping_mul(8)).to_be_bytes());
     for block in msg.chunks(64) {
         let mut w = [0u32; 80];
-        for (i, word) in block.chunks(4).enumerate() {
-            w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
-        }
-        for i in 16..80 {
-            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
-        }
+        for (i, word) in block.chunks_exact(4).enumerate() { w[i] = u32::from_be_bytes(word.try_into().unwrap()); }
+        for i in 16..80 { w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1); }
         let [mut a, mut b, mut c, mut d, mut e] = h;
-        for (i, wi) in w.iter().enumerate() {
+        for (i, &wi) in w.iter().enumerate() {
             let (f, k) = match i {
                 0..=19 => ((b & c) | (!b & d), 0x5A82_7999),
                 20..=39 => (b ^ c ^ d, 0x6ED9_EBA1),
                 40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1B_BCDC),
                 _ => (b ^ c ^ d, 0xCA62_C1D6),
             };
-            let t = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(*wi);
+            let t = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(wi);
             (e, d, c, b, a) = (d, c, b.rotate_left(30), a, t);
         }
-        for (x, y) in h.iter_mut().zip([a, b, c, d, e]) {
-            *x = x.wrapping_add(y);
-        }
+        for (x, y) in h.iter_mut().zip([a, b, c, d, e]) { *x = x.wrapping_add(y); }
     }
     let mut out = [0u8; 20];
-    for (i, x) in h.iter().enumerate() {
-        out[i * 4..i * 4 + 4].copy_from_slice(&x.to_be_bytes());
-    }
+    for (i, x) in h.iter().enumerate() { out[i * 4..i * 4 + 4].copy_from_slice(&x.to_be_bytes()); }
     out
 }
 
-/// The name a project goes by in media addresses: the first 12 hex characters of the SHA-1 of its path.
+/// First 12 hex characters of the SHA-1 of `project`, used in review media URLs.
 pub fn project_key(project: &str) -> String {
-    sha1(project.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>()[..12].to_string()
+    sha1(project.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>()[..12].into()
 }
 
 fn media_type(name: &str) -> Option<&'static str> {
     match Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase().as_str() {
-        "png" => Some("image/png"),
-        "jpg" | "jpeg" => Some("image/jpeg"),
-        "webp" => Some("image/webp"),
-        "mp4" => Some("video/mp4"),
-        "mov" => Some("video/quicktime"),
-        _ => None,
+        "png" => Some("image/png"), "jpg" | "jpeg" => Some("image/jpeg"), "webp" => Some("image/webp"),
+        "mp4" => Some("video/mp4"), "mov" => Some("video/quicktime"), _ => None,
     }
 }
 
-/// The file `/media/review/<key>/<id>/<file>` may serve: one of the item's own pictures or clips, in its folder under
-/// a known project's `.fridae/review/`, and nothing else.
 fn media_in(known: &[String], key: &str, id: &str, file: &str) -> Option<(PathBuf, &'static str)> {
-    if !valid_id(id) || !valid_id(file) {
-        return None;
-    }
+    if !valid_id(id) || !valid_id(file) { return None; }
     let ctype = media_type(file)?;
-    let project = known.iter().find(|p| project_key(p) == key)?;
-    let review = review_dir(Path::new(project));
-    let item = read_obj(&review.join(format!("{id}.json")))?;
-    if !item["media"].as_array()?.iter().any(|m| m.as_str() == Some(file)) {
+    let review = review_dir(Path::new(known.iter().find(|p| project_key(p) == key)?));
+    if !read_obj(&review.join(format!("{id}.json")))?["media"].as_array()?.iter().any(|m| m.as_str() == Some(file)) {
         return None;
     }
     let path = review.join(id).join(file);
-    // a link planted in the folder may not lead out of it
-    let (real, root) = (path.canonicalize().ok()?, review.canonicalize().ok()?);
-    real.starts_with(&root).then_some((path, ctype))
+    (path.canonicalize().ok()?.starts_with(review.canonicalize().ok()?)).then_some((path, ctype))
 }
 
-fn known_paths() -> Vec<String> {
-    projects::list().iter().filter_map(|p| p["path"].as_str().map(str::to_string)).collect()
-}
+/// Resolve a review media file `/media/review/<key>/<id>/<file>` within a known project.
+pub fn media(key: &str, id: &str, file: &str) -> Option<(PathBuf, &'static str)> { media_in(&known_paths(), key, id, file) }
 
-pub fn media(key: &str, id: &str, file: &str) -> Option<(PathBuf, &'static str)> {
-    media_in(&known_paths(), key, id, file)
-}
-
-/// Save an item the app changed, noting the new file time so the watcher does not take it for news.
 fn write_item(path: &Path, item: &Value, seen: &mut HashMap<PathBuf, SystemTime>) -> Result<(), String> {
     write_json(path, item)?;
-    if let Some(m) = mtime(path) {
-        seen.insert(path.to_path_buf(), m);
-    }
+    if let Some(m) = mtime(path) { seen.insert(path.to_path_buf(), m); }
     Ok(())
 }
 
 fn clean_note(note: &str) -> Result<String, String> {
     let note = note.trim();
-    if note.chars().count() > NOTE_MAX {
-        return Err(format!("Keep the note to {NOTE_MAX} characters or fewer."));
-    }
-    Ok(note.to_string())
+    if note.chars().count() > NOTE_MAX { return Err(format!("Keep the note to {NOTE_MAX} characters or fewer.")); }
+    Ok(note.into())
 }
 
-/// The user approves an item, or asks for a change (`approve` false, with a note). Only an item still waiting can be
-/// decided: checked and written under the lock. Returns the message for the Lead.
 #[cfg(test)]
 fn decide<S: std::ops::DerefMut<Target = HashMap<PathBuf, SystemTime>>>(project: &Path, id: &str, approve: bool, note: &str, seen: impl FnOnce() -> S) -> Result<String, String> {
     decide_only(project, id, approve, note, seen).map(|d| d.land(project))
 }
 
-/// An answer written, and what follows from it once no lock is held: a swarm's merge to land.
-struct Decided {
-    approve: bool,
-    title: String,
-    note: String,
-    swarm: Option<Value>,
-}
+struct Decided { approve: bool, title: String, note: String, swarm: Option<Value> }
 
 impl Decided {
-    /// A swarm's verified work reaches the project's branch here, with the user's yes, and nowhere else. Never called
-    /// under a lock: a merge can take a while. Returns the message for the Lead.
     #[cfg(test)]
-    fn land(self, project: &Path) -> String {
-        self.land_both(project).0
-    }
+    fn land(self, project: &Path) -> String { self.land_both(project).0 }
 
-    /// `land`, with the card's fixed message as well (`Approved: <title>` or `Changes asked for: <title>: <note>`,
-    /// what a swarm's merge says on a line of its own after it): (the Lead's line, the user's message).
     fn land_both(self, project: &Path) -> (String, String) {
         let card = if self.approve { format!("Approved: {}", self.title) } else { format!("Changes asked for: {}: {}", self.title, self.note) };
         let landed = self.swarm.map(|item| crate::swarm::land(&project.display().to_string(), &item)).unwrap_or_default();
         let message = if landed.is_empty() { card } else { format!("{card}\n\n{landed}") };
-        let landed = if landed.is_empty() { landed } else { format!(" {landed}") };
-        let line = if self.approve { format!("Review: {} \u{2014} approved{landed}", self.title) } else { format!("Review: {} \u{2014} change: {}", self.title, self.note) };
+        let suffix = if landed.is_empty() { landed } else { format!(" {landed}") };
+        let line = if self.approve { format!("Review: {} \u{2014} approved{suffix}", self.title) } else { format!("Review: {} \u{2014} change: {}", self.title, self.note) };
         (line, message)
     }
 }
 
-/// `decide` without its landing, which the caller does once it has let go of `seen`. `seen` (the watcher's note of the
-/// files the app wrote, `SEEN`) is taken only once the project's lock is held: never held while that lock is waited for.
 fn decide_only<S: std::ops::DerefMut<Target = HashMap<PathBuf, SystemTime>>>(project: &Path, id: &str, approve: bool, note: &str, seen: impl FnOnce() -> S) -> Result<Decided, String> {
-    if !valid_id(id) {
-        return Err("That review item is gone.".into());
-    }
+    if !valid_id(id) { return Err("That review item is gone.".into()); }
     let note = clean_note(note)?;
-    if !approve && note.is_empty() {
-        return Err("Say what to change.".into());
-    }
+    if !approve && note.is_empty() { return Err("Say what to change.".into()); }
     let path = review_dir(project).join(format!("{id}.json"));
     let _lock = fridae_lock::acquire(project)?;
     let mut seen = seen();
-    let seen = &mut *seen;
     let Some(mut item) = read_obj(&path) else { return Err("That review item is gone.".into()) };
-    if item["status"] != "waiting" {
-        return Err("Already answered.".into());
-    }
-    item["status"] = json!(if approve { "approved" } else { "changes" });
-    item["note"] = json!(note);
-    item["decided"] = json!(paths::now_secs());
-    write_item(&path, &item, seen)?;
-    if approve && item["blocking"] == true {
-        supersede_older_changes(project, &item, seen);
-    }
+    if item["status"] != "waiting" { return Err("Already answered.".into()); }
+    (item["status"], item["note"], item["decided"]) = (json!(if approve { "approved" } else { "changes" }), json!(note), json!(paths::now_secs()));
+    write_item(&path, &item, &mut seen)?;
+    if approve && item["blocking"] == true { supersede_older_changes(project, &item, &mut seen); }
     let title = item["title"].as_str().unwrap_or("").trim().to_string();
-    let swarm = (approve && item["swarm"].is_string()).then_some(item);
-    Ok(Decided { approve, title, note, swarm })
+    Ok(Decided { approve, title, note, swarm: (approve && item["swarm"].is_string()).then_some(item) })
 }
 
-/// A blocking item was approved: older blocking items of the same stage still marked "changes" (a redo filed without
-/// `replaces`) are superseded by it, so they cannot hold the gate shut. Call under the lock.
 fn supersede_older_changes(project: &Path, approved: &Value, seen: &mut HashMap<PathBuf, SystemTime>) {
     let created = approved["created"].as_f64().unwrap_or(0.0);
     for (id, path) in item_files(project) {
         let Some(mut old) = read_obj(&path) else { continue };
-        let older = old["created"].as_f64().unwrap_or(0.0) < created;
-        if id != approved["id"].as_str().unwrap_or("") && older && old["status"] == "changes" && old["blocking"] == true && old["stage"] == approved["stage"] {
-            old["status"] = json!("superseded");
-            old["superseded_by"] = approved["id"].clone();
+        if id != approved["id"].as_str().unwrap_or("") && old["created"].as_f64().unwrap_or(0.0) < created
+            && old["status"] == "changes" && old["blocking"] == true && old["stage"] == approved["stage"]
+        {
+            (old["status"], old["superseded_by"]) = (json!("superseded"), approved["id"].clone());
             let _ = write_item(&path, &old, seen);
         }
     }
 }
 
-/// Approve the waiting items the user saw (`ids`, the ones on screen) that do not block the run. Returns how many.
-/// A swarm's merge item is left for its own approval: approving it merges the team's work (`decide`), which a
-/// sweep of many items must never do unseen, nor mark approved without merging.
 fn approve_all<S: std::ops::DerefMut<Target = HashMap<PathBuf, SystemTime>>>(project: &Path, ids: &[String], seen: impl FnOnce() -> S) -> Result<usize, String> {
     let _lock = fridae_lock::acquire(project)?;
     let mut seen = seen();
-    let seen = &mut *seen;
-    let now = paths::now_secs();
-    let mut n = 0;
+    let (now, mut n) = (paths::now_secs(), 0);
     for (id, path) in item_files(project) {
-        if !ids.contains(&id) {
-            continue; // filed after the user looked: it waits for its own look
-        }
+        if !ids.contains(&id) { continue; }
         let Some(mut item) = read_obj(&path) else { continue };
-        if item["status"] != "waiting" || item["blocking"].as_bool().unwrap_or(false) || item["swarm"].is_string() {
-            continue;
-        }
-        item["status"] = json!("approved");
-        item["note"] = json!("");
-        item["decided"] = json!(now);
-        write_item(&path, &item, seen)?;
+        if item["status"] != "waiting" || item["blocking"].as_bool().unwrap_or(false) || item["swarm"].is_string() { continue; }
+        (item["status"], item["note"], item["decided"]) = (json!("approved"), json!(""), json!(now));
+        write_item(&path, &item, &mut seen)?;
         n += 1;
     }
     Ok(n)
 }
 
-/// Gates and experts at once from a request, checked: gates are stages (kept in stage order), experts 1 to 4.
 fn settings_from(body: &Value) -> Result<(Option<Vec<String>>, Option<u64>), String> {
     let gates = match body.get("gates") {
         None | Some(Value::Null) => None,
         Some(Value::Array(list)) => {
-            let names: Vec<&str> = list.iter().map(|g| g.as_str().unwrap_or("")).collect();
-            if names.iter().any(|g| !STAGES.contains(g)) {
-                return Err(format!("Gates must be stages: {}.", STAGES.join(", ")));
-            }
-            Some(STAGES.iter().filter(|s| names.contains(s)).map(|s| s.to_string()).collect())
+            let names: Vec<_> = list.iter().map(|g| g.as_str().unwrap_or("")).collect();
+            if names.iter().any(|g| !STAGES.contains(g)) { return Err(format!("Gates must be stages: {}.", STAGES.join(", "))); }
+            Some(STAGES.iter().filter(|s| names.contains(s)).map(|s| (*s).into()).collect())
         }
         Some(_) => return Err("Gates must be a list of stages.".into()),
     };
@@ -319,35 +222,22 @@ fn settings_from(body: &Value) -> Result<(Option<Vec<String>>, Option<u64>), Str
     Ok((gates, max))
 }
 
-/// Every stage done: the run is over and a new one may start.
 fn finished(run: &Value) -> bool {
     let stages = run["stages"].as_array().cloned().unwrap_or_default();
     STAGES.iter().all(|s| stages.iter().any(|e| e["id"] == *s && e["status"] == "done"))
 }
 
-pub(crate) fn running(run: &Value) -> bool {
-    run["on"] == true && !finished(run)
-}
+pub(crate) fn running(run: &Value) -> bool { run["on"] == true && !finished(run) }
 
 fn can_start(project: &Path) -> Result<(), String> {
-    if !project.is_dir() {
-        return Err("That project's folder is missing.".into());
-    }
-    match read_run(project) {
-        Some(run) if running(&run) => Err(ALREADY.into()),
-        _ => Ok(()),
-    }
+    if !project.is_dir() { return Err("That project's folder is missing.".into()); }
+    if read_run(project).is_some_and(|r| running(&r)) { Err(ALREADY.into()) } else { Ok(()) }
 }
 
-/// A new run, as rbxstage's `_new_run` makes it, but on. Decisions on items still in the review folder (ones the
-/// archive could not move) count as read, so the new Lead is not handed them.
 fn fresh_run(project: &Path, idea: &str, gates: Vec<String>, max_experts: u64, lead: &str) -> Value {
-    let read: Vec<String> = item_files(project)
-        .into_iter()
-        .filter_map(|(_, p)| read_obj(&p))
-        .filter(|i| i["status"] == "approved" || i["status"] == "changes")
-        .map(|i| format!("{}:{}", i["id"].as_str().unwrap_or(""), i["status"].as_str().unwrap_or("")))
-        .collect();
+    let read: Vec<_> = item_files(project).into_iter().filter_map(|(_, p)| read_obj(&p))
+        .filter(|i| matches!(i["status"].as_str(), Some("approved" | "changes")))
+        .map(|i| format!("{}:{}", i["id"].as_str().unwrap_or(""), i["status"].as_str().unwrap_or(""))).collect();
     json!({
         "on": true, "stage": "",
         "stages": STAGES.iter().map(|s| json!({"id": s, "status": "todo", "started": 0, "ended": 0})).collect::<Vec<_>>(),
@@ -356,103 +246,65 @@ fn fresh_run(project: &Path, idea: &str, gates: Vec<String>, max_experts: u64, l
     })
 }
 
-/// Move everything in the review folder to `.fridae/review-archive/<stamp>/` (a free name), each item's file before
-/// its media folder, so a failure never leaves a listed item without its pictures. Returns what could not be moved.
-/// Call under the project's lock.
 fn archive_review(project: &Path, stamp: u64) -> Vec<String> {
-    let entries: Vec<PathBuf> = fs::read_dir(review_dir(project)).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    let entries = fs::read_dir(review_dir(project)).into_iter().flatten().flatten().map(|e| e.path()).collect();
     archive_entries(project, &stamp.to_string(), entries).1
 }
 
-/// Move these review files and folders to `.fridae/review-archive/<stamp>/` (or `<stamp>-2`… when that is taken),
-/// item files before media folders, and a folder only when its item file went. Returns the folder and the names that
-/// could not be moved; nothing is made when there is nothing to move. Call under the project's lock.
+/// Move review files/folders into `.fridae/review-archive/<stamp>/`, item files before media folders.
 pub(crate) fn archive_entries(project: &Path, stamp: &str, mut entries: Vec<PathBuf>) -> (PathBuf, Vec<String>) {
-    let root = project.join(".fridae").join("review-archive");
-    let mut dest = root.join(stamp);
-    let mut n = 1;
-    while dest.exists() {
-        n += 1;
-        dest = root.join(format!("{stamp}-{n}"));
-    }
-    if entries.is_empty() {
-        return (dest, vec![]);
-    }
+    let dest = unique_dir(&project.join(".fridae").join("review-archive"), stamp);
+    if entries.is_empty() { return (dest, vec![]); }
     if fs::create_dir_all(&dest).is_err() {
         return (dest, entries.iter().map(|p| paths::base_name(&p.display().to_string())).collect());
     }
-    // item files first; a folder goes only when its item went (or it has no item file)
     entries.sort_by_key(|p| !p.extension().is_some_and(|e| e == "json"));
-    let mut failed: Vec<String> = Vec::new();
+    let mut failed = Vec::new();
     for path in entries {
-        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        if path.is_dir() && failed.contains(&format!("{name}.json")) {
-            failed.push(name);
-            continue;
-        }
-        if fs::rename(&path, dest.join(&name)).is_err() {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if (path.is_dir() && failed.contains(&format!("{name}.json"))) || fs::rename(&path, dest.join(&name)).is_err() {
             failed.push(name);
         }
     }
     (dest, failed)
 }
 
-/// Under the lock: refuse when a run is going, else archive the last run's review items and write the new run.
-/// Returns a warning when some old review files could not be moved.
 fn write_fresh(project: &Path, idea: &str, gates: Vec<String>, max_experts: u64, lead: &str) -> Result<Option<String>, String> {
     change_run(project, |run| {
-        if running(run) {
-            return (false, Err(ALREADY.to_string()));
-        }
+        if running(run) { return (false, Err(ALREADY.into())); }
         let stamp = run["started"].as_f64().filter(|s| *s > 0.0).unwrap_or_else(paths::now_secs) as u64;
         let failed = archive_review(project, stamp);
-        crate::studio_undo::ensure_gitignore(project); // checkpoints never commit review media
+        crate::studio_undo::ensure_gitignore(project);
         *run = fresh_run(project, idea, gates, max_experts, lead);
         let warning = (!failed.is_empty()).then(|| format!("Could not move these old review files into the archive: {}.", failed.join(", ")));
         (true, Ok(warning))
     })?
 }
 
-/// The run's Lead, when its chat is open in this session.
 pub(crate) fn live_lead(run: &Value) -> Option<Arc<Agent>> {
     run["lead"].as_str().filter(|l| !l.is_empty()).and_then(agents::get)
 }
 
-/// Tell the run's Lead what the user decided. With no live Lead the run is marked paused (Resume starts one, and
-/// rbx_stage hands it the decision). Returns whether a Lead was told.
 fn notify_lead(project: &Path, text: &str) -> bool {
-    if let Some(lead) = read_run(project).as_ref().and_then(live_lead) {
-        lead.wake_studio(text);
-        return true;
-    }
-    let _ = change_run(project, |run| {
-        if !run.is_object() || run["paused"] == true {
-            return (false, ());
-        }
-        run["paused"] = json!(true);
-        (true, ())
+    if let Some(lead) = read_run(project).as_ref().and_then(live_lead) { lead.wake_studio(text); return true; }
+    let _ = change_run(project, |r| {
+        let go = r.is_object() && r["paused"] != true;
+        if go { r["paused"] = json!(true); }
+        (go, ())
     });
     false
 }
 
-/// A new background chat to lead the project's run, "Lead: <project name>".
 fn new_lead_chat(project: &str) -> Option<Arc<Agent>> {
     let name = projects::describe(project)["name"].as_str().unwrap_or("").to_string();
-    agents::new_background_chat(&format!("Lead: {name}"), Some(project.to_string()))
+    agents::new_background_chat(&format!("Lead: {name}"), Some(project.into()))
 }
 
-/// The chat a run starts in: the one the user started it from (`agent`), which must be an idle chat of their own in
-/// this project or in none yet (it then joins the project), or else a new Lead chat. The second value says whether
-/// the chat was made here.
 fn start_lead(project: &str, agent: Option<&str>) -> Result<(Arc<Agent>, bool), String> {
-    let Some(id) = agent.filter(|a| !a.is_empty()) else { return new_lead_chat(project).map(|a| (a, true)).ok_or_else(|| NO_SLOT.to_string()) };
+    let Some(id) = agent.filter(|a| !a.is_empty()) else { return new_lead_chat(project).map(|a| (a, true)).ok_or_else(|| NO_SLOT.into()) };
     let chat = agents::get(id).ok_or("That chat is gone.")?;
-    if chat.role().is_some() {
-        return Err("Only a chat of your own can lead a studio run.".into());
-    }
-    if chat.busy() {
-        return Err("That chat is working. Wait for it to finish, then start the run.".into());
-    }
+    if chat.role().is_some() { return Err("Only a chat of your own can lead a studio run.".into()); }
+    if chat.busy() { return Err("That chat is working. Wait for it to finish, then start the run.".into()); }
     match chat.project() {
         Some(p) if projects::same(&p, project) => {}
         Some(_) => return Err("That chat belongs to another project.".into()),
@@ -461,8 +313,6 @@ fn start_lead(project: &str, agent: Option<&str>) -> Result<(Arc<Agent>, bool), 
     }
     Ok((chat, false))
 }
-
-const NO_SLOT: &str = "All agent slots are in use. Close a chat, then try again.";
 
 fn kickoff(lead: &Arc<Agent>, text: String) {
     let ask = Ask { studio: true, full: true, overnight: true, kickoff: Some("studio".into()), from: agents::Sender::App, ..Default::default() };
@@ -473,58 +323,36 @@ fn kickoff(lead: &Arc<Agent>, text: String) {
 fn start(project: &str, body: &Value) -> Result<Value, String> {
     let dir = Path::new(project);
     let (gates, max) = settings_from(body)?;
-    let gates = gates.unwrap_or_else(|| DEFAULT_GATES.iter().map(|g| g.to_string()).collect());
+    let gates = gates.unwrap_or_else(|| DEFAULT_GATES.iter().map(|g| (*g).into()).collect());
     let idea: String = body["idea"].as_str().unwrap_or("").trim().chars().take(IDEA_MAX).collect();
     can_start(dir)?;
     let (lead, made) = start_lead(project, body["agent"].as_str())?;
     let warning = finish_start(dir, &lead, made, &idea, gates, max.unwrap_or(2))?;
     kickoff(&lead, if idea.is_empty() { "Start a studio run for this project.".into() } else { idea });
     let mut out = json!({"ok": true, "agent": lead.id});
-    if let Some(w) = warning {
-        out["warning"] = json!(w);
-    }
+    if let Some(w) = warning { out["warning"] = json!(w); }
     Ok(out)
 }
 
-/// Write the new run for `lead`; when another request started a run meanwhile, a chat made for this one is closed.
 fn finish_start(dir: &Path, lead: &Arc<Agent>, made: bool, idea: &str, gates: Vec<String>, max: u64) -> Result<Option<String>, String> {
     let wrote = write_fresh(dir, idea, gates, max, &lead.id);
-    if wrote.is_err() && made {
-        agents::remove_agent(&lead.id);
-    }
+    if wrote.is_err() && made { agents::remove_agent(&lead.id); }
     wrote
 }
 
-const NO_RUN: &str = "This project has no studio run to resume.";
-
-/// What Resume found under the lock.
 #[derive(Debug, PartialEq)]
-enum Claim {
-    /// The run is unpaused, and led by the chat given (or still by its live Lead).
-    Ours,
-    /// Another request gave the run a Lead since it was read: this one.
-    Taken(String),
-}
+enum Claim { Ours, Taken(String) }
 
-/// Under the lock: the run must be on and not finished, and still led by `expected` (the Lead read before); then it
-/// is unpaused and, with `new_lead`, handed to that chat.
 fn claim_lead(project: &Path, expected: &str, new_lead: Option<&str>) -> Result<Claim, String> {
     change_run(project, |run| {
-        if !run.is_object() || !running(run) {
-            return (false, Err(NO_RUN.to_string()));
-        }
+        if !run.is_object() || !running(run) { return (false, Err(NO_RUN.into())); }
         let now = run["lead"].as_str().unwrap_or("").to_string();
-        if now != expected {
-            return (false, Ok(Claim::Taken(now)));
-        }
+        if now != expected { return (false, Ok(Claim::Taken(now))); }
         run["paused"] = json!(false);
-        // the reason a run stopped by itself goes with the pause
         if run["note"].as_str().is_some_and(|n| n == "failed" || n.starts_with("limit:")) {
             run.as_object_mut().map(|o| o.remove("note"));
         }
-        if let Some(id) = new_lead {
-            run["lead"] = json!(id);
-        }
+        if let Some(id) = new_lead { run["lead"] = json!(id); }
         (true, Ok(Claim::Ours))
     })?
 }
@@ -536,122 +364,65 @@ fn resume(project: &str) -> Result<Value, String> {
     let expected = run["lead"].as_str().unwrap_or("").to_string();
     let id = match live_lead(&run) {
         Some(lead) => match claim_lead(dir, &expected, None)? {
-            Claim::Ours => {
-                lead.wake_studio("Resume the studio run.");
-                lead.id.clone()
-            }
+            Claim::Ours => { lead.wake_studio("Resume the studio run."); lead.id.clone() }
             Claim::Taken(other) => other,
         },
         None => {
             let chat = new_lead_chat(project).ok_or(NO_SLOT)?;
             match claim_lead(dir, &expected, Some(&chat.id)) {
-                Ok(Claim::Ours) => {
-                    kickoff(&chat, "Adopt this project's studio run and carry on.".into());
-                    chat.id.clone()
-                }
-                Ok(Claim::Taken(other)) => {
-                    agents::remove_agent(&chat.id);
-                    other
-                }
-                Err(e) => {
-                    agents::remove_agent(&chat.id);
-                    return Err(e);
-                }
+                Ok(Claim::Ours) => { kickoff(&chat, "Adopt this project's studio run and carry on.".into()); chat.id.clone() }
+                Ok(Claim::Taken(other)) => { agents::remove_agent(&chat.id); other }
+                Err(e) => { agents::remove_agent(&chat.id); return Err(e); }
             }
         }
     };
     Ok(json!({"ok": true, "agent": id}))
 }
 
-/// Auto-resume a Studio run after a usage-limit reset only when it is still active, paused, and still holds a
-/// `"limit:"` pause note (never overrides a user Stop, manual Resume, or Ended run).
+/// Auto-resume a Studio run after a usage-limit reset only while still paused on a `"limit:"` note.
 pub(crate) fn resume_from_recovery(project: &str) -> Result<Value, String> {
-    let dir = Path::new(project);
-    let can_auto = read_run(dir).is_some_and(|r| {
-        running(&r) && r["paused"] == true && r["note"].as_str().is_some_and(|n| n.starts_with("limit:"))
-    });
-    if !can_auto {
-        return Err("Run is no longer paused on a usage limit.".into());
-    }
+    let can_auto = read_run(Path::new(project)).is_some_and(|r| running(&r) && r["paused"] == true && r["note"].as_str().is_some_and(|n| n.starts_with("limit:")));
+    if !can_auto { return Err("Run is no longer paused on a usage limit.".into()); }
     resume(project)
 }
 
-const NO_RUN_TO_END: &str = "This project has no studio run going to end.";
-
-/// Under the lock: a run that is going is switched off with its end time ("on": false, "ended"); its stages, files,
-/// review items and checkpoints all stay. Returns the Lead's id.
 fn end_run(project: &Path) -> Result<String, String> {
     change_run(project, |run| {
-        if !run.is_object() || !running(run) {
-            return (false, Err(NO_RUN_TO_END.to_string()));
-        }
-        run["on"] = json!(false);
-        run["ended"] = json!(paths::now_secs());
+        if !run.is_object() || !running(run) { return (false, Err(NO_RUN_TO_END.into())); }
+        (run["on"], run["ended"]) = (json!(false), json!(paths::now_secs()));
         run.as_object_mut().map(|o| o.remove("note"));
-        (true, Ok(run["lead"].as_str().unwrap_or("").to_string()))
+        (true, Ok(run["lead"].as_str().unwrap_or("").into()))
     })?
 }
 
-/// End this run: nothing destructive (files and review items stay). The Lead's turn under way and the experts at work
-/// are stopped (a Lead blocked in `rbx_team wait` would otherwise go on spending, and so would its experts), nothing
-/// carries on, and a new run may start (it archives this one's review items as usual). The run is marked ended first,
-/// so a stopped turn's ending already sees it: no carry-on, and held messages go as ordinary ones.
 fn end(project: &str) -> Result<Value, String> {
     crate::orchestrator::LIMIT_RECOVERY.cancel(project);
     let lead = end_run(Path::new(project))?;
-    // the experts are stopped and closed even when the Lead's chat is closed: they would go on spending without it,
-    // and a stopped one left open would only clutter the Lead's chat
-    for expert in agents::helpers_of(&lead) {
-        agents::remove_agent(&expert.id);
-    }
-    if let Some(l) = agents::get(&lead).filter(|_| !lead.is_empty()) {
-        l.end_run();
-        l.stop();
-    }
+    for expert in agents::helpers_of(&lead) { agents::remove_agent(&expert.id); }
+    if let Some(l) = agents::get(&lead).filter(|_| !lead.is_empty()) { l.end_run(); l.stop(); }
     Ok(json!({"ok": true}))
 }
 
-/// Change an existing run's own fields.
 fn set_run(project: &Path, f: impl FnOnce(&mut Value)) -> Result<(), String> {
-    let had = change_run(project, |run| {
-        if !run.is_object() {
-            return (false, false);
-        }
-        f(run);
-        (true, true)
-    })?;
+    let had = change_run(project, |run| if run.is_object() { f(run); (true, true) } else { (false, false) })?;
     if had { Ok(()) } else { Err("This project has no studio run yet.".into()) }
 }
 
-/// The project a request names, as the app's list of projects has it: only folders the user added, and that exist.
 pub(crate) fn project_of(path: &str) -> Option<String> {
     known_paths().into_iter().find(|p| projects::same(p, path)).filter(|p| Path::new(p).is_dir())
 }
 
-fn not_ours() -> Value {
-    json!({"ok": false, "error": "That is not one of your projects."})
-}
-
-pub(crate) fn answer(r: Result<Value, String>) -> Value {
-    r.unwrap_or_else(|e| json!({"ok": false, "error": e}))
-}
-
-/// Whether helper agents (and so a Studio team) work on this AI here (`caps`: it runs experts and keeps to Studio's
-/// rules, and this computer offers it).
 fn helpers_work(ai: &str) -> bool {
     let c = crate::caps::of(ai);
     crate::caps::available(ai) && c.experts && c.modes.studio
 }
 
-/// Roster ids to the names people read ("ui" is "UI builder"): the kit's roster, then the game's own entries over it.
 fn expert_names(kit: &Path, project: &Path) -> serde_json::Map<String, Value> {
     let mut names = serde_json::Map::new();
     for f in [paths::kit_team(kit).join("roster.json"), project.join(".fridae").join("team").join("roster.json")] {
         let list: Value = fs::read_to_string(&f).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
         for e in list.as_array().into_iter().flatten() {
-            if let (Some(id), Some(name)) = (e["id"].as_str(), e["name"].as_str()) {
-                names.insert(id.to_string(), json!(name));
-            }
+            if let (Some(id), Some(name)) = (e["id"].as_str(), e["name"].as_str()) { names.insert(id.into(), json!(name)); }
         }
     }
     names
@@ -664,137 +435,88 @@ pub fn list(path: &str) -> Value {
     let run = read_run(dir);
     let lead = run.as_ref().and_then(live_lead);
     let ai = lead.as_ref().map(|l| l.ai()).unwrap_or_else(paths::default_ai);
-    let board = board::get(&project);
-    let needs: Vec<Value> = board["cards"].as_array().into_iter().flatten().filter(|c| c["column"] == "needs").cloned().collect();
+    let needs: Vec<_> = board::get(&project)["cards"].as_array().into_iter().flatten().filter(|c| c["column"] == "needs").cloned().collect();
     json!({
         "ok": true, "project": project, "key": project_key(&project), "run": run, "items": items(dir), "needs": needs,
         "helpers": helpers_work(&ai), "lead_live": lead.is_some(), "waiting": lead.as_ref().is_some_and(|l| l.studio_waiting()),
-        // the Lead's chat is open and actually running the run (after a restart it is open but idle until Resume)
         "lead_active": lead.as_ref().is_some_and(|l| l.busy() || l.overnight() || l.studio_waiting()),
         "experts": expert_names(&paths::PATHS.kit, dir),
     })
 }
 
-/// A needs card on the board was marked done (in Review): the Lead of the game's running run hears
-/// "Board: <title> — done". A waiting Lead is woken; a working one gets it with its next turn; a paused run, or one
-/// whose Lead is not open, is not woken (the card is on the board for when it goes on). Returns whether a Lead was told.
 fn needs_done(project: &Path, title: &str) -> Result<Value, String> {
     let title = card_title(title);
-    if title.is_empty() {
-        return Err("Which card was done?".into());
-    }
-    let Some(run) = read_run(project).filter(|r| running(r) && r["paused"] != true) else { return Ok(json!({"ok": true, "told": false})) };
-    let Some(lead) = live_lead(&run) else { return Ok(json!({"ok": true, "told": false})) };
-    // the user's own message, as if typed: it wakes a waiting Lead and waits behind a working one's turn
+    if title.is_empty() { return Err("Which card was done?".into()); }
+    let Some(lead) = read_run(project).filter(|r| running(r) && r["paused"] != true).as_ref().and_then(live_lead) else {
+        return Ok(json!({"ok": true, "told": false}));
+    };
     crate::app_mcp::tools::ask::send_as_you(&lead, &format!("Done: {title}"))?;
     Ok(json!({"ok": true, "told": true}))
 }
 
-/// A card's title as its message names it: one line, at most 120 characters.
-fn card_title(title: &str) -> String {
-    title.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect()
-}
+fn card_title(title: &str) -> String { title.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect() }
 
-/// The chat a card's answer is sent to: the run's Lead while it is open, else the chat of the user's own that filed
-/// the item (`by_chat`). None when neither is open (a run then waits paused for Resume, as before).
 fn asker(project: &Path, by_chat: Option<&str>) -> Option<Arc<Agent>> {
-    if let Some(lead) = read_run(project).filter(running).as_ref().and_then(live_lead) {
-        return Some(lead);
-    }
-    by_chat.filter(|c| !c.is_empty()).and_then(agents::get).filter(|a| !a.is_subagent() && !a.is_closed())
+    read_run(project).filter(running).as_ref().and_then(live_lead)
+        .or_else(|| by_chat.filter(|c| !c.is_empty()).and_then(agents::get).filter(|a| !a.is_subagent() && !a.is_closed()))
 }
 
-/// A review item as it is now (None when its id is not one or it is gone).
 fn item_now(project: &Path, id: &str) -> Option<Value> {
     valid_id(id).then(|| read_obj(&review_dir(project).join(format!("{id}.json")))).flatten()
 }
 
-/// Approve or Ask for changes, and the card's message sent to the chat that asked, as one action: a chat that cannot
-/// be sent anything is found before anything is recorded, so the card stays open with the error. The review record is
-/// written as before (rbx_stage `decisions` reads it).
 fn decide_and_tell(dir: &Path, id: &str, approve: bool, note: &str) -> Value {
     let to = asker(dir, item_now(dir, id).as_ref().and_then(|i| i["by_chat"].as_str()));
-    if let Some(Err(why)) = to.as_ref().map(|a| a.can_accept_now()) {
-        return json!({"ok": false, "error": why});
-    }
-    let decided = match decide_only(dir, id, approve, note, || SEEN.lock().unwrap_or_else(|e| e.into_inner())) {
-        Ok(d) => d,
-        Err(e) => return json!({"ok": false, "error": e}),
-    };
+    if let Some(Err(why)) = to.as_ref().map(|a| a.can_accept_now()) { return err_json(why); }
+    let decided = match decide_only(dir, id, approve, note, seen_lock) { Ok(d) => d, Err(e) => return err_json(e) };
     let (line, message) = decided.land_both(dir);
     match to {
         Some(chat) => match crate::app_mcp::tools::ask::send_as_you(&chat, &message) {
             Ok(()) => json!({"ok": true, "told": chat.id, "message": message}),
-            Err(e) => {
-                // recorded, but the chat could not take it after all (its slot went in between): the run's Lead is
-                // still told, or the run waits paused for Resume, which hands it the decision
-                notify_lead(dir, &line);
-                json!({"ok": false, "error": e, "recorded": true})
-            }
+            Err(e) => { notify_lead(dir, &line); json!({"ok": false, "error": e, "recorded": true}) }
         },
-        None => {
-            notify_lead(dir, &line);
-            json!({"ok": true, "told": false, "message": message})
-        }
+        None => { notify_lead(dir, &line); json!({"ok": true, "told": false, "message": message}) }
     }
 }
 
-/// Not right now (a review item or any card) or Do later (a to-do or decision card): the card's message is sent to
-/// the chat that asked, and nothing is decided. A review item notes when it was put off (`deferred`).
 fn put_off(dir: &Path, body: &Value, later: bool) -> Value {
     let id = body["id"].as_str().unwrap_or("");
     let item = item_now(dir, id);
     let title = card_title(item.as_ref().and_then(|i| i["title"].as_str()).unwrap_or_else(|| body["title"].as_str().unwrap_or("")));
-    if title.is_empty() {
-        return json!({"ok": false, "error": "Which card is it?"});
-    }
+    if title.is_empty() { return err_json("Which card is it?"); }
     let to = asker(dir, item.as_ref().and_then(|i| i["by_chat"].as_str()));
-    if let Some(Err(why)) = to.as_ref().map(|a| a.can_accept_now()) {
-        return json!({"ok": false, "error": why});
-    }
+    if let Some(Err(why)) = to.as_ref().map(|a| a.can_accept_now()) { return err_json(why); }
     let message = if later { format!("Do later: {title}") } else { format!("Not right now: {title}") };
-    // the message goes first: a chat that cannot take it leaves the item as it was
     let told = match to {
-        Some(chat) => match crate::app_mcp::tools::ask::send_as_you(&chat, &message) {
-            Ok(()) => json!(chat.id),
-            Err(e) => return json!({"ok": false, "error": e}),
-        },
+        Some(chat) => match crate::app_mcp::tools::ask::send_as_you(&chat, &message) { Ok(()) => json!(chat.id), Err(e) => return err_json(e) },
         None => json!(false),
     };
     if item.is_some() {
         let path = review_dir(dir).join(format!("{id}.json"));
-        if let Ok(_lock) = fridae_lock::acquire(dir)
-            && let Some(mut it) = read_obj(&path).filter(|i| i["status"] == "waiting")
-        {
-            it["deferred"] = json!(if later { "later" } else { "not_now" });
-            it["deferred_at"] = json!(paths::now_secs());
-            let _ = write_item(&path, &it, &mut SEEN.lock().unwrap_or_else(|e| e.into_inner()));
+        if let Ok(_lock) = fridae_lock::acquire(dir) && let Some(mut it) = read_obj(&path).filter(|i| i["status"] == "waiting") {
+            (it["deferred"], it["deferred_at"]) = (json!(if later { "later" } else { "not_now" }), json!(paths::now_secs()));
+            let _ = write_item(&path, &it, &mut seen_lock());
         }
     }
     json!({"ok": true, "told": told, "message": message})
 }
 
-/// POST /api/review {path, action: "approve" | "change" | "approve_all" | "needs_done" | "not_now" | "later", id?, note?,
-/// ids?, title?}. Approve, Ask for changes, Done, Not right now and Do later also send the user's fixed message to the
-/// chat that asked (spec §14), which wakes it if it is idle.
+/// POST /api/review {path, action, id?, note?, ids?, title?}.
 pub fn review(body: &Value) -> Value {
     let Some(project) = project_of(body["path"].as_str().unwrap_or("")) else { return not_ours() };
     review_in(Path::new(&project), body)
 }
 
-/// `review` in a project already checked to be the user's.
 fn review_in(dir: &Path, body: &Value) -> Value {
     let (id, note) = (body["id"].as_str().unwrap_or(""), body["note"].as_str().unwrap_or(""));
     let text = match body["action"].as_str().unwrap_or("") {
-        // (the list of written files is let go before a swarm's merge lands: `decide_and_tell` lands it after)
         "approve" | "change" => return decide_and_tell(dir, id, body["action"] == "approve", note),
         "not_now" => return put_off(dir, body, false),
         "later" => return put_off(dir, body, true),
         "approve_all" => match body["ids"].as_array() {
             Some(list) => {
-                let ids: Vec<String> = list.iter().filter_map(Value::as_str).map(str::to_string).collect();
-                approve_all(dir, &ids, || SEEN.lock().unwrap_or_else(|e| e.into_inner()))
-                    .map(|n| if n == 0 { String::new() } else { format!("Review: {n} item{} approved", if n == 1 { "" } else { "s" }) })
+                let ids: Vec<_> = list.iter().filter_map(Value::as_str).map(str::to_string).collect();
+                approve_all(dir, &ids, seen_lock).map(|n| if n == 0 { String::new() } else { format!("Review: {n} item{} approved", if n == 1 { "" } else { "s" }) })
             }
             None => Err("Say which items to approve.".into()),
         },
@@ -802,23 +524,15 @@ fn review_in(dir: &Path, body: &Value) -> Value {
         _ => Err("Unknown action.".into()),
     };
     match text {
-        Ok(text) => {
-            if !text.is_empty() {
-                notify_lead(dir, &text);
-            }
-            json!({"ok": true})
-        }
-        Err(e) => json!({"ok": false, "error": e}),
+        Ok(text) => { if !text.is_empty() { notify_lead(dir, &text); } json!({"ok": true}) }
+        Err(e) => err_json(e),
     }
 }
 
-/// POST /api/studio-run {path, action: "start" | "pause" | "resume" | "settings" | "undo" | "end", idea?, gates?, max_experts?,
-/// stage?, files_only?} ("undo" is studio_undo.rs)
+/// POST /api/studio-run {path, action: "start" | "pause" | "resume" | "settings" | "undo" | "end", ...}.
 pub fn studio_run(body: &Value) -> Value {
     let path = body["path"].as_str().unwrap_or("");
-    if body["action"] == "start" && !Path::new(path).is_dir() {
-        return json!({"ok": false, "error": "That project's folder is missing."});
-    }
+    if body["action"] == "start" && !Path::new(path).is_dir() { return err_json("That project's folder is missing."); }
     let Some(project) = project_of(path) else { return not_ours() };
     let dir = Path::new(&project);
     match body["action"].as_str().unwrap_or("") {
@@ -829,16 +543,11 @@ pub fn studio_run(body: &Value) -> Value {
         "undo" => crate::studio_undo::undo(&project, body["stage"].as_str(), body["files_only"].as_bool().unwrap_or(false)),
         "settings" => answer(settings_from(body).and_then(|(gates, max)| {
             set_run(dir, |run| {
-                if let Some(g) = gates {
-                    run["gates"] = json!(g);
-                }
-                if let Some(m) = max {
-                    run["max_experts"] = json!(m);
-                }
-            })
-            .map(|_| json!({"ok": true}))
+                if let Some(g) = gates { run["gates"] = json!(g); }
+                if let Some(m) = max { run["max_experts"] = json!(m); }
+            }).map(|_| json!({"ok": true}))
         })),
-        _ => json!({"ok": false, "error": "Unknown action."}),
+        _ => err_json("Unknown action."),
     }
 }
 
