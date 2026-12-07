@@ -73,6 +73,14 @@ fn games(know: &Path) -> Map<String, Value> {
 
 /// The games file read once: its links (none when there is no file yet), or None when it is there but cannot be
 /// read as one (then it is never written over: that would lose every game's link).
+fn read_json_map(path: &Path, key: Option<&str>) -> Option<Map<String, Value>> {
+    let v = serde_json::from_str::<Value>(&std::fs::read_to_string(path).ok()?).ok()?;
+    match key {
+        Some(k) => v.get(k).and_then(Value::as_object).cloned(),
+        None => v.as_object().cloned(),
+    }
+}
+
 fn read_games(know: &Path) -> Option<Map<String, Value>> {
     match std::fs::read_to_string(games_file(know)) {
         Ok(s) => serde_json::from_str::<Value>(&s).ok().and_then(|v| v.as_object().cloned()),
@@ -188,10 +196,7 @@ pub fn all_notes(home: &Path) -> PathBuf {
 
 /// (the Knowledge paths copied from the app, the paths the vault gave), with /: a note in neither is the user's own.
 pub fn provenance(know: &Path) -> (HashSet<String>, HashSet<String>) {
-    let files = |name: &str| -> HashSet<String> {
-        std::fs::read_to_string(know.join(STATE).join(name)).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .and_then(|v| v.get("files").and_then(Value::as_object).map(|m| m.keys().cloned().collect())).unwrap_or_default()
-    };
+    let files = |name: &str| read_json_map(&know.join(STATE).join(name), Some("files")).map(|m| m.keys().cloned().collect()).unwrap_or_default();
     (files("shipped.json"), files("base.json"))
 }
 
@@ -230,8 +235,7 @@ pub fn yours(know: &Path) -> Vec<String> {
 /// What the move into Knowledge could not move and left where it was (`sorted.json` `left`): `[{path, reason, at}]`,
 /// for Settings to list until a later start moves it.
 pub fn left(home: &Path) -> Vec<Value> {
-    let rec = std::fs::read_to_string(knowledge(home).join(STATE).join("sorted.json")).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok());
-    let Some(map) = rec.as_ref().and_then(|v| v.get("left")).and_then(Value::as_object) else { return Vec::new() };
+    let Some(map) = read_json_map(&knowledge(home).join(STATE).join("sorted.json"), Some("left")) else { return Vec::new() };
     let mut out: Vec<Value> = map.iter().map(|(p, v)| serde_json::json!({"path": p, "reason": v.get("reason").cloned().unwrap_or(Value::Null), "at": v.get("at").cloned().unwrap_or(Value::Null)})).collect();
     out.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
     out

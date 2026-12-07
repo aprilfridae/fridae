@@ -665,40 +665,37 @@ pub fn paused_lead(project: &str, id: &str) -> bool {
     read_run(Path::new(project)).is_some_and(|r| running(&r) && r["paused"] == true && r["lead"] == id)
 }
 
-/// Stop pressed on a studio run's Lead: the run is paused (Review shows Paused, not Working).
-pub fn pause_if_lead(agent: &Agent) {
+fn pause_run(agent: &Agent, note: Option<&str>) {
     let Some(project) = agent.project() else { return };
-    // (only the Lead's own run stops waiting for its limit: Stop on another chat of the game leaves it)
-    crate::orchestrator::LIMIT_RECOVERY.cancel_for_lead(&agent.id);
     let dir = Path::new(&project);
     if !studio_run::run_file(dir).is_file() {
         return;
     }
     let _ = change_run(dir, |r| {
-        let go = r.is_object() && running(r) && r["lead"] == agent.id.as_str() && r["paused"] != true;
+        let go = r.is_object() && running(r) && r["lead"] == agent.id.as_str() && (note.is_some() || r["paused"] != true);
         if go {
             r["paused"] = json!(true);
+            if let Some(n) = note {
+                r["note"] = json!(n);
+            }
         }
         (go, ())
     });
 }
 
+/// Stop pressed on a studio run's Lead: the run is paused (Review shows Paused, not Working).
+pub fn pause_if_lead(agent: &Agent) {
+    if let Some(_) = agent.project() {
+        // (only the Lead's own run stops waiting for its limit: Stop on another chat of the game leaves it)
+        crate::orchestrator::LIMIT_RECOVERY.cancel_for_lead(&agent.id);
+    }
+    pause_run(agent, None);
+}
+
 /// A run that stopped by itself (out of usage, or three failed turns) is paused with the reason in "note"; Resume
 /// clears both. Only this chat's own going run is touched.
 pub fn pause_with_note(agent: &Agent, note: &str) {
-    let Some(project) = agent.project() else { return };
-    let dir = Path::new(&project);
-    if !studio_run::run_file(dir).is_file() {
-        return;
-    }
-    let _ = change_run(dir, |r| {
-        let go = r.is_object() && running(r) && r["lead"] == agent.id.as_str();
-        if go {
-            r["paused"] = json!(true);
-            r["note"] = json!(note);
-        }
-        (go, ())
-    });
+    pause_run(agent, Some(note));
 }
 
 /// Take a finished stage's checkpoint and append it (only while the stage is still done).

@@ -15,10 +15,9 @@ use tiny_http::{Header, Method, Request, Response, Server};
 
 use crate::{
     agents::{self, MAX_AGENTS, MODELS},
-    antigravity,
-    attach, board, codex, cursor, expert_ai, media, opencode,
+    antigravity, attach, board, codex, cursor, expert_ai, media, opencode,
     paths::{self, PATHS, VERSION},
-    plugin, projects, promo, promo_tab, studio_run, studio_watch, team, textures, update, usage,
+    plugin, projects, promo, promo_tab, remote_common as rc, studio_run, studio_watch, team, textures, update, usage,
 };
 
 // the diagnostic report (Settings › About) and the first run's welcome card
@@ -38,21 +37,18 @@ pub fn reply(code: u16, body: Vec<u8>, ctype: &str) -> Reply {
     Response::from_data(body).with_status_code(code).with_header(header("Content-Type", ctype)).with_header(header("Cache-Control", "no-store"))
 }
 
-pub fn send_json(v: Value) -> Reply {
-    reply(200, v.to_string().into_bytes(), "application/json")
-}
-
-fn refuse(code: u16, why: &str) -> Reply {
-    reply(code, json!({"error": why}).to_string().into_bytes(), "application/json")
-}
-
-fn not_found() -> Reply {
-    refuse(404, "not found")
-}
-
-pub fn forbidden() -> Reply {
-    refuse(403, "forbidden")
-}
+pub fn send_json(v: Value) -> Reply { reply(200, v.to_string().into_bytes(), "application/json") }
+fn refuse(code: u16, why: &str) -> Reply { reply(code, json!({"error": why}).to_string().into_bytes(), "application/json") }
+fn not_found() -> Reply { refuse(404, "not found") }
+pub fn forbidden() -> Reply { refuse(403, "forbidden") }
+fn json_ok() -> Reply { send_json(rc::ok_json()) }
+fn json_bool(ok: bool) -> Reply { send_json(json!({"ok": ok})) }
+fn json_err(why: impl AsRef<str>) -> Reply { send_json(rc::err_json(why)) }
+fn ok_err<E: AsRef<str>>(r: Result<(), E>) -> Reply { r.map_or_else(json_err, |()| json_ok()) }
+fn gone() -> Reply { json_err("That chat is gone.") }
+fn is_headless_web() -> bool { web_state().is_some() || crate::web_ui::ENABLED_ON_THIS_BUILD }
+fn headless_only_err(what: &str) -> Reply { send_json(json!({"ok": false, "capable": false, "error": format!("{what} run only on a headless Linux server (fridae-headless).")})) }
+fn stream_resp(code: u16, headers: Vec<Header>, reader: Box<dyn Read + Send>, len: Option<usize>) -> media::Streamed { Response::new(tiny_http::StatusCode(code), headers, reader, len, None) }
 
 /// A request header's value, or "" when it was not sent.
 pub fn head(req: &Request, name: &'static str) -> String {
@@ -72,72 +68,37 @@ pub fn body_json(req: &mut Request, limit: u64) -> Value {
 }
 
 fn safe_segment(raw: &str) -> Option<String> {
-    let seg = raw.rsplit(['/', '\\']).next().unwrap_or("");
-    let decoded = unescape(seg);
-    if decoded.is_empty() || decoded == "." || decoded == ".." || decoded.contains(['/', '\\', '\0']) {
-        return None;
-    }
-    if paths::base_name(&decoded) != decoded {
-        return None;
-    }
-    Some(decoded)
-}
-
-fn is_scriptable_type(ctype: &str) -> bool {
-    let base = ctype.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
-    matches!(
-        base.as_str(),
-        "text/html" | "application/xhtml+xml" | "image/svg+xml" | "text/javascript" | "application/javascript" | "text/xml" | "application/xml" | "text/ecmascript"
-    ) || base.ends_with("+xml")
-        || base.contains("script")
+    let decoded = rc::unescape_url(raw.rsplit(['/', '\\']).next().unwrap_or(""), false);
+    (!decoded.is_empty() && decoded != "." && decoded != ".." && !decoded.contains(['/', '\\', '\0']) && paths::base_name(&decoded) == decoded).then_some(decoded)
 }
 
 fn is_compressible_type(ctype: &str) -> bool {
     let base = ctype.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
-    base.starts_with("text/")
-        || matches!(
-            base.as_str(),
-            "application/json" | "application/javascript" | "application/xml" | "image/svg+xml" | "application/wasm"
-        )
+    base.starts_with("text/") || matches!(base.as_str(), "application/json" | "application/javascript" | "application/xml" | "image/svg+xml" | "application/wasm")
 }
 
 fn accepts_gzip(accept_encoding: &str) -> bool {
     accept_encoding.split(',').any(|part| {
         let mut it = part.trim().split(';');
-        let enc = it.next().unwrap_or("").trim();
-        if !enc.eq_ignore_ascii_case("gzip") {
-            return false;
-        }
-        // Reject explicit q=0
-        !it.any(|p| p.trim().strip_prefix("q=").is_some_and(|q| q.trim().parse::<f32>().ok() == Some(0.0)))
+        it.next().unwrap_or("").trim().eq_ignore_ascii_case("gzip")
+            && !it.any(|p| p.trim().strip_prefix("q=").is_some_and(|q| q.trim().parse::<f32>().ok() == Some(0.0)))
     })
 }
 
 /// RFC 5987 Content-Disposition header with ASCII fallback + UTF-8 percent-encoded `filename*`.
 fn attachment_disposition(path: &Path) -> String {
     let raw = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let ascii: String = raw
-        .chars()
-        .filter(|c| (c.is_ascii_graphic() || *c == ' ') && *c != '"' && *c != '\\' && *c != ';')
-        .collect();
-    let fallback = if ascii.is_empty() { "attachment".to_string() } else { ascii };
-    let needs_utf8 = !raw.is_empty() && raw != fallback;
-    if !needs_utf8 {
+    let ascii: String = raw.chars().filter(|c| (c.is_ascii_graphic() || *c == ' ') && !matches!(*c, '"' | '\\' | ';')).collect();
+    let fallback = if ascii.is_empty() { "attachment" } else { &ascii };
+    if raw.is_empty() || raw == fallback {
         return format!("attachment; filename=\"{fallback}\"");
     }
-    let mut enc = String::with_capacity(raw.len() * 3);
-    for b in raw.as_bytes() {
-        if b.is_ascii_alphanumeric() || matches!(*b, b'-' | b'_' | b'.' | b'~') {
-            enc.push(*b as char);
-        } else {
-            enc.push_str(&format!("%{:02X}", b));
-        }
-    }
+    let enc: String = raw.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
     format!("attachment; filename=\"{fallback}\"; filename*=UTF-8''{enc}")
 }
 
 fn content_type_for(path: &Path) -> &'static str {
-    match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase().as_str() {
+    match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
         "html" | "htm" => "text/html; charset=utf-8",
         "js" | "mjs" => "text/javascript; charset=utf-8",
         "css" => "text/css; charset=utf-8",
@@ -159,56 +120,24 @@ fn content_type_for(path: &Path) -> &'static str {
 /// Stream a file from disk (never buffering whole large files in RAM), with `gzip` compression for compressible
 /// assets >= 1024B, `ETag`/`304`, `Last-Modified`, RFC-correct `Range`/`If-Range`, `HEAD`, `nosniff`, and RFC 5987
 /// attachment names.
-fn send_file_stream(
-    path: PathBuf,
-    if_none_match: &str,
-    accept_encoding: &str,
-    range: &str,
-    if_range: &str,
-    cache_ctl: &str,
-    sandbox: bool,
-    as_attachment: bool,
-    head_only: bool,
-) -> media::Streamed {
+#[allow(clippy::too_many_arguments)]
+fn send_file_stream(path: PathBuf, if_none_match: &str, accept_encoding: &str, range: &str, if_range: &str, cache_ctl: &str, sandbox: bool, as_attachment: bool, head_only: bool) -> media::Streamed {
     use std::io::{Seek, SeekFrom};
     let ctype = content_type_for(&path);
-    let scriptable = sandbox && is_scriptable_type(ctype);
+    let scriptable = sandbox && rc::is_scriptable_type(ctype);
     let effective_ctype = if scriptable { "text/plain; charset=utf-8" } else { ctype };
-    let Ok(mut file) = fs::File::open(&path) else {
-        return media::missing();
-    };
-    let Ok(meta) = file.metadata() else {
-        return media::missing();
-    };
-    if !meta.is_file() {
-        return media::missing();
-    }
-    let len = meta.len();
-    let tag = media::file_etag(&meta);
-    let last_mod = meta.modified().ok().map(media::http_date);
+    let Ok(mut file) = fs::File::open(&path) else { return media::missing() };
+    let Some(meta) = file.metadata().ok().filter(|m| m.is_file()) else { return media::missing() };
+    let (len, tag, last_mod) = (meta.len(), media::file_etag(&meta), meta.modified().ok().map(media::http_date));
 
-    if !if_none_match.is_empty() && if_none_match.split(',').any(|p| p.trim() == tag) {
-        let mut headers = vec![
-            header("ETag", &tag),
-            header("Cache-Control", cache_ctl),
-            header("X-Content-Type-Options", "nosniff"),
-        ];
-        if let Some(ref lm) = last_mod {
-            headers.push(header("Last-Modified", lm));
-        }
-        return Response::new(tiny_http::StatusCode(304), headers, Box::new(std::io::empty()), Some(0), None);
-    }
-
-    let mut headers = vec![
-        header("Content-Type", effective_ctype),
-        header("Cache-Control", cache_ctl),
-        header("ETag", &tag),
-        header("Accept-Ranges", "bytes"),
-        header("X-Content-Type-Options", "nosniff"),
-    ];
+    let mut headers = vec![header("ETag", &tag), header("Cache-Control", cache_ctl), header("X-Content-Type-Options", "nosniff")];
     if let Some(ref lm) = last_mod {
         headers.push(header("Last-Modified", lm));
     }
+    if !if_none_match.is_empty() && if_none_match.split(',').any(|p| p.trim() == tag) {
+        return stream_resp(304, headers, Box::new(std::io::empty()), Some(0));
+    }
+    headers.extend([header("Content-Type", effective_ctype), header("Accept-Ranges", "bytes")]);
     if sandbox {
         headers.push(header("Content-Security-Policy", "sandbox"));
         if as_attachment && scriptable {
@@ -216,34 +145,24 @@ fn send_file_stream(
         }
     }
 
-    let if_range_ok = {
-        let ir = if_range.trim();
-        ir.is_empty() || ir == tag || last_mod.as_deref() == Some(ir)
-    };
-    let parsed_range = if if_range_ok { media::byte_range(range, len) } else { None };
-    if let Some(res) = parsed_range {
-        match res {
-            Err(()) => {
-                return Response::new(
-                    tiny_http::StatusCode(416),
-                    vec![header("Content-Range", &format!("bytes */{len}")), header("Content-Type", "text/plain")],
-                    Box::new(std::io::empty()),
-                    Some(0),
-                    None,
-                );
-            }
+    let ir = if_range.trim();
+    if (ir.is_empty() || ir == tag || last_mod.as_deref() == Some(ir))
+        && let Some(res) = media::byte_range(range, len)
+    {
+        return match res {
+            Err(()) => stream_resp(416, vec![header("Content-Range", &format!("bytes */{len}")), header("Content-Type", "text/plain")], Box::new(std::io::empty()), Some(0)),
             Ok((start, end)) => {
                 let n = end - start + 1;
                 headers.push(header("Content-Range", &format!("bytes {start}-{end}/{len}")));
                 if head_only {
-                    return Response::new(tiny_http::StatusCode(206), headers, Box::new(std::io::empty()), Some(n as usize), None);
+                    return stream_resp(206, headers, Box::new(std::io::empty()), Some(n as usize));
                 }
                 if file.seek(SeekFrom::Start(start)).is_err() {
                     return media::missing();
                 }
-                return Response::new(tiny_http::StatusCode(206), headers, Box::new(file.take(n)), Some(n as usize), None);
+                stream_resp(206, headers, Box::new(file.take(n)), Some(n as usize))
             }
-        }
+        };
     }
 
     let compressible = len >= 1024 && is_compressible_type(effective_ctype);
@@ -251,108 +170,60 @@ fn send_file_stream(
         headers.push(header("Vary", "Accept-Encoding"));
     }
     if head_only {
-        return Response::new(tiny_http::StatusCode(200), headers, Box::new(std::io::empty()), Some(len as usize), None);
-    }
-    if compressible && accepts_gzip(accept_encoding) {
+        stream_resp(200, headers, Box::new(std::io::empty()), Some(len as usize))
+    } else if compressible && accepts_gzip(accept_encoding) {
         headers.push(header("Content-Encoding", "gzip"));
-        let gz = flate2::read::GzEncoder::new(file, flate2::Compression::new(6));
-        return Response::new(tiny_http::StatusCode(200), headers, Box::new(gz), None, None);
+        stream_resp(200, headers, Box::new(flate2::read::GzEncoder::new(file, flate2::Compression::new(6))), None)
+    } else {
+        stream_resp(200, headers, Box::new(file), Some(len as usize))
     }
-    Response::new(tiny_http::StatusCode(200), headers, Box::new(file), Some(len as usize), None)
 }
 
 /// Resolve static UI / image / attachment routes to `(path, cache_control, sandbox, as_attachment)`.
 fn resolve_static_file(path: &str) -> Option<(PathBuf, &'static str, bool, bool)> {
     let ui = PATHS.kit.join("ui");
     let name = paths::base_name(path);
-    if path == "/" {
-        Some((ui.join("index.html"), "no-cache", false, false))
-    } else if path.starts_with("/fonts/") {
-        Some((ui.join("fonts").join(name), "public, max-age=3600", false, false))
-    } else if path == "/logo.png" {
-        Some((ui.join("logo.png"), "public, max-age=3600", false, false))
-    } else if path == "/app.js" || path == "/app.css" || path == "/graph3d.js" || path == "/themes.js" {
-        Some((ui.join(name), "no-cache", false, false))
-    } else if let Some(rest) = path.strip_prefix("/chunks/") {
-        safe_segment(rest).map(|seg| (ui.join("chunks").join(seg), "public, max-age=31536000, immutable", false, false))
-    } else if let Some(rest) = path.strip_prefix("/img/") {
-        safe_segment(rest).map(|seg| (paths::work("chat-images").join(seg), "public, max-age=3600", true, false))
-    } else if let Some(rest) = path.strip_prefix("/att/") {
-        safe_segment(rest).map(|seg| (paths::work("attachments").join(seg), "public, max-age=3600", true, true))
-    } else {
-        None
+    match path {
+        "/" => Some((ui.join("index.html"), "no-cache", false, false)),
+        "/logo.png" => Some((ui.join("logo.png"), "public, max-age=3600", false, false)),
+        "/app.js" | "/app.css" | "/graph3d.js" | "/themes.js" => Some((ui.join(name), "no-cache", false, false)),
+        _ if path.starts_with("/fonts/") => Some((ui.join("fonts").join(name), "public, max-age=3600", false, false)),
+        _ => path
+            .strip_prefix("/chunks/")
+            .and_then(safe_segment)
+            .map(|seg| (ui.join("chunks").join(seg), "public, max-age=31536000, immutable", false, false))
+            .or_else(|| path.strip_prefix("/img/").and_then(safe_segment).map(|seg| (paths::work("chat-images").join(seg), "public, max-age=3600", true, false)))
+            .or_else(|| path.strip_prefix("/att/").and_then(safe_segment).map(|seg| (paths::work("attachments").join(seg), "public, max-age=3600", true, true))),
     }
 }
 
 #[cfg(test)]
 fn send_file_with(path: PathBuf, if_none_match: &str, cache_ctl: &str, sandbox: bool, as_attachment: bool) -> Reply {
     let resp = send_file_stream(path, if_none_match, "", "", "", cache_ctl, sandbox, as_attachment, false);
-    let code = resp.status_code().0;
-    let headers: Vec<Header> = resp.headers().to_vec();
+    let (code, headers) = (resp.status_code().0, resp.headers().to_vec());
     let mut body = Vec::new();
     let _ = resp.into_reader().read_to_end(&mut body);
-    let mut out = Response::from_data(body).with_status_code(code);
-    for h in headers {
-        out = out.with_header(h);
-    }
-    out
+    headers.into_iter().fold(Response::from_data(body).with_status_code(code), Response::with_header)
 }
 
-fn same(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+/// Streams `/media/promo/...`, `/media/promo-style/...`, or `/media/review/...` with byte ranges; `None` for other paths.
+fn serve_media(path: &str, range: &str, if_range: &str, head_only: bool) -> Option<media::Streamed> {
+    let found = if let Some(rest) = path.strip_prefix("/media/promo/") {
+        let (a, b) = rest.split_once('/').unwrap_or((rest, ""));
+        promo::media(&rc::unescape_url(a, false), b)
+    } else if let Some(rest) = path.strip_prefix("/media/promo-style/") {
+        promo_tab::style_still(&rc::unescape_url(rest, false)).map(|f| (f, "image/jpeg"))
+    } else if let Some(rest) = path.strip_prefix("/media/review/") {
+        let mut p = rest.splitn(3, '/').map(|s| rc::unescape_url(s, false));
+        studio_run::media(&p.next().unwrap_or_default(), &p.next().unwrap_or_default(), &p.next().unwrap_or_default())
+    } else {
+        return None;
+    };
+    Some(found.map_or_else(media::missing, |(file, ctype)| media::serve_with(&file, ctype, range, if_range, head_only)))
 }
 
-/// A URL path segment with its %XX escapes decoded.
-fn unescape(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        match (b[i], s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())) {
-            (b'%', Some(v)) => {
-                out.push(v);
-                i += 3;
-            }
-            (c, _) => {
-                out.push(c);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-/// GET /media/promo/<card id>/<video|cover>: only the file the card names, streamed with byte ranges.
-fn promo_media(path: &str, range: &str, if_range: &str, head_only: bool) -> media::Streamed {
-    let mut parts = path.strip_prefix("/media/promo/").unwrap_or("").splitn(2, '/');
-    let (id, what) = (unescape(parts.next().unwrap_or("")), parts.next().unwrap_or(""));
-    match promo::media(&id, what) {
-        Some((file, ctype)) => media::serve_with(&file, ctype, range, if_range, head_only),
-        None => media::missing(),
-    }
-}
-
-/// GET /media/promo-style/<name>: a style's still from the tool's cache, for a known style name only.
-fn style_media(path: &str, range: &str, if_range: &str, head_only: bool) -> media::Streamed {
-    match promo_tab::style_still(&unescape(path.strip_prefix("/media/promo-style/").unwrap_or(""))) {
-        Some(file) => media::serve_with(&file, "image/jpeg", range, if_range, head_only),
-        None => media::missing(),
-    }
-}
-
-/// GET /media/review/<project key>/<item id>/<file>: only a picture or clip the review item lists, from its folder.
-fn review_media(path: &str, range: &str, if_range: &str, head_only: bool) -> media::Streamed {
-    let mut parts = path.strip_prefix("/media/review/").unwrap_or("").splitn(3, '/');
-    let (key, id, file) = (unescape(parts.next().unwrap_or("")), unescape(parts.next().unwrap_or("")), unescape(parts.next().unwrap_or("")));
-    match studio_run::media(&key, &id, &file) {
-        Some((file, ctype)) => media::serve_with(&file, ctype, range, if_range, head_only),
-        None => media::missing(),
-    }
-}
-
-fn query(url: &str, key: &str) -> Option<String> {
-    url.split_once('?')?.1.split('&').find_map(|kv| kv.split_once('=').filter(|(k, _)| *k == key).map(|(_, v)| v.to_string()))
-}
+fn qp(url: &str, key: &str) -> String { rc::query_param(url, key).map(|v| rc::unescape_url(v, false)).unwrap_or_default() }
+fn qplus(url: &str, key: &str) -> String { rc::query_param(url, key).map(|v| rc::unescape_url(v, true)).unwrap_or_default() }
 
 /// Stale-While-Revalidate cache for Blender discovery (60s TTL, single-flight off-thread refresh so `/api/status`
 /// never stalls holding a global mutex across disk probes).
@@ -366,9 +237,8 @@ fn blender_found() -> bool {
         Some((_, found)) => {
             if REFRESHING.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok() {
                 thread::spawn(|| {
-                    let next = paths::find_blender().is_some();
-                    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), next));
-                    REFRESHING.store(false, Ordering::Release);
+                    let _g = paths::Lowers(&REFRESHING);
+                    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), paths::find_blender().is_some()));
                 });
             }
             found
@@ -388,21 +258,23 @@ fn status() -> Value {
     let default_ai = paths::default_ai();
     // Decide first_run before reading autonomous_agents_on so a brand-new install resolves consistently.
     let first_run_open = first_run::open();
+    let pairs = |ms: &[(String, String)]| ms.iter().map(|(id, name)| json!([id, name])).collect::<Vec<_>>();
     json!({
         "agent": paths::find_ai(&default_ai).is_some(),
-        "ai": {"default": default_ai, "installed": {"claude": paths::find_agent().is_some(), "gemini": paths::find_antigravity().is_some(), "chatgpt": paths::find_codex().is_some(), "cursor": paths::find_cursor().is_some(), "opencode": paths::find_opencode().is_some()}, "install": crate::ai_install::state(),
-               "offered": paths::AIS,
-               "caps": crate::caps::table(),
-               "opencode": opencode::state(),
-               "sign_in": crate::signin::state(),
-               "accounts": crate::accounts::state(),
-               "models": {"gemini": antigravity::models().iter().map(|(id, name)| json!([id, name])).collect::<Vec<_>>(),
-                          "chatgpt": codex::models().iter().map(|(id, name)| json!([id, name])).collect::<Vec<_>>(),
-                          "cursor": cursor::models().iter().map(|(id, name)| json!([id, name])).collect::<Vec<_>>(),
-                          "opencode": opencode::models().iter().map(|(id, name)| json!([id, name])).collect::<Vec<_>>()},
-               // a Gemini chat's menu is its own account's: Google offers a used-up account Hydrogen alone
-               "models_by_place": {"gemini": antigravity::models_by_place()},
-               "default_models": {"claude": "opus", "gemini": antigravity::default_model(), "chatgpt": codex::default_model(), "cursor": cursor::default_model(), "opencode": opencode::default_model()}},
+        "ai": {
+            "default": default_ai,
+            "installed": {"claude": paths::find_agent().is_some(), "gemini": paths::find_antigravity().is_some(), "chatgpt": paths::find_codex().is_some(), "cursor": paths::find_cursor().is_some(), "opencode": paths::find_opencode().is_some()},
+            "install": crate::ai_install::state(),
+            "offered": paths::AIS,
+            "caps": crate::caps::table(),
+            "opencode": opencode::state(),
+            "sign_in": crate::signin::state(),
+            "accounts": crate::accounts::state(),
+            "models": {"gemini": pairs(&antigravity::models()), "chatgpt": pairs(codex::models()), "cursor": pairs(&cursor::models()), "opencode": pairs(&opencode::models())},
+            // a Gemini chat's menu is its own account's: Google offers a used-up account Hydrogen alone
+            "models_by_place": {"gemini": antigravity::models_by_place()},
+            "default_models": {"claude": "opus", "gemini": antigravity::default_model(), "chatgpt": codex::default_model(), "cursor": cursor::default_model(), "opencode": opencode::default_model()},
+        },
         "studio": paths::studio_mcp().is_some(), "blender": blender_found(),
         "busy": agents::agents().iter().any(|a| a.busy()), "max_agents": MAX_AGENTS, "slots_used": agents::slots_used(), "models": MODELS,
         "limits": crate::limits::state(), "plugin": plugin::status(), "git": projects::git_installed(), "gemini": !paths::gemini_key().is_empty(), "gemini_api": paths::gemini_api_on(), "gemini_images": paths::gemini_images_on(), "strong_lead": paths::strong_lead_on(), "compact_idle": paths::compact_idle(), "compact_after": paths::compact_after(), "swarm_ceiling": crate::swarm::ceiling(), "env_keys": paths::env_keys_on(), "settings_put_back": paths::put_back_at_start(), "alerts": crate::alerts::on(), "background_mode": paths::background_mode_on(), "version": VERSION, "update": update::state(), "commands": paths::allowed_commands(), "remote_asks": crate::remote_host::asks_waiting(),
@@ -420,65 +292,41 @@ static BOOT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| crate::re
 
 /// Writes the initial SSE response headers onto a raw `tiny_http` writer so chunks flush immediately with zero 8 KB buffering.
 pub(crate) fn write_sse_head(w: &mut dyn std::io::Write, web_mode: bool) -> std::io::Result<()> {
-    let mut hdr = String::from(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache, no-store\r\nTransfer-Encoding: chunked\r\nX-Accel-Buffering: no\r\n",
-    );
-    if web_mode {
-        hdr.push_str("X-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n");
-    }
-    hdr.push_str("\r\n");
-    w.write_all(hdr.as_bytes())?;
+    let extra = if web_mode { "X-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n" } else { "" };
+    write!(w, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache, no-store\r\nTransfer-Encoding: chunked\r\nX-Accel-Buffering: no\r\n{extra}\r\n")?;
     w.flush()
 }
 
 pub(crate) fn write_sse_chunk(w: &mut dyn std::io::Write, payload: &[u8]) -> std::io::Result<()> {
-    if payload.is_empty() {
-        return Ok(());
-    }
+    if payload.is_empty() { return Ok(()); }
     write!(w, "{:x}\r\n", payload.len())?;
     w.write_all(payload)?;
     w.write_all(b"\r\n")?;
     w.flush()
 }
 
-pub(crate) fn write_sse_end(w: &mut dyn std::io::Write) {
-    let _ = w.write_all(b"0\r\n\r\n");
-    let _ = w.flush();
+pub(crate) fn write_sse_end(w: &mut dyn std::io::Write) { let _ = w.write_all(b"0\r\n\r\n").and_then(|_| w.flush()); }
+
+fn advance_cursor(cursor: &mut usize, evs: &[Value]) {
+    if let Some(max_id) = evs.iter().filter_map(|e| e["id"].as_u64()).max() { *cursor = (*cursor).max(max_id as usize); }
 }
 
 fn serve_events_stream(req: Request, url: &str, web_mode: bool) {
-    let mut cursor = query(url, "after").and_then(|v| v.parse().ok()).unwrap_or(0usize);
-    let mut w = req.into_writer();
-    if write_sse_head(&mut *w, web_mode).is_err() {
-        return;
-    }
-    if write_sse_chunk(&mut *w, b": ok\n\n").is_err() {
-        return;
-    }
+    let (mut cursor, mut w) = (rc::query_param(url, "after").and_then(|v| v.parse().ok()).unwrap_or(0usize), req.into_writer());
+    if write_sse_head(&mut *w, web_mode).is_err() || write_sse_chunk(&mut *w, b": ok\n\n").is_err() { return; }
     while !agents::shutting() {
         let mut evs = agents::events_after(cursor, 15.0);
-        if agents::shutting() {
-            break;
-        }
+        if agents::shutting() { break; }
         if !evs.is_empty() {
-            if let Some(max_id) = evs.iter().filter_map(|e| e["id"].as_u64()).max() {
-                cursor = cursor.max(max_id as usize);
-            }
+            advance_cursor(&mut cursor, &evs);
             // Brief 20ms burst-gather window when streaming deltas so rapid multi-chat events coalesce into one chunk.
             let terminal = evs.iter().any(|e| matches!(e["kind"].as_str(), Some("done" | "error" | "user" | "ask" | "appcard" | "question")));
             if !terminal && evs.len() < 64 {
                 let more = agents::events_after(cursor, 0.02);
-                if !more.is_empty() {
-                    if let Some(max_id) = more.iter().filter_map(|e| e["id"].as_u64()).max() {
-                        cursor = cursor.max(max_id as usize);
-                    }
-                    evs.extend(more);
-                }
+                advance_cursor(&mut cursor, &more);
+                evs.extend(more);
             }
-            let frame = format!("data: {}\n\n", json!({"events": evs, "boot": *BOOT}));
-            if write_sse_chunk(&mut *w, frame.as_bytes()).is_err() {
-                return;
-            }
+            if write_sse_chunk(&mut *w, format!("data: {}\n\n", json!({"events": evs, "boot": *BOOT})).as_bytes()).is_err() { return; }
         } else if write_sse_chunk(&mut *w, b": ping\n\n").is_err() {
             return;
         }
@@ -486,94 +334,58 @@ fn serve_events_stream(req: Request, url: &str, web_mode: bool) {
     write_sse_end(&mut *w);
 }
 
+const GET_NOARG: &[(&str, fn() -> Value)] = &[
+    ("/api/status", status), ("/api/user-theme", crate::user_theme::snapshot), ("/api/promos", promo_tab::list),
+    ("/api/routines", crate::routines::api_get), ("/api/agy-fast", crate::agy_fast::status),
+    ("/api/knowledge-graph", crate::knowledge_graph::graph), ("/api/skills", crate::skills::api_get),
+    ("/api/remote/host", crate::remote_host::api_get), ("/api/remote/asks", crate::remote_host::asks_waiting),
+    ("/api/remote/machines", crate::remote_client::api_machines),
+];
+
+const GET_PATH: &[(&str, &str, fn(&str) -> Value)] = &[
+    ("/api/mentions", "path", mentions), ("/api/chat-usage", "chat", usage::chat_total),
+    ("/api/knowledge-note", "path", crate::knowledge_graph::note), ("/api/notes", "path", crate::notes::info),
+    ("/api/review", "path", studio_run::list),
+];
+
 fn get(path: &str, url: &str) -> Reply {
-    if path == "/api/events" {
-        let after = query(url, "after").and_then(|v| v.parse().ok()).unwrap_or(0);
-        let wait = query(url, "wait").and_then(|v| v.parse().ok()).unwrap_or(20.0);
-        send_json(json!({"events": agents::events_after(after, wait), "boot": *BOOT}))
-    } else if path == "/api/history" {
-        // `archived`: Settings › Chats' archived chats; `pinned`: the chats pinned to the top of their project
-        let (chats, archived) = agents::listed_and_archived();
-        send_json(json!({"pinned": agents::pinned(&chats), "chats": chats, "deleted": agents::deleted(), "archived": archived}))
-    } else if path == "/api/search" {
-        // search across chats: their names and what the user and the AI wrote (search.rs)
-        send_json(crate::search::search(&unescape(&query(url, "q").unwrap_or_default().replace('+', " "))))
-    } else if path == "/api/changes" {
-        // what one turn (or several) changed in a chat's project, file by file with each diff (turns.rs)
-        let chat = unescape(&query(url, "chat").unwrap_or_default());
-        let project = agents::get(&chat).and_then(|a| a.project()).or_else(|| crate::turns::saved_project(&chat));
-        send_json(crate::turns::api(project.as_deref(), &query(url, "before").unwrap_or_default(), &query(url, "after").unwrap_or_default()))
-    } else if path == "/api/projects" {
-        send_json(json!({"projects": projects::list(), "default_parent": projects::default_parent().display().to_string(), "default_parent_plain": projects::default_parent_plain().display().to_string(), "git": projects::git_installed()}))
-    } else if path == "/api/status" {
-        send_json(status())
-    } else if path == "/api/user-theme" {
-        send_json(crate::user_theme::snapshot())
-    } else if path == "/api/promos" {
-        send_json(promo_tab::list())
-    } else if path == "/api/routines" {
-        send_json(crate::routines::api_get())
-    } else if path == "/api/agy-fast" {
-        send_json(crate::agy_fast::status())
-    } else if path == "/api/codemap" {
-        // Overview's Chats map: a project's code map (`codemap`), started in the background when it has none yet
-        let project = unescape(&query(url, "path").unwrap_or_default());
-        if project.is_empty() || !paths::on_local_disk(&project) || !projects::known(&project) {
-            send_json(json!({"none": true, "ok": false, "error": "Unknown project."}))
-        } else {
-            send_json(crate::codemap::view(&project))
+    if let Some((_, f)) = GET_NOARG.iter().find(|(p, _)| *p == path) {
+        return send_json(f());
+    }
+    if let Some((_, k, f)) = GET_PATH.iter().find(|(p, ..)| *p == path) {
+        return send_json(f(&qp(url, k)));
+    }
+    let q_opt = |k: &str| rc::query_param(url, k).map(|v| rc::unescape_url(v, false));
+    match path {
+        "/api/events" => send_json(json!({"events": agents::events_after(rc::query_param(url, "after").and_then(|v| v.parse().ok()).unwrap_or(0), rc::query_param(url, "wait").and_then(|v| v.parse().ok()).unwrap_or(20.0)), "boot": *BOOT})),
+        "/api/history" => {
+            let (chats, archived) = agents::listed_and_archived();
+            send_json(json!({"pinned": agents::pinned(&chats), "chats": chats, "deleted": agents::deleted(), "archived": archived}))
         }
-    } else if path == "/api/mentions" {
-        // the message box's "@" list: a saved project's files (`codemap::files`) and the Knowledge notes
-        send_json(mentions(&unescape(&query(url, "path").unwrap_or_default())))
-    } else if path == "/api/skill-list" {
-        // the message box's "/" list: the user's skills (`skills::names`)
-        let project = unescape(&query(url, "path").unwrap_or_default());
-        send_json(json!({"skills": crate::skills::names(Some(project.as_str()).filter(|p| !p.is_empty() && projects::known(p)))}))
-    } else if path == "/api/chat-usage" {
-        // the hover on a chat's context meter: the chat's tokens and cost so far (`usage::chat_total`)
-        send_json(usage::chat_total(&unescape(&query(url, "chat").unwrap_or_default())))
-    } else if path == "/api/knowledge-graph" {
-        // Overview's Knowledge map: every note on the librarian's shelves and the [[links]] between them
-        send_json(crate::knowledge_graph::graph())
-    } else if path == "/api/knowledge-note" {
-        send_json(crate::knowledge_graph::note(&unescape(&query(url, "path").unwrap_or_default())))
-    } else if path == "/api/notes" {
-        send_json(crate::notes::info(&unescape(&query(url, "path").unwrap_or_default())))
-    } else if path == "/api/memory" {
-        let kind = query(url, "kind").map(|v| unescape(&v));
-        let project = query(url, "project").map(|v| unescape(&v));
-        let q = query(url, "q").map(|v| unescape(&v));
-        let include_guides = query(url, "include_guides").as_deref() == Some("1");
-        let limit = query(url, "limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(20);
-        send_json(crate::memory::api_get(kind.as_deref(), project.as_deref(), q.as_deref(), include_guides, limit))
-    } else if path == "/api/github/status" {
-        send_json(crate::github::status(query(url, "project").map(|p| unescape(&p)).as_deref()))
-    } else if path == "/api/review" {
-        send_json(studio_run::list(&unescape(&query(url, "path").unwrap_or_default())))
-    } else if path == "/api/swarm" {
-        // the swarm of a Lead's chat: its members and its board (the last 200 posts, or those after `since`)
-        let since = query(url, "since").and_then(|v| v.parse::<f64>().ok());
-        send_json(crate::swarm::api_get(&unescape(&query(url, "lead").unwrap_or_default()), since))
-    } else if path == "/api/skills" {
-        // Setup › Skills: the library's index and the decisions waiting (`skills::api_get`)
-        send_json(crate::skills::api_get())
-    } else if path == "/api/remote/host" {
-        // Settings, Other computers: network access, the pairing code and the paired computers (remote_host.rs)
-        send_json(crate::remote_host::api_get())
-    } else if path == "/api/remote/asks" {
-        // the computers asking to connect here: this page's, or a paired computer's for this one (`remote_host`)
-        send_json(crate::remote_host::asks_waiting())
-    } else if path == "/api/remote/machines" {
-        // remote control: the computers this one paired with (`remote_client`)
-        send_json(crate::remote_client::api_machines())
-    } else if path == "/api/rag/status" {
-        // Setup's knowledge index: the mode, `rag check` (for ?mode=, else the chosen one), the service, the setup step
-        send_json(crate::rag::status(query(url, "mode").as_deref()))
-    } else if let Some(r) = learning_get(path, url) {
-        r
-    } else {
-        not_found()
+        "/api/search" => send_json(crate::search::search(&qplus(url, "q"))),
+        "/api/changes" => {
+            let chat = qp(url, "chat");
+            let project = agents::get(&chat).and_then(|a| a.project()).or_else(|| crate::turns::saved_project(&chat));
+            send_json(crate::turns::api(project.as_deref(), rc::query_param(url, "before").unwrap_or(""), rc::query_param(url, "after").unwrap_or("")))
+        }
+        "/api/projects" => send_json(json!({"projects": projects::list(), "default_parent": projects::default_parent().display().to_string(), "default_parent_plain": projects::default_parent_plain().display().to_string(), "git": projects::git_installed()})),
+        "/api/codemap" => {
+            let project = qp(url, "path");
+            send_json(if project.is_empty() || !paths::on_local_disk(&project) || !projects::known(&project) { json!({"none": true, "ok": false, "error": "Unknown project."}) } else { crate::codemap::view(&project) })
+        }
+        "/api/skill-list" => {
+            let project = qp(url, "path");
+            send_json(json!({"skills": crate::skills::names(Some(project.as_str()).filter(|p| !p.is_empty() && projects::known(p)))}))
+        }
+        "/api/memory" => {
+            let (kind, project, q) = (q_opt("kind"), q_opt("project"), q_opt("q"));
+            let limit = rc::query_param(url, "limit").and_then(|v| v.parse().ok()).unwrap_or(20);
+            send_json(crate::memory::api_get(kind.as_deref(), project.as_deref(), q.as_deref(), rc::query_param(url, "include_guides") == Some("1"), limit))
+        }
+        "/api/github/status" => send_json(crate::github::status(q_opt("project").as_deref())),
+        "/api/swarm" => send_json(crate::swarm::api_get(&qp(url, "lead"), rc::query_param(url, "since").and_then(|v| v.parse().ok()))),
+        "/api/rag/status" => send_json(crate::rag::status(rc::query_param(url, "mode"))),
+        _ => learning_get(path, url).unwrap_or_else(not_found),
     }
 }
 
@@ -584,29 +396,23 @@ fn get(path: &str, url: &str) -> Reply {
 /// `GET /api/learning/...`: None when the path is not one of them.
 fn learning_get(path: &str, url: &str) -> Option<Reply> {
     Some(match path {
-        // Settings › Knowledge › Learning and the vault choice: the learning settings with their defaults
         "/api/learning/settings" => {
             let mut v = paths::learning_settings();
             v["defaults"] = crate::learning::review::defaults();
             send_json(v)
         }
-        // Settings › Knowledge › About you: the profile text and character count
         "/api/about-you" => {
             let text = crate::memory::read_about_you(&PATHS.home);
-            let used = text.chars().count();
-            send_json(json!({"text": text, "used": used, "cap": crate::agents::ABOUT_YOU_CAP}))
+            send_json(json!({"text": text, "used": text.chars().count(), "cap": crate::agents::ABOUT_YOU_CAP}))
         }
-        // Settings › Knowledge › Change history: the latest changes, newest first (`?limit=`, `?before=<entry id>`)
         "/api/learning/history" => {
-            let limit = query(url, "limit").and_then(|n| n.parse::<u32>().ok()).unwrap_or(50).clamp(1, 500).to_string();
+            let limit = rc::query_param(url, "limit").and_then(|n| n.parse::<u32>().ok()).unwrap_or(50).clamp(1, 500).to_string();
             let mut args = vec!["learn", "history", "--json", "--limit", &limit];
-            let before = query(url, "before").filter(|b| learning_entry_id_ok(b));
-            if let Some(b) = &before {
-                args.extend(["--before", b.as_str()]);
+            if let Some(b) = rc::query_param(url, "before").filter(|b| learning_entry_id_ok(b)) {
+                args.extend(["--before", b]);
             }
-            send_json(match learning_cli(&args) {
+            send_json(match learning_cli(&args, None) {
                 Some(Value::Array(mut v)) => {
-                    // the chat each change was made in, by its name and AI while the chat is still there
                     for c in v.iter_mut() {
                         if let Some(a) = c["chat"].as_str().filter(|c| !c.is_empty()).and_then(crate::agents::get) {
                             c["chat_name"] = json!(a.name());
@@ -618,45 +424,30 @@ fn learning_get(path: &str, url: &str) -> Option<Reply> {
                 _ => json!({"ok": false, "changes": [], "error": "The change history could not be read."}),
             })
         }
-        // Settings › Knowledge › Skills cleanup: the skills Fridae made, counted by state, the stale and archived first
         "/api/skills/cleanup" => send_json(crate::skill_usage::summary()),
-        // the Learned chip's "Ask me first" and Settings › Knowledge › Learning's "Waiting for your OK"
-        "/api/learning/pending" => send_json(match learning_cli(&["learn", "pending", "--json"]) {
+        "/api/learning/pending" => send_json(match learning_cli(&["learn", "pending", "--json"], None) {
             Some(v @ Value::Array(_)) => json!({"ok": true, "items": v}),
             _ => json!({"ok": false, "items": [], "error": "What waits for your OK could not be read."}),
         }),
-        // Persistent always-on server agents & durable task queue (strictly headless Linux only)
-        "/api/server-agents" => {
-            if !crate::web_ui::ENABLED_ON_THIS_BUILD {
-                return Some(send_json(json!({"ok": true, "capable": false, "agents": []})));
-            }
-            send_json(crate::server_agents::list_json())
-        }
-        "/api/tasks" => {
-            if !crate::web_ui::ENABLED_ON_THIS_BUILD {
-                return Some(send_json(json!({"ok": true, "capable": false, "tasks": []})));
-            }
-            let agent = query(url, "agent_id");
-            let state = query(url, "state");
-            let project = query(url, "project");
-            send_json(crate::task_queue::list_json(agent.as_deref(), state.as_deref(), project.as_deref()))
-        }
-        "/api/hooks" => {
-            if !crate::web_ui::ENABLED_ON_THIS_BUILD {
-                return Some(send_json(json!({"ok": true, "capable": false, "inbound": [], "outbound": [], "mcp_servers": [], "mcp_presets": [], "site_credentials": []})));
-            }
-            send_json(crate::server_hooks::list_json())
-        }
+        "/api/server-agents" => send_json(if crate::web_ui::ENABLED_ON_THIS_BUILD { crate::server_agents::list_json() } else { json!({"ok": true, "capable": false, "agents": []}) }),
+        "/api/tasks" => send_json(if crate::web_ui::ENABLED_ON_THIS_BUILD {
+            crate::task_queue::list_json(rc::query_param(url, "agent_id"), rc::query_param(url, "state"), rc::query_param(url, "project"))
+        } else {
+            json!({"ok": true, "capable": false, "tasks": []})
+        }),
+        "/api/hooks" => send_json(if crate::web_ui::ENABLED_ON_THIS_BUILD {
+            crate::server_hooks::list_json()
+        } else {
+            json!({"ok": true, "capable": false, "inbound": [], "outbound": [], "mcp_servers": [], "mcp_presets": [], "site_credentials": []})
+        }),
         "/api/marketplace" => {
-            let q = query(url, "q").map(|s| unescape(&s.replace('+', " ")));
-            let cat = query(url, "category").map(|s| unescape(&s.replace('+', " ")));
-            let refresh = matches!(query(url, "refresh").as_deref(), Some("1" | "true"));
+            let (q, cat) = (rc::query_param(url, "q").map(|s| rc::unescape_url(s, true)), rc::query_param(url, "category").map(|s| rc::unescape_url(s, true)));
+            let refresh = matches!(rc::query_param(url, "refresh"), Some("1" | "true"));
             send_json(crate::skill_marketplace::catalog_json(q.as_deref(), cat.as_deref(), refresh))
         }
-        // past-chat search (chat_index.rs): Command+K's "Search every chat", ranked as chat_search ranks
         "/api/chats/search" => {
-            let q = unescape(&query(url, "q").unwrap_or_default().replace('+', " "));
-            let limit = query(url, "limit").and_then(|n| n.parse::<usize>().ok()).unwrap_or(20).clamp(1, 50);
+            let q = qplus(url, "q");
+            let limit = rc::query_param(url, "limit").and_then(|n| n.parse::<usize>().ok()).unwrap_or(20).clamp(1, 50);
             send_json(past_chats(q.trim(), limit))
         }
         _ => return None,
@@ -695,25 +486,17 @@ fn learning_entry_id_ok(id: &str) -> bool {
 }
 
 /// What `rbx learn <args>` printed, as JSON (None when it failed or took over 20 seconds).
-fn learning_cli(args: &[&str]) -> Option<Value> {
-    let (out, _, ok) = crate::signin::run_limited(paths::cli(args), std::time::Duration::from_secs(20))?;
-    if !ok {
-        return None;
-    }
-    serde_json::from_str(out.trim()).ok()
-}
-
-/// The same, piping `input` on standard input (`rbx learn profile`).
-fn learning_cli_fed(args: &[&str], input: &str) -> Option<Value> {
-    let (out, _, ok) = crate::signin::run_fed(paths::cli(args), std::time::Duration::from_secs(20), Some(input.to_string()), "learning", &|| false)?;
-    if !ok {
-        return None;
-    }
-    serde_json::from_str(out.trim()).ok()
+fn learning_cli(args: &[&str], stdin: Option<&str>) -> Option<Value> {
+    let timeout = Duration::from_secs(20);
+    let (out, _, ok) = match stdin {
+        Some(input) => crate::signin::run_fed(paths::cli(args), timeout, Some(input.to_string()), "learning", &|| false)?,
+        None => crate::signin::run_limited(paths::cli(args), timeout)?,
+    };
+    ok.then(|| serde_json::from_str(out.trim()).ok()).flatten()
 }
 
 /// The chat a learning route names (`chat`, or `agent` as the other routes say it).
-fn learning_chat(body: &Value) -> Option<std::sync::Arc<agents::Agent>> {
+fn learning_chat(body: &Value) -> Option<Arc<agents::Agent>> {
     body["chat"].as_str().or_else(|| body["agent"].as_str()).filter(|c| !c.is_empty()).and_then(agents::get)
 }
 
@@ -725,61 +508,50 @@ fn learning_item_put(body: &Value, item: &str, status: &str, extra: Value) {
     }
 }
 
+fn learning_undo_cli(id: &str) -> Result<Value, Reply> {
+    if !learning_entry_id_ok(id) {
+        return Err(send_json(json!({"ok": false, "why": "No such change"})));
+    }
+    Ok(learning_cli(&["learn", "undo", id, "--by", "user", "--json"], None).unwrap_or_else(|| json!({"ok": false, "why": "The change could not be undone."})))
+}
+
 /// `POST /api/learning/...`.
 fn learning_post(path: &str, body: &Value) -> Reply {
     match path {
-        // any of the learning settings, through the guarded write (`paths::set_learning_settings`)
-        "/api/learning/settings" => send_json(paths::set_learning_settings(body)),
-        // Settings › Memory › About you: save into unified memory (plus optional legacy CLI mirror)
         "/api/about-you" => {
             let text = body["text"].as_str().unwrap_or("");
             match crate::memory::write_about_you(text) {
                 Ok(mem_res) => {
-                    let payload = json!({"text": text}).to_string();
-                    let _ = learning_cli_fed(&["learn", "profile", "--json"], &payload);
+                    let _ = learning_cli(&["learn", "profile", "--json"], Some(&json!({"text": text}).to_string()));
                     send_json(mem_res)
                 }
                 Err(why) => send_json(json!({"ok": false, "why": why, "error": why})),
             }
         }
-        // Change history's Undo: `{id}` put back by the user, or `{ok: false, why: "Changed since"}` and left alone
-        "/api/learning/undo" => {
-            let id = body["id"].as_str().unwrap_or("");
-            if !learning_entry_id_ok(id) {
-                return send_json(json!({"ok": false, "why": "No such change"}));
-            }
-            send_json(learning_cli(&["learn", "undo", id, "--by", "user", "--json"]).unwrap_or_else(|| json!({"ok": false, "why": "The change could not be undone."})))
-        }
-        // Skills cleanup's buttons: `{action: "keep", key}` pins a skill, `{action: "restore", key}` brings an archived
-        // one back into the library
+        "/api/learning/undo" => learning_undo_cli(body["id"].as_str().unwrap_or("")).map_or_else(|r| r, send_json),
         "/api/skills/cleanup" => {
             let key = body["key"].as_str().unwrap_or("");
             if key.is_empty() || key.len() > 600 || key.contains('\0') || key.split('/').any(|p| p == ".." || p.is_empty()) {
-                return send_json(json!({"ok": false, "error": "No such skill."}));
+                return json_err("No such skill.");
             }
             send_json(match body["action"].as_str() {
                 Some("keep") => crate::skill_usage::keep(key),
                 Some("restore") => crate::skill_usage::restore(key),
-                _ => json!({"ok": false, "error": "action must be keep or restore."}),
+                _ => rc::err_json("action must be keep or restore."),
             })
         }
-        // a question card's button (`ask_user`): `{chat, card, choice | text | skip}`, sent as the user's message
-        "/api/chat/answer" => send_json(crate::app_mcp::tools::ask::answer(body)),
-        // `/learn` typed alone (`{chat}`): a review now, or after the turn under way; `/learn <folder or URL>`
-        // (`{chat, source, ...the message box's switches}`): a normal turn that saves one skill from the source
         "/api/learning/run" => {
-            let Some(agent) = learning_chat(body) else { return send_json(json!({"ok": false, "error": "That chat is gone."})) };
+            let Some(agent) = learning_chat(body) else { return gone() };
             let source = body["source"].as_str().unwrap_or("").trim().to_string();
             if source.is_empty() {
                 return send_json(crate::learning::ask_now(&agent));
             }
             if let Some(why) = agent.refuses_messages() {
-                return send_json(json!({"ok": false, "error": why}));
+                return json_err(why);
             }
             match crate::learning::source_message(&source) {
-                Err(why) => send_json(json!({"ok": false, "error": why})),
+                Err(why) => json_err(why),
                 Ok(text) => {
-                    // the chat shows what was typed; the AI is sent the whole instruction (already shown: `Ask::shown`)
                     agent.put("user", json!({"text": format!("/learn {source}"), "from": "you"}));
                     crate::learning::source_started(&agent.id);
                     let ask = agents::Ask { shown: true, from: agents::Sender::You, ..build_ask(body) };
@@ -788,37 +560,30 @@ fn learning_post(path: &str, body: &Value) -> Reply {
                 }
             }
         }
-        // the chip's or Settings' Save and Skip of what waits (`{id, action: save|skip, chat?, review?}`): the chat's
-        // chip hears of it (`learned_item`)
         "/api/learning/decide" => {
             let (id, action) = (body["id"].as_str().unwrap_or(""), body["action"].as_str().unwrap_or(""));
             if !learning_entry_id_ok(id) || !matches!(action, "save" | "skip") {
                 return send_json(json!({"ok": false, "why": "Nothing waits under that id."}));
             }
-            let out = learning_cli(&["learn", "decide", id, action, "--json"]).unwrap_or_else(|| json!({"ok": false, "why": "It could not be saved."}));
+            let out = learning_cli(&["learn", "decide", id, action, "--json"], None).unwrap_or_else(|| json!({"ok": false, "why": "It could not be saved."}));
             if out["ok"] == true {
                 learning_item_put(body, id, out["status"].as_str().unwrap_or(if action == "save" { "saved" } else { "rejected" }), json!({"entry": out["entry"], "path": out["path"]}));
             }
             send_json(out)
         }
-        // the chip's Undo (`{entry, chat?, review?, item?}`) and Redo (`{entry: the undo's entry, redo: true, ...}`):
-        // `/api/learning/undo`'s putting back, and the chat's chip told of it; "Changed since" leaves the file alone
         "/api/learning/item-undo" => {
             let entry = body["entry"].as_str().unwrap_or("");
-            if !learning_entry_id_ok(entry) {
-                return send_json(json!({"ok": false, "why": "No such change"}));
-            }
-            let mut out = learning_cli(&["learn", "undo", entry, "--by", "user", "--json"]).unwrap_or_else(|| json!({"ok": false, "why": "The change could not be undone."}));
+            let mut out = match learning_undo_cli(entry) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
             if out["ok"] == true {
-                // the undo's own line: what Redo puts back
-                let undo = learning_cli(&["learn", "history", "--json", "--limit", "20"]).and_then(|h| h.as_array().and_then(|a| a.iter().find(|l| l["undoes"] == entry).map(|l| l["id"].clone()))).unwrap_or(Value::Null);
+                let undo = learning_cli(&["learn", "history", "--json", "--limit", "20"], None)
+                    .and_then(|h| h.as_array().and_then(|a| a.iter().find(|l| l["undoes"] == entry).map(|l| l["id"].clone())))
+                    .unwrap_or(Value::Null);
                 out["undo"] = undo.clone();
-                let item = body["item"].as_str().unwrap_or("").to_string();
-                if body["redo"] == true {
-                    learning_item_put(body, &item, "saved", json!({"entry": undo}));
-                } else {
-                    learning_item_put(body, &item, "undone", json!({"undo_entry": undo}));
-                }
+                let (status, extra) = if body["redo"] == true { ("saved", json!({"entry": undo})) } else { ("undone", json!({"undo_entry": undo})) };
+                learning_item_put(body, body["item"].as_str().unwrap_or(""), status, extra);
             }
             send_json(out)
         }
@@ -846,97 +611,193 @@ fn restart_into_update() {
 }
 
 fn build_ask(body: &Value) -> agents::Ask {
-    let attachments: Vec<String> = body["attachments"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+    let flag = |k: &str| body[k].as_bool().unwrap_or(false);
+    let str_opt = |k: &str| body[k].as_str().map(str::to_string);
     // Studio mode implies full auto and overnight's loop
-    let studio = body["studio"].as_bool().unwrap_or(false);
-    let overnight = studio || body["overnight"].as_bool().unwrap_or(false);
+    let studio = flag("studio");
+    let overnight = studio || flag("overnight");
     agents::Ask {
-        selftest: body["selftest"].as_bool().unwrap_or(false),
-        gemini: body["gemini"].as_bool().unwrap_or(false),
-        autopilot: body["autopilot"].as_bool().unwrap_or(false),
+        selftest: flag("selftest"),
+        gemini: flag("gemini"),
+        autopilot: flag("autopilot"),
         overnight,
-        full: overnight || body["full"].as_bool().unwrap_or(false),
-        model: body["model"].as_str().map(str::to_string),
-        effort: body["effort"].as_str().map(str::to_string),
-        attachments,
-        kickoff: body["kickoff"].as_str().map(str::to_string),
+        full: overnight || flag("full"),
+        model: str_opt("model"),
+        effort: str_opt("effort"),
+        attachments: body["attachments"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect(),
+        kickoff: str_opt("kickoff"),
         studio,
-        wake: false,
-        app: body["app"].as_bool().unwrap_or(false),
-        typed: None,
-        resend: None,
-        shown: false,
-        compact: None,
+        app: flag("app"),
         steer: body["steer"].as_bool(),
         // what the page sends is the user's (an app-marked one is logged as the app's, `agents::sender_for`)
         from: agents::Sender::You,
+        ..Default::default()
     }
 }
 
+fn ensure_director_chat(busy_err: &str) -> Result<(crate::server_agents::ServerAgent, Arc<agents::Agent>), String> {
+    let ag = crate::server_agents::ensure_director()?;
+    let chat = crate::server_agents::ensure_standing_chat(&ag.id).ok_or_else(|| busy_err.to_string())?;
+    Ok((ag, chat))
+}
+
+fn server_agent_chat_reply(ag: crate::server_agents::ServerAgent, chat: Arc<agents::Agent>) -> Reply {
+    let latest = crate::server_agents::get(&ag.id).unwrap_or(ag);
+    send_json(json!({"ok": true, "chat_id": chat.id, "agent": latest.to_json(), "snapshot": chat.snapshot()}))
+}
+
+fn server_agent_post(body: &Value) -> Reply {
+    if !crate::web_ui::ENABLED_ON_THIS_BUILD {
+        return headless_only_err("Always-on agents");
+    }
+    let text_of = |k: &str| body[k].as_str().unwrap_or("");
+    match body["action"].as_str() {
+        Some("director_chat" | "director_clear") => {
+            let clear = body["action"].as_str() == Some("director_clear");
+            let (ag, chat) = match ensure_director_chat(if clear { "Director chat is not available." } else { "All agent slots are busy right now." }) {
+                Ok(v) => v,
+                Err(err) => return json_err(err),
+            };
+            if clear && let Err(err) = agents::clear_chat(&chat.id) {
+                return json_err(err);
+            }
+            server_agent_chat_reply(ag, chat)
+        }
+        Some("director_mention") => send_json(crate::orchestrator::RECEIPTS.check_or_record(body["client_request_id"].as_str(), "director", "director_mention", || {
+            let msg = text_of("message").trim();
+            if msg.is_empty() {
+                return rc::err_json("Enter a request after @director.");
+            }
+            let (ag, chat) = match ensure_director_chat("All agent slots are busy right now.") {
+                Ok(v) => v,
+                Err(err) => return rc::err_json(err),
+            };
+            let prompt = crate::server_agents::format_director_mention_prompt(msg, text_of("source_chat_title"), text_of("source_chat_id"), text_of("source_project_name"), text_of("source_project"), text_of("source_machine"), text_of("transcript"));
+            let ask = agents::Ask { full: ag.full_auto, model: ag.model.clone(), effort: ag.effort.clone(), from: agents::Sender::You, ..Default::default() };
+            let (run_chat, target_ai, target_model) = (chat.clone(), ag.ai.clone(), ag.model.clone());
+            thread::spawn(move || {
+                let Some(_standing_guard) = crate::server_agents::acquire_standing_turn(&run_chat.id, "user") else { return };
+                while run_chat.busy() && !agents::shutting() {
+                    thread::sleep(Duration::from_millis(200));
+                }
+                if let Some(ref ai) = target_ai {
+                    let _ = run_chat.switch_ai(ai);
+                }
+                run_chat.set_pinned_model(target_model);
+                run_chat.ask(&prompt, &ask);
+            });
+            json!({"ok": true, "chat_id": chat.id, "agent": crate::server_agents::get(&ag.id).unwrap_or(ag).to_json()})
+        })),
+        Some("chat_open" | "chat_new") => {
+            let Some(ag) = crate::server_agents::get(text_of("id")) else { return json_err("That agent was not found.") };
+            let chat = if body["action"].as_str() == Some("chat_open") {
+                crate::server_agents::ensure_standing_chat(&ag.id)
+            } else {
+                crate::server_agents::create_agent_chat(&ag.id, body["title"].as_str())
+            };
+            chat.map_or_else(|| json_err("All agent slots are busy right now."), |c| server_agent_chat_reply(ag, c))
+        }
+        _ => {
+            let res = crate::server_agents::handle_post(body);
+            if res["ok"] == true {
+                crate::task_queue::wake_dispatcher();
+            }
+            send_json(res)
+        }
+    }
+}
+
+fn synthesize_patterns(body: &Value) -> Reply {
+    static SYNTH_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if SYNTH_BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return json_err("Pattern synthesis is already running.");
+    }
+    let _guard = paths::Lowers(&SYNTH_BUSY);
+    let ag = body["agent_id"].as_str().map(str::trim).filter(|s| !s.is_empty()).and_then(crate::server_agents::get);
+    let recent_notes: Vec<String> = fs::read_dir(crate::notes::all_dir(&PATHS.home)).into_iter().flatten().flatten().take(12)
+        .filter(|e| e.path().extension().is_some_and(|x| x == "md"))
+        .filter_map(|e| fs::read_to_string(e.path()).ok())
+        .map(|t| t.chars().take(400).collect()).collect();
+    let reflections = ag.as_ref().map(|a| a.reflections.clone()).unwrap_or_default();
+    let prompt = crate::learning::synthesis::build_synthesis_prompt(&crate::memory::read_about_you(&PATHS.home), &crate::learning::synthesis::read_change_history_tail(80), &recent_notes, ag.as_ref().map(|a| a.name.as_str()), &reflections);
+    let base = agents::Writer { ai: paths::default_ai(), account: 1, account_name: None, model: None, session: None, folder: None };
+    let Some(writer) = crate::learning::review::reviewer_writer(&base) else { return json_err("No reviewer model is configured for synthesis.") };
+    match crate::learning::review::ask_fast(&writer, &prompt, Duration::from_secs(45)) {
+        Ok((raw, used)) => {
+            crate::usage::record_tagged(&writer.ai, (writer.account, writer.account_name.as_deref()), "", None, &used, None, Some("synthesis"));
+            send_json(json!({"ok": true, "patterns": crate::learning::synthesis::validate_patterns(&raw).iter().map(|c| c.to_json()).collect::<Vec<_>>()}))
+        }
+        Err(e) => json_err(format!("Synthesis did not finish: {e}")),
+    }
+}
+
+const POST_BODY: &[(&str, fn(&Value) -> Value)] = &[
+    ("/api/compact-settings", paths::set_compact_settings), ("/api/theme-now", crate::app_mcp::events::report_theme),
+    ("/api/user-theme", crate::user_theme::handle_post), ("/api/swarm", crate::swarm::api_post),
+    ("/api/memory", crate::memory::api_post), ("/api/memory/sync", crate::memory::sync::handle_sync_post),
+    ("/api/skills", crate::skills::api_post), ("/api/promo", promo::act), ("/api/promo-engine", promo::engine),
+    ("/api/promo-start", promo_tab::start), ("/api/review", studio_run::review), ("/api/studio-run", studio_run::studio_run),
+    ("/api/project-copy", crate::project_copy::api), ("/api/alerts", crate::alerts::set),
+    ("/api/background-mode", paths::set_background_mode), ("/api/autonomous-agents", paths::set_autonomous_agents),
+    ("/api/remote/host", crate::remote_host::api_post), ("/api/remote/answer", crate::remote_host::answer_asker),
+    ("/api/rag/mode", crate::rag::choose), ("/api/rag/setup", crate::rag::setup), ("/api/rag/test", crate::rag::test_query),
+    ("/api/routines", crate::routines::api_post), ("/api/marketplace", crate::skill_marketplace::handle_post),
+    ("/api/learning/settings", paths::set_learning_settings), ("/api/chat/answer", crate::app_mcp::tools::ask::answer),
+];
+
+const POST_NOARG: &[(&str, fn() -> Value)] = &[
+    ("/api/promo-styles", promo_tab::styles), ("/api/first-run", first_run::finish),
+    ("/api/diagnostic", diag::report), ("/api/rag/rebuild", crate::rag::rebuild),
+];
+
 fn post(path: &str, body: Value) -> Reply {
+    if let Some((_, f)) = POST_BODY.iter().find(|(p, _)| *p == path) {
+        return send_json(f(&body));
+    }
+    if let Some((_, f)) = POST_NOARG.iter().find(|(p, _)| *p == path) {
+        return send_json(f());
+    }
     let text_of = |key: &str| body[key].as_str().unwrap_or("").to_string();
+    let flag = |key: &str| body[key].as_bool().unwrap_or(false);
     let target = agents::get(&text_of("agent"));
     match path {
         "/api/send" => {
-            // a chat that only mirrors one of Gemini's own helpers is never sent anything (`refuses_messages`)
             if let Some(why) = target.as_ref().and_then(|a| a.refuses_messages()) {
-                return send_json(json!({"ok": false, "error": why}));
+                return json_err(why);
             }
-            let req_id = body["client_request_id"].as_str();
             let agent_key = target.as_ref().map(|a| a.id.as_str()).unwrap_or("");
-            send_json(crate::orchestrator::RECEIPTS.check_or_record(req_id, agent_key, "send", || {
+            send_json(crate::orchestrator::RECEIPTS.check_or_record(body["client_request_id"].as_str(), agent_key, "send", || {
                 let text = text_of("text").trim().to_string();
                 let ask = build_ask(&body);
                 if let Some(agent) = target.clone().filter(|_| !text.is_empty() || !ask.attachments.is_empty()) {
                     let text = if text.is_empty() { "Look at what I attached.".to_string() } else { text };
-                    let compact_first = body["compact_first"].as_bool().unwrap_or(false);
+                    let compact_first = flag("compact_first");
                     thread::spawn(move || {
-                        let _standing_guard = if crate::server_agents::is_director_chat(&agent.id) {
-                            crate::server_agents::try_acquire_standing_turn(&agent.id, "user")
-                        } else {
-                            None
-                        };
-                        if compact_first {
-                            agent.compact_then_ask(&text, &ask);
-                        } else {
-                            agent.ask(&text, &ask);
-                        }
+                        let _standing_guard = crate::server_agents::is_director_chat(&agent.id)
+                            .then(|| crate::server_agents::try_acquire_standing_turn(&agent.id, "user"))
+                            .flatten();
+                        if compact_first { agent.compact_then_ask(&text, &ask); } else { agent.ask(&text, &ask); }
                     });
                 }
                 json!({"ok": target.is_some()})
             }))
         }
-        // Compact (the button beside the meter, or `/compact` typed alone): the chat's AI compacts its context
-        "/api/compact" => match target {
-            Some(a) => match a.compact("manual") {
-                Ok(()) => send_json(json!({"ok": true})),
-                Err(why) => send_json(json!({"ok": false, "error": why})),
-            },
-            None => send_json(json!({"ok": false, "error": "That chat is gone."})),
-        },
-        // Settings: "Compact idle chats" and "Compact after"
-        "/api/compact-settings" => send_json(paths::set_compact_settings(&body)),
-        "/api/notes-open" => send_json(json!({"ok": crate::notes::open(&text_of("scope"), &text_of("path"))})),
+        "/api/compact" => target.map_or_else(gone, |a| ok_err(a.compact("manual"))),
+        "/api/notes-open" => json_bool(crate::notes::open(&text_of("scope"), &text_of("path"))),
         "/api/knowledge-open" => send_json(crate::knowledge_graph::open(&text_of("path"))),
-        // the changes view's "Revert this file" and its "Put it back" (turns.rs): in the chat's own project folder only,
-        // and not while its AI is working there
         "/api/changes/revert" | "/api/changes/put-back" => {
             let chat = text_of("chat");
             crate::orchestrator::EFFECTS.await_pending(&chat);
             let live = agents::get(&chat);
             if live.as_ref().is_some_and(|a| a.busy()) {
-                return send_json(json!({"ok": false, "error": "Wait until this chat has finished its turn."}));
+                return json_err("Wait until this chat has finished its turn.");
             }
             let project = live.and_then(|a| a.project()).or_else(|| crate::turns::saved_project(&chat));
             if let Some(p) = project.as_deref() {
-                let mut active: Vec<PathBuf> = agents::agents()
-                    .into_iter()
-                    .filter(|a| a.busy())
-                    .filter_map(|a| a.project().map(PathBuf::from))
-                    .collect();
+                let mut active: Vec<PathBuf> = agents::agents().into_iter().filter(|a| a.busy()).filter_map(|a| a.project().map(PathBuf::from)).collect();
                 active.extend(crate::swarm::active_worktrees());
                 if !crate::turns::is_restore_isolated(Path::new(p), &active) {
-                    return send_json(json!({"ok": false, "error": "Wait until every chat or swarm worktree on this project has finished."}));
+                    return json_err("Wait until every chat or swarm worktree on this project has finished.");
                 }
             }
             if path == "/api/changes/put-back" {
@@ -946,7 +807,7 @@ fn post(path: &str, body: Value) -> Reply {
             send_json(crate::turns::revert(project.as_deref(), &text_of("before"), &text_of("after"), &files))
         }
         "/api/undo-night" => match target {
-            Some(a) => send_json(a.undo_night(body["files_only"].as_bool().unwrap_or(false))),
+            Some(a) => send_json(a.undo_night(flag("files_only"))),
             None => send_json(json!({"ok": false, "text": "That chat is gone."})),
         },
         "/api/usage" => {
@@ -954,24 +815,21 @@ fn post(path: &str, body: Value) -> Reply {
                 crate::limits::wake_watch();
             }
             let since = body["since"].as_f64().unwrap_or(0.0);
-            // the Learning tile: what Fridae learned and the reviewer's turns in the same days
             send_json(json!({"ok": true, "records": usage::since(since), "learning": usage::learning_summary(since)}))
         }
         "/api/stop" => {
-            let req_id = body["client_request_id"].as_str();
             let agent_key = target.as_ref().map(|a| a.id.as_str()).unwrap_or("");
-            send_json(crate::orchestrator::RECEIPTS.check_or_record(req_id, agent_key, "stop", || {
+            send_json(crate::orchestrator::RECEIPTS.check_or_record(body["client_request_id"].as_str(), agent_key, "stop", || {
                 if let Some(a) = target.clone() {
                     a.stop_with_helpers();
-                    crate::studio_undo::pause_if_lead(&a); // Stop on a studio run's Lead pauses the run
+                    crate::studio_undo::pause_if_lead(&a);
                 }
-                json!({"ok": true})
+                rc::ok_json()
             }))
         }
         "/api/new" => {
             let agent = agents::new_agent(body["ai"].as_str());
-            let mut proj_json: Option<Value> = None;
-            let mut account_num: Option<u8> = None;
+            let (mut proj_json, mut account_num) = (None, None);
             if let Some(a) = &agent {
                 if let Some(proj) = body["project"].as_str().map(str::trim).filter(|p| !p.is_empty())
                     && let Ok(p) = projects::add(proj, body["kind"].as_str())
@@ -993,41 +851,25 @@ fn post(path: &str, body: Value) -> Reply {
             let path = text_of("path");
             let done = |r: Result<Value, String>| match r {
                 Ok(p) => {
-                    // a chat named in the request starts using the project straight away
-                    let used = target
-                        .as_ref()
-                        .filter(|a| !agents::is_protected_standing_chat(&a.id))
-                        .map(|a| a.set_project(p["path"].as_str().unwrap_or("")))
-                        .unwrap_or(false);
+                    let used = target.as_ref().filter(|a| !agents::is_protected_standing_chat(&a.id)).is_some_and(|a| a.set_project(p["path"].as_str().unwrap_or("")));
                     send_json(json!({"ok": true, "project": p, "used": used}))
                 }
-                Err(e) => send_json(json!({"ok": false, "error": e})),
+                Err(e) => json_err(e),
             };
             match text_of("action").as_str() {
-                "create" => done(projects::create(&text_of("name"), body["parent"].as_str(), body["git"].as_bool().unwrap_or(false), body["kind"].as_str())),
+                "create" => done(projects::create(&text_of("name"), body["parent"].as_str(), flag("git"), body["kind"].as_str())),
                 "add" | "use" => done(projects::add(&path, body["kind"].as_str())),
                 "kind" => done(projects::set_kind(&path, &text_of("kind"))),
                 "box" => done(projects::set_box(&path, &text_of("box"))),
-                // the name Fridae shows; the folder keeps its own
                 "rename" => done(projects::rename(&path, &text_of("name"))),
                 "pick" => send_json(json!({"ok": true, "path": projects::pick_folder()})),
-                "open" => send_json(json!({"ok": projects::open(&path, &text_of("what"))})),
-                // the apps Open in... offers (VS Code, Cursor, Terminal): those installed here
+                "open" => json_bool(projects::open(&path, &text_of("what"))),
                 "apps" => send_json(json!({"ok": true, "apps": projects::open_with()})),
-                "forget" => {
-                    projects::forget(&path);
-                    send_json(json!({"ok": true}))
-                }
-                // Delete in Project details: off the list, and with `trash` the folder to the Trash. Never while one of
-                // its chats is working; its open chats close then, as when the user closes them (`agents::delete_project`).
-                "delete" => match agents::delete_project(&path, body["trash"].as_bool().unwrap_or(false)) {
-                    Ok(()) => send_json(json!({"ok": true})),
-                    Err(e) => send_json(json!({"ok": false, "error": e})),
-                },
-                _ => send_json(json!({"ok": false, "error": "Unknown action."})),
+                "forget" => { projects::forget(&path); json_ok() }
+                "delete" => ok_err(agents::delete_project(&path, flag("trash"))),
+                _ => json_err("Unknown action."),
             }
         }
-        // Settings › Connections' Install, one AI at a time: its maker's own installer, in the background
         "/api/ais/install" => {
             let ask: Vec<String> = match &body["ais"] {
                 Value::Array(l) => l.iter().filter_map(|v| v.as_str().map(String::from)).collect(),
@@ -1038,142 +880,85 @@ fn post(path: &str, body: Value) -> Reply {
         "/api/plugin" => match text_of("action").as_str() {
             "install" => match plugin::install() {
                 Ok(path) => send_json(json!({"ok": true, "path": path, "plugin": plugin::status()})),
-                Err(e) => send_json(json!({"ok": false, "error": e})),
+                Err(e) => json_err(e),
             },
             "remove" => send_json(json!({"ok": plugin::remove(), "plugin": plugin::status()})),
-            "revert" => match target.as_ref().map(|a| a.turn_started()).filter(|t| *t > 0.0) {
+            "revert" => match target.as_ref().map(|a| a.turn_started()).filter(|&t| t > 0.0) {
                 Some(since) if target.as_ref().is_some_and(|a| !a.busy()) => send_json(plugin::revert(since)),
                 Some(_) => send_json(json!({"ok": false, "text": "Stop the agent first, then undo."})),
                 None => send_json(json!({"ok": false, "text": "This chat has not done anything in this session."})),
             },
-            _ => send_json(json!({"ok": false})),
+            _ => json_bool(false),
         },
-        // the model and effort picked for a chat in the window (`Agent::set_pick`)
-        "/api/chat-model" => match &target {
-            Some(agent) => {
-                agent.set_pick(body["model"].as_str(), body["effort"].as_str());
-                send_json(json!({"ok": true}))
-            }
-            None => send_json(json!({"ok": false, "error": "That chat is gone."})),
-        },
-        // which of its AI's accounts a chat runs on, picked by hand ("" the user's own, else an added account's folder
-        // name): from the chat's next message on
-        "/api/chat-account" => match &target {
-            Some(agent) => match agent.pick_account(&text_of("account")) {
-                Ok(n) => send_json(json!({"ok": true, "account": n})),
-                Err(e) => send_json(json!({"ok": false, "error": e})),
-            },
-            None => send_json(json!({"ok": false, "error": "That chat is gone."})),
-        },
+        "/api/chat-model" => target.map_or_else(gone, |a| { a.set_pick(body["model"].as_str(), body["effort"].as_str()); json_ok() }),
+        "/api/chat-account" => target.map_or_else(gone, |a| match a.pick_account(&text_of("account")) {
+            Ok(n) => send_json(json!({"ok": true, "account": n})),
+            Err(e) => json_err(e),
+        }),
         "/api/ai" => {
-            // with a chat named: that chat's AI (a started chat carries on with the other AI, handed the chat so far);
-            // without: the one new chats start on
             let choice = text_of("choice");
             match &target {
                 Some(agent) => match agent.switch_ai(&choice) {
                     Ok(switched) => send_json(json!({"ok": true, "switched": switched})),
-                    Err(e) => send_json(json!({"ok": false, "error": e})),
+                    Err(e) => json_err(e),
                 },
-                None if !text_of("agent").is_empty() => send_json(json!({"ok": false, "error": "That chat is gone."})),
+                None if !text_of("agent").is_empty() => gone(),
                 None if paths::AIS.contains(&choice.as_str()) => {
                     paths::update_config(|cfg| cfg.insert("chat_ai".into(), json!(choice)));
-                    send_json(json!({"ok": true}))
+                    json_ok()
                 }
-                None => send_json(json!({"ok": false})),
+                None => json_bool(false),
             }
         }
-        // a second account for an AI (Setup, Connections): Add makes the app's folder for it and starts the tool's
-        // sign-in there; Remove deletes that folder. Only from a page: the setting is guarded, so no AI changes it
-        // through the settings file, and the AIs' toolbox (/mcp) has no way here. A paired computer's page may press
-        // both, through /m/<this one>/ (remote_host lets it): it is the user's own computer, which the user allowed
-        // when pairing, and Add and Remove take only the AIs and folder names `accounts` makes.
         "/api/accounts" => {
             let (ai, name) = (text_of("ai"), text_of("name"));
             match text_of("action").as_str() {
-                // another account: its folder, last in the AI's list, and the tool's sign-in started for it;
-                // `elsewhere`: pressed on another computer's page, so the sign-in is the link way (`signin::link_way`)
                 "add" => send_json(crate::signin::add_account(&ai, body["elsewhere"] == true)),
                 "remove" if crate::accounts::folder_of(&ai, &name).is_some() => {
-                    // nothing is left running in the folder that is about to go: a waiting sign-in, a turn on that
-                    // account, a process kept for one
                     crate::signin::forget(&crate::accounts::id_of(&ai, &name));
                     agents::account_removed(&ai, &name);
-                    // (its folder could not be deleted: said, with its place)
-                    let left = crate::accounts::remove(&ai, &name);
-                    send_json(json!({"ok": true, "left": left.map(|d| d.display().to_string())}))
+                    send_json(json!({"ok": true, "left": crate::accounts::remove(&ai, &name).map(|d| d.display().to_string())}))
                 }
-                _ => send_json(json!({"ok": false})),
+                _ => json_bool(false),
             }
         }
-        // the user's own sign-in to Claude Code, Cursor, Gemini or ChatGPT: start the tool's sign-in, end one that waits,
-        // ask the tool again who is signed in, or sign out (Remove on the user's own account, asked first by the page)
         "/api/signin" => {
-            let ai = text_of("ai");
-            match text_of("action").as_str() {
-                // `sure`: pressed again on the line that says what a new sign-in does to one that is there;
-                // `elsewhere`: pressed on another computer's page (through /m/<this one>/), so the tool prints a
-                // link for that page to open instead of opening a browser here
-                "login" => {
-                    crate::limits::wake_watch();
-                    send_json(crate::signin::login_start(&ai, body["sure"] == true, body["elsewhere"] == true))
-                }
-                // what the user pasted from the sign-in's page, for the tool that waits for it (the link way)
-                "paste" => {
-                    crate::limits::wake_watch();
-                    send_json(crate::signin::login_paste(&ai, &text_of("text")))
-                }
-                "logout" => { crate::limits::wake_watch(); send_json(crate::signin::logout(&ai)) }
-                "cancel" => {
-                    crate::signin::login_cancel(&ai);
-                    send_json(crate::signin::login_state(&ai))
-                }
-                "check" => {
-                    crate::signin::check(&ai, true);
-                    crate::limits::wake_watch();
-                    send_json(crate::signin::login_state(&ai))
-                }
-                _ => send_json(crate::signin::login_state(&ai)),
+            let (ai, act) = (text_of("ai"), text_of("action"));
+            if matches!(act.as_str(), "login" | "paste" | "check") {
+                crate::limits::wake_watch();
             }
+            send_json(match act.as_str() {
+                "login" => crate::signin::login_start(&ai, body["sure"] == true, body["elsewhere"] == true),
+                "paste" => crate::signin::login_paste(&ai, &text_of("text")),
+                "logout" => { crate::limits::wake_watch(); crate::signin::logout(&ai) }
+                "cancel" => { crate::signin::login_cancel(&ai); crate::signin::login_state(&ai) }
+                "check" => { crate::signin::check(&ai, true); crate::signin::login_state(&ai) }
+                _ => crate::signin::login_state(&ai),
+            })
         }
-        // Setup > Connections: Fridae's own OpenCode sign-in (OpenCode's device sign-in, approved in the browser)
         "/api/opencode" => match text_of("action").as_str() {
             "login" => send_json(opencode::login_start()),
-            "open" => send_json(json!({"ok": opencode::login_open()})),
-            "cancel" => {
-                opencode::login_cancel();
-                send_json(opencode::login_state())
-            }
-            // the model picked in the menu under the message box: remembered for every OpenCode chat and expert
-            "model" => match opencode::remember_pick(&text_of("model")) {
-                Ok(()) => send_json(json!({"ok": true})),
-                Err(why) => send_json(json!({"ok": false, "error": why})),
-            },
+            "open" => json_bool(opencode::login_open()),
+            "cancel" => { opencode::login_cancel(); send_json(opencode::login_state()) }
+            "model" => ok_err(opencode::remember_pick(&text_of("model"))),
             _ => send_json(opencode::login_state()),
         },
-        // Setup > Connections > GitHub, and Project details' Put on GitHub and Push now (github.rs)
         p if p.starts_with("/api/github/") => send_json(crate::github::post(p, &body)),
         "/api/rename" => {
             if target.as_ref().is_some_and(|a| agents::is_protected_standing_chat(&a.id)) {
-                send_json(json!({"ok": false, "error": "Director's standing chat cannot be renamed."}))
+                json_err("Director's standing chat cannot be renamed.")
             } else {
-                send_json(json!({"ok": target.as_ref().is_some_and(|a| a.rename(&text_of("name")))}))
+                json_bool(target.as_ref().is_some_and(|a| a.rename(&text_of("name"))))
             }
         }
-        // /btw: a side question, answered aside (`Agent::btw`)
         "/api/btw" => send_json(match target.as_ref().and_then(|a| a.refuses_messages()) {
-            Some(why) => json!({"ok": false, "error": why}),
-            None => match target.as_ref().and_then(|a| a.btw(&text_of("question"))) { Some(bid) => json!({"ok": true, "bid": bid}), None => json!({"ok": false}) },
+            Some(why) => rc::err_json(why),
+            None => target.as_ref().and_then(|a| a.btw(&text_of("question"))).map_or_else(|| json!({"ok": false}), |bid| json!({"ok": true, "bid": bid})),
         }),
-        // "Send now" on a waiting message (`Agent::send_now`)
-        "/api/send-now" => send_json(json!({"ok": target.as_ref().is_some_and(|a| a.send_now(&text_of("qid")))})),
-        "/api/unqueue" => send_json(json!({"ok": target.as_ref().is_some_and(|a| a.unqueue(&text_of("qid")))})),
-        // the toolbox's Allow/Don't card, answered by the user's press (never by an agent), and the theme the
-        // window shows, for the toolbox's theme_read
-        "/api/app-card" => send_json(json!({"ok": crate::app_mcp::card::answer(&text_of("agent"), &text_of("card"), text_of("answer") == "allow")})),
-        "/api/theme-now" => send_json(crate::app_mcp::events::report_theme(&body)),
-        "/api/user-theme" => send_json(crate::user_theme::handle_post(&body)),
+        "/api/send-now" => json_bool(target.as_ref().is_some_and(|a| a.send_now(&text_of("qid")))),
+        "/api/unqueue" => json_bool(target.as_ref().is_some_and(|a| a.unqueue(&text_of("qid")))),
+        "/api/app-card" => json_bool(crate::app_mcp::card::answer(&text_of("agent"), &text_of("card"), text_of("answer") == "allow")),
         "/api/board" => {
-            // with an action, the user changes the board; without, it is read
             let project = text_of("path");
             if project.is_empty() || !paths::on_local_disk(&project) || !projects::known(&project) {
                 send_json(json!({"ok": false, "cards": [], "error": "Unknown project."}))
@@ -1183,83 +968,49 @@ fn post(path: &str, body: Value) -> Reply {
                 send_json(board::get(&project))
             }
         }
-        "/api/swarm" => send_json(crate::swarm::api_post(&body)),
-        "/api/memory" => send_json(crate::memory::api_post(&body)),
-        "/api/memory/sync" => send_json(crate::memory::sync::handle_sync_post(&body)),
-        // Setup › Skills, on the user's click only: decide one, accept all recommendations, or import now
-        "/api/skills" => send_json(crate::skills::api_post(&body)),
         "/api/experts" => {
-            // Setup > Experts: with an expert, save its row (AI "" or "lead" for Same as the Lead); always the listing
-            if body["expert"].is_string() {
-                if let Err(e) = expert_ai::set_entry(&text_of("expert"), &text_of("ai"), &text_of("model")) {
-                    return send_json(json!({"ok": false, "error": e}));
-                }
+            if body["expert"].is_string() && let Err(e) = expert_ai::set_entry(&text_of("expert"), &text_of("ai"), &text_of("model")) {
+                return json_err(e);
             }
-            // Setup's "The Lead may pick an AI for a job"
             if let Some(on) = body["lead_may_pick"].as_bool() {
                 paths::update_config(|cfg| cfg.insert(expert_ai::LEAD_PICKS.into(), json!(on)));
             }
             send_json(json!({"ok": true, "list": expert_ai::listing()}))
         }
         "/api/commands" => {
-            // programs agents may run without asking: allowed from a "blocked" card in a chat, or removed in Setup
             let names: Vec<String> = body["names"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
-            send_json(json!({"ok": true, "commands": paths::set_allowed(&names, body["allow"].as_bool().unwrap_or(false))}))
+            send_json(json!({"ok": true, "commands": paths::set_allowed(&names, flag("allow"))}))
         }
-        "/api/settings-start" => {
-            // the start-up line about settings put back: take the file's instead, or close it
-            send_json(json!({"ok": paths::answer_start_note(body["take_file"].as_bool().unwrap_or(false))}))
-        }
-        "/api/run-once" => {
-            // a command a chat's card showed as not approved, which the user said may run one time in that chat
-            send_json(json!({"ok": opencode::approve_once(&text_of("agent"), &text_of("command"))}))
-        }
+        "/api/settings-start" => json_bool(paths::answer_start_note(flag("take_file"))),
+        "/api/run-once" => json_bool(opencode::approve_once(&text_of("agent"), &text_of("command"))),
         "/api/git" => send_json(projects::git(&text_of("path"), &text_of("action"), &body)),
         "/api/pick-files" => send_json(json!({"paths": promo::pick_files(&text_of("kind"))})),
-        "/api/promo" => send_json(promo::act(&body)),
-        "/api/promo-engine" => send_json(promo::engine(&body)),
-        "/api/promo-start" => send_json(promo_tab::start(&body)),
-        "/api/promo-styles" => send_json(promo_tab::styles()),
-        "/api/review" => send_json(studio_run::review(&body)),
-        "/api/studio-run" => send_json(studio_run::studio_run(&body)),
-        "/api/copy" => send_json(json!({"ok": textures::set_clipboard_text(&text_of("text"))})),
+        "/api/copy" => json_bool(textures::set_clipboard_text(&text_of("text"))),
         "/api/texture" => {
             let rid = paths::base_name(&text_of("id"));
-            let Some(req) = textures::find(&rid) else { return send_json(json!({"ok": false})) };
+            let Some(req) = textures::find(&rid) else { return json_bool(false) };
             let prompt = req["prompt"].as_str().unwrap_or("");
             match text_of("action").as_str() {
                 "open" => {
                     let copied = textures::set_clipboard_text(prompt);
-                    // developer aid: FRIDAE_GEMINI_URL points the button at a test page
                     let page = std::env::var("FRIDAE_GEMINI_URL").unwrap_or_else(|_| "https://gemini.google.com/app".to_string());
-                    let opened = crate::paths::open_that(page).is_ok();
-                    if copied && opened {
+                    if copied && paths::open_that(page).is_ok() {
                         textures::paste_into_gemini();
                     }
                     send_json(json!({"ok": true, "copied": copied}))
                 }
-                "copy" => send_json(json!({"ok": textures::set_clipboard_text(prompt)})),
-                "skip" => send_json(json!({"ok": textures::skip(&rid)})),
-                "image" => {
-                    let img = attach::decode(&text_of("data")).and_then(|raw| image::load_from_memory(&raw).ok());
-                    send_json(json!({"ok": img.map(|i| textures::fulfil(&rid, &i)).unwrap_or(false)}))
-                }
-                _ => send_json(json!({"ok": false})),
+                "copy" => json_bool(textures::set_clipboard_text(prompt)),
+                "skip" => json_bool(textures::skip(&rid)),
+                "image" => json_bool(attach::decode(&text_of("data")).and_then(|raw| image::load_from_memory(&raw).ok()).is_some_and(|i| textures::fulfil(&rid, &i))),
+                _ => json_bool(false),
             }
         }
         "/api/update" => {
             match text_of("action").as_str() {
-                "check" => {
-                    thread::spawn(|| update::run(Some(true)));
-                }
-                "auto" => update::set_auto(body["value"].as_bool().unwrap_or(false)),
-                // a copy that cannot install the new version itself (a Mac): the release's page, to download it there
-                "page" => {
-                    update::open_page();
-                }
-                "install" if update::ready() => {
-                    thread::spawn(restart_into_update);
-                }
+                "check" => { thread::spawn(|| update::run(Some(true))); }
+                "auto" => update::set_auto(flag("value")),
+                "page" => { update::open_page(); }
+                "install" if update::ready() => { thread::spawn(restart_into_update); }
                 _ => {}
             }
             send_json(json!({"ok": true, "update": update::state()}))
@@ -1269,51 +1020,36 @@ fn post(path: &str, body: Value) -> Reply {
             let snapshot = agent.as_ref().map(|a| a.snapshot());
             send_json(json!({"ok": agent.is_some(), "agent": agent.map(|a| a.id.clone()), "snapshot": snapshot}))
         }
-        "/api/delete-chat" => {
-            // deleting has to be meant: the request must carry the word the user typed to unlock it
-            let ok = text_of("confirm").trim().eq_ignore_ascii_case("delete") && agents::delete_chat(&text_of("id"));
-            send_json(json!({"ok": ok}))
+        "/api/delete-chat" => json_bool(text_of("confirm").trim().eq_ignore_ascii_case("delete") && agents::delete_chat(&text_of("id"))),
+        "/api/restore-chat" => json_bool(agents::restore_chat(&text_of("id"))),
+        "/api/chat-pin" => json_bool(agents::set_pinned(&text_of("id"), body["on"].as_bool().unwrap_or(true))),
+        "/api/chat-project" => {
+            let proj = text_of("project");
+            send_json(match agents::move_chat_project(&text_of("id"), &proj) {
+                Ok(moved) => json!({"ok": true, "moved": moved, "project": if proj.trim().is_empty() { json!({"path": ""}) } else { projects::describe(proj.trim()) }}),
+                Err(e) => rc::err_json(e),
+            })
         }
-        // a project's files copied to another of the user's computers, when a chat moves there (project_copy.rs)
-        "/api/project-copy" => send_json(crate::project_copy::api(&body)),
-        "/api/restore-chat" => send_json(json!({"ok": agents::restore_chat(&text_of("id"))})),
-        // the sidebar's Pin to top and Archive (agents.rs `set_pinned`, `archive_chat`); Put back undoes Archive
-        "/api/chat-pin" => send_json(json!({"ok": agents::set_pinned(&text_of("id"), body["on"].as_bool().unwrap_or(true))})),
-        // the sidebar's move of a chat to another project of the same computer, by drag or its menu ("" No project)
-        "/api/chat-project" => send_json(match agents::move_chat_project(&text_of("id"), &text_of("project")) {
-            Ok(moved) => json!({"ok": true, "moved": moved, "project": if text_of("project").trim().is_empty() { json!({"path": ""}) } else { projects::describe(text_of("project").trim()) }}),
-            Err(e) => json!({"ok": false, "error": e}),
-        }),
-        "/api/chat-archive" => send_json(match text_of("action").as_str() {
-            "put_back" => json!({"ok": agents::unarchive_chat(&text_of("id"))}),
-            _ => match agents::archive_chat(&text_of("id")) {
-                Ok(()) => json!({"ok": true}),
-                Err(e) => json!({"ok": false, "error": e}),
-            },
-        }),
-        // moving a chat to another of the user's computers, which the page drives (ui/src/remote/move.ts): "hold" (it
-        // moves once its reply is over), "out" (the chat as it goes), "in" (on the computer it goes to) and "away"
-        // (it is there now: it closes here)
+        "/api/chat-archive" => match text_of("action").as_str() {
+            "put_back" => json_bool(agents::unarchive_chat(&text_of("id"))),
+            _ => ok_err(agents::archive_chat(&text_of("id"))),
+        },
         "/api/chat-move" => {
             let (id, mv) = (text_of("agent"), text_of("move"));
             let answer = match text_of("action").as_str() {
                 "check" => Ok(agents::move_check(&text_of("ai"))),
-                "hold" => agents::hold_for_move(&id, body["on"].as_bool().unwrap_or(false), &mv).map(|()| json!({})),
+                "hold" => agents::hold_for_move(&id, flag("on"), &mv).map(|()| json!({})),
                 "out" => agents::move_out(&id, &mv).map(|mut chat| {
-                    // (so the AI is told where its chat came from)
-                    chat["from"] = crate::remote_common::identity()["name"].clone();
+                    chat["from"] = rc::identity()["name"].clone();
                     json!({"chat": chat})
                 }),
-                "in" => agents::move_in(&body["chat"], body["project"].as_str(), crate::remote_common::identity()["name"].as_str().unwrap_or(""), &mv).map(|agent| json!({"agent": agent})),
+                "in" => agents::move_in(&body["chat"], body["project"].as_str(), rc::identity()["name"].as_str().unwrap_or(""), &mv).map(|agent| json!({"agent": agent})),
                 "away" => agents::moved_away(&id, &mv).map(|()| json!({})),
                 _ => Err("Unknown action.".to_string()),
             };
             send_json(match answer {
-                Ok(mut v) => {
-                    v["ok"] = json!(true);
-                    v
-                }
-                Err(e) => json!({"ok": false, "error": e}),
+                Ok(mut v) => { v["ok"] = json!(true); v }
+                Err(e) => rc::err_json(e),
             })
         }
         "/api/attach" => match attach::save_attachment(&text_of("data"), body["filename"].as_str()) {
@@ -1325,16 +1061,14 @@ fn post(path: &str, body: Value) -> Reply {
             None => send_json(json!({"ok": false, "url": null})),
         },
         "/api/env-keys" => {
-            let on = body["on"].as_bool().unwrap_or(false);
-            paths::update_config(|cfg| cfg.insert("use_env_keys".into(), json!(on)));
+            paths::update_config(|cfg| cfg.insert("use_env_keys".into(), json!(flag("on"))));
             send_json(json!({"ok": true, "env_keys": paths::env_keys_on()}))
         }
         "/api/gemini" => {
             paths::update_config(|cfg| {
                 if !body["use_api"].is_null() {
-                    cfg.insert("gemini_use_api".into(), json!(body["use_api"].as_bool().unwrap_or(false)));
+                    cfg.insert("gemini_use_api".into(), json!(flag("use_api")));
                 }
-                // "Agents may generate images with Gemini": on unless switched off
                 if let Some(on) = body["images"].as_bool() {
                     cfg.insert("gemini_images".into(), json!(on));
                 }
@@ -1347,37 +1081,16 @@ fn post(path: &str, body: Value) -> Reply {
             });
             send_json(json!({"ok": true, "gemini": !paths::gemini_key().is_empty()}))
         }
-        // Settings: desktop alerts when a chat finishes or needs the user (alerts.rs), and one to see what they look like
-        "/api/alerts" => send_json(crate::alerts::set(&body)),
-        "/api/background-mode" => send_json(paths::set_background_mode(&body)),
-        "/api/autonomous-agents" => send_json(paths::set_autonomous_agents(&body)),
-        // the welcome card was finished or skipped; Settings › About copies the diagnostic report (server/diag.rs)
-        "/api/first-run" => send_json(first_run::finish()),
-        "/api/diagnostic" => send_json(diag::report()),
         "/api/alert-test" => {
             let chat = target.as_ref().map(|a| a.id.clone()).or_else(|| agents::agents().first().map(|a| a.id.clone())).unwrap_or_default();
             send_json(crate::alerts::test(&chat))
         }
         "/api/strong-lead" => {
-            // "Keep the Lead on a strong model": on unless switched off
             if let Some(on) = body["on"].as_bool() {
-                paths::update_config(|cfg| {
-                    cfg.insert(crate::swarm::STRONG_LEAD_KEY.into(), json!(on));
-                });
+                paths::update_config(|cfg| { cfg.insert(crate::swarm::STRONG_LEAD_KEY.into(), json!(on)); });
             }
             send_json(json!({"ok": true, "strong_lead": paths::strong_lead_on()}))
         }
-        // Settings, Other computers: the user's presses only (network access is a guarded setting)
-        "/api/remote/host" => send_json(crate::remote_host::api_post(&body)),
-        // Allow or Don't allow a computer that asks to connect here (the page, or a paired computer's page)
-        "/api/remote/answer" => send_json(crate::remote_host::answer_asker(&body)),
-        // Setup's knowledge index (`rag`): the mode (a guarded setting), a setup step, a test query, a rebuild
-        "/api/rag/mode" => send_json(crate::rag::choose(&body)),
-        "/api/rag/setup" => send_json(crate::rag::setup(&body)),
-        "/api/rag/test" => send_json(crate::rag::test_query(&body)),
-        "/api/rag/rebuild" => send_json(crate::rag::rebuild()),
-        // Settings › Knowledge › About you, Skills cleanup, etc.
-        "/api/routines" => send_json(crate::routines::api_post(&body)),
         "/api/agy-fast" => send_json(match text_of("action").as_str() {
             "toggle" => crate::agy_fast::set_enabled(body["enabled"].as_bool().unwrap_or(true)),
             "check" => crate::agy_fast::check_live(),
@@ -1385,287 +1098,99 @@ fn post(path: &str, body: Value) -> Reply {
             "remove_cli" => crate::agy_fast::remove_cli_plugin(),
             _ => crate::agy_fast::status(),
         }),
-        p if p.starts_with("/api/learning/") || p == "/api/about-you" || p == "/api/skills/cleanup" || p == "/api/chat/answer" => learning_post(p, &body),
+        p if p.starts_with("/api/learning/") || matches!(p, "/api/about-you" | "/api/skills/cleanup" | "/api/chat/answer") => {
+            if p == "/api/learning/synthesize" { synthesize_patterns(&body) } else { learning_post(p, &body) }
+        }
         "/api/remote/discover" | "/api/remote/pair" | "/api/remote/ask" | "/api/remote/ask-wait" | "/api/remote/forget" => send_json(crate::remote_client::api_post(path, &body)),
         "/api/remove" => {
             if let Some(a) = target {
                 if agents::is_protected_standing_chat(&a.id) {
-                    return send_json(json!({"ok": false, "error": "Director's permanent conversation stays open. Use Clear conversation to reset it."}));
+                    return json_err("Director's permanent conversation stays open. Use Clear conversation to reset it.");
                 }
                 agents::remove_agent(&a.id);
             }
-            send_json(json!({"ok": true}))
+            json_ok()
         }
-        "/api/setup" => {
-            thread::spawn(agents::run_setup);
-            send_json(json!({"ok": true}))
-        }
+        "/api/setup" => { thread::spawn(agents::run_setup); json_ok() }
         "/api/connect" => send_json(json!({"text": agents::connect_other_agents()})),
-        // a sign-in started on another computer prints a link: the page opens it in this computer's browser (the
-        // AIs' own sign-in pages only, `signin::sign_in_link`), never in the app's own window
         "/api/open-link" => {
             let url = text_of("url");
-            if web_state().is_some() || crate::web_ui::ENABLED_ON_THIS_BUILD {
-                if crate::signin::sign_in_link(&url) {
-                    send_json(json!({"ok": false, "headless": true}))
-                } else {
-                    send_json(json!({"ok": false}))
-                }
+            if is_headless_web() {
+                if crate::signin::sign_in_link(&url) { send_json(json!({"ok": false, "headless": true})) } else { json_bool(false) }
             } else {
-                send_json(json!({"ok": crate::signin::open_link(&url)}))
+                json_bool(crate::signin::open_link(&url))
             }
         }
-        // a link in an AI's words (ui/src/chat/md.ts): a web page opens in this computer's browser, and a file or
-        // folder is shown in Finder or Explorer (shown, never opened or run)
         "/api/open-url" => {
-            if web_state().is_some() || crate::web_ui::ENABLED_ON_THIS_BUILD {
+            if is_headless_web() {
                 send_json(json!({"ok": false, "headless": true}))
             } else {
-                send_json(json!({"ok": web_link(&text_of("url")) && crate::paths::open_that(text_of("url")).is_ok()}))
+                json_bool(web_link(&text_of("url")) && paths::open_that(text_of("url")).is_ok())
             }
         }
-        // a chat's own controls (ui/src/chat/Rows.tsx): Edit and resend and Retry take the chat back to one of its
-        // messages (`Agent::rewind` or atomic `Agent::rewind_and_send` when `resend_text` is sent).
         "/api/rewind" => match (target, body["n"].as_u64()) {
             (Some(a), Some(n)) => {
-                let req_id = body["client_request_id"].as_str();
-                let was = text_of("text");
-                if let Some(resend) = body["resend_text"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string) {
-                    let ask = build_ask(&body);
-                    send_json(crate::orchestrator::RECEIPTS.check_or_record(req_id, &a.id, "rewind_send", || {
-                        match a.rewind_and_send(n as usize, &was, &resend, &ask) {
-                            Ok(()) => json!({"ok": true}),
-                            Err(e) => json!({"ok": false, "error": e}),
-                        }
-                    }))
-                } else {
-                    send_json(crate::orchestrator::RECEIPTS.check_or_record(req_id, &a.id, "rewind", || {
-                        match a.rewind(n as usize, &was) {
-                            Ok(()) => json!({"ok": true}),
-                            Err(e) => json!({"ok": false, "error": e}),
-                        }
-                    }))
-                }
-            }
-            _ => send_json(json!({"ok": false, "error": "That chat is gone."})),
-        },
-        // Fork chat from here: a new chat with the conversation up to that point (`Agent::fork`)
-        "/api/fork" => match target {
-            Some(a) => {
-                let req_id = body["client_request_id"].as_str();
-                let upto = body["upto"].as_u64().unwrap_or(u64::MAX) as usize;
-                send_json(crate::orchestrator::RECEIPTS.check_or_record(req_id, &a.id, "fork", || {
-                    match a.fork(upto) {
-                        Ok(chat) => json!({"ok": true, "agent": chat.id}),
-                        Err(e) => json!({"ok": false, "error": e}),
-                    }
+                let (req_id, was) = (body["client_request_id"].as_str(), text_of("text"));
+                let resend = body["resend_text"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+                let op = if resend.is_some() { "rewind_send" } else { "rewind" };
+                send_json(crate::orchestrator::RECEIPTS.check_or_record(req_id, &a.id, op, || {
+                    let res = match &resend {
+                        Some(r) => a.rewind_and_send(n as usize, &was, r, &build_ask(&body)),
+                        None => a.rewind(n as usize, &was),
+                    };
+                    match res { Ok(()) => rc::ok_json(), Err(e) => rc::err_json(e) }
                 }))
             }
-            None => send_json(json!({"ok": false, "error": "That chat is gone."})),
+            _ => gone(),
         },
-        // Export chat: the conversation as a Markdown file in the Downloads folder, shown in Finder or Explorer
-        "/api/export-chat" => match target {
-            Some(a) => {
-                let home = crate::paths::home_dir();
-                let downloads = home.join("Downloads");
-                let dir = if downloads.is_dir() { downloads } else { home };
-                match a.export_markdown(&dir) {
-                    Ok(file) => {
-                        let path = file.display().to_string();
-                        crate::promo::reveal_path(&path);
-                        send_json(json!({"ok": true, "path": path}))
-                    }
-                    Err(e) => send_json(json!({"ok": false, "error": e})),
+        "/api/fork" => target.map_or_else(gone, |a| {
+            let upto = body["upto"].as_u64().unwrap_or(u64::MAX) as usize;
+            send_json(crate::orchestrator::RECEIPTS.check_or_record(body["client_request_id"].as_str(), &a.id, "fork", || match a.fork(upto) {
+                Ok(chat) => json!({"ok": true, "agent": chat.id}),
+                Err(e) => rc::err_json(e),
+            }))
+        }),
+        "/api/export-chat" => target.map_or_else(gone, |a| {
+            let home = paths::home_dir();
+            let dir = Some(home.join("Downloads")).filter(|d| d.is_dir()).unwrap_or(home);
+            match a.export_markdown(&dir) {
+                Ok(file) => {
+                    let path = file.display().to_string();
+                    promo::reveal_path(&path);
+                    send_json(json!({"ok": true, "path": path}))
                 }
+                Err(e) => json_err(e),
             }
-            None => send_json(json!({"ok": false, "error": "That chat is gone."})),
-        },
+        }),
         "/api/reveal" => {
             let p = text_of("path");
-            send_json(json!({"ok": may_reveal(&p) && crate::promo::reveal_path(&p)}))
+            json_bool(may_reveal(&p) && promo::reveal_path(&p))
         }
-        "/api/server-agents" => {
-            if !crate::web_ui::ENABLED_ON_THIS_BUILD {
-                return send_json(json!({"ok": false, "capable": false, "error": "Always-on agents run only on a headless Linux server (fridae-headless)."}));
-            }
-            if body["action"].as_str() == Some("director_chat") {
-                let ag = match crate::server_agents::ensure_director() {
-                    Ok(ag) => ag,
-                    Err(err) => return send_json(json!({"ok": false, "error": err})),
-                };
-                let Some(chat) = crate::server_agents::ensure_standing_chat(&ag.id) else {
-                    return send_json(json!({"ok": false, "error": "All agent slots are busy right now."}));
-                };
-                let latest = crate::server_agents::get(&ag.id).unwrap_or(ag);
-                return send_json(json!({"ok": true, "chat_id": chat.id, "agent": latest.to_json(), "snapshot": chat.snapshot()}));
-            }
-            if body["action"].as_str() == Some("director_clear") {
-                let ag = match crate::server_agents::ensure_director() {
-                    Ok(ag) => ag,
-                    Err(err) => return send_json(json!({"ok": false, "error": err})),
-                };
-                let Some(chat) = crate::server_agents::ensure_standing_chat(&ag.id) else {
-                    return send_json(json!({"ok": false, "error": "Director chat is not available."}));
-                };
-                if let Err(err) = agents::clear_chat(&chat.id) {
-                    return send_json(json!({"ok": false, "error": err}));
-                }
-                let latest = crate::server_agents::get(&ag.id).unwrap_or(ag);
-                return send_json(json!({"ok": true, "chat_id": chat.id, "agent": latest.to_json(), "snapshot": chat.snapshot()}));
-            }
-            if body["action"].as_str() == Some("director_mention") {
-                let req_id = body["client_request_id"].as_str();
-                return send_json(crate::orchestrator::RECEIPTS.check_or_record(req_id, "director", "director_mention", || {
-                    let msg = text_of("message").trim().to_string();
-                    if msg.is_empty() {
-                        return json!({"ok": false, "error": "Enter a request after @director."});
-                    }
-                    let ag = match crate::server_agents::ensure_director() {
-                        Ok(ag) => ag,
-                        Err(err) => return json!({"ok": false, "error": err}),
-                    };
-                    let Some(chat) = crate::server_agents::ensure_standing_chat(&ag.id) else {
-                        return json!({"ok": false, "error": "All agent slots are busy right now."});
-                    };
-                    let prompt = crate::server_agents::format_director_mention_prompt(
-                        &msg,
-                        &text_of("source_chat_title"),
-                        &text_of("source_chat_id"),
-                        &text_of("source_project_name"),
-                        &text_of("source_project"),
-                        &text_of("source_machine"),
-                        &text_of("transcript"),
-                    );
-                    let ask = agents::Ask {
-                        full: ag.full_auto,
-                        model: ag.model.clone(),
-                        effort: ag.effort.clone(),
-                        from: agents::Sender::You,
-                        ..Default::default()
-                    };
-                    let run_chat = chat.clone();
-                    let target_ai = ag.ai.clone();
-                    let target_model = ag.model.clone();
-                    thread::spawn(move || {
-                        let Some(_standing_guard) = crate::server_agents::acquire_standing_turn(&run_chat.id, "user") else {
-                            return;
-                        };
-                        while run_chat.busy() && !crate::agents::shutting() {
-                            thread::sleep(Duration::from_millis(200));
-                        }
-                        if let Some(ref ai) = target_ai {
-                            let _ = run_chat.switch_ai(ai);
-                        }
-                        run_chat.set_pinned_model(target_model);
-                        run_chat.ask(&prompt, &ask);
-                    });
-                    let latest = crate::server_agents::get(&ag.id).unwrap_or(ag);
-                    json!({"ok": true, "chat_id": chat.id, "agent": latest.to_json()})
-                }));
-            }
-            if body["action"].as_str() == Some("chat_open") {
-                let id = text_of("id");
-                let Some(ag) = crate::server_agents::get(&id) else {
-                    return send_json(json!({"ok": false, "error": "That agent was not found."}));
-                };
-                let Some(chat) = crate::server_agents::ensure_standing_chat(&ag.id) else {
-                    return send_json(json!({"ok": false, "error": "All agent slots are busy right now."}));
-                };
-                let latest = crate::server_agents::get(&ag.id).unwrap_or(ag);
-                return send_json(json!({"ok": true, "chat_id": chat.id, "agent": latest.to_json(), "snapshot": chat.snapshot()}));
-            }
-            if body["action"].as_str() == Some("chat_new") {
-                let id = text_of("id");
-                let Some(ag) = crate::server_agents::get(&id) else {
-                    return send_json(json!({"ok": false, "error": "That agent was not found."}));
-                };
-                let title = body["title"].as_str();
-                let Some(chat) = crate::server_agents::create_agent_chat(&ag.id, title) else {
-                    return send_json(json!({"ok": false, "error": "All agent slots are busy right now."}));
-                };
-                let latest = crate::server_agents::get(&ag.id).unwrap_or(ag);
-                return send_json(json!({"ok": true, "chat_id": chat.id, "agent": latest.to_json(), "snapshot": chat.snapshot()}));
-            }
-            let res = crate::server_agents::handle_post(&body);
-            if res["ok"] == true {
-                crate::task_queue::wake_dispatcher();
-            }
-            send_json(res)
-        }
+        "/api/server-agents" => server_agent_post(&body),
         "/api/tasks" => {
             if !crate::web_ui::ENABLED_ON_THIS_BUILD {
-                return send_json(json!({"ok": false, "capable": false, "error": "Always-on server task queues run only on a headless Linux server (fridae-headless)."}));
+                return headless_only_err("Always-on server task queues");
             }
             let res = crate::task_queue::handle_post(&body);
             if res["ok"] == true {
                 crate::task_queue::wake_dispatcher();
-                crate::agents::BUS.put("tasks_changed", json!({}));
+                agents::BUS.put("tasks_changed", json!({}));
             }
             send_json(res)
         }
         "/api/hooks" => {
             if !crate::web_ui::ENABLED_ON_THIS_BUILD {
-                return send_json(json!({"ok": false, "capable": false, "error": "Server integrations run only on a headless Linux server (fridae-headless)."}));
+                return headless_only_err("Server integrations");
             }
             send_json(crate::server_hooks::handle_post(&body))
         }
-        "/api/marketplace" => send_json(crate::skill_marketplace::handle_post(&body)),
-        "/api/learning/synthesize" => {
-            static SYNTH_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-            if SYNTH_BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                return send_json(json!({"ok": false, "error": "Pattern synthesis is already running."}));
-            }
-            let _guard = paths::Lowers(&SYNTH_BUSY);
-            let agent_id = body["agent_id"].as_str().map(str::trim).filter(|s| !s.is_empty());
-            let ag = agent_id.and_then(crate::server_agents::get);
-            let about = crate::memory::read_about_you(&PATHS.home);
-            let hist = crate::learning::synthesis::read_change_history_tail(80);
-            let mut recent_notes = Vec::new();
-            if let Ok(rd) = fs::read_dir(crate::notes::all_dir(&PATHS.home)) {
-                for e in rd.flatten().take(12) {
-                    if e.path().extension().is_some_and(|x| x == "md")
-                        && let Ok(t) = fs::read_to_string(e.path())
-                    {
-                        recent_notes.push(t.chars().take(400).collect::<String>());
-                    }
-                }
-            }
-            let reflections = ag.as_ref().map(|a| a.reflections.clone()).unwrap_or_default();
-            let prompt = crate::learning::synthesis::build_synthesis_prompt(
-                &about,
-                &hist,
-                &recent_notes,
-                ag.as_ref().map(|a| a.name.as_str()),
-                &reflections,
-            );
-            let base = crate::agents::Writer {
-                ai: paths::default_ai(),
-                account: 1,
-                account_name: None,
-                model: None,
-                session: None,
-                folder: None,
-            };
-            let Some(writer) = crate::learning::review::reviewer_writer(&base) else {
-                return send_json(json!({"ok": false, "error": "No reviewer model is configured for synthesis."}));
-            };
-            match crate::learning::review::ask_fast(&writer, &prompt, Duration::from_secs(45)) {
-                Ok((raw, used)) => {
-                    crate::usage::record_tagged(&writer.ai, (writer.account, writer.account_name.as_deref()), "", None, &used, None, Some("synthesis"));
-                    let candidates = crate::learning::synthesis::validate_patterns(&raw);
-                    let patterns: Vec<Value> = candidates.iter().map(|c| c.to_json()).collect();
-                    send_json(json!({"ok": true, "patterns": patterns}))
-                }
-                Err(e) => send_json(json!({"ok": false, "error": format!("Synthesis did not finish: {e}")})),
-            }
-        }
         "/api/open" => {
             let _ = fs::create_dir_all(&PATHS.work);
-            if web_state().is_some() || crate::web_ui::ENABLED_ON_THIS_BUILD {
+            if is_headless_web() {
                 send_json(json!({"ok": false, "headless": true, "path": PATHS.work.display().to_string()}))
             } else {
-                let _ = crate::paths::open_that(&PATHS.work);
-                send_json(json!({"ok": true}))
+                let _ = paths::open_that(&PATHS.work);
+                json_ok()
             }
         }
         _ => not_found(),
@@ -1677,9 +1202,7 @@ fn post(path: &str, body: Value) -> Reply {
 /// Whether `/api/reveal` may show `path`: a file or folder on this computer's own disks (looked at before anything
 /// touches it, `paths::on_local_disk`) that is there and, links followed, inside the user's home, a known project or
 /// one of the app's own folders. Anything else is not even looked up, so the page can't ask what exists elsewhere.
-fn may_reveal(path: &str) -> bool {
-    may_reveal_in(path, &reveal_roots())
-}
+fn may_reveal(path: &str) -> bool { may_reveal_in(path, &reveal_roots()) }
 
 fn reveal_roots() -> Vec<PathBuf> {
     let mut roots = vec![crate::paths::home_dir(), PATHS.home.clone(), PATHS.work.clone(), crate::paths::private_dir()];
@@ -1688,326 +1211,209 @@ fn reveal_roots() -> Vec<PathBuf> {
 }
 
 fn may_reveal_in(path: &str, roots: &[PathBuf]) -> bool {
-    if !crate::paths::on_local_disk(path) {
-        return false;
-    }
+    if !crate::paths::on_local_disk(path) { return false; }
     let Ok(real) = Path::new(path).canonicalize() else { return false };
     roots.iter().filter(|r| !r.as_os_str().is_empty()).filter_map(|r| r.canonicalize().ok()).any(|r| real.starts_with(r))
 }
 
 fn web_link(url: &str) -> bool {
     let u = url.trim();
-    let rest = u.strip_prefix("https://").or_else(|| u.strip_prefix("http://"));
-    u.len() < 4096 && u == url && rest.is_some_and(|r| !r.is_empty() && !r.starts_with('/')) && !u.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"')
+    u.len() < 4096 && u == url && u.strip_prefix("https://").or_else(|| u.strip_prefix("http://")).is_some_and(|r| !r.is_empty() && !r.starts_with('/')) && !u.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"')
 }
 
-fn peer_rate_key(req: &Request) -> String {
-    crate::web_ui::peer_rate_key(req.remote_addr().map(|a| a.ip()))
+fn peer_rate_key(req: &Request) -> String { crate::web_ui::peer_rate_key(req.remote_addr().map(|a| a.ip())) }
+fn peer_is_loopback(req: &Request) -> bool { req.remote_addr().is_some_and(|a| a.ip().is_loopback()) }
+const RATE_LIMIT_MSG: &str = "Too many attempts. Wait a minute and try again.";
+
+fn with_web_headers(resp: Reply) -> Reply {
+    resp.with_header(header("X-Frame-Options", "DENY")).with_header(header("X-Content-Type-Options", "nosniff")).with_header(header("Referrer-Policy", "no-referrer"))
 }
 
-fn peer_is_loopback(req: &Request) -> bool {
-    req.remote_addr().is_some_and(|a| a.ip().is_loopback())
-}
-
-fn with_web_headers(mut resp: Reply) -> Reply {
-    resp = resp
-        .with_header(header("X-Frame-Options", "DENY"))
-        .with_header(header("X-Content-Type-Options", "nosniff"))
-        .with_header(header("Referrer-Policy", "no-referrer"));
+fn with_web_stream_headers(mut resp: media::Streamed, web_mode: bool) -> media::Streamed {
+    if web_mode {
+        resp = resp.with_header(header("X-Frame-Options", "DENY")).with_header(header("Referrer-Policy", "no-referrer"));
+    }
     resp
 }
 
 fn login_reply(code: u16, err_msg: Option<&str>) -> Reply {
-    let host_name = crate::remote_common::identity()["name"].as_str().unwrap_or("Fridae server").to_string();
-    let html = crate::web_ui::login_page_html(&host_name, VERSION, err_msg);
-    with_web_headers(
-        reply(code, html.into_bytes(), "text/html; charset=utf-8").with_header(header(
-            "Content-Security-Policy",
-            "default-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'",
-        )),
-    )
+    let html = crate::web_ui::login_page_html(rc::identity()["name"].as_str().unwrap_or("Fridae server"), VERSION, err_msg);
+    with_web_headers(reply(code, html.into_bytes(), "text/html; charset=utf-8").with_header(header("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'")))
 }
 
 fn web_auth_required() -> Reply {
     with_web_headers(reply(401, json!({"error": "Sign in required.", "web_auth_required": true}).to_string().into_bytes(), "application/json"))
 }
 
+fn handle_webhook(req: &mut Request, hook_id: &str, web: Option<&crate::web_ui::WebState>) -> Reply {
+    let wrap = |r: Reply| if web.is_some() { with_web_headers(r) } else { r };
+    if let Some(ws) = web && !ws.host_allowed(&head(req, "Host")) {
+        return with_web_headers(forbidden());
+    }
+    let peer = peer_rate_key(req);
+    if !crate::server_hooks::check_webhook_rate(&peer) {
+        return wrap(refuse(429, "Too many webhook attempts. Wait a few minutes and try again."));
+    }
+    let mut raw = Vec::new();
+    let _ = req.as_reader().take(crate::server_hooks::MAX_RAW_WEBHOOK_BYTES as u64 + 1).read_to_end(&mut raw);
+    if raw.len() > crate::server_hooks::MAX_RAW_WEBHOOK_BYTES {
+        return wrap(refuse(413, "Webhook payload exceeds 256 KB limit."));
+    }
+    let event_hdr = ["X-GitHub-Event", "X-Hook-Event", "X-Event"].into_iter().map(|h| head(req, h)).find(|v| !v.is_empty()).unwrap_or_default();
+    let (status, val) = crate::server_hooks::handle_inbound_webhook(hook_id, &head(req, "Authorization"), &head(req, "X-Hook-Secret"), &head(req, "X-Hub-Signature-256"), &event_hdr, &raw);
+    if matches!(status, 401 | 403 | 404) {
+        crate::server_hooks::record_webhook_failure(&peer);
+    } else if status == 200 {
+        crate::server_hooks::clear_webhook_failures(&peer);
+    }
+    wrap(reply(status, val.to_string().into_bytes(), "application/json"))
+}
+
+enum TokenCheck {
+    Ok,
+    Limited,
+    Bad,
+}
+
+fn check_web_token(ws: &crate::web_ui::WebState, peer: &str, candidate: &str) -> TokenCheck {
+    if ws.is_rate_limited(peer) {
+        TokenCheck::Limited
+    } else if rc::same(candidate, &ws.access_token) {
+        ws.clear_failures(peer);
+        TokenCheck::Ok
+    } else if ws.check_and_record_failure(peer) {
+        TokenCheck::Limited
+    } else {
+        TokenCheck::Bad
+    }
+}
+
+/// Enforces web-mode host validation, session/token auth, CSRF, rate limiting, and `/api/web-auth` / `/api/web-signout` / `GET /?t=`.
+/// Returns `Ok(())` when the request may proceed to app routes, or `Err(reply)` to short-circuit.
+fn authorize_web(req: &mut Request, url: &str, path: &str, is_read: bool, x_token: &str, ws: &crate::web_ui::WebState) -> Result<(), Reply> {
+    let host_hdr = head(req, "Host");
+    if !ws.host_allowed(&host_hdr) {
+        return Err(with_web_headers(forbidden()));
+    }
+    let peer = peer_rate_key(req);
+    let is_https = peer_is_loopback(req) && head(req, "X-Forwarded-Proto").eq_ignore_ascii_case("https");
+    let cookie_tok = crate::web_ui::cookie_value(&head(req, "Cookie"), crate::web_ui::COOKIE_NAME);
+    let cookie_ok = cookie_tok.as_deref().is_some_and(|v| ws.valid_session(v));
+    let csrf = crate::web_ui::csrf_ok(&head(req, "X-Fridae-Web"), &head(req, "Origin"), &host_hdr);
+    let rate_err = || with_web_headers(refuse(429, RATE_LIMIT_MSG));
+    let with_session_cookie = |r: Reply| {
+        let sid = ws.issue_session();
+        with_web_headers(r).with_header(header("Set-Cookie", &crate::web_ui::WebState::set_session_cookie(&sid, is_https)))
+    };
+
+    let token_ok = if x_token.is_empty() {
+        false
+    } else {
+        match check_web_token(ws, &peer, x_token) {
+            TokenCheck::Ok => true,
+            TokenCheck::Limited => return Err(rate_err()),
+            TokenCheck::Bad => return Err(web_auth_required()),
+        }
+    };
+
+    if path == "/api/web-auth" && *req.method() == Method::Post {
+        if !csrf {
+            return Err(with_web_headers(forbidden()));
+        }
+        let submitted = body_json(req, 4_096)["token"].as_str().unwrap_or("").trim().to_string();
+        return Err(match check_web_token(ws, &peer, &submitted) {
+            TokenCheck::Ok => with_session_cookie(json_ok()),
+            TokenCheck::Limited => rate_err(),
+            TokenCheck::Bad => with_web_headers(refuse(401, "That token did not match.")),
+        });
+    }
+    if path == "/api/web-signout" && *req.method() == Method::Post {
+        if !token_ok && !(cookie_ok && csrf) {
+            return Err(with_web_headers(forbidden()));
+        }
+        ws.revoke_session(cookie_tok.as_deref());
+        return Err(with_web_headers(json_ok()).with_header(header("Set-Cookie", &crate::web_ui::WebState::clear_session_cookie(is_https))));
+    }
+    if is_read && path == "/favicon.ico" {
+        let (code, body) = fs::read(PATHS.kit.join("ui").join("logo.png")).map_or((204, Vec::new()), |b| (200, b));
+        return Err(with_web_headers(reply(code, body, "image/png")));
+    }
+    if *req.method() == Method::Get && path == "/" {
+        if let Some(qtok) = rc::query_param(url, "t") {
+            let cross_site_sub = head(req, "Sec-Fetch-Site").eq_ignore_ascii_case("cross-site")
+                && !head(req, "Sec-Fetch-Mode").eq_ignore_ascii_case("navigate");
+            if cross_site_sub {
+                return Err(login_reply(401, None));
+            }
+            return Err(match check_web_token(ws, &peer, qtok) {
+                TokenCheck::Ok => with_session_cookie(
+                    Response::from_data(Vec::new()).with_status_code(302).with_header(header("Location", "/")).with_header(header("Cache-Control", "no-store")),
+                ),
+                TokenCheck::Limited => login_reply(429, Some(RATE_LIMIT_MSG)),
+                TokenCheck::Bad => login_reply(401, Some("That sign-in link expired or did not match.")),
+            });
+        }
+        if !token_ok && !cookie_ok {
+            return Err(login_reply(200, None));
+        }
+    }
+
+    if (is_read && path == "/logo.png") || token_ok || (cookie_ok && (is_read || csrf)) {
+        Ok(())
+    } else if cookie_ok {
+        Err(with_web_headers(forbidden()))
+    } else {
+        Err(web_auth_required())
+    }
+}
+
 fn handle_with_web(mut req: Request, token: &str, web: Option<&crate::web_ui::WebState>, allow_mcp: bool) {
     let url = req.url().to_string();
     let path = url.split('?').next().unwrap_or("/").to_string();
-    if let Ok(log) = std::env::var("FRIDAE_LOG") {
-        // developer aid: note which requests arrive
-        use std::io::Write;
-        if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(log) {
-            let _ = writeln!(f, "{} {} {}", req.method(), path, head(&req, "User-Agent").contains("Edg"));
-        }
+    if let Ok(log) = std::env::var("FRIDAE_LOG") && let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(log) {
+        let _ = std::io::Write::write_fmt(&mut f, format_args!("{} {} {}\n", req.method(), path, head(&req, "User-Agent").contains("Edg")));
     }
-    // the AIs' toolbox: its own admission (a chat's key, never the page token; app_mcp::http), strictly loopback-only
     if path == "/mcp" {
-        if !allow_mcp || !is_local(&req) || !peer_is_loopback(&req) {
-            let _ = req.respond(forbidden());
-            return;
-        }
-        crate::app_mcp::http::serve(req);
-        return;
+        if !allow_mcp || !is_local(&req) || !peer_is_loopback(&req) { let _ = req.respond(forbidden()); return; }
+        return crate::app_mcp::http::serve(req);
     }
-
-    // External inbound webhook trigger (headless Linux only, works even with --no-web;
-    // authenticated per-hook via Bearer / X-Hook-Secret / X-Hub-Signature-256 and isolated
-    // onto its own per-peer rate limiter so webhook traffic never trips admin sign-in limits).
-    if crate::web_ui::ENABLED_ON_THIS_BUILD
-        && *req.method() == Method::Post
-        && let Some(hook_id) = path.strip_prefix("/api/hooks/in/")
-    {
-        if let Some(ws) = web {
-            let host_hdr = head(&req, "Host");
-            if !ws.host_allowed(&host_hdr) {
-                let _ = req.respond(with_web_headers(forbidden()));
-                return;
-            }
-        }
-        let peer = peer_rate_key(&req);
-        let wrap = |r: Reply| if web.is_some() { with_web_headers(r) } else { r };
-        if !crate::server_hooks::check_webhook_rate(&peer) {
-            let _ = req.respond(wrap(refuse(429, "Too many webhook attempts. Wait a few minutes and try again.")));
-            return;
-        }
-        let mut raw = Vec::new();
-        let _ = std::io::Read::take(req.as_reader(), crate::server_hooks::MAX_RAW_WEBHOOK_BYTES as u64 + 1).read_to_end(&mut raw);
-        if raw.len() > crate::server_hooks::MAX_RAW_WEBHOOK_BYTES {
-            let _ = req.respond(wrap(refuse(413, "Webhook payload exceeds 256 KB limit.")));
-            return;
-        }
-        let event_hdr = {
-            let gh = head(&req, "X-GitHub-Event");
-            if !gh.is_empty() {
-                gh
-            } else {
-                let hk = head(&req, "X-Hook-Event");
-                if !hk.is_empty() { hk } else { head(&req, "X-Event") }
-            }
-        };
-        let (status, val) = crate::server_hooks::handle_inbound_webhook(
-            hook_id,
-            &head(&req, "Authorization"),
-            &head(&req, "X-Hook-Secret"),
-            &head(&req, "X-Hub-Signature-256"),
-            &event_hdr,
-            &raw,
-        );
-        if matches!(status, 401 | 403 | 404) {
-            crate::server_hooks::record_webhook_failure(&peer);
-        } else if status == 200 {
-            crate::server_hooks::clear_webhook_failures(&peer);
-        }
-        let _ = req.respond(wrap(reply(status, val.to_string().into_bytes(), "application/json")));
-        return;
-    }
-
-    // the page's own files hold no secrets, and a <script> or <link> cannot carry the token (GET/HEAD only)
-    let is_read = matches!(*req.method(), Method::Get | Method::Head);
-    let open_file = is_read
-        && (path.starts_with("/fonts/")
-            || path.starts_with("/chunks/")
-            || matches!(path.as_str(), "/logo.png" | "/app.js" | "/app.css" | "/graph3d.js" | "/themes.js"));
-    let x_token = head(&req, "X-Token");
-    let given = Some(x_token.clone()).filter(|t| !t.is_empty()).or_else(|| query(&url, "t")).unwrap_or_default();
-
-    let allowed = if let Some(ws) = web {
-        let host_hdr = head(&req, "Host");
-        if !ws.host_allowed(&host_hdr) {
-            let _ = req.respond(with_web_headers(forbidden()));
-            return;
-        }
-        let peer = peer_rate_key(&req);
-        let is_https = peer_is_loopback(&req) && head(&req, "X-Forwarded-Proto").eq_ignore_ascii_case("https");
-        let cookie_tok = crate::web_ui::cookie_value(&head(&req, "Cookie"), crate::web_ui::COOKIE_NAME);
-        let cookie_ok = cookie_tok.as_deref().is_some_and(|v| ws.valid_session(v));
-        let csrf = crate::web_ui::csrf_ok(&head(&req, "X-Fridae-Web"), &head(&req, "Origin"), &host_hdr);
-
-        // In web mode, only X-Token header is accepted on non-`/` routes (and failed X-Token probes are rate-limited).
-        let token_ok = if x_token.is_empty() {
-            false
-        } else if ws.is_rate_limited(&peer) {
-            let _ = req.respond(with_web_headers(refuse(429, "Too many attempts. Wait a minute and try again.")));
-            return;
-        } else if same(&x_token, &ws.access_token) {
-            ws.clear_failures(&peer);
-            true
-        } else {
-            if ws.check_and_record_failure(&peer) {
-                let _ = req.respond(with_web_headers(refuse(429, "Too many attempts. Wait a minute and try again.")));
-            } else {
-                let _ = req.respond(web_auth_required());
-            }
-            return;
-        };
-
-        // Headless Linux web auth endpoints (sign-in & sign-out)
-        if path == "/api/web-auth" && *req.method() == Method::Post {
-            if !csrf {
-                let _ = req.respond(with_web_headers(forbidden()));
-                return;
-            }
-            if ws.is_rate_limited(&peer) {
-                let _ = req.respond(with_web_headers(refuse(429, "Too many attempts. Wait a minute and try again.")));
-                return;
-            }
-            let body = body_json(&mut req, 4_096);
-            let submitted = body["token"].as_str().unwrap_or("").trim();
-            if same(submitted, &ws.access_token) {
-                ws.clear_failures(&peer);
-                let sid = ws.issue_session();
-                let resp = with_web_headers(send_json(json!({"ok": true})))
-                    .with_header(header("Set-Cookie", &crate::web_ui::WebState::set_session_cookie(&sid, is_https)));
-                let _ = req.respond(resp);
-            } else if ws.check_and_record_failure(&peer) {
-                let _ = req.respond(with_web_headers(refuse(429, "Too many attempts. Wait a minute and try again.")));
-            } else {
-                let _ = req.respond(with_web_headers(refuse(401, "That token did not match.")));
-            }
-            return;
-        }
-        if path == "/api/web-signout" && *req.method() == Method::Post {
-            if !token_ok && !(cookie_ok && csrf) {
-                let _ = req.respond(with_web_headers(forbidden()));
-                return;
-            }
-            ws.revoke_session(cookie_tok.as_deref());
-            let resp = with_web_headers(send_json(json!({"ok": true})))
-                .with_header(header("Set-Cookie", &crate::web_ui::WebState::clear_session_cookie(is_https)));
-            let _ = req.respond(resp);
-            return;
-        }
-
-        if is_read && path == "/favicon.ico" {
-            let resp = match fs::read(PATHS.kit.join("ui").join("logo.png")) {
-                Ok(b) => with_web_headers(reply(200, b, "image/png")),
-                Err(_) => with_web_headers(reply(204, Vec::new(), "image/png")),
-            };
-            let _ = req.respond(resp);
-            return;
-        }
-        // One-click link GET /?t=<token> -> set HttpOnly cookie and 302-redirect to / so token leaves URL bar/history
-        if *req.method() == Method::Get && path == "/" {
-            if let Some(qtok) = query(&url, "t") {
-                // Ignore cross-site subresource loads (e.g. <img src="http://127.0.0.1:47528/?t=bad">) so external
-                // pages cannot trip the per-IP lockout against a local user.
-                let cross_site_subresource = head(&req, "Sec-Fetch-Site").eq_ignore_ascii_case("cross-site")
-                    && !head(&req, "Sec-Fetch-Mode").eq_ignore_ascii_case("navigate");
-                if cross_site_subresource {
-                    let _ = req.respond(login_reply(401, None));
-                    return;
-                }
-                if ws.is_rate_limited(&peer) {
-                    let _ = req.respond(login_reply(429, Some("Too many attempts. Wait a minute and try again.")));
-                    return;
-                }
-                if same(&qtok, &ws.access_token) {
-                    ws.clear_failures(&peer);
-                    let sid = ws.issue_session();
-                    let resp = with_web_headers(
-                        Response::from_data(Vec::new())
-                            .with_status_code(302)
-                            .with_header(header("Location", "/"))
-                            .with_header(header("Cache-Control", "no-store"))
-                            .with_header(header("Set-Cookie", &crate::web_ui::WebState::set_session_cookie(&sid, is_https))),
-                    );
-                    let _ = req.respond(resp);
-                    return;
-                }
-                if ws.check_and_record_failure(&peer) {
-                    let _ = req.respond(login_reply(429, Some("Too many attempts. Wait a minute and try again.")));
-                } else {
-                    let _ = req.respond(login_reply(401, Some("That sign-in link expired or did not match.")));
-                }
-                return;
-            }
-            if !token_ok && !cookie_ok {
-                let _ = req.respond(login_reply(200, None));
-                return;
-            }
-        }
-
-        // In web mode, only /logo.png is public before sign-in; app bundles & fonts require session cookie or token.
-        let web_public = is_read && path == "/logo.png";
-        if web_public || token_ok {
-            true
-        } else if cookie_ok {
-            if is_read {
-                true
-            } else if csrf {
-                true
-            } else {
-                let _ = req.respond(with_web_headers(forbidden()));
-                return;
-            }
-        } else {
-            let _ = req.respond(web_auth_required());
-            return;
-        }
-    } else {
-        // Desktop WebView: strictly loopback Host + static files or per-run token
-        let local = is_local(&req);
-        local && (open_file || same(&given, token))
-    };
-
-    if allowed && path.starts_with("/m/") {
-        // a call for another computer: passed on over its pinned connection, its answer streamed back
-        crate::remote_client::serve(req, &url);
-        return;
-    }
-    if allowed && *req.method() == Method::Get && path == "/api/events/stream" {
-        serve_events_stream(req, &url, web.is_some());
-        return;
-    }
-    if allowed && *req.method() == Method::Get && path == "/api/remote/events/stream" {
-        crate::remote_client::serve_events_stream(req, web.is_some());
-        return;
-    }
-    let media_path = ["/media/promo/", "/media/promo-style/", "/media/review/"].iter().any(|p| path.starts_with(p));
-    if allowed && is_read && media_path {
-        // a <video> or <img> carries the token in the address, like the chat's images (or HttpOnly session cookie in web mode)
-        let range = head(&req, "Range");
-        let if_range = head(&req, "If-Range");
-        let head_only = *req.method() == Method::Head;
-        let mut resp = if path.starts_with("/media/promo/") {
-            promo_media(&path, &range, &if_range, head_only)
-        } else if path.starts_with("/media/review/") {
-            review_media(&path, &range, &if_range, head_only)
-        } else {
-            style_media(&path, &range, &if_range, head_only)
-        };
-        if web.is_some() {
-            resp = resp
-                .with_header(header("X-Frame-Options", "DENY"))
-                .with_header(header("Referrer-Policy", "no-referrer"));
-        }
+    if crate::web_ui::ENABLED_ON_THIS_BUILD && *req.method() == Method::Post && let Some(hook_id) = path.strip_prefix("/api/hooks/in/") {
+        let resp = handle_webhook(&mut req, hook_id, web);
         let _ = req.respond(resp);
         return;
     }
-    if allowed && is_read {
-        if let Some((file_path, cache_ctl, sandbox, as_attachment)) = resolve_static_file(&path) {
-            let inm = head(&req, "If-None-Match");
-            let ae = head(&req, "Accept-Encoding");
-            let range = head(&req, "Range");
-            let if_range = head(&req, "If-Range");
-            let head_only = *req.method() == Method::Head;
-            let mut resp = send_file_stream(file_path, &inm, &ae, &range, &if_range, cache_ctl, sandbox, as_attachment, head_only);
-            if web.is_some() {
-                resp = resp
-                    .with_header(header("X-Frame-Options", "DENY"))
-                    .with_header(header("Referrer-Policy", "no-referrer"));
+
+    let (is_read, x_token) = (matches!(*req.method(), Method::Get | Method::Head), head(&req, "X-Token"));
+    let allowed = if let Some(ws) = web {
+        match authorize_web(&mut req, &url, &path, is_read, &x_token, ws) {
+            Ok(()) => true,
+            Err(resp) => { let _ = req.respond(resp); return; }
+        }
+    } else {
+        let open_file = is_read && (path.starts_with("/fonts/") || path.starts_with("/chunks/") || matches!(path.as_str(), "/logo.png" | "/app.js" | "/app.css" | "/graph3d.js" | "/themes.js"));
+        let given = if !x_token.is_empty() { x_token.as_str() } else { rc::query_param(&url, "t").unwrap_or("") };
+        is_local(&req) && (open_file || rc::same(given, token))
+    };
+
+    if allowed {
+        if path.starts_with("/m/") { return crate::remote_client::serve(req, &url); }
+        if *req.method() == Method::Get && path == "/api/events/stream" { return serve_events_stream(req, &url, web.is_some()); }
+        if *req.method() == Method::Get && path == "/api/remote/events/stream" { return crate::remote_client::serve_events_stream(req, web.is_some()); }
+        if is_read {
+            let (head_only, range, if_range) = (*req.method() == Method::Head, head(&req, "Range"), head(&req, "If-Range"));
+            if let Some(resp) = serve_media(&path, &range, &if_range, head_only) {
+                let _ = req.respond(with_web_stream_headers(resp, web.is_some()));
+                return;
             }
-            let _ = req.respond(resp);
-            return;
-        } else if path.starts_with("/chunks/") || path.starts_with("/img/") || path.starts_with("/att/") {
-            let mut resp = not_found();
-            if web.is_some() {
-                resp = with_web_headers(resp);
+            if let Some((file_path, cache_ctl, sandbox, as_attachment)) = resolve_static_file(&path) {
+                let resp = send_file_stream(file_path, &head(&req, "If-None-Match"), &head(&req, "Accept-Encoding"), &range, &if_range, cache_ctl, sandbox, as_attachment, head_only);
+                let _ = req.respond(with_web_stream_headers(resp, web.is_some()));
+                return;
             }
-            let _ = req.respond(resp);
-            return;
+            if path.starts_with("/chunks/") || path.starts_with("/img/") || path.starts_with("/att/") {
+                let _ = req.respond(if web.is_some() { with_web_headers(not_found()) } else { not_found() });
+                return;
+            }
         }
     }
     let remote_dev = if web.is_none() { head(&req, "X-Remote-Device") } else { String::new() };
@@ -2015,34 +1421,23 @@ fn handle_with_web(mut req: Request, token: &str, web: Option<&crate::web_ui::We
     let mut resp = if !allowed {
         forbidden()
     } else if path.starts_with("/api/chat-relay/") {
-        if *req.method() == Method::Get {
-            send_json(crate::chat_relay::api_get(&path, &url, remote_dev_opt))
-        } else if *req.method() == Method::Post {
-            let body = body_json(&mut req, body_limit(&path));
-            send_json(crate::chat_relay::api_post(&path, &body, remote_dev_opt))
-        } else {
-            not_found()
+        match *req.method() {
+            Method::Get => send_json(crate::chat_relay::api_get(&path, &url, remote_dev_opt)),
+            Method::Post => { let body = body_json(&mut req, body_limit(&path)); send_json(crate::chat_relay::api_post(&path, &body, remote_dev_opt)) }
+            _ => not_found(),
         }
-    } else if *req.method() == Method::Get {
-        get(&path, &url)
-    } else if *req.method() == Method::Head {
-        let r = get(&path, &url);
-        let code = r.status_code().0;
-        let headers: Vec<Header> = r.headers().to_vec();
-        let mut out = Response::from_data(Vec::new()).with_status_code(code);
-        for h in headers {
-            out = out.with_header(h);
-        }
-        out
-    } else if *req.method() == Method::Post {
-        let body = body_json(&mut req, body_limit(&path));
-        post(&path, body)
     } else {
-        not_found()
+        match *req.method() {
+            Method::Get => get(&path, &url),
+            Method::Head => {
+                let r = get(&path, &url);
+                r.headers().to_vec().into_iter().fold(Response::from_data(Vec::new()).with_status_code(r.status_code().0), Response::with_header)
+            }
+            Method::Post => { let body = body_json(&mut req, body_limit(&path)); post(&path, body) }
+            _ => not_found(),
+        }
     };
-    if web.is_some() {
-        resp = with_web_headers(resp);
-    }
+    if web.is_some() { resp = with_web_headers(resp); }
     let _ = req.respond(resp);
 }
 
@@ -2050,10 +1445,7 @@ fn handle_with_web(mut req: Request, token: &str, web: Option<&crate::web_ui::We
 /// texture request, a piece of a project being copied, a chat moved here with its pictures); every other route takes
 /// settings and words, and reading more than that would only hold memory.
 fn body_limit(path: &str) -> u64 {
-    match path {
-        "/api/attach" | "/api/texture" | "/api/project-copy" | "/api/chat-move" => 64_000_000,
-        _ => 4_000_000,
-    }
+    if matches!(path, "/api/attach" | "/api/texture" | "/api/project-copy" | "/api/chat-move") { 64_000_000 } else { 4_000_000 }
 }
 
 /// Requests served at once, at most: far more than the page and every paired computer's long waits ever need.
@@ -2062,18 +1454,14 @@ static SERVING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize:
 
 /// One of the `MOST_AT_ONCE` places, given back when dropped (a request's thread that panics gives it back too).
 struct Busy;
-
 impl Busy {
     fn take() -> Option<Busy> {
         use std::sync::atomic::Ordering;
         SERVING.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < MOST_AT_ONCE).then_some(n + 1)).ok().map(|_| Busy)
     }
 }
-
 impl Drop for Busy {
-    fn drop(&mut self) {
-        SERVING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-    }
+    fn drop(&mut self) { SERVING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst); }
 }
 
 /// The local server's port and this run's page token, for remote control's listener, which hands a paired computer's
@@ -2084,29 +1472,17 @@ static SERVERS: Mutex<Vec<Arc<Server>>> = Mutex::new(Vec::new());
 
 /// Unblock all HTTP accept loops immediately on shutdown and wait up to 3s for in-flight requests to drain.
 pub fn begin_shutdown() {
-    let list: Vec<Arc<Server>> = {
-        let mut g = SERVERS.lock().unwrap_or_else(|e| e.into_inner());
-        std::mem::take(&mut *g)
-    };
-    for srv in &list {
-        srv.unblock();
-    }
-    if list.is_empty() {
-        return;
-    }
+    let list = std::mem::take(&mut *SERVERS.lock().unwrap_or_else(|e| e.into_inner()));
+    list.iter().for_each(|srv| srv.unblock());
+    if list.is_empty() { return; }
     let deadline = Instant::now() + Duration::from_secs(3);
     while SERVING.load(std::sync::atomic::Ordering::SeqCst) > 0 && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(25));
     }
 }
 
-pub fn local() -> Option<(u16, String)> {
-    LOCAL.get().cloned()
-}
-
-pub fn web_state() -> Option<Arc<crate::web_ui::WebState>> {
-    WEB.get().cloned()
-}
+pub fn local() -> Option<(u16, String)> { LOCAL.get().cloned() }
+pub fn web_state() -> Option<Arc<crate::web_ui::WebState>> { WEB.get().cloned() }
 
 fn spawn_accept_loop(server: Arc<Server>, token: String, web: Option<Arc<crate::web_ui::WebState>>, allow_mcp: bool) {
     SERVERS.lock().unwrap_or_else(|e| e.into_inner()).push(server.clone());
@@ -2114,31 +1490,20 @@ fn spawn_accept_loop(server: Arc<Server>, token: String, web: Option<Arc<crate::
         // one thread per request, so a waiting long-poll never holds up anything else; at most `MOST_AT_ONCE` at
         // once, so a program on this computer that opens connections without end cannot run the app out of threads
         while let Ok(req) = server.recv() {
-            let Some(slot) = Busy::take() else {
-                let _ = req.respond(Response::from_string("busy").with_status_code(503));
-                continue;
-            };
-            let token = token.clone();
-            let web = web.clone();
-            thread::spawn(move || {
-                handle_with_web(req, &token, web.as_deref(), allow_mcp);
-                drop(slot);
-            });
+            let Some(slot) = Busy::take() else { let _ = req.respond(Response::from_string("busy").with_status_code(503)); continue };
+            let (token, web) = (token.clone(), web.clone());
+            thread::spawn(move || { handle_with_web(req, &token, web.as_deref(), allow_mcp); drop(slot); });
         }
     });
 }
 
-fn bind_web_listener(host: std::net::IpAddr, explicit_port: Option<u16>) -> Result<Arc<Server>, String> {
-    if let Some(p) = explicit_port {
-        Server::http((host, p))
-            .map(Arc::new)
-            .map_err(|e| format!("Could not bind {host}:{p}: {e}"))
-    } else {
-        Server::http((host, PAGE_PORT))
-            .or_else(|_| Server::http((host, 0)))
-            .map(Arc::new)
-            .map_err(|e| format!("Could not bind {host}: {e}"))
-    }
+fn bind_listener(host: std::net::IpAddr, explicit_port: Option<u16>) -> Result<(Arc<Server>, u16), String> {
+    let srv = match explicit_port {
+        Some(p) => Server::http((host, p)).map_err(|e| format!("Could not bind {host}:{p}: {e}"))?,
+        None => Server::http((host, PAGE_PORT)).or_else(|_| Server::http((host, 0))).map_err(|e| format!("Could not bind {host}: {e}"))?,
+    };
+    let port = srv.server_addr().to_ip().map(|a| a.port()).unwrap_or(0);
+    Ok((Arc::new(srv), port))
 }
 
 /// Start serving; returns the address of the page for the window to open.
@@ -2148,26 +1513,19 @@ pub const PAGE_PORT: u16 = 47528;
 /// Start serving, optionally enabling the headless Linux web UI (`web_cfg`).
 /// Guarantees `127.0.0.1` stays reachable for `remote_host` and `/mcp` even when `--web-host` targets a specific LAN IP.
 pub fn start_with_web(token: String, web_cfg: Option<crate::web_ui::WebConfig>) -> Result<(String, Option<Arc<crate::web_ui::WebState>>), String> {
-    let active_web = web_cfg.filter(|c| c.enabled);
-    let (primary, extra_web, local_port, web_out) = if let Some(cfg) = active_web {
+    let loopback = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+    let (primary, extra_web, local_port, web_out) = if let Some(cfg) = web_cfg.filter(|c| c.enabled) {
         // Always isolate internal loopback (`remote_host` + `/mcp`) onto a dedicated `127.0.0.1:0` listener
         // so `/mcp` is NEVER exposed on the web listener (even on `0.0.0.0` or behind a local TLS reverse proxy).
-        let internal = Arc::new(Server::http("127.0.0.1:0").map_err(|e| format!("Could not open internal loopback port: {e}"))?);
-        let internal_port = internal.server_addr().to_ip().map(|a| a.port()).unwrap_or(0);
-        let web_srv = bind_web_listener(cfg.host, cfg.port)?;
-        let web_port = web_srv.server_addr().to_ip().map(|a| a.port()).unwrap_or(0);
+        let (internal, internal_port) = bind_listener(loopback, Some(0)).map_err(|e| format!("Could not open internal loopback port: {e}"))?;
+        let (web_srv, web_port) = bind_listener(cfg.host, cfg.port)?;
         let ws = Arc::new(crate::web_ui::WebState::new(cfg.host, web_port, token.clone(), cfg.allowed_hosts));
         (internal, Some(web_srv), internal_port, Some(ws))
     } else {
         // one fixed port when it is free, so the page keeps one address from launch to launch: what it remembers on this
         // computer (text size, theme, the sidebar's width) is kept by the web view per address, and a new port each time
         // forgot it all at every start. Any free port when that one is taken (a second copy, or another program).
-        let srv = Arc::new(
-            Server::http(("127.0.0.1", PAGE_PORT))
-                .or_else(|_| Server::http("127.0.0.1:0"))
-                .map_err(|e| format!("Could not open a local port: {e}"))?,
-        );
-        let port = srv.server_addr().to_ip().map(|a| a.port()).unwrap_or(0);
+        let (srv, port) = bind_listener(loopback, None)?;
         (srv, None, port, None)
     };
 
@@ -2176,43 +1534,26 @@ pub fn start_with_web(token: String, web_cfg: Option<crate::web_ui::WebConfig>) 
         let _ = WEB.set(ws.clone());
     }
     let url = format!("http://127.0.0.1:{local_port}/?t={token}");
-    thread::spawn(textures::watch);
-    thread::spawn(team::watch);
-    thread::spawn(crate::swarm::watch);
-    thread::spawn(promo::watch);
-    thread::spawn(crate::limits::watch); // each account's usage limits, asked every five minutes (no tokens)
-    thread::spawn(studio_watch::watch);
-    thread::spawn(crate::studio_undo::watch);
-    thread::spawn(crate::skills::upkeep_watch); // the user's notes checked once a week while no agent works
-    // warm the skill index, node discovery, and standby AI processes behind, so the first message after launch is fast
-    thread::spawn(|| crate::skills::warm(None));
-    thread::spawn(|| { let _ = crate::agy_fast::node_info(); });
-    thread::spawn(crate::agents::warm_gemini_standby);
+    let watchers: [fn(); 11] = [
+        textures::watch, team::watch, crate::swarm::watch, promo::watch, crate::limits::watch, studio_watch::watch,
+        crate::studio_undo::watch, crate::skills::upkeep_watch, || crate::skills::warm(None),
+        || { let _ = crate::agy_fast::node_info(); }, agents::warm_gemini_standby,
+    ];
+    watchers.into_iter().for_each(|w| { thread::spawn(w); });
     plugin::start();
-    crate::signin::start(); // who is signed in to Claude Code, Cursor and Gemini (Gemini's answer is its model list)
+    crate::signin::start();
+    const LOADERS: [(&str, fn()); 3] = [("chatgpt", codex::load_models), ("cursor", cursor::load_models), ("opencode", opencode::load_models)];
     let default_ai = paths::default_ai();
-    match default_ai.as_str() {
-        "chatgpt" => codex::load_models(),
-        "cursor" => cursor::load_models(),
-        "opencode" => {
-            opencode::load_models();
+    for &(ai, load) in LOADERS.iter().filter(|(ai, _)| *ai == default_ai) {
+        load();
+        if ai == "opencode" {
             thread::spawn(opencode::warm);
         }
-        _ => {}
     }
     thread::spawn(move || {
         thread::sleep(Duration::from_secs(10));
-        if crate::agents::shutting() {
-            return;
-        }
-        if default_ai != "chatgpt" {
-            codex::load_models();
-        }
-        if default_ai != "cursor" {
-            cursor::load_models();
-        }
-        if default_ai != "opencode" {
-            opencode::load_models();
+        if !agents::shutting() {
+            LOADERS.iter().filter(|(ai, _)| *ai != default_ai).for_each(|(_, load)| load());
         }
     });
     if let Some(web_srv) = extra_web {

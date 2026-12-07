@@ -2,11 +2,7 @@
 //! system, each AI's program (found or not, its version as its own files say, and whether it is signed in), Roblox
 //! Studio and the plugin, Blender and git, and the errors chats showed since the app started. Every line is cleaned
 //! first: no keys or tokens, no email addresses, no home folder and no user name. No AI program is run to make it.
-use std::{
-    fs,
-    path::Path,
-    sync::LazyLock,
-};
+use std::{fs, path::Path, sync::LazyLock};
 
 use regex::Regex;
 use serde_json::{Value, json};
@@ -14,7 +10,7 @@ use serde_json::{Value, json};
 use crate::{
     agents::BUS,
     paths::{self, VERSION},
-    plugin,
+    plugin, store_util,
 };
 
 /// The most recent errors the report lists, and how much of each.
@@ -27,9 +23,13 @@ pub fn report() -> Value {
 }
 
 fn text() -> String {
-    let mut out = vec![format!("Fridae {VERSION}{}", if paths::packaged() { "" } else { " (run from source)" }), format!("System: {}", system()), String::new(), "AIs".to_string()];
-    let sign_in = crate::signin::state();
-    let default = paths::default_ai();
+    let mut out = vec![
+        format!("Fridae {VERSION}{}", if paths::packaged() { "" } else { " (run from source)" }),
+        format!("System: {}", system()),
+        String::new(),
+        "AIs".into(),
+    ];
+    let (sign_in, default) = (crate::signin::state(), paths::default_ai());
     for ai in paths::AIS.iter().copied().chain(["chatgpt"]) {
         let found = match paths::find_ai(ai) {
             Some(program) => format!("found, version {}", version_of(ai, &program).unwrap_or_else(|| "not known".into())),
@@ -50,25 +50,25 @@ fn text() -> String {
         None => "not installed".into(),
     };
     let update = crate::update::state();
+    let presence = |ok: bool, yes: &'static str| if ok { yes } else { "not found" };
     out.extend([
         String::new(),
         "Tools".into(),
-        format!("- Roblox Studio's MCP server: {}", if paths::studio_mcp().is_some() { "on" } else { "not found" }),
+        format!("- Roblox Studio's MCP server: {}", presence(paths::studio_mcp().is_some(), "on")),
         format!("- Studio plugin: {plugin_line}"),
-        format!("- Blender: {}", if paths::find_blender().is_some() { "found" } else { "not found" }),
-        format!("- Git: {}", if crate::projects::git_installed() { "found" } else { "not found" }),
+        format!("- Blender: {}", presence(paths::find_blender().is_some(), "found")),
+        format!("- Git: {}", presence(crate::projects::git_installed(), "found")),
         format!("- Updates: {}{}", update["status"].as_str().filter(|s| !s.is_empty()).unwrap_or("not checked"), update["error"].as_str().map(|e| format!(" ({e})")).unwrap_or_default()),
         String::new(),
     ]);
-    // the recent errors chats showed since the app started, newest last
     let errors: Vec<String> = BUS.recent_errors().into_iter().map(|s| one_line(&s)).collect();
-    let studio_errors = p["recent_errors"].as_u64().unwrap_or(0);
     if errors.is_empty() {
         out.push("Recent errors: none since the app started".into());
     } else {
         out.push(format!("Recent errors (the last {} since the app started, newest last)", errors.len().min(ERRORS)));
         out.extend(errors[errors.len().saturating_sub(ERRORS)..].iter().map(|e| format!("- {e}")));
     }
+    let studio_errors = p["recent_errors"].as_u64().unwrap_or(0);
     if studio_errors > 0 {
         out.push(format!("Studio's output showed {studio_errors} errors in the last five minutes."));
     }
@@ -97,20 +97,18 @@ fn name(ai: &str) -> &'static str {
 
 /// The system and its version, read from the system's own files (nothing is run): "macOS 15.2 (aarch64)".
 fn system() -> String {
-    let arch = std::env::consts::ARCH;
     let named = if cfg!(target_os = "macos") {
         let plist = fs::read_to_string("/System/Library/CoreServices/SystemVersion.plist").unwrap_or_default();
         static V: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<key>ProductVersion</key>\s*<string>([^<]+)</string>").unwrap());
         format!("macOS {}", V.captures(&plist).map(|c| c[1].to_string()).unwrap_or_default())
     } else if cfg!(target_os = "linux") {
-        let release = fs::read_to_string("/etc/os-release").unwrap_or_default();
-        release.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=")).map(|v| v.trim_matches('"').to_string()).unwrap_or_else(|| "Linux".into())
+        fs::read_to_string("/etc/os-release").unwrap_or_default().lines().find_map(|l| l.strip_prefix("PRETTY_NAME=")).map(|v| v.trim_matches('"').to_string()).unwrap_or_else(|| "Linux".into())
     } else if cfg!(windows) {
         "Windows".into()
     } else {
         std::env::consts::OS.into()
     };
-    format!("{} ({arch})", named.trim())
+    format!("{} ({})", named.trim(), std::env::consts::ARCH)
 }
 
 /// An AI program's version from its own files, without running it: the npm package it belongs to (its package.json
@@ -128,16 +126,16 @@ fn version_of(ai: &str, program: &Path) -> Option<String> {
         "opencode" => Some("opencode-ai"),
         _ => None,
     };
-    if let (Some(dir), Some(package)) = (program.parent(), package) {
-        if let Some(v) = package_version(&dir.join("node_modules").join(package).join("package.json")) {
-            return Some(v);
-        }
+    if let (Some(dir), Some(package)) = (program.parent(), package)
+        && let Some(v) = package_version(&dir.join("node_modules").join(package).join("package.json"))
+    {
+        return Some(v);
     }
     version_in_path(&real)
 }
 
 fn package_version(file: &Path) -> Option<String> {
-    let v: Value = serde_json::from_str(&fs::read_to_string(file).ok()?).ok()?;
+    let v: Value = store_util::read_json_or_default(file);
     v["name"].as_str()?;
     v["version"].as_str().map(str::to_string)
 }
@@ -159,14 +157,9 @@ pub fn clean(text: &str) -> String {
         .filter(|u| !u.trim().is_empty())
         .or_else(|| home.file_name().and_then(|n| n.to_str()).map(str::to_string))
         .unwrap_or_default();
-    let secrets = crate::compact::known_secrets();
-    let mut out = clean_with(text, &home.to_string_lossy(), &user);
-    for secret in secrets {
-        if out.contains(&secret) {
-            out = out.replace(&secret, "[secret]");
-        }
-    }
-    out
+    crate::compact::known_secrets().into_iter().fold(clean_with(text, &home.to_string_lossy(), &user), |acc, secret| {
+        if acc.contains(&secret) { acc.replace(&secret, "[secret]") } else { acc }
+    })
 }
 
 /// Rules applied in order: a found secret is replaced by its kind in brackets, and a home folder by "~".
@@ -215,20 +208,13 @@ fn clean_with(text: &str, home: &str, user: &str) -> String {
     // anything long and opaque that is left (a key with no name beside it): 32+ base64/hex/token chars including '/'
     // for AWS/OAuth secrets, while preserving normal slash-separated filesystem paths.
     static OPAQUE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9_+\-/]{32,}={0,2}").unwrap());
-    s = OPAQUE
-        .replace_all(&s, |c: &regex::Captures| {
-            let tok = &c[0];
-            let has_digit = tok.chars().any(|ch| ch.is_ascii_digit());
-            let has_alpha = tok.chars().any(|ch| ch.is_ascii_alphabetic());
-            let looks_like_path = tok.starts_with('/') || (tok.contains('/') && tok.contains('.') && tok.matches('/').count() >= 3);
-            if has_digit && has_alpha && !looks_like_path { "[secret]".to_string() } else { tok.to_string() }
-        })
-        .into_owned();
-    // the user's name wherever it is left (a computer's name, a folder outside the home one)
-    if user.chars().count() >= 3 {
-        if let Ok(re) = Regex::new(&format!(r"(?i)\b{}\b", regex::escape(user))) {
-            s = re.replace_all(&s, "[user]").into_owned();
-        }
+    s = OPAQUE.replace_all(&s, |c: &regex::Captures| {
+        let tok = &c[0];
+        let is_path = tok.starts_with('/') || (tok.contains('/') && tok.contains('.') && tok.matches('/').count() >= 3);
+        if tok.chars().any(|ch| ch.is_ascii_digit()) && tok.chars().any(|ch| ch.is_ascii_alphabetic()) && !is_path { "[secret]" } else { tok }.to_string()
+    }).into_owned();
+    if user.chars().count() >= 3 && let Ok(re) = Regex::new(&format!(r"(?i)\b{}\b", regex::escape(user))) {
+        s = re.replace_all(&s, "[user]").into_owned();
     }
     s
 }

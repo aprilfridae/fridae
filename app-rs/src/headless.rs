@@ -67,52 +67,38 @@ impl Lock {
         let path = dir.join(LOCK_FILE);
         let mut file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path).map_err(|e| format!("Couldn't open {}: {e}", path.display()))?;
         let deadline = Instant::now() + LOCK_BUSY_TIMEOUT;
-        let mut acquired = try_lock(&file);
-        while !acquired && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(10));
-            acquired = try_lock(&file);
-        }
-        if !acquired {
-            let mut held = String::new();
-            let _ = file.read_to_string(&mut held);
-            if held.trim().is_empty() {
-                // On Windows, reading a byte-range-locked file fails with ERROR_LOCK_VIOLATION;
-                // fall back to the companion pid file.
-                held = fs::read_to_string(dir.join(PID_FILE)).unwrap_or_default();
+        while !try_lock(&file) {
+            if Instant::now() >= deadline {
+                let mut held = String::new();
+                let _ = file.read_to_string(&mut held);
+                if held.trim().is_empty() {
+                    // On Windows, reading a byte-range-locked file fails with ERROR_LOCK_VIOLATION; fall back to pid file.
+                    held = fs::read_to_string(dir.join(PID_FILE)).unwrap_or_default();
+                }
+                let pid = held.trim();
+                return Err(if pid.is_empty() {
+                    "Fridae is already running for this user.".into()
+                } else {
+                    format!("Fridae is already running for this user (process {pid}). Stop it first, or use that one.")
+                });
             }
-            let pid = held.trim();
-            return Err(if pid.is_empty() {
-                "Fridae is already running for this user.".into()
-            } else {
-                format!("Fridae is already running for this user (process {pid}). Stop it first, or use that one.")
-            });
+            thread::sleep(Duration::from_millis(10));
         }
         let pid_str = std::process::id().to_string();
-        let _ = file.set_len(0);
-        let _ = file.rewind();
-        let _ = write!(file, "{pid_str}");
-        let _ = file.flush();
+        let _ = file.set_len(0).and_then(|_| file.rewind()).and_then(|_| write!(file, "{pid_str}")).and_then(|_| file.flush());
         let pid_path = dir.join(PID_FILE);
         let _ = crate::paths::write_atomic_file(&pid_path, pid_str.as_bytes(), false);
         #[cfg(unix)]
         let (stop_watch, watcher) = {
             use std::os::unix::fs::MetadataExt;
-            let orig = file.metadata().ok().map(|m| (m.dev(), m.ino()));
             let stop = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
-            let handle = orig.map(|(orig_dev, orig_ino)| {
-                let stop_bg = stop.clone();
-                let watch_path = path.clone();
+            let handle = file.metadata().ok().map(|m| (m.dev(), m.ino())).map(|(orig_dev, orig_ino)| {
+                let (stop_bg, watch_path) = (stop.clone(), path.clone());
                 thread::spawn(move || {
-                    let (lock, cv) = &*stop_bg;
-                    let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut g = stop_bg.0.lock().unwrap_or_else(|e| e.into_inner());
                     while !*g {
-                        let (ng, _) = cv.wait_timeout(g, Duration::from_secs(5)).unwrap_or_else(|e| e.into_inner());
-                        g = ng;
-                        if *g {
-                            break;
-                        }
-                        let ok = fs::metadata(&watch_path).ok().is_some_and(|m| m.dev() == orig_dev && m.ino() == orig_ino);
-                        if !ok {
+                        g = stop_bg.1.wait_timeout(g, Duration::from_secs(5)).unwrap_or_else(|e| e.into_inner()).0;
+                        if !*g && !fs::metadata(&watch_path).ok().is_some_and(|m| m.dev() == orig_dev && m.ino() == orig_ino) {
                             eprintln!("warning: ownership lock {} was removed or replaced while running", watch_path.display());
                             break;
                         }
@@ -121,23 +107,12 @@ impl Lock {
             });
             (stop, handle)
         };
-        Ok(Lock {
-            _file: file,
-            pid_path,
-            pid_str,
-            #[cfg(unix)]
-            stop_watch,
-            #[cfg(unix)]
-            watcher,
-        })
+        Ok(Lock { _file: file, pid_path, pid_str, #[cfg(unix)] stop_watch, #[cfg(unix)] watcher })
     }
 
     /// Whether a running copy holds the lock in `dir` (looked at without keeping it).
     pub fn held(dir: &Path) -> bool {
-        match File::open(dir.join(LOCK_FILE)) {
-            Ok(f) => !try_lock(&f), // taken for a moment and let go when `f` closes
-            Err(_) => false,
-        }
+        File::open(dir.join(LOCK_FILE)).is_ok_and(|f| !try_lock(&f))
     }
 }
 
@@ -150,43 +125,13 @@ fn try_lock(f: &File) -> bool {
 /// `--pair`: ask the copy running with its lock in `lock_dir` for a fresh pairing code through `dir`, waiting at most
 /// `wait`.
 pub fn ask_code(lock_dir: &Path, dir: &Path, wait: Duration) -> Result<Value, String> {
-    if !Lock::held(lock_dir) {
-        return Err(NOT_RUNNING.into());
-    }
-    let nonce = rc::random_hex(8);
-    let _ = fs::remove_file(dir.join(ANSWER));
-    rc::write_private(&dir.join(REQUEST), nonce.as_bytes()).map_err(|e| e.to_string())?;
-    let start = Instant::now();
-    while start.elapsed() < wait {
-        if let Ok(text) = fs::read_to_string(dir.join(ANSWER)) {
-            if let Ok(v) = serde_json::from_str::<Value>(&text) {
-                if v["nonce"] == nonce.as_str() {
-                    let _ = fs::remove_file(dir.join(ANSWER));
-                    return match v["error"].as_str() {
-                        Some(e) => Err(e.to_string()),
-                        None => Ok(v),
-                    };
-                }
-            }
-        }
-        thread::sleep(Duration::from_millis(100));
-    }
-    let _ = fs::remove_file(dir.join(REQUEST));
-    Err(NOT_RUNNING.into())
+    rc::ipc_ask(lock_dir, dir, REQUEST, ANSWER, wait)
 }
 
 /// The running copy's side: answer a waiting request in `dir`, if there is one, with what `make` gives (a code and
 /// its minutes). True when one was answered.
 pub fn answer_request(dir: &Path, make: impl Fn() -> Result<(String, u64), String>) -> bool {
-    let Ok(nonce) = fs::read_to_string(dir.join(REQUEST)) else { return false };
-    let _ = fs::remove_file(dir.join(REQUEST));
-    let nonce = nonce.trim().to_string();
-    let answer = match make() {
-        Ok((code, minutes)) => json!({"nonce": nonce, "code": code, "minutes": minutes}),
-        Err(e) => json!({"nonce": nonce, "error": e}),
-    };
-    let _ = rc::write_private(&dir.join(ANSWER), answer.to_string().as_bytes());
-    true
+    rc::ipc_answer(dir, REQUEST, ANSWER, || make().map(|(code, minutes)| json!({"code": code, "minutes": minutes})))
 }
 
 /// What the terminal is told: where this computer is, and how another Fridae pairs with it (`paired`: how many are;
@@ -215,59 +160,16 @@ pub(crate) fn addresses() -> Vec<String> {
 
 #[cfg(windows)]
 pub(crate) fn addresses() -> Vec<String> {
-    use windows_sys::Win32::{
-        Foundation::ERROR_BUFFER_OVERFLOW,
-        NetworkManagement::{
-            IpHelper::{GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses, IF_TYPE_SOFTWARE_LOOPBACK, IP_ADAPTER_ADDRESSES_LH},
-            Ndis::IfOperStatusUp,
-        },
-        Networking::WinSock::AF_INET,
-    };
-    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
-    let mut size: u32 = 16 * 1024;
-    let mut buf: Vec<u64> = Vec::new();
-    // SAFETY: the buffer is as large as `size` says; the system fills a linked list inside it, which is only read
-    // while the buffer lives.
-    unsafe {
-        let mut tries = 0;
-        loop {
-            buf.resize((size as usize).div_ceil(8), 0);
-            let first = buf.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
-            let r = GetAdaptersAddresses(AF_INET as u32, flags, std::ptr::null(), first, &mut size);
-            if r == 0 {
-                break;
-            }
-            tries += 1;
-            if r != ERROR_BUFFER_OVERFLOW || tries > 3 {
-                return Vec::new();
+    let mut out = Vec::new();
+    for (ip, _) in rc::ipv4_adapters() {
+        if !ip.is_loopback() {
+            let s = ip.to_string();
+            if !out.contains(&s) {
+                out.push(s);
             }
         }
-        let mut out: Vec<String> = Vec::new();
-        let mut a = buf.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
-        while !a.is_null() {
-            let ad = &*a;
-            if ad.OperStatus == IfOperStatusUp && ad.IfType != IF_TYPE_SOFTWARE_LOOPBACK {
-                let mut u = ad.FirstUnicastAddress;
-                while !u.is_null() {
-                    let ua = &*u;
-                    let sa = ua.Address.lpSockaddr.cast::<u8>();
-                    // a SOCKADDR_IN: family (2 bytes), port (2), then the address (4)
-                    if !sa.is_null() && ua.Address.iSockaddrLength >= 8 && *sa.cast::<u16>() == AF_INET {
-                        let ip = std::net::Ipv4Addr::new(*sa.add(4), *sa.add(5), *sa.add(6), *sa.add(7));
-                        if !ip.is_loopback() {
-                            let s = ip.to_string();
-                            if !out.contains(&s) {
-                                out.push(s);
-                            }
-                        }
-                    }
-                    u = ua.Next;
-                }
-            }
-            a = ad.Next;
-        }
-        out
     }
+    out
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -275,79 +177,54 @@ pub(crate) fn addresses() -> Vec<String> {
     Vec::new()
 }
 
+fn run_ipc_cmd(res: Result<Value, String>, on_ok: impl FnOnce(Value) -> Result<(), String>) -> i32 {
+    match res.and_then(on_ok) {
+        Ok(()) => 0,
+        Err(e) => { eprintln!("{e}"); 1 }
+    }
+}
+
 /// `--pair`: print a fresh code from the running copy. The exit code.
 pub fn pair_main() -> i32 {
-    match ask_code(&crate::paths::private_dir(), &rc::dir(), Duration::from_secs(5)) {
-        Ok(v) => {
-            println!("Pairing code: {} (works once, for {} minutes)", v["code"].as_str().unwrap_or(""), v["minutes"]);
-            0
-        }
-        Err(e) => {
-            eprintln!("{e}");
-            1
-        }
-    }
+    run_ipc_cmd(ask_code(&crate::paths::private_dir(), &rc::dir(), Duration::from_secs(5)), |v| {
+        println!("Pairing code: {} (works once, for {} minutes)", v["code"].as_str().unwrap_or(""), v["minutes"]);
+        Ok(())
+    })
 }
 
 /// `--web-url` (headless Linux): print the running server's local web UI address and sign-in link.
 pub fn web_url_main() -> i32 {
-    match crate::web_ui::ask_web_url(&crate::paths::private_dir(), &rc::dir(), Duration::from_secs(5)) {
-        Ok(v) => {
-            if let Some(url) = v["url"].as_str() {
-                println!("Local web UI: {url}");
+    run_ipc_cmd(crate::web_ui::ask_web_url(&crate::paths::private_dir(), &rc::dir(), Duration::from_secs(5)), |v| {
+        for (k, label) in [("url", "Local web UI"), ("login_url", "Sign-in link"), ("token", "Access token")] {
+            if let Some(val) = v[k].as_str() {
+                println!("{label}: {val}");
             }
-            if let Some(login) = v["login_url"].as_str() {
-                println!("Sign-in link: {login}");
-            }
-            if let Some(tok) = v["token"].as_str() {
-                println!("Access token: {tok}");
-            }
-            0
         }
-        Err(e) => {
-            eprintln!("{e}");
-            1
-        }
-    }
+        Ok(())
+    })
 }
 
 /// `--enqueue` (headless Linux): enqueue a task into the running server's durable task queue over 0600 private IPC.
 /// Usage: `fridae-headless --enqueue [--agent <name|id>] [--project <dir>] [--priority urgent|high|normal|low] [--verify <cmd>] [--title <t>] <prompt>`
 pub fn enqueue_main(args: &[String]) -> i32 {
-    let mut agent_q: Option<String> = None;
-    let mut project: Option<String> = None;
-    let mut priority = "normal".to_string();
-    let mut verify_cmd: Option<String> = None;
-    let mut title: Option<String> = None;
-    let mut worktree_opt: Option<bool> = None;
-    let mut prompt_parts: Vec<String> = Vec::new();
-    let mut i = 0;
+    let (mut payload, mut prompt_parts, mut i) = (json!({"action": "enqueue", "priority": "normal"}), Vec::new(), 0);
     while i < args.len() {
         match args[i].as_str() {
             "--enqueue" => {}
-            "--worktree" => worktree_opt = Some(true),
-            "--no-worktree" => worktree_opt = Some(false),
-            "--agent" if i + 1 < args.len() => {
+            "--worktree" => payload["worktree"] = json!(true),
+            "--no-worktree" => payload["worktree"] = json!(false),
+            flag @ ("--agent" | "--project" | "--priority" | "--verify" | "--title") if i + 1 < args.len() => {
                 i += 1;
-                agent_q = Some(args[i].clone());
+                let key = match flag {
+                    "--agent" => "agent_id",
+                    "--project" => "project",
+                    "--priority" => "priority",
+                    "--verify" => { payload["verify_mode"] = json!("command"); "verify_cmd" }
+                    _ => "title",
+                };
+                payload[key] = json!(args[i]);
             }
-            "--project" if i + 1 < args.len() => {
-                i += 1;
-                project = Some(args[i].clone());
-            }
-            "--priority" if i + 1 < args.len() => {
-                i += 1;
-                priority = args[i].clone();
-            }
-            "--verify" if i + 1 < args.len() => {
-                i += 1;
-                verify_cmd = Some(args[i].clone());
-            }
-            "--title" if i + 1 < args.len() => {
-                i += 1;
-                title = Some(args[i].clone());
-            }
-            other => prompt_parts.push(other.to_string()),
+            other => prompt_parts.push(other),
         }
         i += 1;
     }
@@ -356,98 +233,18 @@ pub fn enqueue_main(args: &[String]) -> i32 {
         eprintln!("Usage: fridae-headless --enqueue [--agent <name|id>] [--project <dir>] [--priority normal] [--verify <cmd>] [--title <t>] <prompt>");
         return 1;
     }
-    let final_title = title.unwrap_or_else(|| prompt.chars().take(72).collect());
-    let mut payload = json!({
-        "action": "enqueue",
-        "title": final_title,
-        "prompt": prompt,
-        "priority": priority,
-    });
-    if let Some(wt) = worktree_opt {
-        payload["worktree"] = json!(wt);
-    }
-    if let Some(a) = agent_q {
-        payload["agent_id"] = json!(a);
-    }
-    if let Some(p) = project {
-        payload["project"] = json!(p);
-    }
-    if let Some(v) = verify_cmd {
-        payload["verify_cmd"] = json!(v);
-        payload["verify_mode"] = json!("command");
-    }
-    match crate::task_queue::ask_enqueue(&crate::paths::private_dir(), &rc::dir(), payload, Duration::from_secs(5)) {
-        Ok(v) if v["ok"] == true => {
-            println!("Queued task {} ({}).", v["task"]["id"].as_str().unwrap_or("?"), final_title);
-            0
+    let final_title = payload["title"].as_str().map(str::to_string).unwrap_or_else(|| prompt.chars().take(72).collect());
+    (payload["title"], payload["prompt"]) = (json!(final_title), json!(prompt));
+    run_ipc_cmd(crate::task_queue::ask_enqueue(&crate::paths::private_dir(), &rc::dir(), payload, Duration::from_secs(5)), |v| {
+        if v["ok"] != true {
+            return Err(v["error"].as_str().unwrap_or("Could not enqueue task.").into());
         }
-        Ok(v) => {
-            eprintln!("{}", v["error"].as_str().unwrap_or("Could not enqueue task."));
-            1
-        }
-        Err(e) => {
-            eprintln!("{e}");
-            1
-        }
-    }
+        println!("Queued task {} ({}).", v["task"]["id"].as_str().unwrap_or("?"), final_title);
+        Ok(())
+    })
 }
 
-/// Run with no window until told to stop. The exit code.
-pub fn run(version: &str, args: &[String]) -> i32 {
-    let web_cfg = if crate::web_ui::ENABLED_ON_THIS_BUILD {
-        match crate::web_ui::parse_config(args, |k| std::env::var(k).ok()) {
-            Ok(c) => Some(c),
-            Err(e) => {
-                eprintln!("{e}");
-                return 1;
-            }
-        }
-    } else {
-        None
-    };
-    // the stop signals are waited for below, by this thread only: blocked before any thread starts, so every thread
-    // the app starts inherits them blocked
-    #[cfg(unix)]
-    let signals = block_stop_signals();
-    let _lock = match Lock::take(&crate::paths::private_dir()) {
-        Ok(l) => l,
-        Err(e) => {
-            eprintln!("{e}");
-            return EXIT_CODE_STATE_DIR_OWNED;
-        }
-    };
-    if crate::app_start().is_some() {
-        eprintln!("A developer self-test runs with the window only.");
-        return 1;
-    }
-    let web_state = match crate::app_services_with_web(web_cfg) {
-        Ok((_, ws)) => ws,
-        Err(e) => {
-            eprintln!("Local web server could not start: {e}");
-            crate::agents::shut_down();
-            return 1;
-        }
-    };
-    // while none is paired, the first computer pairs with the code printed here, and what happens is said here
-    crate::remote_host::set_headless();
-    let port = match crate::remote_host::force_on() {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("Remote control could not start: {e}");
-            crate::agents::shut_down();
-            return 1;
-        }
-    };
-    let me = rc::identity();
-    let paired = crate::remote_host::paired_count();
-    let code = if paired == 0 { crate::remote_host::fresh_code() } else { None };
-    let addrs = addresses();
-    print!("{}", banner(version, me["name"].as_str().unwrap_or("this computer"), &addrs, port, paired, code.as_ref()));
-    if let Some(ws) = &web_state {
-        print!("{}", crate::web_ui::banner_lines(ws.bind_host, ws.port, &addrs, &ws.access_token));
-    }
-    let _ = std::io::stdout().flush();
-    let web_for_ipc = web_state.clone();
+fn spawn_ipc_loop(web_for_ipc: Option<std::sync::Arc<crate::web_ui::WebState>>) {
     thread::spawn(move || {
         let dir = rc::dir();
         loop {
@@ -457,23 +254,15 @@ pub fn run(version: &str, args: &[String]) -> i32 {
             if crate::web_ui::ENABLED_ON_THIS_BUILD {
                 crate::web_ui::answer_web_request(&dir, || match &web_for_ipc {
                     Some(ws) => {
-                        let host_override = if ws.bind_host.is_unspecified() {
-                            addresses().into_iter().next()
-                        } else {
-                            None
-                        };
-                        Ok(json!({
-                            "url": ws.base_url(host_override.as_deref()),
-                            "login_url": ws.login_url(host_override.as_deref()),
-                            "token": ws.access_token,
-                        }))
+                        let host_override = ws.bind_host.is_unspecified().then(|| addresses().into_iter().next()).flatten();
+                        Ok(json!({"url": ws.base_url(host_override.as_deref()), "login_url": ws.login_url(host_override.as_deref()), "token": ws.access_token}))
                     }
                     None => Err("Local web UI is turned off (--no-web).".into()),
                 });
                 crate::task_queue::answer_enqueue(&dir, |mut payload| {
                     if let Some(q) = payload["agent_id"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
                         let Some(ag) = crate::server_agents::find_by_name_or_id(q) else {
-                            return json!({"ok": false, "error": format!("No server agent matching `{q}` was found.")});
+                            return rc::err_json(format!("No server agent matching `{q}` was found."));
                         };
                         payload["agent_id"] = json!(ag.id);
                     }
@@ -488,11 +277,49 @@ pub fn run(version: &str, args: &[String]) -> i32 {
             thread::sleep(Duration::from_millis(400));
         }
     });
+}
+
+/// Run with no window until told to stop. The exit code.
+pub fn run(version: &str, args: &[String]) -> i32 {
+    let web_cfg = if crate::web_ui::ENABLED_ON_THIS_BUILD {
+        match crate::web_ui::parse_config(args, |k| std::env::var(k).ok()) {
+            Ok(c) => Some(c),
+            Err(e) => { eprintln!("{e}"); return 1; }
+        }
+    } else {
+        None
+    };
+    // the stop signals are waited for below, by this thread only: blocked before any thread starts, so every thread
+    // the app starts inherits them blocked
     #[cfg(unix)]
-    {
-        let sig = wait_for(&signals);
-        println!("Stopping (signal {sig}) ...");
+    let signals = block_stop_signals();
+    let _lock = match Lock::take(&crate::paths::private_dir()) {
+        Ok(l) => l,
+        Err(e) => { eprintln!("{e}"); return EXIT_CODE_STATE_DIR_OWNED; }
+    };
+    if crate::app_start().is_some() {
+        eprintln!("A developer self-test runs with the window only.");
+        return 1;
     }
+    let web_state = match crate::app_services_with_web(web_cfg) {
+        Ok((_, ws)) => ws,
+        Err(e) => { eprintln!("Local web server could not start: {e}"); crate::agents::shut_down(); return 1; }
+    };
+    crate::remote_host::set_headless();
+    let port = match crate::remote_host::force_on() {
+        Ok(p) => p,
+        Err(e) => { eprintln!("Remote control could not start: {e}"); crate::agents::shut_down(); return 1; }
+    };
+    let (me, paired, addrs) = (rc::identity(), crate::remote_host::paired_count(), addresses());
+    let code = (paired == 0).then(crate::remote_host::fresh_code).flatten();
+    print!("{}", banner(version, me["name"].as_str().unwrap_or("this computer"), &addrs, port, paired, code.as_ref()));
+    if let Some(ws) = &web_state {
+        print!("{}", crate::web_ui::banner_lines(ws.bind_host, ws.port, &addrs, &ws.access_token));
+    }
+    let _ = std::io::stdout().flush();
+    spawn_ipc_loop(web_state);
+    #[cfg(unix)]
+    println!("Stopping (signal {}) ...", wait_for(&signals));
     #[cfg(windows)]
     {
         sleep_until_stopped();
@@ -526,6 +353,17 @@ pub(crate) fn sleep_until_stopped() {
     }
 }
 
+#[cfg(windows)]
+fn wait_for_done() {
+    use std::sync::atomic::Ordering;
+    for _ in 0..200 {
+        if DONE.load(Ordering::SeqCst) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// Windows: Ctrl+C or Ctrl+Break in its console, the console closed, the user signing out or the computer shutting
 /// down (`SetConsoleCtrlHandler`) end it as quitting the app does. Windows ends the process as soon as the handler of
 /// the last three returns, so the handler waits (a few seconds at most, all Windows gives) for `stopped`.
@@ -545,12 +383,7 @@ pub(crate) fn sleep_until_stopped() {
         STOP.store(true, Ordering::SeqCst);
         // CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT
         if matches!(kind, 2 | 5 | 6) {
-            for _ in 0..200 {
-                if DONE.load(Ordering::SeqCst) {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(50));
-            }
+            wait_for_done();
         }
         1 // handled: not the default, which ends the process at once
     }
@@ -620,12 +453,7 @@ fn watch_session_end() {
             WM_ENDSESSION => {
                 if wparam != 0 {
                     STOP.store(true, Ordering::SeqCst);
-                    for _ in 0..200 {
-                        if DONE.load(Ordering::SeqCst) {
-                            break;
-                        }
-                        thread::sleep(Duration::from_millis(50));
-                    }
+                    wait_for_done();
                 }
                 0
             }

@@ -12,16 +12,20 @@ use std::{
     net::{IpAddr, Shutdown, TcpListener, TcpStream, UdpSocket},
     path::{Path, PathBuf},
     sync::{
-        Arc, LazyLock, Mutex,
+        Arc, LazyLock, Mutex, MutexGuard,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::remote_common::{self as rc, DISCOVER_ASK, DISCOVER_PORT, LISTEN_PORT};
+use crate::{
+    remote_common::{self as rc, DISCOVER_ASK, DISCOVER_PORT, LISTEN_PORT, unix_now as now},
+    store_util,
+};
 
 /// The guarded setting that keeps network access on across restarts.
 const SETTING: &str = "remote_listen";
@@ -64,10 +68,6 @@ const ASKS_FULL: &str = "Too many computers are asking to connect to that one ri
 const NOT_HOME: &str = "Only a computer on the same home network can ask to connect.";
 const NEEDS_CODE: &str = "Nothing is paired with that computer yet, so the first computer needs its pairing code. Press Use a code and type the code it printed when it started (run fridae-headless --pair there for a new one).";
 
-fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
-
 // ------------------------------------------------------------------------------------------------- pairing
 
 struct Code {
@@ -76,14 +76,19 @@ struct Code {
     wrong: u32,
 }
 
+#[derive(Serialize, Deserialize)]
 struct Device {
     id: String,
+    #[serde(default)]
     name: String,
     /// `token_hash` of the device's token: the token itself is never kept here
     hash: String,
+    #[serde(default)]
     paired_at: u64,
+    #[serde(default)]
     last_seen: u64,
     /// `last_seen` as last written to the file (it is written at most once a minute per device)
+    #[serde(skip)]
     saved_seen: u64,
 }
 
@@ -119,44 +124,23 @@ pub struct Pairing {
 
 /// A computer's name as this one keeps and shows it: no control characters (nor a terminal's escapes), at most 80
 /// letters, "A computer" for none.
-fn shown_name(name: &str) -> String {
-    let n: String = name.chars().filter(|c| !c.is_control()).take(80).collect::<String>().trim().to_string();
-    if n.is_empty() { "A computer".into() } else { n }
-}
-
-/// A device's id as one may be: 1 to 64 letters, digits, - and _.
-fn id_ok(device_id: &str) -> bool {
-    (1..=64).contains(&device_id.len()) && device_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
+fn shown_name(name: &str) -> String { rc::clean_text(name, 80, "A computer") }
 
 impl Pairing {
     pub fn load(dir: &Path) -> Pairing {
         let file = dir.join("devices.json");
-        let v: Value = fs::read_to_string(&file).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
-        let devices = v["devices"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|d| {
-                let text = |k: &str| d[k].as_str().map(str::to_string);
-                let seen = d["last_seen"].as_u64().unwrap_or(0);
-                Some(Device { id: text("id")?, name: text("name").unwrap_or_default(), hash: text("hash").filter(|h| h.len() == 64)?, paired_at: d["paired_at"].as_u64().unwrap_or(0), last_seen: seen, saved_seen: seen })
-            })
-            .collect();
+        let v: Value = store_util::read_json_or_default(&file);
+        let devices = v["devices"].as_array().into_iter().flatten().filter_map(|d| {
+            let mut dev: Device = serde_json::from_value(d.clone()).ok()?;
+            (dev.hash.len() == 64).then(|| { dev.saved_seen = dev.last_seen; dev })
+        }).collect();
         Pairing { file, code: None, asks: Vec::new(), devices }
     }
 
     /// Written whole to a temporary file and renamed over the old one, so a reader never sees half a list.
     fn save(&mut self) {
-        let list: Vec<Value> = self
-            .devices
-            .iter_mut()
-            .map(|d| {
-                d.saved_seen = d.last_seen;
-                json!({"id": d.id, "name": d.name, "hash": d.hash, "paired_at": d.paired_at, "last_seen": d.last_seen})
-            })
-            .collect();
-        let _ = rc::write_private(&self.file, json!({"devices": list}).to_string().as_bytes());
+        self.devices.iter_mut().for_each(|d| d.saved_seen = d.last_seen);
+        let _ = rc::write_private(&self.file, json!({"devices": self.devices}).to_string().as_bytes());
     }
 
     /// A new code, replacing any code that was live.
@@ -166,9 +150,7 @@ impl Pairing {
         text
     }
 
-    pub fn cancel_code(&mut self) {
-        self.code = None;
-    }
+    pub fn cancel_code(&mut self) { self.code = None; }
 
     fn live_code(&mut self, now: u64) -> Option<&Code> {
         if self.code.as_ref().is_some_and(|c| c.expires <= now) {
@@ -189,14 +171,12 @@ impl Pairing {
 
     /// The code that is live, if any, so its proof can be worked out without holding the lock (it is slow on
     /// purpose, and every other remote call waits for the lock): `pair_made` then checks against it.
-    pub fn code_text(&mut self) -> Option<String> {
-        self.code.as_ref().map(|c| c.text.clone())
-    }
+    pub fn code_text(&mut self) -> Option<String> { self.code.as_ref().map(|c| c.text.clone()) }
 
     /// `pair`, with the proof the code makes already worked out (`made`: the code it was made from, and the proof).
     /// A code replaced meanwhile is not the one it was made from: no pairing.
     pub fn pair_made(&mut self, device_id: &str, device_name: &str, proof: &str, made: Option<(&str, &rc::Proof)>, now: u64) -> Result<(String, String), String> {
-        if !id_ok(device_id) || proof.len() != 64 {
+        if !rc::id_ok(device_id) || proof.len() != 64 {
             return Err(BAD_ASK.into());
         }
         let Some(code) = self.code.as_mut() else { return Err(NO_CODE.into()) };
@@ -215,14 +195,12 @@ impl Pairing {
         }
         self.code = None;
         let token = self.add(device_id, device_name, now);
-        let confirm = want.confirm(&token);
-        Ok((token, confirm))
+        Ok((token.clone(), want.confirm(&token)))
     }
 
     /// A device with a new token, replacing its old entry.
     fn add(&mut self, device_id: &str, device_name: &str, now: u64) -> String {
         let token = rc::random_hex(32);
-        // a name as the page shows it: no control characters, at most 80 letters
         self.devices.retain(|d| d.id != device_id);
         self.devices.push(Device { id: device_id.into(), name: shown_name(device_name), hash: rc::token_hash(&token), paired_at: now, last_seen: now, saved_seen: now });
         self.save();
@@ -234,26 +212,16 @@ impl Pairing {
     /// computer has no one to answer, and nothing shows who asks (any computer on the network can), so the first
     /// computer pairs with the code it printed instead (`headless::run`, `--pair`).
     pub fn ask(&mut self, device_id: &str, device_name: &str, addr: &str, now: u64, headless: bool) -> Result<Asked, String> {
-        if !id_ok(device_id) {
-            return Err(BAD_ASK.into());
-        }
+        if !rc::id_ok(device_id) { return Err(BAD_ASK.into()); }
         self.forget_old_asks(now);
         // a computer's id is no secret (its hello says it): one already paired here is never replaced by asking, and
         // a request waiting from another address is not taken over or cancelled by one that gives the same id
-        if self.devices.iter().any(|d| d.id == device_id) {
-            return Err(ALREADY.into());
-        }
-        if self.asks.iter().any(|a| a.device_id == device_id && (a.addr != addr || a.answer.is_some())) {
-            return Err(ASKING_ALREADY.into());
-        }
-        if headless && self.devices.is_empty() {
-            return Err(NEEDS_CODE.into());
-        }
+        if self.devices.iter().any(|d| d.id == device_id) { return Err(ALREADY.into()); }
+        if self.asks.iter().any(|a| a.device_id == device_id && (a.addr != addr || a.answer.is_some())) { return Err(ASKING_ALREADY.into()); }
+        if headless && self.devices.is_empty() { return Err(NEEDS_CODE.into()); }
         self.asks.retain(|a| a.device_id != device_id);
         let waiting = |from: Option<&str>| self.asks.iter().filter(|a| a.answer.is_none() && from.is_none_or(|f| a.addr == f)).count();
-        if waiting(None) >= MOST_ASKS || waiting(Some(addr)) >= MOST_ASKS_FROM_ONE {
-            return Err(ASKS_FULL.into());
-        }
+        if waiting(None) >= MOST_ASKS || waiting(Some(addr)) >= MOST_ASKS_FROM_ONE { return Err(ASKS_FULL.into()); }
         let (req, key) = (rc::random_hex(16), rc::random_hex(32));
         self.asks.push(Ask { req: req.clone(), key: key.clone(), device_id: device_id.into(), device_name: shown_name(device_name), addr: addr.into(), at: now, answer: None });
         Ok(Asked { req, key })
@@ -273,10 +241,7 @@ impl Pairing {
             None => json!({"state": "waiting"}),
             Some(answer) => {
                 self.asks.remove(i);
-                match answer {
-                    Some(token) => json!({"state": "allowed", "token": token}),
-                    None => json!({"state": "refused"}),
-                }
+                answer.map_or_else(|| json!({"state": "refused"}), |token| json!({"state": "allowed", "token": token}))
             }
         }
     }
@@ -301,10 +266,7 @@ impl Pairing {
     /// Pairing both ways: a token for a computer this one paired with, so that it can reach this one too (sent to
     /// it over the paired connection, which only it can use). None when it is a device here already.
     pub fn give(&mut self, device_id: &str, device_name: &str, now: u64) -> Option<String> {
-        if !id_ok(device_id) || self.devices.iter().any(|d| d.id == device_id) {
-            return None;
-        }
-        Some(self.add(device_id, device_name, now))
+        (rc::id_ok(device_id) && !self.devices.iter().any(|d| d.id == device_id)).then(|| self.add(device_id, device_name, now))
     }
 
     /// The paired device a token belongs to, noting that it was used now.
@@ -313,9 +275,7 @@ impl Pairing {
         let d = self.devices.iter_mut().find(|d| rc::same(&d.hash, &hash))?;
         d.last_seen = now;
         let (id, stale) = (d.id.clone(), now.saturating_sub(d.saved_seen) >= 60);
-        if stale {
-            self.save();
-        }
+        if stale { self.save(); }
         Some(id)
     }
 
@@ -323,9 +283,7 @@ impl Pairing {
         let before = self.devices.len();
         self.devices.retain(|d| d.id != id);
         let gone = self.devices.len() != before;
-        if gone {
-            self.save();
-        }
+        if gone { self.save(); }
         gone
     }
 
@@ -334,10 +292,7 @@ impl Pairing {
     }
 
     fn code_json(&mut self, now: u64) -> Value {
-        match self.live_code(now) {
-            Some(c) => json!({"text": rc::show_code(&c.text), "expires": c.expires}),
-            None => Value::Null,
-        }
+        self.live_code(now).map_or(Value::Null, |c| json!({"text": rc::show_code(&c.text), "expires": c.expires}))
     }
 }
 
@@ -365,23 +320,15 @@ pub mod cert {
         pub fp: String,
     }
 
-    fn wide(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain(Some(0)).collect()
-    }
-
+    fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() }
     fn check(status: i32, what: &str) -> io::Result<()> {
         if status == 0 { Ok(()) } else { Err(io::Error::other(format!("{what} failed ({status:#x})"))) }
     }
 
     /// A CNG handle, freed when dropped.
     struct Handle(usize);
-
     impl Drop for Handle {
-        fn drop(&mut self) {
-            if self.0 != 0 {
-                unsafe { wc::NCryptFreeObject(self.0) };
-            }
-        }
+        fn drop(&mut self) { if self.0 != 0 { unsafe { wc::NCryptFreeObject(self.0) }; } }
     }
 
     fn provider() -> io::Result<Handle> {
@@ -432,9 +379,7 @@ pub mod cert {
         let day = |y: u16, m: u16, d: u16| SYSTEMTIME { wYear: y, wMonth: m, wDay: d, ..Default::default() };
         let (from, to) = (day(2025, 1, 1), day(2049, 12, 31));
         let cert = unsafe { wc::CertCreateSelfSignCertificate(key.0, &subject, 0, ptr::null(), &alg, &from, &to, ptr::null()) };
-        if cert.is_null() {
-            return Err(io::Error::last_os_error());
-        }
+        if cert.is_null() { return Err(io::Error::last_os_error()); }
         let der = unsafe { std::slice::from_raw_parts((*cert).pbCertEncoded, (*cert).cbCertEncoded as usize).to_vec() };
         unsafe { wc::CertFreeCertificateContext(cert) };
         Ok(der)
@@ -455,26 +400,18 @@ pub mod cert {
     pub fn load_or_make(dir: &Path, key_name: &str) -> Result<Cert, String> {
         let file = dir.join("host-cert.der");
         let couldnt = |e: io::Error| format!("Fridae couldn't read its certificate for other computers, so it stayed off. Turn this off and on again to try again ({e}).");
+        let cant_make = |e: io::Error| format!("Fridae could not make its certificate for other computers ({e}).");
+        let write_cert = |key: &Handle| {
+            self_signed(key).and_then(|der| { fs::write(&file, &der)?; with_key(&der, key_name) }).map_err(cant_make)
+        };
         let prov = provider().map_err(couldnt)?;
         let Some(key) = open_key(&prov, key_name).map_err(couldnt)? else {
-            let make = || -> io::Result<Cert> {
-                let der = self_signed(&make_key(&prov, key_name)?)?;
-                fs::write(&file, &der)?;
-                with_key(&der, key_name)
-            };
-            return make().map_err(|e| format!("Fridae could not make its certificate for other computers ({e})."));
+            return write_cert(&make_key(&prov, key_name).map_err(cant_make)?);
         };
         match fs::read(&file) {
             Ok(der) => with_key(&der, key_name).map_err(couldnt),
             // the key is there but its certificate file is gone: a new certificate for the same key
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                let make = || -> io::Result<Cert> {
-                    let der = self_signed(&key)?;
-                    fs::write(&file, &der)?;
-                    with_key(&der, key_name)
-                };
-                make().map_err(|e| format!("Fridae could not make its certificate for other computers ({e})."))
-            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => write_cert(&key),
             Err(e) => Err(couldnt(e)),
         }
     }
@@ -525,44 +462,41 @@ pub mod cert {
         pub fp: String,
     }
 
+    /// Creates a temporary private `0o700` work folder inside `dir`, locates system openssl, runs `f`, and removes the folder.
+    fn with_openssl_work<T>(dir: &Path, f: impl FnOnce(&Path, &str) -> io::Result<T>) -> io::Result<T> {
+        let work = dir.join(format!(".making-{}", rc::random_hex(6)));
+        rc::ensure_private_dir(&work)?;
+        let res = OPENSSL.iter().find(|p| Path::new(p).is_file())
+            .ok_or_else(|| io::Error::other("this computer has no openssl program: install the openssl package, then turn this on again"))
+            .and_then(|prog| f(&work, prog));
+        let _ = fs::remove_dir_all(&work);
+        res
+    }
+
+    fn run_openssl(cmd: &mut Command, work: &Path) -> io::Result<()> {
+        let out = cmd.current_dir(work).run_output()?;
+        if out.status.success() { return Ok(()); }
+        let said = String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("").trim().to_string();
+        Err(io::Error::other(format!("openssl: {said}")))
+    }
+
     /// Run openssl's `req` in a new private folder of its own inside `dir`, with `args` (relative names land in that
     /// folder), and hand back the files it made that `read` names.
     fn openssl(dir: &Path, args: &[&str], read: &[&str]) -> io::Result<Vec<Vec<u8>>> {
-        let work = dir.join(format!(".making-{}", rc::random_hex(6)));
-        fs::create_dir(&work)?;
-        fs::set_permissions(&work, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let days = (END.saturating_sub(now) / 86_400).max(1).to_string();
-        let run = || -> io::Result<Vec<Vec<u8>>> {
-            let program = OPENSSL
-                .iter()
-                .find(|p| Path::new(p).is_file())
-                .ok_or_else(|| io::Error::other("this computer has no openssl program: install the openssl package, then turn this on again"))?;
-            let out = Command::new(program)
-                .arg("req")
-                .args(args)
-                .args(["-x509", "-sha256", "-days", &days, "-subj", "/CN=Fridae", "-batch", "-outform", "DER", "-out", CERT_FILE])
-                .current_dir(&work)
-                .run_output()?;
-            if !out.status.success() {
-                let said = String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("").trim().to_string();
-                return Err(io::Error::other(format!("openssl: {said}")));
-            }
+        let days = (END.saturating_sub(rc::unix_now()) / 86_400).max(1).to_string();
+        with_openssl_work(dir, |work, program| {
+            let mut cmd = Command::new(program);
+            cmd.arg("req").args(args).args(["-x509", "-sha256", "-days", &days, "-subj", "/CN=Fridae", "-batch", "-outform", "DER", "-out", CERT_FILE]);
+            run_openssl(&mut cmd, work)?;
             read.iter().map(|f| fs::read(work.join(f))).collect()
-        };
-        let made = run();
-        let _ = fs::remove_dir_all(&work);
-        made
+        })
     }
 
     /// A new key and its certificate: (the key as PKCS#8 PEM, the certificate's DER bytes).
     fn make_both(dir: &Path) -> io::Result<(Vec<u8>, Vec<u8>)> {
         let mut made = openssl(dir, &["-newkey", "rsa:2048", "-nodes", "-keyout", KEY_FILE], &[KEY_FILE, CERT_FILE])?;
         let (der, key) = (made.pop().unwrap_or_default(), made.pop().unwrap_or_default());
-        if !key.starts_with(b"-----BEGIN PRIVATE KEY-----") {
-            return Err(io::Error::other("openssl made a key of another kind"));
-        }
-        Ok((key, der))
+        key.starts_with(b"-----BEGIN PRIVATE KEY-----").then_some((key, der)).ok_or_else(|| io::Error::other("openssl made a key of another kind"))
     }
 
     /// A new certificate for the kept key.
@@ -606,17 +540,13 @@ pub mod cert {
             if legacy_dir.exists() {
                 let _ = fs::remove_dir_all(&legacy_dir);
             }
-            let p12_file = cache_dir.join("host-id.p12");
-            let meta_file = cache_dir.join("host-id.pass");
-            if let (Ok(meta), Ok(p12)) = (fs::read_to_string(&meta_file), fs::read(&p12_file)) {
-                if let Some((saved_which, pass)) = meta.split_once('\n') {
-                    if saved_which == which {
-                        if let Ok(identity) = Identity::from_pkcs12(&p12, pass.trim()) {
-                            read.push((which, identity.clone()));
-                            return Ok(Cert { identity, fp });
-                        }
-                    }
-                }
+            if let (Ok(meta), Ok(p12)) = (fs::read_to_string(cache_dir.join("host-id.pass")), fs::read(cache_dir.join("host-id.p12")))
+                && let Some((saved_which, pass)) = meta.split_once('\n')
+                && saved_which == which
+                && let Ok(identity) = Identity::from_pkcs12(&p12, pass.trim())
+            {
+                read.push((which, identity.clone()));
+                return Ok(Cert { identity, fp });
             }
         }
         let pass = rc::random_hex(24);
@@ -625,8 +555,7 @@ pub mod cert {
         #[cfg(not(test))]
         {
             let cache_dir = crate::remote_common::folder().join("p12-cache");
-            if fs::create_dir_all(&cache_dir).is_ok() {
-                let _ = fs::set_permissions(&cache_dir, std::os::unix::fs::PermissionsExt::from_mode(0o700));
+            if rc::ensure_private_dir(&cache_dir).is_ok() {
                 let _ = rc::write_private(&cache_dir.join("host-id.p12"), &p12);
                 let _ = rc::write_private(&cache_dir.join("host-id.pass"), format!("{which}\n{pass}").as_bytes());
             }
@@ -640,28 +569,16 @@ pub mod cert {
     /// command line; 3DES both ways, which every Mac's import reads.
     #[cfg(target_os = "macos")]
     pub(super) fn pkcs12(dir: &Path, der: &[u8], key: &[u8], pass: &str) -> io::Result<Vec<u8>> {
-        let work = dir.join(format!(".making-{}", rc::random_hex(6)));
-        fs::create_dir(&work)?;
-        fs::set_permissions(&work, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
-        let run = || -> io::Result<Vec<u8>> {
+        with_openssl_work(dir, |work, program| {
             rc::write_private(&work.join("key.pem"), key)?;
             rc::write_private(&work.join("cert.pem"), pem_of(der).as_bytes())?;
-            let program = OPENSSL.iter().find(|p| Path::new(p).is_file()).ok_or_else(|| io::Error::other("this Mac has no /usr/bin/openssl"))?;
-            let out = Command::new(program)
-                .args(["pkcs12", "-export", "-inkey", "key.pem", "-in", "cert.pem", "-name", "Fridae"])
+            let mut cmd = Command::new(program);
+            cmd.args(["pkcs12", "-export", "-inkey", "key.pem", "-in", "cert.pem", "-name", "Fridae"])
                 .args(["-keypbe", "PBE-SHA1-3DES", "-certpbe", "PBE-SHA1-3DES", "-passout", "env:FRIDAE_P12_PASS", "-out", "id.p12"])
-                .env("FRIDAE_P12_PASS", pass)
-                .current_dir(&work)
-                .run_output()?;
-            if !out.status.success() {
-                let said = String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("").trim().to_string();
-                return Err(io::Error::other(format!("openssl: {said}")));
-            }
+                .env("FRIDAE_P12_PASS", pass);
+            run_openssl(&mut cmd, work)?;
             fs::read(work.join("id.p12"))
-        };
-        let made = run();
-        let _ = fs::remove_dir_all(&work);
-        made
+        })
     }
 
     /// The kept certificate, as on Windows: a new key only when there is no key file (the first time), a new
@@ -672,30 +589,26 @@ pub mod cert {
         let (cert_file, key_file) = (dir.join(CERT_FILE), dir.join(KEY_FILE));
         let couldnt = |e: io::Error| format!("Fridae couldn't read its certificate for other computers, so it stayed off. Turn this off and on again to try again ({e}).");
         let cant_make = |e: io::Error| format!("Fridae could not make its certificate for other computers ({e}).");
+        let finish_cert = |der: Vec<u8>, key: &[u8]| -> io::Result<Cert> {
+            rc::write_private(&cert_file, &der)?;
+            with_key(dir, &der, key)
+        };
         let key = match fs::read(&key_file) {
             Ok(k) => k,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                let make = || -> io::Result<Cert> {
+                return (|| -> io::Result<Cert> {
                     let (key, der) = make_both(dir)?;
                     rc::write_private(&key_file, &key)?;
-                    rc::write_private(&cert_file, &der)?;
-                    with_key(dir, &der, &key)
-                };
-                return make().map_err(cant_make);
+                    finish_cert(der, &key)
+                })()
+                .map_err(cant_make);
             }
             Err(e) => return Err(couldnt(e)),
         };
         match fs::read(&cert_file) {
             Ok(der) => with_key(dir, &der, &key).map_err(couldnt),
             // the key is there but its certificate file is gone: a new certificate for the same key
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                let make = || -> io::Result<Cert> {
-                    let der = make_cert(dir)?;
-                    rc::write_private(&cert_file, &der)?;
-                    with_key(dir, &der, &key)
-                };
-                make().map_err(cant_make)
-            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => make_cert(dir).and_then(|der| finish_cert(der, &key)).map_err(cant_make),
             Err(e) => Err(couldnt(e)),
         }
     }
@@ -745,14 +658,8 @@ struct Head {
 
 impl Head {
     fn get(&self, name: &str) -> &str {
-        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str()).unwrap_or("")
+        rc::header_val(&self.headers, name).unwrap_or("")
     }
-}
-
-/// A connection read a line or a number of bytes at a time.
-struct Conn<'a, S> {
-    s: &'a mut S,
-    buf: Vec<u8>,
 }
 
 enum HeadRead {
@@ -761,213 +668,102 @@ enum HeadRead {
     Bad,
 }
 
-impl<S: Read + Write> Conn<'_, S> {
-    fn more(&mut self) -> bool {
-        let mut chunk = [0u8; 16 * 1024];
-        match self.s.read(&mut chunk) {
-            Ok(n) if n > 0 => {
-                self.buf.extend_from_slice(&chunk[..n]);
-                true
-            }
-            _ => false,
-        }
-    }
-
-    fn line(&mut self) -> Option<String> {
-        loop {
-            if let Some(i) = self.buf.windows(2).position(|w| w == b"\r\n") {
-                let line = String::from_utf8(self.buf[..i].to_vec()).ok();
-                self.buf.drain(..i + 2);
-                return line;
-            }
-            if self.buf.len() > 8 * 1024 || !self.more() {
-                return None;
-            }
-        }
-    }
-
-    fn take(&mut self, n: usize) -> Option<Vec<u8>> {
-        while self.buf.len() < n {
-            if !self.more() {
-                return None;
-            }
-        }
-        Some(self.buf.drain(..n).collect())
-    }
-
-    fn head_or_idle(&mut self, idle_ok: bool) -> HeadRead {
-        if idle_ok && self.buf.is_empty() && !self.more() {
-            return HeadRead::IdleClosed;
-        }
-        let Some(first) = self.line() else { return HeadRead::Bad };
-        let mut parts = first.split(' ');
-        let (Some(method), Some(target), Some(version)) = (parts.next(), parts.next(), parts.next()) else {
-            return HeadRead::Bad;
-        };
-        let method = method.to_string();
-        let target = target.to_string();
-        let method_ok = (1..=16).contains(&method.len()) && method.bytes().all(|b| b.is_ascii_uppercase());
-        if !method_ok || !target.starts_with('/') || target.bytes().any(|b| b <= b' ' || b == 0x7f) || !version.starts_with("HTTP/1.") || parts.next().is_some() {
-            return HeadRead::Bad;
-        }
-        let mut headers = Vec::new();
-        loop {
-            let Some(line) = self.line() else { return HeadRead::Bad };
-            if line.is_empty() {
-                return HeadRead::Ok(Head { method, target, headers });
-            }
-            let Some((k, v)) = line.split_once(':') else { return HeadRead::Bad };
-            // a value is passed on to the local server, so it carries no line break or other control character
-            let value_ok = !v.bytes().any(|b| (b < b' ' && b != b'\t') || b == 0x7f);
-            if headers.len() >= 100 || k.is_empty() || !value_ok || !k.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_!#$%&'*+.^`|~".contains(&b)) {
-                return HeadRead::Bad;
-            }
-            headers.push((k.to_string(), v.trim().to_string()));
-        }
-    }
-
-    /// The body, at most `limit` bytes, sent with a length or in chunks. Err: the status to answer.
-    fn body(&mut self, head: &Head, limit: usize) -> Result<Vec<u8>, u16> {
-        if head.get("Transfer-Encoding").to_ascii_lowercase().contains("chunked") {
-            let mut out = Vec::new();
-            loop {
-                let size = self.line().ok_or(400u16)?;
-                let size = usize::from_str_radix(size.split(';').next().unwrap_or("").trim(), 16).map_err(|_| 400u16)?;
-                // (a size near the largest number would wrap an unchecked sum back under the limit)
-                if out.len().checked_add(size).is_none_or(|total| total > limit) {
-                    return Err(413);
-                }
-                if size == 0 {
-                    // the trailer, up to its empty line (as many lines as a head may have, no more)
-                    let mut lines = 0;
-                    while !self.line().ok_or(400u16)?.is_empty() {
-                        lines += 1;
-                        if lines > 100 {
-                            return Err(400);
-                        }
-                    }
-                    return Ok(out);
-                }
-                out.extend(self.take(size).ok_or(400u16)?);
-                self.take(2).filter(|crlf| crlf == b"\r\n").ok_or(400u16)?;
-            }
-        }
-        let len = match head.get("Content-Length") {
-            "" => 0,
-            n => n.parse::<usize>().map_err(|_| 400u16)?,
-        };
-        if len > limit {
-            return Err(413);
-        }
-        self.take(len).ok_or(400)
-    }
-
-    fn json_body(&mut self, head: &Head, limit: usize) -> (bool, Value) {
-        match self.body(head, limit) {
-            Ok(b) => (true, serde_json::from_slice(&b).ok().unwrap_or(Value::Null)),
-            Err(_) => (false, Value::Null),
-        }
-    }
+fn read_crlf<R: BufRead>(r: &mut R) -> Option<String> {
+    let mut buf = Vec::new();
+    r.by_ref().take(8 * 1024 + 2).read_until(b'\n', &mut buf).ok()?;
+    if !buf.ends_with(b"\r\n") { return None; }
+    buf.truncate(buf.len() - 2);
+    String::from_utf8(buf).ok()
 }
 
-fn answer<W: Write>(w: &mut W, code: u16, v: &Value) {
-    answer_ka(w, code, v, false);
+fn read_head<R: BufRead>(r: &mut R, idle_ok: bool) -> HeadRead {
+    if idle_ok && matches!(r.fill_buf(), Ok([]) | Err(_)) { return HeadRead::IdleClosed; }
+    let Some(first) = read_crlf(r) else { return HeadRead::Bad };
+    let mut parts = first.split(' ');
+    let (Some(method), Some(target), Some(version), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else { return HeadRead::Bad };
+    let method_ok = (1..=16).contains(&method.len()) && method.bytes().all(|b| b.is_ascii_uppercase());
+    if !method_ok || !target.starts_with('/') || target.bytes().any(|b| b <= b' ' || b == 0x7f) || !version.starts_with("HTTP/1.") { return HeadRead::Bad; }
+    let mut headers = Vec::new();
+    while let Some(line) = read_crlf(r) {
+        if line.is_empty() { return HeadRead::Ok(Head { method: method.into(), target: target.into(), headers }); }
+        let Some((k, v)) = line.split_once(':') else { return HeadRead::Bad };
+        // a value is passed on to the local server, so it carries no line break or other control character
+        let value_ok = !v.bytes().any(|b| (b < b' ' && b != b'\t') || b == 0x7f);
+        if headers.len() >= 100 || k.is_empty() || !value_ok || !k.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_!#$%&'*+.^`|~".contains(&b)) { return HeadRead::Bad; }
+        headers.push((k.into(), v.trim().into()));
+    }
+    HeadRead::Bad
 }
+
+/// The body, at most `limit` bytes, sent with a length or in chunks. Err: the status to answer.
+fn read_body<R: BufRead>(r: &mut R, head: &Head, limit: usize) -> Result<Vec<u8>, u16> {
+    if rc::is_chunked(&head.headers) {
+        let mut out = Vec::new();
+        loop {
+            let size = usize::try_from(rc::parse_chunk_size(&read_crlf(r).ok_or(400u16)?).ok_or(400u16)?).map_err(|_| 413u16)?;
+            // (a size near the largest number would wrap an unchecked sum back under the limit)
+            if out.len().checked_add(size).is_none_or(|total| total > limit) { return Err(413); }
+            if size == 0 {
+                // the trailer, up to its empty line (as many lines as a head may have, no more)
+                for _ in 0..=100 { if read_crlf(r).ok_or(400u16)?.is_empty() { return Ok(out); } }
+                return Err(400);
+            }
+            let at = out.len();
+            out.resize(at + size, 0);
+            r.read_exact(&mut out[at..]).map_err(|_| 400u16)?;
+            let mut crlf = [0u8; 2];
+            r.read_exact(&mut crlf).ok().filter(|_| &crlf == b"\r\n").ok_or(400u16)?;
+        }
+    }
+    let len = match head.get("Content-Length") { "" => 0, n => n.parse::<usize>().map_err(|_| 400u16)? };
+    if len > limit { return Err(413); }
+    let mut out = vec![0u8; len];
+    r.read_exact(&mut out).map_err(|_| 400u16)?;
+    Ok(out)
+}
+
+fn answer<W: Write>(w: &mut W, code: u16, v: &Value) { answer_ka(w, code, v, false); }
 
 fn answer_ka<W: Write>(w: &mut W, code: u16, v: &Value, keep_alive: bool) {
-    let reason = match code {
-        200 => "OK",
-        400 => "Bad Request",
-        401 => "Unauthorized",
-        403 => "Forbidden",
-        413 => "Payload Too Large",
-        _ => "Bad Gateway",
-    };
+    let reason = match code { 200 => "OK", 400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden", 413 => "Payload Too Large", _ => "Bad Gateway" };
     let conn = if keep_alive && code == 200 { "keep-alive" } else { "close" };
     let body = v.to_string();
     let _ = write!(w, "HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: {conn}\r\n\r\n{body}", body.len());
     let _ = w.flush();
 }
 
-fn wants_keep_alive(head: &Head) -> bool {
-    !head.get("Connection").split(',').any(|t| t.trim().eq_ignore_ascii_case("close"))
-}
-
-fn read_local_line<R: io::BufRead>(r: &mut R) -> io::Result<String> {
-    let mut raw = Vec::new();
-    r.take(8 * 1024).read_until(b'\n', &mut raw)?;
-    match raw.last() {
-        Some(b'\n') => Ok(String::from_utf8_lossy(&raw).trim_end_matches(['\r', '\n']).to_string()),
-        None => Err(io::ErrorKind::UnexpectedEof.into()),
-        Some(_) => Err(io::ErrorKind::InvalidData.into()),
-    }
-}
-
 /// Stream a local server HTTP/1.1 response back to the paired client, rewriting `Connection` when framing allows reuse.
 /// Returns `Ok(true)` if the response had clean explicit framing and keep-alive can continue on `out`.
-fn forward_reply<S: Read + Write>(local: Watched, req_method: &str, out: &mut S, keep_alive: bool) -> io::Result<bool> {
+fn forward_reply<W: Write>(local: Watched, req_method: &str, out: &mut W, keep_alive: bool) -> io::Result<bool> {
     let mut r = io::BufReader::new(local);
-    let status_line = read_local_line(&mut r)?;
+    let status_line = rc::read_http_line(&mut r, 8 * 1024)?;
     let status: u16 = status_line.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(502);
-    let mut heads = Vec::new();
-    loop {
-        let line = read_local_line(&mut r)?;
-        if line.is_empty() {
-            break;
-        }
-        if heads.len() >= 100 {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        if let Some((k, v)) = line.split_once(':') {
-            heads.push((k.trim().to_string(), v.trim().to_string()));
-        }
-    }
-    let chunked = heads.iter().any(|(k, v)| k.eq_ignore_ascii_case("Transfer-Encoding") && v.to_ascii_lowercase().contains("chunked"));
-    let content_len = heads.iter().find(|(k, _)| k.eq_ignore_ascii_case("Content-Length")).and_then(|(_, v)| v.parse::<u64>().ok());
-    let no_body = req_method == "HEAD" || status == 204 || status == 304 || (100..200).contains(&status);
+    let heads = rc::read_http_headers(&mut r, 8 * 1024, 100)?;
+    let (chunked, content_len, no_body) = (rc::is_chunked(&heads), rc::content_length(&heads), rc::no_response_body(req_method, status));
     let can_keep = keep_alive && (no_body || chunked || content_len.is_some());
 
     let mut head_bytes = format!("{status_line}\r\n");
-    for (k, v) in &heads {
-        if k.eq_ignore_ascii_case("Connection") || k.eq_ignore_ascii_case("Keep-Alive") {
-            continue;
-        }
+    for (k, v) in heads.iter().filter(|(k, _)| !k.eq_ignore_ascii_case("Connection") && !k.eq_ignore_ascii_case("Keep-Alive")) {
         head_bytes.push_str(&format!("{k}: {v}\r\n"));
     }
     head_bytes.push_str(if can_keep { "Connection: keep-alive\r\n\r\n" } else { "Connection: close\r\n\r\n" });
     out.write_all(head_bytes.as_bytes())?;
 
-    if no_body {
-        out.flush()?;
-        return Ok(can_keep);
-    }
+    if no_body { out.flush()?; return Ok(can_keep); }
     if chunked && can_keep {
         loop {
-            let size_line = read_local_line(&mut r)?;
-            out.write_all(size_line.as_bytes())?;
-            out.write_all(b"\r\n")?;
-            let size = u64::from_str_radix(size_line.split(';').next().unwrap_or("").trim(), 16).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+            let size_line = rc::read_http_line(&mut r, 8 * 1024)?;
+            write!(out, "{size_line}\r\n")?;
+            let size = rc::parse_chunk_size(&size_line).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
             if size == 0 {
-                let mut lines = 0usize;
-                loop {
-                    let t = read_local_line(&mut r)?;
-                    out.write_all(t.as_bytes())?;
-                    out.write_all(b"\r\n")?;
-                    if t.is_empty() {
-                        break;
-                    }
-                    lines += 1;
-                    if lines > 100 {
-                        return Err(io::ErrorKind::InvalidData.into());
-                    }
+                for _ in 0..=100 {
+                    let t = rc::read_http_line(&mut r, 8 * 1024)?;
+                    write!(out, "{t}\r\n")?;
+                    if t.is_empty() { out.flush()?; return Ok(true); }
                 }
-                out.flush()?;
-                return Ok(true);
+                return Err(io::ErrorKind::InvalidData.into());
             }
-            let copied = io::copy(&mut r.by_ref().take(size), out)?;
-            if copied != size {
-                return Err(io::ErrorKind::UnexpectedEof.into());
-            }
+            if io::copy(&mut r.by_ref().take(size), out)? != size { return Err(io::ErrorKind::UnexpectedEof.into()); }
             let mut crlf = [0u8; 2];
             r.read_exact(&mut crlf)?;
             out.write_all(&crlf)?;
@@ -1023,276 +819,180 @@ fn home_network(ip: IpAddr) -> bool {
     }
 }
 
-/// An address as a person types it: an IPv4 one in IPv6 form is said as IPv4.
-fn plain_ip(ip: IpAddr) -> String {
-    match ip {
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip.to_string(), |v4| v4.to_string()),
-        IpAddr::V4(_) => ip.to_string(),
-    }
-}
-
 /// Headless (`headless::run`): while none is paired, a computer pairs with the code printed there, never by asking;
 /// and what happens is said on the terminal, which is the only place a headless computer can say it.
-static HEADLESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-pub fn set_headless() {
-    HEADLESS.store(true, std::sync::atomic::Ordering::SeqCst);
-}
+static HEADLESS: AtomicBool = AtomicBool::new(false);
+pub fn set_headless() { HEADLESS.store(true, Ordering::SeqCst); }
 /// Whether this Fridae has no window (`headless::run`): a sign-in here then cannot open a browser on this computer,
 /// and is done the link way (`signin::link_way`).
-pub fn headless() -> bool {
-    HEADLESS.load(std::sync::atomic::Ordering::SeqCst)
-}
-fn told(line: &str) {
-    if headless() {
-        println!("{line}");
-    }
-}
+pub fn headless() -> bool { HEADLESS.load(Ordering::SeqCst) }
+fn told(line: &str) { if headless() { println!("{line}"); } }
 
 /// Collapse repeated slashes in a URL path so `/api/github//api/github/open` cannot slip past prefix/route checks.
 fn clean_device_path(path: &str) -> String {
     let mut out = String::with_capacity(path.len());
     let mut prev_slash = false;
-    for ch in path.chars() {
-        let lower = ch.to_ascii_lowercase();
-        if lower == '/' {
-            if !prev_slash {
-                out.push('/');
-            }
-            prev_slash = true;
-        } else {
-            prev_slash = false;
-            out.push(lower);
-        }
+    for ch in path.chars().map(|c| c.to_ascii_lowercase()) {
+        if ch != '/' || !prev_slash { out.push(ch); }
+        prev_slash = ch == '/';
     }
     out
 }
+
+const DEVICE_BLOCKED_ROUTES: &[&str] = &[
+    "/api/open-link", "/api/open-url", "/api/reveal", "/api/open", "/api/notes-open", "/api/knowledge-open",
+    "/api/pick-files", "/api/copy", "/api/github/open", "/api/export-chat", "/api/user-theme", "/api/web-auth",
+    "/api/web-signout",
+];
 
 /// Whether a path is remote control's own, which a paired device may not use: managing this host's network access
 /// (`/api/remote/...`) and reaching the computers this one paired with (`/m/...`); the AIs' toolbox (`/mcp`); and
 /// opening a sign-in's link in this computer's browser (`/api/open-link`: only this computer's own page asks that), and
 /// so a link in a chat opened here or a file shown here (`/api/open-url`, `/api/reveal`).
 fn kept_from_devices(path: &str) -> bool {
-    if path.contains("//") {
-        return true;
-    }
+    if path.contains("//") { return true; }
     let p = clean_device_path(path);
-    if [
-        "/api/open-link",
-        "/api/open-url",
-        "/api/reveal",
-        "/api/open",
-        "/api/notes-open",
-        "/api/knowledge-open",
-        "/api/pick-files",
-        "/api/copy",
-        "/api/github/open",
-        "/api/export-chat",
-        "/api/user-theme",
-        "/api/web-auth",
-        "/api/web-signout",
-    ]
-    .iter()
-    .any(|r| p == *r || p.starts_with(&format!("{r}?")))
-    {
+    if DEVICE_BLOCKED_ROUTES.iter().any(|r| p == *r || p.strip_prefix(r).is_some_and(|rest| rest.starts_with('?'))) {
         return true;
     }
     // (but for answering a computer that asks to connect here: a paired computer may let another in, as the page here
     // may, since a headless one has no page of its own)
-    if p == "/api/remote/asks" || p == "/api/remote/answer" {
-        return false;
-    }
+    if matches!(p.as_str(), "/api/remote/asks" | "/api/remote/answer") { return false; }
     p.starts_with("/api/remote") || p.starts_with("/remote/") || p == "/m" || p.starts_with("/m/") || p == "/mcp" || p.starts_with("/mcp?") || p.starts_with("/api/hooks/in/")
 }
 
 fn kept_action_from_devices(path: &str, body: &[u8]) -> bool {
     let p = clean_device_path(path);
-    let v = || serde_json::from_slice::<Value>(body).unwrap_or(Value::Null);
-    if p == "/api/project" {
-        return matches!(v()["action"].as_str(), Some("open" | "pick"));
-    }
-    if p == "/api/promo" {
-        return matches!(v()["action"].as_str(), Some("reveal" | "save"));
-    }
-    if p == "/api/texture" {
-        return matches!(v()["action"].as_str(), Some("open" | "copy"));
-    }
-    if p == "/api/update" {
-        return matches!(v()["action"].as_str(), Some("page"));
-    }
-    if p == "/api/opencode" {
-        return matches!(v()["action"].as_str(), Some("open"));
-    }
-    false
+    let act = serde_json::from_slice::<Value>(body).ok().and_then(|v| v["action"].as_str().map(str::to_string));
+    matches!(
+        (p.as_str(), act.as_deref()),
+        ("/api/project", Some("open" | "pick")) | ("/api/promo", Some("reveal" | "save")) | ("/api/texture", Some("open" | "copy")) | ("/api/update", Some("page")) | ("/api/opencode", Some("open"))
+    )
 }
 
 const MAX_KEEPALIVE_REQUESTS: usize = 100;
 
+fn auth_device<S: Read + Write>(ctx: &Ctx, slot: &Slot, r: &mut io::BufReader<&mut S>, head: &Head) -> Option<String> {
+    let token = head.get("Authorization").strip_prefix("Bearer ").map(str::trim).unwrap_or("");
+    let device = (!token.is_empty()).then(|| ctx.pairing.lock().unwrap_or_else(|e| e.into_inner()).device_of(token, now())).flatten();
+    let Some(device) = device else {
+        // a small body is read first: a connection closed with bytes unread is reset, and on a Mac the reset
+        // can reach the other computer before the answer does
+        let _ = read_body(r, head, REFUSED_BODY);
+        answer(r.get_mut(), 401, &json!({"error": "not paired"}));
+        return None;
+    };
+    slot.device(&device);
+    Some(device)
+}
+
+fn read_json_req<R: BufRead>(r: &mut R, slot: &Slot, head: &Head, limit: usize) -> Option<(bool, Value)> {
+    let res = read_body(r, head, limit).map_or((false, Value::Null), |b| (true, serde_json::from_slice(&b).ok().unwrap_or(Value::Null)));
+    slot.read();
+    slot.live().then_some(res)
+}
+
 /// Serve one or more HTTP/1.1 requests on a connection (keep-alive when the client asks and the response has explicit framing).
 fn serve<S: Read + Write>(ctx: &Ctx, slot: &Slot, s: &mut S) {
-    let mut c = Conn { s, buf: Vec::new() };
+    let lock = || ctx.pairing.lock().unwrap_or_else(|e| e.into_inner());
+    let mut r = io::BufReader::with_capacity(8 * 1024, s);
     for req_idx in 0..MAX_KEEPALIVE_REQUESTS {
         if req_idx > 0 {
-            if !slot.live() {
-                return;
-            }
+            if !slot.live() { return; }
             slot.arm(ctx.read_limit);
         }
-        let head = match c.head_or_idle(req_idx > 0) {
+        let head = match read_head(&mut r, req_idx > 0) {
             HeadRead::Ok(h) => h,
             HeadRead::IdleClosed => return,
-            HeadRead::Bad => return answer(c.s, 400, &json!({"error": "bad request"})),
+            HeadRead::Bad => return answer(r.get_mut(), 400, &json!({"error": "bad request"})),
         };
-        let keep_alive = req_idx + 1 < MAX_KEEPALIVE_REQUESTS && wants_keep_alive(&head);
+        let keep_alive = req_idx + 1 < MAX_KEEPALIVE_REQUESTS && !rc::wants_close(&head.headers);
         let path = head.target.split('?').next().unwrap_or("").to_string();
+        let mut keep_going = keep_alive;
         match (head.method.as_str(), path.as_str()) {
             ("GET", "/remote/hello") => {
                 slot.read();
-                let pairing = ctx.pairing.lock().unwrap_or_else(|e| e.into_inner()).live_code(now()).is_some();
-                answer_ka(c.s, 200, &json!({"fridae": 1, "id": ctx.id, "name": (ctx.name)(), "version": crate::paths::VERSION, "pairing": pairing}), keep_alive);
+                let pairing = lock().live_code(now()).is_some();
+                answer_ka(r.get_mut(), 200, &json!({"fridae": 1, "id": ctx.id, "name": (ctx.name)(), "version": crate::paths::VERSION, "pairing": pairing}), keep_alive);
             }
             ("POST", "/remote/pair") => {
-                let (body_ok, v) = c.json_body(&head, 16 * 1024);
-                slot.read();
-                if !slot.live() {
-                    return;
-                }
-                let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
+                let Some((body_ok, v)) = read_json_req(&mut r, slot, &head, 16 * 1024) else { return };
+                let (device, proof) = (v["device_id"].as_str().unwrap_or(""), v["proof"].as_str().unwrap_or(""));
                 // the slow proof is worked out with the lock let go: every other remote call (and the page's) needs it
-                let (device, proof) = (text("device_id"), text("proof"));
-                let code = (id_ok(&device) && proof.len() == 64).then(|| ctx.pairing.lock().unwrap_or_else(|e| e.into_inner()).code_text()).flatten();
-                let made = code.map(|c| {
-                    let p = rc::proof(&c, &ctx.fp, &device);
-                    (c, p)
-                });
-                let paired = ctx.pairing.lock().unwrap_or_else(|e| e.into_inner()).pair_made(&device, &text("device_name"), &proof, made.as_ref().map(|(c, p)| (c.as_str(), p)), now());
-                let ka = keep_alive && body_ok;
-                match paired {
-                    Ok((token, confirm)) => answer_ka(c.s, 200, &json!({"ok": true, "token": token, "host_id": ctx.id, "confirm": confirm}), ka),
-                    Err(e) => answer_ka(c.s, 200, &json!({"ok": false, "error": e}), ka),
-                }
-                if !body_ok {
-                    return;
-                }
+                let code = (rc::id_ok(device) && proof.len() == 64).then(|| lock().code_text()).flatten();
+                let made = code.map(|c| { let p = rc::proof(&c, &ctx.fp, device); (c, p) });
+                let paired = lock().pair_made(device, v["device_name"].as_str().unwrap_or(""), proof, made.as_ref().map(|(c, p)| (c.as_str(), p)), now());
+                keep_going = keep_alive && body_ok;
+                let resp = paired.map_or_else(rc::err_json, |(token, confirm)| json!({"ok": true, "token": token, "host_id": ctx.id, "confirm": confirm}));
+                answer_ka(r.get_mut(), 200, &resp, keep_going);
             }
             ("POST", "/remote/ask") => {
-                let (body_ok, v) = c.json_body(&head, 16 * 1024);
-                slot.read();
-                if !slot.live() {
-                    return;
-                }
-                let Some(peer) = slot.peer().filter(|ip| home_network(*ip)) else { return answer(c.s, 403, &json!({"ok": false, "error": NOT_HOME})) };
-                let addr = plain_ip(peer);
-                let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
-                let asked = ctx.pairing.lock().unwrap_or_else(|e| e.into_inner()).ask(&text("device_id"), &text("device_name"), &addr, now(), headless());
-                let name = shown_name(&text("device_name"));
-                let ka = keep_alive && body_ok;
-                match asked {
+                let Some((body_ok, v)) = read_json_req(&mut r, slot, &head, 16 * 1024) else { return };
+                let Some(peer) = slot.peer().filter(|ip| home_network(*ip)) else { return answer(r.get_mut(), 403, &rc::err_json(NOT_HOME)) };
+                let (addr, raw_name) = (rc::plain_ip(peer), v["device_name"].as_str().unwrap_or(""));
+                let asked = lock().ask(v["device_id"].as_str().unwrap_or(""), raw_name, &addr, now(), headless());
+                let name = shown_name(raw_name);
+                keep_going = keep_alive && body_ok;
+                let resp = match asked {
                     Ok(Asked { req, key }) => {
                         told(&format!("{name} ({addr}) asks to connect. Allow it from a computer already paired with this one."));
-                        answer_ka(c.s, 200, &json!({"ok": false, "waiting": true, "req": req, "key": key, "life": ASK_LIFE}), ka)
+                        json!({"ok": false, "waiting": true, "req": req, "key": key, "life": ASK_LIFE})
                     }
                     Err(e) => {
                         if e == NEEDS_CODE {
                             told(&format!("{name} ({addr}) asked to connect without a code. Pair the first computer with the pairing code instead (fridae-headless --pair prints a new one)."));
                         }
-                        answer_ka(c.s, 200, &json!({"ok": false, "error": e}), ka)
+                        rc::err_json(e)
                     }
-                }
-                if !body_ok {
-                    return;
-                }
+                };
+                answer_ka(r.get_mut(), 200, &resp, keep_going);
             }
             ("POST", "/remote/ask/wait") => {
-                let (body_ok, v) = c.json_body(&head, 4 * 1024);
-                slot.read();
-                if !slot.live() {
-                    return;
-                }
-                let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
-                let state = ctx.pairing.lock().unwrap_or_else(|e| e.into_inner()).ask_state(&text("req"), &text("key"), now());
-                answer_ka(c.s, 200, &state, keep_alive && body_ok);
-                if !body_ok {
-                    return;
-                }
+                let Some((body_ok, v)) = read_json_req(&mut r, slot, &head, 4 * 1024) else { return };
+                let state = lock().ask_state(v["req"].as_str().unwrap_or(""), v["key"].as_str().unwrap_or(""), now());
+                keep_going = keep_alive && body_ok;
+                answer_ka(r.get_mut(), 200, &state, keep_going);
             }
             ("POST", "/remote/offer") => {
-                let token = head.get("Authorization").strip_prefix("Bearer ").map(str::trim).unwrap_or("");
-                let device = (!token.is_empty()).then(|| ctx.pairing.lock().unwrap_or_else(|e| e.into_inner()).device_of(token, now())).flatten();
-                let Some(device) = device else {
-                    let _ = c.body(&head, REFUSED_BODY);
-                    return answer(c.s, 401, &json!({"error": "not paired"}));
-                };
-                slot.device(&device);
-                let (body_ok, v) = c.json_body(&head, 16 * 1024);
-                slot.read();
-                if !slot.live() {
-                    return;
-                }
-                let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
-                let hex = |t: &str, most: usize| (1..=most).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_hexdigit());
-                let port = v["port"].as_u64().and_then(|p| u16::try_from(p).ok()).filter(|p| *p > 0);
-                let addr = slot.peer().map(|ip| match ip {
-                    IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip.to_string(), |v4| v4.to_string()),
-                    IpAddr::V4(_) => ip.to_string(),
-                });
-                let kept = match (port, addr) {
-                    (Some(port), Some(addr)) if hex(&text("fp"), 128) && hex(&text("token"), 128) => {
-                        let name: String = text("name").chars().filter(|c| !c.is_control()).take(80).collect::<String>().trim().to_string();
-                        (ctx.offered)(&Offer { id: device, name, addr, port, fp: text("fp").to_ascii_lowercase(), token: text("token") })
+                let Some(device) = auth_device(ctx, slot, &mut r, &head) else { return };
+                let Some((body_ok, v)) = read_json_req(&mut r, slot, &head, 16 * 1024) else { return };
+                let hex_ok = |t: &str| (1..=128).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_hexdigit());
+                let (fp, tok) = (v["fp"].as_str().unwrap_or(""), v["token"].as_str().unwrap_or(""));
+                let port = v["port"].as_u64().and_then(|p| u16::try_from(p).ok()).filter(|&p| p > 0);
+                let kept = match (port, slot.peer().map(rc::plain_ip)) {
+                    (Some(port), Some(addr)) if hex_ok(fp) && hex_ok(tok) => {
+                        (ctx.offered)(&Offer { id: device, name: store_util::sanitize_single_line(v["name"].as_str().unwrap_or(""), 80), addr, port, fp: fp.to_ascii_lowercase(), token: tok.into() })
                     }
                     _ => false,
                 };
-                answer_ka(c.s, 200, &json!({"ok": kept}), keep_alive && body_ok);
-                if !body_ok {
-                    return;
-                }
+                keep_going = keep_alive && body_ok;
+                answer_ka(r.get_mut(), 200, &json!({"ok": kept}), keep_going);
             }
             _ => {
-                let token = head.get("Authorization").strip_prefix("Bearer ").map(str::trim).unwrap_or("");
-                let device = (!token.is_empty()).then(|| ctx.pairing.lock().unwrap_or_else(|e| e.into_inner()).device_of(token, now())).flatten();
-                let Some(device) = device else {
-                    // a small body is read first: a connection closed with bytes unread is reset, and on a Mac the reset
-                    // can reach the other computer before the answer does
-                    let _ = c.body(&head, REFUSED_BODY);
-                    return answer(c.s, 401, &json!({"error": "not paired"}));
-                };
-                slot.device(&device);
+                let Some(device) = auth_device(ctx, slot, &mut r, &head) else { return };
                 // a paired computer's body (a large attachment over Wi-Fi) may take longer than the deadline: from here
                 // it only has to keep coming (`BODY_IDLE`)
                 slot.read();
                 if kept_from_devices(&path) {
-                    let _ = c.body(&head, REFUSED_BODY);
-                    return answer(c.s, 403, &json!({"error": "not allowed from another computer"}));
+                    let _ = read_body(&mut r, &head, REFUSED_BODY);
+                    return answer(r.get_mut(), 403, &json!({"error": "not allowed from another computer"}));
                 }
-                let body = c.body(&head, BODY_LIMIT);
-                // turned off (or this computer removed) while the request was arriving: nothing is passed on
-                if !slot.live() {
-                    return;
-                }
+                let body = read_body(&mut r, &head, BODY_LIMIT);
+                if !slot.live() { return; }
                 match body {
-                    Ok(body) => {
-                        if kept_action_from_devices(&path, &body) {
-                            return answer(c.s, 403, &json!({"error": "not allowed from another computer"}));
+                    Ok(body) if kept_action_from_devices(&path, &body) => return answer(r.get_mut(), 403, &json!({"error": "not allowed from another computer"})),
+                    Ok(body) => match forward(ctx, &head, &body, &device) {
+                        Ok(local) => {
+                            if !forward_reply(slot.watch(local, ANSWER_IDLE), &head.method, r.get_mut(), keep_alive).unwrap_or(false) { return; }
+                            continue;
                         }
-                        match forward(ctx, &head, &body, &device) {
-                            Ok(local) => {
-                                // long enough for the page's long wait for events (`/api/events?wait=20`)
-                                let local = slot.watch(local, ANSWER_IDLE);
-                                if !forward_reply(local, &head.method, c.s, keep_alive).unwrap_or(false) {
-                                    return;
-                                }
-                                continue;
-                            }
-                            Err(_) => return answer(c.s, 502, &json!({"error": "Fridae on that computer did not answer."})),
-                        }
-                    }
-                    Err(code) => return answer(c.s, code, &json!({"error": "bad request"})),
+                        Err(_) => return answer(r.get_mut(), 502, &json!({"error": "Fridae on that computer did not answer."})),
+                    },
+                    Err(code) => return answer(r.get_mut(), code, &json!({"error": "bad request"})),
                 }
             }
         }
-        if !keep_alive {
-            return;
-        }
+        if !keep_going { return; }
     }
 }
 
@@ -1335,9 +1035,7 @@ impl Conns {
         Arc::new(Conns { list: Mutex::new(Default::default()), wake: std::sync::Condvar::new(), next: AtomicU64::new(0), closed: AtomicBool::new(false), read_limit })
     }
 
-    fn list(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<u64, Entry>> {
-        self.list.lock().unwrap_or_else(|e| e.into_inner())
-    }
+    fn list(&self) -> MutexGuard<'_, std::collections::HashMap<u64, Entry>> { self.list.lock().unwrap_or_else(|e| e.into_inner()) }
 
     /// A place for a new connection from `peer`, or None when there is no room for it: a few at once is all a
     /// person's computers need, so more is turned away rather than run the host out of threads.
@@ -1353,26 +1051,13 @@ impl Conns {
     }
 
     /// Cut off the connections whose request has not arrived in time.
-    fn expire(&self, now: Instant) {
-        self.list().values_mut().filter(|e| e.until.is_some_and(|u| u <= now)).for_each(Entry::shut);
-    }
-
+    fn expire(&self, now: Instant) { self.list().values_mut().filter(|e| e.until.is_some_and(|u| u <= now)).for_each(Entry::shut); }
     /// Next deadline among open entries, if any.
-    fn next_deadline(&self) -> Option<Instant> {
-        self.list().values().filter_map(|e| e.until).min()
-    }
-
+    fn next_deadline(&self) -> Option<Instant> { self.list().values().filter_map(|e| e.until).min() }
     /// Network access is off: end every connection, and admit none.
-    fn shut_all(&self) {
-        self.closed.store(true, Ordering::SeqCst);
-        self.list().values_mut().for_each(Entry::shut);
-        self.wake.notify_all();
-    }
-
+    fn shut_all(&self) { self.closed.store(true, Ordering::SeqCst); self.list().values_mut().for_each(Entry::shut); self.wake.notify_all(); }
     /// A computer was removed: end what it has open.
-    fn shut_device(&self, device: &str) {
-        self.list().values_mut().filter(|e| e.device.as_deref() == Some(device)).for_each(Entry::shut);
-    }
+    fn shut_device(&self, device: &str) { self.list().values_mut().filter(|e| e.device.as_deref() == Some(device)).for_each(Entry::shut); }
 }
 
 /// One connection's place, given back when it is dropped (also when its thread panics).
@@ -1384,37 +1069,19 @@ pub struct Slot {
 
 impl Slot {
     fn with(&self, f: impl FnOnce(&mut Entry)) {
-        if let Some(e) = self.conns.list().get_mut(&self.id) {
-            f(e);
-        }
+        let mut list = self.conns.list();
+        if let Some(e) = list.get_mut(&self.id) { f(e); }
     }
-
     /// The whole request has arrived: no deadline from now on.
-    fn read(&self) {
-        self.with(|e| e.until = None);
-    }
-
+    fn read(&self) { self.with(|e| e.until = None); }
     /// Re-arm the request-header deadline for the next keep-alive request on this socket.
-    fn arm(&self, limit: Duration) {
-        self.with(|e| e.until = Some(Instant::now() + limit));
-        self.conns.wake.notify_all();
-    }
-
+    fn arm(&self, limit: Duration) { self.with(|e| e.until = Some(Instant::now() + limit)); self.conns.wake.notify_all(); }
     /// The address the connection came from.
-    fn peer(&self) -> Option<IpAddr> {
-        self.conns.list().get(&self.id).map(|e| e.peer)
-    }
-
+    fn peer(&self) -> Option<IpAddr> { self.conns.list().get(&self.id).map(|e| e.peer) }
     /// The paired device the request came from (removing it ends this connection).
-    fn device(&self, id: &str) {
-        self.with(|e| e.device = Some(id.to_string()));
-    }
-
+    fn device(&self, id: &str) { self.with(|e| e.device = Some(id.to_string())); }
     /// Network access is still on, and nothing has ended this connection.
-    fn live(&self) -> bool {
-        !self.conns.closed.load(Ordering::SeqCst) && !self.cut.load(Ordering::SeqCst)
-    }
-
+    fn live(&self) -> bool { !self.conns.closed.load(Ordering::SeqCst) && !self.cut.load(Ordering::SeqCst) }
     /// A socket of this connection, read in short waits so that it stops as soon as the connection is ended, or
     /// once `idle` has passed without a byte.
     fn watch(&self, s: TcpStream, idle: Duration) -> Watched {
@@ -1424,9 +1091,7 @@ impl Slot {
 }
 
 impl Drop for Slot {
-    fn drop(&mut self) {
-        self.conns.list().remove(&self.id);
-    }
+    fn drop(&mut self) { self.conns.list().remove(&self.id); }
 }
 
 /// A socket read in short waits. Windows does not wake a read that is waiting when another thread shuts the socket,
@@ -1495,13 +1160,8 @@ fn readable(_: &TcpStream, _: i32) -> io::Result<bool> {
 }
 
 impl Write for Watched {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.s.write(buf)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.s.flush()
-    }
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> { self.s.write(buf) }
+    fn flush(&mut self) -> io::Result<()> { self.s.flush() }
 }
 
 // ------------------------------------------------------------------------------------------------- listener
@@ -1520,9 +1180,7 @@ pub struct Listener {
 impl Listener {
     /// Stop listening and answering: when this returns, neither port is open and every connection is shut, a long
     /// wait for events included.
-    pub fn close(self) {
-        drop(self);
-    }
+    pub fn close(self) { drop(self); }
 }
 
 /// A listener let go of is closed, whoever held it: nothing of it is left answering, or signing a TLS handshake
@@ -1536,15 +1194,10 @@ impl Drop for Listener {
         if let Ok(addr) = format!("{}:{}", self.wake.0, self.wake.1).parse() {
             let _ = TcpStream::connect_timeout(&addr, Duration::from_secs(1));
         }
-        if let Some(dp) = self.discover_port
-            && let Ok(sock) = UdpSocket::bind("127.0.0.1:0")
-        {
-            let wake_ip = if self.wake.0 == "0.0.0.0" { "127.0.0.1" } else { &self.wake.0 };
-            let _ = sock.send_to(&[0u8], (wake_ip, dp));
+        if let Some(dp) = self.discover_port && let Ok(sock) = UdpSocket::bind("127.0.0.1:0") {
+            let _ = sock.send_to(&[0u8], (if self.wake.0 == "0.0.0.0" { "127.0.0.1" } else { &self.wake.0 }, dp));
         }
-        for t in std::mem::take(&mut self.threads) {
-            let _ = t.join();
-        }
+        std::mem::take(&mut self.threads).into_iter().for_each(|t| { let _ = t.join(); });
         // and the connections being served end (each is shut: its reads and handshake stop at once)
         let until = Instant::now() + Duration::from_secs(3);
         while !self.conns.list().is_empty() && Instant::now() < until {
@@ -1556,21 +1209,14 @@ impl Drop for Listener {
 /// Before the app ends: network access is closed (the setting is left as it is), so no connection is served while
 /// the program goes.
 pub fn stop_for_exit() {
-    if let Some(l) = STATE.lock().unwrap_or_else(|e| e.into_inner()).on.take() {
-        l.close();
-    }
+    let listener = state_lock().on.take();
+    if let Some(l) = listener { l.close(); }
 }
 
 /// How messages name this system.
 #[cfg(any(windows, unix))]
 fn system_name() -> &'static str {
-    if cfg!(windows) {
-        "Windows"
-    } else if cfg!(target_os = "macos") {
-        "Your Mac"
-    } else {
-        "This computer"
-    }
+    if cfg!(windows) { "Windows" } else if cfg!(target_os = "macos") { "Your Mac" } else { "This computer" }
 }
 
 /// The first port of `ports` that opens on `ip`. A port taken by another program, or one the system keeps back (it
@@ -1622,28 +1268,17 @@ pub fn listen(ctx: Arc<Ctx>, cert: &cert::Cert, ip: &str, ports: std::ops::Range
     let (watched, stopped) = (conns.clone(), stop.clone());
     threads.push(thread::spawn(move || {
         while !stopped.load(Ordering::SeqCst) {
-            let deadline = watched.next_deadline();
             let now = Instant::now();
-            match deadline {
-                Some(u) if u <= now => {
-                    watched.expire(now);
-                    let g = watched.list();
-                    if !stopped.load(Ordering::SeqCst) && g.values().filter_map(|e| e.until).min().is_none_or(|d| d > now) {
-                        drop(watched.wake.wait_timeout(g, Duration::from_millis(200)));
-                    }
-                }
-                Some(u) => {
-                    let g = watched.list();
-                    if !stopped.load(Ordering::SeqCst) {
-                        drop(watched.wake.wait_timeout(g, u.saturating_duration_since(now)));
-                    }
-                }
-                None => {
-                    let g = watched.list();
-                    if !stopped.load(Ordering::SeqCst) && g.values().all(|e| e.until.is_none()) {
-                        drop(watched.wake.wait(g));
-                    }
-                }
+            if watched.next_deadline().is_some_and(|u| u <= now) {
+                watched.expire(now);
+            }
+            let g = watched.list();
+            if stopped.load(Ordering::SeqCst) {
+                break;
+            }
+            match g.values().filter_map(|e| e.until).min() {
+                None => drop(watched.wake.wait(g)),
+                Some(u) => drop(watched.wake.wait_timeout(g, u.saturating_duration_since(Instant::now()).max(Duration::from_millis(1)))),
             }
         }
     }));
@@ -1711,12 +1346,8 @@ fn discovery(udp: UdpSocket, reply: impl Fn() -> String, stop: Arc<AtomicBool>) 
     let mut buf = [0u8; 64];
     while !stop.load(Ordering::SeqCst) {
         if let Ok((n, from)) = udp.recv_from(&mut buf) {
-            if stop.load(Ordering::SeqCst) {
-                break;
-            }
-            if &buf[..n] == DISCOVER_ASK {
-                let _ = udp.send_to(reply().as_bytes(), from);
-            }
+            if stop.load(Ordering::SeqCst) { break; }
+            if &buf[..n] == DISCOVER_ASK { let _ = udp.send_to(reply().as_bytes(), from); }
         }
     }
 }
@@ -1732,21 +1363,17 @@ struct State {
 static STATE: Mutex<State> = Mutex::new(State { on: None, fp: None, error: None });
 static PAIRING: LazyLock<Arc<Mutex<Pairing>>> = LazyLock::new(|| Arc::new(Mutex::new(Pairing::load(&rc::dir()))));
 
-fn setting_on() -> bool {
-    crate::paths::setting(SETTING).as_bool() == Some(true)
-}
+fn state_lock() -> MutexGuard<'static, State> { STATE.lock().unwrap_or_else(|e| e.into_inner()) }
+fn pairing_lock() -> MutexGuard<'static, Pairing> { PAIRING.lock().unwrap_or_else(|e| e.into_inner()) }
+fn setting_on() -> bool { crate::paths::setting(SETTING).as_bool() == Some(true) }
 
 /// At launch: listen when the user left network access on.
 pub fn start() {
-    if setting_on() {
-        turn_on(&mut STATE.lock().unwrap_or_else(|e| e.into_inner()));
-    }
+    if setting_on() { turn_on(&mut state_lock()); }
 }
 
 fn turn_on(st: &mut State) {
-    if st.on.is_some() {
-        return;
-    }
+    if st.on.is_some() { return; }
     st.error = None;
     #[cfg(any(windows, unix))]
     {
@@ -1755,34 +1382,29 @@ fn turn_on(st: &mut State) {
             Err(e) => return st.error = Some(e),
         };
         let me = rc::identity();
-        let text = |k: &str| me[k].as_str().unwrap_or("").to_string();
-        let ctx = Arc::new(Ctx { pairing: PAIRING.clone(), fp: cert.fp.clone(), id: text("id"), name: Box::new(|| rc::identity()["name"].as_str().unwrap_or("").to_string()), backend: Box::new(crate::server::local), read_limit: READ_LIMIT, offered: Box::new(|o| crate::remote_client::take_offer(crate::remote_client::book(), o)) });
+        let ctx = Arc::new(Ctx {
+            pairing: PAIRING.clone(), fp: cert.fp.clone(), id: me["id"].as_str().unwrap_or("").into(),
+            name: Box::new(|| rc::identity()["name"].as_str().unwrap_or("").into()),
+            backend: Box::new(crate::server::local), read_limit: READ_LIMIT,
+            offered: Box::new(|o| crate::remote_client::take_offer(crate::remote_client::book(), o)),
+        });
         match listen(ctx, &cert, "0.0.0.0", LISTEN_PORT..=LISTEN_PORT + 9, Some(DISCOVER_PORT)) {
-            Ok((l, warning)) => {
-                st.on = Some(l);
-                st.fp = Some(cert.fp);
-                st.error = warning;
-            }
+            Ok((l, warning)) => (st.on, st.fp, st.error) = (Some(l), Some(cert.fp), warning),
             Err(e) => st.error = Some(e),
         }
     }
     #[cfg(not(any(windows, unix)))]
-    {
-        st.error = Some(rc::NOT_HERE.into());
-    }
+    { st.error = Some(rc::NOT_HERE.into()); }
 }
 
 fn turn_off(st: &mut State) {
-    if let Some(l) = st.on.take() {
-        l.close();
-    }
+    if let Some(l) = st.on.take() { l.close(); }
     st.error = None;
-    PAIRING.lock().unwrap_or_else(|e| e.into_inner()).cancel_code();
+    pairing_lock().cancel_code();
 }
 
 fn state_json(st: &State) -> Value {
-    let me = rc::identity();
-    let mut p = PAIRING.lock().unwrap_or_else(|e| e.into_inner());
+    let (me, mut p) = (rc::identity(), pairing_lock());
     json!({
         "on": setting_on(), "port": st.on.as_ref().map(|l| l.port), "id": me["id"], "name": me["name"], "system_name": me["system_name"], "fp": st.fp,
         "devices": p.devices_json(), "code": p.code_json(now()), "error": st.error,
@@ -1790,36 +1412,24 @@ fn state_json(st: &State) -> Value {
 }
 
 /// GET /api/remote/host (the page only: a paired device is never let through to it)
-pub fn api_get() -> Value {
-    state_json(&STATE.lock().unwrap_or_else(|e| e.into_inner()))
-}
+pub fn api_get() -> Value { state_json(&state_lock()) }
 
 /// POST /api/remote/host `{"action": "on" | "off" | "code" | "cancel-code" | "revoke" | "rename", "device", "name"}`,
 /// from the user's presses in Settings only (the setting is guarded, so no AI turns it on through the settings file).
 pub fn api_post(body: &Value) -> Value {
-    let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut st = state_lock();
     match body["action"].as_str().unwrap_or("") {
-        "on" => {
-            crate::paths::update_config(|cfg| cfg.insert(SETTING.into(), json!(true)));
-            turn_on(&mut st);
-        }
-        "off" => {
-            crate::paths::update_config(|cfg| cfg.insert(SETTING.into(), json!(false)));
-            turn_off(&mut st);
-        }
-        "code" if st.on.is_some() => {
-            PAIRING.lock().unwrap_or_else(|e| e.into_inner()).new_code(now());
-        }
-        "cancel-code" => PAIRING.lock().unwrap_or_else(|e| e.into_inner()).cancel_code(),
+        "on" => { crate::paths::update_config(|cfg| cfg.insert(SETTING.into(), json!(true))); turn_on(&mut st); }
+        "off" => { crate::paths::update_config(|cfg| cfg.insert(SETTING.into(), json!(false))); turn_off(&mut st); }
+        "code" if st.on.is_some() => { pairing_lock().new_code(now()); }
+        "cancel-code" => pairing_lock().cancel_code(),
         // this computer's name, here and on the user's other computers (blank: the system's own)
         "rename" => rc::set_name(body["name"].as_str().unwrap_or("")),
         "revoke" => {
             let device = body["device"].as_str().unwrap_or("");
-            PAIRING.lock().unwrap_or_else(|e| e.into_inner()).revoke(device);
+            pairing_lock().revoke(device);
             // what that computer has open now ends too
-            if let Some(l) = &st.on {
-                l.conns.shut_device(device);
-            }
+            if let Some(l) = &st.on { l.conns.shut_device(device); }
         }
         _ => {}
     }
@@ -1827,70 +1437,53 @@ pub fn api_post(body: &Value) -> Value {
 }
 
 /// GET /api/remote/asks: the computers waiting to be let in (the page here, or a paired computer's for this one).
-pub fn asks_waiting() -> Value {
-    PAIRING.lock().unwrap_or_else(|e| e.into_inner()).asks_json(now())
-}
+pub fn asks_waiting() -> Value { pairing_lock().asks_json(now()) }
 
 /// POST /api/remote/answer `{req, allow}`: the user's Allow or Don't allow.
 pub fn answer_asker(body: &Value) -> Value {
-    let ok = PAIRING.lock().unwrap_or_else(|e| e.into_inner()).answer_ask(body["req"].as_str().unwrap_or(""), body["allow"] == true, now());
+    let ok = pairing_lock().answer_ask(body["req"].as_str().unwrap_or(""), body["allow"] == true, now());
     json!({"ok": ok, "error": if ok { Value::Null } else { json!("That request has run out. Ask again from the other computer.") }})
 }
 
 /// `--unpair-all` (headless): every paired computer is removed; the next one pairs with a code.
 pub fn unpair_all() -> usize {
-    let mut p = PAIRING.lock().unwrap_or_else(|e| e.into_inner());
-    let ids: Vec<String> = p.devices.iter().map(|d| d.id.clone()).collect();
-    for id in &ids {
-        p.revoke(id);
-    }
-    ids.len()
+    let mut p = pairing_lock();
+    let count = p.devices.len();
+    if count > 0 { p.devices.clear(); p.save(); }
+    count
 }
 
 /// Pairing both ways, for a computer this one paired with: this host's port and certificate, and a new token for
 /// that computer. None while network access is off here, or when that computer can reach this one already.
 pub fn offer_for(device_id: &str, device_name: &str) -> Option<(u16, String, String)> {
-    let st = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    let (port, fp) = (st.on.as_ref()?.port, st.fp.clone()?);
-    let token = PAIRING.lock().unwrap_or_else(|e| e.into_inner()).give(device_id, device_name, now())?;
-    Some((port, fp, token))
+    let (port, fp) = { let st = state_lock(); (st.on.as_ref()?.port, st.fp.clone()?) };
+    Some((port, fp, pairing_lock().give(device_id, device_name, now())?))
 }
 
 /// An offer that didn't reach that computer: its token is taken back, so the next check offers again.
-pub fn withdraw(device_id: &str) {
-    PAIRING.lock().unwrap_or_else(|e| e.into_inner()).revoke(device_id);
-}
+pub fn withdraw(device_id: &str) { pairing_lock().revoke(device_id); }
 
 /// A computer with no window (headless.rs): listening whatever the saved setting says, as it is only ever reached
 /// over the network. The port it listens on, or why it can't.
 pub fn force_on() -> Result<u16, String> {
-    let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut st = state_lock();
     turn_on(&mut st);
-    match (&st.on, &st.error) {
-        (Some(l), _) => Ok(l.port),
-        (None, e) => Err(e.clone().unwrap_or_else(|| "Remote control could not start.".into())),
-    }
+    st.on.as_ref().map(|l| l.port).ok_or_else(|| st.error.clone().unwrap_or_else(|| "Remote control could not start.".into()))
 }
 
 /// A new pairing code (replacing any live one) and how many minutes it lasts, while listening; None when not.
 pub fn fresh_code() -> Option<(String, u64)> {
-    if STATE.lock().unwrap_or_else(|e| e.into_inner()).on.is_none() {
-        return None;
-    }
-    Some((PAIRING.lock().unwrap_or_else(|e| e.into_inner()).new_code(now()), CODE_LIFE / 60))
+    let is_on = state_lock().on.is_some();
+    is_on.then(|| (pairing_lock().new_code(now()), CODE_LIFE / 60))
 }
 
 /// How many computers are paired with this one.
-pub fn paired_count() -> usize {
-    PAIRING.lock().unwrap_or_else(|e| e.into_inner()).devices.len()
-}
+pub fn paired_count() -> usize { pairing_lock().devices.len() }
 
 /// Pairing with another computer lets it reach this one too: network access is turned on here (as Settings' switch
 /// does), which pairing both ways needs.
 pub fn on_for_pairing() {
-    if !setting_on() {
-        api_post(&json!({"action": "on"}));
-    }
+    if !setting_on() { api_post(&json!({"action": "on"})); }
 }
 
 #[cfg(test)]

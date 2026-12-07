@@ -17,15 +17,13 @@
 
 use std::{
     collections::{HashMap, VecDeque},
-    fs,
     net::{IpAddr, Ipv6Addr},
     path::Path,
     sync::Mutex,
-    thread,
     time::{Duration, Instant},
 };
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::remote_common as rc;
 
@@ -53,22 +51,14 @@ pub struct WebConfig {
 
 impl Default for WebConfig {
     fn default() -> Self {
-        Self {
-            enabled: true,
-            host: IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
-            port: None,
-            allowed_hosts: Vec::new(),
-        }
+        Self { enabled: true, host: IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), port: None, allowed_hosts: Vec::new() }
     }
 }
 
 fn parse_allowed_hosts(raw: &str) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
-    for part in raw.split(',') {
-        let h = part.trim().to_ascii_lowercase();
-        if h.is_empty() {
-            continue;
-        }
+    for part in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let h = part.to_ascii_lowercase();
         if parse_host_header(&h).is_none() || h.contains(':') {
             return Err(format!("Invalid allowed host `{part}` (expected hostname without port or scheme)."));
         }
@@ -79,101 +69,72 @@ fn parse_allowed_hosts(raw: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+fn parse_opt<T>(cli: Option<String>, flag: &str, env_key: &str, env_get: &impl Fn(&str) -> Option<String>, parse: impl Fn(&str) -> Option<T>, hint: &str) -> Result<Option<T>, String> {
+    if let Some(val) = cli {
+        return parse(val.trim()).map(Some).ok_or_else(|| format!("Invalid {flag} `{val}` ({hint})."));
+    }
+    if let Some(v) = env_get(env_key) {
+        let t = v.trim();
+        if !t.is_empty() {
+            return parse(t).map(Some).ok_or_else(|| format!("Invalid {env_key} `{t}` ({hint})."));
+        }
+    }
+    Ok(None)
+}
+
 /// Parse `--no-web`, `--web`, `--web-host <ip>`, `--web-port <port>`, `--web-allowed-hosts <csv>` from CLI args,
 /// with `FRIDAE_NO_WEB`, `FRIDAE_WEB_HOST`, `FRIDAE_WEB_PORT`, and `FRIDAE_WEB_ALLOWED_HOSTS` environment fallbacks
 /// (CLI flags win over environment variables and suppress validation of overridden env values).
 pub fn parse_config(args: &[String], env_get: impl Fn(&str) -> Option<String>) -> Result<WebConfig, String> {
-    let mut cli_enabled: Option<bool> = None;
-    let mut cli_host: Option<String> = None;
-    let mut cli_port: Option<String> = None;
-    let mut cli_allowed_hosts: Option<String> = None;
-
+    let (mut cli_enabled, mut cli_host, mut cli_port, mut cli_allowed) = (None, None, None, None);
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
-        if a == "--no-web" {
-            cli_enabled = Some(false);
-        } else if a == "--web" {
-            cli_enabled = Some(true);
-        } else if let Some(val) = a.strip_prefix("--web-host=") {
-            cli_host = Some(val.to_string());
-        } else if a == "--web-host" {
-            i += 1;
-            let val = args.get(i).ok_or("--web-host requires an IP address (for example 127.0.0.1 or 0.0.0.0).")?;
-            cli_host = Some(val.clone());
-        } else if let Some(val) = a.strip_prefix("--web-port=") {
-            cli_port = Some(val.to_string());
-        } else if a == "--web-port" {
-            i += 1;
-            let val = args.get(i).ok_or("--web-port requires a port number (1..65535).")?;
-            cli_port = Some(val.clone());
-        } else if let Some(val) = a.strip_prefix("--web-allowed-hosts=") {
-            cli_allowed_hosts = Some(val.to_string());
-        } else if a == "--web-allowed-hosts" {
-            i += 1;
-            let val = args.get(i).ok_or("--web-allowed-hosts requires a comma-separated list of hostnames.")?;
-            cli_allowed_hosts = Some(val.clone());
+        let (flag, eq_val) = a.split_once('=').map_or((a, None), |(f, v)| (f, Some(v)));
+        match flag {
+            "--no-web" if eq_val.is_none() => cli_enabled = Some(false),
+            "--web" if eq_val.is_none() => cli_enabled = Some(true),
+            "--web-host" | "--web-port" | "--web-allowed-hosts" => {
+                let err = match flag {
+                    "--web-host" => "--web-host requires an IP address (for example 127.0.0.1 or 0.0.0.0).",
+                    "--web-port" => "--web-port requires a port number (1..65535).",
+                    _ => "--web-allowed-hosts requires a comma-separated list of hostnames.",
+                };
+                let val = match eq_val {
+                    Some(v) => v.to_string(),
+                    None => { i += 1; args.get(i).ok_or(err)?.clone() }
+                };
+                match flag {
+                    "--web-host" => cli_host = Some(val),
+                    "--web-port" => cli_port = Some(val),
+                    _ => cli_allowed = Some(val),
+                }
+            }
+            _ => {}
         }
         i += 1;
     }
 
-    let enabled = match cli_enabled {
-        Some(v) => v,
-        None => match env_get("FRIDAE_NO_WEB") {
-            Some(v) => !matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"),
-            None => true,
-        },
-    };
+    let enabled = cli_enabled.unwrap_or_else(|| env_get("FRIDAE_NO_WEB").is_none_or(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")));
     let mut cfg = WebConfig { enabled, ..Default::default() };
-
-    if let Some(val) = cli_host {
-        let t = val.trim();
-        cfg.host = t.parse::<IpAddr>().map_err(|_| format!("Invalid --web-host `{val}` (expected an IP address such as 127.0.0.1 or 0.0.0.0)."))?;
-    } else if let Some(v) = env_get("FRIDAE_WEB_HOST") {
-        let t = v.trim();
-        if !t.is_empty() {
-            cfg.host = t.parse::<IpAddr>().map_err(|_| format!("Invalid FRIDAE_WEB_HOST `{t}` (expected an IP address such as 127.0.0.1 or 0.0.0.0)."))?;
-        }
+    if let Some(host) = parse_opt(cli_host, "--web-host", "FRIDAE_WEB_HOST", &env_get, |t| t.parse::<IpAddr>().ok(), "expected an IP address such as 127.0.0.1 or 0.0.0.0")? {
+        cfg.host = host;
     }
-
-    if let Some(val) = cli_port {
-        let t = val.trim();
-        let p = t.parse::<u16>().ok().filter(|&p| p > 0).ok_or_else(|| format!("Invalid --web-port `{val}` (expected 1..65535)."))?;
-        cfg.port = Some(p);
-    } else if let Some(v) = env_get("FRIDAE_WEB_PORT") {
-        let t = v.trim();
-        if !t.is_empty() {
-            let p = t.parse::<u16>().ok().filter(|&p| p > 0).ok_or_else(|| format!("Invalid FRIDAE_WEB_PORT `{t}` (expected 1..65535)."))?;
-            cfg.port = Some(p);
-        }
+    cfg.port = parse_opt(cli_port, "--web-port", "FRIDAE_WEB_PORT", &env_get, |t| t.parse::<u16>().ok().filter(|&p| p > 0), "expected 1..65535")?;
+    if let Some(raw) = cli_allowed.or_else(|| env_get("FRIDAE_WEB_ALLOWED_HOSTS")) {
+        cfg.allowed_hosts = parse_allowed_hosts(&raw)?;
     }
-
-    if let Some(val) = cli_allowed_hosts {
-        cfg.allowed_hosts = parse_allowed_hosts(&val)?;
-    } else if let Some(v) = env_get("FRIDAE_WEB_ALLOWED_HOSTS") {
-        cfg.allowed_hosts = parse_allowed_hosts(&v)?;
-    }
-
     Ok(cfg)
-}
-
-fn ct_eq(a: &str, b: &str) -> bool {
-    let (a, b) = (a.as_bytes(), b.as_bytes());
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
 }
 
 /// Group peer IPs for rate limiting: IPv4 exact address, IPv6 `/64` prefix (prevents `/64` address rotation resets).
 pub fn peer_rate_key(ip: Option<IpAddr>) -> String {
     match ip {
         Some(IpAddr::V4(v4)) => v4.to_string(),
-        Some(IpAddr::V6(v6)) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                v4.to_string()
-            } else {
-                let s = v6.segments();
-                format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
-            }
-        }
+        Some(IpAddr::V6(v6)) => v6.to_ipv4_mapped().map_or_else(|| {
+            let s = v6.segments();
+            format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+        }, |v4| v4.to_string()),
         None => "unknown".into(),
     }
 }
@@ -192,26 +153,9 @@ pub struct WebState {
 
 impl WebState {
     pub fn new(bind_host: IpAddr, port: u16, access_token: String, allowed_hosts: Vec<String>) -> Self {
-        let local_addrs = if bind_host.is_unspecified() {
-            crate::headless::addresses()
-        } else {
-            Vec::new()
-        };
-        let host_name = rc::identity()["name"]
-            .as_str()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        Self {
-            bind_host,
-            port,
-            access_token,
-            allowed_hosts,
-            local_addrs,
-            host_name,
-            sessions: Mutex::new(VecDeque::new()),
-            fails: Mutex::new(HashMap::new()),
-        }
+        let local_addrs = if bind_host.is_unspecified() { crate::headless::addresses() } else { Vec::new() };
+        let host_name = rc::identity()["name"].as_str().unwrap_or("").trim().to_ascii_lowercase();
+        Self { bind_host, port, access_token, allowed_hosts, local_addrs, host_name, sessions: Mutex::new(VecDeque::new()), fails: Mutex::new(HashMap::new()) }
     }
 
     pub fn base_url(&self, host_override: Option<&str>) -> String {
@@ -240,20 +184,14 @@ impl WebState {
             return false;
         }
         let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        let mut matched = false;
-        for s in sessions.iter() {
-            if ct_eq(candidate, s) {
-                matched = true;
-            }
-        }
-        matched
+        sessions.iter().fold(false, |acc, s| acc | rc::same(candidate, s))
     }
 
     /// Revoke the presented session token (or all sessions if `candidate` is `None`).
     pub fn revoke_session(&self, candidate: Option<&str>) {
         let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         match candidate {
-            Some(tok) if !tok.is_empty() => sessions.retain(|s| !ct_eq(tok, s)),
+            Some(tok) if !tok.is_empty() => sessions.retain(|s| !rc::same(tok, s)),
             _ => sessions.clear(),
         }
     }
@@ -263,14 +201,17 @@ impl WebState {
         host_allowed_for(host_header, self.bind_host, &self.local_addrs, &self.host_name, &self.allowed_hosts)
     }
 
-    /// Returns `true` if this peer key is currently rate-limited for failed auth attempts.
-    pub fn is_rate_limited(&self, peer_key: &str) -> bool {
-        let mut map = self.fails.lock().unwrap_or_else(|e| e.into_inner());
-        let now = Instant::now();
-        let Some(q) = map.get_mut(peer_key) else { return false };
+    fn prune_window(q: &mut VecDeque<Instant>, now: Instant) {
         while q.front().is_some_and(|t| now.duration_since(*t) > AUTH_WINDOW) {
             q.pop_front();
         }
+    }
+
+    /// Returns `true` if this peer key is currently rate-limited for failed auth attempts.
+    pub fn is_rate_limited(&self, peer_key: &str) -> bool {
+        let mut map = self.fails.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(q) = map.get_mut(peer_key) else { return false };
+        Self::prune_window(q, Instant::now());
         q.len() >= MAX_AUTH_FAILS
     }
 
@@ -282,18 +223,13 @@ impl WebState {
         if map.len() >= MAX_TRACKED_IPS && !map.contains_key(peer_key) {
             map.retain(|_, q| q.back().is_some_and(|t| now.duration_since(*t) <= AUTH_WINDOW));
             if map.len() >= MAX_TRACKED_IPS
-                && let Some(oldest_key) = map
-                    .iter()
-                    .min_by_key(|(_, q)| q.back().copied())
-                    .map(|(k, _)| k.clone())
+                && let Some(oldest_key) = map.iter().min_by_key(|(_, q)| q.back().copied()).map(|(k, _)| k.clone())
             {
                 map.remove(&oldest_key);
             }
         }
         let q = map.entry(peer_key.to_string()).or_default();
-        while q.front().is_some_and(|t| now.duration_since(*t) > AUTH_WINDOW) {
-            q.pop_front();
-        }
+        Self::prune_window(q, now);
         if q.len() >= MAX_AUTH_FAILS {
             return true;
         }
@@ -306,14 +242,16 @@ impl WebState {
         self.fails.lock().unwrap_or_else(|e| e.into_inner()).remove(peer_key);
     }
 
+    fn cookie_header(val: &str, extra: &str, secure: bool) -> String {
+        format!("{COOKIE_NAME}={val}{extra}; HttpOnly; SameSite=Strict; Path=/{}", if secure { "; Secure" } else { "" })
+    }
+
     pub fn set_session_cookie(session_id: &str, secure: bool) -> String {
-        let sec = if secure { "; Secure" } else { "" };
-        format!("{COOKIE_NAME}={session_id}; HttpOnly; SameSite=Strict; Path=/{sec}")
+        Self::cookie_header(session_id, "", secure)
     }
 
     pub fn clear_session_cookie(secure: bool) -> String {
-        let sec = if secure { "; Secure" } else { "" };
-        format!("{COOKIE_NAME}=; Max-Age=0; HttpOnly; SameSite=Strict; Path=/{sec}")
+        Self::cookie_header("", "; Max-Age=0", secure)
     }
 }
 
@@ -328,18 +266,10 @@ pub fn format_host_for_url(ip: IpAddr) -> String {
 
 /// Extract a named cookie value from an HTTP `Cookie` header.
 pub fn cookie_value(cookie_header: &str, name: &str) -> Option<String> {
-    for part in cookie_header.split(';') {
-        let trimmed = part.trim();
-        if let Some((k, v)) = trimmed.split_once('=')
-            && k.trim() == name
-        {
-            let val = v.trim();
-            if !val.is_empty() {
-                return Some(val.to_string());
-            }
-        }
-    }
-    None
+    cookie_header.split(';').find_map(|part| {
+        let (k, v) = part.trim().split_once('=')?;
+        (k.trim() == name && !v.trim().is_empty()).then(|| v.trim().to_string())
+    })
 }
 
 /// Strictly parse an HTTP `Host` header into its bare host (without port or IPv6 brackets), validating any optional `:port`.
@@ -348,59 +278,31 @@ pub fn parse_host_header(host_header: &str) -> Option<&str> {
     if raw.is_empty() || raw.bytes().any(|b| b <= 0x20 || matches!(b, b'/' | b'\\' | b'@' | b'?' | b'#')) {
         return None;
     }
+    let valid_port = |p: &str| p.parse::<u16>().ok().filter(|&n| n > 0).is_some();
     if let Some(rest) = raw.strip_prefix('[') {
         let (ip_str, after) = rest.split_once(']')?;
         ip_str.parse::<Ipv6Addr>().ok()?;
-        if after.is_empty() {
-            return Some(ip_str);
-        }
-        let port_str = after.strip_prefix(':')?;
-        port_str.parse::<u16>().ok().filter(|&p| p > 0)?;
-        return Some(ip_str);
+        return (after.is_empty() || after.strip_prefix(':').is_some_and(valid_port)).then_some(ip_str);
     }
     if let Some((host, port_str)) = raw.split_once(':') {
-        if host.is_empty() || port_str.contains(':') {
-            return None;
-        }
-        port_str.parse::<u16>().ok().filter(|&p| p > 0)?;
-        return Some(host);
+        return (!host.is_empty() && !port_str.contains(':') && valid_port(port_str)).then_some(host);
     }
     Some(raw)
 }
 
 /// Validate the HTTP `Host` header against the bind address, local interface IPs / hostname (when bound to `0.0.0.0`/`::`),
 /// and any explicit `--web-allowed-hosts` entries to prevent DNS rebinding.
-pub fn host_allowed_for(
-    host_header: &str,
-    bind_host: IpAddr,
-    local_addrs: &[String],
-    host_name: &str,
-    allowed_hosts: &[String],
-) -> bool {
-    let Some(host) = parse_host_header(host_header) else {
-        return false;
-    };
-    let is_loopback_name = host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1";
-    if is_loopback_name {
-        return true;
-    }
-    if allowed_hosts.iter().any(|h| h.eq_ignore_ascii_case(host)) {
+pub fn host_allowed_for(host_header: &str, bind_host: IpAddr, local_addrs: &[String], host_name: &str, allowed_hosts: &[String]) -> bool {
+    let Some(host) = parse_host_header(host_header) else { return false };
+    if host.eq_ignore_ascii_case("localhost") || matches!(host, "127.0.0.1" | "::1") || allowed_hosts.iter().any(|h| h.eq_ignore_ascii_case(host)) {
         return true;
     }
     if bind_host.is_loopback() {
         return false;
     }
     if bind_host.is_unspecified() {
-        if local_addrs.iter().any(|a| a.eq_ignore_ascii_case(host)) {
-            return true;
-        }
-        if !host_name.is_empty()
-            && (host.eq_ignore_ascii_case(host_name)
-                || host.eq_ignore_ascii_case(&format!("{host_name}.local")))
-        {
-            return true;
-        }
-        return false;
+        return local_addrs.iter().any(|a| a.eq_ignore_ascii_case(host))
+            || (!host_name.is_empty() && (host.eq_ignore_ascii_case(host_name) || host.eq_ignore_ascii_case(&format!("{host_name}.local"))));
     }
     host == bind_host.to_string()
 }
@@ -413,168 +315,86 @@ pub fn csrf_ok(x_fridae_web: &str, origin_header: &str, host_header: &str) -> bo
         return false;
     }
     let orig = origin_header.trim();
-    if orig.is_empty() {
-        return true;
-    }
-    let Some(rest) = orig.strip_prefix("http://").or_else(|| orig.strip_prefix("https://")) else {
-        return false;
-    };
-    let orig_authority = rest.split('/').next().unwrap_or("");
-    orig_authority.eq_ignore_ascii_case(host_header.trim())
+    orig.is_empty()
+        || orig
+            .strip_prefix("http://")
+            .or_else(|| orig.strip_prefix("https://"))
+            .is_some_and(|rest| rest.split('/').next().unwrap_or("").eq_ignore_ascii_case(host_header.trim()))
 }
 
 /// Print-friendly startup banner lines for the headless Linux web UI.
 pub fn banner_lines(bind_host: IpAddr, port: u16, addresses: &[String], access_token: &str) -> String {
-    let mut out = String::new();
-    if bind_host.is_loopback() {
-        let host = format_host_for_url(bind_host);
-        out.push_str(&format!("  Local web UI: http://{host}:{port}/\n"));
-        out.push_str(&format!("  Sign-in link: http://{host}:{port}/?t={access_token}\n"));
-        out.push_str(&format!("  SSH tunnel:   ssh -L {port}:127.0.0.1:{port} <user>@<server>\n"));
-    } else if bind_host.is_unspecified() {
-        let mut urls: Vec<String> = addresses.iter().map(|a| format!("http://{a}:{port}/")).collect();
-        if urls.is_empty() {
-            urls.push(format!("http://127.0.0.1:{port}/"));
-        }
-        out.push_str(&format!("  Local web UI: {}\n", urls.join(", ")));
-        let first = addresses.first().map(String::as_str).unwrap_or("127.0.0.1");
-        out.push_str(&format!("  Sign-in link: http://{first}:{port}/?t={access_token}\n"));
-        out.push_str("  Note: HTTP is unencrypted on LAN — use SSH tunneling, Tailscale, or a local TLS proxy.\n");
+    let (ui_list, sign_in_host) = if bind_host.is_unspecified() {
+        let urls: Vec<String> = addresses.iter().map(|a| format!("http://{a}:{port}/")).collect();
+        let list = if urls.is_empty() { format!("http://127.0.0.1:{port}/") } else { urls.join(", ") };
+        (list, addresses.first().map(String::as_str).unwrap_or("127.0.0.1").to_string())
     } else {
         let host = format_host_for_url(bind_host);
-        out.push_str(&format!("  Local web UI: http://{host}:{port}/\n"));
-        out.push_str(&format!("  Sign-in link: http://{host}:{port}/?t={access_token}\n"));
-        out.push_str("  Note: HTTP is unencrypted on LAN — use SSH tunneling, Tailscale, or a local TLS proxy.\n");
-    }
-    out.push_str("  Print the web UI link anytime: fridae-headless --web-url\n");
-    out
+        (format!("http://{host}:{port}/"), host)
+    };
+    let note = if bind_host.is_loopback() {
+        format!("  SSH tunnel:   ssh -L {port}:127.0.0.1:{port} <user>@<server>\n")
+    } else {
+        "  Note: HTTP is unencrypted on LAN — use SSH tunneling, Tailscale, or a local TLS proxy.\n".to_string()
+    };
+    format!("  Local web UI: {ui_list}\n  Sign-in link: http://{sign_in_host}:{port}/?t={access_token}\n{note}  Print the web UI link anytime: fridae-headless --web-url\n")
 }
 
 /// `--web-url`: ask the running headless copy for its active web UI URL & sign-in link via private 0600 files.
 pub fn ask_web_url(lock_dir: &Path, dir: &Path, wait: Duration) -> Result<Value, String> {
-    if !crate::headless::Lock::held(lock_dir) {
-        return Err(crate::headless::NOT_RUNNING.into());
-    }
-    let nonce = rc::random_hex(8);
-    let _ = fs::remove_file(dir.join(WEB_ANSWER));
-    rc::write_private(&dir.join(WEB_REQUEST), nonce.as_bytes()).map_err(|e| e.to_string())?;
-    let start = Instant::now();
-    while start.elapsed() < wait {
-        if let Ok(text) = fs::read_to_string(dir.join(WEB_ANSWER))
-            && let Ok(v) = serde_json::from_str::<Value>(&text)
-            && v["nonce"] == nonce.as_str()
-        {
-            let _ = fs::remove_file(dir.join(WEB_ANSWER));
-            return match v["error"].as_str() {
-                Some(e) => Err(e.to_string()),
-                None => Ok(v),
-            };
-        }
-        thread::sleep(Duration::from_millis(100));
-    }
-    let _ = fs::remove_file(dir.join(WEB_REQUEST));
-    Err(crate::headless::NOT_RUNNING.into())
+    rc::ipc_ask(lock_dir, dir, WEB_REQUEST, WEB_ANSWER, wait)
 }
 
 /// Running copy's side: answer a `--web-url` request waiting in `dir`.
 pub fn answer_web_request(dir: &Path, describe: impl Fn() -> Result<Value, String>) -> bool {
-    let req_path = dir.join(WEB_REQUEST);
-    let Ok(raw) = fs::read_to_string(&req_path) else { return false };
-    let _ = fs::remove_file(&req_path);
-    let nonce = raw.trim();
-    if nonce.is_empty() {
-        return false;
-    }
-    let mut payload = match describe() {
-        Ok(Value::Object(m)) => Value::Object(m),
-        Ok(_) => json!({}),
-        Err(e) => json!({"error": e}),
-    };
-    if let Value::Object(m) = &mut payload {
-        m.insert("nonce".into(), json!(nonce));
-    }
-    let _ = rc::write_private(&dir.join(WEB_ANSWER), payload.to_string().as_bytes());
-    true
+    rc::ipc_answer(dir, WEB_REQUEST, WEB_ANSWER, describe)
 }
 
 fn escape_html(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
 }
 
 /// Self-contained Fridae-styled sign-in gate HTML served to unauthenticated browsers on the headless Linux web UI.
 pub fn login_page_html(host_name: &str, version: &str, error_msg: Option<&str>) -> String {
-    let name_html = escape_html(host_name);
-    let ver_html = escape_html(version);
-    let err_html = match error_msg {
-        Some(e) if !e.is_empty() => format!(r#"<p id="err" class="err" role="alert">{}</p>"#, escape_html(e)),
-        _ => r#"<p id="err" class="err" role="alert" hidden></p>"#.into(),
+    let (name_html, ver_html) = (escape_html(host_name), escape_html(version));
+    let err_html = match error_msg.filter(|e| !e.is_empty()) {
+        Some(e) => format!(r#"<p id="err" class="err" role="alert">{}</p>"#, escape_html(e)),
+        None => r#"<p id="err" class="err" role="alert" hidden></p>"#.into(),
     };
     format!(
         r##"<!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" type="image/png" href="/logo.png">
 <title>Fridae · Sign in ({name_html})</title>
 <style>
-:root {{
-  --bg: #0c0c0e; --panel: #141418; --card: #19191f; --text: #f4f4f5; --dim: #a1a1aa;
-  --faint: #71717a; --line: rgba(255,255,255,0.09); --line-strong: rgba(255,255,255,0.16);
-  --accent: #f4f4f5; --ink: #0c0c0e; --bad: #ff6467; --bad-bg: rgba(229,72,77,0.14);
-  --r-s: 8px; --r-m: 12px; --r-l: 16px;
-}}
-@media (prefers-color-scheme: light) {{
-  :root {{
-    --bg: #fafafa; --panel: #f4f4f5; --card: #ffffff; --text: #18181b; --dim: #52525b;
-    --faint: #71717a; --line: rgba(0,0,0,0.09); --line-strong: rgba(0,0,0,0.16);
-    --accent: #18181b; --ink: #fafafa; --bad: #dc2626; --bad-bg: rgba(220,38,38,0.10);
-  }}
-}}
-* {{ box-sizing: border-box; }}
-html, body {{ height: 100%; margin: 0; background: var(--bg); color: var(--text);
-  font: 14px/1.55 "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-  -webkit-font-smoothing: antialiased; }}
-body {{ display: grid; place-items: center; padding: 24px; }}
-main {{ width: min(420px, 100%); padding: 28px; border-radius: var(--r-l);
-  background: var(--card); border: 1px solid var(--line-strong);
-  box-shadow: 0 24px 64px rgba(0,0,0,0.28); }}
-.brand {{ display: flex; align-items: center; gap: 10px; margin-bottom: 18px; }}
-.brand img {{ width: 24px; height: 24px; display: block; }}
-@media (prefers-color-scheme: light) {{ .brand img {{ filter: invert(1); }} }}
-.brand strong {{ font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }}
-.badge {{ margin-left: auto; padding: 2px 8px; border-radius: var(--r-s);
-  border: 1px solid var(--line); font-size: 11px; color: var(--dim); }}
-h1 {{ margin: 0 0 6px; font-size: 19px; line-height: 1.3; font-weight: 600; letter-spacing: -0.015em; }}
-.sub {{ margin: 0 0 18px; color: var(--dim); font-size: 13px; }}
-label {{ display: block; margin-bottom: 6px; font-size: 12px; font-weight: 500; color: var(--dim); }}
-input {{ width: 100%; height: 38px; padding: 0 12px; border-radius: var(--r-s);
-  border: 1px solid var(--line-strong); background: var(--panel); color: var(--text);
-  font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; outline: none; }}
-input:focus {{ border-color: var(--accent); }}
-button {{ width: 100%; height: 38px; margin-top: 12px; border: 0; border-radius: var(--r-s);
-  background: var(--accent); color: var(--ink); font: 500 13px/1 inherit; cursor: pointer; }}
-button:disabled {{ opacity: 0.55; cursor: default; }}
-.err {{ margin: 12px 0 0; padding: 8px 10px; border-radius: var(--r-s);
-  background: var(--bad-bg); color: var(--bad); font-size: 12.5px; }}
-.err[hidden] {{ display: none; }}
-.hint {{ margin: 18px 0 0; padding-top: 14px; border-top: 1px solid var(--line);
-  color: var(--faint); font-size: 12px; line-height: 1.5; }}
-code {{ padding: 1px 5px; border-radius: 4px; background: var(--panel);
-  border: 1px solid var(--line); color: var(--dim); font-size: 11.5px; white-space: nowrap; }}
+:root {{ --bg:#0c0c0e; --panel:#141418; --card:#19191f; --text:#f4f4f5; --dim:#a1a1aa; --faint:#71717a; --line:rgba(255,255,255,.09); --line-strong:rgba(255,255,255,.16); --accent:#f4f4f5; --ink:#0c0c0e; --bad:#ff6467; --bad-bg:rgba(229,72,77,.14); --r-s:8px; --r-l:16px; }}
+@media (prefers-color-scheme: light) {{ :root {{ --bg:#fafafa; --panel:#f4f4f5; --card:#fff; --text:#18181b; --dim:#52525b; --line:rgba(0,0,0,.09); --line-strong:rgba(0,0,0,.16); --accent:#18181b; --ink:#fafafa; --bad:#dc2626; --bad-bg:rgba(220,38,38,.1); }} .brand img {{ filter:invert(1); }} }}
+* {{ box-sizing:border-box; }}
+html, body {{ height:100%; margin:0; background:var(--bg); color:var(--text); font:14px/1.55 "Geist",-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif; -webkit-font-smoothing:antialiased; }}
+body {{ display:grid; place-items:center; padding:24px; }}
+main {{ width:min(420px,100%); padding:28px; border-radius:var(--r-l); background:var(--card); border:1px solid var(--line-strong); box-shadow:0 24px 64px rgba(0,0,0,.28); }}
+.brand {{ display:flex; align-items:center; gap:10px; margin-bottom:18px; }}
+.brand img {{ width:24px; height:24px; display:block; }}
+.brand strong {{ font-size:15px; font-weight:600; letter-spacing:-.01em; }}
+.badge {{ margin-left:auto; padding:2px 8px; border-radius:var(--r-s); border:1px solid var(--line); font-size:11px; color:var(--dim); }}
+h1 {{ margin:0 0 6px; font-size:19px; line-height:1.3; font-weight:600; letter-spacing:-.015em; }}
+.sub {{ margin:0 0 18px; color:var(--dim); font-size:13px; }}
+label {{ display:block; margin-bottom:6px; font-size:12px; font-weight:500; color:var(--dim); }}
+input {{ width:100%; height:38px; padding:0 12px; border-radius:var(--r-s); border:1px solid var(--line-strong); background:var(--panel); color:var(--text); font:13px ui-monospace,SFMono-Regular,Menlo,monospace; outline:none; }}
+input:focus {{ border-color:var(--accent); }}
+button {{ width:100%; height:38px; margin-top:12px; border:0; border-radius:var(--r-s); background:var(--accent); color:var(--ink); font:500 13px/1 inherit; cursor:pointer; }}
+button:disabled {{ opacity:.55; cursor:default; }}
+.err {{ margin:12px 0 0; padding:8px 10px; border-radius:var(--r-s); background:var(--bad-bg); color:var(--bad); font-size:12.5px; }}
+.err[hidden] {{ display:none; }}
+.hint {{ margin:18px 0 0; padding-top:14px; border-top:1px solid var(--line); color:var(--faint); font-size:12px; line-height:1.5; }}
+code {{ padding:1px 5px; border-radius:4px; background:var(--panel); border:1px solid var(--line); color:var(--dim); font-size:11.5px; white-space:nowrap; }}
 </style>
 </head>
 <body>
 <main>
-  <div class="brand">
-    <img src="/logo.png" alt="">
-    <strong>Fridae</strong>
-    <span class="badge">{name_html} · v{ver_html}</span>
-  </div>
+  <div class="brand"><img src="/logo.png" alt=""><strong>Fridae</strong><span class="badge">{name_html} · v{ver_html}</span></div>
   <h1>Sign in to this server</h1>
   <p class="sub">Enter the access token printed by <code>fridae-headless</code> to open the full web interface.</p>
   <form id="f">
@@ -586,28 +406,20 @@ code {{ padding: 1px 5px; border-radius: 4px; background: var(--panel);
   <p class="hint">Need the link or token again? Run <code>fridae-headless --web-url</code> on <strong>{name_html}</strong>.</p>
 </main>
 <script>
-const f = document.getElementById("f"), tok = document.getElementById("tok"), go = document.getElementById("go"), err = document.getElementById("err");
+const $ = (id) => document.getElementById(id), f = $("f"), tok = $("tok"), go = $("go"), err = $("err");
 f.addEventListener("submit", async (e) => {{
   e.preventDefault();
-  const v = tok.value.trim();
-  if (!v) return;
+  const v = tok.value.trim(); if (!v) return;
   go.disabled = true; err.hidden = true;
   try {{
-    const r = await fetch("/api/web-auth", {{
-      method: "POST",
-      headers: {{ "Content-Type": "application/json", "X-Fridae-Web": "1" }},
-      body: JSON.stringify({{ token: v }})
-    }});
+    const r = await fetch("/api/web-auth", {{ method: "POST", headers: {{ "Content-Type": "application/json", "X-Fridae-Web": "1" }}, body: JSON.stringify({{ token: v }}) }});
     const j = await r.json().catch(() => ({{}}));
-    if (r.ok && j.ok) {{ location.replace("/"); return; }}
+    if (r.ok && j.ok) return location.replace("/");
     err.textContent = j.error || (r.status === 429 ? "Too many attempts. Wait a minute and try again." : "That token did not match.");
     err.hidden = false; tok.select();
   }} catch {{
-    err.textContent = "Could not reach the Fridae server.";
-    err.hidden = false;
-  }} finally {{
-    go.disabled = false;
-  }}
+    err.textContent = "Could not reach the Fridae server."; err.hidden = false;
+  }} finally {{ go.disabled = false; }}
 }});
 </script>
 </body>

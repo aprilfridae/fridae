@@ -50,6 +50,10 @@ fn old_stage() -> PathBuf {
 /// The system's own tar (never one found on PATH, which an AI's folder could come first on).
 const TAR: [&str; 2] = ["/usr/bin/tar", "/bin/tar"];
 
+fn write_ready(payload: Value) -> Result<(), String> {
+    fs::write(stage().join("ready.json"), payload.to_string()).map_err(|e| e.to_string())
+}
+
 /// What `ready.json` in `stage` says is waiting, only when it is inside `stage`: an unpacked folder under
 /// `stage/files` holding the program (itself inside that folder too), or an AppImage beside the running one
 /// (`running`). Anything else in the file is never used.
@@ -379,7 +383,7 @@ fn download(info: &Release, progress: impl Fn(f64)) -> Result<(), String> {
                 use std::os::unix::fs::PermissionsExt;
                 fs::set_permissions(&zpath, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
             }
-            return fs::write(stage().join("ready.json"), json!({"version": info.version, "appimage": zpath.display().to_string()}).to_string()).map_err(|e| e.to_string());
+            return write_ready(json!({"version": info.version, "appimage": zpath.display().to_string()}));
         }
         Archive::TarGz => {
             fs::create_dir_all(&out).map_err(|e| e.to_string())?;
@@ -429,7 +433,7 @@ fn finish_folder(info: &Release, out: &Path) -> Result<(), String> {
             }
         }
     }
-    fs::write(stage().join("ready.json"), json!({"version": info.version, "folder": folder.display().to_string()}).to_string()).map_err(|e| e.to_string())
+    write_ready(json!({"version": info.version, "folder": folder.display().to_string()}))
 }
 
 /// Swap the staged update in once this process has exited. The caller must exit right after.

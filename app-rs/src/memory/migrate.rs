@@ -44,12 +44,14 @@ fn sha256_file(path: &Path) -> Option<String> {
     Some(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
+fn read_json_file(path: &Path) -> Option<Value> {
+    fs::read_to_string(path).ok().and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+}
+
 fn recorded_hashes(know: &Path) -> BTreeMap<String, Vec<String>> {
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for name in ["shipped.json", "base.json"] {
-        let p = know.join(categories::STATE).join(name);
-        let Ok(raw) = fs::read_to_string(&p) else { continue };
-        let Ok(v) = serde_json::from_str::<Value>(&raw) else { continue };
+        let Some(v) = read_json_file(&know.join(categories::STATE).join(name)) else { continue };
         for (rel, sha) in v["files"].as_object().into_iter().flatten() {
             if let Some(s) = sha.as_str() {
                 out.entry(rel.replace('\\', "/")).or_default().push(s.to_ascii_lowercase());
@@ -61,12 +63,11 @@ fn recorded_hashes(know: &Path) -> BTreeMap<String, Vec<String>> {
 
 fn read_games_map(know: &Path) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
-    let p = know.join(categories::STATE).join("games.json");
-    let Ok(raw) = fs::read_to_string(p) else { return map };
-    let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&raw) else { return map };
-    for (k, v) in obj {
-        if let Some(folder) = v.as_str().filter(|s| !s.is_empty()) {
-            map.insert(folder.to_string(), k);
+    if let Some(Value::Object(obj)) = read_json_file(&know.join(categories::STATE).join("games.json")) {
+        for (k, v) in obj {
+            if let Some(folder) = v.as_str().filter(|s| !s.is_empty()) {
+                map.insert(folder.to_string(), k);
+            }
         }
     }
     map
@@ -206,6 +207,28 @@ fn migrate_project_dir_notes(project: &str, store: &MemoryStore, report: &mut Mi
     }
 }
 
+fn migrate_list_notepads(path: &Path, key: &str, kind_tag: &str, store: &MemoryStore, report: &mut MigrationReport) {
+    let Some(v) = read_json_file(path) else { return };
+    for item in v[key].as_array().or_else(|| v.as_array()).into_iter().flatten() {
+        let id = item["id"].as_str().unwrap_or(kind_tag);
+        let name = item["name"].as_str().unwrap_or(id);
+        for (k, val) in item["notepad"].as_object().into_iter().flatten() {
+            if let Some(text) = val.as_str() {
+                let mid = format!("reflection/{kind_tag}/{id}/{k}");
+                push_entry(store, report, &mid, MemoryKind::Reflection, &format!("{name}: {k}"), text, None, vec![kind_tag.into(), name.into()], &format!("migrated:{kind_tag}-notepad"));
+            }
+        }
+        if kind_tag == "agent" {
+            for (idx, val) in item["reflections"].as_array().into_iter().flatten().enumerate() {
+                if let Some(text) = val.as_str() {
+                    let mid = format!("reflection/agent/{id}/reflection-{idx}");
+                    push_entry(store, report, &mid, MemoryKind::Reflection, &format!("{name} reflection"), text, None, vec!["agent".into(), "reflection".into()], "migrated:agent-reflection");
+                }
+            }
+        }
+    }
+}
+
 /// Loss-free migration from all legacy sources into `store`.
 pub fn migrate_from(
     store: &MemoryStore,
@@ -218,20 +241,16 @@ pub fn migrate_from(
     let know = home.join("Knowledge");
     let old_notes = home.join("notes");
 
-    // 1. About you.md (Knowledge first, legacy notes fallback)
-    for p in [know.join("About you.md"), old_notes.join("About you.md")] {
-        if fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_file()) {
-            if let Ok(raw) = fs::read_to_string(&p) {
-                push_entry(store, &mut report, "about/you", MemoryKind::About, "About you", &raw, None, vec!["profile".into()], "migrated:about");
-            }
-        }
-    }
-
-    // 2. Global House rules.md
-    for p in [know.join("House rules.md"), old_notes.join("House rules.md")] {
-        if fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_file()) {
-            if let Ok(raw) = fs::read_to_string(&p) {
-                push_entry(store, &mut report, "rule/global", MemoryKind::Rule, "House rules", &raw, None, vec!["rules".into()], "migrated:rules");
+    // 1–2. About you.md & Global House rules.md (Knowledge first, legacy notes fallback)
+    for (file, id, kind, title, tag, src) in [
+        ("About you.md", "about/you", MemoryKind::About, "About you", "profile", "migrated:about"),
+        ("House rules.md", "rule/global", MemoryKind::Rule, "House rules", "rules", "migrated:rules"),
+    ] {
+        for p in [know.join(file), old_notes.join(file)] {
+            if fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_file())
+                && let Ok(raw) = fs::read_to_string(&p)
+            {
+                push_entry(store, &mut report, id, kind, title, &raw, None, vec![tag.into()], src);
             }
         }
     }
@@ -245,19 +264,14 @@ pub fn migrate_from(
 
     // 4. Legacy <home>/notes/*.md
     if old_notes.is_dir() {
-        if let Ok(rd) = fs::read_dir(&old_notes) {
-            for entry in rd.flatten() {
-                let name = entry.file_name().to_string_lossy().to_string();
-                if !name.ends_with(".md") || name.starts_with('.') || name == "About you.md" || name == "House rules.md" {
-                    continue;
-                }
-                if entry.file_type().is_ok_and(|t| t.is_file()) {
-                    if let Ok(content) = fs::read_to_string(entry.path()) {
-                        let id = format!("note/legacy/{name}");
-                        let title = title_from_md(&entry.path(), &content);
-                        push_entry(store, &mut report, &id, MemoryKind::Note, &title, &content, None, vec!["legacy".into()], "migrated:notes");
-                    }
-                }
+        for entry in fs::read_dir(&old_notes).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !name.ends_with(".md") || name.starts_with('.') || name == "About you.md" || name == "House rules.md" || !entry.file_type().is_ok_and(|t| t.is_file()) {
+                continue;
+            }
+            if let Ok(content) = fs::read_to_string(entry.path()) {
+                let title = title_from_md(&entry.path(), &content);
+                push_entry(store, &mut report, &format!("note/legacy/{name}"), MemoryKind::Note, &title, &content, None, vec!["legacy".into()], "migrated:notes");
             }
         }
     }
@@ -270,56 +284,10 @@ pub fn migrate_from(
         }
     }
 
-    // 6. Server-agent notepads and reflections
-    let sa_path = priv_dir.join("server-agents.json");
-    if let Ok(raw) = fs::read_to_string(&sa_path) {
-        if let Ok(v) = serde_json::from_str::<Value>(&raw) {
-            if let Some(arr) = v["agents"].as_array().or_else(|| v.as_array()) {
-                for a in arr {
-                    let aid = a["id"].as_str().unwrap_or("agent");
-                    let aname = a["name"].as_str().unwrap_or(aid);
-                    if let Some(np) = a["notepad"].as_object() {
-                        for (k, val) in np {
-                            if let Some(text) = val.as_str() {
-                                let id = format!("reflection/agent/{aid}/{k}");
-                                push_entry(store, &mut report, &id, MemoryKind::Reflection, &format!("{aname}: {k}"), text, None, vec!["agent".into(), aname.into()], "migrated:agent-notepad");
-                            }
-                        }
-                    }
-                    if let Some(refs) = a["reflections"].as_array() {
-                        for (idx, val) in refs.iter().enumerate() {
-                            if let Some(text) = val.as_str() {
-                                let id = format!("reflection/agent/{aid}/reflection-{idx}");
-                                push_entry(store, &mut report, &id, MemoryKind::Reflection, &format!("{aname} reflection"), text, None, vec!["agent".into(), "reflection".into()], "migrated:agent-reflection");
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // 7. Routine notepads
+    // 6–7. Server-agent & routine notepads/reflections
+    migrate_list_notepads(&priv_dir.join("server-agents.json"), "agents", "agent", store, &mut report);
     let fallback_routines: PathBuf = priv_dir.join("routines.json");
-    let r_path = routines_file.unwrap_or(&fallback_routines);
-    if let Ok(raw) = fs::read_to_string(r_path) {
-        if let Ok(v) = serde_json::from_str::<Value>(&raw) {
-            if let Some(arr) = v["routines"].as_array().or_else(|| v.as_array()) {
-                for r in arr {
-                    let rid = r["id"].as_str().unwrap_or("routine");
-                    let rname = r["name"].as_str().unwrap_or(rid);
-                    if let Some(np) = r["notepad"].as_object() {
-                        for (k, val) in np {
-                            if let Some(text) = val.as_str() {
-                                let id = format!("reflection/routine/{rid}/{k}");
-                                push_entry(store, &mut report, &id, MemoryKind::Reflection, &format!("{rname}: {k}"), text, None, vec!["routine".into(), rname.into()], "migrated:routine-notepad");
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+    migrate_list_notepads(routines_file.unwrap_or(&fallback_routines), "routines", "routine", store, &mut report);
 
     let marker = json!({
         "version": 1,

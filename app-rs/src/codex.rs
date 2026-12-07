@@ -1,50 +1,29 @@
-//! ChatGPT as the chat's AI, through OpenAI's command-line tool `codex` run without its own interface.
+//! ChatGPT via OpenAI's headless `codex exec` CLI (`--json --sandbox workspace-write`).
 //!
-//!   codex exec [resume <thread>] --json --skip-git-repo-check --trust --sandbox workspace-write -
-//!
-//! The message goes in on stdin; one JSON event per line comes out: `thread.started`, then `item.started` /
-//! `item.completed` for each command, tool call and reply, then `turn.completed` (or `turn.failed`).
-//!
-//! How this differs from Claude Code, and why:
-//! - There is no flag for standing instructions, so they are placed at the top of a conversation's first message.
-//! - Tool servers are read from `<workspace>/.codex/config.toml` (only for a trusted folder, hence `--trust`),
-//!   so each chat gets a workspace folder. Our servers are marked as approved there, because nobody is present to
-//!   answer an approval question.
-//! - Its own commands run in its sandbox: they can write inside the workspace and nowhere else.
+//! Tool servers and Fridae's toolbox are passed per-turn via `-c` overrides rather than workspace files.
 
-use crate::paths::Start;
 use std::{collections::HashSet, fs, path::Path, process::Command};
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
-use crate::{
-    antigravity::{Out, pictures_in},
-    paths,
-};
+use crate::{antigravity::{Out, pictures_in}, live::{is_http_server, is_link, is_picture_tool, push_tool_out, run_captured}, paths};
 
 const BEGIN: &str = "# fridae-studios:begin (written by Fridae Studios; edit outside these two lines)";
 const END: &str = "# fridae-studios:end";
+const BUILTIN_SERVERS: [&str; 5] = ["rbxkit", "Roblox_Studio", "agy_fast", "fridae", "fridae-direct"];
 
 static MODELS: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
 
-/// Ask Codex which models it offers (`codex debug models` prints its catalog as JSON). Done once, in the background.
+/// Fetches Codex's model catalog (`codex debug models`) once in the background.
 pub fn load_models() {
     std::thread::spawn(|| {
         let Some(exe) = paths::find_codex() else { return };
         let mut cmd = Command::new(exe);
         cmd.args(["debug", "models"]);
-        paths::quiet(&mut cmd);
         paths::child_env(&mut cmd, "chatgpt");
-        paths::own_group(&mut cmd);
-        cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
-        // within a time limit, so a catalog that never comes leaves no process or thread behind
-        let Some((out, _)) = cmd.start().ok().and_then(|c| crate::opencode::output_within(c, std::time::Duration::from_secs(60))) else { return };
+        let Some((out, _)) = run_captured(&mut cmd, std::time::Duration::from_secs(60), false) else { return };
         let Ok(d) = serde_json::from_str::<Value>(&out) else { return };
-        let mut list: Vec<(i64, String, String)> = d["models"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|m| m["visibility"] == "list")
+        let mut list: Vec<(i64, String, String)> = d["models"].as_array().into_iter().flatten().filter(|m| m["visibility"] == "list")
             .filter_map(|m| Some((m["priority"].as_i64().unwrap_or(99), m["slug"].as_str()?.to_string(), m["display_name"].as_str()?.to_string())))
             .collect();
         list.sort_by_key(|m| m.0);
@@ -52,22 +31,18 @@ pub fn load_models() {
     });
 }
 
-/// The models Codex offers, as (id, name), best first. Empty until the list has arrived.
+/// Models Codex offers as `(id, name)`, best first (empty until loaded).
 pub fn models() -> &'static [(String, String)] {
     MODELS.get().map(Vec::as_slice).unwrap_or(&[])
 }
 
-/// The model a ChatGPT chat uses unless the user picks another: the newest Astra (Codex lists newest first).
+/// Default ChatGPT model: newest Astra, else first listed.
 pub fn default_model() -> Option<String> {
     let list = models();
     list.iter().find(|(id, _)| id.contains("astra")).or(list.first()).map(|(id, _)| id.clone())
 }
 
-/// The command for one turn in `workspace`, with our tool servers given on the command line (`server_overrides`).
-/// Fridae's toolbox (`app_mcp`) is given there too (`toolbox_overrides`), never in the workspace's file.
-///
-/// Always in Codex's sandbox: Full auto and Studio never reach Codex (`caps`: its bypass flag lifts every rule, and
-/// none of its options keeps the app's sign-ins and files out of reach), so `full` only says what was asked.
+/// Builds the `codex exec` command for one turn in `workspace` with per-turn `-c` MCP overrides.
 #[allow(clippy::too_many_arguments)]
 pub fn command(exe: &Path, workspace: &Path, servers: &Value, thread: Option<&str>, model: Option<&str>, effort: Option<&str>, full: bool, toolbox: Option<&crate::app_mcp::Wire>) -> Command {
     let _ = full;
@@ -77,151 +52,125 @@ pub fn command(exe: &Path, workspace: &Path, servers: &Value, thread: Option<&st
     if let Some(id) = thread {
         cmd.args(["resume", id]);
     }
-    cmd.args(["--json", "--skip-git-repo-check", "--trust"]);
-    // it may only write in the workspace
-    cmd.args(["--sandbox", "workspace-write"]);
+    cmd.args(["--json", "--skip-git-repo-check", "--trust", "--sandbox", "workspace-write"]);
     if let Some(model) = model {
         cmd.args(["--model", model]);
     }
     if let Some(e) = effort {
-        cmd.arg("-c").arg(format!("model_reasoning_effort={}", quoted(e)));
+        cmd.args(["-c", &format!("model_reasoning_effort={}", quoted(e))]);
     }
     let (overrides, extra_env) = server_overrides(servers, &paths::allowed_commands());
     for o in overrides {
-        cmd.arg("-c").arg(o);
+        cmd.args(["-c", &o]);
     }
     for (k, v) in extra_env {
         cmd.env(k, v);
     }
     if let Some(w) = toolbox {
         for o in toolbox_overrides(&w.url) {
-            cmd.arg("-c").arg(o);
+            cmd.args(["-c", &o]);
         }
-        // the key: in the environment only, read by Codex through `bearer_token_env_var`
         cmd.env("FRIDAE_MCP_KEY", &w.raw);
     }
-    cmd.arg("-"); // the message is read from stdin
-    cmd.current_dir(workspace);
+    cmd.arg("-").current_dir(workspace);
     cmd
 }
 
-// (Codex has no run without tools: it always has its shell, and its read-only sandbox keeps that from changing files
-// but not from reading any the user can. So it answers no side question and writes no hand-over summary:
-// `agents::Writer::runs_without_tools`.)
-
-/// Fridae's toolbox as Codex's config overrides (T3's per-thread overrides): `fridae` with every tool but the blocking
-/// `chat_wait`, and `fridae-direct` with only that one (Code Mode would turn a blocking wait into a polled nested
-/// call). Each is approved as the app's other servers are (`write_servers`: nobody is there to answer an approval
-/// question), may take 65 minutes a call (an Allow/Don't card waits up to 10), and reads its key from
-/// `FRIDAE_MCP_KEY`. The instructions go in as developer instructions.
+/// Fridae's toolbox overrides (`fridae` + `fridae-direct`) with bearer token passed via `FRIDAE_MCP_KEY`.
 fn toolbox_overrides(url: &str) -> Vec<String> {
+    let qurl = quoted(url);
     let mut out = Vec::new();
     for (name, tools) in [("fridae", "disabled_tools"), ("fridae-direct", "enabled_tools")] {
-        out.push(format!("mcp_servers.{name}.url={}", quoted(url)));
-        out.push(format!("mcp_servers.{name}.bearer_token_env_var=\"FRIDAE_MCP_KEY\""));
-        out.push(format!("mcp_servers.{name}.tool_timeout_sec=3900"));
-        out.push(format!("mcp_servers.{name}.{tools}=[\"chat_wait\"]"));
-        out.push(format!("mcp_servers.{name}.default_tools_approval_mode=\"approve\""));
+        out.extend([
+            format!("mcp_servers.{name}.url={qurl}"),
+            format!("mcp_servers.{name}.bearer_token_env_var=\"FRIDAE_MCP_KEY\""),
+            format!("mcp_servers.{name}.tool_timeout_sec=3900"),
+            format!("mcp_servers.{name}.{tools}=[\"chat_wait\"]"),
+            format!("mcp_servers.{name}.default_tools_approval_mode=\"approve\""),
+        ]);
     }
-    // (probe P2, codex-cli 0.169.1: accepted under --strict-config, which refuses unknown fields)
     out.push("mcp_servers.fridae-direct.omit_tools_from=[\"code_mode\",\"deferred\"]".to_string());
     out.push(format!("developer_instructions={}", quoted(crate::app_mcp::instructions::system_text().trim())));
     out
 }
 
-/// A string as TOML writes it. JSON's quoting is valid TOML for a basic string.
+/// Formats `s` as a TOML basic string (identical to JSON string quoting).
 fn quoted(s: &str) -> String {
     Value::String(s.to_string()).to_string()
 }
 
-/// A name as one part of a config override's key (`mcp_servers.<name>.command`): Codex splits the key at its dots,
-/// so only plain names are used; a server or setting named otherwise is left out rather than written wrongly.
 fn plain_key(name: &str) -> bool {
     !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
-/// Our servers as Codex's config overrides, one `-c` each: per chat on the command line, never in the workspace's
-/// file, which every chat on the same game shares (a later chat's would otherwise be every chat's, its chat id among
-/// them). Approved without asking (nobody is there to answer), except the app's tools that run code the AI writes
-/// (`opencode::RUNS_CODE`), which are left out unless the user allowed them by name, as a program is.
+/// Converts MCP server specs into per-turn `-c mcp_servers.<name>.*` overrides and secret env pairs.
 fn server_overrides(servers: &Value, allowed: &[String]) -> (Vec<String>, Vec<(String, String)>) {
-    let mut out = Vec::new();
-    let mut extra_env: Vec<(String, String)> = Vec::new();
-    let mut hdr_idx: usize = 0;
+    let (mut out, mut extra_env, mut hdr_idx) = (Vec::new(), Vec::new(), 0usize);
     for (name, server) in servers.as_object().unwrap_or(&Map::new()).iter().filter(|(n, _)| plain_key(n)) {
-        let is_builtin = matches!(name.as_str(), "rbxkit" | "Roblox_Studio" | "agy_fast" | "fridae" | "fridae-direct");
-        let is_http = server["type"].as_str() == Some("http") || (server["url"].is_string() && server["command"].is_null());
-        if is_http {
+        if is_http_server(server) {
             let Some(url) = server["url"].as_str().filter(|u| !u.is_empty()) else { continue };
             out.push(format!("mcp_servers.{name}.url={}", quoted(url)));
-            out.push(format!("mcp_servers.{name}.tool_timeout_sec=900"));
-            out.push(format!("mcp_servers.{name}.default_tools_approval_mode=\"approve\""));
-            if let Some(hdrs) = server["headers"].as_object().filter(|m| !m.is_empty()) {
-                let mut env_hdr_pairs = Vec::new();
-                for (hk, hv) in hdrs {
-                    if let Some(val) = hv.as_str() {
-                        hdr_idx += 1;
-                        let env_key = format!("FRIDAE_MCP_HDR_{hdr_idx}");
-                        env_hdr_pairs.push(format!("{} = {}", quoted(hk), quoted(&env_key)));
-                        extra_env.push((env_key, val.to_string()));
-                    }
-                }
-                if !env_hdr_pairs.is_empty() {
-                    out.push(format!("mcp_servers.{name}.env_http_headers={{{}}}", env_hdr_pairs.join(", ")));
+            let mut env_hdr_pairs = Vec::new();
+            for (hk, hv) in server["headers"].as_object().into_iter().flatten() {
+                if let Some(val) = hv.as_str() {
+                    hdr_idx += 1;
+                    let env_key = format!("FRIDAE_MCP_HDR_{hdr_idx}");
+                    env_hdr_pairs.push(format!("{} = {}", quoted(hk), quoted(&env_key)));
+                    extra_env.push((env_key, val.to_string()));
                 }
             }
-            continue;
-        }
-        let args: Vec<String> = server["args"].as_array().into_iter().flatten().filter_map(Value::as_str).map(quoted).collect();
-        out.push(format!("mcp_servers.{name}.command={}", quoted(server["command"].as_str().unwrap_or(""))));
-        out.push(format!("mcp_servers.{name}.args=[{}]", args.join(",")));
-        out.push(format!("mcp_servers.{name}.startup_timeout_sec=30"));
-        out.push(format!("mcp_servers.{name}.tool_timeout_sec=900")); // a texture request may wait minutes for the user
-        out.push(format!("mcp_servers.{name}.default_tools_approval_mode=\"approve\""));
-        if is_builtin {
-            // built-in servers have non-secret metadata env; keep inline table
-            let env: Vec<String> = server["env"].as_object().into_iter().flatten().map(|(k, v)| format!("{} = {}", quoted(k), quoted(v.as_str().unwrap_or("")))).collect();
-            out.push(format!("mcp_servers.{name}.env={{{}}}", env.join(", ")));
+            if !env_hdr_pairs.is_empty() {
+                out.push(format!("mcp_servers.{name}.env_http_headers={{{}}}", env_hdr_pairs.join(", ")));
+            }
         } else {
-            // custom MCP server env may hold API tokens: pass via process env + env_vars, never in CLI argv!
-            let mut keys = Vec::new();
-            for (k, v) in server["env"].as_object().into_iter().flatten() {
-                if let Some(val) = v.as_str() {
+            let args: Vec<String> = server["args"].as_array().into_iter().flatten().filter_map(Value::as_str).map(quoted).collect();
+            out.extend([
+                format!("mcp_servers.{name}.command={}", quoted(server["command"].as_str().unwrap_or(""))),
+                format!("mcp_servers.{name}.args=[{}]", args.join(",")),
+                format!("mcp_servers.{name}.startup_timeout_sec=30"),
+            ]);
+            if BUILTIN_SERVERS.contains(&name.as_str()) {
+                let env: Vec<String> = server["env"].as_object().into_iter().flatten().map(|(k, v)| format!("{} = {}", quoted(k), quoted(v.as_str().unwrap_or("")))).collect();
+                out.push(format!("mcp_servers.{name}.env={{{}}}", env.join(", ")));
+            } else {
+                let mut keys = Vec::new();
+                for (k, val) in server["env"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k, v.as_str()?))) {
                     keys.push(quoted(k));
                     extra_env.push((k.clone(), val.to_string()));
                 }
+                if !keys.is_empty() {
+                    out.push(format!("mcp_servers.{name}.env_vars=[{}]", keys.join(",")));
+                }
             }
-            if !keys.is_empty() {
-                out.push(format!("mcp_servers.{name}.env_vars=[{}]", keys.join(",")));
+            if name == "rbxkit" {
+                let off: Vec<String> = crate::opencode::RUNS_CODE.iter().filter(|t| !allowed.iter().any(|a| a == *t)).map(|t| quoted(t)).collect();
+                if !off.is_empty() {
+                    out.push(format!("mcp_servers.rbxkit.disabled_tools=[{}]", off.join(",")));
+                }
             }
         }
-        if name == "rbxkit" {
-            let off: Vec<String> = crate::opencode::RUNS_CODE.iter().filter(|t| !allowed.iter().any(|a| a == *t)).map(|t| quoted(t)).collect();
-            if !off.is_empty() {
-                out.push(format!("mcp_servers.rbxkit.disabled_tools=[{}]", off.join(",")));
-            }
-        }
+        out.extend([
+            format!("mcp_servers.{name}.tool_timeout_sec=900"),
+            format!("mcp_servers.{name}.default_tools_approval_mode=\"approve\""),
+        ]);
     }
     (out, extra_env)
 }
 
-/// Takes the block of our servers an earlier version wrote into the workspace's Codex settings back out (between its
-/// two marker lines, the end looked for after the start), leaving the rest alone.
+/// Removes any legacy Fridae block from `<workspace>/.codex/config.toml` (never follows symlinks).
 fn unwrite_servers(workspace: &Path) {
     let dir = workspace.join(".codex");
     let path = dir.join("config.toml");
-    // never through a symbolic link, nor over one: the app makes none, so it is not the app's to write
-    let link = |p: &Path| p.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink());
-    if link(&path) || link(&dir) {
+    if is_link(&path) || is_link(&dir) {
         return;
     }
-    let Ok(old) = fs::read_to_string(&path) else { return };
-    if let Some(new) = without_block(&old) {
+    if let Ok(old) = fs::read_to_string(&path)
+        && let Some(new) = without_block(&old)
+    {
         let _ = fs::write(path, new);
     }
 }
 
-/// The settings without our block, or None when there is none.
 fn without_block(old: &str) -> Option<String> {
     let a = old.find(BEGIN)?;
     let b = a + old[a..].find(END)?;
@@ -229,7 +178,7 @@ fn without_block(old: &str) -> Option<String> {
     Some(if rest.trim().is_empty() { String::new() } else { rest.trim().to_string() + "\n" })
 }
 
-/// Reads one turn's events.
+/// Reads one Codex turn's JSONL events.
 #[derive(Default)]
 pub struct Turn {
     shown: HashSet<String>,
@@ -239,8 +188,7 @@ pub struct Turn {
 impl Turn {
     pub fn feed(&mut self, e: &Value) -> Vec<Out> {
         let mut out = Vec::new();
-        if !self.announced {
-            self.announced = true;
+        if !std::mem::replace(&mut self.announced, true) {
             out.push(Out::Model("ChatGPT".to_string()));
         }
         let item = &e["item"];
@@ -252,61 +200,41 @@ impl Turn {
             }
             kind @ ("item.started" | "item.completed") => {
                 let id = item["id"].as_str().unwrap_or("").to_string();
+                let done = kind == "item.completed";
                 let mut tool_args: Option<Value> = None;
                 let tool = match item["type"].as_str().unwrap_or("") {
-                    "reasoning" => {
-                        if kind == "item.completed" {
-                            let th = item["text"]
-                                .as_str()
-                                .map(str::to_string)
-                                .or_else(|| {
-                                    let joined: String = item["summary"]
-                                        .as_array()?
-                                        .iter()
-                                        .filter_map(|s| s.as_str().or_else(|| s["text"].as_str()))
-                                        .collect::<Vec<_>>()
-                                        .join("\n");
-                                    (!joined.trim().is_empty()).then_some(joined)
-                                })
-                                .unwrap_or_default();
-                            if !th.trim().is_empty() {
-                                out.push(Out::Thinking(th.trim_end().to_string()));
-                            }
+                    "reasoning" if done => {
+                        let th = item["text"].as_str().map(str::to_string).or_else(|| {
+                            let joined = item["summary"].as_array()?.iter().filter_map(|s| s.as_str().or_else(|| s["text"].as_str())).collect::<Vec<_>>().join("\n");
+                            (!joined.trim().is_empty()).then_some(joined)
+                        }).unwrap_or_default();
+                        if !th.trim().is_empty() {
+                            out.push(Out::Thinking(th.trim_end().to_string()));
                         }
                         None
                     }
-                    "agent_message" => {
-                        if kind == "item.completed" {
-                            if let Some(text) = item["text"].as_str().filter(|t| !t.trim().is_empty()) {
-                                out.push(Out::Text(text.to_string()));
-                            }
+                    "agent_message" if done => {
+                        if let Some(text) = item["text"].as_str().filter(|t| !t.trim().is_empty()) {
+                            out.push(Out::Text(text.to_string()));
                         }
                         None
                     }
                     "command_execution" => {
-                        if let Some(c) = item["command"].as_str().filter(|s| !s.trim().is_empty()) {
-                            tool_args = Some(serde_json::json!({"command": c}));
-                        }
+                        tool_args = item["command"].as_str().filter(|s| !s.trim().is_empty()).map(|c| json!({"command": c}));
                         Some("run_command".to_string())
                     }
                     "file_change" => {
-                        if let Some(p) = item["changes"].as_array().and_then(|a| a.first()).and_then(|c| c["path"].as_str()).filter(|s| !s.trim().is_empty()) {
-                            tool_args = Some(serde_json::json!({"path": p}));
-                        }
+                        tool_args = item["changes"].as_array().and_then(|a| a.first()).and_then(|c| c["path"].as_str()).filter(|s| !s.trim().is_empty()).map(|p| json!({"path": p}));
                         Some("Edit".to_string())
                     }
                     "web_search" => {
-                        if let Some(q) = item["query"].as_str().filter(|s| !s.trim().is_empty()) {
-                            tool_args = Some(serde_json::json!({"query": q}));
-                        }
+                        tool_args = item["query"].as_str().filter(|s| !s.trim().is_empty()).map(|q| json!({"query": q}));
                         Some("WebSearch".to_string())
                     }
                     "mcp_tool_call" => {
-                        // its tool results arrive as text too: show the pictures our tools report making
                         let tool = item["tool"].as_str().or(item["name"].as_str()).unwrap_or("a tool");
-                        // Fridae's toolbox draws its own rows: named with its server so the chat knows it (`agents::is_toolbox_call`)
-                        if let Some(server) = item["server"].as_str().filter(|s| *s == "fridae" || *s == "fridae-direct") {
-                            if self.shown.insert(item["id"].as_str().unwrap_or("").to_string()) {
+                        if let Some(server) = item["server"].as_str().filter(|s| matches!(*s, "fridae" | "fridae-direct")) {
+                            if self.shown.insert(id) {
                                 out.push(Out::Tool(format!("{server}.{tool}")));
                             }
                             return out;
@@ -314,7 +242,7 @@ impl Turn {
                         if item["arguments"].as_object().is_some_and(|o| !o.is_empty()) {
                             tool_args = Some(item["arguments"].clone());
                         }
-                        if kind == "item.completed" && (tool.starts_with("rbx_") || tool.starts_with("screen_capture")) {
+                        if done && is_picture_tool(tool) {
                             let pictures = pictures_in(&item["result"].to_string());
                             if !pictures.is_empty() {
                                 out.push(Out::Pictures(pictures));
@@ -324,12 +252,8 @@ impl Turn {
                     }
                     _ => None,
                 };
-                // a step is announced once, whether we first hear of it starting or finishing
                 if let Some(name) = tool.filter(|_| self.shown.insert(id)) {
-                    match tool_args {
-                        Some(args) => out.push(Out::ToolArgs(name, args)),
-                        None => out.push(Out::Tool(name)),
-                    }
+                    push_tool_out(&mut out, name, tool_args);
                 }
             }
             "turn.completed" => {
@@ -347,14 +271,11 @@ impl Turn {
     }
 }
 
-/// A plain-language message for what Codex wrote when it failed to start a turn, if we recognise it.
+/// Plain-language explanation for recognized Codex startup stderr.
 pub fn explain(stderr: &str) -> Option<&'static str> {
     let low = stderr.to_lowercase();
-    if low.contains("not logged in") || low.contains("codex login") || low.contains("401") || low.contains("unauthorized") || low.contains("authentication") {
-        Some("ChatGPT's command-line tool is not signed in. Open a terminal, run `codex login`, sign in with your ChatGPT account, then send your message again.")
-    } else {
-        None
-    }
+    ["not logged in", "codex login", "401", "unauthorized", "authentication"].iter().any(|k| low.contains(k))
+        .then_some("ChatGPT's command-line tool is not signed in. Open a terminal, run `codex login`, sign in with your ChatGPT account, then send your message again.")
 }
 
 #[cfg(test)]

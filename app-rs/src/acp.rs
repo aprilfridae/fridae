@@ -1,60 +1,37 @@
-//! The Agent Client Protocol (ACP), spoken to an AI kept open for a chat: JSON-RPC 2.0, one message per line over the
-//! process's stdin and stdout, protocol version 1. Gemini can run this way through `agy acp` (on request only for
-//! now, `agents::KEPT_ON_REQUEST`; checked against agy 1.5.14;
-//! DEVELOPING.md has what was measured, and the recordings are `tests/fixtures/gemini/acp-*.wire`). The process and
-//! its pipes are `live::Live`; keeping it, and falling back to a process per message, is `agents.rs`, as for Claude.
+//! Agent Client Protocol (ACP, JSON-RPC 2.0 over stdio, protocol v1) client for kept-open processes (`agy acp`, `cursor-agent acp`).
 //!
-//! What goes over the wire, in order:
-//! - `initialize`, once per process. The app says it offers no file system and no terminal of its own, so the agent
-//!   edits files and runs commands itself (and asks first, below).
-//! - `session/new`, or `session/resume` for a chat that has a conversation (agy keeps both kinds in one store, so a
-//!   conversation a process per message made carries on here, and the other way round). Then `session/set_mode
-//!   default`, the model and the effort. The mode must be `default`: in any other the agent approves some steps by
-//!   itself. A session whose mode is seen to be anything else is ended.
-//! - `session/prompt`. The answer to that request is the end of the turn (`stopReason`, `usage`). Meanwhile the agent
-//!   sends `session/update` notifications, which `Turn` turns into the same `Out` values the per-message parser gives
-//!   (`antigravity::Turn`), so the chat, the cards, usage and the turn's ending are the same code either way.
-//! - `session/request_permission`, a request from the agent, before every tool call (measured: agy's own allow and
-//!   deny rules are not applied over ACP). The app is the gate: `decide` answers each one by the app's own rules,
-//!   and anything it cannot read or does not know is refused. A refusal ends the turn (measured).
-//! - `session/cancel`, a notification, for Stop. The prompt is then answered `cancelled` (measured: 6 ms) and the
-//!   process stays for the next message.
-//!
-//! Ids are kept as they come (agy numbers its requests with strings).
+//! Handles initialize/session lifecycle, permission gating (`decide`), turn update translation (`Turn`), and cancellation.
 
-use std::{
-    collections::{HashMap, HashSet},
-    path::{Component, Path, PathBuf},
-    sync::{Arc, Mutex, Weak},
-};
+use std::{collections::{HashMap, HashSet}, path::{Component, Path, PathBuf}, sync::{Arc, Mutex, Weak, mpsc}, time::{Duration, Instant, SystemTime}};
 
 use serde_json::{Value, json};
 
-use crate::{
-    antigravity::{self, Out},
-    live::Live,
-    opencode, paths, usage,
-};
+use crate::{antigravity::{self, Out}, live::{Line, Live, flush_thought, lock, push_blocked, push_tool_out, push_unique, under_key}, opencode, paths, store_util::clamp_chars, usage};
 
-/// The protocol version the app speaks; an agent that answers another is not used this way.
+/// ACP protocol version supported by Fridae.
 pub const PROTOCOL: u64 = 1;
+/// Whether Fridae auto-approves allowed shell commands in Ask me for Gemini ACP.
+pub const COMMANDS_BY_APP: bool = false;
+/// Whether `agy acp` prompts before out-of-workspace reads (gating web fetches).
+pub const READS_ASKED: bool = true;
+/// Compaction slash commands and fallback notice.
+pub const COMPACT: &str = "/compact";
+pub const CURSOR_COMPACT: &str = "/compress";
+pub const NO_COMPACT: &str = "This AI can't compact its chat.";
 
-/// Which agent a kept ACP process is. The protocol is the same; the places that ask this are what differs: how a
-/// session is opened again, the model's id, who the gate is, what a tool call looks like, usage, how it is ended.
-///
-/// Cursor (`cursor-agent acp`, checked against 2026.11.22; DEVELOPING.md has what was measured, the recordings are
-/// `tests/fixtures/cursor/acp-*.wire`):
-/// - a chat's session is opened again with `session/load` (there is no `session/resume`), which plays the history
-///   back before it answers; an unknown one is `-32602 Invalid params`, `data.message: Session "<id>" not found`;
-/// - there is no mode to set (`agent` is the one a session starts in), and the model takes only the ids the session
-///   lists (`default[]` is Auto);
-/// - **Cursor's own allow list and deny rules are the gate**, as on a process per message: what they let through
-///   runs unasked, and `session/request_permission` comes only for what they do not (a program not on the list, a
-///   write outside the workspace folders, another server's tool). The app answers every one of those no: a program
-///   becomes the blocked card. A refusal does not end the turn (the model is told and carries on);
-/// - a server's tool is named by `rawInput.providerIdentifier` and `toolName`, in the update after the `tool_call`;
-/// - the prompt's answer has no usage (measured: none anywhere), so each turn is noted as not reported;
-/// - Cursor's sandbox is **not** applied over ACP (measured), so only Ask me runs this way (`agents::CursorLaunch`).
+const WRITERS: &[&str] = &["write_file"];
+const READERS: &[&str] = &["read_file"];
+const OWN_FOLDER_ONLY: &[&str] = &["generate_image"];
+const STOPPED_THERE: &str = "Gemini stopped there.";
+const TOOLBOX_TIMEOUT_SECONDS: u64 = 3900;
+const COMMANDS_WAIT: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 3000 });
+const RESUME_AGAIN: Duration = Duration::from_millis(if cfg!(test) { 150 } else { 1000 });
+const GEMINI_RENEWED: &str = "Gemini could not find this chat's earlier conversation, so it started a new one, which was handed the chat so far as text (the user's messages and Gemini's replies, without tool steps).";
+const LOST_CONVERSATION: &str = "Gemini could not find this chat's earlier conversation, so it started a new one and does not remember the chat so far. Tell it again what matters.";
+const CURSOR_RENEWED: &str = "Cursor could not find this chat's earlier conversation, so it started a new one, which was handed the chat so far as text (the user's messages and Cursor's replies, without tool steps).";
+const CURSOR_LOST: &str = "Cursor could not find this chat's earlier conversation, so it started a new one and does not remember the chat so far. Tell it again what matters.";
+
+/// Which ACP agent backs a kept process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Agent {
     #[default]
@@ -64,86 +41,50 @@ pub enum Agent {
 
 // ------------------------------------------------------------------ the gate
 
-/// What a chat's turn may do, for the app's answers to the agent's permission requests. Built afresh for every
-/// message (`agents::GeminiLaunch`), so a turn is never judged by an earlier message's mode or folders; the programs
-/// the user allowed are read from the app's memory at each request.
+/// Per-turn permission policy for ACP `session/request_permission` decisions.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rules {
-    /// Full auto or Studio: everything is let through except writes to what no AI's file tools may write.
     pub full: bool,
-    /// The chat, for what the user said may run once (`opencode::approve_once`).
     pub agent_id: String,
-    /// The app's tool servers by name: their tools are always let through.
     pub servers: Vec<String>,
-    /// Folders the file tools may write in (the chat's workspace: the game, or the chat's own folder). The first is
-    /// the workspace.
     pub writes: Vec<PathBuf>,
-    /// Folders they may also read (the kit, the user's attachments, the chat's pictures).
     pub reads: Vec<PathBuf>,
-    /// What no AI's file tools may write in any mode (`paths::never_written`, the list OpenCode's rules are made
-    /// from too): the app's own files and folders, and the workspace's list of tool servers.
     pub protected: Vec<PathBuf>,
-    /// Folders whose hidden files and folders are never written either (the home folder: shell start-up files,
-    /// other tools' settings).
     pub hidden_in: Vec<PathBuf>,
-    /// Places that hold a sign-in or a key (`paths::app_secrets`): never read or written by a file tool, in any mode
-    /// (a tool that names one is refused, whatever it is).
     pub secrets: Vec<PathBuf>,
-    /// The agent's own data folder (`~/.gemini/antigravity-cli`): it keeps a scratch folder per conversation there.
     pub agent_dir: PathBuf,
-    /// Agents may generate images on the user's Gemini plan (Setup's switch, `paths::gemini_images_on`). Off: the
-    /// agent's own image tool is refused in every mode.
     pub images: bool,
 }
 
-/// The app's answer to one permission request, what the chat is shown when it is a refusal, and a word for the agent
-/// with the user's next message (agy takes no reason with a refusal and ends the turn).
+/// Gate verdict for one permission request: decision, chat outputs, and optional next-turn note.
 pub struct Verdict {
     pub allow: bool,
     pub outs: Vec<Out>,
     pub note: Option<String>,
 }
 
-/// The agent's own tools that change files, and that only read them, by the names agy gives them: only names seen
-/// in a recording (`tests/fixtures/gemini/acp-*.wire`). A tool of neither list is told by its `kind` (ACP's own:
-/// `edit`, `delete`, `move`; `read`, `search`; `fetch`), and one the app cannot place is refused in Ask me.
-const WRITERS: &[&str] = &["write_file"];
-const READERS: &[&str] = &["read_file"];
+impl Verdict {
+    fn allow() -> Self {
+        Self { allow: true, outs: Vec::new(), note: None }
+    }
 
-/// The agent's own tools that are let through in Ask me because they touch nothing of the user's. agy's image tool
-/// makes a picture from words and writes it into its own folder for the conversation (measured on a process per
-/// message, where it needs no permission either: `command-refused-softly-then-image.ndjson`). Over ACP agy 1.5.15
-/// did not ask about it at all (`acp-image.wire`: the tool runs in a helper, `invoke_subagent`, started unasked), so
-/// this answer is for a version that does ask; one that names a path outside that folder is still refused.
-const OWN_FOLDER_ONLY: &[&str] = &["generate_image"];
+    fn refuse(why: String) -> Self {
+        let note = Some(format!("[Fridae refused a step of your last turn and the turn ended there: {why}]"));
+        Self { allow: false, outs: vec![Out::Error(why)], note }
+    }
+}
 
-/// Whether the app approves a command by itself in Ask me when every program in it is one the user allowed
-/// (`paths::command_allowed`). That check is written for `/bin/sh`, so it holds only where agy runs commands with
-/// that shell and no start-up file of the user's: see DEVELOPING.md for what was measured.
-pub const COMMANDS_BY_APP: bool = false;
-
-/// Whether agy asks before it reads a file outside the workspace (measured, DEVELOPING.md). Where it does not, the
-/// app cannot keep its reads to the chat's folders, so a web lookup is not let through without the user either:
-/// what was read anywhere could leave with it.
-pub const READS_ASKED: bool = true;
-
-/// A path as the checks compare it: absolute, symbolic links followed as far as the path exists (a Mac's /tmp is
-/// /private/tmp). Against `base` (Full auto: the workspace) a relative path is taken from there and `..` is worked
-/// out; without one, a relative path or one with `..` cannot be judged: None, and the request is refused.
+/// Resolves `path` to an absolute real path (following existing symlinks and `..` when `base` is given).
 fn resolve(path: &str, base: Option<&Path>) -> Option<PathBuf> {
     if path.contains('\0') || path.is_empty() {
         return None;
     }
-    // a file address names a file too (`file:///Users/x/a.txt`, `FILE:///...` alike); one with escapes in it, or
-    // on another computer (`file://host/...`), cannot be judged. On Windows `file:///C:/x` is `C:/x`.
     let path = match path.get(..7).filter(|p| p.eq_ignore_ascii_case("file://")).map(|_| &path[7..]) {
         Some(rest) if rest.contains('%') || !rest.starts_with('/') => return None,
         Some(rest) if drive_after_slash(rest) => &rest[1..],
         Some(rest) => rest,
         None => path,
     };
-    // the home folder: `~` alone, `~/...`, and on Windows `~\...` too. Another user's (`~ann/...`) or anything else
-    // after the `~` cannot be judged: taken as it is, it would pass for a name inside the workspace
     let home_rest = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\").filter(|_| cfg!(windows)));
     let mut p = match home_rest {
         Some(rest) => paths::home_dir().join(rest),
@@ -156,8 +97,6 @@ fn resolve(path: &str, base: Option<&Path>) -> Option<PathBuf> {
     }
     if p.components().any(|c| matches!(c, Component::ParentDir)) {
         base?;
-        // `..` is worked out where the path really is: the folder before it is followed through its links first, so
-        // `<ws>/link/../x` is judged where `link` really points, not inside the workspace
         let mut flat = PathBuf::new();
         for c in p.components() {
             match c {
@@ -173,7 +112,6 @@ fn resolve(path: &str, base: Option<&Path>) -> Option<PathBuf> {
     Some(paths::real_as_far_as_exists(&p))
 }
 
-/// Whether a file address's path is a Windows drive's after its leading `/` (`/C:/x`, `/c:\\x`).
 fn drive_after_slash(rest: &str) -> bool {
     let b = rest.as_bytes();
     b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' && (b.len() == 3 || b[3] == b'/' || b[3] == b'\\')
@@ -184,26 +122,12 @@ fn inside(p: &Path, dir: &Path) -> bool {
     if dir.as_os_str().is_empty() {
         return false;
     }
-    // Windows: `\` or `/`, any case of letters, with or without `\\?\`, are all one place there
-    if cfg!(windows) {
-        return under(&low(p), &low(&dir));
-    }
-    p.starts_with(&dir)
+    if cfg!(windows) { under(&low(p), &low(&dir)) } else { p.starts_with(&dir) }
 }
 
-fn low(p: &Path) -> String {
-    paths::compare_key(p)
-}
+fn low(p: &Path) -> String { paths::compare_key(p) }
+fn under(p: &str, q: &str) -> bool { under_key(p, q) }
 
-/// `p` is `q` or inside it, in any case of letters.
-fn under(p: &str, q: &str) -> bool {
-    !q.is_empty() && (p == q || p.starts_with(&(q.trim_end_matches('/').to_string() + "/")))
-}
-
-/// Why a path is one no file tool may write, if it is: one of the protected places or inside one, in any case of
-/// letters (on a disk that ignores case `CONFIG.JSON` is `config.json`, and where it does not, refusing the other
-/// spelling costs nothing); a hidden name directly in a folder of `hidden_in`, or that folder's `Library`; or a
-/// with `holding`, a place that *holds* one of these (a delete or a move of `work` takes `work/chats` with it).
 fn never_written(p: &Path, rules: &Rules, holding: bool) -> bool {
     let lp = low(p);
     let places: Vec<String> = rules.protected.iter().map(|q| low(&paths::real_as_far_as_exists(q))).collect();
@@ -211,13 +135,12 @@ fn never_written(p: &Path, rules: &Rules, holding: bool) -> bool {
         return true;
     }
     rules.hidden_in.iter().any(|h| {
-        let h = paths::real_as_far_as_exists(h);
-        let lh = low(&h);
+        let lh = low(&paths::real_as_far_as_exists(h));
         if lh.is_empty() {
             return false;
         }
         if holding && under(&lh, &lp) {
-            return true; // the folder itself, or one that holds it
+            return true;
         }
         match Path::new(&lp).strip_prefix(&lh).ok().and_then(|rest| rest.components().next()) {
             Some(Component::Normal(first)) => first.to_string_lossy().starts_with('.') || first == "library",
@@ -226,8 +149,6 @@ fn never_written(p: &Path, rules: &Rules, holding: bool) -> bool {
     })
 }
 
-/// A folder no file tool writes under in Ask me, anywhere in the path and in any case (`paths::ASK_ME_NEVER_UNDER`:
-/// `.git`, where a hook or an alias would run when an allowed `git` runs), if the path has one.
 fn ask_me_never(p: &Path) -> Option<&'static str> {
     p.components().find_map(|c| {
         let name = c.as_os_str().to_string_lossy().to_lowercase();
@@ -235,36 +156,27 @@ fn ask_me_never(p: &Path) -> Option<&'static str> {
     })
 }
 
-/// Whether text reads as a path: absolute, from the home folder, or with a Windows drive.
 fn path_like(s: &str) -> bool {
     let b = s.as_bytes();
-    s.starts_with('/') || s.starts_with('~') || s.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("file://")) || (b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/'))
+    s.starts_with('/') || s.starts_with('~') || s.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("file://")) || (b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/'))
 }
 
-/// An argument that holds what is written, not where: never read as a path, whatever it starts with.
 fn content_key(key: &str) -> bool {
     let k = key.to_lowercase();
     ["content", "text", "chunk", "code", "summary", "description", "instruction", "query", "pattern", "commandline"].iter().any(|w| k.contains(w))
 }
 
-/// An argument that names a file or folder, by its name as agy writes them (`Path`, `TargetFile`, `SearchPath`) or
-/// with an underscore (`file_path`); `profile` is not one. Where a move or a copy goes, or comes from, is one too
-/// (`Destination`, `target`, `from`, `to`), so a relative path under such a name is judged as well.
 fn path_key(key: &str) -> bool {
     let k = key.to_lowercase();
     if ["destination", "dest", "target", "source", "src", "from", "to"].iter().any(|w| k == *w || k.ends_with(&format!("_{w}"))) {
         return true;
     }
-    // (and as agy names them: `MoveTo`, `CopyFrom`, `FileDest`, `ImageSrc`)
     ["Path", "Paths", "File", "Files", "Dir", "Directory", "Folder", "Uri", "Destination", "Target", "Source", "To", "From", "Dest", "Src"].iter().any(|w| {
         let l = w.to_lowercase();
         key.ends_with(w) || k == l || k.ends_with(&format!("_{l}"))
     })
 }
 
-/// Every file or folder a tool call names: its `locations`, the files of the changes it shows (`content` of type
-/// `diff`), each argument named as a path, and any other argument that reads as one. Err when one of them cannot be
-/// judged (see `resolve`; a path argument that is not text).
 fn named_paths(tool: &Value, base: Option<&Path>) -> Result<Vec<PathBuf>, ()> {
     let mut texts: Vec<String> = Vec::new();
     for l in tool["locations"].as_array().into_iter().flatten() {
@@ -291,7 +203,6 @@ fn named_paths(tool: &Value, base: Option<&Path>) -> Result<Vec<PathBuf>, ()> {
                     walk(v, k, depth + 1, out)?;
                 }
             }
-            // a path argument that is a number or true, or arguments nested too deep to read
             Value::Number(_) | Value::Bool(_) if path_key(key) => return Err(()),
             Value::Array(_) | Value::Object(_) => return Err(()),
             _ => {}
@@ -299,32 +210,23 @@ fn named_paths(tool: &Value, base: Option<&Path>) -> Result<Vec<PathBuf>, ()> {
         Ok(())
     }
     walk(&tool["rawInput"], "", 0, &mut texts)?;
-    let mut out: Vec<PathBuf> = Vec::new();
+    let mut out = Vec::new();
     for t in texts {
-        // a web address under a key such as `Uri` is not a file
         if t.starts_with("http://") || t.starts_with("https://") {
             continue;
         }
-        let p = resolve(&t, base).ok_or(())?;
-        if !out.contains(&p) {
-            out.push(p);
-        }
+        push_unique(&mut out, resolve(&t, base).ok_or(())?);
     }
     Ok(out)
 }
 
-/// A tool call's name for the chat: its title as the agent gives it, cut short, with nothing that does not show.
 fn shown(tool: &Value) -> String {
     let t = tool["title"].as_str().filter(|t| !t.trim().is_empty()).or(tool["name"].as_str()).unwrap_or("something");
-    opencode::visible(&t.chars().take(120).collect::<String>())
+    opencode::visible(&clamp_chars(t, 120))
 }
 
-/// One of the app's tool servers' tools: agy names them `mcp_<server>_<tool>` (recorded for both of the app's
-/// servers). Returns (server, tool). The app's own server's tools all begin `rbx_`, so another server whose name
-/// only starts like it (`rbxkit_x`) is not taken for it.
 fn server_tool<'a>(name: &'a str, servers: &'a [String]) -> Option<(&'a str, &'a str)> {
     let rest = name.strip_prefix("mcp_")?;
-    // the longest server name first, so `Roblox_Studio` is never read as a server `Roblox`
     let mut by_len: Vec<&String> = servers.iter().collect();
     by_len.sort_by_key(|s| std::cmp::Reverse(s.len()));
     by_len
@@ -333,10 +235,6 @@ fn server_tool<'a>(name: &'a str, servers: &'a [String]) -> Option<(&'a str, &'a
         .filter(|(server, tool)| *server != "rbxkit" || tool.starts_with("rbx_"))
 }
 
-const STOPPED_THERE: &str = "Gemini stopped there.";
-
-/// The card for something the app does not let through by itself but the user may, one time: {command, shown,
-/// reason, once, no_once}, as `opencode::decide` makes them for a command.
 fn once_card(agent_id: &str, text: &str, reason: &str) -> Out {
     let no = opencode::not_offered(text);
     let card = vec![json!({"command": text, "shown": opencode::visible(text), "reason": reason, "once": no.is_none(), "no_once": no})];
@@ -344,48 +242,26 @@ fn once_card(agent_id: &str, text: &str, reason: &str) -> Out {
     Out::Refused(card)
 }
 
-/// What a web lookup asks for, as its card shows it and its one-time approval is kept by.
 fn lookup_text(tool: &Value) -> String {
     let raw = &tool["rawInput"];
     let what = ["Url", "url", "query", "Query"].iter().find_map(|k| raw[*k].as_str()).map(str::to_string).unwrap_or_else(|| raw.to_string());
-    format!("web lookup: {}", what.chars().take(250).collect::<String>())
+    format!("web lookup: {}", clamp_chars(&what, 250))
 }
 
-/// The app's answer to a permission request's `toolCall`, for a turn under `rules`, in the conversation `session`.
-/// `allowed`: the programs the user allowed, from the app's memory now.
-///
-/// Every mode: a request that cannot be read is refused (no tool call, no id, arguments that are no object); so is a
-/// change of the session's mode; the app's tool servers' tools pass.
-///
-/// Full auto and Studio: everything else passes except a file tool's write to what no file tool may write
-/// (`never_written`), a write that does not say where, and a tool that names a path the app cannot judge.
-///
-/// Ask me: a command passes when the user said that exact command may run once, or, where the app may approve
-/// commands by itself (`COMMANDS_BY_APP`), when every program in it is one the user allowed, written plainly
-/// (`paths::command_allowed`); a write passes inside the chat's workspace, or the agent's own scratch folder for
-/// this conversation, and never under `.git` or to what no file tool may write; a read, should the agent ask,
-/// inside the chat's folders; a web lookup only where the agent's reads are asked about (`READS_ASKED`), else when
-/// the user said that lookup may run once. Everything else is refused.
+/// Evaluates an ACP `session/request_permission` `toolCall` against `rules` and `allowed` programs.
 pub fn decide(tool: &Value, rules: &Rules, session: &str, allowed: &[String]) -> Verdict {
-    let allow = || Verdict { allow: true, outs: Vec::new(), note: None };
-    let refuse = |why: String| Verdict { allow: false, note: Some(format!("[Fridae refused a step of your last turn and the turn ended there: {why}]")), outs: vec![Out::Error(why)] };
+    let nope = |m: String| Verdict::refuse(format!("{m} {STOPPED_THERE}"));
     if !tool.is_object() || tool["toolCallId"].as_str().is_none_or(str::is_empty) {
-        return refuse(format!("Gemini asked to do something Fridae could not read, so it was refused. {STOPPED_THERE}"));
+        return nope("Gemini asked to do something Fridae could not read, so it was refused.".into());
     }
-    let what = shown(tool);
-    let name = tool["name"].as_str().unwrap_or("");
-    let kind = tool["kind"].as_str().unwrap_or("");
-    let raw = &tool["rawInput"];
+    let (what, name, kind, raw) = (shown(tool), tool["name"].as_str().unwrap_or(""), tool["kind"].as_str().unwrap_or(""), &tool["rawInput"]);
     if !(raw.is_object() || raw.is_null()) {
-        return refuse(format!("Gemini asked to use \"{what}\" in a way Fridae could not read, so it was refused. {STOPPED_THERE}"));
+        return nope(format!("Gemini asked to use \"{what}\" in a way Fridae could not read, so it was refused."));
     }
-    // the app answers requests only in the mode in which every step asks
     if kind == "switch_mode" {
-        return refuse(format!("Gemini asked to change how it asks before its steps (\"{what}\"), which Fridae never lets it, so it was refused. {STOPPED_THERE}"));
+        return nope(format!("Gemini asked to change how it asks before its steps (\"{what}\"), which Fridae never lets it, so it was refused."));
     }
     if let Some((server, t)) = server_tool(name, &rules.servers) {
-        // Ask me: the app's tools that run code the AI writes are a command by another name, and run only when the
-        // user allowed them by name (the card offers it, as for a program; `opencode::RUNS_CODE`)
         if let Some(code) = opencode::RUNS_CODE.iter().find(|c| server == "rbxkit" && t == **c).filter(|c| !rules.full && !allowed.iter().any(|a| a == **c)) {
             return Verdict {
                 allow: false,
@@ -393,69 +269,43 @@ pub fn decide(tool: &Value, rules: &Rules, session: &str, allowed: &[String]) ->
                 note: Some(format!("[Fridae did not run {code} in your last turn, and the turn ended there: it runs code, as a command does, and the user has not allowed it. The user was shown it and may allow it. Do not try it another way.]")),
             };
         }
-        return allow();
+        return Verdict::allow();
     }
-    // the user switched image generation off for agents: its own image tool, and the helper agy runs it in, are
-    // refused in every mode (agy 1.5.15 asks about neither, `acp-image.wire`; this is for a version that does, and
-    // Gemini is told in its standing text not to use the tool)
-    let image_tool = OWN_FOLDER_ONLY.contains(&name) || (name == "invoke_subagent" && raw["TypeName"] == "image-generator");
-    if image_tool && !rules.images {
-        return refuse(format!("Gemini asked to generate an image, which you have switched off for agents in Setup, Images (\"Agents may generate images with Gemini\"), so it was refused. {STOPPED_THERE}"));
+    if (OWN_FOLDER_ONLY.contains(&name) || (name == "invoke_subagent" && raw["TypeName"] == "image-generator")) && !rules.images {
+        return nope("Gemini asked to generate an image, which you have switched off for agents in Setup, Images (\"Agents may generate images with Gemini\"), so it was refused.".into());
     }
     let command = raw["CommandLine"].as_str();
     let is_command = command.is_some() || kind == "execute" || name == "run_command";
     let writes = matches!(kind, "edit" | "delete" | "move") || WRITERS.contains(&name);
     let reads = !writes && (matches!(kind, "read" | "search") || READERS.contains(&name));
-    let workspace = rules.writes.first().map(PathBuf::as_path);
-    let named = named_paths(tool, if rules.full { workspace } else { None });
-    // its own scratch folder for this conversation
+    let named = named_paths(tool, rules.full.then(|| rules.writes.first().map(PathBuf::as_path)).flatten());
     let scratch = rules.agent_dir.join("brain").join(session);
     let own_scratch = |p: &Path| !session.is_empty() && session.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && inside(p, &scratch);
     let own = |p: &Path| !own_scratch(p) && never_written(p, rules, true);
-    let own_file = "which no AI's file tools may change (Fridae's own files, hidden files in your home folder)";
-    // a place that holds a sign-in or a key: refused in every mode, for any tool that names it, and a search over a
-    // folder that holds one (the agent's own scratch folder for this conversation excepted: a second account's lies
-    // inside one)
     let secret = |p: &Path| {
         let lp = low(p);
         !own_scratch(p) && rules.secrets.iter().map(|q| low(&paths::real_as_far_as_exists(q))).any(|q| under(&lp, &q) || (kind == "search" && under(&q, &lp)))
     };
-    if let Ok(found) = &named
-        && let Some(p) = found.iter().find(|p| secret(p))
-    {
-        return refuse(format!("Gemini tried to use {}, where Fridae keeps a sign-in or a key, which no AI may read or change, so it was refused. {STOPPED_THERE}", p.display()));
-    }
-    if rules.full {
-        if is_command {
-            return allow();
-        }
-        // a read whose paths cannot all be judged is refused too: what it names may be a sign-in the check above
-        // could not see
-        return match named {
-            Ok(_) if reads => allow(),
-            Ok(paths) if writes && paths.is_empty() => refuse(format!("Gemini asked to change a file without saying which (\"{what}\"), so it was refused. {STOPPED_THERE}")),
-            Ok(paths) => match paths.iter().find(|p| own(p)) {
-                Some(p) => refuse(format!("Gemini tried to write {}, {own_file}, so it was refused. {STOPPED_THERE}", p.display())),
-                None => allow(),
-            },
-            Err(()) => refuse(format!("Gemini asked to use \"{what}\" on a path Fridae could not check, so it was refused. {STOPPED_THERE}")),
-        };
+    if let Ok(found) = &named && let Some(p) = found.iter().find(|p| secret(p)) {
+        return nope(format!("Gemini tried to use {}, where Fridae keeps a sign-in or a key, which no AI may read or change, so it was refused.", p.display()));
     }
     if is_command {
+        if rules.full {
+            return Verdict::allow();
+        }
         let Some(command) = command.filter(|c| !c.trim().is_empty()) else {
-            return refuse(format!("Gemini asked to run a command Fridae could not read (\"{what}\"), so it was refused. {STOPPED_THERE}"));
+            return nope(format!("Gemini asked to run a command Fridae could not read (\"{what}\"), so it was refused."));
         };
         let request = [command.to_string()];
         if opencode::take_once(&rules.agent_id, "shell", &request, if COMMANDS_BY_APP { allowed } else { &[] }) {
-            return allow();
+            return Verdict::allow();
         }
         let d = opencode::decide("shell", &request, allowed);
         if d.once && COMMANDS_BY_APP {
-            return allow();
+            return Verdict::allow();
         }
         let mut outs = Vec::new();
         if d.once {
-            // its programs are allowed, but here the app does not approve a command by itself
             outs.push(once_card(&rules.agent_id, command, "Fridae cannot check how Gemini's own shell would run it, so on Gemini every command is asked about, also for programs you have allowed."));
         }
         if !d.blocked.is_empty() {
@@ -468,108 +318,93 @@ pub fn decide(tool: &Value, rules: &Rules, session: &str, allowed: &[String]) ->
         if outs.is_empty() {
             outs.push(Out::Error(format!("Gemini tried to run a command that is not allowed here (\"{what}\"). {STOPPED_THERE}")));
         }
-        return Verdict { allow: false, outs, note: Some(format!("[Fridae did not run this command of your last turn, and the turn ended there: {}. The user was shown it and may allow it. Do not try it another way.]", command.chars().take(300).collect::<String>())) };
+        return Verdict {
+            allow: false,
+            outs,
+            note: Some(format!("[Fridae did not run this command of your last turn, and the turn ended there: {}. The user was shown it and may allow it. Do not try it another way.]", clamp_chars(command, 300))),
+        };
     }
     let Ok(paths) = named else {
-        return refuse(format!("Gemini asked to use \"{what}\" on a path Fridae could not check, so it was refused. {STOPPED_THERE}"));
+        return nope(format!("Gemini asked to use \"{what}\" on a path Fridae could not check, so it was refused."));
     };
+    if rules.full && reads {
+        return Verdict::allow();
+    }
+    if writes && paths.is_empty() {
+        return nope(format!("Gemini asked to change a file without saying which (\"{what}\"), so it was refused."));
+    }
+    if (rules.full || writes) && let Some(p) = paths.iter().find(|p| own(p)) {
+        return nope(format!("Gemini tried to write {}, which no AI's file tools may change (Fridae's own files, hidden files in your home folder), so it was refused.", p.display()));
+    }
+    if rules.full {
+        return Verdict::allow();
+    }
     if writes {
-        if paths.is_empty() {
-            return refuse(format!("Gemini asked to change a file without saying which (\"{what}\"), so it was refused. {STOPPED_THERE}"));
-        }
-        if let Some(p) = paths.iter().find(|p| own(p)) {
-            return refuse(format!("Gemini tried to write {}, {own_file}, so it was refused. {STOPPED_THERE}", p.display()));
-        }
         if let Some((p, n)) = paths.iter().filter(|p| !own_scratch(p)).find_map(|p| ask_me_never(p).map(|n| (p, n))) {
-            return refuse(format!("Gemini tried to write {}, inside a {n} folder, which no file tool may change in Ask me (what is written there can run when an allowed program does), so it was refused. {STOPPED_THERE}", p.display()));
+            return nope(format!("Gemini tried to write {}, inside a {n} folder, which no file tool may change in Ask me (what is written there can run when an allowed program does), so it was refused.", p.display()));
         }
         return match paths.iter().find(|p| !(rules.writes.iter().any(|d| inside(p, d)) || own_scratch(p))) {
-            Some(p) => refuse(format!("Gemini tried to write {}, which is outside this chat's folder, so it was refused. {STOPPED_THERE} In Ask me it writes only in the chat's own folder or its game.", p.display())),
-            None => allow(),
+            Some(p) => Verdict::refuse(format!("Gemini tried to write {}, which is outside this chat's folder, so it was refused. {STOPPED_THERE} In Ask me it writes only in the chat's own folder or its game.", p.display())),
+            None => Verdict::allow(),
         };
     }
     if reads {
-        // never the app's own settings, other chats or the copies' folder, wherever the chat's folders lie
         let may = |p: &Path| (rules.writes.iter().chain(&rules.reads).any(|d| inside(p, d)) && !never_written(p, rules, false)) || own_scratch(p);
         if paths.is_empty() {
-            return refuse(format!("Gemini asked to read something without saying where (\"{what}\"), so it was refused. {STOPPED_THERE}"));
+            return nope(format!("Gemini asked to read something without saying where (\"{what}\"), so it was refused."));
         }
         return match paths.iter().find(|p| !may(p)) {
-            Some(p) => refuse(format!("Gemini tried to read {}, which is outside this chat's folders, so it was refused. {STOPPED_THERE}", p.display())),
-            None => allow(),
+            Some(p) => nope(format!("Gemini tried to read {}, which is outside this chat's folders, so it was refused.", p.display())),
+            None => Verdict::allow(),
         };
     }
     if kind == "fetch" && paths.is_empty() {
         if READS_ASKED {
-            return allow();
+            return Verdict::allow();
         }
         let text = lookup_text(tool);
         if opencode::take_exact(&rules.agent_id, &text) {
-            return allow();
+            return Verdict::allow();
         }
         let card = once_card(&rules.agent_id, &text, "on this connection Gemini can read files anywhere on this computer without asking, so what it sends to the web is asked about each time.");
         return Verdict { allow: false, outs: vec![card], note: Some("[Fridae did not let your last turn look something up on the web, and the turn ended there. The user was shown it and may allow it.]".into()) };
     }
-    // (the picture's name is no path argument, so it is judged here: a plain name, nothing that leaves the folder)
-    let plain_name = match &raw["ImageName"] {
-        Value::Null => true,
-        Value::String(n) => !n.contains(['/', '\\']) && !n.contains(".."),
-        _ => false,
-    };
+    let plain_name = matches!(&raw["ImageName"], Value::Null) || raw["ImageName"].as_str().is_some_and(|n| !n.contains(['/', '\\']) && !n.contains(".."));
     if OWN_FOLDER_ONLY.contains(&name) && plain_name && paths.iter().all(|p| own_scratch(p)) {
-        return allow();
+        return Verdict::allow();
     }
-    refuse(format!("Gemini asked to use \"{what}\", which Fridae does not let it do in Ask me, so it was refused. {STOPPED_THERE} Ask again, and tell it to use the building tools."))
+    Verdict::refuse(format!("Gemini asked to use \"{what}\", which Fridae does not let it do in Ask me, so it was refused. {STOPPED_THERE} Ask again, and tell it to use the building tools."))
 }
 
-/// The answer to send for a permission request: the option of the right kind among those the agent offers (agy:
-/// `allow`/`deny`; other agents name them otherwise, but all give the `kind`). Never an "always" option: each call is
-/// asked about. When the agent offers no way to say no, the request is answered as cancelled; when it offers no way
-/// to say yes once, the answer is no.
 fn answer(options: &Value, allow: bool) -> Value {
     let pick = |kind: &str| options.as_array().into_iter().flatten().find(|o| o["kind"] == kind).and_then(|o| o["optionId"].as_str()).map(str::to_string);
-    let chosen = if allow { pick("allow_once") } else { None }.or_else(|| pick("reject_once"));
-    match chosen {
+    match if allow { pick("allow_once") } else { None }.or_else(|| pick("reject_once")) {
         Some(id) => json!({"outcome": {"outcome": "selected", "optionId": id}}),
         None => cancelled(),
     }
 }
 
-/// The answer to a request that came after Stop, or that the agent gave no way to say no to.
 fn cancelled() -> Value {
     json!({"outcome": {"outcome": "cancelled"}})
 }
 
 // ------------------------------------------------------------------ a turn's updates
 
-/// Whether a line is work the agent began by itself when it comes with no turn of the app's on the process: the
-/// agent speaking, a tool call starting, or a permission request (`live::Live` ends the process at such a line).
-/// Measured: a turn ended with a command still running in the background, and when the command ended agy asked the
-/// model again and wrote an answer nobody had asked for (`tests/fixtures/gemini/acp-background.wire`). What trails a
-/// turn (a tool's last `tool_call_update`, usage, the title) is not such work.
+/// True when an ACP line received outside an active turn indicates unsolicited agent work.
 pub fn stray(line: &[u8]) -> bool {
     let Ok(m) = serde_json::from_slice::<Value>(line) else { return false };
     let update = m["params"]["update"]["sessionUpdate"].as_str().unwrap_or("");
     m["method"] == "session/request_permission" || (m["method"] == "session/update" && matches!(update, "tool_call" | "agent_message_chunk" | "agent_thought_chunk"))
 }
 
-fn config_value_in<'a>(options: &'a Value, id: &str) -> Option<&'a str> {
-    options.as_array()?.iter().find(|o| o["id"] == id)?.get("currentValue")?.as_str()
-}
+fn config_value_in<'a>(options: &'a Value, id: &str) -> Option<&'a str> { options.as_array()?.iter().find(|o| o["id"] == id)?.get("currentValue")?.as_str() }
+fn mode_in(options: &Value) -> Option<&str> { config_value_in(options, "mode") }
 
-/// The mode a session is in, as a list of its options says (`configOptions`), when it says.
-fn mode_in(options: &Value) -> Option<&str> {
-    config_value_in(options, "mode")
-}
-
-/// Reads one turn's `session/update`s into what the chat shows. Text arrives in pieces and is shown whole: before the
-/// next tool call, and at the turn's end.
+/// Translates one ACP turn's `session/update` notifications into normalized `Out` events.
+#[derive(Default)]
 pub struct Turn {
     agent: Agent,
-    /// Full auto or Studio (Cursor: a refused program gets no card there)
     full: bool,
-    /// Cursor: each tool call's kind and command as its updates gave them, the calls already shown in the chat, the
-    /// app's tools by call, and the programs refused in this turn (the card, shown at the turn's end)
     kinds: HashMap<String, String>,
     commands: HashMap<String, String>,
     named: HashSet<String>,
@@ -580,46 +415,31 @@ pub struct Turn {
     thought_buf: String,
     seen: HashSet<String>,
     open: HashSet<String>,
-    /// open calls of the app's tools that wait long on purpose (`paths::waits_long`)
     long: HashSet<String>,
-    /// where the app's tool server notes the pictures of each result (`Spec::pictures`), and how many of its lines
-    /// have been shown
     pictures: Option<PathBuf>,
     pictures_seen: usize,
-    /// agy: the pictures its own image tool leaves in its folder for the conversation (`watch`)
     made: antigravity::Generated,
-    /// the agent said something or called a tool
     pub began: bool,
-    /// Cursor: it thought about the message (so the turn used something, also when it was stopped before it spoke)
     thought: bool,
     said: bool,
     lead_flushed: bool,
     quota_err: Option<String>,
     compacted: bool,
     generated_pics: bool,
-    /// a request of this turn was refused by the app (the agent then ends the turn without a word)
     pub refused: bool,
-    /// the session was seen in a mode other than `default`
     pub mode_lost: bool,
 }
 
 impl Turn {
     #[cfg(test)]
-    pub fn new(servers: &[String], pictures: Option<&Path>) -> Turn {
-        Turn::of(Agent::Agy, false, servers, pictures)
-    }
-
+    pub fn new(servers: &[String], pictures: Option<&Path>) -> Turn { Turn::of(Agent::Agy, false, servers, pictures) }
     pub fn of(agent: Agent, full: bool, servers: &[String], pictures: Option<&Path>) -> Turn {
-        Turn { agent, full, kinds: HashMap::new(), commands: HashMap::new(), named: HashSet::new(), tools: HashMap::new(), blocked: Vec::new(), servers: servers.to_vec(), text: String::new(), thought_buf: String::new(), seen: HashSet::new(), open: HashSet::new(), long: HashSet::new(), pictures: pictures.map(Path::to_path_buf), pictures_seen: 0, made: antigravity::Generated::default(), began: false, thought: false, said: false, lead_flushed: false, quota_err: None, compacted: false, generated_pics: false, refused: false, mode_lost: false }
+        Turn { agent, full, servers: servers.to_vec(), pictures: pictures.map(Path::to_path_buf), ..Default::default() }
     }
+    pub fn watch(&mut self, dir: PathBuf) { self.made.watch(dir); }
+    pub fn tool_open(&self) -> bool { !self.open.is_empty() }
+    pub fn long_open(&self) -> bool { !self.long.is_empty() }
 
-    /// agy's folder for this conversation (`antigravity::conversation_dir`): an image file that appears there during
-    /// the turn is one its own image tool made, and is shown in the chat as a process per message shows it.
-    pub fn watch(&mut self, dir: PathBuf) {
-        self.made.watch(dir);
-    }
-
-    /// The pictures agy's image tool made since the last look.
     fn generated(&mut self, ended: bool, out: &mut Vec<Out>) {
         let pictures = self.made.fresh(ended);
         if !pictures.is_empty() {
@@ -628,42 +448,43 @@ impl Turn {
         }
     }
 
-    pub fn tool_open(&self) -> bool {
-        !self.open.is_empty()
-    }
-
-    /// One of the app's tools that wait long on purpose is open (the stall guard then does not count the quiet).
-    pub fn long_open(&self) -> bool {
-        !self.long.is_empty()
-    }
-
-    /// The pictures the app's tool server noted since the last look: one line per tool result, `{"images": [..]}`.
-    /// A tool server's result does not come over ACP (measured), so `rbxkit_mcp.py` writes the image files of each
-    /// result here (FRIDAE_TOOL_PICTURES). Shown as the per-message path shows them (`pictures_in`: files that
-    /// exist, the ones for looking at first, two at most). A file that is missing or does not read shows nothing.
     fn new_pictures(&mut self) -> Vec<String> {
         let Some(text) = self.pictures.as_ref().and_then(|p| std::fs::read_to_string(p).ok()) else { return Vec::new() };
         let lines: Vec<&str> = text.lines().collect();
         let fresh = lines.get(self.pictures_seen..).unwrap_or(&[]);
         self.pictures_seen = lines.len();
-        let named: Vec<String> = fresh
-            .iter()
-            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        let named: Vec<String> = fresh.iter().filter_map(|l| serde_json::from_str::<Value>(l).ok())
             .flat_map(|v| v["images"].as_array().cloned().unwrap_or_default())
-            .filter_map(|p| p.as_str().map(str::to_string))
-            .collect();
+            .filter_map(|p| p.as_str().map(str::to_string)).collect();
         antigravity::pictures_in(&named.join("\n"))
     }
 
-    fn flush_thought(&mut self, out: &mut Vec<Out>) {
-        let th = std::mem::take(&mut self.thought_buf);
-        if !th.trim().is_empty() {
-            out.push(Out::Thinking(th.trim_end().to_string()));
+    fn track_tool_status(&mut self, id: &str, status: &str, our_tool: Option<&str>, check_generated: bool, out: &mut Vec<Out>) {
+        match status {
+            "completed" | "failed" => {
+                self.open.remove(id);
+                self.long.remove(id);
+                if our_tool.is_some_and(|t| t.starts_with("rbx_")) {
+                    let pictures = self.new_pictures();
+                    if !pictures.is_empty() && status == "completed" {
+                        out.push(Out::Pictures(pictures));
+                    }
+                }
+                if check_generated {
+                    self.generated(false, out);
+                }
+            }
+            _ => {
+                self.open.insert(id.to_string());
+                if our_tool.is_some_and(paths::waits_long) {
+                    self.long.insert(id.to_string());
+                }
+            }
         }
     }
 
     fn flush(&mut self, out: &mut Vec<Out>) {
-        self.flush_thought(out);
+        flush_thought(&mut self.thought_buf, out);
         let text = std::mem::take(&mut self.text);
         let flushed_before = std::mem::replace(&mut self.lead_flushed, false);
         if text.trim().is_empty() {
@@ -682,33 +503,17 @@ impl Turn {
         out.push(Out::Text(text.trim_end().to_string()));
     }
 
-    /// One `session/update` (its `update` part).
+    /// Processes one `session/update` payload.
     pub fn feed(&mut self, u: &Value) -> Vec<Out> {
         let mut out = Vec::new();
         match u["sessionUpdate"].as_str().unwrap_or("") {
             "agent_message_chunk" => {
                 if let Some(piece) = u["content"]["text"].as_str().filter(|_| u["content"]["type"] == "text") {
-                    self.flush_thought(&mut out);
+                    flush_thought(&mut self.thought_buf, &mut out);
                     self.began = true;
-                    self.text.push_str(piece);
-                    if self.agent == Agent::Agy {
-                        if !self.lead_flushed {
-                            if !antigravity::could_be_quota_prefix(&self.text) {
-                                self.lead_flushed = true;
-                                if !self.text.is_empty() {
-                                    out.push(Out::TextDelta(self.text.clone()));
-                                }
-                            }
-                        } else if !piece.is_empty() {
-                            out.push(Out::TextDelta(piece.to_string()));
-                        }
-                    } else if !piece.is_empty() {
-                        out.push(Out::TextDelta(piece.to_string()));
-                    }
+                    antigravity::stream_text_delta(&mut self.text, &mut self.lead_flushed, piece, self.agent == Agent::Agy, &mut out);
                 }
             }
-            // Stream thinking text live (`Out::ThinkingDelta`) across both Gemini ACP and Cursor ACP while
-            // still flushing completed thought blocks before prose, tool calls, or turn finish.
             "agent_thought_chunk" => {
                 let first = !std::mem::replace(&mut self.thought, true);
                 let piece = u["content"]["text"].as_str().or_else(|| u["content"].as_str()).filter(|s| !s.is_empty());
@@ -732,60 +537,23 @@ impl Turn {
                 let ours = server_tool(name, &servers);
                 if self.seen.insert(id.to_string()) {
                     self.flush(&mut out);
-                    // it reads each tool's description file before calling it: not worth a line in the chat
                     let housekeeping = u["rawInput"]["Path"].as_str().or(u["locations"][0]["path"].as_str()).is_some_and(|p| p.replace('\\', "/").contains("/antigravity-cli/mcp/"));
-                    // its image tool runs in a helper of its own (recorded, `acp-image.wire`: `invoke_subagent` with
-                    // `rawInput.TypeName: image-generator`), shown as the tool it is
                     let image = name == "invoke_subagent" && u["rawInput"]["TypeName"] == "image-generator";
-                    let detail = if u["rawInput"].as_object().is_some_and(|o| !o.is_empty()) {
-                        Some(u["rawInput"].clone())
-                    } else {
-                        u["title"].as_str().filter(|t| !t.trim().is_empty() && *t != name).map(|t| json!({"title": t}))
-                    };
                     match ours {
-                        // named as Claude Code, Cursor and OpenCode name a server's tool, with what it was asked
                         Some((server, tool)) => out.push(Out::ToolArgs(format!("mcp__{server}__{tool}"), u["rawInput"].clone())),
                         None if image => out.push(Out::Tool("generate_image".into())),
-                        None if !name.is_empty() && !housekeeping => match detail {
-                            Some(args) => out.push(Out::ToolArgs(name.to_string(), args)),
-                            None => out.push(Out::Tool(name.to_string())),
-                        },
+                        None if !name.is_empty() && !housekeeping => push_tool_out(&mut out, name.to_string(), tool_detail(&u["rawInput"], u["title"].as_str(), name)),
                         None => {}
                     }
                 }
-                match u["status"].as_str().unwrap_or("") {
-                    "completed" | "failed" => {
-                        self.open.remove(id);
-                        self.long.remove(id);
-                        // the pictures the app's own tools made, from the tool server's notes (a failed call's are
-                        // passed over, so they are never taken for the next call's)
-                        if ours.is_some_and(|(_, t)| t.starts_with("rbx_")) {
-                            let pictures = self.new_pictures();
-                            if !pictures.is_empty() && u["status"] == "completed" {
-                                out.push(Out::Pictures(pictures));
-                            }
-                        }
-                        self.generated(false, &mut out);
-                    }
-                    _ => {
-                        self.open.insert(id.to_string());
-                        if ours.is_some_and(|(_, t)| paths::waits_long(t)) {
-                            self.long.insert(id.to_string());
-                        }
-                    }
-                }
+                self.track_tool_status(id, u["status"].as_str().unwrap_or(""), ours.map(|(_, t)| t), true, &mut out);
             }
-            // agy says what the conversation has used after each of the model's steps (recorded: also right after
-            // its image helper reported back): a moment to look for the picture, and the chat's context meter
-            // (`{used, size}`: tokens in use, and the context's size)
             "usage_update" => {
                 if let Some(used) = u["used"].as_u64() {
                     out.push(Out::Context { used, max: u["size"].as_u64().filter(|n| *n > 0) });
                 }
-                self.generated(false, &mut out)
+                self.generated(false, &mut out);
             }
-            // the agent compacting its own context (ACP's `compaction_update`, as t3code's ACP adapter reads it):
-            // in progress, completed, or failed / cancelled with its reason
             "compaction_update" => {
                 self.compacted = true;
                 let (state, error) = match u["status"].as_str().unwrap_or("") {
@@ -800,26 +568,13 @@ impl Turn {
                 out.push(Out::Compaction { state: "running", error: None });
             }
             "available_commands_update" => out.push(Out::Commands(command_names(u))),
-            "config_option_update" => {
-                if mode_in(&u["configOptions"]).is_some_and(|m| m != "default") {
-                    self.mode_lost = true;
-                }
-            }
-            "current_mode_update" => {
-                if u["currentModeId"].as_str().is_some_and(|m| m != "default") {
-                    self.mode_lost = true;
-                }
-            }
+            "config_option_update" if mode_in(&u["configOptions"]).is_some_and(|m| m != "default") => self.mode_lost = true,
+            "current_mode_update" if u["currentModeId"].as_str().is_some_and(|m| m != "default") => self.mode_lost = true,
             _ => {}
         }
         out
     }
 
-    /// Cursor's tool call or its update (recorded shapes, `tests/fixtures/cursor/acp-*.wire`). A call is told by its
-    /// `kind` when it comes (`execute` with `rawInput.command`, `edit`, `read`, `search`...); a tool server's comes as
-    /// `kind: other`, `title: "MCP: tool"` and is named only by the update after it (`rawInput: {providerIdentifier,
-    /// toolName, args}`), so each is shown once, as soon as it can be named, by the names a process per message
-    /// gives (`cursor::Turn`). Its own bookkeeping (reading a tool's description, to-dos) is not sent at all.
     fn cursor_tool(&mut self, u: &Value, out: &mut Vec<Out>) {
         let Some(id) = u["toolCallId"].as_str().filter(|s| !s.is_empty()) else { return };
         self.began = true;
@@ -839,80 +594,42 @@ impl Turn {
         }
         let ours = self.tools.get(id).and_then(|n| n.strip_prefix("mcp__")).and_then(|n| n.split_once("__")).filter(|(server, _)| self.servers.iter().any(|s| s == server)).map(|(_, tool)| tool.to_string());
         if !self.named.contains(id) {
-            let detail = if raw.as_object().is_some_and(|o| !o.is_empty()) {
-                Some(raw.clone())
-            } else {
-                u["title"].as_str().filter(|t| !t.trim().is_empty()).map(|t| json!({"title": t}))
-            };
-            let with_detail = |tool: &str| match &detail {
-                Some(args) => Out::ToolArgs(tool.into(), args.clone()),
-                None => Out::Tool(tool.into()),
-            };
-            let shown = match (self.tools.get(id), self.kinds.get(id).map(String::as_str).unwrap_or("")) {
-                (Some(name), _) => Some(Out::ToolArgs(name.clone(), raw["args"].clone())),
-                (None, "execute") => Some(with_detail("run_command")),
-                (None, "edit") => Some(with_detail("Edit")),
-                (None, "delete") => Some(with_detail("Delete")),
-                (None, "move") => Some(with_detail("Move")),
-                (None, "read") => Some(with_detail("Read")),
-                (None, "search") => Some(with_detail("Grep")),
-                (None, "fetch") => Some(with_detail("WebFetch")),
-                // `other` before its name has come, or its thinking: nothing yet
-                _ => None,
-            };
-            if let Some(o) = shown {
+            if let Some(name) = self.tools.get(id) {
                 self.named.insert(id.to_string());
-                out.push(o);
+                out.push(Out::ToolArgs(name.clone(), raw["args"].clone()));
+            } else if let Some(label) = match self.kinds.get(id).map(String::as_str).unwrap_or("") {
+                "execute" => Some("run_command"),
+                "edit" => Some("Edit"),
+                "delete" => Some("Delete"),
+                "move" => Some("Move"),
+                "read" => Some("Read"),
+                "search" => Some("Grep"),
+                "fetch" => Some("WebFetch"),
+                _ => None,
+            } {
+                self.named.insert(id.to_string());
+                push_tool_out(out, label.into(), tool_detail(raw, u["title"].as_str(), ""));
             }
         }
-        match u["status"].as_str().unwrap_or("") {
-            "completed" | "failed" => {
-                self.open.remove(id);
-                self.long.remove(id);
-                if ours.as_deref().is_some_and(|t| t.starts_with("rbx_")) {
-                    let pictures = self.new_pictures();
-                    if !pictures.is_empty() && u["status"] == "completed" {
-                        out.push(Out::Pictures(pictures));
-                    }
-                }
-            }
-            _ => {
-                self.open.insert(id.to_string());
-                if ours.as_deref().is_some_and(paths::waits_long) {
-                    self.long.insert(id.to_string());
-                }
-            }
-        }
+        self.track_tool_status(id, u["status"].as_str().unwrap_or(""), ours.as_deref(), false, out);
     }
 
-    /// Cursor's permission request, which comes only for what its own allow list and rules did not let through
-    /// (measured: a program not on the list, with the text `Not in allowlist: <program>`; a file-tool write outside
-    /// the workspace folders, with the file in a `diff`). The answer is always no, as a process per message refuses
-    /// the same things; a program is kept for the card that offers to allow it (Ask me), shown at the turn's end. The
-    /// request has no `rawInput`: the command is the one the call's `tool_call` gave, else its title, which is the
-    /// command between backquotes.
     fn cursor_request(&mut self, tool: &Value) -> Verdict {
         let id = tool["toolCallId"].as_str().unwrap_or("");
         let kind = tool["kind"].as_str().or(self.kinds.get(id).map(String::as_str)).unwrap_or("");
         if kind == "execute" && !self.full {
-            // the command: what the call's `tool_call` gave, else the title when it is a command between backquotes
             let titled = tool["title"].as_str().map(str::trim).and_then(|t| t.strip_prefix('`')).and_then(|t| t.strip_suffix('`')).map(str::to_string);
             let command = self.commands.get(id).cloned().or(titled).unwrap_or_default();
-            // the programs: the ones Cursor says are missing (recorded: `Not in allowlist: curl, git --version`, each
-            // part of the command that its list does not cover, a path such as `./git` among them), else the
-            // command's first
             let missing: Vec<String> = tool["content"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(|c| c["content"]["text"].as_str())
-                .filter_map(|t| t.trim().strip_prefix("Not in allowlist:"))
-                .flat_map(|list| list.split(',').filter_map(paths::program_name).collect::<Vec<_>>())
+                .filter_map(|c| c["content"]["text"].as_str()?.trim().strip_prefix("Not in allowlist:"))
+                .flat_map(|list| list.split(',').filter_map(paths::program_name))
                 .collect();
-            let names = if missing.is_empty() { paths::program_name(&command).into_iter().collect() } else { missing };
-            for name in names {
-                if !command.is_empty() && !self.blocked.iter().any(|b| b["name"] == name) {
-                    self.blocked.push(json!({"name": name, "command": command.chars().take(200).collect::<String>()}));
+            if !command.is_empty() {
+                for name in if missing.is_empty() { paths::program_name(&command).into_iter().collect() } else { missing } {
+                    push_blocked(&mut self.blocked, &name, &command);
                 }
             }
         }
@@ -921,152 +638,109 @@ impl Turn {
         Verdict { allow: false, outs: Vec::new(), note: None }
     }
 
-    /// Whether a Cursor request is let through (never), for tests outside this file.
     #[cfg(test)]
     pub fn cursor_request_for_test(&mut self, tool: &Value) -> bool {
         self.cursor_request(tool).allow
     }
 
-    /// The end of a Cursor turn: the card for the programs it was refused, and the turn noted as one whose usage
-    /// Cursor did not report (the prompt's answer is `{stopReason}` alone).
-    fn cursor_finish(&mut self, answer: &Value, out: &mut Vec<Out>) {
-        if !self.blocked.is_empty() {
+    /// Translates the final `session/prompt` response into usage, error/stop events, and `Out::Finished`.
+    pub fn finish(&mut self, answer: &Value) -> Vec<Out> {
+        let mut out = Vec::new();
+        self.flush(&mut out);
+        let cursor = self.agent == Agent::Cursor;
+        let label = if cursor { "Cursor" } else { "Gemini" };
+        if cursor && !self.blocked.is_empty() {
             out.push(Out::Blocked(std::mem::take(&mut self.blocked)));
         }
         if let Some(e) = answer.get("error") {
             let said = said_in(e);
-            out.push(Out::Failed(if signed_out(e) { crate::cursor::SIGNED_OUT.to_string() } else if said.is_empty() { "Cursor could not run this message.".to_string() } else { format!("Cursor could not run this message: {said}") }));
-            out.push(Out::Finished);
-            return;
-        }
-        if self.began || self.thought {
-            out.push(Out::Usage(usage::Turn::not_reported()));
-        }
-        match answer["result"]["stopReason"].as_str().unwrap_or("") {
-            "end_turn" => {
-                if !self.said && !self.compacted && self.seen.is_empty() {
-                    out.push(Out::Error("Cursor ended this turn without saying anything.".into()));
-                }
-            }
-            "cancelled" => {}
-            "refusal" => out.push(Out::Failed("Cursor refused this message: its usage limit was reached, or it would not answer. Try again once the limit resets.".into())),
-            other => out.push(Out::Error(format!("Cursor stopped: {}.", if other.is_empty() { "no reason given" } else { other }))),
-        }
-        out.push(Out::Finished);
-    }
-
-    /// The answer to the turn's `session/prompt`: its end.
-    pub fn finish(&mut self, answer: &Value) -> Vec<Out> {
-        let mut out = Vec::new();
-        self.flush(&mut out);
-        if self.agent == Agent::Cursor {
-            self.cursor_finish(answer, &mut out);
+            let msg = if signed_out(e) {
+                (if cursor { crate::cursor::SIGNED_OUT } else { antigravity::SIGNED_OUT }).to_string()
+            } else if said.is_empty() {
+                format!("{label} could not run this message.")
+            } else {
+                format!("{label} could not run this message: {said}")
+            };
+            out.extend([Out::Failed(msg), Out::Finished]);
             return out;
         }
-        if let Some(e) = answer.get("error") {
-            let said = said_in(e);
-            out.push(Out::Failed(if signed_out(e) { antigravity::SIGNED_OUT.to_string() } else if said.is_empty() { "Gemini could not run this message.".to_string() } else { format!("Gemini could not run this message: {said}") }));
-            out.push(Out::Finished);
-            return out;
-        }
-        if let Some(quota) = self.quota_err.take() {
-            out.push(Out::Failed(quota));
-            out.push(Out::Finished);
+        if !cursor && let Some(quota) = self.quota_err.take() {
+            out.extend([Out::Failed(quota), Out::Finished]);
             return out;
         }
         let r = &answer["result"];
-        self.generated(true, &mut out);
-        if r["usage"].is_object() {
-            out.push(Out::Usage(usage::Turn::from_agy_acp(&r["usage"])));
+        if cursor {
+            if self.began || self.thought {
+                out.push(Out::Usage(usage::Turn::not_reported()));
+            }
+        } else {
+            self.generated(true, &mut out);
+            if r["usage"].is_object() {
+                out.push(Out::Usage(usage::Turn::from_agy_acp(&r["usage"])));
+            }
         }
         match r["stopReason"].as_str().unwrap_or("") {
-            // agy ends a turn at once, without a word, when a request is refused (measured): the card or the line
-            // that went with the refusal says why. Otherwise a turn with nothing in it is said.
             "end_turn" => {
-                if !self.said && !self.refused && !self.compacted && !self.generated_pics && self.seen.is_empty() {
-                    out.push(Out::Error("Gemini ended this turn without saying anything.".into()));
+                let empty = !self.said && !self.compacted && self.seen.is_empty() && (cursor || (!self.refused && !self.generated_pics));
+                if empty {
+                    out.push(Out::Error(format!("{label} ended this turn without saying anything.")));
                 }
             }
             "cancelled" => {}
-            // the one stop that is not a normal end (read in t3code's Antigravity adapter, not measured here): the
-            // plan's usage is spent. Said in words `agents::usage_limit` knows, so a studio run pauses on it.
-            "refusal" => out.push(Out::Failed("Gemini refused this message: its usage limit was reached, or it would not answer. Try again once the limit resets.".into())),
-            other => out.push(Out::Error(format!("Gemini stopped: {}.", if other.is_empty() { "no reason given" } else { other }))),
+            "refusal" => out.push(Out::Failed(format!("{label} refused this message: its usage limit was reached, or it would not answer. Try again once the limit resets."))),
+            other => out.push(Out::Error(format!("{label} stopped: {}.", if other.is_empty() { "no reason given" } else { other }))),
         }
         out.push(Out::Finished);
         out
     }
 }
 
-/// A failed compaction's reason: text, or an error object's `message`.
+fn tool_detail(raw: &Value, title: Option<&str>, skip: &str) -> Option<Value> {
+    if raw.as_object().is_some_and(|o| !o.is_empty()) {
+        Some(raw.clone())
+    } else {
+        title.filter(|t| !t.trim().is_empty() && *t != skip).map(|t| json!({"title": t}))
+    }
+}
+
 fn compaction_error(e: &Value) -> Option<String> {
     e.as_str().or(e["message"].as_str()).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
 }
 
-/// The names of the slash commands an `available_commands_update` lists (`availableCommands: [{name, ...}]`).
 fn command_names(u: &Value) -> Vec<String> {
     u["availableCommands"].as_array().into_iter().flatten().filter_map(|c| c["name"].as_str()).map(|n| n.trim_start_matches('/').to_string()).collect()
 }
 
-/// The text of a compaction turn: the agent's own command, alone (t3code's ACP adapter sends exactly this, and
-/// only to an agent that offers a `compact` command).
-pub const COMPACT: &str = "/compact";
-pub const CURSOR_COMPACT: &str = "/compress";
-
-/// What the chat says when the agent does not offer to compact its conversation.
-pub const NO_COMPACT: &str = "This AI can't compact its chat.";
-
-/// How long a compaction turn waits for the agent to say which commands its conversation offers, when it has not
-/// said yet (t3code waits for a loaded session's commands the same way).
-const COMMANDS_WAIT: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 300 } else { 3000 });
-
-/// agy's answer when nobody is signed in: `{code: -32000, message: "Authentication required"}` (measured).
 fn signed_out(error: &Value) -> bool {
     let m = format!("{} {}", error["message"].as_str().unwrap_or(""), error["data"]["message"].as_str().unwrap_or("")).to_lowercase();
-    m.contains("authentication required") || m.contains("not authenticated") || m.contains("please sign in") || m.contains("login required") || m.contains("not logged in") || m.contains("agent login")
+    ["authentication required", "not authenticated", "please sign in", "login required", "not logged in", "agent login"].iter().any(|k| m.contains(k))
 }
 
-/// What an error says: Cursor puts the words in `data.message` (`message` is only "Invalid params").
 fn said_in(error: &Value) -> String {
     error["data"]["message"].as_str().filter(|m| !m.trim().is_empty()).or(error["message"].as_str()).unwrap_or("").trim().to_string()
 }
 
 // ------------------------------------------------------------------ the client
 
-/// What a kept ACP process is given for a message.
+/// Launch/turn specification for a kept ACP process.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Spec {
-    /// Which agent the process is.
     pub agent: Agent,
-    /// The chat's workspace: where the agent works, and its tool servers are started.
     pub cwd: PathBuf,
-    /// The app's tool servers, as the app keeps them: {name: {command, args, env: {..}}}.
     pub servers: Value,
-    /// The model as the per-message path names it (agy's own id, effort and all), and the effort setting. Cursor: the
-    /// id its sessions list (`cursor::kept_model`), and no effort.
     pub model: Option<String>,
     pub effort: Option<String>,
     pub rules: Rules,
-    /// The file the app's tool server notes each result's pictures in for this chat (`Turn::new_pictures`).
     pub pictures: Option<PathBuf>,
-    /// Fridae's own toolbox for this chat (`app_mcp`): handed to `session/new` in memory only (`servers_param`), its
-    /// instructions on a new session's first prompt (`first_prompt`).
     pub toolbox: Option<crate::app_mcp::Wire>,
 }
 
-/// Two launches with the same toolbox wiring (a Spec is compared whole; the key's Debug stays redacted).
 impl PartialEq for crate::app_mcp::Wire {
     fn eq(&self, other: &Self) -> bool {
         self.url == other.url && self.raw == other.raw && self.deferred == other.deferred
     }
 }
 
-/// How long a toolbox call may take (an Allow/Don't card waits up to 10 minutes; T3's 65 minutes).
-const TOOLBOX_TIMEOUT_SECONDS: u64 = 3900;
-
-/// Fridae's toolbox as `session/new` takes it: over HTTP when the agent says it takes HTTP servers
-/// (`agentCapabilities.mcpCapabilities.http`), else through `Fridae --mcp-bridge` (stdio, which every ACP agent
-/// takes), the key in its environment. Gemini (`deferred`) lists only the deferred tools.
 fn toolbox_server(w: &crate::app_mcp::Wire, http_ok: bool) -> Value {
     if http_ok {
         let mut headers = vec![json!({"name": "Authorization", "value": w.authorization()})];
@@ -1075,7 +749,7 @@ fn toolbox_server(w: &crate::app_mcp::Wire, http_ok: bool) -> Value {
         }
         return json!({"type": "http", "name": crate::app_mcp::SERVER_NAME, "url": w.url, "headers": headers});
     }
-    let exe = crate::paths::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
+    let exe = paths::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
     let mut env = vec![json!({"name": "FRIDAE_MCP_ENDPOINT", "value": w.url}), json!({"name": "FRIDAE_MCP_AUTHORIZATION", "value": w.authorization()})];
     if w.deferred {
         env.push(json!({"name": "FRIDAE_MCP_TOOL_EXPOSURE", "value": "deferred-proxy"}));
@@ -1083,8 +757,6 @@ fn toolbox_server(w: &crate::app_mcp::Wire, http_ok: bool) -> Value {
     json!({"name": crate::app_mcp::SERVER_NAME, "command": exe, "args": ["--mcp-bridge"], "env": env, "timeoutSeconds": TOOLBOX_TIMEOUT_SECONDS})
 }
 
-/// The message as it goes in: on a session's first prompt, with the toolbox's instructions in front (ACP has no
-/// standing-instructions field: T3's `t3AcpPromptWithInstructions`).
 fn first_prompt(text: &str, toolbox: Option<&crate::app_mcp::Wire>, fresh: bool) -> String {
     match toolbox {
         Some(w) if fresh => crate::app_mcp::instructions::prompt_prefix_for(text, w.deferred),
@@ -1092,124 +764,110 @@ fn first_prompt(text: &str, toolbox: Option<&crate::app_mcp::Wire>, fresh: bool)
     }
 }
 
-/// The tool servers as `session/new` takes them: {name, command, args, env: [{name, value}]}. Each asks for the
-/// per-message path's time limit (`timeoutSeconds`), which agy takes and does **not** keep to: measured twice, a
-/// call to a server handed over this way is cut off after three minutes ("timed out after 3m0s"), also with
-/// `timeout_seconds`, `timeout_ms`, `timeoutMs`, `requestTimeout` and `timeout` set. This is why Gemini's kept
-/// process is not the default yet (`agents::KEPT_ON_REQUEST`).
+/// Converts MCP server config and optional toolbox into ACP `session/new` `mcpServers` array.
 pub fn servers_param(servers: &Value, toolbox: Option<&crate::app_mcp::Wire>, http_ok: bool) -> Value {
-    let mut list: Vec<Value> = servers
-        .as_object()
-        .into_iter()
-        .flatten()
-        .map(|(name, s)| {
-            let env: Vec<Value> = s["env"].as_object().into_iter().flatten().map(|(k, v)| json!({"name": k, "value": v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())})).collect();
-            json!({"name": name, "command": s["command"], "args": s["args"].as_array().cloned().unwrap_or_default(), "env": env, "timeoutSeconds": 900})
-        })
-        .collect();
+    let mut list: Vec<Value> = servers.as_object().into_iter().flatten().map(|(name, s)| {
+        let env: Vec<Value> = s["env"].as_object().into_iter().flatten().map(|(k, v)| json!({"name": k, "value": v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())})).collect();
+        json!({"name": name, "command": s["command"], "args": s["args"].as_array().cloned().unwrap_or_default(), "env": env, "timeoutSeconds": 900})
+    }).collect();
     if let Some(w) = toolbox {
         list.push(toolbox_server(w, http_ok));
     }
     Value::Array(list)
 }
 
-/// What the client needs of the chat's turn it runs for.
+/// Host callbacks connecting an ACP turn to the chat lifecycle and watchdogs.
 pub trait Host {
-    /// Something for the chat.
     fn out(&mut self, out: Out);
-    /// The process answered a request: it speaks the protocol (the start watchdog stops waiting).
     fn heard(&mut self);
-    /// The agent has started on the turn's message: from now Stop asks it to cancel instead of ending the process.
     fn taken(&mut self);
-    /// A line came: whether it started one of the app's tools that wait long on purpose, and whether a tool call is
-    /// open (the stall guard, and what Stop does with the process).
     fn activity(&mut self, long_tool: bool, tool_open: bool);
-    /// The agent said something or called a tool: the message is never sent a second time.
     fn began(&mut self);
-    /// End the process now, with all it started.
     fn end(&mut self);
-    /// Stop was pressed on this turn: nothing more is let through.
     fn stopped(&mut self) -> bool;
-    /// A word for the agent, to go with the user's next message.
     fn note(&mut self, text: &str);
 }
 
-/// How a turn on a kept ACP process ended.
+/// Outcome of running one turn on a kept ACP process.
 #[derive(Default, Debug, PartialEq)]
 pub struct End {
-    /// the process's output ended, or the process was ended, before the prompt was answered
     pub ended: bool,
-    /// this process cannot serve the message as a process per message would (the model or effort is not offered)
     pub unfit: bool,
-    /// the turn ended with a tool call still open: a command it left running in the background. The agent starts
-    /// work by itself when such a command ends (measured), so the process is not kept.
     pub background: bool,
 }
 
-/// Pre-initialized standby ACP state `(http_ok, can_close)`: `initialize` already ran when the standby process started.
+/// Pre-initialized standby ACP capabilities `(http_ok, can_close)`.
 pub struct PreInit(pub bool, pub bool);
 
-/// Sends ACP `initialize` on a freshly spawned standby `agy acp` process with a 15-second timeout and stores
-/// `PreInit(http_ok, can_close)` on `live` so the first user turn can skip `initialize` and jump straight to `session/*`.
+fn parse_rpc(line: Line) -> Option<Value> {
+    line.and_then(|l| serde_json::from_slice::<Value>(&l).ok())
+}
+
+fn rpc_req(id: u32, method: &str, params: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+}
+
+fn rpc_res(id: &Value, result: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "result": result})
+}
+
+fn hello_params() -> Value {
+    json!({"protocolVersion": PROTOCOL, "clientInfo": {"name": "fridae-studios", "version": paths::VERSION},
+           "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false}})
+}
+
+fn parse_init_caps(r: &Value) -> Option<(bool, bool)> {
+    (r["protocolVersion"] == json!(PROTOCOL)).then(|| {
+        let http_ok = r["agentCapabilities"]["mcpCapabilities"]["http"] == json!(true);
+        let close = &r["agentCapabilities"]["sessionCapabilities"]["close"];
+        (http_ok, close.is_object() || *close == json!(true))
+    })
+}
+
+/// Sends ACP `initialize` on a freshly spawned standby process (15s timeout) and stores `PreInit`.
 #[cfg_attr(test, allow(dead_code))]
 pub fn initialize_standby(live: &Arc<Live>) -> bool {
     let rx = live.lines();
     let id = live.next_request();
-    let hello = json!({"protocolVersion": PROTOCOL, "clientInfo": {"name": "fridae-studios", "version": paths::VERSION},
-                       "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false}});
-    if live.write(&json!({"jsonrpc": "2.0", "id": id, "method": "initialize", "params": hello})).is_err() {
+    if live.write(&rpc_req(id, "initialize", hello_params())).is_err() {
         return false;
     }
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(15);
-    while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
+    let until = Instant::now() + Duration::from_secs(15);
+    while let Some(left) = until.checked_duration_since(Instant::now()) {
         let Ok(line) = rx.recv_timeout(left) else { return false };
-        let Some(m) = line.and_then(|l| serde_json::from_slice::<Value>(&l).ok()) else { continue };
-        if m["method"].is_string() {
+        let Some(m) = parse_rpc(line) else { continue };
+        if m["method"].is_string() || m["id"] != json!(id) {
             continue;
         }
-        if m["id"] == json!(id) {
-            let Ok(r) = (if m.get("error").is_some() { Err(()) } else { Ok(&m["result"]) }) else {
-                return false;
-            };
-            if r["protocolVersion"] != json!(PROTOCOL) {
-                return false;
-            }
-            let http_ok = r["agentCapabilities"]["mcpCapabilities"]["http"] == json!(true);
-            let can_close = r["agentCapabilities"]["sessionCapabilities"]["close"].is_object()
-                || r["agentCapabilities"]["sessionCapabilities"]["close"] == json!(true);
-            live.set_state(Arc::new(PreInit(http_ok, can_close)));
-            return true;
-        }
+        let Some((http_ok, can_close)) = m.get("error").is_none().then(|| parse_init_caps(&m["result"])).flatten() else {
+            return false;
+        };
+        live.set_state(Arc::new(PreInit(http_ok, can_close)));
+        return true;
     }
     false
 }
 
-/// Politely close an ACP session before dropping stdin if the agent advertised `sessionCapabilities.close`.
+/// Sends `session/close` before dropping stdin when the agent advertised `sessionCapabilities.close`.
 pub fn close_session(live: &Arc<Live>) {
     let Some(s) = live.state().and_then(|st| st.downcast::<Session>().ok()) else { return };
     if !s.can_close || live.exited() {
         return;
     }
     let id = live.next_request();
-    let _ = live.write(&json!({"jsonrpc": "2.0", "id": id, "method": "session/close", "params": {"sessionId": s.id}}));
+    let _ = live.write(&rpc_req(id, "session/close", json!({"sessionId": s.id})));
 }
 
-/// A process's session, kept on it between turns.
 struct Session {
     id: String,
-    /// whether the agent advertised `sessionCapabilities.close`
     can_close: bool,
-    /// the slash commands the agent offers for it, once it has said (`available_commands_update`)
     commands: Mutex<Option<Vec<String>>>,
-    /// active model & thinking level on this session so dynamic changes update via `session/set_config_option`
     model: Mutex<Option<String>>,
     effort: Mutex<Option<String>>,
 }
 
 enum CallError {
-    /// the output ended
     Closed,
-    /// the agent answered with an error
     Rpc(Value),
 }
 
@@ -1217,8 +875,6 @@ struct Client<'a> {
     live: &'a Arc<Live>,
     host: &'a mut dyn Host,
     agent: Agent,
-    /// the slash commands the agent said it offers while the session was being opened (it says so in a
-    /// notification of its own, which may come before the answer to `session/new` or `session/resume`)
     commands: Option<Vec<String>>,
 }
 
@@ -1227,35 +883,28 @@ impl Client<'_> {
         self.live.write(m).is_ok()
     }
 
-    /// A request, and its answer, bounded by a 90s RPC deadline (and 2s post-replay idle completion for `session/load`
-    /// so an agent that finishes replaying history without a final reply never hangs forever).
-    fn call(&mut self, rx: &std::sync::mpsc::Receiver<crate::live::Line>, method: &str, params: Value) -> Result<Value, CallError> {
+    fn out_all(&mut self, outs: Vec<Out>) {
+        for o in outs {
+            self.host.out(o);
+        }
+    }
+
+    fn call(&mut self, rx: &mpsc::Receiver<Line>, method: &str, params: Value) -> Result<Value, CallError> {
         let id = self.live.next_request();
-        if !self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})) {
+        if !self.send(&rpc_req(id, method, params)) {
             return Err(CallError::Closed);
         }
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        let deadline = Instant::now() + Duration::from_secs(90);
         let mut saw_replay = false;
         loop {
-            let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) else {
-                return Err(CallError::Closed);
-            };
-            let wait = if method == "session/load" && saw_replay {
-                left.min(std::time::Duration::from_secs(2))
-            } else {
-                left
-            };
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else { return Err(CallError::Closed) };
+            let wait = if method == "session/load" && saw_replay { left.min(Duration::from_secs(2)) } else { left };
             let line = match rx.recv_timeout(wait) {
                 Ok(l) => l,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    if method == "session/load" && saw_replay {
-                        return Ok(json!({}));
-                    }
-                    return Err(CallError::Closed);
-                }
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err(CallError::Closed),
+                Err(mpsc::RecvTimeoutError::Timeout) if method == "session/load" && saw_replay => return Ok(json!({})),
+                Err(_) => return Err(CallError::Closed),
             };
-            let Some(m) = line.and_then(|l| serde_json::from_slice::<Value>(&l).ok()) else { continue };
+            let Some(m) = parse_rpc(line) else { continue };
             self.host.activity(false, false);
             if m["method"].is_string() {
                 if !m["id"].is_null() {
@@ -1278,11 +927,24 @@ impl Client<'_> {
         }
     }
 
-    /// A request from the agent that is not answered by the gate: outside a turn, for another session, or of a kind
-    /// the app does not offer. Never left unanswered (the agent would wait), never a yes.
+    fn set_config(&mut self, rx: &mpsc::Receiver<Line>, sid: &str, config_id: &str, value: &str, settled: &mut Value) -> Result<(), bool> {
+        match self.call(rx, "session/set_config_option", json!({"sessionId": sid, "configId": config_id, "value": value})) {
+            Ok(r) => {
+                *settled = r;
+                Ok(())
+            }
+            Err(CallError::Rpc(_)) => Err(true),
+            Err(CallError::Closed) => Err(false),
+        }
+    }
+
+    fn mode_ok(&self, settled: &Value) -> bool {
+        self.agent == Agent::Cursor || !mode_in(&settled["configOptions"]).is_some_and(|m| m != "default")
+    }
+
     fn refuse_request(&self, m: &Value) {
         let reply = if m["method"] == "session/request_permission" {
-            json!({"jsonrpc": "2.0", "id": m["id"], "result": answer(&m["params"]["options"], false)})
+            rpc_res(&m["id"], answer(&m["params"]["options"], false))
         } else {
             json!({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32601, "message": "Fridae does not offer this."}})
         };
@@ -1290,41 +952,21 @@ impl Client<'_> {
     }
 }
 
-/// How long after a failed `session/resume` it is tried once more.
-const RESUME_AGAIN: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 150 } else { 1000 });
-
-/// agy's answer to a resume of a conversation it does not have (measured): `Failed to read session <id>; retry, or
-/// load it with session/load`.
 fn lost_session(error: &Value) -> bool {
     error["message"].as_str().is_some_and(|m| m.contains("Failed to read session"))
 }
 
-const GEMINI_RENEWED: &str = "Gemini could not find this chat's earlier conversation, so it started a new one, which was handed the chat so far as text (the user's messages and Gemini's replies, without tool steps).";
-
-const LOST_CONVERSATION: &str = "Gemini could not find this chat's earlier conversation, so it started a new one and does not remember the chat so far. Tell it again what matters.";
-
-/// Cursor's answer to `session/load` of a session it does not have (measured): `-32602 Invalid params`, with
-/// `data.message: Session "<id>" not found`. A session that was made but never given a message is not kept either.
 fn cursor_lost(error: &Value) -> bool {
     let said = said_in(error).to_lowercase();
     said.contains("session") && said.contains("not found")
 }
 
-const CURSOR_RENEWED: &str = "Cursor could not find this chat's earlier conversation, so it started a new one, which was handed the chat so far as text (the user's messages and Cursor's replies, without tool steps).";
-const CURSOR_LOST: &str = "Cursor could not find this chat's earlier conversation, so it started a new one and does not remember the chat so far. Tell it again what matters.";
-
-/// Whether an `Out::Error` text is a lost/renewed conversation notice that should still show in the chat
-/// even during a compaction turn.
+/// True if `text` is a lost/renewed conversation notice that should remain visible during compaction.
 pub fn is_conversation_notice(text: &str) -> bool {
     matches!(text, GEMINI_RENEWED | LOST_CONVERSATION | CURSOR_RENEWED | CURSOR_LOST)
 }
 
-/// One turn on a kept ACP process: on its first, the handshake and the session (`resume`: the chat's conversation, if
-/// it has one); then the message, and the agent's updates and requests until the prompt is answered.
-///
-/// `fresh`: the message as a new conversation's first gets it (the standing instructions, the chat so far as text,
-/// the message), for when the chat's conversation turns out to be gone and a new one is made in its place: the
-/// message then goes in that form, so the new conversation has its instructions and knows the chat.
+/// Runs one turn on a kept ACP process (initializing/resuming if needed, then streaming `session/prompt`).
 pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fresh: Option<&str>, host: &mut dyn Host) -> End {
     let mut text = text;
     let rx = live.lines();
@@ -1335,53 +977,24 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
         End { ended: true, unfit, background: false }
     };
     let known = live.state().and_then(|s| s.downcast::<Session>().ok());
-    let pre_init = if known.is_none() {
-        live.state().and_then(|s| s.downcast::<PreInit>().ok()).map(|p| (p.0, p.1))
-    } else {
-        None
-    };
-    // a session made by this turn gets the toolbox's instructions on its first prompt
+    let pre_init = known.is_none().then(|| live.state().and_then(|s| s.downcast::<PreInit>().ok()).map(|p| (p.0, p.1))).flatten();
     let new_session = known.is_none();
     let session = match known {
         Some(s) => {
-            c.host.heard(); // it has answered before
-            let mut need_mode_check = false;
-            let mut settled = Value::Null;
-            let cur_model = s.model.lock().unwrap().clone();
-            if cur_model != spec.model {
-                match &spec.model {
-                    Some(model) => {
-                        match c.call(&rx, "session/set_config_option", json!({"sessionId": s.id, "configId": "model", "value": model})) {
-                            Ok(r) => {
-                                settled = r;
-                                need_mode_check = true;
-                            }
-                            Err(CallError::Rpc(_)) => return gone(&mut c, true),
-                            Err(CallError::Closed) => return gone(&mut c, false),
-                        }
-                        *s.model.lock().unwrap() = Some(model.clone());
+            c.host.heard();
+            let (mut need_mode_check, mut settled) = (false, Value::Null);
+            for (slot, want, config_id) in [(&s.model, &spec.model, "model"), (&s.effort, &spec.effort, "thought_level")] {
+                let cur = lock(slot).clone();
+                if cur != *want {
+                    let Some(val) = want else { return gone(&mut c, false) };
+                    if let Err(unfit) = c.set_config(&rx, &s.id, config_id, val, &mut settled) {
+                        return gone(&mut c, unfit);
                     }
-                    None => return gone(&mut c, false),
+                    *lock(slot) = Some(val.clone());
+                    need_mode_check = true;
                 }
             }
-            let cur_effort = s.effort.lock().unwrap().clone();
-            if cur_effort != spec.effort {
-                match &spec.effort {
-                    Some(effort) => {
-                        match c.call(&rx, "session/set_config_option", json!({"sessionId": s.id, "configId": "thought_level", "value": effort})) {
-                            Ok(r) => {
-                                settled = r;
-                                need_mode_check = true;
-                            }
-                            Err(CallError::Rpc(_)) => return gone(&mut c, true),
-                            Err(CallError::Closed) => return gone(&mut c, false),
-                        }
-                        *s.effort.lock().unwrap() = Some(effort.clone());
-                    }
-                    None => return gone(&mut c, false),
-                }
-            }
-            if need_mode_check && !cursor && mode_in(&settled["configOptions"]).is_some_and(|m| m != "default") {
+            if need_mode_check && !c.mode_ok(&settled) {
                 return gone(&mut c, false);
             }
             s
@@ -1389,183 +1002,125 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
         None => {
             let (http_ok, can_close) = if let Some(pair) = pre_init {
                 pair
+            } else if let Ok(r) = c.call(&rx, "initialize", hello_params())
+                && let Some(pair) = parse_init_caps(&r)
+            {
+                pair
             } else {
-                let hello = json!({"protocolVersion": PROTOCOL, "clientInfo": {"name": "fridae-studios", "version": paths::VERSION},
-                                   "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false}});
-                match c.call(&rx, "initialize", hello) {
-                    Ok(r) if r["protocolVersion"] == json!(PROTOCOL) => (
-                        r["agentCapabilities"]["mcpCapabilities"]["http"] == json!(true),
-                        r["agentCapabilities"]["sessionCapabilities"]["close"].is_object()
-                            || r["agentCapabilities"]["sessionCapabilities"]["close"] == json!(true),
-                    ),
-                    _ => return gone(&mut c, false),
-                }
+                return gone(&mut c, false);
             };
-            let place = |extra: Value| {
+            let place = |sid: Option<&str>| {
                 let mut p = json!({"cwd": spec.cwd, "mcpServers": servers_param(&spec.servers, spec.toolbox.as_ref(), http_ok)});
-                for (k, v) in extra.as_object().into_iter().flatten() {
-                    p[k] = v.clone();
+                if let Some(id) = sid {
+                    p["sessionId"] = json!(id);
                 }
                 p
             };
-            // loading the chat's conversation into this new process is a step of its start (t3code's "resume")
             if resume.is_some() {
                 c.host.out(Out::Starting("resume"));
             }
             let mut opened = match resume {
-                // Cursor: `session/load`, which plays the chat's history back (passed over: it comes before the
-                // answer) and has no `session/resume`. A session Cursor no longer has is said, and a new one made
-                Some(id) if cursor => match c.call(&rx, "session/load", place(json!({"sessionId": id}))) {
-                    Err(CallError::Rpc(e)) if cursor_lost(&e) => {
-                        match fresh {
-                            Some(first) => {
-                                text = first;
-                                c.host.out(Out::Error(CURSOR_RENEWED.into()));
-                            }
-                            None => c.host.out(Out::Error(CURSOR_LOST.into())),
-                        }
-                        c.call(&rx, "session/new", place(json!({})))
-                    }
-                    Err(CallError::Rpc(e)) if !signed_out(&e) => return gone(&mut c, false),
-                    other => other,
-                },
                 Some(id) => {
-                    let mut tried = c.call(&rx, "session/resume", place(json!({"sessionId": id})));
-                    // any error but "sign in": once more after a moment (a store another process has just let go of)
-                    if matches!(&tried, Err(CallError::Rpc(e)) if !signed_out(e)) {
+                    let mut tried = c.call(&rx, if cursor { "session/load" } else { "session/resume" }, place(Some(id)));
+                    if !cursor && matches!(&tried, Err(CallError::Rpc(e)) if !signed_out(e)) {
                         std::thread::sleep(RESUME_AGAIN);
-                        tried = c.call(&rx, "session/resume", place(json!({"sessionId": id})));
+                        tried = c.call(&rx, "session/resume", place(Some(id)));
                     }
                     match tried {
-                        // a conversation agy no longer has (measured: `-32603 Failed to read session <id>`): a new
-                        // one, and the chat is told, as a process per message does (which starts one without a word)
-                        Err(CallError::Rpc(e)) if lost_session(&e) => {
-                            match fresh {
-                                Some(first) => {
-                                    text = first;
-                                    c.host.out(Out::Error(GEMINI_RENEWED.into()));
-                                }
-                                None => c.host.out(Out::Error(LOST_CONVERSATION.into())),
-                            }
-                            c.call(&rx, "session/new", place(json!({})))
+                        Err(CallError::Rpc(e)) if if cursor { cursor_lost(&e) } else { lost_session(&e) } => {
+                            let (renewed, lost) = if cursor { (CURSOR_RENEWED, CURSOR_LOST) } else { (GEMINI_RENEWED, LOST_CONVERSATION) };
+                            c.host.out(Out::Error(if let Some(first) = fresh { text = first; renewed } else { lost }.into()));
+                            c.call(&rx, "session/new", place(None))
                         }
-                        // anything else: this process is given up and the message goes per message, the chat's
-                        // conversation kept
                         Err(CallError::Rpc(e)) if !signed_out(&e) => return gone(&mut c, false),
                         other => other,
                     }
                 }
-                None => c.call(&rx, "session/new", place(json!({}))),
+                None => c.call(&rx, "session/new", place(None)),
             };
             if resume.is_some() {
                 c.host.out(Out::Starting("start"));
             }
-            // a resumed session's answer names no id of its own when the agent leaves it out: it is the one asked for
-            if let (Ok(r), Some(id)) = (&mut opened, resume) {
-                if r["sessionId"].is_null() && r.is_object() {
-                    r["sessionId"] = json!(id);
-                }
+            if let (Ok(r), Some(id)) = (&mut opened, resume) && r["sessionId"].is_null() && r.is_object() {
+                r["sessionId"] = json!(id);
             }
             let (id, mut settled, init_model, init_thought) = match opened {
                 Ok(r) => match r["sessionId"].as_str().filter(|s| !s.is_empty()).map(str::to_string) {
                     Some(id) => {
-                        c.host.heard(); // it speaks the protocol and has a session: it takes messages
-                        let init_model = r["models"]["currentModelId"].as_str().map(str::to_string).or_else(|| config_value_in(&r["configOptions"], "model").map(str::to_string));
+                        c.host.heard();
+                        let init_model = r["models"]["currentModelId"].as_str().or_else(|| config_value_in(&r["configOptions"], "model")).map(str::to_string);
                         let init_thought = config_value_in(&r["configOptions"], "thought_level").map(str::to_string);
                         (id, r, init_model, init_thought)
                     }
                     None => return gone(&mut c, false),
                 },
-                // nobody is signed in: said as the per-message path says it, and no second process is tried
-                // The process has no conversation, so it is ended here and never kept: kept, a Stop pressed in the
-                // same moment would leave it half started, and the next message would greet it a second time
                 Err(CallError::Rpc(e)) if signed_out(&e) => {
                     c.host.heard();
-                    c.host.out(Out::Failed(if cursor { crate::cursor::SIGNED_OUT } else { antigravity::SIGNED_OUT }.into()));
-                    c.host.out(Out::Finished);
-                    c.host.end();
-                    return End { ended: true, unfit: false, background: false };
+                    c.out_all(vec![Out::Failed(if cursor { crate::cursor::SIGNED_OUT } else { antigravity::SIGNED_OUT }.into()), Out::Finished]);
+                    return gone(&mut c, false);
                 }
                 Err(_) => return gone(&mut c, false),
             };
             if !cursor && c.call(&rx, "session/set_mode", json!({"sessionId": id, "modeId": "default"})).is_err() {
                 return gone(&mut c, false);
             }
-            if let Some(model) = &spec.model
-                && (cursor || init_model.as_deref() != Some(model.as_str()))
-            {
-                match c.call(&rx, "session/set_config_option", json!({"sessionId": id, "configId": "model", "value": model})) {
-                    Ok(r) => settled = r,
-                    Err(CallError::Rpc(_)) => return gone(&mut c, true),
-                    Err(CallError::Closed) => return gone(&mut c, false),
+            for (want, init_val, config_id) in [(&spec.model, &init_model, "model"), (&spec.effort, &init_thought, "thought_level")] {
+                if let Some(val) = want && (cursor || init_val.as_deref() != Some(val.as_str()))
+                    && let Err(unfit) = c.set_config(&rx, &id, config_id, val, &mut settled)
+                {
+                    return gone(&mut c, unfit);
                 }
             }
-            if let Some(effort) = &spec.effort
-                && (cursor || init_thought.as_deref() != Some(effort.as_str()))
-            {
-                match c.call(&rx, "session/set_config_option", json!({"sessionId": id, "configId": "thought_level", "value": effort})) {
-                    Ok(r) => settled = r,
-                    Err(CallError::Rpc(_)) => return gone(&mut c, true),
-                    Err(CallError::Closed) => return gone(&mut c, false),
-                }
-            }
-            if !cursor && mode_in(&settled["configOptions"]).is_some_and(|m| m != "default") {
+            if !c.mode_ok(&settled) {
                 return gone(&mut c, false);
             }
             let s = Arc::new(Session {
-                id,
-                can_close,
-                commands: Mutex::new(c.commands.take()),
-                model: Mutex::new(spec.model.clone()),
-                effort: Mutex::new(spec.effort.clone()),
+                id, can_close, commands: Mutex::new(c.commands.take()),
+                model: Mutex::new(spec.model.clone()), effort: Mutex::new(spec.effort.clone()),
             });
             live.set_state(s.clone());
-            // Stop: `session/cancel`, a notification; the prompt is then answered `cancelled`
             let (weak, sid): (Weak<Live>, String) = (Arc::downgrade(live), s.id.clone());
             live.set_stopper(Box::new(move || weak.upgrade().is_some_and(|l| l.write(&json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sid}})).is_ok())));
             s
         }
     };
     c.host.out(Out::Conversation(session.id.clone()));
-    // the commands it offers for the conversation, once it has said (whether it can compact: `agents::compact_ask`)
-    if let Some(list) = session.commands.lock().unwrap().clone() {
+    let cmds = lock(&session.commands).clone();
+    if let Some(list) = cmds {
         c.host.out(Out::Commands(list));
     }
     if let Some(m) = &spec.model {
         c.host.out(Out::Model(if cursor { crate::cursor::kept_model_name(m) } else { antigravity::model_name(m) }));
     }
-    // a compaction goes only to an agent that offers `compact` for this conversation (as t3code decides it): when it
-    // has not said yet, it is given a moment to; one that does not offer it gets no message, and the chat says why
     if text.trim() == COMPACT && !cursor {
-        let known_before = session.commands.lock().unwrap().clone();
+        let known_before = lock(&session.commands).clone();
         if known_before.is_none() {
-            let until = std::time::Instant::now() + COMMANDS_WAIT;
-            while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
+            let until = Instant::now() + COMMANDS_WAIT;
+            while let Some(left) = until.checked_duration_since(Instant::now()) {
                 let Ok(line) = rx.recv_timeout(left) else { break };
-                let Some(m) = line.and_then(|l| serde_json::from_slice::<Value>(&l).ok()) else { continue };
+                let Some(m) = parse_rpc(line) else { continue };
                 if m["method"].is_string() && !m["id"].is_null() {
                     c.refuse_request(&m);
                 } else if m["params"]["update"]["sessionUpdate"] == "available_commands_update" {
-                    *session.commands.lock().unwrap() = Some(command_names(&m["params"]["update"]));
+                    *lock(&session.commands) = Some(command_names(&m["params"]["update"]));
                     break;
                 }
             }
         }
-        let offered = session.commands.lock().unwrap().clone();
+        let offered = lock(&session.commands).clone();
         if let Some(list) = offered.as_ref().filter(|_| known_before.is_none()) {
             c.host.out(Out::Commands(list.clone()));
         }
         if !offered.is_some_and(|l| l.iter().any(|n| n == "compact")) {
-            c.host.out(Out::Failed(NO_COMPACT.into()));
-            c.host.out(Out::Finished);
+            c.out_all(vec![Out::Failed(NO_COMPACT.into()), Out::Finished]);
             return End::default();
         }
     }
-    let is_compact = if cursor { text.trim() == CURSOR_COMPACT } else { text.trim() == COMPACT };
-    let began = std::time::SystemTime::now();
+    let is_compact = text.trim() == if cursor { CURSOR_COMPACT } else { COMPACT };
+    let began = SystemTime::now();
     let prompt = live.next_request();
     let text = first_prompt(text, spec.toolbox.as_ref(), new_session);
-    if !c.send(&json!({"jsonrpc": "2.0", "id": prompt, "method": "session/prompt", "params": {"sessionId": session.id, "prompt": [{"type": "text", "text": text}]}})) {
+    if !c.send(&rpc_req(prompt, "session/prompt", json!({"sessionId": session.id, "prompt": [{"type": "text", "text": text}]}))) {
         return gone(&mut c, false);
     }
     let mut t = Turn::of(spec.agent, spec.rules.full, &spec.rules.servers, spec.pictures.as_deref());
@@ -1576,15 +1131,12 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
     }
     loop {
         let Ok(line) = rx.recv() else {
-            // it died, or was ended: what it had written so far is still shown
             let mut left = Vec::new();
             t.flush(&mut left);
-            for o in left {
-                c.host.out(o);
-            }
+            c.out_all(left);
             return End { ended: true, ..End::default() };
         };
-        let Some(m) = line.and_then(|l| serde_json::from_slice::<Value>(&l).ok()) else { continue };
+        let Some(m) = parse_rpc(line) else { continue };
         if m["method"] == "session/request_permission" && !m["id"].is_null() {
             let p = &m["params"];
             if p["sessionId"] != session.id.as_str() {
@@ -1593,25 +1145,20 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
             }
             c.host.taken();
             c.host.began();
-            // after Stop nothing more is let through, whatever it is
             if c.host.stopped() {
                 t.refused = true;
-                if !c.send(&json!({"jsonrpc": "2.0", "id": m["id"], "result": cancelled()})) {
+                if !c.send(&rpc_res(&m["id"], cancelled())) {
                     return gone(&mut c, false);
                 }
                 continue;
             }
             let v = if cursor { t.cursor_request(&p["toolCall"]) } else { decide(&p["toolCall"], &spec.rules, &session.id, &paths::allowed_commands()) };
-            if !v.allow {
-                t.refused = true;
-            }
-            for o in v.outs {
-                c.host.out(o);
-            }
+            t.refused |= !v.allow;
+            c.out_all(v.outs);
             if let Some(note) = &v.note {
                 c.host.note(note);
             }
-            if !c.send(&json!({"jsonrpc": "2.0", "id": m["id"], "result": answer(&p["options"], v.allow)})) {
+            if !c.send(&rpc_res(&m["id"], answer(&p["options"], v.allow))) {
                 return gone(&mut c, false);
             }
         } else if m["method"].is_string() && !m["id"].is_null() {
@@ -1622,29 +1169,23 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
                 continue;
             }
             if u["sessionUpdate"] == "available_commands_update" {
-                *session.commands.lock().unwrap() = Some(command_names(u));
+                *lock(&session.commands) = Some(command_names(u));
             }
-            // the agent's own work on the message, not what a prompt's arrival alone sets off
-            let work = matches!(u["sessionUpdate"].as_str().unwrap_or(""), "agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update" | "compaction_update" | "compaction_summary_chunk") || u["used"].as_u64().is_some_and(|n| n > 0);
-            if work {
+            if matches!(u["sessionUpdate"].as_str().unwrap_or(""), "agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update" | "compaction_update" | "compaction_summary_chunk") || u["used"].as_u64().is_some_and(|n| n > 0) {
                 c.host.taken();
             }
             let outs = t.feed(u);
             if t.began {
                 c.host.began();
             }
-            for o in outs {
-                c.host.out(o);
-            }
+            c.out_all(outs);
             if t.mode_lost {
                 c.host.out(Out::Error("Gemini left the mode in which it asks Fridae before each step, so Fridae ended this turn. Send your message again.".into()));
                 return gone(&mut c, false);
             }
         } else if m["id"] == json!(prompt) && (m.get("result").is_some() || m.get("error").is_some()) {
             c.host.heard();
-            for o in t.finish(&m) {
-                c.host.out(o);
-            }
+            c.out_all(t.finish(&m));
             c.host.activity(false, false);
             return End { background: t.tool_open(), ..End::default() };
         }

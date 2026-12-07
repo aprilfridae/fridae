@@ -86,20 +86,21 @@ static HTTP_AGENT: std::sync::LazyLock<ureq::Agent> = std::sync::LazyLock::new(|
 /// 127.0.0.1). A non-2xx status is an answer, not an error.
 pub fn http_send(method: &str, cfg: &BridgeConfig, headers: &Headers, body: &str) -> Result<HttpAnswer, String> {
     let agent: &ureq::Agent = &HTTP_AGENT;
-    let answer = if method == "DELETE" {
-        let mut req = agent.delete(&cfg.endpoint);
-        for (n, v) in headers {
-            req = req.header(n.as_str(), v.as_str());
-        }
-        req.call()
+    macro_rules! hdrs {
+        ($r:expr) => {{
+            let mut r = $r;
+            for (n, v) in headers {
+                r = r.header(n.as_str(), v.as_str());
+            }
+            r
+        }};
+    }
+    let mut resp = if method == "DELETE" {
+        hdrs!(agent.delete(&cfg.endpoint)).call()
     } else {
-        let mut req = agent.post(&cfg.endpoint);
-        for (n, v) in headers {
-            req = req.header(n.as_str(), v.as_str());
-        }
-        req.send(body.as_bytes())
-    };
-    let mut resp = answer.map_err(|e| e.to_string())?;
+        hdrs!(agent.post(&cfg.endpoint)).send(body.as_bytes())
+    }
+    .map_err(|e| e.to_string())?;
     let status = resp.status().as_u16();
     let headers = resp.headers().iter().map(|(n, v)| (n.as_str().to_string(), v.to_str().unwrap_or("").to_string())).collect();
     let body = resp.body_mut().with_config().limit(MAX_ANSWER).read_to_vec().map_err(|e| e.to_string())?;

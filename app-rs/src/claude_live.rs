@@ -1,70 +1,66 @@
-//! Claude Code kept open for a chat: `claude -p --input-format stream-json --output-format stream-json`, each message
-//! one JSON line on its stdin, each turn's output ending with a `result` line (checked against Claude Code 2.1.319;
-//! DEVELOPING.md has what was measured). The process and its pipes are `live::Live`, which the other AIs kept open
-//! share; this file is what Claude Code's own protocol adds. What its lines mean is `Agent::consume_lines` in
-//! `agents.rs`, the same code that reads a per-turn process, and the per-turn path stays there as the fallback.
-//!
-//! Claude Code can start a turn by itself: measured, seven seconds after a turn that left a shell task in the
-//! background, when the task finished (`tests/fixtures/claude/live-background.ndjson`). A turn that leaves a background
-//! task keeps its process, and that turn is the chat's own (`Agent::woke`); any other turn it begins by itself is ended
-//! where it begins (`turn_line`, `Live::strayed`).
+//! Claude Code stream-json protocol layer over `live::Live`.
 
 use std::{process::Command, sync::Arc};
 #[cfg(test)]
 use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 pub use crate::live::{CLOSE_WAIT, IDLE, KEEP, Line, Live};
 use crate::paths;
 
-/// Whether a line begins or belongs to a turn's work: the `init` line every turn starts with, or the AI speaking.
+/// True when a line begins or belongs to a Claude turn (`init` or `assistant`).
 fn turn_line(line: &[u8]) -> bool {
-    let Ok(e) = serde_json::from_slice::<serde_json::Value>(line) else { return false };
-    e["type"] == "assistant" || (e["type"] == "system" && e["subtype"] == "init")
+    serde_json::from_slice::<Value>(line).is_ok_and(|e| e["type"] == "assistant" || (e["type"] == "system" && e["subtype"] == "init"))
 }
 
 impl Live {
-    /// Starts Claude Code as `cmd` (its arguments, folder, environment and process group already set), kept open.
+    /// Starts a kept-open Claude Code process with `cmd` and launch `key`.
     pub fn start(cmd: Command, key: String) -> std::io::Result<Arc<Live>> {
         Live::start_as(cmd, key, "claude", turn_line)
     }
 
-    /// Sends one message. `uuid` comes back in the lines that mark the turn it starts.
+    fn send_user(&self, uuid: &str, text: &str, priority: Option<&str>) -> std::io::Result<()> {
+        let mut msg = json!({"type": "user", "uuid": uuid, "session_id": "", "parent_tool_use_id": null,
+                             "message": {"role": "user", "content": [{"type": "text", "text": text}]}});
+        if let Some(p) = priority {
+            msg["priority"] = json!(p);
+        }
+        self.write(&msg)
+    }
+
+    fn control(&self, request: Value) -> bool {
+        let id = format!("fridae_{}", self.next_request());
+        self.write(&json!({"type": "control_request", "request_id": id, "request": request})).is_ok()
+    }
+
+    /// Sends one user message with correlation `uuid`.
     pub fn say(&self, uuid: &str, text: &str) -> std::io::Result<()> {
-        self.write(&json!({"type": "user", "uuid": uuid, "session_id": "", "parent_tool_use_id": null,
-                           "message": {"role": "user", "content": [{"type": "text", "text": text}]}}))
+        self.send_user(uuid, text, None)
     }
 
-    /// Steers a running Claude turn directly over stdin (`priority: "next"` avoids cancelling in-flight tools).
+    /// Steers a running Claude turn over stdin (`priority: "next"` preserves in-flight tools).
     pub fn steer(&self, uuid: &str, text: &str) -> std::io::Result<()> {
-        self.write(&json!({"type": "user", "uuid": uuid, "session_id": "", "parent_tool_use_id": null,
-                           "priority": "next",
-                           "message": {"role": "user", "content": [{"type": "text", "text": text}]}}))
+        self.send_user(uuid, text, Some("next"))
     }
 
-    /// Switches model live on a warm Claude CLI without respawning the process or its MCP servers.
+    /// Switches model live on a warm Claude CLI without respawning.
     pub fn set_model(&self, model: &str) -> bool {
-        let n = self.next_request();
-        self.write(&json!({"type": "control_request", "request_id": format!("fridae_{n}"),
-                           "request": {"subtype": "set_model", "model": model}})).is_ok()
+        self.control(json!({"subtype": "set_model", "model": model}))
     }
 
-    /// Applies flag settings (such as `effortLevel`) live on a warm Claude CLI without respawning.
-    pub fn apply_flag_settings(&self, settings: serde_json::Value) -> bool {
-        let n = self.next_request();
-        self.write(&json!({"type": "control_request", "request_id": format!("fridae_{n}"),
-                           "request": {"subtype": "apply_flag_settings", "settings": settings}})).is_ok()
+    /// Applies flag settings (e.g. `effortLevel`) live on a warm Claude CLI.
+    pub fn apply_flag_settings(&self, settings: Value) -> bool {
+        self.control(json!({"subtype": "apply_flag_settings", "settings": settings}))
     }
 
-    /// Asks it to end the turn it is running. It answers with a `control_response`, then ends the turn with a `result`.
+    /// Requests interruption of the active turn.
     pub fn interrupt(&self) -> bool {
-        let n = self.next_request();
-        self.write(&json!({"type": "control_request", "request_id": format!("fridae_{n}"), "request": {"subtype": "interrupt"}})).is_ok()
+        self.control(json!({"subtype": "interrupt"}))
     }
 }
 
-/// A new id for a message, in the shape Claude Code's own ids have.
+/// Generates a UUIDv4-shaped message id.
 pub fn message_id() -> String {
     let h = paths::random_hex(2);
     format!("{}-{}-4{}-8{}-{}", &h[0..8], &h[8..12], &h[13..16], &h[17..20], &h[20..32])

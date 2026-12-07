@@ -9,12 +9,18 @@
 //! against every code in the five minutes a code lasts.
 
 use std::{
-    fs, io,
+    fs,
+    io::{self, BufRead},
+    net::IpAddr,
     path::{Path, PathBuf},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+
+use crate::store_util;
 
 /// The port the host listens on (TLS); when it is taken, the next free one up to `LISTEN_PORT + 9`.
 pub const LISTEN_PORT: u16 = 47530;
@@ -41,16 +47,22 @@ pub fn folder() -> PathBuf {
     crate::paths::private_dir().join("remote")
 }
 
+/// Ensures `d` exists and, on Unix, is readable/writable only by this user (`0o700`).
+pub(crate) fn ensure_private_dir(d: &Path) -> io::Result<()> {
+    fs::create_dir_all(d)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(d, fs::Permissions::from_mode(0o700));
+    }
+    Ok(())
+}
+
 /// The folder for remote control's own files (identity, paired devices, saved computers): outside the work
 /// folder, the projects and the kit, so no AI is handed it. On a Mac or Linux only this user may open it.
 pub fn dir() -> PathBuf {
     let d = folder();
-    let _ = fs::create_dir_all(&d);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&d, fs::Permissions::from_mode(0o700));
-    }
+    let _ = ensure_private_dir(&d);
     d
 }
 
@@ -77,17 +89,13 @@ pub fn write_private_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// `bytes` in a new file beside `path`, readable only by this user, named so that two writers never share it.
 fn private_tmp(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
-    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let tmp = path.with_file_name(format!(".{name}.{}.tmp", random_hex(8)));
     let mut open = fs::OpenOptions::new();
     open.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
-    let written = open.open(&tmp).and_then(|mut f| {
-        io::Write::write_all(&mut f, bytes)?;
-        f.sync_all()
-    });
-    if let Err(e) = written {
+    if let Err(e) = open.open(&tmp).and_then(|mut f| io::Write::write_all(&mut f, bytes).and_then(|_| f.sync_all())) {
         let _ = fs::remove_file(&tmp);
         return Err(e);
     }
@@ -95,33 +103,19 @@ fn private_tmp(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
 }
 
 /// Fill `buf` from the system's secure random source.
-pub fn random(buf: &mut [u8]) {
-    getrandom::fill(buf).expect("the system's secure random source failed");
-}
-
-pub fn random_hex(bytes: usize) -> String {
-    let mut b = vec![0u8; bytes];
-    random(&mut b);
-    hex(&b)
-}
-
-pub fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
-}
+pub fn random(buf: &mut [u8]) { getrandom::fill(buf).expect("the system's secure random source failed"); }
+pub fn random_hex(bytes: usize) -> String { let mut b = vec![0u8; bytes]; random(&mut b); hex(&b) }
+pub fn hex(b: &[u8]) -> String { b.iter().map(|x| format!("{x:02x}")).collect() }
 
 /// A new pairing code: `CODE_LEN` letters from `CODE_ALPHABET` (shown as two groups of five with a dash).
 pub fn new_code() -> String {
-    let mut out = String::new();
+    let lim = 256 - 256 % CODE_ALPHABET.len();
+    let mut out = String::with_capacity(CODE_LEN);
     while out.len() < CODE_LEN {
         let mut b = [0u8; 16];
         random(&mut b);
         // only bytes below the largest multiple of the alphabet's size, so every letter is as likely
-        let lim = 256 - 256 % CODE_ALPHABET.len();
-        for x in b {
-            if (x as usize) < lim && out.len() < CODE_LEN {
-                out.push(CODE_ALPHABET[x as usize % CODE_ALPHABET.len()] as char);
-            }
-        }
+        out.extend(b.into_iter().filter(|&x| (x as usize) < lim).take(CODE_LEN - out.len()).map(|x| CODE_ALPHABET[x as usize % CODE_ALPHABET.len()] as char));
     }
     out
 }
@@ -139,31 +133,18 @@ pub fn show_code(code: &str) -> String {
 
 pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
     let mut k = [0u8; 64];
-    if key.len() > 64 {
-        k[..32].copy_from_slice(&Sha256::digest(key));
-    } else {
-        k[..key.len()].copy_from_slice(key);
-    }
-    let mut inner = Sha256::new();
-    inner.update(k.map(|b| b ^ 0x36));
-    inner.update(msg);
-    let mut outer = Sha256::new();
-    outer.update(k.map(|b| b ^ 0x5c));
-    outer.update(inner.finalize());
-    outer.finalize().into()
+    if key.len() > 64 { k[..32].copy_from_slice(&Sha256::digest(key)); } else { k[..key.len()].copy_from_slice(key); }
+    let inner = Sha256::new().chain_update(k.map(|b| b ^ 0x36)).chain_update(msg).finalize();
+    Sha256::new().chain_update(k.map(|b| b ^ 0x5c)).chain_update(inner).finalize().into()
 }
 
 /// PBKDF2-HMAC-SHA256 with a 32-byte result (one block).
 pub fn pbkdf2_sha256(password: &[u8], salt: &[u8], rounds: u32) -> [u8; 32] {
-    let mut s = salt.to_vec();
-    s.extend_from_slice(&1u32.to_be_bytes());
-    let mut u = hmac_sha256(password, &s);
+    let mut u = hmac_sha256(password, &[salt, &1u32.to_be_bytes()].concat());
     let mut out = u;
     for _ in 1..rounds {
         u = hmac_sha256(password, &u);
-        for (o, x) in out.iter_mut().zip(u) {
-            *o ^= x;
-        }
+        out.iter_mut().zip(u).for_each(|(o, x)| *o ^= x);
     }
     out
 }
@@ -192,50 +173,34 @@ pub fn proof(code: &str, fingerprint: &str, client_id: &str) -> Proof {
 }
 
 /// Compare two strings in time that does not depend on where they differ.
-pub fn same(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
-}
-
+pub fn same(a: &str, b: &str) -> bool { a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0 }
 /// The SHA-256 of a device token, as the host keeps it (lowercase hex): the token itself is never stored there.
-pub fn token_hash(token: &str) -> String {
-    hex(&Sha256::digest(token.as_bytes()))
-}
-
+pub fn token_hash(token: &str) -> String { hex(&Sha256::digest(token.as_bytes())) }
 /// This computer: `{id, name, system_name}`. The id is made once and kept (`identity.json`); the name is the one
 /// the user gave it in Settings › Other computers (kept there too), or else the computer's own (`system_name`).
-pub fn identity() -> Value {
-    identity_at(&dir())
-}
+pub fn identity() -> Value { identity_at(&dir()) }
 
 fn identity_at(d: &Path) -> Value {
     let path = d.join("identity.json");
-    let saved = fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).unwrap_or_default();
+    let saved: Value = store_util::read_json_or_default(&path);
     let id = saved["id"].as_str().filter(|s| s.len() == 32).map(str::to_string).unwrap_or_else(|| {
         let id = random_hex(16);
         let mine = json!({"id": id}).to_string();
         // made once: when another thread made it first, its id is the one
         match write_private_new(&path, mine.as_bytes()) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                let theirs = fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok());
-                match theirs.as_ref().and_then(|v| v["id"].as_str()).filter(|s| s.len() == 32) {
-                    Some(t) => t.to_string(),
+                let theirs: Value = store_util::read_json_or_default(&path);
+                theirs["id"].as_str().filter(|s| s.len() == 32).map(str::to_string).unwrap_or_else(|| {
                     // what is there is not a whole identity (left by an older copy): replaced
-                    None => {
-                        let _ = write_private(&path, mine.as_bytes());
-                        id
-                    }
-                }
+                    let _ = write_private(&path, mine.as_bytes());
+                    id
+                })
             }
             _ => id,
         }
     });
-    let given = saved["name"].as_str().map(clean_name).filter(|n| !n.is_empty());
+    let given = saved["name"].as_str().map(|s| store_util::sanitize_single_line(s, 60)).filter(|n| !n.is_empty());
     json!({"id": id, "name": given.unwrap_or_else(computer_name), "system_name": computer_name()})
-}
-
-/// A name as typed: control characters dropped, trimmed, at most 60 characters.
-fn clean_name(s: &str) -> String {
-    s.chars().filter(|c| !c.is_control()).collect::<String>().trim().chars().take(60).collect::<String>().trim().to_string()
 }
 
 /// Give this computer a name of the user's own (shown here and on their other computers); blank brings back the
@@ -246,7 +211,7 @@ pub fn set_name(name: &str) {
 
 fn set_name_at(d: &Path, name: &str) {
     let id = identity_at(d)["id"].clone();
-    let name = clean_name(name);
+    let name = store_util::sanitize_single_line(name, 60);
     let v = if name.is_empty() { json!({"id": id}) } else { json!({"id": id, "name": name}) };
     let _ = write_private(&d.join("identity.json"), v.to_string().as_bytes());
 }
@@ -290,6 +255,175 @@ fn host_name() -> Option<String> {
 #[cfg(not(unix))]
 fn host_name() -> Option<String> {
     None
+}
+
+// ------------------------------------------------------------------ shared HTTP / remote / IPC helpers
+
+pub(crate) fn unix_now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
+/// Validates a device or machine identifier: 1..=64 ASCII alphanumerics, `-`, or `_`.
+pub(crate) fn id_ok(id: &str) -> bool { (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') }
+/// Strips control characters, trims, clamps to `max` chars, and substitutes `fallback` when empty.
+pub(crate) fn clean_text(raw: &str, max: usize, fallback: &str) -> String { let n = store_util::sanitize_single_line(raw, max); if n.is_empty() { fallback.into() } else { n } }
+/// Formats an IP address plainly, unwrapping IPv4-mapped IPv6 addresses to IPv4.
+pub(crate) fn plain_ip(ip: IpAddr) -> String {
+    match ip { IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or_else(|| ip.to_string(), |v4| v4.to_string()), IpAddr::V4(_) => ip.to_string() }
+}
+pub(crate) fn ok_json() -> Value { json!({"ok": true}) }
+pub(crate) fn err_json(msg: impl AsRef<str>) -> Value { json!({"ok": false, "error": msg.as_ref()}) }
+
+/// True when a MIME content-type could execute script if rendered by a browser.
+pub(crate) fn is_scriptable_type(ctype: &str) -> bool {
+    let base = ctype.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    matches!(base.as_str(), "text/html" | "application/xhtml+xml" | "image/svg+xml" | "text/javascript" | "application/javascript" | "text/xml" | "application/xml" | "text/ecmascript")
+        || base.ends_with("+xml") || base.contains("script")
+}
+
+/// Decodes `%XX` escapes in a URL segment or query value (optionally mapping `+` to space).
+pub(crate) fn unescape_url(s: &str, plus_space: bool) -> String {
+    let (b, mut out, mut i) = (s.as_bytes(), Vec::with_capacity(s.len()), 0);
+    while i < b.len() {
+        if b[i] == b'%' && let Some(v) = s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok()) {
+            out.push(v);
+            i += 3;
+            continue;
+        }
+        out.push(if plus_space && b[i] == b'+' { b' ' } else { b[i] });
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Returns the raw value of query parameter `key` from `url`, if present.
+pub(crate) fn query_param<'a>(url: &'a str, key: &str) -> Option<&'a str> {
+    url.split_once('?')?.1.split('&').find_map(|kv| kv.split_once('=').filter(|(k, _)| *k == key).map(|(_, v)| v))
+}
+
+/// Reads one HTTP/1.1 line up to `limit` bytes, stripping trailing `\r\n`.
+pub(crate) fn read_http_line<R: BufRead>(r: &mut R, limit: u64) -> io::Result<String> {
+    let mut raw = Vec::new();
+    io::Read::take(r, limit).read_until(b'\n', &mut raw)?;
+    match raw.last() {
+        Some(b'\n') => Ok(String::from_utf8_lossy(&raw).trim_end_matches(['\r', '\n']).to_string()),
+        None => Err(io::ErrorKind::UnexpectedEof.into()),
+        Some(_) => Err(io::ErrorKind::InvalidData.into()),
+    }
+}
+
+/// Reads HTTP/1.1 header lines until the blank line, bounded by `max_headers` and `limit` bytes/line.
+pub(crate) fn read_http_headers<R: BufRead>(r: &mut R, limit: u64, max_headers: usize) -> io::Result<Vec<(String, String)>> {
+    let mut heads = Vec::new();
+    loop {
+        let line = read_http_line(r, limit)?;
+        if line.is_empty() { return Ok(heads); }
+        if heads.len() >= max_headers { return Err(io::ErrorKind::InvalidData.into()); }
+        if let Some((k, v)) = line.split_once(':') { heads.push((k.trim().into(), v.trim().into())); }
+    }
+}
+
+/// Parses a hex chunk-size line (ignoring optional `;ext` parameters).
+pub(crate) fn parse_chunk_size(line: &str) -> Option<u64> { u64::from_str_radix(line.split(';').next().unwrap_or("").trim(), 16).ok() }
+pub(crate) fn header_val<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> { headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str()) }
+pub(crate) fn is_chunked(headers: &[(String, String)]) -> bool { headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("Transfer-Encoding") && v.to_ascii_lowercase().contains("chunked")) }
+pub(crate) fn content_length(headers: &[(String, String)]) -> Option<u64> { header_val(headers, "Content-Length").and_then(|v| v.parse().ok()) }
+pub(crate) fn wants_close(headers: &[(String, String)]) -> bool { headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("Connection") && v.split(',').any(|t| t.trim().eq_ignore_ascii_case("close"))) }
+pub(crate) fn no_response_body(method: &str, status: u16) -> bool { method == "HEAD" || status == 204 || status == 304 || (100..200).contains(&status) }
+
+/// Private 0600 file-based request/response IPC used by `--pair` and `--web-url`.
+pub(crate) fn ipc_ask(lock_dir: &Path, dir: &Path, req_file: &str, ans_file: &str, wait: Duration) -> Result<Value, String> {
+    if !crate::headless::Lock::held(lock_dir) {
+        return Err(crate::headless::NOT_RUNNING.into());
+    }
+    let nonce = random_hex(8);
+    let (req_path, ans_path) = (dir.join(req_file), dir.join(ans_file));
+    let _ = fs::remove_file(&ans_path);
+    write_private(&req_path, nonce.as_bytes()).map_err(|e| e.to_string())?;
+    let start = Instant::now();
+    while start.elapsed() < wait {
+        if let Ok(text) = fs::read_to_string(&ans_path)
+            && let Ok(v) = serde_json::from_str::<Value>(&text)
+            && v["nonce"] == nonce.as_str()
+        {
+            let _ = fs::remove_file(&ans_path);
+            return match v["error"].as_str() {
+                Some(e) => Err(e.to_string()),
+                None => Ok(v),
+            };
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    let _ = fs::remove_file(&req_path);
+    Err(crate::headless::NOT_RUNNING.into())
+}
+
+/// Running copy's side of `ipc_ask`: answers a waiting nonce request in `dir`.
+pub(crate) fn ipc_answer(dir: &Path, req_file: &str, ans_file: &str, describe: impl FnOnce() -> Result<Value, String>) -> bool {
+    let req_path = dir.join(req_file);
+    let Ok(raw) = fs::read_to_string(&req_path) else { return false };
+    let _ = fs::remove_file(&req_path);
+    let nonce = raw.trim();
+    if nonce.is_empty() {
+        return false;
+    }
+    let mut payload = match describe() {
+        Ok(Value::Object(m)) => Value::Object(m),
+        Ok(_) => json!({}),
+        Err(e) => json!({"error": e}),
+    };
+    if let Value::Object(m) = &mut payload {
+        m.insert("nonce".into(), json!(nonce));
+    }
+    let _ = write_private(&dir.join(ans_file), payload.to_string().as_bytes());
+    true
+}
+
+/// Enumerates active non-loopback IPv4 adapter `(address, prefix_len)` pairs on Windows.
+#[cfg(windows)]
+pub(crate) fn ipv4_adapters() -> Vec<(std::net::Ipv4Addr, u8)> {
+    use windows_sys::Win32::{
+        Foundation::ERROR_BUFFER_OVERFLOW,
+        NetworkManagement::{
+            IpHelper::{GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses, IF_TYPE_SOFTWARE_LOOPBACK, IP_ADAPTER_ADDRESSES_LH},
+            Ndis::IfOperStatusUp,
+        },
+        Networking::WinSock::AF_INET,
+    };
+    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    let mut size: u32 = 16 * 1024;
+    let mut buf: Vec<u64> = Vec::new();
+    // SAFETY: the buffer is as large as `size` says; the system fills a linked list inside it, read only while `buf` lives.
+    unsafe {
+        let mut tries = 0;
+        loop {
+            buf.resize((size as usize).div_ceil(8), 0);
+            let r = GetAdaptersAddresses(AF_INET as u32, flags, std::ptr::null(), buf.as_mut_ptr().cast(), &mut size);
+            if r == 0 {
+                break;
+            }
+            tries += 1;
+            if r != ERROR_BUFFER_OVERFLOW || tries > 3 {
+                return Vec::new();
+            }
+        }
+        let mut out = Vec::new();
+        let mut a = buf.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+        while !a.is_null() {
+            let ad = &*a;
+            if ad.OperStatus == IfOperStatusUp && ad.IfType != IF_TYPE_SOFTWARE_LOOPBACK {
+                let mut u = ad.FirstUnicastAddress;
+                while !u.is_null() {
+                    let ua = &*u;
+                    let sa = ua.Address.lpSockaddr.cast::<u8>();
+                    if !sa.is_null() && ua.Address.iSockaddrLength >= 8 && *sa.cast::<u16>() == AF_INET {
+                        let ip = std::net::Ipv4Addr::new(*sa.add(4), *sa.add(5), *sa.add(6), *sa.add(7));
+                        out.push((ip, ua.OnLinkPrefixLength));
+                    }
+                    u = ua.Next;
+                }
+            }
+            a = ad.Next;
+        }
+        out
+    }
 }
 
 #[cfg(test)]

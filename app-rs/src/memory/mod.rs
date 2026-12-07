@@ -537,48 +537,47 @@ static REMOTE_RULES_CACHE: LazyLock<Mutex<(Option<Instant>, Value)>> = LazyLock:
 static REFRESHING_ABOUT: AtomicBool = AtomicBool::new(false);
 static REFRESHING_RULES: AtomicBool = AtomicBool::new(false);
 
-fn refresh_about_async() {
-    if REFRESHING_ABOUT.swap(true, Ordering::AcqRel) {
+#[cfg_attr(not(feature = "window"), allow(dead_code))]
+fn refresh_cache_async<T: Clone + Send + 'static>(
+    flag: &'static AtomicBool,
+    cache: &'static LazyLock<Mutex<(Option<Instant>, T)>>,
+    endpoint: &'static str,
+    extract: fn(&Value) -> Option<T>,
+) {
+    if flag.swap(true, Ordering::AcqRel) {
         return;
     }
-    std::thread::spawn(|| {
-        struct Reset;
+    std::thread::spawn(move || {
+        struct Reset(&'static AtomicBool);
         impl Drop for Reset {
             fn drop(&mut self) {
-                REFRESHING_ABOUT.store(false, Ordering::Release);
+                self.0.store(false, Ordering::Release);
             }
         }
-        let _reset = Reset;
+        let _reset = Reset(flag);
         let fetched = sync::primary_server_peer()
-            .and_then(|peer| sync::remote_get(&peer.id, "/api/about-you"))
-            .and_then(|v| v["text"].as_str().map(|t| {
-                let clean = t.trim_end_matches(['\r', '\n']);
-                if clean.trim().is_empty() { String::new() } else { clean.to_string() }
-            }));
-        let mut g = REMOTE_ABOUT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        let next_val = fetched.or_else(|| g.1.clone());
+            .and_then(|peer| sync::remote_get(&peer.id, endpoint))
+            .and_then(|v| extract(&v));
+        let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
+        let next_val = fetched.unwrap_or_else(|| g.1.clone());
         *g = (Some(Instant::now()), next_val);
     });
 }
 
+#[cfg_attr(not(feature = "window"), allow(dead_code))]
+fn refresh_about_async() {
+    refresh_cache_async(&REFRESHING_ABOUT, &REMOTE_ABOUT_CACHE, "/api/about-you", |v| {
+        v["text"].as_str().map(|t| {
+            let clean = t.trim_end_matches(['\r', '\n']);
+            Some(if clean.trim().is_empty() { String::new() } else { clean.to_string() })
+        })
+    });
+}
+
+#[cfg_attr(not(feature = "window"), allow(dead_code))]
 fn refresh_rules_async() {
-    if REFRESHING_RULES.swap(true, Ordering::AcqRel) {
-        return;
-    }
-    std::thread::spawn(|| {
-        struct Reset;
-        impl Drop for Reset {
-            fn drop(&mut self) {
-                REFRESHING_RULES.store(false, Ordering::Release);
-            }
-        }
-        let _reset = Reset;
-        let fetched = sync::primary_server_peer()
-            .and_then(|peer| sync::remote_get(&peer.id, "/api/memory?kind=rule&limit=50"))
-            .filter(|v| v["ok"].as_bool() == Some(true));
-        let mut g = REMOTE_RULES_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        let next_val = fetched.unwrap_or_else(|| g.1.clone());
-        *g = (Some(Instant::now()), next_val);
+    refresh_cache_async(&REFRESHING_RULES, &REMOTE_RULES_CACHE, "/api/memory?kind=rule&limit=50", |v| {
+        (v["ok"].as_bool() == Some(true)).then(|| v.clone())
     });
 }
 

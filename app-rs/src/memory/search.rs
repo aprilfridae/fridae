@@ -54,6 +54,21 @@ struct Doc {
     len: f64,
 }
 
+impl Doc {
+    fn to_hit(&self, terms: &[String], score: f64) -> SearchHit {
+        SearchHit {
+            id: self.id.clone(),
+            kind: self.kind.clone(),
+            title: self.title.clone(),
+            snippet: snippet_of(&self.body, terms),
+            project: self.project.clone(),
+            tags: self.tags.clone(),
+            readonly: self.readonly,
+            score,
+        }
+    }
+}
+
 fn tokenize(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
@@ -222,21 +237,7 @@ pub fn search(
     }
 
     if q_terms.is_empty() {
-        return docs
-            .into_iter()
-            .filter(|d| !d.readonly)
-            .take(limit)
-            .map(|d| SearchHit {
-                id: d.id.clone(),
-                kind: d.kind.clone(),
-                title: d.title.clone(),
-                snippet: snippet_of(&d.body, &[]),
-                project: d.project.clone(),
-                tags: d.tags.clone(),
-                readonly: d.readonly,
-                score: 1.0,
-            })
-            .collect();
+        return docs.into_iter().filter(|d| !d.readonly).take(limit).map(|d| d.to_hit(&[], 1.0)).collect();
     }
 
     let n = docs.len() as f64;
@@ -278,22 +279,7 @@ pub fn search(
 
     scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| docs[a.0].id.cmp(&docs[b.0].id)));
     scored.truncate(limit);
-    scored
-        .into_iter()
-        .map(|(i, score)| {
-            let doc = docs[i];
-            SearchHit {
-                id: doc.id.clone(),
-                kind: doc.kind.clone(),
-                title: doc.title.clone(),
-                snippet: snippet_of(&doc.body, &q_terms),
-                project: doc.project.clone(),
-                tags: doc.tags.clone(),
-                readonly: doc.readonly,
-                score,
-            }
-        })
-        .collect()
+    scored.into_iter().map(|(i, score)| docs[i].to_hit(&q_terms, score)).collect()
 }
 
 #[cfg(test)]

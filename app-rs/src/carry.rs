@@ -99,11 +99,7 @@ impl Native {
 
     /// Kept in `dir` until the chat's next message (`load`): one file, replaced whole.
     pub fn keep(&self, dir: &Path) -> io::Result<()> {
-        fs::create_dir_all(dir)?;
-        // (a name of its own for each write: two threads of this app may keep one at once)
-        let tmp = dir.join(format!(".native.json.{}-{}.tmp", std::process::id(), paths::random_hex(1)));
-        fs::write(&tmp, self.json().to_string())?;
-        fs::rename(&tmp, dir.join("native.json"))
+        paths::write_atomic_file(&dir.join("native.json"), self.json().to_string().as_bytes(), false)
     }
 
     pub fn load(dir: &Path) -> Option<Native> {

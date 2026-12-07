@@ -223,32 +223,14 @@ pub fn load_prefs_in(dir: &Path) -> Prefs {
 }
 
 fn write_prefs_in(dir: &Path, prefs: &Prefs) -> Result<(), String> {
-    fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
     let body = json!({
         "transparent": prefs.transparent,
         "frameless_linux": prefs.frameless_linux,
         "active_user_theme": sanitize_slug(&prefs.active_user_theme),
     });
     let text = serde_json::to_string_pretty(&body).unwrap_or_default() + "\n";
-    let tmp = dir.join(format!("appearance.json.{}.tmp", paths::random_hex(1)));
     let dst = dir.join("appearance.json");
-    fs::write(&tmp, text).map_err(|e| format!("Could not write {}: {e}", tmp.display()))?;
-    if let Err(_first_err) = fs::rename(&tmp, &dst) {
-        #[cfg(windows)]
-        {
-            let _ = fs::remove_file(&dst);
-            if let Err(e) = fs::rename(&tmp, &dst) {
-                let _ = fs::remove_file(&tmp);
-                return Err(format!("Could not save {}: {e}", dst.display()));
-            }
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = fs::remove_file(&tmp);
-            return Err(format!("Could not save {}: {_first_err}", dst.display()));
-        }
-    }
-    Ok(())
+    paths::write_atomic_file(&dst, text.as_bytes(), false).map_err(|e| format!("Could not save {}: {e}", dst.display()))
 }
 
 #[cfg(test)]

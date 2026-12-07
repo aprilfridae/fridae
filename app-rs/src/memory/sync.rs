@@ -110,10 +110,8 @@ pub fn primary_server_peer() -> Option<ServerPeer> {
     }
 }
 
-/// Forwards a `GET` request to a paired peer over pinned TLS.
-pub fn remote_get(peer_id: &str, path: &str) -> Option<Value> {
-    let book = crate::remote_client::book();
-    let ans = crate::remote_client::forward(book, peer_id, "GET", path, &[], &[]);
+fn remote_call(peer_id: &str, method: &str, path: &str, headers: &[(String, String)], raw: &[u8]) -> Option<Value> {
+    let ans = crate::remote_client::forward(crate::remote_client::book(), peer_id, method, path, headers, raw);
     if ans.status != 200 {
         if ans.status == 0 || ans.status >= 500 {
             invalidate_server_peer();
@@ -123,25 +121,15 @@ pub fn remote_get(peer_id: &str, path: &str) -> Option<Value> {
     serde_json::from_reader::<_, Value>(ans.body).ok()
 }
 
+/// Forwards a `GET` request to a paired peer over pinned TLS.
+pub fn remote_get(peer_id: &str, path: &str) -> Option<Value> {
+    remote_call(peer_id, "GET", path, &[], &[])
+}
+
 /// Forwards a JSON `POST` request to a paired peer over pinned TLS.
 pub fn remote_post(peer_id: &str, path: &str, body: &Value) -> Option<Value> {
-    let book = crate::remote_client::book();
     let raw = body.to_string().into_bytes();
-    let ans = crate::remote_client::forward(
-        book,
-        peer_id,
-        "POST",
-        path,
-        &[("Content-Type".into(), "application/json".into())],
-        &raw,
-    );
-    if ans.status != 200 {
-        if ans.status == 0 || ans.status >= 500 {
-            invalidate_server_peer();
-        }
-        return None;
-    }
-    serde_json::from_reader::<_, Value>(ans.body).ok()
+    remote_call(peer_id, "POST", path, &[("Content-Type".into(), "application/json".into())], &raw)
 }
 
 /// Nudges the background sync loop after any local memory write or delete.
