@@ -1,13 +1,27 @@
 import { highlight, langOf } from "./highlight";
 import { withToken } from "../api";
 
-export const esc = (s: string) =>
-  s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const ESC_TEST = /[&<>"]/;
+const ESC_RE = /[&<>"]/g;
+const ESC_MAP: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" };
+export const esc = (s: string) => (ESC_TEST.test(s) ? s.replace(ESC_RE, (c) => ESC_MAP[c]) : s);
 
 const LINK = /`[^`]+`|(!?)\[((?:\\.|[^\]\\])*)\]\((?:<([^>\n]+)>|([^)\s]+))\)/g;
 const BULLET = /^\s*[-*•]\s+/;
 const NUM_LIST = /^\s*\d+[.)]\s+/;
 const BLOCK_START = /^(`{3,}|#{1,4}\s|\s*[-*•]\s+|\s*\d+[.)]\s+|\s*\||\s*>)/;
+const BOLD_RE = /\*\*([^*]+)\*\*/g;
+const ITALIC_RE = /(^|[^*\w])\*(?=[^\s*])([^*\n]*?[^\s*])\*(?![*\w])/g;
+const STRIKE_RE = /~~(?=\S)([^~\n]*?\S)~~/g;
+export const FENCE_OPEN = /^(`{3,})(.*)$/;
+const QUOTE_RE = /^\s*>/;
+const QUOTE_STRIP = /^\s*>\s?/;
+const HEAD_RE = /^#{1,4}\s/;
+const HEAD_STRIP = /^#{1,4}\s+/;
+const TABLE_ROW_RE = /^\s*\|.*\|\s*$/;
+const TABLE_SEP_RE = /^\s*\|[\s:|-]+\|\s*$/;
+const CLOSE_RES: Record<number, RegExp> = Object.create(null);
+export const closeFenceRe = (n: number) => CLOSE_RES[n] || (CLOSE_RES[n] = new RegExp(`^` + "`" + `{${n},}\\s*$`));
 
 let pics: Record<string, string> | null = null;
 
@@ -32,10 +46,14 @@ export function fileOf(url: string): string {
   return /^(\/|[A-Za-z]:[\\/])/.test(u) && u.length > 1 ? u : "";
 }
 
-const bold = (s: string) =>
-  s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-    .replace(/(^|[^*\w])\*(?=[^\s*])([^*\n]*?[^\s*])\*(?![*\w])/g, "$1<em>$2</em>")
-    .replace(/~~(?=\S)([^~\n]*?\S)~~/g, "<del>$1</del>");
+function bold(s: string): string {
+  if (s.includes("*")) {
+    if (s.includes("**")) s = s.replace(BOLD_RE, "<strong>$1</strong>");
+    if (s.includes("*")) s = s.replace(ITALIC_RE, "$1<em>$2</em>");
+  }
+  if (s.includes("~~")) s = s.replace(STRIKE_RE, "<del>$1</del>");
+  return s;
+}
 
 const titled = (t: string) =>
   esc(t).split(/(`[^`]+`)/).map((x, i) => (i % 2 ? `<code>${x.slice(1, -1)}</code>` : bold(x))).join("");
@@ -50,97 +68,188 @@ function link(title: string, url: string) {
 }
 
 export function inline(s: string) {
+  if (!s.includes("`") && !s.includes("[")) return bold(esc(s));
   let out = "", at = 0;
-  for (const m of s.matchAll(LINK)) {
+  LINK.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = LINK.exec(s)) !== null) {
     out += bold(esc(s.slice(at, m.index)));
     out += m[0][0] === "`" ? `<code>${esc(m[0].slice(1, -1))}</code>` : (m[1] ? picture : link)(m[2], (m[3] || m[4]).trim());
-    at = m.index! + m[0].length;
+    at = m.index + m[0].length;
   }
-  return out + bold(esc(s.slice(at)));
+  return at === 0 ? bold(esc(s)) : out + bold(esc(s.slice(at)));
 }
 
-type Block =
-  | { t: "code"; raw: string[]; tag: string; code: string[] }
-  | { t: "quote"; raw: string[] }
-  | { t: "h"; raw: string[] }
-  | { t: "table"; raw: string[] }
-  | { t: "list"; raw: string[]; ordered: boolean; re: RegExp }
-  | { t: "p"; raw: string[] };
+type RawRange = { t: "code" | "quote" | "h" | "table" | "list" | "p"; start: number; end: number; tag?: string; ordered?: boolean; re?: RegExp };
 
-function scanBlocks(src: string): Block[] {
-  const lines = src.replace(/\r/g, "").split("\n");
-  const blocks: Block[] = [];
-  let i = 0;
-  while (i < lines.length) {
-    const line = lines[i];
-    const fm = line.trim().match(/^(`{3,})(.*)$/);
-    if (fm) {
-      const start = i++, tag = fm[2].trim().split(/\s/)[0].toLowerCase().slice(0, 20);
-      const closeRe = new RegExp(`^` + "`" + `{${fm[1].length},}\\s*$`), code: string[] = [];
-      while (i < lines.length && !closeRe.test(lines[i].trim())) code.push(lines[i++]);
-      if (i < lines.length) i++;
-      blocks.push({ t: "code", raw: lines.slice(start, i), tag, code });
-      continue;
-    }
-    if (/^\s*>/.test(line)) {
-      const start = i;
-      while (i < lines.length && /^\s*>/.test(lines[i])) i++;
-      blocks.push({ t: "quote", raw: lines.slice(start, i) });
-      continue;
-    }
-    if (/^#{1,4}\s/.test(line)) { blocks.push({ t: "h", raw: [lines[i++]] }); continue; }
-    if (/^\s*\|.*\|\s*$/.test(line) && i + 1 < lines.length && /^\s*\|[\s:|-]+\|\s*$/.test(lines[i + 1])) {
-      const start = i;
-      i += 2;
-      while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) i++;
-      blocks.push({ t: "table", raw: lines.slice(start, i) });
-      continue;
-    }
-    if (BULLET.test(line) || NUM_LIST.test(line)) {
-      const ordered = NUM_LIST.test(line), re = ordered ? NUM_LIST : BULLET, start = i;
-      while (i < lines.length && re.test(lines[i])) i++;
-      blocks.push({ t: "list", raw: lines.slice(start, i), ordered, re });
-      continue;
-    }
-    if (!line.trim()) { i++; continue; }
-    const start = i++;
-    while (i < lines.length && lines[i].trim() && !BLOCK_START.test(lines[i])) i++;
-    blocks.push({ t: "p", raw: lines.slice(start, i) });
+function firstNonSpaceCode(s: string, k = 0, n = s.length): number {
+  while (k < n) {
+    const c = s.charCodeAt(k);
+    if (c !== 32 && c !== 9 && c !== 11 && c !== 12 && c !== 160) return c;
+    k++;
   }
-  return blocks;
+  return -1;
 }
 
-export const splitMdBlocks = (src: string) => scanBlocks(src).map((b) => b.raw.join("\n"));
-
-export function md(src: string, depth = 0, shows?: Record<string, string> | null): string {
-  if (shows !== undefined) {
-    const was = pics;
-    pics = shows && typeof shows === "object" ? shows : null;
-    try { return md(src, depth); } finally { pics = was; }
+function scanRawRanges(src: string): { clean: string; ranges: RawRange[] } {
+  const clean = src.includes("\r") ? src.replace(/\r/g, "") : src;
+  const ranges: RawRange[] = [];
+  const n = clean.length;
+  let pos = 0;
+  const nextLineEnd = (from: number) => { const nl = clean.indexOf("\n", from); return nl < 0 ? n : nl; };
+  while (pos < n) {
+    let le = nextLineEnd(pos);
+    const ch = firstNonSpaceCode(clean, pos, le);
+    if (ch < 0) { pos = le + 1; continue; }
+    const line = clean.slice(pos, le);
+    const start = pos;
+    let end = le;
+    if (ch === 96) {
+      const fm = FENCE_OPEN.exec(line.trim());
+      if (fm) {
+        const tag = fm[2].trim().split(/\s/)[0].toLowerCase().slice(0, 20), closeRe = closeFenceRe(fm[1].length);
+        pos = le + 1;
+        while (pos < n) {
+          le = nextLineEnd(pos);
+          end = le;
+          if (closeRe.test(clean.slice(pos, le).trim())) { pos = le + 1; break; }
+          pos = le + 1;
+        }
+        ranges.push({ t: "code", start, end, tag });
+        continue;
+      }
+    }
+    if (ch === 62) {
+      pos = le + 1;
+      while (pos < n && QUOTE_RE.test(clean.slice(pos, (le = nextLineEnd(pos))))) { end = le; pos = le + 1; }
+      ranges.push({ t: "quote", start, end });
+      continue;
+    }
+    if (line.charCodeAt(0) === 35 && HEAD_RE.test(line)) { ranges.push({ t: "h", start, end }); pos = le + 1; continue; }
+    if (ch === 124 && le + 1 < n) {
+      const nle = nextLineEnd(le + 1);
+      if (TABLE_ROW_RE.test(line) && TABLE_SEP_RE.test(clean.slice(le + 1, nle))) {
+        end = nle; pos = nle + 1;
+        while (pos < n && TABLE_ROW_RE.test(clean.slice(pos, (le = nextLineEnd(pos))))) { end = le; pos = le + 1; }
+        ranges.push({ t: "table", start, end });
+        continue;
+      }
+    }
+    if (ch === 45 || ch === 42 || ch === 8226 || (ch >= 48 && ch <= 57)) {
+      const ordered = ch >= 48 && ch <= 57 ? NUM_LIST.test(line) : false;
+      if (ordered || BULLET.test(line)) {
+        const re = ordered ? NUM_LIST : BULLET;
+        pos = le + 1;
+        while (pos < n && re.test(clean.slice(pos, (le = nextLineEnd(pos))))) { end = le; pos = le + 1; }
+        ranges.push({ t: "list", start, end, ordered, re });
+        continue;
+      }
+    }
+    pos = le + 1;
+    while (pos < n) {
+      le = nextLineEnd(pos);
+      const nl = clean.slice(pos, le), nc = firstNonSpaceCode(nl);
+      if (nc < 0) { pos = le + 1; break; }
+      if ((nc === 96 || nc === 35 || nc === 45 || nc === 42 || nc === 8226 || nc === 124 || nc === 62 || (nc >= 48 && nc <= 57)) && BLOCK_START.test(nl)) break;
+      end = le; pos = le + 1;
+    }
+    ranges.push({ t: "p", start, end });
   }
-  const cells = (l: string) => l.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+  return { clean, ranges };
+}
+
+export function splitMdBlocksWithEnds(src: string): { blocks: string[]; ends: number[] } {
+  const { clean, ranges } = scanRawRanges(src);
+  const blocks: string[] = new Array(ranges.length), ends: number[] = new Array(ranges.length);
+  for (let i = 0; i < ranges.length; i++) { blocks[i] = clean.slice(ranges[i].start, ranges[i].end); ends[i] = ranges[i].end; }
+  return { blocks, ends };
+}
+
+export const splitMdBlocks = (src: string) => splitMdBlocksWithEnds(src).blocks;
+
+const cells = (l: string) => l.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+
+export function parseSingleFence(src: string): { tag: string; body: string } | null {
+  if (!src.startsWith("```") || src.includes("\r")) return null;
+  const firstNl = src.indexOf("\n");
+  if (firstNl < 3) return null;
+  const fm = FENCE_OPEN.exec(src.slice(0, firstNl).trim());
+  if (!fm) return null;
+  const closeRe = closeFenceRe(fm[1].length), lastNl = src.lastIndexOf("\n");
+  if (lastNl < firstNl || !closeRe.test(src.slice(lastNl + 1).trim())) return null;
+  const body = lastNl === firstNl ? "" : src.slice(firstNl + 1, lastNl);
+  if (body.includes("```")) {
+    let p = 0;
+    while (p < body.length) {
+      const hit = body.indexOf("```", p);
+      if (hit < 0) break;
+      const ls = body.lastIndexOf("\n", hit) + 1, le = body.indexOf("\n", hit), end = le < 0 ? body.length : le;
+      if (closeRe.test(body.slice(ls, end).trim())) return null;
+      p = end + 1;
+    }
+  }
+  return { tag: fm[2].trim().split(/\s/)[0].toLowerCase().slice(0, 20), body };
+}
+
+function renderMdDirect(src: string, depth: number): string {
+  // Fast path: single-line heading or plain paragraph without inner newlines.
+  if (!src.includes("\n") && !src.includes("\r")) {
+    const ch = firstNonSpaceCode(src);
+    if (ch < 0) return "";
+    if (src.charCodeAt(0) === 35 && HEAD_RE.test(src)) return `<h3>${inline(src.replace(HEAD_STRIP, ""))}</h3>`;
+    if (ch !== 96 && ch !== 62 && ch !== 45 && ch !== 42 && ch !== 8226 && ch !== 124 && !(ch >= 48 && ch <= 57 && NUM_LIST.test(src))) {
+      return `<p>${inline(src)}</p>`;
+    }
+  }
+  // Fast path: single fenced code block (common during streaming active code fences)
+  const fence = parseSingleFence(src);
+  if (fence) {
+    const lang = langOf(fence.tag);
+    return `<pre><code${fence.tag ? ` data-lang="${esc(fence.tag)}"` : ""}>${lang ? highlight(fence.body, lang) : esc(fence.body)}</code></pre>`;
+  }
+  const { clean, ranges } = scanRawRanges(src);
   let out = "";
-  for (const b of scanBlocks(src)) {
-    if (b.t === "code") {
-      const lang = langOf(b.tag), text = b.code.join("\n");
-      out += `<pre><code${b.tag ? ` data-lang="${esc(b.tag)}"` : ""}>${lang ? highlight(text, lang) : esc(text)}</code></pre>`;
-    } else if (b.t === "quote") {
-      const q = b.raw.map((l) => l.replace(/^\s*>\s?/, ""));
-      out += `<blockquote>${depth >= 12 ? `<p>${inline(q.join(" "))}</p>` : md(q.join("\n"), depth + 1)}</blockquote>`;
-    } else if (b.t === "h") {
-      out += `<h3>${inline(b.raw[0].replace(/^#{1,4}\s+/, ""))}</h3>`;
-    } else if (b.t === "table") {
-      const head = cells(b.raw[0]).map((c) => `<th>${inline(c)}</th>`).join("");
-      const rows = b.raw.slice(2).map((l) => `<tr>${cells(l).map((c) => `<td>${inline(c)}</td>`).join("")}</tr>`).join("");
-      out += `<table><tr>${head}</tr>${rows}</table>`;
-    } else if (b.t === "list") {
-      const tag = b.ordered ? "ol" : "ul";
-      out += `<${tag}>${b.raw.map((l) => `<li>${inline(l.replace(b.re, ""))}</li>`).join("")}</${tag}>`;
+  for (const r of ranges) {
+    const raw = clean.slice(r.start, r.end);
+    if (r.t === "code") {
+      const nl1 = raw.indexOf("\n"), lines = nl1 < 0 ? [] : raw.slice(nl1 + 1).split("\n");
+      const fm = FENCE_OPEN.exec((nl1 < 0 ? raw : raw.slice(0, nl1)).trim())!;
+      if (lines.length && closeFenceRe(fm[1].length).test(lines[lines.length - 1].trim())) lines.pop();
+      const lang = langOf(r.tag || ""), text = lines.join("\n");
+      out += `<pre><code${r.tag ? ` data-lang="${esc(r.tag)}"` : ""}>${lang ? highlight(text, lang) : esc(text)}</code></pre>`;
+    } else if (r.t === "quote") {
+      const q = raw.split("\n").map((l) => l.replace(QUOTE_STRIP, ""));
+      out += `<blockquote>${depth >= 12 ? `<p>${inline(q.join(" "))}</p>` : renderMdDirect(q.join("\n"), depth + 1)}</blockquote>`;
+    } else if (r.t === "h") {
+      out += `<h3>${inline(raw.replace(HEAD_STRIP, ""))}</h3>`;
+    } else if (r.t === "table") {
+      const rows = raw.split("\n");
+      let tbl = "<table><tr>";
+      for (const c of cells(rows[0])) tbl += `<th>${inline(c)}</th>`;
+      tbl += "</tr>";
+      for (let i = 2; i < rows.length; i++) {
+        tbl += "<tr>";
+        for (const c of cells(rows[i])) tbl += `<td>${inline(c)}</td>`;
+        tbl += "</tr>";
+      }
+      out += tbl + "</table>";
+    } else if (r.t === "list") {
+      const tag = r.ordered ? "ol" : "ul";
+      let lst = `<${tag}>`;
+      for (const l of raw.split("\n")) lst += `<li>${inline(l.replace(r.re!, ""))}</li>`;
+      out += lst + `</${tag}>`;
     } else {
-      out += `<p>${inline(b.raw.join(" "))}</p>`;
+      out += `<p>${inline(raw.includes("\n") ? raw.replace(/\n/g, " ") : raw)}</p>`;
     }
   }
   return out;
+}
+
+export function md(src: string, depth = 0, shows?: Record<string, string> | null): string {
+  if (!shows) return renderMdDirect(src, depth);
+  const was = pics;
+  pics = typeof shows === "object" ? shows : null;
+  try { return renderMdDirect(src, depth); } finally { pics = was; }
 }
 
 export const cap = (s: string) => (s ? String(s).charAt(0).toUpperCase() + String(s).slice(1) : s);

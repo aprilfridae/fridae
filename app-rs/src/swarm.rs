@@ -53,7 +53,7 @@ fn clamp_ceiling(v: Option<i64>) -> usize {
 pub fn ceiling() -> usize {
     #[cfg(test)]
     if let Some(n) = TEST_CEILING.with(|c| c.get()) { return n; }
-    clamp_ceiling(paths::setting(CEILING_KEY).as_i64())
+    paths::setting_with(CEILING_KEY, |v| clamp_ceiling(v.and_then(serde_json::Value::as_i64)))
 }
 
 /// Save the ceiling (clamped) and return it.

@@ -8,7 +8,10 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::Command,
-    sync::{LazyLock, Mutex, MutexGuard, OnceLock},
+    sync::{
+        Arc, LazyLock, Mutex, MutexGuard, OnceLock, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -585,7 +588,7 @@ pub fn plan_keys(ai: &str) -> &'static [&'static str] {
 
 /// Setup switch "Use API keys from my environment" (off by default).
 pub fn env_keys_on() -> bool {
-    setting("use_env_keys").as_bool().unwrap_or(false)
+    setting_with("use_env_keys", |v| v.and_then(Value::as_bool).unwrap_or(false))
 }
 
 /// Whether `key` is stripped from `ai`'s environment (OpenCode always drops provider keys).
@@ -674,9 +677,15 @@ pub fn case_blind() -> bool {
 
 // ----------------------------------------------------------------- settings
 
+static CONFIG_PATH: LazyLock<PathBuf> = LazyLock::new(|| PATHS.home.join("config.json"));
+
+fn config_file_ref() -> &'static Path {
+    CONFIG_PATH.as_path()
+}
+
 /// The app's settings file. Every AI's rules deny writing it.
 pub fn config_file() -> PathBuf {
-    PATHS.home.join("config.json")
+    CONFIG_PATH.clone()
 }
 
 /// Paths no agent's file tools may write, in any mode, as `(path, is_dir)`.
@@ -746,30 +755,50 @@ pub fn never_written(home: &Path, more: &[PathBuf]) -> Vec<NoWrite> {
 /// Folders no file tool writes under in Ask me (case-insensitive).
 pub const ASK_ME_NEVER_UNDER: &[&str] = &[".git"];
 
-static CONFIG_LOCK: Mutex<()> = Mutex::new(());
-static CONFIG_CACHE: Mutex<Option<(PathBuf, Option<(SystemTime, u64)>, Map<String, Value>)>> = Mutex::new(None);
+struct ConfigCacheEntry {
+    path: PathBuf,
+    sig: crate::store_util::FileSig,
+    map: Arc<Map<String, Value>>,
+    from_own_write: bool,
+}
 
-fn config_sig(path: &Path) -> Option<(SystemTime, u64)> {
-    let m = fs::metadata(path).ok()?;
-    Some((m.modified().ok()?, m.len()))
+static CONFIG_LOCK: Mutex<()> = Mutex::new(());
+static CONFIG_CACHE: RwLock<Option<ConfigCacheEntry>> = RwLock::new(None);
+
+pub(crate) fn load_config_arc() -> Arc<Map<String, Value>> {
+    let path = config_file_ref();
+    let sig = crate::store_util::FileSig::of(path);
+    {
+        let g = CONFIG_CACHE.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = g.as_ref()
+            && c.path.as_path() == path
+            && c.sig == sig
+            && (c.from_own_write || !sig.coarse_and_recent())
+        {
+            return Arc::clone(&c.map);
+        }
+    }
+    let map = Arc::new(if sig.exists { load_config_at(path) } else { Map::new() });
+    *CONFIG_CACHE.write().unwrap_or_else(|e| e.into_inner()) = Some(ConfigCacheEntry {
+        path: path.to_path_buf(),
+        sig,
+        map: Arc::clone(&map),
+        from_own_write: false,
+    });
+    map
+}
+
+pub(crate) fn cfg_bool_in(cfg: &Map<String, Value>, key: &str, default: bool) -> bool {
+    cfg.get(key).and_then(Value::as_bool).unwrap_or(default)
+}
+
+#[allow(dead_code)]
+pub(crate) fn cfg_str_in<'a>(cfg: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+    cfg.get(key).and_then(Value::as_str)
 }
 
 pub fn load_config() -> Map<String, Value> {
-    let path = config_file();
-    let sig = config_sig(&path);
-    #[cfg(not(test))]
-    {
-        let hit = lock(&CONFIG_CACHE)
-            .as_ref()
-            .filter(|c| c.0 == path && c.1 == sig && sig.is_some())
-            .map(|c| c.2.clone());
-        if let Some(m) = hit {
-            return m;
-        }
-    }
-    let map = load_config_at(&path);
-    *lock(&CONFIG_CACHE) = Some((path, sig, map.clone()));
-    map
+    (*load_config_arc()).clone()
 }
 
 /// Atomically read, mutate, and write back settings under the process + cross-window locks.
@@ -850,11 +879,13 @@ struct StartNote {
 }
 
 static GUARD: Mutex<Option<Guard>> = Mutex::new(None);
+static GUARD_READY: AtomicBool = AtomicBool::new(false);
 
 fn guard_locked(st: &Store) -> MutexGuard<'static, Option<Guard>> {
     let mut g = lock(&GUARD);
     if g.is_none() {
         *g = Some(start_in(st));
+        GUARD_READY.store(true, Ordering::Release);
     }
     g
 }
@@ -913,7 +944,14 @@ fn guarded_of(cfg: &Map<String, Value>) -> Map<String, Value> {
 }
 
 fn load_config_at(path: &Path) -> Map<String, Value> {
-    fs::read_to_string(path).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default()
+    fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|v| match v {
+            Value::Object(m) => Some(m),
+            _ => None,
+        })
+        .unwrap_or_default()
 }
 
 fn unreadable(path: &Path) -> bool {
@@ -1180,8 +1218,7 @@ fn check_in(g: &mut Guard, st: &Store) -> Vec<String> {
 }
 
 fn ensure_guard() {
-    let empty = lock(&GUARD).is_none();
-    if empty {
+    if !GUARD_READY.load(Ordering::Acquire) {
         start_settings();
     }
 }
@@ -1243,11 +1280,57 @@ impl Drop for CopyLock {
     }
 }
 
-/// Read a guarded setting from in-memory `GUARD` (Null when unset).
-pub fn setting(key: &str) -> Value {
+pub(crate) fn setting_with<R>(key: &str, f: impl FnOnce(Option<&Value>) -> R) -> R {
     debug_assert!(GUARDED.contains(&key));
     ensure_guard();
-    lock(&GUARD).as_ref().and_then(|g| g.known.get(key).cloned()).unwrap_or(Value::Null)
+    let g = lock(&GUARD);
+    f(g.as_ref().and_then(|x| x.known.get(key)))
+}
+
+/// Read a guarded setting from in-memory `GUARD` (Null when unset).
+pub fn setting(key: &str) -> Value {
+    setting_with(key, |v| v.cloned().unwrap_or(Value::Null))
+}
+
+pub(crate) struct StatusGuarded {
+    pub gemini: bool,
+    pub gemini_api: bool,
+    pub gemini_images: bool,
+    pub strong_lead: bool,
+    pub env_keys: bool,
+    pub commands: Vec<String>,
+    pub put_back: Value,
+}
+
+fn start_note_json(note: Option<&StartNote>) -> Value {
+    match note {
+        Some(n) => json!({"changes": n.changes.iter().map(|(_, w)| w.as_str()).collect::<Vec<_>>(), "unreadable": n.unreadable}),
+        None => Value::Null,
+    }
+}
+
+/// Read all guarded fields required by `/api/status` in a single `GUARD` lock acquisition.
+pub(crate) fn status_guarded() -> StatusGuarded {
+    debug_assert!(GUARDED.contains(&"gemini_key"));
+    debug_assert!(GUARDED.contains(&"gemini_use_api"));
+    debug_assert!(GUARDED.contains(&"gemini_images"));
+    debug_assert!(GUARDED.contains(&crate::swarm::STRONG_LEAD_KEY));
+    debug_assert!(GUARDED.contains(&"use_env_keys"));
+    debug_assert!(GUARDED.contains(&"allowed_commands"));
+    let env_gemini = ["GEMINI_API_KEY", "GOOGLE_API_KEY"].into_iter().any(|k| env::var(k).ok().is_some_and(|v| !v.is_empty()));
+    ensure_guard();
+    let g = lock(&GUARD);
+    let known = g.as_ref().map(|x| &x.known);
+    let get_bool = |k: &str, default: bool| known.and_then(|m| m.get(k)).and_then(Value::as_bool).unwrap_or(default);
+    let gemini = env_gemini || known.and_then(|m| m.get("gemini_key")).and_then(Value::as_str).is_some_and(|s| !s.is_empty());
+    let gemini_api = gemini && get_bool("gemini_use_api", false);
+    let gemini_images = get_bool("gemini_images", true);
+    let strong_lead = get_bool(crate::swarm::STRONG_LEAD_KEY, true);
+    let env_keys = get_bool("use_env_keys", false);
+    let commands = known.and_then(|m| m.get("allowed_commands")).and_then(Value::as_array).into_iter().flatten()
+        .filter_map(Value::as_str).filter(|n| program_name(n).as_deref() == Some(*n)).map(str::to_string).collect();
+    let put_back = start_note_json(g.as_ref().and_then(|x| x.at_start.as_ref()));
+    StatusGuarded { gemini, gemini_api, gemini_images, strong_lead, env_keys, commands, put_back }
 }
 
 pub fn guarded_settings() -> Map<String, Value> {
@@ -1255,11 +1338,7 @@ pub fn guarded_settings() -> Map<String, Value> {
 }
 
 pub fn put_back_at_start() -> Value {
-    let note = lock(&GUARD).as_ref().and_then(|g| g.at_start.clone());
-    match note {
-        Some(n) => json!({"changes": n.changes.iter().map(|(_, w)| w.clone()).collect::<Vec<_>>(), "unreadable": n.unreadable}),
-        None => Value::Null,
-    }
+    start_note_json(lock(&GUARD).as_ref().and_then(|x| x.at_start.as_ref()))
 }
 
 /// Apply or dismiss the startup guard notice.
@@ -1404,14 +1483,12 @@ pub fn rename_over(tmp: &Path, target: &Path) -> std::io::Result<()> {
     fs::rename(tmp, target)
 }
 
-/// Crash-safe atomic write via unique sibling temp file + `sync_all()` + `rename_over`.
-pub fn write_atomic_with<F>(path: &Path, private: bool, follow_symlink: bool, write_fn: F) -> std::io::Result<()>
+fn write_atomic_inner<F>(path: &Path, private: bool, follow_symlink: bool, durable: bool, write_fn: F) -> std::io::Result<()>
 where
     F: FnOnce(&mut fs::File) -> std::io::Result<()>,
 {
     let target = if follow_symlink { resolve_symlink_target(path) } else { path.to_path_buf() };
     let dir = target.parent().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "path has no parent"))?;
-    fs::create_dir_all(dir)?;
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let base = target.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
@@ -1422,15 +1499,47 @@ where
     if private {
         std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
     }
-    let write_res = open.open(&tmp).and_then(|mut f| {
+    let opened = match open.open(&tmp) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir_all(dir)?;
+            open.open(&tmp)
+        }
+        r => r,
+    };
+    let write_res = opened.and_then(|mut f| {
         write_fn(&mut f)?;
-        f.sync_all()
+        if durable {
+            f.sync_all()?;
+        }
+        Ok(())
     });
     if let Err(e) = write_res.and_then(|()| rename_over(&tmp, &target)) {
         let _ = fs::remove_file(&tmp);
         return Err(e);
     }
     Ok(())
+}
+
+/// Crash-safe atomic write via unique sibling temp file + `sync_all()` + `rename_over`.
+pub fn write_atomic_with<F>(path: &Path, private: bool, follow_symlink: bool, write_fn: F) -> std::io::Result<()>
+where
+    F: FnOnce(&mut fs::File) -> std::io::Result<()>,
+{
+    write_atomic_inner(path, private, follow_symlink, true, write_fn)
+}
+
+/// Atomic temp+rename write without blocking `sync_all()` (for high-frequency metadata/queue stores).
+pub(crate) fn write_atomic_fast_with<F>(path: &Path, private: bool, follow_symlink: bool, write_fn: F) -> std::io::Result<()>
+where
+    F: FnOnce(&mut fs::File) -> std::io::Result<()>,
+{
+    write_atomic_inner(path, private, follow_symlink, false, write_fn)
+}
+
+/// Atomic temp+rename write of raw bytes without blocking `sync_all()`.
+pub(crate) fn write_atomic_fast_bytes(path: &Path, bytes: &[u8], private: bool) -> std::io::Result<()> {
+    use std::io::Write;
+    write_atomic_inner(path, private, false, false, |f| f.write_all(bytes))
 }
 
 /// Crash-safe atomic write of `bytes` to `path`.
@@ -1441,23 +1550,97 @@ pub fn write_atomic_file(path: &Path, bytes: &[u8], private: bool) -> std::io::R
 
 fn write_config(path: &Path, cfg: &Map<String, Value>) {
     use std::io::Write;
+    let is_main = path == config_file_ref();
     if let Ok(text) = serde_json::to_string_pretty(cfg)
         && write_atomic_with(path, false, true, |f| f.write_all(text.as_bytes())).is_ok()
     {
-        *lock(&CONFIG_CACHE) = Some((path.to_path_buf(), config_sig(path), cfg.clone()));
+        if is_main {
+            let entry = ConfigCacheEntry {
+                path: path.to_path_buf(),
+                sig: crate::store_util::FileSig::of(path),
+                map: Arc::new(cfg.clone()),
+                from_own_write: true,
+            };
+            *CONFIG_CACHE.write().unwrap_or_else(|e| e.into_inner()) = Some(entry);
+        }
+    } else if is_main {
+        *CONFIG_CACHE.write().unwrap_or_else(|e| e.into_inner()) = None;
     }
 }
 
 // --------------------------------------------------------------- environment
-#[cfg(not(test))]
-static WHICH_CACHE: Mutex<Option<(std::ffi::OsString, std::collections::HashMap<String, (Instant, Option<PathBuf>)>)>> = Mutex::new(None);
+const EXE_CACHE_TTL: Duration = Duration::from_secs(10);
 
-/// Drop cached `PATH` lookups (call after installing a CLI tool).
-pub fn clear_which_cache() {
-    #[cfg(not(test))]
-    if let Some((_, map)) = lock(&WHICH_CACHE).as_mut() {
-        map.clear();
+type WhichMap = std::collections::HashMap<String, (Instant, Option<PathBuf>)>;
+static WHICH_CACHE: Mutex<Option<(std::ffi::OsString, WhichMap)>> = Mutex::new(None);
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum ExeKind {
+    Agent,
+    Antigravity,
+    Codex,
+    #[cfg(not(windows))]
+    Cursor,
+    Opencode,
+    #[cfg(any(windows, target_os = "macos"))]
+    StudioMcp,
+    Blender,
+}
+
+#[derive(PartialEq, Eq)]
+struct ExeEnvKey {
+    path: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+    userprofile: Option<std::ffi::OsString>,
+    localappdata: Option<std::ffi::OsString>,
+    override_val: Option<std::ffi::OsString>,
+    cfg_override: Option<String>,
+}
+
+struct ExeCacheEntry {
+    at: Instant,
+    key: ExeEnvKey,
+    found: Option<PathBuf>,
+}
+
+static EXE_CACHE: LazyLock<Mutex<std::collections::HashMap<ExeKind, ExeCacheEntry>>> =
+    LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+
+fn exe_env_key(override_var: Option<&str>, need_local: bool, cfg_override: Option<String>) -> ExeEnvKey {
+    ExeEnvKey {
+        path: env::var_os("PATH"),
+        home: env::var_os("HOME"),
+        userprofile: env::var_os("USERPROFILE"),
+        localappdata: if need_local { env::var_os("LOCALAPPDATA") } else { None },
+        override_val: override_var.and_then(env::var_os),
+        cfg_override,
     }
+}
+
+fn exe_cached(kind: ExeKind, ttl: Duration, key: ExeEnvKey, probe: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
+    {
+        let g = lock(&EXE_CACHE);
+        if let Some(entry) = g.get(&kind)
+            && entry.at.elapsed() < ttl
+            && entry.key == key
+        {
+            return entry.found.clone();
+        }
+    }
+    let found = probe();
+    lock(&EXE_CACHE).insert(kind, ExeCacheEntry { at: Instant::now(), key, found: found.clone() });
+    found
+}
+
+/// Drop cached `PATH` and executable lookups (call after installing a CLI tool).
+pub fn clear_which_cache() {
+    {
+        let mut g = lock(&WHICH_CACHE);
+        if let Some((_, map)) = g.as_mut() {
+            map.clear();
+        }
+    }
+    lock(&EXE_CACHE).clear();
 }
 
 fn find_on_path(name: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
@@ -1476,35 +1659,35 @@ fn find_on_path(name: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
 /// Look a program up on PATH (with Windows executable extensions on Windows), cached briefly.
 pub fn which(name: &str) -> Option<PathBuf> {
     let path = env::var_os("PATH")?;
-    #[cfg(test)]
-    return find_on_path(name, &path);
-    #[cfg(not(test))]
-    {
-        const TTL: Duration = Duration::from_secs(30);
-        let hit = {
-            let mut g = lock(&WHICH_CACHE);
-            match g.as_mut() {
-                Some((cached_path, map)) if *cached_path != path => {
-                    *cached_path = path.clone();
-                    map.clear();
-                    None
-                }
-                Some((_, map)) => map.get(name).filter(|(at, _)| at.elapsed() < TTL).map(|(_, p)| p.clone()),
-                None => None,
-            }
-        };
-        if let Some(hit) = hit {
-            return hit;
-        }
-        let found = find_on_path(name, &path);
+    let hit = {
         let mut g = lock(&WHICH_CACHE);
-        let (_, map) = g.get_or_insert_with(|| (path, std::collections::HashMap::new()));
+        match g.as_mut() {
+            Some((cached_path, map)) if *cached_path != path => {
+                *cached_path = path.clone();
+                map.clear();
+                None
+            }
+            Some((_, map)) => map.get(name).filter(|(at, _)| at.elapsed() < EXE_CACHE_TTL).map(|(_, p)| p.clone()),
+            None => None,
+        }
+    };
+    if let Some(hit) = hit {
+        return hit;
+    }
+    let found = find_on_path(name, &path);
+    {
+        let mut g = lock(&WHICH_CACHE);
+        let (cached_path, map) = g.get_or_insert_with(|| (path.clone(), std::collections::HashMap::new()));
+        if *cached_path != path {
+            *cached_path = path;
+            map.clear();
+        }
         if map.len() >= 256 {
             map.clear();
         }
         map.insert(name.to_string(), (Instant::now(), found.clone()));
-        found
     }
+    found
 }
 
 /// Chromium browsers capable of `--app=` mode when the system webview is missing.
@@ -1620,12 +1803,16 @@ fn env_or_which(var: &str, bin: &str) -> Option<PathBuf> {
 }
 
 pub fn find_agent() -> Option<PathBuf> {
-    which("claude").or_else(|| Some(home_dir().join(".local").join("bin").join(if cfg!(windows) { "claude.exe" } else { "claude" })).filter(|p| p.exists()))
+    exe_cached(ExeKind::Agent, EXE_CACHE_TTL, exe_env_key(None, false, None), || {
+        which("claude").or_else(|| Some(home_dir().join(".local").join("bin").join(if cfg!(windows) { "claude.exe" } else { "claude" })).filter(|p| p.exists()))
+    })
 }
 
 pub fn find_antigravity() -> Option<PathBuf> {
-    let local = env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map(PathBuf::from);
-    env_or_which("FRIDAE_AGY", "agy").or_else(|| agy_fallbacks(&home_dir(), local.as_deref(), cfg!(windows)).into_iter().find(|p| p.is_file()))
+    exe_cached(ExeKind::Antigravity, EXE_CACHE_TTL, exe_env_key(Some("FRIDAE_AGY"), cfg!(windows), None), || {
+        let local = env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map(PathBuf::from);
+        env_or_which("FRIDAE_AGY", "agy").or_else(|| agy_fallbacks(&home_dir(), local.as_deref(), cfg!(windows)).into_iter().find(|p| p.is_file()))
+    })
 }
 
 fn agy_fallbacks(home: &Path, local: Option<&Path>, windows: bool) -> Vec<PathBuf> {
@@ -1637,7 +1824,9 @@ fn agy_fallbacks(home: &Path, local: Option<&Path>, windows: bool) -> Vec<PathBu
 }
 
 pub fn find_codex() -> Option<PathBuf> {
-    env_or_which("FRIDAE_CODEX", "codex").or_else(|| Some(codex_standalone(&home_dir(), cfg!(windows))).filter(|p| p.is_file()))
+    exe_cached(ExeKind::Codex, EXE_CACHE_TTL, exe_env_key(Some("FRIDAE_CODEX"), false, None), || {
+        env_or_which("FRIDAE_CODEX", "codex").or_else(|| Some(codex_standalone(&home_dir(), cfg!(windows))).filter(|p| p.is_file()))
+    })
 }
 
 fn codex_standalone(home: &Path, windows: bool) -> PathBuf {
@@ -1645,17 +1834,86 @@ fn codex_standalone(home: &Path, windows: bool) -> PathBuf {
 }
 
 pub fn find_cursor() -> Option<PathBuf> {
-    if cfg!(windows) {
-        return None;
+    #[cfg(windows)]
+    {
+        None
     }
-    env_or_which("FRIDAE_CURSOR", "cursor-agent").or_else(|| Some(home_dir().join(".local").join("bin").join("cursor-agent")).filter(|p| p.is_file()))
+    #[cfg(not(windows))]
+    {
+        exe_cached(ExeKind::Cursor, EXE_CACHE_TTL, exe_env_key(Some("FRIDAE_CURSOR"), false, None), || {
+            env_or_which("FRIDAE_CURSOR", "cursor-agent").or_else(|| Some(home_dir().join(".local").join("bin").join("cursor-agent")).filter(|p| p.is_file()))
+        })
+    }
 }
 
 pub fn find_opencode() -> Option<PathBuf> {
-    #[cfg(windows)]
-    return opencode_in(env::var_os("FRIDAE_OPENCODE"), env::var_os("PATH"), &home_dir(), &PathBuf::from(env::var_os("LOCALAPPDATA").unwrap_or_default()));
+    exe_cached(ExeKind::Opencode, EXE_CACHE_TTL, exe_env_key(Some("FRIDAE_OPENCODE"), cfg!(windows), None), || {
+        #[cfg(windows)]
+        {
+            opencode_in(env::var_os("FRIDAE_OPENCODE"), env::var_os("PATH"), &home_dir(), &PathBuf::from(env::var_os("LOCALAPPDATA").unwrap_or_default()))
+        }
+        #[cfg(not(windows))]
+        {
+            env_or_which("FRIDAE_OPENCODE", "opencode").or_else(|| Some(home_dir().join(".opencode").join("bin").join("opencode")).filter(|p| p.is_file()))
+        }
+    })
+}
+
+pub(crate) struct InstalledAis {
+    pub claude: bool,
+    pub gemini: bool,
+    pub chatgpt: bool,
+    pub cursor: bool,
+    pub opencode: bool,
+}
+
+/// Check installed status for all 5 AIs with a single environment snapshot and cache lock on hits.
+pub(crate) fn installed_ais() -> InstalledAis {
+    let path = env::var_os("PATH");
+    let home = env::var_os("HOME");
+    let userprofile = env::var_os("USERPROFILE");
+    let local = if cfg!(windows) { env::var_os("LOCALAPPDATA") } else { None };
+    let ov_agy = env::var_os("FRIDAE_AGY");
+    let ov_codex = env::var_os("FRIDAE_CODEX");
     #[cfg(not(windows))]
-    env_or_which("FRIDAE_OPENCODE", "opencode").or_else(|| Some(home_dir().join(".opencode").join("bin").join("opencode")).filter(|p| p.is_file()))
+    let ov_cursor = env::var_os("FRIDAE_CURSOR");
+    let ov_opencode = env::var_os("FRIDAE_OPENCODE");
+
+    let (claude, gemini, chatgpt, cursor, opencode) = {
+        let g = lock(&EXE_CACHE);
+        let check = |kind: ExeKind, need_local: bool, ov: &Option<std::ffi::OsString>| -> Option<bool> {
+            let e = g.get(&kind)?;
+            if e.at.elapsed() < EXE_CACHE_TTL
+                && e.key.path == path
+                && e.key.home == home
+                && e.key.userprofile == userprofile
+                && e.key.override_val == *ov
+                && (!need_local || e.key.localappdata == local)
+            {
+                Some(e.found.is_some())
+            } else {
+                None
+            }
+        };
+        #[cfg(windows)]
+        let cursor = Some(false);
+        #[cfg(not(windows))]
+        let cursor = check(ExeKind::Cursor, false, &ov_cursor);
+        (
+            check(ExeKind::Agent, false, &None),
+            check(ExeKind::Antigravity, cfg!(windows), &ov_agy),
+            check(ExeKind::Codex, false, &ov_codex),
+            cursor,
+            check(ExeKind::Opencode, cfg!(windows), &ov_opencode),
+        )
+    };
+    InstalledAis {
+        claude: claude.unwrap_or_else(|| find_agent().is_some()),
+        gemini: gemini.unwrap_or_else(|| find_antigravity().is_some()),
+        chatgpt: chatgpt.unwrap_or_else(|| find_codex().is_some()),
+        cursor: cursor.unwrap_or_else(|| find_cursor().is_some()),
+        opencode: opencode.unwrap_or_else(|| find_opencode().is_some()),
+    }
 }
 
 #[cfg(windows)]
@@ -1682,8 +1940,12 @@ pub fn find_ai(kind: &str) -> Option<PathBuf> {
     }
 }
 
+pub(crate) fn default_ai_in(cfg: &Map<String, Value>) -> &'static str {
+    ai_choice(cfg.get("chat_ai").and_then(Value::as_str))
+}
+
 pub fn default_ai() -> String {
-    ai_choice(load_config().get("chat_ai").and_then(Value::as_str)).to_string()
+    default_ai_in(&load_config_arc()).to_string()
 }
 
 fn ai_choice(saved: Option<&str>) -> &'static str {
@@ -1699,12 +1961,32 @@ fn ai_choice(saved: Option<&str>) -> &'static str {
 pub fn studio_mcp() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     {
-        let exe = PathBuf::from("/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP");
-        Some(exe).filter(|p| p.exists() && home_dir().join("Library").join("Roblox").join("StudioMCP").exists())
+        let key = ExeEnvKey {
+            path: None,
+            home: env::var_os("HOME"),
+            userprofile: env::var_os("USERPROFILE"),
+            localappdata: None,
+            override_val: None,
+            cfg_override: None,
+        };
+        exe_cached(ExeKind::StudioMcp, EXE_CACHE_TTL, key, || {
+            let exe = PathBuf::from("/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP");
+            Some(exe).filter(|p| p.exists() && home_dir().join("Library").join("Roblox").join("StudioMCP").exists())
+        })
     }
     #[cfg(windows)]
     {
-        env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map(|l| PathBuf::from(l).join("Roblox").join("mcp.bat")).filter(|p| p.exists())
+        let key = ExeEnvKey {
+            path: None,
+            home: None,
+            userprofile: None,
+            localappdata: env::var_os("LOCALAPPDATA"),
+            override_val: None,
+            cfg_override: None,
+        };
+        exe_cached(ExeKind::StudioMcp, EXE_CACHE_TTL, key, || {
+            env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map(|l| PathBuf::from(l).join("Roblox").join("mcp.bat")).filter(|p| p.exists())
+        })
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     None
@@ -1752,30 +2034,17 @@ pub fn real_as_far_as_exists(p: &Path) -> PathBuf {
     }
 }
 
-static BLENDER_CACHE: LazyLock<Mutex<Option<(Instant, Option<PathBuf>)>>> = LazyLock::new(|| Mutex::new(None));
-
 pub fn find_blender() -> Option<PathBuf> {
-    if cfg!(not(test)) {
-        let hit = lock(&BLENDER_CACHE)
-            .as_ref()
-            .filter(|(at, _)| at.elapsed() < Duration::from_secs(60))
-            .map(|(_, cached)| cached.clone());
-        if let Some(found) = hit {
-            return found;
-        }
-    }
-    let found = find_blender_uncached();
-    if cfg!(not(test)) {
-        *lock(&BLENDER_CACHE) = Some((Instant::now(), found.clone()));
-    }
-    found
+    let cfg_blender = load_config_arc().get("blender").and_then(Value::as_str).map(str::to_string);
+    let key = exe_env_key(Some("RBXKIT_BLENDER"), cfg!(windows), cfg_blender.clone());
+    exe_cached(ExeKind::Blender, Duration::from_secs(60), key, || find_blender_uncached(cfg_blender.as_deref()))
 }
 
-fn find_blender_uncached() -> Option<PathBuf> {
+fn find_blender_uncached(cfg_blender: Option<&str>) -> Option<PathBuf> {
     if let Some(p) = env::var("RBXKIT_BLENDER").ok().map(PathBuf::from).filter(|p| p.exists()) {
         return Some(p);
     }
-    if let Some(p) = load_config().get("blender").and_then(Value::as_str).map(PathBuf::from).filter(|p| p.exists() && blender_ok(p)) {
+    if let Some(p) = cfg_blender.map(PathBuf::from).filter(|p| p.exists() && blender_ok(p)) {
         return Some(p);
     }
     if let Some(p) = which("blender") {
@@ -1834,11 +2103,19 @@ pub fn gemini_key() -> String {
     ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
         .into_iter()
         .find_map(|k| env::var(k).ok().filter(|v| !v.is_empty()))
-        .unwrap_or_else(|| setting("gemini_key").as_str().unwrap_or("").to_string())
+        .unwrap_or_else(|| setting_with("gemini_key", |v| v.and_then(Value::as_str).unwrap_or("").to_string()))
 }
 
 pub fn allowed_commands() -> Vec<String> {
-    setting("allowed_commands").as_array().into_iter().flatten().filter_map(Value::as_str).filter(|n| program_name(n).as_deref() == Some(*n)).map(str::to_string).collect()
+    setting_with("allowed_commands", |v| {
+        v.and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|n| program_name(n).as_deref() == Some(*n))
+            .map(str::to_string)
+            .collect()
+    })
 }
 
 #[cfg(test)]
@@ -2408,7 +2685,7 @@ macro_rules! cfg_bool {
     ($fn_name:ident, $key:expr, $default:expr, $doc:literal) => {
         #[doc = $doc]
         pub fn $fn_name() -> bool {
-            setting($key).as_bool().unwrap_or($default)
+            setting_with($key, |v| v.and_then(Value::as_bool).unwrap_or($default))
         }
     };
 }
@@ -2417,7 +2694,7 @@ macro_rules! cfg_str_cmp {
     ($fn_name:ident, $helper:ident, $key:expr, $eq:expr, $target:expr, $doc:literal) => {
         #[doc = $doc]
         pub fn $fn_name() -> bool {
-            $helper(&setting($key))
+            setting_with($key, |v| $helper(v.unwrap_or(&Value::Null)))
         }
         fn $helper(v: &Value) -> bool {
             (v.as_str() == Some($target)) == $eq
@@ -2426,7 +2703,7 @@ macro_rules! cfg_str_cmp {
 }
 
 pub fn gemini_api_on() -> bool {
-    !gemini_key().is_empty() && setting("gemini_use_api").as_bool().unwrap_or(false)
+    !gemini_key().is_empty() && setting_with("gemini_use_api", |v| v.and_then(Value::as_bool).unwrap_or(false))
 }
 
 cfg_bool!(gemini_images_on, "gemini_images", true, "Whether agents may generate images on the user's Gemini plan (`rbx_image generate`).");
@@ -2437,8 +2714,12 @@ pub const COMPACT_AFTER_RANGE: std::ops::RangeInclusive<u64> = 100_000..=1_000_0
 pub const COMPACT_AFTER_DEFAULT: u64 = 400_000;
 const COMPACT_AFTER_AI: &str = "ai";
 
+pub(crate) fn compact_idle_in(cfg: &Map<String, Value>) -> &'static str {
+    compact_idle_of(cfg.get("compact_idle"))
+}
+
 pub fn compact_idle() -> String {
-    compact_idle_of(load_config().get("compact_idle")).to_string()
+    compact_idle_in(&load_config_arc()).to_string()
 }
 
 fn compact_idle_of(v: Option<&Value>) -> &'static str {
@@ -2446,8 +2727,12 @@ fn compact_idle_of(v: Option<&Value>) -> &'static str {
     COMPACT_IDLE_MODES.iter().find(|m| **m == saved).copied().unwrap_or("on_return")
 }
 
+pub(crate) fn compact_after_in(cfg: &Map<String, Value>) -> Option<u64> {
+    compact_after_saved(cfg.get("compact_after"))
+}
+
 pub fn compact_after() -> Option<u64> {
-    compact_after_saved(load_config().get("compact_after"))
+    compact_after_in(&load_config_arc())
 }
 
 fn compact_after_saved(v: Option<&Value>) -> Option<u64> {
@@ -2493,7 +2778,7 @@ pub fn set_compact_settings(body: &Value) -> Value {
 }
 
 pub fn rag_mode() -> String {
-    crate::rag::mode_of(&setting("rag_mode")).to_string()
+    setting_with("rag_mode", |v| crate::rag::mode_of(v.unwrap_or(&Value::Null)).to_string())
 }
 
 // ------------------------------------------------------------ learning loop
@@ -2501,7 +2786,7 @@ cfg_str_cmp!(learning_on, learning_on_of, "learning", false, "off", "Whether the
 cfg_str_cmp!(learning_ask_first, learning_ask_first_of, "learning_save", true, "ask", "\"Ask me first\": reviewer findings wait for approval before saving.");
 
 pub fn learning_model(ai: &str) -> Option<String> {
-    learning_model_of(&setting("learning_models"), ai)
+    setting_with("learning_models", |v| learning_model_of(v.unwrap_or(&Value::Null), ai))
 }
 
 fn learning_model_of(v: &Value, ai: &str) -> Option<String> {
@@ -2545,8 +2830,12 @@ pub fn set_learning_settings(body: &Value) -> Value {
 
 pub const BACKGROUND_KEY: &str = "background_mode";
 
+pub(crate) fn background_mode_on_in(cfg: &Map<String, Value>) -> bool {
+    cfg_bool_in(cfg, BACKGROUND_KEY, false)
+}
+
 pub fn background_mode_on() -> bool {
-    load_config().get(BACKGROUND_KEY).and_then(Value::as_bool).unwrap_or(false)
+    background_mode_on_in(&load_config_arc())
 }
 
 pub fn set_background_mode(body: &Value) -> Value {
@@ -2573,11 +2862,11 @@ pub fn autonomous_agents_chosen_of(cfg: &Map<String, Value>, always_on_host: boo
 }
 
 pub fn autonomous_agents_on() -> bool {
-    autonomous_agents_on_of(&load_config(), crate::web_ui::ENABLED_ON_THIS_BUILD)
+    autonomous_agents_on_of(&load_config_arc(), crate::web_ui::ENABLED_ON_THIS_BUILD)
 }
 
 pub fn autonomous_agents_chosen() -> bool {
-    autonomous_agents_chosen_of(&load_config(), crate::web_ui::ENABLED_ON_THIS_BUILD)
+    autonomous_agents_chosen_of(&load_config_arc(), crate::web_ui::ENABLED_ON_THIS_BUILD)
 }
 
 pub fn set_autonomous_agents(body: &Value) -> Value {

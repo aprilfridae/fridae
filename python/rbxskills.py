@@ -1,5 +1,5 @@
 """Unified skill library for every AI in Fridae (Claude, Gemini, Cursor, OpenCode, Codex)."""
-import collections, contextlib, hashlib, json, math, os, re, shutil, time, uuid
+import collections, contextlib, hashlib, json, math, os, re, shutil, threading, time, uuid
 
 import rbxpaths
 
@@ -43,16 +43,34 @@ MERGE_KEEPS = ("applies", "examples", "core", "source", "licence", "owner")
 KEEP_APP_WHY = "Fridae's own skill is kept, as it always is; the other copy is set aside in skills/.replaced, where it can be found again."
 INDEX_FIELDS = ("id", "name", "description", "examples", "applies", "core", "owner", "source", "licence",
                 "supersedes", "updated", "credit", "dir", "origin", "category")
-_SKILL_FM_CACHE = {}
+_SKILL_FM_CACHE, _BASE_CACHE, _RECORD_CACHE = {}, {}, {}
+_SKILLS_LOCK = threading.Lock()
+_FM_KEY_RE = re.compile(r"^([A-Za-z_][\w.-]*):[ \t]*(.*)$")
+_FM_ITEM_RE = re.compile(r"^[ \t]*-[ \t]+(.*)$")
+_FM_KEY_ONLY_RE = re.compile(r"^([A-Za-z_][\w.-]*):")
+_FM_DASH_RE = re.compile(r"^-[ \t]")
+_SAFE_RE = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
+_NAME_KEY_RE = re.compile(r"[-_\s]+")
+_SAVE_NAME_RE = re.compile(r"[^a-z0-9-]+")
+_UNFILL_KIT_RE = re.compile(r"\{\{RBXKIT(?:_WIN)?\}\}([^\s`'\"()<>\[\]]+)")
+_MERGED_FM_RE = re.compile(r"^---\r?\n.*?\r?\n---\r?\n?", re.S)
+_MERGED_H_RE = re.compile(r"#[ \t]")
+
+def _invalidate_skills_cache():
+    with _SKILLS_LOCK:
+        _BASE_CACHE.clear()
+        _RECORD_CACHE.clear()
 
 def kit_roots(kit=None):
     vault = os.path.join(kit or KIT, "vault")
     try:
-        names = sorted(os.listdir(vault), key=lambda n: (n != "Fridae", n.casefold()))
+        with os.scandir(vault) as it:
+            names = sorted((e.name for e in it if not e.name.startswith((".", "_")) and e.is_dir()),
+                           key=lambda n: (n != "Fridae", n.casefold()))
     except OSError:
         return []
     return [("vault/%s/Skills" % n, "shipped") for n in names
-            if not n.startswith((".", "_")) and os.path.isdir(os.path.join(vault, n, "Skills"))]
+            if os.path.isdir(os.path.join(vault, n, "Skills"))]
 
 def claude_dir():
     d = os.environ.get("FRIDAE_USER_CLAUDE") or os.environ.get("CLAUDE_CONFIG_DIR")
@@ -73,7 +91,7 @@ def front(text):
         return {}, text
     fm, key, block = {}, None, False
     for line in m.group(2).splitlines():
-        mm, item = re.match(r"^([A-Za-z_][\w.-]*):[ \t]*(.*)$", line), re.match(r"^[ \t]*-[ \t]+(.*)$", line)
+        mm, item = _FM_KEY_RE.match(line), _FM_ITEM_RE.match(line)
         if mm:
             key, val = mm.group(1), mm.group(2).strip()
             block = val in (">", "|", ">-", "|-", ">+", "|+")
@@ -93,22 +111,14 @@ def _read_json(path, default):
     return rbxpaths.read_json(path, default)
 
 def _skill_dirs(root):
-    try:
-        names = sorted(os.listdir(root))
-    except OSError:
-        return []
-    return [os.path.join(root, n) for n in names
-            if not n.startswith(".") and os.path.isfile(os.path.join(root, n, "SKILL.md"))]
+    return [e.path for n, e in rbxpaths.scandir_sorted(root)
+            if not n.startswith(".") and os.path.isfile(os.path.join(e.path, "SKILL.md"))]
 
 def _plugin_name(plugin_dir, fallback):
     return (_json(os.path.join(plugin_dir, ".claude-plugin", "plugin.json")).get("name") or fallback).strip()
 
 def _subdirs(path):
-    try:
-        return [os.path.join(path, n) for n in sorted(os.listdir(path))
-                if not n.startswith(".") and os.path.isdir(os.path.join(path, n))]
-    except OSError:
-        return []
+    return [e.path for n, e in rbxpaths.scandir_sorted(path) if not n.startswith(".") and e.is_dir()]
 
 def _mtime(path):
     try:
@@ -160,17 +170,31 @@ def vault_dir():
     return os.path.join(rbxpaths.knowledge_dir(), "Skills")
 
 def _read_base(root=None):
-    data = _read_json(os.path.join(root or rbxpaths.knowledge_dir(), ".fridae-vault", "base.json"), {})
-    return {k: data[k] if isinstance(data.get(k), dict) else {} for k in ("files", "renamed", "patch")}
+    path = os.path.join(root or rbxpaths.knowledge_dir(), ".fridae-vault", "base.json")
+    sig = rbxpaths.path_sig(path, with_size=True)
+    with _SKILLS_LOCK:
+        hit = _BASE_CACHE.get(path)
+    if hit is not None and hit[0] == sig:
+        return hit[1]
+    data = _read_json(path, {}) if sig is not None else {}
+    res = {k: data[k] if isinstance(data.get(k), dict) else {} for k in ("files", "renamed", "patch")}
+    with _SKILLS_LOCK:
+        if len(_BASE_CACHE) > 32:
+            _BASE_CACHE.clear()
+        _BASE_CACHE[path] = (sig, res)
+    return res
 
-def vault_skill_dirs(root=None):
+def vault_skill_dirs(root=None, _base=None):
     know = root or rbxpaths.knowledge_dir()
-    base, out, flat = _read_base(know), set(), os.path.join(know, "Skills")
-    if os.path.isdir(flat):
-        for n in os.listdir(flat):
-            p = os.path.join(flat, n)
-            if os.path.isdir(p) and not n.startswith(".") and not n.endswith(UPDATE_SUFFIX):
-                out.add(p)
+    base, out, flat = (_read_base(know) if _base is None else _base), set(), os.path.join(know, "Skills")
+    try:
+        with os.scandir(flat) as it:
+            for e in it:
+                n = e.name
+                if not n.startswith(".") and not n.endswith(UPDATE_SUFFIX) and e.is_dir():
+                    out.add(e.path)
+    except OSError:
+        pass
     for rel in base["files"]:
         parts = rel.replace("\\", "/").split("/")
         if len(parts) >= 4 and parts[1] == "Skills":
@@ -180,10 +204,11 @@ def vault_skill_dirs(root=None):
                 out.add(p)
     return sorted(out)
 
-def user_skill_dirs():
+def user_skill_dirs(_vault_dirs=None, _udir=None):
     import rbxcategories
-    vault = {os.path.normcase(os.path.realpath(d)) for d in vault_skill_dirs()}
-    return [d for d in rbxcategories.skill_dirs(user_dir())
+    vdirs = vault_skill_dirs() if _vault_dirs is None else _vault_dirs
+    vault = {os.path.normcase(os.path.realpath(d)) for d in vdirs}
+    return [d for d in rbxcategories.skill_dirs(user_dir() if _udir is None else _udir)
             if not d.endswith(UPDATE_SUFFIX) and os.path.normcase(os.path.realpath(d)) not in vault]
 
 def category_of_skill(d):
@@ -221,20 +246,21 @@ def meta(fm, folder, default_owner):
 
 def _cached_front(d):
     skill_md = os.path.join(d, "SKILL.md")
-    try:
-        st = os.stat(skill_md)
-        sig = (st.st_mtime_ns, st.st_size)
-    except OSError:
+    sig = rbxpaths.path_sig(skill_md, with_size=True)
+    if sig is None:
         return {}
-    if (hit := _SKILL_FM_CACHE.get(skill_md)) and hit[0] == sig:
+    with _SKILLS_LOCK:
+        hit = _SKILL_FM_CACHE.get(skill_md)
+    if hit and hit[0] == sig:
         return hit[1]
     try:
         fm, _ = front(_read(skill_md, 8000))
     except (OSError, ValueError):
         fm = {}
-    if len(_SKILL_FM_CACHE) >= 2048:
-        _SKILL_FM_CACHE.clear()
-    _SKILL_FM_CACHE[skill_md] = (sig, fm)
+    with _SKILLS_LOCK:
+        if len(_SKILL_FM_CACHE) >= 2048:
+            _SKILL_FM_CACHE.clear()
+        _SKILL_FM_CACHE[skill_md] = (sig, fm)
     return fm
 
 def _entry(d, origin, default_owner, kit=False, patch=None):
@@ -272,15 +298,27 @@ def kit_skills():
     return kit
 
 def library(project=None):
-    patch = _read_base()["patch"]
+    know, udir = rbxpaths.knowledge_dir(), user_dir()
+    base = _read_base(know)
+    patch = base["patch"]
+    kit_list = []
+    for rel, owner in kit_roots():
+        for d in _skill_dirs(os.path.join(KIT, *rel.split("/"))):
+            e = _entry(d, "shipped", owner, kit=True)
+            if e["owner"] == "app":
+                e["origin"] = "app"
+            kit_list.append(e)
+
+    vdirs = vault_skill_dirs(know, _base=base)
+    udirs = user_skill_dirs(_vault_dirs=vdirs, _udir=udir)
     roots = [(os.path.join(project, sub, "skills"), "project") for sub in (".claude", ".agents")] if project else []
-    found = (
-        sorted(kit_skills(), key=lambda e: e["origin"] != "app")
-        + [_entry(d, "vault", "community", patch=patch) for d in vault_skill_dirs()
-           if not d.endswith(UPDATE_SUFFIX) and not os.path.basename(d).startswith(".")]
-        + [_entry(d, "user", "user") for d in user_skill_dirs()]
-        + [_entry(d, o, "user") for r, o in roots[::-1] for d in _skill_dirs(r)]
-    )
+
+    v_entries = [_entry(d, "vault", "community", patch=patch)
+                 for d in vdirs if not d.endswith(UPDATE_SUFFIX) and not os.path.basename(d).startswith(".")]
+    u_entries = [_entry(d, "user", "user") for d in udirs]
+    p_entries = [_entry(d, o, "user") for r, o in roots[::-1] for d in _skill_dirs(r)]
+
+    found = sorted(kit_list, key=lambda e: e["origin"] != "app") + v_entries + u_entries + p_entries
     out = {}
     for e in found:
         key = e["id"].casefold()
@@ -499,19 +537,33 @@ def _ignore(folder, names):
 
 def _write_text(path, text):
     rbxpaths.write_atomic(path, text, newline="")
+    _invalidate_skills_cache()
 
 def _write_json(path, data):
     _write_text(path, json.dumps(data, ensure_ascii=False, indent=1) + "\n")
 
 def _record(d):
-    return _read_json(os.path.join(d, SOURCE_FILE), {}) or None
+    path = os.path.join(d, SOURCE_FILE)
+    sig = rbxpaths.path_sig(path, with_size=True)
+    if sig is None:
+        return None
+    with _SKILLS_LOCK:
+        hit = _RECORD_CACHE.get(path)
+    if hit is not None and hit[0] == sig:
+        return dict(hit[1]) if hit[1] is not None else None
+    val = _read_json(path, {}) or None
+    with _SKILLS_LOCK:
+        if len(_RECORD_CACHE) > 512:
+            _RECORD_CACHE.clear()
+        _RECORD_CACHE[path] = (sig, dict(val) if val is not None else None)
+    return val
 
 def _locked(root):
     return rbxpaths.locked(os.path.join(root, ".lock"), LOCK_WAIT, LOCK_STALE,
                            rbxpaths.KitError("Another task is changing the skills library. Try again in a moment."))
 
 def _safe(name):
-    safe = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "-", name).strip(" .") or "skill"
+    safe = _SAFE_RE.sub("-", name).strip(" .") or "skill"
     return safe + "-skill" if safe.split(".")[0].lower() in _DEVICE_NAMES else safe
 
 def _free(parent, name, sep):
@@ -532,11 +584,11 @@ def front_with(text, updates):
         return "---\n%s\n---\n\n%s" % ("\n".join(lines), text)
     keep, skipping = [], False
     for line in m.group(2).splitlines():
-        if km := re.match(r"^([A-Za-z_][\w.-]*):", line):
+        if km := _FM_KEY_ONLY_RE.match(line):
             skipping = km.group(1) in updates
             if skipping:
                 continue
-        elif skipping and (line[:1] in (" ", "\t") or re.match(r"^-[ \t]", line)):
+        elif skipping and (line[:1] in (" ", "\t") or _FM_DASH_RE.match(line)):
             continue
         else:
             skipping = False
@@ -568,6 +620,7 @@ def _place(src, dst, rec=None, patch=None):
             shutil.rmtree(old, ignore_errors=True)
         else:
             os.rename(tmp, dst)
+        _invalidate_skills_cache()
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
@@ -670,7 +723,7 @@ def _cosine(a, b, idf=None):
     return dot / (na * nb) if na and nb else 0.0
 
 def _name_key(s):
-    return re.sub(r"[-_\s]+", "-", str(s.get("name") or s.get("id") or "").rsplit(":", 1)[-1].strip().casefold())
+    return _NAME_KEY_RE.sub("-", str(s.get("name") or s.get("id") or "").rsplit(":", 1)[-1].strip().casefold())
 
 def similar(a, b, idf=None):
     import rbxvault
@@ -878,7 +931,7 @@ def import_external():
     return out
 
 def save_skill(name, description, text, category=None, replace=False):
-    name = re.sub(r"[^a-z0-9-]+", "-", str(name or "").strip().casefold()).strip("-")[:64]
+    name = _SAVE_NAME_RE.sub("-", str(name or "").strip().casefold()).strip("-")[:64]
     description, text = " ".join(str(description or "").split()), str(text or "").strip()
     for bad, msg in ((not name, "A skill needs a name: a few words joined by hyphens, like 'tween-menus'."),
                      (not description, "A skill needs a description: what it is for and when to use it, in one or two sentences."),
@@ -1007,6 +1060,7 @@ def _aside(d, name):
         dst = _free(os.path.join(user_dir(), REPLACED), _safe(name), " ")
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         os.rename(d, dst)
+        _invalidate_skills_cache()
 
 def _mark(d, updates):
     path = os.path.join(d, "SKILL.md")
@@ -1036,8 +1090,8 @@ def _merged_note(old, title, merged):
     text = merged.strip()
     if text.startswith("---"):
         return text + "\n"
-    fm = re.match(r"^---\r?\n.*?\r?\n---\r?\n?", old, re.S)
-    if not re.match(r"#[ \t]", text):
+    fm = _MERGED_FM_RE.match(old)
+    if not _MERGED_H_RE.match(text):
         text = "# %s\n\n%s" % (title, text)
     return (fm.group(0).rstrip("\r\n") + "\n\n" if fm else "") + text + "\n"
 
@@ -1063,9 +1117,9 @@ def _decide_note(dec, choice, merged_text):
 def _front_lines(text, keys):
     m, out, taking = _FM_RE.match(text), [], False
     for line in (m.group(2).splitlines() if m else []):
-        if km := re.match(r"^([A-Za-z_][\w.-]*):", line):
+        if km := _FM_KEY_ONLY_RE.match(line):
             taking = km.group(1) in keys
-        elif not (line[:1] in (" ", "\t") or re.match(r"^-[ \t]", line)):
+        elif not (line[:1] in (" ", "\t") or _FM_DASH_RE.match(line)):
             taking = False
         if taking:
             out.append(line)

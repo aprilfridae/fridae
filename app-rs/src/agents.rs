@@ -487,11 +487,24 @@ impl<'a> Sending<'a> {
 
 impl Drop for Sending<'_> {
     fn drop(&mut self) {
-        let mut st = self.0.lock_unpoisoned();
-        if st.claim == self.1 && !st.roll_hold && !st.resend_due && st.phase == TurnPhase::Preparing {
-            st.phase = TurnPhase::Idle;
+        let became_idle = {
+            let mut st = self.0.lock_unpoisoned();
+            if st.claim == self.1 && !st.roll_hold && !st.resend_due && st.phase == TurnPhase::Preparing {
+                st.phase = TurnPhase::Idle;
+                true
+            } else {
+                false
+            }
+        };
+        if became_idle {
+            notify_turn_idle();
         }
     }
+}
+
+fn notify_turn_idle() {
+    crate::task_queue::wake_pollers();
+    crate::routines::wake_waiters();
 }
 
 fn resume_from_wait(st: &mut State, now: f64) -> Option<f64> {
@@ -1465,6 +1478,7 @@ pub struct TurnProc {
     tool_open: AtomicBool,
     discard: AtomicBool,
     standing: Mutex<Vec<u32>>,
+    wake: (Mutex<()>, Condvar),
 }
 
 const START_WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 90 });
@@ -1488,12 +1502,29 @@ impl TurnProc {
         }
     }
 
+    fn notify(&self) {
+        let _g = lock_or_recover(&self.wake.0);
+        self.wake.1.notify_all();
+    }
+
+    fn wait_slice(&self, max_wait: Duration, mut pred: impl FnMut() -> bool) {
+        if max_wait.is_zero() {
+            return;
+        }
+        let g = lock_or_recover(&self.wake.0);
+        if pred() {
+            return;
+        }
+        let _ = self.wake.1.wait_timeout(g, max_wait);
+    }
+
     fn taken(&self) {
         self.heard.store(true, Ordering::SeqCst);
         if !self.acked.load(Ordering::SeqCst) {
             *self.standing.lock().unwrap_or_else(|e| e.into_inner()) = crate::procs::tree_groups(self.pid);
             self.acked.store(true, Ordering::SeqCst);
         }
+        self.notify();
     }
 
     fn stop_live(&self, live: &Live) {
@@ -1513,8 +1544,12 @@ impl TurnProc {
         }
         let until = Instant::now() + paths::STOP_WAIT;
         let unstopped = || self.requeued.load(Ordering::SeqCst);
-        while !done() && !unstopped() && Instant::now() < until {
-            thread::sleep(Duration::from_millis(25));
+        while !done() && !unstopped() {
+            let rem = until.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                break;
+            }
+            self.wait_slice(Duration::from_millis(25).min(rem), || done() || unstopped());
         }
         if !done() {
             if !unstopped() {
@@ -1561,8 +1596,12 @@ impl TurnProc {
         let groups = self.groups(*self.reaped.lock().unwrap_or_else(|e| e.into_inner()));
         self.signal("-TERM", &groups);
         let until = Instant::now() + paths::STOP_WAIT;
-        while !self.done.load(Ordering::SeqCst) && Instant::now() < until {
-            thread::sleep(Duration::from_millis(100));
+        while !self.done.load(Ordering::SeqCst) {
+            let rem = until.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                break;
+            }
+            self.wait_slice(Duration::from_millis(100).min(rem), || self.done.load(Ordering::SeqCst));
         }
         if !self.done.load(Ordering::SeqCst) {
             if self.signal("-0", &groups) {
@@ -1592,8 +1631,12 @@ impl TurnProc {
 }
 
 fn watch_stall(me: Arc<Agent>, tp: Arc<TurnProc>, last: Arc<Mutex<(Instant, bool, bool)>>) {
+    let step = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
     while !tp.done.load(Ordering::SeqCst) {
-        thread::sleep(Duration::from_secs(if cfg!(test) { 1 } else { 5 }));
+        tp.wait_slice(step, || tp.done.load(Ordering::SeqCst));
+        if tp.done.load(Ordering::SeqCst) {
+            break;
+        }
         if paths::polled_too_long(me.lock().job_polls) {
             return tp.trip_guard(&tp.overpolled, || false);
         }
@@ -1614,10 +1657,13 @@ fn watch_stall(me: Arc<Agent>, tp: Arc<TurnProc>, last: Arc<Mutex<(Instant, bool
 fn watch_start(tp: Arc<TurnProc>) {
     let until = Instant::now() + START_WAIT;
     while !tp.done.load(Ordering::SeqCst) && !tp.heard.load(Ordering::SeqCst) {
-        if Instant::now() >= until {
+        let rem = until.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
             return tp.trip_guard(&tp.silent, || tp.heard.load(Ordering::SeqCst));
         }
-        thread::sleep(Duration::from_millis(100));
+        tp.wait_slice(Duration::from_millis(100).min(rem), || {
+            tp.done.load(Ordering::SeqCst) || tp.heard.load(Ordering::SeqCst)
+        });
     }
 }
 
@@ -3026,6 +3072,7 @@ impl crate::acp::Host for AcpHost<'_> {
             crate::procs::record(owner, pid);
         }
         self.tp.heard.store(true, Ordering::SeqCst);
+        self.tp.notify();
     }
     fn taken(&mut self) { self.tp.taken(); }
     fn activity(&mut self, long_tool: bool, tool_open: bool) {
@@ -3440,8 +3487,11 @@ fn locate_rewind_at(st: &State, n: usize, text: &str) -> Result<usize, String> {
 }
 
 fn mark_tp_done(tp: &TurnProc) {
-    let _gate = lock_or_recover(&tp.reaped);
-    tp.done.store(true, Ordering::SeqCst);
+    {
+        let _gate = lock_or_recover(&tp.reaped);
+        tp.done.store(true, Ordering::SeqCst);
+    }
+    tp.notify();
 }
 
 fn tag_log_event(e: &Value, agent_id: &str) -> Option<(String, Value)> {
@@ -4196,10 +4246,11 @@ impl Agent {
         let mut shown = ev.clone();
         shown.insert("agent".into(), json!(self.id));
         let bus_id = BUS.put_id(kind, Value::Object(shown));
-        let (stale, first_user, out) = {
+        let (became_idle, stale, first_user, out) = {
             let mut st = self.lock();
             Self::touch_bus(&mut st, bus_id);
-            if kind == "done" && st.phase == TurnPhase::Ending {
+            let became_idle = kind == "done" && st.phase == TurnPhase::Ending;
+            if became_idle {
                 st.phase = TurnPhase::Idle;
             }
             let first_user = kind == "user" && !st.log.iter().any(is_user);
@@ -4218,8 +4269,11 @@ impl Agent {
                     None => st.log.push(Value::Object(ev)),
                 }
             }
-            (paths::now_secs() - st.saved_at > 3.0, first_user, out)
+            (became_idle, paths::now_secs() - st.saved_at > 3.0, first_user, out)
         };
+        if became_idle {
+            notify_turn_idle();
+        }
         let save_sync = || {
             self.save();
             if first_user {
@@ -6254,6 +6308,7 @@ impl Agent {
                     || e["user_message_uuids"].as_array().is_some_and(|ids| ids.iter().any(|id| id == l.message));
                 if named {
                     l.tp.heard.store(true, Ordering::SeqCst);
+                    l.tp.notify();
                 }
                 if named && !(ek == "command_lifecycle" && e["state"] != "started") {
                     mine = true;
@@ -6263,6 +6318,7 @@ impl Agent {
                 }
                 if ek == "control_response" && e["response"]["response"]["still_queued"].as_array().is_some_and(|q| !q.is_empty()) {
                     l.tp.requeued.store(true, Ordering::SeqCst);
+                    l.tp.notify();
                 }
                 if matches!(ek, "command_lifecycle" | "control_response" | "control_request") || e["isReplay"] == true {
                     *last.lock().unwrap_or_else(|e| e.into_inner()) = (Instant::now(), false, !claude_open.is_empty());
@@ -6516,6 +6572,9 @@ impl Agent {
             (stopped, st.project.clone())
         };
         crate::codemap::after_turn(project.as_deref());
+        if phase == TurnPhase::Idle {
+            notify_turn_idle();
+        }
         stopped
     }
 
@@ -6919,14 +6978,20 @@ impl Agent {
     }
 
     fn keep_held(&self, held: Vec<(String, String, Ask)>) {
-        {
+        let became_idle = {
             let mut st = self.lock();
             let later = std::mem::take(&mut st.queue);
             st.queue = held;
             st.queue.extend(later);
             if st.phase == TurnPhase::Preparing {
                 st.phase = TurnPhase::Idle;
+                true
+            } else {
+                false
             }
+        };
+        if became_idle {
+            notify_turn_idle();
         }
         self.show_queue();
     }

@@ -1,9 +1,14 @@
 """Search and read Fridae's knowledge: Roblox guides and knowledge shelves (based on LihFolk Vault V2, CC BY 4.0)."""
-import contextlib, hashlib, io, json, math, os, re, sys, threading, urllib.request
-from array import array
+import contextlib, hashlib, heapq, io, json, math, os, re, sys, threading, urllib.request
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from itertools import compress, repeat
 from urllib.parse import urlsplit
+
+try:
+    import numpy as _np
+except ImportError:
+    _np = None
 
 import rbxpaths
 from rbxpaths import KIT, KitError, project_dir
@@ -49,6 +54,20 @@ SYN = {
 _STATS_LOCK, _CACHE_LOCK, _API_LOCK, _CALL_LOCK = threading.RLock(), threading.Lock(), threading.Lock(), threading.RLock()
 _INDEX_RAM = _SECTIONS_RAM = _API = None
 _VAULT_SUP, _PERSONAL_CACHE = {}, {}
+_SECTION_CORPUS_CACHE, _SYM_CACHE, _TEAM_ROSTER_CACHE = {}, {}, {}
+_MISS = ()
+
+_TOK_RE, _CAMEL_RE, _WORD_AZ_RE = re.compile(r"[A-Za-z][A-Za-z0-9]*|\d+"), re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+"), re.compile(r"[a-z]+")
+_CODE_FENCE_RE, _FM_SIMPLE_RE, _TAGS_RE = re.compile(r"```.*?```", re.S), re.compile(r"^---\n(.*?)\n---\n", re.S), re.compile(r"^tags:\s*\[(.*?)\]", re.M)
+_TLDR_RE, _RELATED_RE = re.compile(re.escape(START) + r"\n(.*?)" + re.escape(END), re.S), re.compile(r"<!-- related:start -->.*?<!-- related:end -->", re.S)
+_HEADS_RE, _PARA_SPLIT_RE, _SYM_LINK_RE = re.compile(r"^#{1,4} +(.+)$", re.M), re.compile(r"\n\s*\n"), re.compile(r"\[\[([^\]|]+)")
+_READ_MORE_RE, _API_NAME_RE = re.compile(r"Read more:\s*(.*)"), re.compile(r"\b([A-Z][A-Za-z0-9]+)(?:[.:]([A-Z][A-Za-z0-9]+))?\b")
+_FM_LINE_RE, _FM_LIST_SPLIT_RE = re.compile(r"^([A-Za-z_][\w.-]*):[ \t]*(.*)$"), re.compile(r"[,\s]+")
+_PLAIN_WIKI1, _PLAIN_WIKI2 = re.compile(r"\[\[([^\]\|]+)\|([^\]]+)\]\]"), re.compile(r"\[\[([^\]#\|]+)(#[^\]]*)?\]\]")
+_PLAIN_MDLINK, _PLAIN_EMPH = re.compile(r"!?\[([^\]]*)\]\([^)]*\)"), re.compile(r"[*_`]{1,3}")
+_GIST_SKIP_RE, _SENT_END_RE = re.compile(r"^(source labels|license|credit)\b", re.I), re.compile(r"(?<=[.!?])\s")
+_LIST_DASH_RE, _TABLE_SEP_RE = re.compile(r"^[ \t]*-[ \t]+(.+)$"), re.compile(r"^\|?[\s:|-]+\|?$")
+_HINTS_SPLIT_RE, _SINCE_RE = re.compile(r"\s*·\s*"), re.compile(r"^\s*(\d{4})(?:-(\d{1,2}))?(?:-(\d{1,2}))?\s*$")
 
 def kb_dir():
     return KB if KB != _KB_AT_START else guides_dir()
@@ -63,21 +82,38 @@ def cache_path(name="lihfolk-vault-index.json"):
     return os.path.join(rbxpaths.WORK, "cache", name)
 
 def stem(w):
-    for suf, rep in (("ies", "y"), ("ing", ""), ("ed", ""), ("es", ""), ("s", "")):
-        if len(w) > len(suf) + 3 and w.endswith(suf):
-            return w[:-len(suf)] + rep
+    n = len(w)
+    if n > 6:
+        if w.endswith("ies"):
+            return w[:-3] + "y"
+        if w.endswith("ing"):
+            return w[:-3]
+    if n > 5:
+        if w.endswith("ed"):
+            return w[:-2]
+        if w.endswith("es"):
+            return w[:-2]
+    if n > 4 and w.endswith("s"):
+        return w[:-1]
     return w
 
 def tokens(s):
-    out = []
-    for word in re.findall(r"[A-Za-z][A-Za-z0-9]*|\d+", s):
+    out, stop = [], STOP
+    for word in _TOK_RE.findall(s):
+        if len(word) < 2:
+            continue
         low = word.lower()
-        if low in STOP or len(low) < 2:
+        if low in stop:
             continue
         out.append(stem(low))
-        parts = re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", word)
-        if len(parts) > 1:
-            out += [stem(p.lower()) for p in parts if p.lower() not in STOP and len(p) > 1]
+        if not (word.isalpha() and (word[1:].islower() or word.isupper())) and not word.isdigit():
+            parts = _CAMEL_RE.findall(word)
+            if len(parts) > 1:
+                for p in parts:
+                    if len(p) > 1:
+                        pl = p.lower()
+                        if pl not in stop:
+                            out.append(stem(pl))
     return out
 
 def read(path):
@@ -91,38 +127,55 @@ def rel_to(path, start):
 
 def note_files():
     import rbxcategories
-    files, kb = [], kb_dir()
+    kb = kb_dir()
     know = os.path.dirname(os.path.abspath(kb))
     mine = os.path.normcase(os.path.abspath(kb)) == os.path.normcase(os.path.abspath(os.path.join(rbxpaths.knowledge_dir(), "Roblox")))
-    for root, dirs, fs in os.walk(kb):
-        rel = os.path.relpath(root, kb)
-        dirs[:] = sorted(d for d in dirs if not d.startswith((".", "_"))
-                         and not (rel == "." and d in (rbxcategories.SKILLS, rbxcategories.GAMES)))
-        for f in sorted(fs):
-            if f.endswith(".md") and not (rel == "." and f in SKIP_ROOT):
-                p = os.path.join(root, f)
-                if not (mine and rbxcategories.is_yours(p, know) and rbxcategories.provenance(know) != (set(), set())):
-                    files.append(p)
+    files = []
+    ship, vault = rbxcategories.provenance(know) if mine else (set(), set())
+    check_yours, skip_dirs = mine and (bool(ship) or bool(vault)), (rbxcategories.SKILLS, rbxcategories.GAMES)
+
+    def _walk(folder, depth):
+        try:
+            with os.scandir(folder) as it: entries = list(it)
+        except OSError: return
+        sub_dirs, md_files = [], []
+        for e in entries:
+            n = e.name
+            with contextlib.suppress(OSError):
+                if e.is_dir(follow_symlinks=False):
+                    if not n.startswith((".", "_")) and not (depth == 0 and n in skip_dirs):
+                        sub_dirs.append((n, e.path))
+                    continue
+            if n.endswith(".md") and not (depth == 0 and n in SKIP_ROOT):
+                md_files.append((n, e.path))
+        for _, p in sorted(md_files):
+            if not (check_yours and rbxcategories.is_yours(p, know, _prov=(ship, vault))):
+                files.append(p)
+        for _, sp in sorted(sub_dirs):
+            _walk(sp, depth + 1)
+
+    _walk(kb, 0)
     return files
 
 def _code_capped(text):
-    return re.sub(r"```.*?```", lambda c: c.group(0)[:600], text, flags=re.S)
+    return _CODE_FENCE_RE.sub(lambda c: c.group(0)[:600], text) if "```" in text else text
 
 def parse(path):
     text = read(path)
     fmd, after = split_front(text)
-    fm = re.match(r"^---\n(.*?)\n---\n", text, re.S)
-    tm = re.search(r"^tags:\s*\[(.*?)\]", fm.group(1), re.M) if fm else None
+    fm = _FM_SIMPLE_RE.match(text)
+    tm = _TAGS_RE.search(fm.group(1)) if fm else None
     tags = [t.strip().strip("'\"") for t in tm.group(1).split(",")] if tm else []
     body = text[fm.end():] if fm else text
-    m = re.search(re.escape(START) + r"\n(.*?)" + re.escape(END), body, re.S)
+    m = _TLDR_RE.search(body) if START in body else None
     tldr = m.group(1).strip() if m else ""
     if m:
         body = body[:m.start()] + body[m.end():]
-    body = re.sub(r"<!-- related:start -->.*?<!-- related:end -->", "", body, flags=re.S)
-    heads, title, summary = re.findall(r"^#{1,4} +(.+)$", body, re.M), os.path.basename(path)[:-3], ""
+    if "<!-- related:start -->" in body:
+        body = _RELATED_RE.sub("", body)
+    heads, title, summary = _HEADS_RE.findall(body), os.path.basename(path)[:-3], ""
     if not tldr:
-        summary = next((" ".join(p.strip().split())[:300] for p in re.split(r"\n\s*\n", body)
+        summary = next((" ".join(p.strip().split())[:300] for p in _PARA_SPLIT_RE.split(body)
                         if p.strip() and not p.strip().startswith(("#", "|", "!", "<!--", ">", "-", "```"))), "")
     olds, by = supersession(text)
     return {
@@ -145,17 +198,21 @@ def parse_symptoms():
             area = line[3:].strip()
         elif line.startswith("- ") and line.count(" | ") >= 3:
             parts = line[2:].split(" | ")
-            links = re.findall(r"\[\[([^\]|]+)", parts[-1])
+            links = _SYM_LINK_RE.findall(parts[-1])
             if links:
                 out.append({"line": line[2:], "area": area, "links": links, "toks": tokens(" ".join(parts[:-1]) + " " + area)})
     return out
 
 def signature(files):
     h = hashlib.sha1(("%s|format %d" % (rbxpaths.VERSION, VAULT_INDEX_FORMAT)).encode())
+    stat = os.stat
+    upd = h.update
     for p in files + [os.path.join(kb_dir(), "SYMPTOMS.md"), os.path.abspath(__file__)]:
-        if os.path.exists(p):
-            st = os.stat(p)
-            h.update(f"{p}|{st.st_mtime_ns}|{st.st_size}".encode())
+        try:
+            st = stat(p)
+        except OSError:
+            continue
+        upd(f"{p}|{st.st_mtime_ns}|{st.st_size}".encode())
     return h.hexdigest()
 
 def _save_cache(path, data):
@@ -172,10 +229,12 @@ def load_index():
             return _INDEX_RAM[1]
     cached = rbxpaths.read_json(cache)
     if isinstance(cached, dict) and cached.get("sig") == sig:
+        if not isinstance(cached.get("docs"), Docs):
+            cached["docs"] = Docs(cached.get("docs") or ())
         with _CACHE_LOCK:
             _INDEX_RAM = ((kb, cache, sig), cached)
         return cached
-    docs = [parse(p) for p in files]
+    docs = Docs(parse(p) for p in files)
     for d in docs:
         d["tf"] = {f: Counter(t) for f, t in d.pop("f").items()}
         d["len"] = {f: sum(c.values()) for f, c in d["tf"].items()}
@@ -195,52 +254,72 @@ def load_index():
 
 class Docs(list):
     """Corpus list that caches inverted-index BM25F statistics between searches."""
-    def stats(self, fields):
-        import numpy as np
+    def _lstats(self, fields):
         key = tuple(fields.items())
         with _STATS_LOCK:
-            st = self.__dict__.setdefault("_stats", {}).get(key)
+            st = self.__dict__.setdefault("_lazy_stats", {}).get(key)
             if st is None:
                 n = len(self)
-                avg = {f: sum(d["len"][f] for d in self) / n or 1 for f in fields}
-                tid, terms, docs = {}, array("i"), array("i")
-                for k, d in enumerate(self):
-                    for t in {t for f in fields for t in d["tf"][f]}:
-                        terms.append(tid.setdefault(t, len(tid)))
-                        docs.append(k)
-                terms = np.frombuffer(terms, dtype=np.int32)
-                order = np.argsort(terms, kind="stable")
-                counts = np.bincount(terms, minlength=len(tid)) if tid else np.zeros(0, dtype=np.int64)
-                starts = np.zeros(len(tid) + 1, dtype=np.int64)
-                np.cumsum(counts, out=starts[1:])
-                st = {"avg": avg, "tid": tid, "counts": counts, "starts": starts,
-                      "docs": np.frombuffer(docs, dtype=np.int32)[order], "tf": {}, "lock": threading.Lock()}
-                self._stats[key] = st
+                avg, f_data = {}, []
+                for f, w in key:
+                    lens = [d["len"][f] for d in self]
+                    af = sum(lens) / n or 1
+                    avg[f] = af
+                    tfs = [d["tf"][f] for d in self]
+                    denoms = [1 - B + B * L / af for L in lens]
+                    ne = [(k, tf) for k, tf in enumerate(tfs) if tf]
+                    if len(ne) < n * 0.7:
+                        f_data.append((w, tfs, denoms, [k for k, _ in ne], [tf for _, tf in ne]))
+                    else:
+                        f_data.append((w, tfs, denoms, None, tfs))
+                st = {"avg": avg, "f_data": tuple(f_data), "tf": {}, "rng": list(range(n)), "lock": threading.Lock()}
+                self._lazy_stats[key] = st
             return st
 
-    def df(self, st, t):
-        i = st["tid"].get(t)
-        return 0 if i is None else int(st["counts"][i])
-
-    def postings(self, st, fields, t):
-        import numpy as np
-        hit = st["tf"].get(t)
-        if hit is None:
-            i, avg = st["tid"][t], st["avg"]
-            ids = st["docs"][st["starts"][i]:st["starts"][i + 1]]
-            tfw = np.array([sum(w * self[k]["tf"][f].get(t, 0) / (1 - B + B * self[k]["len"][f] / avg[f])
-                                for f, w in fields.items()) for k in ids.tolist()], dtype=np.float64)
-            hit = (ids, tfw)
+    def _lazy_postings(self, st, t):
+        cache = st["tf"]
+        hit = cache.get(t)
+        if hit is not None:
+            return None if hit is _MISS else hit
+        rng = st["rng"]
+        f_hits = []
+        for w, tfs, denoms, ne_ids, ne_tfs in st["f_data"]:
+            idxs = list(compress(rng if ne_ids is None else ne_ids, map(dict.__contains__, ne_tfs, repeat(t))))
+            if idxs:
+                f_hits.append((w, tfs, denoms, idxs))
+        if not f_hits:
             with st["lock"]:
-                if len(st["tf"]) > 20000:
-                    st["tf"].clear()
-                st["tf"][t] = hit
+                if len(cache) > 20000:
+                    cache.clear()
+                cache[t] = _MISS
+            return None
+        if len(f_hits) == 1:
+            w, tfs, denoms, idxs = f_hits[0]
+            tfw_list = [w * tfs[k][t] / denoms[k] for k in idxs]
+            all_ids = idxs
+        else:
+            all_ids = sorted(set().union(*(h[3] for h in f_hits)))
+            tfw_list = [sum(w * tfs[k].get(t, 0) / denoms[k] for w, tfs, denoms, _ in f_hits) for k in all_ids]
+        if _np is not None:
+            hit = (_np.array(all_ids, dtype=_np.int32), _np.array(tfw_list, dtype=_np.float64))
+        else:
+            hit = (all_ids, tfw_list)
+        with st["lock"]:
+            if len(cache) > 20000:
+                cache.clear()
+            cache[t] = hit
         return hit
 
     def warm(self, fields, min_df=100):
-        st = self.stats(fields)
-        for _, t in sorted(((int(c), t) for t, c in zip(st["tid"], st["counts"].tolist()) if c >= min_df), reverse=True):
-            self.postings(st, fields, t)
+        st = self._lstats(fields)
+        counts = Counter()
+        for d in self:
+            for t in {t for f in fields for t in d["tf"][f]}:
+                counts[t] += 1
+        for t, c in counts.most_common():
+            if c < min_df:
+                break
+            self._lazy_postings(st, t)
 
     def part(self, key, keep):
         with _STATS_LOCK:
@@ -249,51 +328,78 @@ class Docs(list):
                 parts[key] = Docs(d for d in self if keep(d))
             return parts[key]
 
+def _score_bm25f_hits(scores, n, qw, ids, tfw, list_path=False):
+    df = len(ids)
+    qidf = qw * math.log(1 + (n - df + 0.5) / (df + 0.5))
+    if list_path:
+        for k, v in zip(ids, tfw):
+            scores[k] += qidf * v / (K1 + v)
+    else:
+        scores[ids] += qidf * tfw / (K1 + tfw)
+
 def bm25f(query_terms, docs, fields=None):
     fields, n = fields or FIELDS, len(docs)
-    if not n:
-        return []
-    if isinstance(docs, Docs):
-        import numpy as np
-        st, scores = docs.stats(fields), np.zeros(n, dtype=np.float64)
-        for t, qw in query_terms.items():
-            df = docs.df(st, t)
-            if df:
-                ids, tfw = docs.postings(st, fields, t)
-                scores[ids] += qw * math.log(1 + (n - df + 0.5) / (df + 0.5)) * tfw / (K1 + tfw)
-        return scores.tolist()
-    avg = {f: sum(d["len"][f] for d in docs) / n or 1 for f in fields}
-    df = Counter(t for d in docs for t in {t for f in fields for t in d["tf"][f]})
-    scores = []
-    for d in docs:
-        s = 0.0
-        for t, qw in query_terms.items():
-            if not df[t]:
-                continue
-            tf = sum(w * d["tf"][f].get(t, 0) / (1 - B + B * d["len"][f] / avg[f]) for f, w in fields.items())
-            if tf:
-                s += qw * math.log(1 + (n - df[t] + 0.5) / (df[t] + 0.5)) * tf / (K1 + tf)
-        scores.append(s)
-    return scores
+    if not n: return []
+    if not query_terms: return [0.0] * n
+    if not isinstance(docs, Docs):
+        docs = Docs(docs)
+    st = docs._lstats(fields)
+    use_np = _np is not None
+    scores = _np.zeros(n, dtype=_np.float64) if use_np else [0.0] * n
+    for t, qw in query_terms.items():
+        if (hit := docs._lazy_postings(st, t)) is not None:
+            _score_bm25f_hits(scores, n, qw, hit[0], hit[1], not use_np)
+    return scores.tolist() if use_np else scores
 
 def query_terms(q):
     terms = Counter(tokens(q))
-    for w in re.findall(r"[a-z]+", q.lower()):
-        for s in SYN.get(w, []):
-            terms[stem(s)] += 0.4
+    for w in _WORD_AZ_RE.findall(q.lower()):
+        syns = SYN.get(w)
+        if syns:
+            for s in syns:
+                terms[stem(s)] += 0.4
     return terms
 
+def _sym_index(symptoms):
+    ns = len(symptoms)
+    key = id(symptoms)
+    with _CACHE_LOCK:
+        hit = _SYM_CACHE.get(key)
+    if hit is not None and hit[0] is symptoms and hit[1] == ns:
+        return hit
+    avg = sum(len(s["toks"]) for s in symptoms) / ns
+    inv = defaultdict(list)
+    k1_denoms = []
+    for i, s in enumerate(symptoms):
+        toks = s["toks"]
+        k1_denoms.append(K1 * (1 - B + B * len(toks) / avg))
+        c = Counter(toks)
+        for t, cnt in c.items():
+            inv[t].append((i, cnt))
+    entry = (symptoms, ns, dict(inv), k1_denoms)
+    with _CACHE_LOCK:
+        if len(_SYM_CACHE) > 8:
+            _SYM_CACHE.clear()
+        _SYM_CACHE[key] = entry
+    return entry
+
 def _symptom_hits(terms, symptoms):
-    if not symptoms:
+    if not symptoms or not terms:
         return []
-    sdf = Counter(t for s in symptoms for t in set(s["toks"]))
-    ns, avg, hits = len(symptoms), sum(len(s["toks"]) for s in symptoms) / len(symptoms), []
-    for s in symptoms:
-        c = Counter(s["toks"])
-        sc = sum(qw * math.log(1 + (ns - sdf[t] + 0.5) / (sdf[t] + 0.5)) * c[t] * (K1 + 1)
-                 / (c[t] + K1 * (1 - B + B * len(s["toks"]) / avg)) for t, qw in terms.items() if t in c)
-        if sc > 0:
-            hits.append((sc, s))
+    _, ns, inv, k1_denoms = _sym_index(symptoms)
+    scores = {}
+    k1p1 = K1 + 1
+    for t, qw in terms.items():
+        plist = inv.get(t)
+        if not plist:
+            continue
+        df = len(plist)
+        qidf = qw * math.log(1 + (ns - df + 0.5) / (df + 0.5))
+        for i, cnt in plist:
+            scores[i] = scores.get(i, 0.0) + qidf * cnt * k1p1 / (cnt + k1_denoms[i])
+    if not scores:
+        return []
+    hits = [(sc, symptoms[i]) for i, sc in scores.items() if sc > 0]
     hits.sort(key=lambda x: -x[0])
     return hits
 
@@ -303,22 +409,53 @@ def _top_symptoms(hits):
 def symptom_matches(q, idx=None):
     return _top_symptoms(_symptom_hits(query_terms(q), (idx or load_index())["symptoms"]))
 
+def _damp_entries(docs):
+    damp_key = tuple(DAMP)
+    if isinstance(docs, Docs):
+        with _STATS_LOCK:
+            if (hit := docs.__dict__.get("_damp")) is not None and hit[0] == damp_key:
+                return hit[1]
+    out = [(i, mults) for i, d in enumerate(docs)
+           if (mults := tuple(m for prefix, m in damp_key if d["path"].startswith(prefix) or d["title"].endswith(prefix)))]
+    if isinstance(docs, Docs):
+        with _STATS_LOCK:
+            docs.__dict__["_damp"] = (damp_key, out)
+    return out
+
 def search(q, k=3, idx=None):
     idx = idx or load_index()
     docs, terms = idx["docs"], query_terms(q)
-    scores, by_title = bm25f(terms, docs), {d["title"]: i for i, d in enumerate(docs)}
+    scores = bm25f(terms, docs)
     hits = _symptom_hits(terms, idx["symptoms"])
-    top = hits[0][0] if hits else 0
-    for sc, s in hits[:8]:
-        for t in s["links"]:
-            if t in by_title and sc >= 0.5 * top:
-                scores[by_title[t]] += SYMPTOM_WEIGHT * sc
-    for i, d in enumerate(docs):
-        for prefix, mult in DAMP:
-            if d["path"].startswith(prefix) or d["title"].endswith(prefix):
-                scores[i] *= mult
-    order = sorted(range(len(docs)), key=lambda i: -scores[i])[:k]
-    return [(scores[i], docs[i]) for i in order if scores[i] > 0], _top_symptoms(hits)
+    if SYMPTOM_WEIGHT and hits:
+        if isinstance(docs, Docs):
+            with _STATS_LOCK:
+                by_title = docs.__dict__.get("_by_title_idx")
+                if by_title is None:
+                    by_title = {d["title"]: i for i, d in enumerate(docs)}
+                    docs.__dict__["_by_title_idx"] = by_title
+        else:
+            by_title = {d["title"]: i for i, d in enumerate(docs)}
+        top = hits[0][0]
+        for sc, s in hits[:8]:
+            if sc >= 0.5 * top:
+                for t in s["links"]:
+                    ti = by_title.get(t)
+                    if ti is not None:
+                        scores[ti] += SYMPTOM_WEIGHT * sc
+    for i, mults in _damp_entries(docs):
+        s = scores[i]
+        if s:
+            for mult in mults:
+                s *= mult
+            scores[i] = s
+    nz = [i for i, s in enumerate(scores) if s > 0]
+    if len(nz) <= k:
+        nz.sort(key=lambda i: (-scores[i], i))
+        order = nz
+    else:
+        order = heapq.nsmallest(k, nz, key=lambda i: (-scores[i], i))
+    return [(scores[i], docs[i]) for i in order], _top_symptoms(hits)
 
 def find_note(title, idx):
     low = title.lower()
@@ -356,7 +493,7 @@ def tldr_parts(d):
         if not line or line.startswith("[!tldr]"):
             continue
         if line.startswith("Cost:"):
-            m = re.search(r"Read more:\s*(.*)", line)
+            m = _READ_MORE_RE.search(line)
             more = m.group(1).replace("## ", "").strip() if m else ""
             continue
         bullets.append(line if line.startswith("- ") else "- " + line)
@@ -383,7 +520,7 @@ def api_status(cls, mem):
 
 def api_notes(text):
     out, seen = [], set()
-    for m in re.finditer(r"\b([A-Z][A-Za-z0-9]+)(?:[.:]([A-Z][A-Za-z0-9]+))?\b", text):
+    for m in _API_NAME_RE.finditer(text):
         cls, mem = m.group(1), m.group(2)
         rows, name = api_status(cls, mem), mem or cls
         if rows and name not in seen and all(st for _, st in rows):
@@ -495,7 +632,7 @@ def split_front(text):
         return {}, text
     fm, key = {}, None
     for line in m.group(1).splitlines():
-        mm = re.match(r"^([A-Za-z_][\w.-]*):[ \t]*(.*)$", line)
+        mm = _FM_LINE_RE.match(line)
         if mm:
             key, val = mm.group(1), mm.group(2).strip()
             fm[key] = "" if val in (">", "|", ">-", "|-", ">+", "|+") else val.strip("\"'")
@@ -509,7 +646,7 @@ def game_name(project):
 def _fm_list(v):
     v = (v or "").strip()
     v = v[1:-1] if v.startswith("[") and v.endswith("]") else v
-    return [x.strip().strip("'\"") for x in re.split(r"[,\s]+", v) if x.strip().strip("'\"")]
+    return [x.strip().strip("'\"") for x in _FM_LIST_SPLIT_RE.split(v) if x.strip().strip("'\"")]
 
 def _kind_word(w):
     w = (w or "").strip().casefold()
@@ -552,9 +689,12 @@ def section_labels(labels, heading, parents=()):
     return dict(labels, kind="lesson", source="agent") if any(_LEARNED.match(h or "") for h in list(parents or ()) + [heading or ""]) else labels
 
 def _plain(s):
-    s = re.sub(r"\[\[([^\]\|]+)\|([^\]]+)\]\]", r"\2", s)
-    s = re.sub(r"\[\[([^\]#\|]+)(#[^\]]*)?\]\]", r"\1", s)
-    return " ".join(re.sub(r"[*_`]{1,3}", "", re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", s)).split())
+    if "[[" in s:
+        s = _PLAIN_WIKI1.sub(r"\2", s)
+        s = _PLAIN_WIKI2.sub(r"\1", s)
+    if "[" in s:
+        s = _PLAIN_MDLINK.sub(r"\1", s)
+    return " ".join(_PLAIN_EMPH.sub("", s).split())
 
 def note_gist(fm, body, words=30):
     g = (fm or {}).get("description") or (fm or {}).get("summary") or ""
@@ -569,7 +709,7 @@ def note_gist(fm, body, words=30):
                 continue
             if fence:
                 continue
-            if not st or st.startswith(("#", "|", "!", "<!--", ">", "---", "***")) or _HEAD.match(st) or re.match(r"^(source labels|license|credit)\b", st, re.I):
+            if not st or st.startswith(("#", "|", "!", "<!--", ">", "---", "***")) or _HEAD.match(st) or _GIST_SKIP_RE.match(st):
                 if para:
                     break
                 continue
@@ -577,7 +717,7 @@ def note_gist(fm, body, words=30):
             if st.startswith(("- ", "* ", "+ ")):
                 break
         g = " ".join(para)
-        m = re.search(r"(?<=[.!?])\s", g)
+        m = _SENT_END_RE.search(g)
         if m and len(g[:m.start()].split()) >= 4:
             g = g[:m.start()]
     w = _plain(g).split()
@@ -607,16 +747,20 @@ def front_titles(text, key):
     m = _FM_RE.match(text or "")
     if not m:
         return []
-    lines = m.group(1).splitlines()
+    fm_block = m.group(1)
+    if key not in fm_block:
+        return []
+    lines = fm_block.splitlines()
+    key_re = re.compile(r"^%s[ \t]*:[ \t]*(.*)$" % re.escape(key))
     for n, line in enumerate(lines):
-        mm = re.match(r"^%s[ \t]*:[ \t]*(.*)$" % re.escape(key), line)
+        mm = key_re.match(line)
         if not mm:
             continue
         v = mm.group(1).strip()
         if not v:
             vals = []
             for nxt in lines[n + 1:]:
-                item = re.match(r"^[ \t]*-[ \t]+(.+)$", nxt)
+                item = _LIST_DASH_RE.match(nxt)
                 if not item:
                     break
                 vals.append(item.group(1))
@@ -799,7 +943,7 @@ def normalize_filters(a, project=None):
         if isinstance(since, int) and since > 10000000:
             out["since"] = since
         else:
-            m = re.match(r"^\s*(\d{4})(?:-(\d{1,2}))?(?:-(\d{1,2}))?\s*$", str(since))
+            m = _SINCE_RE.match(str(since))
             if not m:
                 raise KitError("since must be a date: YYYY, YYYY-MM or YYYY-MM-DD.")
             out["since"] = int("%s%02d%02d" % (m.group(1), int(m.group(2) or 1), int(m.group(3) or 1)))
@@ -869,15 +1013,16 @@ def pquery_terms(q): return _fold_terms(_JOIN.sub(r"\1\2", q), _pfold)
 def _is_lesson(shelf, fm, title):
     return shelf in PERSONAL and (fm.get("kind") == "lesson" or title in ("lessons.md", "studio-lessons"))
 
-def _section_docs(shelf, title, path, rel, label_hint="", project=""):
+def _section_docs(shelf, title, path, rel, label_hint="", project="", sig=None):
     if shelf not in PERSONAL:
         return _parse_section_docs(shelf, title, path, rel, label_hint, project)
     key = (shelf, title, path, rel, label_hint, project)
-    try:
-        st = os.stat(path)
-        sig = (st.st_mtime_ns, st.st_size)
-    except OSError:
-        sig = None
+    if sig is None:
+        try:
+            st = os.stat(path)
+            sig = (st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+        except OSError:
+            sig = None
     with _CACHE_LOCK:
         hit = _PERSONAL_CACHE.get(key)
     if sig is not None and hit and hit[0] == sig:
@@ -900,17 +1045,23 @@ def _parse_section_docs(shelf, title, path, rel, label_hint="", project=""):
     labels, gist = note_labels(shelf, title, path, p["fm"], text, project), p["description"] or note_gist(p["fm"], p["body"])
     olds, by = supersession(text)
     sup = {**({"supersedes": olds} if olds else {}), **({"superseded_by": by} if by else {})}
+    title_tf = Counter(tok(title.replace("-", " ") + " " + label))
+    tldr_tf = Counter(tok(gist))
+    title_len, tldr_len = sum(title_tf.values()), sum(tldr_tf.values())
+    body = p["body"]
     out = []
     for i, s in enumerate(p["sections"]):
-        own = p["body"][s["start"]:s["own_end"]]
+        own = body[s["start"]:s["own_end"]]
         if s["level"]:
             own = own.split("\n", 1)[1] if "\n" in own else ""
         heads = " ".join(s["parents"] + ([s["heading"]] if s["level"] else [label]))
-        tf = {"title": Counter(tok(title.replace("-", " ") + " " + label)), "tldr": Counter(tok(gist)),
-              "heads": Counter(tok(heads)), "body": Counter(tok(_code_capped(own)))}
+        heads_tf = Counter(tok(heads))
+        body_tf = Counter(tok(_code_capped(own)))
+        tf = {"title": Counter(title_tf), "tldr": Counter(tldr_tf), "heads": heads_tf, "body": body_tf}
         out.append({"shelf": shelf, "title": title, "label": label, "rel": rel, "path": path, "i": i,
                     "heading": s["heading"], "parents": s["parents"], "level": s["level"], "size": s_size(p, s),
-                    "own": len(own.strip()), "tf": tf, "len": {k: sum(c.values()) for k, c in tf.items()},
+                    "own": len(own.strip()), "tf": tf,
+                    "len": {"title": title_len, "tldr": tldr_len, "heads": sum(heads_tf.values()), "body": sum(body_tf.values())},
                     "lesson": lesson, "labels": section_labels(labels, s["heading"], s["parents"]), "links": wikilinks(own), **sup})
     return out
 
@@ -929,23 +1080,34 @@ def guide_files():
             seen.add(path)
     for name, (rel, _) in rbxkit_mcp.KIT_GUIDES.items():
         refs = os.path.join(os.path.dirname(os.path.normpath(os.path.join(KIT, rel))), "references")
-        if refs not in ref_dirs and os.path.isdir(refs):
+        if refs not in ref_dirs:
             ref_dirs.add(refs)
-            for f in sorted(os.listdir(refs)):
-                path = os.path.join(refs, f)
-                if f.endswith(".md") and not f.startswith(".") and path not in seen:
-                    out.append(("%s/%s" % (name, f[:-3]), path))
-                    seen.add(path)
+            for f, path in [(n, e.path) for n, e in rbxpaths.scandir_sorted(refs) if n.endswith(".md") and not n.startswith(".")]:
+                if path not in seen:
+                    out.append(("%s/%s" % (name, f[:-3]), path)); seen.add(path)
     return out
 
 def kit_team_dir():
     return TEAM
 
 def team_files(folder):
-    return [(f[:-3], os.path.join(folder, f)) for f in sorted(os.listdir(folder)) if f.endswith(".md") and not f.startswith(".")] if os.path.isdir(folder) else []
+    return [(n[:-3], e.path) for n, e in rbxpaths.scandir_sorted(folder) if n.endswith(".md") and not n.startswith(".")]
 
 def _team_label(expert_id):
-    names = {e.get("id"): e.get("name") for e in rbxpaths.read_json(os.path.join(TEAM, "roster.json"), []) if isinstance(e, dict)}
+    rpath = os.path.join(TEAM, "roster.json")
+    try:
+        st = os.stat(rpath)
+        rsig = (rpath, st.st_mtime_ns, st.st_size)
+    except OSError:
+        rsig = (rpath, None, None)
+    with _CACHE_LOCK:
+        hit = _TEAM_ROSTER_CACHE.get(rpath)
+    if hit and hit[0] == rsig:
+        names = hit[1]
+    else:
+        names = {e.get("id"): e.get("name") for e in rbxpaths.read_json(rpath, []) if isinstance(e, dict)}
+        with _CACHE_LOCK:
+            _TEAM_ROSTER_CACHE[rpath] = (rsig, names)
     return "%s (team expert)" % (names.get(expert_id) or expert_id)
 
 def game_files(project):
@@ -965,10 +1127,13 @@ def load_sections():
     global _SECTIONS_RAM
     files = _kit_files()
     h = hashlib.sha1(("%s|%s" % (INDEX_FORMAT, rbxpaths.VERSION)).encode())
+    stat, upd = os.stat, h.update
     for _, t, p in files + [("", "", os.path.abspath(__file__)), ("", "", os.path.join(TEAM, "roster.json"))]:
-        if os.path.exists(p):
-            st = os.stat(p)
-            h.update(f"{t}|{p}|{st.st_mtime_ns}|{st.st_size}".encode())
+        try:
+            st = stat(p)
+        except OSError:
+            continue
+        upd(f"{t}|{p}|{st.st_mtime_ns}|{st.st_size}".encode())
     sig, path = h.hexdigest(), cache_path(GUIDES_CACHE_NAME)
     ram_key = (KIT, TEAM, path, sig)
     with _CACHE_LOCK:
@@ -988,34 +1153,73 @@ def load_sections():
         _SECTIONS_RAM = (ram_key, docs)
     return docs
 
+def _stat_pairs(pairs):
+    return tuple((t, p, rbxpaths.path_sig(p, with_size=True)) for t, p in pairs)
+
 def section_corpus(project=None, kit=None):
-    docs = list(load_sections() if kit is None else kit)
-    docs += [d for t, p in yours_files() for d in _section_docs("yours", t, p, p)]
+    base_kit = load_sections() if kit is None else kit
+    yours = _stat_pairs(yours_files())
     project = project_dir() if project is None else (project if project and os.path.isdir(project) else None)
-    if not project:
-        return docs
-    mine = team_files(os.path.join(project, ".fridae", "team", "experts"))
-    if mine:
-        ids = {t for t, _ in mine}
-        docs = [d for d in docs if not (d["shelf"] == "team" and d["title"] in ids)]
-        docs += [d for t, p in mine for d in _section_docs("team", t, p, p, _team_label(t), project)]
-    return docs + [d for t, p in game_files(project) for d in _section_docs("game", t, p, p, "", project)]
+    if project:
+        mine = _stat_pairs(team_files(os.path.join(project, ".fridae", "team", "experts")))
+        games = _stat_pairs(game_files(project))
+    else:
+        mine = games = ()
+    ckey = (project or "", id(base_kit))
+    full_sig = (len(base_kit), yours, mine, games)
+    with _CACHE_LOCK:
+        hit = _SECTION_CORPUS_CACHE.get(ckey)
+    if hit is not None and hit[0] is base_kit and hit[1] == full_sig:
+        return hit[2]
+    docs = list(base_kit)
+    for t, p, sig in yours:
+        docs.extend(_section_docs("yours", t, p, p, sig=sig))
+    if project:
+        if mine:
+            ids = {t for t, _, _ in mine}
+            docs = [d for d in docs if not (d["shelf"] == "team" and d["title"] in ids)]
+            for t, p, _ in mine:
+                docs.extend(_section_docs("team", t, p, p, _team_label(t), project))
+        for t, p, sig in games:
+            docs.extend(_section_docs("game", t, p, p, "", project, sig=sig))
+    result = Docs(docs)
+    with _CACHE_LOCK:
+        if len(_SECTION_CORPUS_CACHE) > 8:
+            _SECTION_CORPUS_CACHE.clear()
+        _SECTION_CORPUS_CACHE[ckey] = (base_kit, full_sig, result)
+    return result
 
 def _coverage(terms, tf, fields):
     return sum(w for t, w in terms.items() if any(tf[f].get(t) for f in fields)) / (sum(terms.values()) or 1)
 
 def search_sections(q, shelves, k, docs=None):
     docs, hits = section_corpus() if docs is None else docs, []
+    shelf_set = set(shelves)
+    is_docs = isinstance(docs, Docs)
+    sec_fields = tuple(SECTION_FIELDS)
     for group, terms in ((False, squery_terms(q)), (True, pquery_terms(q))):
         part = (docs.part(("personal", group), lambda d, g=group: (d["shelf"] in PERSONAL) == g)
-                if isinstance(docs, Docs) else [d for d in docs if (d["shelf"] in PERSONAL) == group])
-        if not any(d["shelf"] in shelves for d in part):
+                if is_docs else Docs(d for d in docs if (d["shelf"] in PERSONAL) == group))
+        if not part:
             continue
-        mine = []
-        for s, d in zip(bm25f(terms, part, SECTION_FIELDS), part):
-            if s > 0 and d["shelf"] in shelves:
-                s *= (0.5 if d["own"] < 120 and not group else 1.0) * (0.5 if _NAV.match(d["heading"]) else 1.0)
-                mine.append((s, _coverage(terms, d["tf"], SECTION_FIELDS), d))
+        with _STATS_LOCK:
+            present = part.__dict__.get("_shelves")
+            if present is None:
+                present = frozenset(d["shelf"] for d in part)
+                part.__dict__["_shelves"] = present
+            sec_mult = part.__dict__.get("_sec_mult")
+            if sec_mult is None:
+                sec_mult = [(0.5 if d["own"] < 120 and not group else 1.0) * (0.5 if _NAV.match(d["heading"]) else 1.0) for d in part]
+                part.__dict__["_sec_mult"] = sec_mult
+        if not (present & shelf_set):
+            continue
+        scores = bm25f(terms, part, SECTION_FIELDS)
+        t_items, t_total, mine = tuple(terms.items()), sum(terms.values()) or 1, []
+        for idx, (s, d) in enumerate(zip(scores, part)):
+            if s > 0 and d["shelf"] in shelf_set:
+                tf = d["tf"]
+                cov = sum(w for t, w in t_items if any(tf[f].get(t) for f in sec_fields)) / t_total
+                mine.append((s * sec_mult[idx], cov, d))
         top = max((h[0] for h in mine), default=1) or 1
         hits += [(s / top, cov, d) for s, cov, d in mine]
     hits.sort(key=lambda x: -x[0])
@@ -1025,7 +1229,7 @@ def snippet(text, terms, n=3, width=160):
     lines = []
     for line in text.split("\n"):
         st = line.strip()
-        if not (_FENCE.match(st) or not st or _HEAD.match(st) or st.startswith("<!--") or re.match(r"^\|?[\s:|-]+\|?$", st)):
+        if not (_FENCE.match(st) or not st or _HEAD.match(st) or st.startswith("<!--") or _TABLE_SEP_RE.match(st)):
             st = " ".join(st.strip("|").replace(" | ", " · ").split())
             lines.append(st if len(st) <= width else st[:width - 1].rstrip() + "…")
     if not lines:
@@ -1309,7 +1513,7 @@ def _tail(labels, linked=None, lesson=False, replaced=None):
 
 def _vault_note_lines(rank, d, linked=None, replaced=None):
     bullets, more = tldr_parts(d)
-    hints = [h.strip() for h in re.split(r"\s*·\s*", more) if h.strip()] if more else []
+    hints = [h.strip() for h in _HINTS_SPLIT_RE.split(more) if h.strip()] if more else []
     out = ["%d. [vault] %s  (note, %d KB)%s" % (rank, d["title"], d["kb"], _tail(d.get("labels"), linked, replaced=replaced))]
     out += ["   " + b for b in bullets[:2]]
     out.append("   Sections: " + " · ".join(hints) if hints else
@@ -1373,7 +1577,7 @@ def passage(text, budget):
         if _FENCE.match(st):
             fence = not fence
             continue
-        if not st or st.startswith("<!--") or re.match(r"^\|?[\s:|-]+\|?$", st):
+        if not st or st.startswith("<!--") or _TABLE_SEP_RE.match(st):
             continue
         st = st if fence else " ".join(st.strip("|").replace(" | ", " · ").split())
         if used + len(st) > budget:

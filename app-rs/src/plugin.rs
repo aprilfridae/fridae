@@ -97,22 +97,25 @@ fn read_plugin_version(path: &Path) -> Option<String> {
 
 fn installed_version() -> Option<String> {
     let path = plugin_file()?;
-    #[cfg(test)]
-    return read_plugin_version(&path);
-    #[cfg(not(test))]
-    {
-        type Cache = (PathBuf, Option<(std::time::SystemTime, u64)>, Option<String>);
-        static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
-        let sig = fs::metadata(&path).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
-        let hit = {
-            let guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-            guard.as_ref().filter(|c| c.0 == path && c.1 == sig && sig.is_some()).map(|c| c.2.clone())
-        };
-        if let Some(ver) = hit { return ver; }
-        let ver = read_plugin_version(&path);
-        *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((path, sig, ver.clone()));
-        ver
+    type Cache = (PathBuf, crate::store_util::FileSig, Option<String>);
+    static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
+    let sig = crate::store_util::FileSig::of(&path);
+    if !sig.exists {
+        return None;
     }
+    {
+        let guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = guard.as_ref()
+            && c.0 == path
+            && c.1 == sig
+            && !(cfg!(test) && sig.coarse_and_recent())
+        {
+            return c.2.clone();
+        }
+    }
+    let ver = read_plugin_version(&path);
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((path, sig, ver.clone()));
+    ver
 }
 
 pub fn connected() -> bool {

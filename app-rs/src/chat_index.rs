@@ -2,14 +2,15 @@
 //! Indexes user/AI messages, tool steps, tool output tails, and chat titles (2x weight) into per-chat JSON caches
 //! under `work/chat-index/<id>.json`, refreshed on save (5s debounce) and directory stat checks on search.
 
-use crate::paths;
+use crate::{paths, store_util::{Fx, FxMap}};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    hash::{BuildHasherDefault, Hasher},
+    hash::Hasher,
+    ops::ControlFlow,
     path::{Path, PathBuf},
-    sync::{LazyLock, Mutex, MutexGuard, Once},
+    sync::{Condvar, LazyLock, Mutex, MutexGuard, Once},
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
@@ -28,31 +29,78 @@ const CACHE_VERSION: u64 = 4;
 const TITLE_INDEX: u32 = u32::MAX;
 const SHARDS: usize = 16;
 
-#[derive(Default, Clone, Copy)]
-struct Fx(u64);
-
-impl Fx {
-    const K: u64 = 0x517c_c1b7_2722_0a95;
-    #[inline]
-    fn mix(&mut self, v: u64) { self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(Self::K); }
+#[cfg(target_os = "linux")]
+struct DirWatch {
+    fd: libc::c_int,
 }
 
-impl Hasher for Fx {
-    fn write(&mut self, bytes: &[u8]) {
-        let mut chunks = bytes.chunks_exact(8);
-        for c in &mut chunks { self.mix(u64::from_le_bytes(c.try_into().unwrap())); }
-        for &b in chunks.remainder() { self.mix(b as u64); }
+#[cfg(target_os = "linux")]
+enum WatchDelta {
+    Clean,
+    FullRescan,
+    Changed(Vec<String>),
+}
+
+#[cfg(target_os = "linux")]
+impl DirWatch {
+    fn new(dir: &Path) -> Option<Self> {
+        use std::os::unix::ffi::OsStrExt;
+        let c_path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+        let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        if fd < 0 { return None; }
+        let watch = Self { fd };
+        let mask = libc::IN_CLOSE_WRITE | libc::IN_MODIFY | libc::IN_MOVED_TO | libc::IN_MOVED_FROM
+            | libc::IN_CREATE | libc::IN_DELETE | libc::IN_DELETE_SELF | libc::IN_MOVE_SELF;
+        if unsafe { libc::inotify_add_watch(fd, c_path.as_ptr(), mask) } < 0 { return None; }
+        Some(watch)
     }
-    fn write_u8(&mut self, b: u8) { self.mix(b as u64); }
-    fn finish(&self) -> u64 {
-        let mut h = self.0;
-        h = (h ^ (h >> 33)).wrapping_mul(0xff51_afd7_ed55_8ccd);
-        h = (h ^ (h >> 33)).wrapping_mul(0xc4ce_b9fe_1a85_ec53);
-        h ^ (h >> 33)
+
+    fn drain(&self) -> WatchDelta {
+        #[repr(C, align(8))]
+        struct EvBuf([u8; 4096]);
+        let mut buf = EvBuf([0u8; 4096]);
+        let mut changed: Vec<String> = Vec::new();
+        let hdr = std::mem::size_of::<libc::inotify_event>();
+        loop {
+            let n = unsafe { libc::read(self.fd, buf.0.as_mut_ptr().cast(), buf.0.len()) };
+            if n < 0 {
+                match std::io::Error::last_os_error().raw_os_error() {
+                    Some(e) if e == libc::EAGAIN || e == libc::EWOULDBLOCK => break,
+                    Some(e) if e == libc::EINTR => continue,
+                    _ => return WatchDelta::FullRescan,
+                }
+            }
+            let n = n as usize;
+            if n == 0 { break; }
+            let mut off = 0usize;
+            while off + hdr <= n {
+                let ev = unsafe { std::ptr::read_unaligned(buf.0.as_ptr().add(off).cast::<libc::inotify_event>()) };
+                let next = off + hdr + ev.len as usize;
+                if (ev.mask & (libc::IN_Q_OVERFLOW | libc::IN_DELETE_SELF | libc::IN_MOVE_SELF | libc::IN_IGNORED | libc::IN_UNMOUNT)) != 0 {
+                    return WatchDelta::FullRescan;
+                }
+                if ev.len > 0 && next <= n {
+                    let raw = &buf.0[off + hdr..next];
+                    let nul = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+                    if let Ok(name) = std::str::from_utf8(&raw[..nul])
+                        && let Some(id) = name.strip_suffix(".json")
+                        && id_ok(id)
+                        && !changed.iter().any(|x| x == id)
+                    {
+                        changed.push(id.to_string());
+                    }
+                }
+                off = next;
+            }
+        }
+        if changed.is_empty() { WatchDelta::Clean } else { WatchDelta::Changed(changed) }
     }
 }
 
-type FxMap<K, V> = HashMap<K, V, BuildHasherDefault<Fx>>;
+#[cfg(target_os = "linux")]
+impl Drop for DirWatch {
+    fn drop(&mut self) { unsafe { libc::close(self.fd); } }
+}
 
 /// Whose words are searched.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,69 +174,155 @@ fn is_hex_noise(word: &str) -> bool {
         && (word.len() >= 12 || (word.bytes().any(|b| b.is_ascii_digit()) && word.bytes().any(|b| matches!(b, b'a'..=b'f'))))
 }
 
-fn finish_word(word: &str) -> Option<String> {
-    let n = word.chars().count();
-    if n == 0 || (n == 1 && !word.chars().all(char::is_numeric)) || is_hex_noise(word) { return None; }
-    Some(if n > 4 && word.ends_with('s') { &word[..word.len() - 1] } else { word }.into())
+fn finish_word_str(word: &str) -> Option<&str> {
+    if word.is_empty() || is_hex_noise(word) { return None; }
+    if word.chars().nth(1).is_none() && !word.chars().all(char::is_numeric) { return None; }
+    let n = if word.is_ascii() { word.len() } else { word.chars().count() };
+    Some(if n > 4 && word.ends_with('s') { &word[..word.len() - 1] } else { word })
 }
 
-fn spans(s: &str) -> Vec<(String, usize, usize)> {
-    let (mut out, mut word, mut word_at, mut prev_ascii, mut cjk) = (Vec::new(), String::new(), 0, None::<u8>, Vec::new());
-    let flush_word = |out: &mut Vec<(String, usize, usize)>, word: &mut String, at: usize, end: usize| {
-        if !word.is_empty() {
-            if let Some(t) = finish_word(word) { out.push((t, at, end)); }
-            word.clear();
-        }
-    };
-    let flush_cjk = |out: &mut Vec<(String, usize, usize)>, run: &mut Vec<(usize, char)>| {
-        if run.len() == 1 {
-            let (at, c) = run[0];
-            out.push((c.to_string(), at, at + c.len_utf8()));
-        } else {
-            for w in run.windows(2) {
-                out.push(([w[0].1, w[1].1].iter().collect(), w[0].0, w[1].0 + w[1].1.len_utf8()));
+fn emit_ascii_word(
+    word_at: usize,
+    end: usize,
+    wlen: &mut usize,
+    buf: &[u8; 128],
+    overflow: &mut String,
+    visit: &mut impl FnMut(&str, usize, usize) -> ControlFlow<()>,
+) -> bool {
+    if !overflow.is_empty() {
+        let brk = finish_word_str(overflow).is_some_and(|t| visit(t, word_at, end).is_break());
+        overflow.clear();
+        *wlen = 0;
+        return brk;
+    }
+    if *wlen > 0 {
+        let brk = std::str::from_utf8(&buf[..*wlen])
+            .ok()
+            .and_then(finish_word_str)
+            .is_some_and(|t| visit(t, word_at, end).is_break());
+        *wlen = 0;
+        return brk;
+    }
+    false
+}
+
+fn for_each_span(s: &str, mut visit: impl FnMut(&str, usize, usize) -> ControlFlow<()>) {
+    let bytes = s.as_bytes();
+    if s.is_ascii() {
+        let (mut buf, mut wlen, mut overflow) = ([0u8; 128], 0usize, String::new());
+        let (mut word_at, mut prev_ascii) = (0usize, None::<u8>);
+        for (i, &b) in bytes.iter().enumerate() {
+            if b.is_ascii_alphanumeric() {
+                let next_lower = bytes.get(i + 1).is_some_and(u8::is_ascii_lowercase);
+                if (wlen > 0 || !overflow.is_empty())
+                    && b.is_ascii_uppercase()
+                    && prev_ascii.is_some_and(|p| p.is_ascii_lowercase() || (p.is_ascii_uppercase() && next_lower))
+                    && emit_ascii_word(word_at, i, &mut wlen, &buf, &mut overflow, &mut visit)
+                {
+                    return;
+                }
+                if wlen == 0 && overflow.is_empty() { word_at = i; }
+                let lc = b.to_ascii_lowercase();
+                if !overflow.is_empty() {
+                    overflow.push(lc as char);
+                } else if wlen < buf.len() {
+                    buf[wlen] = lc;
+                    wlen += 1;
+                } else {
+                    overflow.push_str(std::str::from_utf8(&buf[..wlen]).unwrap_or(""));
+                    overflow.push(lc as char);
+                }
+                prev_ascii = Some(b);
+            } else {
+                if emit_ascii_word(word_at, i, &mut wlen, &buf, &mut overflow, &mut visit) {
+                    return;
+                }
+                prev_ascii = None;
             }
         }
-        run.clear();
-    };
-    let bytes = s.as_bytes();
+        emit_ascii_word(word_at, bytes.len(), &mut wlen, &buf, &mut overflow, &mut visit);
+        return;
+    }
+    let (mut word, mut word_at, mut prev_ascii) = (String::new(), 0usize, None::<u8>);
+    let mut cjk: Vec<(usize, char)> = Vec::new();
+    macro_rules! flush_word {
+        ($end:expr) => {
+            if !word.is_empty() {
+                if let Some(t) = finish_word_str(&word) && visit(t, word_at, $end).is_break() { return; }
+                word.clear();
+            }
+        };
+    }
+    macro_rules! flush_cjk {
+        () => {
+            if cjk.len() == 1 {
+                let mut buf = [0u8; 4];
+                let slice = cjk[0].1.encode_utf8(&mut buf);
+                if visit(slice, cjk[0].0, cjk[0].0 + slice.len()).is_break() { return; }
+            } else if cjk.len() >= 2 {
+                let mut buf = [0u8; 8];
+                for w in cjk.windows(2) {
+                    let l0 = w[0].1.encode_utf8(&mut buf).len();
+                    let l1 = w[1].1.encode_utf8(&mut buf[l0..]).len();
+                    if visit(std::str::from_utf8(&buf[..l0 + l1]).unwrap_or(""), w[0].0, w[1].0 + l1).is_break() { return; }
+                }
+            }
+            cjk.clear();
+        };
+    }
+
     for (i, c) in s.char_indices() {
         if c.is_ascii_alphanumeric() {
-            flush_cjk(&mut out, &mut cjk);
+            flush_cjk!();
             let b = c as u8;
             let next_lower = bytes.get(i + 1).is_some_and(u8::is_ascii_lowercase);
             if !word.is_empty() && b.is_ascii_uppercase() && prev_ascii.is_some_and(|p| p.is_ascii_lowercase() || (p.is_ascii_uppercase() && next_lower)) {
-                flush_word(&mut out, &mut word, word_at, i);
+                flush_word!(i);
             }
             if word.is_empty() { word_at = i; }
             word.push(c.to_ascii_lowercase());
             prev_ascii = Some(b);
         } else if !c.is_ascii() && is_cjk(c) {
-            flush_word(&mut out, &mut word, word_at, i);
+            flush_word!(i);
             cjk.push((i, c));
             prev_ascii = None;
         } else if !c.is_ascii() && c.is_alphanumeric() {
-            flush_cjk(&mut out, &mut cjk);
+            flush_cjk!();
             if word.is_empty() { word_at = i; }
             word.extend(c.to_lowercase());
             prev_ascii = None;
         } else {
-            flush_word(&mut out, &mut word, word_at, i);
-            flush_cjk(&mut out, &mut cjk);
+            flush_word!(i);
+            flush_cjk!();
             prev_ascii = None;
         }
     }
-    flush_word(&mut out, &mut word, word_at, s.len());
-    flush_cjk(&mut out, &mut cjk);
-    out
+    flush_word!(s.len());
+    flush_cjk!();
 }
 
 /// The words of `s` as indexed.
-pub fn tokens(s: &str) -> Vec<String> { spans(s).into_iter().map(|(t, _, _)| t).collect() }
+pub fn tokens(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for_each_span(s, |t, _, _| {
+        out.push(t.to_string());
+        ControlFlow::Continue(())
+    });
+    out
+}
 
 fn query_terms(text: &str) -> Vec<String> {
-    let mut seen = HashSet::new();
-    tokens(text).into_iter().filter(|t| seen.insert(t.clone())).take(MAX_TERMS).collect()
+    let mut out = Vec::new();
+    for_each_span(text, |t, _, _| {
+        if !out.iter().any(|existing| existing == t) {
+            out.push(t.to_string());
+            if out.len() >= MAX_TERMS {
+                return ControlFlow::Break(());
+            }
+        }
+        ControlFlow::Continue(())
+    });
+    out
 }
 
 // ------------------------------------------------------------------------------------------------- one chat
@@ -330,10 +464,14 @@ fn build(id: &str, d: &Value, stamp: Stamp) -> Built {
     };
     let (mut units, mut by_word, mut tf) = (Vec::new(), FxMap::<String, Vec<u32>>::default(), FxMap::<String, u32>::default());
     let mut add = |units: &mut Vec<UnitMeta>, index: u32, kind: Kind, at: u64, text: &str| {
-        let toks = tokens(text);
-        if toks.is_empty() { return; }
-        let (u, len) = (units.len() as u32, toks.len() as u32);
-        for t in toks { *tf.entry(t).or_default() += 1; }
+        let mut len = 0u32;
+        for_each_span(text, |t, _, _| {
+            len += 1;
+            if let Some(n) = tf.get_mut(t) { *n += 1; } else { tf.insert(t.to_string(), 1); }
+            ControlFlow::Continue(())
+        });
+        if len == 0 { return; }
+        let u = units.len() as u32;
         for (t, n) in tf.drain() { by_word.entry(t).or_default().push(pack(u, n)); }
         units.push(UnitMeta { index, kind, at, len });
     };
@@ -420,9 +558,21 @@ fn from_json(v: &Value) -> Option<Built> {
     Some(Built { stamp: (v["mtime"].as_u64()?, v["len"].as_u64()?), meta, units, words: words.clone(), terms, posts, shards })
 }
 
-fn stamp_of(path: &Path) -> Option<Stamp> {
-    let m = fs::metadata(path).ok().filter(|m| m.is_file())?;
+fn stamp_of_meta(m: &fs::Metadata) -> Option<Stamp> {
+    if !m.is_file() { return None; }
     Some((m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos() as u64, m.len()))
+}
+
+fn stamp_of(path: &Path) -> Option<Stamp> {
+    stamp_of_meta(&fs::metadata(path).ok()?)
+}
+
+fn stamp_of_entry(ent: &fs::DirEntry) -> Option<Stamp> {
+    let m = ent.metadata().ok()?;
+    if m.file_type().is_symlink() {
+        return stamp_of(&ent.path());
+    }
+    stamp_of_meta(&m)
 }
 
 fn read_json(path: &Path) -> Option<Value> { serde_json::from_slice(&fs::read(path).ok()?).ok() }
@@ -430,10 +580,85 @@ fn id_ok(id: &str) -> bool { !id.is_empty() && id.len() <= 80 && id.bytes().all(
 
 // ------------------------------------------------------------------------------------------------- the index
 
-struct Entry { id: String, stamp: Stamp, meta: Meta, units: Vec<UnitMeta>, posts: Vec<u32> }
+struct Entry { id: String, stamp: Stamp, meta: Meta, units: Vec<UnitMeta>, posts: Vec<u32>, seen_gen: u64 }
 
 #[derive(Clone, Copy)]
 struct Block { slot: u32, start: u32, len: u32 }
+
+const LOG_CACHE_MAX_ENTRIES: usize = 384;
+const LOG_CACHE_MAX_BYTES: usize = 12 * 1024 * 1024;
+
+struct CachedLog {
+    stamp: Stamp,
+    log: Log,
+    decoded: FxMap<usize, Option<(Kind, String)>>,
+    snippets: FxMap<usize, String>,
+}
+
+impl CachedLog {
+    fn unit_at(&mut self, i: usize) -> Option<&(Kind, String)> {
+        self.decoded
+            .entry(i)
+            .or_insert_with(|| self.log.get(i).and_then(|ev| unit_text(&ev)))
+            .as_ref()
+    }
+
+    fn unit_snippet(&mut self, i: usize) -> Option<(Kind, &str)> {
+        let kind = self.unit_at(i)?.0;
+        if !self.snippets.contains_key(&i) {
+            let cleaned = self.decoded.get(&i).and_then(|o| o.as_ref()).map(|(_, t)| clean_snippet_text(t)).unwrap_or_default();
+            self.snippets.insert(i, cleaned);
+        }
+        Some((kind, self.snippets.get(&i).map(String::as_str).unwrap_or("")))
+    }
+}
+
+#[derive(Default)]
+struct LogCache {
+    entries: FxMap<String, (u64, CachedLog)>,
+    total_bytes: usize,
+    tick: u64,
+}
+
+impl LogCache {
+    fn get_or_load(&mut self, id: &str, stamp: Stamp, path: &Path) -> Option<&mut CachedLog> {
+        self.tick = self.tick.wrapping_add(1);
+        let now = self.tick;
+        let hit = self.entries.get(id).is_some_and(|(_, c)| c.stamp == stamp);
+        if hit {
+            let entry = self.entries.get_mut(id).expect("checked present");
+            entry.0 = now;
+            return Some(&mut entry.1);
+        }
+        if let Some((_, old)) = self.entries.remove(id) {
+            self.total_bytes = self.total_bytes.saturating_sub(old.log.bytes.len());
+        }
+        let log = Log::read(path)?;
+        let sz = log.bytes.len();
+        while !self.entries.is_empty()
+            && (self.entries.len() >= LOG_CACHE_MAX_ENTRIES || self.total_bytes + sz > LOG_CACHE_MAX_BYTES)
+        {
+            let victim = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (used, _))| *used)
+                .map(|(k, _)| k.clone());
+            let Some(k) = victim else { break };
+            if let Some((_, evicted)) = self.entries.remove(&k) {
+                self.total_bytes = self.total_bytes.saturating_sub(evicted.log.bytes.len());
+            }
+        }
+        self.total_bytes += sz;
+        self.entries.insert(id.to_string(), (now, CachedLog { stamp, log, decoded: FxMap::default(), snippets: FxMap::default() }));
+        self.entries.get_mut(id).map(|(_, c)| c)
+    }
+
+    fn remove(&mut self, id: &str) {
+        if let Some((_, old)) = self.entries.remove(id) {
+            self.total_bytes = self.total_bytes.saturating_sub(old.log.bytes.len());
+        }
+    }
+}
 
 fn load_or_build(chats_dir: &Path, cache_dir: &Path, id: &str, stamp: Stamp) -> Option<Built> {
     let cache = cache_dir.join(format!("{id}.json"));
@@ -467,18 +692,36 @@ fn load_many(chats_dir: &Path, cache_dir: &Path, todo: Vec<(String, Stamp)>) -> 
 pub(crate) struct Index {
     chats_dir: PathBuf,
     cache_dir: PathBuf,
-    by_id: HashMap<String, u32>,
+    by_id: FxMap<String, u32>,
     slots: Vec<Option<Entry>>,
     postings: Vec<FxMap<String, Vec<Block>>>,
+    log_cache: Mutex<LogCache>,
+    #[cfg(target_os = "linux")]
+    watch: Option<DirWatch>,
     units: u64,
     lens: u64,
     dead: usize,
+    refresh_gen: u64,
     loaded: bool,
 }
 
 impl Index {
     pub(crate) fn new(chats_dir: PathBuf, cache_dir: PathBuf) -> Index {
-        Index { chats_dir, cache_dir, by_id: HashMap::new(), slots: Vec::new(), postings: (0..SHARDS).map(|_| FxMap::default()).collect(), units: 0, lens: 0, dead: 0, loaded: false }
+        Index {
+            chats_dir,
+            cache_dir,
+            by_id: FxMap::default(),
+            slots: Vec::new(),
+            postings: (0..SHARDS).map(|_| FxMap::default()).collect(),
+            log_cache: Mutex::new(LogCache::default()),
+            #[cfg(target_os = "linux")]
+            watch: None,
+            units: 0,
+            lens: 0,
+            dead: 0,
+            refresh_gen: 0,
+            loaded: false,
+        }
     }
 
     fn chat_path(&self, id: &str) -> PathBuf { self.chats_dir.join(format!("{id}.json")) }
@@ -486,13 +729,14 @@ impl Index {
     fn insert(&mut self, id: &str, b: Built) { self.insert_many(vec![(id.into(), b)]); }
 
     fn insert_many(&mut self, list: Vec<(String, Built)>) {
+        let seen_gen = self.refresh_gen;
         let mut words = Vec::with_capacity(list.len());
         for (id, b) in list {
             self.remove(&id);
             let slot = self.slots.len() as u32;
             self.units += b.units.len() as u64;
             self.lens += b.units.iter().map(|u| u.len as u64).sum::<u64>();
-            self.slots.push(Some(Entry { id: id.clone(), stamp: b.stamp, meta: b.meta, units: b.units, posts: b.posts }));
+            self.slots.push(Some(Entry { id: id.clone(), stamp: b.stamp, meta: b.meta, units: b.units, posts: b.posts, seen_gen }));
             self.by_id.insert(id, slot);
             words.push((slot, b.words, b.terms, b.shards));
         }
@@ -516,6 +760,7 @@ impl Index {
     }
 
     fn remove(&mut self, id: &str) {
+        self.log_cache.get_mut().unwrap_or_else(|e| e.into_inner()).remove(id);
         let Some(slot) = self.by_id.remove(id) else { return };
         if let Some(e) = self.slots[slot as usize].take() {
             self.units -= e.units.len() as u64;
@@ -550,25 +795,65 @@ impl Index {
     }
 
     pub(crate) fn refresh(&mut self) {
-        let (mut present, mut todo) = (HashSet::new(), Vec::new());
+        #[cfg(target_os = "linux")]
+        {
+            if self.loaded && let Some(w) = &self.watch {
+                match w.drain() {
+                    WatchDelta::Clean => return,
+                    WatchDelta::Changed(ids) => {
+                        for id in ids { self.reindex(&id); }
+                        return;
+                    }
+                    WatchDelta::FullRescan => {
+                        self.watch = DirWatch::new(&self.chats_dir);
+                    }
+                }
+            } else {
+                self.watch = DirWatch::new(&self.chats_dir);
+            }
+        }
+        self.refresh_gen = self.refresh_gen.wrapping_add(1);
+        let scan_gen = self.refresh_gen;
+        let prev_count = self.by_id.len();
+        let mut seen_existing = 0usize;
+        let mut todo: Vec<(String, Stamp)> = Vec::new();
         for ent in fs::read_dir(&self.chats_dir).into_iter().flatten().flatten() {
             let name = ent.file_name();
             let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".json")).filter(|id| id_ok(id)) else { continue };
-            let Some(stamp) = stamp_of(&ent.path()) else { continue };
-            present.insert(id.to_string());
-            if !self.slot_matches(id, stamp) { todo.push((id.to_string(), stamp)); }
+            let Some(stamp) = stamp_of_entry(&ent) else { continue };
+            if let Some(&slot) = self.by_id.get(id)
+                && let Some(e) = self.slots[slot as usize].as_mut()
+            {
+                if e.seen_gen != scan_gen {
+                    e.seen_gen = scan_gen;
+                    seen_existing += 1;
+                }
+                if e.stamp != stamp {
+                    todo.push((id.to_string(), stamp));
+                }
+                continue;
+            }
+            todo.push((id.to_string(), stamp));
         }
-        let mut fresh = Vec::new();
-        for (id, b) in load_many(&self.chats_dir, &self.cache_dir, todo) {
-            if let Some(b) = b { fresh.push((id, b)); } else { self.remove(&id); }
+        if seen_existing < prev_count {
+            let gone: Vec<String> = self
+                .slots
+                .iter()
+                .filter_map(|opt| opt.as_ref().filter(|e| e.seen_gen != scan_gen).map(|e| e.id.clone()))
+                .collect();
+            for id in &gone { self.remove(id); }
         }
-        if !fresh.is_empty() { self.insert_many(fresh); }
-        let gone: Vec<_> = self.by_id.keys().filter(|id| !present.contains(*id)).cloned().collect();
-        gone.iter().for_each(|id| self.remove(id));
-        if !self.loaded { self.loaded = true; self.prune_cache(&present); }
+        if !todo.is_empty() {
+            let mut fresh = Vec::new();
+            for (id, b) in load_many(&self.chats_dir, &self.cache_dir, todo) {
+                if let Some(b) = b { fresh.push((id, b)); } else { self.remove(&id); }
+            }
+            if !fresh.is_empty() { self.insert_many(fresh); }
+        }
+        if !self.loaded { self.loaded = true; self.prune_cache(); }
     }
 
-    fn prune_cache(&self, present: &HashSet<String>) {
+    fn prune_cache(&self) {
         let Ok(rd) = fs::read_dir(&self.cache_dir) else { return };
         let deleted = self.chats_dir.join("deleted");
         for ent in rd.flatten() {
@@ -576,7 +861,7 @@ impl Index {
             let Some(name) = name.to_str() else { continue };
             match name.strip_suffix(".json") {
                 None if name.contains(".tmp.") => { let _ = fs::remove_file(ent.path()); }
-                Some(id) if !present.contains(id) && !deleted.join(name).exists() && !self.chat_path(id).exists() => { let _ = fs::remove_file(ent.path()); }
+                Some(id) if !self.by_id.contains_key(id) && !deleted.join(name).exists() && !self.chat_path(id).exists() => { let _ = fs::remove_file(ent.path()); }
                 _ => {}
             }
         }
@@ -598,77 +883,160 @@ impl Index {
         u.kind.is_for(q.role) && q.since.is_none_or(|s| u.at >= s) && q.until.is_none_or(|t| u.at <= t)
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     fn rank(&self, q: &Query) -> (Vec<(u32, f64, u32)>, bool) {
         let terms = query_terms(&q.text);
+        self.rank_with_terms(q, &terms)
+    }
+
+    fn rank_with_terms(&self, q: &Query, terms: &[String]) -> (Vec<(u32, f64, u32)>, bool) {
         if terms.is_empty() || self.units == 0 { return (Vec::new(), false); }
-        let n_units = self.units as f64;
-        let avg = (self.lens as f64 / n_units).max(1.0);
-        let (mut ok_chat, mut unit_scores, mut masks) = (vec![None; self.slots.len()], HashMap::<(u32, u32), f64>::new(), HashMap::<u32, u64>::new());
-        for (j, t) in terms.iter().enumerate() {
-            let Some(list) = self.blocks(t) else { continue };
-            let df = list.iter().filter(|b| self.slots[b.slot as usize].is_some()).map(|b| b.len as u64).sum::<u64>() as f64;
-            if df == 0.0 { continue; }
-            let idf = (1.0 + (n_units - df + 0.5) / (df + 0.5)).ln();
-            for b in list {
-                let Some(e) = self.slots[b.slot as usize].as_ref() else { continue };
-                if !*ok_chat[b.slot as usize].get_or_insert_with(|| self.chat_allowed(e, q)) { continue; }
-                for &p in &e.posts[b.start as usize..(b.start + b.len) as usize] {
-                    let unit = p >> 8;
-                    let u = &e.units[unit as usize];
-                    if !Self::unit_allowed(u, q) { continue; }
-                    let tf = (p & 0xff) as f64;
-                    let mut s = idf * tf * (K1 + 1.0) / (tf + K1 * (1.0 - B + B * u.len as f64 / avg));
-                    if u.kind == Kind::Title { s *= TITLE_BOOST; }
-                    *unit_scores.entry((b.slot, unit)).or_default() += s;
-                    *masks.entry(b.slot).or_default() |= 1 << j;
+        #[derive(Default)]
+        struct RankScratch {
+            ok_chat: Vec<u8>,
+            ok_touched: Vec<u32>,
+            slot_off: Vec<u32>,
+            masks: Vec<u64>,
+            touched: Vec<u32>,
+            flat_scores: Vec<f64>,
+        }
+        std::thread_local! {
+            static SCRATCH: std::cell::RefCell<RankScratch> = std::cell::RefCell::new(RankScratch::default());
+        }
+        SCRATCH.with(|cell| {
+            let mut guard = cell.borrow_mut();
+            let sc = &mut *guard;
+            if sc.ok_chat.len() < self.slots.len() {
+                sc.ok_chat.resize(self.slots.len(), 0);
+                sc.slot_off.resize(self.slots.len(), u32::MAX);
+                sc.masks.resize(self.slots.len(), 0);
+            }
+            sc.flat_scores.clear();
+            let n_units = self.units as f64;
+            let avg = (self.lens as f64 / n_units).max(1.0);
+            let filter_units = q.role != Role::Any || q.since.is_some() || q.until.is_some();
+            let k1_p1 = K1 + 1.0;
+            for (j, t) in terms.iter().enumerate() {
+                let Some(list) = self.blocks(t) else { continue };
+                let df = if self.dead == 0 {
+                    list.iter().map(|b| b.len as u64).sum::<u64>() as f64
+                } else {
+                    list.iter().filter(|b| self.slots[b.slot as usize].is_some()).map(|b| b.len as u64).sum::<u64>() as f64
+                };
+                if df == 0.0 { continue; }
+                let idf = (1.0 + (n_units - df + 0.5) / (df + 0.5)).ln();
+                let bit = 1u64 << j;
+                for b in list {
+                    let sidx = b.slot as usize;
+                    let Some(e) = self.slots[sidx].as_ref() else { continue };
+                    let flag = sc.ok_chat[sidx];
+                    if flag == 1 { continue; }
+                    if flag == 0 {
+                        let allowed = self.chat_allowed(e, q);
+                        sc.ok_chat[sidx] = if allowed { 2 } else { 1 };
+                        sc.ok_touched.push(b.slot);
+                        if !allowed { continue; }
+                    }
+                    let ulen = e.units.len();
+                    let mut base = sc.slot_off[sidx];
+                    if base == u32::MAX {
+                        base = sc.flat_scores.len() as u32;
+                        sc.flat_scores.resize(sc.flat_scores.len() + ulen, 0.0);
+                        sc.slot_off[sidx] = base;
+                        sc.touched.push(b.slot);
+                    }
+                    let scores = &mut sc.flat_scores[base as usize..base as usize + ulen];
+                    let mut matched_any = false;
+                    for &p in &e.posts[b.start as usize..(b.start + b.len) as usize] {
+                        let unit = (p >> 8) as usize;
+                        let u = &e.units[unit];
+                        if filter_units && !Self::unit_allowed(u, q) { continue; }
+                        let tf = (p & 0xff) as f64;
+                        let mut s = idf * tf * k1_p1 / (tf + K1 * (1.0 - B + B * u.len as f64 / avg));
+                        if u.kind == Kind::Title { s *= TITLE_BOOST; }
+                        scores[unit] += s;
+                        matched_any = true;
+                    }
+                    if matched_any {
+                        sc.masks[sidx] |= bit;
+                    }
                 }
             }
-        }
-        let all = if terms.len() >= 64 { u64::MAX } else { (1u64 << terms.len()) - 1 };
-        let used_or = !masks.values().any(|m| *m == all);
-        let mut best: HashMap<u32, (f64, u32, f64)> = HashMap::new();
-        for ((slot, unit), s) in unit_scores {
-            if !used_or && masks.get(&slot) != Some(&all) { continue; }
-            let b = best.entry(slot).or_insert((0.0, unit, 0.0));
-            if s > b.0 || (s == b.0 && unit < b.1) { (b.2, b.0, b.1) = (b.0, s, unit); }
-            else if s > b.2 { b.2 = s; }
-        }
-        let now = paths::now_secs() as u64;
-        let updated = |slot: u32| self.slots[slot as usize].as_ref().map(|e| e.meta.updated).unwrap_or(0);
-        let id = |slot: u32| self.slots[slot as usize].as_ref().map(|e| e.id.as_str()).unwrap_or("");
-        let recency = |slot: u32| {
-            let u = updated(slot);
-            if u == 0 { 1.0 } else { 1.0 + 0.15 * (-(now.saturating_sub(u) as f64 / 86_400.0) / 14.0).exp() }
-        };
-        let mut ranked: Vec<_> = best.into_iter().map(|(s, (b, u, sec))| (s, (b + SECOND_BEST * sec) * recency(s), u)).collect();
-        ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| updated(b.0).cmp(&updated(a.0))).then_with(|| id(b.0).cmp(id(a.0))));
-        (ranked, used_or)
+            let all = if terms.len() >= 64 { u64::MAX } else { (1u64 << terms.len()) - 1 };
+            let used_or = !sc.touched.iter().any(|&slot| sc.masks[slot as usize] == all);
+            let now = paths::now_secs() as u64;
+            let updated = |slot: u32| self.slots[slot as usize].as_ref().map(|e| e.meta.updated).unwrap_or(0);
+            let id = |slot: u32| self.slots[slot as usize].as_ref().map(|e| e.id.as_str()).unwrap_or("");
+            let mut ranked: Vec<(u32, f64, u32)> = Vec::new();
+            for &slot in &sc.touched {
+                let sidx = slot as usize;
+                if !used_or && sc.masks[sidx] != all { continue; }
+                let Some(e) = self.slots[sidx].as_ref() else { continue };
+                let base = sc.slot_off[sidx] as usize;
+                let (mut best_s, mut best_u, mut sec_s) = (0.0f64, 0u32, 0.0f64);
+                for (u, &s) in sc.flat_scores[base..base + e.units.len()].iter().enumerate() {
+                    if s <= 0.0 { continue; }
+                    if s > best_s {
+                        sec_s = best_s;
+                        best_s = s;
+                        best_u = u as u32;
+                    } else if s > sec_s {
+                        sec_s = s;
+                    }
+                }
+                if best_s > 0.0 {
+                    let rec = if e.meta.updated == 0 {
+                        1.0
+                    } else {
+                        1.0 + 0.15 * (-(now.saturating_sub(e.meta.updated) as f64 / 86_400.0) / 14.0).exp()
+                    };
+                    ranked.push((slot, (best_s + SECOND_BEST * sec_s) * rec, best_u));
+                }
+            }
+            for slot in sc.ok_touched.drain(..) { sc.ok_chat[slot as usize] = 0; }
+            for slot in sc.touched.drain(..) {
+                let sidx = slot as usize;
+                sc.slot_off[sidx] = u32::MAX;
+                sc.masks[sidx] = 0;
+            }
+            ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| updated(b.0).cmp(&updated(a.0))).then_with(|| id(b.0).cmp(id(a.0))));
+            (ranked, used_or)
+        })
     }
 
     pub(crate) fn find(&self, q: &Query) -> (Vec<Hit>, bool) {
-        let (ranked, used_or) = self.rank(q);
-        let terms: HashSet<String> = query_terms(&q.text).into_iter().collect();
+        let terms = query_terms(&q.text);
+        let (ranked, used_or) = self.rank_with_terms(q, &terms);
         let limit = if q.limit == 0 { 10 } else { q.limit };
-        let mut hits = Vec::new();
+        let mut hits = Vec::with_capacity(limit.min(ranked.len()));
+        let mut cache = self.log_cache.lock().unwrap_or_else(|e| e.into_inner());
         for (slot, score, unit) in ranked {
             if hits.len() >= limit { break; }
             let Some(e) = self.slots[slot as usize].as_ref() else { continue };
-            let Some(log) = Log::read(&self.chat_path(&e.id)) else { continue };
+            let path = self.chat_path(&e.id);
+            let Some(cached_log) = cache.get_or_load(&e.id, e.stamp, &path) else { continue };
             let mut u = e.units[unit as usize];
             if u.kind == Kind::Title && let Some(other) = self.best_message(slot, e, q, &terms) { u = other; }
-            let (kind, text) = if u.kind == Kind::Title { (Kind::Title, e.meta.title.clone()) }
-                else { log.get(u.index as usize).and_then(|ev| unit_text(&ev)).unwrap_or((u.kind, String::new())) };
-            let (snippet, marks) = snippet_of(&text, &terms);
+            let (kind, snippet, marks) = if u.kind == Kind::Title {
+                let (sn, mk) = snippet_of_terms(&e.meta.title, &terms);
+                (Kind::Title, sn, mk)
+            } else if let Some((k, flat)) = cached_log.unit_snippet(u.index as usize) {
+                let (sn, mk) = snippet_of_clean_pred(flat, |t| terms.iter().any(|q| q == t));
+                (k, sn, mk)
+            } else {
+                let (sn, mk) = snippet_of_clean_pred("", |_| false);
+                (u.kind, sn, mk)
+            };
             let index = if u.kind == Kind::Title { 0 } else { u.index as usize };
-            let around = hits.is_empty().then(|| around_of(&log, index, u.kind != Kind::Title, &terms));
+            let around = hits.is_empty().then(|| around_of(cached_log, index, u.kind != Kind::Title, &terms));
             hits.push(Hit { chat: e.id.clone(), title: e.meta.title.clone(), project: e.meta.project.clone(), at: u.at, index, snippet, around,
                             kind: kind.name(), archived: e.meta.archived, helper: e.meta.helper, marks, score, updated: e.meta.updated });
         }
         (hits, used_or)
     }
 
-    fn best_message(&self, slot: u32, e: &Entry, q: &Query, terms: &HashSet<String>) -> Option<UnitMeta> {
-        let mut score: HashMap<u32, u32> = HashMap::new();
+    fn best_message(&self, slot: u32, e: &Entry, q: &Query, terms: &[String]) -> Option<UnitMeta> {
+        let mut score: FxMap<u32, u32> = FxMap::default();
         for t in terms {
             for b in self.blocks(t).into_iter().flatten().filter(|b| b.slot == slot) {
                 for &p in &e.posts[b.start as usize..(b.start + b.len) as usize] {
@@ -699,87 +1067,166 @@ fn clean_snippet_text(text: &str) -> String {
     out
 }
 
-fn snippet_of(text: &str, terms: &HashSet<String>) -> (String, Vec<[usize; 2]>) {
-    let flat = clean_snippet_text(text);
-    let chars: Vec<char> = flat.chars().collect();
-    let total = chars.len();
-    let first = spans(&flat).into_iter().find(|(t, _, _)| terms.contains(t)).map(|(_, at, _)| flat[..at].chars().count()).unwrap_or(0);
-    let mut start = if total <= SNIPPET_CHARS { 0 } else { first.saturating_sub(60).min(total - SNIPPET_CHARS) };
-    if start > 0 && start < first
-        && let Some(off) = chars[start..first.min(start + 18)].iter().position(|c| *c == ' ')
-        && start + off + 1 <= first
-    { start += off + 1; }
-    let avail = SNIPPET_CHARS - usize::from(start > 0);
-    let mut end = (start + avail).min(total);
-    let cut_end = end < total;
-    if cut_end {
-        end = (start + avail.saturating_sub(1)).min(total);
-        let floor = end.saturating_sub(18).max(first + 1);
-        if floor < end && let Some(off) = chars[floor..end].iter().rposition(|c| *c == ' ') { end = floor + off; }
+fn snippet_of_clean_pred(flat: &str, has_term: impl Fn(&str) -> bool) -> (String, Vec<[usize; 2]>) {
+    let mut first_byte = 0usize;
+    for_each_span(flat, |t, at, _| {
+        if has_term(t) { first_byte = at; return ControlFlow::Break(()); }
+        ControlFlow::Continue(())
+    });
+    let win = |total: usize, first: usize, is_sp: &dyn Fn(usize) -> bool| -> (usize, usize, bool) {
+        let mut start = if total <= SNIPPET_CHARS { 0 } else { first.saturating_sub(60).min(total - SNIPPET_CHARS) };
+        if start > 0 && start < first
+            && let Some(off) = (start..first.min(start + 18)).position(|i| is_sp(i))
+            && start + off + 1 <= first
+        { start += off + 1; }
+        let avail = SNIPPET_CHARS - usize::from(start > 0);
+        let mut end = (start + avail).min(total);
+        let cut_end = end < total;
+        if cut_end {
+            end = (start + avail.saturating_sub(1)).min(total);
+            let floor = end.saturating_sub(18).max(first + 1);
+            if floor < end && let Some(off) = (floor..end).rposition(|i| is_sp(i)) { end = floor + off; }
+        }
+        (start, end, cut_end)
+    };
+    let mut s = String::with_capacity(SNIPPET_CHARS + 6);
+    if flat.is_ascii() {
+        let b = flat.as_bytes();
+        let (start, end, cut_end) = win(b.len(), first_byte, &|i| b[i] == b' ');
+        if start > 0 { s.push('…'); }
+        s.push_str(&flat[start..end]);
+        if cut_end { s.push('…'); }
+    } else {
+        let chars: Vec<char> = flat.chars().collect();
+        let first = flat[..first_byte].chars().count();
+        let (start, end, cut_end) = win(chars.len(), first, &|i| chars[i] == ' ');
+        if start > 0 { s.push('…'); }
+        s.extend(&chars[start..end]);
+        if cut_end { s.push('…'); }
     }
-    let mut s = String::with_capacity(SNIPPET_CHARS + 4);
-    if start > 0 { s.push('…'); }
-    s.extend(&chars[start..end]);
-    if cut_end { s.push('…'); }
-    let marks = marks_in(&s, terms);
+    let marks = marks_in_pred(&s, &has_term);
     (s, marks)
+}
+
+fn snippet_of_pred(text: &str, has_term: impl Fn(&str) -> bool) -> (String, Vec<[usize; 2]>) {
+    snippet_of_clean_pred(&clean_snippet_text(text), has_term)
+}
+
+fn snippet_of_terms(text: &str, terms: &[String]) -> (String, Vec<[usize; 2]>) {
+    snippet_of_pred(text, |t| terms.iter().any(|q| q == t))
+}
+
+#[cfg(test)]
+fn snippet_of(text: &str, terms: &HashSet<String>) -> (String, Vec<[usize; 2]>) {
+    snippet_of_pred(text, |t| terms.contains(t))
+}
+
+fn marks_in_pred(s: &str, has_term: impl Fn(&str) -> bool) -> Vec<[usize; 2]> {
+    let (mut out, is_ascii) = (Vec::<[usize; 2]>::new(), s.is_ascii());
+    let (mut last_byte, mut last_u16) = (0usize, 0usize);
+    let mut to_u16 = |byte: usize| -> usize {
+        if is_ascii { return byte; }
+        if byte >= last_byte { last_u16 += s[last_byte..byte].encode_utf16().count(); last_byte = byte; last_u16 }
+        else { s[..byte].encode_utf16().count() }
+    };
+    for_each_span(s, |t, a, b| {
+        if has_term(t) {
+            let (ua, ub) = (to_u16(a), to_u16(b));
+            match out.last_mut() {
+                Some(last) if ua <= last[1] => last[1] = last[1].max(ub),
+                _ => out.push([ua, ub]),
+            }
+        }
+        ControlFlow::Continue(())
+    });
+    out
 }
 
 /// Matched word ranges in `s`, as `[start, end)` UTF-16 code units, merging adjacent/overlapping spans.
 pub fn marks_in(s: &str, terms: &HashSet<String>) -> Vec<[usize; 2]> {
-    let utf16 = |byte: usize| s[..byte].encode_utf16().count();
-    let mut out: Vec<[usize; 2]> = Vec::new();
-    for (t, a, b) in spans(s) {
-        if !terms.contains(&t) { continue; }
-        let (a, b) = (utf16(a), utf16(b));
-        match out.last_mut() { Some(last) if a <= last[1] => last[1] = last[1].max(b), _ => out.push([a, b]) }
-    }
-    out
+    marks_in_pred(s, |t| terms.contains(t))
 }
 
-fn around_of(log: &Log, index: usize, matched: bool, terms: &HashSet<String>) -> Vec<Value> {
-    let msg = |i: usize| {
-        let e = log.get(i)?;
-        matches!(e["kind"].as_str(), Some("user" | "text")).then_some(())?;
-        unit_text(&e).filter(|(_, t)| !t.trim().is_empty())
-    };
-    let item = |i: usize, kind: Kind, text: String, me: bool| {
-        let shown: String = text.chars().take(AROUND_CHARS).collect();
+fn around_of(cached: &mut CachedLog, index: usize, matched: bool, terms: &[String]) -> Vec<Value> {
+    let item = |i: usize, kind: Kind, text: &str, me: bool| {
+        let (shown, truncated) = match text.char_indices().nth(AROUND_CHARS) {
+            Some((cut, _)) => (&text[..cut], true),
+            None => (text, false),
+        };
         let mut v = json!({"index": i, "kind": kind.name(), "role": if kind == Kind::User { "user" } else { "ai" },
-                           "text": shown, "truncated": text.chars().count() > AROUND_CHARS});
+                           "text": shown, "truncated": truncated});
         if me {
             v["match"] = json!(true);
-            v["marks"] = json!(marks_in(v["text"].as_str().unwrap_or(""), terms));
+            v["marks"] = json!(marks_in_pred(shown, |t| terms.iter().any(|q| q == t)));
         }
         v
     };
-    let before: Vec<_> = (0..index.min(log.len())).rev().filter_map(|i| msg(i).map(|(k, t)| (i, k, t))).take(AROUND).collect();
-    let after: Vec<_> = (index + 1..log.len()).filter_map(|i| msg(i).map(|(k, t)| (i, k, t))).take(AROUND).collect();
-    let mut out: Vec<_> = before.into_iter().rev().map(|(i, k, t)| item(i, k, t, false)).collect();
-    if matched && let Some((k, t)) = log.get(index).and_then(|e| unit_text(&e)) { out.push(item(index, k, t, true)); }
-    out.extend(after.into_iter().map(|(i, k, t)| item(i, k, t, false)));
+    let total = cached.log.len();
+    let mut before: Vec<(usize, Kind, String)> = Vec::with_capacity(AROUND);
+    for i in (0..index.min(total)).rev() {
+        if let Some((k, t)) = cached.unit_at(i)
+            && matches!(k, Kind::User | Kind::Text)
+            && !t.trim().is_empty()
+        {
+            before.push((i, *k, t.clone()));
+            if before.len() >= AROUND { break; }
+        }
+    }
+    let mut after: Vec<(usize, Kind, String)> = Vec::with_capacity(AROUND);
+    for i in (index + 1)..total {
+        if let Some((k, t)) = cached.unit_at(i)
+            && matches!(k, Kind::User | Kind::Text)
+            && !t.trim().is_empty()
+        {
+            after.push((i, *k, t.clone()));
+            if after.len() >= AROUND { break; }
+        }
+    }
+    let mut out: Vec<Value> = Vec::with_capacity(before.len() + after.len() + usize::from(matched));
+    for (i, k, t) in before.into_iter().rev() {
+        out.push(item(i, k, &t, false));
+    }
+    if matched && let Some((k, t)) = cached.unit_at(index) {
+        let (k, t) = (*k, t.as_str());
+        out.push(item(index, k, t, true));
+    }
+    for (i, k, t) in after {
+        out.push(item(i, k, &t, false));
+    }
     out
 }
 
 // --------------------------------------------------------------------------------------------- the app's index
 
 static INDEX: LazyLock<Mutex<Index>> = LazyLock::new(|| Mutex::new(Index::new(paths::work("chats"), paths::work("chat-index"))));
-static PENDING: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static PENDING: LazyLock<(Mutex<HashMap<String, Instant>>, Condvar)> =
+    LazyLock::new(|| (Mutex::new(HashMap::new()), Condvar::new()));
 static WORKER: Once = Once::new();
 
 fn index() -> MutexGuard<'static, Index> { INDEX.lock().unwrap_or_else(|e| e.into_inner()) }
-fn pending() -> MutexGuard<'static, HashMap<String, Instant>> { PENDING.lock().unwrap_or_else(|e| e.into_inner()) }
+fn pending() -> MutexGuard<'static, HashMap<String, Instant>> { PENDING.0.lock().unwrap_or_else(|e| e.into_inner()) }
 
 fn start_worker() {
     WORKER.call_once(|| {
         let _ = std::thread::Builder::new().name("chat-index".into()).spawn(|| loop {
-            std::thread::sleep(Duration::from_millis(500));
-            let now = Instant::now();
-            let due: Vec<_> = {
+            let due: Vec<String> = {
                 let mut p = pending();
-                let due: Vec<_> = p.iter().filter(|(_, at)| **at <= now).map(|(id, _)| id.clone()).collect();
-                due.iter().for_each(|id| { p.remove(id); });
-                due
+                loop {
+                    if p.is_empty() {
+                        p = PENDING.1.wait(p).unwrap_or_else(|e| e.into_inner());
+                        continue;
+                    }
+                    let now = Instant::now();
+                    let next_at = p.values().copied().min().expect("non-empty pending map");
+                    if next_at <= now {
+                        let due: Vec<String> = p.iter().filter(|(_, at)| **at <= now).map(|(id, _)| id.clone()).collect();
+                        for id in &due { p.remove(id); }
+                        break due;
+                    }
+                    let wait = next_at.saturating_duration_since(now);
+                    let (next_p, _) = PENDING.1.wait_timeout(p, wait).unwrap_or_else(|e| e.into_inner());
+                    p = next_p;
+                }
             };
             if due.is_empty() { continue; }
             let mut ix = index();
@@ -794,12 +1241,19 @@ pub fn search(q: &Query) -> (Vec<Hit>, bool) { let mut ix = index(); ix.refresh(
 /// Schedule a saved chat for reindexing after the debounce window.
 pub fn note_saved(id: &str) {
     if !id_ok(id) { return; }
-    pending().entry(id.into()).or_insert_with(|| Instant::now() + DEBOUNCE);
+    {
+        let mut p = pending();
+        p.entry(id.into()).or_insert_with(|| Instant::now() + DEBOUNCE);
+        PENDING.1.notify_one();
+    }
     start_worker();
 }
 
 /// Remove a deleted or moved chat from the search index immediately.
-pub fn note_deleted(id: &str) { pending().remove(id); index().remove(id); }
+pub fn note_deleted(id: &str) {
+    { pending().remove(id); }
+    index().remove(id);
+}
 
 /// Reindex a restored chat immediately if the index is loaded.
 pub fn note_restored(id: &str) { let mut ix = index(); if ix.loaded { ix.reindex(id); } }

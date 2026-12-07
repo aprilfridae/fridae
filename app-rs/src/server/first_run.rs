@@ -21,12 +21,11 @@ fn existing_chats() -> usize {
     saved + agents::agents().iter().filter(|a| a.has_messages()).count()
 }
 
-/// Whether the welcome card shows now (the page's status, `first_run`).
-pub fn open() -> bool {
+pub(crate) fn open_in(cfg: &serde_json::Map<String, Value>) -> bool {
     if !cfg!(test) && DONE.load(Ordering::Relaxed) {
         return false;
     }
-    match paths::load_config().get(KEY).and_then(Value::as_str) {
+    match cfg.get(KEY).and_then(Value::as_str) {
         // a project made or opened anywhere (the card, the sidebar's New project) ends the card too
         Some("open") if !projects::saved_paths().is_empty() => { finish(); false }
         Some("done") => { DONE.store(true, Ordering::Relaxed); false }
@@ -35,7 +34,7 @@ pub fn open() -> bool {
             let installed: Vec<&str> = paths::AIS.iter().copied().chain(["chatgpt"]).filter(|a| paths::find_ai(a).is_some()).collect();
             let seen = Seen { sign_in: crate::signin::state(), installed, opencode_in: !opencode::signed_in().is_empty(), projects: projects::saved_paths().len(), chats: existing_chats() };
             let Some(new) = brand_new(&seen) else { return false };
-            let is_open = paths::update_config(|cfg| cfg.entry(KEY).or_insert(json!(if new { "open" } else { "done" })).as_str() == Some("open"));
+            let is_open = paths::update_config(|c| c.entry(KEY).or_insert(json!(if new { "open" } else { "done" })).as_str() == Some("open"));
             if !is_open {
                 DONE.store(true, Ordering::Relaxed);
             }
@@ -43,6 +42,9 @@ pub fn open() -> bool {
         }
     }
 }
+
+/// Whether the welcome card shows now (the page's status, `first_run`).
+pub fn open() -> bool { open_in(&paths::load_config_arc()) }
 
 fn finish_in(cfg: &mut serde_json::Map<String, Value>) {
     cfg.insert(KEY.into(), json!("done"));

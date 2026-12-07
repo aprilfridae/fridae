@@ -16,6 +16,12 @@ _DEFAULT = {"categories": ["Roblox", "UI and UX", "Coding workflow", "Product an
             "vague": ["other", "misc", "miscellaneous", "notes", "note", "stuff", "general"],
             "names": {}, "keywords": {}}
 _TABLE, _PROV = {}, {}
+_WORDS_RE = re.compile(r"[a-z0-9][a-z0-9+#-]*")
+_SAFE_LEAD_RE = re.compile(r"^[\s._]+")
+_SAFE_TRAIL_RE = re.compile(r"[\s.]+$")
+_DEV_RE = re.compile(r"(com|lpt)[0-9¹²³]")
+_SEC_NUM_RE = re.compile(r"^\d+[ ._-]*")
+_SEP_SPLIT_RE = re.compile(r"[\\/]")
 
 
 class CategoryError(ValueError):
@@ -47,7 +53,7 @@ def base_categories():
     return [c for c in table()["categories"] if isinstance(c, str)]
 
 def _words(text):
-    return re.findall(r"[a-z0-9][a-z0-9+#-]*", unicodedata.normalize("NFKD", str(text or "")).casefold())
+    return _WORDS_RE.findall(unicodedata.normalize("NFKD", str(text or "")).casefold())
 
 def _hits(word_list, phrase):
     p = phrase.casefold().split()
@@ -80,11 +86,11 @@ def choose(name="", text="", default=OTHER):
 def safe_name(name):
     t = unicodedata.normalize("NFC", str(name or ""))
     t = "".join(" " if (unicodedata.category(c) in ("Cc", "Cs") or c in FORMAT_DROP or c in '/\\:*?"<>|') else c for c in t)
-    t = re.sub(r"[\s.]+$", "", re.sub(r"^[\s._]+", "", " ".join(t.split())))
+    t = _SAFE_TRAIL_RE.sub("", _SAFE_LEAD_RE.sub("", " ".join(t.split())))
     if len(t) > NAME_MAX:
         t = t[:NAME_MAX].rsplit(" ", 1)[0].strip(" .") or t[:NAME_MAX].strip(" .")
     stem = t.split(".")[0].strip().casefold()
-    if stem in ("con", "prn", "aux", "nul", "conin$", "conout$") or re.fullmatch(r"(com|lpt)[0-9¹²³]", stem):
+    if stem in ("con", "prn", "aux", "nul", "conin$", "conout$") or _DEV_RE.fullmatch(stem):
         t = "Folder " + t
     return t
 
@@ -102,19 +108,16 @@ def _tidy(name):
     t = safe_name(name)
     return (t[0].upper() + t[1:]) if t and t == t.lower() else t
 
+def _entry_is_dir(e):
+    try: return e.is_dir(follow_symlinks=False)
+    except OSError: return False
+
 def existing(root=None):
     out, root = list(base_categories()), root or knowledge()
-    try:
-        names = sorted(os.listdir(root))
-    except OSError:
-        names = []
-    have = {key(c) for c in out}
-    for n in names:
-        p = os.path.join(root, n)
-        if not n.startswith((".", "_")) and n.casefold() != SKILLS.casefold() and os.path.isdir(p) and not os.path.islink(p):
-            if key(n) not in have:
-                out.append(n)
-                have.add(key(n))
+    have, sk_cf = {key(c) for c in out}, SKILLS.casefold()
+    for n, e in rbxpaths.scandir_sorted(root):
+        if not n.startswith((".", "_")) and n.casefold() != sk_cf and _entry_is_dir(e):
+            if (kn := key(n)) not in have: out.append(n); have.add(kn)
     return out
 
 def resolve(given, there=None, root=None):
@@ -149,15 +152,11 @@ def file_into(given, name="", text="", kind="note", root=None):
     return {"category": cat, "made": is_new, "folder": folder, "why": why}
 
 def sections(cat_dir):
-    try:
-        names = sorted(os.listdir(cat_dir))
-    except OSError:
-        return []
-    return [n for n in names if not n.startswith((".", "_")) and n.casefold() not in NOT_SECTIONS
-            and os.path.isdir(os.path.join(cat_dir, n)) and not os.path.islink(os.path.join(cat_dir, n))]
+    return [n for n, e in rbxpaths.scandir_sorted(cat_dir)
+            if not n.startswith((".", "_")) and n.casefold() not in NOT_SECTIONS and _entry_is_dir(e)]
 
 def section_words(section):
-    return [w for w in _words(re.sub(r"^\d+[ ._-]*", "", section)) if w not in ("and", "the", "of", "a", "for", "to", "in")]
+    return [w for w in _words(_SEC_NUM_RE.sub("", section)) if w not in ("and", "the", "of", "a", "for", "to", "in")]
 
 def choose_section(cat_dir, title, text=""):
     tw, xw, best, score = set(_words(title)), _words(text), "", 0
@@ -185,26 +184,20 @@ def is_game_path(path):
     return len(parts) >= 2 and parts[0] == ROBLOX and parts[1] == GAMES
 
 def skill_dirs(root, legacy_flat=True):
-    out = []
-    try:
-        names = sorted(os.listdir(root))
-    except OSError:
-        return out
-    for n in names:
-        p = os.path.join(root, n)
-        if n.startswith(".") or os.path.islink(p) or not os.path.isdir(p):
-            continue
+    out, sk_cf = [], SKILLS.casefold()
+    for n, e in rbxpaths.scandir_sorted(root):
+        if n.startswith(".") or not _entry_is_dir(e): continue
+        p = e.path
         if os.path.isfile(os.path.join(p, "SKILL.md")):
-            if legacy_flat:
-                out.append(p)
+            if legacy_flat: out.append(p)
             continue
         sk = os.path.join(p, SKILLS)
-        if n.casefold() == SKILLS.casefold() or os.path.islink(sk) or not os.path.isdir(sk):
-            continue
-        for m in sorted(os.listdir(sk)):
-            d = os.path.join(sk, m)
-            if not m.startswith(".") and not os.path.islink(d) and os.path.isfile(os.path.join(d, "SKILL.md")):
-                out.append(d)
+        if n.casefold() == sk_cf or os.path.islink(sk): continue
+        for m, se in rbxpaths.scandir_sorted(sk):
+            if not m.startswith("."):
+                try:
+                    if not se.is_symlink() and os.path.isfile(os.path.join(se.path, "SKILL.md")): out.append(se.path)
+                except OSError: pass
     return out
 
 def skill_names(root):
@@ -333,19 +326,21 @@ def provenance(root=None):
     for p in (sp, bp):
         try:
             st = os.stat(p)
-            sig.append((st.st_mtime_ns, st.st_size))
+            sig.append((st.st_ino, st.st_mtime_ns, st.st_size))
         except OSError:
             sig.append(None)
+    sig = tuple(sig)
     hit = _PROV.get(root)
     if hit and hit[0] == sig:
         return hit[1]
     ship = set(shipped(root)["files"])
     base = rbxpaths.read_json(bp)
     vault = set(base.get("files") or {}) if isinstance(base, dict) and isinstance(base.get("files"), dict) else set()
-    _PROV[root] = (sig, (ship, vault))
-    return ship, vault
+    res = (ship, vault)
+    _PROV[root] = (sig, res)
+    return res
 
-def is_yours(path, root=None):
+def is_yours(path, root=None, _prov=None):
     root = root or knowledge()
     try:
         rel = os.path.relpath(path, root).replace(os.sep, "/")
@@ -353,5 +348,5 @@ def is_yours(path, root=None):
         return False
     if rel.startswith("../") or skill_unit(rel) or is_game_path(rel) or any(p.startswith(".") for p in rel.split("/")):
         return False
-    ship, vault = provenance(root)
+    ship, vault = provenance(root) if _prov is None else _prov
     return rel not in ship and rel not in vault

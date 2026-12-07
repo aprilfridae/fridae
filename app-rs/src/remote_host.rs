@@ -7,7 +7,6 @@
 //! pair more computers here nor reach on through this computer to the ones this computer paired with.
 
 use std::{
-    fs,
     io::{self, BufRead, Read, Write},
     net::{IpAddr, Shutdown, TcpListener, TcpStream, UdpSocket},
     path::{Path, PathBuf},
@@ -1489,6 +1488,7 @@ pub fn on_for_pairing() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn fresh(name: &str) -> PathBuf {
         let d = crate::paths::test_dir(name);

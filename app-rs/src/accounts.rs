@@ -93,6 +93,7 @@ pub fn checked_setting(v: &Value) -> Option<Value> {
     Some(Value::Object(m.iter().filter(|(ai, _)| AIS.contains(&ai.as_str())).map(|(ai, e)| (ai.clone(), json!(names_in(ai, e)))).collect()))
 }
 
+#[cfg(test)]
 fn list_in(settings: &Map<String, Value>, ai: &str) -> Vec<String> {
     settings.get(SETTING).map(|v| names_in(ai, &v[ai])).unwrap_or_default()
 }
@@ -102,7 +103,7 @@ pub fn list(ai: &str) -> Vec<String> {
     if let Some(tags) = STAND_IN.with(|s| s.borrow().as_ref().map(|s| s.extras.iter().map(|e| e.tag).collect::<Vec<_>>())) {
         return if AIS.contains(&ai) { tags.iter().map(|tag| format!("{ai}-2-{tag}")).collect() } else { Vec::new() };
     }
-    list_in(&paths::guarded_settings(), ai)
+    paths::setting_with(SETTING, |v| v.map(|m| names_in(ai, &m[ai])).unwrap_or_default())
 }
 
 pub fn any(ai: &str) -> bool { !list(ai).is_empty() }
@@ -115,7 +116,16 @@ pub fn name_at(ai: &str, account: u8) -> Option<String> {
 pub fn position(ai: &str, name: &str) -> Option<u8> { list(ai).iter().position(|n| n == name).map(place) }
 pub fn folder_of(ai: &str, name: &str) -> Option<PathBuf> { list(ai).iter().any(|n| n == name).then(|| base().join(name)) }
 pub fn id_of(ai: &str, name: &str) -> String { format!("{ai}:{name}") }
-pub fn ids() -> Vec<String> { AIS.iter().flat_map(|ai| list(ai).into_iter().map(move |n| id_of(ai, &n))).collect() }
+pub fn ids() -> Vec<String> {
+    #[cfg(test)]
+    if STAND_IN.with(|s| s.borrow().is_some()) {
+        return AIS.iter().flat_map(|ai| list(ai).into_iter().map(move |n| id_of(ai, &n))).collect();
+    }
+    paths::setting_with(SETTING, |v| {
+        let Some(m) = v else { return Vec::new() };
+        AIS.iter().flat_map(|ai| names_in(ai, &m[*ai]).into_iter().map(move |n| id_of(ai, &n))).collect()
+    })
+}
 
 #[cfg(test)]
 fn stand_in_extra(ai: &str, name: &str, pred: impl Fn(&Extra) -> bool) -> Option<bool> {

@@ -37,27 +37,31 @@ pub fn reply(code: u16, body: Vec<u8>, ctype: &str) -> Reply {
     Response::from_data(body).with_status_code(code).with_header(header("Content-Type", ctype)).with_header(header("Cache-Control", "no-store"))
 }
 
-pub fn send_json(v: Value) -> Reply { reply(200, v.to_string().into_bytes(), "application/json") }
-fn refuse(code: u16, why: &str) -> Reply { reply(code, json!({"error": why}).to_string().into_bytes(), "application/json") }
-fn not_found() -> Reply { refuse(404, "not found") }
-pub fn forbidden() -> Reply { refuse(403, "forbidden") }
-fn json_ok() -> Reply { send_json(rc::ok_json()) }
-fn json_bool(ok: bool) -> Reply { send_json(json!({"ok": ok})) }
+pub fn send_json(v: Value) -> Reply { reply(200, serde_json::to_vec(&v).unwrap_or_else(|_| b"{}".to_vec()), "application/json") }
+fn refuse(code: u16, why: &str) -> Reply { reply(code, serde_json::to_vec(&json!({"error": why})).unwrap_or_else(|_| b"{}".to_vec()), "application/json") }
+fn not_found() -> Reply { reply(404, br#"{"error":"not found"}"#.to_vec(), "application/json") }
+pub fn forbidden() -> Reply { reply(403, br#"{"error":"forbidden"}"#.to_vec(), "application/json") }
+fn json_ok() -> Reply { reply(200, br#"{"ok":true}"#.to_vec(), "application/json") }
+fn json_bool(ok: bool) -> Reply { reply(200, if ok { br#"{"ok":true}"#.to_vec() } else { br#"{"ok":false}"#.to_vec() }, "application/json") }
 fn json_err(why: impl AsRef<str>) -> Reply { send_json(rc::err_json(why)) }
 fn ok_err<E: AsRef<str>>(r: Result<(), E>) -> Reply { r.map_or_else(json_err, |()| json_ok()) }
 fn gone() -> Reply { json_err("That chat is gone.") }
-fn is_headless_web() -> bool { web_state().is_some() || crate::web_ui::ENABLED_ON_THIS_BUILD }
+fn is_headless_web() -> bool { WEB.get().is_some() || crate::web_ui::ENABLED_ON_THIS_BUILD }
 fn headless_only_err(what: &str) -> Reply { send_json(json!({"ok": false, "capable": false, "error": format!("{what} run only on a headless Linux server (fridae-headless).")})) }
 fn stream_resp(code: u16, headers: Vec<Header>, reader: Box<dyn Read + Send>, len: Option<usize>) -> media::Streamed { Response::new(tiny_http::StatusCode(code), headers, reader, len, None) }
 
+fn head_str<'a>(req: &'a Request, name: &'static str) -> &'a str {
+    req.headers().iter().find(|h| h.field.equiv(name)).map(|h| h.value.as_str()).unwrap_or("")
+}
+
 /// A request header's value, or "" when it was not sent.
 pub fn head(req: &Request, name: &'static str) -> String {
-    req.headers().iter().find(|h| h.field.equiv(name)).map(|h| h.value.as_str().to_string()).unwrap_or_default()
+    head_str(req, name).to_string()
 }
 
 /// The request was addressed to this computer by its local name, as our own page and plugin do.
 pub fn is_local(req: &Request) -> bool {
-    matches!(head(req, "Host").split(':').next().unwrap_or(""), "127.0.0.1" | "localhost")
+    matches!(head_str(req, "Host").split(':').next().unwrap_or(""), "127.0.0.1" | "localhost")
 }
 
 /// The request's body as JSON ({} when it is missing or malformed), reading at most `limit` bytes.
@@ -181,13 +185,13 @@ fn send_file_stream(path: PathBuf, if_none_match: &str, accept_encoding: &str, r
 
 /// Resolve static UI / image / attachment routes to `(path, cache_control, sandbox, as_attachment)`.
 fn resolve_static_file(path: &str) -> Option<(PathBuf, &'static str, bool, bool)> {
-    let ui = PATHS.kit.join("ui");
-    let name = paths::base_name(path);
+    static UI_DIR: std::sync::LazyLock<PathBuf> = std::sync::LazyLock::new(|| PATHS.kit.join("ui"));
+    let ui = UI_DIR.as_path();
     match path {
         "/" => Some((ui.join("index.html"), "no-cache", false, false)),
         "/logo.png" => Some((ui.join("logo.png"), "public, max-age=3600", false, false)),
-        "/app.js" | "/app.css" | "/graph3d.js" | "/themes.js" => Some((ui.join(name), "no-cache", false, false)),
-        _ if path.starts_with("/fonts/") => Some((ui.join("fonts").join(name), "public, max-age=3600", false, false)),
+        "/app.js" | "/app.css" | "/graph3d.js" | "/themes.js" => Some((ui.join(paths::base_name(path)), "no-cache", false, false)),
+        _ if path.starts_with("/fonts/") => Some((ui.join("fonts").join(paths::base_name(path)), "public, max-age=3600", false, false)),
         _ => path
             .strip_prefix("/chunks/")
             .and_then(safe_segment)
@@ -252,39 +256,65 @@ fn blender_found() -> bool {
 }
 
 pub(crate) fn status() -> Value {
+    static CAPS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(crate::caps::table);
+    static WORK_DIR_STR: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| PATHS.work.display().to_string());
     cursor::refresh_models(); // asks Cursor again while its list is empty (signed out or offline when the app started)
     opencode::refresh_models();
     crate::signin::refresh(); // who is signed in to Claude Code, Cursor and Gemini: asked again every few minutes at most
-    let default_ai = paths::default_ai();
-    // Decide first_run before reading autonomous_agents_on so a brand-new install resolves consistently.
-    let first_run_open = first_run::open();
-    let pairs = |ms: &[(String, String)]| ms.iter().map(|(id, name)| json!([id, name])).collect::<Vec<_>>();
+    // Decide first_run before loading config snapshot so autonomous_agents resolves consistently on a brand-new install.
+    let mut cfg = paths::load_config_arc();
+    let first_run_open = if cfg.get("first_run").and_then(Value::as_str) == Some("done") {
+        false
+    } else {
+        let open = first_run::open_in(&cfg);
+        cfg = paths::load_config_arc();
+        open
+    };
+    let default_ai = paths::default_ai_in(&cfg);
+    let installed = paths::installed_ais();
+    let agent_ok = match default_ai {
+        "gemini" => installed.gemini,
+        "chatgpt" => installed.chatgpt,
+        "cursor" => installed.cursor,
+        "opencode" => installed.opencode,
+        _ => installed.claude,
+    };
+    let guarded = paths::status_guarded();
+    let web_mode = WEB.get().is_some();
+    let pairs_owned = |ms: Vec<(String, String)>| -> Vec<Value> {
+        ms.into_iter().map(|(id, name)| Value::Array(vec![Value::String(id), Value::String(name)])).collect()
+    };
+    let pairs_ref = |ms: &[(String, String)]| -> Vec<Value> {
+        ms.iter().map(|(id, name)| Value::Array(vec![Value::String(id.clone()), Value::String(name.clone())])).collect()
+    };
+    let gem_models = antigravity::models();
+    let gem_default = antigravity::default_model_in(&gem_models);
     json!({
-        "agent": paths::find_ai(&default_ai).is_some(),
+        "agent": agent_ok,
         "ai": {
             "default": default_ai,
-            "installed": {"claude": paths::find_agent().is_some(), "gemini": paths::find_antigravity().is_some(), "chatgpt": paths::find_codex().is_some(), "cursor": paths::find_cursor().is_some(), "opencode": paths::find_opencode().is_some()},
+            "installed": {"claude": installed.claude, "gemini": installed.gemini, "chatgpt": installed.chatgpt, "cursor": installed.cursor, "opencode": installed.opencode},
             "install": crate::ai_install::state(),
             "offered": paths::AIS,
-            "caps": crate::caps::table(),
+            "caps": CAPS.clone(),
             "opencode": opencode::state(),
             "sign_in": crate::signin::state(),
             "accounts": crate::accounts::state(),
-            "models": {"gemini": pairs(&antigravity::models()), "chatgpt": pairs(codex::models()), "cursor": pairs(&cursor::models()), "opencode": pairs(&opencode::models())},
+            "models": {"gemini": pairs_owned(gem_models), "chatgpt": pairs_ref(codex::models()), "cursor": pairs_owned(cursor::models()), "opencode": pairs_owned(opencode::models())},
             // a Gemini chat's menu is its own account's: Google offers a used-up account Hydrogen alone
             "models_by_place": {"gemini": antigravity::models_by_place()},
-            "default_models": {"claude": "opus", "gemini": antigravity::default_model(), "chatgpt": codex::default_model(), "cursor": cursor::default_model(), "opencode": opencode::default_model()},
+            "default_models": {"claude": "opus", "gemini": gem_default, "chatgpt": codex::default_model(), "cursor": cursor::default_model(), "opencode": opencode::default_model()},
         },
         "studio": paths::studio_mcp().is_some(), "blender": blender_found(),
         "busy": agents::agents().iter().any(|a| a.busy()), "max_agents": MAX_AGENTS, "slots_used": agents::slots_used(), "models": MODELS,
-        "limits": crate::limits::state(), "plugin": plugin::status(), "git": projects::git_installed(), "gemini": !paths::gemini_key().is_empty(), "gemini_api": paths::gemini_api_on(), "gemini_images": paths::gemini_images_on(), "strong_lead": paths::strong_lead_on(), "compact_idle": paths::compact_idle(), "compact_after": paths::compact_after(), "swarm_ceiling": crate::swarm::ceiling(), "env_keys": paths::env_keys_on(), "settings_put_back": paths::put_back_at_start(), "alerts": crate::alerts::on(), "background_mode": paths::background_mode_on(), "version": VERSION, "update": update::state(), "commands": paths::allowed_commands(), "remote_asks": crate::remote_host::asks_waiting(),
+        "limits": crate::limits::state(), "plugin": plugin::status(), "git": projects::git_installed(), "gemini": guarded.gemini, "gemini_api": guarded.gemini_api, "gemini_images": guarded.gemini_images, "strong_lead": guarded.strong_lead, "compact_idle": paths::compact_idle_in(&cfg), "compact_after": paths::compact_after_in(&cfg), "swarm_ceiling": crate::swarm::ceiling(), "env_keys": guarded.env_keys, "settings_put_back": guarded.put_back, "alerts": paths::cfg_bool_in(&cfg, crate::alerts::KEY, true), "background_mode": paths::background_mode_on_in(&cfg), "version": VERSION, "update": update::state(), "commands": guarded.commands, "remote_asks": crate::remote_host::asks_waiting(),
         // a brand-new install: the empty start shows the welcome card (server/first_run.rs)
         "first_run": first_run_open,
-        "autonomous_agents": paths::autonomous_agents_on(),
-        "autonomous_agents_chosen": paths::autonomous_agents_chosen(),
-        "web_mode": web_state().is_some(),
+        "autonomous_agents": paths::autonomous_agents_on_of(&cfg, crate::web_ui::ENABLED_ON_THIS_BUILD),
+        "autonomous_agents_chosen": paths::autonomous_agents_chosen_of(&cfg, crate::web_ui::ENABLED_ON_THIS_BUILD),
+        "web_mode": web_mode,
         "always_on_capable": crate::web_ui::ENABLED_ON_THIS_BUILD,
-        "web_work_dir": web_state().map(|_| PATHS.work.display().to_string()),
+        "web_work_dir": web_mode.then(|| WORK_DIR_STR.as_str()),
     })
 }
 
@@ -326,7 +356,10 @@ fn serve_events_stream(req: Request, url: &str, web_mode: bool) {
                 advance_cursor(&mut cursor, &more);
                 evs.extend(more);
             }
-            if write_sse_chunk(&mut *w, format!("data: {}\n\n", json!({"events": evs, "boot": *BOOT})).as_bytes()).is_err() { return; }
+            let mut chunk = b"data: ".to_vec();
+            let _ = serde_json::to_writer(&mut chunk, &json!({"events": evs, "boot": *BOOT}));
+            chunk.extend_from_slice(b"\n\n");
+            if write_sse_chunk(&mut *w, &chunk).is_err() { return; }
         } else if write_sse_chunk(&mut *w, b": ping\n\n").is_err() {
             return;
         }
@@ -334,29 +367,24 @@ fn serve_events_stream(req: Request, url: &str, web_mode: bool) {
     write_sse_end(&mut *w);
 }
 
-const GET_NOARG: &[(&str, fn() -> Value)] = &[
-    ("/api/status", status), ("/api/user-theme", crate::user_theme::snapshot), ("/api/promos", promo_tab::list),
-    ("/api/routines", crate::routines::api_get), ("/api/agy-fast", crate::agy_fast::status),
-    ("/api/knowledge-graph", crate::knowledge_graph::graph), ("/api/skills", crate::skills::api_get),
-    ("/api/remote/host", crate::remote_host::api_get), ("/api/remote/asks", crate::remote_host::asks_waiting),
-    ("/api/remote/machines", crate::remote_client::api_machines),
-];
-
-const GET_PATH: &[(&str, &str, fn(&str) -> Value)] = &[
-    ("/api/mentions", "path", mentions), ("/api/chat-usage", "chat", usage::chat_total),
-    ("/api/knowledge-note", "path", crate::knowledge_graph::note), ("/api/notes", "path", crate::notes::info),
-    ("/api/review", "path", studio_run::list),
-];
-
 fn get(path: &str, url: &str) -> Reply {
-    if let Some((_, f)) = GET_NOARG.iter().find(|(p, _)| *p == path) {
-        return send_json(f());
-    }
-    if let Some((_, k, f)) = GET_PATH.iter().find(|(p, ..)| *p == path) {
-        return send_json(f(&qp(url, k)));
-    }
     let q_opt = |k: &str| rc::query_param(url, k).map(|v| rc::unescape_url(v, false));
     match path {
+        "/api/status" => send_json(status()),
+        "/api/user-theme" => send_json(crate::user_theme::snapshot()),
+        "/api/promos" => send_json(promo_tab::list()),
+        "/api/routines" => send_json(crate::routines::api_get()),
+        "/api/agy-fast" => send_json(crate::agy_fast::status()),
+        "/api/knowledge-graph" => send_json(crate::knowledge_graph::graph()),
+        "/api/skills" => send_json(crate::skills::api_get()),
+        "/api/remote/host" => send_json(crate::remote_host::api_get()),
+        "/api/remote/asks" => send_json(crate::remote_host::asks_waiting()),
+        "/api/remote/machines" => send_json(crate::remote_client::api_machines()),
+        "/api/mentions" => send_json(mentions(&qp(url, "path"))),
+        "/api/chat-usage" => send_json(usage::chat_total(&qp(url, "chat"))),
+        "/api/knowledge-note" => send_json(crate::knowledge_graph::note(&qp(url, "path"))),
+        "/api/notes" => send_json(crate::notes::info(&qp(url, "path"))),
+        "/api/review" => send_json(studio_run::list(&qp(url, "path"))),
         "/api/events" => send_json(json!({"events": agents::events_after(rc::query_param(url, "after").and_then(|v| v.parse().ok()).unwrap_or(0), rc::query_param(url, "wait").and_then(|v| v.parse().ok()).unwrap_or(20.0)), "boot": *BOOT})),
         "/api/history" => {
             let (chats, archived) = agents::listed_and_archived();
@@ -731,35 +759,42 @@ fn synthesize_patterns(body: &Value) -> Reply {
     }
 }
 
-const POST_BODY: &[(&str, fn(&Value) -> Value)] = &[
-    ("/api/compact-settings", paths::set_compact_settings), ("/api/theme-now", crate::app_mcp::events::report_theme),
-    ("/api/user-theme", crate::user_theme::handle_post), ("/api/swarm", crate::swarm::api_post),
-    ("/api/memory", crate::memory::api_post), ("/api/memory/sync", crate::memory::sync::handle_sync_post),
-    ("/api/skills", crate::skills::api_post), ("/api/promo", promo::act), ("/api/promo-engine", promo::engine),
-    ("/api/promo-start", promo_tab::start), ("/api/review", studio_run::review), ("/api/studio-run", studio_run::studio_run),
-    ("/api/project-copy", crate::project_copy::api), ("/api/alerts", crate::alerts::set),
-    ("/api/background-mode", paths::set_background_mode), ("/api/autonomous-agents", paths::set_autonomous_agents),
-    ("/api/remote/host", crate::remote_host::api_post), ("/api/remote/answer", crate::remote_host::answer_asker),
-    ("/api/rag/mode", crate::rag::choose), ("/api/rag/setup", crate::rag::setup), ("/api/rag/test", crate::rag::test_query),
-    ("/api/routines", crate::routines::api_post), ("/api/marketplace", crate::skill_marketplace::handle_post),
-    ("/api/learning/settings", paths::set_learning_settings), ("/api/chat/answer", crate::app_mcp::tools::ask::answer),
-];
-
-const POST_NOARG: &[(&str, fn() -> Value)] = &[
-    ("/api/promo-styles", promo_tab::styles), ("/api/first-run", first_run::finish),
-    ("/api/diagnostic", diag::report), ("/api/rag/rebuild", crate::rag::rebuild),
-];
-
 fn post(path: &str, body: Value) -> Reply {
-    if let Some((_, f)) = POST_BODY.iter().find(|(p, _)| *p == path) {
-        return send_json(f(&body));
-    }
-    if let Some((_, f)) = POST_NOARG.iter().find(|(p, _)| *p == path) {
-        return send_json(f());
+    match path {
+        "/api/compact-settings" => return send_json(paths::set_compact_settings(&body)),
+        "/api/theme-now" => return send_json(crate::app_mcp::events::report_theme(&body)),
+        "/api/user-theme" => return send_json(crate::user_theme::handle_post(&body)),
+        "/api/swarm" => return send_json(crate::swarm::api_post(&body)),
+        "/api/memory" => return send_json(crate::memory::api_post(&body)),
+        "/api/memory/sync" => return send_json(crate::memory::sync::handle_sync_post(&body)),
+        "/api/skills" => return send_json(crate::skills::api_post(&body)),
+        "/api/promo" => return send_json(promo::act(&body)),
+        "/api/promo-engine" => return send_json(promo::engine(&body)),
+        "/api/promo-start" => return send_json(promo_tab::start(&body)),
+        "/api/review" => return send_json(studio_run::review(&body)),
+        "/api/studio-run" => return send_json(studio_run::studio_run(&body)),
+        "/api/project-copy" => return send_json(crate::project_copy::api(&body)),
+        "/api/alerts" => return send_json(crate::alerts::set(&body)),
+        "/api/background-mode" => return send_json(paths::set_background_mode(&body)),
+        "/api/autonomous-agents" => return send_json(paths::set_autonomous_agents(&body)),
+        "/api/remote/host" => return send_json(crate::remote_host::api_post(&body)),
+        "/api/remote/answer" => return send_json(crate::remote_host::answer_asker(&body)),
+        "/api/rag/mode" => return send_json(crate::rag::choose(&body)),
+        "/api/rag/setup" => return send_json(crate::rag::setup(&body)),
+        "/api/rag/test" => return send_json(crate::rag::test_query(&body)),
+        "/api/routines" => return send_json(crate::routines::api_post(&body)),
+        "/api/marketplace" => return send_json(crate::skill_marketplace::handle_post(&body)),
+        "/api/learning/settings" => return send_json(paths::set_learning_settings(&body)),
+        "/api/chat/answer" => return send_json(crate::app_mcp::tools::ask::answer(&body)),
+        "/api/promo-styles" => return send_json(promo_tab::styles()),
+        "/api/first-run" => return send_json(first_run::finish()),
+        "/api/diagnostic" => return send_json(diag::report()),
+        "/api/rag/rebuild" => return send_json(crate::rag::rebuild()),
+        _ => {}
     }
     let text_of = |key: &str| body[key].as_str().unwrap_or("").to_string();
     let flag = |key: &str| body[key].as_bool().unwrap_or(false);
-    let target = agents::get(&text_of("agent"));
+    let target = body["agent"].as_str().filter(|s| !s.is_empty()).and_then(agents::get);
     match path {
         "/api/send" => {
             if let Some(why) = target.as_ref().and_then(|a| a.refuses_messages()) {
@@ -1242,12 +1277,12 @@ fn login_reply(code: u16, err_msg: Option<&str>) -> Reply {
 }
 
 fn web_auth_required() -> Reply {
-    with_web_headers(reply(401, json!({"error": "Sign in required.", "web_auth_required": true}).to_string().into_bytes(), "application/json"))
+    with_web_headers(reply(401, br#"{"error":"Sign in required.","web_auth_required":true}"#.to_vec(), "application/json"))
 }
 
 fn handle_webhook(req: &mut Request, hook_id: &str, web: Option<&crate::web_ui::WebState>) -> Reply {
     let wrap = |r: Reply| if web.is_some() { with_web_headers(r) } else { r };
-    if let Some(ws) = web && !ws.host_allowed(&head(req, "Host")) {
+    if let Some(ws) = web && !ws.host_allowed(head_str(req, "Host")) {
         return with_web_headers(forbidden());
     }
     let peer = peer_rate_key(req);
@@ -1259,14 +1294,21 @@ fn handle_webhook(req: &mut Request, hook_id: &str, web: Option<&crate::web_ui::
     if raw.len() > crate::server_hooks::MAX_RAW_WEBHOOK_BYTES {
         return wrap(refuse(413, "Webhook payload exceeds 256 KB limit."));
     }
-    let event_hdr = ["X-GitHub-Event", "X-Hook-Event", "X-Event"].into_iter().map(|h| head(req, h)).find(|v| !v.is_empty()).unwrap_or_default();
-    let (status, val) = crate::server_hooks::handle_inbound_webhook(hook_id, &head(req, "Authorization"), &head(req, "X-Hook-Secret"), &head(req, "X-Hub-Signature-256"), &event_hdr, &raw);
+    let event_hdr = ["X-GitHub-Event", "X-Hook-Event", "X-Event"].into_iter().map(|h| head_str(req, h)).find(|v| !v.is_empty()).unwrap_or("");
+    let (status, val) = crate::server_hooks::handle_inbound_webhook(
+        hook_id,
+        head_str(req, "Authorization"),
+        head_str(req, "X-Hook-Secret"),
+        head_str(req, "X-Hub-Signature-256"),
+        event_hdr,
+        &raw,
+    );
     if matches!(status, 401 | 403 | 404) {
         crate::server_hooks::record_webhook_failure(&peer);
     } else if status == 200 {
         crate::server_hooks::clear_webhook_failures(&peer);
     }
-    wrap(reply(status, val.to_string().into_bytes(), "application/json"))
+    wrap(reply(status, serde_json::to_vec(&val).unwrap_or_else(|_| b"{}".to_vec()), "application/json"))
 }
 
 enum TokenCheck {
@@ -1291,17 +1333,13 @@ fn check_web_token(ws: &crate::web_ui::WebState, peer: &str, candidate: &str) ->
 /// Enforces web-mode host validation, session/token auth, CSRF, rate limiting, and `/api/web-auth` / `/api/web-signout` / `GET /?t=`.
 /// Returns `Ok(())` when the request may proceed to app routes, or `Err(reply)` to short-circuit.
 fn authorize_web(req: &mut Request, url: &str, path: &str, is_read: bool, x_token: &str, ws: &crate::web_ui::WebState) -> Result<(), Reply> {
-    let host_hdr = head(req, "Host");
-    if !ws.host_allowed(&host_hdr) {
+    if !ws.host_allowed(head_str(req, "Host")) {
         return Err(with_web_headers(forbidden()));
     }
-    let peer = peer_rate_key(req);
-    let is_https = peer_is_loopback(req) && head(req, "X-Forwarded-Proto").eq_ignore_ascii_case("https");
-    let cookie_tok = crate::web_ui::cookie_value(&head(req, "Cookie"), crate::web_ui::COOKIE_NAME);
-    let cookie_ok = cookie_tok.as_deref().is_some_and(|v| ws.valid_session(v));
-    let csrf = crate::web_ui::csrf_ok(&head(req, "X-Fridae-Web"), &head(req, "Origin"), &host_hdr);
+    let cookie_ok = crate::web_ui::cookie_value_str(head_str(req, "Cookie"), crate::web_ui::COOKIE_NAME)
+        .is_some_and(|v| ws.valid_session(v));
     let rate_err = || with_web_headers(refuse(429, RATE_LIMIT_MSG));
-    let with_session_cookie = |r: Reply| {
+    let make_session_cookie = |r: Reply, is_https: bool| {
         let sid = ws.issue_session();
         with_web_headers(r).with_header(header("Set-Cookie", &crate::web_ui::WebState::set_session_cookie(&sid, is_https)))
     };
@@ -1309,6 +1347,7 @@ fn authorize_web(req: &mut Request, url: &str, path: &str, is_read: bool, x_toke
     let token_ok = if x_token.is_empty() {
         false
     } else {
+        let peer = peer_rate_key(req);
         match check_web_token(ws, &peer, x_token) {
             TokenCheck::Ok => true,
             TokenCheck::Limited => return Err(rate_err()),
@@ -1316,13 +1355,17 @@ fn authorize_web(req: &mut Request, url: &str, path: &str, is_read: bool, x_toke
         }
     };
 
+    let csrf = !is_read && crate::web_ui::csrf_ok(head_str(req, "X-Fridae-Web"), head_str(req, "Origin"), head_str(req, "Host"));
+
     if path == "/api/web-auth" && *req.method() == Method::Post {
         if !csrf {
             return Err(with_web_headers(forbidden()));
         }
+        let peer = peer_rate_key(req);
+        let is_https = peer_is_loopback(req) && head_str(req, "X-Forwarded-Proto").eq_ignore_ascii_case("https");
         let submitted = body_json(req, 4_096)["token"].as_str().unwrap_or("").trim().to_string();
         return Err(match check_web_token(ws, &peer, &submitted) {
-            TokenCheck::Ok => with_session_cookie(json_ok()),
+            TokenCheck::Ok => make_session_cookie(json_ok(), is_https),
             TokenCheck::Limited => rate_err(),
             TokenCheck::Bad => with_web_headers(refuse(401, "That token did not match.")),
         });
@@ -1331,7 +1374,8 @@ fn authorize_web(req: &mut Request, url: &str, path: &str, is_read: bool, x_toke
         if !token_ok && !(cookie_ok && csrf) {
             return Err(with_web_headers(forbidden()));
         }
-        ws.revoke_session(cookie_tok.as_deref());
+        ws.revoke_session(crate::web_ui::cookie_value_str(head_str(req, "Cookie"), crate::web_ui::COOKIE_NAME));
+        let is_https = peer_is_loopback(req) && head_str(req, "X-Forwarded-Proto").eq_ignore_ascii_case("https");
         return Err(with_web_headers(json_ok()).with_header(header("Set-Cookie", &crate::web_ui::WebState::clear_session_cookie(is_https))));
     }
     if is_read && path == "/favicon.ico" {
@@ -1340,14 +1384,17 @@ fn authorize_web(req: &mut Request, url: &str, path: &str, is_read: bool, x_toke
     }
     if *req.method() == Method::Get && path == "/" {
         if let Some(qtok) = rc::query_param(url, "t") {
-            let cross_site_sub = head(req, "Sec-Fetch-Site").eq_ignore_ascii_case("cross-site")
-                && !head(req, "Sec-Fetch-Mode").eq_ignore_ascii_case("navigate");
+            let cross_site_sub = head_str(req, "Sec-Fetch-Site").eq_ignore_ascii_case("cross-site")
+                && !head_str(req, "Sec-Fetch-Mode").eq_ignore_ascii_case("navigate");
             if cross_site_sub {
                 return Err(login_reply(401, None));
             }
+            let peer = peer_rate_key(req);
+            let is_https = peer_is_loopback(req) && head_str(req, "X-Forwarded-Proto").eq_ignore_ascii_case("https");
             return Err(match check_web_token(ws, &peer, qtok) {
-                TokenCheck::Ok => with_session_cookie(
+                TokenCheck::Ok => make_session_cookie(
                     Response::from_data(Vec::new()).with_status_code(302).with_header(header("Location", "/")).with_header(header("Cache-Control", "no-store")),
+                    is_https,
                 ),
                 TokenCheck::Limited => login_reply(429, Some(RATE_LIMIT_MSG)),
                 TokenCheck::Bad => login_reply(401, Some("That sign-in link expired or did not match.")),
@@ -1371,7 +1418,7 @@ fn handle_with_web(mut req: Request, token: &str, web: Option<&crate::web_ui::We
     let url = req.url().to_string();
     let path = url.split('?').next().unwrap_or("/").to_string();
     if let Ok(log) = std::env::var("FRIDAE_LOG") && let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(log) {
-        let _ = std::io::Write::write_fmt(&mut f, format_args!("{} {} {}\n", req.method(), path, head(&req, "User-Agent").contains("Edg")));
+        let _ = std::io::Write::write_fmt(&mut f, format_args!("{} {} {}\n", req.method(), path, head_str(&req, "User-Agent").contains("Edg")));
     }
     if path == "/mcp" {
         if !allow_mcp || !is_local(&req) || !peer_is_loopback(&req) { let _ = req.respond(forbidden()); return; }
@@ -1399,14 +1446,26 @@ fn handle_with_web(mut req: Request, token: &str, web: Option<&crate::web_ui::We
         if path.starts_with("/m/") { return crate::remote_client::serve(req, &url); }
         if *req.method() == Method::Get && path == "/api/events/stream" { return serve_events_stream(req, &url, web.is_some()); }
         if *req.method() == Method::Get && path == "/api/remote/events/stream" { return crate::remote_client::serve_events_stream(req, web.is_some()); }
-        if is_read {
-            let (head_only, range, if_range) = (*req.method() == Method::Head, head(&req, "Range"), head(&req, "If-Range"));
-            if let Some(resp) = serve_media(&path, &range, &if_range, head_only) {
+        if is_read && !path.starts_with("/api/") {
+            let head_only = *req.method() == Method::Head;
+            if path.starts_with("/media/")
+                && let Some(resp) = serve_media(&path, head_str(&req, "Range"), head_str(&req, "If-Range"), head_only)
+            {
                 let _ = req.respond(with_web_stream_headers(resp, web.is_some()));
                 return;
             }
             if let Some((file_path, cache_ctl, sandbox, as_attachment)) = resolve_static_file(&path) {
-                let resp = send_file_stream(file_path, &head(&req, "If-None-Match"), &head(&req, "Accept-Encoding"), &range, &if_range, cache_ctl, sandbox, as_attachment, head_only);
+                let resp = send_file_stream(
+                    file_path,
+                    head_str(&req, "If-None-Match"),
+                    head_str(&req, "Accept-Encoding"),
+                    head_str(&req, "Range"),
+                    head_str(&req, "If-Range"),
+                    cache_ctl,
+                    sandbox,
+                    as_attachment,
+                    head_only,
+                );
                 let _ = req.respond(with_web_stream_headers(resp, web.is_some()));
                 return;
             }

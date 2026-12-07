@@ -19,7 +19,7 @@ use std::{
     collections::{HashMap, VecDeque},
     net::{IpAddr, Ipv6Addr},
     path::Path,
-    sync::Mutex,
+    sync::{Mutex, RwLock},
     time::{Duration, Instant},
 };
 
@@ -147,7 +147,7 @@ pub struct WebState {
     pub allowed_hosts: Vec<String>,
     local_addrs: Vec<String>,
     host_name: String,
-    sessions: Mutex<VecDeque<String>>,
+    sessions: RwLock<VecDeque<String>>,
     fails: Mutex<HashMap<String, VecDeque<Instant>>>,
 }
 
@@ -155,7 +155,7 @@ impl WebState {
     pub fn new(bind_host: IpAddr, port: u16, access_token: String, allowed_hosts: Vec<String>) -> Self {
         let local_addrs = if bind_host.is_unspecified() { crate::headless::addresses() } else { Vec::new() };
         let host_name = rc::identity()["name"].as_str().unwrap_or("").trim().to_ascii_lowercase();
-        Self { bind_host, port, access_token, allowed_hosts, local_addrs, host_name, sessions: Mutex::new(VecDeque::new()), fails: Mutex::new(HashMap::new()) }
+        Self { bind_host, port, access_token, allowed_hosts, local_addrs, host_name, sessions: RwLock::new(VecDeque::new()), fails: Mutex::new(HashMap::new()) }
     }
 
     pub fn base_url(&self, host_override: Option<&str>) -> String {
@@ -170,7 +170,7 @@ impl WebState {
     /// Issue a fresh 256-bit server-tracked session token (evicting oldest if `MAX_SESSIONS` reached).
     pub fn issue_session(&self) -> String {
         let id = rc::random_hex(32);
-        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let mut sessions = self.sessions.write().unwrap_or_else(|e| e.into_inner());
         while sessions.len() >= MAX_SESSIONS {
             sessions.pop_front();
         }
@@ -183,13 +183,13 @@ impl WebState {
         if candidate.is_empty() {
             return false;
         }
-        let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let sessions = self.sessions.read().unwrap_or_else(|e| e.into_inner());
         sessions.iter().fold(false, |acc, s| acc | rc::same(candidate, s))
     }
 
     /// Revoke the presented session token (or all sessions if `candidate` is `None`).
     pub fn revoke_session(&self, candidate: Option<&str>) {
-        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let mut sessions = self.sessions.write().unwrap_or_else(|e| e.into_inner());
         match candidate {
             Some(tok) if !tok.is_empty() => sessions.retain(|s| !rc::same(tok, s)),
             _ => sessions.clear(),
@@ -264,12 +264,18 @@ pub fn format_host_for_url(ip: IpAddr) -> String {
     }
 }
 
-/// Extract a named cookie value from an HTTP `Cookie` header.
-pub fn cookie_value(cookie_header: &str, name: &str) -> Option<String> {
+/// Extract a named cookie value from an HTTP `Cookie` header without allocating.
+pub(crate) fn cookie_value_str<'a>(cookie_header: &'a str, name: &str) -> Option<&'a str> {
     cookie_header.split(';').find_map(|part| {
         let (k, v) = part.trim().split_once('=')?;
-        (k.trim() == name && !v.trim().is_empty()).then(|| v.trim().to_string())
+        let val = v.trim();
+        (k.trim() == name && !val.is_empty()).then_some(val)
     })
+}
+
+/// Extract a named cookie value from an HTTP `Cookie` header.
+pub fn cookie_value(cookie_header: &str, name: &str) -> Option<String> {
+    cookie_value_str(cookie_header, name).map(str::to_string)
 }
 
 /// Strictly parse an HTTP `Host` header into its bare host (without port or IPv6 brackets), validating any optional `:port`.
@@ -301,8 +307,14 @@ pub fn host_allowed_for(host_header: &str, bind_host: IpAddr, local_addrs: &[Str
         return false;
     }
     if bind_host.is_unspecified() {
+        let hb = host.as_bytes();
+        let nb = host_name.as_bytes();
+        let is_local_name = !nb.is_empty()
+            && hb.len() == nb.len() + 6
+            && hb[..nb.len()].eq_ignore_ascii_case(nb)
+            && hb[nb.len()..].eq_ignore_ascii_case(b".local");
         return local_addrs.iter().any(|a| a.eq_ignore_ascii_case(host))
-            || (!host_name.is_empty() && (host.eq_ignore_ascii_case(host_name) || host.eq_ignore_ascii_case(&format!("{host_name}.local"))));
+            || (!host_name.is_empty() && (host.eq_ignore_ascii_case(host_name) || is_local_name));
     }
     host == bind_host.to_string()
 }

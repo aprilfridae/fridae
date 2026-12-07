@@ -298,7 +298,7 @@ impl MemoryStore {
             "updated_at": now_ms(),
             "entries": entries,
         });
-        let raw = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
+        let raw = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
         remote_common::write_private(&self.dir.join(ENTRIES_FILE), raw.as_bytes())
             .map_err(|e| format!("could not write memory store: {e}"))
     }

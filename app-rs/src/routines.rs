@@ -21,8 +21,8 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     agents, alerts, limits, paths, remote_common as rc,
-    store_util::{atomic_write_json_pretty, clamp_chars, opt_str, sanitize_single_line},
-    task_queue::{from_json_lenient, git_run, run_shell_captured},
+    store_util::{atomic_write_json, clamp_chars, err_json, from_json_lenient, notepad_bytes, opt_str, sanitize_single_line, set_bool, set_opt_str, set_u32_cap},
+    task_queue::{git_run, run_shell_captured},
 };
 
 /// Maximum run records stored per routine (newest first).
@@ -99,9 +99,7 @@ impl Schedule {
             }
             "once" => {
                 if let Some(at) = v["at"].as_i64().or_else(|| v["at"].as_f64().filter(|f| f.is_finite()).map(|f| f.floor() as i64)) {
-                    if at <= 0 {
-                        return Err("`at` timestamp must be positive Unix seconds.".into());
-                    }
+                    if at <= 0 { return Err("`at` timestamp must be positive Unix seconds.".into()); }
                     Ok(Schedule::Once { at })
                 } else if let Some(mins) = v["in_minutes"].as_f64().filter(|m| m.is_finite()) {
                     if !(0.1..=525_600.0).contains(&mins) {
@@ -128,9 +126,7 @@ fn de_schedule<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Schedule, D::Er
 }
 
 fn parse_u8(v: &Value, default: u8, min: u8, max: u8) -> Result<u8, String> {
-    if v.is_null() {
-        return Ok(default);
-    }
+    if v.is_null() { return Ok(default); }
     let n = v.as_i64().ok_or("Expected an integer value.")?;
     if n < min as i64 || n > max as i64 {
         return Err(format!("Value {n} is out of range ({min}..={max})."));
@@ -240,12 +236,8 @@ pub struct Routine {
 impl Routine {
     fn from_json(v: &Value) -> Option<Self> {
         let mut r: Self = from_json_lenient(v)?;
-        if r.id.is_empty() {
-            return None;
-        }
-        if r.name.is_empty() {
-            r.name = "Routine".into();
-        }
+        if r.id.is_empty() { return None; }
+        if r.name.is_empty() { r.name = "Routine".into(); }
         r.skills = r.skills.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
         let self_id = r.id.clone();
         let mut seen = HashSet::new();
@@ -315,9 +307,7 @@ pub fn effective_interval_minutes(r: &Routine) -> Option<u32> {
     let Schedule::Interval { every_minutes } = r.schedule else {
         return None;
     };
-    if !r.watch_backoff || r.backoff_step == 0 {
-        return Some(every_minutes);
-    }
+    if !r.watch_backoff || r.backoff_step == 0 { return Some(every_minutes); }
     let mult: u32 = match r.backoff_step {
         1 => 2,
         2 => 5,
@@ -327,19 +317,11 @@ pub fn effective_interval_minutes(r: &Routine) -> Option<u32> {
 }
 
 fn next_run_for_routine(r: &Routine, now: f64) -> Result<Option<f64>, String> {
-    if let Some(mins) = effective_interval_minutes(r) {
-        return Ok(Some(now + mins as f64 * 60.0));
-    }
+    if let Some(mins) = effective_interval_minutes(r) { return Ok(Some(now + mins as f64 * 60.0)); }
     next_run(&r.schedule, now)
 }
 
-fn worktree_branch_name(id: &str) -> String {
-    format!("fridae/routine-{id}")
-}
-
-fn notepad_bytes(map: &BTreeMap<String, String>) -> usize {
-    map.iter().map(|(k, v)| k.len() + v.len()).sum()
-}
+fn worktree_branch_name(id: &str) -> String { format!("fridae/routine-{id}") }
 
 // ------------------------------------------------------------------ 5-field cron parser & local calendar math
 
@@ -356,9 +338,7 @@ pub struct CronSpec {
 
 pub fn parse_cron(expr: &str) -> Result<CronSpec, String> {
     let parts: Vec<&str> = expr.split_whitespace().collect();
-    if parts.len() != 5 {
-        return Err("Cron must have 5 fields: minute hour day-of-month month weekday.".into());
-    }
+    if parts.len() != 5 { return Err("Cron must have 5 fields: minute hour day-of-month month weekday.".into()); }
     let (minutes, _) = parse_field::<60>(parts[0], 0, 59, false)?;
     let (hours, _) = parse_field::<24>(parts[1], 0, 23, false)?;
     let (dom, dom_wild) = parse_field::<32>(parts[2], 1, 31, false)?;
@@ -403,9 +383,7 @@ fn parse_field<const N: usize>(raw: &str, min: usize, max: usize, wrap_sunday: b
         let mut cur = start;
         while cur <= end {
             let idx = if wrap_sunday && cur == 7 { 0 } else { cur };
-            if idx < N {
-                out[idx] = true;
-            }
+            if idx < N { out[idx] = true; }
             match cur.checked_add(step) {
                 Some(n) => cur = n,
                 None => break,
@@ -434,9 +412,7 @@ fn epoch_to_local(epoch: i64) -> Option<LocalCal> {
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     let t = epoch as libc::time_t;
     let ptr = unsafe { libc::localtime_r(&t, &mut tm) };
-    if ptr.is_null() {
-        return None;
-    }
+    if ptr.is_null() { return None; }
     Some(LocalCal {
         year: tm.tm_year + 1900,
         month: (tm.tm_mon + 1) as u8,
@@ -534,9 +510,7 @@ mod win_tz {
     pub fn epoch_to_local(epoch: i64) -> Option<LocalCal> {
         let utc = epoch_to_sys(epoch);
         let mut loc = SysTime::default();
-        if unsafe { SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut loc) } == 0 {
-            return None;
-        }
+        if unsafe { SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut loc) } == 0 { return None; }
         Some(LocalCal {
             year: loc.y as i32,
             month: loc.mo as u8,
@@ -551,9 +525,7 @@ mod win_tz {
     pub fn local_to_epoch(year: i32, month: u8, day: u8, hour: u8, minute: u8) -> Option<i64> {
         let loc = SysTime { y: year as u16, mo: month as u16, dow: 0, d: day as u16, h: hour as u16, mi: minute as u16, s: 0, ms: 0 };
         let mut utc = SysTime::default();
-        if unsafe { TzSpecificLocalTimeToSystemTime(std::ptr::null(), &loc, &mut utc) } == 0 {
-            return None;
-        }
+        if unsafe { TzSpecificLocalTimeToSystemTime(std::ptr::null(), &loc, &mut utc) } == 0 { return None; }
         Some(sys_to_epoch(&utc))
     }
 }
@@ -595,9 +567,7 @@ fn add_local_days(year: i32, month: u8, day: u8, offset_days: i32) -> Option<(i3
         tm.tm_sec = 0;
         tm.tm_isdst = -1;
         let t = unsafe { libc::mktime(&mut tm) };
-        if t == -1 {
-            return None;
-        }
+        if t == -1 { return None; }
         let cal = epoch_to_local(t as i64)?;
         Some((cal.year, cal.month, cal.day, cal.dow))
     }
@@ -630,13 +600,9 @@ pub fn next_run(schedule: &Schedule, after_epoch: f64) -> Result<Option<f64>, St
         Schedule::Daily { hour, minute, days } | Schedule::Weekly { hour, minute, days } => {
             let mut allow_days = [days.is_empty(); 7];
             for &d in days {
-                if let Some(slot) = allow_days.get_mut(d as usize) {
-                    *slot = true;
-                }
+                if let Some(slot) = allow_days.get_mut(d as usize) { *slot = true; }
             }
-            if !allow_days.iter().any(|&b| b) {
-                return Err("Pick at least one weekday.".into());
-            }
+            if !allow_days.iter().any(|&b| b) { return Err("Pick at least one weekday.".into()); }
             let base = epoch_to_local(after.floor() as i64).ok_or("Could not read local clock.")?;
             for offset in 0..=MAX_SEARCH_DAYS {
                 if let Some((y, mo, d, dow)) = add_local_days(base.year, base.month, base.day, offset as i32)
@@ -726,9 +692,7 @@ fn format_days(days: &[u8]) -> String {
 
 fn describe_simple_cron(expr: &str) -> Option<String> {
     let p: Vec<&str> = expr.split_whitespace().collect();
-    if p.len() != 5 {
-        return None;
-    }
+    if p.len() != 5 { return None; }
     if let (Some(step), "*", "*", "*", "*") = (p[0].strip_prefix("*/"), p[1], p[2], p[3], p[4])
         && let Ok(n) = step.parse::<u32>()
     {
@@ -765,52 +729,55 @@ fn blueprint(id: &str, title: &str, tagline: &str, icon: &str, schedule: Value, 
 }
 
 pub fn blueprints() -> Value {
-    let mut repo_watch = blueprint(
-        "repo-watch", "Repo Watch (Zero-Token)",
-        "Poll git status with exponential backoff (1m to 15m) and wake an agent only when changes appear.",
-        "shield", json!({"kind": "interval", "every_minutes": 1}), "Every minute", 15,
-        "New repository changes were detected by the pre-check gate. Inspect the diff, flag any regressions or risky edits, and summarize what changed concisely.",
-    );
-    if let Some(obj) = repo_watch.as_object_mut() {
-        obj.insert("pre_check".into(), json!("git status --short && git rev-parse --short HEAD"));
-        obj.insert("pre_check_mode".into(), json!("on_change"));
-        obj.insert("watch_backoff".into(), json!(true));
-        obj.insert("worktree".into(), json!(false));
-        obj.insert("max_consecutive_failures".into(), json!(3));
-        obj.insert("max_run_minutes".into(), json!(10));
-    }
-    Value::Array(vec![
-        blueprint(
-            "morning-brief", "Morning Project Briefing",
-            "Start the day with git status, recent commits, and open blockers.",
-            "sun", json!({"kind": "daily", "hour": 9, "minute": 0, "days": [1, 2, 3, 4, 5]}), "Weekdays at 9:00 AM", 60,
-            "Check git status, recent commits since yesterday, and any pending work in PROJECT.md or TODOs. Summarize what matters most to tackle first today, and save a short `last_brief` timestamp or cursor in our notepad mentally so tomorrow's run stays incremental.",
-        ),
-        blueprint(
-            "test-watch", "Test & Lint Watch",
-            "Run your test suite cleanly and surface only new regressions.",
-            "shield", json!({"kind": "interval", "every_minutes": 360}), "Every 6 hours", 30,
-            "Run the project's fast checks (tests and typecheck/lint). If everything passes cleanly, give a 2-line confirmation. If anything fails, diagnose the exact root cause and point to the failing files without making risky edits.",
-        ),
-        blueprint(
-            "eod-wrap", "End-of-Day Progress Wrap",
-            "Summarize today's commits, changed files, and loose ends.",
-            "moon", json!({"kind": "daily", "hour": 17, "minute": 30, "days": [1, 2, 3, 4, 5]}), "Weekdays at 5:30 PM", 90,
-            "Review today's git log and working tree changes. Draft a crisp end-of-day recap covering what shipped, what is still uncommitted, and the clearest next step for tomorrow.",
-        ),
-        blueprint(
-            "weekly-sweep", "Weekly Maintenance Sweep",
-            "Spot stale branches, outdated notes, and cleanup opportunities.",
-            "sparkles", json!({"kind": "weekly", "hour": 10, "minute": 0, "days": [1]}), "Mon at 10:00 AM", 180,
-            "Audit the workspace for merged or stale branches, dead TODOs, temporary files, and docs that drifted from code. Present a ranked cleanup checklist.",
-        ),
-        repo_watch,
-        blueprint(
-            "custom", "Custom Routine",
-            "Start from scratch with your own prompt, schedule, skills, and notepad.",
-            "clock", json!({"kind": "manual"}), "Manual only", 30, "",
-        ),
-    ])
+    static BLUEPRINTS: LazyLock<Value> = LazyLock::new(|| {
+        let mut repo_watch = blueprint(
+            "repo-watch", "Repo Watch (Zero-Token)",
+            "Poll git status with exponential backoff (1m to 15m) and wake an agent only when changes appear.",
+            "shield", json!({"kind": "interval", "every_minutes": 1}), "Every minute", 15,
+            "New repository changes were detected by the pre-check gate. Inspect the diff, flag any regressions or risky edits, and summarize what changed concisely.",
+        );
+        if let Some(obj) = repo_watch.as_object_mut() {
+            obj.insert("pre_check".into(), json!("git status --short && git rev-parse --short HEAD"));
+            obj.insert("pre_check_mode".into(), json!("on_change"));
+            obj.insert("watch_backoff".into(), json!(true));
+            obj.insert("worktree".into(), json!(false));
+            obj.insert("max_consecutive_failures".into(), json!(3));
+            obj.insert("max_run_minutes".into(), json!(10));
+        }
+        Value::Array(vec![
+            blueprint(
+                "morning-brief", "Morning Project Briefing",
+                "Start the day with git status, recent commits, and open blockers.",
+                "sun", json!({"kind": "daily", "hour": 9, "minute": 0, "days": [1, 2, 3, 4, 5]}), "Weekdays at 9:00 AM", 60,
+                "Check git status, recent commits since yesterday, and any pending work in PROJECT.md or TODOs. Summarize what matters most to tackle first today, and save a short `last_brief` timestamp or cursor in our notepad mentally so tomorrow's run stays incremental.",
+            ),
+            blueprint(
+                "test-watch", "Test & Lint Watch",
+                "Run your test suite cleanly and surface only new regressions.",
+                "shield", json!({"kind": "interval", "every_minutes": 360}), "Every 6 hours", 30,
+                "Run the project's fast checks (tests and typecheck/lint). If everything passes cleanly, give a 2-line confirmation. If anything fails, diagnose the exact root cause and point to the failing files without making risky edits.",
+            ),
+            blueprint(
+                "eod-wrap", "End-of-Day Progress Wrap",
+                "Summarize today's commits, changed files, and loose ends.",
+                "moon", json!({"kind": "daily", "hour": 17, "minute": 30, "days": [1, 2, 3, 4, 5]}), "Weekdays at 5:30 PM", 90,
+                "Review today's git log and working tree changes. Draft a crisp end-of-day recap covering what shipped, what is still uncommitted, and the clearest next step for tomorrow.",
+            ),
+            blueprint(
+                "weekly-sweep", "Weekly Maintenance Sweep",
+                "Spot stale branches, outdated notes, and cleanup opportunities.",
+                "sparkles", json!({"kind": "weekly", "hour": 10, "minute": 0, "days": [1]}), "Mon at 10:00 AM", 180,
+                "Audit the workspace for merged or stale branches, dead TODOs, temporary files, and docs that drifted from code. Present a ranked cleanup checklist.",
+            ),
+            repo_watch,
+            blueprint(
+                "custom", "Custom Routine",
+                "Start from scratch with your own prompt, schedule, skills, and notepad.",
+                "clock", json!({"kind": "manual"}), "Manual only", 30, "",
+            ),
+        ])
+    });
+    BLUEPRINTS.clone()
 }
 
 // ------------------------------------------------------------------ store & persistence
@@ -822,6 +789,20 @@ struct Store {
 
 static STATE: LazyLock<Mutex<Store>> = LazyLock::new(|| Mutex::new(Store { loaded: false, routines: Vec::new() }));
 static WAKE: LazyLock<Condvar> = LazyLock::new(Condvar::new);
+static RUN_WAKE: LazyLock<(Mutex<u64>, Condvar)> = LazyLock::new(|| (Mutex::new(0), Condvar::new()));
+
+pub(crate) fn wake_waiters() {
+    let (lock, cv) = &*RUN_WAKE;
+    let mut seq = lock.lock().unwrap_or_else(|e| e.into_inner());
+    *seq = seq.wrapping_add(1);
+    cv.notify_all();
+}
+
+fn wait_run_tick(seq: u64, timeout: Duration) {
+    let (lock, cv) = &*RUN_WAKE;
+    let g = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if *g == seq { let _ = cv.wait_timeout(g, timeout); }
+}
 
 fn dir() -> PathBuf {
     paths::work("routines")
@@ -862,13 +843,11 @@ struct RoutinesFile<'a> {
 }
 
 fn save_to_dir(root: &Path, routines: &[Routine]) -> bool {
-    atomic_write_json_pretty(&root.join(FILE_NAME), &RoutinesFile { format: 1, routines }, false).is_ok()
+    atomic_write_json(&root.join(FILE_NAME), &RoutinesFile { format: 1, routines }, false).is_ok()
 }
 
 fn ensure_loaded(st: &mut Store, root: &Path, now: f64) {
-    if st.loaded {
-        return;
-    }
+    if st.loaded { return; }
     st.routines = load_from_dir(root, now);
     st.loaded = true;
 }
@@ -876,6 +855,7 @@ fn ensure_loaded(st: &mut Store, root: &Path, now: f64) {
 fn notify_changed() {
     agents::BUS.put("routines_changed", json!({}));
     WAKE.notify_all();
+    wake_waiters();
 }
 
 fn snapshot_of(routines: &[Routine]) -> Value {
@@ -917,9 +897,7 @@ fn stop_routine_chat(routine_id: &str, chat_id: Option<&str>) {
     if let Some(cid) = chat_id.filter(|c| !c.starts_with("pending-")) {
         let own = !crate::server_agents::is_standing_chat(cid)
             || crate::server_agents::standing_turn_owned_by(cid, &format!("routine:{routine_id}"));
-        if own && let Some(a) = agents::get(cid) {
-            a.stop_with_helpers();
-        }
+        if own && let Some(a) = agents::get(cid) { a.stop_with_helpers(); }
     }
 }
 
@@ -929,10 +907,6 @@ fn cleanup_routine_worktree(routine_id: &str, proj: Option<&str>) {
     {
         cleanup_worktree_in(&routine_trees_dir(), routine_id, Path::new(p));
     }
-}
-
-fn err_json(msg: impl Into<String>) -> Value {
-    json!({"ok": false, "error": msg.into()})
 }
 
 fn finalize_api_res(res: Result<Value, String>) -> Value {
@@ -959,9 +933,7 @@ pub fn api_post(body: &Value) -> Value {
         }
         "test_pre_check" => {
             let raw_cmd = body["pre_check"].as_str().unwrap_or("").trim();
-            if raw_cmd.is_empty() {
-                return err_json("Enter a pre-check command to test.");
-            }
+            if raw_cmd.is_empty() { return err_json("Enter a pre-check command to test."); }
             if raw_cmd.chars().count() > MAX_PRE_CHECK_CHARS || raw_cmd.contains(['\0', '\n', '\r']) {
                 return err_json("Pre-check command must be a single line of at most 512 characters.");
             }
@@ -1029,18 +1001,14 @@ pub fn api_post(body: &Value) -> Value {
             Err(e) => (Err(e), None),
         }
     });
-    if let Some((id, old_proj)) = cleanup {
-        cleanup_routine_worktree(&id, Some(&old_proj));
-    }
+    if let Some((id, old_proj)) = cleanup { cleanup_routine_worktree(&id, Some(&old_proj)); }
     finalize_api_res(res)
 }
 
 /// Deletes every routine bound to `agent_id` (stopping any turn owned by those routines and cleaning worktrees).
 pub fn delete_for_agent(agent_id: &str) -> usize {
     let target = agent_id.trim();
-    if target.is_empty() {
-        return 0;
-    }
+    if target.is_empty() { return 0; }
     let root = dir();
     let stop_targets = with_store(&root, paths::now_secs(), |list| {
         let mut stops = Vec::new();
@@ -1052,9 +1020,7 @@ pub fn delete_for_agent(agent_id: &str) -> usize {
                 true
             }
         });
-        if !stops.is_empty() {
-            save_to_dir(&root, list);
-        }
+        if !stops.is_empty() { save_to_dir(&root, list); }
         stops
     });
     let removed = stop_targets.len();
@@ -1062,9 +1028,7 @@ pub fn delete_for_agent(agent_id: &str) -> usize {
         stop_routine_chat(&rid, stop_chat.as_deref());
         cleanup_routine_worktree(&rid, cleanup_proj.as_deref());
     }
-    if removed > 0 {
-        notify_changed();
-    }
+    if removed > 0 { notify_changed(); }
     removed
 }
 
@@ -1081,9 +1045,7 @@ fn reset_routine_breaker(r: &mut Routine, now: f64, clear_last_err: bool) -> Res
         r.last_status = None;
         r.last_error = None;
     }
-    if clear_last_err {
-        r.last_error = None;
-    }
+    if clear_last_err { r.last_error = None; }
     r.next_run_at = next_run_for_routine(r, now)?;
     Ok(())
 }
@@ -1105,9 +1067,7 @@ fn mutate_in(list: &mut Vec<Routine>, action: &str, body: &Value, now: f64) -> R
             let id = body["id"].as_str().ok_or("Missing routine id.")?;
             let before = list.len();
             list.retain(|r| r.id != id);
-            if list.len() == before {
-                return Err("Routine not found.".into());
-            }
+            if list.len() == before { return Err("Routine not found.".into()); }
             for r in list.iter_mut() {
                 r.context_from.retain(|up| up != id);
             }
@@ -1172,22 +1132,14 @@ fn mutate_in(list: &mut Vec<Routine>, action: &str, body: &Value, now: f64) -> R
 }
 
 fn validate_notepad_entry(key: &str, value: &str) -> Result<(), String> {
-    if key.is_empty() || key.len() > 80 {
-        return Err("Notepad key must be 1 to 80 characters.".into());
-    }
-    if key.contains(['\n', '\r']) {
-        return Err("Notepad key cannot contain line breaks.".into());
-    }
-    if value.len() > MAX_NOTEPAD_VALUE_BYTES {
-        return Err("Each notepad entry can hold at most 16 KB.".into());
-    }
+    if key.is_empty() || key.len() > 80 { return Err("Notepad key must be 1 to 80 characters.".into()); }
+    if key.contains(['\n', '\r']) { return Err("Notepad key cannot contain line breaks.".into()); }
+    if value.len() > MAX_NOTEPAD_VALUE_BYTES { return Err("Each notepad entry can hold at most 16 KB.".into()); }
     Ok(())
 }
 
 fn parse_notepad(v: &Value, existing: Option<&BTreeMap<String, String>>) -> Result<BTreeMap<String, String>, String> {
-    if v.is_null() {
-        return Ok(existing.cloned().unwrap_or_default());
-    }
+    if v.is_null() { return Ok(existing.cloned().unwrap_or_default()); }
     let obj = v.as_object().ok_or("Notepad must be a key-value object.")?;
     if obj.len() > MAX_NOTEPAD_KEYS {
         return Err(format!("Notepad allows at most {MAX_NOTEPAD_KEYS} keys per routine."));
@@ -1203,24 +1155,6 @@ fn parse_notepad(v: &Value, existing: Option<&BTreeMap<String, String>>) -> Resu
         return Err("Notepad exceeds the 64 KB limit for this routine.".into());
     }
     Ok(map)
-}
-
-fn set_opt_str(body: &Value, key: &str, slot: &mut Option<String>) {
-    if body.get(key).is_some() {
-        *slot = opt_str(&body[key]);
-    }
-}
-
-fn set_bool(body: &Value, key: &str, slot: &mut bool) {
-    if let Some(b) = body[key].as_bool() {
-        *slot = b;
-    }
-}
-
-fn set_u32_cap(body: &Value, key: &str, max: u64, slot: &mut u32) {
-    if let Some(n) = body[key].as_u64() {
-        *slot = n.min(max) as u32;
-    }
 }
 
 fn build_routine_from_body(existing: Option<Routine>, all: &[Routine], body: &Value, now: f64) -> Result<Routine, String> {
@@ -1247,24 +1181,12 @@ fn build_routine_from_body(existing: Option<Routine>, all: &[Routine], body: &Va
     } else {
         r.name = sanitize_single_line(&r.name, 120);
     }
-    if r.name.is_empty() {
-        return Err("Give this routine a name.".into());
-    }
-    if let Some(p) = body["prompt"].as_str() {
-        r.prompt = p.trim().to_string();
-    }
-    if r.prompt.is_empty() {
-        return Err("Write what this routine should do.".into());
-    }
-    if r.prompt.len() > 32 * 1024 {
-        return Err("Routine instructions can be at most 32 KB.".into());
-    }
-    if !body["schedule"].is_null() {
-        r.schedule = Schedule::from_json(&body["schedule"])?;
-    }
-    if let Some(b) = body["enabled"].as_bool() {
-        r.enabled = b;
-    }
+    if r.name.is_empty() { return Err("Give this routine a name.".into()); }
+    if let Some(p) = body["prompt"].as_str() { r.prompt = p.trim().to_string(); }
+    if r.prompt.is_empty() { return Err("Write what this routine should do.".into()); }
+    if r.prompt.len() > 32 * 1024 { return Err("Routine instructions can be at most 32 KB.".into()); }
+    if !body["schedule"].is_null() { r.schedule = Schedule::from_json(&body["schedule"])?; }
+    if let Some(b) = body["enabled"].as_bool() { r.enabled = b; }
     if let Some(arr) = body["skills"].as_array() {
         let mut seen = HashSet::new();
         r.skills = arr
@@ -1331,9 +1253,7 @@ fn build_routine_from_body(existing: Option<Routine>, all: &[Routine], body: &Va
     r.watch_backoff = body["watch_backoff"].as_bool().unwrap_or(r.watch_backoff)
         && matches!(r.schedule, Schedule::Interval { .. });
     set_bool(body, "worktree", &mut r.worktree);
-    if r.worktree && r.project.is_none() {
-        return Err("Pick a git project folder to use isolated worktrees.".into());
-    }
+    if r.worktree && r.project.is_none() { return Err("Pick a git project folder to use isolated worktrees.".into()); }
     set_u32_cap(body, "max_consecutive_failures", 20, &mut r.max_consecutive_failures);
     set_u32_cap(body, "max_run_minutes", 120, &mut r.max_run_minutes);
     r.notepad = parse_notepad(&body["notepad"], Some(&r.notepad))?;
@@ -1342,17 +1262,13 @@ fn build_routine_from_body(existing: Option<Routine>, all: &[Routine], body: &Va
         let mut seen = HashSet::new();
         for x in arr {
             let Some(cid) = x.as_str().map(str::trim).filter(|s| !s.is_empty()) else { continue };
-            if self_id.as_deref() == Some(cid) {
-                return Err("A routine cannot chain context from itself.".into());
-            }
+            if self_id.as_deref() == Some(cid) { return Err("A routine cannot chain context from itself.".into()); }
             if !all.iter().any(|x| x.id == cid) {
                 return Err(format!("Upstream routine `{cid}` was not found."));
             }
             if seen.insert(cid.to_string()) {
                 out.push(cid.to_string());
-                if out.len() >= MAX_CONTEXT_FROM {
-                    break;
-                }
+                if out.len() >= MAX_CONTEXT_FROM { break; }
             }
         }
         r.context_from = out;
@@ -1366,21 +1282,13 @@ fn build_routine_from_body(existing: Option<Routine>, all: &[Routine], body: &Va
         existing_next = prev_next;
         let reopened = (!prev_en && r.enabled) || (r.circuit_open && r.max_consecutive_failures == 0);
         if reopened {
-            if r.last_status.as_deref() == Some("circuit_open") {
-                r.last_status = None;
-            }
-            if r.circuit_open {
-                r.last_error = None;
-            }
+            if r.last_status.as_deref() == Some("circuit_open") { r.last_status = None; }
+            if r.circuit_open { r.last_error = None; }
             r.consecutive_failures = 0;
             r.circuit_open = false;
         }
-        if pre_check_changed {
-            r.last_digest = None;
-        }
-        if !schedule_unchanged || pre_check_changed || !r.watch_backoff || reopened {
-            r.backoff_step = 0;
-        }
+        if pre_check_changed { r.last_digest = None; }
+        if !schedule_unchanged || pre_check_changed || !r.watch_backoff || reopened { r.backoff_step = 0; }
     }
     r.updated_at = now;
     r.next_run_at = if !r.enabled || r.circuit_open {
@@ -1407,9 +1315,7 @@ fn window_applies(window: &Value, pinned_model: Option<&str>) -> bool {
 /// at >=99% utilization with a future reset time.
 pub fn quota_hold_until_in(limits_state: &Value, ai: &str, pinned_model: Option<&str>, now: f64) -> Option<f64> {
     let accounts: Vec<&Value> = limits_state["accounts"].as_array()?.iter().filter(|a| a["ai"].as_str() == Some(ai)).collect();
-    if accounts.is_empty() {
-        return None;
-    }
+    if accounts.is_empty() { return None; }
     let mut earliest_reset: Option<f64> = None;
     for acc in accounts {
         let windows = acc["windows"].as_array()?;
@@ -1474,12 +1380,8 @@ fn run_pre_check_with_timeout(cmd_str: &str, cwd: &Path, timeout: Duration) -> P
 /// Evaluates whether a scheduled run should skip waking the AI agent based on the pre-check result.
 /// Returns `Some(reason)` when the AI turn should be skipped (zero tokens spent).
 pub fn should_skip_pre_check(mode: &str, prev_digest: Option<&str>, res: &PreCheckResult) -> Option<String> {
-    if res.timed_out {
-        return None;
-    }
-    if mode == "on_nonzero" {
-        return (res.exit_code == 0).then(|| "Pre-check exited 0 (nothing failed).".into());
-    }
+    if res.timed_out { return None; }
+    if mode == "on_nonzero" { return (res.exit_code == 0).then(|| "Pre-check exited 0 (nothing failed).".into()); }
     if res.exit_code == 0 && prev_digest == Some(res.digest.as_str()) {
         return Some("Pre-check unchanged (digest matched).".into());
     }
@@ -1499,9 +1401,7 @@ fn check_tree_path_safe(trees_root: &Path, tree: &Path) -> Result<(), String> {
         return Err("Routine worktrees directory cannot be a symlink.".into());
     }
     if let Ok(md) = fs::symlink_metadata(tree) {
-        if md.file_type().is_symlink() {
-            return Err("Refusing to use symlinked routine worktree path.".into());
-        }
+        if md.file_type().is_symlink() { return Err("Refusing to use symlinked routine worktree path.".into()); }
         if let (Ok(root_canon), Ok(tree_canon)) = (fs::canonicalize(trees_root), fs::canonicalize(tree))
             && (!tree_canon.starts_with(&root_canon) || tree_canon == root_canon)
         {
@@ -1513,9 +1413,7 @@ fn check_tree_path_safe(trees_root: &Path, tree: &Path) -> Result<(), String> {
 
 fn git_common_dir(dir: &Path) -> Option<PathBuf> {
     let (ok, raw) = git_run(dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-    if !ok {
-        return None;
-    }
+    if !ok { return None; }
     let p = PathBuf::from(raw.trim());
     fs::canonicalize(&p).ok().or(Some(p))
 }
@@ -1524,20 +1422,14 @@ fn git_common_dir(dir: &Path) -> Option<PathBuf> {
 /// Verifies symlink containment and repository ownership; clean worktrees on the routine's branch with no unmerged
 /// commits fast-forward to current project `HEAD`, while dirty or ahead worktrees are preserved.
 pub fn prepare_worktree_in(trees_root: &Path, routine_id: &str, project_dir: &Path) -> Result<(PathBuf, String, bool), String> {
-    if !safe_routine_id(routine_id) {
-        return Err("Invalid routine identifier for worktree.".into());
-    }
+    if !safe_routine_id(routine_id) { return Err("Invalid routine identifier for worktree.".into()); }
     if !paths::on_local_disk(&project_dir.display().to_string()) {
         return Err("Routine project folder must be on a local disk.".into());
     }
     let (ok_repo, _) = git_run(project_dir, &["rev-parse", "--is-inside-work-tree"]);
-    if !ok_repo {
-        return Err("Routine project folder is not a git repository.".into());
-    }
+    if !ok_repo { return Err("Routine project folder is not a git repository.".into()); }
     let (ok_head, head_sha) = git_run(project_dir, &["rev-parse", "HEAD"]);
-    if !ok_head || head_sha.trim().is_empty() {
-        return Err("Routine project repository has no commit yet.".into());
-    }
+    if !ok_head || head_sha.trim().is_empty() { return Err("Routine project repository has no commit yet.".into()); }
     let proj_common = git_common_dir(project_dir).ok_or("Could not resolve project git repository.")?;
     let (head, branch, tree) = (head_sha.trim(), worktree_branch_name(routine_id), trees_root.join(routine_id));
     check_tree_path_safe(trees_root, &tree)?;
@@ -1554,9 +1446,7 @@ pub fn prepare_worktree_in(trees_root: &Path, routine_id: &str, project_dir: &Pa
                 if let Some(old_repo) = tree_common.and_then(|c| c.parent().map(Path::to_path_buf)) {
                     let _ = git_run(&old_repo, &["worktree", "remove", "--force", &tree.display().to_string()]);
                 }
-                if tree.exists() {
-                    let _ = fs::remove_dir_all(&tree);
-                }
+                if tree.exists() { let _ = fs::remove_dir_all(&tree); }
             } else {
                 let on_branch = git_run(&tree, &["symbolic-ref", "--short", "-q", "HEAD"]).1.trim() == branch;
                 let (ok_rev, rev_txt) = git_run(project_dir, &["rev-list", "--count", &format!("{head}..{branch}")]);
@@ -1576,9 +1466,7 @@ pub fn prepare_worktree_in(trees_root: &Path, routine_id: &str, project_dir: &Pa
         }
     }
 
-    if let Some(parent) = tree.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
+    if let Some(parent) = tree.parent() { let _ = fs::create_dir_all(parent); }
     check_tree_path_safe(trees_root, &tree)?;
     let _ = git_run(project_dir, &["worktree", "prune"]);
     let (ok_add, why) = git_run(project_dir, &["worktree", "add", "-q", "-B", &branch, &tree.display().to_string(), head]);
@@ -1591,19 +1479,13 @@ pub fn prepare_worktree_in(trees_root: &Path, routine_id: &str, project_dir: &Pa
 /// Removes a routine's isolated worktree only when it is non-symlinked, inside `trees_root`, on a local disk, and has
 /// no uncommitted changes.
 pub fn cleanup_worktree_in(trees_root: &Path, routine_id: &str, project_dir: &Path) {
-    if !safe_routine_id(routine_id) || !paths::on_local_disk(&project_dir.display().to_string()) {
-        return;
-    }
+    if !safe_routine_id(routine_id) || !paths::on_local_disk(&project_dir.display().to_string()) { return; }
     let tree = trees_root.join(routine_id);
-    if check_tree_path_safe(trees_root, &tree).is_err() || !tree.join(".git").exists() {
-        return;
-    }
+    if check_tree_path_safe(trees_root, &tree).is_err() || !tree.join(".git").exists() { return; }
     let (ok_st, st) = git_run(&tree, &["status", "--porcelain"]);
     if ok_st && st.trim().is_empty() {
         let _ = git_run(project_dir, &["worktree", "remove", "--force", &tree.display().to_string()]);
-        if tree.exists() && check_tree_path_safe(trees_root, &tree).is_ok() {
-            let _ = fs::remove_dir_all(&tree);
-        }
+        if tree.exists() && check_tree_path_safe(trees_root, &tree).is_ok() { let _ = fs::remove_dir_all(&tree); }
         let _ = git_run(project_dir, &["worktree", "prune"]);
     }
 }
@@ -1615,9 +1497,7 @@ fn save_notepad_system_entry(r: &mut Routine, key: &str, value: &str) {
     }
     let mut next = r.notepad.clone();
     next.insert(key.to_string(), trimmed);
-    if notepad_bytes(&next) <= MAX_NOTEPAD_TOTAL_BYTES {
-        r.notepad = next;
-    }
+    if notepad_bytes(&next) <= MAX_NOTEPAD_TOTAL_BYTES { r.notepad = next; }
 }
 
 /// Updates failure counters and circuit breaker state after a routine outcome (`ok`, `skipped`, `stopped`, `error`).
@@ -1644,9 +1524,7 @@ pub fn record_outcome_in(r: &mut Routine, status: &str, snippet: &str, now: f64)
                     format!("Circuit breaker opened after {} failures. Last error: {snippet}", r.consecutive_failures)
                 });
                 save_notepad_system_entry(r, "_circuit_tripped_at", &format!("{}", now as u64));
-                if !snippet.is_empty() {
-                    save_notepad_system_entry(r, "_last_failure", snippet);
-                }
+                if !snippet.is_empty() { save_notepad_system_entry(r, "_last_failure", snippet); }
                 true
             } else {
                 r.last_status = Some("error".into());
@@ -1694,9 +1572,7 @@ pub fn compose_prompt_with_context(
     if !r.context_from.is_empty() && !all.is_empty() {
         let mut total_bytes = 0usize;
         for up_id in &r.context_from {
-            if total_bytes >= UPSTREAM_TOTAL_CAP {
-                break;
-            }
+            if total_bytes >= UPSTREAM_TOTAL_CAP { break; }
             let Some(up) = all.iter().find(|x| x.id == *up_id && x.id != r.id) else { continue };
             let hdr = format!("[Upstream Routine Context: {} (last: {})]", up.name, up.last_status.as_deref().unwrap_or("ready"));
             let mut body = Vec::new();
@@ -1712,9 +1588,7 @@ pub fn compose_prompt_with_context(
                 }
             }
             total_bytes += up_bytes;
-            if !body.is_empty() {
-                sections.push(frame_untrusted(&hdr, "upstream_routine", &body.join("\n")));
-            }
+            if !body.is_empty() { sections.push(frame_untrusted(&hdr, "upstream_routine", &body.join("\n"))); }
         }
     }
     if let Some(pc) = pre_check {
@@ -1735,9 +1609,7 @@ pub fn compose_prompt_with_context(
 pub fn start_watcher() {
     thread::spawn(|| {
         loop {
-            if agents::shutting() {
-                return;
-            }
+            if agents::shutting() { return; }
             let (due_ids, dirty_notify) = {
                 let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
                 let now = paths::now_secs();
@@ -1746,9 +1618,7 @@ pub fn start_watcher() {
                 let mut track = |ts: f64| earliest = Some(earliest.map_or(ts, |e| e.min(ts)));
 
                 for r in &mut st.routines {
-                    if !r.enabled || r.circuit_open {
-                        continue;
-                    }
+                    if !r.enabled || r.circuit_open { continue; }
                     let Some(next) = r.next_run_at else {
                         if let Ok(Some(n)) = next_run_for_routine(r, now) {
                             r.next_run_at = Some(n);
@@ -1770,9 +1640,7 @@ pub fn start_watcher() {
                         next_run_for_routine(r, now).ok().flatten()
                     };
                     r.next_run_at = next_after;
-                    if let Some(na) = next_after {
-                        track(na);
-                    }
+                    if let Some(na) = next_after { track(na); }
                     dirty = true;
                     if now - next > grace_secs {
                         let msg = "Skipped missed run (past grace window).".to_string();
@@ -1791,9 +1659,7 @@ pub fn start_watcher() {
                         ready.push((r.id.clone(), "schedule".to_string()));
                     }
                 }
-                if dirty {
-                    save_to_dir(&dir(), &st.routines);
-                }
+                if dirty { save_to_dir(&dir(), &st.routines); }
                 if !ready.is_empty() {
                     (ready, dirty)
                 } else if dirty {
@@ -1818,9 +1684,7 @@ pub fn start_watcher() {
 }
 
 fn trigger_manual(id: &str) -> Value {
-    if id.is_empty() {
-        return err_json("Routine not found.");
-    }
+    if id.is_empty() { return err_json("Routine not found."); }
     match dispatch_routine(id, "manual") {
         Ok(()) => api_get(),
         Err(e) => err_json(e),
@@ -1839,44 +1703,32 @@ fn update_routine_and_notify(root: &Path, id: &str, f: impl FnOnce(&mut Routine)
             false
         }
     };
-    if updated {
-        notify_changed();
-    }
+    if updated { notify_changed(); }
     updated
+}
+
+fn set_error_status(r: &mut Routine, err: &str, finished_at: f64, count_failure: bool) {
+    if count_failure {
+        record_outcome_in(r, "error", err, finished_at);
+    } else {
+        r.last_status = Some("error".into());
+        r.last_error = Some(err.to_string());
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn abort_pending_run(
-    root: &Path,
-    id: &str,
-    pending_tag: &str,
-    run_id: String,
-    started_at: f64,
-    finished_at: f64,
-    trigger: &str,
-    err: &str,
-    wt_branch: Option<String>,
-    count_failure: bool,
+    root: &Path, id: &str, pending_tag: &str, run_id: String,
+    started_at: f64, finished_at: f64, trigger: &str, err: &str,
+    wt_branch: Option<String>, count_failure: bool,
 ) {
     update_routine_and_notify(root, id, |r| {
-        if r.running_chat_id.as_deref() != Some(pending_tag) {
-            return false;
-        }
+        if r.running_chat_id.as_deref() != Some(pending_tag) { return false; }
         r.running_chat_id = None;
-        if count_failure {
-            record_outcome_in(r, "error", err, finished_at);
-        } else {
-            r.last_status = Some("error".into());
-            r.last_error = Some(err.to_string());
-        }
+        set_error_status(r, err, finished_at, count_failure);
         r.push_run(RunRecord {
-            id: run_id,
-            started_at,
-            finished_at: Some(finished_at),
-            status: "error".into(),
-            trigger: trigger.into(),
-            error: Some(err.to_string()),
-            worktree_branch: wt_branch,
+            id: run_id, started_at, finished_at: Some(finished_at), status: "error".into(),
+            trigger: trigger.into(), error: Some(err.to_string()), worktree_branch: wt_branch,
             ..Default::default()
         });
         true
@@ -1901,14 +1753,10 @@ fn fail_started_run(root: &Path, id: &str, chat_id: &str, run_id: &str, err: &st
 
 fn commit_pre_check_started(root: &Path, id: &str, pc: &PreCheckResult) {
     update_routine_and_notify(root, id, |r| {
-        if !pc.timed_out && pc.exit_code == 0 {
-            r.last_digest = Some(pc.digest.clone());
-        }
+        if !pc.timed_out && pc.exit_code == 0 { r.last_digest = Some(pc.digest.clone()); }
         if r.watch_backoff {
             r.backoff_step = 0;
-            if r.enabled {
-                r.next_run_at = next_run_for_routine(r, paths::now_secs()).ok().flatten();
-            }
+            if r.enabled { r.next_run_at = next_run_for_routine(r, paths::now_secs()).ok().flatten(); }
         }
         true
     });
@@ -1934,20 +1782,17 @@ fn start_routine_turn(
         fail_started_run(root, routine_id, chat_id, run_id, "Could not start routine turn.");
         return false;
     }
-    if let Some(pc) = pre_check {
-        commit_pre_check_started(root, routine_id, pc);
-    }
+    if let Some(pc) = pre_check { commit_pre_check_started(root, routine_id, pc); }
     true
 }
 
 fn wait_routine_owned(routine_id: &str, chat_id: &str, mut pred: impl FnMut() -> bool) -> bool {
-    while !pred() {
-        if agents::shutting() || !routine_still_owns_chat(routine_id, chat_id) {
-            return false;
-        }
-        thread::sleep(Duration::from_millis(250));
+    loop {
+        let seq = *RUN_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
+        if pred() { return true; }
+        if agents::shutting() || !routine_still_owns_chat(routine_id, chat_id) { return false; }
+        wait_run_tick(seq, Duration::from_millis(250));
     }
-    true
 }
 
 fn dispatch_routine(id: &str, trigger: &str) -> Result<(), String> {
@@ -1975,9 +1820,7 @@ fn dispatch_routine(id: &str, trigger: &str) -> Result<(), String> {
             agents::get(cid).is_some_and(|a| a.busy())
         }
     });
-    if prev_busy {
-        return Err("This routine is already running.".into());
-    }
+    if prev_busy { return Err("This routine is already running.".into()); }
     let lim_state = (trigger == "schedule").then(limits::state);
     let (pending_tag, run_id) = (format!("pending-{}", paths::random_hex(3)), format!("run-{}", paths::random_hex(3)));
     let (routine_copy, all_snapshot) = {
@@ -2024,9 +1867,7 @@ fn dispatch_routine(id: &str, trigger: &str) -> Result<(), String> {
         {
             let end = paths::now_secs();
             update_routine_and_notify(&root, id, |r| {
-                if r.running_chat_id.as_deref() != Some(&pending_tag) {
-                    return false;
-                }
+                if r.running_chat_id.as_deref() != Some(&pending_tag) { return false; }
                 r.running_chat_id = None;
                 r.last_digest = Some(pc.digest.clone());
                 r.last_run_at = Some(now);
@@ -2106,9 +1947,7 @@ fn dispatch_routine(id: &str, trigger: &str) -> Result<(), String> {
 
     let chat_id = agent.id.clone();
     let still_claimed = update_routine_and_notify(&root, id, |r| {
-        if r.running_chat_id.as_deref() != Some(&pending_tag) {
-            return false;
-        }
+        if r.running_chat_id.as_deref() != Some(&pending_tag) { return false; }
         r.running_chat_id = Some(chat_id.clone());
         r.last_chat_id = Some(chat_id.clone());
         r.last_run_at = Some(now);
@@ -2177,13 +2016,9 @@ fn dispatch_routine(id: &str, trigger: &str) -> Result<(), String> {
         }
         let (mut last_ev, mut last_seen, mut timed_out, mut budget_hit) = (agent.last_activity(), Instant::now(), false, false);
         loop {
-            thread::sleep(Duration::from_secs(1));
-            if agents::shutting() {
-                return;
-            }
-            if !agent.busy() {
-                break;
-            }
+            let seq = *RUN_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
+            if agents::shutting() { return; }
+            if !agent.busy() { break; }
             let ev = agent.last_activity();
             if ev > last_ev {
                 last_ev = ev;
@@ -2199,6 +2034,7 @@ fn dispatch_routine(id: &str, trigger: &str) -> Result<(), String> {
                 agent.stop_with_helpers();
                 break;
             }
+            wait_run_tick(seq, Duration::from_secs(1));
         }
         let clean_snip = |s: &str| clamp_chars(&s.split_whitespace().collect::<Vec<_>>().join(" "), 240);
         let end = paths::now_secs();

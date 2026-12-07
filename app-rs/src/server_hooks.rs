@@ -38,8 +38,11 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     agents, paths, remote_common as rc, server_agents,
-    store_util::{backup_corrupt_bytes, clamp_chars, opt_str, parse_string_list, sanitize_single_line},
-    task_queue::{self, from_json_lenient, write_private_json_700},
+    store_util::{
+        backup_corrupt_bytes, clamp_chars, clean_opt_line, err_json, from_json_lenient, opt_str,
+        parse_string_list, sanitize_single_line, set_bool,
+    },
+    task_queue::{self, write_private_json_700},
     web_ui,
 };
 
@@ -114,16 +117,12 @@ pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
 
 /// Constant-time verification of a GitHub/generic `sha256=<hex>` HMAC-SHA256 signature header.
 pub fn verify_hmac_sha256(secret: &str, body: &[u8], sig_header: &str) -> bool {
-    if secret.is_empty() {
-        return false;
-    }
+    if secret.is_empty() { return false; }
     let trimmed = sig_header.trim();
     let Some(hex_part) = trimmed.strip_prefix("sha256=").or_else(|| trimmed.strip_prefix("SHA256=")) else {
         return false;
     };
-    if hex_part.len() != 64 || !hex_part.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return false;
-    }
+    if hex_part.len() != 64 || !hex_part.bytes().all(|b| b.is_ascii_hexdigit()) { return false; }
     let expected = rc::hex(&hmac_sha256(secret.as_bytes(), body));
     rc::same(&expected, &hex_part.to_ascii_lowercase())
 }
@@ -131,13 +130,9 @@ pub fn verify_hmac_sha256(secret: &str, body: &[u8], sig_header: &str) -> bool {
 /// Returns a safely masked display version of a secret string (e.g. `ab12••••ef89`).
 pub fn secret_masked(secret: &str) -> String {
     let trimmed = secret.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
+    if trimmed.is_empty() { return String::new(); }
     let chars: Vec<char> = trimmed.chars().collect();
-    if chars.len() <= 8 {
-        return "••••".to_string();
-    }
+    if chars.len() <= 8 { return "••••".to_string(); }
     let prefix: String = chars[..4].iter().collect();
     let suffix: String = chars[chars.len() - 4..].iter().collect();
     format!("{prefix}••••{suffix}")
@@ -150,9 +145,7 @@ fn looks_masked(s: &str) -> bool {
 /// Masks sensitive path tokens, userinfo, and query strings in outbound webhook URLs for UI display.
 fn mask_url_secret(url: &str) -> String {
     let trimmed = url.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
+    if trimmed.is_empty() { return String::new(); }
     let Some(scheme_end) = trimmed.find("://") else {
         return secret_masked(trimmed);
     };
@@ -210,9 +203,7 @@ fn resolve_updated_args(incoming: Vec<String>, existing: &[String]) -> Vec<Strin
                 {
                     return prev.clone();
                 }
-                if let Some(prev) = existing.iter().find(|p| redact_arg_credentials(p) == arg) {
-                    return prev.clone();
-                }
+                if let Some(prev) = existing.iter().find(|p| redact_arg_credentials(p) == arg) { return prev.clone(); }
             }
             arg
         })
@@ -234,12 +225,8 @@ fn mask_string_map(map: &BTreeMap<String, String>) -> Map<String, Value> {
 
 fn scrub_secrets(raw: &str, ch: &OutboundChannel) -> String {
     let mut out = raw.to_string();
-    if !ch.telegram_bot_token.is_empty() {
-        out = out.replace(&ch.telegram_bot_token, "[REDACTED]");
-    }
-    if !ch.url.is_empty() {
-        out = out.replace(&ch.url, &mask_url_secret(&ch.url));
-    }
+    if !ch.telegram_bot_token.is_empty() { out = out.replace(&ch.telegram_bot_token, "[REDACTED]"); }
+    if !ch.url.is_empty() { out = out.replace(&ch.url, &mask_url_secret(&ch.url)); }
     clamp_chars(&out, MAX_LAST_ERROR_CHARS)
 }
 
@@ -276,9 +263,7 @@ fn is_obfuscated_blocked_ipv4(host: &str) -> bool {
 /// When `allow_local` is false (webhooks & outbound alerts), also rejects loopback/private/unspecified hosts.
 fn validate_http_url_opts(raw: &str, allow_local: bool) -> Result<String, String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err("URL cannot be empty.".into());
-    }
+    if trimmed.is_empty() { return Err("URL cannot be empty.".into()); }
     if trimmed.chars().count() > MAX_URL_CHARS {
         return Err(format!("URL can be at most {MAX_URL_CHARS} characters."));
     }
@@ -294,17 +279,13 @@ fn validate_http_url_opts(raw: &str, allow_local: bool) -> Result<String, String
         return Err("URL must start with `http://` or `https://`.".into());
     };
     let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.contains('@') {
-        return Err("URL cannot contain embedded credentials (`@`).".into());
-    }
+    if authority.contains('@') { return Err("URL cannot contain embedded credentials (`@`).".into()); }
     let host = if authority.starts_with('[') {
         &authority[1..authority.find(']').ok_or("URL contains a malformed IPv6 host.")?]
     } else {
         authority.split(':').next().unwrap_or("")
     };
-    if host.is_empty() || host.starts_with('.') {
-        return Err("URL must contain a valid hostname.".into());
-    }
+    if host.is_empty() || host.starts_with('.') { return Err("URL must contain a valid hostname.".into()); }
     let host_lc = host.trim_end_matches('.').to_ascii_lowercase();
     let host_no_zone = host_lc.split('%').next().unwrap_or(&host_lc);
     if matches!(host_no_zone, "0.0.0.0" | "::" | "fd00:ec2::254")
@@ -326,9 +307,7 @@ fn validate_http_url_opts(raw: &str, allow_local: bool) -> Result<String, String
             (false, IpAddr::V4(v4)) => is_blocked_ipv4(v4),
             (false, IpAddr::V6(v6)) => is_blocked_ipv6(v6),
         };
-        if blocked {
-            return Err("Loopback, unspecified, and link-local/metadata addresses are not allowed.".into());
-        }
+        if blocked { return Err("Loopback, unspecified, and link-local/metadata addresses are not allowed.".into()); }
     }
     Ok(trimmed.to_string())
 }
@@ -420,9 +399,7 @@ fn validate_env_key(key: &str) -> Result<(), String> {
 }
 
 fn parse_args_list(v: &Value) -> Result<Vec<String>, String> {
-    if v.is_null() {
-        return Ok(Vec::new());
-    }
+    if v.is_null() { return Ok(Vec::new()); }
     let arr = v.as_array().ok_or("`args` must be an array of strings.")?;
     if arr.len() > MAX_ARGS {
         return Err(format!("MCP server can have at most {MAX_ARGS} arguments."));
@@ -430,9 +407,7 @@ fn parse_args_list(v: &Value) -> Result<Vec<String>, String> {
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
         let s = item.as_str().ok_or("Each MCP argument must be a string.")?;
-        if s.contains('\0') {
-            return Err("MCP arguments cannot contain NUL bytes.".into());
-        }
+        if s.contains('\0') { return Err("MCP arguments cannot contain NUL bytes.".into()); }
         out.push(clamp_chars(s, 1_024));
     }
     Ok(out)
@@ -448,9 +423,7 @@ fn parse_kv_map(
     validate_key: impl Fn(&str) -> Result<(), String>,
     validate_val: impl Fn(&str, &str) -> Result<(), String>,
 ) -> Result<BTreeMap<String, String>, String> {
-    if v.is_null() {
-        return Ok(BTreeMap::new());
-    }
+    if v.is_null() { return Ok(BTreeMap::new()); }
     let obj = v.as_object().ok_or_else(|| format!("`{field}` must be a JSON object of string key/value pairs."))?;
     if obj.len() > max_entries {
         return Err(format!("MCP server can define at most {max_entries} {item_label}s."));
@@ -509,13 +482,9 @@ fn parse_headers_map(v: &Value, existing: Option<&BTreeMap<String, String>>) -> 
 }
 
 fn parse_allowed_str(v: &Value, default: &str, allowed: &[&str], err_label: &str) -> Result<String, String> {
-    if v.is_null() {
-        return Ok(default.to_string());
-    }
+    if v.is_null() { return Ok(default.to_string()); }
     let raw = v.as_str().map(|s| s.trim().to_ascii_lowercase()).unwrap_or_default();
-    if raw.is_empty() {
-        return Ok(default.to_string());
-    }
+    if raw.is_empty() { return Ok(default.to_string()); }
     if allowed.contains(&raw.as_str()) {
         Ok(raw)
     } else {
@@ -536,9 +505,7 @@ fn default_events_vec() -> Vec<String> {
 }
 
 fn parse_outbound_events(v: &Value) -> Result<Vec<String>, String> {
-    if v.is_null() {
-        return Ok(default_events_vec());
-    }
+    if v.is_null() { return Ok(default_events_vec()); }
     let arr = v.as_array().ok_or("`events` must be an array of event names.")?;
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -548,20 +515,12 @@ fn parse_outbound_events(v: &Value) -> Result<Vec<String>, String> {
         if !VALID_OUTBOUND_EVENTS.contains(&norm.as_str()) {
             return Err(format!("Unknown notification event `{norm}`."));
         }
-        if seen.insert(norm.clone()) {
-            out.push(norm);
-        }
+        if seen.insert(norm.clone()) { out.push(norm); }
     }
     Ok(if out.is_empty() { default_events_vec() } else { out })
 }
 
-fn now_unix() -> i64 {
-    paths::now_secs().floor() as i64
-}
-
-fn clean_opt_line(v: &Value, max: usize) -> Option<String> {
-    opt_str(v).map(|s| sanitize_single_line(&s, max)).filter(|s| !s.is_empty())
-}
+fn now_unix() -> i64 { paths::now_secs().floor() as i64 }
 
 fn default_true() -> bool { true }
 fn default_priority() -> String { "normal".into() }
@@ -602,9 +561,7 @@ impl InboundWebhook {
     pub fn to_api_json(&self, include_secret: bool) -> Value {
         let mut obj = self.to_storage_json();
         if let Some(map) = obj.as_object_mut() {
-            if !include_secret {
-                map.remove("secret");
-            }
+            if !include_secret { map.remove("secret"); }
             let endpoint = format!("/api/hooks/in/{}", self.id);
             map.insert("secret_masked".into(), json!(secret_masked(&self.secret)));
             map.insert("endpoint".into(), json!(endpoint));
@@ -618,9 +575,7 @@ impl InboundWebhook {
         h.id = h.id.trim().to_string();
         h.name = sanitize_single_line(&h.name, MAX_NAME_CHARS);
         h.secret = h.secret.trim().to_string();
-        if h.id.is_empty() || h.name.is_empty() || h.secret.is_empty() {
-            return None;
-        }
+        if h.id.is_empty() || h.name.is_empty() || h.secret.is_empty() { return None; }
         h.agent_id = h.agent_id.as_deref().map(|s| sanitize_single_line(s, 80)).filter(|s| !s.is_empty());
         h.project = h.project.as_deref().map(|s| sanitize_single_line(s, 1_024)).filter(|s| !s.is_empty());
         h.priority = parse_priority(&json!(h.priority), "normal").unwrap_or_else(|_| default_priority());
@@ -712,9 +667,7 @@ impl OutboundChannel {
         c.id = c.id.trim().to_string();
         c.name = sanitize_single_line(&c.name, MAX_NAME_CHARS);
         c.kind = c.kind.trim().to_ascii_lowercase();
-        if c.id.is_empty() || c.name.is_empty() || !VALID_OUTBOUND_KINDS.contains(&c.kind.as_str()) {
-            return None;
-        }
+        if c.id.is_empty() || c.name.is_empty() || !VALID_OUTBOUND_KINDS.contains(&c.kind.as_str()) { return None; }
         c.url = validate_outbound_url(&c.kind, &c.url).unwrap_or_default();
         c.telegram_bot_token = validate_telegram_bot_token(&c.telegram_bot_token).unwrap_or_default();
         c.telegram_chat_id = sanitize_single_line(&c.telegram_chat_id, 128);
@@ -766,9 +719,7 @@ impl McpIntegration {
     pub fn from_json(v: &Value) -> Option<Self> {
         let mut m: Self = from_json_lenient(v)?;
         m.id = m.id.trim().to_string();
-        if m.id.is_empty() {
-            return None;
-        }
+        if m.id.is_empty() { return None; }
         m.name = validate_mcp_name(&m.name).ok()?;
         let t = m.transport.trim().to_ascii_lowercase();
         m.transport = if VALID_MCP_TRANSPORTS.contains(&t.as_str()) { t } else { default_transport() };
@@ -786,9 +737,7 @@ impl McpIntegration {
 /// Normalizes a website domain or URL to a clean lowercase host (`instagram.com`, `app.notion.so`, `127.0.0.1`).
 pub fn normalize_cred_domain(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim().to_ascii_lowercase();
-    if trimmed.is_empty() {
-        return Err("Domain is required (e.g. instagram.com).".into());
-    }
+    if trimmed.is_empty() { return Err("Domain is required (e.g. instagram.com).".into()); }
     if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err("Domain cannot contain whitespace or control characters.".into());
     }
@@ -799,9 +748,7 @@ pub fn normalize_cred_domain(raw: &str) -> Result<String, String> {
     let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
     let host = if authority.starts_with('[') { authority } else { authority.split(':').next().unwrap_or("") };
     let clean = host.trim_start_matches('.').trim_end_matches('.');
-    if clean.is_empty() || clean.len() > 255 {
-        return Err("Enter a valid domain name (e.g. instagram.com).".into());
-    }
+    if clean.is_empty() || clean.len() > 255 { return Err("Enter a valid domain name (e.g. instagram.com).".into()); }
     Ok(clean.to_string())
 }
 
@@ -841,9 +788,7 @@ impl SiteCredential {
     pub fn from_json(v: &Value) -> Option<Self> {
         let mut c: Self = from_json_lenient(v)?;
         c.id = c.id.trim().to_string();
-        if c.id.is_empty() {
-            return None;
-        }
+        if c.id.is_empty() { return None; }
         c.domain = normalize_cred_domain(&c.domain).ok()?;
         let lbl = sanitize_single_line(&c.label, MAX_NAME_CHARS);
         c.label = if lbl.is_empty() { c.domain.clone() } else { lbl };
@@ -853,9 +798,7 @@ impl SiteCredential {
         c.totp_secret = sanitize_single_line(&c.totp_secret, 256);
         c.notes = clamp_chars(&c.notes, MAX_DESCRIPTION_CHARS);
         c.agent_ids = parse_string_list(&v["agent_ids"], MAX_AGENT_IDS, 80);
-        if v.get("updated_at").and_then(Value::as_i64).is_none() {
-            c.updated_at = c.created_at;
-        }
+        if v.get("updated_at").and_then(Value::as_i64).is_none() { c.updated_at = c.created_at; }
         Some(c)
     }
 }
@@ -882,10 +825,6 @@ fn load_unique<T>(
         .filter(|x| seen.insert(id_of(x).to_string()))
         .take(max)
         .collect()
-}
-
-fn err_json(msg: impl Into<String>) -> Value {
-    json!({"ok": false, "error": msg.into()})
 }
 
 #[derive(Serialize)]
@@ -1106,77 +1045,84 @@ impl HookStore {
         }
     }
 
-    fn set_bool(body: &Value, key: &str, dst: &mut bool) {
-        if let Some(b) = body.get(key).and_then(Value::as_bool) {
-            *dst = b;
+    fn prepare_upsert<T: Clone>(
+        list: &[T],
+        body: &Value,
+        is_create: bool,
+        max: usize,
+        full_msg: String,
+        missing_msg: &str,
+        not_found_msg: &str,
+        id_of: fn(&T) -> &str,
+        make_new: impl FnOnce() -> T,
+    ) -> Result<(Option<usize>, T), String> {
+        if is_create {
+            if list.len() >= max { return Err(full_msg); }
+            Ok((None, make_new()))
+        } else {
+            let id = opt_str(&body["id"]).ok_or(missing_msg)?;
+            let i = list.iter().position(|x| id_of(x) == id).ok_or(not_found_msg)?;
+            Ok((Some(i), list[i].clone()))
         }
+    }
+
+    fn update_masked_str(
+        body: &Value,
+        key: &str,
+        is_create: bool,
+        slot: &mut String,
+        validate: impl FnOnce(&str) -> Result<String, String>,
+    ) -> Result<(), String> {
+        if let Some(trimmed) = body.get(key).and_then(Value::as_str).map(str::trim) {
+            if is_create { *slot = trimmed.to_string(); }
+            else if !trimmed.is_empty() && !looks_masked(trimmed) { *slot = validate(trimmed)?; }
+        }
+        Ok(())
     }
 
     fn set_name(body: &Value, is_create: bool, dst: &mut String, create_err: &str, empty_err: &str) -> Result<(), String> {
         if is_create || body.get("name").and_then(Value::as_str).is_some() {
             *dst = sanitize_single_line(body["name"].as_str().unwrap_or(""), MAX_NAME_CHARS);
-            if dst.is_empty() {
-                return Err(if is_create { create_err } else { empty_err }.into());
-            }
+            if dst.is_empty() { return Err(if is_create { create_err } else { empty_err }.into()); }
         }
         Ok(())
     }
 
     fn upsert_inbound(&mut self, body: &Value, create_now: Option<i64>) -> Result<Value, String> {
         let is_create = create_now.is_some();
-        let (idx, mut hook) = if let Some(now) = create_now {
-            if self.inbound.len() >= MAX_INBOUND {
-                return Err(format!("Maximum of {MAX_INBOUND} inbound webhooks reached."));
-            }
-            (
-                None,
-                InboundWebhook {
-                    id: format!("hk_{}", rc::random_hex(6)),
-                    enabled: true,
-                    secret: rc::random_hex(32),
-                    priority: default_priority(),
-                    prompt_template: default_template(),
-                    verify_mode: default_verify_mode(),
-                    created_at: now,
-                    ..Default::default()
-                },
-            )
-        } else {
-            let id = opt_str(&body["id"]).ok_or("Missing webhook id.")?;
-            let i = self.inbound.iter().position(|h| h.id == id).ok_or("Inbound webhook not found.")?;
-            (Some(i), self.inbound[i].clone())
-        };
+        let (idx, mut hook) = Self::prepare_upsert(
+            &self.inbound, body, is_create, MAX_INBOUND,
+            format!("Maximum of {MAX_INBOUND} inbound webhooks reached."),
+            "Missing webhook id.", "Inbound webhook not found.", |h| &h.id,
+            || InboundWebhook {
+                id: format!("hk_{}", rc::random_hex(6)),
+                enabled: true,
+                secret: rc::random_hex(32),
+                priority: default_priority(),
+                prompt_template: default_template(),
+                verify_mode: default_verify_mode(),
+                created_at: create_now.unwrap_or(0),
+                ..Default::default()
+            },
+        )?;
         Self::set_name(body, is_create, &mut hook.name, "Webhook name is required (1 to 80 characters).", "Webhook name cannot be empty.")?;
-        Self::set_bool(body, "enabled", &mut hook.enabled);
-        if let Some(v) = body.get("agent_id") {
-            hook.agent_id = clean_opt_line(v, 80);
-        }
-        if let Some(v) = body.get("project") {
-            hook.project = clean_opt_line(v, 1_024);
-        }
-        if let Some(v) = body.get("priority") {
-            hook.priority = parse_priority(v, &hook.priority)?;
-        }
+        set_bool(body, "enabled", &mut hook.enabled);
+        if let Some(v) = body.get("agent_id") { hook.agent_id = clean_opt_line(v, 80); }
+        if let Some(v) = body.get("project") { hook.project = clean_opt_line(v, 1_024); }
+        if let Some(v) = body.get("priority") { hook.priority = parse_priority(v, &hook.priority)?; }
         if let Some(v) = body.get("prompt_template") {
-            hook.prompt_template = v
-                .as_str()
-                .filter(|s| !s.trim().is_empty())
-                .map(|s| clamp_chars(s, MAX_TEMPLATE_CHARS))
-                .unwrap_or_else(default_template);
+            hook.prompt_template = v.as_str().filter(|s| !s.trim().is_empty())
+                .map(|s| clamp_chars(s, MAX_TEMPLATE_CHARS)).unwrap_or_else(default_template);
         }
-        if let Some(v) = body.get("verify_cmd") {
-            hook.verify_cmd = clean_opt_line(v, task_queue::MAX_VERIFY_CMD_CHARS);
-        }
-        if let Some(v) = body.get("verify_mode") {
-            hook.verify_mode = parse_verify_mode(v, "none")?;
-        }
+        if let Some(v) = body.get("verify_cmd") { hook.verify_cmd = clean_opt_line(v, task_queue::MAX_VERIFY_CMD_CHARS); }
+        if let Some(v) = body.get("verify_mode") { hook.verify_mode = parse_verify_mode(v, "none")?; }
         if hook.verify_cmd.is_some() && (hook.verify_mode.is_empty() || hook.verify_mode == "none") {
             hook.verify_mode = "command".into();
         }
         if matches!(hook.verify_mode.as_str(), "command" | "command_then_critic") && hook.verify_cmd.is_none() {
             return Err("Provide `verify_cmd` when `verify_mode` uses command verification.".into());
         }
-        Self::set_bool(body, "worktree", &mut hook.worktree);
+        set_bool(body, "worktree", &mut hook.worktree);
         if hook.worktree && hook.project.is_none() {
             return Err("Set a project folder to enable isolated worktrees.".into());
         }
@@ -1201,27 +1147,20 @@ impl HookStore {
 
     fn upsert_outbound(&mut self, body: &Value, create_now: Option<i64>) -> Result<Value, String> {
         let is_create = create_now.is_some();
-        let (idx, mut ch) = if let Some(now) = create_now {
-            if self.outbound.len() >= MAX_OUTBOUND {
-                return Err(format!("Maximum of {MAX_OUTBOUND} outbound channels reached."));
-            }
-            (
-                None,
-                OutboundChannel {
-                    id: format!("ch_{}", rc::random_hex(6)),
-                    enabled: true,
-                    events: default_events_vec(),
-                    created_at: now,
-                    ..Default::default()
-                },
-            )
-        } else {
-            let id = opt_str(&body["id"]).ok_or("Missing channel id.")?;
-            let i = self.outbound.iter().position(|c| c.id == id).ok_or("Outbound channel not found.")?;
-            (Some(i), self.outbound[i].clone())
-        };
+        let (idx, mut ch) = Self::prepare_upsert(
+            &self.outbound, body, is_create, MAX_OUTBOUND,
+            format!("Maximum of {MAX_OUTBOUND} outbound channels reached."),
+            "Missing channel id.", "Outbound channel not found.", |c| &c.id,
+            || OutboundChannel {
+                id: format!("ch_{}", rc::random_hex(6)),
+                enabled: true,
+                events: default_events_vec(),
+                created_at: create_now.unwrap_or(0),
+                ..Default::default()
+            },
+        )?;
         Self::set_name(body, is_create, &mut ch.name, "Channel name is required (1 to 80 characters).", "Channel name cannot be empty.")?;
-        Self::set_bool(body, "enabled", &mut ch.enabled);
+        set_bool(body, "enabled", &mut ch.enabled);
         if is_create || body.get("kind").and_then(Value::as_str).is_some() {
             let k = body["kind"].as_str().unwrap_or("").trim().to_ascii_lowercase();
             if !VALID_OUTBOUND_KINDS.contains(&k.as_str()) {
@@ -1229,40 +1168,18 @@ impl HookStore {
             }
             ch.kind = k;
         }
-        if let Some(raw_url) = body.get("url").and_then(Value::as_str) {
-            let trimmed = raw_url.trim();
-            if is_create {
-                ch.url = trimmed.to_string();
-            } else if !trimmed.is_empty() && !looks_masked(trimmed) {
-                ch.url = validate_outbound_url(&ch.kind, trimmed)?;
-            }
-        }
-        if let Some(raw_tok) = body.get("telegram_bot_token").and_then(Value::as_str) {
-            let trimmed = raw_tok.trim();
-            if is_create {
-                ch.telegram_bot_token = trimmed.to_string();
-            } else if !trimmed.is_empty() && !looks_masked(trimmed) {
-                ch.telegram_bot_token = validate_telegram_bot_token(trimmed)?;
-            }
-        }
+        Self::update_masked_str(body, "url", is_create, &mut ch.url, |u| validate_outbound_url(&ch.kind, u))?;
+        Self::update_masked_str(body, "telegram_bot_token", is_create, &mut ch.telegram_bot_token, validate_telegram_bot_token)?;
         if let Some(raw_chat) = body.get("telegram_chat_id").and_then(Value::as_str) {
             ch.telegram_chat_id = sanitize_single_line(raw_chat, 128);
         }
-        if let Some(inb) = body.get("telegram_inbound").and_then(Value::as_bool) {
-            ch.telegram_inbound = inb;
-        }
-        if let Some(v) = body.get("telegram_allowed_chats") {
-            ch.telegram_allowed_chats = parse_string_list(v, MAX_ALLOWED_CHATS, 128);
-        }
+        set_bool(body, "telegram_inbound", &mut ch.telegram_inbound);
+        if let Some(v) = body.get("telegram_allowed_chats") { ch.telegram_allowed_chats = parse_string_list(v, MAX_ALLOWED_CHATS, 128); }
         if let Some(v) = body.get("telegram_agent_id") {
             ch.telegram_agent_id = if v.is_null() { None } else { clean_opt_line(v, 80) };
         }
-        if is_create || body.get("agent_ids").is_some() {
-            ch.agent_ids = parse_string_list(&body["agent_ids"], MAX_AGENT_IDS, 80);
-        }
-        if is_create || body.get("events").is_some() {
-            ch.events = parse_outbound_events(&body["events"])?;
-        }
+        if is_create || body.get("agent_ids").is_some() { ch.agent_ids = parse_string_list(&body["agent_ids"], MAX_AGENT_IDS, 80); }
+        if is_create || body.get("events").is_some() { ch.events = parse_outbound_events(&body["events"])?; }
         if ch.kind == "telegram" {
             ch.telegram_bot_token = validate_telegram_bot_token(&ch.telegram_bot_token)?;
             if ch.telegram_chat_id.is_empty() && (!ch.telegram_inbound || ch.telegram_allowed_chats.is_empty()) {
@@ -1294,27 +1211,19 @@ impl HookStore {
 
     fn upsert_mcp(&mut self, body: &Value, create_now: Option<i64>) -> Result<Value, String> {
         let is_create = create_now.is_some();
-        let (idx, existing, mut srv) = if let Some(now) = create_now {
-            if self.mcp_servers.len() >= MAX_MCP_SERVERS {
-                return Err(format!("Maximum of {MAX_MCP_SERVERS} MCP servers reached."));
-            }
-            (
-                None,
-                None,
-                McpIntegration {
-                    id: format!("mcp_{}", rc::random_hex(6)),
-                    enabled: true,
-                    transport: default_transport(),
-                    created_at: now,
-                    ..Default::default()
-                },
-            )
-        } else {
-            let id = opt_str(&body["id"]).ok_or("Missing MCP server id.")?;
-            let i = self.mcp_servers.iter().position(|m| m.id == id).ok_or("MCP server not found.")?;
-            let orig = self.mcp_servers[i].clone();
-            (Some(i), Some(orig.clone()), orig)
-        };
+        let (idx, mut srv) = Self::prepare_upsert(
+            &self.mcp_servers, body, is_create, MAX_MCP_SERVERS,
+            format!("Maximum of {MAX_MCP_SERVERS} MCP servers reached."),
+            "Missing MCP server id.", "MCP server not found.", |m| &m.id,
+            || McpIntegration {
+                id: format!("mcp_{}", rc::random_hex(6)),
+                enabled: true,
+                transport: default_transport(),
+                created_at: create_now.unwrap_or(0),
+                ..Default::default()
+            },
+        )?;
+        let existing = idx.map(|i| &self.mcp_servers[i]);
         if is_create || body.get("name").and_then(Value::as_str).is_some() {
             let name = validate_mcp_name(body["name"].as_str().unwrap_or(""))?;
             if self.mcp_servers.iter().enumerate().any(|(i, m)| Some(i) != idx && m.name == name) {
@@ -1322,63 +1231,39 @@ impl HookStore {
             }
             srv.name = name;
         }
-        Self::set_bool(body, "enabled", &mut srv.enabled);
+        set_bool(body, "enabled", &mut srv.enabled);
         if let Some(raw_t) = body.get("transport").and_then(Value::as_str) {
             let t = raw_t.trim().to_ascii_lowercase();
             if !(is_create && t.is_empty()) {
-                if !VALID_MCP_TRANSPORTS.contains(&t.as_str()) {
-                    return Err("MCP transport must be `stdio` or `http`.".into());
-                }
+                if !VALID_MCP_TRANSPORTS.contains(&t.as_str()) { return Err("MCP transport must be `stdio` or `http`.".into()); }
                 srv.transport = t;
             }
         }
-        if let Some(raw_cmd) = body.get("command").and_then(Value::as_str) {
-            srv.command = sanitize_single_line(raw_cmd, 512);
-        }
+        if let Some(raw_cmd) = body.get("command").and_then(Value::as_str) { srv.command = sanitize_single_line(raw_cmd, 512); }
         if let Some(v) = body.get("args") {
             let parsed = parse_args_list(v)?;
-            srv.args = match existing.as_ref() {
-                Some(orig) => resolve_updated_args(parsed, &orig.args),
-                None => parsed,
-            };
+            srv.args = match existing { Some(orig) => resolve_updated_args(parsed, &orig.args), None => parsed };
         }
-        if let Some(v) = body.get("env") {
-            srv.env = parse_env_map(v, existing.as_ref().map(|e| &e.env))?;
-        }
+        if let Some(v) = body.get("env") { srv.env = parse_env_map(v, existing.map(|e| &e.env))?; }
         if let Some(raw_url) = body.get("url").and_then(Value::as_str) {
             let trimmed = raw_url.trim();
-            if is_create {
-                srv.url = trimmed.to_string();
-            } else if trimmed.is_empty() {
-                srv.url.clear();
-            } else if !looks_masked(trimmed) && existing.as_ref().is_none_or(|e| trimmed != mask_url_secret(&e.url)) {
+            if is_create { srv.url = trimmed.to_string(); }
+            else if trimmed.is_empty() { srv.url.clear(); }
+            else if !looks_masked(trimmed) && existing.is_none_or(|e| trimmed != mask_url_secret(&e.url)) {
                 srv.url = validate_mcp_http_url(trimmed)?;
             }
         }
-        if let Some(v) = body.get("headers") {
-            srv.headers = parse_headers_map(v, existing.as_ref().map(|e| &e.headers))?;
-        }
-        if is_create || body.get("agent_ids").is_some() {
-            srv.agent_ids = parse_string_list(&body["agent_ids"], MAX_AGENT_IDS, 80);
-        }
+        if let Some(v) = body.get("headers") { srv.headers = parse_headers_map(v, existing.map(|e| &e.headers))?; }
+        if is_create || body.get("agent_ids").is_some() { srv.agent_ids = parse_string_list(&body["agent_ids"], MAX_AGENT_IDS, 80); }
         if let Some(raw_desc) = body.get("description").and_then(Value::as_str) {
             srv.description = sanitize_single_line(raw_desc, MAX_DESCRIPTION_CHARS);
         }
         if srv.transport == "stdio" {
-            if srv.command.is_empty() {
-                return Err("MCP `command` is required for stdio transport.".into());
-            }
-            if is_create {
-                srv.url.clear();
-                srv.headers.clear();
-            }
+            if srv.command.is_empty() { return Err("MCP `command` is required for stdio transport.".into()); }
+            if is_create { srv.url.clear(); srv.headers.clear(); }
         } else {
             srv.url = validate_mcp_http_url(&srv.url)?;
-            if is_create {
-                srv.command.clear();
-                srv.args.clear();
-                srv.env.clear();
-            }
+            if is_create { srv.command.clear(); srv.args.clear(); srv.env.clear(); }
         }
         let api_val = srv.to_api_json();
         self.upsert_save(idx, srv, false, |s| &mut s.mcp_servers)?;
@@ -1386,24 +1271,12 @@ impl HookStore {
     }
 
     fn upsert_cred(&mut self, body: &Value, now: i64, is_create: bool) -> Result<Value, String> {
-        let (idx, mut cred) = if is_create {
-            if self.site_credentials.len() >= MAX_SITE_CREDENTIALS {
-                return Err(format!("Maximum of {MAX_SITE_CREDENTIALS} saved logins reached."));
-            }
-            (
-                None,
-                SiteCredential {
-                    id: format!("cred_{}", rc::random_hex(6)),
-                    created_at: now,
-                    updated_at: now,
-                    ..Default::default()
-                },
-            )
-        } else {
-            let id = opt_str(&body["id"]).ok_or("Missing credential id.")?;
-            let i = self.site_credentials.iter().position(|c| c.id == id).ok_or("Saved login not found.")?;
-            (Some(i), self.site_credentials[i].clone())
-        };
+        let (idx, mut cred) = Self::prepare_upsert(
+            &self.site_credentials, body, is_create, MAX_SITE_CREDENTIALS,
+            format!("Maximum of {MAX_SITE_CREDENTIALS} saved logins reached."),
+            "Missing credential id.", "Saved login not found.", |c| &c.id,
+            || SiteCredential { id: format!("cred_{}", rc::random_hex(6)), created_at: now, updated_at: now, ..Default::default() },
+        )?;
         if is_create || body.get("domain").and_then(Value::as_str).is_some() {
             cred.domain = normalize_cred_domain(body["domain"].as_str().unwrap_or(""))?;
         }
@@ -1429,9 +1302,7 @@ impl HookStore {
         }
         if is_create {
             cred.password = clamp_chars(body["password"].as_str().unwrap_or(""), 1_024);
-            if cred.password.is_empty() {
-                return Err("Password is required.".into());
-            }
+            if cred.password.is_empty() { return Err("Password is required.".into()); }
         } else if let Some(raw_pw) = body.get("password").and_then(Value::as_str)
             && !raw_pw.is_empty()
             && !looks_masked(raw_pw)
@@ -1541,9 +1412,7 @@ fn tokenize_template(tpl: &str) -> Vec<TplToken<'_>> {
             .min_by_key(|&(pos, _, _)| pos);
         match best {
             Some((pos, len, kind)) => {
-                if pos > 0 {
-                    out.push(TplToken::Literal(&rest[..pos]));
-                }
+                if pos > 0 { out.push(TplToken::Literal(&rest[..pos])); }
                 out.push(match kind {
                     0 => TplToken::Event,
                     1 => TplToken::Payload,
@@ -1633,9 +1502,7 @@ pub fn render_webhook_prompt(template: &str, event: &str, raw_body: &[u8]) -> St
 
 fn extract_bearer(auth_header: &str) -> Option<&str> {
     let trimmed = auth_header.trim();
-    if trimmed.len() <= 7 {
-        return None;
-    }
+    if trimmed.len() <= 7 { return None; }
     let (prefix, rest) = trimmed.split_at(7);
     if prefix.eq_ignore_ascii_case("bearer ") {
         let tok = rest.trim();
@@ -1652,9 +1519,7 @@ fn verify_inbound_auth(
     hub_sig_header: &str,
     raw_body: &[u8],
 ) -> bool {
-    if secret.is_empty() {
-        return false;
-    }
+    if secret.is_empty() { return false; }
     let bearer_ok = extract_bearer(auth_header).is_some_and(|tok| rc::same(secret, tok));
     let header_ok = {
         let hs = hook_secret_header.trim();
@@ -1717,15 +1582,9 @@ fn prepare_inbound(
         "verify_mode": effective_verify_mode,
         "worktree": hook.worktree && hook.project.is_some(),
     });
-    if let Some(ref aid) = hook.agent_id {
-        req["agent_id"] = json!(aid);
-    }
-    if let Some(ref proj) = hook.project {
-        req["project"] = json!(proj);
-    }
-    if let Some(ref vcmd) = hook.verify_cmd {
-        req["verify_cmd"] = json!(vcmd);
-    }
+    if let Some(ref aid) = hook.agent_id { req["agent_id"] = json!(aid); }
+    if let Some(ref proj) = hook.project { req["project"] = json!(proj); }
+    if let Some(ref vcmd) = hook.verify_cmd { req["verify_cmd"] = json!(vcmd); }
 
     Ok(PreparedInbound { hook_id: hook.id.clone(), enqueue_req: req })
 }
@@ -1847,9 +1706,7 @@ pub fn record_webhook_failure(peer: &str) {
     }
     let q = map.entry(peer.to_string()).or_default();
     prune_rate_queue(q, now);
-    if q.len() < MAX_WEBHOOK_FAILS {
-        q.push_back(now);
-    }
+    if q.len() < MAX_WEBHOOK_FAILS { q.push_back(now); }
 }
 
 /// Clears recorded webhook failures for `peer` after a valid webhook delivery.
@@ -1922,16 +1779,15 @@ fn deliver_outbound(
     let (headline, text) = format_notification_text(event, agent_id, agent_name, task_title, detail);
 
     let post = |url: &str| agent.post(url).header("User-Agent", "fridae-server-hooks");
+    let post_kind = |kind: &str, payload: Value| -> Result<_, String> {
+        Ok(post(&validate_outbound_url(kind, &ch.url)?).send_json(payload))
+    };
     let resp = match ch.kind.as_str() {
-        "discord" => post(&validate_outbound_url("discord", &ch.url)?)
-            .send_json(json!({"content": clamp_chars(&text, 1_950)})),
-        "slack" => post(&validate_outbound_url("slack", &ch.url)?)
-            .send_json(json!({"text": clamp_chars(&text, 3_800)})),
+        "discord" => post_kind("discord", json!({"content": clamp_chars(&text, 1_950)}))?,
+        "slack" => post_kind("slack", json!({"text": clamp_chars(&text, 3_800)}))?,
         "telegram" => {
             let token = validate_telegram_bot_token(&ch.telegram_bot_token)?;
-            if ch.telegram_chat_id.is_empty() {
-                return Err("Telegram chat_id is missing.".into());
-            }
+            if ch.telegram_chat_id.is_empty() { return Err("Telegram chat_id is missing.".into()); }
             post(&format!("https://api.telegram.org/bot{token}/sendMessage"))
                 .send_json(json!({"chat_id": ch.telegram_chat_id, "text": clamp_chars(&text, 4_000)}))
         }
@@ -1939,19 +1795,12 @@ fn deliver_outbound(
             let url = validate_outbound_url("ntfy", &ch.url)?;
             let safe_title = sanitize_single_line(&headline, 180);
             let body_text = if detail.trim().is_empty() { headline.clone() } else { clamp_chars(detail.trim(), 3_500) };
-            post(&url)
-                .header("Title", &safe_title)
-                .header("Content-Type", "text/plain; charset=utf-8")
-                .send(body_text.as_str())
+            post(&url).header("Title", &safe_title).header("Content-Type", "text/plain; charset=utf-8").send(body_text.as_str())
         }
-        "webhook" => post(&validate_outbound_url("webhook", &ch.url)?).send_json(json!({
-            "event": event,
-            "agent_id": agent_id,
-            "agent_name": agent_name,
-            "task_title": task_title,
-            "detail": clamp_chars(detail.trim(), 4_000),
-            "timestamp": timestamp,
-        })),
+        "webhook" => post_kind("webhook", json!({
+            "event": event, "agent_id": agent_id, "agent_name": agent_name,
+            "task_title": task_title, "detail": clamp_chars(detail.trim(), 4_000), "timestamp": timestamp,
+        }))?,
         other => return Err(format!("Unsupported outbound channel kind `{other}`.")),
     };
 
@@ -1980,22 +1829,16 @@ fn record_outbound_results(results: Vec<(String, Result<(), String>)>, ts: i64) 
                 any = true;
             }
         }
-        if any {
-            let _ = s.save();
-        }
+        if any { let _ = s.save(); }
         any
     });
-    if updated {
-        notify_changed();
-    }
+    if updated { notify_changed(); }
 }
 
 /// Spawns a non-blocking background thread to deliver a task/agent event to every matching
 /// enabled outbound channel (gated on `crate::web_ui::ENABLED_ON_THIS_BUILD`).
 pub fn notify_task_event(event: &str, agent_id: &str, agent_name: &str, task_title: &str, detail: &str) {
-    if !web_ui::ENABLED_ON_THIS_BUILD {
-        return;
-    }
+    if !web_ui::ENABLED_ON_THIS_BUILD { return; }
     let targets: Vec<OutboundChannel> = with_store(|s| {
         s.outbound
             .iter()
@@ -2003,9 +1846,7 @@ pub fn notify_task_event(event: &str, agent_id: &str, agent_name: &str, task_tit
             .cloned()
             .collect()
     });
-    if targets.is_empty() {
-        return;
-    }
+    if targets.is_empty() { return; }
 
     let (event, agent_id, agent_name, task_title, detail) = (
         event.to_string(),
@@ -2031,9 +1872,7 @@ fn matching_agent_message_channels(channels: &[OutboundChannel], agent_id: &str,
     let scoped: Vec<OutboundChannel> = channels
         .iter()
         .filter(|ch| {
-            if !ch.enabled {
-                return false;
-            }
+            if !ch.enabled { return false; }
             if ch.kind == "telegram" {
                 !ch.telegram_chat_id.trim().is_empty()
                     && validate_telegram_bot_token(&ch.telegram_bot_token).is_ok()
@@ -2046,9 +1885,7 @@ fn matching_agent_message_channels(channels: &[OutboundChannel], agent_id: &str,
         })
         .cloned()
         .collect();
-    if !scoped.is_empty() {
-        return scoped;
-    }
+    if !scoped.is_empty() { return scoped; }
     channels.iter().filter(|ch| ch.enabled && ch.matches_agent(aid)).cloned().collect()
 }
 
@@ -2056,16 +1893,12 @@ fn matching_agent_message_channels(channels: &[OutboundChannel], agent_id: &str,
 /// Telegram bot (or matching outbound channel).
 pub fn send_agent_message(agent_id: &str, agent_name: &str, title: &str, text: &str) -> Result<usize, String> {
     let clean = text.trim();
-    if clean.is_empty() {
-        return Err("Message text cannot be empty.".into());
-    }
+    if clean.is_empty() { return Err("Message text cannot be empty.".into()); }
     if !web_ui::ENABLED_ON_THIS_BUILD {
         return Err("Agent messaging runs only on a headless Linux server (fridae-headless).".into());
     }
     let targets = with_store(|s| matching_agent_message_channels(&s.outbound, agent_id, agent_name));
-    if targets.is_empty() {
-        return Err("No enabled Telegram or notification channel is configured for this agent.".into());
-    }
+    if targets.is_empty() { return Err("No enabled Telegram or notification channel is configured for this agent.".into()); }
 
     let ts = now_unix();
     let mut sent = 0usize;
@@ -2074,25 +1907,19 @@ pub fn send_agent_message(agent_id: &str, agent_name: &str, title: &str, text: &
         let res = if ch.kind == "telegram" {
             validate_telegram_bot_token(&ch.telegram_bot_token).and_then(|token| {
                 let cid = ch.telegram_chat_id.trim();
-                if cid.is_empty() {
-                    return Err("Telegram chat_id is missing.".into());
-                }
+                if cid.is_empty() { return Err("Telegram chat_id is missing.".into()); }
                 telegram_send_message(&token, cid, clean);
                 Ok(())
             })
         } else {
             deliver_outbound(ch, "reminder", agent_id, agent_name, title, clean, ts)
         };
-        if res.is_ok() {
-            sent += 1;
-        }
+        if res.is_ok() { sent += 1; }
         results.push((ch.id.clone(), res));
     }
 
     record_outbound_results(results, ts);
-    if sent == 0 {
-        return Err("Failed to deliver message to any matching channel.".into());
-    }
+    if sent == 0 { return Err("Failed to deliver message to any matching channel.".into()); }
     Ok(sent)
 }
 
@@ -2108,13 +1935,9 @@ fn not_capable_json() -> Value {
 /// Synchronously sends a test notification to the specified outbound channel and updates its status.
 pub fn test_outbound_channel(id: &str) -> Value {
     #[cfg(not(test))]
-    if !crate::web_ui::ENABLED_ON_THIS_BUILD {
-        return not_capable_json();
-    }
+    if !crate::web_ui::ENABLED_ON_THIS_BUILD { return not_capable_json(); }
     let key = id.trim();
-    if key.is_empty() {
-        return err_json("Missing channel id.");
-    }
+    if key.is_empty() { return err_json("Missing channel id."); }
     let Some(ch) = with_store(|s| s.outbound.iter().find(|c| c.id == key).cloned()) else {
         return err_json("Outbound channel not found.");
     };
@@ -2148,9 +1971,7 @@ enum TelegramCommand {
 
 fn parse_telegram_command(raw_text: &str) -> TelegramCommand {
     let text = raw_text.trim();
-    if text.is_empty() {
-        return TelegramCommand::Ignore;
-    }
+    if text.is_empty() { return TelegramCommand::Ignore; }
     if let Some(rest) = text.strip_prefix('/') {
         let mut parts = rest.splitn(2, char::is_whitespace);
         let cmd = parts.next().unwrap_or("").split('@').next().unwrap_or("").to_ascii_lowercase();
@@ -2192,9 +2013,7 @@ fn split_telegram_chunks(text: &str, max_chars: usize) -> Vec<String> {
             .or_else(|| window.rfind(char::is_whitespace).filter(|&i| i >= min_pref))
             .unwrap_or(hard_byte);
         let (head, tail) = rest.split_at(split_at);
-        if !head.trim().is_empty() {
-            out.push(head.trim().to_string());
-        }
+        if !head.trim().is_empty() { out.push(head.trim().to_string()); }
         rest = tail.trim_start();
     }
     out
@@ -2249,9 +2068,7 @@ fn telegram_send_typing(bot_token: &str, chat_id: &str) {
 }
 
 fn telegram_send_message(bot_token: &str, chat_id: &str, text: &str) {
-    if chat_id.is_empty() {
-        return;
-    }
+    if chat_id.is_empty() { return; }
     for chunk in split_telegram_chunks(text, 4_000) {
         match telegram_post(bot_token, "sendMessage", OUTBOUND_TIMEOUT_SECS, json!({"chat_id": chat_id, "text": chunk})) {
             Ok(code) if !(200..300).contains(&code) => {
@@ -2286,12 +2103,8 @@ fn wait_with_typing<T>(
     mut poll: impl FnMut() -> Option<T>,
 ) -> Option<T> {
     loop {
-        if let Some(v) = poll() {
-            return Some(v);
-        }
-        if agents::shutting() {
-            return None;
-        }
+        if let Some(v) = poll() { return Some(v); }
+        if agents::shutting() { return None; }
         if started.elapsed() > max_wait {
             telegram_send_message(bot_token, chat_id, timeout_msg);
             return None;
@@ -2336,9 +2149,7 @@ fn run_telegram_agent_chat(bot_token: String, chat_id: String, target_agent_id: 
         return;
     }
 
-    if let Some(ref target_ai) = ag.ai {
-        let _ = chat.switch_ai(target_ai);
-    }
+    if let Some(ref target_ai) = ag.ai { let _ = chat.switch_ai(target_ai); }
     chat.set_pinned_model(ag.model.clone());
     let prompt = format!(
         "[From Telegram chat {chat_id}]\n{message}\n\n(The user messaged you directly on Telegram. Reply directly and concisely — your reply will be sent straight back to their Telegram chat.)"
@@ -2432,9 +2243,7 @@ fn handle_telegram_message(bot_token: &str, chat_id: &str, target_agent_id: Opti
             let mut req = json!({"action": "enqueue", "title": title, "prompt": safe_prompt, "priority": "normal"});
             if let Some((ref aid, _, ref proj)) = resolved {
                 req["agent_id"] = json!(aid);
-                if let Some(p) = proj {
-                    req["project"] = json!(p);
-                }
+                if let Some(p) = proj { req["project"] = json!(p); }
             }
             let resp = task_queue::handle_post(&req);
             if resp["ok"].as_bool() == Some(true) {
@@ -2481,9 +2290,7 @@ fn poll_telegram_channel(
 ) -> bool {
     let Ok(token) = validate_telegram_bot_token(&ch.telegram_bot_token) else { return false };
     let allowed_chats = ch.effective_telegram_allowed_chats();
-    if allowed_chats.is_empty() {
-        return false;
-    }
+    if allowed_chats.is_empty() { return false; }
     let token_key = telegram_token_key(&token);
     let offset = *offsets.lock().unwrap_or_else(|e| e.into_inner()).get(&token_key).unwrap_or(&0);
     let url = format!("https://api.telegram.org/bot{token}/getUpdates?timeout=15&offset={offset}");
@@ -2538,15 +2345,11 @@ fn poll_telegram_once(offsets: &mut HashMap<String, i64>, offsets_path: &Path) -
             .collect()
     });
 
-    if active.is_empty() {
-        return false;
-    }
+    if active.is_empty() { return false; }
 
     let agent = http_agent(TELEGRAM_POLL_TIMEOUT_SECS);
     let offsets_lock = Mutex::new(offsets);
-    if active.len() == 1 {
-        return poll_telegram_channel(&active[0], &agent, &offsets_lock, offsets_path);
-    }
+    if active.len() == 1 { return poll_telegram_channel(&active[0], &agent, &offsets_lock, offsets_path); }
 
     let got_any = std::sync::atomic::AtomicBool::new(false);
     thread::scope(|s| {
@@ -2567,9 +2370,12 @@ fn poll_telegram_once(offsets: &mut HashMap<String, i64>, offsets_path: &Path) -
 fn telegram_poller_loop() {
     let offsets_path = telegram_offsets_path();
     let mut offsets = load_telegram_offsets(&offsets_path);
-    loop {
+    while !crate::agents::shutting() {
         if !poll_telegram_once(&mut offsets, &offsets_path) {
-            thread::sleep(Duration::from_secs(5));
+            for _ in 0..20 {
+                if crate::agents::shutting() { return; }
+                thread::sleep(Duration::from_millis(250));
+            }
         }
     }
 }
@@ -2577,13 +2383,9 @@ fn telegram_poller_loop() {
 /// Starts the background Telegram inbound bot poller thread (idempotent).
 /// Strictly gated on `crate::web_ui::ENABLED_ON_THIS_BUILD` (no-op in tests and desktop builds).
 pub fn start_telegram_poller() {
-    if !web_ui::ENABLED_ON_THIS_BUILD {
-        return;
-    }
+    if !web_ui::ENABLED_ON_THIS_BUILD { return; }
     static STARTED: AtomicBool = AtomicBool::new(false);
-    if STARTED.swap(true, Ordering::SeqCst) {
-        return;
-    }
+    if STARTED.swap(true, Ordering::SeqCst) { return; }
     let _ = thread::Builder::new()
         .name("fridae-telegram-poller".into())
         .spawn(telegram_poller_loop);
@@ -2619,9 +2421,7 @@ pub fn extra_mcp_servers_from_with_creds(
                     && is_browser_mcp(&name, &srv.command)
                 {
                     safe_env.entry("FRIDAE_SITE_CREDS_FILE".into()).or_insert_with(|| cp.display().to_string());
-                    if !aid.is_empty() {
-                        safe_env.entry("FRIDAE_AGENT_ID".into()).or_insert_with(|| aid.to_string());
-                    }
+                    if !aid.is_empty() { safe_env.entry("FRIDAE_AGENT_ID".into()).or_insert_with(|| aid.to_string()); }
                 }
                 json!({"type": "stdio", "command": srv.command, "args": srv.args, "env": safe_env})
             }
@@ -2643,9 +2443,7 @@ pub fn extra_mcp_servers_from(servers: &[McpIntegration], agent_id: &str) -> Map
 /// Returns enabled MCP server integrations matching `agent_id` (or global `agent_ids.is_empty()`),
 /// formatted for Claude/Gemini/OpenCode MCP configs. Gated on `crate::web_ui::ENABLED_ON_THIS_BUILD`.
 pub fn extra_mcp_servers_for_agent(agent_id: &str) -> Map<String, Value> {
-    if !web_ui::ENABLED_ON_THIS_BUILD {
-        return Map::new();
-    }
+    if !web_ui::ENABLED_ON_THIS_BUILD { return Map::new(); }
     let creds = paths::private_dir().join(CREDENTIALS_FILE);
     with_store(|s| extra_mcp_servers_from_with_creds(&s.mcp_servers, agent_id, Some(&creds)))
 }
@@ -2748,9 +2546,7 @@ pub fn test_mcp_integration(id: &str) -> Value {
     let mut cmd = Command::new(&srv.command);
     cmd.args(&srv.args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     for (k, v) in &srv.env {
-        if validate_env_key(k).is_ok() {
-            cmd.env(k, v);
-        }
+        if validate_env_key(k).is_ok() { cmd.env(k, v); }
     }
     if is_browser_mcp(&srv.name, &srv.command) && !srv.env.contains_key("FRIDAE_SITE_CREDS_FILE") {
         cmd.env("FRIDAE_SITE_CREDS_FILE", paths::private_dir().join(CREDENTIALS_FILE));
@@ -2777,9 +2573,7 @@ pub fn test_mcp_integration(id: &str) -> Value {
     if let Some(out) = stdout {
         let _ = thread::Builder::new().name("mcp-probe-out".into()).spawn(move || {
             for line in BufReader::new(out).lines().map_while(Result::ok) {
-                if tx.send(line).is_err() {
-                    break;
-                }
+                if tx.send(line).is_err() { break; }
             }
         });
     }
@@ -2833,9 +2627,7 @@ pub fn list_json() -> Value {
 /// `test_outbound`, `create_mcp`, `update_mcp`, `delete_mcp`, `toggle_mcp`.
 pub fn handle_post(body: &Value) -> Value {
     #[cfg(not(test))]
-    if !crate::web_ui::ENABLED_ON_THIS_BUILD {
-        return not_capable_json();
-    }
+    if !crate::web_ui::ENABLED_ON_THIS_BUILD { return not_capable_json(); }
     match body["action"].as_str().unwrap_or("").trim() {
         "test_outbound" => match opt_str(&body["id"]) {
             Some(id) => test_outbound_channel(&id),
@@ -2848,9 +2640,7 @@ pub fn handle_post(body: &Value) -> Value {
         _ => {
             let now = now_unix();
             let resp = with_store(|s| s.handle_post(body, now));
-            if resp["ok"].as_bool() == Some(true) {
-                notify_changed();
-            }
+            if resp["ok"].as_bool() == Some(true) { notify_changed(); }
             resp
         }
     }
@@ -2892,9 +2682,7 @@ pub fn register_chat_agent(chat_id: &str, server_agent_id: &str) {
 
 /// Lookup custom MCP servers attached to the persistent server agent owning `chat_id` (headless Linux only).
 pub fn extra_mcp_servers_for_chat(chat_id: &str) -> Map<String, Value> {
-    if !crate::web_ui::ENABLED_ON_THIS_BUILD || chat_id.is_empty() {
-        return Map::new();
-    }
+    if !crate::web_ui::ENABLED_ON_THIS_BUILD || chat_id.is_empty() { return Map::new(); }
     let agent_id = CHAT_SERVER_AGENT
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -2906,9 +2694,7 @@ pub fn extra_mcp_servers_for_chat(chat_id: &str) -> Map<String, Value> {
                 .into_iter()
                 .find(|a| a.standing_chat_id.as_deref() == Some(chat_id) || a.chat_ids.iter().any(|c| c == chat_id))
                 .map(|a| a.id);
-            if let Some(ref aid) = found {
-                register_chat_agent(chat_id, aid);
-            }
+            if let Some(ref aid) = found { register_chat_agent(chat_id, aid); }
             found
         });
     // Regular chats still receive globally-enabled MCP integrations (`agent_ids.is_empty()`).

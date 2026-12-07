@@ -35,7 +35,7 @@ pub(crate) fn read_obj(path: &Path) -> Option<Value> { serde_json::from_str::<Va
 pub(crate) fn mtime(path: &Path) -> Option<SystemTime> { fs::metadata(path).and_then(|m| m.modified()).ok() }
 pub fn read_run(project: &Path) -> Option<Value> { read_obj(&run_file(project)) }
 fn seen_lock() -> MutexGuard<'static, HashMap<PathBuf, SystemTime>> { SEEN.lock().unwrap_or_else(|e| e.into_inner()) }
-fn err_json(e: impl std::fmt::Display) -> Value { json!({"ok": false, "error": e.to_string()}) }
+use crate::store_util::err_json;
 fn not_ours() -> Value { err_json("That is not one of your projects.") }
 pub(crate) fn answer(r: Result<Value, String>) -> Value { r.unwrap_or_else(err_json) }
 fn known_paths() -> Vec<String> { projects::list().iter().filter_map(|p| p["path"].as_str().map(str::to_string)).collect() }

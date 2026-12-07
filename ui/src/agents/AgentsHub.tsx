@@ -156,14 +156,22 @@ const WORKTREE_LABELS: Record<WorktreeMode, string> = {
 };
 
 function DrawerSec(p: { label: ComponentChildren; extra?: ComponentChildren; children: ComponentChildren }) {
+  return <div class="tq-drawer-sec"><div class="tq-drawer-lbl"><span>{p.label}</span>{p.extra}</div>{p.children}</div>;
+}
+
+const valOf = (e: Event) => (e.target as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement).value;
+
+function PresetRow(p: {
+  id: string; title: string; desc: string; value: number; options: [number, string][]; customLabel: string; onPick: (v: number) => void;
+}) {
+  const has = p.options.some(([v]) => v === p.value);
   return (
-    <div class="tq-drawer-sec">
-      <div class="tq-drawer-lbl">
-        <span>{p.label}</span>
-        {p.extra}
-      </div>
-      {p.children}
-    </div>
+    <SettingsRow labelFor={p.id} title={p.title} desc={p.desc} ctl={
+      <select id={p.id} class="r-sel ag-select-sm" value={String(p.value)} onChange={(e) => p.onPick(parseInt(valOf(e), 10) || 0)}>
+        {p.options.map(([v, label]) => <option key={v} value={String(v)}>{label}</option>)}
+        {!has && <option value={String(p.value)}>{p.customLabel}</option>}
+      </select>
+    } />
   );
 }
 
@@ -479,8 +487,6 @@ export function AgentsTab({
     const readyAccts = (((rawAi.accounts || {})[editEffectiveAi] || {}).accounts || []).filter((a: any) => a.ready);
     const showAcct = readyAccts.length > 0 || (draft.account !== "" && draft.account !== "__own__");
     const hasTokenPreset = TOKEN_CAP_OPTIONS.some(([v]) => v === draft.daily_token_cap);
-    const hasRunPreset = RUN_MINUTE_OPTIONS.some(([v]) => v === draft.max_run_minutes);
-    const hasCbPreset = CB_OPTIONS.some(([v]) => v === draft.max_consecutive_failures);
 
     return (
       <form class="ag-form" onSubmit={handleSave}>
@@ -490,9 +496,7 @@ export function AgentsTab({
             <p>Configure standing instructions, bound repositories, execution guardrails, persistent notepad, and learned reflections.</p>
           </div>
           <div class="ag-head-acts">
-            <button type="button" class="pill sm quiet" onClick={closeEditor}>
-              {I.back}<span>{editorRequest ? "Close" : "Back to agents"}</span>
-            </button>
+            <button type="button" class="pill sm quiet" onClick={closeEditor}>{I.back}<span>{editorRequest ? "Close" : "Back to agents"}</span></button>
           </div>
         </div>
 
@@ -501,18 +505,17 @@ export function AgentsTab({
         <Group title="Identity & Standing Persona" bare>
           <div class="sg ag-fields">
             <FormField id="ag-name" label="Name">
-              <input id="ag-name" type="text" class="field" placeholder="QA & Test Watcher" value={draft.name}
-                onInput={(e) => patchDraft({ name: (e.target as HTMLInputElement).value })} />
+              <input id="ag-name" type="text" class="field" placeholder="QA & Test Watcher"
+                value={draft.name} onInput={(e) => patchDraft({ name: valOf(e) })} />
             </FormField>
             <FormField id="ag-role" label="Role summary">
-              <input id="ag-role" type="text" class="field" placeholder="One-line summary of what this agent owns" value={draft.role_summary}
-                onInput={(e) => patchDraft({ role_summary: (e.target as HTMLInputElement).value })} />
+              <input id="ag-role" type="text" class="field" placeholder="One-line summary of what this agent owns"
+                value={draft.role_summary} onInput={(e) => patchDraft({ role_summary: valOf(e) })} />
             </FormField>
             <FormField id="ag-sys" label="Standing persona & instructions">
               <textarea id="ag-sys" class="field ag-textarea" rows={5}
                 placeholder="Describe how this agent investigates tasks, verifies edits, uses its notepad, and reports results..."
-                value={draft.system_prompt}
-                onInput={(e) => patchDraft({ system_prompt: (e.target as HTMLTextAreaElement).value })} />
+                value={draft.system_prompt} onInput={(e) => patchDraft({ system_prompt: valOf(e) })} />
             </FormField>
           </div>
         </Group>
@@ -547,7 +550,7 @@ export function AgentsTab({
               <FormField id="ag-path-in" label={allowPathInput ? "Server folder path" : "Project folder path"}>
                 <div class="ag-add-inline">
                   <input id="ag-path-in" type="text" class="field ag-mono-in" placeholder="/srv/projects/my-app"
-                    value={pathInput} onInput={(e) => setPathInput((e.target as HTMLInputElement).value)} onKeyDown={onEnter(addServerPath)} />
+                    value={pathInput} onInput={(e) => setPathInput(valOf(e))} onKeyDown={onEnter(addServerPath)} />
                   <button type="button" class="pill sm" onClick={addServerPath}>Add path</button>
                 </div>
               </FormField>
@@ -556,89 +559,71 @@ export function AgentsTab({
         </Group>
 
         <Group title="AI, Skills & Execution">
-          <SettingsRow
-            labelFor="ag-ai"
-            title="AI & model"
+          <SettingsRow labelFor="ag-ai" title="AI & model"
             desc="Choose which AI provider, model, and thinking effort this agent uses everywhere (chat, @director, Telegram, and jobs)."
-            ctlCls="ag-ai-ctl"
-            ctl={
-              <>
-                <select id="ag-ai" class="r-sel ag-select-sm" value={draft.ai}
-                  onChange={(e) => patchDraft({ ai: (e.target as HTMLSelectElement).value, account: "", model: "" })}>
-                  <option value="">Default ({aiName(aiCatalog?.defaultAi || "claude")})</option>
-                  {editAis.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+            ctlCls="ag-ai-ctl" ctl={
+            <>
+              <select id="ag-ai" class="r-sel ag-select-sm" value={draft.ai}
+                onChange={(e) => patchDraft({ ai: valOf(e), account: "", model: "" })}>
+                <option value="">Default ({aiName(aiCatalog?.defaultAi || "claude")})</option>
+                {editAis.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+              </select>
+              <select id="ag-model" class="r-sel ag-model-sel" aria-label="Model"
+                value={draft.model} onChange={(e) => patchDraft({ model: valOf(e) })}>
+                <option value="">{editDefaultModel.label ? `Default (${editDefaultModel.label})` : "Default model"}</option>
+                {editModels.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+                {hasCustomModel && <option value={draft.model}>{draft.model}</option>}
+              </select>
+              <select class="r-sel ag-select-xs" aria-label="Reasoning effort"
+                value={draft.effort} onChange={(e) => patchDraft({ effort: valOf(e) })}>
+                {EFFORT_OPTIONS.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+              </select>
+              {showAcct && (
+                <select class="r-sel ag-select-sm" aria-label="Account"
+                  value={draft.account} onChange={(e) => patchDraft({ account: valOf(e) })}>
+                  <option value="">Auto (best available)</option>
+                  <option value="__own__">
+                    {"Account 1" + (signIn[editEffectiveAi]?.who ? ` · ${signIn[editEffectiveAi].who}` : "")}
+                  </option>
+                  {readyAccts.map((a: any) => (
+                    <option key={a.name} value={a.name}>
+                      {`Account ${a.n}` + (signIn[a.id]?.who ? ` · ${signIn[a.id].who}` : "") + (a.used ? " · Out of usage" : "")}
+                    </option>
+                  ))}
                 </select>
-                <select id="ag-model" class="r-sel ag-model-sel" aria-label="Model" value={draft.model}
-                  onChange={(e) => patchDraft({ model: (e.target as HTMLSelectElement).value })}>
-                  <option value="">{editDefaultModel.label ? `Default (${editDefaultModel.label})` : "Default model"}</option>
-                  {editModels.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-                  {hasCustomModel && <option value={draft.model}>{draft.model}</option>}
-                </select>
-                <select class="r-sel ag-select-xs" aria-label="Reasoning effort" value={draft.effort}
-                  onChange={(e) => patchDraft({ effort: (e.target as HTMLSelectElement).value })}>
-                  {EFFORT_OPTIONS.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
-                </select>
-                {showAcct && (
-                  <select class="r-sel ag-select-sm" aria-label="Account" value={draft.account}
-                    onChange={(e) => patchDraft({ account: (e.target as HTMLSelectElement).value })}>
-                    <option value="">Auto (best available)</option>
-                    <option value="__own__">{"Account 1" + (signIn[editEffectiveAi]?.who ? ` · ${signIn[editEffectiveAi].who}` : "")}</option>
-                    {readyAccts.map((a: any) => (
-                      <option key={a.name} value={a.name}>
-                        {`Account ${a.n}` + (signIn[a.id]?.who ? ` · ${signIn[a.id].who}` : "") + (a.used ? " · Out of usage" : "")}
-                      </option>
-                    ))}
-                  </select>
-                )}
-              </>
-            }
-          />
-          <SettingsRow
-            labelFor="ag-full-auto"
-            title="Full auto"
+              )}
+            </>
+          } />
+          <SettingsRow labelFor="ag-full-auto" title="Full auto"
             desc="Allow this agent to execute tools and commands unattended while working queued tasks."
-            ctl={<Switch id="ag-full-auto" on={draft.full_auto} onChange={(full_auto) => patchDraft({ full_auto })} />}
-          />
-          <SettingsRow
-            title="Worktree isolation"
+            ctl={<Switch id="ag-full-auto" on={draft.full_auto} onChange={(full_auto) => patchDraft({ full_auto })} />} />
+          <SettingsRow title="Worktree isolation"
             desc="Isolate task edits in git worktrees so the agent never mutates your primary checkout."
             ctl={
               <Segmented<WorktreeMode> label="Worktree mode" pressed value={draft.worktree_mode}
                 onPick={(worktree_mode) => patchDraft({ worktree_mode })}
                 options={[{ value: "per_task", label: "Per task" }, { value: "always", label: "Always" }, { value: "off", label: "Off" }]} />
-            }
-          />
-          <SettingsRow
-            title="Concurrency"
-            desc="Maximum simultaneous tasks this agent can claim at once."
-            ctl={
-              <Segmented<number> label="Concurrency limit" pressed value={draft.concurrency}
-                onPick={(concurrency) => patchDraft({ concurrency })}
-                options={[1, 2, 3, 4].map((n) => ({ value: n, label: String(n) }))} />
-            }
-          />
+            } />
+          <SettingsRow title="Concurrency" desc="Maximum simultaneous tasks this agent can claim at once." ctl={
+            <Segmented<number> label="Concurrency limit" pressed value={draft.concurrency}
+              onPick={(concurrency) => patchDraft({ concurrency })}
+              options={[1, 2, 3, 4].map((n) => ({ value: n, label: String(n) }))} />
+          } />
           <div class="sr">
             <div class="ag-field">
-              <div class="ag-field-head">
-                <h3>Attached skills</h3>
-                <span class="ag-hint">Loaded into every task claimed by this agent.</span>
-              </div>
+              <div class="ag-field-head"><h3>Attached skills</h3><span class="ag-hint">Loaded into every task claimed by this agent.</span></div>
               {skillOptions.length > 0 && (
                 <div class="ag-chips">
                   {skillOptions.slice(0, 24).map((name) => {
                     const on = draft.skills.includes(name);
-                    return (
-                      <button type="button" key={name} class={"ag-chip" + (on ? " on" : "")}
-                        aria-pressed={on ? "true" : "false"} onClick={() => toggleItem("skills", name)}>
-                        /{name}
-                      </button>
-                    );
+                    return <button type="button" key={name} class={"ag-chip" + (on ? " on" : "")} aria-pressed={on ? "true" : "false"} onClick={() => toggleItem("skills", name)}>/{name}</button>;
                   })}
                 </div>
               )}
               <div class="ag-add-inline">
-                <input type="text" class="field" aria-label="Attach skill by name" placeholder="Attach skill by name (e.g. workflow)…"
-                  value={skillInput} onInput={(e) => setSkillInput((e.target as HTMLInputElement).value)} onKeyDown={onEnter(addSkillTag)} />
+                <input type="text" class="field" aria-label="Attach skill by name"
+                  placeholder="Attach skill by name (e.g. workflow)…" value={skillInput}
+                  onInput={(e) => setSkillInput(valOf(e))} onKeyDown={onEnter(addSkillTag)} />
                 <button type="button" class="pill sm" onClick={addSkillTag}>Attach</button>
               </div>
             </div>
@@ -646,51 +631,27 @@ export function AgentsTab({
         </Group>
 
         <Group title="Budgets & Guardrails">
-          <SettingsRow
-            labelFor="ag-tokcap"
-            title="Daily token cap"
-            desc="Pause claiming new tasks once this agent reaches its daily token ceiling. Set 0 for unlimited."
-            ctl={
-              <>
-                <select id="ag-tokcap" class="r-sel ag-select-sm"
-                  value={hasTokenPreset ? String(draft.daily_token_cap) : "custom"}
-                  onChange={(e) => {
-                    const v = (e.target as HTMLSelectElement).value;
-                    if (v !== "custom") patchDraft({ daily_token_cap: parseInt(v, 10) || 0 });
-                  }}>
-                  {TOKEN_CAP_OPTIONS.map(([v, label]) => <option key={v} value={String(v)}>{label}</option>)}
-                  {!hasTokenPreset && <option value="custom">{fmtTokens(draft.daily_token_cap)} tokens / day</option>}
-                </select>
-                <input type="number" min={0} step={50000} class="field ag-num-in" aria-label="Custom daily token cap"
-                  value={draft.daily_token_cap}
-                  onInput={(e) => patchDraft({ daily_token_cap: Math.max(0, parseInt((e.target as HTMLInputElement).value, 10) || 0) })} />
-              </>
-            }
-          />
-          <SettingsRow
-            labelFor="ag-maxmin"
-            title="Max run minutes"
+          <SettingsRow labelFor="ag-tokcap" title="Daily token cap" desc="Pause claiming new tasks once this agent reaches its daily token ceiling. Set 0 for unlimited." ctl={
+            <>
+              <select id="ag-tokcap" class="r-sel ag-select-sm" value={hasTokenPreset ? String(draft.daily_token_cap) : "custom"}
+                onChange={(e) => { const v = valOf(e); if (v !== "custom") patchDraft({ daily_token_cap: parseInt(v, 10) || 0 }); }}>
+                {TOKEN_CAP_OPTIONS.map(([v, label]) => <option key={v} value={String(v)}>{label}</option>)}
+                {!hasTokenPreset && <option value="custom">{fmtTokens(draft.daily_token_cap)} tokens / day</option>}
+              </select>
+              <input type="number" min={0} step={50000} class="field ag-num-in" aria-label="Custom daily token cap" value={draft.daily_token_cap}
+                onInput={(e) => patchDraft({ daily_token_cap: Math.max(0, parseInt(valOf(e), 10) || 0) })} />
+            </>
+          } />
+          <PresetRow id="ag-maxmin" title="Max run minutes"
             desc="Time ceiling per task execution before the agent checkpoints and stops."
-            ctl={
-              <select id="ag-maxmin" class="r-sel ag-select-sm" value={String(draft.max_run_minutes)}
-                onChange={(e) => patchDraft({ max_run_minutes: parseInt((e.target as HTMLSelectElement).value, 10) || 0 })}>
-                {RUN_MINUTE_OPTIONS.map(([v, label]) => <option key={v} value={String(v)}>{label}</option>)}
-                {!hasRunPreset && <option value={String(draft.max_run_minutes)}>{draft.max_run_minutes} minutes</option>}
-              </select>
-            }
-          />
-          <SettingsRow
-            labelFor="ag-cb"
-            title="Circuit breaker threshold"
+            value={draft.max_run_minutes} options={RUN_MINUTE_OPTIONS}
+            customLabel={`${draft.max_run_minutes} minutes`}
+            onPick={(max_run_minutes) => patchDraft({ max_run_minutes })} />
+          <PresetRow id="ag-cb" title="Circuit breaker threshold"
             desc="Automatically trip the circuit breaker and pause after repeated consecutive task failures."
-            ctl={
-              <select id="ag-cb" class="r-sel ag-select-sm" value={String(draft.max_consecutive_failures)}
-                onChange={(e) => patchDraft({ max_consecutive_failures: parseInt((e.target as HTMLSelectElement).value, 10) || 0 })}>
-                {CB_OPTIONS.map(([v, label]) => <option key={v} value={String(v)}>{label}</option>)}
-                {!hasCbPreset && <option value={String(draft.max_consecutive_failures)}>Trip after {draft.max_consecutive_failures} failures</option>}
-              </select>
-            }
-          />
+            value={draft.max_consecutive_failures} options={CB_OPTIONS}
+            customLabel={`Trip after ${draft.max_consecutive_failures} failures`}
+            onPick={(max_consecutive_failures) => patchDraft({ max_consecutive_failures })} />
         </Group>
 
         <Group title={`Persistent Notepad (${Object.keys(draft.notepad).length}/${effLimits.max_notepad_keys} keys · ${Math.ceil(noteBytes / 1024)}/${noteMaxKb} KB)`} bare>
@@ -700,11 +661,9 @@ export function AgentsTab({
               <div class="ag-np-list">
                 {Object.entries(draft.notepad).map(([k, v]) => (
                   <div class="ag-np-row" key={k}>
-                    <button type="button" class="ag-np-key" title={`Edit ${k}`}
-                      onClick={() => { setNpKey(k); setNpVal(v); setNpErr(""); }}>{k}</button>
+                    <button type="button" class="ag-np-key" title={`Edit ${k}`} onClick={() => { setNpKey(k); setNpVal(v); setNpErr(""); }}>{k}</button>
                     <span class="ag-np-val">{v}</span>
-                    <button type="button" class="ag-link-btn danger" disabled={npBusy}
-                      aria-label={`Remove notepad entry ${k}`} onClick={() => void handleNotepadDelete(k)}>Remove</button>
+                    <button type="button" class="ag-link-btn danger" disabled={npBusy} aria-label={`Remove notepad entry ${k}`} onClick={() => void handleNotepadDelete(k)}>Remove</button>
                   </div>
                 ))}
               </div>
@@ -712,9 +671,9 @@ export function AgentsTab({
             {npErr && <p class="ag-card-err">{npErr}</p>}
             <div class="ag-np-add">
               <input type="text" class="field ag-mono-in" aria-label="Notepad key" placeholder="Key (e.g. test_cmd)"
-                value={npKey} onInput={(e) => setNpKey((e.target as HTMLInputElement).value)} onKeyDown={onEnter(() => void handleNotepadSet())} />
+                value={npKey} onInput={(e) => setNpKey(valOf(e))} onKeyDown={onEnter(() => void handleNotepadSet())} />
               <input type="text" class="field" aria-label="Notepad value" placeholder="Value"
-                value={npVal} onInput={(e) => setNpVal((e.target as HTMLInputElement).value)} onKeyDown={onEnter(() => void handleNotepadSet())} />
+                value={npVal} onInput={(e) => setNpVal(valOf(e))} onKeyDown={onEnter(() => void handleNotepadSet())} />
               <button type="button" class="pill sm" disabled={npBusy} onClick={() => void handleNotepadSet()}>
                 {draft.notepad[npKey.trim()] !== undefined && npKey.trim() ? "Update" : "Add"}
               </button>
@@ -731,8 +690,7 @@ export function AgentsTab({
                   <div class="ag-ref-row" key={`${idx}-${text.slice(0, 24)}`}>
                     <span class="ag-ref-num">{String(idx + 1).padStart(2, "0")}</span>
                     <span class="ag-ref-txt">{text}</span>
-                    <button type="button" class="ag-link-btn danger" disabled={refBusy}
-                      aria-label={`Remove reflection ${idx + 1}`} onClick={() => void handleReflectionRemove(idx)}>Remove</button>
+                    <button type="button" class="ag-link-btn danger" disabled={refBusy} aria-label={`Remove reflection ${idx + 1}`} onClick={() => void handleReflectionRemove(idx)}>Remove</button>
                   </div>
                 ))}
               </div>
@@ -741,16 +699,14 @@ export function AgentsTab({
             <div class="ag-add-inline">
               <input type="text" class="field" aria-label="New reflection rule"
                 placeholder="Add a learned rule (e.g. Always run type checks before merging)…"
-                value={refInput} onInput={(e) => setRefInput((e.target as HTMLInputElement).value)} onKeyDown={onEnter(() => void handleReflectionAdd())} />
+                value={refInput} onInput={(e) => setRefInput(valOf(e))} onKeyDown={onEnter(() => void handleReflectionAdd())} />
               <button type="button" class="pill sm" disabled={refBusy || !refInput.trim()} onClick={() => void handleReflectionAdd()}>Add rule</button>
             </div>
           </div>
         </Group>
 
         <div class="ag-form-foot">
-          {draft.id && !confirmDelete && (
-            <button type="button" class="pill ag-danger-btn" onClick={() => setConfirmDelete(true)}>Delete</button>
-          )}
+          {draft.id && !confirmDelete && <button type="button" class="pill ag-danger-btn" onClick={() => setConfirmDelete(true)}>Delete</button>}
           {draft.id && confirmDelete && (
             <div class="ag-confirm-del">
               <span>Delete this agent?</span>
@@ -760,9 +716,7 @@ export function AgentsTab({
           )}
           <span class="grow"></span>
           <button type="button" class="pill" onClick={closeEditor}>Cancel</button>
-          <button type="submit" class="pill main" disabled={saving}>
-            {saving ? "Saving…" : draft.id ? "Save changes" : "Create agent"}
-          </button>
+          <button type="submit" class="pill main" disabled={saving}>{saving ? "Saving…" : draft.id ? "Save changes" : "Create agent"}</button>
         </div>
       </form>
     );
@@ -1006,16 +960,35 @@ export function TaskQueueTab({ machine, agents, tasks, loading, onReload, onOpen
             const worktreePending = !!task.worktree_branch && !task.worktree_merged && !task.worktree_discarded;
             const prio = task.priority || "normal";
 
+            const actBtns = (long: boolean) => (
+              <>
+                {canRetry && (
+                  <button type="button" class="pill sm" disabled={busy}
+                    onClick={() => void runTaskAction(task.id, "retry", "Task re-queued for retry.")}>
+                    {long ? "Retry task" : "Retry"}
+                  </button>
+                )}
+                {!long && canRequeue && (
+                  <button type="button" class="pill sm" disabled={busy}
+                    onClick={() => void runTaskAction(task.id, "requeue", "Task returned to queue.")}>
+                    Requeue
+                  </button>
+                )}
+                {canCancel && (
+                  <button type="button" class="pill sm" disabled={busy}
+                    onClick={() => void runTaskAction(task.id, "cancel", "Task cancelled.")}>
+                    {long ? "Cancel task" : "Cancel"}
+                  </button>
+                )}
+              </>
+            );
             return (
               <div class={"tq-item" + (open ? " open" : "")} key={task.id}>
                 <div class="tq-row">
                   <div class="tq-row-main">
                     <div class="tq-row-head">
                       <span class={`tq-prio-dot is-${prio}`} title={`Priority: ${priorityLabel(prio)}`} aria-label={`Priority ${priorityLabel(prio)}`} />
-                      <button type="button" class="tq-row-title" aria-expanded={open ? "true" : "false"}
-                        onClick={() => setSelectedId(open ? null : task.id)}>
-                        {task.title}
-                      </button>
+                      <button type="button" class="tq-row-title" aria-expanded={open ? "true" : "false"} onClick={() => setSelectedId(open ? null : task.id)}>{task.title}</button>
                       <span class={"ag-badge " + stateCls}>{taskStateLabel(task)}</span>
                       <span class="ag-chip-meta">{assignedAgent ? assignedAgent.name : assignedId || "Any agent"}</span>
                       {deps.length > 0 && <span class="ag-chip-meta is-warn" title={`Depends on: ${depTitles}`}>Depends on {deps.length}</span>}
@@ -1025,43 +998,31 @@ export function TaskQueueTab({ machine, agents, tasks, loading, onReload, onOpen
                         </span>
                       )}
                     </div>
-
                     <div class="tq-row-meta">
-                      <MetaItems
-                        sepCls="ag-sep-dot"
-                        items={[
-                          <span>{priorityLabel(prio)}</span>,
-                          task.project && <span title={task.project}>{shortPathName(task.project, machineProjects)}</span>,
-                          task.verify_mode && task.verify_mode !== "none" && <span>Verify: {VERIFY_LABELS[task.verify_mode]}</span>,
-                          !!task.created_at && <span>{formatShortTime(task.created_at)}</span>,
-                          dur && <span>{dur}</span>,
-                        ]}
-                      />
+                      <MetaItems sepCls="ag-sep-dot" items={[
+                        <span>{priorityLabel(prio)}</span>,
+                        task.project && <span title={task.project}>{shortPathName(task.project, machineProjects)}</span>,
+                        task.verify_mode && task.verify_mode !== "none" && <span>Verify: {VERIFY_LABELS[task.verify_mode]}</span>,
+                        !!task.created_at && <span>{formatShortTime(task.created_at)}</span>,
+                        dur && <span>{dur}</span>,
+                      ]} />
                     </div>
                   </div>
-
                   <div class="tq-row-acts">
-                    {task.chat_id && (
-                      <button type="button" class="pill sm" onClick={() => onOpenChat(qualifyId(machine, task.chat_id))}>
-                        {I.chat}<span>Open chat</span>
-                      </button>
-                    )}
-                    {canRetry && <button type="button" class="pill sm" disabled={busy} onClick={() => void runTaskAction(task.id, "retry", "Task re-queued for retry.")}>Retry</button>}
-                    {canRequeue && <button type="button" class="pill sm" disabled={busy} onClick={() => void runTaskAction(task.id, "requeue", "Task returned to queue.")}>Requeue</button>}
-                    {canCancel && <button type="button" class="pill sm" disabled={busy} onClick={() => void runTaskAction(task.id, "cancel", "Task cancelled.")}>Cancel</button>}
-                    <button type="button" class={"pill sm" + (open ? " main" : " quiet")} aria-expanded={open ? "true" : "false"}
+                    {task.chat_id && <button type="button" class="pill sm" onClick={() => onOpenChat(qualifyId(machine, task.chat_id))}>{I.chat}<span>Open chat</span></button>}
+                    {actBtns(false)}
+                    <button type="button" class={"pill sm" + (open ? " main" : " quiet")}
+                      aria-expanded={open ? "true" : "false"}
                       onClick={() => setSelectedId(open ? null : task.id)}>
                       {open ? "Hide" : "Details"}
                     </button>
                   </div>
                 </div>
-
                 {open && (
                   <div class="tq-drawer">
                     <DrawerSec label="Prompt" extra={task.project && <span class="ag-mono-in">{bare(task.project)}</span>}>
                       <p class="tq-drawer-text">{task.prompt}</p>
                     </DrawerSec>
-
                     {deps.length > 0 && (
                       <DrawerSec label="Dependencies">
                         <div class="ag-chips">
@@ -1072,35 +1033,18 @@ export function TaskQueueTab({ machine, agents, tasks, loading, onReload, onOpen
                         </div>
                       </DrawerSec>
                     )}
-
-                    {(task.result_summary || task.summary) && (
-                      <DrawerSec label="Summary">
-                        <p class="tq-drawer-text">{task.result_summary || task.summary}</p>
-                      </DrawerSec>
-                    )}
-
-                    {task.error && (
-                      <DrawerSec label="Error">
-                        <p class="tq-drawer-err">{task.error}</p>
-                      </DrawerSec>
-                    )}
-
+                    {(task.result_summary || task.summary) && <DrawerSec label="Summary"><p class="tq-drawer-text">{task.result_summary || task.summary}</p></DrawerSec>}
+                    {task.error && <DrawerSec label="Error"><p class="tq-drawer-err">{task.error}</p></DrawerSec>}
                     {(task.verify_cmd || task.last_verify_output) && (
                       <DrawerSec
-                        label={
-                          "Last verifier output" +
-                          (typeof task.verify_attempts === "number" && task.max_verify_attempts > 0
-                            ? ` (attempt ${task.verify_attempts}/${task.max_verify_attempts})`
-                            : "")
-                        }
-                        extra={task.verify_cmd && <code class="ag-mono-in">{task.verify_cmd}</code>}
-                      >
-                        {task.last_verify_output
-                          ? <pre class="tq-pre">{task.last_verify_output}</pre>
-                          : <p class="ag-hint">No verifier output recorded yet.</p>}
+                        label={"Last verifier output"
+                          + (typeof task.verify_attempts === "number" && task.max_verify_attempts > 0
+                              ? ` (attempt ${task.verify_attempts}/${task.max_verify_attempts})`
+                              : "")}
+                        extra={task.verify_cmd && <code class="ag-mono-in">{task.verify_cmd}</code>}>
+                        {task.last_verify_output ? <pre class="tq-pre">{task.last_verify_output}</pre> : <p class="ag-hint">No verifier output recorded yet.</p>}
                       </DrawerSec>
                     )}
-
                     {task.worktree_branch && (
                       <DrawerSec label="Worktree">
                         <div class="tq-wt-box">
@@ -1127,22 +1071,11 @@ export function TaskQueueTab({ machine, agents, tasks, loading, onReload, onOpen
                         </div>
                       </DrawerSec>
                     )}
-
                     <div class="tq-drawer-foot">
-                      {task.chat_id && (
-                        <button type="button" class="pill sm main" onClick={() => onOpenChat(qualifyId(machine, task.chat_id))}>
-                          {I.chat}<span>Open chat</span>
-                        </button>
-                      )}
-                      {canRetry && <button type="button" class="pill sm" disabled={busy} onClick={() => void runTaskAction(task.id, "retry", "Task re-queued for retry.")}>Retry task</button>}
-                      {canCancel && <button type="button" class="pill sm" disabled={busy} onClick={() => void runTaskAction(task.id, "cancel", "Task cancelled.")}>Cancel task</button>}
+                      {task.chat_id && <button type="button" class="pill sm main" onClick={() => onOpenChat(qualifyId(machine, task.chat_id))}>{I.chat}<span>Open chat</span></button>}
+                      {actBtns(true)}
                       <span class="grow"></span>
-                      {canDelete && (
-                        <button type="button" class="pill sm ag-danger-btn" disabled={busy}
-                          onClick={() => void runTaskAction(task.id, "delete", "Task removed.")}>
-                          Delete
-                        </button>
-                      )}
+                      {canDelete && <button type="button" class="pill sm ag-danger-btn" disabled={busy} onClick={() => void runTaskAction(task.id, "delete", "Task removed.")}>Delete</button>}
                     </div>
                   </div>
                 )}

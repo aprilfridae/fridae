@@ -802,7 +802,6 @@ export function RoutinesWindow() {
 
   return (
     <>
-      {/* Left .st-nav: Pure Agents sidebar */}
       <nav class="st-nav agp-nav" aria-label="Agents">
         <div class="side-head" data-drag><Brand /></div>
         <div class="st-nav-in agp-nav-in" ref={navListRef}>
@@ -817,9 +816,7 @@ export function RoutinesWindow() {
           {hasServer && servers.length > 1 && (
             <div class="agp-srv-pick">
               <select class="r-sel dir-srv-sel" aria-label="Target server" value={machine} onChange={(e) => {
-                setDirChatId(null);
-                setSelectedAgentId(null);
-                setSelectedChatId(null);
+                setDirChatId(null); setSelectedAgentId(null); setSelectedChatId(null);
                 setSelectedServerId((e.target as HTMLSelectElement).value);
               }}>
                 {servers.map((srv) => <option key={srv.id || "local"} value={srv.id}>{srv.name}</option>)}
@@ -829,24 +826,17 @@ export function RoutinesWindow() {
 
           {hasServer && (
             <>
-              <button
-                type="button"
-                id="agp-dir-pin"
+              <button type="button" id="agp-dir-pin"
                 class={"agp-dir-pin" + (isDirectorSelected && activeChatId === dirChatId ? " on agp-hi-on" : "")}
                 aria-current={isDirectorSelected && activeChatId === dirChatId ? "page" : undefined}
                 onClick={() => selectDirector()}
-                onContextMenu={(ev) => {
-                  if (!dirChatId) return;
-                  openChatCtxMenu(
-                    ev as unknown as MouseEvent, "dir-standing", director?.id || "__director__", dirChatId,
-                    director?.name || "Director", directorStatus === "working" || !!H.agents.get(dirChatId)?.busy
-                  );
-                }}
-              >
-                <span class="agp-dir-copy">
-                  <b>{director?.name || "Director"}</b>
-                  <small>{dirActiveJobs > 0 ? `${dirActiveJobs} active` : "Standing chat"}</small>
-                </span>
+                onContextMenu={(ev) =>
+                  dirChatId && openChatCtxMenu(
+                    ev as unknown as MouseEvent, "dir-standing", director?.id || "__director__",
+                    dirChatId, director?.name || "Director", directorStatus === "working" || !!H.agents.get(dirChatId)?.busy,
+                  )
+                }>
+                <span class="agp-dir-copy"><b>{director?.name || "Director"}</b><small>{dirActiveJobs > 0 ? `${dirActiveJobs} active` : "Standing chat"}</small></span>
                 {directorStatus === "working" || (isDirectorSelected && activeChatId === dirChatId && !!activeChatPane?.busy)
                   ? <span class="s-ind" aria-hidden="true"><Stars variant="mini" size={16} /></span>
                   : <span class="dot-live" aria-hidden="true"></span>}
@@ -854,90 +844,63 @@ export function RoutinesWindow() {
 
               {directorSpawnedChats.length > 0 && (
                 <div id="agp-dir-chats" class="agp-agent-chats" role="group" aria-label="Director chats">
-                  <ChatNavItems
-                    items={directorSpawnedChats}
-                    isParentSelected={isDirectorSelected}
-                    activeChatId={activeChatId}
-                    onSelect={(cid) => selectDirector(cid)}
-                    onContextMenu={(ev, cid, lbl, b) => openChatCtxMenu(ev, "chat", director?.id || "__director__", cid, lbl, b)}
-                  />
+                  <ChatNavItems items={directorSpawnedChats} isParentSelected={isDirectorSelected} activeChatId={activeChatId}
+                    onSelect={(cid) => selectDirector(cid)} onContextMenu={(ev, cid, lbl, b) => openChatCtxMenu(ev, "chat", director?.id || "__director__", cid, lbl, b)} />
                 </div>
               )}
 
               <div class="agp-sec-head">
                 <span>Agents</span>
-                <button type="button" id="agp-add-agent" class="agp-sec-add" title="New agent" aria-label="New agent"
-                  onClick={() => setDrawer("agent-new")}>{I.plusSm}</button>
+                <button type="button" id="agp-add-agent" class="agp-sec-add" title="New agent" aria-label="New agent" onClick={() => setDrawer("agent-new")}>{I.plusSm}</button>
               </div>
 
               <ul class="agp-agent-list" role="list">
-                {specialistAgents.length === 0 ? (
-                  <li class="agp-empty-nav"><span>No agents yet.</span></li>
-                ) : (
-                  specialistAgents.map((agent) => {
-                    const st = deriveAgentStatus(agent, tasks);
-                    const agentChats = agentChatsList(agent, machine);
-                    const isSelected = !isDirectorSelected && selectedAgent?.id === agent.id;
-                    const isExpanded = expandedAgents[agent.id] !== undefined ? expandedAgents[agent.id] : isSelected;
-                    const activeJobs = activeTaskCountForAgent(agent, tasks);
-                    const rowHiOn = isSelected && !(isExpanded && agentChats.some((c) => c.chatId === activeChatId));
-                    return (
-                      <li key={agent.id} class={"agp-agent-item" + (isSelected ? " sel" : "")}>
-                        <div class={"agp-agent-row" + (isSelected ? " on" : "") + (rowHiOn ? " agp-hi-on" : "")}>
-                          <button type="button" class="agp-tw" aria-expanded={isExpanded ? "true" : "false"}
-                            aria-label={(isExpanded ? "Collapse " : "Expand ") + agent.name}
-                            onClick={() => setExpandedAgents((prev) => ({ ...prev, [agent.id]: !isExpanded }))}>
-                            {Chevron}
-                          </button>
-                          <button type="button" class="agp-agent-btn" title={agent.role_summary || agent.name} onClick={() => selectAgent(agent)}>
-                            <b>{agent.name}</b>
-                            {activeJobs > 0 && <small class="agp-badge">{activeJobs}</small>}
-                            {st === "working"
-                              ? <span class="s-ind" aria-hidden="true"><Stars variant="mini" size={16} /></span>
-                              : <span class={"ag-dot " + agentStatusClass(st)} aria-hidden="true"></span>}
-                            <span class="agp-ai" aria-hidden="true"><AiLogo ai={agent.ai || aiCatalog?.defaultAi || "claude"} size={12} /></span>
-                          </button>
-                          <button type="button" class="agp-chat-add" title={"New chat with " + agent.name}
-                            aria-label={"New chat with " + agent.name} disabled={actionBusy}
-                            onClick={(e) => { e.stopPropagation(); void handleNewAgentChat(agent); }}>
-                            {I.plusSm}
-                          </button>
+                {specialistAgents.length === 0 ? <li class="agp-empty-nav"><span>No agents yet.</span></li> : specialistAgents.map((agent) => {
+                  const st = deriveAgentStatus(agent, tasks), agentChats = agentChatsList(agent, machine);
+                  const isSelected = !isDirectorSelected && selectedAgent?.id === agent.id;
+                  const isExpanded = expandedAgents[agent.id] !== undefined ? expandedAgents[agent.id] : isSelected;
+                  const activeJobs = activeTaskCountForAgent(agent, tasks);
+                  const rowHiOn = isSelected && !(isExpanded && agentChats.some((c) => c.chatId === activeChatId));
+                  return (
+                    <li key={agent.id} class={"agp-agent-item" + (isSelected ? " sel" : "")}>
+                      <div class={"agp-agent-row" + (isSelected ? " on" : "") + (rowHiOn ? " agp-hi-on" : "")}>
+                        <button type="button" class="agp-tw" aria-expanded={isExpanded ? "true" : "false"} aria-label={(isExpanded ? "Collapse " : "Expand ") + agent.name}
+                          onClick={() => setExpandedAgents((prev) => ({ ...prev, [agent.id]: !isExpanded }))}>{Chevron}</button>
+                        <button type="button" class="agp-agent-btn" title={agent.role_summary || agent.name} onClick={() => selectAgent(agent)}>
+                          <b>{agent.name}</b>
+                          {activeJobs > 0 && <small class="agp-badge">{activeJobs}</small>}
+                          {st === "working" ? (
+                            <span class="s-ind" aria-hidden="true"><Stars variant="mini" size={16} /></span>
+                          ) : (
+                            <span class={"ag-dot " + agentStatusClass(st)} aria-hidden="true"></span>
+                          )}
+                          <span class="agp-ai" aria-hidden="true"><AiLogo ai={agent.ai || aiCatalog?.defaultAi || "claude"} size={12} /></span>
+                        </button>
+                        <button type="button" class="agp-chat-add" title={"New chat with " + agent.name} aria-label={"New chat with " + agent.name} disabled={actionBusy}
+                          onClick={(e) => { e.stopPropagation(); void handleNewAgentChat(agent); }}>{I.plusSm}</button>
+                      </div>
+                      {isExpanded && (
+                        <div class="agp-agent-chats" role="group" aria-label={`Chats with ${agent.name}`}>
+                          {agentChats.length === 0 ? (
+                            <button type="button" class="agp-chat-empty" disabled={actionBusy} onClick={() => void handleNewAgentChat(agent)}>+ New chat</button>
+                          ) : (
+                            <ChatNavItems items={agentChats} isParentSelected={isSelected} activeChatId={activeChatId} skipStandingMenu
+                              onSelect={(cid) => selectAgent(agent, cid)} onContextMenu={(ev, cid, lbl, b) => openChatCtxMenu(ev, "chat", agent.id, cid, lbl, b)} />
+                          )}
                         </div>
-
-                        {isExpanded && (
-                          <div class="agp-agent-chats" role="group" aria-label={`Chats with ${agent.name}`}>
-                            {agentChats.length === 0 ? (
-                              <button type="button" class="agp-chat-empty" disabled={actionBusy} onClick={() => void handleNewAgentChat(agent)}>
-                                + New chat
-                              </button>
-                            ) : (
-                              <ChatNavItems
-                                items={agentChats}
-                                isParentSelected={isSelected}
-                                activeChatId={activeChatId}
-                                skipStandingMenu
-                                onSelect={(cid) => selectAgent(agent, cid)}
-                                onContextMenu={(ev, cid, lbl, b) => openChatCtxMenu(ev, "chat", agent.id, cid, lbl, b)}
-                              />
-                            )}
-                          </div>
-                        )}
-                      </li>
-                    );
-                  })
-                )}
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             </>
           )}
         </div>
         <div class="st-nav-foot">
-          <span class="ver">
-            {hasServer ? `${serverAgents.length} ${serverAgents.length === 1 ? "agent" : "agents"}` : serversLoading ? "Checking…" : "No server"}
-          </span>
+          <span class="ver">{hasServer ? `${serverAgents.length} ${serverAgents.length === 1 ? "agent" : "agents"}` : serversLoading ? "Checking…" : "No server"}</span>
         </div>
       </nav>
 
-      {/* Right .st-main: Exact same .top + PullBar component as Chat, over conversation + SideDrawer */}
       <div class="st-main agp-main" id="dir-shell">
         <header class="top agp-topbar" data-drag>
           <div class="dir-top-left">
@@ -947,78 +910,45 @@ export function RoutinesWindow() {
           </div>
           <span class="grow" />
           {hasServer && selectedAgent && selTripped && (
-            <button type="button" class="pill sm main" disabled={actionBusy} onClick={() => void postSelectedAgentAction("reset_circuit")}>
-              Reset circuit
-            </button>
+            <button type="button" class="pill sm main" disabled={actionBusy} onClick={() => void postSelectedAgentAction("reset_circuit")}>Reset circuit</button>
           )}
-          <button
-            type="button"
-            ref={moreBtnRef}
-            id="agent-actions"
-            class={"icon" + (menuOpen ? " on" : "")}
-            aria-label="More actions"
-            title="More actions"
-            aria-haspopup="menu"
-            aria-expanded={menuOpen ? "true" : "false"}
-            onClick={(ev) => { ev.stopPropagation(); menuByKeyRef.current = ev.detail === 0; setMenuOpen((v) => !v); }}
-          >
-            {MoreDots}
-          </button>
+          <button type="button" ref={moreBtnRef} id="agent-actions" class={"icon" + (menuOpen ? " on" : "")} aria-label="More actions" title="More actions"
+            aria-haspopup="menu" aria-expanded={menuOpen ? "true" : "false"}
+            onClick={(ev) => { ev.stopPropagation(); menuByKeyRef.current = ev.detail === 0; setMenuOpen((v) => !v); }}>{MoreDots}</button>
         </header>
 
-        <PullBar
-          keep="fridae-agent-head"
-          what="the agent's bar"
-          bar="chathead"
-          drawer={menuOpen ? {
-            w: 212,
-            h: "fit",
-            align: "right",
-            noFoot: true,
-            dismiss: () => setMenuOpen(false),
-            stay: "#agent-actions",
-            body: (
-              <div
-                ref={moreMenuRef}
-                class="top-morph-menu"
-                role="menu"
-                aria-label="Agent actions"
-                onKeyDown={(ev) => cycleMenuKey(moreMenuRef.current, ev, {
-                  onEscape: () => { setMenuOpen(false); moreBtnRef.current?.focus({ preventScroll: true }); },
-                  onTab: () => setMenuOpen(false),
-                })}
-              >
-                {hasServer && selectedAgent && !isDirectorSelected && (
-                  <button type="button" role="menuitem" tabIndex={-1} disabled={actionBusy}
-                    onClick={() => { setMenuOpen(false); void postSelectedAgentAction(selPaused ? "resume" : "pause"); }}>
-                    {selPaused ? "Resume" : "Pause"}
-                  </button>
-                )}
-                {hasServer && selectedAgent && (
-                  <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setMenuOpen(false); setDrawer("agent-edit"); }}>
-                    Edit
-                  </button>
-                )}
-                {hasServer && selectedAgent && <hr />}
-                {hasServer && (
-                  <button type="button" role="menuitem" tabIndex={-1} id="rt-tab-connections"
-                    onClick={() => { setMenuOpen(false); setDrawer(drawer === "connections" ? null : "connections"); }}>
-                    Connections
-                  </button>
-                )}
-                <button type="button" role="menuitem" tabIndex={-1} id="rt-tab-skills"
-                  onClick={() => { setMenuOpen(false); setDrawer(drawer === "skills" ? null : "skills"); }}>
-                  Skills
+        <PullBar keep="fridae-agent-head" what="the agent's bar" bar="chathead" drawer={menuOpen ? {
+          w: 212, h: "fit", align: "right", noFoot: true, dismiss: () => setMenuOpen(false), stay: "#agent-actions",
+          body: (
+            <div ref={moreMenuRef} class="top-morph-menu" role="menu" aria-label="Agent actions"
+              onKeyDown={(ev) => cycleMenuKey(moreMenuRef.current, ev, {
+                onEscape: () => { setMenuOpen(false); moreBtnRef.current?.focus({ preventScroll: true }); },
+                onTab: () => setMenuOpen(false),
+              })}>
+              {hasServer && selectedAgent && !isDirectorSelected && (
+                <button type="button" role="menuitem" tabIndex={-1} disabled={actionBusy}
+                  onClick={() => { setMenuOpen(false); void postSelectedAgentAction(selPaused ? "resume" : "pause"); }}>
+                  {selPaused ? "Resume" : "Pause"}
                 </button>
-              </div>
-            ),
-          } : null}
-        >
-          <div class="conv">
-            <span class="chat-title-text">
-              <span>{activeChatPane?.name && activeChatPane.name !== "New chat" ? activeChatPane.name : agentNameTitle}</span>
-            </span>
-          </div>
+              )}
+              {hasServer && selectedAgent && (
+                <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setMenuOpen(false); setDrawer("agent-edit"); }}>Edit</button>
+              )}
+              {hasServer && selectedAgent && <hr />}
+              {hasServer && (
+                <button type="button" role="menuitem" tabIndex={-1} id="rt-tab-connections"
+                  onClick={() => { setMenuOpen(false); setDrawer(drawer === "connections" ? null : "connections"); }}>
+                  Connections
+                </button>
+              )}
+              <button type="button" role="menuitem" tabIndex={-1} id="rt-tab-skills"
+                onClick={() => { setMenuOpen(false); setDrawer(drawer === "skills" ? null : "skills"); }}>
+                Skills
+              </button>
+            </div>
+          ),
+        } : null}>
+          <div class="conv"><span class="chat-title-text"><span>{activeChatPane?.name && activeChatPane.name !== "New chat" ? activeChatPane.name : agentNameTitle}</span></span></div>
           {activeChatPane && <ContextTop p={activeChatPane} />}
           {metaParts.length > 0 && <span class="meta">{metaParts.join(" · ")}</span>}
         </PullBar>
@@ -1027,194 +957,164 @@ export function RoutinesWindow() {
 
         <div class={"dir-workspace agp-workspace" + (hasServer ? " with-side" : "")}>
           <section class="dir-chat-pane" ref={chatPaneRef} aria-label={`${agentNameTitle} conversation`}>
-            {hasServer ? (
-              <>
-                <ChatTimeline
-                  tl={activeTl}
-                  relayoutRef={tlRelayoutRef}
-                  banner={chatBootErr ? <div class="rt-err-banner dir-boot-err" role="alert">{chatBootErr}</div> : null}
-                  empty={
-                    <div class="dir-welcome">
-                      <div class="dir-welcome-orb">{AgentIcon}</div>
-                      <h2>{agentNameTitle}</h2>
-                      <p>
-                        {selectedAgent?.role_summary ||
-                          (isDirectorSelected ? "Run jobs, schedule plans, or manage agents." : `Start a thread with ${agentNameTitle}.`)}
-                      </p>
-                      <div class="dir-suggestions">
-                        {quickPrompts.map((p) => (
-                          <button key={p} type="button" class="rt-chip" onClick={() => void submitMessage(p)}>{p}</button>
-                        ))}
-                      </div>
-                    </div>
-                  }
-                />
-
-                <div class="dock" ref={dockRef}>
-                  {askErr && <p class="rt-card-err dir-ask-err" role="alert">{askErr}</p>}
-                  <div class="composer">
-                    <div class="cm-glass" aria-hidden="true" />
-                    <div class="c-bar">
-                      <span class="c-picks">
-                        <span class="pick dir-model-pick">
-                          <button
-                            type="button"
-                            ref={modelBtnRef}
-                            id="dir-model-btn"
-                            class="chip model-chip"
-                            aria-haspopup="dialog"
-                            aria-expanded={modelPopOpen ? "true" : "false"}
-                            disabled={!selectedAgent}
-                            onClick={(ev) => {
-                              ev.stopPropagation();
-                              setModelPopOpen((v) => { if (!v) void refreshServerAiCatalog(machine); return !v; });
-                            }}
-                            title={[
-                              resolvedModel.effectiveAiLabel,
-                              curModelRow ? curModelRow.name : resolvedModel.effectiveModelLabel,
-                              effChoice?.on ? EFFORT_NAMES[effChoice.on] || wayName(effChoice.on) : "",
-                            ].filter(Boolean).join(" · ") + ". Press to change the AI, its model or the effort."}
-                          >
-                            <AiLogo ai={resolvedModel.effectiveAi} size={16} />
-                            <span class="model-name">{chipLabel}</span>
-                            {effChoice?.on && <span class="m-eff">{effortWord(effChoice.on)}</span>}
-                          </button>
-                        </span>
-                      </span>
-                      <span class="c-now" title={chatBusy ? activeChatPane?.now || "" : ""}>{composerNow}</span>
-                    </div>
-
-                    <div class="c-write">
-                      <textarea
-                        ref={composerRef}
-                        rows={1}
-                        aria-label={isDirectorSelected ? "Message Director" : `Message ${agentNameTitle}`}
-                        placeholder={
-                          chatBusy
-                            ? (followUp === "steer" ? `Steer while working (${MOD_KEY_LABEL} to queue)` : `Queue while working (${MOD_KEY_LABEL} to steer)`)
-                            : (isDirectorSelected ? "Message Director" : `Message ${agentNameTitle}`)
-                        }
-                        value={askText}
-                        disabled={askBusy}
-                        onInput={(e) => { setAskText((e.target as HTMLTextAreaElement).value); fitComposer(); }}
-                        onKeyDown={(e) => {
-                          if (e.isComposing) return;
-                          const mod = MAC ? e.metaKey : e.ctrlKey;
-                          const qItems = activeChatPane?.q?.items;
-                          if (e.key === "Enter" && mod && e.shiftKey && !e.altKey && Array.isArray(qItems) && qItems.length && !activeChatPane?.q?.paused) {
-                            e.preventDefault();
-                            void steerOldestQueued(activeChatPane);
-                          } else if (e.key === "ArrowUp" && e.altKey && !mod && !e.shiftKey && composerRef.current?.selectionStart === 0 && composerRef.current?.selectionEnd === 0 && Array.isArray(qItems) && qItems.length) {
-                            e.preventDefault();
-                            void editNewestQueuedLocal();
-                          } else if (e.key === "Enter" && mod && !e.shiftKey && !e.altKey && chatBusy && hasAskText) {
-                            e.preventDefault();
-                            void submitMessage(undefined, followUp !== "steer");
-                          } else if (e.key === "Enter" && !e.shiftKey && !mod) {
-                            e.preventDefault();
-                            void submitMessage();
-                          }
-                        }}
-                      />
-                      {chatBusy && hasAskText && (
-                        <button type="button" class="c-alt-send" disabled={askBusy}
-                          title={`${followUp === "steer" ? "Queue for next turn" : "Steer right now"} (${MOD_KEY_LABEL})`}
-                          onClick={() => void submitMessage(undefined, followUp !== "steer")}>
-                          {followUp === "steer" ? "Queue" : "Steer"}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        class={"send" + (showStop ? " stop" : chatBusy && followUp === "steer" ? " steer" : "")}
-                        aria-label={showStop ? "Stop" : chatBusy ? (followUp === "steer" ? "Steer now" : "Queue message") : "Send"}
-                        title={
-                          showStop ? "Stop"
-                          : chatBusy
-                            ? (followUp === "steer"
-                                ? `Steer right now (Enter). ${MOD_KEY_LABEL} queues instead.`
-                                : `Queue until it finishes (Enter). ${MOD_KEY_LABEL} steers now.`)
-                            : "Send"
-                        }
-                        disabled={!showStop && (askBusy || !hasAskText)}
-                        onClick={() => { if (showStop) stopActive(); else void submitMessage(); }}
-                      >
-                        <span class="stars" aria-hidden="true"></span>
-                        <svg class="i-send" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                          <path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" />
-                        </svg>
-                        <svg class="i-stop" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
-                          <rect width="12" height="12" rx="2.5" fill="currentColor" />
-                        </svg>
-                      </button>
-                    </div>
-
-                    <Sprout open={modelPopOpen && !!selectedAgent} cls="pop dir-pop-wrap" kind="model">
-                      {modelPopOpen && selectedAgent && (
-                        <div class="pop-in" ref={modelPopRef}>
-                          <div class={"menu picker" + (!effChoice && !acctChoice ? " own" : "")} role="dialog" aria-label="AI and model">
-                            <ModelPickerPanel
-                              ais={availableAis}
-                              ai={resolvedModel.effectiveAi}
-                              have={aiCatalog?.installed || {}}
-                              list={pickerRows}
-                              chosen={resolvedModel.effectiveModelId}
-                              eff={effChoice}
-                              aiStatus={aiCatalog?.rawAi}
-                              effortExtra={
-                                acctChoice ? (
-                                  <AccountSection
-                                    p={activeChatPane || null}
-                                    ai={resolvedModel.effectiveAi}
-                                    aiStatus={aiCatalog?.rawAi || {}}
-                                    machine={machine}
-                                    selectedName={selectedAgent?.account}
-                                    onPicked={(acct: Acct) => optimisticAgentUpdate(
-                                      { account: acct.name },
-                                      { account: acct.name },
-                                      "Could not save agent account.",
-                                      activeChatId
-                                        ? () => api(at(machine, "/api/chat-account"), { agent: bare(activeChatId), account: acct.name }).catch(() => ({ ok: false, error: "Could not switch account." }))
-                                        : undefined
-                                    )}
-                                  />
-                                ) : null
-                              }
-                              disabled={modelSaving}
-                              aiDisabled={chatBusy}
-                              notice={<ServerNotice machine={machine} ai={resolvedModel.effectiveAi} cat={aiCatalog} />}
-                              onSwitchAi={(nextAi) => {
-                                if (nextAi === resolvedModel.effectiveAi) return;
-                                if (chatBusy) {
-                                  setModelPopOpen(false);
-                                  modelBtnRef.current?.focus();
-                                  setAskErr("Wait until it finishes, or stop it, then switch.");
-                                  return;
-                                }
-                                void updateAgentModel(nextAi, null, null);
-                              }}
-                              onPickRow={(r) => {
-                                const picked = resolveRowPick(r, currentEffort, resolvedModel.effectiveModelId);
-                                void updateAgentModel(
-                                  resolvedModel.effectiveAi,
-                                  picked.id,
-                                  picked.effort !== undefined ? picked.effort : (selectedAgent.effort || null)
-                                );
-                              }}
-                              onPickEffort={(id) => effChoice?.pick(id)}
-                              aiTitle={(id, name, missing) =>
-                                (id === resolvedModel.effectiveAi ? `${agentNameTitle} uses ${name}.` : `Use ${name} for ${agentNameTitle}.`) +
-                                (chatBusy && id !== resolvedModel.effectiveAi ? " Wait for the current reply to finish before switching AI." : "") +
-                                (missing ? ` ${name} is not installed on ${activeServer?.name || "this server"}.` : "")
-                              }
-                            />
-                          </div>
-                        </div>
-                      )}
-                    </Sprout>
+            {hasServer ? <>
+              <ChatTimeline tl={activeTl} relayoutRef={tlRelayoutRef}
+                banner={chatBootErr ? <div class="rt-err-banner dir-boot-err" role="alert">{chatBootErr}</div> : null}
+                empty={
+                  <div class="dir-welcome">
+                    <div class="dir-welcome-orb">{AgentIcon}</div>
+                    <h2>{agentNameTitle}</h2>
+                    <p>{selectedAgent?.role_summary || (isDirectorSelected ? "Run jobs, schedule plans, or manage agents." : `Start a thread with ${agentNameTitle}.`)}</p>
+                    <div class="dir-suggestions">{quickPrompts.map((p) => <button key={p} type="button" class="rt-chip" onClick={() => void submitMessage(p)}>{p}</button>)}</div>
                   </div>
+                } />
+
+              <div class="dock" ref={dockRef}>
+                {askErr && <p class="rt-card-err dir-ask-err" role="alert">{askErr}</p>}
+                <div class="composer">
+                  <div class="cm-glass" aria-hidden="true" />
+                  <div class="c-bar">
+                    <span class="c-picks"><span class="pick dir-model-pick">
+                      <button type="button" ref={modelBtnRef} id="dir-model-btn" class="chip model-chip"
+                        aria-haspopup="dialog" aria-expanded={modelPopOpen ? "true" : "false"} disabled={!selectedAgent}
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          setModelPopOpen((v) => { if (!v) void refreshServerAiCatalog(machine); return !v; });
+                        }}
+                        title={[
+                          resolvedModel.effectiveAiLabel,
+                          curModelRow ? curModelRow.name : resolvedModel.effectiveModelLabel,
+                          effChoice?.on ? EFFORT_NAMES[effChoice.on] || wayName(effChoice.on) : "",
+                        ].filter(Boolean).join(" · ") + ". Press to change the AI, its model or the effort."}>
+                        <AiLogo ai={resolvedModel.effectiveAi} size={16} />
+                        <span class="model-name">{chipLabel}</span>
+                        {effChoice?.on && <span class="m-eff">{effortWord(effChoice.on)}</span>}
+                      </button>
+                    </span></span>
+                    <span class="c-now" title={chatBusy ? activeChatPane?.now || "" : ""}>{composerNow}</span>
+                  </div>
+
+                  <div class="c-write">
+                    <textarea ref={composerRef} rows={1}
+                      aria-label={isDirectorSelected ? "Message Director" : `Message ${agentNameTitle}`}
+                      placeholder={
+                        chatBusy
+                          ? (followUp === "steer"
+                              ? `Steer while working (${MOD_KEY_LABEL} to queue)`
+                              : `Queue while working (${MOD_KEY_LABEL} to steer)`)
+                          : (isDirectorSelected ? "Message Director" : `Message ${agentNameTitle}`)
+                      }
+                      value={askText} disabled={askBusy}
+                      onInput={(e) => { setAskText((e.target as HTMLTextAreaElement).value); fitComposer(); }}
+                      onKeyDown={(e) => {
+                        if (e.isComposing) return;
+                        const mod = MAC ? e.metaKey : e.ctrlKey, qItems = activeChatPane?.q?.items;
+                        if (
+                          e.key === "Enter" && mod && e.shiftKey && !e.altKey
+                          && Array.isArray(qItems) && qItems.length && !activeChatPane?.q?.paused
+                        ) {
+                          e.preventDefault();
+                          void steerOldestQueued(activeChatPane);
+                        } else if (
+                          e.key === "ArrowUp" && e.altKey && !mod && !e.shiftKey
+                          && composerRef.current?.selectionStart === 0
+                          && composerRef.current?.selectionEnd === 0
+                          && Array.isArray(qItems) && qItems.length
+                        ) {
+                          e.preventDefault();
+                          void editNewestQueuedLocal();
+                        } else if (e.key === "Enter" && mod && !e.shiftKey && !e.altKey && chatBusy && hasAskText) {
+                          e.preventDefault();
+                          void submitMessage(undefined, followUp !== "steer");
+                        } else if (e.key === "Enter" && !e.shiftKey && !mod) {
+                          e.preventDefault();
+                          void submitMessage();
+                        }
+                      }} />
+                    {chatBusy && hasAskText && (
+                      <button type="button" class="c-alt-send" disabled={askBusy}
+                        title={`${followUp === "steer" ? "Queue for next turn" : "Steer right now"} (${MOD_KEY_LABEL})`}
+                        onClick={() => void submitMessage(undefined, followUp !== "steer")}>
+                        {followUp === "steer" ? "Queue" : "Steer"}
+                      </button>
+                    )}
+                    <button type="button"
+                      class={"send" + (showStop ? " stop" : chatBusy && followUp === "steer" ? " steer" : "")}
+                      aria-label={showStop ? "Stop" : chatBusy ? (followUp === "steer" ? "Steer now" : "Queue message") : "Send"}
+                      title={
+                        showStop ? "Stop" : chatBusy
+                          ? (followUp === "steer"
+                              ? `Steer right now (Enter). ${MOD_KEY_LABEL} queues instead.`
+                              : `Queue until it finishes (Enter). ${MOD_KEY_LABEL} steers now.`)
+                          : "Send"
+                      }
+                      disabled={!showStop && (askBusy || !hasAskText)}
+                      onClick={() => { if (showStop) stopActive(); else void submitMessage(); }}>
+                      <span class="stars" aria-hidden="true"></span>
+                      <svg class="i-send" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+                        stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" />
+                      </svg>
+                      <svg class="i-stop" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                        <rect width="12" height="12" rx="2.5" fill="currentColor" />
+                      </svg>
+                    </button>
+                  </div>
+
+                  <Sprout open={modelPopOpen && !!selectedAgent} cls="pop dir-pop-wrap" kind="model">
+                    {modelPopOpen && selectedAgent && (
+                      <div class="pop-in" ref={modelPopRef}>
+                        <div class={"menu picker" + (!effChoice && !acctChoice ? " own" : "")}
+                          role="dialog" aria-label="AI and model">
+                          <ModelPickerPanel ais={availableAis} ai={resolvedModel.effectiveAi}
+                            have={aiCatalog?.installed || {}} list={pickerRows} chosen={resolvedModel.effectiveModelId}
+                            eff={effChoice} aiStatus={aiCatalog?.rawAi}
+                            effortExtra={acctChoice ? (
+                              <AccountSection p={activeChatPane || null} ai={resolvedModel.effectiveAi}
+                                aiStatus={aiCatalog?.rawAi || {}} machine={machine} selectedName={selectedAgent?.account}
+                                onPicked={(acct: Acct) => optimisticAgentUpdate(
+                                  { account: acct.name },
+                                  { account: acct.name },
+                                  "Could not save agent account.",
+                                  activeChatId
+                                    ? () => api(at(machine, "/api/chat-account"), { agent: bare(activeChatId), account: acct.name })
+                                        .catch(() => ({ ok: false, error: "Could not switch account." }))
+                                    : undefined,
+                                )} />
+                            ) : null}
+                            disabled={modelSaving} aiDisabled={chatBusy}
+                            notice={<ServerNotice machine={machine} ai={resolvedModel.effectiveAi} cat={aiCatalog} />}
+                            onSwitchAi={(nextAi) => {
+                              if (nextAi === resolvedModel.effectiveAi) return;
+                              if (chatBusy) {
+                                setModelPopOpen(false);
+                                modelBtnRef.current?.focus();
+                                setAskErr("Wait until it finishes, or stop it, then switch.");
+                                return;
+                              }
+                              void updateAgentModel(nextAi, null, null);
+                            }}
+                            onPickRow={(r) => {
+                              const picked = resolveRowPick(r, currentEffort, resolvedModel.effectiveModelId);
+                              void updateAgentModel(
+                                resolvedModel.effectiveAi,
+                                picked.id,
+                                picked.effort !== undefined ? picked.effort : (selectedAgent.effort || null),
+                              );
+                            }}
+                            onPickEffort={(id) => effChoice?.pick(id)}
+                            aiTitle={(id, name, missing) =>
+                              (id === resolvedModel.effectiveAi ? `${agentNameTitle} uses ${name}.` : `Use ${name} for ${agentNameTitle}.`)
+                              + (chatBusy && id !== resolvedModel.effectiveAi ? " Wait for the current reply to finish before switching AI." : "")
+                              + (missing ? ` ${name} is not installed on ${activeServer?.name || "this server"}.` : "")
+                            } />
+                        </div>
+                      </div>
+                    )}
+                  </Sprout>
                 </div>
-              </>
-            ) : (
+              </div>
+            </> : (
               <div class="dir-local-empty">
                 <div class="dir-welcome-orb">{AgentIcon}</div>
                 <p>{serversLoading ? "Checking servers…" : webMode ? "Starting agents…" : "Pair a Linux server to run agents."}</p>
@@ -1226,31 +1126,18 @@ export function RoutinesWindow() {
           </section>
 
           {hasServer && (
-            <SideDrawer
-              storageKey="dir-side-shut"
-              defaultOpen={false}
-              badge={openQueueCount}
-              label="Jobs and plans"
-              openTitle="Show jobs and plans"
-              closeTitle="Hide jobs and plans"
-              panelId="dir-side-panel"
-            >
+            <SideDrawer storageKey="dir-side-shut" defaultOpen={false} badge={openQueueCount} label="Jobs and plans"
+              openTitle="Show jobs and plans" closeTitle="Hide jobs and plans" panelId="dir-side-panel">
               <div class="dir-side-head">
-                <SlideTabs<SideTab>
-                  label="Jobs and plans"
-                  cls="dir-side-tabs"
-                  value={sideTab}
-                  onChange={setSideTab}
-                  items={[
-                    { id: "jobs", domId: "rt-tab-jobs", label: "Jobs", count: openQueueCount || undefined },
-                    { id: "plans", domId: "rt-tab-plans", label: "Plans", count: routines.length || undefined },
-                  ]}
-                />
+                <SlideTabs<SideTab> label="Jobs and plans" cls="dir-side-tabs" value={sideTab} onChange={setSideTab} items={[
+                  { id: "jobs", domId: "rt-tab-jobs", label: "Jobs", count: openQueueCount || undefined },
+                  { id: "plans", domId: "rt-tab-plans", label: "Plans", count: routines.length || undefined },
+                ]} />
               </div>
               <div class="dir-side-body">
                 {sideTab === "jobs" && (
-                  <TaskQueueTab machine={machine} agents={serverAgents} tasks={tasks} loading={hubLoading}
-                    onReload={() => reloadHub(machine)} onOpenChat={openChatFull} />
+                  <TaskQueueTab machine={machine} agents={serverAgents} tasks={tasks}
+                    loading={hubLoading} onReload={() => reloadHub(machine)} onOpenChat={openChatFull} />
                 )}
                 {sideTab === "plans" && (
                   <PlansPanel machine={machine} routines={routines} projects={projects} onOpenChat={openChatFull} />
@@ -1260,7 +1147,6 @@ export function RoutinesWindow() {
           )}
         </div>
 
-        {/* Slide-over drawers: Agent Editor, Connections, Skills */}
         {drawer && drawerMeta && (
           <div class="dir-drawer-backdrop" onClick={(e) => { if (e.target === e.currentTarget) setDrawer(null); }}>
             <section class="dir-drawer" role="dialog" aria-modal="true" aria-label={drawerMeta.aria}>
@@ -1273,50 +1159,39 @@ export function RoutinesWindow() {
                 {drawer === "connections" && hasServer && (
                   <LazyChunk<IntegrationsTabProps>
                     load={() => import("../agents/IntegrationsTab").then((m) => m.IntegrationsTab)}
-                    props={{ machine, agents: serverAgents, selectedAgentId: selectedAgent?.id || null }}
-                  />
+                    props={{ machine, agents: serverAgents, selectedAgentId: selectedAgent?.id || null }} />
                 )}
                 {drawer === "skills" && (
                   <LazyChunk<MarketplaceTabProps>
                     load={() => import("../agents/MarketplaceTab").then((m) => m.MarketplaceTab)}
-                    props={{ machine, agents: hasServer ? serverAgents : [], onSkillsChanged: () => { if (hasServer) void reloadHub(machine); } }}
-                  />
+                    props={{
+                      machine,
+                      agents: hasServer ? serverAgents : [],
+                      onSkillsChanged: () => { if (hasServer) void reloadHub(machine); },
+                    }} />
                 )}
                 {(drawer === "agent-new" || drawer === "agent-edit") && hasServer && (
                   <AgentsTab machine={machine} agents={serverAgents} tasks={tasks} loading={hubLoading}
-                    limits={agentLimits} onReload={() => reloadHub(machine)} onOpenChat={openChatFull} editorRequest={editorRequest} />
+                    limits={agentLimits} onReload={() => reloadHub(machine)}
+                    onOpenChat={openChatFull} editorRequest={editorRequest} />
                 )}
               </div>
             </section>
           </div>
         )}
 
-        {/* Sidebar chat right-click menu */}
         {chatMenu && (
-          <div
-            ref={chatMenuRef}
-            id="agp-chat-menu"
-            class="menu ctx on"
-            role="menu"
-            aria-label={chatMenu.label}
-            onKeyDown={(ev) => cycleMenuKey(chatMenuRef.current, ev, { onTab: () => setChatMenu(null), preventTab: true })}
-          >
-            <button type="button" role="menuitem" tabIndex={-1} onClick={() => { const cid = chatMenu.chatId; setChatMenu(null); openChatFull(cid); }}>
-              Open in Chat
-            </button>
+          <div ref={chatMenuRef} id="agp-chat-menu" class="menu ctx on" role="menu" aria-label={chatMenu.label}
+            onKeyDown={(ev) => cycleMenuKey(chatMenuRef.current, ev, { onTab: () => setChatMenu(null), preventTab: true })}>
+            <button type="button" role="menuitem" tabIndex={-1} onClick={() => { const cid = chatMenu.chatId; setChatMenu(null); openChatFull(cid); }}>Open in Chat</button>
             <hr />
             {chatMenu.kind === "chat" ? (
-              <button type="button" role="menuitem" class="danger" tabIndex={-1} disabled={chatMenu.acting}
-                onClick={() => void handleDeleteChatFromMenu()}>
-                {chatMenu.acting
-                  ? "Deleting…"
-                  : chatMenu.confirmAction ? (chatMenu.busy ? "Confirm stop & delete" : "Confirm delete")
-                  : (chatMenu.busy ? "Stop & delete chat…" : "Delete chat…")}
+              <button type="button" role="menuitem" class="danger" tabIndex={-1} disabled={chatMenu.acting} onClick={() => void handleDeleteChatFromMenu()}>
+                {chatMenu.acting ? "Deleting…" : chatMenu.confirmAction ? (chatMenu.busy ? "Confirm stop & delete" : "Confirm delete") : (chatMenu.busy ? "Stop & delete chat…" : "Delete chat…")}
               </button>
             ) : (
               <button type="button" role="menuitem" class="danger" tabIndex={-1} disabled={chatMenu.acting || chatMenu.busy}
-                title={chatMenu.busy ? "Wait until Director finishes before clearing" : undefined}
-                onClick={() => void handleClearDirectorFromMenu()}>
+                title={chatMenu.busy ? "Wait until Director finishes before clearing" : undefined} onClick={() => void handleClearDirectorFromMenu()}>
                 {chatMenu.acting ? "Clearing…" : chatMenu.confirmAction ? "Confirm clear conversation" : "Clear conversation…"}
               </button>
             )}

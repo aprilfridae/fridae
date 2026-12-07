@@ -187,13 +187,16 @@ def plain_name(name, fallback="file", keep=80):
 # ------------------------------------------------------------------ lock files
 LOCK_UNREFRESHED, _BOOT, _START, _NICED = 300.0, False, {}, False
 
+def _win_proc_handle(pid):
+    import ctypes
+    k = ctypes.windll.kernel32
+    return ctypes, k, k.OpenProcess(0x1000, False, pid)
+
 def pid_alive(pid):
     if not isinstance(pid, int) or pid <= 0:
         return False
     if os.name == "nt":
-        import ctypes
-        k = ctypes.windll.kernel32
-        h = k.OpenProcess(0x1000, False, pid)
+        ctypes, k, h = _win_proc_handle(pid)
         if not h:
             return k.GetLastError() == 5
         try:
@@ -247,9 +250,7 @@ def proc_start(pid):
             sec, usec = int.from_bytes(buf.raw[0:8], sys.byteorder), int.from_bytes(buf.raw[8:12], sys.byteorder)
             return "%d.%06d" % (sec, usec) if sec else None
         if os.name == "nt":
-            import ctypes
-            k = ctypes.windll.kernel32
-            h = k.OpenProcess(0x1000, False, pid)
+            ctypes, k, h = _win_proc_handle(pid)
             if not h:
                 return None
             try:
@@ -399,6 +400,20 @@ def locked(path, wait, stale, busy):
         yield
     finally:
         free_lock(path, mine)
+
+def path_sig(path, with_size=False):
+    try:
+        st = os.stat(path)
+        return (st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size) if with_size else (st.st_ino, st.st_mtime_ns, st.st_ctime_ns)
+    except OSError:
+        return None
+
+def scandir_sorted(folder):
+    try:
+        with os.scandir(folder) as it:
+            return sorted(((e.name, e) for e in it), key=lambda x: x[0])
+    except OSError:
+        return []
 
 def lower_priority(qos=True):
     global _NICED

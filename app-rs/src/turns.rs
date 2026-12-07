@@ -69,7 +69,7 @@ impl Change {
 fn root() -> PathBuf { paths::work("turns") }
 fn safe_id(chat: &str) -> String { chat.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).take(64).collect() }
 fn text(b: Vec<u8>) -> String { String::from_utf8_lossy(&b).trim().into() }
-fn err_json(why: &str) -> Value { json!({"ok": false, "error": why}) }
+use crate::store_util::err_json;
 
 /// Snapshot repository path for `project` under `root`.
 pub fn repo_for(root: &Path, project: &Path) -> PathBuf {

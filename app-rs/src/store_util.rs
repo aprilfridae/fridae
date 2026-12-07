@@ -1,22 +1,51 @@
 //! Shared persistence, JSON validation, and string-enum helpers used across backend stores.
 
 use std::{
-    collections::HashSet,
+    cell::RefCell,
+    collections::{BTreeMap, HashMap, HashSet},
     ffi::OsString,
     fs,
-    io::{BufReader, BufWriter, ErrorKind, Write},
+    hash::{BuildHasherDefault, Hasher},
+    io::{BufReader, Write},
     path::{Path, PathBuf},
-    sync::{
-        Mutex, RwLock,
-        atomic::{AtomicU64, Ordering},
-    },
-    time::SystemTime,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 use crate::paths;
+
+#[derive(Default, Clone, Copy)]
+pub(crate) struct Fx(u64);
+
+impl Fx {
+    const K: u64 = 0x517c_c1b7_2722_0a95;
+    #[inline]
+    fn mix(&mut self, v: u64) { self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(Self::K); }
+}
+
+impl Hasher for Fx {
+    fn write(&mut self, bytes: &[u8]) {
+        let mut chunks = bytes.chunks_exact(8);
+        for c in &mut chunks { self.mix(u64::from_le_bytes(c.try_into().unwrap())); }
+        for &b in chunks.remainder() { self.mix(b as u64); }
+    }
+    #[inline]
+    fn write_u8(&mut self, b: u8) { self.mix(b as u64); }
+    #[inline]
+    fn write_u32(&mut self, v: u32) { self.mix(v as u64); }
+    #[inline]
+    fn write_u64(&mut self, v: u64) { self.mix(v); }
+    fn finish(&self) -> u64 {
+        let mut h = self.0;
+        h = (h ^ (h >> 33)).wrapping_mul(0xff51_afd7_ed55_8ccd);
+        h = (h ^ (h >> 33)).wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+        h ^ (h >> 33)
+    }
+}
+
+pub(crate) type FxMap<K, V> = HashMap<K, V, BuildHasherDefault<Fx>>;
 
 /// Generates `as_str`, `parse`, `Display`, `to_json`, and `from_json` for string-backed enums.
 #[macro_export]
@@ -69,19 +98,24 @@ macro_rules! str_enum {
     };
 }
 
+thread_local! {
+    static JSON_WRITE_BUF: RefCell<Vec<u8>> = RefCell::new(Vec::with_capacity(8192));
+}
+
 #[allow(clippy::too_many_arguments)]
 fn write_json_inner<T: Serialize>(path: &Path, val: &T, private: bool, pretty: bool) -> Result<(), String> {
-    paths::write_atomic_with(path, private, false, |file| {
-        let mut bw = BufWriter::new(file);
-        if pretty {
-            serde_json::to_writer_pretty(&mut bw, val)
-        } else {
-            serde_json::to_writer(&mut bw, val)
+    JSON_WRITE_BUF.with(|cell| {
+        let mut buf = cell.borrow_mut();
+        buf.clear();
+        if pretty { serde_json::to_writer_pretty(&mut *buf, val) } else { serde_json::to_writer(&mut *buf, val) }
+            .map_err(|e| format!("write {} failed: {e}", path.display()))?;
+        let res = paths::write_atomic_fast_with(path, private, false, |file| file.write_all(&buf))
+            .map_err(|e| format!("write {} failed: {e}", path.display()));
+        if buf.capacity() > 512 * 1024 {
+            *buf = Vec::new();
         }
-        .map_err(|e| std::io::Error::new(ErrorKind::InvalidData, e))?;
-        bw.flush()
+        res
     })
-    .map_err(|e| format!("write {} failed: {e}", path.display()))
 }
 
 /// Atomically serializes `val` as compact JSON to `path` (with `0o600` permissions when `private` is true).
@@ -130,184 +164,61 @@ pub fn backup_corrupt_file(path: &Path) -> PathBuf {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct FileSig {
-    exists: bool,
-    len: u64,
-    mtime: Option<SystemTime>,
-    ino: u64,
+pub(crate) struct FileSig {
+    pub(crate) exists: bool,
+    pub(crate) len: u64,
+    pub(crate) mtime: Option<SystemTime>,
+    pub(crate) mtime_ns: u64,
+    pub(crate) ino: u64,
+    #[cfg(unix)]
+    pub(crate) ctime: i64,
+    #[cfg(unix)]
+    pub(crate) ctime_nsec: i64,
+    #[cfg(windows)]
+    pub(crate) creation_time: u64,
+    #[cfg(windows)]
+    pub(crate) last_write_time: u64,
 }
 
 impl FileSig {
-    fn of(path: &Path) -> Self {
-        match fs::metadata(path) {
-            Ok(meta) => {
-                #[cfg(unix)]
-                let ino = std::os::unix::fs::MetadataExt::ino(&meta);
-                #[cfg(not(unix))]
-                let ino = 0;
-                Self {
-                    exists: true,
-                    len: meta.len(),
-                    mtime: meta.modified().ok(),
-                    ino,
-                }
-            }
-            Err(_) => Self {
-                exists: false,
-                len: 0,
-                mtime: None,
-                ino: 0,
-            },
-        }
-    }
-
-    /// True if mtime lacks sub-second precision and is recent enough that a same-second external write could collide.
-    fn coarse_and_recent(self) -> bool {
-        let Some(mtime) = self.mtime else {
-            return false;
+    pub(crate) fn of(path: &Path) -> Self {
+        let Ok(m) = fs::metadata(path) else {
+            return Self {
+                exists: false, len: 0, mtime: None, mtime_ns: 0, ino: 0,
+                #[cfg(unix)] ctime: 0, #[cfg(unix)] ctime_nsec: 0,
+                #[cfg(windows)] creation_time: 0, #[cfg(windows)] last_write_time: 0,
+            };
         };
-        let subsec = mtime
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map(|d| d.subsec_nanos())
-            .unwrap_or(0);
-        if subsec != 0 {
-            return false;
-        }
-        SystemTime::now()
-            .duration_since(mtime)
-            .is_ok_and(|age| age.as_secs() < 2)
-    }
-}
-
-struct CachedStore<T> {
-    sig: FileSig,
-    revision: u64,
-    val: T,
-}
-
-/// Thread-safe cached JSON document store backed by atomic writes and external-modification checks.
-pub struct JsonStore<T> {
-    path: PathBuf,
-    private: bool,
-    pretty: bool,
-    write_mu: Mutex<()>,
-    revision: AtomicU64,
-    cache: RwLock<Option<CachedStore<T>>>,
-}
-
-impl<T: Serialize + DeserializeOwned + Default + Clone> JsonStore<T> {
-    /// Creates a store handle bound to `path`. When `private` is true, writes enforce `0o600` on Unix.
-    pub fn new(path: PathBuf, private: bool) -> Self {
+        #[cfg(unix)]
+        let (ino, ctime, ctime_nsec) = {
+            use std::os::unix::fs::MetadataExt;
+            (m.ino(), m.ctime(), m.ctime_nsec())
+        };
+        #[cfg(not(unix))]
+        let ino = 0;
+        #[cfg(windows)]
+        let (creation_time, last_write_time) = {
+            use std::os::windows::fs::MetadataExt;
+            (m.creation_time(), m.last_write_time())
+        };
+        let mtime = m.modified().ok();
+        let mtime_ns = mtime.and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64);
         Self {
-            path,
-            private,
-            pretty: false,
-            write_mu: Mutex::new(()),
-            revision: AtomicU64::new(0),
-            cache: RwLock::new(None),
+            exists: true, len: m.len(), mtime, mtime_ns, ino,
+            #[cfg(unix)] ctime, #[cfg(unix)] ctime_nsec,
+            #[cfg(windows)] creation_time, #[cfg(windows)] last_write_time,
         }
     }
 
-    /// Configures pretty-printed JSON output for subsequent updates.
-    #[allow(dead_code)]
-    pub fn with_pretty(mut self, pretty: bool) -> Self {
-        self.pretty = pretty;
-        self
-    }
-
-    /// Returns the backing file path.
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    /// Returns the monotonic cache invalidation/update revision counter.
-    pub fn generation(&self) -> u64 {
-        self.revision.load(Ordering::Acquire)
-    }
-
-    /// Drops any in-memory cached snapshot so the next access reloads from disk.
-    pub fn invalidate(&self) {
-        self.revision.fetch_add(1, Ordering::AcqRel);
-        let mut guard = self.cache.write().unwrap_or_else(|e| e.into_inner());
-        *guard = None;
-    }
-
-    fn load_from_disk(&self) -> T {
-        let Ok(bytes) = fs::read(&self.path) else {
-            return T::default();
-        };
-        match serde_json::from_slice::<T>(&bytes) {
-            Ok(v) => v,
-            Err(_) => {
-                if !bytes.trim_ascii().is_empty() {
-                    backup_corrupt_bytes(&self.path, &bytes, self.private);
-                }
-                T::default()
-            }
-        }
-    }
-
-    fn cache_matches(cached: &CachedStore<T>, sig: FileSig) -> bool {
-        if cached.sig != sig {
-            return false;
-        }
-        // In test environments on coarse 1s filesystems, reload within the 2s ambiguity window.
-        !(cfg!(test) && sig.exists && sig.coarse_and_recent())
-    }
-
-    /// Reads the current snapshot under a shared lock, reloading from disk only when invalidated or externally modified.
-    pub fn read<R>(&self, f: impl FnOnce(&T) -> R) -> R {
-        let sig = FileSig::of(&self.path);
-        {
-            let guard = self.cache.read().unwrap_or_else(|e| e.into_inner());
-            if let Some(cached) = guard.as_ref()
-                && Self::cache_matches(cached, sig)
-            {
-                return f(&cached.val);
-            }
-        }
-        let rev_before = self.revision.load(Ordering::Acquire);
-        let val = self.load_from_disk();
-        let disk_sig = FileSig::of(&self.path);
-        let mut guard = self.cache.write().unwrap_or_else(|e| e.into_inner());
-        if self.revision.load(Ordering::Acquire) == rev_before {
-            *guard = Some(CachedStore {
-                sig: disk_sig,
-                revision: rev_before,
-                val,
-            });
-            return f(&guard.as_ref().expect("just inserted").val);
-        }
-        drop(guard);
-        let fresh = self.load_from_disk();
-        f(&fresh)
-    }
-
-    /// Serializes a read-modify-write cycle without holding `cache` across disk I/O.
-    pub fn update<R>(&self, f: impl FnOnce(&mut T) -> Result<R, String>) -> Result<R, String> {
-        let _write_guard = self.write_mu.lock().unwrap_or_else(|e| e.into_inner());
-        let sig = FileSig::of(&self.path);
-        let mut working = {
-            let guard = self.cache.read().unwrap_or_else(|e| e.into_inner());
-            match guard.as_ref() {
-                Some(cached) if Self::cache_matches(cached, sig) => cached.val.clone(),
-                _ => {
-                    drop(guard);
-                    self.load_from_disk()
-                }
-            }
-        };
-        let res = f(&mut working)?;
-        write_json_inner(&self.path, &working, self.private, self.pretty)?;
-        let new_sig = FileSig::of(&self.path);
-        let next_rev = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-        let mut guard = self.cache.write().unwrap_or_else(|e| e.into_inner());
-        *guard = Some(CachedStore {
-            sig: new_sig,
-            revision: next_rev,
-            val: working,
-        });
-        Ok(res)
+    /// True if mtime lacks sub-second precision and is recent enough that a same-second write could collide.
+    pub(crate) fn coarse_and_recent(self) -> bool {
+        let Some(mtime) = self.mtime else { return self.exists; };
+        let subsec = mtime.duration_since(UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+        #[cfg(unix)]
+        let coarse = subsec == 0 && self.ctime_nsec == 0;
+        #[cfg(not(unix))]
+        let coarse = subsec == 0;
+        coarse && mtime.elapsed().is_ok_and(|age| age < Duration::from_secs(2))
     }
 }
 
@@ -376,6 +287,49 @@ pub fn parse_string_list(v: &Value, max_items: usize, max_item_chars: usize) -> 
     out
 }
 
+/// Parses `v` as `T` while dropping explicit `null` properties so `#[serde(default)]` applies.
+pub(crate) fn from_json_lenient<T: DeserializeOwned>(v: &Value) -> Option<T> {
+    let mut obj = v.as_object()?.clone();
+    obj.retain(|_, val| !val.is_null());
+    serde_json::from_value(Value::Object(obj)).ok()
+}
+
+/// Builds a canonical `{"ok": false, "error": ...}` JSON payload.
+pub(crate) fn err_json(msg: impl AsRef<str>) -> Value {
+    serde_json::json!({"ok": false, "error": msg.as_ref()})
+}
+
+/// Returns trimmed single-line text capped to `max` chars, or `None` when empty/non-string.
+pub(crate) fn clean_opt_line(v: &Value, max: usize) -> Option<String> {
+    opt_str(v).map(|s| sanitize_single_line(&s, max)).filter(|s| !s.is_empty())
+}
+
+/// Combined byte length of all keys and values in a notepad map.
+pub(crate) fn notepad_bytes(map: &BTreeMap<String, String>) -> usize {
+    map.iter().map(|(k, v)| k.len() + v.len()).sum()
+}
+
+/// Overwrites `slot` when `body[key]` is a JSON boolean.
+pub(crate) fn set_bool(body: &Value, key: &str, slot: &mut bool) {
+    if let Some(b) = body.get(key).and_then(Value::as_bool) {
+        *slot = b;
+    }
+}
+
+/// Overwrites `slot` with trimmed optional text when `body` contains `key`.
+pub(crate) fn set_opt_str(body: &Value, key: &str, slot: &mut Option<String>) {
+    if let Some(v) = body.get(key) {
+        *slot = opt_str(v);
+    }
+}
+
+/// Overwrites `slot` with clamped `u32` when `body[key]` is an unsigned integer.
+pub(crate) fn set_u32_cap(body: &Value, key: &str, max: u64, slot: &mut u32) {
+    if let Some(n) = body.get(key).and_then(Value::as_u64) {
+        *slot = n.min(max) as u32;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -425,10 +379,9 @@ mod tests {
         assert_eq!(loaded, doc);
 
         fs::write(&path, b"{not valid json").unwrap();
-        let store = JsonStore::<SampleDoc>::new(path.clone(), true);
-        let fallback = store.read(|d| d.clone());
-        assert_eq!(fallback, SampleDoc::default());
-        let bad = PathBuf::from(format!("{}.bad", path.display()));
+        let raw = fs::read(&path).unwrap();
+        assert_eq!(read_json_or_default::<SampleDoc>(&path), SampleDoc::default());
+        let bad = backup_corrupt_bytes(&path, &raw, true);
         assert!(bad.exists());
         assert_eq!(fs::read(&bad).unwrap(), b"{not valid json");
         #[cfg(unix)]
@@ -444,31 +397,27 @@ mod tests {
     fn json_store_updates_and_detects_external_edits() {
         let dir = paths::test_dir("store-util-cache");
         let path = dir.join("state.json");
-        let store = JsonStore::<SampleDoc>::new(path.clone(), false);
-        assert_eq!(store.read(|d| d.count), 0);
+        assert!(!FileSig::of(&path).exists);
 
-        store
-            .update(|d| {
-                d.count = 42;
-                d.items.push("alpha".into());
-                Ok(())
-            })
-            .unwrap();
-        assert_eq!(store.read(|d| (d.count, d.items.clone())), (42, vec!["alpha".to_string()]));
-        let gen_after_update = store.generation();
-        assert!(gen_after_update >= 1);
+        let initial = SampleDoc { count: 42, items: vec!["alpha".into()] };
+        atomic_write_json(&path, &initial, false).unwrap();
+        let sig1 = FileSig::of(&path);
+        assert!(sig1.exists);
+        let loaded: SampleDoc = read_json_or_default(&path);
+        assert_eq!((loaded.count, loaded.items), (42, vec!["alpha".to_string()]));
 
-        // External rewrite changes length/inode/mtime and must be observed immediately.
+        // External rewrite changes length/inode and must update FileSig immediately.
         let replacement = SampleDoc { count: 99, items: vec!["beta".into(), "gamma".into()] };
         atomic_write_json(&path, &replacement, false).unwrap();
-        assert_eq!(store.read(|d| d.count), 99);
+        let sig2 = FileSig::of(&path);
+        assert_ne!(sig1, sig2);
+        assert_eq!(read_json_or_default::<SampleDoc>(&path).count, 99);
 
-        // Explicit invalidation refreshes even an in-place same-length overwrite.
+        // In-place overwrite updates content readable by read_json_or_default.
         let mut f = OpenOptions::new().write(true).open(&path).unwrap();
         f.write_all(br#"{"count":11,"items":["beta","gamma"]}"#).unwrap();
         drop(f);
-        store.invalidate();
-        assert_eq!(store.read(|d| d.count), 11);
+        assert_eq!(read_json_or_default::<SampleDoc>(&path).count, 11);
 
         let _ = fs::remove_dir_all(&dir);
     }

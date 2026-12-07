@@ -140,7 +140,13 @@ const ico = (d: JSX.Element) => svgIcon(d, 16, 1.45);
 const globeIcon = ico(<><circle cx="8" cy="8" r="5.5" /><path d="M2.8 8h10.4M8 2.5a8.5 8.5 0 0 1 0 11M8 2.5a8.5 8.5 0 0 0 0 11" /></>);
 
 const APP_ICONS: Record<string, JSX.Element> = {
-  discord: ico(<><path d="M3 5c1.5-1 3.2-1.3 5-1.3s3.5.3 5 1.3l.7 5.2c-1.4 1.1-3.4 1.6-5.7 1.6S3.7 11.3 2.3 10.2z" /><circle cx="6" cy="8" r=".8" fill="currentColor" /><circle cx="10" cy="8" r=".8" fill="currentColor" /></>),
+  discord: ico(
+    <>
+      <path d="M3 5c1.5-1 3.2-1.3 5-1.3s3.5.3 5 1.3l.7 5.2c-1.4 1.1-3.4 1.6-5.7 1.6S3.7 11.3 2.3 10.2z" />
+      <circle cx="6" cy="8" r=".8" fill="currentColor" />
+      <circle cx="10" cy="8" r=".8" fill="currentColor" />
+    </>
+  ),
   telegram: ico(<path d="M13.8 2.6 2 7.3l4.2 1.6L11.7 4.7 7.6 9.5l4.3 3.2z" />),
   slack: ico(<path d="M6 2.5v8M10 5.5v8M2.5 6h8M5.5 10h8" />),
   ntfy: ico(<path d="M4.2 6.8a3.8 3.8 0 1 1 7.6 0c0 3 1.2 4 1.2 4H3s1.2-1 1.2-4ZM6.6 13.2a1.6 1.6 0 0 0 2.8 0" />),
@@ -326,26 +332,42 @@ function BotSelectOptions(p: {
 }
 
 function ConnectedRow(p: {
-  dot: string;
-  icon?: JSX.Element;
-  title: ComponentChildren;
-  subtitle: ComponentChildren;
-  acts: ComponentChildren;
-  feedback?: { ok: boolean; msg: string };
+  dot: string; icon?: JSX.Element; title: ComponentChildren; subtitle: ComponentChildren;
+  acts: ComponentChildren; feedback?: { ok: boolean; msg: string };
 }) {
   return (
     <div class="cn-conn-item">
       <div class="cn-conn-row">
         <span class={"ag-dot " + p.dot} />
         {p.icon && <span class="cn-conn-ico">{p.icon}</span>}
-        <div class="cn-conn-meta">
-          <b>{p.title}</b>
-          <small>{p.subtitle}</small>
-        </div>
+        <div class="cn-conn-meta"><b>{p.title}</b><small>{p.subtitle}</small></div>
         <div class="cn-conn-acts">{p.acts}</div>
       </div>
       {p.feedback && <div class={"hk-test-fb " + (p.feedback.ok ? "is-ok" : "is-bad")}>{p.feedback.msg}</div>}
     </div>
+  );
+}
+
+const valOf = (e: Event) => (e.target as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement).value;
+
+function FieldList(p: {
+  prefix: string;
+  fields: Array<{ id?: string; key: string; label: string; placeholder: string; secret?: boolean }>;
+  vals: Record<string, string>;
+  onChange: (key: string, val: string) => void;
+}) {
+  return (
+    <>
+      {p.fields.map((f) => {
+        const fid = f.id || p.prefix + f.key;
+        return (
+          <FormField key={f.key} id={fid} label={f.label}>
+            <input id={fid} type={f.secret ? "password" : "text"} class="field" placeholder={f.placeholder}
+              value={p.vals[f.key] || ""} onInput={(e) => p.onChange(f.key, valOf(e))} />
+          </FormField>
+        );
+      })}
+    </>
   );
 }
 
@@ -790,50 +812,30 @@ export function IntegrationsTab({ machine, agents, selectedAgentId }: Integratio
           <div class="cn-setup-head">
             <div class="cn-setup-title">
               <span class="cn-app-ico">{APP_ICONS[setupApp.id]}</span>
-              <div>
-                <h3>Connect {setupApp.name}</h3>
-                <p>{setupApp.tagline}</p>
-              </div>
+              <div><h3>Connect {setupApp.name}</h3><p>{setupApp.tagline}</p></div>
             </div>
             <button type="button" class="icon" aria-label="Cancel setup" onClick={() => setSetupApp(null)}>{X}</button>
           </div>
-
           <Banners err={setupErr} />
-
           <div class="cn-setup-fields">
-            {(setupApp.fields || []).map((f) => (
-              <FormField key={f.key} id={"cn-f-" + f.key} label={f.label}>
-                <input id={"cn-f-" + f.key} type={f.secret ? "password" : "text"} class="field" placeholder={f.placeholder}
-                  value={fieldVals[f.key] || ""}
-                  onInput={(e) => setFieldVals((v) => ({ ...v, [f.key]: (e.target as HTMLInputElement).value }))} />
-              </FormField>
-            ))}
+            <FieldList prefix="cn-f-" fields={setupApp.fields || []} vals={fieldVals} onChange={(k, v) => setFieldVals((cur) => ({ ...cur, [k]: v }))} />
           </div>
-
           {agents.length > 0 && (
             <FormField id="cn-owner-agent" label={setupApp.channelKind === "telegram" ? "Agent for this bot" : "Bot / Agent"}>
-              <select id="cn-owner-agent" class="r-sel" value={ownerAgentId}
-                onChange={(e) => setOwnerAgentId((e.target as HTMLSelectElement).value)}>
-                <BotSelectOptions
-                  specialists={specialistChoices}
-                  director={directorAgent}
+              <select id="cn-owner-agent" class="r-sel" value={ownerAgentId} onChange={(e) => setOwnerAgentId(valOf(e))}>
+                <BotSelectOptions specialists={specialistChoices} director={directorAgent}
                   emptyLabel={setupApp.channelKind === "telegram" ? "Director (default)" : "All bots (shared)"}
-                  emptyLast={setupApp.channelKind !== "telegram"}
-                  hideDirector={setupApp.channelKind === "telegram"}
-                />
+                  emptyLast={setupApp.channelKind !== "telegram"} hideDirector={setupApp.channelKind === "telegram"} />
               </select>
             </FormField>
           )}
-
           {setupApp.channelKind === "telegram" && (
             <label class="cn-tg-row">
               <Switch on={tgInbound} label={`Let me chat with ${resolvedOwner?.name || "Director"} from Telegram`} onChange={setTgInbound} />
               <span>Let me chat with {resolvedOwner?.name || "Director"} directly from Telegram</span>
             </label>
           )}
-
           {setupApp.whereHint && <p class="cn-hint">{setupApp.whereHint}</p>}
-
           {agents.length > 1 && !ownerAgentId && setupApp.channelKind !== "telegram" && (
             <div class="cn-scope">
               <span class="cn-scope-lbl">Available to:</span>
@@ -849,12 +851,9 @@ export function IntegrationsTab({ machine, agents, selectedAgentId }: Integratio
               })}
             </div>
           )}
-
           <div class="cn-setup-foot">
             <button type="button" class="pill sm quiet" onClick={() => setSetupApp(null)}>Cancel</button>
-            <button type="submit" class="pill sm main" disabled={saving || !capable}>
-              {saving ? "Connecting…" : `Connect ${setupApp.name}`}
-            </button>
+            <button type="submit" class="pill sm main" disabled={saving || !capable}>{saving ? "Connecting…" : `Connect ${setupApp.name}`}</button>
           </div>
         </form>
       )}
@@ -871,57 +870,49 @@ export function IntegrationsTab({ machine, agents, selectedAgentId }: Integratio
               const boundAgent = singleOwnerOf(ch.agent_ids, ch.kind === "telegram" ? ch.telegram_agent_id : null);
               const baseAppName = APPS.find((a) => a.channelKind === ch.kind)?.name || ch.kind;
               return (
-                <ConnectedRow
-                  key={ch.id}
-                  dot={ch.enabled ? "ok" : "paused"}
-                  icon={APP_ICONS[ch.kind] || APP_ICONS.ntfy}
-                  title={ch.name}
-                  subtitle={
-                    ch.kind === "telegram"
-                      ? `${boundAgent?.name || "Director"} · Chat ${ch.telegram_chat_id || ""}${ch.telegram_inbound ? " · 2-way active" : ""}`
-                      : `${boundAgent?.name || "Shared"} · ${ch.last_error || (ch.last_sent_at ? `Last sent ${ago(ch.last_sent_at)}` : "Alert channel · Ready")}`
-                  }
+                <ConnectedRow key={ch.id} dot={ch.enabled ? "ok" : "paused"} icon={APP_ICONS[ch.kind] || APP_ICONS.ntfy} title={ch.name}
+                  subtitle={ch.kind === "telegram"
+                    ? `${boundAgent?.name || "Director"} · Chat ${ch.telegram_chat_id || ""}${ch.telegram_inbound ? " · 2-way active" : ""}`
+                    : `${boundAgent?.name || "Shared"} · ${ch.last_error || (ch.last_sent_at ? `Last sent ${ago(ch.last_sent_at)}` : "Alert channel · Ready")}`}
                   feedback={testFb[ch.id]}
-                  acts={
-                    <>
-                      {agents.length > 0 && (
-                        <select class="r-sel cn-agent-sel cn-tg-agent-sel" aria-label={`Assigned bot for ${ch.name}`}
-                          value={boundVal} disabled={busy}
-                          onChange={(e) => {
-                            const nextId = (e.target as HTMLSelectElement).value;
-                            const nextAg = agents.find((a) => a.id === nextId) || null;
-                            const isAutoNamed = ch.name === baseAppName || ch.name.startsWith(baseAppName + " · ");
-                            const nextName = isAutoNamed ? (nextAg ? `${baseAppName} · ${nextAg.name}` : baseAppName) : ch.name;
-                            void withBusy("ch:" + ch.id, async () => {
-                              const r = await postHook({
-                                action: "update_outbound",
-                                id: ch.id,
-                                name: nextName,
-                                agent_ids: nextId ? [nextId] : [],
-                                ...(ch.kind === "telegram" ? { telegram_agent_id: nextId || null } : {}),
-                              });
-                              if (r.ok) {
-                                setOutbound((cur) => cur.map((x) => (x.id === ch.id
-                                  ? { ...x, name: nextName, ...(ch.kind === "telegram" ? { telegram_agent_id: nextId || null } : {}), agent_ids: nextId ? [nextId] : [] }
-                                  : x)));
-                                setNotice(`Assigned ${nextName} to ${nextAg?.name || (ch.kind === "telegram" ? "Director" : "All bots")}.`);
-                              } else setErr(r.error || "Could not reassign channel.");
+                  acts={<>
+                    {agents.length > 0 && (
+                      <select class="r-sel cn-agent-sel cn-tg-agent-sel" aria-label={`Assigned bot for ${ch.name}`} value={boundVal} disabled={busy}
+                        onChange={(e) => {
+                          const nextId = valOf(e), nextAg = agents.find((a) => a.id === nextId) || null;
+                          const nextName = (ch.name === baseAppName || ch.name.startsWith(baseAppName + " · ")) ? (nextAg ? `${baseAppName} · ${nextAg.name}` : baseAppName) : ch.name;
+                          void withBusy("ch:" + ch.id, async () => {
+                            const r = await postHook({
+                              action: "update_outbound",
+                              id: ch.id,
+                              name: nextName,
+                              agent_ids: nextId ? [nextId] : [],
+                              ...(ch.kind === "telegram" ? { telegram_agent_id: nextId || null } : {}),
                             });
-                          }}>
-                          <BotSelectOptions specialists={specialistChoices} director={directorAgent}
-                            emptyLabel={ch.kind === "telegram" ? "Director" : "Shared"} hideDirector={ch.kind === "telegram"} />
-                        </select>
-                      )}
-                      <button type="button" class="pill sm quiet" disabled={busy}
-                        onClick={() => testTarget("ch-test:" + ch.id, "test_outbound", ch.id, "Test sent.", "Test failed.")}>
-                        {pending["ch-test:" + ch.id] ? "Sending…" : "Test"}
-                      </button>
-                      <Switch label={`Enable ${ch.name}`} on={!!ch.enabled} disabled={busy}
-                        onChange={(on) => toggleTarget("ch:" + ch.id, "toggle_outbound", ch.id, on, setOutbound, "Could not update channel.")} />
-                      <button type="button" class="pill sm ag-danger-btn" disabled={busy}
-                        onClick={() => deleteTarget("ch-del:" + ch.id, "delete_outbound", ch.id, setOutbound, "Could not remove.")}>Remove</button>
-                    </>
-                  }
+                            if (r.ok) {
+                              setOutbound((cur) => cur.map((x) => (x.id === ch.id ? {
+                                ...x, name: nextName,
+                                ...(ch.kind === "telegram" ? { telegram_agent_id: nextId || null } : {}),
+                                agent_ids: nextId ? [nextId] : [],
+                              } : x)));
+                              setNotice(`Assigned ${nextName} to ${nextAg?.name || (ch.kind === "telegram" ? "Director" : "All bots")}.`);
+                            } else setErr(r.error || "Could not reassign channel.");
+                          });
+                        }}>
+                        <BotSelectOptions specialists={specialistChoices} director={directorAgent} emptyLabel={ch.kind === "telegram" ? "Director" : "Shared"} hideDirector={ch.kind === "telegram"} />
+                      </select>
+                    )}
+                    <button type="button" class="pill sm quiet" disabled={busy}
+                      onClick={() => testTarget("ch-test:" + ch.id, "test_outbound", ch.id, "Test sent.", "Test failed.")}>
+                      {pending["ch-test:" + ch.id] ? "Sending…" : "Test"}
+                    </button>
+                    <Switch label={`Enable ${ch.name}`} on={!!ch.enabled} disabled={busy}
+                      onChange={(on) => toggleTarget("ch:" + ch.id, "toggle_outbound", ch.id, on, setOutbound, "Could not update channel.")} />
+                    <button type="button" class="pill sm ag-danger-btn" disabled={busy}
+                      onClick={() => deleteTarget("ch-del:" + ch.id, "delete_outbound", ch.id, setOutbound, "Could not remove.")}>
+                      Remove
+                    </button>
+                  </>}
                 />
               );
             })}
@@ -933,35 +924,29 @@ export function IntegrationsTab({ machine, agents, selectedAgentId }: Integratio
               const ownerAg = singleOwnerOf(srv.agent_ids);
               const ownerText = ownerAg ? ownerAg.name : srv.agent_ids && srv.agent_ids.length > 1 ? `${srv.agent_ids.length} bots` : "Shared";
               return (
-                <ConnectedRow
-                  key={srv.id}
-                  dot={srv.enabled ? "ok" : "paused"}
-                  icon={APP_ICONS[appMatch?.id || ""] || APP_ICONS.github}
+                <ConnectedRow key={srv.id} dot={srv.enabled ? "ok" : "paused"} icon={APP_ICONS[appMatch?.id || ""] || APP_ICONS.github}
                   title={(appMatch?.name || srv.name) + (ownerAg ? ` · ${ownerAg.name}` : "")}
                   subtitle={`${ownerText} · ${srv.description || (srv.transport === "http" ? srv.url : `${srv.command} ${(srv.args || []).join(" ")}`)}`}
                   feedback={testFb[srv.id]}
-                  acts={
-                    <>
-                      {agents.length > 0 && (
-                        <select class="r-sel cn-agent-sel" aria-label={`Assigned bot for ${srv.name}`}
-                          value={ownerAg?.id || ""} disabled={busy}
-                          onChange={(e) => reassignTarget("mcp:" + srv.id, "update_mcp", srv.id, (e.target as HTMLSelectElement).value, appMatch?.name || srv.name, setMcpServers, "Could not reassign integration.")}>
-                          <BotSelectOptions specialists={specialistChoices} director={directorAgent} emptyLabel="Shared" />
-                        </select>
-                      )}
-                      {isBrowser && capable && (
-                        <button type="button" class="pill sm quiet" onClick={() => openExternalUrl(liveChromeUrl)}>Live Chrome</button>
-                      )}
-                      <button type="button" class="pill sm quiet" disabled={busy}
-                        onClick={() => testTarget("mcp-test:" + srv.id, "test_mcp", srv.id, "Connected.", "Check failed.")}>
-                        {pending["mcp-test:" + srv.id] ? "Testing…" : "Test"}
-                      </button>
-                      <Switch label={`Enable ${srv.name}`} on={!!srv.enabled} disabled={busy}
-                        onChange={(on) => toggleTarget("mcp:" + srv.id, "toggle_mcp", srv.id, on, setMcpServers, "Could not update.")} />
-                      <button type="button" class="pill sm ag-danger-btn" disabled={busy}
-                        onClick={() => deleteTarget("mcp-del:" + srv.id, "delete_mcp", srv.id, setMcpServers, "Could not remove.")}>Remove</button>
-                    </>
-                  }
+                  acts={<>
+                    {agents.length > 0 && (
+                      <select class="r-sel cn-agent-sel" aria-label={`Assigned bot for ${srv.name}`} value={ownerAg?.id || ""} disabled={busy}
+                        onChange={(e) => reassignTarget("mcp:" + srv.id, "update_mcp", srv.id, valOf(e), appMatch?.name || srv.name, setMcpServers, "Could not reassign integration.")}>
+                        <BotSelectOptions specialists={specialistChoices} director={directorAgent} emptyLabel="Shared" />
+                      </select>
+                    )}
+                    {isBrowser && capable && <button type="button" class="pill sm quiet" onClick={() => openExternalUrl(liveChromeUrl)}>Live Chrome</button>}
+                    <button type="button" class="pill sm quiet" disabled={busy}
+                      onClick={() => testTarget("mcp-test:" + srv.id, "test_mcp", srv.id, "Connected.", "Check failed.")}>
+                      {pending["mcp-test:" + srv.id] ? "Testing…" : "Test"}
+                    </button>
+                    <Switch label={`Enable ${srv.name}`} on={!!srv.enabled} disabled={busy}
+                      onChange={(on) => toggleTarget("mcp:" + srv.id, "toggle_mcp", srv.id, on, setMcpServers, "Could not update.")} />
+                    <button type="button" class="pill sm ag-danger-btn" disabled={busy}
+                      onClick={() => deleteTarget("mcp-del:" + srv.id, "delete_mcp", srv.id, setMcpServers, "Could not remove.")}>
+                      Remove
+                    </button>
+                  </>}
                 />
               );
             })}
@@ -988,25 +973,18 @@ export function IntegrationsTab({ machine, agents, selectedAgentId }: Integratio
             </div>
             <Banners err={credErr} />
             <div class="cn-setup-fields">
-              {credFields.map((f) => (
-                <FormField key={f.id} id={f.id} label={f.label}>
-                  <input id={f.id} type={f.secret ? "password" : "text"} class="field" placeholder={f.placeholder}
-                    value={(cred[f.key] as string) || ""}
-                    onInput={(e) => setCred((c) => ({ ...c, [f.key]: (e.target as HTMLInputElement).value }))} />
-                </FormField>
-              ))}
+              <FieldList prefix="cn-cr-" fields={credFields} vals={cred as unknown as Record<string, string>}
+                onChange={(k, v) => setCred((c) => ({ ...c, [k]: v }))} />
               {agents.length > 0 && (
                 <FormField id="cn-cr-agent" label="Bot / Agent">
-                  <select id="cn-cr-agent" class="r-sel" value={cred.agentId}
-                    onChange={(e) => setCred((c) => ({ ...c, agentId: (e.target as HTMLSelectElement).value }))}>
+                  <select id="cn-cr-agent" class="r-sel" value={cred.agentId} onChange={(e) => setCred((c) => ({ ...c, agentId: valOf(e) }))}>
                     <BotSelectOptions specialists={specialistChoices} director={directorAgent} emptyLabel="All bots (shared)" emptyLast />
                   </select>
                 </FormField>
               )}
             </div>
             <FormField id="cn-cr-notes" label="Notes (optional)">
-              <input id="cn-cr-notes" class="field" placeholder="Which account this is for" value={cred.notes}
-                onInput={(e) => setCred((c) => ({ ...c, notes: (e.target as HTMLInputElement).value }))} />
+              <input id="cn-cr-notes" class="field" placeholder="Which account this is for" value={cred.notes} onInput={(e) => setCred((c) => ({ ...c, notes: valOf(e) }))} />
             </FormField>
             <div class="cn-setup-foot">
               <button type="button" class="pill sm quiet" onClick={() => setCredFormOpen(false)}>Cancel</button>
@@ -1021,26 +999,21 @@ export function IntegrationsTab({ machine, agents, selectedAgentId }: Integratio
               const busy = isBusy("cr:" + c.id, "cr-del:" + c.id);
               const ownerAg = singleOwnerOf(c.agent_ids);
               return (
-                <ConnectedRow
-                  key={c.id}
-                  dot="ok"
-                  icon={APP_ICONS.browser}
-                  title={`${c.label} · ${c.domain}`}
+                <ConnectedRow key={c.id} dot="ok" icon={APP_ICONS.browser} title={`${c.label} · ${c.domain}`}
                   subtitle={`${ownerAg?.name || "Shared"} · ${c.username}${c.has_totp ? " · 2FA TOTP" : ""}${c.notes ? " · " + c.notes : ""}`}
-                  acts={
-                    <>
-                      {agents.length > 0 && (
-                        <select class="r-sel cn-agent-sel" aria-label={`Assigned bot for ${c.label}`}
-                          value={ownerAg?.id || ""} disabled={busy}
-                          onChange={(e) => reassignTarget("cr:" + c.id, "update_cred", c.id, (e.target as HTMLSelectElement).value, `${c.label} login`, setSiteCredentials, "Could not reassign login.")}>
-                          <BotSelectOptions specialists={specialistChoices} director={directorAgent} emptyLabel="Shared" />
-                        </select>
-                      )}
-                      <button type="button" class="pill sm quiet" disabled={busy} onClick={() => openCredForm(c)}>Edit</button>
-                      <button type="button" class="pill sm ag-danger-btn" disabled={busy}
-                        onClick={() => deleteTarget("cr-del:" + c.id, "delete_cred", c.id, setSiteCredentials, "Could not remove saved login.")}>Remove</button>
-                    </>
-                  }
+                  acts={<>
+                    {agents.length > 0 && (
+                      <select class="r-sel cn-agent-sel" aria-label={`Assigned bot for ${c.label}`} value={ownerAg?.id || ""} disabled={busy}
+                        onChange={(e) => reassignTarget("cr:" + c.id, "update_cred", c.id, valOf(e), `${c.label} login`, setSiteCredentials, "Could not reassign login.")}>
+                        <BotSelectOptions specialists={specialistChoices} director={directorAgent} emptyLabel="Shared" />
+                      </select>
+                    )}
+                    <button type="button" class="pill sm quiet" disabled={busy} onClick={() => openCredForm(c)}>Edit</button>
+                    <button type="button" class="pill sm ag-danger-btn" disabled={busy}
+                      onClick={() => deleteTarget("cr-del:" + c.id, "delete_cred", c.id, setSiteCredentials, "Could not remove saved login.")}>
+                      Remove
+                    </button>
+                  </>}
                 />
               );
             })}
@@ -1051,25 +1024,17 @@ export function IntegrationsTab({ machine, agents, selectedAgentId }: Integratio
       {/* Clean 2-column 1-click app buttons */}
       <section class="cn-sec" aria-label="Popular apps">
         <h3 class="cn-sec-title">{connectedCount > 0 ? "Add another app" : "Apps & services"}</h3>
-        {loading && !mcpServers.length && !outbound.length ? (
-          <p class="ag-hint">Loading apps…</p>
-        ) : (
+        {loading && !mcpServers.length && !outbound.length ? <p class="ag-hint">Loading apps…</p> : (
           <div class="cn-grid">
             {visibleApps.map((app) => {
-              const connected = isAppConnected(app);
-              const busy = !!pending["app:" + app.id];
+              const connected = isAppConnected(app), busy = !!pending["app:" + app.id];
               return (
                 <div key={app.id} class={"cn-app" + (connected ? " is-on" : "")}>
                   <span class="cn-app-ico">{APP_ICONS[app.id]}</span>
-                  <div class="cn-app-copy">
-                    <div class="cn-app-name">
-                      <b>{app.name}</b>
-                      {connected && <span class="cn-app-badge">Connected</span>}
-                    </div>
-                    <small>{app.tagline}</small>
-                  </div>
+                  <div class="cn-app-copy"><div class="cn-app-name"><b>{app.name}</b>{connected && <span class="cn-app-badge">Connected</span>}</div><small>{app.tagline}</small></div>
                   <button type="button" class={"pill sm " + (connected ? "quiet" : "main")}
-                    disabled={busy || (!capable && app.kind !== "local")} onClick={() => openAppSetup(app)}>
+                    disabled={busy || (!capable && app.kind !== "local")}
+                    onClick={() => openAppSetup(app)}>
                     {busy ? "Adding…" : app.kind === "local" ? "Settings" : connected ? "Add" : "Connect"}
                   </button>
                 </div>
@@ -1088,8 +1053,7 @@ export function IntegrationsTab({ machine, agents, selectedAgentId }: Integratio
               <h3>Custom MCP server</h3>
               <div class="ag-chips">
                 {([["stdio", "Command (stdio)"], ["http", "Remote URL (http)"]] as [McpTransport, string][]).map(([tr, lbl]) => (
-                  <button key={tr} type="button" class={"ag-chip" + (customMcp.transport === tr ? " on" : "")}
-                    onClick={() => setCustomMcp((c) => ({ ...c, transport: tr }))}>{lbl}</button>
+                  <button key={tr} type="button" class={"ag-chip" + (customMcp.transport === tr ? " on" : "")} onClick={() => setCustomMcp((c) => ({ ...c, transport: tr }))}>{lbl}</button>
                 ))}
               </div>
             </div>
@@ -1097,35 +1061,31 @@ export function IntegrationsTab({ machine, agents, selectedAgentId }: Integratio
             <div class="tq-form-grid">
               <FormField id="cn-cmcp-name" label="Name (lowercase)">
                 <input id="cn-cmcp-name" class="field" placeholder="my-tool" value={customMcp.name}
-                  onInput={(e) => setCustomMcp((c) => ({ ...c, name: (e.target as HTMLInputElement).value }))} />
+                  onInput={(e) => setCustomMcp((c) => ({ ...c, name: valOf(e) }))} />
               </FormField>
-              {customMcp.transport === "stdio" ? (
-                <>
-                  <FormField id="cn-cmcp-cmd" label="Command">
-                    <input id="cn-cmcp-cmd" class="field ag-mono-in" placeholder="npx" value={customMcp.cmd}
-                      onInput={(e) => setCustomMcp((c) => ({ ...c, cmd: (e.target as HTMLInputElement).value }))} />
-                  </FormField>
-                  <FormField id="cn-cmcp-args" label="Arguments">
-                    <input id="cn-cmcp-args" class="field ag-mono-in" placeholder="-y @scope/mcp-server" value={customMcp.args}
-                      onInput={(e) => setCustomMcp((c) => ({ ...c, args: (e.target as HTMLInputElement).value }))} />
-                  </FormField>
-                </>
-              ) : (
+              {customMcp.transport === "stdio" ? <>
+                <FormField id="cn-cmcp-cmd" label="Command">
+                  <input id="cn-cmcp-cmd" class="field ag-mono-in" placeholder="npx" value={customMcp.cmd}
+                    onInput={(e) => setCustomMcp((c) => ({ ...c, cmd: valOf(e) }))} />
+                </FormField>
+                <FormField id="cn-cmcp-args" label="Arguments">
+                  <input id="cn-cmcp-args" class="field ag-mono-in" placeholder="-y @scope/mcp-server" value={customMcp.args}
+                    onInput={(e) => setCustomMcp((c) => ({ ...c, args: valOf(e) }))} />
+                </FormField>
+              </> : (
                 <FormField id="cn-cmcp-url" label="HTTP / SSE URL">
                   <input id="cn-cmcp-url" class="field ag-mono-in" placeholder="https://..." value={customMcp.url}
-                    onInput={(e) => setCustomMcp((c) => ({ ...c, url: (e.target as HTMLInputElement).value }))} />
+                    onInput={(e) => setCustomMcp((c) => ({ ...c, url: valOf(e) }))} />
                 </FormField>
               )}
             </div>
             {customMcp.transport === "stdio" && (
               <FormField id="cn-cmcp-env" label="Environment variables (KEY=VALUE per line)">
-                <textarea id="cn-cmcp-env" class="field hk-kv-area ag-mono-in" rows={2} placeholder="API_KEY=..." value={customMcp.env}
-                  onInput={(e) => setCustomMcp((c) => ({ ...c, env: (e.target as HTMLTextAreaElement).value }))} />
+                <textarea id="cn-cmcp-env" class="field hk-kv-area ag-mono-in" rows={2} placeholder="API_KEY=..."
+                  value={customMcp.env} onInput={(e) => setCustomMcp((c) => ({ ...c, env: valOf(e) }))} />
               </FormField>
             )}
-            <div class="cn-setup-foot">
-              <button type="submit" class="pill sm main" disabled={customSaving || !capable}>{customSaving ? "Adding…" : "Add MCP server"}</button>
-            </div>
+            <div class="cn-setup-foot"><button type="submit" class="pill sm main" disabled={customSaving || !capable}>{customSaving ? "Adding…" : "Add MCP server"}</button></div>
           </form>
 
           <form class="sg hk-form-card" onSubmit={submitWebhook}>
@@ -1134,25 +1094,22 @@ export function IntegrationsTab({ machine, agents, selectedAgentId }: Integratio
             <div class="tq-form-grid">
               <FormField id="cn-wh-name" label="Name">
                 <input id="cn-wh-name" class="field" placeholder="GitHub CI Failure" value={whForm.name}
-                  onInput={(e) => setWhForm((w) => ({ ...w, name: (e.target as HTMLInputElement).value }))} />
+                  onInput={(e) => setWhForm((w) => ({ ...w, name: valOf(e) }))} />
               </FormField>
               <FormField id="cn-wh-agent" label="Agent">
-                <select id="cn-wh-agent" class="r-sel" value={whForm.agentId}
-                  onChange={(e) => setWhForm((w) => ({ ...w, agentId: (e.target as HTMLSelectElement).value }))}>
+                <select id="cn-wh-agent" class="r-sel" value={whForm.agentId} onChange={(e) => setWhForm((w) => ({ ...w, agentId: valOf(e) }))}>
                   <option value="">Any agent</option>
                   {agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
                 </select>
               </FormField>
               <FormField id="cn-wh-prio" label="Priority">
-                <select id="cn-wh-prio" class="r-sel" value={whForm.priority}
-                  onChange={(e) => setWhForm((w) => ({ ...w, priority: (e.target as HTMLSelectElement).value as TaskPriority }))}>
+                <select id="cn-wh-prio" class="r-sel" value={whForm.priority} onChange={(e) => setWhForm((w) => ({ ...w, priority: valOf(e) as TaskPriority }))}>
                   {(["urgent", "high", "normal", "low"] as TaskPriority[]).map((p) => <option key={p} value={p}>{priorityLabel(p)}</option>)}
                 </select>
               </FormField>
               {machineProjects.length > 0 && (
                 <FormField id="cn-wh-proj" label="Project">
-                  <select id="cn-wh-proj" class="r-sel" value={whForm.project}
-                    onChange={(e) => setWhForm((w) => ({ ...w, project: (e.target as HTMLSelectElement).value }))}>
+                  <select id="cn-wh-proj" class="r-sel" value={whForm.project} onChange={(e) => setWhForm((w) => ({ ...w, project: valOf(e) }))}>
                     <option value="">Default</option>
                     {machineProjects.map((p) => <option key={p.path} value={p.path}>{p.name}</option>)}
                   </select>
@@ -1160,18 +1117,16 @@ export function IntegrationsTab({ machine, agents, selectedAgentId }: Integratio
               )}
             </div>
             <FormField id="cn-wh-tpl" label="Prompt template">
-              <textarea id="cn-wh-tpl" class="field hk-kv-area ag-mono-in" rows={2} value={whForm.prompt}
-                onInput={(e) => setWhForm((w) => ({ ...w, prompt: (e.target as HTMLTextAreaElement).value }))} />
+              <textarea id="cn-wh-tpl" class="field hk-kv-area ag-mono-in" rows={2} value={whForm.prompt} onInput={(e) => setWhForm((w) => ({ ...w, prompt: valOf(e) }))} />
             </FormField>
-            <div class="cn-setup-foot">
-              <button type="submit" class="pill sm main" disabled={whSaving || !capable}>{whSaving ? "Creating…" : "Create webhook"}</button>
-            </div>
+            <div class="cn-setup-foot"><button type="submit" class="pill sm main" disabled={whSaving || !capable}>{whSaving ? "Creating…" : "Create webhook"}</button></div>
           </form>
 
           {oneTimeSecret && (
             <div class="ag-ok-banner" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <span>Secret for <b>{oneTimeSecret.name}</b> (shown once): <code>{oneTimeSecret.secret}</code></span>
-              <button type="button" class="pill sm quiet" onClick={() => void copyText(oneTimeSecret.secret).then((ok) => ok && setCopiedKey("sec"))}>
+              <button type="button" class="pill sm quiet"
+                onClick={() => void copyText(oneTimeSecret.secret).then((ok) => ok && setCopiedKey("sec"))}>
                 {copiedKey === "sec" ? I.check : I.copy}<span>{copiedKey === "sec" ? "Copied" : "Copy"}</span>
               </button>
             </div>
@@ -1182,20 +1137,14 @@ export function IntegrationsTab({ machine, agents, selectedAgentId }: Integratio
               {inbound.map((wh) => {
                 const ep = wh.endpoint_path || wh.endpoint || `/api/hooks/in/${wh.id}`;
                 return (
-                  <ConnectedRow
-                    key={wh.id}
-                    dot={wh.enabled ? "ok" : "paused"}
+                  <ConnectedRow key={wh.id} dot={wh.enabled ? "ok" : "paused"}
                     title={`${wh.name} · ${priorityLabel(wh.priority || "normal")}`}
                     subtitle={`${ep} · ${wh.hits ?? wh.hit_count ?? 0} hits`}
-                    acts={
-                      <>
-                        <button type="button" class="pill sm quiet" onClick={() => void copyText(ep)}>Copy path</button>
-                        <Switch label={`Enable ${wh.name}`} on={!!wh.enabled}
-                          onChange={(on) => void postHook({ action: "toggle_inbound", id: wh.id, enabled: on }).then(() => void load())} />
-                        <button type="button" class="pill sm ag-danger-btn"
-                          onClick={() => void postHook({ action: "delete_inbound", id: wh.id }).then(() => void load())}>Remove</button>
-                      </>
-                    }
+                    acts={<>
+                      <button type="button" class="pill sm quiet" onClick={() => void copyText(ep)}>Copy path</button>
+                      <Switch label={`Enable ${wh.name}`} on={!!wh.enabled} onChange={(on) => void postHook({ action: "toggle_inbound", id: wh.id, enabled: on }).then(() => void load())} />
+                      <button type="button" class="pill sm ag-danger-btn" onClick={() => void postHook({ action: "delete_inbound", id: wh.id }).then(() => void load())}>Remove</button>
+                    </>}
                   />
                 );
               })}

@@ -76,9 +76,7 @@ impl Verdict {
 
 /// Resolves `path` to an absolute real path (following existing symlinks and `..` when `base` is given).
 fn resolve(path: &str, base: Option<&Path>) -> Option<PathBuf> {
-    if path.contains('\0') || path.is_empty() {
-        return None;
-    }
+    if path.contains('\0') || path.is_empty() { return None; }
     let path = match path.get(..7).filter(|p| p.eq_ignore_ascii_case("file://")).map(|_| &path[7..]) {
         Some(rest) if rest.contains('%') || !rest.starts_with('/') => return None,
         Some(rest) if drive_after_slash(rest) => &rest[1..],
@@ -92,9 +90,7 @@ fn resolve(path: &str, base: Option<&Path>) -> Option<PathBuf> {
         None if path.starts_with('~') => return None,
         None => PathBuf::from(path),
     };
-    if !p.is_absolute() {
-        p = base?.join(p);
-    }
+    if !p.is_absolute() { p = base?.join(p); }
     if p.components().any(|c| matches!(c, Component::ParentDir)) {
         base?;
         let mut flat = PathBuf::new();
@@ -119,9 +115,7 @@ fn drive_after_slash(rest: &str) -> bool {
 
 fn inside(p: &Path, dir: &Path) -> bool {
     let dir = paths::real_as_far_as_exists(dir);
-    if dir.as_os_str().is_empty() {
-        return false;
-    }
+    if dir.as_os_str().is_empty() { return false; }
     if cfg!(windows) { under(&low(p), &low(&dir)) } else { p.starts_with(&dir) }
 }
 
@@ -131,17 +125,11 @@ fn under(p: &str, q: &str) -> bool { under_key(p, q) }
 fn never_written(p: &Path, rules: &Rules, holding: bool) -> bool {
     let lp = low(p);
     let places: Vec<String> = rules.protected.iter().map(|q| low(&paths::real_as_far_as_exists(q))).collect();
-    if places.iter().any(|q| under(&lp, q) || (holding && under(q, &lp))) {
-        return true;
-    }
+    if places.iter().any(|q| under(&lp, q) || (holding && under(q, &lp))) { return true; }
     rules.hidden_in.iter().any(|h| {
         let lh = low(&paths::real_as_far_as_exists(h));
-        if lh.is_empty() {
-            return false;
-        }
-        if holding && under(&lh, &lp) {
-            return true;
-        }
+        if lh.is_empty() { return false; }
+        if holding && under(&lh, &lp) { return true; }
         match Path::new(&lp).strip_prefix(&lh).ok().and_then(|rest| rest.components().next()) {
             Some(Component::Normal(first)) => first.to_string_lossy().starts_with('.') || first == "library",
             _ => false,
@@ -188,9 +176,7 @@ fn named_paths(tool: &Value, base: Option<&Path>) -> Result<Vec<PathBuf>, ()> {
     fn walk(v: &Value, key: &str, depth: usize, out: &mut Vec<String>) -> Result<(), ()> {
         match v {
             Value::String(s) if path_key(key) => {
-                if !s.is_empty() {
-                    out.push(s.clone());
-                }
+                if !s.is_empty() { out.push(s.clone()); }
             }
             Value::String(s) if !content_key(key) && path_like(s) => out.push(s.clone()),
             Value::Array(items) if depth < 4 => {
@@ -290,9 +276,7 @@ pub fn decide(tool: &Value, rules: &Rules, session: &str, allowed: &[String]) ->
         return nope(format!("Gemini tried to use {}, where Fridae keeps a sign-in or a key, which no AI may read or change, so it was refused.", p.display()));
     }
     if is_command {
-        if rules.full {
-            return Verdict::allow();
-        }
+        if rules.full { return Verdict::allow(); }
         let Some(command) = command.filter(|c| !c.trim().is_empty()) else {
             return nope(format!("Gemini asked to run a command Fridae could not read (\"{what}\"), so it was refused."));
         };
@@ -301,16 +285,12 @@ pub fn decide(tool: &Value, rules: &Rules, session: &str, allowed: &[String]) ->
             return Verdict::allow();
         }
         let d = opencode::decide("shell", &request, allowed);
-        if d.once && COMMANDS_BY_APP {
-            return Verdict::allow();
-        }
+        if d.once && COMMANDS_BY_APP { return Verdict::allow(); }
         let mut outs = Vec::new();
         if d.once {
             outs.push(once_card(&rules.agent_id, command, "Fridae cannot check how Gemini's own shell would run it, so on Gemini every command is asked about, also for programs you have allowed."));
         }
-        if !d.blocked.is_empty() {
-            outs.push(Out::Blocked(d.blocked));
-        }
+        if !d.blocked.is_empty() { outs.push(Out::Blocked(d.blocked)); }
         if !d.refused.is_empty() {
             opencode::note_refused(&rules.agent_id, &d.refused);
             outs.push(Out::Refused(d.refused));
@@ -327,18 +307,14 @@ pub fn decide(tool: &Value, rules: &Rules, session: &str, allowed: &[String]) ->
     let Ok(paths) = named else {
         return nope(format!("Gemini asked to use \"{what}\" on a path Fridae could not check, so it was refused."));
     };
-    if rules.full && reads {
-        return Verdict::allow();
-    }
+    if rules.full && reads { return Verdict::allow(); }
     if writes && paths.is_empty() {
         return nope(format!("Gemini asked to change a file without saying which (\"{what}\"), so it was refused."));
     }
     if (rules.full || writes) && let Some(p) = paths.iter().find(|p| own(p)) {
         return nope(format!("Gemini tried to write {}, which no AI's file tools may change (Fridae's own files, hidden files in your home folder), so it was refused.", p.display()));
     }
-    if rules.full {
-        return Verdict::allow();
-    }
+    if rules.full { return Verdict::allow(); }
     if writes {
         if let Some((p, n)) = paths.iter().filter(|p| !own_scratch(p)).find_map(|p| ask_me_never(p).map(|n| (p, n))) {
             return nope(format!("Gemini tried to write {}, inside a {n} folder, which no file tool may change in Ask me (what is written there can run when an allowed program does), so it was refused.", p.display()));
@@ -359,20 +335,14 @@ pub fn decide(tool: &Value, rules: &Rules, session: &str, allowed: &[String]) ->
         };
     }
     if kind == "fetch" && paths.is_empty() {
-        if READS_ASKED {
-            return Verdict::allow();
-        }
+        if READS_ASKED { return Verdict::allow(); }
         let text = lookup_text(tool);
-        if opencode::take_exact(&rules.agent_id, &text) {
-            return Verdict::allow();
-        }
+        if opencode::take_exact(&rules.agent_id, &text) { return Verdict::allow(); }
         let card = once_card(&rules.agent_id, &text, "on this connection Gemini can read files anywhere on this computer without asking, so what it sends to the web is asked about each time.");
         return Verdict { allow: false, outs: vec![card], note: Some("[Fridae did not let your last turn look something up on the web, and the turn ended there. The user was shown it and may allow it.]".into()) };
     }
     let plain_name = matches!(&raw["ImageName"], Value::Null) || raw["ImageName"].as_str().is_some_and(|n| !n.contains(['/', '\\']) && !n.contains(".."));
-    if OWN_FOLDER_ONLY.contains(&name) && plain_name && paths.iter().all(|p| own_scratch(p)) {
-        return Verdict::allow();
-    }
+    if OWN_FOLDER_ONLY.contains(&name) && plain_name && paths.iter().all(|p| own_scratch(p)) { return Verdict::allow(); }
     Verdict::refuse(format!("Gemini asked to use \"{what}\", which Fridae does not let it do in Ask me, so it was refused. {STOPPED_THERE} Ask again, and tell it to use the building tools."))
 }
 
@@ -466,19 +436,13 @@ impl Turn {
                 self.long.remove(id);
                 if our_tool.is_some_and(|t| t.starts_with("rbx_")) {
                     let pictures = self.new_pictures();
-                    if !pictures.is_empty() && status == "completed" {
-                        out.push(Out::Pictures(pictures));
-                    }
+                    if !pictures.is_empty() && status == "completed" { out.push(Out::Pictures(pictures)); }
                 }
-                if check_generated {
-                    self.generated(false, out);
-                }
+                if check_generated { self.generated(false, out); }
             }
             _ => {
                 self.open.insert(id.to_string());
-                if our_tool.is_some_and(paths::waits_long) {
-                    self.long.insert(id.to_string());
-                }
+                if our_tool.is_some_and(paths::waits_long) { self.long.insert(id.to_string()); }
             }
         }
     }
@@ -487,18 +451,14 @@ impl Turn {
         flush_thought(&mut self.thought_buf, out);
         let text = std::mem::take(&mut self.text);
         let flushed_before = std::mem::replace(&mut self.lead_flushed, false);
-        if text.trim().is_empty() {
-            return;
-        }
+        if text.trim().is_empty() { return; }
         if self.agent == Agent::Agy
             && let Some(quota) = antigravity::quota_in_text(&text)
         {
             self.quota_err.get_or_insert(quota);
             return;
         }
-        if !flushed_before && self.agent == Agent::Agy {
-            out.push(Out::TextDelta(text.clone()));
-        }
+        if !flushed_before && self.agent == Agent::Agy { out.push(Out::TextDelta(text.clone())); }
         self.said = true;
         out.push(Out::Text(text.trim_end().to_string()));
     }
@@ -578,12 +538,8 @@ impl Turn {
     fn cursor_tool(&mut self, u: &Value, out: &mut Vec<Out>) {
         let Some(id) = u["toolCallId"].as_str().filter(|s| !s.is_empty()) else { return };
         self.began = true;
-        if self.seen.insert(id.to_string()) {
-            self.flush(out);
-        }
-        if let Some(k) = u["kind"].as_str().filter(|k| !k.is_empty()) {
-            self.kinds.insert(id.to_string(), k.to_string());
-        }
+        if self.seen.insert(id.to_string()) { self.flush(out); }
+        if let Some(k) = u["kind"].as_str().filter(|k| !k.is_empty()) { self.kinds.insert(id.to_string(), k.to_string()); }
         let raw = &u["rawInput"];
         if let Some(c) = raw["command"].as_str().filter(|c| !c.trim().is_empty()) {
             self.commands.insert(id.to_string(), c.to_string());
@@ -649,9 +605,7 @@ impl Turn {
         self.flush(&mut out);
         let cursor = self.agent == Agent::Cursor;
         let label = if cursor { "Cursor" } else { "Gemini" };
-        if cursor && !self.blocked.is_empty() {
-            out.push(Out::Blocked(std::mem::take(&mut self.blocked)));
-        }
+        if cursor && !self.blocked.is_empty() { out.push(Out::Blocked(std::mem::take(&mut self.blocked))); }
         if let Some(e) = answer.get("error") {
             let said = said_in(e);
             let msg = if signed_out(e) {
@@ -670,14 +624,10 @@ impl Turn {
         }
         let r = &answer["result"];
         if cursor {
-            if self.began || self.thought {
-                out.push(Out::Usage(usage::Turn::not_reported()));
-            }
+            if self.began || self.thought { out.push(Out::Usage(usage::Turn::not_reported())); }
         } else {
             self.generated(true, &mut out);
-            if r["usage"].is_object() {
-                out.push(Out::Usage(usage::Turn::from_agy_acp(&r["usage"])));
-            }
+            if r["usage"].is_object() { out.push(Out::Usage(usage::Turn::from_agy_acp(&r["usage"]))); }
         }
         match r["stopReason"].as_str().unwrap_or("") {
             "end_turn" => {
@@ -770,9 +720,7 @@ pub fn servers_param(servers: &Value, toolbox: Option<&crate::app_mcp::Wire>, ht
         let env: Vec<Value> = s["env"].as_object().into_iter().flatten().map(|(k, v)| json!({"name": k, "value": v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())})).collect();
         json!({"name": name, "command": s["command"], "args": s["args"].as_array().cloned().unwrap_or_default(), "env": env, "timeoutSeconds": 900})
     }).collect();
-    if let Some(w) = toolbox {
-        list.push(toolbox_server(w, http_ok));
-    }
+    if let Some(w) = toolbox { list.push(toolbox_server(w, http_ok)); }
     Value::Array(list)
 }
 
@@ -829,16 +777,12 @@ fn parse_init_caps(r: &Value) -> Option<(bool, bool)> {
 pub fn initialize_standby(live: &Arc<Live>) -> bool {
     let rx = live.lines();
     let id = live.next_request();
-    if live.write(&rpc_req(id, "initialize", hello_params())).is_err() {
-        return false;
-    }
+    if live.write(&rpc_req(id, "initialize", hello_params())).is_err() { return false; }
     let until = Instant::now() + Duration::from_secs(15);
     while let Some(left) = until.checked_duration_since(Instant::now()) {
         let Ok(line) = rx.recv_timeout(left) else { return false };
         let Some(m) = parse_rpc(line) else { continue };
-        if m["method"].is_string() || m["id"] != json!(id) {
-            continue;
-        }
+        if m["method"].is_string() || m["id"] != json!(id) { continue; }
         let Some((http_ok, can_close)) = m.get("error").is_none().then(|| parse_init_caps(&m["result"])).flatten() else {
             return false;
         };
@@ -851,9 +795,7 @@ pub fn initialize_standby(live: &Arc<Live>) -> bool {
 /// Sends `session/close` before dropping stdin when the agent advertised `sessionCapabilities.close`.
 pub fn close_session(live: &Arc<Live>) {
     let Some(s) = live.state().and_then(|st| st.downcast::<Session>().ok()) else { return };
-    if !s.can_close || live.exited() {
-        return;
-    }
+    if !s.can_close || live.exited() { return; }
     let id = live.next_request();
     let _ = live.write(&rpc_req(id, "session/close", json!({"sessionId": s.id})));
 }
@@ -891,9 +833,7 @@ impl Client<'_> {
 
     fn call(&mut self, rx: &mpsc::Receiver<Line>, method: &str, params: Value) -> Result<Value, CallError> {
         let id = self.live.next_request();
-        if !self.send(&rpc_req(id, method, params)) {
-            return Err(CallError::Closed);
-        }
+        if !self.send(&rpc_req(id, method, params)) { return Err(CallError::Closed); }
         let deadline = Instant::now() + Duration::from_secs(90);
         let mut saw_replay = false;
         loop {
@@ -994,9 +934,7 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
                     need_mode_check = true;
                 }
             }
-            if need_mode_check && !c.mode_ok(&settled) {
-                return gone(&mut c, false);
-            }
+            if need_mode_check && !c.mode_ok(&settled) { return gone(&mut c, false); }
             s
         }
         None => {
@@ -1011,14 +949,10 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
             };
             let place = |sid: Option<&str>| {
                 let mut p = json!({"cwd": spec.cwd, "mcpServers": servers_param(&spec.servers, spec.toolbox.as_ref(), http_ok)});
-                if let Some(id) = sid {
-                    p["sessionId"] = json!(id);
-                }
+                if let Some(id) = sid { p["sessionId"] = json!(id); }
                 p
             };
-            if resume.is_some() {
-                c.host.out(Out::Starting("resume"));
-            }
+            if resume.is_some() { c.host.out(Out::Starting("resume")); }
             let mut opened = match resume {
                 Some(id) => {
                     let mut tried = c.call(&rx, if cursor { "session/load" } else { "session/resume" }, place(Some(id)));
@@ -1038,9 +972,7 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
                 }
                 None => c.call(&rx, "session/new", place(None)),
             };
-            if resume.is_some() {
-                c.host.out(Out::Starting("start"));
-            }
+            if resume.is_some() { c.host.out(Out::Starting("start")); }
             if let (Ok(r), Some(id)) = (&mut opened, resume) && r["sessionId"].is_null() && r.is_object() {
                 r["sessionId"] = json!(id);
             }
@@ -1071,9 +1003,7 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
                     return gone(&mut c, unfit);
                 }
             }
-            if !c.mode_ok(&settled) {
-                return gone(&mut c, false);
-            }
+            if !c.mode_ok(&settled) { return gone(&mut c, false); }
             let s = Arc::new(Session {
                 id, can_close, commands: Mutex::new(c.commands.take()),
                 model: Mutex::new(spec.model.clone()), effort: Mutex::new(spec.effort.clone()),
@@ -1086,9 +1016,7 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
     };
     c.host.out(Out::Conversation(session.id.clone()));
     let cmds = lock(&session.commands).clone();
-    if let Some(list) = cmds {
-        c.host.out(Out::Commands(list));
-    }
+    if let Some(list) = cmds { c.host.out(Out::Commands(list)); }
     if let Some(m) = &spec.model {
         c.host.out(Out::Model(if cursor { crate::cursor::kept_model_name(m) } else { antigravity::model_name(m) }));
     }
@@ -1108,9 +1036,7 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
             }
         }
         let offered = lock(&session.commands).clone();
-        if let Some(list) = offered.as_ref().filter(|_| known_before.is_none()) {
-            c.host.out(Out::Commands(list.clone()));
-        }
+        if let Some(list) = offered.as_ref().filter(|_| known_before.is_none()) { c.host.out(Out::Commands(list.clone())); }
         if !offered.is_some_and(|l| l.iter().any(|n| n == "compact")) {
             c.out_all(vec![Out::Failed(NO_COMPACT.into()), Out::Finished]);
             return End::default();
@@ -1147,37 +1073,25 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
             c.host.began();
             if c.host.stopped() {
                 t.refused = true;
-                if !c.send(&rpc_res(&m["id"], cancelled())) {
-                    return gone(&mut c, false);
-                }
+                if !c.send(&rpc_res(&m["id"], cancelled())) { return gone(&mut c, false); }
                 continue;
             }
             let v = if cursor { t.cursor_request(&p["toolCall"]) } else { decide(&p["toolCall"], &spec.rules, &session.id, &paths::allowed_commands()) };
             t.refused |= !v.allow;
             c.out_all(v.outs);
-            if let Some(note) = &v.note {
-                c.host.note(note);
-            }
-            if !c.send(&rpc_res(&m["id"], answer(&p["options"], v.allow))) {
-                return gone(&mut c, false);
-            }
+            if let Some(note) = &v.note { c.host.note(note); }
+            if !c.send(&rpc_res(&m["id"], answer(&p["options"], v.allow))) { return gone(&mut c, false); }
         } else if m["method"].is_string() && !m["id"].is_null() {
             c.refuse_request(&m);
         } else if m["method"] == "session/update" {
             let u = &m["params"]["update"];
-            if m["params"]["sessionId"] != session.id.as_str() {
-                continue;
-            }
-            if u["sessionUpdate"] == "available_commands_update" {
-                *lock(&session.commands) = Some(command_names(u));
-            }
+            if m["params"]["sessionId"] != session.id.as_str() { continue; }
+            if u["sessionUpdate"] == "available_commands_update" { *lock(&session.commands) = Some(command_names(u)); }
             if matches!(u["sessionUpdate"].as_str().unwrap_or(""), "agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update" | "compaction_update" | "compaction_summary_chunk") || u["used"].as_u64().is_some_and(|n| n > 0) {
                 c.host.taken();
             }
             let outs = t.feed(u);
-            if t.began {
-                c.host.began();
-            }
+            if t.began { c.host.began(); }
             c.out_all(outs);
             if t.mode_lost {
                 c.host.out(Out::Error("Gemini left the mode in which it asks Fridae before each step, so Fridae ended this turn. Send your message again.".into()));

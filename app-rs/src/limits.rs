@@ -3,7 +3,7 @@
 use std::{
     collections::HashSet,
     io::{BufRead, BufReader, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Command, Stdio},
     sync::{
         Arc, Condvar, Mutex,
@@ -249,7 +249,7 @@ pub fn apply(store: &mut Map<String, Value>, ai: &str, account: &str, said: Said
     }
 }
 
-static STORE_CACHE: Mutex<Option<(PathBuf, Option<(SystemTime, u64)>, Map<String, Value>)>> = Mutex::new(None);
+static STORE_CACHE: Mutex<Option<(PathBuf, crate::store_util::FileSig, Map<String, Value>)>> = Mutex::new(None);
 static WATCH_WAKE: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
 static WATCH_ACTIVE: AtomicBool = AtomicBool::new(false);
 static WATCH_FORCE: AtomicBool = AtomicBool::new(false);
@@ -374,21 +374,18 @@ pub fn recently_reset_at(ai: &str, account: Option<&str>, now: f64) -> f64 {
         .fold(0.0, f64::max)
 }
 
-fn file_sig(path: &Path) -> Option<(SystemTime, u64)> {
-    let m = std::fs::metadata(path).ok()?;
-    Some((m.modified().ok()?, m.len()))
-}
-
 fn read() -> Map<String, Value> {
     let path = file();
-    let sig = file_sig(&path);
-    #[cfg(not(test))]
-    {
-        let hit = {
-            let guard = STORE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-            guard.as_ref().filter(|c| c.0 == path && c.1 == sig && sig.is_some()).map(|c| c.2.clone())
-        };
-        if let Some(map) = hit { return map; }
+    let sig = crate::store_util::FileSig::of(&path);
+    if !sig.exists {
+        *STORE_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        return Map::new();
+    }
+    if !(cfg!(test) && sig.coarse_and_recent()) {
+        let guard = STORE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = guard.as_ref().filter(|c| c.0 == path && c.1 == sig) {
+            return hit.2.clone();
+        }
     }
     let map = std::fs::read(&path).ok()
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
@@ -401,7 +398,7 @@ fn read() -> Map<String, Value> {
 fn write(store: &Map<String, Value>) {
     let path = file();
     let _ = crate::store_util::atomic_write_json(&path, &json!({"accounts": store}), false);
-    *STORE_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((path.clone(), file_sig(&path), store.clone()));
+    *STORE_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((path.clone(), crate::store_util::FileSig::of(&path), store.clone()));
 }
 
 fn mutate_store<R>(f: impl FnOnce(&mut Map<String, Value>) -> (bool, R)) -> R {

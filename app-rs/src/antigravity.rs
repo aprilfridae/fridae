@@ -184,15 +184,18 @@ pub fn models_by_place() -> Value {
     Value::Object(out)
 }
 
-/// Default Gemini model: Carbon medium, else any Carbon, else first `gemini*`, else first listed.
-pub fn default_model() -> Option<String> {
-    let list = models();
+pub(crate) fn default_model_in(list: &[(String, String)]) -> Option<String> {
     let carbon: Vec<&(String, String)> = list.iter().filter(|(id, name)| id.contains("carbon") || name.to_lowercase().contains("carbon")).collect();
     carbon.iter().find(|(id, _)| id.ends_with("-medium"))
         .or(carbon.first())
         .or(list.iter().find(|(id, _)| id.starts_with("gemini")).as_ref())
         .or(list.first().as_ref())
         .map(|(id, _)| id.clone())
+}
+
+/// Default Gemini model: Carbon medium, else any Carbon, else first `gemini*`, else first listed.
+pub fn default_model() -> Option<String> {
+    default_model_in(&models())
 }
 
 /// True if `id` already encodes a thinking level suffix (`-low`, `-medium`, `-high`, `-xhigh`, `-max`).

@@ -10,7 +10,11 @@ use std::{
     io::Read,
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
-    sync::{LazyLock, Mutex, mpsc},
+    sync::{
+        Arc, Condvar, LazyLock, Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -22,7 +26,7 @@ use crate::{
     compact, headless,
     paths::{self, Start},
     projects, remote_common as rc,
-    store_util::{atomic_write_json_pretty, backup_corrupt_file, clamp_chars, opt_str},
+    store_util::{FileSig, atomic_write_json, backup_corrupt_file, clamp_chars, err_json, from_json_lenient, opt_str},
     str_enum,
 };
 
@@ -121,17 +125,24 @@ pub struct TaskItem {
     pub id: String,
     pub title: String,
     pub prompt: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
     pub priority: Priority,
     pub state: TaskState,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub depends_on: Vec<String>,
     pub worktree: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub worktree_branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub worktree_path: Option<String>,
     pub worktree_merged: bool,
     pub worktree_discarded: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub diff_summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub verify_cmd: Option<String>,
     pub verify_mode: VerifyMode,
     #[serde(default = "default_verify_timeout")]
@@ -139,14 +150,21 @@ pub struct TaskItem {
     #[serde(default = "default_max_verify_attempts")]
     pub max_verify_attempts: u32,
     pub verify_attempts: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub last_verify_output: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub lease_until: Option<i64>,
     pub recoveries: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub chat_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub result_summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     pub created_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub started_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<i64>,
     pub updated_at: i64,
 }
@@ -159,24 +177,35 @@ fn cap_opt_bytes(opt: Option<String>, max_bytes: usize) -> Option<String> {
     opt.filter(|s| !s.is_empty()).map(|s| cap_utf8_bytes(&s, max_bytes))
 }
 
-pub(crate) fn from_json_lenient<T: serde::de::DeserializeOwned>(v: &Value) -> Option<T> {
-    let mut obj = v.as_object()?.clone();
-    obj.retain(|_, val| !val.is_null());
-    serde_json::from_value(Value::Object(obj)).ok()
+#[cfg(unix)]
+fn ensure_dir_700(parent: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    match fs::set_permissions(parent, fs::Permissions::from_mode(0o700)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir_all(parent).map_err(|e| format!("Could not create store directory: {e}"))?;
+            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+            Ok(())
+        }
+        Err(_) => Ok(()),
+    }
+}
+
+#[cfg(not(unix))]
+fn ensure_dir_700(parent: &Path) -> Result<(), String> {
+    fs::create_dir_all(parent).map_err(|e| format!("Could not create store directory: {e}"))
+}
+
+fn prepare_parent_700(path: &Path) -> Result<(), String> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        ensure_dir_700(parent)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn write_private_json_700<T: Serialize>(path: &Path, val: &T) -> Result<(), String> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent).map_err(|e| format!("Could not create store directory: {e}"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
-        }
-    }
-    atomic_write_json_pretty(path, val, true)
+    prepare_parent_700(path)?;
+    atomic_write_json(path, val, true)
 }
 
 impl TaskItem {
@@ -234,53 +263,230 @@ pub fn now_unix() -> i64 {
     paths::now_secs().floor() as i64
 }
 
+const QUEUE_CACHE_MAX_PATHS: usize = 16;
+
+#[derive(Default)]
+struct QueueCaches {
+    json: OnceLock<Vec<Arc<Value>>>,
+    raw: OnceLock<Vec<Arc<str>>>,
+}
+
+struct CachedQueue {
+    sig: FileSig,
+    in_proc_rev: u64,
+    tasks: Arc<Vec<Arc<TaskItem>>>,
+    id_index: Arc<HashMap<String, usize>>,
+    json_cache: Arc<QueueCaches>,
+}
+
+static QUEUE_CACHE_REV: AtomicU64 = AtomicU64::new(1);
+static QUEUE_CACHE: LazyLock<Mutex<HashMap<PathBuf, CachedQueue>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+std::thread_local! {
+    static QUEUE_WRITE_BUF: std::cell::RefCell<Vec<u8>> = std::cell::RefCell::new(Vec::with_capacity(65_536));
+}
+
+fn build_id_index(tasks: &[Arc<TaskItem>]) -> HashMap<String, usize> {
+    let mut map = HashMap::with_capacity(tasks.len());
+    for (i, t) in tasks.iter().enumerate() {
+        map.insert(t.id.clone(), i);
+    }
+    map
+}
+
+fn cache_put(
+    path: &Path,
+    sig: FileSig,
+    tasks: &Arc<Vec<Arc<TaskItem>>>,
+    id_index: &Arc<HashMap<String, usize>>,
+    json_cache: &Arc<QueueCaches>,
+) {
+    let rev = QUEUE_CACHE_REV.fetch_add(1, Ordering::Relaxed);
+    let mut cache = QUEUE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= QUEUE_CACHE_MAX_PATHS
+        && !cache.contains_key(path)
+        && let Some(oldest) = cache.iter().min_by_key(|(_, v)| v.in_proc_rev).map(|(k, _)| k.clone())
+    {
+        cache.remove(&oldest);
+    }
+    cache.insert(
+        path.to_path_buf(),
+        CachedQueue {
+            sig,
+            in_proc_rev: rev,
+            tasks: tasks.clone(),
+            id_index: id_index.clone(),
+            json_cache: json_cache.clone(),
+        },
+    );
+}
+
 pub struct QueueStore {
     path: PathBuf,
-    tasks: Vec<TaskItem>,
-}
-
-#[derive(Serialize)]
-struct QueueFile<'a> {
-    version: u32,
-    tasks: &'a [TaskItem],
-}
-
-fn err_json(msg: impl Into<String>) -> Value {
-    json!({"ok": false, "error": msg.into()})
+    tasks: Arc<Vec<Arc<TaskItem>>>,
+    id_index: Arc<HashMap<String, usize>>,
+    json_cache: Arc<QueueCaches>,
 }
 
 impl QueueStore {
+    fn invalidate_json_cache(&mut self) {
+        if self.json_cache.json.get().is_some()
+            || self.json_cache.raw.get().is_some()
+            || Arc::strong_count(&self.json_cache) > 1
+        {
+            self.json_cache = Arc::new(QueueCaches::default());
+        }
+    }
+
+    fn update_json_cache_at(&mut self, idx: usize, item: &TaskItem) {
+        let next_json = self.json_cache.json.get().filter(|p| idx < p.len()).map(|prev| {
+            let mut v = prev.clone();
+            v[idx] = Arc::new(item.to_json());
+            v
+        });
+        let next_raw = self.json_cache.raw.get().filter(|p| idx < p.len()).map(|prev| {
+            let mut v = prev.clone();
+            v[idx] = Arc::from(serde_json::to_string(item).expect("TaskItem serializes"));
+            v
+        });
+        if next_json.is_some() || next_raw.is_some() {
+            let next = QueueCaches::default();
+            if let Some(j) = next_json { let _ = next.json.set(j); }
+            if let Some(r) = next_raw { let _ = next.raw.set(r); }
+            self.json_cache = Arc::new(next);
+            return;
+        }
+        self.invalidate_json_cache();
+    }
+
+    fn push_json_cache(&mut self, item: &TaskItem) {
+        let next_json = self.json_cache.json.get().map(|prev| {
+            let mut v = prev.clone();
+            v.push(Arc::new(item.to_json()));
+            v
+        });
+        let next_raw = self.json_cache.raw.get().map(|prev| {
+            let mut v = prev.clone();
+            v.push(Arc::from(serde_json::to_string(item).expect("TaskItem serializes")));
+            v
+        });
+        if next_json.is_some() || next_raw.is_some() {
+            let next = QueueCaches::default();
+            if let Some(j) = next_json { let _ = next.json.set(j); }
+            if let Some(r) = next_raw { let _ = next.raw.set(r); }
+            self.json_cache = Arc::new(next);
+            return;
+        }
+        self.invalidate_json_cache();
+    }
+
+    fn ensure_json_cache(&self) -> &[Arc<Value>] {
+        self.json_cache.json.get_or_init(|| self.tasks.iter().map(|t| Arc::new(t.to_json())).collect())
+    }
+
+    fn ensure_raw_cache(&self) -> &[Arc<str>] {
+        self.json_cache.raw.get_or_init(|| {
+            self.tasks
+                .iter()
+                .map(|t| Arc::from(serde_json::to_string(&**t).expect("TaskItem serializes")))
+                .collect()
+        })
+    }
+
+    fn rebuild_id_index(&mut self) {
+        self.id_index = Arc::new(build_id_index(self.tasks.as_slice()));
+    }
+
     /// Load queue state from `path`. If `path` is missing, starts empty without touching disk.
     /// If `path` contains corrupt JSON, renames it to `<path>.bad` and starts empty.
     pub fn open(path: PathBuf) -> Self {
-        let tasks = match fs::read(&path) {
+        let sig = FileSig::of(&path);
+        if !sig.exists {
+            QUEUE_CACHE.lock().unwrap_or_else(|e| e.into_inner()).remove(&path);
+            return Self {
+                path,
+                tasks: Arc::new(Vec::new()),
+                id_index: Arc::new(HashMap::new()),
+                json_cache: Arc::new(QueueCaches::default()),
+            };
+        }
+        {
+            let cache = QUEUE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(hit) = cache.get(&path)
+                && hit.sig == sig
+                && !(cfg!(test) && sig.coarse_and_recent())
+            {
+                return Self {
+                    path,
+                    tasks: hit.tasks.clone(),
+                    id_index: hit.id_index.clone(),
+                    json_cache: hit.json_cache.clone(),
+                };
+            }
+        }
+        let (tasks, corrupt) = match fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
-                Ok(v) if v["tasks"].is_array() => v["tasks"]
-                    .as_array()
-                    .map(|arr| arr.iter().filter_map(TaskItem::from_json).collect())
-                    .unwrap_or_default(),
-                Ok(Value::Array(arr)) => arr.iter().filter_map(TaskItem::from_json).collect(),
+                Ok(v) if v["tasks"].is_array() => (
+                    v["tasks"]
+                        .as_array()
+                        .map(|arr| arr.iter().filter_map(TaskItem::from_json).map(Arc::new).collect())
+                        .unwrap_or_default(),
+                    false,
+                ),
+                Ok(Value::Array(arr)) => (arr.iter().filter_map(TaskItem::from_json).map(Arc::new).collect(), false),
                 _ => {
                     backup_corrupt_file(&path);
-                    Vec::new()
+                    (Vec::new(), true)
                 }
             },
-            Err(_) => Vec::new(),
+            Err(_) => (Vec::new(), true),
         };
-        Self { path, tasks }
+        let id_index = Arc::new(build_id_index(&tasks));
+        let tasks = Arc::new(tasks);
+        let json_cache = Arc::new(QueueCaches::default());
+        if !corrupt {
+            let disk_sig = FileSig::of(&path);
+            if disk_sig.exists {
+                cache_put(&path, disk_sig, &tasks, &id_index, &json_cache);
+            }
+        } else {
+            QUEUE_CACHE.lock().unwrap_or_else(|e| e.into_inner()).remove(&path);
+        }
+        Self { path, tasks, id_index, json_cache }
     }
 
     pub fn get(&self, task_id: &str) -> Option<&TaskItem> {
-        self.tasks.iter().find(|t| t.id == task_id)
+        let &idx = self.id_index.get(task_id)?;
+        self.tasks.get(idx).map(Arc::as_ref)
     }
 
     pub fn get_mut(&mut self, task_id: &str) -> Option<&mut TaskItem> {
-        self.tasks.iter_mut().find(|t| t.id == task_id)
+        let &idx = self.id_index.get(task_id)?;
+        self.invalidate_json_cache();
+        Arc::make_mut(&mut self.tasks).get_mut(idx).map(Arc::make_mut)
     }
 
     /// Atomically persist the queue to `self.path` with `0600` permissions on Unix.
     pub fn save(&self) -> Result<(), String> {
-        write_private_json_700(&self.path, &QueueFile { version: 1, tasks: &self.tasks })
+        prepare_parent_700(&self.path)?;
+        let raw = self.ensure_raw_cache();
+        QUEUE_WRITE_BUF.with(|cell| -> Result<(), String> {
+            let mut buf = cell.borrow_mut();
+            buf.clear();
+            buf.extend_from_slice(b"{\"version\":1,\"tasks\":[");
+            for (i, entry) in raw.iter().enumerate() {
+                if i > 0 { buf.push(b','); }
+                buf.extend_from_slice(entry.as_bytes());
+            }
+            buf.extend_from_slice(b"]}");
+            paths::write_atomic_fast_bytes(&self.path, &buf, true).map_err(|e| format!("Could not write JSON: {e}"))
+        })?;
+        let sig = FileSig::of(&self.path);
+        if sig.exists {
+            cache_put(&self.path, sig, &self.tasks, &self.id_index, &self.json_cache);
+        }
+        Ok(())
     }
 
     /// Cap stored terminal (`Done | Failed | Cancelled`) tasks to `MAX_TERMINAL_TASKS` (500),
@@ -308,7 +514,9 @@ impl QueueStore {
         let drop_indices: HashSet<usize> = candidates.into_iter().take(terminal_count - MAX_TERMINAL_TASKS).map(|(i, _, _)| i).collect();
         if !drop_indices.is_empty() {
             let mut idx = 0usize;
-            self.tasks.retain(|_| { let keep = !drop_indices.contains(&idx); idx += 1; keep });
+            Arc::make_mut(&mut self.tasks).retain(|_| { let keep = !drop_indices.contains(&idx); idx += 1; keep });
+            self.rebuild_id_index();
+            self.invalidate_json_cache();
         }
     }
 
@@ -317,11 +525,14 @@ impl QueueStore {
     /// DFS cycle detection: returns `true` if setting `task_id`'s dependencies to `new_deps`
     /// would introduce a cycle (including self-dependency).
     pub fn has_cycle(&self, task_id: &str, new_deps: &[String]) -> bool {
+        if new_deps.is_empty() {
+            return false;
+        }
         if new_deps.iter().any(|d| d == task_id) {
             return true;
         }
         let mut adj: HashMap<&str, Vec<&str>> = HashMap::with_capacity(self.tasks.len() + 1);
-        for t in &self.tasks {
+        for t in self.tasks.iter() {
             adj.insert(t.id.as_str(), t.depends_on.iter().map(String::as_str).collect());
         }
         adj.insert(task_id, new_deps.iter().map(String::as_str).collect());
@@ -332,18 +543,23 @@ impl QueueStore {
     pub fn deps_satisfied(&self, task: &TaskItem) -> bool {
         task.depends_on
             .iter()
-            .all(|dep_id| self.tasks.iter().any(|t| t.id == *dep_id && t.state == TaskState::Done))
+            .all(|dep_id| self.get(dep_id).is_some_and(|t| t.state == TaskState::Done))
     }
 
     /// Re-queues or blocks active tasks (`Claimed | Running | Verifying`) whose lease has expired
     /// (`lease_until.is_none_or(|t| t <= now)`). Up to `MAX_AUTO_RECOVERIES` (2) recoveries return
     /// the task to `Queued`; the 3rd expiration transitions it to `Blocked`.
     pub fn recover_expired_leases(&mut self, now: i64) -> Vec<String> {
+        if !self.tasks.iter().any(|t| t.state.is_active() && !t.lease_until.is_some_and(|until| until > now)) {
+            return Vec::new();
+        }
+        self.invalidate_json_cache();
         let mut affected = Vec::new();
-        for task in &mut self.tasks {
-            if !task.state.is_active() || task.lease_until.is_some_and(|until| until > now) {
+        for slot in Arc::make_mut(&mut self.tasks) {
+            if !slot.state.is_active() || slot.lease_until.is_some_and(|until| until > now) {
                 continue;
             }
+            let task = Arc::make_mut(slot);
             task.recoveries = task.recoveries.saturating_add(1);
             task.lease_until = None;
             task.updated_at = now;
@@ -367,17 +583,24 @@ impl QueueStore {
             .filter(|t| matches!(t.state, TaskState::Failed | TaskState::Cancelled))
             .map(|t| (t.id.clone(), t.state))
             .collect();
-        if failed_ids.is_empty() {
+        if failed_ids.is_empty()
+            || !self
+                .tasks
+                .iter()
+                .any(|t| t.state == TaskState::Queued && t.depends_on.iter().any(|d| failed_ids.contains_key(d)))
+        {
             return Vec::new();
         }
+        self.invalidate_json_cache();
         let mut blocked = Vec::new();
-        for task in self.tasks.iter_mut().filter(|t| t.state == TaskState::Queued) {
-            let reasons: Vec<String> = task
+        for slot in Arc::make_mut(&mut self.tasks).iter_mut().filter(|t| t.state == TaskState::Queued) {
+            let reasons: Vec<String> = slot
                 .depends_on
                 .iter()
                 .filter_map(|dep_id| failed_ids.get(dep_id).map(|st| format!("{dep_id} ({})", st.as_str())))
                 .collect();
             if !reasons.is_empty() {
+                let task = Arc::make_mut(slot);
                 task.state = TaskState::Blocked;
                 task.lease_until = None;
                 task.updated_at = now;
@@ -400,7 +623,8 @@ impl QueueStore {
             })
             .max_by_key(|&(idx, t)| (t.priority, std::cmp::Reverse(t.created_at), std::cmp::Reverse(idx)))
             .map(|(idx, _)| idx)?;
-        let task = &mut self.tasks[idx];
+        self.invalidate_json_cache();
+        let task = Arc::make_mut(&mut Arc::make_mut(&mut self.tasks)[idx]);
         task.state = TaskState::Claimed;
         if task.agent_id.is_none() && !agent_id.trim().is_empty() {
             task.agent_id = Some(agent_id.trim().to_string());
@@ -426,7 +650,7 @@ impl QueueStore {
         task.depends_on
             .iter()
             .filter_map(|dep_id| {
-                let dep = self.tasks.iter().find(|t| t.id == *dep_id)?;
+                let dep = self.get(dep_id)?;
                 let summary = dep.result_summary.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
                 Some((dep.title.clone(), summary.to_string()))
             })
@@ -495,17 +719,22 @@ impl QueueStore {
             ..Default::default()
         };
         self.apply_task_fields(&mut item, body, true, now)?;
-        self.tasks.push(item.clone());
+        let new_idx = self.tasks.len();
+        let arc_item = Arc::new(item.clone());
+        Arc::make_mut(&mut self.tasks).push(arc_item);
+        Arc::make_mut(&mut self.id_index).insert(item.id.clone(), new_idx);
+        self.push_json_cache(&item);
         self.prune_terminal();
         Ok(item)
     }
 
     pub fn update(&mut self, body: &Value, now: i64) -> Result<TaskItem, String> {
         let id = opt_str(&body["id"]).ok_or("Missing task id.")?;
-        let idx = self.tasks.iter().position(|t| t.id == id).ok_or("Task not found.")?;
-        let mut next = self.tasks[idx].clone();
+        let &idx = self.id_index.get(&id).ok_or("Task not found.")?;
+        let mut next = (*self.tasks[idx]).clone();
         self.apply_task_fields(&mut next, body, false, now)?;
-        self.tasks[idx] = next.clone();
+        Arc::make_mut(&mut self.tasks)[idx] = Arc::new(next.clone());
+        self.update_json_cache_at(idx, &next);
         Ok(next)
     }
 
@@ -642,31 +871,38 @@ impl QueueStore {
     }
 
     pub fn delete(&mut self, task_id: &str) -> Result<TaskItem, String> {
-        let pos = self.tasks.iter().position(|t| t.id == task_id).ok_or("Task not found.")?;
+        let &pos = self.id_index.get(task_id).ok_or("Task not found.")?;
         if self.tasks[pos].state.is_active() {
             return Err("Cancel the active task before deleting it.".into());
         }
-        let removed = self.tasks.remove(pos);
-        for t in &mut self.tasks {
-            t.depends_on.retain(|d| d != task_id);
+        self.invalidate_json_cache();
+        let tasks = Arc::make_mut(&mut self.tasks);
+        let removed = (*tasks.remove(pos)).clone();
+        for t in tasks.iter_mut() {
+            if t.depends_on.iter().any(|d| d == task_id) {
+                Arc::make_mut(t).depends_on.retain(|d| d != task_id);
+            }
         }
+        self.rebuild_id_index();
         Ok(removed)
     }
 
     pub fn list_json(&self, agent_filter: Option<&str>, state_filter: Option<&str>, project_filter: Option<&str>) -> Value {
-        let clean_s = |o: Option<&str>| o.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        fn clean_s(o: Option<&str>) -> Option<&str> { o.map(str::trim).filter(|s| !s.is_empty()) }
         let (agent_f, state_f, project_f) = (clean_s(agent_filter), clean_s(state_filter), clean_s(project_filter));
+        let jsons = self.ensure_json_cache();
         let mut counts = [0usize; 6];
-        let mut items = Vec::new();
-        for task in &self.tasks {
-            if let Some(af) = agent_f.as_deref() {
+        let cap = if agent_f.is_none() && state_f.is_none() && project_f.is_none() { self.tasks.len() } else { 0 };
+        let mut items = Vec::with_capacity(cap);
+        for (idx, task) in self.tasks.iter().enumerate() {
+            if let Some(af) = agent_f {
                 let matched = if af.eq_ignore_ascii_case("unassigned") { task.agent_id.is_none() } else { task.agent_id.as_deref() == Some(af) };
                 if !matched {
                     continue;
                 }
             }
-            if state_f.as_deref().is_some_and(|sf| !task.state.as_str().eq_ignore_ascii_case(sf))
-                || project_f.as_deref().is_some_and(|pf| !task.project.as_deref().is_some_and(|p| paths_equal(p, pf)))
+            if state_f.is_some_and(|sf| !task.state.as_str().eq_ignore_ascii_case(sf))
+                || project_f.is_some_and(|pf| !task.project.as_deref().is_some_and(|p| paths_equal(p, pf)))
             {
                 continue;
             }
@@ -679,7 +915,7 @@ impl QueueStore {
                 TaskState::Cancelled => 5,
             };
             counts[bucket] += 1;
-            items.push(task.to_json());
+            items.push((*jsons[idx]).clone());
         }
         json!({
             "ok": true,
@@ -775,7 +1011,7 @@ impl QueueStore {
             if dep_id == self_id {
                 return Err("A task cannot depend on itself.".into());
             }
-            if !self.tasks.iter().any(|t| t.id == dep_id) {
+            if !self.id_index.contains_key(dep_id) {
                 return Err(format!("Dependency task `{dep_id}` was not found."));
             }
             if seen.insert(dep_id.to_string()) {
@@ -1668,8 +1904,28 @@ pub fn wake_dispatcher() {
     cv.notify_all();
 }
 
+static POLL_WAKE: LazyLock<(Mutex<u64>, Condvar)> =
+    LazyLock::new(|| (Mutex::new(0), Condvar::new()));
+
+pub(crate) fn wake_pollers() {
+    let (lock, cv) = &*POLL_WAKE;
+    let mut seq = lock.lock().unwrap_or_else(|e| e.into_inner());
+    *seq = seq.wrapping_add(1);
+    cv.notify_all();
+}
+
+#[cfg_attr(test, allow(dead_code))]
+fn wait_poller_tick(seq: u64, timeout: Duration) {
+    let (lock, cv) = &*POLL_WAKE;
+    let g = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if *g == seq {
+        let _ = cv.wait_timeout(g, timeout);
+    }
+}
+
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) fn notify_queue_changed() {
+    wake_pollers();
     crate::agents::BUS.put("tasks_changed", json!({}));
     crate::agents::BUS.put("server_agents_changed", json!({}));
 }
@@ -1985,6 +2241,7 @@ fn wait_poll_with_lease<T>(
     mut poll: impl FnMut() -> Option<T>,
 ) -> Option<T> {
     loop {
+        let seq = *POLL_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(v) = poll() {
             if abort_if() {
                 drop(v);
@@ -2003,7 +2260,7 @@ fn wait_poll_with_lease<T>(
             return None;
         }
         renew_lease_if_due(task_id, last_lease);
-        thread::sleep(Duration::from_millis(250));
+        wait_poller_tick(seq, Duration::from_millis(250));
     }
 }
 
@@ -2102,7 +2359,11 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
     let (mut verify_attempts, mut verify_failures, mut last_mid_steps) = (0u32, Vec::<String>::new(), 0usize);
 
     loop {
-        while chat.busy() {
+        loop {
+            let seq = *POLL_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
+            if !chat.busy() {
+                break;
+            }
             if crate::agents::shutting() {
                 return;
             }
@@ -2126,7 +2387,7 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
                 last_mid_steps = steps_now;
                 spawn_trajectory_for_task(&chat, &agent_prof, &task, log_snap, chat.loaded_skills(), verify_failures.clone(), false, steps_now, false);
             }
-            thread::sleep(Duration::from_millis(250));
+            wait_poller_tick(seq, Duration::from_millis(250));
         }
         if crate::agents::shutting() {
             return;

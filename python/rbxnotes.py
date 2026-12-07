@@ -10,6 +10,9 @@ TRASH, SIDECAR, LOCK_WAIT, LOCK_STALE = ".trash", "superseded.json", 5.0, 10.0
 _RESERVED = {"con", "prn", "aux", "nul"} | {"com%s" % i for i in "123456789¹²³"} | {"lpt%s" % i for i in "123456789¹²³"}
 _KEPT_NAMES = {RULES_NAME[:-3].casefold(), LESSONS_NAME[:-3].casefold(), ABOUT_NAME[:-3].casefold()}
 _FM_RE = re.compile(r"^\ufeff?---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|$)", re.S)
+_FRONT_SIMPLE_RE = re.compile(r"^---\r?\n(.*?)\r?\n---\r?\n?", re.S)
+_CONT_LINE_RE = re.compile(r"^[ \t]+-|^[ \t]+\S")
+_PROFILE_BULLET_RE = re.compile(r"^[-*]\s+")
 _SIDE_CACHE = {}
 
 def old_home_notes(): return os.path.join(rbxpaths.HOME_DIR, "notes")
@@ -109,26 +112,52 @@ def _reserve(root, title, folder=None):
 
 # ------------------------------------------------------------------ reading
 def _front(text):
-    m = re.match(r"^---\r?\n(.*?)\r?\n---\r?\n?", text, re.S)
+    m = _FRONT_SIMPLE_RE.match(text)
     return {k.strip(): v.strip().strip('"') for line in (m.group(1).splitlines() if m else ())
             for k, sep, v in (line.partition(":"),) if sep}
 
 def note_files(root):
-    if not os.path.isdir(root): return []
+    if not os.path.isdir(root):
+        return []
     import rbxcategories
-    home, out = os.path.normcase(os.path.realpath(root)) == os.path.normcase(os.path.realpath(home_notes())), []
-    for fld, dirs, files in os.walk(root):
-        rel = os.path.relpath(fld, root)
-        depth = 0 if rel == "." else rel.count(os.sep) + 1
-        dirs[:] = sorted(d for d in dirs if not d.startswith((".", "_")) and depth < NOTES_DEPTH
-                         and not os.path.islink(os.path.join(fld, d)) and not (home and d == rbxcategories.SKILLS)
-                         and not (home and depth == 1 and os.path.basename(fld) == rbxcategories.ROBLOX and d == rbxcategories.GAMES))
-        for f in sorted(files):
-            p = os.path.join(fld, f)
-            if (f.endswith(".md") and not f.startswith(".") and not os.path.islink(p) and os.path.isfile(p)
-                    and not (depth == 0 and f in (RULES_NAME, ABOUT_NAME))
-                    and not (home and depth and not rbxcategories.is_yours(p, root))):
+    home = os.path.normcase(os.path.realpath(root)) == os.path.normcase(os.path.realpath(home_notes()))
+    prov = rbxcategories.provenance(root) if home else None
+    out = []
+    skills_name, roblox_name, games_name = rbxcategories.SKILLS, rbxcategories.ROBLOX, rbxcategories.GAMES
+    skip_root_files = (RULES_NAME, ABOUT_NAME)
+
+    def _walk(fld, depth):
+        try:
+            with os.scandir(fld) as it:
+                entries = list(it)
+        except OSError:
+            return
+        sub_dirs, md_files = [], []
+        fld_base = os.path.basename(fld) if (home and depth == 1) else ""
+        for e in entries:
+            n = e.name
+            if n.startswith("."):
+                continue
+            try:
+                if e.is_symlink(): continue
+                is_d = e.is_dir(follow_symlinks=False)
+                is_f = (not is_d and n.endswith(".md") and e.is_file(follow_symlinks=False))
+            except OSError:
+                continue
+            if is_d:
+                if (not n.startswith("_") and depth < NOTES_DEPTH
+                        and not (home and n == skills_name)
+                        and not (home and depth == 1 and fld_base == roblox_name and n == games_name)):
+                    sub_dirs.append((n, e.path))
+            elif is_f and not (depth == 0 and n in skip_root_files):
+                md_files.append((n, e.path))
+        for f, p in sorted(md_files):
+            if not (home and depth and not rbxcategories.is_yours(p, root, _prov=prov)):
                 out.append((f[:-3], p))
+        for _, sp in sorted(sub_dirs):
+            _walk(sp, depth + 1)
+
+    _walk(root, 0)
     return out
 
 def is_home_note(path):
@@ -240,7 +269,7 @@ def _front_set(text, pairs):
             lines.append(line)
         else:
             end = at + 1
-            while end < len(lines) and re.match(r"^[ \t]+-|^[ \t]+\S", lines[end]): end += 1
+            while end < len(lines) and _CONT_LINE_RE.match(lines[end]): end += 1
             lines[at:end] = [line]
     return "---\n" + "\n".join(lines) + "\n---\n" + rest
 
@@ -248,7 +277,7 @@ def _front_unset(text, keys):
     if not (m := _FM_RE.match(text)): return text
     out, skipping = [], False
     for line in m.group(1).splitlines():
-        if skipping and re.match(r"^[ \t]+-|^[ \t]+\S", line): continue
+        if skipping and _CONT_LINE_RE.match(line): continue
         skipping = any(re.match(r"^%s[ \t]*:" % re.escape(k), line) for k in keys)
         if not skipping: out.append(line)
     return "---\n" + "\n".join(out) + ("\n" if out else "") + "---\n" + text[m.end():]
@@ -399,7 +428,7 @@ def about_text():
     return raw.rstrip("\r\n") if raw.strip() else ""
 
 def _profile_line(raw):
-    body = re.sub(r"^[-*]\s+", "", " ".join(str(raw or "").split())).strip()
+    body = _PROFILE_BULLET_RE.sub("", " ".join(str(raw or "").split())).strip()
     if not body: return None, "Give a non-empty fact in 'text'."
     if len(body) > ABOUT_LINE_CAP: return None, "Each About you line holds at most %d characters (this one has %d)." % (ABOUT_LINE_CAP, len(body))
     return "- " + body, None

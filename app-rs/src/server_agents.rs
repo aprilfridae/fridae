@@ -18,8 +18,7 @@ use serde_json::{Value, json};
 
 use crate::{
     agents, expert_ai, learning, paths, remote_common,
-    store_util::{atomic_write_json_pretty, clamp_chars, trim_opt},
-    task_queue::from_json_lenient,
+    store_util::{atomic_write_json, clamp_chars, from_json_lenient, notepad_bytes, trim_opt},
 };
 
 const FILE_NAME: &str = "server-agents.json";
@@ -157,9 +156,7 @@ impl ServerAgent {
         let mut ag: Self = from_json_lenient(v)?;
         ag.id = ag.id.trim().to_string();
         let name = ag.name.trim().to_string();
-        if ag.id.is_empty() || name.is_empty() {
-            return None;
-        }
+        if ag.id.is_empty() || name.is_empty() { return None; }
         ag.name = clamp_chars(&name, MAX_NAME_CHARS);
         ag.role_summary = clamp_chars(ag.role_summary.trim(), MAX_ROLE_SUMMARY_CHARS);
         ag.system_prompt = clamp_chars(&ag.system_prompt, MAX_SYSTEM_PROMPT_CHARS);
@@ -185,9 +182,7 @@ impl ServerAgent {
         }
         ag.active_task_ids = clean_disk_list(ag.active_task_ids, 64, 128);
         ag.last_error = ag.last_error.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(|s| clamp_chars(s, MAX_LAST_ERROR_CHARS));
-        if v.get("updated_at").and_then(Value::as_i64).is_none() {
-            ag.updated_at = ag.created_at;
-        }
+        if v.get("updated_at").and_then(Value::as_i64).is_none() { ag.updated_at = ag.created_at; }
         Some(ag)
     }
 
@@ -217,9 +212,7 @@ fn clean_disk_notepad(raw: BTreeMap<String, String>) -> BTreeMap<String, String>
     let mut out = BTreeMap::new();
     let mut total = 0usize;
     for (k, s) in raw {
-        if out.len() >= MAX_NOTEPAD_KEYS {
-            break;
-        }
+        if out.len() >= MAX_NOTEPAD_KEYS { break; }
         let key = k.trim();
         if key.is_empty()
             || key.chars().count() > MAX_NOTEPAD_KEY_CHARS
@@ -230,9 +223,7 @@ fn clean_disk_notepad(raw: BTreeMap<String, String>) -> BTreeMap<String, String>
             continue;
         }
         let entry_bytes = key.len() + s.len();
-        if total + entry_bytes > MAX_NOTEPAD_TOTAL_BYTES {
-            continue;
-        }
+        if total + entry_bytes > MAX_NOTEPAD_TOTAL_BYTES { continue; }
         total += entry_bytes;
         out.insert(key.to_string(), s);
     }
@@ -268,9 +259,7 @@ static TEST_STORE_PATH: LazyLock<Mutex<Option<PathBuf>>> = LazyLock::new(|| Mute
 /// Default persistent store location under Fridae's private directory.
 pub fn store_path() -> PathBuf {
     #[cfg(test)]
-    if let Some(override_path) = TEST_STORE_PATH.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-        return override_path;
-    }
+    if let Some(override_path) = TEST_STORE_PATH.lock().unwrap_or_else(|e| e.into_inner()).clone() { return override_path; }
     paths::private_dir().join(FILE_NAME)
 }
 
@@ -278,9 +267,7 @@ fn backup_corrupt_preserving(path: &Path, bytes: &[u8]) -> PathBuf {
     let mut bad = path.as_os_str().to_os_string();
     bad.push(".bad");
     let bad = PathBuf::from(bad);
-    if fs::read(&bad).ok().as_deref() != Some(bytes) {
-        let _ = paths::write_atomic_file(&bad, bytes, true);
-    }
+    if fs::read(&bad).ok().as_deref() != Some(bytes) { let _ = paths::write_atomic_file(&bad, bytes, true); }
     bad
 }
 
@@ -338,13 +325,11 @@ pub fn save_to(path: &Path, agents: &[ServerAgent]) -> Result<(), String> {
             bad.display()
         ));
     }
-    atomic_write_json_pretty(path, &AgentsFile { format: 1, agents }, true)
+    atomic_write_json(path, &AgentsFile { format: 1, agents }, true)
 }
 
 fn ensure_loaded(st: &mut Store, path: &Path) {
-    if st.loaded && st.loaded_path.as_deref() == Some(path) {
-        return;
-    }
+    if st.loaded && st.loaded_path.as_deref() == Some(path) { return; }
     st.agents = load_from(path).unwrap_or_default();
     st.loaded = true;
     st.loaded_path = Some(path.to_path_buf());
@@ -377,9 +362,7 @@ fn mutate_store_inner<R>(
             None => None,
         }
     };
-    if notify && out.is_some() {
-        notify_changed();
-    }
+    if notify && out.is_some() { notify_changed(); }
     Ok(out)
 }
 
@@ -389,16 +372,12 @@ fn mutate_store<R>(f: impl FnOnce(&mut Vec<ServerAgent>, i64) -> Result<Option<R
 
 fn mutate_agent(agent_id: &str, f: impl FnOnce(&mut ServerAgent, i64) -> bool) -> bool {
     let aid = agent_id.trim();
-    if aid.is_empty() {
-        return false;
-    }
+    if aid.is_empty() { return false; }
     mutate_store(|list, now| {
         let Some(ag) = list.iter_mut().find(|a| a.id == aid) else {
             return Ok(None);
         };
-        if !f(ag, now) {
-            return Ok(None);
-        }
+        if !f(ag, now) { return Ok(None); }
         ag.updated_at = now;
         Ok(Some(()))
     })
@@ -444,7 +423,17 @@ fn limits_json() -> Value {
 
 fn snapshot_of(list: &[ServerAgent]) -> Value {
     let now = now_unix();
-    let agents_json: Vec<Value> = list.iter().map(|a| normalized_clone(a, now).to_json()).collect();
+    let today = utc_day(now);
+    let agents_json: Vec<Value> = list
+        .iter()
+        .map(|a| {
+            if a.tokens_day == today {
+                a.to_json()
+            } else {
+                normalized_clone(a, now).to_json()
+            }
+        })
+        .collect();
     json!({
         "ok": true,
         "agents": agents_json,
@@ -475,18 +464,14 @@ pub fn list() -> Vec<ServerAgent> {
 /// Looks up a server agent by exact ID.
 pub fn get(id: &str) -> Option<ServerAgent> {
     let key = id.trim();
-    if key.is_empty() {
-        return None;
-    }
+    if key.is_empty() { return None; }
     with_store(|agents, now| agents.iter().find(|a| a.id == key).map(|a| normalized_clone(a, now)))
 }
 
 /// Looks up a server agent by exact ID, case-insensitive name, or case-insensitive ID.
 pub fn find_by_name_or_id(q: &str) -> Option<ServerAgent> {
     let needle = q.trim();
-    if needle.is_empty() {
-        return None;
-    }
+    if needle.is_empty() { return None; }
     with_store(|agents, now| {
         agents
             .iter()
@@ -501,9 +486,7 @@ pub fn find_by_name_or_id(q: &str) -> Option<ServerAgent> {
 pub fn list_json() -> Value {
     with_store(|agents, _| {
         let mut out = snapshot_of(agents);
-        if let Some(obj) = out.as_object_mut() {
-            obj.insert("capable".into(), json!(crate::web_ui::ENABLED_ON_THIS_BUILD));
-        }
+        if let Some(obj) = out.as_object_mut() { obj.insert("capable".into(), json!(crate::web_ui::ENABLED_ON_THIS_BUILD)); }
         out
     })
 }
@@ -521,13 +504,9 @@ pub fn referenced_skills() -> HashSet<String> {
 /// Records that `agent_id` has started executing `task_id`.
 pub fn record_task_started(agent_id: &str, task_id: &str) {
     let tid = task_id.trim();
-    if tid.is_empty() {
-        return;
-    }
+    if tid.is_empty() { return; }
     mutate_agent(agent_id, |ag, now| {
-        if !ag.active_task_ids.iter().any(|t| t == tid) {
-            ag.active_task_ids.push(tid.to_string());
-        }
+        if !ag.active_task_ids.iter().any(|t| t == tid) { ag.active_task_ids.push(tid.to_string()); }
         ag.last_active_at = Some(now);
         true
     });
@@ -538,9 +517,7 @@ pub fn record_task_started(agent_id: &str, task_id: &str) {
 pub fn record_task_finished(agent_id: &str, task_id: &str, ok: bool, err: Option<&str>) {
     let aid = agent_id.trim();
     let tid = task_id.trim();
-    if aid.is_empty() {
-        return;
-    }
+    if aid.is_empty() { return; }
     let tripped = mutate_store(|list, now| {
         let Some(ag) = list.iter_mut().find(|a| a.id == aid) else {
             return Ok(None);
@@ -575,9 +552,7 @@ pub fn record_task_finished(agent_id: &str, task_id: &str, ok: bool, err: Option
 /// `tasks_failed`, or `consecutive_failures` (used for cancellations, requeues, panics, and early exits).
 pub fn release_active_task(agent_id: &str, task_id: &str) {
     let tid = task_id.trim();
-    if tid.is_empty() {
-        return;
-    }
+    if tid.is_empty() { return; }
     mutate_agent(agent_id, |ag, _| {
         let before = ag.active_task_ids.len();
         ag.active_task_ids.retain(|t| t != tid);
@@ -589,9 +564,7 @@ pub fn release_active_task(agent_id: &str, task_id: &str) {
 /// (used when recovering expired task leases).
 pub fn release_task_anywhere(task_id: &str) {
     let tid = task_id.trim();
-    if tid.is_empty() {
-        return;
-    }
+    if tid.is_empty() { return; }
     let _ = mutate_store(|list, now| {
         let mut dirty = false;
         for ag in list {
@@ -608,9 +581,7 @@ pub fn release_task_anywhere(task_id: &str) {
 
 /// Adds `tokens` to `agent_id`'s daily token usage counter, auto-resetting when the UTC day rolls over.
 pub fn record_tokens(agent_id: &str, tokens: u64) {
-    if tokens == 0 {
-        return;
-    }
+    if tokens == 0 { return; }
     mutate_agent(agent_id, |ag, now| {
         normalize_token_day(ag, now);
         ag.tokens_today = ag.tokens_today.saturating_add(tokens);
@@ -619,9 +590,7 @@ pub fn record_tokens(agent_id: &str, tokens: u64) {
 }
 
 fn apply_task_finished(ag: &mut ServerAgent, task_id: &str, ok: bool, err: Option<&str>, now: i64) {
-    if !task_id.is_empty() {
-        ag.active_task_ids.retain(|t| t != task_id);
-    }
+    if !task_id.is_empty() { ag.active_task_ids.retain(|t| t != task_id); }
     ag.last_active_at = Some(now);
     ag.updated_at = now;
     if ok {
@@ -654,12 +623,8 @@ fn apply_task_finished(ag: &mut ServerAgent, task_id: &str, ok: bool, err: Optio
 /// Atomically validates, safety-scans, and applies a batch of `(key, value)` Notepad updates for `agent_id`.
 pub fn apply_notepad_updates(agent_id: &str, updates: &[(String, String)]) -> Result<(), String> {
     let aid = agent_id.trim();
-    if aid.is_empty() {
-        return Err("Missing server agent id.".into());
-    }
-    if updates.is_empty() {
-        return Ok(());
-    }
+    if aid.is_empty() { return Err("Missing server agent id.".into()); }
+    if updates.is_empty() { return Ok(()); }
     let pairs: Vec<(&str, &str)> = updates.iter().map(|(k, v)| (k.trim(), v.as_str())).collect();
     for &(k, v) in &pairs {
         validate_notepad_entry(k, v)?;
@@ -681,9 +646,7 @@ pub fn set_standing_chat(agent_id: &str, chat_id: &str) {
     };
     mutate_agent(agent_id, |ag, _| {
         let already_in_list = cid.as_ref().is_none_or(|c| ag.chat_ids.contains(c));
-        if ag.standing_chat_id == cid && already_in_list {
-            return false;
-        }
+        if ag.standing_chat_id == cid && already_in_list { return false; }
         ag.standing_chat_id = cid.clone();
         if let Some(c) = cid
             && !ag.chat_ids.contains(&c)
@@ -697,13 +660,9 @@ pub fn set_standing_chat(agent_id: &str, chat_id: &str) {
 /// Appends a chat ID created with `agent_id` so the Agent Panel expands directly into all chats for that agent.
 pub fn add_agent_chat(agent_id: &str, chat_id: &str) {
     let cid = chat_id.trim();
-    if cid.is_empty() {
-        return;
-    }
+    if cid.is_empty() { return; }
     mutate_agent(agent_id, |ag, _| {
-        if ag.chat_ids.iter().any(|x| x == cid) {
-            return false;
-        }
+        if ag.chat_ids.iter().any(|x| x == cid) { return false; }
         push_capped_chat_id(ag, cid);
         true
     });
@@ -712,15 +671,11 @@ pub fn add_agent_chat(agent_id: &str, chat_id: &str) {
 /// Removes a deleted non-standing `chat_id` from all server agent `chat_ids` lists.
 pub fn remove_agent_chat(chat_id: &str) -> bool {
     let cid = paths::base_name(chat_id);
-    if cid.is_empty() {
-        return false;
-    }
+    if cid.is_empty() { return false; }
     mutate_store(|list, now| {
         let mut dirty = false;
         for ag in list {
-            if ag.standing_chat_id.as_deref() == Some(cid.as_str()) {
-                continue;
-            }
+            if ag.standing_chat_id.as_deref() == Some(cid.as_str()) { continue; }
             let before = ag.chat_ids.len();
             ag.chat_ids.retain(|x| x != &cid);
             if ag.chat_ids.len() != before {
@@ -746,9 +701,7 @@ pub fn chats_for_agent(agent: &ServerAgent) -> Vec<Value> {
     }
     for id in agent.chat_ids.iter().rev() {
         let clean = id.trim();
-        if !clean.is_empty() && seen.insert(clean.to_string()) {
-            ordered.push((clean.to_string(), false));
-        }
+        if !clean.is_empty() && seen.insert(clean.to_string()) { ordered.push((clean.to_string(), false)); }
     }
     ordered
         .into_iter()
@@ -769,9 +722,7 @@ pub fn chats_for_agent(agent: &ServerAgent) -> Vec<Value> {
 /// Returns the owning server agent ID for `chat_id` (standing chat, spawned child chat, or tagged `agent_owner`).
 pub fn owner_of_chat(chat_id: &str) -> Option<String> {
     let clean = chat_id.trim();
-    if clean.is_empty() {
-        return None;
-    }
+    if clean.is_empty() { return None; }
     if let Some(live) = agents::get(clean)
         && let Some(owner) = live.agent_owner().filter(|s| !s.trim().is_empty())
     {
@@ -812,9 +763,7 @@ fn untrusted_section(header: &str, source: &str, note: &str, body: &str) -> Stri
 }
 
 fn skills_line(skills: &[String]) -> Option<String> {
-    if skills.is_empty() {
-        return None;
-    }
+    if skills.is_empty() { return None; }
     let list = skills.iter().map(|s| format!("`/{s}`")).collect::<Vec<_>>().join(", ");
     Some(format!("Always-loaded skills: {list}."))
 }
@@ -836,9 +785,7 @@ pub fn build_agent_prompt(
     if !agent.role_summary.trim().is_empty() {
         header_lines.push(format!("Role: {}", agent.role_summary.trim()));
     }
-    if let Some(line) = skills_line(&agent.skills) {
-        header_lines.push(line);
-    }
+    if let Some(line) = skills_line(&agent.skills) { header_lines.push(line); }
     sections.push(header_lines.join("\n"));
 
     if !agent.system_prompt.trim().is_empty() {
@@ -873,13 +820,9 @@ pub fn build_agent_prompt(
         let mut dep_lines = Vec::new();
         let mut used_chars = 0usize;
         for (label, summary) in dep_context {
-            if used_chars >= DEP_TOTAL_CHAR_CAP {
-                break;
-            }
+            if used_chars >= DEP_TOTAL_CHAR_CAP { break; }
             let (lbl, sum) = (label.trim(), summary.trim());
-            if lbl.is_empty() && sum.is_empty() {
-                continue;
-            }
+            if lbl.is_empty() && sum.is_empty() { continue; }
             let remaining = DEP_TOTAL_CHAR_CAP.saturating_sub(used_chars);
             let cut_summary = clamp_chars(sum, DEP_SUMMARY_CHAR_CAP.min(remaining));
             let line = format!(
@@ -943,9 +886,7 @@ fn unified_memory_index_section(agent: &ServerAgent) -> Option<String> {
             sanitize_untrusted(e.project.as_deref().unwrap_or("global")),
             sanitize_untrusted(&e.id)
         );
-        if used + line.len() > 1_200 {
-            break;
-        }
+        if used + line.len() > 1_200 { break; }
         used += line.len() + 1;
         lines.push(line);
     }
@@ -977,9 +918,7 @@ pub struct StandingTurnGuard {
 impl Drop for StandingTurnGuard {
     fn drop(&mut self) {
         let mut map = STANDING_TURNS.lock().unwrap_or_else(|e| e.into_inner());
-        if map.get(&self.chat_id).is_some_and(|v| v == &self.owner) {
-            map.remove(&self.chat_id);
-        }
+        if map.get(&self.chat_id).is_some_and(|v| v == &self.owner) { map.remove(&self.chat_id); }
         STANDING_TURN_CV.notify_all();
     }
 }
@@ -991,9 +930,7 @@ fn acquire_standing_turn_inner(chat_id: &str, owner: &str, blocking: bool) -> Op
     }
     let mut map = STANDING_TURNS.lock().unwrap_or_else(|e| e.into_inner());
     while map.contains_key(cid) {
-        if !blocking || agents::shutting() {
-            return None;
-        }
+        if !blocking || agents::shutting() { return None; }
         let (next, _) = STANDING_TURN_CV
             .wait_timeout(map, Duration::from_millis(250))
             .unwrap_or_else(|e| e.into_inner());
@@ -1027,9 +964,7 @@ pub fn ensure_director() -> Result<ServerAgent, String> {
         return Err("Always-on agents run only on a headless Linux server (fridae-headless).".into());
     }
     let _init_guard = DIRECTOR_INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(existing) = list().into_iter().find(is_director_agent) {
-        return Ok(existing);
-    }
+    if let Some(existing) = list().into_iter().find(is_director_agent) { return Ok(existing); }
     let created = handle_post(&json!({
         "action": "create",
         "name": "Director",
@@ -1042,9 +977,7 @@ pub fn ensure_director() -> Result<ServerAgent, String> {
         "max_run_minutes": 45,
         "max_consecutive_failures": 3
     }));
-    if created["ok"] == true {
-        crate::task_queue::wake_dispatcher();
-    }
+    if created["ok"] == true { crate::task_queue::wake_dispatcher(); }
     created["agent"]["id"]
         .as_str()
         .and_then(get)
@@ -1056,17 +989,13 @@ fn saved_director_chats() -> Vec<(f64, String, PathBuf)> {
     let mut found = Vec::new();
     for entry in fs::read_dir(paths::work("chats")).into_iter().flatten().flatten() {
         let path = entry.path();
-        if !path.extension().is_some_and(|e| e == "json") {
-            continue;
-        }
+        if !path.extension().is_some_and(|e| e == "json") { continue; }
         let Some(stem) = path.file_stem().and_then(|s| s.to_str()).map(str::to_string) else { continue };
         let Ok(raw) = fs::read_to_string(&path) else { continue };
         let Ok(d) = serde_json::from_str::<Value>(&raw) else { continue };
         let is_dir_name = d["name"].as_str().is_some_and(|n| n.trim().eq_ignore_ascii_case("director"));
         let is_top = !d["parent"].is_string() && !d["team"].is_string();
-        if is_dir_name && is_top {
-            found.push((d["updated"].as_f64().unwrap_or(0.0), stem, path));
-        }
+        if is_dir_name && is_top { found.push((d["updated"].as_f64().unwrap_or(0.0), stem, path)); }
     }
     found.sort_by(|a, b| b.0.total_cmp(&a.0));
     found
@@ -1079,9 +1008,7 @@ pub fn dedupe_director_chats(canonical_id: Option<&str>) -> Vec<String> {
     let keep_id = canonical_id.map(str::to_string).or_else(|| found.first().map(|x| x.1.clone()));
     let mut preserved = Vec::new();
     for (upd, stem, path) in found {
-        if keep_id.as_deref() == Some(stem.as_str()) {
-            continue;
-        }
+        if keep_id.as_deref() == Some(stem.as_str()) { continue; }
         let label = if upd > 1000.0 {
             format!("Director (earlier · day {})", (upd.floor() as i64).div_euclid(86_400))
         } else {
@@ -1111,9 +1038,7 @@ fn newest_saved_director_chat_id() -> Option<String> {
 static DIRECTOR_DEDUPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn dedupe_director_once(canonical_id: &str) {
-    if cfg!(not(test)) && DIRECTOR_DEDUPED.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        return;
-    }
+    if cfg!(not(test)) && DIRECTOR_DEDUPED.swap(true, std::sync::atomic::Ordering::SeqCst) { return; }
     let _ = dedupe_director_chats(Some(canonical_id));
 }
 
@@ -1149,9 +1074,7 @@ pub fn ensure_standing_chat(agent_id: &str) -> Option<Arc<agents::Agent>> {
     }
     if chat.agent_owner().as_deref() != Some(ag.id.as_str()) {
         chat.set_agent_owner(Some(&ag.id));
-        if is_dir {
-            need_save = true;
-        }
+        if is_dir { need_save = true; }
     }
     if let Some(acct) = ag.account.as_deref()
         && !chat.account_matches(acct)
@@ -1174,9 +1097,7 @@ pub fn ensure_standing_chat(agent_id: &str) -> Option<Arc<agents::Agent>> {
 /// chat instead of ever creating a second Director conversation.
 pub fn create_agent_chat(agent_id: &str, title: Option<&str>) -> Option<Arc<agents::Agent>> {
     let ag = get(agent_id)?;
-    if is_director_agent(&ag) {
-        return ensure_standing_chat(agent_id);
-    }
+    if is_director_agent(&ag) { return ensure_standing_chat(agent_id); }
     let label = title
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1191,9 +1112,7 @@ pub fn create_agent_chat(agent_id: &str, title: Option<&str>) -> Option<Arc<agen
 }
 
 fn has_standing_chat(chat_id: &str, director_only: bool) -> bool {
-    if !crate::web_ui::ENABLED_ON_THIS_BUILD || chat_id.trim().is_empty() {
-        return false;
-    }
+    if !crate::web_ui::ENABLED_ON_THIS_BUILD || chat_id.trim().is_empty() { return false; }
     with_store(|agents, _| {
         agents
             .iter()
@@ -1280,9 +1199,7 @@ fn find_prompt_owner<'a>(all: &'a [ServerAgent], chat_id: &str) -> Option<&'a Se
 /// Standing instructions injected into a permanent always-on server agent's direct standing chat
 /// or created chat (`chat_ids`), kept compact and cache-friendly.
 pub fn standing_chat_prompt(chat_id: &str) -> String {
-    if !crate::web_ui::ENABLED_ON_THIS_BUILD || chat_id.trim().is_empty() {
-        return String::new();
-    }
+    if !crate::web_ui::ENABLED_ON_THIS_BUILD || chat_id.trim().is_empty() { return String::new(); }
     let all = list();
     let Some(agent) = find_prompt_owner(&all, chat_id) else {
         return String::new();
@@ -1317,9 +1234,7 @@ fn render_standing_chat_prompt(agent: &ServerAgent, all: &[ServerAgent]) -> Stri
     if !agent.projects.is_empty() {
         header.push(format!("Assigned projects: {}", agent.projects.join(", ")));
     }
-    if let Some(line) = skills_line(&agent.skills) {
-        header.push(line);
-    }
+    if let Some(line) = skills_line(&agent.skills) { header.push(line); }
     sections.push(header.join("\n"));
 
     if !agent.system_prompt.trim().is_empty() {
@@ -1377,9 +1292,7 @@ fn render_standing_chat_prompt(agent: &ServerAgent, all: &[ServerAgent]) -> Stri
             &lines.join("\n"),
         ));
     }
-    if let Some(sec) = unified_memory_index_section(agent) {
-        sections.push(sec);
-    }
+    if let Some(sec) = unified_memory_index_section(agent) { sections.push(sec); }
     sections.join("\n\n")
 }
 
@@ -1410,9 +1323,7 @@ pub fn handle_post(body: &Value) -> Value {
             match mutation {
                 MutationResult::Agent(id) => {
                     if let Some(ag) = next.iter().find(|a| a.id == id) {
-                        if action == "update" {
-                            sync_updated = Some((prev_ai, ag.clone()));
-                        }
+                        if action == "update" { sync_updated = Some((prev_ai, ag.clone())); }
                         obj.insert("agent".into(), ag.to_json());
                     }
                 }
@@ -1427,14 +1338,10 @@ pub fn handle_post(body: &Value) -> Value {
 
     match res {
         Ok(Some((mut val, sync_updated, deleted_agent_id))) => {
-            if let Some((prev_ai, ag)) = sync_updated {
-                sync_live_agent_chats(prev_ai.as_deref(), &ag);
-            }
+            if let Some((prev_ai, ag)) = sync_updated { sync_live_agent_chats(prev_ai.as_deref(), &ag); }
             if let Some(del_id) = deleted_agent_id {
                 let removed_plans = crate::routines::delete_for_agent(&del_id);
-                if let Some(obj) = val.as_object_mut() {
-                    obj.insert("deleted_plans".into(), json!(removed_plans));
-                }
+                if let Some(obj) = val.as_object_mut() { obj.insert("deleted_plans".into(), json!(removed_plans)); }
             }
             if action == "attach_chat"
                 && let Some(ag_id) = val["agent"]["id"].as_str().map(str::to_string)
@@ -1460,18 +1367,14 @@ fn sync_live_agent_chats(prev_ai: Option<&str>, ag: &ServerAgent) {
     let mut chat_ids: Vec<&str> = ag.standing_chat_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).into_iter().collect();
     if !is_director_agent(ag) {
         for cid in ag.chat_ids.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
-            if !chat_ids.contains(&cid) {
-                chat_ids.push(cid);
-            }
+            if !chat_ids.contains(&cid) { chat_ids.push(cid); }
         }
     }
     let default_ai = (ag.ai.is_none() && prev_ai.is_some()).then(paths::default_ai);
     let target_ai = ag.ai.as_deref().or(default_ai.as_deref());
     for cid in chat_ids {
         let Some(chat) = agents::get(cid) else { continue };
-        if let Some(ai) = target_ai {
-            let _ = chat.switch_ai(ai);
-        }
+        if let Some(ai) = target_ai { let _ = chat.switch_ai(ai); }
         chat.set_pinned_model(ag.model.clone());
         chat.set_pick(ag.model.as_deref(), ag.effort.as_deref());
         if let Some(acct) = ag.account.as_deref()
@@ -1535,9 +1438,7 @@ fn mutate_in(list: &mut Vec<ServerAgent>, action: &str, body: &Value, now: i64) 
             }
             let before = list.len();
             list.retain(|a| a.id != id);
-            if list.len() == before {
-                return Err("Server agent not found.".into());
-            }
+            if list.len() == before { return Err("Server agent not found.".into()); }
             Ok(MutationResult::Deleted(id))
         }
         "pause" | "resume" => mutate_one(list, body, now, |ag| {
@@ -1576,9 +1477,7 @@ fn mutate_in(list: &mut Vec<ServerAgent>, action: &str, body: &Value, now: i64) 
         "reflection_remove" => mutate_one(list, body, now, |ag| {
             if let Some(idx_val) = body.get("index").filter(|v| !v.is_null()) {
                 let idx = idx_val.as_u64().ok_or("Reflection index must be a non-negative integer.")? as usize;
-                if idx >= ag.reflections.len() {
-                    return Err("Reflection index out of range.".into());
-                }
+                if idx >= ag.reflections.len() { return Err("Reflection index out of range.".into()); }
                 ag.reflections.remove(idx);
             } else if let Some(text) = trim_opt(body, "text").or_else(|| trim_opt(body, "reflection")) {
                 let pos = ag.reflections.iter().position(|r| r == &text).ok_or("Reflection not found.")?;
@@ -1606,9 +1505,7 @@ fn mutate_in(list: &mut Vec<ServerAgent>, action: &str, body: &Value, now: i64) 
                 return Err("Cannot reassign another agent's standing chat.".into());
             }
             for (idx, a) in list.iter_mut().enumerate() {
-                if idx != target_idx {
-                    a.chat_ids.retain(|x| x != &clean_cid);
-                }
+                if idx != target_idx { a.chat_ids.retain(|x| x != &clean_cid); }
             }
             let ag = &mut list[target_idx];
             if ag.standing_chat_id.as_deref() != Some(clean_cid.as_str()) && !ag.chat_ids.iter().any(|x| x == &clean_cid) {
@@ -1646,10 +1543,6 @@ fn normalize_worktree_mode(raw: Option<&str>) -> String {
     }
 }
 
-fn notepad_bytes(map: &BTreeMap<String, String>) -> usize {
-    map.iter().map(|(k, v)| k.len() + v.len()).sum()
-}
-
 fn scan_text_safe(field: &str, text: &str) -> Result<(), String> {
     if let Some(first) = learning::scan::scan(text).first() {
         return Err(format!("Refused {field} ({}): {}.", first.kind, first.what));
@@ -1661,12 +1554,8 @@ fn validate_notepad_entry(key: &str, value: &str) -> Result<(), String> {
     if key.is_empty() || key.chars().count() > MAX_NOTEPAD_KEY_CHARS {
         return Err(format!("Notepad key must be 1 to {MAX_NOTEPAD_KEY_CHARS} characters."));
     }
-    if key.contains(['\n', '\r', '\0']) {
-        return Err("Notepad key cannot contain line breaks or NUL characters.".into());
-    }
-    if value.contains('\0') {
-        return Err("Notepad value cannot contain NUL characters.".into());
-    }
+    if key.contains(['\n', '\r', '\0']) { return Err("Notepad key cannot contain line breaks or NUL characters.".into()); }
+    if value.contains('\0') { return Err("Notepad value cannot contain NUL characters.".into()); }
     if value.len() > MAX_NOTEPAD_VALUE_BYTES {
         return Err(format!("Each notepad entry can hold at most {MAX_NOTEPAD_VALUE_BYTES} bytes."));
     }
@@ -1676,9 +1565,7 @@ fn validate_notepad_entry(key: &str, value: &str) -> Result<(), String> {
 }
 
 fn scan_assembled_notepad(map: &BTreeMap<String, String>) -> Result<(), String> {
-    if map.is_empty() {
-        return Ok(());
-    }
+    if map.is_empty() { return Ok(()); }
     let assembled = map.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("\n");
     scan_text_safe("notepad", &assembled)
 }
@@ -1703,13 +1590,9 @@ fn merge_notepad(
 }
 
 fn validate_reflection(raw: &str) -> Result<String, String> {
-    if raw.contains('\0') {
-        return Err("Reflection cannot contain NUL characters.".into());
-    }
+    if raw.contains('\0') { return Err("Reflection cannot contain NUL characters.".into()); }
     let text = raw.trim();
-    if text.is_empty() {
-        return Err("Reflection text cannot be empty.".into());
-    }
+    if text.is_empty() { return Err("Reflection text cannot be empty.".into()); }
     if text.chars().count() > MAX_REFLECTION_CHARS {
         return Err(format!("Reflection can be at most {MAX_REFLECTION_CHARS} characters."));
     }
@@ -1798,9 +1681,7 @@ fn parse_request_string_list(
                     return Err(format!("Entries in `{field}` cannot contain line breaks or NUL characters."));
                 }
                 let trimmed = raw.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
+                if trimmed.is_empty() { continue; }
                 if trimmed.chars().count() > max_item_chars {
                     return Err(format!("Entries in `{field}` can be at most {max_item_chars} characters."));
                 }
@@ -1857,9 +1738,7 @@ fn parse_request_reflections(body: &Value, existing: Option<&Vec<String>>) -> Re
 fn generate_agent_id(all: &[ServerAgent]) -> String {
     for _ in 0..16 {
         let candidate = format!("ag_{}", remote_common::random_hex(6));
-        if !all.iter().any(|a| a.id == candidate) {
-            return candidate;
-        }
+        if !all.iter().any(|a| a.id == candidate) { return candidate; }
     }
     format!("ag_{}", remote_common::random_hex(12))
 }
